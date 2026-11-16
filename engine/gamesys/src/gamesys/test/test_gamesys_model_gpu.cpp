@@ -14,6 +14,7 @@
 
 #include "test_gamesys_private.h"
 #include <dlib/math.h>
+#include <render/render_private.h>
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>

@@ -23,6 +23,7 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -745,84 +746,97 @@ public class ShaderProgramBuilder extends Builder {
         return desc;
     }
 
-    // Running standalone:
-    // java -classpath $DYNAMO_HOME/share/java/bob-light.jar com.dynamo.bob.pipeline.ShaderProgramBuilder <path-in.fp|vp|cp> <path-out.fpc|vpc|cpc> <platform> <content-root>
-    public static void main(String[] args) throws IOException, CompileExceptionError {
-        System.setProperty("java.awt.headless", "true");
-        ShaderProgramBuilder builder = new ShaderProgramBuilder();
+    private static void compileStandalone(Project project, String[] args) throws IOException, CompileExceptionError {
+        // Keep modules, preprocessing roots, options and compiler state local to each program.
+        ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
 
-        if (args.length != 4 && args.length != 5) {
-            System.err.println("Usage: ShaderProgramBuilder <shader> [<shader>] <output> <platform> <content-root>");
-            return;
+        String outputPath, platform, contentRoot;
+
+        if (args.length == 4) {
+            outputPath   = args[1];
+            platform     = args[2];
+            contentRoot  = args[3];
+            modules.add(GetShaderDesc(project, args[0], contentRoot));
+        } else {
+            outputPath   = args[2];
+            platform     = args[3];
+            contentRoot  = args[4];
+            modules.add(GetShaderDesc(project, args[0], contentRoot));
+            modules.add(GetShaderDesc(project, args[1], contentRoot));
         }
 
-        String contentRoot = args[args.length - 1];
-        try (Project project = new Project(new DefaultFileSystem(), contentRoot, "build")) {
-            project.scanJavaClasses();
-            project.mount(new ClassLoaderResourceScanner());
-            builder.setProject(project);
+        Platform outputPlatform = Platform.get(platform);
+        if (outputPlatform == null) {
+            throw new CompileExceptionError("Unable to build shader - unknown platform: " + platform);
+        }
+        IShaderCompiler shaderCompiler = project.getShaderCompiler(outputPlatform);
+        if (shaderCompiler == null) {
+            throw new CompileExceptionError("Unable to build shader - no shader compiler found.");
+        }
 
-            ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
-
-            String outputPath;
-            String platform;
-
-            if (args.length == 4) {
-                outputPath   = args[1];
-                platform     = args[2];
-                modules.add(GetShaderDesc(project, args[0], contentRoot));
+        try (BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(outputPath))) {
+            IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+            compileOptions.platform = platform;
+            // Compute shaders with storage buffers require a compute-capable target.
+            if (modules.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM430);
             } else {
-                outputPath   = args[2];
-                platform     = args[3];
-                modules.add(GetShaderDesc(project, args[0], contentRoot));
-                modules.add(GetShaderDesc(project, args[1], contentRoot));
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
+            }
+            if (Platform.getHostPlatform().isWindows()) {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_HLSL_60);
+            }
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_MSL_22);
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_SPIRV);
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_WGSL);
+
+            if (platform.equals(Platform.X86_64PS4) || platform.equals(Platform.X86_64PS5))
+            {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_PSSL);
             }
 
-            assert platform != null;
-            Platform outputPlatform = Platform.get(platform);
-            IShaderCompiler shaderCompiler = project.getShaderCompiler(outputPlatform);
-            if (shaderCompiler == null) {
-                System.err.printf("Unable to build shader - no shader compiler found.%n");
-                return;
+            try {
+                ShaderCompileResult shaderCompilerResult = shaderCompiler.compile(modules, outputPath, compileOptions);
+                ShaderDescBuildResult shaderDescResult = buildResultsToShaderDescBuildResults(shaderCompilerResult);
+                shaderDescResult.shaderDesc.writeTo(os);
+            } catch (Exception e) {
+                System.err.printf("Error: %s\n", e.getMessage());
+                throw e;
             }
+        }
+    }
 
-            try (BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(outputPath))) {
+    static void compileStandalonePrograms(Project project, String[] args) throws IOException, CompileExceptionError {
+        boolean batch = args.length > 0 && args[0].equals("--batch");
+        boolean validArguments = batch ? args.length > 1 && (args.length - 1) % 5 == 0
+                : args.length == 4 || args.length == 5;
+        if (!validArguments) {
+            throw new IllegalArgumentException("Expected shader input(s), output, platform and content root; " +
+                    "--batch requires one or more groups of vertex, fragment, output, platform and content root.");
+        }
 
-                IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
-                compileOptions.platform = platform;
-                // Compute shaders with storage buffers require a compute-capable target.
-                if (modules.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM430);
-                } else {
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
-                }
-                if (Platform.getHostPlatform().isWindows()) {
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_HLSL_60);
-                }
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_MSL_22);
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_SPIRV);
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_WGSL);
-
-                if (platform.equals(Platform.X86_64PS4) || platform.equals(Platform.X86_64PS5))
-                {
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_PSSL);
-                }
-
-
-                try {
-                    ShaderCompileResult shaderCompilerResult = shaderCompiler.compile(modules, outputPath, compileOptions);
-                    ShaderDescBuildResult shaderDescResult = buildResultsToShaderDescBuildResults(shaderCompilerResult);
-                    shaderDescResult.shaderDesc.writeTo(os);
-
-                } catch (Exception e) {
-                    System.err.printf("Error: %s\n", e.getMessage());
-                    throw e;
-                }
+        project.scanJavaClasses();
+        project.mount(new ClassLoaderResourceScanner());
+        if (batch) {
+            for (int i = 1; i < args.length; i += 5) {
+                compileStandalone(project, Arrays.copyOfRange(args, i, i + 5));
             }
+        } else {
+            compileStandalone(project, args);
+        }
+    }
 
+    // Running standalone:
+    // java -classpath $DYNAMO_HOME/share/java/bob-light.jar com.dynamo.bob.pipeline.ShaderProgramBuilder <path-in.fp|vp|cp> <path-out.fpc|vpc|cpc> <platform> <content-root>
+    // For paired stages: <path-in.vp> <path-in.fp> <path-out.spc> <platform> <content-root>
+    // Prefix --batch to compile multiple five-argument pairs in one JVM.
+    public static void main(String[] args) throws IOException, CompileExceptionError {
+        System.setProperty("java.awt.headless", "true");
+        try (Project project = new Project(new DefaultFileSystem())) {
+            compileStandalonePrograms(project, args);
         }
     }
 }
