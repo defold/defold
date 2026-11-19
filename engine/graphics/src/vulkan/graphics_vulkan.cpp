@@ -2148,8 +2148,8 @@ namespace dmGraphics
         context->m_LastCheckedWindowExtent.width = context->m_BaseContext.m_Width;
         context->m_LastCheckedWindowExtent.height = context->m_BaseContext.m_Height;
 
-        // GLFW3 handles window size changes differently, so we need to cater for that.
-    #ifndef __MACH__
+        // Native desktop windows already report their drawable size in pixels.
+    #if !defined(__MACH__) && !defined(_WIN32)
         if (!context->m_FixedSwapChainExtent.width && (requested.width != context->m_BaseContext.m_Width || requested.height != context->m_BaseContext.m_Height))
         {
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, requested.width, requested.height);
