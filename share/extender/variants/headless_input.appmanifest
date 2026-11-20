@@ -19,7 +19,7 @@ platforms:
         context:
             excludeLibs: ["record","openh264","sound","graphics","graphics_opengles","graphics_vulkan","hid","platform","platform_vulkan"]
             excludeSymbols: ["DefaultSoundDevice","AudioDecoderWav","AudioDecoderVorbis","GraphicsAdapterOpenGL","GraphicsAdapterVulkan", "GraphicsAdapterOpenGLES"]
-            excludeDynamicLibs: ["vulkan","X11-xcb","openal","Xext","X11","Xrandr","Xi","GL","EGL","GLESv1_CM","GLESv2"]
+            excludeDynamicLibs: ["vulkan","X11-xcb","openal","Xext","X11","Xi","GL","EGL","GLESv1_CM","GLESv2"]
             symbols: ["NullSoundDevice", "GraphicsAdapterNull"]
 
     web:
