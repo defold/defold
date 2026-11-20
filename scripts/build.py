@@ -306,6 +306,7 @@ SDK_EXCLUDED_LIBS = {
     'basis_encoder',
     'draco_decoder',
     'dxcompiler',
+    'iblc',
     'jni',
     'launcherutil',
     'meshoptimizer',

@@ -114,7 +114,7 @@ if(NOT TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     "${DEFOLD_HOME}/scripts/cmake/*.cmake"
     "${DEFOLD_HOME}/scripts/cmake/*.in"
     "${DEFOLD_HOME}/scripts/cmake/*.py")
-  foreach(_host_lib IN ITEMS dlib jni texc modelc font shaderc)
+  foreach(_host_lib IN ITEMS dlib jni texc modelc font shaderc iblc)
     foreach(_source_pattern IN ITEMS
         *.c *.cc *.cpp *.cxx *.h *.hh *.hpp *.hxx *.inc *.inl
         *.m *.mm *.s *.S *.java *.py *.cs *.csproj *.js *.cmake CMakeLists.txt)
@@ -131,7 +131,9 @@ if(NOT TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     "${DEFOLD_HOME}/engine/texc/CMakeLists.txt"
     "${DEFOLD_HOME}/engine/modelc/CMakeLists.txt"
     "${DEFOLD_HOME}/engine/font/CMakeLists.txt"
-    "${DEFOLD_HOME}/engine/shaderc/CMakeLists.txt")
+    "${DEFOLD_HOME}/engine/shaderc/CMakeLists.txt"
+    "${DEFOLD_HOME}/engine/iblc/CMakeLists.txt"
+    "${DEFOLD_HOME}/VERSION")
   set(_DEFOLD_HOST_TOOLS_STAMP "${CMAKE_BINARY_DIR}/CMakeFiles/host_tools-$<CONFIG>.stamp")
 
   add_custom_command(
@@ -169,6 +171,7 @@ set(DEFOLD_ENGINE_LIBS
   ddf
   platform
   graphics
+  iblc
   font
   particle
   lua
@@ -199,12 +202,13 @@ set(DEFOLD_HOST_LIBS
   texc
   modelc
   font
-  shaderc)
+  shaderc
+  iblc)
 set(DEFOLD_TARGET_LIBS ${DEFOLD_ENGINE_LIBS})
 # Bob archives ship compiler JNI libraries for these desktop targets, even when
 # the target is cross-built on a different host.
 if(NOT TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(macos|linux)$|^x86_64-win32$")
-  list(REMOVE_ITEM DEFOLD_TARGET_LIBS jni texc modelc shaderc)
+  list(REMOVE_ITEM DEFOLD_TARGET_LIBS jni texc modelc shaderc iblc)
 endif()
 set(DEFOLD_ENGINE_LIB_SET "all" CACHE STRING "Defold engine lib set to configure: all, host or target")
 set(DEFOLD_SELECTED_ENGINE_LIBS "" CACHE STRING "Optional semicolon or comma separated lib override")
