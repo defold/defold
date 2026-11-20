@@ -76,4 +76,6 @@ It is [described here](../../com.dynamo.cr/README.md)
 
 Run `./scripts/build.py install_ext` from the repository root. It unpacks prebuilt dependencies from [packages](../../packages/) and builds source dependencies from [external](../../external/README.md) into `$DYNAMO_HOME/ext`. These include Box2D and Bullet for the runtime, and Protobuf for desktop tools.
 
-[share/ext](../../share/ext/) contains the Linux GLFW 3 packages. The Windows, macOS, mobile and web window backends build as part of [engine/platform](../platform/).
+[share/ext](../../share/ext/) contains custom packaging scripts for dependencies such as glslang and SPIRV-Cross.
+
+Defold builds its desktop, mobile and web window backends in [engine/platform](../platform/). Linux supports X11 and Wayland.
