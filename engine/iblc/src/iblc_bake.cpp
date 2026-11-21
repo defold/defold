@@ -22,35 +22,62 @@
 #if defined(IBLC_HAS_SHADERS)
 #include "environment.vert.spv.h"
 #include "environment.frag.spv.h"
+#include "filter.vert.spv.h"
+#include "filter.frag.spv.h"
+#include "brdf.vert.spv.h"
+#include "brdf.frag.spv.h"
 #endif
 #if defined(IBLC_HAS_METAL_SHADERS)
 #include "environment.vert.msl.h"
 #include "environment.frag.msl.h"
 #include "environment.vert.bindings.h"
 #include "environment.frag.bindings.h"
+#include "filter.vert.msl.h"
+#include "filter.frag.msl.h"
+#include "filter.vert.bindings.h"
+#include "filter.frag.bindings.h"
+#include "brdf.vert.msl.h"
+#include "brdf.frag.msl.h"
+#include "brdf.vert.bindings.h"
+#include "brdf.frag.bindings.h"
 #endif
 
 namespace dmIblc
 {
-    static dmGraphics::HProgram NewEnvironmentProgram(dmGraphics::HContext context, Backend backend)
+    static dmGraphics::HProgram NewBakeProgram(dmGraphics::HContext context, Backend backend, uint32_t kind)
     {
 #if defined(IBLC_HAS_SHADERS)
-        ProgramSource vertex = { iblc_environment_vert_spv, iblc_environment_vert_spv_SIZE, 0, 0 };
-        ProgramSource fragment = { iblc_environment_frag_spv, iblc_environment_frag_spv_SIZE, 0, 0 };
+        ProgramSource vertices[] = {
+            { iblc_environment_vert_spv, iblc_environment_vert_spv_SIZE, 0, 0, 0 },
+            { iblc_filter_vert_spv, iblc_filter_vert_spv_SIZE, 0, 0, 0 },
+            { iblc_brdf_vert_spv, iblc_brdf_vert_spv_SIZE, 0, 0, 0 },
+        };
+        ProgramSource fragments[] = {
+            { iblc_environment_frag_spv, iblc_environment_frag_spv_SIZE, 0, 0, 0 },
+            { iblc_filter_frag_spv, iblc_filter_frag_spv_SIZE, 0, 0, 0 },
+            { iblc_brdf_frag_spv, iblc_brdf_frag_spv_SIZE, 0, 0, 0 },
+        };
 #if defined(IBLC_HAS_METAL_SHADERS)
-        vertex.m_Msl = iblc_environment_vert_msl;
-        vertex.m_MslSize = iblc_environment_vert_msl_SIZE;
-        vertex.m_Mappings = iblc_environment_vert_bindings;
-        fragment.m_Msl = iblc_environment_frag_msl;
-        fragment.m_MslSize = iblc_environment_frag_msl_SIZE;
-        fragment.m_Mappings = iblc_environment_frag_bindings;
+#define SET_MSL(index, name) \
+        vertices[index].m_Msl = iblc_##name##_vert_msl; \
+        vertices[index].m_MslSize = iblc_##name##_vert_msl_SIZE; \
+        vertices[index].m_Mappings = iblc_##name##_vert_bindings; \
+        fragments[index].m_Msl = iblc_##name##_frag_msl; \
+        fragments[index].m_MslSize = iblc_##name##_frag_msl_SIZE; \
+        fragments[index].m_Mappings = iblc_##name##_frag_bindings;
+        SET_MSL(0, environment)
+        SET_MSL(1, filter)
+        SET_MSL(2, brdf)
+#undef SET_MSL
 #endif
         const ProgramAttribute attributes[] = {
             { "position", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2 },
             { "direction", dmGraphics::ShaderDesc::SHADER_TYPE_VEC3 },
         };
         const ProgramTexture textures[] = { { "environment", "environment_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D } };
-        return NewRasterProgram(context, backend, vertex, fragment, attributes, 2, 0, 0, 0, textures, 1);
+        const char* constants[] = { "bake_params" };
+        return NewRasterProgram(context, backend, vertices[kind], fragments[kind], attributes, kind == 2 ? 1 : 2,
+                                constants, kind ? 1 : 0, 2, textures, kind == 2 ? 0 : 1);
 #else
         return 0;
 #endif
@@ -106,10 +133,25 @@ namespace dmIblc
 
     };
 
-    static bool CreateResources(dmGraphics::HContext graphics, Backend backend, const Image& source, uint32_t size, BakeResources& resources)
+    static dmGraphics::HRenderTarget NewBakeTarget(dmGraphics::HContext graphics, uint32_t size)
     {
         using namespace dmGraphics;
-        resources.m_Program = NewEnvironmentProgram(graphics, backend);
+        RenderTargetCreationParams target;
+        target.m_SampleCount = 1;
+        target.m_ColorBufferCreationParams[0].m_Width = size;
+        target.m_ColorBufferCreationParams[0].m_Height = size;
+        target.m_ColorBufferParams[0].m_Width = size;
+        target.m_ColorBufferParams[0].m_Height = size;
+        target.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA32F;
+        target.m_ColorBufferLoadOps[0] = ATTACHMENT_OP_DONT_CARE;
+        target.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+        return NewRenderTarget(graphics, BUFFER_TYPE_COLOR0_BIT, target);
+    }
+
+    static bool CreateResources(dmGraphics::HContext graphics, Backend backend, const Image& source, uint32_t size, BakeResources& resources, uint32_t kind = 0)
+    {
+        using namespace dmGraphics;
+        resources.m_Program = NewBakeProgram(graphics, backend, kind);
         if (!resources.m_Program)
         {
             return false;
@@ -138,16 +180,7 @@ namespace dmIblc
         upload.m_VWrap = TEXTURE_WRAP_CLAMP_TO_EDGE;
         SetTexture(graphics, resources.m_Source, upload);
 
-        RenderTargetCreationParams target;
-        target.m_SampleCount = 1;
-        target.m_ColorBufferCreationParams[0].m_Width = size;
-        target.m_ColorBufferCreationParams[0].m_Height = size;
-        target.m_ColorBufferParams[0].m_Width = size;
-        target.m_ColorBufferParams[0].m_Height = size;
-        target.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA32F;
-        target.m_ColorBufferLoadOps[0] = ATTACHMENT_OP_DONT_CARE;
-        target.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
-        resources.m_Target = NewRenderTarget(graphics, BUFFER_TYPE_COLOR0_BIT, target);
+        resources.m_Target = NewBakeTarget(graphics, size);
         if (!resources.m_Target)
         {
             return false;
@@ -223,12 +256,14 @@ namespace dmIblc
         baked->m_SourceWidth = source.m_Width;
         baked->m_SourceHeight = source.m_Height;
         baked->m_Backend = backend;
+        baked->m_Settings = settings;
         for (uint32_t face = 0; face < CUBE_FACE_COUNT; ++face)
         {
             BakeImage& output = baked->m_Images[face];
             output.m_Type = OUTPUT_ENVIRONMENT;
             output.m_Face = (CubeFace)face;
             output.m_MipLevel = 0;
+            output.m_Roughness = 0;
             output.m_Image.m_Width = size;
             output.m_Image.m_Height = size;
             output.m_Image.m_DataSize = size * size * 16;
@@ -294,6 +329,226 @@ namespace dmIblc
         dmGraphics::DisableProgram(graphics);
         dmGraphics::SetRenderTarget(graphics, 0, dmGraphics::RenderTargetBindingParams());
         dmGraphics::Flip(graphics);
+        if (result != RESULT_OK)
+        {
+            DeleteBakeResult(baked);
+            return result;
+        }
+
+        *out_result = baked;
+        return RESULT_OK;
+    }
+
+    static bool AllocateOutput(BakeImage& output, OutputType type, CubeFace face, uint32_t mip, uint32_t size, float roughness)
+    {
+        output.m_Type = type;
+        output.m_Face = face;
+        output.m_MipLevel = mip;
+        output.m_Roughness = roughness;
+        output.m_Image.m_Width = output.m_Image.m_Height = size;
+        output.m_Image.m_DataSize = size * size * 16;
+        output.m_Image.m_Data = (float*)malloc(output.m_Image.m_DataSize);
+        return output.m_Image.m_Data != 0;
+    }
+
+    static Result RenderFiltered(BakeResources& resources, BakeImage* outputs, uint32_t face_count, uint32_t samples)
+    {
+        using namespace dmGraphics;
+        dmGraphics::HContext graphics = resources.m_Context;
+        uint32_t size = outputs[0].m_Image.m_Width;
+        DeleteRenderTarget(graphics, resources.m_Target);
+        resources.m_Target = NewBakeTarget(graphics, size);
+        if (!resources.m_Target)
+        {
+            return RESULT_GRAPHICS_ERROR;
+        }
+
+        bool lut = outputs[0].m_Type == OUTPUT_BRDF_LUT;
+        BeginFrame(graphics);
+        SetRenderTarget(graphics, resources.m_Target, RenderTargetBindingParams());
+        SetViewport(graphics, 0, 0, size, size);
+        DisableState(graphics, STATE_BLEND);
+        DisableState(graphics, STATE_DEPTH_TEST);
+        DisableState(graphics, STATE_CULL_FACE);
+        DisableState(graphics, STATE_SCISSOR_TEST);
+        DisableState(graphics, STATE_STENCIL_TEST);
+        SetColorMask(graphics, true, true, true, true);
+        EnableProgram(graphics, resources.m_Program);
+        dmVMath::Vector4 filter(outputs[0].m_Roughness, (float)samples, outputs[0].m_Type == OUTPUT_SPECULAR ? 1.0f : 0.0f, 0);
+        SetConstantV4(graphics, &filter, 1, FindUniformLocation(resources.m_Program, "bake_params"));
+        EnableVertexBuffer(graphics, resources.m_Vertices, 0);
+        EnableVertexDeclaration(graphics, resources.m_Declaration, 0, 0, resources.m_Program);
+        if (!lut)
+        {
+            EnableTexture(graphics, 0, 0, resources.m_Source);
+            SetSampler(graphics, FindUniformLocation(resources.m_Program, "environment"), 0);
+        }
+
+        Result result = RESULT_OK;
+        for (uint32_t face = 0; face < face_count; ++face)
+        {
+            Draw(graphics, PRIMITIVE_TRIANGLES, face * 3, 3, 1);
+            Image& image = outputs[face].m_Image;
+            ReadPixelsResult read = ReadPixels(graphics, 0, 0, size, size, TEXTURE_FORMAT_RGBA32F, image.m_Data, image.m_DataSize);
+            if (read != READ_PIXELS_OK)
+            {
+                dmLogError("Failed to read filtered IBL output '%s': %s", GetOutputTypeLiteral(outputs[face].m_Type), GetReadPixelsResultLiteral(read));
+                result = RESULT_GRAPHICS_ERROR;
+                break;
+            }
+
+            if (!IsValidImage(image))
+            {
+                dmLogError("Failed to bake IBL output '%s'; GPU output contains invalid values.", GetOutputTypeLiteral(outputs[face].m_Type));
+                result = RESULT_GRAPHICS_ERROR;
+                break;
+            }
+        }
+
+        if (!lut)
+        {
+            DisableTexture(graphics, 0, resources.m_Source);
+        }
+
+        DisableVertexDeclaration(graphics, resources.m_Declaration);
+        DisableVertexBuffer(graphics, resources.m_Vertices);
+        DisableProgram(graphics);
+        SetRenderTarget(graphics, 0, RenderTargetBindingParams());
+        Flip(graphics);
+        return result;
+    }
+
+    Result BakeIBL(HContext context, const Image& source, const BakeSettings& settings, BakeResult** out_result)
+    {
+        if (!out_result)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        *out_result = 0;
+        Result result = ValidateContext(context);
+        if (result != RESULT_OK)
+        {
+            return result;
+        }
+
+        dmGraphics::HContext graphics = GetGraphicsContext(context);
+        uint32_t max_size = dmGraphics::GetMaxTextureSize(graphics);
+        if (settings.m_CubeSize < 2 || (settings.m_CubeSize & (settings.m_CubeSize - 1)) ||
+            !settings.m_IrradianceSize || settings.m_IrradianceSize > max_size ||
+            !settings.m_BrdfSize || settings.m_BrdfSize > max_size ||
+            uint64_t(settings.m_IrradianceSize) * settings.m_IrradianceSize * 16 >= 0x80000000u ||
+            uint64_t(settings.m_BrdfSize) * settings.m_BrdfSize * 16 >= 0x80000000u ||
+            !settings.m_SampleCount || settings.m_SampleCount > 4096)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        BakeResult* baked = 0;
+        result = BakeEnvironment(context, source, settings, &baked);
+        if (result != RESULT_OK)
+        {
+            return result;
+        }
+
+        uint32_t mip_count = 1;
+        for (uint32_t size = settings.m_CubeSize; size > 1; size >>= 1)
+        {
+            ++mip_count;
+        }
+
+        uint32_t count = 6 + 6 + 6 * mip_count + 1;
+        BakeImage* images = new BakeImage[count];
+        for (uint32_t face = 0; face < 6; ++face)
+        {
+            images[face] = baked->m_Images[face];
+        }
+
+        delete[] baked->m_Images;
+        baked->m_Images = images;
+        baked->m_ImageCount = count;
+        for (uint32_t i = 6; i < count; ++i)
+        {
+            OutputType type;
+            CubeFace face;
+            uint32_t mip, size;
+            float roughness = 0;
+            if (i < 12)
+            {
+                type = OUTPUT_IRRADIANCE;
+                face = (CubeFace)(i - 6);
+                mip = 0;
+                size = settings.m_IrradianceSize;
+            }
+            else if (i == count - 1)
+            {
+                type = OUTPUT_BRDF_LUT;
+                face = CUBE_FACE_COUNT;
+                mip = 0;
+                size = settings.m_BrdfSize;
+            }
+            else
+            {
+                type = OUTPUT_SPECULAR;
+                face = (CubeFace)((i - 12) % 6);
+                mip = (i - 12) / 6;
+                size = settings.m_CubeSize >> mip;
+                roughness = (float)mip / (mip_count - 1);
+            }
+
+            if (!AllocateOutput(images[i], type, face, mip, size, roughness))
+            {
+                DeleteBakeResult(baked);
+                return RESULT_OUT_OF_MEMORY;
+            }
+        }
+
+        // The zero-roughness specular level is exactly the environment conversion.
+        for (uint32_t face = 0; face < 6; ++face)
+        {
+            memcpy(images[12 + face].m_Image.m_Data, images[face].m_Image.m_Data, images[face].m_Image.m_DataSize);
+        }
+
+        BakeResources resources(graphics);
+        if (!CreateResources(graphics, GetBackend(context), source, settings.m_IrradianceSize, resources, 1))
+        {
+            DeleteBakeResult(baked);
+            return RESULT_GRAPHICS_ERROR;
+        }
+
+        result = RenderFiltered(resources, images + 6, 6, settings.m_SampleCount);
+        for (uint32_t mip = 1; result == RESULT_OK && mip < mip_count; ++mip)
+        {
+            result = RenderFiltered(resources, images + 12 + mip * 6, 6, settings.m_SampleCount);
+        }
+
+        if (result == RESULT_OK)
+        {
+            dmGraphics::HProgram program = NewBakeProgram(graphics, GetBackend(context), 2);
+            if (!program)
+            {
+                result = RESULT_GRAPHICS_ERROR;
+            }
+            else
+            {
+                dmGraphics::DeleteProgram(graphics, resources.m_Program);
+                resources.m_Program = program;
+                dmGraphics::DeleteVertexDeclaration(resources.m_Declaration);
+                dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(graphics);
+                dmGraphics::AddVertexStream(streams, "position", 2, dmGraphics::TYPE_FLOAT, false);
+                resources.m_Declaration = dmGraphics::NewVertexDeclaration(graphics, streams, sizeof(Vertex));
+                dmGraphics::DeleteVertexStreamDeclaration(streams);
+                if (!resources.m_Declaration)
+                {
+                    result = RESULT_GRAPHICS_ERROR;
+                }
+                else
+                {
+                    result = RenderFiltered(resources, images + count - 1, 1, settings.m_SampleCount);
+                }
+            }
+        }
+
         if (result != RESULT_OK)
         {
             DeleteBakeResult(baked);

@@ -103,6 +103,8 @@ if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS OR "GraphicsAdapterVulka
     endforeach()
   endfunction()
   iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" environment)
+  iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" filter)
+  iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" brdf)
 endif()
 
 # Compile the core separately so the JVM does not load sanitizer-instrumented code.

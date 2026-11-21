@@ -5,10 +5,10 @@ separate from the graphics API and the runtime engine. The native core uses
 `dmGraphics`; a JNI facade and a standalone verification tool share that core.
 
 The native library loads an equirectangular Radiance HDR panorama, converts it to
-six environment faces using raster shaders on Metal or Vulkan, and returns
-CPU-owned RGBA32F images. The tool exports those faces as HDR files with a
-versioned manifest. This milestone produces environment mip zero; diffuse
-irradiance, GGX roughness mipmaps and the BRDF LUT are subsequent work.
+environment, diffuse irradiance, GGX specular mipmaps and a BRDF integration LUT
+using raster shaders on Metal or Vulkan. Results are CPU-owned RGBA32F images,
+exportable as HDR files with a versioned manifest. A native sphere preview uses
+a local copy of the engine PBR shader helpers with an IBL lighting contribution.
 
 ## Targets and installation
 
@@ -41,13 +41,17 @@ cmake --build tmp/iblc-build --target run_test_iblc_host
 cmake --build tmp/iblc-build --target run_test_iblc_read_pixels
 cmake --build tmp/iblc-build --target run_test_iblc_bake
 cmake --build tmp/iblc-build --target run_test_iblc_cli
+cmake --build tmp/iblc-build --target run_test_iblc_preview
+cmake --build tmp/iblc-build --target run_test_iblc_pbr
 ```
 
 The build compiles the GLSL shaders to SPIR-V with the SDK's `glslang` and, for
 Metal, to MSL with `shaderc_standalone`. The shader compiler is built from source
 when its host target is available, otherwise the installed SDK executable is
-used. Both shader binaries are embedded into `iblc`; no compiler or shader files
-are needed when running the tool.
+used. Bake shaders are embedded into `iblc`, and preview shaders into the
+executable; no compiler or shader files are needed at runtime. A build step
+extracts Metal argument-buffer indices from the generated MSL so bindings follow
+the compiler output, including per-stage differences.
 
 The smoke test runs the native tool and calls the native version function through
 the packaged JAR. It tests both an explicit library path and normal JVM library
@@ -133,7 +137,11 @@ The bake runs synchronously on the context's creating thread. Release the input
 with `FreeImage` and the context with `DeleteContext`. The `BakeResult` owns its
 CPU pixel buffers and remains valid after both are released. Call
 `WriteEnvironment` to export it, then `DeleteBakeResult` to release it. The result
-array already carries output types, faces and mip levels for later bake stages.
+array carries output types, faces, mip levels and perceptual roughness.
+For the full pipeline, use `BakeIBL` and `WriteBakeResult`. BRDF LUT images use
+`CUBE_FACE_COUNT` as a non-cubemap face sentinel. The full result contains the six
+environment faces, six irradiance faces, specular faces grouped by increasing mip
+level, and the BRDF LUT. Each group of six follows the face order above.
 
 The native bake tests use constant and analytic directional panoramas to check
 HDR range, face orientation, seam and pole sampling, repeated bakes, result
@@ -147,24 +155,68 @@ IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_bak
 IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_cli
 ```
 
-## Sphere preview
-
-Add `--preview` to bake and show the environment reflected on a procedural sphere:
+## Full IBL bake
 
 ```sh
-iblc_standalone --preview --input environment.hdr --backend metal --size 256
+iblc_standalone --ibl --input environment.hdr --output new-directory --backend metal \
+  --size 256 --irradiance-size 32 --brdf-size 128 --samples 1024
 ```
 
-The first preview increment displays environment mip zero on a mirror sphere.
-It checks projection, face orientation, readback and cubemap upload. Roughness,
-diffuse irradiance and the full PBR response follow in the next increment.
-`--output` optionally exports the bake during the same invocation.
+`--ibl` adds diffuse irradiance, the complete specular roughness mip chain down to
+1x1, and the environment-independent BRDF LUT. Full IBL requires a power-of-two
+cube size of at least 2. The other sizes are positive integers; `--samples`
+accepts 1 through 4096. The command above shows the defaults. Dimensions must also
+fit device and native-buffer limits. The earlier environment-only conversion
+remains available by omitting `--ibl` and `--preview`.
 
-The camera and material are fixed, with no UI or mouse input. Close the window to
-exit. `--exposure` sets display exposure in stops (default 0, range -20 to 20),
-followed by Reinhard tone mapping and sRGB encoding. These affect the preview
-only; baked radiance is unchanged. The native PBR color helpers are copied under
-`src/standalone/shaders`, with their source revision recorded.
+The full export uses manifest version 2. It adds `irradiance_<face>_m0.hdr`,
+`specular_<face>_m<mip>.hdr`, and `brdf_lut_m0.hdr`, with explicit dimensions and
+roughness per specular image. The LUT stores A in red, B in green and zero in
+blue. RGBE is a verification/export format with shared-exponent quantization;
+future texture tooling can consume the native float buffers to retain precision.
+
+The conventions are:
+
+- Diffuse stores irradiance divided by pi (`E_over_pi`). Apply diffuse color once.
+- Specular uses GGX, with `alpha = perceptualRoughness²` and
+  `roughness = mip / (mipCount - 1)`. Mip zero copies the environment exactly.
+- The BRDF LUT uses NdotV horizontally and perceptual roughness vertically,
+  increasing from the top row. It uses height-correlated Smith GGX visibility and
+  the engine material's minimum roughness of 0.04. Specular response is `f0*A + f90*B`.
+
+Convolution uses deterministic Hammersley samples. Diffuse uses cosine-weighted
+hemisphere sampling; specular uses GGX half-vector sampling with V=N and NdotL
+weighting. The LUT integrates the same visibility function as the engine BRDF.
+The POC samples the source panorama at its original resolution. Small, intense
+lights can require higher sample counts; source-LOD filtering and further bake
+quality/performance tuning remain follow-up work.
+
+## Sphere preview
+
+```sh
+iblc_standalone --preview --input environment.hdr --backend metal \
+  --metallic 1 --roughness 0.25 --exposure 0
+```
+
+`--preview` performs a full bake, uploads the CPU results into GPU textures and
+draws one procedural sphere. `--output` optionally exports the same results.
+`--metallic` and `--roughness` accept values in [0,1], with the defaults shown above;
+the PBR material clamps effective roughness to at least 0.04. Base color is fixed
+at linear RGB (0.8,0.8,0.8). `--reflection` selects the original environment-only
+mirror diagnostic, which does not use material metallic/roughness settings.
+
+The camera is fixed, with no UI or mouse input. Close the window to exit.
+`--exposure` sets display exposure in stops (range -20 to 20), followed by Reinhard
+tone mapping and sRGB encoding. Baked radiance remains unchanged. The preview uses
+only the environment for lighting; indirect diffuse and specular remain separate
+through the engine's PBR material derivation and lighting composition. Diffuse
+energy sharing uses a roughness-aware Schlick approximation. The local PBR helper
+copies are under `src/standalone/shaders`, with their source revision recorded.
+
+The preview binds a specular cubemap, irradiance cubemap and BRDF LUT. Explicit
+spatial and mip interpolation with nearest samplers preserves RGBA32F radiance
+without depending on hardware float32 filtering. Cross-face taps follow the same
+orientation convention as the baker.
 
 For repeatable GPU verification, `--frames N` exits after N rendered frames.
 `--capture image.png` saves an 800x600 offscreen rendering of the same sphere and
@@ -172,12 +224,15 @@ defaults to one frame unless `--frames` is supplied. Existing capture files are
 rejected. The preview requires a desktop session even in capture mode.
 
 ```sh
-cmake --build tmp/iblc-build --target run_test_iblc_preview
-IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_preview
+cmake --build tmp/iblc-build --target run_test_iblc_preview run_test_iblc_pbr
+IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_preview run_test_iblc_pbr
 ```
 
-The test independently traces rays against a unit sphere and checks reflected
-colors from a directional HDR panorama, including row order and display encoding.
+The reflection test independently traces rays against a sphere. The full tests
+check analytic E/pi irradiance, constant radiance at every mip, the LUT against
+uniform-hemisphere BRDF quadrature, complete exports and PBR texture bindings.
+A localized HDR light must produce a broader, dimmer specular highlight as
+roughness increases.
 
 ## Floating-point readback
 

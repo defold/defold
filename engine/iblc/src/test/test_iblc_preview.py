@@ -73,7 +73,7 @@ def test_preview(tool, root):
         theta, phi = (y + .5) * math.pi / 128, ((x + .5) / 256 - .5) * 2 * math.pi
         return 1.2 + math.sin(theta) * math.cos(phi), 1.2 + math.cos(theta), 1.2 + math.sin(theta) * math.sin(phi)
     write_hdr(hdr, 256, 128, radiance)
-    arguments = ['--preview', '--input', hdr, '--backend', backend, '--size', 64]
+    arguments = ['--preview', '--reflection', '--input', hdr, '--backend', backend, '--size', 64]
     run(tool, [*arguments, '--frames', 2, '--capture', capture])
     width, height, pixels = read_png(capture)
     assert (width, height) == (800, 600)

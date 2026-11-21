@@ -48,9 +48,13 @@ namespace dmIblc
         fragment.m_Mappings = iblc_preview_frag_bindings;
 #endif
         const ProgramAttribute attributes[] = { { "position", dmGraphics::ShaderDesc::SHADER_TYPE_VEC3 } };
-        const char* constants[] = { "display" };
-        const ProgramTexture textures[] = { { "environment", "environment_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE_CUBE } };
-        return NewRasterProgram(graphics, backend, vertex, fragment, attributes, 1, constants, 1, 3, textures, 1);
+        const char* constants[] = { "display", "material_params" };
+        const ProgramTexture textures[] = {
+            { "environment", "environment_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE_CUBE },
+            { "irradiance", "irradiance_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE_CUBE },
+            { "brdf_lut", "brdf_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D },
+        };
+        return NewRasterProgram(graphics, backend, vertex, fragment, attributes, 1, constants, 2, 3, textures, 3);
 #else
         return 0;
 #endif
@@ -61,13 +65,16 @@ namespace dmIblc
         dmGraphics::HContext           m_Graphics;
         dmGraphics::HProgram           m_Program;
         dmGraphics::HTexture           m_Environment;
+        dmGraphics::HTexture           m_Irradiance;
+        dmGraphics::HTexture           m_Brdf;
+        uint32_t                       m_MipCount;
         dmGraphics::HVertexBuffer      m_Vertices;
         dmGraphics::HIndexBuffer       m_Indices;
         dmGraphics::HVertexDeclaration m_Declaration;
         dmGraphics::HRenderTarget      m_Capture;
         uint32_t                       m_IndexCount;
         PreviewResources(dmGraphics::HContext graphics)
-        : m_Graphics(graphics), m_Program(0), m_Environment(0), m_Vertices(0), m_Indices(0), m_Declaration(0), m_Capture(0), m_IndexCount(0)
+        : m_Graphics(graphics), m_Program(0), m_Environment(0), m_Irradiance(0), m_Brdf(0), m_MipCount(1), m_Vertices(0), m_Indices(0), m_Declaration(0), m_Capture(0), m_IndexCount(0)
         {
         }
 
@@ -91,6 +98,16 @@ namespace dmIblc
             if (m_Vertices)
             {
                 dmGraphics::DeleteVertexBuffer(m_Vertices);
+            }
+
+            if (m_Irradiance && m_Irradiance != m_Environment)
+            {
+                dmGraphics::DeleteTexture(m_Graphics, m_Irradiance);
+            }
+
+            if (m_Brdf)
+            {
+                dmGraphics::DeleteTexture(m_Graphics, m_Brdf);
             }
 
             if (m_Environment)
@@ -151,32 +168,72 @@ namespace dmIblc
         return resources.m_Vertices && resources.m_Indices && resources.m_Declaration;
     }
 
-    static dmGraphics::HTexture UploadEnvironment(dmGraphics::HContext graphics, const BakeResult& baked)
+    static const Image* FindImage(const BakeResult& baked, OutputType type, uint32_t mip, CubeFace face)
+    {
+        for (uint32_t i = 0; i < baked.m_ImageCount; ++i)
+        {
+            const BakeImage& output = baked.m_Images[i];
+            if (output.m_Type == type && output.m_MipLevel == mip && output.m_Face == face)
+            {
+                return &output.m_Image;
+            }
+        }
+
+        return 0;
+    }
+
+    static dmGraphics::HTexture UploadCube(dmGraphics::HContext graphics, const BakeResult& baked, OutputType type, uint32_t* mip_count)
     {
         using namespace dmGraphics;
-        const Image& first = baked.m_Images[0].m_Image;
-        dmArray<float> pixels;
-        pixels.SetCapacity(first.m_DataSize / sizeof(float) * 6);
-        pixels.SetSize(pixels.Capacity());
-        for (uint32_t face = 0; face < 6; ++face)
+        const Image* first = FindImage(baked, type, 0, CUBE_FACE_POSITIVE_X);
+        if (!first)
         {
-            memcpy(pixels.Begin() + face * first.m_DataSize / sizeof(float), baked.m_Images[face].m_Image.m_Data, first.m_DataSize);
+            return 0;
+        }
+
+        *mip_count = 1;
+        while (FindImage(baked, type, *mip_count, CUBE_FACE_POSITIVE_X))
+        {
+            ++*mip_count;
         }
 
         TextureCreationParams creation;
         creation.m_Type = TEXTURE_TYPE_CUBE_MAP;
-        creation.m_Width = creation.m_Height = first.m_Width;
-        creation.m_MipMapCount = 1;
+        creation.m_Width = creation.m_Height = first->m_Width;
+        creation.m_MipMapCount = *mip_count;
         HTexture texture = NewTexture(graphics, creation);
-        if (texture)
+        if (!texture)
         {
+            return 0;
+        }
+
+        dmArray<float> pixels;
+        pixels.SetCapacity(first->m_DataSize / sizeof(float) * 6);
+        for (uint32_t mip = 0; mip < *mip_count; ++mip)
+        {
+            const Image* image = FindImage(baked, type, mip, CUBE_FACE_POSITIVE_X);
+            pixels.SetSize(image->m_DataSize / sizeof(float) * 6);
+            for (uint32_t face = 0; face < 6; ++face)
+            {
+                const Image* source = FindImage(baked, type, mip, (CubeFace)face);
+                if (!source || source->m_DataSize != image->m_DataSize)
+                {
+                    DeleteTexture(graphics, texture);
+                    return 0;
+                }
+
+                memcpy(pixels.Begin() + face * image->m_DataSize / sizeof(float), source->m_Data, image->m_DataSize);
+            }
+
             TextureParams upload;
-            upload.m_Width = upload.m_Height = first.m_Width;
+            upload.m_Width = upload.m_Height = image->m_Width;
+            upload.m_MipMap = mip;
             upload.m_Format = TEXTURE_FORMAT_RGBA32F;
             upload.m_LayerCount = 6;
-            upload.m_DataSize = first.m_DataSize;
+            upload.m_DataSize = image->m_DataSize;
             upload.m_Data = pixels.Begin();
-            upload.m_MinFilter = upload.m_MagFilter = TEXTURE_FILTER_NEAREST;
+            upload.m_MinFilter = *mip_count > 1 ? TEXTURE_FILTER_NEAREST_MIPMAP_NEAREST : TEXTURE_FILTER_NEAREST;
+            upload.m_MagFilter = TEXTURE_FILTER_NEAREST;
             upload.m_UWrap = upload.m_VWrap = upload.m_WWrap = TEXTURE_WRAP_CLAMP_TO_EDGE;
             SetTexture(graphics, texture, upload);
         }
@@ -184,7 +241,44 @@ namespace dmIblc
         return texture;
     }
 
-    static void DrawSphere(PreviewResources& resources, uint32_t width, uint32_t height, float y_sign, float exposure)
+    static dmGraphics::HTexture UploadBrdf(dmGraphics::HContext graphics, const BakeResult& baked, bool reflection)
+    {
+        using namespace dmGraphics;
+        float dummy[] = { 1, 0, 0, 1 };
+        Image fallback;
+        fallback.m_Width = fallback.m_Height = 1;
+        fallback.m_DataSize = sizeof(dummy);
+        fallback.m_Data = dummy;
+        const Image* image = reflection ? &fallback : FindImage(baked, OUTPUT_BRDF_LUT, 0, CUBE_FACE_COUNT);
+        if (!image)
+        {
+            return 0;
+        }
+
+        TextureCreationParams creation;
+        creation.m_Width = image->m_Width;
+        creation.m_Height = image->m_Height;
+        creation.m_MipMapCount = 1;
+        HTexture texture = NewTexture(graphics, creation);
+        if (!texture)
+        {
+            return 0;
+        }
+
+        TextureParams upload;
+        upload.m_Width = image->m_Width;
+        upload.m_Height = image->m_Height;
+        upload.m_Data = image->m_Data;
+        upload.m_DataSize = image->m_DataSize;
+        upload.m_LayerCount = 1;
+        upload.m_Format = TEXTURE_FORMAT_RGBA32F;
+        upload.m_MinFilter = upload.m_MagFilter = TEXTURE_FILTER_NEAREST;
+        upload.m_UWrap = upload.m_VWrap = TEXTURE_WRAP_CLAMP_TO_EDGE;
+        SetTexture(graphics, texture, upload);
+        return texture;
+    }
+
+    static void DrawSphere(PreviewResources& resources, uint32_t width, uint32_t height, float y_sign, const PreviewSettings& settings)
     {
         using namespace dmGraphics;
         dmGraphics::HContext graphics = resources.m_Graphics;
@@ -199,8 +293,14 @@ namespace dmIblc
         DisableState(graphics, STATE_SCISSOR_TEST);
         Clear(graphics, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, 40, 40, 40, 255, 1.0f, 0);
         EnableProgram(graphics, resources.m_Program);
-        dmVMath::Vector4 display((float)width / height, y_sign, exposure, 0);
+        dmVMath::Vector4 display((float)width / height, y_sign, settings.m_Exposure, 0);
         SetConstantV4(graphics, &display, 1, FindUniformLocation(resources.m_Program, "display"));
+        dmVMath::Vector4 material(settings.m_Metallic, settings.m_Roughness, (float)resources.m_MipCount - 1, settings.m_Reflection ? 1.0f : 0.0f);
+        SetConstantV4(graphics, &material, 1, FindUniformLocation(resources.m_Program, "material_params"));
+        EnableTexture(graphics, 1, 0, resources.m_Irradiance);
+        SetSampler(graphics, FindUniformLocation(resources.m_Program, "irradiance"), 1);
+        EnableTexture(graphics, 2, 0, resources.m_Brdf);
+        SetSampler(graphics, FindUniformLocation(resources.m_Program, "brdf_lut"), 2);
         EnableTexture(graphics, 0, 0, resources.m_Environment);
         SetSampler(graphics, FindUniformLocation(resources.m_Program, "environment"), 0);
         EnableVertexBuffer(graphics, resources.m_Vertices, 0);
@@ -209,6 +309,8 @@ namespace dmIblc
         DisableVertexDeclaration(graphics, resources.m_Declaration);
         DisableVertexBuffer(graphics, resources.m_Vertices);
         DisableTexture(graphics, 0, resources.m_Environment);
+        DisableTexture(graphics, 1, resources.m_Irradiance);
+        DisableTexture(graphics, 2, resources.m_Brdf);
         DisableProgram(graphics);
     }
 
@@ -221,7 +323,7 @@ namespace dmIblc
             return valid;
         }
 
-        if (baked.m_ImageCount != 6)
+        if (baked.m_ImageCount < 6)
         {
             return RESULT_INVALID_ARGUMENT;
         }
@@ -229,8 +331,11 @@ namespace dmIblc
         dmGraphics::HContext graphics = GetGraphicsContext(context);
         PreviewResources resources(graphics);
         resources.m_Program = NewPreviewProgram(graphics, GetBackend(context));
-        resources.m_Environment = UploadEnvironment(graphics, baked);
-        if (!resources.m_Program || !resources.m_Environment || !CreateSphere(resources))
+        resources.m_Environment = UploadCube(graphics, baked, settings.m_Reflection ? OUTPUT_ENVIRONMENT : OUTPUT_SPECULAR, &resources.m_MipCount);
+        uint32_t diffuse_mips;
+        resources.m_Irradiance = settings.m_Reflection ? resources.m_Environment : UploadCube(graphics, baked, OUTPUT_IRRADIANCE, &diffuse_mips);
+        resources.m_Brdf = UploadBrdf(graphics, baked, settings.m_Reflection);
+        if (!resources.m_Program || !resources.m_Environment || !resources.m_Irradiance || !resources.m_Brdf || !CreateSphere(resources))
         {
             return RESULT_GRAPHICS_ERROR;
         }
@@ -256,7 +361,7 @@ namespace dmIblc
         }
 
         HWindow window = GetPlatformWindow(context);
-        dmPlatform::SetWindowTitle(window, "Defold IBL - environment reflection");
+        dmPlatform::SetWindowTitle(window, settings.m_Reflection ? "Defold IBL - environment reflection" : "Defold IBL - PBR sphere");
         dmPlatform::ShowWindow(window);
         SetSwapInterval(graphics, 1);
         uint32_t frame = 0;
@@ -279,7 +384,7 @@ namespace dmIblc
             if (settings.m_Capture && frame == 0)
             {
                 SetRenderTarget(graphics, resources.m_Capture, RenderTargetBindingParams());
-                DrawSphere(resources, capture_width, capture_height, -1, settings.m_Exposure);
+                DrawSphere(resources, capture_width, capture_height, -1, settings);
                 Image image;
                 image.m_Width = capture_width;
                 image.m_Height = capture_height;
@@ -302,7 +407,7 @@ namespace dmIblc
             }
 
             SetRenderTarget(graphics, 0, RenderTargetBindingParams());
-            DrawSphere(resources, width, height, 1, settings.m_Exposure);
+            DrawSphere(resources, width, height, 1, settings);
             Flip(graphics);
             ++frame;
             if (result != RESULT_OK)

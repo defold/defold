@@ -26,11 +26,17 @@ static void PrintUsage(FILE* stream)
             "Usage: iblc_standalone [--help | --version | --probe [backend]]\n"
             "       iblc_standalone --input panorama.hdr --output new-directory [--size 256] [--backend auto]\n"
             "       iblc_standalone --preview --input panorama.hdr [--output new-directory] [--exposure 0]\n"
+            "       --preview uses full PBR IBL; --reflection selects the unfiltered mirror diagnostic.\n"
+            "       --ibl exports a full bake without opening the preview.\n"
+            "       PBR: --metallic 1 --roughness 0.25 (both in [0,1]).\n"
+            "       Bake: --irradiance-size 32 --brdf-size 128 --samples 1024 (1..4096).\n"
+            "       Full IBL requires a power-of-two --size >= 2.\n"
             "       Preview testing: --frames N --capture image.png (capture defaults to one frame).\n"
             "Backends: auto, opengl, opengles, vulkan, metal, directx, webgpu.\n"
             "Baking currently requires Metal or Vulkan and a desktop graphics session.\n"
             "Input: linear 2:1 equirectangular Radiance HDR, north pole first.\n"
-            "Output: six environment HDR faces at mip zero and manifest.json.\n"
+            "Output: environment HDR faces and manifest.json; full IBL also includes\n"
+            "        irradiance faces, all specular roughness mips and a BRDF LUT.\n"
             "The output directory must not exist; its parent must exist.\n"
             "--probe creates and destroys a hidden graphics context.\n");
 }
@@ -97,6 +103,7 @@ int main(int argc, char** argv)
     BakeSettings settings;
     PreviewSettings preview_settings;
     bool preview = false;
+    bool full = false;
     if (probe)
     {
         if (argc == 3 && !ParseBackend(argv[2], &params.m_Backend))
@@ -108,13 +115,26 @@ int main(int argc, char** argv)
     {
         bool have_size = false;
         bool have_backend = false;
-        bool have_exposure = false, have_frames = false;
+        bool have_exposure = false, have_frames = false, have_metallic = false, have_roughness = false;
+        bool have_irradiance = false, have_brdf = false, have_samples = false;
         for (int i = 1; i < argc;)
         {
             const char* option = argv[i++];
             if (!strcmp(option, "--preview") && !preview)
             {
                 preview = true;
+                continue;
+            }
+
+            if (!strcmp(option, "--ibl") && !full)
+            {
+                full = true;
+                continue;
+            }
+
+            if (!strcmp(option, "--reflection") && !preview_settings.m_Reflection)
+            {
+                preview_settings.m_Reflection = true;
                 continue;
             }
 
@@ -145,19 +165,65 @@ int main(int argc, char** argv)
             {
                 preview_settings.m_Capture = value;
             }
-            else if (!strcmp(option, "--exposure") && !have_exposure)
+            else if ((!strcmp(option, "--exposure") && !have_exposure) ||
+                     (!strcmp(option, "--metallic") && !have_metallic) ||
+                     (!strcmp(option, "--roughness") && !have_roughness))
             {
-                have_exposure = true;
+                bool exposure = !strcmp(option, "--exposure");
+                float low = exposure ? -20.0f : 0.0f, high = exposure ? 20.0f : 1.0f;
                 char* end;
                 errno = 0;
-                float exposure = strtof(value, &end);
-                if (*end || errno == ERANGE || !(exposure >= -20.0f && exposure <= 20.0f))
+                float number = strtof(value, &end);
+                if (end == value || *end || errno == ERANGE || !(number >= low && number <= high))
                 {
-                    fprintf(stderr, "Invalid exposure '%s'; expected a finite value in [-20,20] stops.\n", value);
+                    fprintf(stderr, "Invalid %s '%s'; expected a finite value in [%g,%g].\n", option, value, low, high);
                     return 1;
                 }
 
-                preview_settings.m_Exposure = exposure;
+                if (exposure)
+                {
+                    have_exposure = true;
+                    preview_settings.m_Exposure = number;
+                }
+                else if (!strcmp(option, "--metallic"))
+                {
+                    have_metallic = true;
+                    preview_settings.m_Metallic = number;
+                }
+                else
+                {
+                    have_roughness = true;
+                    preview_settings.m_Roughness = number;
+                }
+            }
+            else if ((!strcmp(option, "--irradiance-size") && !have_irradiance) ||
+                     (!strcmp(option, "--brdf-size") && !have_brdf) ||
+                     (!strcmp(option, "--samples") && !have_samples))
+            {
+                char* end;
+                errno = 0;
+                unsigned long number = strtoul(value, &end, 10);
+                if (value[0] < '0' || value[0] > '9' || *end || errno == ERANGE || !number || number > 4096)
+                {
+                    fprintf(stderr, "Invalid %s '%s'; expected an integer in [1,4096].\n", option, value);
+                    return 1;
+                }
+
+                if (!strcmp(option, "--irradiance-size"))
+                {
+                    have_irradiance = true;
+                    settings.m_IrradianceSize = number;
+                }
+                else if (!strcmp(option, "--brdf-size"))
+                {
+                    have_brdf = true;
+                    settings.m_BrdfSize = number;
+                }
+                else
+                {
+                    have_samples = true;
+                    settings.m_SampleCount = number;
+                }
             }
             else if (!strcmp(option, "--frames") && !have_frames)
             {
@@ -200,9 +266,22 @@ int main(int argc, char** argv)
             return 1;
         }
 
-        if (!preview && (have_exposure || have_frames || preview_settings.m_Capture))
+        if (!preview && (have_exposure || have_frames || have_metallic || have_roughness || preview_settings.m_Reflection || preview_settings.m_Capture))
         {
             fprintf(stderr, "Preview options require --preview.\n");
+            return 1;
+        }
+
+        full = full || (preview && !preview_settings.m_Reflection);
+        if (!full && (have_irradiance || have_brdf || have_samples))
+        {
+            fprintf(stderr, "IBL bake options require --ibl or a PBR --preview.\n");
+            return 1;
+        }
+
+        if (full && (settings.m_CubeSize < 2 || (settings.m_CubeSize & (settings.m_CubeSize - 1))))
+        {
+            fprintf(stderr, "Invalid IBL cube size %u; expected a power of two >= 2.\n", settings.m_CubeSize);
             return 1;
         }
 
@@ -257,16 +336,16 @@ int main(int argc, char** argv)
     }
     else
     {
-        result = BakeEnvironment(context, source, settings, &baked);
+        result = full ? BakeIBL(context, source, settings, &baked) : BakeEnvironment(context, source, settings, &baked);
     }
 
     FreeImage(&source);
     if (result == RESULT_OK && output)
     {
-        result = WriteEnvironment(*baked, output);
+        result = full ? WriteBakeResult(*baked, output) : WriteEnvironment(*baked, output);
         if (result == RESULT_OK)
         {
-            printf("Wrote six %u x %u environment faces and manifest.json to '%s' using '%s'.\n", settings.m_CubeSize, settings.m_CubeSize, output, GetBackendLiteral(baked->m_Backend));
+            printf("Wrote %u images and manifest.json to '%s' using '%s'.\n", baked->m_ImageCount, output, GetBackendLiteral(baked->m_Backend));
         }
     }
 

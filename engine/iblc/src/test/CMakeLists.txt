@@ -69,4 +69,12 @@ if(TARGET_PLATFORM MATCHES "macos$" OR WITH_VULKAN)
     COMMAND ${_iblc_preview_test} DEPENDS iblc_standalone RUN_GROUP graphics)
   defold_register_sequential_test_command(iblc_preview
     COMMAND ${_iblc_preview_test} DEPENDS iblc_standalone)
+  set(_iblc_pbr_test "${_iblc_python}" "${CMAKE_CURRENT_LIST_DIR}/test_iblc_pbr.py" "$<TARGET_FILE:iblc_standalone>")
+  # Verifies complete IBL exports, PBR texture bindings and roughness response through the executable.
+  add_custom_target(run_test_iblc_pbr
+    COMMAND ${_iblc_pbr_test} DEPENDS iblc_standalone VERBATIM)
+  defold_add_to_run_tests(run_test_iblc_pbr
+    COMMAND ${_iblc_pbr_test} DEPENDS iblc_standalone RUN_GROUP graphics)
+  defold_register_sequential_test_command(iblc_pbr
+    COMMAND ${_iblc_pbr_test} DEPENDS iblc_standalone)
 endif()

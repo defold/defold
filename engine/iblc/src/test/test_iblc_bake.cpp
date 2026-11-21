@@ -130,6 +130,25 @@ struct IblcBakeTest : jc_test_base_class
         }
     }
 
+    void SetDirectional()
+    {
+        const double pi = 3.14159265358979323846;
+        for (uint32_t y = 0; y < m_Source.m_Height; ++y)
+        {
+            double theta = (y + 0.5) * pi / m_Source.m_Height;
+            for (uint32_t x = 0; x < m_Source.m_Width; ++x)
+            {
+                double phi = ((x + 0.5) / m_Source.m_Width - 0.5) * 2.0 * pi;
+                float* pixel = m_Source.m_Data + (y * m_Source.m_Width + x) * 4;
+                pixel[0] = 4.0 + sin(theta) * cos(phi);
+                pixel[1] = 2.0 + cos(theta);
+                pixel[2] = 1.0 + sin(theta) * sin(phi);
+                pixel[3] = 1;
+            }
+        }
+
+    }
+
     void SetConstant()
     {
         for (uint32_t i = 0; i < m_Source.m_Width * m_Source.m_Height; ++i)
@@ -174,21 +193,7 @@ TEST_F(IblcBakeTest, ConstantAndLifetime)
 // Check every face's handedness, row order, longitude seam and pole sampling against analytic radiance.
 TEST_F(IblcBakeTest, DirectionalPanorama)
 {
-    const double pi = 3.14159265358979323846;
-    for (uint32_t y = 0; y < m_Source.m_Height; ++y)
-    {
-        double theta = (y + 0.5) * pi / m_Source.m_Height;
-        for (uint32_t x = 0; x < m_Source.m_Width; ++x)
-        {
-            double phi = ((x + 0.5) / m_Source.m_Width - 0.5) * 2.0 * pi;
-            float* pixel = m_Source.m_Data + (y * m_Source.m_Width + x) * 4;
-            pixel[0] = 4.0 + sin(theta) * cos(phi);
-            pixel[1] = 2.0 + cos(theta);
-            pixel[2] = 1.0 + sin(theta) * sin(phi);
-            pixel[3] = 1;
-        }
-    }
-
+    SetDirectional();
     // Reusing the context must not retain targets or bindings from the preceding bake.
     const uint32_t sizes[] = { 9, 1, 16 };
     for (uint32_t bake = 0; bake < 3; ++bake)
@@ -260,6 +265,152 @@ TEST_F(IblcBakeTest, RejectInvalidBake)
     ASSERT_EQ((BakeResult*)0, request.m_Output);
     ASSERT_EQ((BakeResult*)0, m_Result);
     ASSERT_EQ(RESULT_OK, BakeEnvironment(m_Context, m_Source, settings, &m_Result));
+}
+
+// All radiance products preserve constant HDR, and the complete result outlives the host.
+TEST_F(IblcBakeTest, FullConstantAndLifetime)
+{
+    SetConstant();
+    BakeSettings settings;
+    settings.m_CubeSize = 8;
+    settings.m_IrradianceSize = 5;
+    settings.m_BrdfSize = 16;
+    settings.m_SampleCount = 512;
+    ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    ASSERT_EQ(RESULT_OK, DeleteContext(m_Context));
+    m_Context = 0;
+    ASSERT_EQ(37u, m_Result->m_ImageCount);
+    for (uint32_t i = 0; i < m_Result->m_ImageCount; ++i)
+    {
+        const BakeImage& output = m_Result->m_Images[i];
+        const Image& image = output.m_Image;
+        for (uint32_t pixel = 0; pixel < image.m_Width * image.m_Height; ++pixel)
+        {
+            const float* value = image.m_Data + pixel * 4;
+            if (output.m_Type != OUTPUT_BRDF_LUT)
+            {
+                EXPECT_NEAR(100000.25f, value[0], 0.2f);
+                EXPECT_NEAR(2.5f, value[1], 0.0001f);
+                EXPECT_NEAR(0.125f, value[2], 0.00001f);
+            }
+            else
+            {
+                EXPECT_TRUE(value[0] >= 0 && value[1] >= 0 && value[0] + value[1] < 1.2f);
+                EXPECT_EQ(0.0f, value[2]);
+            }
+
+            EXPECT_EQ(1.0f, value[3]);
+        }
+    }
+}
+
+// Independent uniform-hemisphere quadrature of the BRDF, without GGX importance sampling.
+static void ReferenceBrdf(double nv, double roughness, double* a, double* b)
+{
+    const double pi = 3.14159265358979323846;
+    double vx = sqrt(1.0 - nv * nv), alpha = roughness * roughness, a2 = alpha * alpha;
+    *a = *b = 0;
+    for (uint32_t y = 0; y < 128; ++y)
+    {
+        double nl = (y + 0.5) / 128, radius = sqrt(1 - nl * nl);
+        for (uint32_t x = 0; x < 256; ++x)
+        {
+            double phi = (x + 0.5) * 2 * pi / 256;
+            double hx = vx + radius * cos(phi), hy = radius * sin(phi), hz = nv + nl;
+            double length = sqrt(hx * hx + hy * hy + hz * hz);
+            hx /= length;
+            hz /= length;
+            double vh = vx * hx + nv * hz;
+            double denominator = hz * hz * (a2 - 1) + 1;
+            double distribution = a2 / (pi * denominator * denominator);
+            double visibility = 0.5 / (nl * sqrt(nv * nv * (1 - a2) + a2) + nv * sqrt(nl * nl * (1 - a2) + a2));
+            double fc = pow(1 - vh, 5.0);
+            double weight = distribution * visibility * nl * 2 * pi / (128 * 256);
+            *a += (1 - fc) * weight;
+            *b += fc * weight;
+        }
+    }
+}
+
+// Check E/pi normalization and orientation analytically, and the LUT against an independent integral.
+TEST_F(IblcBakeTest, FullDirectionalAndBrdf)
+{
+    SetDirectional();
+    BakeSettings settings;
+    settings.m_CubeSize = 16;
+    settings.m_IrradianceSize = 5;
+    settings.m_BrdfSize = 32;
+    settings.m_SampleCount = 2048;
+    ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    ASSERT_EQ(43u, m_Result->m_ImageCount);
+    for (uint32_t face = 0; face < 6; ++face)
+    {
+        const Image& original = m_Result->m_Images[face].m_Image;
+        const Image& specular_zero = m_Result->m_Images[12 + face].m_Image;
+        EXPECT_EQ(0, memcmp(original.m_Data, specular_zero.m_Data, original.m_DataSize));
+        const Image& image = m_Result->m_Images[6 + face].m_Image;
+        for (uint32_t y = 0; y < 5; ++y)
+        {
+            for (uint32_t x = 0; x < 5; ++x)
+            {
+                float u = 2.0f * (x + 0.5f) / 5 - 1, v = 2.0f * (y + 0.5f) / 5 - 1;
+                const float directions[6][3] = { { 1, -v, -u }, { -1, -v, u }, { u, 1, v }, { u, -1, -v }, { u, -v, 1 }, { -u, -v, -1 } };
+                const float* d = directions[face];
+                float length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                const float offsets[] = { 4, 2, 1 };
+                for (uint32_t c = 0; c < 3; ++c)
+                {
+                    EXPECT_NEAR(offsets[c] + (2.0f / 3.0f) * d[c] / length, image.m_Data[(y * 5 + x) * 4 + c], 0.015f);
+                }
+            }
+        }
+
+        // At roughness one, the V=N GGX prefilter is a cosine-weighted hemisphere.
+        const BakeImage& rough = m_Result->m_Images[12 + 4 * 6 + face];
+        EXPECT_EQ(1u, rough.m_Image.m_Width);
+        EXPECT_EQ(1.0f, rough.m_Roughness);
+        for (uint32_t c = 0; c < 3; ++c)
+        {
+            EXPECT_NEAR(image.m_Data[(2 * 5 + 2) * 4 + c], rough.m_Image.m_Data[c], 0.015f);
+        }
+    }
+
+    const Image& lut = m_Result->m_Images[m_Result->m_ImageCount - 1].m_Image;
+    const uint32_t columns[] = { 8, 16, 24, 30 }, rows[] = { 12, 20, 31 };
+    for (uint32_t y = 0; y < 3; ++y)
+    {
+        for (uint32_t x = 0; x < 4; ++x)
+        {
+            double a, b;
+            ReferenceBrdf((columns[x] + 0.5) / 32, (rows[y] + 0.5) / 32, &a, &b);
+            const float* value = lut.m_Data + (rows[y] * 32 + columns[x]) * 4;
+            EXPECT_NEAR(a, value[0], 0.015);
+            EXPECT_NEAR(b, value[1], 0.003);
+        }
+    }
+}
+
+// Invalid full-bake settings must return no partial result and leave the context reusable.
+TEST_F(IblcBakeTest, RejectInvalidFullBake)
+{
+    SetConstant();
+    BakeSettings settings;
+    settings.m_CubeSize = 9;
+    EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    settings.m_CubeSize = 4;
+    settings.m_SampleCount = 0;
+    EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    settings.m_SampleCount = 4097;
+    EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    settings.m_SampleCount = 32;
+    settings.m_IrradianceSize = 0;
+    EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    settings.m_IrradianceSize = 2;
+    settings.m_BrdfSize = 0;
+    EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    EXPECT_EQ((BakeResult*)0, m_Result);
+    settings.m_BrdfSize = 4;
+    ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &m_Result));
 }
 
 int main(int argc, char** argv)

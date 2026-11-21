@@ -42,7 +42,7 @@ namespace dmIblc
     {
     }
 
-    BakeSettings::BakeSettings() : m_CubeSize(256)
+    BakeSettings::BakeSettings() : m_CubeSize(256), m_IrradianceSize(32), m_BrdfSize(128), m_SampleCount(1024)
     {
     }
 
@@ -167,6 +167,12 @@ namespace dmIblc
             return RESULT_INVALID_ARGUMENT;
         }
 
+        dmSys::StatInfo info;
+        if (dmSys::Stat(path, &info) == dmSys::RESULT_OK)
+        {
+            return RESULT_IO_ERROR;
+        }
+
         uint32_t count = image.m_Width * image.m_Height * 4;
         uint8_t* pixels = (uint8_t*)malloc(count);
         if (!pixels)
@@ -192,33 +198,169 @@ namespace dmIblc
         return ok ? RESULT_OK : RESULT_IO_ERROR;
     }
 
-    Result WriteEnvironment(const BakeResult& result, const char* directory)
+    const char* GetOutputTypeLiteral(OutputType type)
     {
-        if (!directory || !directory[0] || strlen(directory) > 4000 || !result.m_Images || result.m_ImageCount != CUBE_FACE_COUNT)
+        switch (type)
         {
-            return RESULT_INVALID_ARGUMENT;
+            case OUTPUT_ENVIRONMENT:
+            {
+                return "environment";
+            }
+            case OUTPUT_IRRADIANCE:
+            {
+                return "irradiance";
+            }
+            case OUTPUT_SPECULAR:
+            {
+                return "specular";
+            }
+            case OUTPUT_BRDF_LUT:
+            {
+                return "brdf_lut";
+            }
+            default:
+            {
+                return "unknown";
+            }
+        }
+    }
+
+    static void OutputFilename(const BakeImage& output, char* filename, uint32_t capacity)
+    {
+        if (output.m_Type == OUTPUT_BRDF_LUT)
+        {
+            dmSnPrintf(filename, capacity, "brdf_lut_m0.hdr");
+        }
+        else
+        {
+            dmSnPrintf(filename, capacity, "%s_%s_m%u.hdr", GetOutputTypeLiteral(output.m_Type), GetCubeFaceLiteral(output.m_Face), output.m_MipLevel);
+        }
+    }
+
+    static bool ValidateOutputs(const BakeResult& result, bool full)
+    {
+        if (!result.m_Images || result.m_ImageCount < 6)
+        {
+            return false;
         }
 
-        const uint32_t size = result.m_Images[0].m_Image.m_Width;
-        for (uint32_t i = 0; i < CUBE_FACE_COUNT; ++i)
+        uint32_t cube_size = result.m_Images[0].m_Image.m_Width;
+        uint32_t mip_count = 1;
+        for (uint32_t size = cube_size; size > 1; size >>= 1)
+        {
+            ++mip_count;
+        }
+
+        if (result.m_ImageCount != (full ? 13 + 6 * mip_count : 6))
+        {
+            return false;
+        }
+
+        if (full && (cube_size < 2 || (cube_size & (cube_size - 1)) || result.m_Settings.m_CubeSize != cube_size))
+        {
+            return false;
+        }
+
+        for (uint32_t i = 0; i < result.m_ImageCount; ++i)
         {
             const BakeImage& output = result.m_Images[i];
-            if (output.m_Type != OUTPUT_ENVIRONMENT || output.m_Face != (CubeFace)i || output.m_MipLevel != 0 ||
+            OutputType type = i < 6 ? OUTPUT_ENVIRONMENT : i < 12 ? OUTPUT_IRRADIANCE : i + 1 == result.m_ImageCount ? OUTPUT_BRDF_LUT : OUTPUT_SPECULAR;
+            uint32_t mip = type == OUTPUT_SPECULAR ? (i - 12) / 6 : 0;
+            CubeFace face = type == OUTPUT_BRDF_LUT ? CUBE_FACE_COUNT : (CubeFace)(i % 6);
+            uint32_t size = type == OUTPUT_IRRADIANCE ? result.m_Settings.m_IrradianceSize : type == OUTPUT_BRDF_LUT ? result.m_Settings.m_BrdfSize : cube_size >> mip;
+            if (output.m_Type != type || output.m_Face != face || output.m_MipLevel != mip ||
                 output.m_Image.m_Width != size || output.m_Image.m_Height != size || !IsValidImage(output.m_Image))
             {
-                return RESULT_INVALID_ARGUMENT;
+                return false;
             }
 
-            // RGBE's largest exponent is 127. Avoid the writer wrapping an
-            // exponent of 128 to zero and silently exporting black radiance.
+            if (type == OUTPUT_SPECULAR && output.m_Roughness != (float)mip / (mip_count - 1))
+            {
+                return false;
+            }
+
+            // RGBE's largest exponent is 127. Reject overflow rather than exporting black.
             for (uint32_t pixel = 0; pixel < size * size; ++pixel)
             {
                 const float* rgb = output.m_Image.m_Data + pixel * 4;
                 if (rgb[0] > 1.6947656946257677e38f || rgb[1] > 1.6947656946257677e38f || rgb[2] > 1.6947656946257677e38f)
                 {
-                    return RESULT_INVALID_ARGUMENT;
+                    return false;
                 }
             }
+        }
+
+        return true;
+    }
+
+    static bool WriteManifest(const BakeResult& result, const char* path, bool full)
+    {
+        FILE* manifest = fopen(path, "wb");
+        if (!manifest)
+        {
+            return false;
+        }
+
+        fprintf(manifest,
+                "{\n  \"version\": %u,\n  \"generator\": \"iblc %s\",\n  \"backend\": \"%s\",\n"
+                "  \"source\": {\"projection\": \"equirectangular\", \"width\": %u, \"height\": %u},\n"
+                "  \"settings\": {\"cube_size\": %u",
+                full ? 2 : 1, GetVersion(), GetBackendLiteral(result.m_Backend), result.m_SourceWidth, result.m_SourceHeight, result.m_Images[0].m_Image.m_Width);
+        if (full)
+        {
+            fprintf(manifest, ", \"irradiance_size\": %u, \"brdf_size\": %u, \"sample_count\": %u",
+                    result.m_Settings.m_IrradianceSize, result.m_Settings.m_BrdfSize, result.m_Settings.m_SampleCount);
+        }
+
+        fprintf(manifest,
+                "},\n  \"color_space\": \"linear\",\n  \"color_primaries\": \"unchanged_from_input\",\n"
+                "  \"row_order\": \"top_to_bottom\",\n  \"file_format\": \"radiance_rgbe\",\n"
+                "  \"channels\": \"RGB\",\n  \"native_format\": \"RGBA32F\",\n"
+                "  \"direction_formula\": \"normalize(forward + (2*u-1)*right + (2*v-1)*down)\",\n");
+        if (full)
+        {
+            fprintf(manifest,
+                    "  \"irradiance_normalization\": \"E_over_pi\",\n"
+                    "  \"specular_distribution\": \"GGX\",\n  \"alpha_roughness\": \"perceptual_roughness_squared\",\n"
+                    "  \"specular_lod\": \"perceptual_roughness * (mip_count - 1)\",\n"
+                    "  \"brdf\": {\"u\": \"NdotV\", \"v\": \"perceptual_roughness\", \"minimum_roughness\": 0.04, "
+                    "\"visibility\": \"height_correlated_Smith_GGX\", \"channels\": \"R=A, G=B, B=0\", \"response\": \"f0*A + f90*B\", \"encoding\": \"linear_coefficients\"},\n");
+        }
+
+        fprintf(manifest, "  \"images\": [\n");
+        for (uint32_t i = 0; i < result.m_ImageCount; ++i)
+        {
+            const BakeImage& output = result.m_Images[i];
+            char filename[80];
+            OutputFilename(output, filename, sizeof(filename));
+            fprintf(manifest, "    {\"type\": \"%s\", \"mip\": %u, \"width\": %u, \"height\": %u, \"file\": \"%s\"",
+                    GetOutputTypeLiteral(output.m_Type), output.m_MipLevel, output.m_Image.m_Width, output.m_Image.m_Height, filename);
+            if (output.m_Type != OUTPUT_BRDF_LUT)
+            {
+                const CubeFaceInfo& face = CUBE_FACES[output.m_Face];
+                fprintf(manifest, ", \"face\": \"%s\", \"face_index\": %u, \"forward\": [%.0f,%.0f,%.0f], \"right\": [%.0f,%.0f,%.0f], \"down\": [%.0f,%.0f,%.0f]",
+                        face.m_Name, (uint32_t)output.m_Face, face.m_Forward[0], face.m_Forward[1], face.m_Forward[2],
+                        face.m_Right[0], face.m_Right[1], face.m_Right[2], face.m_Down[0], face.m_Down[1], face.m_Down[2]);
+            }
+
+            if (output.m_Type == OUTPUT_SPECULAR)
+            {
+                fprintf(manifest, ", \"roughness\": %.9g", output.m_Roughness);
+            }
+
+            fprintf(manifest, "}%s\n", i + 1 == result.m_ImageCount ? "" : ",");
+        }
+
+        fprintf(manifest, "  ]\n}\n");
+        bool ok = !ferror(manifest);
+        return fclose(manifest) == 0 && ok;
+    }
+
+    static Result WriteOutputs(const BakeResult& result, const char* directory, bool full)
+    {
+        if (!directory || !directory[0] || strlen(directory) > 4000 || !ValidateOutputs(result, full))
+        {
+            return RESULT_INVALID_ARGUMENT;
         }
 
         if (dmSys::Mkdir(directory, 0755) != dmSys::RESULT_OK)
@@ -227,12 +369,13 @@ namespace dmIblc
             return RESULT_IO_ERROR;
         }
 
-        char path[4096];
+        char path[4096], filename[80];
         bool ok = true;
         uint32_t created = 0;
-        for (uint32_t i = 0; i < CUBE_FACE_COUNT && ok; ++i)
+        for (uint32_t i = 0; i < result.m_ImageCount && ok; ++i)
         {
-            dmSnPrintf(path, sizeof(path), "%s/environment_%s_m0.hdr", directory, CUBE_FACES[i].m_Name);
+            OutputFilename(result.m_Images[i], filename, sizeof(filename));
+            dmSnPrintf(path, sizeof(path), "%s/%s", directory, filename);
             ++created;
             ok = WriteHDRFile(path, result.m_Images[i].m_Image);
         }
@@ -240,46 +383,17 @@ namespace dmIblc
         dmSnPrintf(path, sizeof(path), "%s/manifest.json", directory);
         if (ok)
         {
-            FILE* manifest = fopen(path, "wb");
-            if (manifest)
-            {
-                fprintf(manifest,
-                        "{\n  \"version\": 1,\n  \"generator\": \"iblc %s\",\n  \"backend\": \"%s\",\n"
-                        "  \"source\": {\"projection\": \"equirectangular\", \"width\": %u, \"height\": %u},\n"
-                        "  \"settings\": {\"cube_size\": %u},\n"
-                        "  \"color_space\": \"linear\",\n  \"color_primaries\": \"unchanged_from_input\",\n"
-                        "  \"row_order\": \"top_to_bottom\",\n  \"file_format\": \"radiance_rgbe\",\n"
-                        "  \"channels\": \"RGB\",\n  \"native_format\": \"RGBA32F\",\n"
-                        "  \"direction_formula\": \"normalize(forward + (2*u-1)*right + (2*v-1)*down)\",\n"
-                        "  \"images\": [\n",
-                        GetVersion(), GetBackendLiteral(result.m_Backend), result.m_SourceWidth, result.m_SourceHeight, size);
-                for (uint32_t i = 0; i < CUBE_FACE_COUNT; ++i)
-                {
-                    const CubeFaceInfo& face = CUBE_FACES[i];
-                    fprintf(manifest,
-                            "    {\"type\": \"environment\", \"face\": \"%s\", \"face_index\": %u, \"mip\": 0, \"width\": %u, \"height\": %u, "
-                            "\"file\": \"environment_%s_m0.hdr\", \"forward\": [%.0f,%.0f,%.0f], \"right\": [%.0f,%.0f,%.0f], \"down\": [%.0f,%.0f,%.0f]}%s\n",
-                            face.m_Name, i, size, size, face.m_Name, face.m_Forward[0], face.m_Forward[1], face.m_Forward[2],
-                            face.m_Right[0], face.m_Right[1], face.m_Right[2], face.m_Down[0], face.m_Down[1], face.m_Down[2], i == CUBE_FACE_COUNT - 1 ? "" : ",");
-                }
-
-                fprintf(manifest, "  ]\n}\n");
-                ok = !ferror(manifest);
-                ok = fclose(manifest) == 0 && ok;
-            }
-            else
-            {
-                ok = false;
-            }
+            ok = WriteManifest(result, path, full);
         }
 
         if (!ok)
         {
-            dmLogError("Failed to write environment data to '%s'.", directory);
+            dmLogError("Failed to write IBL data to '%s'.", directory);
             dmSys::Unlink(path);
             for (uint32_t i = 0; i < created; ++i)
             {
-                dmSnPrintf(path, sizeof(path), "%s/environment_%s_m0.hdr", directory, CUBE_FACES[i].m_Name);
+                OutputFilename(result.m_Images[i], filename, sizeof(filename));
+                dmSnPrintf(path, sizeof(path), "%s/%s", directory, filename);
                 dmSys::Unlink(path);
             }
 
@@ -288,6 +402,16 @@ namespace dmIblc
         }
 
         return RESULT_OK;
+    }
+
+    Result WriteEnvironment(const BakeResult& result, const char* directory)
+    {
+        return WriteOutputs(result, directory, false);
+    }
+
+    Result WriteBakeResult(const BakeResult& result, const char* directory)
+    {
+        return WriteOutputs(result, directory, true);
     }
 
 }
