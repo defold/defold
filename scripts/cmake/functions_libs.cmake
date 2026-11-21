@@ -46,12 +46,15 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   graphics_dx12
   graphics_null
   graphics_null_noasan
+  graphics_metal_noasan
   graphics_opengles
   graphics_proto
   graphics_proto_noasan
   graphics_transcoder_basisu
   graphics_transcoder_null
+  graphics_transcoder_null_noasan
   graphics_vulkan
+  graphics_vulkan_noasan
   graphics_webgpu
   graphics_webgpu_wagyu
   gui
@@ -81,9 +84,11 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   physics_3d_box3d
   physics_null
   platform
+  platform_noasan
   platform_null
   platform_service
   platform_vulkan
+  platform_vulkan_noasan
   profile
   profile_noasan
   profile_null

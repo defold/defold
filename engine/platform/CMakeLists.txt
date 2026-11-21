@@ -218,9 +218,23 @@ if (PLATFORM_USE_COCOA OR PLATFORM_USE_GLFW3 OR TARGET_PLATFORM_OS STREQUAL "and
 endif()
 
 
+# Desktop tools loaded by a JVM cannot link sanitizer-instrumented dependencies.
+set(PLATFORM_TOOL_TARGETS)
+if(PLATFORM_USE_GLFW3)
+    foreach(_tool_platform IN ITEMS platform platform_vulkan)
+        get_target_property(_tool_sources ${_tool_platform} SOURCES)
+        defold_add_library(${_tool_platform}_noasan STATIC ${_tool_sources})
+        target_include_directories(${_tool_platform}_noasan PUBLIC "${PLAT_SRC_DIR}" "${PLATFORM_GENERATED_INCLUDE_DIR}")
+        target_compile_definitions(${_tool_platform}_noasan PRIVATE DLIB_LOG_DOMAIN="PLATFORM")
+        target_compile_definitions(${_tool_platform}_noasan PUBLIC DM_INPUT_USE_GLFW3)
+        defold_target_link_libraries(${_tool_platform}_noasan "${TARGET_PLATFORM}" SCOPE PUBLIC dlib_noasan)
+        list(APPEND PLATFORM_TOOL_TARGETS ${_tool_platform}_noasan)
+    endforeach()
+endif()
+
 # ********************* Install *********************
 
-install(TARGETS platform platform_null platform_service
+install(TARGETS platform platform_null platform_service ${PLATFORM_TOOL_TARGETS}
         ARCHIVE DESTINATION lib/${TARGET_PLATFORM}
         LIBRARY DESTINATION lib/${TARGET_PLATFORM}
         RUNTIME DESTINATION bin/${TARGET_PLATFORM})

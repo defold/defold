@@ -37,6 +37,7 @@ cmake -S . -B tmp/iblc-build -G Ninja \
   -DBUILD_TESTS=ON
 cmake --build tmp/iblc-build --target iblc iblc_shared iblc_jar iblc_standalone
 cmake --build tmp/iblc-build --target run_test_iblc
+cmake --build tmp/iblc-build --target run_test_iblc_jni
 cmake --build tmp/iblc-build --target run_test_iblc_host
 cmake --build tmp/iblc-build --target run_test_iblc_read_pixels
 cmake --build tmp/iblc-build --target run_test_iblc_bake
@@ -312,8 +313,78 @@ Java callers can set `-Diblc.library=<absolute-shared-library-path>` or add the
 library directory to `-Djava.library.path=<directory>`, then call
 `IblcJni.GetVersion()`. Loading errors propagate to the caller.
 
-The JNI facade currently exposes only the version query. The native graphics host
-is linked into `iblc` and the standalone tool. Java sessions will need main-thread
-dispatch on macOS and sanitizer-free builds of the graphics/platform dependencies
-before the host is linked into `iblc_shared`. The existing JNI target remains
-compiled without sanitizers.
+`IblcJni.Bake` runs the complete native bake and returns Java-owned direct pixel
+buffers with output type, face, mip, dimensions and roughness. For example:
+
+```java
+byte[] hdr = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("environment.hdr"));
+IblcJni.BakeSettings settings = new IblcJni.BakeSettings(256, 32, 128, 1024);
+IblcJni.BakeResult result = IblcJni.Bake(hdr, settings, IblcJni.Backend.AUTO);
+for (IblcJni.BakeImage image : result.images()) {
+    java.nio.FloatBuffer rgba = image.pixels();
+    // Use image.type, face, mipLevel, width, height and roughness to assemble textures.
+}
+```
+
+The result also records the actual backend, source dimensions and bake settings.
+The output order, orientation, E/pi normalization and BRDF conventions match the
+native API and manifest v2. `CubeFace.NONE` identifies the BRDF LUT. `pixels()`
+returns a read-only direct FloatBuffer; `bytes()` returns a read-only direct
+ByteBuffer in native byte order. Each call returns a fresh view with independent
+position/limit. Rows are top-to-bottom linear RGBA32F, with alpha one. There is no
+RGBE encoding, display conversion or precision loss in this transfer.
+
+Every call creates, bakes with and destroys its native graphics context. The
+input is copied before decoding; callers must not mutate it during the call.
+Output pixels are copied into buffers allocated by Java. Native results are
+freed before return, including when Java allocation throws. Java buffers and
+their views remain valid across subsequent bakes and are reclaimed by the JVM;
+there is no native result handle or explicit close operation.
+
+The call is synchronous. In a GUI application, invoke it from a worker and keep
+the application's main event loop available. On macOS, native graphics work is
+dispatched synchronously to that main thread; it executes directly if already
+there. The main thread must not wait for a worker that is waiting for this
+dispatch. The standard Java launcher needs no `-XstartOnFirstThread` option.
+Embedded JVM launchers must provide a working native main run loop. A bake
+currently occupies the main thread for its GPU work; progress/cancellation and
+moving rendering off that thread remain future work.
+
+The macOS wrapper preserves the host application's delegate, menu, activation
+policy and registered user defaults around GLFW initialization/termination.
+It does not take ownership of the JavaFX event loop. Concurrent or reentrant
+bakes are rejected with `RESULT_CONTEXT_IN_USE` (-2), rather than queued. The
+guard also covers image decoding and result transfer. Exclusive ownership of
+this library's graphics/platform globals is still required.
+
+`AUTO` selects Metal on macOS and Vulkan on other desktops. Explicit selections
+never fall back. The shared library includes only the enabled Metal/Vulkan
+baking adapters. Other backend selections return `RESULT_ADAPTER_UNSUPPORTED`;
+an unbuilt supported adapter returns `RESULT_ADAPTER_UNAVAILABLE`. Vulkan must
+be enabled with `-DWITH_VULKAN=ON`. A desktop graphics session is still required.
+
+Invalid Java settings throw `IllegalArgumentException`; null arguments throw
+`NullPointerException`. Native failures throw `IblcJni.BakeException`, with the
+native result code in `result` and the operation/result literal in its message.
+JVM allocation failures propagate as `OutOfMemoryError`. No partial result is
+returned, and the next call can retry after a failure.
+
+`iblc_shared` compiles the same baker and embedded shaders as the static library,
+and links sanitizer-free graphics/platform/dlib/ddf/image dependencies. This
+also applies when native executable tests are built with sanitizers.
+
+`run_test_iblc_jni` uses `-Xcheck:jni` and exercises full output metadata and float
+data, retained buffers, repeated context lifetimes, invalid input/settings,
+unsupported backends, worker/concurrent calls, and recovery from Java direct
+memory exhaustion. On macOS it also checks the native main-thread path using
+`-XstartOnFirstThread`. Select Vulkan with `IBLC_TEST_BACKEND=vulkan`.
+
+An optional JavaFX hosting test opens a small window, bakes from a worker and the
+UI thread, then verifies subsequent UI dispatch and shutdown. Set
+`-DIBLC_TEST_JAVAFX_MODULE_PATH=<module-path>` when configuring CMake, pointing at
+the matching JavaFX base/graphics modules and platform natives, then run
+`run_test_iblc_javafx`. JavaFX is not a library dependency. This optional test
+omits `-Xcheck:jni` because JavaFX's own native window/shutdown code emits warnings;
+the ordinary JNI suite retains strict checking.
+
+Bob/editor packaging and resource integration remain separate deliveries.

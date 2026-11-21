@@ -1,14 +1,19 @@
 set(IBLC_TEST_CLASSES_DIR "${CMAKE_CURRENT_BINARY_DIR}/classes")
 set(IBLC_TEST_CLASS "${IBLC_TEST_CLASSES_DIR}/IblcSmokeTest.class")
+set(IBLC_BAKE_TEST_CLASS "${IBLC_TEST_CLASSES_DIR}/IblcBakeTest.class")
+set(IBLC_FX_TEST_CLASS "${IBLC_TEST_CLASSES_DIR}/IblcJavaFxTest.class")
 add_custom_command(
-  OUTPUT "${IBLC_TEST_CLASS}"
+  OUTPUT "${IBLC_TEST_CLASS}" "${IBLC_BAKE_TEST_CLASS}" "${IBLC_FX_TEST_CLASS}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${IBLC_TEST_CLASSES_DIR}"
   COMMAND "${DEFOLD_JAVAC_EXECUTABLE}" -g --release 8 -Xlint:-options
           -cp "${IBLC_JAR}" -d "${IBLC_TEST_CLASSES_DIR}"
           "${CMAKE_CURRENT_LIST_DIR}/IblcSmokeTest.java"
+          "${CMAKE_CURRENT_LIST_DIR}/IblcBakeTest.java"
+          "${CMAKE_CURRENT_LIST_DIR}/IblcJavaFxTest.java"
   DEPENDS iblc_jar "${IBLC_JAR}" "${CMAKE_CURRENT_LIST_DIR}/IblcSmokeTest.java"
+          "${CMAKE_CURRENT_LIST_DIR}/IblcBakeTest.java" "${CMAKE_CURRENT_LIST_DIR}/IblcJavaFxTest.java"
   VERBATIM)
-add_custom_target(test_iblc_java DEPENDS "${IBLC_TEST_CLASS}")
+add_custom_target(test_iblc_java DEPENDS "${IBLC_TEST_CLASS}" "${IBLC_BAKE_TEST_CLASS}" "${IBLC_FX_TEST_CLASS}")
 add_dependencies(build_tests test_iblc_java iblc_shared iblc_standalone)
 
 set(_iblc_smoke_test "${CMAKE_COMMAND}"
@@ -39,6 +44,34 @@ defold_target_link_libraries(test_iblc_host "${TARGET_PLATFORM}" iblc)
 defold_register_test_target(test_iblc_host ON RUN_GROUP graphics)
 
 if(TARGET_PLATFORM MATCHES "macos$" OR WITH_VULKAN)
+  set(_iblc_jni_test "${CMAKE_COMMAND}"
+    "-DIBLC_LIBRARY=$<TARGET_FILE:iblc_shared>" "-DIBLC_JAR=${IBLC_JAR}"
+    "-DIBLC_TEST_CLASSES_DIR=${IBLC_TEST_CLASSES_DIR}" "-DIBLC_JAVA=${Java_JAVA_EXECUTABLE}"
+    -P "${CMAKE_CURRENT_LIST_DIR}/test_iblc_jni.cmake")
+  # Verifies Java-owned float buffers, native cleanup, worker dispatch and failure recovery with a real GPU.
+  add_custom_target(run_test_iblc_jni
+    COMMAND ${_iblc_jni_test} DEPENDS test_iblc_java iblc_shared VERBATIM)
+  defold_add_to_run_tests(run_test_iblc_jni
+    COMMAND ${_iblc_jni_test} DEPENDS test_iblc_java iblc_shared RUN_GROUP graphics)
+  defold_register_sequential_test_command(iblc_jni
+    COMMAND ${_iblc_jni_test} DEPENDS test_iblc_java iblc_shared)
+
+  set(IBLC_TEST_JAVAFX_MODULE_PATH "" CACHE STRING "Optional JavaFX module path for IBL JVM host verification")
+  if(IBLC_TEST_JAVAFX_MODULE_PATH)
+    set(_iblc_fx_test "${CMAKE_COMMAND}"
+      "-DIBLC_LIBRARY=$<TARGET_FILE:iblc_shared>" "-DIBLC_JAR=${IBLC_JAR}"
+      "-DIBLC_TEST_CLASSES_DIR=${IBLC_TEST_CLASSES_DIR}" "-DIBLC_JAVA=${Java_JAVA_EXECUTABLE}"
+      "-DIBLC_TEST_JAVAFX_MODULE_PATH=${IBLC_TEST_JAVAFX_MODULE_PATH}"
+      -P "${CMAKE_CURRENT_LIST_DIR}/test_iblc_jni.cmake")
+    # Verifies coexistence with an already running JavaFX application and its native event loop.
+    add_custom_target(run_test_iblc_javafx
+      COMMAND ${_iblc_fx_test} DEPENDS test_iblc_java iblc_shared VERBATIM)
+    defold_add_to_run_tests(run_test_iblc_javafx
+      COMMAND ${_iblc_fx_test} DEPENDS test_iblc_java iblc_shared RUN_GROUP graphics)
+    defold_register_sequential_test_command(iblc_javafx
+      COMMAND ${_iblc_fx_test} DEPENDS test_iblc_java iblc_shared)
+  endif()
+
   defold_add_executable(test_iblc_read_pixels "${CMAKE_CURRENT_LIST_DIR}/test_iblc_read_pixels.cpp")
   target_include_directories(test_iblc_read_pixels PRIVATE "${DEFOLD_HOME}/engine/graphics/src/test")
   defold_target_link_libraries(test_iblc_read_pixels "${TARGET_PLATFORM}" iblc)
