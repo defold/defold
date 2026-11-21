@@ -19,8 +19,9 @@
 
 static void PrintUsage(FILE* stream)
 {
-    fprintf(stream, "Usage: iblc_standalone [--help | --version]\n");
-    fprintf(stream, "IBL compiler scaffold. Baking is not implemented yet.\n");
+    fprintf(stream, "Usage: iblc_standalone [--help | --version | --probe [backend]]\n");
+    fprintf(stream, "Backends: auto, opengl, opengles, vulkan, metal, directx, webgpu.\n");
+    fprintf(stream, "--probe creates and destroys a hidden graphics context. Baking is not implemented yet.\n");
 }
 
 int main(int argc, char** argv)
@@ -37,7 +38,49 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    fprintf(stderr, "Invalid arguments; expected --help or --version.\n");
+    if ((argc == 2 || argc == 3) && strcmp(argv[1], "--probe") == 0)
+    {
+        dmIblc::ContextParams params;
+        if (argc == 3)
+        {
+            int backend;
+            for (backend = dmIblc::BACKEND_AUTO; backend <= dmIblc::BACKEND_WEBGPU; ++backend)
+            {
+                if (strcmp(argv[2], dmIblc::GetBackendLiteral((dmIblc::Backend)backend)) == 0)
+                {
+                    break;
+                }
+            }
+
+            if (backend > dmIblc::BACKEND_WEBGPU)
+            {
+                fprintf(stderr, "Invalid backend '%s'; expected a backend listed in --help.\n", argv[2]);
+                return 1;
+            }
+
+            params.m_Backend = (dmIblc::Backend)backend;
+        }
+
+        dmIblc::HContext context;
+        dmIblc::Result result = dmIblc::NewContext(params, &context);
+        if (result != dmIblc::RESULT_OK)
+        {
+            fprintf(stderr, "Failed to create IBL context for backend '%s': %s\n", dmIblc::GetBackendLiteral(params.m_Backend), dmIblc::GetResultLiteral(result));
+            return 1;
+        }
+
+        printf("IBL graphics context created with backend '%s'.\n", dmIblc::GetBackendLiteral(dmIblc::GetBackend(context)));
+        result = dmIblc::DeleteContext(context);
+        if (result != dmIblc::RESULT_OK)
+        {
+            fprintf(stderr, "Failed to destroy IBL context: %s\n", dmIblc::GetResultLiteral(result));
+            return 1;
+        }
+
+        return 0;
+    }
+
+    fprintf(stderr, "Invalid arguments; expected --help, --version or --probe [backend].\n");
     PrintUsage(stderr);
     return 1;
 }

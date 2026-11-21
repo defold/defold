@@ -5,6 +5,8 @@ include(defold)
 
 project(defold_iblc LANGUAGES ${DEFOLD_LANGUAGE_LIST})
 
+add_compile_definitions(DLIB_LOG_DOMAIN="IBLC")
+
 if(NOT TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(macos|linux)$|^x86_64-win32$")
   return()
 endif()
@@ -19,11 +21,32 @@ file(READ "${DEFOLD_HOME}/VERSION" IBLC_VERSION)
 string(STRIP "${IBLC_VERSION}" IBLC_VERSION)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DEFOLD_HOME}/VERSION")
 
-defold_add_library(iblc STATIC ${IBLC_CORE_SOURCES})
+defold_get_graphics_symbols(IBLC_GRAPHICS_SYMBOLS "${TARGET_PLATFORM}")
+set(IBLC_ADAPTER_DECLARATIONS "")
+set(IBLC_ADAPTER_REGISTRATIONS "")
+foreach(_symbol IN LISTS IBLC_GRAPHICS_SYMBOLS)
+  string(APPEND IBLC_ADAPTER_DECLARATIONS "extern \"C\" void ${_symbol}();\n")
+  string(APPEND IBLC_ADAPTER_REGISTRATIONS "        ${_symbol}();\n")
+endforeach()
+configure_file("${IBLC_SRC_DIR}/iblc_adapters.cpp.in" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp" @ONLY)
+
+defold_add_library(iblc STATIC ${IBLC_CORE_SOURCES}
+  "${IBLC_SRC_DIR}/iblc_host.cpp" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp")
 target_include_directories(iblc PUBLIC "${IBLC_SRC_DIR}")
 target_compile_definitions(iblc PRIVATE IBLC_VERSION="${IBLC_VERSION}")
+defold_target_link_graphics(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC)
+defold_target_link_platform(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC)
+defold_target_link_libraries(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC ddf dlib profile_null)
+defold_target_link_socket(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC)
+if(TARGET_PLATFORM MATCHES "macos$")
+  target_link_libraries(iblc PUBLIC "-framework IOKit")
+elseif(TARGET_PLATFORM MATCHES "linux$")
+  find_package(Threads REQUIRED)
+  target_link_libraries(iblc PUBLIC Threads::Threads dl)
+endif()
 
 # Compile the core separately so the JVM does not load sanitizer-instrumented code.
+# The graphics host joins this target with the Java session API and no-sanitizer graphics dependencies.
 defold_add_library(iblc_shared SHARED ${IBLC_CORE_SOURCES} "${IBLC_SRC_DIR}/iblc_jni.cpp")
 defold_target_skip_sanitizer(iblc_shared)
 target_include_directories(iblc_shared PRIVATE "${IBLC_SRC_DIR}" ${JNI_INCLUDE_DIRS})

@@ -4,8 +4,9 @@
 separate from the graphics API and the runtime engine. The native core will use
 `dmGraphics`; a JNI facade and a standalone verification tool share that core.
 
-The current scaffold only exposes the Defold build version. GPU context creation,
-HDR input, IBL filtering, readback, and texture output will follow in later steps.
+The native library can create and destroy a graphics context and report its
+backend. HDR input, IBL filtering, readback, and texture output will follow in
+later steps.
 
 ## Targets and installation
 
@@ -29,20 +30,57 @@ and run from the repository root (substitute the platform tuple for your host):
 cmake -S . -B tmp/iblc-build -G Ninja \
   -DDEFOLD_BUILD_HOME="$PWD/tmp/iblc-build-root" \
   -DTARGET_PLATFORM=arm64-macos \
-  -DDEFOLD_SELECTED_ENGINE_LIBS=iblc \
+  -DDEFOLD_SELECTED_ENGINE_LIBS=dlib,ddf,platform,graphics,iblc \
   -DDEFOLD_SKIP_BOB_LIGHT=ON \
   -DBUILD_TESTS=ON
 cmake --build tmp/iblc-build --target iblc iblc_shared iblc_jar iblc_standalone
 cmake --build tmp/iblc-build --target run_test_iblc
+cmake --build tmp/iblc-build --target run_test_iblc_host
 ```
 
 The smoke test runs the native tool and calls the native version function through
 the packaged JAR. It tests both an explicit library path and normal JVM library
-lookup. JNI sources are compiled without sanitizers, like the other compiler tools.
+lookup. The host tests exercise real graphics initialization, repeated creation,
+ownership and thread checks, and recovery after requesting an unavailable backend.
+They require a desktop graphics session; a hidden window is not a headless backend.
 
 `iblc_standalone --help` describes the available options; `--version` calls the
-native core. Other arguments return a failure until baking is implemented.
+native core. To verify graphics setup without baking:
+
+```sh
+tmp/iblc-build-root/engine/iblc/build/arm64-macos/src/standalone/iblc_standalone --probe
+tmp/iblc-build-root/engine/iblc/build/arm64-macos/src/standalone/iblc_standalone --probe metal
+```
+
+The probe creates a hidden 64 x 64 window, a job system and a graphics context,
+prints the selected backend, and releases them. It returns a nonzero exit code on
+failure. `auto` uses the compiled adapters' normal priority order. An explicit
+backend request never falls back. Backend availability follows the engine's CMake
+graphics options, for example `-DWITH_VULKAN=ON`; macOS includes Metal by default.
+
+## Native context ownership
+
+`dmIblc::NewContext(params, &context)` returns a `Result` and an opaque handle.
+On failure the handle is null and acquired resources are released. Destroy a
+successful context using `dmIblc::DeleteContext(context)` on the creating thread.
+The native host owns the window, graphics context and job system; bake passes can
+use the graphics handle through the private module interface.
+
+GLFW window operations belong on the main thread. macOS creation checks this
+explicitly; deletion checks thread ownership on all desktop platforms. A rejected
+deletion leaves the context alive for its owner to release. The graphics/platform
+APIs use process-wide state, so only one IBL context can be active. The host must
+have exclusive use of those APIs; it cannot run alongside another engine host in
+the same library instance.
+
+## Java facade
 
 Java callers can set `-Diblc.library=<absolute-shared-library-path>` or add the
 library directory to `-Djava.library.path=<directory>`, then call
 `IblcJni.GetVersion()`. Loading errors propagate to the caller.
+
+The JNI facade currently exposes only the version query. The native graphics host
+is linked into `iblc` and the standalone tool. Java sessions will need main-thread
+dispatch on macOS and sanitizer-free builds of the graphics/platform dependencies
+before the host is linked into `iblc_shared`. The existing JNI target remains
+compiled without sanitizers.

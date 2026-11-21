@@ -113,11 +113,13 @@ if(NOT TARGET_PLATFORM STREQUAL HOST_PLATFORM)
   set(_DEFOLD_HOST_TOOLS_INPUT_PATTERNS
     "${DEFOLD_HOME}/scripts/cmake/*.cmake"
     "${DEFOLD_HOME}/scripts/cmake/*.in"
-    "${DEFOLD_HOME}/scripts/cmake/*.py")
-  foreach(_host_lib IN ITEMS dlib jni texc modelc font shaderc iblc)
+    "${DEFOLD_HOME}/scripts/cmake/*.py"
+    "${DEFOLD_HOME}/engine/ddf/proto/*.proto"
+    "${DEFOLD_HOME}/engine/graphics/proto/*.proto")
+  foreach(_host_lib IN ITEMS dlib jni texc modelc font shaderc ddf platform graphics iblc)
     foreach(_source_pattern IN ITEMS
         *.c *.cc *.cpp *.cxx *.h *.hh *.hpp *.hxx *.inc *.inl
-        *.m *.mm *.s *.S *.java *.py *.cs *.csproj *.js *.cmake CMakeLists.txt)
+        *.m *.mm *.s *.S *.java *.py *.cs *.csproj *.js *.cmake *.in CMakeLists.txt)
       list(APPEND _DEFOLD_HOST_TOOLS_INPUT_PATTERNS
         "${DEFOLD_HOME}/engine/${_host_lib}/src/${_source_pattern}")
     endforeach()
@@ -132,6 +134,9 @@ if(NOT TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     "${DEFOLD_HOME}/engine/modelc/CMakeLists.txt"
     "${DEFOLD_HOME}/engine/font/CMakeLists.txt"
     "${DEFOLD_HOME}/engine/shaderc/CMakeLists.txt"
+    "${DEFOLD_HOME}/engine/ddf/CMakeLists.txt"
+    "${DEFOLD_HOME}/engine/platform/CMakeLists.txt"
+    "${DEFOLD_HOME}/engine/graphics/CMakeLists.txt"
     "${DEFOLD_HOME}/engine/iblc/CMakeLists.txt"
     "${DEFOLD_HOME}/VERSION")
   set(_DEFOLD_HOST_TOOLS_STAMP "${CMAKE_BINARY_DIR}/CMakeFiles/host_tools-$<CONFIG>.stamp")
@@ -203,6 +208,9 @@ set(DEFOLD_HOST_LIBS
   modelc
   font
   shaderc
+  ddf
+  platform
+  graphics
   iblc)
 set(DEFOLD_TARGET_LIBS ${DEFOLD_ENGINE_LIBS})
 # Bob archives ship compiler JNI libraries for these desktop targets, even when

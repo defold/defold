@@ -32,3 +32,8 @@ defold_add_to_run_tests(run_test_iblc
   COMMAND ${_iblc_smoke_test} DEPENDS test_iblc_java iblc_shared iblc_standalone)
 defold_register_sequential_test_command(iblc
   COMMAND ${_iblc_smoke_test} DEPENDS test_iblc_java iblc_shared iblc_standalone)
+
+defold_add_executable(test_iblc_host "${CMAKE_CURRENT_LIST_DIR}/test_iblc_host.cpp")
+defold_target_link_libraries(test_iblc_host "${TARGET_PLATFORM}" iblc)
+# Verifies graphics ownership, thread affinity and context recreation on a real desktop backend.
+defold_register_test_target(test_iblc_host ON RUN_GROUP graphics)
