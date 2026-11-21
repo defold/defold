@@ -224,6 +224,8 @@ namespace dmIblc
         }
 
         HContext context = new Context;
+        // Probe before initializing the platform: Vulkan supplies its static
+        // loader to GLFW here, and GLFW must receive it before initialization.
         dmGraphics::Result adapter_result = params.m_Backend == BACKEND_AUTO
             ? dmGraphics::InstallAdapter() : dmGraphics::InstallAdapter(GetAdapterFamily(params.m_Backend));
         if (adapter_result != dmGraphics::RESULT_OK)

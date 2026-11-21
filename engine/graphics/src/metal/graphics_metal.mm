@@ -5715,50 +5715,70 @@ namespace dmGraphics
         return context->m_BaseContext.m_Limits.m_MaxTextureSize2D;
     }
 
-    static void MetalReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static ReadPixelsResult MetalReadPixelsFormat(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, TextureFormat format, void* buffer, uint32_t buffer_size)
     {
         MetalContext* context = (MetalContext*) _context;
-        assert(context);
+        MetalFrameResource& frame = GetCurrentFrameResource(context);
+        if (!context->m_FrameBegun || !frame.m_CommandBuffer)
+        {
+            return READ_PIXELS_INVALID_STATE;
+        }
 
-        const uint32_t bytes_per_pixel = 4;
+        // TEXTURE_FORMAT_RGBA is internal to the legacy BGRA8 overload.
+        const bool read_float = format != TEXTURE_FORMAT_RGBA;
+        const uint32_t bytes_per_pixel = format == TEXTURE_FORMAT_RGBA16F ? 8 : (read_float ? 16 : 4);
         const uint32_t dst_row_size = width * bytes_per_pixel;
         const HRenderTarget render_target = context->m_CurrentRenderTarget;
         MTL::Texture* source_texture = 0;
         uint32_t source_height = 0;
         uint32_t source_slice = 0;
         bool source_is_backbuffer = false;
+        bool swizzle = false;
         {
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
             MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
             if (!rt || !rt->m_TextureColor[0])
             {
-                return;
+                return READ_PIXELS_INVALID_STATE;
             }
 
             HTexture color_handle = rt->m_Base.m_TextureColorResolve[0] ? rt->m_Base.m_TextureColorResolve[0] : rt->m_TextureColor[0];
             MetalTexture* color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
             if (!color || !color->m_Texture)
             {
-                return;
+                return READ_PIXELS_INVALID_STATE;
             }
 
-            const MTL::PixelFormat format = color->m_Texture->pixelFormat();
-            if (format != MTL::PixelFormatRGBA8Unorm && format != MTL::PixelFormatRGBA8Unorm_sRGB &&
-                format != MTL::PixelFormatBGRA8Unorm && format != MTL::PixelFormatBGRA8Unorm_sRGB)
+            const MTL::PixelFormat source_format = color->m_Texture->pixelFormat();
+            const bool is_rgba8 = source_format == MTL::PixelFormatRGBA8Unorm || source_format == MTL::PixelFormatRGBA8Unorm_sRGB;
+            const bool is_bgra8 = source_format == MTL::PixelFormatBGRA8Unorm || source_format == MTL::PixelFormatBGRA8Unorm_sRGB;
+            const bool matches = read_float ?
+                                 source_format == (format == TEXTURE_FORMAT_RGBA16F ? MTL::PixelFormatRGBA16Float : MTL::PixelFormatRGBA32Float) :
+                                 is_rgba8 || is_bgra8;
+            if (!matches)
             {
-                dmLogError("MetalReadPixels: expected an RGBA8/BGRA8 color attachment");
-                return;
+                return READ_PIXELS_UNSUPPORTED_FORMAT;
             }
             if (uint64_t(x) + width > color->m_Texture->width() || uint64_t(y) + height > color->m_Texture->height())
             {
-                dmLogError("MetalReadPixels: region is outside the color attachment");
-                return;
+                return READ_PIXELS_INVALID_ARGUMENT;
             }
+
+            swizzle = !read_float && is_rgba8;
             source_slice = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
             source_texture = color->m_Texture;
             source_texture->retain();
             source_height = rt->m_Height;
             source_is_backbuffer = rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID;
+        }
+
+        const NSUInteger src_row_size = (NSUInteger(dst_row_size) + 255) & ~NSUInteger(255);
+        const NSUInteger readback_size = src_row_size * height;
+        MTL::Buffer* readback_buffer = context->m_Device->newBuffer(readback_size, MTL::ResourceStorageModeShared);
+        if (!readback_buffer)
+        {
+            source_texture->release();
+            return READ_PIXELS_ERROR;
         }
 
         FlushPendingRenderTargetClear(context, render_target);
@@ -5767,58 +5787,29 @@ namespace dmGraphics
         {
             SuspendRenderPass(context);
         }
+
         const bool consumed_main_msaa = source_is_backbuffer && ResolveMainMSAAColor(context);
-
-        const uint32_t src_row_size = AlignTo(dst_row_size, 256);
-        const uint32_t readback_size = src_row_size * height;
-        MTL::Buffer* readback_buffer = context->m_Device->newBuffer(readback_size, MTL::ResourceStorageModeShared);
-        if (!readback_buffer)
-        {
-            source_texture->release();
-            return;
-        }
-
-        MetalFrameResource& frame = GetCurrentFrameResource(context);
         MTL::CommandBuffer* command_buffer = frame.m_CommandBuffer;
-        const bool used_frame_command_buffer = command_buffer != 0;
-
-        if (!command_buffer)
+        MTL::BlitCommandEncoder* blit = command_buffer->blitCommandEncoder();
+        if (!blit)
         {
-            NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-            command_buffer = context->m_CommandQueue->commandBuffer();
-            if (command_buffer)
-            {
-                command_buffer->retain();
-            }
-            pool->release();
+            readback_buffer->release();
+            source_texture->release();
+            return READ_PIXELS_ERROR;
         }
 
-        if (command_buffer)
+        blit->copyFromTexture(
+            source_texture, source_slice, 0,
+            MTL::Origin::Make((NSUInteger)x, (NSUInteger)(source_height - y - height), 0),
+            MTL::Size::Make(width, height, 1),
+            readback_buffer, 0, src_row_size, readback_size);
+        blit->endEncoding();
+        command_buffer->commit();
+        command_buffer->waitUntilCompleted();
+
+        ReadPixelsResult result = READ_PIXELS_ERROR;
+        if (command_buffer->status() == MTL::CommandBufferStatusCompleted)
         {
-            const uint32_t source_x = (uint32_t) x;
-            const uint32_t source_y = source_height - y - height;
-            MTL::BlitCommandEncoder* blit = command_buffer->blitCommandEncoder();
-            if (!blit)
-            {
-                readback_buffer->release();
-                source_texture->release();
-                return;
-            }
-            blit->copyFromTexture(
-                source_texture,
-                source_slice,
-                0,
-                MTL::Origin::Make((NSUInteger)source_x, (NSUInteger)source_y, 0),
-                MTL::Size::Make(width, height, 1),
-                readback_buffer,
-                0,
-                src_row_size,
-                readback_size);
-            blit->endEncoding();
-
-            command_buffer->commit();
-            command_buffer->waitUntilCompleted();
-
             uint8_t* dst = (uint8_t*) buffer;
             const uint8_t* src = (const uint8_t*) readback_buffer->contents();
             for (uint32_t row = 0; row < height; ++row)
@@ -5826,37 +5817,45 @@ namespace dmGraphics
                 memcpy(dst + row * dst_row_size, src + row * src_row_size, dst_row_size);
             }
 
-            // ReadPixels exposes BGRA even when an offscreen attachment is RGBA.
-            if (source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm ||
-                source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm_sRGB)
+            if (swizzle)
             {
                 SwizzleRGBAToBGRA(buffer, width * height);
             }
 
-            if (used_frame_command_buffer)
-            {
-                command_buffer->release();
-                NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-                frame.m_CommandBuffer = context->m_CommandQueue->commandBuffer();
-                if (frame.m_CommandBuffer)
-                {
-                    frame.m_CommandBuffer->retain();
-                }
-                pool->release();
-                ResetRenderEncoderStateCache(context);
-            }
-            else
-            {
-                command_buffer->release();
-            }
+            result = READ_PIXELS_OK;
         }
 
+        command_buffer->release();
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+        frame.m_CommandBuffer = context->m_CommandQueue->commandBuffer();
+        if (frame.m_CommandBuffer)
+        {
+            frame.m_CommandBuffer->retain();
+        }
+        else
+        {
+            result = READ_PIXELS_ERROR;
+        }
+
+        pool->release();
+        ResetRenderEncoderStateCache(context);
         readback_buffer->release();
         source_texture->release();
 
         if (was_rendering && frame.m_CommandBuffer && !consumed_main_msaa)
         {
             BeginRenderPass(context, render_target);
+        }
+
+        return result;
+    }
+
+    static void MetalReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    {
+        ReadPixelsResult result = MetalReadPixelsFormat(context, x, y, width, height, TEXTURE_FORMAT_RGBA, buffer, buffer_size);
+        if (result != READ_PIXELS_OK)
+        {
+            dmLogError("Failed to read Metal pixels: %s", GetReadPixelsResultLiteral(result));
         }
     }
 
@@ -5934,6 +5933,7 @@ namespace dmGraphics
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, Metal);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Metal, SetSwapInterval);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Metal, ReadPixelsFormat);
         return fn_table;
     }
 }

@@ -5,8 +5,9 @@ separate from the graphics API and the runtime engine. The native core will use
 `dmGraphics`; a JNI facade and a standalone verification tool share that core.
 
 The native library can create and destroy a graphics context and report its
-backend. HDR input, IBL filtering, readback, and texture output will follow in
-later steps.
+backend. Metal and Vulkan also support floating-point readback through
+`dmGraphics`. HDR input, IBL filtering and texture output will follow in later
+steps.
 
 ## Targets and installation
 
@@ -36,6 +37,7 @@ cmake -S . -B tmp/iblc-build -G Ninja \
 cmake --build tmp/iblc-build --target iblc iblc_shared iblc_jar iblc_standalone
 cmake --build tmp/iblc-build --target run_test_iblc
 cmake --build tmp/iblc-build --target run_test_iblc_host
+cmake --build tmp/iblc-build --target run_test_iblc_read_pixels
 ```
 
 The smoke test runs the native tool and calls the native version function through
@@ -57,6 +59,43 @@ prints the selected backend, and releases them. It returns a nonzero exit code o
 failure. `auto` uses the compiled adapters' normal priority order. An explicit
 backend request never falls back. Backend availability follows the engine's CMake
 graphics options, for example `-DWITH_VULKAN=ON`; macOS includes Metal by default.
+
+## Floating-point readback
+
+The typed `dmGraphics::ReadPixels` overload reads `TEXTURE_FORMAT_RGBA16F` or
+`TEXTURE_FORMAT_RGBA32F` from color attachment zero. The requested format must
+match the attachment; the result contains native-endian RGBA half or full floats
+without clamping or conversion. It returns a `ReadPixelsResult`, including explicit
+unsupported-format and unsupported-adapter results. The existing overload keeps
+its BGRA8 output.
+
+Call between `BeginFrame` and `Flip`. Readback waits for the GPU and returns tightly
+packed rows, top first, with region coordinates measured from the bottom left.
+It reads mip zero of the selected cubemap face and resolves MSAA attachments.
+The POC can use separate render targets for the different roughness resolutions,
+then assemble the mip chain in CPU-owned bake results. Rendering into arbitrary
+mip levels is not a prerequisite for that approach.
+
+The readback tests run through the hidden-window host. They verify HDR range,
+float precision, channel order, all cube faces, cropped row layout, guard bytes,
+MSAA, rendering after readback, invalid requests and legacy byte readback. The
+test target is available when Metal or Vulkan is built. It defaults to Metal on
+macOS and Vulkan elsewhere. To exercise Vulkan on macOS, build with
+`-DWITH_VULKAN=ON` and run:
+
+```sh
+IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_read_pixels
+```
+
+OpenGL, DirectX, WebGPU and null adapters currently return `READ_PIXELS_UNSUPPORTED`
+for typed readback. The POC should explicitly select Metal or Vulkan.
+
+On macOS, Vulkan's adapter probe currently emits a GLFW-not-initialized diagnostic
+before the window is created. The static Vulkan loader must be configured during
+that probe, before GLFW initialization. Context creation and readback succeed;
+cleaning up this probe diagnostic is separate follow-up work. Vulkan validation
+layers are enabled in the tests only with `-DWITH_VULKAN_VALIDATION=ON` and the
+corresponding SDK dependencies installed.
 
 ## Native context ownership
 

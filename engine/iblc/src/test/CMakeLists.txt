@@ -37,3 +37,11 @@ defold_add_executable(test_iblc_host "${CMAKE_CURRENT_LIST_DIR}/test_iblc_host.c
 defold_target_link_libraries(test_iblc_host "${TARGET_PLATFORM}" iblc)
 # Verifies graphics ownership, thread affinity and context recreation on a real desktop backend.
 defold_register_test_target(test_iblc_host ON RUN_GROUP graphics)
+
+if(TARGET_PLATFORM MATCHES "macos$" OR WITH_VULKAN)
+  defold_add_executable(test_iblc_read_pixels "${CMAKE_CURRENT_LIST_DIR}/test_iblc_read_pixels.cpp")
+  target_include_directories(test_iblc_read_pixels PRIVATE "${DEFOLD_HOME}/engine/graphics/src/test")
+  defold_target_link_libraries(test_iblc_read_pixels "${TARGET_PLATFORM}" iblc)
+  # Verifies lossless HDR readback, cube faces, crops, MSAA and legacy byte readback on a real GPU.
+  defold_register_test_target(test_iblc_read_pixels ON RUN_GROUP graphics)
+endif()

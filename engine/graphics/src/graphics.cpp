@@ -3588,6 +3588,67 @@ namespace dmGraphics
         g_functions.m_ReadPixels(context, x, y, width, height, buffer, buffer_size);
     }
 
+    ReadPixelsResult ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, TextureFormat format, void* buffer, uint32_t buffer_size)
+    {
+        if (!context || !buffer || !width || !height || x < 0 || y < 0)
+        {
+            return READ_PIXELS_INVALID_ARGUMENT;
+        }
+
+        if (format != TEXTURE_FORMAT_RGBA16F && format != TEXTURE_FORMAT_RGBA32F)
+        {
+            return READ_PIXELS_UNSUPPORTED_FORMAT;
+        }
+
+        const uint32_t bytes_per_pixel = format == TEXTURE_FORMAT_RGBA16F ? 8 : 16;
+        if (uint64_t(width) * height > buffer_size / bytes_per_pixel)
+        {
+            return READ_PIXELS_INVALID_ARGUMENT;
+        }
+
+        if (!g_functions.m_ReadPixelsFormat)
+        {
+            return READ_PIXELS_UNSUPPORTED;
+        }
+
+        return g_functions.m_ReadPixelsFormat(context, x, y, width, height, format, buffer, buffer_size);
+    }
+
+    const char* GetReadPixelsResultLiteral(ReadPixelsResult result)
+    {
+        switch (result)
+        {
+            case READ_PIXELS_OK:
+            {
+                return "READ_PIXELS_OK";
+            }
+            case READ_PIXELS_INVALID_ARGUMENT:
+            {
+                return "READ_PIXELS_INVALID_ARGUMENT";
+            }
+            case READ_PIXELS_UNSUPPORTED:
+            {
+                return "READ_PIXELS_UNSUPPORTED";
+            }
+            case READ_PIXELS_UNSUPPORTED_FORMAT:
+            {
+                return "READ_PIXELS_UNSUPPORTED_FORMAT";
+            }
+            case READ_PIXELS_INVALID_STATE:
+            {
+                return "READ_PIXELS_INVALID_STATE";
+            }
+            case READ_PIXELS_ERROR:
+            {
+                return "READ_PIXELS_ERROR";
+            }
+            default:
+            {
+                return "READ_PIXELS_UNKNOWN";
+            }
+        }
+    }
+
     void SwizzleRGBAToBGRA(void* buffer, uint32_t pixel_count)
     {
         uint8_t* pixels = (uint8_t*) buffer;

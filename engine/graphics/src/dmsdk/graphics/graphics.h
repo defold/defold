@@ -1294,6 +1294,61 @@ namespace dmGraphics
      */
     void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size);
 
+    /*# typed pixel readback results
+     * @enum
+     * @name ReadPixelsResult
+     * @member READ_PIXELS_OK The requested pixels were copied
+     * @member READ_PIXELS_INVALID_ARGUMENT Invalid destination, size or region
+     * @member READ_PIXELS_UNSUPPORTED The adapter does not implement typed readback
+     * @member READ_PIXELS_UNSUPPORTED_FORMAT The requested format is unsupported or does not match the attachment
+     * @member READ_PIXELS_INVALID_STATE No active frame or readable color attachment
+     * @member READ_PIXELS_ERROR GPU allocation, submission or readback failed
+     */
+    enum ReadPixelsResult
+    {
+        READ_PIXELS_OK                 = 0,
+        READ_PIXELS_INVALID_ARGUMENT   = -1,
+        READ_PIXELS_UNSUPPORTED        = -2,
+        READ_PIXELS_UNSUPPORTED_FORMAT = -3,
+        READ_PIXELS_INVALID_STATE      = -4,
+        READ_PIXELS_ERROR              = -5,
+    };
+
+    /*# read floating-point pixels without conversion
+     * Read the current render target's first color attachment, preserving its
+     * storage format. Supported formats are TEXTURE_FORMAT_RGBA16F (IEEE binary16)
+     * and TEXTURE_FORMAT_RGBA32F (IEEE binary32), in native byte order. The format
+     * must match the attachment. No clamping, swizzling or color conversion occurs.
+     * Metal and Vulkan implement this overload; other adapters return
+     * READ_PIXELS_UNSUPPORTED. The existing untyped overload returns BGRA8.
+     * Call between BeginFrame and Flip. This synchronous operation returns tightly
+     * packed RGBA pixels, top row first, using bottom-left region coordinates.
+     * It reads mip zero and the bound cubemap face, resolving MSAA if needed.
+     * buffer_size is in bytes and must hold width * height * 8 or * 16 bytes.
+     * Vulkan requires each read to be smaller than 2 GiB; use regions for larger images.
+     * Argument, format and state validation failures leave the buffer unchanged.
+     * Rendering can continue after successful readback. A GPU error may require
+     * recreating the context.
+     * @name ReadPixels
+     * @param context [type:dmGraphics::HContext] the context
+     * @param x [type:int32_t] x-coordinate of the starting position
+     * @param y [type:int32_t] y-coordinate of the starting position
+     * @param width [type:uint32_t] width of the region
+     * @param height [type:uint32_t] height of the region
+     * @param format [type:dmGraphics::TextureFormat] required attachment and output format
+     * @param buffer [type:void*] destination buffer
+     * @param buffer_size [type:uint32_t] destination capacity in bytes
+     * @return result [type:dmGraphics::ReadPixelsResult] readback result
+     */
+    ReadPixelsResult ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, TextureFormat format, void* buffer, uint32_t buffer_size);
+
+    /*# get the literal name of a readback result
+     * @name GetReadPixelsResultLiteral
+     * @param result [type:dmGraphics::ReadPixelsResult] readback result
+     * @return name [type:const char*] result name
+     */
+    const char* GetReadPixelsResultLiteral(ReadPixelsResult result);
+
     /*#
      * Get viewport's parameters
      * @name GetViewport

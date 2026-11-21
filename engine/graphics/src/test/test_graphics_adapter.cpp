@@ -426,6 +426,55 @@ TEST_F(GraphicsAdapterTest, IndexBufferSubDataSkipsEmptyUpdates)
     ASSERT_EQ(0u, m_VertexSubData.m_CallCount);
 }
 
+// Adapters that have no typed readback hook must return a result instead of dereferencing null.
+TEST_F(GraphicsAdapterTest, UnsupportedTypedReadback)
+{
+    using namespace dmGraphics;
+    ASSERT_EQ(RESULT_OK, InstallAdapter());
+    ContextParams params;
+    HContext context = NewContext(params);
+    uint8_t pixels[32];
+    memset(pixels, 0xa5, sizeof(pixels));
+    ASSERT_EQ(READ_PIXELS_UNSUPPORTED, ReadPixels(context, 0, 0, 1, 1, TEXTURE_FORMAT_RGBA16F, pixels, sizeof(pixels)));
+    ASSERT_EQ(READ_PIXELS_UNSUPPORTED, ReadPixels(context, 0, 0, 1, 1, TEXTURE_FORMAT_RGBA32F, pixels, sizeof(pixels)));
+    for (uint32_t i = 0; i < sizeof(pixels); ++i)
+    {
+        ASSERT_EQ(0xa5, pixels[i]);
+    }
+}
+
+// Validate byte capacity and multiplication overflow before calling any backend or touching pixels.
+TEST_F(GraphicsAdapterTest, InvalidTypedReadbackArguments)
+{
+    using namespace dmGraphics;
+    ASSERT_EQ(RESULT_OK, InstallAdapter());
+    ContextParams params;
+    HContext context = NewContext(params);
+    uint8_t pixels[32];
+    memset(pixels, 0xa5, sizeof(pixels));
+    const TextureFormat formats[] = { TEXTURE_FORMAT_RGBA16F, TEXTURE_FORMAT_RGBA32F };
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        TextureFormat format = formats[i];
+        uint32_t pixel_size = i ? 16 : 8;
+        ASSERT_EQ(READ_PIXELS_INVALID_ARGUMENT, ReadPixels(0, 0, 0, 1, 1, format, pixels, sizeof(pixels)));
+        ASSERT_EQ(READ_PIXELS_INVALID_ARGUMENT, ReadPixels(context, 0, 0, 1, 1, format, 0, sizeof(pixels)));
+        ASSERT_EQ(READ_PIXELS_INVALID_ARGUMENT, ReadPixels(context, -1, 0, 1, 1, format, pixels, sizeof(pixels)));
+        ASSERT_EQ(READ_PIXELS_INVALID_ARGUMENT, ReadPixels(context, 0, -1, 1, 1, format, pixels, sizeof(pixels)));
+        ASSERT_EQ(READ_PIXELS_INVALID_ARGUMENT, ReadPixels(context, 0, 0, 0, 1, format, pixels, sizeof(pixels)));
+        ASSERT_EQ(READ_PIXELS_INVALID_ARGUMENT, ReadPixels(context, 0, 0, 1, 0, format, pixels, sizeof(pixels)));
+        ASSERT_EQ(READ_PIXELS_INVALID_ARGUMENT, ReadPixels(context, 0, 0, 1, 1, format, pixels, pixel_size - 1));
+        ASSERT_EQ(READ_PIXELS_INVALID_ARGUMENT, ReadPixels(context, 0, 0, 0xffffffffu, 0xffffffffu, format, pixels, 0xffffffffu));
+        ASSERT_EQ(READ_PIXELS_UNSUPPORTED, ReadPixels(context, 0, 0, 1, 1, format, pixels, pixel_size));
+    }
+
+    ASSERT_EQ(READ_PIXELS_UNSUPPORTED_FORMAT, ReadPixels(context, 0, 0, 1, 1, TEXTURE_FORMAT_RGBA, pixels, sizeof(pixels)));
+    for (uint32_t i = 0; i < sizeof(pixels); ++i)
+    {
+        ASSERT_EQ(0xa5, pixels[i]);
+    }
+}
+
 int main(int argc, char** argv)
 {
     jc_test_init(&argc, argv);
