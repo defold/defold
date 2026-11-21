@@ -71,7 +71,7 @@ if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS OR "GraphicsAdapterVulka
     if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS)
       target_compile_definitions(${target} PRIVATE IBLC_HAS_METAL_SHADERS)
     endif()
-    file(GLOB _includes CONFIGURE_DEPENDS "${shader_dir}/*.glsl")
+    file(GLOB _includes CONFIGURE_DEPENDS "${shader_dir}/*.glsl" "${IBLC_SRC_DIR}/shaders/*.glsl")
     foreach(_stage IN ITEMS vert frag)
       set(_source "${shader_dir}/${shader_name}.${_stage}")
       set(_spirv "${IBLC_GENERATED_DIR}/${shader_name}.${_stage}.spv")
@@ -105,6 +105,8 @@ if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS OR "GraphicsAdapterVulka
   iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" environment)
   iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" filter)
   iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" brdf)
+  iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" source_cube)
+  iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" source_mip)
 endif()
 
 # Compile the core separately so the JVM does not load sanitizer-instrumented code.

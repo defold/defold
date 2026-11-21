@@ -323,6 +323,9 @@ namespace dmIblc
                     "  \"irradiance_normalization\": \"E_over_pi\",\n"
                     "  \"specular_distribution\": \"GGX\",\n  \"alpha_roughness\": \"perceptual_roughness_squared\",\n"
                     "  \"specular_lod\": \"perceptual_roughness * (mip_count - 1)\",\n"
+                    "  \"prefilter_sampling\": \"filtered_importance\",\n"
+                    "  \"source_mips\": \"solid_angle_weighted_cubemap\",\n"
+                    "  \"source_lod_bias\": {\"diffuse\": 0, \"specular\": 1},\n"
                     "  \"brdf\": {\"u\": \"NdotV\", \"v\": \"perceptual_roughness\", \"minimum_roughness\": 0.04, "
                     "\"visibility\": \"height_correlated_Smith_GGX\", \"channels\": \"R=A, G=B, B=0\", \"response\": \"f0*A + f90*B\", \"encoding\": \"linear_coefficients\"},\n");
         }

@@ -390,6 +390,159 @@ TEST_F(IblcBakeTest, FullDirectionalAndBrdf)
     }
 }
 
+// Odd and minimal panoramas retain HDR radiance through source cube conversion and mip reduction.
+TEST_F(IblcBakeTest, SourceCubeDimensions)
+{
+    const uint32_t widths[] = { 2, 6, 14, 510 };
+    for (uint32_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i)
+    {
+        FreeImage(&m_Source);
+        m_Source.m_Width = widths[i];
+        m_Source.m_Height = widths[i] / 2;
+        m_Source.m_DataSize = m_Source.m_Width * m_Source.m_Height * 16;
+        m_Source.m_Data = (float*)malloc(m_Source.m_DataSize);
+        SetConstant();
+        BakeSettings settings;
+        settings.m_CubeSize = 2;
+        settings.m_IrradianceSize = settings.m_BrdfSize = 1;
+        settings.m_SampleCount = 32;
+        ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &m_Result));
+        for (uint32_t image = 6; image + 1 < m_Result->m_ImageCount; ++image)
+        {
+            const Image& output = m_Result->m_Images[image].m_Image;
+            for (uint32_t pixel = 0; pixel < output.m_Width * output.m_Height; ++pixel)
+            {
+                EXPECT_NEAR(100000.25f, output.m_Data[pixel * 4], 0.2f);
+                EXPECT_NEAR(2.5f, output.m_Data[pixel * 4 + 1], 0.0001f);
+                EXPECT_NEAR(0.125f, output.m_Data[pixel * 4 + 2], 0.00001f);
+                EXPECT_EQ(1.0f, output.m_Data[pixel * 4 + 3]);
+            }
+        }
+
+        DeleteBakeResult(m_Result);
+        m_Result = 0;
+    }
+}
+
+static double PrefilterKernel(double nl)
+{
+    if (nl <= 0)
+    {
+        return 0;
+    }
+
+    // V=N, perceptual roughness 0.5: the GGX light-direction PDF is D(H)/4.
+    double a2 = 0.0625, nh2 = (1.0 + nl) * 0.5;
+    double denominator = nh2 * (a2 - 1.0) + 1.0;
+    return nl * a2 / (4.0 * 3.14159265358979323846 * denominator * denominator);
+}
+
+// Tiny lights at the equator, longitude seam and pole must converge without losing their energy.
+TEST_F(IblcBakeTest, FilteredBrightLights)
+{
+    const double pi = 3.14159265358979323846;
+    const uint32_t widths[] = { 512, 510 };
+    double normalization = 0;
+    for (uint32_t i = 0; i < 16384; ++i)
+    {
+        normalization += PrefilterKernel((i + 0.5) / 16384) * 2 * pi / 16384;
+    }
+
+    for (uint32_t fixture = 0; fixture < 2; ++fixture)
+    {
+        FreeImage(&m_Source);
+        uint32_t w = widths[fixture], h = w / 2;
+        m_Source.m_Width = w;
+        m_Source.m_Height = h;
+        m_Source.m_DataSize = w * h * 16;
+        m_Source.m_Data = (float*)calloc(w * h * 4, sizeof(float));
+        for (uint32_t i = 0; i < w * h; ++i)
+        {
+            m_Source.m_Data[i * 4 + 3] = 1;
+        }
+
+        const uint32_t rows[] = { h / 2, h / 3, 0 };
+        // Integrate the bilinear/clamped reconstruction of the first panorama row.
+        // Its triangular tail adds energy relative to a piecewise-constant polar cap.
+        double row_angle = pi / h;
+        double polar_power = (1 - (sin(1.5 * row_angle) - sin(0.5 * row_angle)) / row_angle) / (1 - cos(row_angle));
+        double directions[3][3];
+        for (uint32_t c = 0; c < 3; ++c)
+        {
+            uint32_t row = rows[c];
+            double theta = (row + 0.5) * pi / h;
+            double phi = c == 0 ? pi / w : -pi;
+            directions[c][0] = c == 2 ? 0 : sin(theta) * cos(phi);
+            directions[c][1] = c == 2 ? 1 : cos(theta);
+            directions[c][2] = c == 2 ? 0 : sin(theta) * sin(phi);
+            double angle = (2 * pi / w) * (cos(row * pi / h) - cos((row + 1) * pi / h));
+            uint32_t count = c == 0 ? 1 : c == 1 ? 2 : w;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                uint32_t x = c == 0 ? w / 2 : c == 1 ? (i ? w - 1 : 0) : i;
+                m_Source.m_Data[(row * w + x) * 4 + c] = (float)(pi / (angle * count));
+            }
+        }
+
+        BakeSettings settings;
+        settings.m_CubeSize = 64;
+        settings.m_IrradianceSize = 8;
+        settings.m_BrdfSize = 1;
+        settings.m_SampleCount = 512;
+        ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &m_Result));
+        for (uint32_t type = 0; type < 2; ++type)
+        {
+            double error[3] = {}, reference[3] = {}, energy[3] = {}, reference_energy[3] = {};
+            for (uint32_t face = 0; face < 6; ++face)
+            {
+                const Image& image = m_Result->m_Images[(type ? 12 + 3 * 6 : 6) + face].m_Image;
+                ASSERT_EQ(8u, image.m_Width);
+                for (uint32_t y = 0; y < 8; ++y)
+                {
+                    for (uint32_t x = 0; x < 8; ++x)
+                    {
+                        double u = 2 * (x + 0.5) / 8 - 1, v = 2 * (y + 0.5) / 8 - 1;
+                        const double faces[6][3] = { { 1, -v, -u }, { -1, -v, u }, { u, 1, v }, { u, -1, -v }, { u, -v, 1 }, { -u, -v, -1 } };
+                        double length = sqrt(1 + u * u + v * v), area = 1.0 / (length * length * length);
+                        for (uint32_t c = 0; c < 3; ++c)
+                        {
+                            double nl = 0;
+                            for (uint32_t axis = 0; axis < 3; ++axis)
+                            {
+                                nl += faces[face][axis] * directions[c][axis] / length;
+                            }
+
+                            double expected = type ? pi * PrefilterKernel(nl) / normalization : (nl > 0 ? nl : 0);
+                            if (c == 2)
+                            {
+                                expected *= polar_power;
+                            }
+
+                            double actual = image.m_Data[(y * 8 + x) * 4 + c];
+                            error[c] += (actual - expected) * (actual - expected) * area;
+                            reference[c] += expected * expected * area;
+                            energy[c] += actual * area;
+                            reference_energy[c] += expected * area;
+                        }
+                    }
+                }
+            }
+
+            for (uint32_t c = 0; c < 3; ++c)
+            {
+                double relative_error = sqrt(error[c] / reference[c]);
+                double relative_energy = energy[c] / reference_energy[c];
+                printf("Filtered lights width=%u type=%u channel=%u relative RMS=%g energy=%g\n", w, type, c, relative_error, relative_energy);
+                EXPECT_LT(relative_error, 0.12);
+                EXPECT_NEAR(1.0, relative_energy, 0.1);
+            }
+        }
+
+        DeleteBakeResult(m_Result);
+        m_Result = 0;
+    }
+}
+
 // Invalid full-bake settings must return no partial result and leave the context reusable.
 TEST_F(IblcBakeTest, RejectInvalidFullBake)
 {

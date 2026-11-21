@@ -187,9 +187,27 @@ The conventions are:
 Convolution uses deterministic Hammersley samples. Diffuse uses cosine-weighted
 hemisphere sampling; specular uses GGX half-vector sampling with V=N and NdotL
 weighting. The LUT integrates the same visibility function as the engine BRDF.
-The POC samples the source panorama at its original resolution. Small, intense
-lights can require higher sample counts; source-LOD filtering and further bake
-quality/performance tuning remain follow-up work.
+Diffuse and specular use filtered importance sampling. An internal source cubemap
+has a face size rounded up to a power of two from `panoramaWidth / 4`, independent
+of the output size. Its base level integrates 8x8 panorama samples per cube texel;
+its ordinary mip chain averages linear radiance with solid-angle weights. Both
+passes run as GPU raster shaders. The current graphics API has no texture-copy or
+render-to-mip operation, so float readback/upload assembles the source texture.
+
+Each convolution sample uses its direction PDF to estimate an angular footprint,
+`1 / (sampleCount * pdf)`. The ratio to the average source cube texel solid angle
+selects the source LOD: `0.5 * log2(sampleAngle / texelAngle)`, clamped to the chain.
+Specular uses a +1 source-LOD bias (four times the sample area) to overlap
+footprints and reduce residual bright-light structure; diffuse uses zero bias.
+Explicit spatial and mip interpolation handles cube edges without requiring
+hardware RGBA32F filtering. The source mips are distinct from the exported GGX
+roughness mips. Environment output and specular mip zero retain the original
+panorama conversion; the BRDF LUT is unchanged. Manifest v2 records the filtering
+method in `prefilter_sampling`, `source_mips` and `source_lod_bias`.
+
+Filtering greatly reduces bright-light speckles at practical sample counts.
+Source reprojection and finite-sample convolution remain approximations; very
+small lights can still require higher source resolution or more samples.
 
 ## Sphere preview
 
@@ -231,6 +249,8 @@ IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_pre
 The reflection test independently traces rays against a sphere. The full tests
 check analytic E/pi irradiance, constant radiance at every mip, the LUT against
 uniform-hemisphere BRDF quadrature, complete exports and PBR texture bindings.
+Bright-light tests check diffuse/specular convergence and energy at the equator,
+longitude seam and pole, including odd-sized and minimal input panoramas.
 A localized HDR light must produce a broader, dimmer specular highlight as
 roughness increases.
 

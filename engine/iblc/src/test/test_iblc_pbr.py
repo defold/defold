@@ -43,6 +43,9 @@ def test_constant(tool, root, backend):
     assert manifest['version'] == 2 and manifest['backend'] == backend
     assert manifest['irradiance_normalization'] == 'E_over_pi'
     assert manifest['brdf']['visibility'] == 'height_correlated_Smith_GGX'
+    assert manifest['prefilter_sampling'] == 'filtered_importance'
+    assert manifest['source_mips'] == 'solid_angle_weighted_cubemap'
+    assert manifest['source_lod_bias'] == {'diffuse': 0, 'specular': 1}
     assert manifest['settings'] == {'cube_size': 16, 'irradiance_size': 5, 'brdf_size': 32, 'sample_count': 512}
     images = manifest['images']
     assert Counter(image['type'] for image in images) == {'environment': 6, 'irradiance': 6, 'specular': 30, 'brdf_lut': 1}

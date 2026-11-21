@@ -152,6 +152,7 @@ namespace dmIblc
     Result      BakeEnvironment(HContext context, const Image& source, const BakeSettings& settings, BakeResult** result);
     // Full split-sum bake: environment, E/pi irradiance, GGX specular mip chain,
     // and RG BRDF integration coefficients (NdotV across, roughness down).
+    // Diffuse/GGX use filtered importance sampling from an internal source cube mip chain.
     // Cube size must be a power of two >= 2; sample count is in [1,4096].
     // BRDF images use CUBE_FACE_COUNT as their non-cubemap face sentinel.
     Result      BakeIBL(HContext context, const Image& source, const BakeSettings& settings, BakeResult** result);
