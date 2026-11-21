@@ -15,6 +15,8 @@
 #ifndef DM_IBLC_H
 #define DM_IBLC_H
 
+#include <stdint.h>
+
 namespace dmIblc
 {
     typedef struct Context* HContext;
@@ -41,6 +43,9 @@ namespace dmIblc
         RESULT_WINDOW_ERROR        = -6,
         RESULT_GRAPHICS_ERROR      = -7,
         RESULT_JOB_SYSTEM_ERROR    = -8,
+        RESULT_IMAGE_ERROR         = -9,
+        RESULT_OUT_OF_MEMORY       = -10,
+        RESULT_IO_ERROR            = -11,
     };
 
     struct ContextParams
@@ -64,6 +69,85 @@ namespace dmIblc
     Backend     GetBackend(HContext context);
     const char* GetBackendLiteral(Backend backend);
     const char* GetResultLiteral(Result result);
+
+    enum PixelFormat
+    {
+        PIXEL_FORMAT_RGBA32F,
+    };
+
+    enum CubeFace
+    {
+        CUBE_FACE_POSITIVE_X,
+        CUBE_FACE_NEGATIVE_X,
+        CUBE_FACE_POSITIVE_Y,
+        CUBE_FACE_NEGATIVE_Y,
+        CUBE_FACE_POSITIVE_Z,
+        CUBE_FACE_NEGATIVE_Z,
+        CUBE_FACE_COUNT,
+    };
+
+    enum OutputType
+    {
+        OUTPUT_ENVIRONMENT,
+    };
+
+    // Tightly packed, top-to-bottom rows of linear RGBA32F, in native byte order.
+    // Produced images have alpha one. RGB values are finite, nonnegative radiance,
+    // with no exposure adjustment, tone mapping or color-primary conversion.
+    struct Image
+    {
+        Image();
+        uint32_t    m_Width;
+        uint32_t    m_Height;
+        uint32_t    m_DataSize;
+        PixelFormat m_Format;
+        float*      m_Data;
+    };
+
+    struct BakeSettings
+    {
+        BakeSettings();
+        uint32_t m_CubeSize;
+    };
+
+    struct BakeImage
+    {
+        Image      m_Image;
+        OutputType m_Type;
+        CubeFace   m_Face;
+        uint32_t   m_MipLevel;
+    };
+
+    struct BakeResult
+    {
+        BakeImage* m_Images;
+        uint32_t   m_ImageCount;
+        uint32_t   m_SourceWidth;
+        uint32_t   m_SourceHeight;
+        Backend    m_Backend;
+    };
+
+    // Decode Radiance HDR bytes to linear RGBA32F. Requires an empty output Image.
+    // The source must be a 2:1 equirectangular panorama, north pole in the first row.
+    // Input bytes must fit in a signed 32-bit count. Decode failure leaves the
+    // empty output unchanged; a nonempty output is rejected. Call FreeImage when finished.
+    Result LoadHDR(const void* data, uint32_t data_size, Image* image);
+    void   FreeImage(Image* image);
+
+    // Synchronous GPU conversion on the context's creating thread. The input is
+    // borrowed for the call. On failure *result is zero. Successful CPU-owned
+    // results remain valid after the context is deleted; release with DeleteBakeResult.
+    // Produces six environment faces at mip zero. See README.md for orientation.
+    Result      BakeEnvironment(HContext context, const Image& source, const BakeSettings& settings, BakeResult** result);
+    void        DeleteBakeResult(BakeResult* result);
+    const char* GetCubeFaceLiteral(CubeFace face);
+
+    // Write RGBE .hdr faces and manifest.json to a new directory. The parent must
+    // exist; an existing destination is rejected. Partial output is removed on
+    // failure. RGBE has lower precision than the native float results; values
+    // above its maximum (~1.69e38) are rejected and alpha is omitted.
+    // No GPU context is needed.
+    Result WriteEnvironment(const BakeResult& result, const char* directory);
 
     // Returns the Defold build version. The string is owned by the library.
     const char* GetVersion();

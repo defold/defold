@@ -44,4 +44,21 @@ if(TARGET_PLATFORM MATCHES "macos$" OR WITH_VULKAN)
   defold_target_link_libraries(test_iblc_read_pixels "${TARGET_PLATFORM}" iblc)
   # Verifies lossless HDR readback, cube faces, crops, MSAA and legacy byte readback on a real GPU.
   defold_register_test_target(test_iblc_read_pixels ON RUN_GROUP graphics)
+
+  defold_add_executable(test_iblc_bake "${CMAKE_CURRENT_LIST_DIR}/test_iblc_bake.cpp")
+  defold_target_link_libraries(test_iblc_bake "${TARGET_PLATFORM}" iblc)
+  # Verifies HDR decoding, analytic cubemap orientation, radiance preservation and result ownership.
+  defold_register_test_target(test_iblc_bake ON RUN_GROUP graphics)
+
+  _defold_find_python(_iblc_python)
+  set(_iblc_cli_test "${_iblc_python}" "${CMAKE_CURRENT_LIST_DIR}/test_iblc_cli.py" "$<TARGET_FILE:iblc_standalone>")
+  # Verifies the executable's HDR files, manifest, argument errors and output preservation on a real GPU.
+  add_custom_target(run_test_iblc_cli
+    COMMAND ${_iblc_cli_test}
+    DEPENDS iblc_standalone
+    VERBATIM)
+  defold_add_to_run_tests(run_test_iblc_cli
+    COMMAND ${_iblc_cli_test} DEPENDS iblc_standalone RUN_GROUP graphics)
+  defold_register_sequential_test_command(iblc_cli
+    COMMAND ${_iblc_cli_test} DEPENDS iblc_standalone)
 endif()

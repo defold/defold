@@ -119,7 +119,7 @@ if(NOT TARGET_PLATFORM STREQUAL HOST_PLATFORM)
   foreach(_host_lib IN ITEMS dlib jni texc modelc font shaderc ddf platform graphics iblc)
     foreach(_source_pattern IN ITEMS
         *.c *.cc *.cpp *.cxx *.h *.hh *.hpp *.hxx *.inc *.inl
-        *.m *.mm *.s *.S *.java *.py *.cs *.csproj *.js *.cmake *.in CMakeLists.txt)
+        *.m *.mm *.s *.S *.java *.py *.cs *.csproj *.js *.cmake *.in *.vert *.frag CMakeLists.txt)
       list(APPEND _DEFOLD_HOST_TOOLS_INPUT_PATTERNS
         "${DEFOLD_HOME}/engine/${_host_lib}/src/${_source_pattern}")
     endforeach()

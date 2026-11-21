@@ -138,7 +138,7 @@ namespace dmIblc
         }
     }
 
-    Result DeleteContext(HContext context)
+    Result ValidateContext(HContext context)
     {
         if (!context)
         {
@@ -148,6 +148,17 @@ namespace dmIblc
         if (dmThread::GetTlsValue(context->m_OwnerKey) != context)
         {
             return RESULT_WRONG_THREAD;
+        }
+
+        return RESULT_OK;
+    }
+
+    Result DeleteContext(HContext context)
+    {
+        Result result = ValidateContext(context);
+        if (result != RESULT_OK)
+        {
+            return result;
         }
 
         if (context->m_Graphics)
@@ -381,6 +392,18 @@ namespace dmIblc
             case RESULT_JOB_SYSTEM_ERROR:
             {
                 return "RESULT_JOB_SYSTEM_ERROR";
+            }
+            case RESULT_IMAGE_ERROR:
+            {
+                return "RESULT_IMAGE_ERROR";
+            }
+            case RESULT_OUT_OF_MEMORY:
+            {
+                return "RESULT_OUT_OF_MEMORY";
+            }
+            case RESULT_IO_ERROR:
+            {
+                return "RESULT_IO_ERROR";
             }
             default:
             {

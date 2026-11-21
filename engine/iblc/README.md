@@ -1,13 +1,14 @@
 # IBL compiler
 
 `iblc` is the native tooling module for baking image-based lighting data. It is
-separate from the graphics API and the runtime engine. The native core will use
+separate from the graphics API and the runtime engine. The native core uses
 `dmGraphics`; a JNI facade and a standalone verification tool share that core.
 
-The native library can create and destroy a graphics context and report its
-backend. Metal and Vulkan also support floating-point readback through
-`dmGraphics`. HDR input, IBL filtering and texture output will follow in later
-steps.
+The native library loads an equirectangular Radiance HDR panorama, converts it to
+six environment faces using raster shaders on Metal or Vulkan, and returns
+CPU-owned RGBA32F images. The tool exports those faces as HDR files with a
+versioned manifest. This milestone produces environment mip zero; diffuse
+irradiance, GGX roughness mipmaps and the BRDF LUT are subsequent work.
 
 ## Targets and installation
 
@@ -38,7 +39,15 @@ cmake --build tmp/iblc-build --target iblc iblc_shared iblc_jar iblc_standalone
 cmake --build tmp/iblc-build --target run_test_iblc
 cmake --build tmp/iblc-build --target run_test_iblc_host
 cmake --build tmp/iblc-build --target run_test_iblc_read_pixels
+cmake --build tmp/iblc-build --target run_test_iblc_bake
+cmake --build tmp/iblc-build --target run_test_iblc_cli
 ```
+
+The build compiles the GLSL shaders to SPIR-V with the SDK's `glslang` and, for
+Metal, to MSL with `shaderc_standalone`. The shader compiler is built from source
+when its host target is available, otherwise the installed SDK executable is
+used. Both shader binaries are embedded into `iblc`; no compiler or shader files
+are needed when running the tool.
 
 The smoke test runs the native tool and calls the native version function through
 the packaged JAR. It tests both an explicit library path and normal JVM library
@@ -59,6 +68,84 @@ prints the selected backend, and releases them. It returns a nonzero exit code o
 failure. `auto` uses the compiled adapters' normal priority order. An explicit
 backend request never falls back. Backend availability follows the engine's CMake
 graphics options, for example `-DWITH_VULKAN=ON`; macOS includes Metal by default.
+
+## Convert a panorama
+
+```sh
+tmp/iblc-build-root/engine/iblc/build/arm64-macos/src/standalone/iblc_standalone \
+  --input /path/to/environment.hdr --output /path/to/new-output-directory \
+  --size 256 --backend metal
+```
+
+Use `--backend vulkan` on a build with Vulkan. The input must be a 2:1
+equirectangular Radiance HDR panorama, with north at the top. The face size defaults
+to 256 and need not be a power of two. Dimensions must fit the graphics device's
+texture limits and each native output face must occupy less than 2 GiB. The tool
+requires a desktop graphics session even though its window is hidden.
+
+The output directory must be new and its parent must exist. A successful run
+creates `environment_px_m0.hdr`, `environment_nx_m0.hdr`, `environment_py_m0.hdr`,
+`environment_ny_m0.hdr`, `environment_pz_m0.hdr`, `environment_nz_m0.hdr`, and
+`manifest.json`. Failure returns a nonzero exit status; file-writing failures
+remove partial output. Existing output directories are rejected.
+
+The manifest's `version: 1` describes the source projection and dimensions, bake
+settings, backend, encoding and row order. Each image records its output type,
+face index, mip level, dimensions, relative file name and orientation vectors.
+Future tooling can use these fields to assemble textures without relying on
+file-name conventions. This is an intermediate verification format, not a
+compiled Defold texture resource.
+
+All computation uses linear radiance. There is no exposure adjustment, tone
+mapping, gamma conversion or color-primary conversion. Native images contain
+tightly packed RGBA32F with alpha one. HDR exports use Radiance RGBE: alpha is
+omitted and RGB shares an 8-bit exponent, so files have lower precision than the
+native results. Values above RGBE's maximum of approximately 1.69e38 are rejected;
+very small values may quantize to zero. Input HDR metadata does not trigger color
+or exposure corrections.
+
+### Orientation
+
+Rows run from top to bottom. Face indices match `dmGraphics::CubeMapFace`:
+
+| Index | Face | Forward | Right | Down |
+| --- | --- | --- | --- | --- |
+| 0 | px | +X | -Z | -Y |
+| 1 | nx | -X | +Z | -Y |
+| 2 | py | +Y | +X | +Z |
+| 3 | ny | -Y | +X | -Z |
+| 4 | pz | +Z | +X | -Y |
+| 5 | nz | -Z | -X | -Y |
+
+For pixel `(x, y)`, use `u = (x + 0.5) / width` and
+`v = (y + 0.5) / height`. Its direction is
+`normalize(forward + (2*u - 1)*right + (2*v - 1)*down)`.
+Panorama longitude is `atan2(z, x) / (2*pi) + 0.5`, with +X at the center and
++Z at three quarters of the width. Latitude is `acos(y) / pi`.
+Sampling wraps at the longitude seam and clamps at the poles. Explicit bilinear
+sampling uses a nearest sampler so it does not require hardware RGBA32F filtering.
+
+### Native bake API and verification
+
+Call `LoadHDR` on encoded bytes and an empty `Image`, create a context with
+`NewContext`, then call `BakeEnvironment` with that image and `BakeSettings`.
+The bake runs synchronously on the context's creating thread. Release the input
+with `FreeImage` and the context with `DeleteContext`. The `BakeResult` owns its
+CPU pixel buffers and remains valid after both are released. Call
+`WriteEnvironment` to export it, then `DeleteBakeResult` to release it. The result
+array already carries output types, faces and mip levels for later bake stages.
+
+The native bake tests use constant and analytic directional panoramas to check
+HDR range, face orientation, seam and pole sampling, repeated bakes, result
+ownership and invalid input. The CLI tests independently decode exported RGBE
+files and verify the manifest, pixel values, argument handling and preservation
+of existing output. Both default to Metal on macOS and Vulkan elsewhere. To test
+Vulkan on macOS:
+
+```sh
+IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_bake
+IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_cli
+```
 
 ## Floating-point readback
 

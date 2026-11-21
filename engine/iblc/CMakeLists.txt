@@ -31,18 +31,63 @@ endforeach()
 configure_file("${IBLC_SRC_DIR}/iblc_adapters.cpp.in" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp" @ONLY)
 
 defold_add_library(iblc STATIC ${IBLC_CORE_SOURCES}
-  "${IBLC_SRC_DIR}/iblc_host.cpp" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp")
+  "${IBLC_SRC_DIR}/iblc_host.cpp" "${IBLC_SRC_DIR}/iblc_image.cpp"
+  "${IBLC_SRC_DIR}/iblc_bake.cpp" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp")
 target_include_directories(iblc PUBLIC "${IBLC_SRC_DIR}")
 target_compile_definitions(iblc PRIVATE IBLC_VERSION="${IBLC_VERSION}")
 defold_target_link_graphics(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC)
 defold_target_link_platform(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC)
-defold_target_link_libraries(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC ddf dlib profile_null)
+defold_target_link_libraries(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC ddf dlib image profile_null)
 defold_target_link_socket(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC)
 if(TARGET_PLATFORM MATCHES "macos$")
   target_link_libraries(iblc PUBLIC "-framework IOKit")
 elseif(TARGET_PLATFORM MATCHES "linux$")
   find_package(Threads REQUIRED)
   target_link_libraries(iblc PUBLIC Threads::Threads dl)
+endif()
+
+# Compile the canonical GLSL sources at build time; the executable needs no shader tools.
+if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS OR "GraphicsAdapterVulkan" IN_LIST IBLC_GRAPHICS_SYMBOLS)
+  set(IBLC_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+  target_include_directories(iblc PRIVATE "${IBLC_GENERATED_DIR}")
+  target_compile_definitions(iblc PRIVATE IBLC_HAS_SHADERS)
+  find_program(IBLC_GLSLANG NAMES glslang glslangValidator
+    HINTS "${DEFOLD_SDK_ROOT}/ext/bin/${HOST_PLATFORM}" REQUIRED)
+  if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS)
+    target_compile_definitions(iblc PRIVATE IBLC_HAS_METAL_SHADERS)
+    if(TARGET shaderc_standalone AND NOT CMAKE_CROSSCOMPILING)
+      set(_iblc_shaderc "$<TARGET_FILE:shaderc_standalone>")
+      set(_iblc_shaderc_dependency shaderc_standalone)
+    else()
+      find_program(IBLC_SHADERC NAMES shaderc_standalone
+        HINTS "${DEFOLD_SDK_ROOT}/bin/${HOST_PLATFORM}" REQUIRED)
+      set(_iblc_shaderc "${IBLC_SHADERC}")
+      set(_iblc_shaderc_dependency "${IBLC_SHADERC}")
+    endif()
+  endif()
+  foreach(_stage IN ITEMS vert frag)
+    set(_source "${IBLC_SRC_DIR}/shaders/environment.${_stage}")
+    set(_spirv "${IBLC_GENERATED_DIR}/environment.${_stage}.spv")
+    add_custom_command(OUTPUT "${_spirv}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${IBLC_GENERATED_DIR}"
+      COMMAND "${IBLC_GLSLANG}" -V -S "${_stage}" "${_source}" -o "${_spirv}"
+      DEPENDS "${_source}" "${IBLC_GLSLANG}" VERBATIM)
+    set(_formats spv)
+    if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS)
+      set(_msl "${IBLC_GENERATED_DIR}/environment.${_stage}.msl")
+      add_custom_command(OUTPUT "${_msl}"
+        COMMAND "${_iblc_shaderc}" "${_spirv}" --language msl --version 22 --stage "${_stage}" --out "${_msl}"
+        DEPENDS "${_spirv}" ${_iblc_shaderc_dependency} VERBATIM)
+      list(APPEND _formats msl)
+    endif()
+    foreach(_format IN LISTS _formats)
+      set(_asset "${IBLC_GENERATED_DIR}/environment.${_stage}.${_format}")
+      defold_embed_to_header(INPUT "${_asset}"
+        OUTPUT_HEADER "${_asset}.h" OUTPUT_CPP "${_asset}.cpp"
+        SYMBOL "iblc_environment_${_stage}_${_format}" OUT_HEADER_VAR _header OUT_CPP_VAR _cpp)
+      target_sources(iblc PRIVATE "${_header}" "${_cpp}")
+    endforeach()
+  endforeach()
 endif()
 
 # Compile the core separately so the JVM does not load sanitizer-instrumented code.

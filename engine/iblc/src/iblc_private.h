@@ -21,6 +21,17 @@
 namespace dmIblc
 {
     void RegisterGraphicsAdapters();
+    Result ValidateContext(HContext context);
+
+    struct CubeFaceInfo
+    {
+        const char* m_Name;
+        float       m_Forward[3];
+        float       m_Right[3];
+        float       m_Down[3];
+    };
+    extern const CubeFaceInfo CUBE_FACES[CUBE_FACE_COUNT];
+    bool IsValidImage(const Image& image);
 
     // Internal access for bake passes; only valid on the context's creating thread.
     dmGraphics::HContext GetGraphicsContext(HContext context);
