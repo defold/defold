@@ -32,7 +32,7 @@ configure_file("${IBLC_SRC_DIR}/iblc_adapters.cpp.in" "${CMAKE_CURRENT_BINARY_DI
 
 defold_add_library(iblc STATIC ${IBLC_CORE_SOURCES}
   "${IBLC_SRC_DIR}/iblc_host.cpp" "${IBLC_SRC_DIR}/iblc_image.cpp"
-  "${IBLC_SRC_DIR}/iblc_bake.cpp" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp")
+  "${IBLC_SRC_DIR}/iblc_program.cpp" "${IBLC_SRC_DIR}/iblc_bake.cpp" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp")
 target_include_directories(iblc PUBLIC "${IBLC_SRC_DIR}")
 target_compile_definitions(iblc PRIVATE IBLC_VERSION="${IBLC_VERSION}")
 defold_target_link_graphics(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC)
@@ -65,29 +65,44 @@ if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS OR "GraphicsAdapterVulka
       set(_iblc_shaderc_dependency "${IBLC_SHADERC}")
     endif()
   endif()
-  foreach(_stage IN ITEMS vert frag)
-    set(_source "${IBLC_SRC_DIR}/shaders/environment.${_stage}")
-    set(_spirv "${IBLC_GENERATED_DIR}/environment.${_stage}.spv")
-    add_custom_command(OUTPUT "${_spirv}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${IBLC_GENERATED_DIR}"
-      COMMAND "${IBLC_GLSLANG}" -V -S "${_stage}" "${_source}" -o "${_spirv}"
-      DEPENDS "${_source}" "${IBLC_GLSLANG}" VERBATIM)
-    set(_formats spv)
+  function(iblc_add_shaders target shader_dir shader_name)
+    target_include_directories(${target} PRIVATE "${IBLC_GENERATED_DIR}")
+    target_compile_definitions(${target} PRIVATE IBLC_HAS_SHADERS)
     if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS)
-      set(_msl "${IBLC_GENERATED_DIR}/environment.${_stage}.msl")
-      add_custom_command(OUTPUT "${_msl}"
-        COMMAND "${_iblc_shaderc}" "${_spirv}" --language msl --version 22 --stage "${_stage}" --out "${_msl}"
-        DEPENDS "${_spirv}" ${_iblc_shaderc_dependency} VERBATIM)
-      list(APPEND _formats msl)
+      target_compile_definitions(${target} PRIVATE IBLC_HAS_METAL_SHADERS)
     endif()
-    foreach(_format IN LISTS _formats)
-      set(_asset "${IBLC_GENERATED_DIR}/environment.${_stage}.${_format}")
-      defold_embed_to_header(INPUT "${_asset}"
-        OUTPUT_HEADER "${_asset}.h" OUTPUT_CPP "${_asset}.cpp"
-        SYMBOL "iblc_environment_${_stage}_${_format}" OUT_HEADER_VAR _header OUT_CPP_VAR _cpp)
-      target_sources(iblc PRIVATE "${_header}" "${_cpp}")
+    file(GLOB _includes CONFIGURE_DEPENDS "${shader_dir}/*.glsl")
+    foreach(_stage IN ITEMS vert frag)
+      set(_source "${shader_dir}/${shader_name}.${_stage}")
+      set(_spirv "${IBLC_GENERATED_DIR}/${shader_name}.${_stage}.spv")
+      add_custom_command(OUTPUT "${_spirv}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${IBLC_GENERATED_DIR}"
+        COMMAND "${IBLC_GLSLANG}" -V -S "${_stage}" "${_source}" -o "${_spirv}"
+        DEPENDS "${_source}" ${_includes} "${IBLC_GLSLANG}" VERBATIM)
+      set(_formats spv)
+      if("GraphicsAdapterMetal" IN_LIST IBLC_GRAPHICS_SYMBOLS)
+        set(_msl "${IBLC_GENERATED_DIR}/${shader_name}.${_stage}.msl")
+        add_custom_command(OUTPUT "${_msl}"
+          COMMAND "${_iblc_shaderc}" "${_spirv}" --language msl --version 22 --stage "${_stage}" --out "${_msl}"
+          DEPENDS "${_spirv}" ${_iblc_shaderc_dependency} VERBATIM)
+        _defold_find_python(_iblc_python)
+        set(_bindings "${IBLC_GENERATED_DIR}/${shader_name}.${_stage}.bindings.h")
+        add_custom_command(OUTPUT "${_bindings}"
+          COMMAND "${_iblc_python}" "${IBLC_SRC_DIR}/shaders/msl_bindings.py" "${_msl}" "${_bindings}" "iblc_${shader_name}_${_stage}_bindings"
+          DEPENDS "${_msl}" "${IBLC_SRC_DIR}/shaders/msl_bindings.py" VERBATIM)
+        target_sources(${target} PRIVATE "${_bindings}")
+        list(APPEND _formats msl)
+      endif()
+      foreach(_format IN LISTS _formats)
+        set(_asset "${IBLC_GENERATED_DIR}/${shader_name}.${_stage}.${_format}")
+        defold_embed_to_header(INPUT "${_asset}"
+          OUTPUT_HEADER "${_asset}.h" OUTPUT_CPP "${_asset}.cpp"
+          SYMBOL "iblc_${shader_name}_${_stage}_${_format}" OUT_HEADER_VAR _header OUT_CPP_VAR _cpp)
+        target_sources(${target} PRIVATE "${_header}" "${_cpp}")
+      endforeach()
     endforeach()
-  endforeach()
+  endfunction()
+  iblc_add_shaders(iblc "${IBLC_SRC_DIR}/shaders" environment)
 endif()
 
 # Compile the core separately so the JVM does not load sanitizer-instrumented code.

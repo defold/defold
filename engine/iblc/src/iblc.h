@@ -52,9 +52,11 @@ namespace dmIblc
     {
         ContextParams();
 
-        Backend m_Backend;
-        bool    m_VerifyGraphicsCalls;
-        bool    m_UseValidationLayers;
+        Backend  m_Backend;
+        uint32_t m_WindowWidth;
+        uint32_t m_WindowHeight;
+        bool     m_VerifyGraphicsCalls;
+        bool     m_UseValidationLayers;
     };
 
     // Owns one hidden platform window, job system and dmGraphics context.

@@ -160,6 +160,38 @@ namespace dmIblc
         return ok && !writer.m_Failed && close_result == 0;
     }
 
+    Result WritePNG(const char* path, const Image& image)
+    {
+        if (!path || !IsValidImage(image))
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        uint32_t count = image.m_Width * image.m_Height * 4;
+        uint8_t* pixels = (uint8_t*)malloc(count);
+        if (!pixels)
+        {
+            return RESULT_OUT_OF_MEMORY;
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            float value = image.m_Data[i];
+            pixels[i] = (uint8_t)((value > 1.0f ? 1.0f : value) * 255.0f + 0.5f);
+        }
+
+        HDRWriter writer = { fopen(path, "wb"), false };
+        bool ok = false;
+        if (writer.m_File)
+        {
+            ok = stbi_write_png_to_func(WriteHDRBytes, &writer, image.m_Width, image.m_Height, 4, pixels, image.m_Width * 4) != 0;
+            ok = fclose(writer.m_File) == 0 && !writer.m_Failed && ok;
+        }
+
+        free(pixels);
+        return ok ? RESULT_OK : RESULT_IO_ERROR;
+    }
+
     Result WriteEnvironment(const BakeResult& result, const char* directory)
     {
         if (!directory || !directory[0] || strlen(directory) > 4000 || !result.m_Images || result.m_ImageCount != CUBE_FACE_COUNT)

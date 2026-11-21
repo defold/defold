@@ -36,12 +36,13 @@ namespace dmIblc
         dmGraphics::HContext m_Graphics;
         dmThread::TlsKey     m_OwnerKey;
         Backend              m_Backend;
+        bool                 m_WindowClosed;
         bool                 m_WindowOpened;
         bool                 m_AdapterInstalled;
 
         Context()
         : m_Window(0), m_Jobs(0), m_Graphics(0), m_Backend(BACKEND_AUTO)
-        , m_WindowOpened(false), m_AdapterInstalled(false)
+        , m_WindowClosed(false), m_WindowOpened(false), m_AdapterInstalled(false)
         {
             m_OwnerKey = dmThread::AllocTls();
             dmThread::SetTlsValue(m_OwnerKey, this);
@@ -50,7 +51,7 @@ namespace dmIblc
     };
 
     ContextParams::ContextParams()
-    : m_Backend(BACKEND_AUTO), m_VerifyGraphicsCalls(true), m_UseValidationLayers(false)
+    : m_Backend(BACKEND_AUTO), m_WindowWidth(64), m_WindowHeight(64), m_VerifyGraphicsCalls(true), m_UseValidationLayers(false)
     {
     }
 
@@ -195,6 +196,26 @@ namespace dmIblc
         return result;
     }
 
+    static int WindowClosed(void* user_data)
+    {
+        ((HContext)user_data)->m_WindowClosed = true;
+        return 0; // Release GPU resources before closing the platform window.
+    }
+
+    HWindow GetPlatformWindow(HContext context)
+    {
+        assert(ValidateContext(context) == RESULT_OK);
+        return context->m_Window;
+    }
+
+    bool UpdateContext(HContext context)
+    {
+        assert(ValidateContext(context) == RESULT_OK);
+        dmPlatform::PollEvents(context->m_Window);
+        JobSystemUpdate(context->m_Jobs, 0);
+        return !context->m_WindowClosed;
+    }
+
     Result NewContext(const ContextParams& params, HContext* out_context)
     {
         if (!out_context)
@@ -203,7 +224,8 @@ namespace dmIblc
         }
 
         *out_context = 0;
-        if (params.m_Backend < BACKEND_AUTO || params.m_Backend > BACKEND_WEBGPU)
+        if (params.m_Backend < BACKEND_AUTO || params.m_Backend > BACKEND_WEBGPU ||
+            !params.m_WindowWidth || !params.m_WindowHeight || params.m_WindowWidth > 16384 || params.m_WindowHeight > 16384)
         {
             return RESULT_INVALID_ARGUMENT;
         }
@@ -263,8 +285,10 @@ namespace dmIblc
         WindowCreateParams window_params;
         WindowCreateParamsInitialize(&window_params);
         window_params.m_Title = "Defold IBL compiler";
-        window_params.m_Width = 64;
-        window_params.m_Height = 64;
+        window_params.m_Width = params.m_WindowWidth;
+        window_params.m_Height = params.m_WindowHeight;
+        window_params.m_CloseCallback = WindowClosed;
+        window_params.m_CloseCallbackUserData = context;
         window_params.m_Hidden = 1;
         window_params.m_FocusOnShow = 0;
         window_params.m_Samples = 1;

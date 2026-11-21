@@ -61,4 +61,12 @@ if(TARGET_PLATFORM MATCHES "macos$" OR WITH_VULKAN)
     COMMAND ${_iblc_cli_test} DEPENDS iblc_standalone RUN_GROUP graphics)
   defold_register_sequential_test_command(iblc_cli
     COMMAND ${_iblc_cli_test} DEPENDS iblc_standalone)
+  set(_iblc_preview_test "${_iblc_python}" "${CMAKE_CURRENT_LIST_DIR}/test_iblc_preview.py" "$<TARGET_FILE:iblc_standalone>")
+  # Verifies sphere reflections and display conversion against analytic directions on a real GPU.
+  add_custom_target(run_test_iblc_preview
+    COMMAND ${_iblc_preview_test} DEPENDS iblc_standalone VERBATIM)
+  defold_add_to_run_tests(run_test_iblc_preview
+    COMMAND ${_iblc_preview_test} DEPENDS iblc_standalone RUN_GROUP graphics)
+  defold_register_sequential_test_command(iblc_preview
+    COMMAND ${_iblc_preview_test} DEPENDS iblc_standalone)
 endif()

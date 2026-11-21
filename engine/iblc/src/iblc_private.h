@@ -16,12 +16,16 @@
 #define DM_IBLC_PRIVATE_H
 
 #include <dmsdk/graphics/graphics.h>
+#include <platform/window.hpp>
 #include "iblc.h"
 
 namespace dmIblc
 {
-    void RegisterGraphicsAdapters();
-    Result ValidateContext(HContext context);
+    void    RegisterGraphicsAdapters();
+    Result  ValidateContext(HContext context);
+    HWindow GetPlatformWindow(HContext context);
+    bool    UpdateContext(HContext context);
+    Result  WritePNG(const char* path, const Image& image);
 
     struct CubeFaceInfo
     {

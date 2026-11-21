@@ -147,6 +147,38 @@ IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_bak
 IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_cli
 ```
 
+## Sphere preview
+
+Add `--preview` to bake and show the environment reflected on a procedural sphere:
+
+```sh
+iblc_standalone --preview --input environment.hdr --backend metal --size 256
+```
+
+The first preview increment displays environment mip zero on a mirror sphere.
+It checks projection, face orientation, readback and cubemap upload. Roughness,
+diffuse irradiance and the full PBR response follow in the next increment.
+`--output` optionally exports the bake during the same invocation.
+
+The camera and material are fixed, with no UI or mouse input. Close the window to
+exit. `--exposure` sets display exposure in stops (default 0, range -20 to 20),
+followed by Reinhard tone mapping and sRGB encoding. These affect the preview
+only; baked radiance is unchanged. The native PBR color helpers are copied under
+`src/standalone/shaders`, with their source revision recorded.
+
+For repeatable GPU verification, `--frames N` exits after N rendered frames.
+`--capture image.png` saves an 800x600 offscreen rendering of the same sphere and
+defaults to one frame unless `--frames` is supplied. Existing capture files are
+rejected. The preview requires a desktop session even in capture mode.
+
+```sh
+cmake --build tmp/iblc-build --target run_test_iblc_preview
+IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_preview
+```
+
+The test independently traces rays against a unit sphere and checks reflected
+colors from a directional HDR panorama, including row order and display encoding.
+
 ## Floating-point readback
 
 The typed `dmGraphics::ReadPixels` overload reads `TEXTURE_FORMAT_RGBA16F` or

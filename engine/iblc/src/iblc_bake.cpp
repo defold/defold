@@ -18,6 +18,7 @@
 #include <dlib/log.h>
 #include <graphics/graphics.h>
 #include "iblc_private.h"
+#include "iblc_program.h"
 #if defined(IBLC_HAS_SHADERS)
 #include "environment.vert.spv.h"
 #include "environment.frag.spv.h"
@@ -25,85 +26,31 @@
 #if defined(IBLC_HAS_METAL_SHADERS)
 #include "environment.vert.msl.h"
 #include "environment.frag.msl.h"
+#include "environment.vert.bindings.h"
+#include "environment.frag.bindings.h"
 #endif
 
 namespace dmIblc
 {
-#if defined(IBLC_HAS_SHADERS)
-    static dmGraphics::ShaderDesc::ResourceBinding MakeBinding(const char* name, dmGraphics::ShaderDesc::ShaderDataType type, uint32_t binding, dmGraphics::ShaderDesc::ShaderType stage)
-    {
-        dmGraphics::ShaderDesc::ResourceBinding resource = {};
-        resource.m_Name = name;
-        resource.m_NameHash = dmHashString64(name);
-        resource.m_Type.m_Type.m_ShaderType = type;
-        resource.m_Binding = binding;
-        resource.m_StageFlags = 1u << stage;
-        return resource;
-    }
-
-#endif
-
     static dmGraphics::HProgram NewEnvironmentProgram(dmGraphics::HContext context, Backend backend)
     {
 #if defined(IBLC_HAS_SHADERS)
-        using namespace dmGraphics;
-        ShaderDesc::Shader shaders[2] = {};
-        shaders[0].m_ShaderType = ShaderDesc::SHADER_TYPE_VERTEX;
-        shaders[1].m_ShaderType = ShaderDesc::SHADER_TYPE_FRAGMENT;
-        shaders[0].m_Language = ShaderDesc::LANGUAGE_SPIRV;
-        shaders[1].m_Language = ShaderDesc::LANGUAGE_SPIRV;
-        shaders[0].m_Source.m_Data = iblc_environment_vert_spv;
-        shaders[0].m_Source.m_Count = iblc_environment_vert_spv_SIZE;
-        shaders[1].m_Source.m_Data = iblc_environment_frag_spv;
-        shaders[1].m_Source.m_Count = iblc_environment_frag_spv_SIZE;
+        ProgramSource vertex = { iblc_environment_vert_spv, iblc_environment_vert_spv_SIZE, 0, 0 };
+        ProgramSource fragment = { iblc_environment_frag_spv, iblc_environment_frag_spv_SIZE, 0, 0 };
 #if defined(IBLC_HAS_METAL_SHADERS)
-        ShaderDesc::MSLResourceMapping mappings[2] = {};
-        if (backend == BACKEND_METAL)
-        {
-            shaders[0].m_Language = ShaderDesc::LANGUAGE_MSL_22;
-            shaders[1].m_Language = ShaderDesc::LANGUAGE_MSL_22;
-            shaders[0].m_Source.m_Data = iblc_environment_vert_msl;
-            shaders[0].m_Source.m_Count = iblc_environment_vert_msl_SIZE;
-            shaders[1].m_Source.m_Data = iblc_environment_frag_msl;
-            shaders[1].m_Source.m_Count = iblc_environment_frag_msl_SIZE;
-            for (uint32_t i = 0; i < 2; ++i)
-            {
-                mappings[i].m_NameHash = dmHashString64(i ? "environment_sampler" : "environment");
-                mappings[i].m_Binding = i;
-                mappings[i].m_MslIndex = i;
-            }
-
-            shaders[1].m_MslResourceMapping.m_Data = mappings;
-            shaders[1].m_MslResourceMapping.m_Count = 2;
-        }
-
+        vertex.m_Msl = iblc_environment_vert_msl;
+        vertex.m_MslSize = iblc_environment_vert_msl_SIZE;
+        vertex.m_Mappings = iblc_environment_vert_bindings;
+        fragment.m_Msl = iblc_environment_frag_msl;
+        fragment.m_MslSize = iblc_environment_frag_msl_SIZE;
+        fragment.m_Mappings = iblc_environment_frag_bindings;
 #endif
-        // Fixed interface for the embedded shader pair. NewProgram copies these
-        // borrowed descriptors. Binding indices also match shaderc's MSL argument buffer.
-        ShaderDesc::ResourceBinding inputs[2] = {
-            MakeBinding("position", ShaderDesc::SHADER_TYPE_VEC2, 0, ShaderDesc::SHADER_TYPE_VERTEX),
-            MakeBinding("direction", ShaderDesc::SHADER_TYPE_VEC3, 1, ShaderDesc::SHADER_TYPE_VERTEX),
+        const ProgramAttribute attributes[] = {
+            { "position", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2 },
+            { "direction", dmGraphics::ShaderDesc::SHADER_TYPE_VEC3 },
         };
-        ShaderDesc::ResourceBinding textures[2] = {
-            MakeBinding("environment", ShaderDesc::SHADER_TYPE_TEXTURE2D, 0, ShaderDesc::SHADER_TYPE_FRAGMENT),
-            MakeBinding("environment_sampler", ShaderDesc::SHADER_TYPE_SAMPLER, 1, ShaderDesc::SHADER_TYPE_FRAGMENT),
-        };
-        textures[1].m_Bindinginfo.m_SamplerTextureIndex = 0;
-        ShaderDesc desc = {};
-        desc.m_Shaders.m_Data = shaders;
-        desc.m_Shaders.m_Count = 2;
-        desc.m_Reflection.m_Inputs.m_Data = inputs;
-        desc.m_Reflection.m_Inputs.m_Count = 2;
-        desc.m_Reflection.m_Textures.m_Data = textures;
-        desc.m_Reflection.m_Textures.m_Count = 2;
-        char error[1024] = {};
-        HProgram program = NewProgram(context, &desc, error, sizeof(error));
-        if (!program)
-        {
-            dmLogError("Failed to create IBL environment shader: %s", error);
-        }
-
-        return program;
+        const ProgramTexture textures[] = { { "environment", "environment_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D } };
+        return NewRasterProgram(context, backend, vertex, fragment, attributes, 2, 0, 0, 0, textures, 1);
 #else
         return 0;
 #endif

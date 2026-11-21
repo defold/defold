@@ -18,12 +18,15 @@
 #include <string.h>
 #include <dlib/sys.h>
 #include "iblc.h"
+#include "iblc_preview.h"
 
 static void PrintUsage(FILE* stream)
 {
     fprintf(stream,
             "Usage: iblc_standalone [--help | --version | --probe [backend]]\n"
             "       iblc_standalone --input panorama.hdr --output new-directory [--size 256] [--backend auto]\n"
+            "       iblc_standalone --preview --input panorama.hdr [--output new-directory] [--exposure 0]\n"
+            "       Preview testing: --frames N --capture image.png (capture defaults to one frame).\n"
             "Backends: auto, opengl, opengles, vulkan, metal, directx, webgpu.\n"
             "Baking currently requires Metal or Vulkan and a desktop graphics session.\n"
             "Input: linear 2:1 equirectangular Radiance HDR, north pole first.\n"
@@ -92,6 +95,8 @@ int main(int argc, char** argv)
     const char* input = 0;
     const char* output = 0;
     BakeSettings settings;
+    PreviewSettings preview_settings;
+    bool preview = false;
     if (probe)
     {
         if (argc == 3 && !ParseBackend(argv[2], &params.m_Backend))
@@ -103,16 +108,23 @@ int main(int argc, char** argv)
     {
         bool have_size = false;
         bool have_backend = false;
-        for (int i = 1; i < argc; i += 2)
+        bool have_exposure = false, have_frames = false;
+        for (int i = 1; i < argc;)
         {
-            if (i + 1 >= argc || !argv[i + 1][0])
+            const char* option = argv[i++];
+            if (!strcmp(option, "--preview") && !preview)
             {
-                fprintf(stderr, "Missing value for '%s'.\n", argv[i]);
+                preview = true;
+                continue;
+            }
+
+            if (i >= argc || !argv[i][0])
+            {
+                fprintf(stderr, "Missing value for '%s'.\n", option);
                 return 1;
             }
 
-            const char* option = argv[i];
-            const char* value = argv[i + 1];
+            const char* value = argv[i++];
             if (!strcmp(option, "--input") && !input)
             {
                 input = value;
@@ -128,6 +140,38 @@ int main(int argc, char** argv)
                 {
                     return 1;
                 }
+            }
+            else if (!strcmp(option, "--capture") && !preview_settings.m_Capture)
+            {
+                preview_settings.m_Capture = value;
+            }
+            else if (!strcmp(option, "--exposure") && !have_exposure)
+            {
+                have_exposure = true;
+                char* end;
+                errno = 0;
+                float exposure = strtof(value, &end);
+                if (*end || errno == ERANGE || !(exposure >= -20.0f && exposure <= 20.0f))
+                {
+                    fprintf(stderr, "Invalid exposure '%s'; expected a finite value in [-20,20] stops.\n", value);
+                    return 1;
+                }
+
+                preview_settings.m_Exposure = exposure;
+            }
+            else if (!strcmp(option, "--frames") && !have_frames)
+            {
+                have_frames = true;
+                char* end;
+                errno = 0;
+                unsigned long count = strtoul(value, &end, 10);
+                if (value[0] < '0' || value[0] > '9' || *end || errno == ERANGE || !count || count > 10000)
+                {
+                    fprintf(stderr, "Invalid frame count '%s'; expected an integer in [1,10000].\n", value);
+                    return 1;
+                }
+
+                preview_settings.m_FrameCount = count;
             }
             else if (!strcmp(option, "--size") && !have_size)
             {
@@ -150,14 +194,36 @@ int main(int argc, char** argv)
             }
         }
 
-        if (!input || !output)
+        if (!input || (!preview && !output))
         {
-            fprintf(stderr, "Baking requires --input and --output; see --help.\n");
+            fprintf(stderr, "Baking requires --input and either --output or --preview; see --help.\n");
             return 1;
         }
 
+        if (!preview && (have_exposure || have_frames || preview_settings.m_Capture))
+        {
+            fprintf(stderr, "Preview options require --preview.\n");
+            return 1;
+        }
+
+        if (preview)
+        {
+            params.m_WindowWidth = 800;
+            params.m_WindowHeight = 600;
+            if (preview_settings.m_Capture && !have_frames)
+            {
+                preview_settings.m_FrameCount = 1;
+            }
+        }
+
         dmSys::StatInfo info;
-        if (dmSys::Stat(output, &info) == dmSys::RESULT_OK)
+        if (preview_settings.m_Capture && dmSys::Stat(preview_settings.m_Capture, &info) == dmSys::RESULT_OK)
+        {
+            fprintf(stderr, "Capture path '%s' already exists.\n", preview_settings.m_Capture);
+            return 1;
+        }
+
+        if (output && dmSys::Stat(output, &info) == dmSys::RESULT_OK)
         {
             fprintf(stderr, "Output path '%s' already exists; choose a new directory.\n", output);
             return 1;
@@ -195,19 +261,24 @@ int main(int argc, char** argv)
     }
 
     FreeImage(&source);
-    Result destroy_result = DeleteContext(context);
-    if (result == RESULT_OK)
-    {
-        result = destroy_result;
-    }
-
-    if (result == RESULT_OK && !probe)
+    if (result == RESULT_OK && output)
     {
         result = WriteEnvironment(*baked, output);
         if (result == RESULT_OK)
         {
             printf("Wrote six %u x %u environment faces and manifest.json to '%s' using '%s'.\n", settings.m_CubeSize, settings.m_CubeSize, output, GetBackendLiteral(baked->m_Backend));
         }
+    }
+
+    if (result == RESULT_OK && preview)
+    {
+        result = Preview(context, *baked, preview_settings);
+    }
+
+    Result destroy_result = DeleteContext(context);
+    if (result == RESULT_OK)
+    {
+        result = destroy_result;
     }
 
     DeleteBakeResult(baked);
