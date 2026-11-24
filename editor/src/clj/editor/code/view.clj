@@ -53,7 +53,7 @@
             [editor.keymap :as keymap]
             [editor.localization :as localization]
             [editor.lsp :as lsp]
-            [editor.markdown :as markdown]
+            [editor.markdown-view :as markdown-view]
             [editor.menu-items :as menu-items]
             [editor.notifications :as notifications]
             [editor.os :as os]
@@ -87,7 +87,8 @@
            [java.util BitSet Collection]
            [java.util.concurrent ConcurrentHashMap]
            [java.util.regex Pattern]
-           [javafx.beans.binding ObjectBinding]
+           [javafx.beans Observable]
+           [javafx.beans.binding Bindings ObjectBinding]
            [javafx.beans.property Property SimpleBooleanProperty SimpleDoubleProperty SimpleObjectProperty SimpleStringProperty]
            [javafx.beans.value ChangeListener]
            [javafx.event Event EventHandler]
@@ -2350,6 +2351,26 @@
 
 (def ^:private ^:const completion-icon-text-spacing 4.0)
 
+(defn completion-doc-placement
+  "Place the completion doc popup next to the completion list on the screen.
+
+  Prefers the right side of the list, unless the preferred width only fits on
+  the left or the left has more space. Returns a map with :x, :width, and :side
+  (:left or :right)."
+  [^Rectangle2D screen-bounds ^double list-x ^double list-width ^double pref-width]
+  (let [spacing 6.0
+        left-space (- list-x (.getMinX screen-bounds) spacing)
+        right-space (- (.getMaxX screen-bounds) (+ list-x list-width spacing))]
+    (if (or (<= pref-width right-space)
+            (<= left-space right-space))
+      {:x (+ list-x list-width spacing)
+       :width (min pref-width right-space)
+       :side :right}
+      (let [width (min pref-width left-space)]
+        {:x (- list-x width spacing)
+         :width width
+         :side :left}))))
+
 (defn- completion-list-cell-view [view-node completion]
   (if completion
     (let [text (:display-string completion)
@@ -2496,9 +2517,9 @@
               :desc {:fx/type ui/ext-value :value canvas}
               :popup
               {:fx/type fx.popup/lifecycle
-               :anchor-x (- (.getX anchor) 12.0)
-               :anchor-y (- (.getY anchor) 4.0)
-               :anchor-location :window-top-left
+               :anchor-x (.getX anchor)
+               :anchor-y (.getY anchor)
+               :anchor-location :content-top-left
                :showing completions-showing
                :auto-fix false
                :auto-hide true
@@ -2507,17 +2528,9 @@
                :content [{:fx/type fx/ext-get-ref :ref :content}]}}]
             completions-doc
             (conj
-              (let [pref-doc-width 350.0
-                    doc-max-height (- (.getMaxY screen-bounds) (.getY anchor))
-                    spacing 6.0
-                    left-space (- (.getX anchor) spacing)
-                    right-space (- (.getMaxX screen-bounds)
-                                   (+ (.getX anchor) completions-width spacing))
-                    align-right (or (<= pref-doc-width right-space)
-                                    (<= left-space right-space))
-                    doc-width (if align-right
-                                (min pref-doc-width right-space)
-                                (min pref-doc-width left-space))
+              (let [doc-max-height (- (.getMaxY screen-bounds) (.getY anchor))
+                    {doc-x :x doc-width :width doc-side :side}
+                    (completion-doc-placement screen-bounds (.getX anchor) completions-width 450.0)
                     {:keys [detail doc type tags]} selected-completion
                     deprecated (contains? tags :deprecated)
                     small-text (or detail (some-> type name (string/replace "-" " ")))
@@ -2535,12 +2548,9 @@
                  :desc {:fx/type fx/ext-get-ref :ref :content}
                  :popup
                  {:fx/type fx.popup/lifecycle
-                  :anchor-x (let [x (- (.getX anchor) 12.0)]
-                              (if align-right
-                                (+ x completions-width spacing)
-                                (- x doc-width spacing)))
-                  :anchor-y (- (.getY anchor) 5.0)
-                  :anchor-location :window-top-left
+                  :anchor-x doc-x
+                  :anchor-y (.getY anchor)
+                  :anchor-location :content-top-left
                   :showing true
                   :auto-fix false
                   :auto-hide false
@@ -2550,8 +2560,9 @@
                              :children [{:fx/type fx.region/lifecycle
                                          :style-class "flat-list-doc-background"}
                                         (cond->
-                                          {:fx/type markdown/view
+                                          {:fx/type markdown-view/view
                                            :base-url (:base-url doc)
+                                           :code-block-scroll-key (completion-identifier selected-completion)
                                            :event-filter (fn [e]
                                                            (when (instance? KeyEvent e)
                                                              (let [^KeyEvent e e
@@ -2568,7 +2579,7 @@
                                                       small-string small-string
                                                       doc-string doc-string
                                                       :else "<small>no documentation</small>")}
-                                          (not align-right)
+                                          (= :left doc-side)
                                           (assoc :min-width doc-width))]}]}})))}}))))
 
 (node-types/register-node-type-name! CodeEditorView "code")
@@ -3407,6 +3418,12 @@
       :children)
     (map #(dissoc % :children))))
 
+(def ^:private language-server-loading-message (localization/message "code.language-server.loading"))
+
+(defn- document-symbols->items [document-symbols]
+  (mapv #(select-keys % [:name :kind :selection-range :detail :tags])
+        (flatten-document-symbols document-symbols)))
+
 (handler/defhandler :code.jump-to-symbol :code-view
   (enabled? [view-node evaluation-context]
     (let [resource-node (get-property view-node :resource-node evaluation-context)
@@ -3420,9 +3437,14 @@
             localization (get-property view-node :localization evaluation-context)]
         (if-not (lsp/has-language-servers-running-for-resource? lsp resource)
           (show-no-language-server-for-resource-language-notification! resource)
-          (let [document-symbols (get-property view-node :document-symbols evaluation-context)
-                items (mapv #(select-keys % [:name :kind :selection-range :detail :tags])
-                            (flatten-document-symbols document-symbols))
+          (let [items (document-symbols->items (get-property view-node :document-symbols evaluation-context))
+                items-ref (atom {:items items :loading true})
+                _ (lsp/get-document-symbols!
+                    lsp resource
+                    (fn on-document-symbols [document-symbols]
+                      (ui/run-later
+                        (reset! items-ref {:items (document-symbols->items document-symbols)
+                                           :loading false}))))
                 ;; Previewing moves the cursor as the selection changes, so remember
                 ;; where we started to put it back if the dialog is cancelled.
                 original-view {:cursor-ranges (get-property view-node :cursor-ranges evaluation-context)
@@ -3433,6 +3455,9 @@
                   items
                   localization
                   {:title (localization/message "dialog.jump-to-symbol.title")
+                   :items-ref items-ref
+                   :loading-message language-server-loading-message
+                   :item-key (juxt :name :kind)
                    :ok-label (localization/message "dialog.jump-to-symbol.button.ok")
                    :prompt (localization/message "dialog.jump-to-symbol.prompt")
                    :filter-fn (partial fuzzy-choices/filter-options :name :name)
@@ -4044,7 +4069,7 @@
           :min-width 10
           :min-height 10
           :style-class "hover-background"}
-         {:fx/type markdown/view
+         {:fx/type markdown-view/view
           :content (->> hover-showing-regions
                         (e/mapcat
                           (fn [region]
@@ -4474,19 +4499,21 @@
                 :grid-pane/row 3
                 :grid-pane/halignment :right}]}]}]}]}]}}))
 
-(defn- create-breakpoint-editor! [view-node canvas ^Tab tab]
+(defn- create-breakpoint-editor! [view-node canvas]
   (let [state (atom nil)
-        timer (ui/->timer
-                10
-                "breakpoint-code-editor-timer"
-                (fn [_ _ _]
-                  (when (and (.isSelected tab) (not (ui/ui-disabled?)))
-                    (g/with-auto-evaluation-context evaluation-context
-                      (reset! state
-                              (when-let [edited-breakpoint (g/node-value view-node :edited-breakpoint evaluation-context)]
-                                {:edited-breakpoint edited-breakpoint
-                                 :gutter-metrics (g/node-value view-node :gutter-metrics evaluation-context)
-                                 :layout (g/node-value view-node :layout evaluation-context)}))))))]
+
+        dispose-timer!
+        (ui/node-timer!
+          canvas 10 "breakpoint-code-editor-timer"
+          (fn [_elapsed-time]
+            (when-not (ui/ui-disabled?)
+              (g/with-auto-evaluation-context evaluation-context
+                (reset! state
+                        (when-let [edited-breakpoint (g/node-value view-node :edited-breakpoint evaluation-context)]
+                          {:edited-breakpoint edited-breakpoint
+                           :gutter-metrics (g/node-value view-node :gutter-metrics evaluation-context)
+                           :layout (g/node-value view-node :layout evaluation-context)}))))))]
+
     (fx/mount-renderer
       state
       (fx/create-renderer
@@ -4523,9 +4550,8 @@
         :middleware (comp
                       fxui/wrap-dedupe-desc
                       (fx/wrap-map-desc #(breakpoint-editor-view canvas %)))))
-    (ui/timer-start! timer)
     (fn dispose-breakpoint-editor! []
-      (ui/timer-stop! timer)
+      (dispose-timer!)
       (reset! state nil))))
 
 (defn- make-view! [parent resource-node opts]
@@ -4564,11 +4590,6 @@
         goto-line-bar (setup-goto-line-bar! (ui/load-fxml "goto-line.fxml") view-node localization)
         find-bar (setup-find-bar! (ui/load-fxml "find.fxml") view-node localization)
         replace-bar (setup-replace-bar! (ui/load-fxml "replace.fxml") view-node editable localization)
-        repainter (ui/->timer "repaint-code-editor-view"
-                              (fn [_ elapsed-time _]
-                                (when (and (.isSelected tab) (not (ui/ui-disabled?)))
-                                  (repaint-view! view-node elapsed-time {:cursor-visible true :editable editable}))))
-        dispose-breakpoint-editor! (create-breakpoint-editor! view-node canvas tab)
         context-env {:clipboard (Clipboard/getSystemClipboard)
                      :editable editable
                      :app-view app-view
@@ -4579,15 +4600,24 @@
                      :prefs prefs
                      :open-resource-fn open-resource-fn}]
 
-    ;; Canvas stretches to fit view, and updates properties in view node.
-    (b/bind! (.widthProperty canvas) (.widthProperty canvas-pane))
-    (b/bind! (.heightProperty canvas) (.heightProperty canvas-pane))
-    (ui/observe (.widthProperty canvas)
+    ;; Canvas stretches to fit view, and updates properties in view node. When it's not selected, set the width/height to 0
+    ;; so JavaFX can free the GPU resources
+    (b/bind! (.widthProperty canvas)
+             (Bindings/createDoubleBinding
+               (fn canvas-width [] (if (.isSelected tab) (.getWidth canvas-pane) 0.0))
+               (into-array Observable [(.selectedProperty tab)
+                                       (.widthProperty canvas-pane)])))
+    (b/bind! (.heightProperty canvas)
+             (Bindings/createDoubleBinding
+               (fn canvas-height [] (if (.isSelected tab) (.getHeight canvas-pane) 0.0))
+               (into-array Observable [(.selectedProperty tab)
+                                       (.heightProperty canvas-pane)])))
+    (ui/observe (.widthProperty canvas-pane)
                 (fn [_ _ width]
                   (g/transact
                     {:undoable false}
                     (g/set-property view-node :canvas-width width))))
-    (ui/observe (.heightProperty canvas)
+    (ui/observe (.heightProperty canvas-pane)
                 (fn [_ _ height]
                   (g/transact
                     {:undoable false}
@@ -4629,6 +4659,7 @@
     (ui/observe (.selectedProperty tab)
                 (fn [_ _ became-selected?]
                   (when became-selected?
+                    (g/user-data! view-node :canvas-repaint-info nil)
                     ;; Must run-later here since we're not part of the Scene when we observe the property change.
                     ;; Also note that we don't want to steal focus from the inactive tab pane, if present.
                     (ui/run-later
@@ -4656,14 +4687,27 @@
       (let [^Stage stage (g/node-value app-view :stage)
             ^Scene scene (.getScene stage)
             focus-owner-property (.focusOwnerProperty scene)
-            focus-change-listener (make-focus-change-listener view-node grid canvas)]
+            focus-change-listener (make-focus-change-listener view-node grid canvas)
+            dispose-breakpoint-editor! (create-breakpoint-editor! view-node canvas)
+            first-repaint (volatile! true)
+
+            dispose-repainter!
+            (ui/node-timer!
+              canvas nil "repaint-code-editor-view"
+              (fn [elapsed-time]
+                (when-not (ui/ui-disabled?)
+                  (repaint-view! view-node elapsed-time {:cursor-visible true :editable editable})
+                  (when @first-repaint
+                    (vreset! first-repaint false)
+                    (slog/smoke-log "code-view-visible")))))]
+
         (.addListener focus-owner-property focus-change-listener)
 
         ;; Remove callbacks when our tab is closed.
         (ui/on-closed! tab (fn [_]
                              (lsp/close-view! lsp view-node)
                              (ui/kill-event-dispatch! canvas)
-                             (ui/timer-stop! repainter)
+                             (dispose-repainter!)
                              (dispose-breakpoint-editor!)
                              (dispose-goto-line-bar! goto-line-bar)
                              (dispose-find-bar! find-bar)
@@ -4677,11 +4721,6 @@
                              (.removeListener visible-whitespace-property visible-whitespace-setter)
                              (.removeListener focus-owner-property focus-change-listener)))))
 
-    ;; Start repaint timer.
-    (ui/timer-start! repainter)
-    ;; Initial draw
-    (ui/run-later (repaint-view! view-node 0 {:cursor-visible true :editable editable})
-                  (ui/run-later (slog/smoke-log "code-view-visible")))
     view-node))
 
 (def ^:private fundamental-read-only-handlers

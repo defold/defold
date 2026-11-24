@@ -14,6 +14,7 @@
 
 #include "text_layout.h"
 #include "fontcollection.h"
+#include "render/text_arc.h"
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
@@ -42,6 +43,27 @@ uint32_t TextLayoutGetLineCount(HTextLayout layout)
 TextLine* TextLayoutGetLines(HTextLayout layout)
 {
     return layout->m_Lines.Begin();
+}
+
+float TextLayoutGetLineOriginX(HTextLayout layout, uint32_t line_index)
+{
+    if (!layout->m_LineOrigins.Empty())
+    {
+        return layout->m_LineOrigins[line_index];
+    }
+
+    const TextLine& line = layout->m_Lines[line_index];
+    if (line.m_Length == 0)
+    {
+        return 0.0f;
+    }
+
+    float origin_x = layout->m_Glyphs[line.m_Index].m_X;
+    for (uint32_t i = line.m_Index + 1; i < line.m_Index + line.m_Length; ++i)
+    {
+        origin_x = fminf(origin_x, layout->m_Glyphs[i].m_X);
+    }
+    return origin_x;
 }
 
 uint32_t TextLayoutGetParagraphCount(HTextLayout layout)
@@ -92,9 +114,9 @@ static int CompareDecorationGeometry(const void* left, const void* right)
     return left_geometry.m_GlyphIndex < right_geometry.m_GlyphIndex ? -1 : left_geometry.m_GlyphIndex > right_geometry.m_GlyphIndex;
 }
 
-// A decoration can use one quad when its color is constant or varies only
-// across the complete span. Split it at glyph boundaries when glyphs refer to
-// different styles/spans, or when a glyph-fitted gradient must be preserved.
+// A decoration can use one quad for constant or linear span colors. Split at
+// glyph boundaries for different styles/spans, glyph-fitted gradients, or
+// text-fitted gradients whose varying alpha becomes nonlinear when capped.
 static bool DecorationRequiresGlyphSegments(HTextLayout layout, const TextDecoration& decoration)
 {
     if (decoration.m_GlyphCount <= 1)
@@ -121,18 +143,27 @@ static bool DecorationRequiresGlyphSegments(HTextLayout layout, const TextDecora
     }
 
     const TextResolvedSpan& span = layout->m_ResolvedSpans[first.m_MarkupSpanIndex];
+    const TextEffect* gradient_effect = 0;
 
     for (uint32_t i = 0; i < span.m_EffectCount; ++i)
     {
         const TextEffect& effect = layout->m_Effects[layout->m_SpanEffects[span.m_EffectIndex + i]];
 
-        if (effect.m_Type == TEXT_EFFECT_GRADIENT && effect.m_Gradient.m_Fit == TEXT_EFFECT_FIT_GLYPH)
+        if (effect.m_Type == TEXT_EFFECT_GRADIENT && effect.m_TextLength != 0)
         {
-            return true;
+            gradient_effect = &effect;
         }
     }
 
-    return false;
+    if (!gradient_effect)
+    {
+        return false;
+    }
+
+    const TextGradientEffect& gradient = gradient_effect->m_Gradient;
+    return gradient.m_Fit == TEXT_EFFECT_FIT_GLYPH ||
+           (gradient.m_Fit == TEXT_EFFECT_FIT_TEXT &&
+            (gradient.m_Corners.m_BottomLeft[3] != gradient.m_Corners.m_BottomRight[3] || gradient.m_Corners.m_TopLeft[3] != gradient.m_Corners.m_TopRight[3]));
 }
 
 static uint32_t GetDecorationIndex(HTextLayout layout, const TextDecoration& decoration)
@@ -143,10 +174,27 @@ static uint32_t GetDecorationIndex(HTextLayout layout, const TextDecoration& dec
     return (uint32_t)(&decoration - decorations);
 }
 
-void TextLayoutInitializeDecorationGeometry(HTextLayout layout)
+void TextLayoutInitializeDecorationGeometry(HTextLayout layout, bool force_glyph_segments)
 {
     const uint32_t decoration_count = layout->m_Decorations.Size();
     uint32_t       segment_count = 0;
+
+    if (force_glyph_segments)
+    {
+        bool needs_geometry = false;
+        for (uint32_t i = 0; i < decoration_count; ++i)
+        {
+            if (layout->m_Decorations[i].m_GlyphCount > 1 && layout->m_DecorationGeometryOffsets[i] == UINT32_MAX)
+            {
+                needs_geometry = true;
+                break;
+            }
+        }
+        if (!needs_geometry)
+        {
+            return;
+        }
+    }
 
     layout->m_DecorationGeometryOffsets.EnsureSize(decoration_count);
 
@@ -154,7 +202,7 @@ void TextLayoutInitializeDecorationGeometry(HTextLayout layout)
     {
         const TextDecoration& decoration = layout->m_Decorations[i];
 
-        if (DecorationRequiresGlyphSegments(layout, decoration))
+        if (force_glyph_segments || DecorationRequiresGlyphSegments(layout, decoration))
         {
             layout->m_DecorationGeometryOffsets[i] = segment_count;
             segment_count += decoration.m_GlyphCount;
@@ -284,7 +332,7 @@ const TextLayoutObject* TextLayoutGetObjects(HTextLayout layout)
     return layout->m_Objects.Begin();
 }
 
-uint8_t TextLayoutGetObjectPosition(HTextLayout layout, const TextLayoutObject* object, float paragraph_x, float paragraph_top, float paragraph_width, float* x, float* y)
+static uint8_t GetObjectPosition(HTextLayout layout, const TextLayoutObject* object, float paragraph_x, float paragraph_top, float paragraph_width, bool pivot_relative, float pivot_x, float pivot_y, float* x, float* y, uint32_t* object_line, uint32_t* object_glyph)
 {
     if (!layout || !object || !x || !y)
     {
@@ -303,14 +351,30 @@ uint8_t TextLayoutGetObjectPosition(HTextLayout layout, const TextLayoutObject* 
         {
             continue;
         }
+        if (object_line)
+        {
+            *object_line = line_index;
+        }
+        if (object_glyph)
+        {
+            *object_glyph = UINT32_MAX;
+        }
 
         const bool right_to_left = paragraph.m_Direction == TEXT_DIRECTION_RTL;
-        const float line_x = paragraph_x + (right_to_left ? paragraph_width - line.m_Width : 0.0f);
+        float line_x = paragraph_x + (right_to_left ? paragraph_width - line.m_Width : 0.0f);
+        float layout_y = paragraph_top - layout->m_Height;
+        if (pivot_relative)
+        {
+            // Match rendering's direction-aware line alignment, then move the box origin to its pivot.
+            const float alignment = right_to_left ? 1.0f - pivot_x : pivot_x;
+            line_x = alignment * (paragraph_width - line.m_Width) - pivot_x * paragraph_width - layout->m_MonospacePadding * 0.5f;
+            layout_y = -pivot_y * layout->m_Height;
+        }
 
         if (line.m_Length == 0)
         {
             *x = line_x;
-            *y = paragraph_top - layout->m_Height + line.m_Baseline - object->m_Height * 0.2f;
+            *y = layout_y + line.m_Baseline - object->m_Height * 0.2f;
 
             return 1;
         }
@@ -322,14 +386,13 @@ uint8_t TextLayoutGetObjectPosition(HTextLayout layout, const TextLayoutObject* 
 
         uint32_t first_cluster = layout->m_Glyphs[line.m_Index].m_Cluster;
         uint32_t last_cluster = first_cluster;
-        float first_x = layout->m_Glyphs[line.m_Index].m_X;
+        const float first_x = TextLayoutGetLineOriginX(layout, line_index);
 
         for (uint32_t i = line.m_Index + 1; i < line.m_Index + line.m_Length; ++i)
         {
             const TextGlyph& glyph = layout->m_Glyphs[i];
             first_cluster = first_cluster < glyph.m_Cluster ? first_cluster : glyph.m_Cluster;
             last_cluster = last_cluster > glyph.m_Cluster ? last_cluster : glyph.m_Cluster;
-            first_x = fminf(first_x, glyph.m_X);
         }
 
         if (object->m_TextOffset > last_cluster && line_index + 1 < paragraph.m_LineIndex + paragraph.m_LineCount)
@@ -350,6 +413,10 @@ uint8_t TextLayoutGetObjectPosition(HTextLayout layout, const TextLayoutObject* 
                 object_x = line_x + glyph.m_X - first_x;
                 nearest_cluster = glyph.m_Cluster;
                 found_glyph = true;
+                if (object_glyph)
+                {
+                    *object_glyph = i;
+                }
             }
         }
 
@@ -359,12 +426,68 @@ uint8_t TextLayoutGetObjectPosition(HTextLayout layout, const TextLayoutObject* 
         }
 
         *x = object_x;
-        *y = paragraph_top - layout->m_Height + line.m_Baseline - object->m_Height * 0.2f;
+        *y = layout_y + line.m_Baseline - object->m_Height * 0.2f;
 
         return 1;
     }
 
     return 0;
+}
+
+uint8_t TextLayoutGetObjectPosition(HTextLayout layout, const TextLayoutObject* object, float paragraph_x, float paragraph_top, float paragraph_width, float* x, float* y)
+{
+    return GetObjectPosition(layout, object, paragraph_x, paragraph_top, paragraph_width, false, 0.0f, 0.0f, x, y, 0, 0);
+}
+
+uint8_t TextLayoutGetObjectPositionLocal(HTextLayout layout, const TextLayoutObject* object, float width, float pivot_x, float pivot_y, float* x, float* y)
+{
+    return GetObjectPosition(layout, object, 0.0f, 0.0f, width, true, pivot_x, pivot_y, x, y, 0, 0);
+}
+
+uint8_t TextLayoutGetObjectPositionLocal(HTextLayout layout, const TextLayoutObject* object, float width, float pivot_x, float pivot_y, float arc_radius, float arc_angle, HFontTextCurve curve, dmVMath::Point3* position)
+{
+    if (!position)
+    {
+        return 0;
+    }
+    float    x, y;
+    uint32_t line_index, glyph_index;
+    if (!GetObjectPosition(layout, object, 0.0f, 0.0f, width, true, pivot_x, pivot_y, &x, &y, &line_index, &glyph_index))
+    {
+        return 0;
+    }
+    *position = dmVMath::Point3(x, y, 0.0f);
+    if (!curve && arc_angle == 0.0f)
+    {
+        return 1;
+    }
+
+    // Curved rendering anchors the path at the node origin, without the
+    // textbox's horizontal pivot translation. Alignment still positions lines.
+    x += pivot_x * width;
+    float           pivot = x;
+    const TextLine& line = layout->m_Lines[line_index];
+    if (glyph_index != UINT32_MAX)
+    {
+        const TextGlyph* glyphs = layout->m_Glyphs.Begin();
+        pivot = FontGetTextClusterPivot(glyphs, &line, glyph_index, x, glyphs[glyph_index].m_X, 0);
+    }
+    const float      layout_y = -pivot_y * layout->m_Height;
+    dmVMath::Matrix4 transform = dmVMath::Matrix4::identity();
+    if (curve)
+    {
+        transform = FontTextCurveGetTransform(curve, pivot, layout_y + layout->m_Lines[0].m_Baseline);
+    }
+    else
+    {
+        FontTextArc arc;
+        if (FontPrepareTextArc(layout, width, 0.0f, (uint32_t)(pivot_x * 2), (uint32_t)((1.0f - pivot_y) * 2), layout->m_MonospacePadding, arc_radius, arc_angle, &arc))
+        {
+            FontGetTextArcTransform(&arc, pivot, layout_y + line.m_Baseline, (float*)&transform);
+        }
+    }
+    *position = dmVMath::Point3((transform * dmVMath::Point3(x, y, 0.0f)).getXYZ());
+    return 1;
 }
 
 const TextLayoutObjectAttribute* TextLayoutGetObjectAttributes(HTextLayout layout)
@@ -403,7 +526,9 @@ static dmhash_t GetObjectDefaultStyle(HTextLayout layout, const TextLayoutObject
 static float ResolveFontSize(const TextRenderStyle* style, float base_size)
 {
     if (!style || !(style->m_Flags & TEXT_RENDER_STYLE_FONT_SIZE))
+    {
         return base_size;
+    }
     const float size = style->m_FontSizeUnit == TEXT_FONT_SIZE_EM ? base_size * style->m_FontSize
                      : style->m_FontSizeUnit == TEXT_FONT_SIZE_OFFSET ? base_size + style->m_FontSize : style->m_FontSize;
     return isfinite(size) && size > 0.0f ? size : base_size;
@@ -455,9 +580,13 @@ static void OverlayStyle(TextRenderStyle* target, const TextRenderStyle& overlay
     }
 
     if (overlay.m_Flags & TEXT_RENDER_STYLE_OUTLINE_ALPHA)
+    {
         target->m_OutlineAlpha = overlay.m_OutlineAlpha;
+    }
     if (overlay.m_Flags & TEXT_RENDER_STYLE_SHADOW_ALPHA)
+    {
         target->m_ShadowAlpha = overlay.m_ShadowAlpha;
+    }
     target->m_Flags |= overlay.m_Flags;
 }
 
@@ -482,7 +611,9 @@ static uint16_t AddLayoutStyle(HTextLayout layout, const TextRenderStyle& style,
     }
 
     if (layout->m_StyleOverrideFlags.Full())
+    {
         layout->m_StyleOverrideFlags.OffsetCapacity(1);
+    }
     layout->m_Styles.Push(style);
     layout->m_StyleOverrideFlags.Push(override_flags);
 
@@ -558,7 +689,9 @@ static void ApplyBaseStyle(HTextLayout layout)
 {
     const TextRenderStyle* base = layout->m_BaseStyleName ? FontCollectionGetNamedStyle(layout->m_FontCollection, layout->m_BaseStyleName) : 0;
     if (!base)
+    {
         return;
+    }
 
     const TextNamedStyleDecoration* decoration = FontCollectionGetNamedStyleDecoration(layout->m_FontCollection, layout->m_BaseStyleName);
     for (uint32_t i = 0; i < layout->m_BaseResolvedSpanCount; ++i)
@@ -569,9 +702,13 @@ static void ApplyBaseStyle(HTextLayout layout)
         {
             span.m_DecorationFlags |= decoration->m_Flags;
             if (!(span.m_InlineDecorationFlags & TEXT_RESOLVED_DECORATION_UNDERLINE))
+            {
                 span.m_UnderlinePattern = decoration->m_UnderlinePattern;
+            }
             if (!(span.m_InlineDecorationFlags & TEXT_RESOLVED_DECORATION_STRIKE))
+            {
                 span.m_StrikePattern = decoration->m_StrikePattern;
+            }
         }
     }
 
@@ -588,19 +725,25 @@ static void ApplyBaseStyle(HTextLayout layout)
     {
         TextGlyph& glyph = layout->m_Glyphs[i];
         if (glyph.m_StyleIndex < styles.Size())
+        {
             glyph.m_StyleIndex = styles[glyph.m_StyleIndex];
+        }
     }
 
     uint32_t          effect_count = 0;
     const TextEffect* effects = FontCollectionGetNamedStyleEffects(layout->m_FontCollection, layout->m_BaseStyleName, &effect_count);
     if (!effect_count)
+    {
         return;
+    }
 
     // Span and effect references are 16-bit. Keep the inline effects intact if
     // adding the base effects would exceed the layout's representable limits.
     uint64_t span_effect_count = layout->m_SpanEffects.Size();
     for (uint32_t i = 0; i < layout->m_BaseResolvedSpanCount; ++i)
+    {
         span_effect_count += layout->m_ResolvedSpans[i].m_EffectCount + effect_count;
+    }
     if (layout->m_Effects.Size() + effect_count > MARKUP_INVALID_INDEX ||
         layout->m_ResolvedSpans.Size() + layout->m_BaseResolvedSpanCount > MARKUP_INVALID_INDEX ||
         span_effect_count > MARKUP_INVALID_INDEX)
@@ -633,11 +776,21 @@ static void ApplyBaseStyle(HTextLayout layout)
         const TextResolvedSpan original = layout->m_ResolvedSpans[i];
         TextResolvedSpan       span = original;
         span.m_EffectIndex = (uint16_t)layout->m_SpanEffects.Size();
-        span.m_EffectCount += effect_count;
+        const bool inline_color = (layout->m_StyleOverrideFlags[original.m_StyleIndex] & TEXT_RENDER_STYLE_FACE_COLOR) != 0;
+        // Inline colors replace base gradients, while other inherited effects remain active.
         for (uint32_t j = 0; j < effect_count; ++j)
+        {
+            if (inline_color && layout->m_Effects[effect_start + j].m_Type == TEXT_EFFECT_GRADIENT)
+            {
+                continue;
+            }
             layout->m_SpanEffects.Push((uint16_t)(effect_start + j));
+            ++span.m_EffectCount;
+        }
         for (uint32_t j = 0; j < original.m_EffectCount; ++j)
+        {
             layout->m_SpanEffects.Push(layout->m_SpanEffects[original.m_EffectIndex + j]);
+        }
         layout->m_ResolvedSpans.Push(span);
     }
 
@@ -645,7 +798,9 @@ static void ApplyBaseStyle(HTextLayout layout)
     {
         TextGlyph& glyph = layout->m_Glyphs[i];
         if (glyph.m_MarkupSpanIndex < layout->m_BaseResolvedSpanCount)
+        {
             glyph.m_MarkupSpanIndex += span_start;
+        }
     }
 }
 
@@ -771,7 +926,8 @@ static bool RefreshObjectStyles(HTextLayout layout, bool restore_base)
             glyph.m_StyleIndex = style_index;
         }
 
-        if (object_style.m_EffectCount != 0 || object_style.m_Decoration.m_Flags != 0)
+        if (object_style.m_EffectCount != 0 || object_style.m_Decoration.m_Flags != 0 ||
+            (object_style.m_Style.m_Flags & TEXT_RENDER_STYLE_FACE_COLOR))
         {
             if (previous_span == glyph.m_MarkupSpanIndex && previous_object == object_index)
             {
@@ -784,6 +940,26 @@ static bool RefreshObjectStyles(HTextLayout layout, bool restore_base)
             {
                 span = layout->m_ResolvedSpans[glyph.m_MarkupSpanIndex];
             }
+            const uint32_t inline_count = glyph.m_BaseMarkupSpanIndex < layout->m_BaseResolvedSpanCount
+                                          ? layout->m_ResolvedSpans[glyph.m_BaseMarkupSpanIndex].m_EffectCount : 0;
+            const uint32_t base_count = span.m_EffectCount - inline_count;
+            // Solid colors only need a new span when they remove an inherited gradient.
+            if (object_style.m_EffectCount == 0 && object_style.m_Decoration.m_Flags == 0)
+            {
+                bool has_base_gradient = false;
+                for (uint32_t i = 0; i < base_count; ++i)
+                {
+                    if (layout->m_Effects[layout->m_SpanEffects[span.m_EffectIndex + i]].m_Type == TEXT_EFFECT_GRADIENT)
+                    {
+                        has_base_gradient = true;
+                        break;
+                    }
+                }
+                if (!has_base_gradient)
+                {
+                    continue;
+                }
+            }
             if (layout->m_ResolvedSpans.Size() == MARKUP_INVALID_INDEX ||
                 layout->m_SpanEffects.Size() + span.m_EffectCount + object_style.m_EffectCount > MARKUP_INVALID_INDEX)
             {
@@ -791,19 +967,33 @@ static bool RefreshObjectStyles(HTextLayout layout, bool restore_base)
             }
 
             const uint32_t effect_start = layout->m_SpanEffects.Size();
-            const uint32_t inline_count = glyph.m_BaseMarkupSpanIndex < layout->m_BaseResolvedSpanCount
-                                          ? layout->m_ResolvedSpans[glyph.m_BaseMarkupSpanIndex].m_EffectCount : 0;
-            const uint32_t base_count = span.m_EffectCount - inline_count;
+            const bool inline_color = (layout->m_StyleOverrideFlags[glyph.m_BaseStyleIndex] & TEXT_RENDER_STYLE_FACE_COLOR) != 0;
+            const bool object_color = (object_style.m_Style.m_Flags & TEXT_RENDER_STYLE_FACE_COLOR) != 0;
             if (layout->m_SpanEffects.Remaining() < span.m_EffectCount + object_style.m_EffectCount)
             {
                 layout->m_SpanEffects.OffsetCapacity(span.m_EffectCount + object_style.m_EffectCount);
             }
             for (uint32_t i = 0; i < base_count; ++i)
-                layout->m_SpanEffects.Push(layout->m_SpanEffects[span.m_EffectIndex + i]);
+            {
+                const uint16_t effect_index = layout->m_SpanEffects[span.m_EffectIndex + i];
+                if (object_color && layout->m_Effects[effect_index].m_Type == TEXT_EFFECT_GRADIENT)
+                {
+                    continue;
+                }
+                layout->m_SpanEffects.Push(effect_index);
+            }
             for (uint32_t i = 0; i < object_style.m_EffectCount; ++i)
+            {
+                if (inline_color && layout->m_Effects[object_style.m_EffectIndex + i].m_Type == TEXT_EFFECT_GRADIENT)
+                {
+                    continue;
+                }
                 layout->m_SpanEffects.Push(object_style.m_EffectIndex + i);
+            }
             for (uint32_t i = base_count; i < span.m_EffectCount; ++i)
+            {
                 layout->m_SpanEffects.Push(layout->m_SpanEffects[span.m_EffectIndex + i]);
+            }
 
             // Object decorations override the selected base style, while
             // explicitly authored inline decorations keep their precedence.
@@ -820,7 +1010,7 @@ static bool RefreshObjectStyles(HTextLayout layout, bool restore_base)
             span.m_DecorationFlags |= object_style.m_Decoration.m_Flags;
 
             span.m_EffectIndex = (uint16_t)effect_start;
-            span.m_EffectCount += object_style.m_EffectCount;
+            span.m_EffectCount = (uint16_t)(layout->m_SpanEffects.Size() - effect_start);
 
             if (layout->m_ResolvedSpans.Full())
             {
@@ -847,7 +1037,9 @@ static uint8_t GetGlyphDecorationPattern(HTextLayout layout, uint32_t glyph_inde
     {
         const TextResolvedSpan& span = layout->m_ResolvedSpans[span_index];
         if (span.m_DecorationFlags & flag)
+        {
             return flag == TEXT_RESOLVED_DECORATION_UNDERLINE ? span.m_UnderlinePattern : span.m_StrikePattern;
+        }
     }
     return UINT8_MAX;
 }
@@ -903,7 +1095,9 @@ static void RefreshDecorations(HTextLayout layout)
                 decoration.m_GlyphCount = (uint16_t)(end - start);
             }
             if (layout->m_Decorations.Full())
+            {
                 layout->m_Decorations.OffsetCapacity(8);
+            }
             layout->m_Decorations.Push(decoration);
             start = end;
         }
@@ -917,7 +1111,7 @@ bool TextLayoutRefreshObjectStyles(HTextLayout layout)
     if (changed)
     {
         RefreshDecorations(layout);
-        TextLayoutInitializeDecorationGeometry(layout);
+        TextLayoutInitializeDecorationGeometry(layout, false);
     }
 
     return changed;
@@ -926,12 +1120,16 @@ bool TextLayoutRefreshObjectStyles(HTextLayout layout)
 void TextLayoutInitializeObjectStyles(HTextLayout layout)
 {
     if (layout->m_BaseStyleName && !FontCollectionGetNamedStyle(layout->m_FontCollection, layout->m_BaseStyleName))
+    {
         dmLogWarning("Font style '%s' is unavailable; using no base style", dmHashReverseSafe64(layout->m_BaseStyleName));
+    }
     layout->m_BaseStyleCount = (uint16_t)layout->m_Styles.Size();
     layout->m_StyleOverrideFlags.SetCapacity(layout->m_Styles.Size());
     layout->m_StyleOverrideFlags.SetSize(layout->m_Styles.Size());
     for (uint32_t i = 0; i < layout->m_Styles.Size(); ++i)
+    {
         layout->m_StyleOverrideFlags[i] = layout->m_Styles[i].m_Flags;
+    }
     layout->m_BaseEffectCount = (uint16_t)layout->m_Effects.Size();
     layout->m_BaseSpanEffectCount = (uint16_t)layout->m_SpanEffects.Size();
     layout->m_BaseResolvedSpanCount = (uint16_t)layout->m_ResolvedSpans.Size();
@@ -1017,7 +1215,9 @@ void TextLayoutAdoptResolvedMarkup(HTextLayout layout, ResolvedMarkup* resolved,
     TextRenderStyle style = {};
     style.m_FontSize = ResolveFontSize(FontCollectionGetNamedStyle(layout->m_FontCollection, layout->m_BaseStyleName), settings->m_Size);
     if (style.m_FontSize != settings->m_Size)
+    {
         style.m_Flags |= TEXT_RENDER_STYLE_FONT_SIZE;
+    }
     layout->m_Styles.EnsureSize(1);
     layout->m_Styles[0] = style;
     TextResolvedSpan span = {};
@@ -1159,6 +1359,25 @@ static void ExpandObjectBounds(TextLayoutObjectBounds* bounds, float min_x, floa
     bounds->m_MaxY = fmaxf(bounds->m_MaxY, max_y);
 }
 
+static void ExpandGlyphHitBounds(TextLayoutObjectBounds* bounds, const TextGlyph& glyph, float x, float y, float baseline, float font_size)
+{
+    if (glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT)
+    {
+        const float bottom = baseline - glyph.m_Height * 0.2f;
+        ExpandObjectBounds(bounds, x, bottom, x + glyph.m_Width, bottom + glyph.m_Height);
+        return;
+    }
+
+    // Use layout metrics so whitespace is interactive and hover effects
+    // cannot displace the bounds that triggered the style transition.
+    const float glyph_size = font_size * glyph.m_RenderScale;
+    const float scale = FontGetScaleFromSize(glyph.m_Font, glyph_size);
+    const float ascent = FontGetAscent(glyph.m_Font, scale);
+    const float descent = fabsf(FontGetDescent(glyph.m_Font, scale));
+    const float width = fmaxf(glyph.m_Width, glyph_size * 0.35f);
+    ExpandObjectBounds(bounds, x + fminf(0.0f, glyph.m_Advance), y - descent, x + fmaxf(width, glyph.m_Advance), y + ascent);
+}
+
 static void TextLayoutUpdateObjectBounds(HTextLayout layout, const TextLayoutHitTestParams& params)
 {
     const TextLayoutHitTestParams& cached = layout->m_ObjectBoundsParams;
@@ -1201,12 +1420,8 @@ static void TextLayoutUpdateObjectBounds(HTextLayout layout, const TextLayoutHit
             continue;
         }
 
-        float       first_x = glyphs[line.m_Index].m_X;
+        const float first_x = TextLayoutGetLineOriginX(layout, line_index);
         const float first_y = glyphs[line.m_Index].m_Y;
-        for (uint32_t i = line.m_Index + 1; i < line.m_Index + line.m_Length; ++i)
-        {
-            first_x = fminf(first_x, glyphs[i].m_X);
-        }
 
         const uint32_t align = TextLayoutResolveAlign(params.m_Align, paragraphs[line.m_ParagraphIndex].m_Direction);
         const float    line_x = TextLayoutOffsetX(align, params.m_Width) - TextLayoutOffsetX(align, line.m_Width) - params.m_MonospacePadding * 0.5f;
@@ -1223,22 +1438,8 @@ static void TextLayoutUpdateObjectBounds(HTextLayout layout, const TextLayoutHit
 
             TextLayoutObjectBounds* bounds = &layout->m_ObjectBounds[object_index];
             const float             x = line_x + glyph.m_X - first_x;
-            if (glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT)
-            {
-                const float y = line_y - glyph.m_Height * 0.2f;
-                ExpandObjectBounds(bounds, x, y, x + glyph.m_Width, y + glyph.m_Height);
-                continue;
-            }
-
-            // Use layout metrics so whitespace is interactive and hover effects
-            // cannot displace the bounds that triggered the style transition.
-            const float glyph_size = params.m_FontSize * glyph.m_RenderScale;
-            const float scale = FontGetScaleFromSize(glyph.m_Font, glyph_size);
-            const float ascent = FontGetAscent(glyph.m_Font, scale);
-            const float descent = fabsf(FontGetDescent(glyph.m_Font, scale));
-            const float y = line_y + glyph.m_Y - first_y;
-            const float width = fmaxf(glyph.m_Width, glyph_size * 0.35f);
-            ExpandObjectBounds(bounds, x + fminf(0.0f, glyph.m_Advance), y - descent, x + fmaxf(width, glyph.m_Advance), y + ascent);
+            const float             y = line_y + glyph.m_Y - first_y;
+            ExpandGlyphHitBounds(bounds, glyph, x, y, line_y, params.m_FontSize);
         }
     }
 
@@ -1252,6 +1453,103 @@ static void TextLayoutUpdateObjectBounds(HTextLayout layout, const TextLayoutHit
     }
 }
 
+static bool HitTestProjectedBounds(const TextLayoutObjectBounds& bounds, const dmVMath::Matrix4& transform, float x, float y)
+{
+    const dmVMath::Vector4 origin = transform * dmVMath::Point3(bounds.m_MinX, bounds.m_MinY, 0.0f);
+    const dmVMath::Vector4 right = transform.getCol0() * (bounds.m_MaxX - bounds.m_MinX);
+    const dmVMath::Vector4 up = transform.getCol1() * (bounds.m_MaxY - bounds.m_MinY);
+    const float            determinant = right.getX() * up.getY() - right.getY() * up.getX();
+    if (determinant == 0.0f)
+    {
+        return false;
+    }
+    const float dx = x - origin.getX();
+    const float dy = y - origin.getY();
+    const float u = (dx * up.getY() - dy * up.getX()) / determinant;
+    const float v = (right.getX() * dy - right.getY() * dx) / determinant;
+    return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
+}
+
+// Picking uses the same rigid cluster frames as rendering. Projecting their
+// bounds also handles signed radii, overlapping paths and depth without a global inverse.
+static uint32_t HitTestLayoutClusters(HTextLayout layout, const TextLayoutHitTestParams& params, bool objects_only)
+{
+    const TextGlyph*       glyphs = TextLayoutGetGlyphs(layout);
+    const TextLine*        lines = TextLayoutGetLines(layout);
+    const TextParagraph*   paragraphs = TextLayoutGetParagraphs(layout);
+    const float            layout_y = TextLayoutOffsetY(params.m_VAlign, params.m_Height, layout->m_Height);
+    const dmVMath::Matrix4 transform = params.m_Transform ? *params.m_Transform : dmVMath::Matrix4::identity();
+    FontTextArc            arc;
+    const bool             use_arc = !params.m_Curve && FontPrepareTextArc(layout, params.m_Width, params.m_Height, params.m_Align, params.m_VAlign, params.m_MonospacePadding, params.m_ArcRadius, params.m_ArcAngle, &arc);
+    uint32_t               hit_object = UINT32_MAX;
+    for (uint32_t line_index = 0; line_index < layout->m_Lines.Size(); ++line_index)
+    {
+        const TextLine& line = lines[line_index];
+        if (line.m_Length == 0)
+        {
+            continue;
+        }
+        const float    first_x = TextLayoutGetLineOriginX(layout, line_index);
+        const float    first_y = glyphs[line.m_Index].m_Y;
+        const uint32_t align = TextLayoutResolveAlign(params.m_Align, paragraphs[line.m_ParagraphIndex].m_Direction);
+        const float    line_x = TextLayoutOffsetX(align, params.m_Width) - TextLayoutOffsetX(align, line.m_Width) - params.m_MonospacePadding * 0.5f;
+        const float    baseline = layout_y + line.m_Baseline;
+        for (uint32_t start = line.m_Index; start < line.m_Index + line.m_Length;)
+        {
+            uint32_t               end;
+            const float            pivot = FontGetTextClusterPivot(glyphs, &line, start, line_x, first_x, &end);
+            TextLayoutObjectBounds bounds;
+            bounds.m_MinX = bounds.m_MinY = INFINITY;
+            bounds.m_MaxX = bounds.m_MaxY = -INFINITY;
+            for (uint32_t i = start; i < end; ++i)
+            {
+                const TextGlyph& glyph = glyphs[i];
+                ExpandGlyphHitBounds(&bounds, glyph, line_x + glyph.m_X - first_x, baseline + glyph.m_Y - first_y, baseline, params.m_FontSize);
+            }
+            dmVMath::Matrix4 cluster_transform = transform;
+            if (params.m_Curve)
+            {
+                cluster_transform = transform * FontTextCurveGetTransform(params.m_Curve, pivot, layout_y + lines[0].m_Baseline);
+            }
+            else if (use_arc)
+            {
+                FontGetTextArcTransform(&arc, pivot, baseline, (float*)&cluster_transform);
+                cluster_transform = transform * cluster_transform;
+            }
+            if (HitTestProjectedBounds(bounds, cluster_transform, params.m_X, params.m_Y))
+            {
+                if (!objects_only)
+                {
+                    return start;
+                }
+                const uint32_t cluster = glyphs[start].m_Cluster;
+                for (uint32_t i = layout->m_Objects.Size(); i-- > 0;)
+                {
+                    const TextLayoutObject& object = layout->m_Objects[i];
+                    if ((params.m_Tag == 0 || object.m_Tag == params.m_Tag) &&
+                        cluster >= object.m_TextOffset && cluster < object.m_TextOffset + object.m_TextLength)
+                    {
+                        hit_object = hit_object == UINT32_MAX ? i : dmMath::Max(hit_object, i);
+                        break;
+                    }
+                }
+            }
+            start = end;
+        }
+    }
+    return hit_object;
+}
+
+bool TextLayoutHitTestText(HTextLayout layout, const TextLayoutHitTestParams& params)
+{
+    if (!layout)
+    {
+        return false;
+    }
+    TextLayoutRefreshObjectStyles(layout);
+    return HitTestLayoutClusters(layout, params, false) != UINT32_MAX;
+}
+
 uint32_t TextLayoutHitTestObject(HTextLayout layout, const TextLayoutHitTestParams& params)
 {
     if (!layout || layout->m_Objects.Empty())
@@ -1260,6 +1558,10 @@ uint32_t TextLayoutHitTestObject(HTextLayout layout, const TextLayoutHitTestPara
     }
 
     TextLayoutRefreshObjectStyles(layout);
+    if (params.m_Curve || params.m_ArcAngle != 0.0f)
+    {
+        return HitTestLayoutClusters(layout, params, true);
+    }
     TextLayoutUpdateObjectBounds(layout, params);
 
     for (uint32_t i = layout->m_Objects.Size(); i-- > 0;)
@@ -1388,9 +1690,14 @@ uint32_t TextToCodePoints(const char* text, dmArray<uint32_t>& codepoints)
     const char* cursor = safe_text;
     while (uint32_t c = dmUtf8::NextChar(&cursor))
     {
+        // StrLen skips leading continuation bytes that NextChar still decodes.
+        if (codepoints.Full())
+        {
+            codepoints.OffsetCapacity(1);
+        }
         codepoints.Push(c);
     }
-    return len;
+    return codepoints.Size();
 }
 
 TextResult TextLayoutCreate(HFontCollection collection,
@@ -1400,7 +1707,9 @@ TextResult TextLayoutCreate(HFontCollection collection,
 #if defined(FONT_USE_SKRIBIDI)
     TextLayoutType layout_type = FontCollectionGetLayoutType(collection);
     if (layout_type == TEXT_LAYOUT_TYPE_FULL)
+    {
         return TextLayoutSkribidiCreate(collection, codepoints, num_codepoints, settings, outlayout);
+    }
 #endif
     return TextLayoutLegacyCreate(collection, codepoints, num_codepoints, settings, outlayout);
 }
@@ -1441,13 +1750,14 @@ static float Clamp01(float value)
     return value;
 }
 
-static void MultiplyGradient(float color[4], const TextGradientEffect& gradient, float x, float y)
+static void ApplyGradientColor(float color[4], const TextGradientEffect& gradient, float x, float y)
 {
     for (uint32_t i = 0; i < 4; ++i)
     {
-        const float bottom = gradient.m_BottomLeft[i] + (gradient.m_BottomRight[i] - gradient.m_BottomLeft[i]) * x;
-        const float top = gradient.m_TopLeft[i] + (gradient.m_TopRight[i] - gradient.m_TopLeft[i]) * x;
-        color[i] *= bottom + (top - bottom) * y;
+        const float bottom = gradient.m_Corners.m_BottomLeft[i] + (gradient.m_Corners.m_BottomRight[i] - gradient.m_Corners.m_BottomLeft[i]) * x;
+        const float top = gradient.m_Corners.m_TopLeft[i] + (gradient.m_Corners.m_TopRight[i] - gradient.m_Corners.m_TopLeft[i]) * x;
+        const float value = bottom + (top - bottom) * y;
+        color[i] = i == 3 ? fminf(color[i], value) : value;
     }
 }
 
@@ -1486,7 +1796,7 @@ static void InitializeGlyphRenderData(const TextRenderStyle* style, const float 
 
         if (style && (style->m_Flags & TEXT_RENDER_STYLE_FACE_COLOR))
         {
-            value *= style->m_FaceColor[channel];
+            value = channel == 3 ? fminf(value, style->m_FaceColor[channel]) : style->m_FaceColor[channel];
         }
 
         colors->m_BottomLeft[channel] = value;
@@ -1498,9 +1808,13 @@ static void InitializeGlyphRenderData(const TextRenderStyle* style, const float 
     }
 
     if (style && (style->m_Flags & TEXT_RENDER_STYLE_OUTLINE_ALPHA))
+    {
         data->m_OutlineColor[3] = style->m_OutlineAlpha;
+    }
     if (style && (style->m_Flags & TEXT_RENDER_STYLE_SHADOW_ALPHA))
+    {
         data->m_ShadowColor[3] = style->m_ShadowAlpha;
+    }
 
     if ((data->m_StyleFlags & TEXT_RENDER_STYLE_OUTLINE_WIDTH) && data->m_OutlineWidth <= 0.0f)
     {
@@ -1509,21 +1823,30 @@ static void InitializeGlyphRenderData(const TextRenderStyle* style, const float 
 }
 
 // Applies one color sample uniformly to all four glyph corners.
-static void MultiplyFaceColors(TextGlyphFaceColors* colors, const float sample[4])
+static void ApplyFaceColor(TextGlyphFaceColors* colors, const float sample[4])
 {
-    for (uint32_t channel = 0; channel < 4; ++channel)
+    for (uint32_t channel = 0; channel < 3; ++channel)
     {
-        colors->m_BottomLeft[channel] *= sample[channel];
-        colors->m_BottomRight[channel] *= sample[channel];
-        colors->m_TopLeft[channel] *= sample[channel];
-        colors->m_TopRight[channel] *= sample[channel];
+        colors->m_BottomLeft[channel] = sample[channel];
+        colors->m_BottomRight[channel] = sample[channel];
+        colors->m_TopLeft[channel] = sample[channel];
+        colors->m_TopRight[channel] = sample[channel];
     }
+
+    colors->m_BottomLeft[3] = fminf(colors->m_BottomLeft[3], sample[3]);
+    colors->m_BottomRight[3] = fminf(colors->m_BottomRight[3], sample[3]);
+    colors->m_TopLeft[3] = fminf(colors->m_TopLeft[3], sample[3]);
+    colors->m_TopRight[3] = fminf(colors->m_TopRight[3], sample[3]);
 }
 
 // Applies a gradient using its fit mode to choose span, glyph, or corner samples.
 static void ApplyGradientEffect(const TextLayout* layout, const TextGlyph& glyph, const TextEffect& effect, TextGlyphFaceColors* colors)
 {
     const TextGradientEffect& gradient = effect.m_Gradient;
+    if (gradient.m_Mode == TEXT_GRADIENT_MODE_SPATIAL)
+    {
+        return;
+    }
     const float animation_t = (float)(layout->m_ElapsedTime * gradient.m_Hz * 2.0);
 
     if (gradient.m_Fit == TEXT_EFFECT_FIT_SPAN)
@@ -1547,8 +1870,8 @@ static void ApplyGradientEffect(const TextLayout* layout, const TextGlyph& glyph
 
         const float sample_y = MirroredWrap(0.5f + animation_t);
         float       sample[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-        MultiplyGradient(sample, gradient, sample_x, sample_y);
-        MultiplyFaceColors(colors, sample);
+        ApplyGradientColor(sample, gradient, sample_x, sample_y);
+        ApplyFaceColor(colors, sample);
 
         return;
     }
@@ -1558,8 +1881,8 @@ static void ApplyGradientEffect(const TextLayout* layout, const TextGlyph& glyph
         const float glyph_center = ((float)((int64_t)glyph.m_Cluster - effect.m_TextOffset) + 0.5f) / effect.m_TextLength;
         const float sample_x = MirroredWrap(glyph_center + animation_t);
         float       sample[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-        MultiplyGradient(sample, gradient, sample_x, 0.5f);
-        MultiplyFaceColors(colors, sample);
+        ApplyGradientColor(sample, gradient, sample_x, 0.5f);
+        ApplyFaceColor(colors, sample);
 
         return;
     }
@@ -1571,10 +1894,10 @@ static void ApplyGradientEffect(const TextLayout* layout, const TextGlyph& glyph
     const float right_t = MirroredWrap(right_u + animation_t);
     const float bottom_t = MirroredWrap(animation_t);
     const float top_t = MirroredWrap(1.0f + animation_t);
-    MultiplyGradient(colors->m_BottomLeft, gradient, left_t, bottom_t);
-    MultiplyGradient(colors->m_BottomRight, gradient, right_t, bottom_t);
-    MultiplyGradient(colors->m_TopLeft, gradient, left_t, top_t);
-    MultiplyGradient(colors->m_TopRight, gradient, right_t, top_t);
+    ApplyGradientColor(colors->m_BottomLeft, gradient, left_t, bottom_t);
+    ApplyGradientColor(colors->m_BottomRight, gradient, right_t, bottom_t);
+    ApplyGradientColor(colors->m_TopLeft, gradient, left_t, top_t);
+    ApplyGradientColor(colors->m_TopRight, gradient, right_t, top_t);
 }
 
 // Interpolates deterministic shake samples so motion remains continuous.
@@ -1604,7 +1927,7 @@ static void ApplyWaveEffect(const TextLayout* layout, const TextGlyph& glyph, co
     data->m_OffsetY += sinf(phase) * effect.m_Wave.m_Amplitude;
 }
 
-void TextLayoutGetGlyphRenderData(HTextLayout layout, const TextGlyph& glyph, const float base_color[4], TextGlyphRenderData* data)
+void TextLayoutGetGlyphRenderData(HTextLayout layout, const TextGlyph& glyph, const float base_color[4], TextGlyphRenderData* data, bool apply_gradients)
 {
     TextLayout* internal = (TextLayout*)layout;
     const TextRenderStyle* style = internal && glyph.m_StyleIndex < internal->m_Styles.Size() ? &internal->m_Styles[glyph.m_StyleIndex] : 0;
@@ -1616,6 +1939,7 @@ void TextLayoutGetGlyphRenderData(HTextLayout layout, const TextGlyph& glyph, co
     }
 
     const TextResolvedSpan& span = internal->m_ResolvedSpans[glyph.m_MarkupSpanIndex];
+    const TextEffect*       gradient_effect = 0;
 
     for (uint32_t i = 0; i < span.m_EffectCount; ++i)
     {
@@ -1624,9 +1948,9 @@ void TextLayoutGetGlyphRenderData(HTextLayout layout, const TextGlyph& glyph, co
 
         if (effect.m_Type == TEXT_EFFECT_GRADIENT)
         {
-            if (effect.m_TextLength != 0)
+            if (apply_gradients && effect.m_TextLength != 0)
             {
-                ApplyGradientEffect(internal, glyph, effect, &data->m_FaceColors);
+                gradient_effect = &effect;
             }
 
             continue;
@@ -1647,12 +1971,20 @@ void TextLayoutGetGlyphRenderData(HTextLayout layout, const TextGlyph& glyph, co
             ApplyWaveEffect(internal, glyph, effect, data);
         }
     }
+
+    // Effects are ordered by precedence. Overridden gradients must not cap the winning gradient's alpha.
+    if (gradient_effect)
+    {
+        ApplyGradientEffect(internal, glyph, *gradient_effect, &data->m_FaceColors);
+    }
 }
 
 bool TextLayoutHasMarkupOutline(HTextLayout layout)
 {
     if (!layout)
+    {
         return false;
+    }
     TextLayout* internal = (TextLayout*)layout;
     const uint32_t outline_flags = TEXT_RENDER_STYLE_OUTLINE_COLOR | TEXT_RENDER_STYLE_OUTLINE_WIDTH;
 
@@ -1673,7 +2005,9 @@ bool TextLayoutHasMarkupOutline(HTextLayout layout)
 float TextLayoutGetMaxMarkupOutlineWidth(HTextLayout layout)
 {
     if (!layout)
+    {
         return 0.0f;
+    }
     TextLayout* internal = (TextLayout*)layout;
     float       width = 0.0f;
 
@@ -1693,7 +2027,9 @@ float TextLayoutGetMaxMarkupOutlineWidth(HTextLayout layout)
 bool TextLayoutHasMarkupShadow(HTextLayout layout)
 {
     if (!layout)
+    {
         return false;
+    }
     TextLayout* internal = (TextLayout*)layout;
     const uint32_t shadow_flags = TEXT_RENDER_STYLE_SHADOW_COLOR | TEXT_RENDER_STYLE_SHADOW_X | TEXT_RENDER_STYLE_SHADOW_Y | TEXT_RENDER_STYLE_SHADOW_BLUR;
 
@@ -1711,6 +2047,6 @@ bool TextLayoutHasMarkupShadow(HTextLayout layout)
 void TextLayoutGetGlyphFaceColors(HTextLayout layout, const TextGlyph& glyph, const float base_color[4], TextGlyphFaceColors* colors)
 {
     TextGlyphRenderData data;
-    TextLayoutGetGlyphRenderData(layout, glyph, base_color, &data);
+    TextLayoutGetGlyphRenderData(layout, glyph, base_color, &data, true);
     *colors = data.m_FaceColors;
 }

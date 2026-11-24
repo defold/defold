@@ -14,16 +14,23 @@
 
 package com.dynamo.bob.util;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class AppManifestMigration {
 
     // Shared by Bob and the editor. Only known engine libraries lost their lib
     // prefix; external and custom libraries must retain their original names.
     public static final Map<String, String> WINDOWS_LIBRARY_NAMES;
+
+    // GLFW 2 backends are now compiled into the engine platform libraries.
+    public static final Map<String, String> NATIVE_PLATFORM_LIBRARY_NAMES = Collections.unmodifiableMap(
+            new HashMap<>(Map.of("dmglfw", "platform", "dmglfw_vulkan", "platform_vulkan")));
 
     static {
         Map<String, String> names = new HashMap<>();
@@ -33,6 +40,8 @@ public final class AppManifestMigration {
                 "basis_transcoder",
                 "crashext",
                 "crashext_null",
+                "datastore",
+                "datastore_null",
                 "ddf",
                 "ddf_noasan",
                 "decoder_ogg",
@@ -105,7 +114,10 @@ public final class AppManifestMigration {
                 "profilerext",
                 "profilerext_null",
                 "record",
+                // Retained to migrate manifests that selected the removed null backend.
                 "record_null",
+                "record_script",
+                "record_service",
                 "render",
                 "resource",
                 "rig",
@@ -126,6 +138,28 @@ public final class AppManifestMigration {
         addWindowsLibraryNames(names, "mbedtls", "dmbedtls");
         addWindowsLibraryNames(names, "mbedtls_noasan", "dmbedtls_noasan");
         WINDOWS_LIBRARY_NAMES = Collections.unmodifiableMap(names);
+    }
+
+    // Shared by Bob and the editor: preserve an explicit pre-DX12 Vulkan-only choice.
+    public static boolean isLegacyWindowsVulkanSelection(Collection<?> enabled, Collection<?> excluded) {
+        Set<String> additions = normalizeGraphicsItems(enabled);
+        Set<String> removals = normalizeGraphicsItems(excluded);
+        return (additions.contains("graphics_vulkan") || additions.contains("GraphicsAdapterVulkan"))
+                && (removals.contains("graphics") || removals.contains("GraphicsAdapterOpenGL"))
+                && !additions.contains("graphics_dx12") && !additions.contains("GraphicsAdapterDX12")
+                && !removals.contains("graphics_dx12") && !removals.contains("GraphicsAdapterDX12")
+                && !removals.contains("graphics_vulkan") && !removals.contains("GraphicsAdapterVulkan");
+    }
+
+    private static Set<String> normalizeGraphicsItems(Collection<?> items) {
+        Set<String> result = new HashSet<>();
+        for (Object item : items) {
+            if (item instanceof String) {
+                String name = (String) item;
+                result.add(WINDOWS_LIBRARY_NAMES.getOrDefault(name, name));
+            }
+        }
+        return result;
     }
 
     private AppManifestMigration() {

@@ -39,11 +39,12 @@
             [vlaaad.reveal :as r])
   (:import [clojure.core.async.impl.channels ManyToManyChannel]
            [clojure.lang IRef]
+           [com.defold.util Endpoint]
            [editor.code.data Cursor CursorRange]
            [editor.gl.vertex2 VertexBuffer]
            [editor.resource FileResource ZipResource]
            [editor.workspace BuildResource]
-           [internal.graph.types Arc Endpoint Graph]
+           [internal.graph.types Arc Graph]
            [javafx.beans.value ChangeListener ObservableValue]
            [javafx.scene Parent]
            [javax.vecmath Color3f Color4f Matrix3d Matrix3f Matrix4d Matrix4f Point2d Point2f Point3d Point3f Point4d Point4f Quat4d Quat4f Tuple2d Tuple2f Tuple3d Tuple3f Tuple4d Tuple4f Vector2d Vector2f Vector3d Vector3f Vector4d Vector4f]))
@@ -127,13 +128,13 @@
                           (fn [label]
                             (label-tree-node ec node-id label))))]
       (cond->> children
-               override-original
-               (cons {:value override-original
-                      :render (r/horizontal
-                                (r/raw-string "override-original" {:fill :symbol})
-                                r/separator
-                                (node-id-sf ec override-original))
-                      :children (node-children-fn ec override-original)})))))
+        override-original
+        (cons {:value override-original
+               :render (r/horizontal
+                         (r/raw-string "override-original" {:fill :symbol})
+                         r/separator
+                         (node-id-sf ec override-original))
+               :children (node-children-fn ec override-original)})))))
 
 (defn- label-tree-node [{:keys [basis] :as ec} node-id label]
   (let [[v e :as v-or-e] (node-value-or-err ec node-id label)
@@ -233,7 +234,7 @@
            :root endpoint})))))
 
 (defn- endpoint-successors [basis endpoint]
-  (g/successors basis (g/endpoint-node-id endpoint) (g/endpoint-label endpoint)))
+  (ig/successors basis (g/endpoint-node-id endpoint) (g/endpoint-label endpoint)))
 
 (r/defaction ::defold:successors [x ann]
   (when-some [endpoint (as-endpoint x ann)]
@@ -371,16 +372,16 @@
     (apply
       r/horizontal
       (r/as from
-        (r/horizontal
-          (r/raw-string "[" {:fill :object})
-          (stream-cursor-contents from)
-          (r/raw-string "]" {:fill :object})))
+            (r/horizontal
+              (r/raw-string "[" {:fill :object})
+              (stream-cursor-contents from)
+              (r/raw-string "]" {:fill :object})))
       r/separator
       (r/as to
-        (r/horizontal
-          (r/raw-string "[" {:fill :object})
-          (stream-cursor-contents to)
-          (r/raw-string "]" {:fill :object})))
+            (r/horizontal
+              (r/raw-string "[" {:fill :object})
+              (stream-cursor-contents to)
+              (r/raw-string "]" {:fill :object})))
       (when-let [rest (seq (dissoc range :from :to))]
         [r/separator (->> rest (eduction (map r/horizontally)) (r/horizontally))]))
     (r/raw-string "]" {:fill :object})))

@@ -25,6 +25,7 @@
 #include "gamesys.h"
 #include "gamesys_private.h"
 #include "components/comp_collision_object.h"
+#include "components/box2d/comp_collision_object_box2d.h"
 
 #include "script_box2d_v2.h"
 
@@ -55,9 +56,7 @@ namespace dmGameSystem
 
     struct B2DBodyMeta
     {
-        dmGameObject::HCollection m_Collection;
-        dmhash_t                  m_InstanceId;
-        uint32_t                  m_InstanceGeneration;
+        dmGameObject::HGameObject m_Instance;
     };
 
     static dmOpaqueHandleContainer<uintptr_t> g_BodyHandles;
@@ -76,8 +75,6 @@ namespace dmGameSystem
     {
         return (uint64_t)(uintptr_t)fixture;
     }
-
-    static uint32_t GetBodyInstanceGeneration(b2Body* body);
 
     static void EnsureBodyHandleCapacity()
     {
@@ -149,7 +146,7 @@ namespace dmGameSystem
         g_BodyHandles.Release(handle);
     }
 
-    static void RegisterBodyHandle(b2Body* body, dmGameObject::HCollection collection, dmhash_t instance_id, uint32_t instance_generation, HOpaqueHandle* out_handle)
+    static void RegisterBodyHandle(b2Body* body, dmGameObject::HGameObject instance, HOpaqueHandle* out_handle)
     {
         assert(body);
         EnsureBodyHandleCapacity();
@@ -162,10 +159,9 @@ namespace dmGameSystem
             if (body_ptr)
             {
                 B2DBodyMeta* body_meta = g_BodyMeta.Get(*existing_handle);
-                if (body_meta && body_meta->m_InstanceId)
+                if (body_meta && body_meta->m_Instance)
                 {
-                    dmGameObject::HInstance instance = dmGameObject::GetInstanceFromIdentifier(body_meta->m_Collection, body_meta->m_InstanceId);
-                    if (!instance || dmGameObject::GetGeneration(instance) != body_meta->m_InstanceGeneration)
+                    if (!dmGameObject::IsValid(body_meta->m_Instance))
                     {
                         InvalidateBodyHandle(*existing_handle);
                         existing_handle = 0;
@@ -179,16 +175,12 @@ namespace dmGameSystem
                 B2DBodyMeta* body_meta = g_BodyMeta.Get(*existing_handle);
                 if (body_meta)
                 {
-                    body_meta->m_Collection = collection;
-                    body_meta->m_InstanceId = instance_id;
-                    body_meta->m_InstanceGeneration = instance_generation;
+                    body_meta->m_Instance = instance;
                 }
                 else
                 {
                     B2DBodyMeta new_body_meta = {};
-                    new_body_meta.m_Collection = collection;
-                    new_body_meta.m_InstanceId = instance_id;
-                    new_body_meta.m_InstanceGeneration = instance_generation;
+                    new_body_meta.m_Instance = instance;
                     g_BodyMeta.Put(*existing_handle, new_body_meta);
                 }
 
@@ -204,27 +196,25 @@ namespace dmGameSystem
         g_BodyToHandle.Put(key, handle);
 
         B2DBodyMeta body_meta = {};
-        body_meta.m_Collection = collection;
-        body_meta.m_InstanceId = instance_id;
-        body_meta.m_InstanceGeneration = instance_generation;
+        body_meta.m_Instance = instance;
         g_BodyMeta.Put(handle, body_meta);
 
         *out_handle = handle;
     }
 
-    static void PushBodyInternal(lua_State* L, void* body, dmGameObject::HCollection collection, dmhash_t instance_id, uint32_t instance_generation)
+    static void PushBodyInternal(lua_State* L, void* body, dmGameObject::HGameObject instance)
     {
         B2DLuaBody* luabody = (B2DLuaBody*)lua_newuserdata(L, sizeof(B2DLuaBody));
 
-        RegisterBodyHandle((b2Body*)body, collection, instance_id, instance_generation, &luabody->m_Handle);
+        RegisterBodyHandle((b2Body*)body, instance, &luabody->m_Handle);
 
         luaL_getmetatable(L, BOX2D_TYPE_NAME_BODY);
         lua_setmetatable(L, -2);
     }
 
-    void PushBody(lua_State* L, void* body, dmGameObject::HCollection collection, dmhash_t instance_id)
+    void PushBody(lua_State* L, void* body, dmGameObject::HGameObject instance)
     {
-        PushBodyInternal(L, body, collection, instance_id, GetBodyInstanceGeneration((b2Body*)body));
+        PushBodyInternal(L, body, instance);
     }
 
     void PushBox2DVersion(lua_State* L)
@@ -347,14 +337,12 @@ namespace dmGameSystem
             return 0;
         }
 
-        dmhash_t instance_id = body_meta->m_InstanceId;
-        if (instance_id) // check if the instance is alive
+        if (body_meta->m_Instance)
         {
-            dmGameObject::HInstance instance = dmGameObject::GetInstanceFromIdentifier(body_meta->m_Collection, instance_id);
-            if (!instance || dmGameObject::GetGeneration(instance) != body_meta->m_InstanceGeneration)
+            if (!dmGameObject::IsValid(body_meta->m_Instance))
             {
                 InvalidateBodyHandle(luabody->m_Handle);
-                luaL_error(L, "Cannot get b2body for game object instance '%s'. Has the game object been deleted?", dmHashReverseSafe64(instance_id));
+                luaL_error(L, "Cannot get b2body. Has the game object been deleted?");
                 return 0;
             }
         }
@@ -378,7 +366,7 @@ namespace dmGameSystem
         B2DLuaBody* luabody = CheckBodyInternal(L, index);
         B2DBodyMeta* body_meta = 0;
         VerifyBodyInternal(L, luabody, &body_meta);
-        return body_meta ? body_meta->m_Collection : 0;
+        return body_meta ? dmGameObject::GetCollection(body_meta->m_Instance) : 0;
     }
 
     dmhash_t GetBodyInstanceId(lua_State* L, int index)
@@ -386,33 +374,13 @@ namespace dmGameSystem
         B2DLuaBody* luabody = CheckBodyInternal(L, index);
         B2DBodyMeta* body_meta = 0;
         VerifyBodyInternal(L, luabody, &body_meta);
-        return body_meta->m_InstanceId;
+        return body_meta && body_meta->m_Instance ? dmGameObject::GetIdentifier(body_meta->m_Instance) : 0;
     }
 
-    dmhash_t GetBodyInstanceId(b2Body* body)
+    dmGameObject::HGameObject GetBodyInstance(b2Body* body)
     {
         void* user_data = body->GetUserData(); // The component. See CompCollisionObjectCreate in comp_collision_object.cpp
-
-        dmGameObject::HInstance instance = 0;
-        if (user_data)
-        {
-            instance = dmGameSystem::CompCollisionObjectGetInstance(user_data);
-        }
-
-        return instance ? dmGameObject::GetIdentifier(instance) : 0;
-    }
-
-    static uint32_t GetBodyInstanceGeneration(b2Body* body)
-    {
-        void* user_data = body->GetUserData(); // The component. See CompCollisionObjectCreate in comp_collision_object.cpp
-
-        dmGameObject::HInstance instance = 0;
-        if (user_data)
-        {
-            instance = dmGameSystem::CompCollisionObjectGetInstance(user_data);
-        }
-
-        return instance ? dmGameObject::GetGeneration(instance) : 0;
+        return user_data ? CompCollisionObjectGetInstance(user_data) : 0;
     }
 
     b2Fixture* GetFixtureByIndex(b2Body* body, int fixture_index)
@@ -437,15 +405,11 @@ namespace dmGameSystem
         return 0;
     }
 
-    // Reuses the collection context from an existing Lua body handle when pushing a related
-    // native body. This keeps new handles tied to the same collection while deriving the
-    // instance id from the target body itself when that body belongs to a collision object.
     void PushBodyFromReference(lua_State* L, b2Body* body, int reference_index)
     {
         B2DLuaBody* reference_body = CheckBodyInternal(L, reference_index);
-        B2DBodyMeta* body_meta = 0;
-        VerifyBodyInternal(L, reference_body, &body_meta);
-        PushBodyInternal(L, body, body_meta->m_Collection, GetBodyInstanceId(body), GetBodyInstanceGeneration(body));
+        VerifyBodyInternal(L, reference_body, 0);
+        PushBodyInternal(L, body, GetBodyInstance(body));
     }
 
     static void PushFixtureInfo(lua_State* L, b2Fixture* fixture, int fixture_index)
@@ -650,7 +614,7 @@ namespace dmGameSystem
         {
             if (IsJointTracked(joint_edge->joint))
             {
-                PushJoint(L, joint_edge->joint, body_meta ? body_meta->m_Collection : 0);
+                PushJoint(L, joint_edge->joint, body_meta ? dmGameObject::GetCollection(body_meta->m_Instance) : 0);
                 lua_rawseti(L, -2, joint_index);
                 ++joint_index;
             }
@@ -1124,6 +1088,7 @@ namespace dmGameSystem
 
     void ScriptBox2DInitializeBody(struct lua_State* L)
     {
+        CompCollisionObjectSetBox2DInvalidateBodyCallback(ScriptBox2DInvalidateBody);
         TYPE_HASH_BODY = dmScript::RegisterUserType(L, BOX2D_TYPE_NAME_BODY, Body_methods, Body_meta);
 
         lua_newtable(L);

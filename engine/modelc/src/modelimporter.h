@@ -77,10 +77,14 @@ namespace dmModelImporter
     struct Image // gltf
     {
         const char* m_Name;
+        bool        m_NameIsGenerated;
         const char* m_Uri;      // not set if buffer is set
         const char* m_MimeType; // valid when buffer is set
         Buffer*     m_Buffer;
         uint32_t    m_Index;    // The index into the scene.images array
+        int32_t     m_BufferIndex; // -1 for URI images; otherwise an index into scene.buffers
+        uint32_t    m_BufferOffset;
+        uint32_t    m_BufferSize;
     };
 
     // https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#reference-sampler
@@ -202,6 +206,7 @@ namespace dmModelImporter
     struct Material
     {
         const char* m_Name;
+        bool        m_NameIsGenerated;
 
         // Defold
         uint32_t    m_Index;        // The index into the scene.materials array
@@ -257,6 +262,7 @@ namespace dmModelImporter
 
         dmArray<uint32_t>   m_Indices;
         uint32_t            m_VertexCount;
+        uint32_t            m_BufferIndex; // Canonical range assigned by the native model-buffer compiler.
         PrimitiveType       m_PrimitiveType;
 
         dmArray<MorphTarget> m_MorphTargets;
@@ -366,6 +372,7 @@ namespace dmModelImporter
         dmArray<Image>      m_Images;
         dmArray<Texture>    m_Textures;
         dmArray<Buffer>     m_Buffers;
+        dmArray<uint8_t>    m_ModelBuffers; // Compiled geometry; mesh buffer indices refer to this DMMB file.
 
         // When we need to dynamically create materials
         dmArray<Material*>  m_DynamicMaterials;
@@ -379,6 +386,11 @@ namespace dmModelImporter
         Options();
 
         int dummy; // for the java binding to not be zero size
+        bool m_LoadMaterialsOnly;
+        bool m_LoadMeshMetadata;
+        bool m_SkipImageData; // Enumerate image locations without resolving their contents
+        bool m_PackModelBuffers; // Compile native geometry before copying the scene to Java.
+        bool m_OnlyModelMetadata; // Omit Java vertex/index arrays for Bob's geometry task discovery.
     };
 
     // End of JNI struct api

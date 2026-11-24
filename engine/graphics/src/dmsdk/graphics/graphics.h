@@ -447,6 +447,83 @@ namespace dmGraphics
         BUFFER_ACCESS_READ_WRITE = 2,
     };
 
+    /*#
+     * Create a shader storage buffer.
+     * Storage buffers are available only when supported by the active graphics
+     * adapter. The size must be non-zero, four-byte aligned, and within the
+     * adapter's supported storage-buffer range.
+     * @name NewStorageBuffer
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param size [type:uint32_t] Buffer size in bytes
+     * @param data [type:const void*] Optional initial data
+     * @param buffer_usage [type:dmGraphics::BufferUsage] CPU update frequency hint
+     * @return buffer [type:dmGraphics::HStorageBuffer] Storage buffer, or 0 when unsupported or invalid
+     */
+    HStorageBuffer NewStorageBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage);
+
+    /*#
+     * Delete a shader storage buffer.
+     * @name DeleteStorageBuffer
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param storage_buffer [type:dmGraphics::HStorageBuffer] Storage buffer
+     */
+    void DeleteStorageBuffer(HContext context, HStorageBuffer storage_buffer);
+
+    /*#
+     * Replace the complete contents and size of a shader storage buffer.
+     * The size follows the same restrictions as `NewStorageBuffer`.
+     * @name SetStorageBufferData
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param storage_buffer [type:dmGraphics::HStorageBuffer] Storage buffer
+     * @param size [type:uint32_t] New buffer size in bytes
+     * @param data [type:const void*] Data used to replace the buffer contents
+     * @param buffer_usage [type:dmGraphics::BufferUsage] CPU update frequency hint
+     */
+    void SetStorageBufferData(HContext context, HStorageBuffer storage_buffer, uint32_t size, const void* data, BufferUsage buffer_usage);
+
+    /*#
+     * Update a byte range in a shader storage buffer.
+     * The offset and size must be four-byte aligned and the range must fit in
+     * the existing buffer.
+     * @name SetStorageBufferSubData
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param storage_buffer [type:dmGraphics::HStorageBuffer] Storage buffer
+     * @param offset [type:uint32_t] Destination byte offset
+     * @param size [type:uint32_t] Number of bytes to update
+     * @param data [type:const void*] Source data
+     */
+    void SetStorageBufferSubData(HContext context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data);
+
+    /*#
+     * Return the logical size of a shader storage buffer in bytes.
+     * @name GetStorageBufferSize
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param storage_buffer [type:dmGraphics::HStorageBuffer] Storage buffer
+     * @return size [type:uint32_t] Logical buffer size in bytes
+     */
+    uint32_t GetStorageBufferSize(HContext context, HStorageBuffer storage_buffer);
+
+    /*#
+     * Bind a shader storage buffer to a reflected descriptor set and binding.
+     * The set and binding must match the shader declaration.
+     * On DirectX 12, binding the same buffer to both readonly and writable
+     * declarations in one draw or dispatch is unsupported. The command is
+     * skipped with an error; use separate buffers or writable declarations for both bindings.
+     * @name EnableStorageBuffer
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param storage_buffer [type:dmGraphics::HStorageBuffer] Storage buffer
+     * @param set [type:uint32_t] Shader descriptor set
+     * @param binding [type:uint32_t] Shader resource binding
+     */
+    void EnableStorageBuffer(HContext context, HStorageBuffer storage_buffer, uint32_t set, uint32_t binding);
+
+    /*#
+     * Remove all bindings of a shader storage buffer from the graphics context.
+     * @name DisableStorageBuffer
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param storage_buffer [type:dmGraphics::HStorageBuffer] Storage buffer
+     */
+    void DisableStorageBuffer(HContext context, HStorageBuffer storage_buffer);
 
     /*#
      * Index buffer element types.
@@ -627,6 +704,21 @@ namespace dmGraphics
         ADAPTER_FAMILY_WEBGPU   = 6,
         ADAPTER_FAMILY_DIRECTX  = 7,
         ADAPTER_FAMILY_METAL    = 8,
+    };
+
+    /*#
+     * Graphics adapter installation results.
+     * @enum
+     * @name Result
+     * @member RESULT_ADAPTER_UNAVAILABLE No matching graphics adapter is registered
+     * @member RESULT_ADAPTER_UNSUPPORTED A matching graphics adapter is registered but unsupported on this client
+     * @member RESULT_OK The graphics adapter was successfully installed
+     */
+    enum Result
+    {
+        RESULT_ADAPTER_UNAVAILABLE = -2,
+        RESULT_ADAPTER_UNSUPPORTED = -1,
+        RESULT_OK                  = 0,
     };
 
     /*#
@@ -1178,7 +1270,18 @@ namespace dmGraphics
     const char* GetSupportedExtension(HContext context, uint32_t index);
 
     /*#
-     * Read frame buffer pixels in BGRA format
+     * Read the current render target's first color attachment (or the backbuffer).
+     * Call between BeginFrame and Flip, after drawing the pixels to read. The call
+     * waits for preceding rendering and returns tightly packed BGRA8 pixels, with
+     * the top row first. Region coordinates have their origin at the bottom left.
+     * Multisampled attachments are resolved; cubemaps use the currently bound face.
+     * RGBA8/BGRA8 attachments are supported. Other formats are adapter-dependent.
+     * Backbuffer readback is adapter- and surface-dependent. On WebGPU, the
+     * surface must support copy-source usage. If it does not, an error is logged
+     * and the destination is left unchanged.
+     * The region must fit the attachment and buffer_size must be at least
+     * width * height * 4 bytes. Invalid regions leave the destination unchanged.
+     * Subsequent rendering can continue on the same target.
      * @name ReadPixels
      * @param context [type:dmGraphics::HContext] the context
      * @param x [type:int32_t] x-coordinate of the starting position
@@ -1759,15 +1862,27 @@ namespace dmGraphics
     void DeleteContext(HContext context);
 
     /*#
-     * Installs a graphics adapter.
+     * Installs a specific graphics adapter.
      *
-     * Initializes the specified graphics backend (OpenGL, Vulkan, etc.).
-     * This must be called before creating any graphics context.
+     * Only the requested family is considered; this function never falls back to another family.
+     * Reinstalling the current adapter succeeds without reinitializing it. Delete any graphics
+     * context before changing adapters. ADAPTER_FAMILY_NONE does not request automatic selection;
+     * use the overload without arguments instead.
      * @name InstallAdapter
      * @param family [type:dmGraphics::AdapterFamily] Graphics adapter family to install
-     * @return success [type:bool] True if the adapter was successfully installed, false otherwise
+     * @return result [type:dmGraphics::Result] RESULT_OK, RESULT_ADAPTER_UNAVAILABLE, or RESULT_ADAPTER_UNSUPPORTED
      */
-    bool InstallAdapter(AdapterFamily family);
+    Result InstallAdapter(AdapterFamily family);
+
+    /*#
+     * Installs the highest-priority supported graphics adapter.
+     *
+     * Tries registered adapters in priority order until one is supported. Delete any graphics
+     * context before changing adapters. This checks support; it does not create a window or context.
+     * @name InstallAdapter
+     * @return result [type:dmGraphics::Result] RESULT_OK on success, RESULT_ADAPTER_UNAVAILABLE if no adapters are registered, or RESULT_ADAPTER_UNSUPPORTED if none are supported
+     */
+    Result InstallAdapter();
 
     /*#
      * Gets the adapter family from a string name.
@@ -1811,8 +1926,8 @@ namespace dmGraphics
     /*#
      * Finalizes the graphics system.
      *
-     * Cleans up global graphics resources and shuts down the graphics system.
-     * This should be called when the application is exiting.
+     * Cleans up global graphics resources and clears the installed adapter.
+     * Delete any graphics context before calling this when the application is exiting.
      * @name Finalize
      */
     void Finalize();

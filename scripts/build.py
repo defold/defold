@@ -1,30 +1,20 @@
 #!/usr/bin/env python
-# Copyright 2020-2026 The Defold Foundation
-# Copyright 2014-2020 King
-# Copyright 2009-2014 Ragnar Svensson, Christian Murray
-# Licensed under the Defold License version 1.0 (the "License"); you may not use
-# this file except in compliance with the License.
-#
-# You may obtain a copy of the License, together with FAQs at
-# https://www.defold.com/license
-#
-# Unless required by applicable law or agreed to in writing, software distributed
-# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-# CONDITIONS OF ANY KIND, either express or implied. See the License for the
-# specific language governing permissions and limitations under the License.
-
 # add build_tools folder to the import search path
 import sys, os, platform
 from os.path import join, dirname, basename, relpath, expanduser, normpath, abspath, splitext
 sys.path.append(os.path.join(normpath(join(dirname(abspath(__file__)), '..')), "build_tools"))
 
-import shutil, zipfile, re, itertools, json, platform, math, mimetypes, hashlib
+import shutil, zipfile, re, json, platform, math, mimetypes, hashlib
 import optparse, pprint, subprocess, urllib, urllib.parse, tempfile, time
 import github
 import build_android
 import build_ios
 import codesigning
 import run
+import build_output
+import build_console
+import tool_checks
+from build_console import Style
 import s3
 import sdk
 from cross_build import DEFOLD_PLATFORMS_FILE, get_configured_platforms, get_platform_root, get_platforms_config_path, load_platforms_config, save_platforms_config, write_merged_platform_sdks
@@ -47,6 +37,7 @@ from threading import Thread, Event
 from queue import Queue
 from configparser import ConfigParser
 from BuildTimeTracker import BuildTimeTracker
+from log import log
 
 BASE_PLATFORMS = [  'x86_64-linux', 'arm64-linux',
                     'x86_64-macos', 'arm64-macos',
@@ -55,12 +46,18 @@ BASE_PLATFORMS = [  'x86_64-linux', 'arm64-linux',
                     'armv7-android', 'arm64-android', 'x86_64-android',
                     'wasm-web', 'wasm_pthread-web']
 
+# Private platform hooks can still list dependencies now built from source.
+SOURCE_BUILT_PACKAGE_PREFIXES = (
+    'bullet-', 'protobuf-', 'box2d-', 'box2d_defold-', 'opus-',
+    'harfbuzz-', 'SheenBidi-', 'libunibreak-', 'SkriBidi-', 'luajit-', 'ogg-')
+
 _CMAKE_FEATURE_FLAG_MAP = {
+    '--with-threaded-rendering': 'WITH_THREADED_RENDERING',
     '--with-asan': 'WITH_ASAN',
     '--with-hwasan': 'WITH_HWASAN',
+    '--with-msan': 'WITH_MSAN',
     '--with-ubsan': 'WITH_UBSAN',
     '--with-tsan': 'WITH_TSAN',
-    '--with-valgrind': 'WITH_VALGRIND',
     '--with-openal': 'WITH_OPENAL',
     '--with-opengl': 'WITH_OPENGL',
     '--with-vulkan': 'WITH_VULKAN',
@@ -77,7 +74,6 @@ _CMAKE_FEATURE_LIST_OPTIONS = {
 }
 
 JAVA_RUNTIME_FLAGS = '--sun-misc-unsafe-memory-access=allow --enable-native-access=ALL-UNNAMED'
-MINIMUM_PYTHON_VERSION = (3, 12)
 
 EDITOR_RELEASE_BUNDLES = (
     'Defold-arm64-macos.dmg',
@@ -115,12 +111,12 @@ class build_private(object):
     @classmethod
     def get_install_host_packages(cls, platform): # Returns the packages that should be installed for the host
         return [package for package in cls._call(None, 'get_install_host_packages', [], platform)
-                if not package.startswith('bullet-')]
+                if not package.startswith(SOURCE_BUILT_PACKAGE_PREFIXES)]
 
     @classmethod
     def get_install_target_packages(cls, platform): # Returns the packages that should be installed for the target
         return [package for package in cls._call(platform, 'get_install_target_packages', [], platform)
-                if not package.startswith('bullet-')]
+                if not package.startswith(SOURCE_BUILT_PACKAGE_PREFIXES)]
 
     @classmethod
     def get_external_package_name(cls, platform, library, default_name):
@@ -164,242 +160,130 @@ def get_default_target_platforms():
 
 PACKAGES_ALL=[
     sdk.ANDROID_PACKAGE,
-    "protobuf-35.1",
     "junit-4.6",
     "jsign-4.2",
     "bundletool-all",
     "openal-1.1",
     "maven-3.0.1",
     "vecmath",
-    "vpx-1.7.0",
-    "luajit-2.1.0-3e223cb",
     "tremolo-b0cb4d1",
     "defold-robot-0.7.0",
     "libunwind-395b27b68c5453222378bc5fe4dab4c6db89816a",
-    "jctest-0.14",
-    "vulkan-v1.4.307",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5"]
+    "jctest-0.15",
+    "vulkan-v1.4.307"]
 
 PACKAGES_HOST=[
-    "protobuf-35.1",
-    "vpx-1.7.0",
-    "luajit-2.1.0-3e223cb",
     "tremolo-b0cb4d1"]
 
-# Both iOS targets build GLFW from source in build_ext.
 PACKAGES_IOS_SIMULATOR=[
-    "luajit-2.1.0-3e223cb",
-    "tremolo-b0cb4d1",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5"]
+    "tremolo-b0cb4d1"]
 
 PACKAGES_IOS_64=[
-    "luajit-2.1.0-3e223cb",
     "tremolo-b0cb4d1",
-    "moltenvk-1474891",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5"]
+    "moltenvk-1474891"]
 
 PACKAGES_MACOS_X86_64=[
-    "protobuf-35.1",
-    "luajit-2.1.0-3e223cb",
-    "vpx-1.7.0",
+    "dxc-1.9.2609",
     "tremolo-b0cb4d1",
-    "spirv-cross-97709575",
-    "spirv-tools-b21dda0e",
-    "glslang-42d9adf5",
+    "spirv-cross-vulkan-sdk-1.4.363.0",
+    "spirv-tools-2026.4",
+    "glslang-16.6.0",
     "moltenvk-1474891",
     "lipo-4c7c275",
     "sassc-5472db213ec223a67482df2226622be372921847",
     "glfw-3.4",
-    "tint-22b958",
+    "tint-20261113.214538",
     "astcenc-30aabb3",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5",
     "gltf-validator-2.0.0-dev.3.10",
     "aapt2-36.1.0",
     "codesign_allocate",
-    "ogg-1.1.1",
     "strip",
     "strip_android-14.0.6",
     "zipalign"]
 
 PACKAGES_MACOS_ARM64=[
-    "dawn-6bab1bd",
-    "protobuf-35.1",
-    "luajit-2.1.0-3e223cb",
-    "vpx-1.7.0",
+    "dawn-67d4d6e",
+    "dxc-1.9.2609",
     "tremolo-b0cb4d1",
-    "spirv-cross-97709575",
-    "spirv-tools-b21dda0e",
-    "glslang-42d9adf5",
+    "spirv-cross-vulkan-sdk-1.4.363.0",
+    "spirv-tools-2026.4",
+    "glslang-16.6.0",
     "moltenvk-1474891",
     "lipo-4c7c275",
     "glfw-3.4",
-    "tint-22b958",
+    "tint-20261113.214538",
     "astcenc-30aabb3",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5",
     "gltf-validator-2.0.0-dev.3.10",
     "aapt2-36.1.0",
     "codesign_allocate",
-    "ogg-1.1.1",
     "strip",
     "strip_android-14.0.6",
     "zipalign"]
 
 PACKAGES_WIN32_64=[
-    "protobuf-35.1",
-    "luajit-2.1.0-3e223cb",
+    "dxc-1.9.2609",
     "glut-3.7.6",
     "sassc-5472db213ec223a67482df2226622be372921847",
-    "glslang-42d9adf5",
-    "spirv-cross-97709575",
-    "spirv-tools-d24a39a7",
+    "glslang-16.6.0",
+    "spirv-cross-vulkan-sdk-1.4.363.0",
+    "spirv-tools-2026.4",
     "vulkan-v1.4.307",
     "lipo-4c7c275",
     "glfw-3.4",
-    "tint-22b958",
+    "tint-20261113.214538",
     "astcenc-30aabb3",
     "directx-headers-1.611.0",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5",
     "gltf-validator-2.0.0-dev.3.10",
     "aapt2-36.1.0",
-    "ogg-1.1.1",
     "strip_android-14.0.6",
     "zipalign"]
 
 PACKAGES_LINUX_X86_64=[
-    "protobuf-35.1",
-    "luajit-2.1.0-3e223cb",
-    "glslang-ba5c010c",
-    "spirv-cross-97709575",
-    "spirv-tools-d24a39a7",
-    "vpx-1.7.0",
+    "dxc-1.9.2609",
+    "glslang-16.6.0",
+    "spirv-cross-vulkan-sdk-1.4.363.0",
+    "spirv-tools-2026.4",
     "vulkan-v1.4.307",
     "tremolo-b0cb4d1",
     "lipo-4c7c275",
     "glfw-3.4",
-    "tint-7bd151a780",
+    "tint-20261113.214538",
     "sassc-5472db213ec223a67482df2226622be372921847",
     "astcenc-30aabb3",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5",
     "gltf-validator-2.0.0-dev.3.10",
     "aapt2-36.1.0",
     "apkc-0.1.0",
-    "ogg-1.1.1",
     "strip_android-14.0.6",
     "zipalign"]
 
 PACKAGES_LINUX_ARM64=[
-    "protobuf-35.1",
-    "luajit-2.1.0-3e223cb",
-    "glslang-2fed4fc0",
-    "spirv-cross-97709575",
-    "spirv-tools-4fab7435",
-    "vpx-1.7.0",
+    "dxc-1.9.2609",
+    "glslang-16.6.0",
+    "spirv-cross-vulkan-sdk-1.4.363.0",
+    "spirv-tools-2026.4",
     "vulkan-v1.4.307",
     "tremolo-b0cb4d1",
     "lipo-4c7c275",
     "glfw-3.4",
-    "tint-7bd151a780",
+    "tint-20261113.214538",
     "astcenc-30aabb3",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5",
     "gltf-validator-2.0.0-dev.3.10"]
 
+# Android window backends build with the engine's platform library.
 PACKAGES_ANDROID=[
-    "luajit-2.1.0-3e223cb",
     "tremolo-b0cb4d1",
-    "glfw-2.7.1",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "vkquality-1.1-2642a0d",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5"]
+    "vkquality-1.1-2642a0d"]
 
 PACKAGES_ANDROID_64=[
-    "luajit-2.1.0-3e223cb",
     "tremolo-b0cb4d1",
-    "glfw-2.7.1",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "vkquality-1.1-2642a0d",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5"]
+    "vkquality-1.1-2642a0d"]
 
 PACKAGES_ANDROID_X86_64=[
-    "luajit-2.1.0-3e223cb",
     "tremolo-b0cb4d1",
-    "glfw-2.7.1",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "vkquality-1.1-2642a0d",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5"]
+    "vkquality-1.1-2642a0d"]
 
 PACKAGES_EMSCRIPTEN=[
-    "glfw-2.7.1",
-    "wagyu-69",
-    "box2d-3.1.0",
-    "box2d_defold-2.2.1",
-    "opus-1.5.2",
-    "harfbuzz-13.2.1",
-    "SheenBidi-2.9.0",
-    "libunibreak-6.1",
-    "SkriBidi-a4a2f5"]
+    "wagyu-69"]
 
 PACKAGES_NODE_MODULES=["xhr2-0.1.0"]
 
@@ -418,14 +302,6 @@ PLATFORM_PACKAGES = {
     'wasm_pthread-web': PACKAGES_EMSCRIPTEN
 }
 
-BOB_TOOL_PLATFORMS = [
-    'x86_64-macos',
-    'arm64-macos',
-    'x86_64-linux',
-    'arm64-linux',
-    'x86_64-win32'
-]
-
 # SDKs that include host-side protoc/native-extension pipeline tools.
 SDK_PIPELINE_TOOL_PLATFORMS = (
     'x86_64-macos',
@@ -435,11 +311,33 @@ SDK_PIPELINE_TOOL_PLATFORMS = (
     'x86_64-win32'
 )
 
+# Build-time libraries that Extender does not need in either SDK library directory.
+# The protoc executable is packaged separately and must remain available for DDF generation.
+SDK_EXCLUDED_LIBS = {
+    'astcenc',
+    'basis_encoder',
+    'draco_decoder',
+    'dxcompiler',
+    'jni',
+    'launcherutil',
+    'meshoptimizer',
+    'model',
+    'ogg',
+    'oggz',
+    'protobuf',
+    'protoc',
+    'shaderc',
+    'test_script',
+    'testmain',
+    'texc',
+    'utf8_range',
+    'utf8_validity',
+}
+
 DMSDK_PACKAGES_ALL="vectormathlibrary-r1649".split()
 
 CDN_PACKAGES_URL=os.environ.get("DM_PACKAGES_URL", None)
 DEFAULT_ARCHIVE_DOMAIN=os.environ.get("DM_ARCHIVE_DOMAIN", "d.defold.com")
-DEFAULT_RELEASE_REPOSITORY=os.environ.get("DM_RELEASE_REPOSITORY") or os.environ.get("GITHUB_REPOSITORY") or release_to_github.get_current_repo()
 
 PACKAGES_NODE_MODULE_XHR2="xhr2-v0.1.0"
 PACKAGES_ANDROID_NDK="android-ndk-r{0}".format(sdk.ANDROID_NDK_VERSION)
@@ -453,24 +351,30 @@ if os.environ.get('TERM','') in ('cygwin',):
     if 'WD' in os.environ:
         SHELL= '%s\\bash.exe' % os.environ['WD'] # the binary directory
 
-ENGINE_LIBS = "testmain dlib jni texc modelc shaderc ddf platform graphics font particle lua hid input physics resource extension script render rig gameobject gui sound liveupdate crash gamesys tools record profiler engine sdk".split()
-HOST_LIBS = "testmain dlib jni texc modelc shaderc".split()
-
-EXTERNAL_WAF_LIBS = "glfw opus".split()
-EXTERNAL_CMAKE_LIBS = "box2d box2d_v2 vkquality skribidi dawn".split()
-EXTERNAL_LIBS = EXTERNAL_WAF_LIBS + EXTERNAL_CMAKE_LIBS
+EXTERNAL_LIBS = "opus box2d box2d_v2 vkquality harfbuzz sheenbidi libunibreak skribidi dawn dxc".split()
 EXTERNAL_PACKAGE_VERSIONS = {
-    "box2d": "3.1.0",
+    "opus": "1.5.2",
+    "box2d": "3.2.0",
     "box2d_v2": "2.2.1",
     "vkquality": "1.1-2642a0d",
+    "harfbuzz": "13.2.1",
+    "sheenbidi": "2.9.0",
+    "libunibreak": "6.1",
     "skribidi": "a4a2f5",
-    "dawn": "6bab1bd",
+    "dawn": "67d4d6e",
+    "dxc": "1.9.2609",
 }
 EXTERNAL_PACKAGE_NAMES = {
     "box2d_v2": "box2d_defold",
+    "sheenbidi": "SheenBidi",
     "skribidi": "SkriBidi",
 }
 EXTERNAL_PACKAGES_WITH_COMMON_ARCHIVE = {
+    "opus",
+    "box2d",
+    "harfbuzz",
+    "sheenbidi",
+    "libunibreak",
     "skribidi",
 }
 
@@ -569,6 +473,7 @@ class Configuration(object):
                  dynamo_home = None,
                  target_platform = None,
                  sdk_platforms = None,
+                 sdk_artifacts_dir = None,
                  skip_tests = False,
                  test_device = None,
                  ios_identity = None,
@@ -578,7 +483,6 @@ class Configuration(object):
                  keep_bob_uncompressed = False,
                  codesign = False,
                  skip_docs = False,
-                 incremental = False,
                  skip_builtins = False,
                  skip_bob_light = False,
                  disable_ccache = False,
@@ -590,7 +494,7 @@ class Configuration(object):
                  set_version = None,
                  channel = None,
                  engine_artifacts = None,
-                 waf_options = [],
+                 build_options = [],
                  save_env_path = None,
                  private_repo = None,
                  private_platform = None,
@@ -608,7 +512,8 @@ class Configuration(object):
                  gcloud_keyname = None,
                  gcloud_certfile = None,
                  gcloud_keyfile = None,
-                 verbose = False):
+                 verbose = False,
+                 editor_platforms = None):
 
         if sys.platform == 'win32':
             home = os.environ['USERPROFILE']
@@ -624,11 +529,13 @@ class Configuration(object):
         self.host = get_host_platform()
         self.target_platform = target_platform
         self.sdk_platforms = sdk_platforms
+        self.editor_platforms = editor_platforms
+        self.sdk_artifacts_dir = sdk_artifacts_dir
         self.sdk_info = None
 
         self.build_utility = BuildUtility.BuildUtility(self.target_platform, self.host, self.dynamo_home)
 
-        self.skip_tests = skip_tests
+        self.skip_tests = skip_tests or '--skip-tests' in build_options
         self.test_device = test_device
         self.ios_identity = ios_identity
         self.ios_mobileprovision = ios_mobileprovision
@@ -637,7 +544,6 @@ class Configuration(object):
         self.keep_bob_uncompressed = keep_bob_uncompressed
         self.codesign = codesign
         self.skip_docs = skip_docs
-        self.incremental = incremental
         self.skip_builtins = skip_builtins
         self.skip_bob_light = skip_bob_light
         self.disable_ccache = disable_ccache
@@ -650,7 +556,7 @@ class Configuration(object):
         self.set_version = set_version
         self.channel = channel
         self.engine_artifacts = engine_artifacts
-        self.waf_options = waf_options
+        self.build_options = build_options
         self.save_env_path = save_env_path
         self.private_repo = private_repo
         self.private_platform = private_platform
@@ -669,8 +575,9 @@ class Configuration(object):
         self.gcloud_certfile = gcloud_certfile
         self.gcloud_keyfile = gcloud_keyfile
         self.verbose = verbose
-        self.build_tracker = BuildTimeTracker(logger=self._log)
+        self.build_tracker = BuildTimeTracker(logger=self._log, colorize=self._colorize)
         self._cmake_configure_inputs_mtime_cache = {}
+        self.tool_checks = tool_checks.ToolChecks(self)
 
         if self.github_token is None:
             self.github_token = os.environ.get("GITHUB_TOKEN")
@@ -702,8 +609,8 @@ class Configuration(object):
             if not private_root:
                 raise RuntimeError('make_solution: x86_64-xbone requires a configured private Xbox repo. Run add_private_repo with --platform=x86_64-xbone first.')
 
-        build_type = self._find_cmake_build_type(self.waf_options)
-        build_tests = 'OFF' if '--skip-build-tests' in self.waf_options else 'ON'
+        build_type = self._find_cmake_build_type(self.build_options)
+        build_tests = 'OFF' if '--skip-build-tests' in self.build_options else 'ON'
         build_home = self._platform_build_home(tp)
 
         # Android guidance
@@ -792,10 +699,10 @@ class Configuration(object):
         self._mkdirs(build_dir)
 
         # Generate solution
-        self._log(f'CMake solution settings: platform={tp}, build_type={build_type}, build_tests={build_tests}')
+        self._log_step(f'CMake solution settings: platform={tp}, build_type={build_type}, build_tests={build_tests}')
         if solution_msvs.is_visual_studio_generator(generator):
             solution_msvs.log_selection(self._log, generator, msvs_instance, windows_sdk_version)
-        self._log('Generating solution with command: %s' % ' '.join(cmake_cmd))
+        self._log_step('Generating solution with command: %s' % ' '.join(cmake_cmd))
         run.env_command(self._form_env(), cmake_cmd)
         with open(cmake_configure_state_path, 'w') as f:
             json.dump(cmake_configure_state, f, indent=2, sort_keys=True)
@@ -855,7 +762,7 @@ class Configuration(object):
                 self.dynamo_home,
                 self._log)
 
-        self._log(f'Solution generated: {final_path}')
+        self._log_step(f'Solution generated: {final_path}', Style.SUCCESS)
 
     def __del__(self):
         if len(getattr(self, "futures", [])) > 0:
@@ -865,6 +772,9 @@ class Configuration(object):
     def get_python(self):
         self.check_python()
         return [sys.executable]
+
+    def get_tar(self):
+        return self.check_tar()
 
     def _create_common_dirs(self):
         for p in ['ext/lib/python', 'share', 'lib/wasm-web/js', 'lib/wasm_pthread-web/js']:
@@ -880,12 +790,17 @@ class Configuration(object):
         sys.stderr.flush()
 
     def _colorize(self, msg, color_code):
-        if self.no_colors or os.environ.get('NOCOLOR'):
-            return msg
-        return '\033[%sm%s\033[0m' % (color_code, msg)
+        return build_console.colorize(msg, color_code,
+                                      enabled=not getattr(self, 'no_colors', False) and build_console.use_colors())
+
+    def _log_step(self, msg, color_code=Style.HEADING):
+        self._log(build_console.format_step(msg, color_code, self._colorize))
+
+    def _log_command(self, args, environment=None):
+        self._log_step(build_console.format_shell_command(args, environment, self._colorize), None)
 
     def _warn(self, msg):
-        self._log(self._colorize(msg, '33'))
+        self._log_step(msg, Style.WARNING)
 
     def _remove_tree(self, path):
         if os.path.exists(path):
@@ -893,6 +808,7 @@ class Configuration(object):
             shutil.rmtree(path)
 
     def distclean(self):
+        self.tool_checks.invalidate_sdk()
         self._remove_tree(self.dynamo_home)
 
         for directory in ('engine', 'external'):
@@ -944,17 +860,37 @@ class Configuration(object):
         self._remove_tree(join(self.defold_root, 'engine/engine/src/test/build'))
         self._log('clean done.')
 
-    def _extract_tgz(self, file, path):
-        self._log('Extracting %s to %s' % (file, path))
+    def clean_ext(self):
+        """Remove external builds and installed dependencies for the selected platform."""
+        self.tool_checks.invalidate_sdk()
+        platform = self.target_platform
+        for builddir in glob(join(self.defold_root, 'external', '*', 'build', platform)):
+            self._remove_tree(builddir)
+        self._remove_tree(join(self.defold_root, 'external', 'build', platform))
+        self._remove_tree(join(self.defold_root, 'external', 'build', platform + '-msan'))
+        self._remove_tree(join(self.ext, 'msan', platform))
+
+        # Shared headers and tools must remain installed for other platforms.
+        for directory in ('lib', 'bin', 'include', 'share'):
+            self._remove_tree(join(self.ext, directory, platform))
+        self._log('clean_ext done for %s.' % platform)
+
+    def _extract_tgz(self, file, path, *, on_diagnostic=None):
+        options = {}
+        if on_diagnostic is None:
+            self._log('Extracting %s to %s' % (file, path))
+        else:
+            options = {'silent': True, 'on_output': on_diagnostic, 'capture_output': False}
         self._mkdirs(path)
         suffix = os.path.splitext(file)[1]
         fmts = {'.gz': 'z', '.xz': 'J', '.bzip2': 'j'}
-        cmd = ['tar', 'xf%s' % fmts.get(suffix, 'z'), file]
+        cmd = [self.get_tar(), 'xf%s' % fmts.get(suffix, 'z'), file]
         if os.name == 'nt':
             cmd.append('--unlink-first')
-        run.env_command(self._form_env(), cmd, cwd = path)
+        run.env_command(self._form_env(), cmd, cwd=path, **options)
 
     def _extract_tgz_rename_folder(self, src, target_folder, strip_components=1, format=None):
+        tar = self.get_tar()
         src = src.replace('\\', '/')
 
         force_local = ''
@@ -971,7 +907,7 @@ class Configuration(object):
             suffix = os.path.splitext(src)[1]
             fmts = {'.gz': 'z', '.xz': 'J', '.bzip2': 'j'}
             format = fmts.get(suffix, 'z')
-        cmd = ['tar', 'xf%s' % format, src, '-C', dirname]
+        cmd = [tar, 'xf%s' % format, src, '-C', dirname]
         if strip_components:
             cmd.extend(['--strip-components', '%d' % strip_components])
         if os.name == 'nt':
@@ -1001,8 +937,9 @@ class Configuration(object):
         else:
             self._extract_tgz(file, path)
 
-    def _copy(self, src, dst):
-        self._log('Copying %s -> %s' % (src, dst))
+    def _copy(self, src, dst, *, quiet=False):
+        if not quiet:
+            self._log('Copying %s -> %s' % (src, dst))
         shutil.copy(src, dst)
 
     def _copy_tree(self, src, dst):
@@ -1021,20 +958,14 @@ class Configuration(object):
             print("No package path provided. Use either --package-path option or DM_PACKAGES_URL environment variable")
             sys.exit(1)
 
-    def install_waf(self):
-        def make_package_path(root, platform, package):
-            return join(root, 'packages', package) + '-%s.tar.gz' % platform
-        print("Installing waf")
-        waf_package = "waf-2.1.9"
-        waf_path = make_package_path(self.defold_root, 'common', waf_package)
-        self._extract_tgz(waf_path, self.ext)
-
     def _install_python_packages(self, packages):
         target = join(self.ext, 'lib', 'python')
         wheelhouse = join(self.defold_root, 'packages', 'python')
         self._mkdirs(target)
 
         if packages:
+            if any(package.split('==', 1)[0].lower() == 'protobuf' for package in packages):
+                self.tool_checks.invalidate('Python Protobuf')
             run.env_command(self._form_env(), self.get_python() + [
                 '-m', 'pip',
                 '-q', '-q',
@@ -1053,9 +984,52 @@ class Configuration(object):
             [
                 'boto3==1.36.3',
                 'requests==2.34.2',
+                'PyYAML==6.0.3',
             ])
 
     def install_ext(self):
+        self.install_ext_packages()
+        with self.build_tracker.measure_step('Source dependencies'):
+            self.build_ext()
+
+    def _install_files(self, title, files, *, extract=False):
+        total = len(files)
+        action = 'extract' if extract else 'copy'
+        progress = None
+        if not self.verbose:
+            env = {'NOCOLOR': '1'} if self.no_colors else None
+            progress = build_output.ProgressOutput(title, env=env)
+            progress.progress(0, total)
+
+        def log_diagnostic(message):
+            if progress is not None:
+                progress.end_line()
+            log(message)
+
+        on_diagnostic = log_diagnostic if progress is not None else None
+        try:
+            for completed, (source, destination) in enumerate(files, 1):
+                try:
+                    if extract:
+                        self._extract_tgz(source, destination, on_diagnostic=on_diagnostic)
+                    else:
+                        self._copy(source, destination, quiet=progress is not None)
+                except run.ExecException as error:
+                    log_diagnostic(f'Could not {action} {source} to {destination} (tar exited with code {error.retcode}).')
+                    sys.exit(error.retcode)
+                except OSError as error:
+                    log_diagnostic(f'Could not {action} {source} to {destination}\n{error}')
+                    sys.exit(1)
+                if progress is not None:
+                    progress.progress(completed, total)
+        finally:
+            if progress is not None:
+                progress.end_line()
+
+    def install_ext_packages(self):
+        self.check_python()
+        self.check_tar()
+
         def make_package_path(root, platform, package):
             return join(root, 'packages', package) + '-%s.tar.gz' % platform
 
@@ -1074,15 +1048,8 @@ class Configuration(object):
         def make_private_package_paths(platform, packages):
             return [make_private_package_path(platform, package) for package in packages]
 
-        if self._build_engine_with_waf():
-            self.install_waf()
-
-        print("Installing common packages")
-        for p in PACKAGES_ALL:
-            self._extract_tgz(make_package_path(self.defold_root, 'common', p), self.ext)
-
-        for p in DMSDK_PACKAGES_ALL:
-            self._extract_tgz(make_package_path(self.defold_root, 'common', p), self.dmsdk)
+        archives = [(path, self.ext) for path in make_package_paths(self.defold_root, 'common', PACKAGES_ALL)]
+        archives.extend((path, self.dmsdk) for path in make_package_paths(self.defold_root, 'common', DMSDK_PACKAGES_ALL))
 
         # TODO: Make sure the order of install does not affect the outcome!
 
@@ -1095,20 +1062,16 @@ class Configuration(object):
             for package in PACKAGES_NODE_MODULES:
                 path = join(self.defold_root, 'packages', package + '.tar.gz')
                 name = package.split('-')[0]
-                self._extract_tgz(path, join(node_modules_dir, name))
+                archives.append((path, join(node_modules_dir, name)))
 
-        installed_packages = set()
+        scheduled_packages = set()
 
         for platform in other_platforms:
-            # Bob Light packages LuaJIT for every desktop host directly from ext.
             packages = [package for package in PLATFORM_PACKAGES.get(platform, [])
-                        if package not in PACKAGES_HOST or
-                        (platform in BOB_TOOL_PLATFORMS and package.startswith('luajit-'))]
+                        if package not in PACKAGES_HOST]
             package_paths = make_package_paths(self.defold_root, platform, packages)
-            print("Installing %s packages " % platform)
-            for path in package_paths:
-                self._extract_tgz(path, self.ext)
-            installed_packages.update(package_paths)
+            archives.extend((path, self.ext) for path in package_paths)
+            scheduled_packages.update(package_paths)
 
         for base_platform in base_platforms:
             packages = list(PACKAGES_HOST)
@@ -1116,47 +1079,46 @@ class Configuration(object):
             packages = list(dict.fromkeys(packages))
             package_paths = make_package_paths(self.defold_root, base_platform, packages)
             package_paths.extend(make_private_package_paths(base_platform, build_private.get_install_host_packages(base_platform)))
-            package_paths = [path for path in package_paths if path not in installed_packages]
-            if len(package_paths) != 0:
-                print("Installing %s packages" % base_platform)
-                for path in package_paths:
-                    self._extract_tgz(path, self.ext)
-                installed_packages.update(package_paths)
+            archives.extend((path, self.ext) for path in package_paths if path not in scheduled_packages)
+            scheduled_packages.update(package_paths)
 
         target_packages = PLATFORM_PACKAGES.get(self.target_platform, [])
         target_package_paths = make_package_paths(self.defold_root, self.target_platform, target_packages)
         target_package_paths.extend(make_private_package_paths(self.target_platform, build_private.get_install_target_packages(self.target_platform)))
-        target_package_paths = [path for path in target_package_paths if path not in installed_packages]
+        archives.extend((path, self.ext) for path in target_package_paths if path not in scheduled_packages)
 
-        if len(target_package_paths) != 0:
-            print("Installing %s packages" % self.target_platform)
-            for path in target_package_paths:
-                self._extract_tgz(path, self.ext)
-            installed_packages.update(target_package_paths)
+        with self.build_tracker.measure_step('Package extraction'):
+            self._install_files('Installing packages', archives, extract=True)
 
         print("Installing python wheels")
-        self._install_python_packages([
-            'Markdown==3.3.7',
-            'Pygments==2.12.0',
-            'Pillow==11.3.0',
-            'boto3==1.36.3',
-            'protobuf==7.35.1',
-            'PyYAML==6.0.3',
-            'pystache==0.6.8',
-            'rangehttpserver==1.4.0',
-            'requests==2.34.2',
-        ])
+        with self.build_tracker.measure_step('Python wheels'):
+            self._install_python_packages([
+                'Markdown==3.3.7',
+                'Pygments==2.12.0',
+                'Pillow==11.3.0',
+                'boto3==1.36.3',
+                'protobuf==7.35.1',
+                'PyYAML==6.0.3',
+                'pystache==0.6.8',
+                'rangehttpserver==1.4.0',
+                'requests==2.34.2',
+            ])
 
-        print("Installing javascripts")
-        for n in 'web-pre.js'.split():
-            self._copy(join(self.defold_root, 'share', n), join(self.dynamo_home, 'share'))
+        share_dir = join(self.dynamo_home, 'share')
+        javascript_files = [
+            (join(self.defold_root, 'share', name), share_dir)
+            for name in ('web-pre.js', 'web-pre-engine.js')
+        ]
+        with self.build_tracker.measure_step('JavaScript files'):
+            self._install_files('Installing JavaScript files', javascript_files)
 
-        for n in 'web-pre-engine.js'.split():
-            self._copy(join(self.defold_root, 'share', n), join(self.dynamo_home, 'share'))
-
-        print("Installing profiles etc")
-        for n in itertools.chain(*[ glob('share/*%s' % ext) for ext in ['.mobileprovision', '.xcent', '.supp']]):
-            self._copy(join(self.defold_root, n), join(self.dynamo_home, 'share'))
+        profile_files = [
+            (join(self.defold_root, name), share_dir)
+            for ext in ('.mobileprovision', '.xcent', '.supp')
+            for name in glob('share/*%s' % ext)
+        ]
+        with self.build_tracker.measure_step('Profiles'):
+            self._install_files('Installing profiles', profile_files)
 
         # Simple way to reduce number of warnings in the build
         proto_path = os.path.join(self.dynamo_home, 'share', 'proto')
@@ -1177,16 +1139,11 @@ class Configuration(object):
             sys.exit(1)
         return path
 
-    def _get_python_version(self):
-        return ".".join([str(v) for v in sys.version_info[:3]])
+    def check_python(self, silent=False):
+        return self.tool_checks.check_python(silent=silent)
 
-    def check_python(self, print_check = False):
-        python_version = self._get_python_version()
-        required_version = ".".join([str(v) for v in MINIMUM_PYTHON_VERSION])
-        if sys.version_info[:2] < MINIMUM_PYTHON_VERSION:
-            self.fatal("The build scripts require Python %s+! Found Python %s: %s" % (required_version, python_version, sys.executable))
-        if print_check:
-            self._log("Found Python: %s (%s)" % (sys.executable, python_version))
+    def check_tar(self, silent=False):
+        return self.tool_checks.check_tar(silent=silent)
 
     def has_sdk(self, sdkfolder, target_platform):
         return None != sdk.get_sdk_info(sdkfolder, target_platform, False)
@@ -1224,77 +1181,11 @@ class Configuration(object):
             message += "\nChecked runners:\n  " + "\n  ".join(errors)
         return message
 
-    def check_sdk(self):
-        self.check_python(print_check = True)
-
-        sdkfolder = join(self.ext, 'SDKs')
-
-        self.sdk_info = sdk.get_sdk_info(sdkfolder, self.target_platform, True)
-
-        # TODO: Make sure this check works for all platforms
-        if not self.sdk_info:
-            if not self.verbose:
-                # Do it again, with verbose on, so that we can get more info straight away:
-                sdk.get_sdk_info(sdkfolder, self.target_platform, True)
-
-            url = "https://github.com/defold/defold/blob/dev/README_BUILD.md#important-prerequisite---platform-sdks"
-            self._log(f"Failed to get sdk info for platform {self.target_platform}.")
-            self._log(f" * Is the local sdk setup correctly?")
-            self._log(f" * Or have you called `install_sdk`?")
-            self._log(f"We recommend you follow the setup guide found here: {url}")
-            sys.exit(1)
-
-        if self.verbose:
-            print("SDK info:")
-            pprint.pprint(self.sdk_info)
-
-
-        result = sdk.test_sdk(self.target_platform, self.sdk_info, verbose = self.verbose)
-        if not result:
-            self.fatal("Failed sdk check")
-
-        if wasm_runner.is_web_platform(self.target_platform):
-            runner, errors = self._find_wasm_test_runner()
-            if runner:
-                self._log("Found wasm test runner: %s" % runner.description())
-            elif self.skip_tests:
-                self._log("Warning: %s" % self._format_wasm_runner_error(errors))
-            else:
-                self.fatal(self._format_wasm_runner_error(errors))
-
-        cmake = shutil.which('cmake')
-        if not cmake:
-            self.fatal("CMake not found in PATH")
-        self._log(f"Found CMake: {cmake}")
-
-        ninja = shutil.which('ninja')
-        if not ninja:
-            self.fatal("Ninja not found in PATH")
-        self._log(f"Found Ninja: {ninja}")
-
-        args = ["cmake", f"-DTARGET_PLATFORM={self.target_platform}", "-P", join(self.defold_root, "scripts/cmake/check_install.cmake")]
-        if self.verbose:
-            args.insert(1, '-DDEFOLD_VERBOSE=ON')
-
-        output = run.command(args)
-        self._log(output)
-
-    def verify_sdk(self):
-        was_verbose = self.verbose
-        self.verbose = True
-        self.check_sdk()
-
-        def _test_compiler_cmd(self, prefix, verbose):
-            return '%s %s/ext/bin/waf --prefix=%s distclean configure build --skip-tests --skip-build-tests %s' % (' '.join(self.get_python()), self.dynamo_home, prefix, verbose and '-v' or '')
-
-        args = _test_compiler_cmd(self, self.dynamo_home, was_verbose)
-        args = args.split()
-        self._log('Testing compiler for platform %s' % (target_platform))
-        cwd = join(self.defold_root, 'engine/sdk/test/toolchain')
-        plf_args = ['--platform=%s' % target_platform]
-        run.env_command(self._form_env(), args + plf_args + self._waf_forward_options(), cwd = cwd)
+    def check_sdk(self, require_protoc=True, silent=False):
+        return self.tool_checks.check_sdk(require_protoc=require_protoc, silent=silent)
 
     def install_sdk(self):
+        self.tool_checks.invalidate_sdk()
         sdkfolder = join(self.ext, 'SDKs')
         target_platform = self.target_platform
 
@@ -1320,7 +1211,9 @@ class Configuration(object):
             download_sdk(self,'%s/%s.tar.gz' % (self.package_path, sdk.PACKAGES_WIN32_SDK), join(win32_sdk_folder, 'WindowsKits', '10') )
             download_sdk(self,'%s/%s.tar.gz' % (self.package_path, sdk.PACKAGES_WIN32_TOOLCHAIN), join(win32_sdk_folder, 'MicrosoftVisualStudio14.0'), strip_components=0 )
 
-        if target_platform in ('wasm-web', 'wasm_pthread-web'):
+        # ARMv7's 32-bit LuaJIT generators run through the Web SDK on macOS.
+        if target_platform in ('wasm-web', 'wasm_pthread-web') or \
+                (target_platform == 'armv7-android' and self.host.endswith('-macos')):
             emsdk_folder = sdk.get_defold_emsdk()
             download_sdk(self,'%s/%s-%s.tar.gz' % (self.package_path, sdk.PACKAGES_EMSCRIPTEN_SDK, self.host), emsdk_folder)
 
@@ -1351,7 +1244,8 @@ class Configuration(object):
         build_private.install_sdk(self, target_platform)
 
     def _activate_ems(self, emsdk, bin_dir, version):
-        run.env_command(self._form_env(), [join(emsdk, 'emsdk'), 'activate', version, '--embedded'])
+        suffix = '.bat' if self.host.endswith('-win32') else ''
+        run.env_command(self._form_env(), [join(emsdk, 'emsdk' + suffix), 'activate', version, '--embedded'])
 
         # prewarm the cache
         # Although this method might be more "correct", it also takes 10 minutes more than we'd like on CI
@@ -1364,7 +1258,7 @@ class Configuration(object):
             f.write('int main() { return 0; }')
         with tempfile.NamedTemporaryFile(suffix='.js', delete=False) as f:
             exe_file = f.name
-        run.env_command(self._form_env(), [f'{bin_dir}/emcc', c_file, '-o', '%s' % exe_file])
+        run.env_command(self._form_env(), [join(bin_dir, 'emcc' + suffix), c_file, '-o', '%s' % exe_file])
 
     def _git_sha1(self, ref = None):
         return self.build_utility.git_sha1(ref)
@@ -1410,6 +1304,19 @@ class Configuration(object):
             self._log("Path is not a file: '%s'" % src)
         zip.write(src, dst)
 
+    def _create_sdk_bob_jar(self, source_path, output_path):
+        # Extender needs Bob's Java API for plugin compilation; native asset tools
+        # are only needed by the Bob distribution used to build game content.
+        with zipfile.ZipFile(source_path) as source, zipfile.ZipFile(output_path, 'w') as output:
+            output.comment = source.comment
+            for entry in source.infolist():
+                if entry.filename.startswith(('lib/', 'libexec/')):
+                    continue
+                if (entry.filename.startswith('com/sun/jna/')
+                        and entry.filename.endswith(('.so', '.dll', '.dylib', '.jnilib', '.a'))):
+                    continue
+                output.writestr(entry, source.read(entry))
+
     def is_cross_platform(self):
         return self.host != self.target_platform
 
@@ -1439,6 +1346,8 @@ class Configuration(object):
                     if is_header(file) and ('ddf' in file or file.startswith('res_')):
                         includes.append(os.path.join(root, file))
 
+            # Extender's generated Android entry point uses the platform lifecycle API.
+            includes.append(os.path.join(self.dynamo_home, 'include/platform/platform_app.h'))
             self._add_files_to_zip(zip, includes, basedir, topfolder)
 
             zip.close()
@@ -1485,6 +1394,8 @@ class Configuration(object):
                     if is_header(file) and ('ddf' in file or file.startswith('res_')):
                         includes.append(os.path.join(root, file))
 
+            # Extender's generated Android entry point uses the platform lifecycle API.
+            includes.append(os.path.join(self.dynamo_home, 'include/platform/platform_app.h'))
             self._add_files_to_zip(zip, includes, self.dynamo_home, topfolder)
 
             # Configs
@@ -1519,11 +1430,6 @@ class Configuration(object):
                     raise FileNotFoundError("No library directory found: %s" % ", ".join(tried))
                 return paths
 
-            def _findjars(jardir, ends_with):
-                paths = os.listdir(jardir)
-                paths = [os.path.join(jardir, x) for x in paths if x.endswith(ends_with)]
-                return paths
-
             def _findjslibs(libdir):
                 paths = os.listdir(libdir)
                 paths = [os.path.join(libdir, x) for x in paths if os.path.splitext(x)[1] in ('.js',)]
@@ -1540,8 +1446,11 @@ class Configuration(object):
             def _sdk_lib_path_filter(path):
                 basename = os.path.basename(path)
                 root, _ = os.path.splitext(basename)
-                shared_name = root[3:] if root.startswith('lib') else root
-                if shared_name.endswith('_shared') and not (shared_name == 'dlib_shared' and platform in SDK_PIPELINE_TOOL_PLATFORMS):
+                lib_name = root[3:] if root.startswith('lib') else root
+                if lib_name.endswith(('_noasan', '_shared')):
+                    return False
+                # These dependency families belong to the protobuf and shader compilers.
+                if lib_name.startswith(('absl_', 'spirv-cross-')) or lib_name in SDK_EXCLUDED_LIBS:
                     return False
                 return True
 
@@ -1557,13 +1466,8 @@ class Configuration(object):
             if platform in ['armv7-android', 'arm64-android', 'x86_64-android']:
                 # Android Jars (Dynamo)
                 jardir = os.path.join(self.dynamo_home, 'share/java')
-                paths = _findjars(jardir, ('android.jar', 'dlib.jar', 'r.jar'))
-                self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)
-
-                # Android Jars (external)
-                external_jars = ("glfw_android.jar",)
-                jardir = os.path.join(self.dynamo_home, 'ext/share/java')
-                paths = _findjars(jardir, external_jars)
+                paths = [os.path.join(jardir, name) for name in
+                         ('platform_android.jar', 'gamesys_android.jar', 'sound_android.jar')]
                 self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)
 
             # Win32 resource files
@@ -1594,8 +1498,11 @@ class Configuration(object):
                 self._add_files_to_zip(zip, wagyu_port_files, self.dynamo_home, topfolder)
 
             if platform in ['wasm-web', 'wasm_pthread-web']:
-                for subdir in [f'lib/{platform}/js/', f'ext/lib/{platform}/js/']:
-                    jsdir = os.path.join(self.dynamo_home, subdir)
+                jsdirs = [os.path.join(self.dynamo_home, f'lib/{platform}/js/')]
+                external_jsdir = os.path.join(self.dynamo_home, f'ext/lib/{platform}/js/')
+                if os.path.isdir(external_jsdir):
+                    jsdirs.append(external_jsdir)
+                for jsdir in jsdirs:
                     paths = _findjslibs(jsdir)
                     self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)
 
@@ -1635,7 +1542,7 @@ class Configuration(object):
                 ddfc_cxx_bat = os.path.join(self.dynamo_home, 'bin/ddfc_cxx.bat')
                 ddfc_java = os.path.join(self.dynamo_home, 'bin/ddfc_java')
 
-                # protoc plugin (ddfc.py) needs our dlib_shared too
+                # DDF generation uses the bundled Python modules, including the hashing fallback.
                 plugin_pb2 = os.path.join(self.dynamo_home, 'lib/python/plugin_pb2.py')
                 ddf_init = os.path.join(self.dynamo_home, 'lib/python/ddf/__init__.py')
                 ddf_extensions_pb2 = os.path.join(self.dynamo_home, 'lib/python/ddf/ddf_extensions_pb2.py')
@@ -1643,12 +1550,6 @@ class Configuration(object):
                 dlib_init = os.path.join(self.dynamo_home, 'lib/python/dlib/__init__.py')
 
                 self._add_files_to_zip(zip, [protoc, ddfc_py, ddfc_java, ddfc_cxx, ddfc_cxx_bat, plugin_pb2, ddf_init, ddf_extensions_pb2, ddf_math_pb2, dlib_init], self.dynamo_home, topfolder)
-
-                # workaround for extender running on x86_64-darwin still:
-                if platform == 'x86_64-macos':
-                    protoc_src = os.path.join(self.dynamo_home, 'ext/bin/%s/protoc' % platform)
-                    protoc_dst = '%s/ext/bin/%s/protoc' % (topfolder, "x86_64-darwin")
-                    self._add_file_to_zip(zip, protoc_src, protoc_dst)
 
                 # we don't want to run "pip install" on individual sdk files, so we copy the python files as-is
                 protobuf_files = []
@@ -1667,9 +1568,12 @@ class Configuration(object):
                 self._add_files_to_zip(zip, protobuf_files, self.dynamo_home, topfolder)
 
                 # bob pipeline classes include only in one sdk
-                if platform in ('x86_64-linux'):
+                if platform == 'x86_64-linux':
                     bob_light = os.path.join(self.dynamo_home, 'share/java/bob-light.jar')
-                    self._add_files_to_zip(zip, [bob_light], self.dynamo_home, topfolder)
+                    with tempfile.TemporaryDirectory(prefix='defold-sdk-bob-') as directory:
+                        sdk_bob = os.path.join(directory, 'bob-light.jar')
+                        self._create_sdk_bob_jar(bob_light, sdk_bob)
+                        self._add_file_to_zip(zip, sdk_bob, '%s/share/java/bob-light.jar' % topfolder)
 
 
             # For logging, print all paths in zip:
@@ -1692,51 +1596,14 @@ class Configuration(object):
             print ("Wrote %s, %s" % (path, sig_path))
 
     def generate_global_compile_commands_json(self):
-        # Generates a "global" compile_commands.json file in the root directory that can be
-        # used for example by EasyClangComplete in Sublime Text to get better code completion.
-        #
-        # Since the engine is built up using sub projects/libs, we generate compile_commands.json
-        # files for each of these libraries during a regular build, and collect them and concat
-        # them into one big "general"/project wide file here instead.
-        #
-        # Format of the compile_commands.json file is:
-        # >  [
-        # >     {
-        # >       "file": <file that would be compiled>
-        # >       "command": <compile command would be used on the file>,
-        # >       "directory": <build directory>,
-        # >     },
-        # >  ]
-        #
-        # The method to concat them all is quite simple but seems to work just fine;
-        #   - loop over engine library directories and find the compile_commands.json
-        #     file in the build subdir, that should have been generated during build_engine
-        #   - take all the contents of the file except the starting and ending square brackets
-        #     and copy it over into the output json
-        #
-
         self._log("Generating global compile_commands.json")
-
-        # Put the output json in the defold root since its where EasyClangComplete would look for it
-        output_path = os.path.join(self.defold_root, 'compile_commands.json')
-
-        result_config = []
-        # We loop over engine/<subdirs> and look for engine/<subdir>/build/compile_commands.json
-        engine_path = os.path.join(self.defold_root, 'engine')
-        for engine_subpath in os.listdir(engine_path):
-            potential_json_path = os.path.join(engine_path, engine_subpath, "build", "compile_commands.json")
-
-            if os.path.exists(potential_json_path):
-                self._log("Adding %s" % potential_json_path)
-
-                with open(potential_json_path, 'r') as input_file:
-                    sub_config = json.load(input_file)
-                    for elem in sub_config:
-                        result_config.append(elem)
-                    input_file.close()
-        with open(output_path, 'w') as output_file:
-            json.dump(result_config, output_file)
-            output_file.close()
+        commands = []
+        for platform in dict.fromkeys((self.host, self.target_platform)):
+            path = join(self._cmake_top_build_dir(platform), 'compile_commands.json')
+            with open(path) as input_file:
+                commands.extend(json.load(input_file))
+        with open(join(self.defold_root, 'compile_commands.json'), 'w') as output_file:
+            json.dump(commands, output_file)
 
     def build_builtins(self):
         with open(join(self.dynamo_home, 'share', 'builtins.zip'), 'wb') as f:
@@ -1759,6 +1626,17 @@ class Configuration(object):
         with open(manifest) as f:
             return json.load(f)
 
+    def _bob_external_artifacts(self, platform):
+        artifacts = [('bin', format_exes(name, platform)[0])
+                     for name in ('luajit-64', 'oggz-validate')]
+        for name in ('ogg', 'oggz'):
+            filename = format_lib(name, platform)
+            # Ogg uses the lib prefix on Windows too, matching Bob's tools.json.
+            if platform == 'x86_64-win32':
+                filename = 'lib' + filename
+            artifacts.append(('lib', filename))
+        return artifacts
+
     def archive_engine(self):
         sha1 = self._git_sha1()
         full_archive_path = join(sha1, 'engine', self.target_platform).replace('\\', '/')
@@ -1769,7 +1647,7 @@ class Configuration(object):
         bin_dir = self.build_utility.get_binary_path()
         lib_dir = self.build_utility.get_library_path()
 
-        # upload editor 2.0 launcher
+        # upload editor launcher
         if self.target_platform in ['x86_64-linux', 'arm64-linux', 'x86_64-macos', 'arm64-macos', 'x86_64-win32']:
             launcher_name = format_exes("launcher", self.target_platform)[0]
             launcherbin = join(bin_dir, launcher_name)
@@ -1781,6 +1659,9 @@ class Configuration(object):
             gdc_bin = join(bin_dir, gdc_name)
             gdc_target_name = format_exes("gdc_" + self.target_platform.replace('-', '_'), self.target_platform)[0]
             self.upload_to_archive(gdc_bin, '%s/%s' % (full_archive_path, gdc_target_name))
+            for directory, name in self._bob_external_artifacts(self.target_platform):
+                source = join(dynamo_home, 'ext', directory, self.target_platform, name)
+                self.upload_to_archive(source, '%s/%s' % (full_archive_path, name))
 
         # upload mouse_capture lib on desktop platforms
         if self.target_platform in ['x86_64-linux', 'x86_64-macos', 'arm64-macos', 'x86_64-win32']:
@@ -1831,6 +1712,8 @@ class Configuration(object):
 
         if self.target_platform in ['x86_64-linux']:
             # Archive the platform-independent JARs once, from the Linux build.
+            self.upload_to_archive(join(dynamo_home, 'share/java/dmengine.jar'),
+                                   join(sha1, 'engine/share/java/dmengine.jar').replace('\\', '/'))
             for path in self._bob_archive_artifacts():
                 if path.startswith('share/java/') and path.endswith('.jar'):
                     self.upload_to_archive(join(dynamo_home, path), join(sha1, 'engine', path).replace('\\', '/'))
@@ -1848,21 +1731,34 @@ class Configuration(object):
             self.upload_to_archive(resources, '%s/android-resources.zip' % (full_archive_path))
 
         if self.is_desktop_target():
-            libs = ['dlib', 'texc', 'particle', 'modelc', 'shaderc']
+            libs = ['dlib', 'texc', 'particle', 'modelc', 'shaderc', 'dmengine']
             for lib in libs:
                 lib_name = format_lib('%s_shared' % (lib), self.target_platform)
                 lib_path = join(dynamo_home, 'lib', self.target_platform, lib_name)
                 self.upload_to_archive(lib_path, '%s/%s' % (full_archive_path, lib_name))
+            dxc_name = format_lib('dxcompiler', self.target_platform)
+            self.upload_to_archive(join(dynamo_home, 'lib', self.target_platform, dxc_name),
+                                   '%s/%s' % (full_archive_path, dxc_name))
 
+        self._archive_platform_sdk(full_archive_path)
+
+    def _archive_platform_sdk(self, full_archive_path):
         sdkpath, sdk_sig_path = self._package_platform_sdk(self.target_platform)
-        self.upload_to_archive(sdkpath, '%s/defoldsdk.zip' % full_archive_path)
-        self.upload_to_archive(sdk_sig_path, '%s/defoldsdk.sha256' % full_archive_path)
+        if self.sdk_artifacts_dir is not None:
+            platform_dir = join(self.sdk_artifacts_dir, self.target_platform)
+            os.makedirs(platform_dir, exist_ok=True)
+            shutil.copyfile(sdkpath, join(platform_dir, 'defoldsdk.zip'))
+            shutil.copyfile(sdk_sig_path, join(platform_dir, 'defoldsdk.sha256'))
+            print('Staged platform SDK for CI:', platform_dir)
+        else:
+            self.upload_to_archive(sdkpath, '%s/defoldsdk.zip' % full_archive_path)
+            self.upload_to_archive(sdk_sig_path, '%s/defoldsdk.sha256' % full_archive_path)
 
     def _can_run_tests(self):
         supported_tests = {}
         # E.g. on win64, we can test multiple platforms
         supported_tests['x86_64-win32'] = ['x86_64-win32', 'arm64-nx64', 'x86_64-ps4', 'x86_64-ps5']
-        supported_tests['x86_64-linux'] = []
+        supported_tests['x86_64-linux'] = ['wasm-web']
         supported_tests['arm64-macos'] = ['x86_64-macos', 'arm64-macos', 'wasm-web', 'wasm_pthread-web']
         supported_tests['x86_64-macos'] = ['x86_64-macos', 'wasm-web', 'wasm_pthread-web']
 
@@ -1880,7 +1776,7 @@ class Configuration(object):
                 supported_tests['x86_64-win32'].append(self.target_platform)
 
         if build_ios.is_ios_test_platform(self.target_platform):
-            strict_ios_tests = not self.skip_tests and '--skip-build-tests' not in self.waf_options
+            strict_ios_tests = not self.skip_tests and '--skip-build-tests' not in self.build_options
             try:
                 can_run_ios_tests = build_ios.can_run_tests_for_platform(
                     self.target_platform,
@@ -1924,14 +1820,6 @@ class Configuration(object):
 
         return True
 
-    def _get_build_flags(self):
-        supports_tests = self._can_run_tests()
-        skip_tests = '--skip-tests' if self.skip_tests or not supports_tests else ''
-        codesign = '--codesign' if self.codesign else ''
-        disable_ccache = '--disable-ccache' if self.disable_ccache else ''
-        generate_compile_commands = '--generate-compile-commands' if self.generate_compile_commands else ''
-        return {'skip_tests':skip_tests, 'codesign':codesign, 'disable_ccache':disable_ccache, 'generate_compile_commands':generate_compile_commands, 'prefix':None}
-
     def get_base_platforms(self):
         # Base platforms is the platforms to build the base libs for.
         # The base libs are the libs needed to build bob, i.e. contains compiler code.
@@ -1968,40 +1856,6 @@ class Configuration(object):
 # <- Gen source files
 # ------------------------------------------------------------
 
-    def _build_engine_with_waf(self):
-        return '--with-waf' in self.waf_options
-
-    def _waf_forward_options(self):
-        return [option for option in self.waf_options if option != '--with-waf']
-
-    def _build_engine_cmd_waf(self, skip_tests, codesign, disable_ccache, generate_compile_commands, prefix, incremental = None):
-        prefix = prefix and prefix or self.dynamo_home
-        incremental = self.incremental if incremental is None else incremental
-        commands = "build install"
-        if not incremental:
-            commands = "distclean configure " + commands
-        return '%s %s/ext/bin/waf --prefix=%s %s %s %s %s %s' % (' '.join(self.get_python()), self.dynamo_home, prefix, skip_tests, codesign, disable_ccache, generate_compile_commands, commands)
-
-    def _has_waf_configure_state(self, cwd):
-        return os.path.exists(join(cwd, 'build', 'c4che', '_cache.py'))
-
-    def _build_engine_lib_waf(self, args, lib, platform, skip_tests, directory):
-        skip_build_tests = []
-        if skip_tests and '--skip-build-tests' not in self.waf_options:
-            skip_build_tests.append('--skip-tests')
-            skip_build_tests.append('--skip-build-tests')
-        cwd = join(self.defold_root, '%s/%s' % (directory, lib))
-        waf_args = list(args)
-        # Propagate the ``--with-waf`` flag so that waf sees it and can
-        # skip the CMake check.  The flag is added only when the build
-        # configuration requested a pure‑Waf build.
-        if self._build_engine_with_waf():
-            waf_args.append('--with-waf')
-        if not self._has_waf_configure_state(cwd) and 'configure' not in waf_args and 'build' in waf_args:
-            waf_args.insert(waf_args.index('build'), 'configure')
-        plf_args = ['--platform=%s' % platform]
-        run.env_command(self._form_env(), waf_args + plf_args + self._waf_forward_options() + skip_build_tests, cwd = cwd)
-
     def _find_cmake_build_type(self, options):
         for x in options:
             if '--opt-level=' in x:
@@ -2017,15 +1871,15 @@ class Configuration(object):
         feature_flags = dict((feature, 'OFF') for feature in _CMAKE_FEATURE_FLAG_MAP.values())
         feature_lists = {}
         index = 0
-        while index < len(self.waf_options):
-            option = self.waf_options[index]
+        while index < len(self.build_options):
+            option = self.build_options[index]
             if not option.startswith('--with-'):
                 feature_option = None
                 feature_name = None
                 for prefix in _CMAKE_FEATURE_LIST_OPTIONS:
-                    if option == prefix and index + 1 < len(self.waf_options):
+                    if option == prefix and index + 1 < len(self.build_options):
                         feature_option = prefix
-                        feature_name = self.waf_options[index + 1]
+                        feature_name = self.build_options[index + 1]
                         index += 1
                         break
                     if option.startswith(prefix + '='):
@@ -2042,10 +1896,14 @@ class Configuration(object):
             if feature:
                 feature_flags[feature] = 'ON'
             else:
-                self._log(f"Warning: CMake build currently ignores '{option}'")
+                self._warn(f"Warning: CMake build currently ignores '{option}'")
             index += 1
         for feature, value in sorted(feature_flags.items()):
-            defines.append(f"-D{feature}:BOOL={value}")
+            if feature == 'WITH_VULKAN' and value == 'OFF':
+                # Reset a previous override so CMake applies the target platform's default.
+                defines.append('-UWITH_VULKAN')
+            else:
+                defines.append(f"-D{feature}:BOOL={value}")
         for option in _CMAKE_FEATURE_LIST_OPTIONS.values():
             feature_lists.setdefault(option, [])
         for option, features in feature_lists.items():
@@ -2193,6 +2051,7 @@ class Configuration(object):
 
         defines = configure_state.get('defines', {})
         for key in ('CMAKE_BUILD_TYPE',
+                    'CMAKE_EXPORT_COMPILE_COMMANDS',
                     'CMAKE_INSTALL_PREFIX',
                     'CMAKE_GENERATOR_INSTANCE',
                     'CMAKE_SYSTEM_VERSION',
@@ -2214,7 +2073,7 @@ class Configuration(object):
                 actual = normpath(actual) if actual else actual
                 expected = normpath(expected) if expected else expected
             if actual != expected:
-                self._log(f'CMake cache mismatch for {key}: expected {expected}, got {actual}')
+                self._log_step(f'CMake cache mismatch for {key}: expected {expected}, got {actual}', Style.WARNING)
                 return False
 
         return True
@@ -2261,10 +2120,10 @@ class Configuration(object):
 
             stale_config_dir = next((path for path in stale_config_dirs if path in content), None)
             if stale_config_dir:
-                self._log('CMake generated install mismatch for %s: stale multi-config output path found' % install_script)
+                self._log_step('CMake generated install mismatch for %s: stale multi-config output path found' % install_script, Style.WARNING)
                 return False
             if build_tests == 'OFF' and '/src/test/cmake_install.cmake' in content:
-                self._log('CMake generated install mismatch for %s: stale test install rules found' % install_script)
+                self._log_step('CMake generated install mismatch for %s: stale test install rules found' % install_script, Style.WARNING)
                 return False
 
         return True
@@ -2311,7 +2170,7 @@ class Configuration(object):
                 except OSError:
                     continue
                 if 'set(CMAKE_SYSTEM_NAME "Generic")' not in system_content:
-                    self._log('CMake generated system mismatch for %s: expected Generic for %s' % (system_file, platform))
+                    self._log_step('CMake generated system mismatch for %s: expected Generic for %s' % (system_file, platform), Style.WARNING)
                     return False
 
         try:
@@ -2332,7 +2191,7 @@ class Configuration(object):
             path = match.group(0).replace('$:', ':')
             normalized_path = normpath(path).replace('\\', '/').lower()
             if not normalized_path.startswith(expected_engine_root + '/'):
-                self._log('CMake generated output mismatch: stale generated build path found: %s' % path)
+                self._log_step('CMake generated output mismatch: stale generated build path found: %s' % path, Style.WARNING)
                 return False
 
         return True
@@ -2347,13 +2206,21 @@ class Configuration(object):
 
         self._remove_tree(join(build_home, 'share', 'extender', 'build', platform))
 
-    def _build_engine_libs_cmake(self, name, lib_set, platform, skip_tests = False, reuse_builddir = False, allow_compatible_configure = False, use_existing_bob_light = False):
+    def _run_cmake(self, args, builddir, name, phase, cwd=None):
+        verbose = self.verbose or '-v' in self.build_options or '--verbose' in self.build_options
+        log_path = join(builddir, 'logs', f'{name}-{phase}.log')
+        try:
+            build_output.command(self._form_env(), args, f'CMake {phase} {name}', log_path,
+                                 cwd=cwd or self.defold_root, verbose=verbose)
+        except run.ExecException as error:
+            sys.exit(error.retcode)
+
+    def _build_engine_libs_cmake(self, name, lib_set, platform, skip_build_tests = False, reuse_builddir = False, allow_compatible_configure = False, use_existing_bob_light = False):
         build_home = self._platform_build_home(platform)
         builddir = self._cmake_top_build_dir(platform)
 
-        build_type = self._find_cmake_build_type(self.waf_options)
-        build_tests = (not skip_tests) and '--skip-build-tests' not in self.waf_options and self._can_run_tests()
-        supports_tests = build_tests
+        build_type = self._find_cmake_build_type(self.build_options)
+        build_tests = (not skip_build_tests) and '--skip-build-tests' not in self.build_options
 
         # Keep CMake build directories persistent so repeated builds can be
         # handled by Ninja's dependency graph instead of forcing a rebuild.
@@ -2361,11 +2228,11 @@ class Configuration(object):
         if not os.path.exists(builddir):
             os.makedirs(builddir)
 
-        is_verbose = self.verbose or ('-v' in self.waf_options) or ('--verbose' in self.waf_options)
-        test = '' if (self.skip_tests or not supports_tests) else 'run_tests'
+        is_verbose = self.verbose or ('-v' in self.build_options) or ('--verbose' in self.build_options)
+        test = 'run_tests' if build_tests and not self.skip_tests and self._can_run_tests() else ''
         build_test = 'build_tests' if build_tests else ''
         cmake_build_tests = 'ON' if build_tests else 'OFF'
-        self._log(f"CMake lib set for {name}: {lib_set}")
+        self._log_step(f"CMake lib set for {name}: {lib_set}")
 
         trace = '' #'--trace-expand'
 
@@ -2375,7 +2242,7 @@ class Configuration(object):
         self.build_tracker.start_command(log_cmd_config)
 
         run_tests = 'ON' if test else 'OFF'
-        self._log(f'CMake settings for {name}: platform={platform}, build_type={build_type}, build_tests={cmake_build_tests}, run_tests={run_tests}')
+        self._log_step(f'CMake settings for {name}: platform={platform}, build_type={build_type}, build_tests={cmake_build_tests}, run_tests={run_tests}')
         cmake_configure_args = ['cmake', '-S', self.defold_root, '-B', builddir, '-GNinja']
         if trace:
             cmake_configure_args.append(trace)
@@ -2383,6 +2250,7 @@ class Configuration(object):
             f'-DCMAKE_BUILD_TYPE={build_type}',
             f'-DTARGET_PLATFORM={platform}',
             f'-DBUILD_TESTS={cmake_build_tests}',
+            f'-DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL={"ON" if self.generate_compile_commands else "OFF"}',
             f'-DDEFOLD_ENGINE_LIB_SET={lib_set}',
             f'-DDEFOLD_BUILD_HOME:PATH={build_home}',
             f'-DDEFOLD_SDK_ROOT:PATH={self.dynamo_home}',
@@ -2413,7 +2281,7 @@ class Configuration(object):
         cmake_cache = join(builddir, 'CMakeCache.txt')
         generated_outputs_match = self._cmake_generated_outputs_match_configure_state(cmake_configure_state)
         if not generated_outputs_match:
-            self._log(f'Removing stale CMake build outputs for {platform}; generated files point outside {build_home}')
+            self._log_step(f'Removing stale CMake build outputs for {platform}; generated files point outside {build_home}', Style.WARNING)
             self._remove_cmake_build_dirs_for_platform(build_home, platform, builddir)
             os.makedirs(builddir, exist_ok=True)
             previous_cmake_configure_state = None
@@ -2433,9 +2301,9 @@ class Configuration(object):
             and self._cmake_generated_install_matches_configure_state(validation_configure_state)
             and generated_outputs_match)
         if skip_configure:
-            self._log(f'Skipping CMake configure {name}; configure state is unchanged')
+            self._log_step(f'Skipping CMake configure {name}; configure state is unchanged')
         else:
-            run.env_command(self._form_env(), cmake_configure_args, cwd = self.defold_root)
+            self._run_cmake(cmake_configure_args, builddir, name, 'configure')
             with open(cmake_configure_state_path, 'w') as f:
                 json.dump(cmake_configure_state, f, indent = 2, sort_keys = True)
 
@@ -2451,7 +2319,7 @@ class Configuration(object):
             cmake_build_args.append(build_test)
         if is_verbose:
             cmake_build_args.append('--verbose')
-        run.env_command(self._form_env(), cmake_build_args, cwd = self.defold_root)
+        self._run_cmake(cmake_build_args, builddir, name, 'build')
 
         self.build_tracker.end_command(log_cmd_build)
 
@@ -2462,7 +2330,7 @@ class Configuration(object):
             cmake_stage_args = ['cmake', '--build', builddir, '--target', 'stage_bob_light_dependencies']
             if is_verbose:
                 cmake_stage_args.append('--verbose')
-            run.env_command(self._form_env(), cmake_stage_args, cwd = self.defold_root)
+            self._run_cmake(cmake_stage_args, builddir, name, 'stage')
 
             self.build_tracker.end_command(log_cmd_stage)
 
@@ -2472,7 +2340,7 @@ class Configuration(object):
         # defer installation until the subsequent engine pass has built every
         # target referenced by the full graph's install rules.
         if compatible_configure:
-            self._log(f'Deferring CMake install {name}; reusing full engine configuration')
+            self._log_step(f'Deferring CMake install {name}; reusing full engine configuration')
         else:
             log_cmd_install = f'CMake install {name}'
             self.build_tracker.start_command(log_cmd_install)
@@ -2480,7 +2348,7 @@ class Configuration(object):
             cmake_install_args = ['cmake', '--install', builddir, '--config', build_type]
             if is_verbose:
                 cmake_install_args.append('--verbose')
-            run.env_command(self._form_env(), cmake_install_args, cwd = self.defold_root)
+            self._run_cmake(cmake_install_args, builddir, name, 'install')
 
             self.build_tracker.end_command(log_cmd_install)
 
@@ -2493,16 +2361,9 @@ class Configuration(object):
             cmake_test_args = ['cmake', '--build', builddir, '--target', 'run_tests']
             if is_verbose:
                 cmake_test_args.append('--verbose')
-            run.env_command(self._form_env(), cmake_test_args, cwd = self.defold_root)
+            self._run_cmake(cmake_test_args, builddir, name, 'tests')
 
             self.build_tracker.end_command(log_cmd_tests)
-
-    def _build_engine_lib(self, args, lib, platform, skip_tests = False, directory = 'engine'):
-        self.build_tracker.start_component(lib, platform)
-
-        self._build_engine_lib_waf(args, lib, platform, skip_tests, directory)
-
-        self.build_tracker.end_component(lib, platform)
 
 # For now gradle right in
 # - 'com.dynamo.cr/com.dynamo.cr.bob'
@@ -2514,11 +2375,35 @@ class Configuration(object):
         else:  # Linux, macOS, or other Unix-like OS
             return join('.', 'gradlew')
 
+    def _run_gradle(self, args, directory, name, env):
+        verbose = self.verbose or '-v' in self.build_options or '--verbose' in self.build_options
+        args = list(args) + ['--console=plain' if verbose else '--console=rich']
+        if verbose:
+            args.append('--info')
+        else:
+            init_script = join(self.defold_root, 'build_tools', 'gradle_test_output.gradle')
+            args += ['--init-script', init_script]
+        if os.name == 'nt':
+            shell = subprocess.list2cmdline([env.get('COMSPEC', 'cmd.exe')])
+            command_args = [subprocess.list2cmdline([arg]) for arg in args]
+            if not verbose:
+                # The path can contain CMD metacharacters even without whitespace.
+                command_args[-1] = f'"{init_script}"'
+            command_line = ' '.join(command_args)
+            args = f'{shell} /d /s /c "{command_line}"'
+        log_path = join(directory, 'logs', f'{name}-{self.target_platform}.log')
+        command_name = f'Gradle {name}'
+        self.build_tracker.start_command(command_name, quiet=True)
+        try:
+            build_output.command(env, args, command_name, log_path, cwd=directory,
+                                 verbose=verbose, gradle=True)
+        except run.ExecException as error:
+            sys.exit(error.retcode)
+        finally:
+            self.build_tracker.end_command(command_name, quiet=True)
+
     def build_bob_plugins(self):
         gradle = join('..', 'com.dynamo.cr.bob', os.name == 'nt' and 'gradlew.bat' or 'gradlew')
-        gradle_args = []
-        if self.verbose:
-            gradle_args += ['--info']
 
         env = self._form_env()
         env['GRADLE_OPTS'] = f'-Dorg.gradle.parallel=true {JAVA_RUNTIME_FLAGS}'
@@ -2530,15 +2415,12 @@ class Configuration(object):
 
             self.build_tracker.start_component('bob_plugin_%s' % plugin_name, self.host)
 
-            s = run.command(" ".join([gradle, 'clean', 'install'] + gradle_args), cwd=plugin_dir, shell=True, env=env)
-            if self.verbose:
-                print(s)
+            self._run_gradle([gradle, 'clean', 'install'], plugin_dir, f'bob-plugin-{plugin_name}', env)
 
             self.build_tracker.end_component('bob_plugin_%s' % plugin_name, self.host)
 
     def build_bob_light(self):
         self.build_tracker.start_component('bob_light', self.host)
-        log_cmd_build = 'Gradle build bob_light'
 
         try:
             bob_dir = join(self.defold_root, 'com.dynamo.cr/com.dynamo.cr.bob')
@@ -2549,18 +2431,10 @@ class Configuration(object):
             gradle_args = ['-Ptarget-platform=%s' % self.target_platform]
             if self.channel:
                 gradle_args.append('-Pchannel=%s' % self.channel)
-            if self.verbose:
-                gradle_args += ['--info']
-
             env['GRADLE_OPTS'] = f'-Dorg.gradle.parallel=true {JAVA_RUNTIME_FLAGS}' #-Dorg.gradle.daemon=true
 
-            self.build_tracker.start_command(log_cmd_build)
-            try:
-                s = run.command(" ".join([gradle, '-Pkeep-bob-uncompressed'] + gradle_args + ['installBobLight']), cwd = bob_dir, shell = True, env = env)
-            finally:
-                self.build_tracker.end_command(log_cmd_build)
-            if self.verbose:
-                print (s)
+            self._run_gradle([gradle, '-Pkeep-bob-uncompressed'] + gradle_args + ['installBobLight'],
+                             bob_dir, 'bob-light', env)
             self.build_bob_plugins()
         finally:
             self.build_tracker.end_component('bob_light', self.host)
@@ -2571,87 +2445,69 @@ class Configuration(object):
         # We want random folder to thoroughly test bob-light
         # We dont' want it to unpack for _every_ single invocation during the build
         os.environ['DM_BOB_ROOTFOLDER'] = tempfile.mkdtemp(prefix='bob-light-')
-        self._log("env DM_BOB_ROOTFOLDER=" + os.environ['DM_BOB_ROOTFOLDER'])
+        self._log_command([], environment={'DM_BOB_ROOTFOLDER': os.environ['DM_BOB_ROOTFOLDER']})
 
         host = self.host
         target_platform = self.target_platform
-        with_waf = self._build_engine_with_waf()
-        if with_waf:
-            cmd = self._build_engine_cmd_waf(**self._get_build_flags(), incremental = self.incremental)
-            args = cmd.split()
-            self._log('Building engine libs with Waf fallback (--with-waf)')
-        else:
-            args = []
-            self._log('Building engine libs with top-level CMake (incremental by default)')
+        self._log_step('Building engine libs with top-level CMake (incremental by default)')
 
         # Make sure we build these for the host platform for the toolchain (bob light)
-        if with_waf:
-            host_lib_skip_tests = host != target_platform
-            for lib in HOST_LIBS:
-                self._build_engine_lib(args, lib, host, skip_tests = host_lib_skip_tests)
-        else:
-            self.build_tracker.start_component('cmake_host_libs', host)
-            self._build_engine_libs_cmake('host_libs', 'host', host, skip_tests = True, allow_compatible_configure = host == target_platform)
-            self.build_tracker.end_component('cmake_host_libs', host)
+        self.build_tracker.start_component('cmake_host_libs', host)
+        self._build_engine_libs_cmake('host_libs', 'host', host, skip_build_tests = True, allow_compatible_configure = host == target_platform)
+        self.build_tracker.end_component('cmake_host_libs', host)
 
         if not self.skip_bob_light:
             # We must build bob-light, which builds content during the engine build
             self.build_bob_light()
 
-        if with_waf:
-            for lib in ENGINE_LIBS:
-                if host == target_platform and lib in HOST_LIBS:
-                    continue
-                if not build_private.is_library_supported(target_platform, lib):
-                    continue
-                self._build_engine_lib(args, lib, target_platform)
-        else:
-            reuse_builddir = host == target_platform
-            target_lib_set = 'all' if reuse_builddir else 'target'
-            self.build_tracker.start_component('cmake_engine_libs', target_platform)
-            self._build_engine_libs_cmake(
-                'engine_libs',
-                target_lib_set,
-                target_platform,
-                skip_tests = self.skip_tests,
-                reuse_builddir = reuse_builddir,
-                use_existing_bob_light = True)
-            self.build_tracker.end_component('cmake_engine_libs', target_platform)
+        reuse_builddir = host == target_platform
+        target_lib_set = 'all' if reuse_builddir else 'target'
+        self.build_tracker.start_component('cmake_engine_libs', target_platform)
+        self._build_engine_libs_cmake(
+            'engine_libs',
+            target_lib_set,
+            target_platform,
+            reuse_builddir = reuse_builddir,
+            use_existing_bob_light = True)
+        self.build_tracker.end_component('cmake_engine_libs', target_platform)
 
-        if with_waf:
-            self._build_engine_lib(args, 'extender', target_platform, directory = 'share')
         if not self.skip_docs:
             self.build_docs(incremental = True)
         if not self.skip_builtins:
             self.build_builtins()
         if self.generate_compile_commands:
             self.generate_global_compile_commands_json()
-        if '--static-analyze' in self.waf_options:
-            scan_output_dir = os.path.normpath(os.path.join(os.environ['DYNAMO_HOME'], '..', '..', 'static_analyze'))
-            report_dir = os.path.normpath(os.path.join(os.environ['DYNAMO_HOME'], '..', '..', 'report'))
-            run.command(self.get_python() + ['./scripts/scan_build_gather_report.py', '-o', report_dir, '-i', scan_output_dir])
-            print("Wrote report to %s. Open with 'scan-view .' or 'python -m SimpleHTTPServer'" % report_dir)
-            shutil.rmtree(scan_output_dir)
 
-        self._log("Write platform.sdks.json")
+        self._log_step("Write platform.sdks.json")
         write_merged_platform_sdks(self.defold_root, self.target_platform, join(self.dynamo_home, "platform.sdks.json"))
 
         if os.path.exists(os.environ['DM_BOB_ROOTFOLDER']):
-            print ("Removing", os.environ['DM_BOB_ROOTFOLDER'])
+            self._log_step("Removing " + os.environ['DM_BOB_ROOTFOLDER'], Style.INFO)
             shutil.rmtree(os.environ['DM_BOB_ROOTFOLDER'])
 
     def build_ext(self):
-        self.check_sdk()
+        with_msan = '--with-msan' in self.build_options
+        if with_msan and (self.host != self.target_platform or not self.host.endswith('-linux')):
+            self.fatal('MSan dependencies must be built natively on Linux')
+        self.check_sdk(require_protoc=False)
 
         # Cross-builds also need host dependencies for tools such as texc.
         self._build_ext_platform(self.host)
+        self.tool_checks.invalidate('Protoc')
         if self.target_platform != self.host:
             self._build_ext_platform(self.target_platform)
+        if with_msan:
+            runtime_build = join(self.defold_root, 'external', 'build', self.target_platform + '-msan', 'libcxx')
+            runtime_install = join(self.dynamo_home, 'ext', 'msan', self.target_platform, 'libcxx')
+            run.env_command(self._form_env(), [
+                'bash', join(self.defold_root, 'external', 'msan', 'build-runtime.sh'),
+                runtime_build, runtime_install], cwd=self.defold_root)
+            self._build_ext_platform(self.target_platform, msan=True)
 
-    def _build_ext_platform(self, platform):
+    def _configure_ext_platform(self, platform, msan=False):
         source_dir = join(self.defold_root, 'external')
-        build_dir = join(source_dir, 'build', platform)
-        build_type = self._find_cmake_build_type(self.waf_options)
+        build_dir = join(source_dir, 'build', platform + ('-msan' if msan else ''))
+        build_type = self._find_cmake_build_type(self.build_options)
         configure_args = [
             'cmake', '-S', source_dir, '-B', build_dir, '-GNinja',
             '-DCMAKE_BUILD_TYPE=%s' % build_type,
@@ -2659,23 +2515,40 @@ class Configuration(object):
             '-DDEFOLD_SDK_ROOT:PATH=%s' % self.dynamo_home,
             '-DBUILD_TESTS=OFF',
             '-DCMAKE_INSTALL_MESSAGE=LAZY',
+            '-DWITH_MSAN:BOOL=%s' % ('ON' if msan else 'OFF'),
         ]
-        build_args = ['cmake', '--build', build_dir]
-        if self.verbose or ('-v' in self.waf_options) or ('--verbose' in self.waf_options):
-            build_args.append('--verbose')
-        install_args = ['cmake', '--install', build_dir, '--config', build_type]
+        command = 'CMake configure ext (%s)' % platform
+        self.build_tracker.start_command(command)
+        try:
+            self._run_cmake(configure_args, build_dir, 'ext', 'configure')
+        finally:
+            self.build_tracker.end_command(command)
+        return build_dir, build_type
 
-        # Keep the build tree and installed files so subsequent build_ext calls
-        # only rebuild changed sources. Engine builds consume the installed libs.
+    def _build_ext_platform(self, platform, configure=True, msan=False):
         self.build_tracker.start_component('ext', platform)
         try:
-            for name, args in [('configure', configure_args), ('build', build_args), ('install', install_args)]:
-                command = 'CMake %s ext' % name
+            if configure:
+                build_dir, build_type = self._configure_ext_platform(platform, msan=msan)
+            else:
+                build_dir = join(self.defold_root, 'external', 'build', platform + ('-msan' if msan else ''))
+                build_type = self._find_cmake_build_type(self.build_options)
+
+            build_args = ['cmake', '--build', build_dir]
+            if self.verbose or ('-v' in self.build_options) or ('--verbose' in self.build_options):
+                build_args.append('--verbose')
+            install_args = ['cmake', '--install', build_dir, '--config', build_type]
+            for name, args in [('build', build_args), ('install', install_args)]:
+                command = 'CMake %s ext (%s)' % (name, platform)
+                if name == 'build':
+                    previous_ninja_log = self.build_tracker.read_ninja_log(build_dir)
                 self.build_tracker.start_command(command)
                 try:
-                    run.env_command(self._form_env(), args, cwd=self.defold_root)
+                    self._run_cmake(args, build_dir, 'ext', name)
                 finally:
                     self.build_tracker.end_command(command)
+                    if name == 'build':
+                        self.build_tracker.record_ninja_library_times(command, build_dir, previous_ninja_log)
         finally:
             self.build_tracker.end_component('ext', platform)
 
@@ -2686,24 +2559,15 @@ class Configuration(object):
                 self.fatal("Unknown external package '%s'. Expected one of: %s" % (self.external_package, ', '.join(EXTERNAL_LIBS)))
             libs = [self.external_package]
 
-        waf_libs = [lib for lib in libs if lib in EXTERNAL_WAF_LIBS]
-        if waf_libs:
-            flags = self._get_build_flags()
-            flags['prefix'] = join(self.defold_root, 'packages')
-            cmd = self._build_engine_cmd_waf(**flags)
-            # Some of these libraries vendor an upstream CMakeLists.txt next to our wscript
-            # (e.g. external/box2d_v2). Without --with-waf the CMake library guard in
-            # waf_dynamo mistakes them for migrated libraries and aborts the build.
-            args = cmd.split() + ['--with-waf', 'package']
-            for lib in waf_libs:
-                self._build_engine_lib(args, lib, platform=self.target_platform, directory='external')
-
-        for lib in [lib for lib in libs if lib in EXTERNAL_CMAKE_LIBS]:
+        for lib in libs:
             if lib == 'vkquality' and self.target_platform not in ('armv7-android', 'arm64-android', 'x86_64-android') and not self.external_package:
                 self._log("Skipping vkquality for non-Android platform: %s" % self.target_platform)
                 continue
             if lib == 'dawn' and self.target_platform not in ('arm64-macos', 'arm64-linux', 'x86_64-linux', 'x86_64-win32') and not self.external_package:
                 self._log("Skipping dawn for unsupported platform: %s" % self.target_platform)
+                continue
+            if lib == 'dxc' and self.target_platform not in ('arm64-macos', 'x86_64-macos', 'arm64-linux', 'x86_64-linux', 'x86_64-win32') and not self.external_package:
+                self._log("Skipping dxc for unsupported platform: %s" % self.target_platform)
                 continue
             self._build_external_lib_cmake(lib, self.target_platform)
 
@@ -2723,21 +2587,12 @@ class Configuration(object):
         if not os.path.exists(join(source_dir, 'CMakeLists.txt')):
             self.fatal("CMake external package '%s' is missing CMakeLists.txt" % lib)
 
-        # The shared CMake toolchain needs host protoc even when the package
-        # itself has no protobuf sources. Bootstrap it before install_ext.
-        protoc = 'protoc.exe' if self.host.endswith('-win32') else 'protoc'
-        if not os.path.exists(join(self.ext, 'bin', self.host, protoc)):
-            protobuf_package = next(package for package in PLATFORM_PACKAGES[self.host]
-                                    if package.startswith('protobuf-'))
-            protobuf_path = join(self.defold_root, 'packages', '%s-%s.tar.gz' % (protobuf_package, self.host))
-            self._extract_tgz(protobuf_path, self.ext)
-
         if os.path.exists(install_dir):
             shutil.rmtree(install_dir)
         os.makedirs(build_dir, exist_ok=True)
         os.makedirs(package_dir, exist_ok=True)
 
-        build_type = self._find_cmake_build_type(self.waf_options)
+        build_type = self._find_cmake_build_type(self.build_options)
         configure_args = [
             'cmake',
             '-S', source_dir,
@@ -2748,26 +2603,28 @@ class Configuration(object):
             '-DDEFOLD_EXTERNAL_PLATFORM=%s' % platform,
             '-DDEFOLD_SDK_ROOT=%s' % self.dynamo_home,
             '-DDEFOLD_EXTERNAL_INSTALL_PREFIX=%s' % install_dir,
+            '-DDEFOLD_REQUIRE_PROTOC=OFF',
+            '-DBUILD_TESTS=OFF',
         ]
         build_args = ['cmake', '--build', build_dir, '--target', 'install']
-        if self.verbose or ('-v' in self.waf_options) or ('--verbose' in self.waf_options):
+        if self.verbose or ('-v' in self.build_options) or ('--verbose' in self.build_options):
             build_args.append('--verbose')
 
         self.build_tracker.start_component(lib, platform)
         try:
             self.build_tracker.start_command('CMake configure external %s' % lib)
             try:
-                run.env_command(self._form_env(), configure_args, cwd=source_dir)
+                self._run_cmake(configure_args, build_dir, lib, 'configure', cwd=source_dir)
             finally:
                 self.build_tracker.end_command('CMake configure external %s' % lib)
 
             self.build_tracker.start_command('CMake build external %s' % lib)
             try:
-                run.env_command(self._form_env(), build_args, cwd=source_dir)
+                self._run_cmake(build_args, build_dir, lib, 'build', cwd=source_dir)
             finally:
                 self.build_tracker.end_command('CMake build external %s' % lib)
 
-            package_directories = ['include', 'lib', 'share']
+            package_directories = ['bin', 'include', 'lib', 'share']
             if lib in EXTERNAL_PACKAGES_WITH_COMMON_ARCHIVE:
                 package_directories = ['lib']
             package_directories = [name for name in package_directories
@@ -2802,7 +2659,7 @@ class Configuration(object):
             self.upload_to_archive(p, '%s/plugins/%s' % (full_archive_path, basename(p)))
 
     def build_bob(self):
-        """Build Bob using the cross-platform tools already installed by install_ext."""
+        """Build Bob using the installed cross-platform tools."""
         bob_dir = join(self.defold_root, 'com.dynamo.cr/com.dynamo.cr.bob')
         test_dir = join(self.defold_root, 'com.dynamo.cr/com.dynamo.cr.bob.test')
 
@@ -2812,9 +2669,6 @@ class Configuration(object):
         gradle_args = ['-Ptarget-platform=%s' % self.target_platform]
         if self.channel:
             gradle_args.append('-Pchannel=%s' % self.channel)
-        if self.verbose:
-            gradle_args += ['--info']
-
         env['GRADLE_OPTS'] = f'-Dorg.gradle.parallel=true {JAVA_RUNTIME_FLAGS}' #-Dorg.gradle.daemon=true
         flags = []
         if self.keep_bob_uncompressed:
@@ -2822,10 +2676,11 @@ class Configuration(object):
 
         if self.skip_tests:
             # Clean and build the project
-            run.command(" ".join([gradle] + flags + gradle_args + ['clean', 'install']), cwd=bob_dir, shell = True, env = env)
+            self._run_gradle([gradle] + flags + gradle_args + ['clean', 'install'], bob_dir, 'bob', env)
         else:
             # Build, install and test Bob in one Gradle graph so shared dependencies such as distBob run only once.
-            run.command(" ".join([gradle] + flags + gradle_args + ['clean', 'install', 'testJar']), cwd = test_dir, shell = True, env = env, stdout = None)
+            self._run_gradle([gradle] + flags + gradle_args + ['clean', 'install', 'testJar'],
+                             test_dir, 'bob-build-tests', env)
 
         self.build_bob_plugins()
 
@@ -2840,14 +2695,11 @@ class Configuration(object):
 
         gradle = self.get_gradle_wrapper()
         gradle_args = ['-Ptarget-platform=%s' % self.target_platform]
-        if self.verbose:
-            gradle_args += ['--info']
-
         env['GRADLE_OPTS'] = f'-Dorg.gradle.parallel=true {JAVA_RUNTIME_FLAGS}' #-Dorg.gradle.daemon=true
 
         # compileTest only needs bob.jar on disk. Exclude distBob so this job tests the artifact
         # produced by build-bob instead of rebuilding it.
-        run.command(" ".join([gradle] + gradle_args + ['testJar', '-x', 'distBob']), cwd = test_dir, shell = True, env = env, stdout = None)
+        self._run_gradle([gradle] + gradle_args + ['testJar', '-x', 'distBob'], test_dir, 'bob-tests', env)
 
 
     def build_sdk_headers(self):
@@ -2898,6 +2750,7 @@ class Configuration(object):
                 platforms=platforms,
                 output_zip_path=sdkpath,
                 zipmerge_path=zipmerge_path,
+                sdk_artifacts_dir=self.sdk_artifacts_dir,
                 canonical_platform='x86_64-linux')
         else:
             print("zipmerge not found; using Python platform SDK archive merge")
@@ -2907,6 +2760,7 @@ class Configuration(object):
                 base_prefix=base_prefix,
                 platforms=platforms,
                 extract_dir=tempdir,
+                sdk_artifacts_dir=self.sdk_artifacts_dir,
                 canonical_platform='x86_64-linux')
 
             # Due to an issue with how the attributes are preserved, let's go through the bin/ folders
@@ -2939,13 +2793,13 @@ class Configuration(object):
         print ("Removed", tempdir)
 
     def build_docs(self, incremental = None):
-        self._log('Building API docs')
+        self._log_step('Building API docs')
         docs_dir = join(self.defold_root, 'engine/docs')
         builddir = join(docs_dir, 'build')
         platform = self.target_platform
-        build_type = self._find_cmake_build_type(self.waf_options)
+        build_type = self._find_cmake_build_type(self.build_options)
         docs_run_tests = 'OFF' if self.skip_tests or self.target_platform != self.host else 'ON'
-        is_verbose = self.verbose or ('-v' in self.waf_options) or ('--verbose' in self.waf_options)
+        is_verbose = self.verbose or ('-v' in self.build_options) or ('--verbose' in self.build_options)
 
         if incremental is None:
             incremental = True
@@ -2976,9 +2830,9 @@ class Configuration(object):
             cmake_cache = join(builddir, 'CMakeCache.txt')
             skip_configure = os.path.exists(cmake_cache) and self._cmake_configure_state_matches(cmake_configure_state, previous_cmake_configure_state, False)
             if skip_configure:
-                self._log('Skipping CMake configure build_docs; configure state is unchanged')
+                self._log_step('Skipping CMake configure build_docs; configure state is unchanged')
             else:
-                run.env_command(self._form_env(), cmake_configure_args, cwd = self.defold_root)
+                self._run_cmake(cmake_configure_args, builddir, 'build_docs', 'configure')
                 with open(cmake_configure_state_path, 'w') as f:
                     json.dump(cmake_configure_state, f, indent = 2, sort_keys = True)
 
@@ -2990,7 +2844,7 @@ class Configuration(object):
             cmake_build_args = ['cmake', '--build', builddir, '--target', 'build_docs']
             if is_verbose:
                 cmake_build_args.append('--verbose')
-            run.env_command(self._form_env(), cmake_build_args, cwd = self.defold_root)
+            self._run_cmake(cmake_build_args, builddir, 'build_docs', 'build')
 
             self.build_tracker.end_command(log_cmd_build)
         finally:
@@ -2998,7 +2852,7 @@ class Configuration(object):
 
 
 # ------------------------------------------------------------
-# BEGIN: EDITOR 2
+# BEGIN: EDITOR
 #
     def download_editor2(self):
         if not self.channel:
@@ -3033,16 +2887,22 @@ class Configuration(object):
         run.env_command(self._form_env(), cmd, cwd = cwd)
 
     def build_editor2(self):
+        self._bundle_editor('build')
+
+    def finalize_editor2(self):
+        self._bundle_editor('finalize')
+
+    def _bundle_editor(self, command):
         if not self.channel:
             raise Exception('No channel provided when bundling the editor')
 
         cmd = self.get_python() + ['./scripts/bundle.py',
                '--engine-artifacts=%s' % self.engine_artifacts,
                '--archive-domain=%s' % self.archive_domain,
-               '--platform=%s' % self.target_platform,
                '--version=%s' % self.version,
                '--channel=%s' % self.channel,
-               'build']
+               command]
+        cmd.extend('--platform=%s' % platform for platform in (self.editor_platforms or [self.target_platform]))
 
         if self.skip_tests:
             cmd.append("--skip-tests")
@@ -3088,7 +2948,7 @@ class Configuration(object):
         self.run_editor_script(cmd)
 
 #
-# END: EDITOR 2
+# END: EDITOR
 # ------------------------------------------------------------
 
 
@@ -3233,8 +3093,8 @@ class Configuration(object):
             sys.exit(process.returncode)
 
     def fatal(self, msg):
-        self._log("****************************************************")
-        self._log(msg)
+        self._log(self._colorize("****************************************************", Style.ERROR_HEADING))
+        self._log_step(msg, Style.ERROR)
         sys.exit(1)
 
 # ------------------------------------------------------------
@@ -3414,7 +3274,9 @@ class Configuration(object):
             if response[0] != 'y':
                 return
 
-        if tag_name:
+        # Console publication uses archived public-build artifacts; it must not
+        # create or force-push tags from either source checkout.
+        if tag_name and not build_private.is_repo_private():
             self.push_tag(self.create_tag())
 
         # Only release the web pages for the public repo
@@ -3498,7 +3360,7 @@ class Configuration(object):
 # ------------------------------------------------------------
 
     def sync_archive(self):
-        """Download Bob's engine inputs; the editor downloads its archives separately."""
+        """Download Bob's engine inputs, using CloudFront for public archives."""
         u = urlparse(self.get_archive_path())
         bucket_name = u.hostname
         bucket = s3.get_bucket(bucket_name)
@@ -3509,9 +3371,9 @@ class Configuration(object):
         if not self.thread_pool:
             self.thread_pool = ThreadPool(8)
 
-        def download(obj, path):
-            self._log('s3://%s/%s -> %s' % (bucket_name, obj.key, path))
-            obj.download_file(path)
+        def download(key, path):
+            s3.download_archive_file(bucket_name, key, path)
+            self._log('Downloaded %s/%s -> %s' % (bucket_name, key, path))
 
         futures = []
         sha1 = self._git_sha1()
@@ -3536,11 +3398,24 @@ class Configuration(object):
             if not rel.endswith('/') and (rel in bob_artifacts or private_artifact):
                 p = os.path.join(local_dir, sha1, rel)
                 self._mkdirs(os.path.dirname(p))
-                f = Future(self.thread_pool, download, bucket.Object(obj_summary.key), p)
+                f = Future(self.thread_pool, download, obj_summary.key, p)
                 futures.append(f)
 
         for f in futures:
             f()
+
+        # Bob packages source-built tools from the installed ext directories.
+        for platform in SDK_PIPELINE_TOOL_PLATFORMS:
+            for directory, name in self._bob_external_artifacts(platform):
+                source = join(local_dir, sha1, 'engine', platform, name)
+                if os.path.isfile(source):
+                    destination = join(self.dynamo_home, 'ext', directory, platform, name)
+                    # Keep tools installed by build_ext for the host and selected target.
+                    if platform in (self.host, self.target_platform) and os.path.isfile(destination):
+                        continue
+                    self._mkdirs(os.path.dirname(destination))
+                    shutil.copy2(source, destination)
+                    os.chmod(destination, 0o755)
 
 # ------------------------------------------------------------
 # BEGIN: SMOKE TEST
@@ -3919,23 +3794,25 @@ class Configuration(object):
 
         return env
 
-if __name__ == '__main__':
+def _main():
     s3.init_boto_data_path()
     usage = '''usage: %prog [options] command(s)
 
 Commands:
 distclean        - Removes DYNAMO_HOME and engine/external build caches
 clean            - Remove generated engine build outputs without removing DYNAMO_HOME
-install_ext      - Install external packages
-build_ext        - Build and install source dependencies with CMake
+clean_ext        - Remove external builds and installed dependencies for the selected platform, retaining shared files and SDKs
+install_ext      - Install prepackaged dependencies, then build and install source dependencies
+install_ext_packages - Install prepackaged dependencies without building source dependencies
+build_ext        - Build and install source dependencies for the host and target platform
 build_external   - Build external packages, optionally filtered with --package
 install_release_dependencies - Install Python dependencies required by release
 install_sdk      - Install sdk
-install_waf      - Install waf
-sync_archive     - Download engine artifacts needed by Bob from S3
+sync_archive     - Download engine artifacts needed by Bob (public archives use CloudFront)
 build_engine     - Build engine
 archive_engine   - Archive engine (including builtins) to path specified with --archive-path
 build_editor2    - Build editor
+finalize_editor2 - Sign and package prepared macOS editors
 test_editor2     - Test editor
 archive_editor2  - Archive editor to path specified with --archive-path
 download_editor2 - Download editor bundle (zip)
@@ -3957,9 +3834,9 @@ Multiple commands can be specified
 
 CMake shorthand defaults from build.py shell: CMAKE_GENERATOR=Ninja, omitted --platform uses the host platform, CMAKE_BUILD_TYPE=RelWithDebInfo, and BUILD_TESTS=ON.
 Use -- --opt-level=0 for Debug, -- --skip-build-tests to skip building tests, or --skip-tests to skip running tests.
-Use --with-waf to build engine libs through the Waf fallback path and include Waf in install_ext during the CMake transition.
+Use -- --with-threaded-rendering to enable the internal threaded-rendering build capability (off by default).
 
-To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OPTIONS
+To pass build options to CMake: build.py OPTIONS COMMANDS -- BUILD_OPTIONS
 '''
     parser = optparse.OptionParser(usage)
 
@@ -3970,6 +3847,14 @@ To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OP
     parser.add_option('--platforms', dest='sdk_platforms',
                       default = None,
                       help = 'Comma-separated target platforms to include with build_sdk')
+
+    parser.add_option('--editor-platform', dest='editor_platforms', action='append',
+                      choices=['x86_64-linux', 'x86_64-win32', 'x86_64-macos', 'arm64-macos'],
+                      help='Editor target for build_editor2 or finalize_editor2. Repeat to reuse one compilation for multiple targets')
+
+    parser.add_option('--sdk-artifacts-dir', dest='sdk_artifacts_dir',
+                      default = None,
+                      help = 'Stage platform SDKs here instead of S3 with archive_engine; read them here with build_sdk')
 
     parser.add_option('--skip-tests', dest='skip_tests',
                       action = 'store_true',
@@ -4010,11 +3895,6 @@ To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OP
                       action = 'store_true',
                       default = False,
                       help = 'skip building docs when building the engine. Default is false')
-
-    parser.add_option('--incremental', dest='incremental',
-                      action = 'store_true',
-                      default = False,
-                      help = 'skip reconfigure/distclean when building with Waf. Top-level CMake build_engine is incremental by default')
 
     parser.add_option('--skip-builtins', dest='skip_builtins',
                       action = 'store_true',
@@ -4091,10 +3971,9 @@ To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OP
                       default = None,
                       help = 'GitHub authentication token when releasing to GitHub')
 
-    github_release_target_repo = DEFAULT_RELEASE_REPOSITORY
     parser.add_option('--github-target-repo', dest='github_target_repo',
-                      default = github_release_target_repo,
-                      help = 'GitHub target repo when releasing artefacts. Default is %s' % github_release_target_repo)
+                      default = None,
+                      help = 'GitHub target repo when releasing artefacts. Defaults to DM_RELEASE_REPOSITORY, GITHUB_REPOSITORY, or Git origin')
 
     parser.add_option('--github-sha1', dest='github_sha1',
                       default = None,
@@ -4142,19 +4021,12 @@ To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OP
                       default = False,
                       help = 'Emit extra wasm-web analysis artifacts such as source maps and separate DWARF')
 
-    parser.add_option('--with-waf', dest='with_waf',
-                      action = 'store_true',
-                      default = False,
-                      help = 'Build engine libs with the Waf fallback path instead of the top-level CMake path')
-
     options, all_args = parser.parse_args()
 
     args = list(filter(lambda x: x[:2] != '--', all_args))
-    waf_options = list(filter(lambda x: x[:2] == '--', all_args))
+    build_options = list(filter(lambda x: x[:2] == '--', all_args))
     if options.size_analyze:
-        waf_options.append('--size-analyze')
-    if options.with_waf:
-        waf_options.append('--with-waf')
+        build_options.append('--size-analyze')
 
     if len(args) == 0:
         parser.error('No command specified')
@@ -4195,6 +4067,8 @@ To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OP
     c = Configuration(dynamo_home = os.environ.get('DYNAMO_HOME', None),
                       target_platform = target_platform,
                       sdk_platforms = sdk_platforms,
+                      editor_platforms = options.editor_platforms,
+                      sdk_artifacts_dir = options.sdk_artifacts_dir,
                       skip_tests = options.skip_tests,
                       test_device = options.test_device,
                       ios_identity = options.ios_identity,
@@ -4204,7 +4078,6 @@ To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OP
                       keep_bob_uncompressed = options.keep_bob_uncompressed,
                       codesign = options.codesign,
                       skip_docs = options.skip_docs,
-                      incremental = options.incremental,
                       skip_builtins = options.skip_builtins,
                       skip_bob_light = options.skip_bob_light,
                       disable_ccache = options.disable_ccache,
@@ -4216,7 +4089,7 @@ To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OP
                       set_version = options.set_version,
                       channel = options.channel,
                       engine_artifacts = options.engine_artifacts,
-                      waf_options = waf_options,
+                      build_options = build_options,
                       save_env_path = options.save_env_path,
                       private_repo = options.private_repo,
                       private_platform = private_platform,
@@ -4245,18 +4118,26 @@ To pass on arbitrary options to waf/CMake: build.py OPTIONS COMMANDS -- BUILD_OP
                 msg = f"{env_var} was not found in environment.\nDid you use './scripts/build.py shell'?"
                 c.fatal(msg)
 
+    quiet_sdk_check = args == ['check_sdk'] and not c.verbose
     for cmd in args:
         f = getattr(c, cmd, None)
         if not f:
             parser.error('Unknown command %s' % cmd)
         else:
-            c.build_tracker.start_command(cmd)
+            if not quiet_sdk_check:
+                c.build_tracker.start_command(cmd)
             f()
             c.wait_uploads()
-            c.build_tracker.end_command(cmd)
+            if not quiet_sdk_check:
+                c.build_tracker.end_command(cmd)
 
     # Print and save build time summary
-    c.build_tracker.print_summary()
-    c.build_tracker.save_times()
+    if not quiet_sdk_check:
+        c.build_tracker.print_summary()
+        c.build_tracker.save_times()
+        c._log_step('Done', Style.SUCCESS_HEADING)
 
-    print('Done')
+
+if __name__ == '__main__':
+    with codesigning.signing_session():
+        _main()

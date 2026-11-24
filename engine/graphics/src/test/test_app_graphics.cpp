@@ -32,6 +32,9 @@
 #include "../webgpu/graphics_webgpu_private.h"
 #endif
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+#include "../vulkan/graphics_vulkan_private.h"
+#endif
 #include <dmsdk/graphics/graphics_vulkan.h>
 #include <platform/window.hpp>
 
@@ -41,6 +44,8 @@
     #define DM_TEST_APP_GRAPHICS_HAS_VENDOR_ASSETS 1
     #include "test_app_graphics_assets_vendor.h"
 #endif
+
+#include "graphics_test_sanitizers.h"
 
 // From engine_private.h
 
@@ -191,7 +196,9 @@ struct EngineCtx;
 struct ITest
 {
     virtual void Initialize(EngineCtx*) {};
+    virtual void BeforeFrame(EngineCtx*) {};
     virtual void Execute(EngineCtx*) {};
+    virtual void AfterFlip(EngineCtx*) {};
     virtual void OnGraphicsClosing(EngineCtx*) {};
     virtual void OnGraphicsClosed(EngineCtx*) {};
     virtual void OnGraphicsDeleted(EngineCtx*) {};
@@ -258,27 +265,212 @@ static void WebGPUTestErrorCallback(WGPUPopErrorScopeStatus status, WGPUErrorTyp
     }
 }
 
-struct WebGPURenderingTest : ClearBackbufferTest
+// Verifies viewport size, Y origin and clipped mapping with interpolated colors and GPU pixel readback.
+struct WebGPUViewportTest : ITest
 {
-    dmGraphics::HProgram m_Program;
+    dmGraphics::HProgram      m_Programs[2];
+    dmGraphics::HRenderTarget m_Target;
 
     void Initialize(EngineCtx* engine) override
     {
+        m_Programs[0] = m_Programs[1] = 0;
+        m_Target = 0;
         dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
         wgpuDevicePushErrorScope(context->m_Device, WGPUErrorFilter_Validation);
+        const char* vertex_source =
+            "struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f };\n"
+            "fn position(index: u32) -> VertexOutput {\n"
+            "    var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n"
+            "    var out: VertexOutput;\n"
+            "    out.position = vec4f(p[index], 0.5, 1.0);\n"
+            "    out.uv = (p[index] + vec2f(1.0)) * 0.5;\n"
+            "    return out;\n"
+            "}\n"
+            "@vertex fn main(@builtin(vertex_index) index: u32) -> VertexOutput { return position(index); }\n"
+            "// defold-webgpu-flipped-entry-point: main_flipped\n"
+            "@vertex fn main_flipped(@builtin(vertex_index) index: u32) -> VertexOutput {\n"
+            "    var p = position(index); p.position.y = -p.position.y; return p;\n"
+            "}\n";
+        const char* fragments[] = {
+            "@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f { return vec4f(uv, 0.0, 1.0); }\n",
+            "@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f { return vec4f(uv, 1.0, 1.0); }\n"
+        };
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            dmGraphics::ShaderDesc desc = {};
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                              (uint8_t*)vertex_source, strlen(vertex_source));
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                              (uint8_t*)fragments[i], strlen(fragments[i]));
+            char error[512] = {};
+            m_Programs[i] = dmGraphics::NewProgram(engine->m_GraphicsContext, &desc, error, sizeof(error));
+            DeleteShaderDesc(&desc);
+            if (!m_Programs[i])
+            {
+                dmLogError("Viewport test program creation failed: %s", error);
+                engine->m_Failed = true;
+                return;
+            }
+        }
+        dmGraphics::RenderTargetCreationParams params = {};
+        params.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_ColorBufferParams[0].m_Width = 80;
+        params.m_ColorBufferParams[0].m_Height = 64;
+        params.m_ColorBufferCreationParams[0].m_Width = 80;
+        params.m_ColorBufferCreationParams[0].m_Height = 64;
+        m_Target = dmGraphics::NewRenderTarget(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, params);
+        ASSERT_NE((dmGraphics::HRenderTarget)0, m_Target);
+    }
 
+    void CheckTarget(EngineCtx* engine, dmGraphics::HRenderTarget target, uint32_t width, uint32_t height)
+    {
+        const int32_t rects[][4] = {
+            { 7, 5, 19, 11 }, { 44, 27, 12, 9 }, { -5, 19, 14, 6 }, { 33, 3, 0, 4 },
+            { 18, -4, 12, 10 }, { (int32_t)width - 7, 45, 12, 8 }, { 58, (int32_t)height - 5, 10, 12 }
+        };
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::SetRenderTarget(context, target, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::SetViewport(context, 0, 0, width, height);
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+        for (uint32_t i = 0; i < sizeof(rects) / sizeof(rects[0]); ++i)
+        {
+            const int32_t* rect = rects[i];
+            dmGraphics::SetViewport(context, rect[0], rect[1], rect[2], rect[3]);
+            dmGraphics::EnableProgram(context, m_Programs[i % 2]);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            int32_t x, y;
+            uint32_t w, h;
+            dmGraphics::GetViewport(context, &x, &y, &w, &h);
+            ASSERT_EQ(rect[0], x);
+            ASSERT_EQ(rect[1], y);
+            ASSERT_EQ((uint32_t)rect[2], w);
+            ASSERT_EQ((uint32_t)rect[3], h);
+        }
+        dmGraphics::DisableProgram(context);
+        dmArray<uint8_t> pixels;
+        pixels.SetCapacity(width * height * 4);
+        pixels.SetSize(pixels.Capacity());
+        memset(pixels.Begin(), 0, pixels.Size());
+        dmGraphics::ReadPixels(context, 0, 0, width, height, pixels.Begin(), pixels.Size());
+        uint32_t mismatches = 0;
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                // Full-target readback preserves native top-down rows. Offscreen shaders flip Y.
+                uint8_t expected[] = { 255, 0, 0, 255 };
+                for (uint32_t i = 0; i < sizeof(rects) / sizeof(rects[0]); ++i)
+                {
+                    const int32_t* rect = rects[i];
+                    const int32_t top = target ? rect[1] : (int32_t)height - rect[1] - rect[3];
+                    if ((int32_t)x >= rect[0] && (int32_t)x < rect[0] + rect[2] &&
+                        (int32_t)y >= top && (int32_t)y < top + rect[3])
+                    {
+                        // UVs are interpolated over the requested viewport, including clipped pixels.
+                        const float u = ((float)x + 0.5f - (float)rect[0]) / (float)rect[2];
+                        float v = ((float)y + 0.5f - (float)top) / (float)rect[3];
+                        if (!target)
+                        {
+                            v = 1.0f - v;
+                        }
+                        expected[0] = i % 2 ? 255 : 0;
+                        expected[1] = (uint8_t)(v * 255.0f + 0.5f);
+                        expected[2] = (uint8_t)(u * 255.0f + 0.5f);
+                    }
+                }
+                const uint8_t* pixel = pixels.Begin() + (y * width + x) * 4;
+                // Allow one UNORM rounding step for the interpolated gradient.
+                for (uint32_t channel = 0; channel < sizeof(expected); ++channel)
+                {
+                    if (abs((int)pixel[channel] - expected[channel]) > 1)
+                    {
+                        ++mismatches;
+                        break;
+                    }
+                }
+            }
+        }
+        dmLogInfo("Viewport test %s %ux%u: %u mismatched pixels", target ? "render target" : "window", width, height, mismatches);
+        ASSERT_EQ(0u, mismatches);
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::DisableState(context, dmGraphics::STATE_BLEND);
+        dmGraphics::DisableState(context, dmGraphics::STATE_STENCIL_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_SCISSOR_TEST);
+        dmGraphics::WebGPUContext* webgpu = (dmGraphics::WebGPUContext*)context;
+        CheckTarget(engine, 0, webgpu->m_MainRenderTarget->m_Width, webgpu->m_MainRenderTarget->m_Height);
+        CheckTarget(engine, m_Target, 80, 64);
+        dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
+        engine->m_Running = 0;
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_Target)
+        {
+            dmGraphics::DeleteRenderTarget(engine->m_GraphicsContext, m_Target);
+        }
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            if (m_Programs[i])
+            {
+                dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Programs[i]);
+            }
+        }
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_WaitAnyOnly;
+        callback.callback = WebGPUTestErrorCallback;
+        callback.userdata1 = engine;
+        WGPUFutureWaitInfo wait = { wgpuDevicePopErrorScope(context->m_Device, callback), 0 };
+        ASSERT_EQ(WGPUWaitStatus_Success, wgpuInstanceWaitAny(context->m_Instance, 1, &wait, UINT64_MAX));
+        ASSERT_TRUE(wait.completed);
+        engine->m_Failed |= context->m_HasValidationError != 0;
+    }
+};
+
+// Verifies cache growth and lookups, rendering, and bind-group cleanup during shutdown.
+struct WebGPURenderingTest : ClearBackbufferTest
+{
+    dmGraphics::HProgram         m_Program;
+    dmGraphics::HUniformLocation m_Color;
+    uint64_t                     m_BenchmarkTime;
+    uint32_t                     m_BenchmarkFrames;
+
+    static void MakeShaderDesc(dmGraphics::ShaderDesc* shader_desc)
+    {
         const char* vertex_source =
             "@vertex fn main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {\n"
             "    var positions = array<vec2f, 3>(vec2f(-0.5, -0.5), vec2f(0.5, -0.5), vec2f(0.0, 0.5));\n"
             "    return vec4f(positions[index], 0.5, 1.0);\n"
             "}\n";
         const char* fragment_source =
-            "@fragment fn main() -> @location(0) vec4f { return vec4f(1.0, 0.5, 0.0, 1.0); }\n";
+            "struct Constants { color: vec4f, };\n"
+            "@group(0) @binding(0) var<uniform> constants: Constants;\n"
+            "@fragment fn main() -> @location(0) vec4f { return constants.color; }\n";
+        AddShaderWithType(shader_desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                          (uint8_t*)vertex_source, strlen(vertex_source));
+        AddShaderWithType(shader_desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                          (uint8_t*)fragment_source, strlen(fragment_source));
+        dmGraphics::ShaderDesc::ResourceTypeInfo* constants = AddShaderType(shader_desc, "Constants");
+        AddShaderTypeMember(shader_desc, constants, "color", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+        AddShaderResourceUniformBuffer(shader_desc, "Constants", 0, 0, 0, sizeof(dmVMath::Vector4));
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        m_BenchmarkTime = 0;
+        m_BenchmarkFrames = 0;
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        wgpuDevicePushErrorScope(context->m_Device, WGPUErrorFilter_Validation);
+
         dmGraphics::ShaderDesc shader_desc = {};
-        AddShaderWithType(&shader_desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
-                         (uint8_t*)vertex_source, strlen(vertex_source));
-        AddShaderWithType(&shader_desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
-                         (uint8_t*)fragment_source, strlen(fragment_source));
+        MakeShaderDesc(&shader_desc);
         char error_buffer[512] = {};
         m_Program = dmGraphics::NewProgram(engine->m_GraphicsContext, &shader_desc, error_buffer, sizeof(error_buffer));
         DeleteShaderDesc(&shader_desc);
@@ -286,11 +478,14 @@ struct WebGPURenderingTest : ClearBackbufferTest
         {
             dmLogError("WebGPU rendering test could not create program: %s", error_buffer);
             engine->m_Failed = true;
+            return;
         }
+        m_Color = GetUniformLocation(m_Program, "color");
     }
 
     void Execute(EngineCtx* engine) override
     {
+        const uint64_t start = dmTime::GetMonotonicTime();
         ClearBackbufferTest::Execute(engine);
         dmGraphics::HContext context = engine->m_GraphicsContext;
         dmGraphics::SetViewport(context, 0, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
@@ -306,7 +501,49 @@ struct WebGPURenderingTest : ClearBackbufferTest
             dmGraphics::EnableState(context, dmGraphics::STATE_DEPTH_TEST);
         }
         dmGraphics::SetDepthMask(context, engine->m_WasRun % 2 == 0);
-        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        dmGraphics::WebGPUContext* webgpu_context = (dmGraphics::WebGPUContext*)context;
+        uint32_t capacity = webgpu_context->m_BindGroupCache.Capacity();
+        uint32_t pool_capacity = webgpu_context->m_BindGroupPool->Capacity();
+        uint32_t first_group_index = dmGraphics::INVALID_BIND_GROUP_INDEX;
+        WGPUBindGroup first_group = NULL;
+        const uint32_t draw_count = engine->m_WasRun == 1 || HasArgument("bind-group-benchmark") ? 512 : 1;
+        dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
+        for (uint32_t i = 0; i < draw_count; ++i)
+        {
+            color.setX(1.0f - i / 1024.0f);
+            dmGraphics::SetConstantV4(context, &color, 1, m_Color);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            if (engine->m_WasRun == 1 && i == 0)
+            {
+                first_group_index = ((dmGraphics::WebGPUProgram*)m_Program)->m_BindGroupIndices[0];
+                ASSERT_EQ(0u, first_group_index);
+                first_group = webgpu_context->m_BindGroupPool->Get(first_group_index).m_BindGroup;
+            }
+            if (webgpu_context->m_BindGroupPool->Capacity() != pool_capacity)
+            {
+                ASSERT_EQ(pool_capacity * 2, webgpu_context->m_BindGroupPool->Capacity());
+                pool_capacity = webgpu_context->m_BindGroupPool->Capacity();
+            }
+            if (webgpu_context->m_BindGroupCache.Capacity() != capacity)
+            {
+                ASSERT_EQ(capacity * 2, webgpu_context->m_BindGroupCache.Capacity());
+                capacity = webgpu_context->m_BindGroupCache.Capacity();
+            }
+        }
+        if (engine->m_WasRun == 1)
+        {
+            ASSERT_EQ(draw_count, webgpu_context->m_BindGroupCache.Size());
+            ASSERT_EQ(draw_count, webgpu_context->m_BindGroupPool->Size());
+            ASSERT_EQ(first_group, webgpu_context->m_BindGroupPool->Get(first_group_index).m_BindGroup);
+            dmHashTable64<uint32_t>::Iterator iterator = webgpu_context->m_BindGroupCache.GetIterator();
+            while (iterator.Next())
+            {
+                uint32_t* cached = webgpu_context->m_BindGroupCache.Get(iterator.GetKey());
+                ASSERT_NE((uint32_t*)0, cached);
+                ASSERT_EQ(iterator.GetValue(), *cached);
+                ASSERT_NE((dmGraphics::WebGPUBindGroup*)0, webgpu_context->m_BindGroupPool->GetPtr(*cached));
+            }
+        }
         dmGraphics::DisableProgram(context);
 #if defined(DM_PLATFORM_MACOS)
         // EngineUpdate changes the interval during frames 1 and 2. Check the
@@ -316,15 +553,22 @@ struct WebGPURenderingTest : ClearBackbufferTest
             ASSERT_EQ(engine->m_WasRun != 2, WebGPUIsDisplaySyncEnabled());
         }
 #endif
+        if (HasArgument("bind-group-benchmark") && engine->m_WasRun > 32)
+        {
+            m_BenchmarkTime += dmTime::GetMonotonicTime() - start;
+            ++m_BenchmarkFrames;
+        }
     }
 
     void OnGraphicsClosing(EngineCtx* engine) override
     {
-        if (m_Program)
+        if (m_BenchmarkFrames)
         {
-            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+            dmLogInfo("Bind-group benchmark: %u frames, 512 draws/frame, %.3f ms/frame CPU",
+                      m_BenchmarkFrames, m_BenchmarkTime / (1000.0 * m_BenchmarkFrames));
         }
         dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        ASSERT_NE(0u, context->m_BindGroupCache.Size());
         WGPUPopErrorScopeCallbackInfo callback_info = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
         callback_info.mode = WGPUCallbackMode_WaitAnyOnly;
         callback_info.callback = WebGPUTestErrorCallback;
@@ -335,8 +579,448 @@ struct WebGPURenderingTest : ClearBackbufferTest
         ASSERT_EQ(WGPUWaitStatus_Success, status);
         ASSERT_TRUE(wait_info.completed);
     }
+
+    void OnGraphicsClosed(EngineCtx* engine) override
+    {
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        ASSERT_EQ(0u, context->m_BindGroupCache.Size());
+        ASSERT_EQ(0u, context->m_BindGroupPool->Size());
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+        }
+    }
+};
+
+// Verifies unchanged constants reserve fresh scratch storage after Flip, preventing later draws from overwriting them.
+struct WebGPUUniformFrameReuseTest : WebGPURenderingTest
+{
+    void Execute(EngineCtx* engine) override
+    {
+        ClearBackbufferTest::Execute(engine);
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::WebGPUContext* webgpu_context = (dmGraphics::WebGPUContext*)context;
+        dmGraphics::WebGPUProgram* program = (dmGraphics::WebGPUProgram*)m_Program;
+        const uint32_t width = dmGraphics::GetWindowWidth(context);
+        const uint32_t height = dmGraphics::GetWindowHeight(context);
+        if (engine->m_WasRun == 1)
+        {
+            dmGraphics::EnableProgram(context, m_Program);
+        }
+
+        ASSERT_EQ(program, webgpu_context->m_CurrentProgram);
+
+        dmGraphics::SetViewport(context, 0, 0, width / 2, height);
+        dmVMath::Vector4 red(1.0f, 0.0f, 0.0f, 1.0f);
+        dmGraphics::SetConstantV4(context, &red, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        if (engine->m_WasRun % 2)
+        {
+            // End with red at offset zero; the next frame starts with the same program and value.
+            return;
+        }
+
+        dmGraphics::WebGPUScratchUniformBuffer& scratch = webgpu_context->m_CurrentScratchUniforms;
+        ASSERT_EQ((size_t)0, scratch.m_Alloc);
+        const size_t first_used = scratch.m_Allocs[0]->m_Used;
+        const uint32_t first_group = program->m_BindGroupIndices[0];
+        dmGraphics::SetConstantV4(context, &red, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        ASSERT_EQ(first_used, scratch.m_Allocs[0]->m_Used);
+        ASSERT_EQ(first_group, program->m_BindGroupIndices[0]);
+
+        dmGraphics::SetViewport(context, width / 2, 0, width / 2, height);
+        dmVMath::Vector4 green(0.0f, 1.0f, 0.0f, 1.0f);
+        dmGraphics::SetConstantV4(context, &green, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+        // Submit both colors together: a reused offset would turn the earlier red draw green.
+        uint8_t left[4] = {};
+        uint8_t right[4] = {};
+        dmGraphics::ReadPixels(context, width / 4, height / 2, 1, 1, left, sizeof(left));
+        dmGraphics::ReadPixels(context, 3 * width / 4, height / 2, 1, 1, right, sizeof(right));
+        // ReadPixels returns BGRA; the window surface may mask alpha writes.
+        ASSERT_EQ(0u, left[0]);
+        ASSERT_EQ(0u, left[1]);
+        ASSERT_EQ(255u, left[2]);
+        ASSERT_EQ(0u, right[0]);
+        ASSERT_EQ(255u, right[1]);
+        ASSERT_EQ(0u, right[2]);
+#if defined(DM_GRAPHICS_WEBGPU2)
+        const size_t alignment = webgpu_context->m_DeviceLimits.minUniformBufferOffsetAlignment;
+#else
+        const size_t alignment = webgpu_context->m_DeviceLimits.limits.minUniformBufferOffsetAlignment;
+#endif
+        const size_t uniform_size = DM_ALIGN(sizeof(dmVMath::Vector4), alignment);
+        ASSERT_EQ(uniform_size, first_used);
+        ASSERT_EQ((size_t)0, scratch.m_Alloc);
+        ASSERT_EQ(2 * uniform_size, scratch.m_Allocs[0]->m_Used);
+        ASSERT_NE(first_group, program->m_BindGroupIndices[0]);
+    }
+
+};
+
+// Verifies pool compaction/reuse, colliding-key expiry, frame-counter wrap, and invalidation.
+struct WebGPUBindGroupLifetimeTest : WebGPURenderingTest
+{
+    uint32_t                   m_HotGroupIndex;
+    WGPUBindGroup              m_HotGroup;
+    uint32_t                   m_PoolCapacity;
+    dmGraphics::HProgram       m_InactiveProgram;
+    dmGraphics::HUniformBuffer m_HotUniformBuffer;
+
+    void Initialize(EngineCtx* engine) override
+    {
+        WebGPURenderingTest::Initialize(engine);
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        context->m_BindGroupCacheFrame = UINT32_MAX - 4;
+        m_HotGroupIndex = dmGraphics::INVALID_BIND_GROUP_INDEX;
+        m_HotGroup = NULL;
+        m_PoolCapacity = 0;
+        m_InactiveProgram = 0;
+        m_HotUniformBuffer = 0;
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        if (engine->m_WasRun == 1)
+        {
+            WebGPURenderingTest::Execute(engine);
+            // Force collisions to verify that pruning removes every expired entry.
+            dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+            context->m_BindGroupCache.SetCapacity(1, context->m_BindGroupCache.Capacity() * 2);
+            return;
+        }
+
+        ClearBackbufferTest::Execute(engine);
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::WebGPUContext* webgpu_context = (dmGraphics::WebGPUContext*)context;
+        dmGraphics::WebGPUProgram* program = (dmGraphics::WebGPUProgram*)m_Program;
+        if (engine->m_WasRun == 2)
+        {
+            dmGraphics::EnableProgram(context, m_Program);
+            dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetConstantV4(context, &color, 1, m_Color);
+        }
+
+        if (engine->m_WasRun >= 13 && engine->m_WasRun <= 21)
+        {
+            if (engine->m_WasRun == 21)
+            {
+                ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
+                ASSERT_EQ(dmGraphics::INVALID_BIND_GROUP_INDEX, program->m_BindGroupIndices[0]);
+                dmGraphics::DeleteUniformBuffer(context, m_HotUniformBuffer);
+                m_HotUniformBuffer = 0;
+            }
+
+            return;
+        }
+
+        if (engine->m_WasRun == 2)
+        {
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            // A persistent buffer keeps the hot group's descriptor stable across scratch resets.
+            // Its new group starts beyond slot zero, so cold-entry expiry must compact it.
+            dmGraphics::UniformBufferLayout layout = *(dmGraphics::UniformBufferLayout*)program->m_BaseProgram.m_ResourceBindings[0][0].m_BindingUserData;
+            m_HotUniformBuffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(dmVMath::Vector4));
+            dmVMath::Vector4 color(0.75f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetUniformBuffer(context, m_HotUniformBuffer, 0, sizeof(color), &color);
+            dmGraphics::EnableUniformBuffer(context, m_HotUniformBuffer, 0, 0);
+        }
+
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        if (engine->m_WasRun == 2)
+        {
+            m_HotGroupIndex = program->m_BindGroupIndices[0];
+            m_HotGroup = webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_BindGroup;
+            m_PoolCapacity = webgpu_context->m_BindGroupPool->Capacity();
+            ASSERT_NE(webgpu_context->m_BindGroupPool->GetRawObjects().Begin(), webgpu_context->m_BindGroupPool->GetPtr(m_HotGroupIndex));
+        }
+        else if (engine->m_WasRun <= 12)
+        {
+            // The first draw selects the cached group again after Flip invalidates the selection.
+            ASSERT_EQ(m_HotGroupIndex, program->m_BindGroupIndices[0]);
+            ASSERT_EQ(m_HotGroup, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_BindGroup);
+            ASSERT_EQ(webgpu_context->m_BindGroupCacheFrame, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame);
+            // Age the selected group to verify that a second draw refreshes it through the fast path.
+            webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame = webgpu_context->m_BindGroupCacheFrame - 1;
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            ASSERT_EQ(m_HotGroupIndex, program->m_BindGroupIndices[0]);
+            ASSERT_EQ(webgpu_context->m_BindGroupCacheFrame, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame);
+            if (engine->m_WasRun == 9)
+            {
+                ASSERT_NE(1u, webgpu_context->m_BindGroupCache.Size());
+            }
+            else if (engine->m_WasRun == 10)
+            {
+                // Both groups touched in frame two still have age eight.
+                ASSERT_EQ(2u, webgpu_context->m_BindGroupCache.Size());
+                ASSERT_EQ(2u, webgpu_context->m_BindGroupPool->Size());
+            }
+            else if (engine->m_WasRun >= 11)
+            {
+                ASSERT_EQ(1u, webgpu_context->m_BindGroupCache.Size());
+                ASSERT_EQ(1u, webgpu_context->m_BindGroupPool->Size());
+                ASSERT_EQ(webgpu_context->m_BindGroupPool->GetRawObjects().Begin(), webgpu_context->m_BindGroupPool->GetPtr(m_HotGroupIndex));
+            }
+        }
+        ASSERT_EQ(m_PoolCapacity, webgpu_context->m_BindGroupPool->Capacity());
+
+        if (engine->m_WasRun == 30)
+        {
+            dmGraphics::UniformBufferLayout layout = *(dmGraphics::UniformBufferLayout*)program->m_BaseProgram.m_ResourceBindings[0][0].m_BindingUserData;
+            dmGraphics::HUniformBuffer buffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(dmVMath::Vector4));
+            dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetUniformBuffer(context, buffer, 0, sizeof(color), &color);
+            dmGraphics::EnableUniformBuffer(context, buffer, 0, 0);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DeleteUniformBuffer(context, buffer);
+            ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
+            ASSERT_EQ(dmGraphics::INVALID_BIND_GROUP_INDEX, program->m_BindGroupIndices[0]);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+        else if (engine->m_WasRun == 40)
+        {
+            dmGraphics::ShaderDesc shader_desc = {};
+            MakeShaderDesc(&shader_desc);
+            char error_buffer[512] = {};
+            bool reloaded = dmGraphics::ReloadProgram(context, m_Program, &shader_desc, error_buffer, sizeof(error_buffer));
+            DeleteShaderDesc(&shader_desc);
+            ASSERT_TRUE(reloaded);
+            ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
+            ASSERT_EQ(program, webgpu_context->m_CurrentProgram);
+            m_Color = GetUniformLocation(m_Program, "color");
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+        else if (engine->m_WasRun == 50)
+        {
+            dmGraphics::ShaderDesc shader_desc = {};
+            MakeShaderDesc(&shader_desc);
+            char error_buffer[512] = {};
+            m_InactiveProgram = dmGraphics::NewProgram(context, &shader_desc, error_buffer, sizeof(error_buffer));
+            DeleteShaderDesc(&shader_desc);
+            ASSERT_NE((dmGraphics::HProgram)0, m_InactiveProgram);
+            dmGraphics::EnableProgram(context, m_InactiveProgram);
+            dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetConstantV4(context, &color, 1, GetUniformLocation(m_InactiveProgram, "color"));
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::EnableProgram(context, m_Program);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+        else if (engine->m_WasRun == 60)
+        {
+            // Enabling an inactive program must discard its expired borrowed entry.
+            ASSERT_EQ(1u, webgpu_context->m_BindGroupCache.Size());
+            dmGraphics::EnableProgram(context, m_InactiveProgram);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DeleteProgram(context, m_InactiveProgram);
+            m_InactiveProgram = 0;
+            ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
+            ASSERT_EQ((dmGraphics::WebGPUProgram*)0, webgpu_context->m_CurrentProgram);
+            dmGraphics::EnableProgram(context, m_Program);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        WebGPURenderingTest::OnGraphicsClosing(engine);
+        if (m_HotUniformBuffer)
+        {
+            dmGraphics::DeleteUniformBuffer(engine->m_GraphicsContext, m_HotUniformBuffer);
+        }
+    }
+
+};
+
+// Verifies blend factors survive pipeline creation using pixel readback, guarding descriptor lifetimes.
+struct WebGPUBlendTest : ITest
+{
+    dmGraphics::HProgram m_Program;
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        wgpuDevicePushErrorScope(context->m_Device, WGPUErrorFilter_Validation);
+        const char* vertex_source =
+            "@vertex fn main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {\n"
+            "    var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n"
+            "    return vec4f(p[index], 0.5, 1.0);\n"
+            "}\n";
+        const char* fragment_source =
+            "@fragment fn main() -> @location(0) vec4f { return vec4f(0.25, 0.5, 0.0, 0.5); }\n";
+        dmGraphics::ShaderDesc desc = {};
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                          (uint8_t*)vertex_source, strlen(vertex_source));
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                          (uint8_t*)fragment_source, strlen(fragment_source));
+        char error[512] = {};
+        m_Program = dmGraphics::NewProgram(engine->m_GraphicsContext, &desc, error, sizeof(error));
+        DeleteShaderDesc(&desc);
+        ASSERT_NE((dmGraphics::HProgram)0, m_Program);
+    }
+
+    void CheckTarget(EngineCtx* engine, dmGraphics::HRenderTarget target, uint32_t width, uint32_t height)
+    {
+        const struct
+        {
+            dmGraphics::BlendFactor m_Source;
+            dmGraphics::BlendFactor m_Destination;
+            uint8_t                 m_Expected[4]; // BGRA, as returned by ReadPixels().
+        } cases[] = {
+            { dmGraphics::BLEND_FACTOR_ONE,       dmGraphics::BLEND_FACTOR_ZERO,                {   0, 128, 64, 128 } },
+            { dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, {  64,  96, 48,  96 } },
+            { dmGraphics::BLEND_FACTOR_ONE,       dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, {  64, 160, 80, 160 } },
+            { dmGraphics::BLEND_FACTOR_ONE,       dmGraphics::BLEND_FACTOR_ONE,                 { 128, 192, 96, 192 } },
+            { dmGraphics::BLEND_FACTOR_DST_COLOR, dmGraphics::BLEND_FACTOR_ZERO,                {   0,  32,  8,  32 } },
+        };
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::SetRenderTarget(context, target, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::SetViewport(context, 0, 0, width, height);
+        dmGraphics::EnableProgram(context, m_Program);
+        for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+        {
+            dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 32, 64, 128, 64, 1.0f, 0);
+            if (i == 0)
+            {
+                dmGraphics::DisableState(context, dmGraphics::STATE_BLEND);
+            }
+            else
+            {
+                dmGraphics::EnableState(context, dmGraphics::STATE_BLEND);
+            }
+            dmGraphics::SetBlendFunc(context, cases[i].m_Source, cases[i].m_Destination);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            uint8_t pixel[4] = {};
+            dmGraphics::ReadPixels(context, width / 2, height / 2, 1, 1, pixel, sizeof(pixel));
+            // The opaque window surface may mask alpha writes; offscreen targets retain alpha.
+            const uint32_t channels = target ? 4 : 3;
+            for (uint32_t channel = 0; channel < channels; ++channel)
+            {
+                ASSERT_LE(abs((int)pixel[channel] - cases[i].m_Expected[channel]), 1);
+            }
+        }
+        dmGraphics::DisableProgram(context);
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::DisableState(context, dmGraphics::STATE_STENCIL_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_SCISSOR_TEST);
+        CheckTarget(engine, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
+        dmGraphics::RenderTargetCreationParams params = {};
+        params.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_ColorBufferParams[0].m_Width = 8;
+        params.m_ColorBufferParams[0].m_Height = 8;
+        params.m_ColorBufferCreationParams[0].m_Width = 8;
+        params.m_ColorBufferCreationParams[0].m_Height = 8;
+        dmGraphics::HRenderTarget target = dmGraphics::NewRenderTarget(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, params);
+        ASSERT_NE((dmGraphics::HRenderTarget)0, target);
+        CheckTarget(engine, target, 8, 8);
+        dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::DeleteRenderTarget(context, target);
+        engine->m_Running = 0;
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+        }
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_WaitAnyOnly;
+        callback.callback = WebGPUTestErrorCallback;
+        callback.userdata1 = engine;
+        WGPUFutureWaitInfo wait = { wgpuDevicePopErrorScope(context->m_Device, callback), 0 };
+        ASSERT_EQ(WGPUWaitStatus_Success, wgpuInstanceWaitAny(context->m_Instance, 1, &wait, UINT64_MAX));
+        ASSERT_TRUE(wait.completed);
+        engine->m_Failed |= context->m_HasValidationError != 0;
+    }
 };
 #endif
+
+// Run with "opengl packed-depth-stencil-texture" to verify depth sampling with
+// unsampled stencil and packed depth/stencil allocation/resize without misleading warnings.
+struct PackedDepthStencilTextureTest : ClearBackbufferTest
+{
+    void Execute(EngineCtx* engine) override
+    {
+        ClearBackbufferTest::Execute(engine);
+        if (engine->m_WasRun != 1)
+            return;
+
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        for (uint32_t attachments = 2; attachments < 4; ++attachments)
+        {
+            const bool color = (attachments & 1) != 0;
+            const bool stencil = (attachments & 2) != 0;
+            dmGraphics::RenderTargetCreationParams params = {};
+            params.m_DepthTexture                         = 1;
+            params.m_StencilTexture                       = false;
+            params.m_DepthBufferParams.m_Format           = dmGraphics::TEXTURE_FORMAT_DEPTH;
+            params.m_DepthBufferParams.m_Width            = 64;
+            params.m_DepthBufferParams.m_Height           = 32;
+            params.m_DepthBufferCreationParams.m_Width    = 64;
+            params.m_DepthBufferCreationParams.m_Height   = 32;
+            params.m_StencilBufferParams.m_Format         = dmGraphics::TEXTURE_FORMAT_STENCIL;
+            params.m_StencilBufferParams.m_Width          = 64;
+            params.m_StencilBufferParams.m_Height         = 32;
+            params.m_StencilBufferCreationParams.m_Width  = 64;
+            params.m_StencilBufferCreationParams.m_Height = 32;
+            params.m_ColorBufferParams[0].m_Format        = dmGraphics::TEXTURE_FORMAT_RGBA;
+            params.m_ColorBufferParams[0].m_Width         = 64;
+            params.m_ColorBufferParams[0].m_Height        = 32;
+            params.m_ColorBufferCreationParams[0].m_Width  = 64;
+            params.m_ColorBufferCreationParams[0].m_Height = 32;
+
+            uint32_t flags = dmGraphics::BUFFER_TYPE_DEPTH_BIT;
+            if (color)
+            {
+                flags |= dmGraphics::BUFFER_TYPE_COLOR0_BIT;
+            }
+            if (stencil)
+            {
+                flags |= dmGraphics::BUFFER_TYPE_STENCIL_BIT;
+            }
+
+            dmGraphics::HRenderTarget target = dmGraphics::NewRenderTarget(context, flags, params);
+            ASSERT_NE((dmGraphics::HRenderTarget) 0, target);
+            for (uint32_t size = 64; size <= 128; size *= 2)
+            {
+                const uint32_t height = size - 32;
+                if (size != 64)
+                {
+                    dmGraphics::SetRenderTargetSize(context, target, size, height);
+                }
+
+                dmGraphics::SetRenderTarget(context, target, dmGraphics::RenderTargetBindingParams());
+                dmGraphics::Clear(context, flags, 0, 0, 0, 255, 0.5f, 0);
+                dmGraphics::HTexture depth = dmGraphics::GetRenderTargetTexture(context, target, dmGraphics::BUFFER_TYPE_DEPTH_BIT);
+                if (!dmGraphics::IsAssetHandleValid(context, depth) ||
+                    dmGraphics::GetTextureWidth(context, depth) != size ||
+                    dmGraphics::GetTextureHeight(context, depth) != height)
+                {
+                    dmLogError("Depth texture allocation/resize failed (attachments=%u, size=%ux%u)", attachments, size, height);
+                    engine->m_Failed = true;
+                }
+                dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
+            }
+            dmGraphics::DeleteRenderTarget(context, target);
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        // Finish after the work has been submitted and presented.
+        if (ShouldAutoExit())
+            engine->m_Running = 0;
+    }
+};
 
 // Run with "opengles depth-texture" to exercise a real depth attachment, not
 // the null adapter used by test_graphics. Graphics-call verification is enabled.
@@ -388,6 +1072,95 @@ struct DepthTextureTest : ClearBackbufferTest
             }
             dmGraphics::DeleteRenderTarget(context, target);
         }
+    }
+};
+
+// Run with "vulkan depth-only-render-target". Guards against the Vulkan crash
+// when creating depth-only or depth/stencil render targets without color attachments.
+// Verifies creation, clear, framebuffer extent and resize for non-square targets,
+// both with and without a color attachment.
+struct DepthOnlyRenderTargetTest : ClearBackbufferTest
+{
+    void Execute(EngineCtx* engine) override
+    {
+        ClearBackbufferTest::Execute(engine);
+        if (engine->m_WasRun != 1)
+            return;
+
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        for (uint32_t attachments = 0; attachments < 4; ++attachments)
+        {
+            const bool color = (attachments & 1) != 0;
+            const bool stencil = (attachments & 2) != 0;
+            dmGraphics::RenderTargetCreationParams params = {};
+            params.m_DepthTexture                         = 1;
+            params.m_StencilTexture                       = stencil;
+            params.m_DepthBufferParams.m_Format           = dmGraphics::TEXTURE_FORMAT_DEPTH;
+            params.m_DepthBufferParams.m_Width            = 64;
+            params.m_DepthBufferParams.m_Height           = 32;
+            params.m_DepthBufferCreationParams.m_Width    = 64;
+            params.m_DepthBufferCreationParams.m_Height   = 32;
+            params.m_StencilBufferParams.m_Format         = dmGraphics::TEXTURE_FORMAT_STENCIL;
+            params.m_StencilBufferParams.m_Width          = 64;
+            params.m_StencilBufferParams.m_Height         = 32;
+            params.m_StencilBufferCreationParams.m_Width  = 64;
+            params.m_StencilBufferCreationParams.m_Height = 32;
+            params.m_ColorBufferParams[0].m_Format        = dmGraphics::TEXTURE_FORMAT_RGBA;
+            params.m_ColorBufferParams[0].m_Width         = 64;
+            params.m_ColorBufferParams[0].m_Height        = 32;
+            params.m_ColorBufferCreationParams[0].m_Width  = 64;
+            params.m_ColorBufferCreationParams[0].m_Height = 32;
+
+            uint32_t flags = dmGraphics::BUFFER_TYPE_DEPTH_BIT;
+            if (color)
+            {
+                flags |= dmGraphics::BUFFER_TYPE_COLOR0_BIT;
+            }
+            if (stencil)
+            {
+                flags |= dmGraphics::BUFFER_TYPE_STENCIL_BIT;
+            }
+
+            dmGraphics::HRenderTarget target = dmGraphics::NewRenderTarget(context, flags, params);
+            ASSERT_NE((dmGraphics::HRenderTarget) 0, target);
+            for (uint32_t size = 64; size <= 128; size *= 2)
+            {
+                const uint32_t height = size - 32;
+                if (size != 64)
+                {
+                    dmGraphics::SetRenderTargetSize(context, target, size, height);
+                }
+
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+                if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN)
+                {
+                    dmGraphics::VulkanContext* vk_context = (dmGraphics::VulkanContext*) context;
+                    dmGraphics::VulkanRenderTarget* vk_target = dmGraphics::GetAssetFromContainer<dmGraphics::VulkanRenderTarget>(vk_context->m_BaseContext.m_AssetHandleContainer, target);
+                    ASSERT_EQ(size, vk_target->m_Extent.width);
+                    ASSERT_EQ(height, vk_target->m_Extent.height);
+                }
+#endif
+                dmGraphics::SetRenderTarget(context, target, dmGraphics::RenderTargetBindingParams());
+                dmGraphics::Clear(context, flags, 0, 0, 0, 255, 0.5f, 0);
+                dmGraphics::HTexture depth = dmGraphics::GetRenderTargetTexture(context, target, dmGraphics::BUFFER_TYPE_DEPTH_BIT);
+                if (!dmGraphics::IsAssetHandleValid(context, depth) ||
+                    dmGraphics::GetTextureWidth(context, depth) != size ||
+                    dmGraphics::GetTextureHeight(context, depth) != height)
+                {
+                    dmLogError("Depth texture allocation/resize failed (attachments=%u, size=%ux%u)", attachments, size, height);
+                    engine->m_Failed = true;
+                }
+                dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
+            }
+            dmGraphics::DeleteRenderTarget(context, target);
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        // Finish after the work has been submitted and presented.
+        if (ShouldAutoExit())
+            engine->m_Running = 0;
     }
 };
 
@@ -671,8 +1444,8 @@ struct DrawTriangleTest : ITest
         dmGraphics::ShaderDesc shader_desc = {};
 
     #if defined(DM_TEST_APP_GRAPHICS_HAS_VENDOR_ASSETS)
-        AddShader(&shader_desc, dmGraphics::ShaderDesc::LANGUAGE_HLSL_50, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, (uint8_t*) graphics_assets::vendor_vertex_program, sizeof(graphics_assets::vendor_vertex_program));
-        AddShader(&shader_desc, dmGraphics::ShaderDesc::LANGUAGE_HLSL_50, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, (uint8_t*) graphics_assets::vendor_fragment_program, sizeof(graphics_assets::vendor_fragment_program));
+        AddShader(&shader_desc, dmGraphics::ShaderDesc::LANGUAGE_HLSL_60, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, (uint8_t*) graphics_assets::vendor_vertex_program, sizeof(graphics_assets::vendor_vertex_program));
+        AddShader(&shader_desc, dmGraphics::ShaderDesc::LANGUAGE_HLSL_60, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, (uint8_t*) graphics_assets::vendor_fragment_program, sizeof(graphics_assets::vendor_fragment_program));
     #else
         assert(0); // TODO
     #endif
@@ -718,6 +1491,188 @@ struct DrawTriangleTest : ITest
         // TODO: Bind resources here
 
         dmGraphics::Draw(engine->m_GraphicsContext, dmGraphics::PRIMITIVE_TRIANGLES, 0, 6, 1);
+    }
+};
+
+// Verify equal-sized vertex/index replacements preserve earlier recorded draws,
+// guarding against shared Metal buffer overwrites when text buffers are reused (#13474).
+// Pre-frame updates exercise retirement while earlier frames may still be in flight.
+struct BufferReplacementTest : ITest
+{
+    dmGraphics::HProgram           m_Program;
+    dmGraphics::HVertexDeclaration m_VertexDeclaration;
+    dmGraphics::HVertexBuffer      m_VertexBuffer;
+    dmGraphics::HVertexBuffer      m_IndexedVertexBuffer;
+    dmGraphics::HIndexBuffer       m_IndexBuffer;
+    uint32_t                       m_FrameIndex;
+
+    BufferReplacementTest()
+    : m_Program(0), m_VertexDeclaration(0), m_VertexBuffer(0), m_IndexedVertexBuffer(0), m_IndexBuffer(0), m_FrameIndex(0)
+    {
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
+
+        if (family != dmGraphics::ADAPTER_FAMILY_METAL && family != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Buffer replacement test requires the Metal or OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        dmGraphics::ShaderDesc desc = {};
+        if (family == dmGraphics::ADAPTER_FAMILY_METAL)
+        {
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_MSL_22,
+                (uint8_t*) graphics_assets::msl_vertex_program_buffer_replacement, sizeof(graphics_assets::msl_vertex_program_buffer_replacement));
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_MSL_22,
+                (uint8_t*) graphics_assets::msl_fragment_program_buffer_replacement, sizeof(graphics_assets::msl_fragment_program_buffer_replacement));
+        }
+        else
+        {
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                (uint8_t*) graphics_assets::glsl_vertex_program_buffer_replacement, sizeof(graphics_assets::glsl_vertex_program_buffer_replacement));
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                (uint8_t*) graphics_assets::glsl_fragment_program_buffer_replacement, sizeof(graphics_assets::glsl_fragment_program_buffer_replacement));
+        }
+        AddShaderResource(&desc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        char error_buffer[1024] = {};
+        m_Program = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        DeleteShaderDesc(&desc);
+        if (!m_Program)
+        {
+            dmLogError("Buffer replacement test program creation failed: %s", error_buffer);
+            engine->m_Failed = true;
+            return;
+        }
+
+        // The first triangle covers the viewport; the second lies outside it.
+        const float vertices[] = { -1, -1, 3, -1, -1, 3, 7, -1, 11, -1, 7, 3 };
+        const uint16_t indices[] = { 0, 1, 2 };
+        m_VertexBuffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices) / 2, vertices, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+        m_IndexedVertexBuffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        m_IndexBuffer = dmGraphics::NewIndexBuffer(context, sizeof(indices), indices, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+        dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+        dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
+        m_VertexDeclaration = dmGraphics::NewVertexDeclaration(context, streams);
+        dmGraphics::DeleteVertexStreamDeclaration(streams);
+    }
+
+    void BeforeFrame(EngineCtx* engine) override
+    {
+        // Match mesh updates in dmGameObject::Update, before BeginFrame waits.
+        // Multiple replacements also exercise growth of the retirement queue.
+        const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+        const uint16_t indices[] = { 0, 1, 2 };
+        for (uint32_t i = 0; i < 16; ++i)
+        {
+            dmGraphics::SetVertexBufferData(m_VertexBuffer, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+            dmGraphics::SetIndexBufferData(m_IndexBuffer, sizeof(indices), indices, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+        }
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        const float vertices[][6] = { { -1, -1, 3, -1, -1, 3 }, { 7, -1, 11, -1, 7, 3 } };
+        const uint16_t indices[][3] = { { 0, 1, 2 }, { 3, 4, 5 } };
+        const uint32_t cell_width = dmGraphics::GetWindowWidth(context) / 4;
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1.0f, 0);
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::EnableProgram(context, m_Program);
+
+        for (uint32_t cell = 0; cell < 4; ++cell)
+        {
+            const uint32_t data_index = (cell + m_FrameIndex) % 2;
+            dmGraphics::HVertexBuffer vertex_buffer = cell < 2 ? m_VertexBuffer : m_IndexedVertexBuffer;
+            if (cell < 2)
+            {
+                dmGraphics::SetVertexBufferData(m_VertexBuffer, sizeof(vertices[0]), vertices[data_index], dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+            }
+            else
+            {
+                dmGraphics::SetIndexBufferData(m_IndexBuffer, sizeof(indices[0]), indices[data_index], dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+            }
+
+            dmGraphics::SetViewport(context, cell * cell_width, 0, cell_width, dmGraphics::GetWindowHeight(context));
+            dmGraphics::EnableVertexBuffer(context, vertex_buffer, 0);
+            dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, m_Program);
+            if (cell < 2)
+            {
+                dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            }
+            else
+            {
+                dmGraphics::DrawElements(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, dmGraphics::TYPE_UNSIGNED_SHORT, m_IndexBuffer, 1);
+            }
+        }
+        dmGraphics::DisableVertexDeclaration(context, m_VertexDeclaration);
+        dmGraphics::DisableVertexBuffer(context, m_IndexedVertexBuffer);
+        dmGraphics::DisableProgram(context);
+        // Keep the first four submissions free of synchronous readback.
+        if (m_FrameIndex >= 4)
+        {
+            CheckPixels(engine);
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        ++m_FrameIndex;
+        if (engine->m_Failed || m_FrameIndex == 7)
+        {
+            if (!engine->m_Failed)
+            {
+                dmLogInfo("Buffer replacements: vertex and index draws preserved across %u frames", m_FrameIndex);
+            }
+            engine->m_Running = 0;
+        }
+    }
+
+    void CheckPixels(EngineCtx* engine)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        const uint32_t cell_width = dmGraphics::GetWindowWidth(context) / 4;
+        for (uint32_t cell = 0; cell < 4; ++cell)
+        {
+            uint8_t pixel[4] = {};
+            dmGraphics::ReadPixels(context, cell * cell_width + cell_width / 2, dmGraphics::GetWindowHeight(context) / 2, 1, 1, pixel, sizeof(pixel));
+            const uint8_t expected = (cell + m_FrameIndex) % 2 ? 0 : 255;
+            if (pixel[0] != expected || pixel[1] != expected || pixel[2] != expected || pixel[3] != 255)
+            {
+                dmLogError("Buffer replacement frame %u, %s cell %u: expected %u,%u,%u,255, got %u,%u,%u,%u",
+                    m_FrameIndex, cell < 2 ? "vertex" : "index", cell, expected, expected, expected, pixel[0], pixel[1], pixel[2], pixel[3]);
+                engine->m_Failed = true;
+            }
+        }
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_VertexDeclaration)
+        {
+            dmGraphics::DeleteVertexDeclaration(m_VertexDeclaration);
+        }
+        if (m_VertexBuffer)
+        {
+            dmGraphics::DeleteVertexBuffer(m_VertexBuffer);
+        }
+        if (m_IndexedVertexBuffer)
+        {
+            dmGraphics::DeleteVertexBuffer(m_IndexedVertexBuffer);
+        }
+        if (m_IndexBuffer)
+        {
+            dmGraphics::DeleteIndexBuffer(m_IndexBuffer);
+        }
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+        }
     }
 };
 
@@ -1504,90 +2459,398 @@ struct UniformBufferTest : ITest
     }
 };
 
-// Note: the vulkan dmsdk doens't contain these functions anymore, but since SSBOs is something we want eventually,
-//       we can leave this test code here for later.
-#if 0
+// "ssbo" covers API/compute, "ssbo-updates" checks uploads between draws, and
+// "ssbo-hazards" checks GPU dependencies and attachment preservation.
 struct StorageBufferTest : ITest
 {
-    dmGraphics::HProgram           m_Program;
-    dmGraphics::HStorageBuffer     m_StorageBuffer;
-    dmGraphics::HVertexDeclaration m_VertexDeclaration;
-    dmGraphics::HVertexBuffer      m_VertexBuffer;
+    enum { BUFFER_COUNT = 6, STORAGE_SET = 1, STORAGE_BINDING = 0 };
+    struct Data { float m_Member1[4]; };
 
-    void Initialize(EngineCtx* engine) override
+    dmGraphics::HProgram           m_Program = 0;
+    dmGraphics::HProgram           m_ComputeProgram = 0;
+    dmGraphics::HProgram           m_WriteProgram = 0;
+    dmGraphics::HProgram           m_VertexReadProgram = 0;
+    dmGraphics::HStorageBuffer     m_Buffers[BUFFER_COUNT] = {};
+    dmGraphics::HVertexDeclaration m_VertexDeclaration = 0;
+    dmGraphics::HVertexBuffer      m_VertexBuffer = 0;
+    uint8_t                       m_Expected[BUFFER_COUNT][3] = {};
+    uint32_t                      m_CellCount = 0;
+    uint32_t                      m_CompletedFrames = 0;
+    bool                          m_TestUpdates = false;
+    bool                          m_TestHazards = false;
+
+    dmGraphics::HProgram NewProgram(EngineCtx* engine, bool compute, bool writes = false, bool vertex_reads = false)
     {
-        const float vertex_data_no_index[] = {
-            -0.5f, -0.5f,
-             0.5f, -0.5f,
-            -0.5f,  0.5f,
-             0.5f, -0.5f,
-             0.5f,  0.5f,
-            -0.5f,  0.5f,
-        };
+        dmGraphics::ShaderDesc desc = {};
+        dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
+        const bool shared_stages = !compute && HasArgument("ssbo-shared-stages");
+        dmGraphics::ShaderDesc::Language language = family == dmGraphics::ADAPTER_FAMILY_METAL
+            ? dmGraphics::ShaderDesc::LANGUAGE_MSL_22 : family == dmGraphics::ADAPTER_FAMILY_VULKAN
+            ? dmGraphics::ShaderDesc::LANGUAGE_SPIRV : dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM430;
 
-        m_VertexBuffer = dmGraphics::NewVertexBuffer(engine->m_GraphicsContext, sizeof(vertex_data_no_index), (void*) vertex_data_no_index, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
-
-        dmGraphics::ShaderDesc vs_desc = {};
-        dmGraphics::ShaderDesc fs_desc = {};
-
-        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL)
+#define ADD_SSBO_SHADER(stage, name) \
+        if (family == dmGraphics::ADAPTER_FAMILY_METAL) \
+            AddShaderWithType(&desc, stage, language, (uint8_t*) graphics_assets::msl_##name##_program_ssbo, sizeof(graphics_assets::msl_##name##_program_ssbo)); \
+        else if (family == dmGraphics::ADAPTER_FAMILY_VULKAN) \
+            AddShaderWithType(&desc, stage, language, (uint8_t*) graphics_assets::spirv_##name##_program_ssbo, sizeof(graphics_assets::spirv_##name##_program_ssbo)); \
+        else \
+            AddShaderWithType(&desc, stage, language, (uint8_t*) graphics_assets::glsl_##name##_program_ssbo, sizeof(graphics_assets::glsl_##name##_program_ssbo));
+        if (compute)
         {
-            assert(false && "TODO: storage buffers are only supported on vulkan currently");
-            AddShader(&vs_desc, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM430, (uint8_t*) graphics_assets::glsl_vertex_program, sizeof(graphics_assets::glsl_vertex_program));
-            AddShader(&fs_desc, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM430, (uint8_t*) graphics_assets::glsl_fragment_program_ssbo, sizeof(graphics_assets::glsl_fragment_program_ssbo));
+            ADD_SSBO_SHADER(dmGraphics::ShaderDesc::SHADER_TYPE_COMPUTE, compute);
         }
         else
         {
-            AddShader(&vs_desc, dmGraphics::ShaderDesc::LANGUAGE_SPIRV, (uint8_t*) graphics_assets::spirv_vertex_program, sizeof(graphics_assets::spirv_vertex_program));
-            AddShader(&fs_desc, dmGraphics::ShaderDesc::LANGUAGE_SPIRV, (uint8_t*) graphics_assets::spirv_fragment_program_ssbo, sizeof(graphics_assets::spirv_fragment_program_ssbo));
+            if (shared_stages)
+            {
+                // A shared logical binding can occupy a different argument id in
+                // each independently compiled Metal stage. This used to overwrite
+                // one mapping and encode both stages using the vertex layout.
+                static const char vertex[] =
+                    "#include <metal_stdlib>\nusing namespace metal;\n"
+                    "struct Data {float4 member1;};\n"
+                    "struct Args {const device Data* data [[id(0)]];};\n"
+                    "struct In {float2 pos [[attribute(0)]];};\n"
+                    "struct Out {float4 position [[position]];float4 color [[user(locn0)]];};\n"
+                    "vertex Out main0(In in [[stage_in]],constant Args& args [[buffer(1)]])"
+                    "{Out out;out.position=float4(in.pos,0,1);out.color=args.data[1].member1;return out;}\n";
+                static const char fragment[] =
+                    "#include <metal_stdlib>\nusing namespace metal;\n"
+                    "struct Data {float4 member1;};\n"
+                    "struct Args {const device Data* data [[id(2)]];};\n"
+                    "struct In {float4 color [[user(locn0)]];};\n"
+                    "fragment float4 main0(In in [[stage_in]],constant Args& args [[buffer(1)]])"
+                    "{return float4((in.color.rgb+args.data[1].member1.rgb)*0.5,1);}\n";
+                AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, language, (uint8_t*) vertex, sizeof(vertex));
+                AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, language, (uint8_t*) fragment, sizeof(fragment));
+            }
+            else if (vertex_reads)
+            {
+                ADD_SSBO_SHADER(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, vertex_read);
+                ADD_SSBO_SHADER(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, fragment_varying);
+            }
+            else
+            {
+                ADD_SSBO_SHADER(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, vertex);
+                if (writes)
+                {
+                    ADD_SSBO_SHADER(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, fragment_write);
+                }
+                else
+                {
+                    ADD_SSBO_SHADER(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, fragment);
+                }
+            }
+            AddShaderResource(&desc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        }
+#undef ADD_SSBO_SHADER
+
+        dmGraphics::ShaderDesc::ResourceTypeInfo* block = AddShaderType(&desc, "Test");
+        AddShaderTypeMember(&desc, block, "my_data", 1, 0, 0);
+        dmGraphics::ShaderDesc::ResourceTypeInfo* data = AddShaderType(&desc, "Data");
+        AddShaderTypeMember(&desc, data, "member1", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderResource(&desc, "Test", 0, STORAGE_BINDING, STORAGE_SET, BINDING_TYPE_STORAGE_BUFFER,
+            compute ? dmGraphics::SHADER_STAGE_FLAG_COMPUTE : shared_stages ?
+                dmGraphics::SHADER_STAGE_FLAG_VERTEX | dmGraphics::SHADER_STAGE_FLAG_FRAGMENT :
+                vertex_reads ? dmGraphics::SHADER_STAGE_FLAG_VERTEX : dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+        desc.m_Reflection.m_StorageBuffers.m_Data[0].m_ResourceAccessFlags = compute || writes
+            ? dmGraphics::SHADER_RESOURCE_ACCESS_WRITE : dmGraphics::SHADER_RESOURCE_ACCESS_READ;
+
+        // The handwritten MSL variants use argument buffer 1, resource id 0.
+        dmGraphics::ShaderDesc::MSLResourceMapping mapping = {};
+        mapping.m_NameHash = dmHashString64("Test");
+        mapping.m_Set = STORAGE_SET;
+        mapping.m_Binding = STORAGE_BINDING;
+        dmGraphics::ShaderDesc::Shader& storage_shader = desc.m_Shaders.m_Data[vertex_reads ? 0 : desc.m_Shaders.m_Count - 1];
+        storage_shader.m_MslResourceMapping.m_Data = &mapping;
+        storage_shader.m_MslResourceMapping.m_Count = 1;
+        storage_shader.m_WorkGroupSize.m_X = 1;
+        storage_shader.m_WorkGroupSize.m_Y = 1;
+        storage_shader.m_WorkGroupSize.m_Z = 1;
+        dmGraphics::ShaderDesc::MSLResourceMapping vertex_mapping = mapping;
+        if (shared_stages)
+        {
+            desc.m_Shaders.m_Data[0].m_MslResourceMapping.m_Data = &vertex_mapping;
+            desc.m_Shaders.m_Data[0].m_MslResourceMapping.m_Count = 1;
+            mapping.m_MslIndex = 2;
         }
 
-        AddShaderResource(&vs_desc, "pos", dmGraphics::ShaderDesc::ShaderDataType::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT);
-        AddShaderResource(&fs_desc, "Test", dmGraphics::ShaderDesc::SHADER_TYPE_STORAGE_BUFFER, 0, 1, BINDING_TYPE_STORAGE_BUFFER);
-
-        dmGraphics::HVertexProgram vs_program   = dmGraphics::NewVertexProgram(engine->m_GraphicsContext, &vs_desc, 0, 0);
-        dmGraphics::HFragmentProgram fs_program = dmGraphics::NewFragmentProgram(engine->m_GraphicsContext, &fs_desc, 0, 0);
-
-        DeleteShaderDesc(&vs_desc);
-        DeleteShaderDesc(&fs_desc);
-
-        m_Program = dmGraphics::NewProgram(engine->m_GraphicsContext, vs_program, fs_program);
-
-        dmGraphics::HVertexStreamDeclaration stream_declaration = dmGraphics::NewVertexStreamDeclaration(engine->m_GraphicsContext);
-        dmGraphics::AddVertexStream(stream_declaration, "pos", 2, dmGraphics::TYPE_FLOAT, false);
-        m_VertexDeclaration = dmGraphics::NewVertexDeclaration(engine->m_GraphicsContext, stream_declaration);
-
-        struct StorageBuffer_Data
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram program = dmGraphics::NewProgram(engine->m_GraphicsContext, &desc, error_buffer, sizeof(error_buffer));
+        DeleteShaderDesc(&desc);
+        if (!program)
         {
-            float m_Member1[4];
-        };
+            dmLogError("SSBO %s program creation failed: %s", compute ? "compute" : "graphics", error_buffer);
+            engine->m_Failed = true;
+        }
+        return program;
+    }
 
-        StorageBuffer_Data storage_data[16] = {};
-
-        for (int i = 0; i < DM_ARRAY_SIZE(storage_data); ++i)
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
+        m_TestUpdates = HasArgument("ssbo-updates");
+        m_TestHazards = HasArgument("ssbo-hazards");
+        if (HasArgument("ssbo-shared-stages") && family != dmGraphics::ADAPTER_FAMILY_METAL)
         {
-            storage_data[i].m_Member1[0] = (float) (10 * i + 0);
-            storage_data[i].m_Member1[1] = (float) (10 * i + 1);
-            storage_data[i].m_Member1[2] = (float) (10 * i + 2);
-            storage_data[i].m_Member1[3] = (float) (10 * i + 3);
+            dmLogError("The shared Metal argument layout regression requires the Metal adapter");
+            engine->m_Failed = true;
+            return;
+        }
+        if ((family != dmGraphics::ADAPTER_FAMILY_OPENGL && family != dmGraphics::ADAPTER_FAMILY_VULKAN && family != dmGraphics::ADAPTER_FAMILY_METAL) ||
+            !dmGraphics::IsContextFeatureSupported(context, dmGraphics::CONTEXT_FEATURE_STORAGE_BUFFER) ||
+            (!m_TestUpdates && !dmGraphics::IsContextFeatureSupported(context, dmGraphics::CONTEXT_FEATURE_COMPUTE_SHADER)))
+        {
+            dmLogError("SSBO test requires storage buffers%s on OpenGL 4.3+, Vulkan, or Metal", m_TestUpdates ? "" : " and compute shaders");
+            engine->m_Failed = true;
+            return;
         }
 
-        m_StorageBuffer = dmGraphics::VulkanNewStorageBuffer(engine->m_GraphicsContext, sizeof(storage_data));
-        dmGraphics::VulkanSetStorageBufferData(engine->m_GraphicsContext, m_StorageBuffer, sizeof(storage_data), (void*) storage_data);
+        m_Program = NewProgram(engine, false);
+        if (!m_TestUpdates)
+            m_ComputeProgram = NewProgram(engine, true);
+        if (m_TestHazards)
+        {
+            m_WriteProgram = NewProgram(engine, false, true);
+            m_VertexReadProgram = NewProgram(engine, false, false, true);
+        }
+        if (engine->m_Failed)
+            return;
+
+        const float vertices[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+        m_VertexBuffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+        dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
+        m_VertexDeclaration = dmGraphics::NewVertexDeclaration(context, streams);
+        dmGraphics::DeleteVertexStreamDeclaration(streams);
+
+        Data initial[] = { {{1, 0, 0, 1}}, {{1, 1, 1, 1}} };
+        for (uint32_t i = 0; i < BUFFER_COUNT; ++i)
+        {
+            m_Buffers[i] = dmGraphics::NewStorageBuffer(context, sizeof(initial), initial, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+            if (!m_Buffers[i])
+            {
+                dmLogError("Failed to create SSBO %u", i);
+                engine->m_Failed = true;
+                return;
+            }
+        }
+        m_CellCount = m_TestUpdates ? 4 : BUFFER_COUNT;
+        const uint8_t expected[][3] = { {255,255,255}, {255,0,255}, {0,255,0}, {0,0,0}, {0,0,0}, {0,255,0} };
+        memcpy(m_Expected, expected, sizeof(m_Expected));
+        if (m_TestUpdates)
+        {
+            const uint8_t updates[][3] = { {255,255,255}, {0,0,0}, {255,255,255}, {255,0,255} };
+            memcpy(m_Expected, updates, sizeof(updates));
+            return;
+        }
+        if (m_TestHazards)
+        {
+            m_CellCount = 6;
+            const uint8_t hazards[][3] = { {255,255,255}, {0,255,0}, {255,255,255}, {0,255,0}, {0,0,0}, {0,255,0} };
+            memcpy(m_Expected, hazards, sizeof(hazards));
+            return;
+        }
+
+        const float zero = 0;
+        dmGraphics::SetStorageBufferSubData(context, m_Buffers[1], sizeof(Data) + sizeof(float), sizeof(zero), &zero);
+        Data grown[] = { initial[0], {{0,1,0,1}}, initial[0], initial[0] };
+        dmGraphics::SetStorageBufferData(context, m_Buffers[2], sizeof(grown), grown, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        dmGraphics::SetStorageBufferData(context, m_Buffers[3], sizeof(grown), grown, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        Data black[] = { initial[0], {{0,0,0,1}} };
+        dmGraphics::SetStorageBufferData(context, m_Buffers[3], sizeof(black), black, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        dmGraphics::SetStorageBufferData(context, m_Buffers[4], sizeof(black), black, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        for (uint32_t i = 0; i < BUFFER_COUNT; ++i)
+        {
+            uint32_t expected_size = i == 2 ? sizeof(grown) : sizeof(initial);
+            if (dmGraphics::GetStorageBufferSize(context, m_Buffers[i]) != expected_size)
+            {
+                dmLogError("SSBO %u reports an incorrect size after updating", i);
+                engine->m_Failed = true;
+            }
+        }
+    }
+
+    void DrawCell(EngineCtx* engine, uint32_t cell, uint32_t buffer_index, bool vertex_reads = false)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        const uint32_t width = dmGraphics::GetWindowWidth(context) / m_CellCount;
+        dmGraphics::HProgram program = vertex_reads ? m_VertexReadProgram : m_Program;
+        dmGraphics::EnableProgram(context, program);
+        dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, program);
+        dmGraphics::SetViewport(context, cell * width, 0, width, dmGraphics::GetWindowHeight(context));
+        dmGraphics::EnableStorageBuffer(context, m_Buffers[buffer_index], STORAGE_SET, STORAGE_BINDING);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+    }
+
+    void DispatchWrite(EngineCtx* engine, uint32_t buffer_index)
+    {
+        dmGraphics::EnableProgram(engine->m_GraphicsContext, m_ComputeProgram);
+        dmGraphics::EnableStorageBuffer(engine->m_GraphicsContext, m_Buffers[buffer_index], STORAGE_SET, STORAGE_BINDING);
+        dmGraphics::DispatchCompute(engine->m_GraphicsContext, 1, 1, 1);
+    }
+
+    void ExecuteHazards(EngineCtx* engine)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        Data initial[] = { {{1,0,0,1}}, {{1,1,1,1}} };
+        for (uint32_t i = 0; i < BUFFER_COUNT; ++i)
+            dmGraphics::SetStorageBufferData(context, m_Buffers[i], sizeof(initial), initial, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+
+        DrawCell(engine, 0, 0);
+        DispatchWrite(engine, 0); // The earlier draw must still read white.
+        DrawCell(engine, 1, 0);
+
+        DrawCell(engine, 2, 1); // This read must finish before the fragment writer below.
+        dmGraphics::EnableProgram(context, m_WriteProgram);
+        dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, m_WriteProgram);
+        dmGraphics::EnableStorageBuffer(context, m_Buffers[1], STORAGE_SET, STORAGE_BINDING);
+        // Exactly one fragment writes the buffer, avoiding an intra-draw race.
+        // Its later consumers are at different pixels, requiring a global dependency.
+        dmGraphics::SetViewport(context, 0, 0, 1, 1);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        DrawCell(engine, 3, 1, true);
+        // Write again so the fragment consumer has its own write-to-read dependency.
+        dmGraphics::EnableProgram(context, m_WriteProgram);
+        dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, m_WriteProgram);
+        dmGraphics::SetViewport(context, 0, 0, 1, 1);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        DrawCell(engine, 5, 1);
+
+        DispatchWrite(engine, 4);
+        const float zero = 0;
+        dmGraphics::SetStorageBufferSubData(context, m_Buffers[4], sizeof(Data) + sizeof(float), sizeof(zero), &zero);
+        // R/B must retain the GPU-written zeros; a CPU shadow copy would produce magenta.
+        DrawCell(engine, 4, 4);
+
+        // Every cell has depth 0 (0.5 on GL) and stencil 1. Neither poison draw
+        // may pass: internal synchronization must retain depth and stencil too.
+        Data poison[] = { {{1,0,0,1}}, {{1,0,0,1}} };
+        dmGraphics::SetStorageBufferData(context, m_Buffers[3], sizeof(poison), poison, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        dmGraphics::EnableStorageBuffer(context, m_Buffers[3], STORAGE_SET, STORAGE_BINDING);
+        dmGraphics::SetViewport(context, 0, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
+        dmGraphics::DisableState(context, dmGraphics::STATE_STENCIL_TEST);
+        dmGraphics::SetDepthMask(context, false);
+        dmGraphics::SetDepthFunc(context, dmGraphics::COMPARE_FUNC_LESS);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::EnableState(context, dmGraphics::STATE_STENCIL_TEST);
+        dmGraphics::SetStencilMask(context, 0);
+        dmGraphics::SetStencilFunc(context, dmGraphics::COMPARE_FUNC_NOTEQUAL, 1, 0xff);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        dmGraphics::DisableState(context, dmGraphics::STATE_STENCIL_TEST);
     }
 
     void Execute(EngineCtx* engine) override
     {
-        dmGraphics::EnableProgram(engine->m_GraphicsContext, m_Program);
-        dmGraphics::EnableVertexBuffer(engine->m_GraphicsContext, m_VertexBuffer, 0);
-        dmGraphics::EnableVertexDeclaration(engine->m_GraphicsContext, m_VertexDeclaration, 0, 0, m_Program);
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (!m_TestUpdates && !m_TestHazards)
+        {
+            dmGraphics::EnableProgram(context, m_ComputeProgram);
+            dmGraphics::EnableStorageBuffer(context, m_Buffers[5], STORAGE_SET, STORAGE_BINDING);
+            dmGraphics::DispatchCompute(context, 1, 1, 1);
+            dmGraphics::DisableStorageBuffer(context, m_Buffers[5]);
+        }
+        dmGraphics::SetDepthMask(context, true);
+        dmGraphics::SetStencilMask(context, 0xff);
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT | dmGraphics::BUFFER_TYPE_STENCIL_BIT, 255, 0, 0, 255, 1.0f, 0);
+        if (m_TestHazards)
+        {
+            dmGraphics::EnableState(context, dmGraphics::STATE_DEPTH_TEST);
+            dmGraphics::SetDepthFunc(context, dmGraphics::COMPARE_FUNC_LEQUAL);
+            dmGraphics::EnableState(context, dmGraphics::STATE_STENCIL_TEST);
+            dmGraphics::SetStencilFunc(context, dmGraphics::COMPARE_FUNC_ALWAYS, 1, 0xff);
+            dmGraphics::SetStencilOp(context, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_REPLACE);
+        }
+        else
+            dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_BLEND);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::EnableProgram(context, m_Program);
+        dmGraphics::EnableVertexBuffer(context, m_VertexBuffer, 0);
+        dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, m_Program);
+        const uint32_t cell_width = dmGraphics::GetWindowWidth(context) / m_CellCount;
+        if (m_TestHazards)
+            ExecuteHazards(engine);
+        for (uint32_t cell = 0; !m_TestHazards && cell < m_CellCount; ++cell)
+        {
+            dmGraphics::HStorageBuffer buffer = m_Buffers[m_TestUpdates ? cell / 2 : cell];
+            if (m_TestUpdates && cell == 1)
+            {
+                Data black[] = { {{1,0,0,1}}, {{0,0,0,1}} };
+                dmGraphics::SetStorageBufferData(context, buffer, sizeof(black), black, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+            }
+            else if (m_TestUpdates && cell == 3)
+            {
+                const float zero = 0;
+                dmGraphics::SetStorageBufferSubData(context, buffer, sizeof(Data) + sizeof(float), sizeof(zero), &zero);
+            }
+            dmGraphics::SetViewport(context, cell * cell_width, 0, cell_width, dmGraphics::GetWindowHeight(context));
+            dmGraphics::EnableStorageBuffer(context, buffer, STORAGE_SET, STORAGE_BINDING);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DisableStorageBuffer(context, buffer);
+        }
+        dmGraphics::DisableVertexDeclaration(context, m_VertexDeclaration);
+        dmGraphics::DisableVertexBuffer(context, m_VertexBuffer);
+        dmGraphics::DisableProgram(context);
+        // Read GL/Vulkan before presentation. Metal reads after submission to
+        // also drain the presented frame before closing the window.
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL)
+            CheckPixels(engine);
+    }
 
-        dmGraphics::HUniformLocation loc = GetUniformLocation(m_Program, "Test");
-        dmGraphics::VulkanSetStorageBuffer(engine->m_GraphicsContext, m_StorageBuffer, 0, 0, loc);
+    void AfterFlip(EngineCtx* engine) override
+    {
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_METAL)
+            CheckPixels(engine);
+    }
 
-        dmGraphics::Draw(engine->m_GraphicsContext, dmGraphics::PRIMITIVE_TRIANGLES, 0, 6, 1);
+    void CheckPixels(EngineCtx* engine)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        const uint32_t cell_width = dmGraphics::GetWindowWidth(context) / m_CellCount;
+        for (uint32_t cell = 0; cell < m_CellCount; ++cell)
+        {
+            uint8_t pixel[4] = {};
+            dmGraphics::ReadPixels(context, cell * cell_width + cell_width / 2, dmGraphics::GetWindowHeight(context) / 2, 1, 1, pixel, sizeof(pixel));
+            // These colors have R == B, so RGBA and BGRA readback agree.
+            if (memcmp(pixel, m_Expected[cell], 3) != 0 || pixel[3] != 255)
+            {
+                dmLogError("SSBO %s cell %u: expected %u,%u,%u,255, got %u,%u,%u,%u",
+                    m_TestHazards ? "GPU hazards" : m_TestUpdates ? "update ordering" : "API/compute", cell,
+                    m_Expected[cell][0], m_Expected[cell][1], m_Expected[cell][2], pixel[0], pixel[1], pixel[2], pixel[3]);
+                engine->m_Failed = true;
+            }
+        }
+        ++m_CompletedFrames;
+        if (engine->m_Failed || m_TestUpdates || m_CompletedFrames == 3)
+        {
+            if (!engine->m_Failed)
+                dmLogInfo("SSBO %s: all %u rendered colors passed across %u frame(s)",
+                    m_TestHazards ? "GPU hazards" : m_TestUpdates ? "update ordering" : "API/compute", m_CellCount, m_CompletedFrames);
+            engine->m_Running = 0;
+        }
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        for (uint32_t i = 0; i < BUFFER_COUNT; ++i)
+            if (m_Buffers[i]) dmGraphics::DeleteStorageBuffer(context, m_Buffers[i]);
+        if (m_VertexDeclaration) dmGraphics::DeleteVertexDeclaration(m_VertexDeclaration);
+        if (m_VertexBuffer) dmGraphics::DeleteVertexBuffer(m_VertexBuffer);
+        if (m_Program) dmGraphics::DeleteProgram(context, m_Program);
+        if (m_ComputeProgram) dmGraphics::DeleteProgram(context, m_ComputeProgram);
+        if (m_WriteProgram) dmGraphics::DeleteProgram(context, m_WriteProgram);
+        if (m_VertexReadProgram) dmGraphics::DeleteProgram(context, m_VertexReadProgram);
     }
 };
+
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+#include "test_vulkan_storage_buffer_upload.h"
+#include "test_texture_upload_pool.h"
+#include "test_vulkan_texture_resource_size.h"
 #endif
 
 static int OnWindowClose(void* user_data)
@@ -1614,6 +2877,8 @@ static void* EngineCreate(int argc, char** argv)
     if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL)
     {
         window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+        if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards"))
+            window_params.m_GraphicsApiVersionHint = 43;
     }
     else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGLES)
     {
@@ -1632,6 +2897,7 @@ static void* EngineCreate(int argc, char** argv)
     if (WINDOW_RESULT_OK != wr)
     {
         dmLogError("Failed to open window: %d", wr);
+        engine->m_Failed = true;
         return 0;
     }
 
@@ -1673,7 +2939,38 @@ static void* EngineCreate(int argc, char** argv)
         engine->m_Failed = true;
     }
 
-    if (HasArgument("depth-texture"))
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+    if (HasArgument("ssbo-subdata"))
+    {
+        dmLogInfo("test_app_graphics: running VulkanStorageBufferSubDataTest");
+        engine->m_Test = new VulkanStorageBufferSubDataTest();
+    }
+    else if (HasArgument("texture-upload-pool"))
+    {
+        engine->m_Test = new VulkanTextureUploadPoolTest();
+    }
+    else if (HasArgument("texture-resource-size"))
+    {
+        engine->m_Test = new VulkanTextureResourceSizeTest();
+    }
+    else
+#endif
+    if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards") || HasArgument("ssbo-shared-stages"))
+    {
+        dmLogInfo("test_app_graphics: running StorageBufferTest%s", HasArgument("ssbo-hazards") ? " (GPU hazards)" : HasArgument("ssbo-updates") ? " (update ordering)" : "");
+        engine->m_Test = new StorageBufferTest();
+    }
+    else if (HasArgument("buffer-replacement"))
+    {
+        dmLogInfo("test_app_graphics: running BufferReplacementTest");
+        engine->m_Test = new BufferReplacementTest();
+    }
+    else if (HasArgument("depth-only-render-target"))
+    {
+        dmLogInfo("test_app_graphics: running DepthOnlyRenderTargetTest");
+        engine->m_Test = new DepthOnlyRenderTargetTest();
+    }
+    else if (HasArgument("depth-texture"))
     {
         dmLogInfo("test_app_graphics: running DepthTextureTest");
         engine->m_Test = new DepthTextureTest();
@@ -1682,6 +2979,11 @@ static void* EngineCreate(int argc, char** argv)
     {
         dmLogInfo("test_app_graphics: running CubemapFaceOrderTest");
         engine->m_Test = new CubemapFaceOrderTest();
+    }
+    else if (HasArgument("packed-depth-stencil-texture"))
+    {
+        dmLogInfo("test_app_graphics: running PackedDepthStencilTextureTest");
+        engine->m_Test = new PackedDepthStencilTextureTest();
     }
     else if (HasArgument("issue-12878"))
     {
@@ -1713,16 +3015,38 @@ static void* EngineCreate(int argc, char** argv)
         }
     }
 #if defined(DM_GRAPHICS_DAWN)
+    else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_WEBGPU && HasArgument("webgpu-viewport"))
+    {
+        dmLogInfo("test_app_graphics: running WebGPUViewportTest");
+        engine->m_Test = new WebGPUViewportTest();
+    }
     else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_WEBGPU)
     {
-        dmLogInfo("test_app_graphics: running WebGPURenderingTest");
-        engine->m_Test = new WebGPURenderingTest();
+        if (HasArgument("bind-group-cache-lifetime"))
+        {
+            dmLogInfo("test_app_graphics: running WebGPUBindGroupLifetimeTest");
+            engine->m_Test = new WebGPUBindGroupLifetimeTest();
+        }
+        else if (HasArgument("uniform-frame-reuse"))
+        {
+            dmLogInfo("test_app_graphics: running WebGPUUniformFrameReuseTest");
+            engine->m_Test = new WebGPUUniformFrameReuseTest();
+        }
+        else if (HasArgument("webgpu-blending"))
+        {
+            dmLogInfo("test_app_graphics: running WebGPUBlendTest");
+            engine->m_Test = new WebGPUBlendTest();
+        }
+        else
+        {
+            dmLogInfo("test_app_graphics: running WebGPURenderingTest");
+            engine->m_Test = new WebGPURenderingTest();
+        }
     }
 #endif
     else
     {
         //engine->m_Test = new ComputeTest();
-        //engine->m_Test = new StorageBufferTest();
         //engine->m_Test = new ReadPixelsTest();
         //engine->m_Test = new AsyncTextureUploadTest();
         //engine->m_Test = new ClearBackbufferTest();
@@ -1783,6 +3107,7 @@ static UpdateResult EngineUpdate(void* _engine)
 
     JobSystemUpdate(engine->m_JobContext, 0);
 
+    engine->m_Test->BeforeFrame(engine);
     dmGraphics::BeginFrame(engine->m_GraphicsContext);
 
     engine->m_Test->Execute(engine);
@@ -1800,6 +3125,7 @@ static UpdateResult EngineUpdate(void* _engine)
     }
 
     dmGraphics::Flip(engine->m_GraphicsContext);
+    engine->m_Test->AfterFlip(engine);
 
     if (ShouldAutoExit() && !HasArgument("issue-12898-12902") && engine->m_WasRun >= TEST_APP_GRAPHICS_MAX_FRAME_COUNT)
     {
@@ -1850,7 +3176,7 @@ static const char* GetAdapterName(dmGraphics::AdapterFamily family)
     return "unknown";
 }
 
-static void InstallAdapter(int argc, char **argv)
+static bool InstallAdapter(int argc, char **argv)
 {
     dmGraphics::AdapterFamily family = GetDefaultAdapterFamily();
 
@@ -1878,10 +3204,18 @@ static void InstallAdapter(int argc, char **argv)
         }
     }
 
-    if (!dmGraphics::InstallAdapter(family))
+    if (dmGraphics::InstallAdapter(family) != dmGraphics::RESULT_OK)
     {
-        dmLogFatal("Unable to install %s graphics adapter.", GetAdapterName(family));
+        dmLogError("Unable to install %s graphics adapter.", GetAdapterName(family));
+        return false;
     }
+    if (dmGraphics::GetInstalledAdapterFamily() != family)
+    {
+        dmLogError("Requested %s graphics adapter, but installed %s; refusing to test a fallback adapter.",
+            GetAdapterName(family), GetAdapterName(dmGraphics::GetInstalledAdapterFamily()));
+        return false;
+    }
+    return true;
 }
 
 TEST(App, Run)
@@ -1920,6 +3254,9 @@ TEST(App, Run)
 }
 
 extern "C" void dmExportedSymbols();
+#if defined(DM_TEST_GRAPHICS_CAPTURE)
+int RunGraphicsCapture(int argc, char** argv);
+#endif
 
 int main(int argc, char **argv)
 {
@@ -1931,8 +3268,24 @@ int main(int argc, char **argv)
     dmExportedSymbols();
     dmLog::LogParams params;
     dmLog::LogInitialize(&params);
+    // Stop the log thread before process teardown destroys its locks.
+    atexit(dmLog::LogFinalize);
 
-    InstallAdapter(argc, argv);
+#if defined(DM_TEST_GRAPHICS_CAPTURE)
+    int capture_result = RunGraphicsCapture(argc, argv);
+    if (capture_result >= 0)
+    {
+        return capture_result;
+    }
+#endif
+    if (!InstallAdapter(argc, argv))
+        return 1;
     jc_test_init(&argc, argv);
-    return jc_test_run_all();
+    int result = jc_test_run_all();
+    if (HasArgument("buffer-replacement"))
+    {
+        printf("GRAPHICS_BUFFER_REPLACEMENT_RESULT=%d\n", result);
+        fflush(stdout);
+    }
+    return result;
 }

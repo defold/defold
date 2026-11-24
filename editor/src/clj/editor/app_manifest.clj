@@ -20,7 +20,8 @@
             [editor.localization :as localization]
             [editor.properties :as properties]
             [editor.resource-io :as resource-io]
-            [editor.yaml :as yaml])
+            [editor.yaml :as yaml]
+            [util.coll :as coll])
   (:import [com.dynamo.bob.util AppManifestMigration]))
 
 (def macos #{:x86_64-osx :arm64-osx})
@@ -35,17 +36,13 @@
 
 (def linux #{:x86_64-linux :arm64-linux})
 
-(def vulkan
-  #{:x86_64-linux :arm64-linux
-    :x86_64-win32
-    :armv7-android :arm64-android :x86_64-android
-    :arm64-ios})
+(def desktop (coll/into-> [macos windows linux] #{} cat))
 
 (def vulkan-osx #{:x86_64-osx :arm64-osx})
 
 (def vulkan-ios #{:arm64-ios})
 
-(def metal-ios #{:arm64-ios :arm64_sim-ios})
+(def metal-ios #{:arm64-ios})
 
 (def all-platforms
   #{;; ios
@@ -119,6 +116,10 @@
 ;; region toggles
 
 (defn contains-toggle
+  "Create a toggle for membership in a platform context list.
+
+  Optional :read-platforms searches those contexts when reading; writes still
+  target :platform."
   ([platform key value]
    (contains-toggle platform key value [value]))
   ([platform key value values]
@@ -212,28 +213,31 @@
            ~value-sym (if (not (~pred ~value-sym))
                         ~fix
                         ~value-sym)]
-      ~(reduce
-         (fn [form [k pred fix]]
-           `(let [~map-sym ~value-sym
-                  ~value-sym (get ~map-sym ~k ::not-found)
-                  ~value-sym (if (or (identical? ~value-sym ::not-found)
-                                     (not (~pred ~value-sym)))
-                               ~fix
-                               ~value-sym)]
-              (assoc ~map-sym ~k ~form)))
-         `(~f-expr ~value-sym)
-         (reverse forms)))))
+       ~(reduce
+          (fn [form [k pred fix]]
+            `(let [~map-sym ~value-sym
+                   ~value-sym (get ~map-sym ~k ::not-found)
+                   ~value-sym (if (or (identical? ~value-sym ::not-found)
+                                      (not (~pred ~value-sym)))
+                                ~fix
+                                ~value-sym)]
+               (assoc ~map-sym ~k ~form)))
+          `(~f-expr ~value-sym)
+          (reverse forms)))))
 
 (defn get-toggle-value [manifest toggle]
   (case (:toggle toggle)
-    :contains (let [{:keys [platform key value]} toggle]
-                (boolean (some (set (or (:values toggle) [value]))
-                               (get-in-guarded manifest
-                                               :platforms map?
-                                               platform map?
-                                               :context map?
-                                               key vector?
-                                               []))))
+    :contains (let [{:keys [platform read-platforms key value values]} toggle
+                    accepted-values (set (or values [value]))]
+                (coll/any? (fn [read-platform]
+                             (coll/any? accepted-values
+                                        (get-in-guarded manifest
+                                                        :platforms map?
+                                                        read-platform map?
+                                                        :context map?
+                                                        key vector?
+                                                        [])))
+                           (or read-platforms [platform])))
     :boolean (let [{:keys [platform key value]} toggle
                    default-value (not value)]
                (= value (get-in-guarded manifest
@@ -270,7 +274,6 @@
                  key boolean? false
                  (constantly (if enabled value (not value)))))))
 
-
 ;; endregion
 
 ;; region settings
@@ -278,7 +281,14 @@
 (defn make-check-box-setting [toggles]
   {:setting :check-box :toggles toggles})
 
-(defn make-choice-setting [& id+toggles-then-none]
+(defn make-choice-setting
+  "Create a choice setting from alternating choice ids and toggles, ending with
+  the id used when no choice is enabled
+
+  Optional keys to assoc onto the result:
+    :read-choices     [id toggles] pairs used instead of :choices when reading
+    :cleanup-toggles  toggles disabled before any value is written"
+  [& id+toggles-then-none]
   (let [none (last id+toggles-then-none)
         choices (into [] (partition-all 2) (butlast id+toggles-then-none))]
     (assert (or (keyword? none) (map? none)))
@@ -298,7 +308,8 @@
          properties/unify-values)
 
     :choice
-    (let [{:keys [choices none]} setting
+    (let [choices (or (:read-choices setting) (:choices setting))
+          none (:none setting)
           first-fit-choice (some (fn [[_id toggles :as choice]]
                                    (when (properties/unify-values (mapv #(get-toggle-value manifest %) toggles))
                                      choice))
@@ -322,12 +333,13 @@
                                                        (mapcat second)
                                                        (map #(get-toggle-value manifest %)))
                                                      choices)))]
-         (if all-toggles-unify-to-nil nil none))))))
+          (if all-toggles-unify-to-nil nil none))))))
 
 (defn set-setting-value [manifest setting value]
   (case (:setting setting)
     :check-box (reduce #(set-toggle-value %1 %2 value) manifest (:toggles setting))
-    :choice (let [{:keys [choices none]} setting
+    :choice (let [manifest (reduce #(set-toggle-value %1 %2 false) manifest (:cleanup-toggles setting))
+                  {:keys [choices none]} setting
                   enabled-toggles (if (= none value)
                                     nil
                                     (some (fn [[id toggles]]
@@ -341,8 +353,8 @@
                                              (mapcat second))
                                            choices))]
               (as-> manifest $
-                    (reduce #(set-toggle-value %1 %2 false) $ disabled-toggles)
-                    (reduce #(set-toggle-value %1 %2 true) $ enabled-toggles)))))
+                (reduce #(set-toggle-value %1 %2 false) $ disabled-toggles)
+                (reduce #(set-toggle-value %1 %2 true) $ enabled-toggles)))))
 
 (defn setting-property-setter [setting]
   (fn [_evaluation-context self old new]
@@ -371,9 +383,13 @@
 
 (def record-setting
   (make-check-box-setting
-    (concat
-      (exclude-libs-toggles all-platforms ["record" "vpx"])
-      (libs-toggles all-platforms ["record_null"]))))
+    (coll/into-> [(exclude-libs-toggles all-platforms ["record" "record_script"])
+                  (exclude-libs-toggles desktop ["record_service"])
+                  (exclude-libs-toggles linux ["openh264"])
+                  (generic-contains-toggles all-platforms :excludeSymbols ["ScriptRecord"])
+                  (generic-contains-toggles desktop :excludeSymbols ["EngineRecord"])]
+      []
+      cat)))
 
 (def profiler-setting
   (let [none-toggles (concat
@@ -468,6 +484,13 @@
       (exclude-libs-toggles all-platforms ["liveupdate"])
       (libs-toggles all-platforms ["liveupdate_null"]))))
 
+(def datastore-setting
+  (make-check-box-setting
+    (coll/into-> [(exclude-libs-toggles all-platforms ["datastore"])
+                  (libs-toggles all-platforms ["datastore_null"])]
+      []
+      cat)))
+
 (def types-setting
   (make-check-box-setting
     (concat
@@ -551,45 +574,136 @@
     :rig   (concat (libs-toggles all-platforms ["gamesys_model_null"])   (exclude-libs-toggles all-platforms ["gamesys_model"]) (generic-contains-toggles all-platforms :excludeSymbols ["ScriptModelExt"]))
     :model))
 
-
-(def generic-vulkan
-  (disj vulkan :armv7-android :arm64-android :x86_64-android :arm64-ios))
-
-(def generic-vulkan-toggles
-  (concat
-    (exclude-libs-toggles [:x86_64-win32] ["platform"])
-    (libs-toggles [:x86_64-win32 :arm64-linux :x86_64-linux] ["platform_vulkan"])
-    (libs-toggles windows ["graphics_vulkan" "vulkan"])
-    (libs-toggles linux ["graphics_vulkan" "X11-xcb"])
-    (generic-contains-toggles linux :dynamicLibs ["vulkan"])
-    (generic-contains-toggles generic-vulkan :symbols ["GraphicsAdapterVulkan"])))
-
 (def graphics-setting
-  (make-choice-setting
-    :vulkan (concat
-              generic-vulkan-toggles
-              (exclude-libs-toggles generic-vulkan ["graphics"])
-              (generic-contains-toggles (disj generic-vulkan :arm64-linux) :excludeSymbols ["GraphicsAdapterOpenGL"])
-              [(contains-toggle :arm64-linux :excludeSymbols "GraphicsAdapterOpenGLES")])
-    :both generic-vulkan-toggles
-    :open-gl))
+  (let [exclude-gl-symbols [(contains-toggle :x86_64-linux :excludeSymbols "GraphicsAdapterOpenGL")
+                            (contains-toggle :arm64-linux :excludeSymbols "GraphicsAdapterOpenGLES")]
+
+        exclude-vulkan-symbols
+        (generic-contains-toggles linux :excludeSymbols ["GraphicsAdapterVulkan"])
+
+        cleanup-platforms (conj linux :linux)]
+    (assoc
+      (make-choice-setting
+        :vulkan (coll/into-> [exclude-gl-symbols
+                              (exclude-libs-toggles [:x86_64-linux] ["graphics"])
+                              (exclude-libs-toggles [:arm64-linux] ["graphics_opengles"])
+                              (generic-contains-toggles [:x86_64-linux] :excludeDynamicLibs ["GL" "GLU"])
+                              (generic-contains-toggles [:arm64-linux] :excludeDynamicLibs ["EGL" "GLESv1_CM" "GLESv2"])] [] cat)
+        :open-gl (coll/into-> [exclude-vulkan-symbols
+                               (exclude-libs-toggles linux ["graphics_vulkan" "platform_vulkan"])
+                               (libs-toggles linux ["platform"])
+                               (generic-contains-toggles linux :excludeDynamicLibs ["vulkan" "X11-xcb"])] [] cat)
+        :both)
+      ;; Registration symbols also identify selections written by older editors.
+      :read-choices (mapv (fn [[choice toggles]]
+                            [choice (mapv #(assoc % :read-platforms [:linux (:platform %)]) toggles)])
+                          [[:vulkan exclude-gl-symbols] [:open-gl exclude-vulkan-symbols]])
+      :cleanup-toggles (coll/into-> [(libs-toggles cleanup-platforms ["platform_vulkan" "graphics_vulkan" "X11-xcb"])
+                                     (generic-contains-toggles cleanup-platforms :symbols ["GraphicsAdapterVulkan"])
+                                     (generic-contains-toggles cleanup-platforms :dynamicLibs ["vulkan"])
+                                     (exclude-libs-toggles cleanup-platforms ["platform"])
+                                     (exclude-libs-toggles [:arm64-linux] ["graphics"])
+                                     [(contains-toggle :arm64-linux :excludeSymbols "GraphicsAdapterOpenGL")]
+                                     (libs-toggles [:linux] ["platform"])
+                                     (exclude-libs-toggles [:linux] ["graphics" "graphics_opengles" "graphics_vulkan" "platform_vulkan"])
+                                     (generic-contains-toggles [:linux] :excludeSymbols ["GraphicsAdapterOpenGL" "GraphicsAdapterOpenGLES" "GraphicsAdapterVulkan"])
+                                     (generic-contains-toggles [:linux] :excludeDynamicLibs ["GL" "GLU" "EGL" "GLESv1_CM" "GLESv2" "vulkan" "X11-xcb"])] [] cat))))
+
+(def windows-graphics-choice-options
+  [[:open-gl "OpenGL"]
+   [:vulkan "Vulkan"]
+   [:dx12 "DX12"]
+   [:open-gl-vulkan "OpenGL & Vulkan"]
+   [:open-gl-dx12 "OpenGL & DX12"]
+   [:vulkan-dx12 "Vulkan & DX12"]
+   [:open-gl-vulkan-dx12 "OpenGL & Vulkan & DX12"]])
+
+(def graphics-setting-windows
+  (let [vulkan
+        (coll/into-> [(exclude-libs-toggles windows ["platform"])
+                      (libs-toggles
+                        windows
+                        ["platform_vulkan" "graphics_vulkan" "vulkan"])
+                      (generic-contains-toggles
+                        windows :symbols ["GraphicsAdapterVulkan"])]
+          []
+          cat)
+
+        ;; Clear current and legacy SDK names.
+        legacy-dx12-sdk-library-toggles
+        (coll/into-> windows
+          []
+          (mapcat
+            (fn [platform]
+              (mapv
+                (fn [[library legacy-library]]
+                  (let [library-filename (str library ".lib")
+                        legacy-library-filename (str legacy-library ".lib")]
+                    (contains-toggle
+                      platform
+                      :libs
+                      library-filename
+                      [library-filename library
+                       legacy-library-filename legacy-library])))
+                [["d3d12" "D3D12"]
+                 ["dxgi" "DXGI"]
+                 ["d3dcompiler" "d3dcompiler"]]))))
+
+        legacy-dx12
+        (coll/into-> [(libs-toggles windows ["graphics_dx12"])
+                      legacy-dx12-sdk-library-toggles
+                      (generic-contains-toggles
+                        windows :symbols ["GraphicsAdapterDX12"])]
+          []
+          cat)
+
+        open-gl
+        (coll/into-> [(libs-toggles windows ["graphics"])
+                      (generic-contains-toggles
+                        windows :symbols ["GraphicsAdapterOpenGL"])]
+          []
+          cat)
+
+        exclude-dx12
+        (coll/into-> [(exclude-libs-toggles windows ["graphics_dx12"])
+                      (generic-contains-toggles
+                        windows :excludeSymbols ["GraphicsAdapterDX12"])]
+          []
+          cat)]
+    (assoc
+      ;; Match supersets before subsets. DX12 is supplied by engine defaults.
+      (make-choice-setting
+        :open-gl-vulkan (coll/into-> [open-gl vulkan exclude-dx12] [] cat)
+        :open-gl-vulkan-dx12 (into open-gl vulkan)
+        :open-gl (into open-gl exclude-dx12)
+        :vulkan (into vulkan exclude-dx12)
+        :open-gl-dx12 open-gl
+        :vulkan-dx12 vulkan
+        :dx12)
+      :cleanup-toggles
+      (coll/into-> [legacy-dx12
+                    (exclude-libs-toggles windows ["graphics"])
+                    (generic-contains-toggles
+                      windows :excludeSymbols ["GraphicsAdapterOpenGL"])]
+        []
+        cat))))
 
 (def open-gl-android-toggles
   (concat
-    (libs-toggles android ["graphics_opengles" "dmglfw"])
-    (exclude-libs-toggles android ["dmglfw_vulkan"])
+    (libs-toggles android ["graphics_opengles" "platform"])
+    (exclude-libs-toggles android ["platform_vulkan"])
     (generic-contains-toggles android :symbols ["GraphicsAdapterOpenGLES"])
     (generic-contains-toggles android :dynamicLibs ["EGL" "GLESv1_CM" "GLESv2"])))
 
 ;; Vulkan-only Android: graphics_vulkan + Vulkan adapter. libvulkan.so is loaded
 ;; dynamically at runtime, so none of the Android choices should link -lvulkan.
-;; Use dmglfw_vulkan to avoid linking the Android OpenGL ES/EGL system libs.
+;; Use platform_vulkan to avoid linking the Android OpenGL ES/EGL system libs.
 ;; Order: :both (GLES+Vulkan), then :open-gl (GLES-only), then :vulkan (Vulkan-only).
 ;; Final :both is :none — empty / unspecified Android context defaults to GLES+Vulkan.
 (def vulkan-android-toggles
   (concat
-    (libs-toggles android ["graphics_vulkan" "dmglfw_vulkan"])
-    (exclude-libs-toggles android ["graphics_opengles" "dmglfw"])
+    (libs-toggles android ["graphics_vulkan" "platform_vulkan"])
+    (exclude-libs-toggles android ["graphics_opengles" "platform"])
     (generic-contains-toggles android :symbols ["GraphicsAdapterVulkan"])
     (generic-contains-toggles android :excludeSymbols ["GraphicsAdapterOpenGLES"])
     (generic-contains-toggles android :excludeDynamicLibs ["vulkan" "EGL" "GLESv1_CM" "GLESv2"])))
@@ -597,8 +711,8 @@
 (def graphics-setting-android
   (make-choice-setting
     :both (concat
-            (libs-toggles android ["graphics_opengles" "graphics_vulkan" "dmglfw"])
-            (exclude-libs-toggles android ["dmglfw_vulkan"])
+            (libs-toggles android ["graphics_opengles" "graphics_vulkan" "platform"])
+            (exclude-libs-toggles android ["platform_vulkan"])
             (generic-contains-toggles android :symbols ["GraphicsAdapterOpenGLES" "GraphicsAdapterVulkan"])
             (generic-contains-toggles android :excludeDynamicLibs ["vulkan"])
             (generic-contains-toggles android :dynamicLibs ["EGL" "GLESv1_CM" "GLESv2"]))
@@ -617,6 +731,8 @@
    [:open-gl-metal "OpenGL & Metal"]
    [:open-gl-vulkan "OpenGL & Vulkan"]])
 
+;; Legacy macOS entries remain here so changing a choice can remove overrides
+;; written by older editors, including libraries now supplied by engine defaults.
 (def open-gl-osx-toggles
   (concat
     (libs-toggles vulkan-osx ["graphics" "platform"])
@@ -626,6 +742,7 @@
 (def explicit-vulkan-osx-toggles
   (concat
     (libs-toggles vulkan-osx ["graphics_vulkan" "platform_vulkan" "MoltenVK"])
+    (exclude-libs-toggles vulkan-osx ["platform"])
     (generic-contains-toggles vulkan-osx :symbols ["GraphicsAdapterVulkan"])
     (generic-contains-toggles vulkan-osx :frameworks ["Metal" "IOSurface" "QuartzCore"])))
 
@@ -652,13 +769,28 @@
     (generic-contains-toggles vulkan-osx :excludeSymbols ["GraphicsAdapterOpenGL"])))
 
 (def graphics-setting-osx
-  (make-choice-setting
-    :open-gl (concat open-gl-osx-toggles exclude-metal-osx-toggles exclude-vulkan-osx-toggles)
-    :metal (concat metal-osx-toggles exclude-open-gl-osx-toggles exclude-vulkan-osx-toggles)
-    :vulkan (concat explicit-vulkan-osx-toggles exclude-open-gl-osx-toggles exclude-metal-osx-toggles)
-    :open-gl-metal (concat open-gl-osx-toggles metal-osx-toggles exclude-vulkan-osx-toggles)
-    :open-gl-vulkan (concat open-gl-osx-toggles explicit-vulkan-osx-toggles exclude-metal-osx-toggles)
-    :vulkan))
+  (let [open-gl (concat
+                  (libs-toggles vulkan-osx ["graphics"])
+                  (generic-contains-toggles vulkan-osx :symbols ["GraphicsAdapterOpenGL"])
+                  (generic-contains-toggles vulkan-osx :frameworks ["OpenGL"]))
+        vulkan (concat
+                 (libs-toggles vulkan-osx ["graphics_vulkan" "platform_vulkan" "MoltenVK"])
+                 (exclude-libs-toggles vulkan-osx ["platform"])
+                 (generic-contains-toggles vulkan-osx :symbols ["GraphicsAdapterVulkan"]))]
+    (assoc
+      ;; Match the combined choice first, before its subsets. Metal and its
+      ;; frameworks/platform library are provided by the engine defaults.
+      (make-choice-setting
+        :open-gl-vulkan (concat open-gl vulkan exclude-metal-osx-toggles)
+        :vulkan (concat vulkan exclude-metal-osx-toggles)
+        :open-gl (concat open-gl exclude-metal-osx-toggles)
+        :open-gl-metal open-gl
+        :metal)
+      ;; Clear both previous choices and redundant entries written by older
+      ;; editors before writing the minimal overrides for the new selection.
+      :cleanup-toggles (concat open-gl-osx-toggles explicit-vulkan-osx-toggles
+                               metal-osx-toggles exclude-metal-osx-toggles
+                               exclude-open-gl-osx-toggles exclude-vulkan-osx-toggles))))
 
 (def open-gl-ios-toggles [])
 
@@ -715,8 +847,8 @@
   (make-choice-setting
     :web-gpu (concat
                webgpu-toggles
-              (exclude-libs-toggles web ["graphics"])
-              (generic-contains-toggles web :excludeSymbols ["GraphicsAdapterOpenGL"]))
+               (exclude-libs-toggles web ["graphics"])
+               (generic-contains-toggles web :excludeSymbols ["GraphicsAdapterOpenGL"]))
     :both webgpu-toggles
     :web-gl))
 
@@ -769,14 +901,219 @@
                     manifest
                     [:excludeLibs :libs :engineLibs]))
           manifest
-          (conj windows :win32)))
+          (conj windows :win32 :x86-win32)))
+
+(defn- migrate-windows-vulkan-selection [manifest]
+  (reduce
+    (fn [manifest platform]
+      (let [context
+            (get-in-guarded manifest :platforms map? platform map? :context map?)
+
+            enabled
+            (coll/into-> [:libs :engineLibs :symbols]
+              []
+              (map #(get context %))
+              (filter vector?)
+              cat)
+
+            excluded
+            (coll/into-> [:excludeLibs :excludeSymbols]
+              []
+              (map #(get context %))
+              (filter vector?)
+              cat)]
+        (if-not (AppManifestMigration/isLegacyWindowsVulkanSelection enabled excluded)
+          manifest
+          (-> manifest
+              (update-in [:platforms platform :context :excludeLibs]
+                         (fnil conj []) "graphics_dx12")
+              (update-in [:platforms platform :context :excludeSymbols]
+                         (fnil conj []) "GraphicsAdapterDX12")))))
+    manifest
+    (conj windows :win32 :x86-win32)))
+
+(defn- migrate-mobile-library-names [manifest]
+  (reduce (fn [manifest platform]
+            (reduce (fn [manifest key]
+                      (if-let [libs (get-in-guarded manifest :platforms map? platform map? :context map? key vector?)]
+                        (assoc-in manifest [:platforms platform :context key]
+                                  (mapv #(get AppManifestMigration/NATIVE_PLATFORM_LIBRARY_NAMES % %) libs))
+                        manifest))
+                    manifest
+                    [:excludeLibs :libs :engineLibs]))
+          manifest
+          (into #{:android :ios :web} cat [android ios web])))
+
+(defn- migrate-macos-vulkan-platform [manifest]
+  ;; platform_vulkan replaces the new default platform library. Keep old
+  ;; explicit Vulkan manifests recognizable and link only the selected variant.
+  (reduce (fn [manifest platform]
+            (let [context (get-in-guarded manifest :platforms map? platform map? :context map?)
+                  excluded (:excludeLibs context)
+                  libraries (mapcat #(let [v (get context %)] (when (vector? v) v)) [:libs :engineLibs])]
+              (if (and (or (nil? excluded) (vector? excluded))
+                       (some #{"platform_vulkan"} libraries)
+                       (not-any? #{"platform" "platform_vulkan"} excluded))
+                (assoc-in manifest [:platforms platform :context :excludeLibs]
+                          (conj (or excluded []) "platform"))
+                manifest)))
+          manifest
+          (conj macos :osx)))
+
+(defn- migrate-simulator-graphics [manifest]
+  ;; Simulator graphics are fixed to Metal, independently of device settings.
+  (let [path [:platforms :arm64_sim-ios :context]
+        context (get-in manifest path)
+        obsolete #{"graphics" "graphics_metal" "graphics_vulkan" "platform_vulkan" "MoltenVK"
+                   "GraphicsAdapterOpenGL" "GraphicsAdapterMetal" "GraphicsAdapterVulkan"}]
+    (if-not (map? context)
+      manifest
+      (assoc-in manifest path
+                (reduce (fn [context key]
+                          (if-not (vector? (get context key))
+                            context
+                            (update context key #(into [] (remove obsolete) %))))
+                        context [:libs :engineLibs :excludeLibs :symbols :excludeSymbols])))))
+
+;; Older 2D-only manifests exclude Bullet archives but predate its separate
+;; script library and registration symbol.
+(defn- migrate-bullet3d-context [context]
+  (if-not (and (map? context)
+               (vector? (:excludeLibs context))
+               (or (nil? (:excludeSymbols context))
+                   (vector? (:excludeSymbols context)))
+               (= #{"LinearMath" "BulletDynamics" "BulletCollision"}
+                  (into #{}
+                        (keep (fn [library]
+                                (when (string? library)
+                                  (second (re-matches #"(?:lib)?(LinearMath|BulletDynamics|BulletCollision)(?:\.lib)?" library)))))
+                        (:excludeLibs context))))
+    context
+    (cond-> context
+      (not (contains? (set (:excludeLibs context)) "script_bullet3d"))
+      (update :excludeLibs conj "script_bullet3d")
+
+      (not (contains? (set (:excludeSymbols context)) "ScriptBullet3DExt"))
+      (update :excludeSymbols (fnil conj []) "ScriptBullet3DExt"))))
+
+(defn- migrate-bullet3d-exclusions [manifest]
+  (if-not (map? manifest)
+    manifest
+    (cond-> manifest
+      (contains? manifest :context)
+      (update :context migrate-bullet3d-context)
+
+      (map? (:platforms manifest))
+      (update :platforms
+              (fn [platforms]
+                (reduce-kv (fn [platforms platform platform-value]
+                             (if-not (and (map? platform-value)
+                                          (contains? platform-value :context))
+                               platforms
+                               (update-in platforms [platform :context] migrate-bullet3d-context)))
+                           platforms
+                           platforms))))))
+
+(defn- recording-library-name [library]
+  (let [library-name (get AppManifestMigration/WINDOWS_LIBRARY_NAMES library)]
+    (#{"record" "record_null" "record_script" "record_service"} library-name)))
+
+(defn- migrate-record-context [context platform]
+  ;; The null backend was removed. Explicit selections now exclude recording,
+  ;; as do the legacy VPX toggle and its native-recorder migration.
+  (let [excluded-libraries
+        (mapv #(or (recording-library-name %) %) (:excludeLibs context))
+
+        excluded-library-names (set excluded-libraries)
+        excluded-symbols (:excludeSymbols context)
+        obsolete #{"vpx" "vpx.lib" "libvpx" "libvpx.lib"}
+        common-platform (or (nil? platform) (= :common platform))
+        linux-platform (or common-platform (= :linux platform) (linux platform))
+
+        desktop-platform
+        (or linux-platform (desktop platform) (#{:osx :win32 :x86-win32} platform))
+
+        included-library-names
+        (coll/into-> [(:libs context) (:engineLibs context)]
+          #{}
+          (comp cat (keep recording-library-name)))
+
+        excludes-recording
+        (or (included-library-names "record_null")
+            (and (excluded-library-names "record")
+                 (or (coll/any? obsolete excluded-libraries)
+                     (excluded-library-names "record_null")
+                     (excluded-library-names "record_script")
+                     (and (excluded-library-names "record_service")
+                          (coll/any? #{"EngineRecord"} excluded-symbols)))))]
+    (if-not excludes-recording
+      (cond-> context
+        (excluded-library-names "record_null")
+        (update :excludeLibs #(coll/into-> % [] (remove (comp #{"record_null"} recording-library-name)))))
+      (let [required-libraries
+            (cond-> ["record" "record_script"]
+              desktop-platform
+              (conj "record_service")
+
+              linux-platform
+              (conj "openh264"))
+
+            libraries
+            (coll/into-> excluded-libraries [] (remove (conj obsolete "record_null")))
+
+            required-symbols
+            (cond-> ["ScriptRecord"]
+              desktop-platform
+              (conj "EngineRecord"))]
+        (reduce (fn [context key]
+                  (cond-> context
+                    (get context key)
+                    (update key #(coll/into-> % [] (remove recording-library-name)))))
+                (assoc context
+                  :excludeLibs
+                  (coll/into-> required-libraries libraries (remove (set libraries)))
+
+                  :excludeSymbols
+                  (coll/into-> required-symbols
+                    (or excluded-symbols [])
+                    (remove (set excluded-symbols))))
+                [:libs :engineLibs])))))
+
+(defn- migrate-record-exclusions [manifest]
+  (if-not (map? manifest)
+    manifest
+    (let [context-paths
+          (coll/into-> (get-in-guarded manifest :platforms map?)
+            [[nil [:context]]]
+            (map (fn [[platform _]]
+                   [platform [:platforms platform :context]])))]
+      (reduce (fn [manifest [platform path]]
+                ;; Contexts come from arbitrary YAML. Validate their shape here
+                ;; so the context migration only handles valid library lists.
+                (let [context (get-in manifest path)]
+                  (if-not (and (map? context)
+                               (coll/every? #(or (nil? (get context %))
+                                                 (vector? (get context %)))
+                                            [:excludeLibs :excludeSymbols :libs :engineLibs]))
+                    manifest
+                    (assoc-in manifest path
+                              (migrate-record-context context platform)))))
+              manifest
+              context-paths))))
 
 (defn- load-app-manifest [_load-opts {self :node-id}]
   (g/expand-ec
     (fn [evaluation-context]
       (let [manifest (g/node-value self :manifest evaluation-context)]
         (when-not (g/error? manifest)
-          (let [migrated-manifest (migrate-windows-library-names manifest)]
+          (let [migrated-manifest (-> manifest
+                                      migrate-windows-library-names
+                                      migrate-windows-vulkan-selection
+                                      migrate-mobile-library-names
+                                      migrate-macos-vulkan-platform
+                                      migrate-simulator-graphics
+                                      migrate-bullet3d-exclusions
+                                      migrate-record-exclusions)]
             (when-not (= manifest migrated-manifest)
               ;; Prevent the project loader from caching the original lines as save-data.
               (g/flag-nodes-as-migrated! evaluation-context [self])
@@ -895,6 +1232,12 @@
             (dynamic edit-type (g/constantly {:type g/Bool}))
             (value (setting-property-getter liveupdate-setting))
             (set (setting-property-setter liveupdate-setting)))
+  (property exclude-datastore g/Any
+            (dynamic label (properties/label-dynamic :appmanifest :exclude-datastore))
+            (dynamic tooltip (properties/tooltip-dynamic :appmanifest :exclude-datastore))
+            (dynamic edit-type (g/constantly {:type g/Bool}))
+            (value (setting-property-getter datastore-setting))
+            (set (setting-property-setter datastore-setting)))
   (property exclude-image g/Any
             (dynamic label (properties/label-dynamic :appmanifest :exclude-image))
             (dynamic tooltip (properties/tooltip-dynamic :appmanifest :exclude-image))
@@ -923,11 +1266,18 @@
             (dynamic label (properties/label-dynamic :appmanifest :graphics))
             (dynamic tooltip (properties/tooltip-dynamic :appmanifest :graphics))
             (dynamic edit-type (g/constantly {:type :choicebox
-                                              :options [[:open-gl "OpenGL"]
-                                                        [:vulkan "Vulkan"]
-                                                        [:both "OpenGL & Vulkan"]]}))
+                                              :options [[:both "OpenGL & Vulkan"]
+                                                        [:open-gl "OpenGL"]
+                                                        [:vulkan "Vulkan"]]}))
             (value (setting-property-getter graphics-setting))
             (set (setting-property-setter graphics-setting)))
+  (property graphics-windows g/Any
+            (dynamic label (properties/label-dynamic :appmanifest :graphics-windows))
+            (dynamic tooltip (properties/tooltip-dynamic :appmanifest :graphics-windows))
+            (dynamic edit-type (g/constantly {:type :choicebox
+                                              :options windows-graphics-choice-options}))
+            (value (setting-property-getter graphics-setting-windows))
+            (set (setting-property-setter graphics-setting-windows)))
   (property graphics-osx g/Any
             (dynamic label (properties/label-dynamic :appmanifest :graphics-osx))
             (dynamic tooltip (properties/tooltip-dynamic :appmanifest :graphics-osx))

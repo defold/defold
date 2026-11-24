@@ -7,12 +7,11 @@ function(defold_import_basisu library platform)
 
   set(_path "${DEFOLD_SDK_ROOT}/ext/lib/${platform}/${CMAKE_STATIC_LIBRARY_PREFIX}${library}${CMAKE_STATIC_LIBRARY_SUFFIX}")
   if(NOT EXISTS "${_path}")
-    message(FATAL_ERROR "Missing ${_path}. Run ./scripts/build.py --platform=${platform} build_ext first.")
+    message(FATAL_ERROR "Missing ${_path}. Run ./scripts/build.py --platform=${platform} install_ext first.")
   endif()
 
-  add_library(${library} STATIC IMPORTED GLOBAL)
+  defold_import_external(${library} "${_path}")
   set_target_properties(${library} PROPERTIES
-    IMPORTED_LOCATION "${_path}"
     INTERFACE_INCLUDE_DIRECTORIES "${DEFOLD_SDK_ROOT}/ext/include"
     INTERFACE_COMPILE_FEATURES cxx_std_17)
   if(library STREQUAL "basis_encoder")

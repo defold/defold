@@ -407,7 +407,7 @@ public class ExtenderUtil {
     }
 
     @SuppressWarnings("unchecked")
-    private static boolean migrateWindowsLibraryNames(Object contextValue) {
+    private static boolean migrateLibraryNames(Object contextValue, Map<String, String> names) {
         if (!(contextValue instanceof Map<?, ?>)) {
             return false;
         }
@@ -423,7 +423,7 @@ public class ExtenderUtil {
             List<?> libraries = (List<?>) librariesValue;
             List<Object> migratedLibraries = new ArrayList<>(libraries.size());
             for (Object library : libraries) {
-                String migratedLibrary = AppManifestMigration.WINDOWS_LIBRARY_NAMES.get(library);
+                String migratedLibrary = names.get(library);
                 migratedLibraries.add(migratedLibrary == null ? library : migratedLibrary);
             }
             if (!libraries.equals(migratedLibraries)) {
@@ -434,8 +434,219 @@ public class ExtenderUtil {
         return modified;
     }
 
-    // Complete legacy Bullet3D exclusions and update Windows engine library
-    // names before upload, including projects never opened in the editor.
+    @SuppressWarnings("unchecked")
+    private static boolean migrateMacOSVulkanPlatform(Object contextValue) {
+        if (!(contextValue instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) contextValue;
+        Object excluded = context.get("excludeLibs");
+        if (excluded != null && !(excluded instanceof List<?>)) {
+            return false;
+        }
+        List<?> exclusions = excluded == null ? List.of() : (List<?>) excluded;
+        if (exclusions.contains("platform") || exclusions.contains("platform_vulkan")) {
+            return false;
+        }
+        for (String key : List.of("libs", "engineLibs")) {
+            Object libraries = context.get(key);
+            if (libraries instanceof List<?> && ((List<?>) libraries).contains("platform_vulkan")) {
+                // The Vulkan platform variant replaces the default platform library.
+                List<Object> migrated = new ArrayList<>(exclusions);
+                migrated.add("platform");
+                context.put("excludeLibs", migrated);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migrateLinuxVulkanLibraries(Object contextValue) {
+        if (!(contextValue instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) contextValue;
+        boolean includesVulkan = false;
+        for (String key : List.of("libs", "engineLibs", "symbols")) {
+            if (context.get(key) instanceof List<?> entries) {
+                includesVulkan |= entries.contains("graphics_vulkan") || entries.contains("platform_vulkan")
+                        || entries.contains("GraphicsAdapterVulkan");
+            }
+        }
+        if (!includesVulkan) {
+            return false;
+        }
+
+        // Both libraries are now optional runtime dependencies. Keep the adapter selection
+        // and custom libraries, but remove the links added by legacy Vulkan manifests.
+        boolean modified = false;
+        for (String key : List.of("libs", "engineLibs", "dynamicLibs")) {
+            if (context.get(key) instanceof List<?> libraries) {
+                List<Object> migrated = new ArrayList<>(libraries);
+                if (migrated.removeIf(library -> "vulkan".equals(library) || "X11-xcb".equals(library))) {
+                    context.put(key, migrated);
+                    modified = true;
+                }
+            }
+        }
+        return modified;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migrateSimulatorGraphics(Object contextValue) {
+        if (!(contextValue instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) contextValue;
+        boolean modified = false;
+        for (String key : List.of("libs", "engineLibs", "excludeLibs", "symbols", "excludeSymbols")) {
+            Object value = context.get(key);
+            if (value instanceof List<?>) {
+                List<Object> entries = new ArrayList<>((List<?>) value);
+                if (entries.removeAll(List.of("graphics", "graphics_metal", "graphics_vulkan",
+                        "platform_vulkan", "MoltenVK", "GraphicsAdapterOpenGL",
+                        "GraphicsAdapterMetal", "GraphicsAdapterVulkan"))) {
+                    context.put(key, entries);
+                    modified = true;
+                }
+            }
+        }
+        return modified;
+    }
+
+    private static String recordingLibraryName(Object library) {
+        String name = AppManifestMigration.WINDOWS_LIBRARY_NAMES.get(library);
+        return name != null && List.of("record", "record_null", "record_script", "record_service").contains(name)
+                ? name : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migrateRecordExclusions(Object contextValue, Object platform) {
+        if (!(contextValue instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) contextValue;
+        Object excludedLibrariesValue = context.get("excludeLibs");
+        Object excludedSymbolsValue = context.get("excludeSymbols");
+        if ((excludedLibrariesValue != null && !(excludedLibrariesValue instanceof List<?>))
+                || (excludedSymbolsValue != null && !(excludedSymbolsValue instanceof List<?>))) {
+            return false;
+        }
+        for (String key : List.of("libs", "engineLibs")) {
+            Object value = context.get(key);
+            if (value != null && !(value instanceof List<?>)) {
+                return false;
+            }
+        }
+
+        List<?> excludedLibraries = excludedLibrariesValue == null ? List.of() : (List<?>) excludedLibrariesValue;
+        List<String> obsolete = Arrays.asList("vpx", "vpx.lib", "libvpx", "libvpx.lib");
+        boolean common = platform == null || "common".equals(platform);
+        boolean linux = common || List.of("linux", "x86_64-linux", "arm64-linux").contains(platform);
+        boolean desktop = linux || List.of("osx", "x86_64-osx", "arm64-osx", "win32", "x86-win32", "x86_64-win32").contains(platform);
+        List<Object> libraries = new ArrayList<>(excludedLibraries.size());
+        for (Object library : excludedLibraries) {
+            String name = recordingLibraryName(library);
+            libraries.add(name == null ? library : name);
+        }
+        List<Object> symbols = excludedSymbolsValue == null
+                ? new ArrayList<>()
+                : new ArrayList<>((List<?>) excludedSymbolsValue);
+        boolean includesNullBackend = false;
+        for (String key : List.of("libs", "engineLibs")) {
+            if (context.get(key) instanceof List<?> includedLibraries) {
+                for (Object library : includedLibraries) {
+                    includesNullBackend |= "record_null".equals(recordingLibraryName(library));
+                }
+            }
+        }
+
+        // The null backend was removed. Explicit selections now exclude recording,
+        // as do the legacy VPX toggle and its native-recorder migration.
+        boolean excludesRecording = includesNullBackend || (libraries.contains("record")
+                && (!Collections.disjoint(excludedLibraries, obsolete)
+                    || libraries.contains("record_null")
+                    || libraries.contains("record_script")
+                    || (libraries.contains("record_service") && symbols.contains("EngineRecord"))));
+        if (!excludesRecording) {
+            List<Object> remaining = new ArrayList<>(excludedLibraries);
+            if (remaining.removeIf(library -> "record_null".equals(recordingLibraryName(library)))) {
+                context.put("excludeLibs", remaining);
+                return true;
+            }
+            return false;
+        }
+
+        libraries.removeAll(obsolete);
+        libraries.removeIf("record_null"::equals);
+        for (String library : List.of("record", "record_script")) {
+            if (!libraries.contains(library)) {
+                libraries.add(library);
+            }
+        }
+        if (desktop && !libraries.contains("record_service")) {
+            libraries.add("record_service");
+        }
+        if (linux && !libraries.contains("openh264")) {
+            libraries.add("openh264");
+        }
+        if (!symbols.contains("ScriptRecord")) {
+            symbols.add("ScriptRecord");
+        }
+        if (desktop && !symbols.contains("EngineRecord")) {
+            symbols.add("EngineRecord");
+        }
+
+        boolean modified = false;
+        if (!excludedLibraries.equals(libraries)) {
+            context.put("excludeLibs", libraries);
+            modified = true;
+        }
+        if (!symbols.equals(excludedSymbolsValue)) {
+            context.put("excludeSymbols", symbols);
+            modified = true;
+        }
+        for (String key : List.of("libs", "engineLibs")) {
+            if (context.get(key) instanceof List<?> includedLibraries) {
+                List<Object> remaining = new ArrayList<>(includedLibraries);
+                if (remaining.removeIf(library -> recordingLibraryName(library) != null)) {
+                    context.put(key, remaining);
+                    modified = true;
+                }
+            }
+        }
+        return modified;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migrateWindowsVulkanSelection(Object value) {
+        if (!(value instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) value;
+        List<Object> enabled = new ArrayList<>();
+        List<Object> excluded = new ArrayList<>();
+        for (String key : List.of("libs", "engineLibs", "symbols")) {
+            if (context.get(key) instanceof List<?>) enabled.addAll((List<?>) context.get(key));
+        }
+        for (String key : List.of("excludeLibs", "excludeSymbols")) {
+            if (context.get(key) instanceof List<?>) excluded.addAll((List<?>) context.get(key));
+        }
+        if (!AppManifestMigration.isLegacyWindowsVulkanSelection(enabled, excluded)) {
+            return false;
+        }
+        for (String key : List.of("excludeLibs", "excludeSymbols")) {
+            List<Object> items = new ArrayList<>();
+            if (context.get(key) instanceof List<?>) items.addAll((List<?>) context.get(key));
+            items.add(key.equals("excludeLibs") ? "graphics_dx12" : "GraphicsAdapterDX12");
+            context.put(key, items);
+        }
+        return true;
+    }
+
+    // Migrate legacy app manifest settings before upload, even without opening
+    // the editor.
     private static byte[] migrateAppManifest(byte[] content) {
         Object manifestValue;
         try {
@@ -449,6 +660,7 @@ public class ExtenderUtil {
 
         Map<?, ?> manifest = (Map<?, ?>) manifestValue;
         boolean modified = addBullet3DCompatibilityExclusions(manifest.get("context"));
+        modified |= migrateRecordExclusions(manifest.get("context"), null);
         Object platformsValue = manifest.get("platforms");
         if (platformsValue instanceof Map<?, ?>) {
             for (Map.Entry<?, ?> platform : ((Map<?, ?>) platformsValue).entrySet()) {
@@ -456,11 +668,28 @@ public class ExtenderUtil {
                 if (platformValue instanceof Map<?, ?>) {
                     Object context = ((Map<?, ?>) platformValue).get("context");
                     modified |= addBullet3DCompatibilityExclusions(context);
+                    if (List.of("android", "armv7-android", "arm64-android", "x86_64-android",
+                            "ios", "arm64-ios", "arm64_sim-ios", "web", "wasm-web", "wasm_pthread-web").contains(platform.getKey())) {
+                        modified |= migrateLibraryNames(context, AppManifestMigration.NATIVE_PLATFORM_LIBRARY_NAMES);
+                    }
+                    if ("arm64_sim-ios".equals(platform.getKey())) {
+                        modified |= migrateSimulatorGraphics(context);
+                    }
+                    if (List.of("linux", "x86_64-linux", "arm64-linux").contains(platform.getKey())) {
+                        modified |= migrateLinuxVulkanLibraries(context);
+                    }
+                    if ("osx".equals(platform.getKey())
+                            || "arm64-osx".equals(platform.getKey())
+                            || "x86_64-osx".equals(platform.getKey())) {
+                        modified |= migrateMacOSVulkanPlatform(context);
+                    }
                     if ("win32".equals(platform.getKey())
                             || "x86-win32".equals(platform.getKey())
                             || "x86_64-win32".equals(platform.getKey())) {
-                        modified |= migrateWindowsLibraryNames(context);
+                        modified |= migrateLibraryNames(context, AppManifestMigration.WINDOWS_LIBRARY_NAMES);
+                        modified |= migrateWindowsVulkanSelection(context);
                     }
+                    modified |= migrateRecordExclusions(context, platform.getKey());
                 }
             }
         }
