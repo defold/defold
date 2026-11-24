@@ -132,6 +132,20 @@ protected:
     }
 };
 
+// Desktop windows must reject the null graphics API and remain usable for a later Vulkan open.
+TEST_F(WindowPlacementTest, RejectsNullGraphicsApi)
+{
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    dmPlatform::CloseWindow(m_Window);
+    m_Params.m_GraphicsApi = WINDOW_GRAPHICS_API_NULL;
+    ASSERT_EQ(WINDOW_RESULT_WINDOW_OPEN_ERROR, dmPlatform::OpenWindow(m_Window, m_Params));
+    ASSERT_EQ(0u, dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+    ASSERT_EQ(dmPlatform::NATIVE_WINDOW_TYPE_NONE, dmPlatform::GetNativeWindowId(m_Window).m_Type);
+    dmPlatform::CloseWindow(m_Window);
+    m_Params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+}
+
 // A windowed drawable needs both dimensions. Failed opens must leave the handle usable for a retry.
 TEST_F(WindowPlacementTest, RejectsZeroWindowedDimensions)
 {
