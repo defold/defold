@@ -777,6 +777,56 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         assertFalse(r.getTextures(10).hasSamplerTextureIndex());
     }
 
+    // Verifies that split samplers in a vertex and fragment program reference their own texture in the merged reflection.
+    // Guards against fragment sampler indices that ignored the vertex textures before them, which paired tex0 with pose_matrix_cache.
+    @Test
+    public void testSplitSamplerIndicesAcrossStages() throws Exception {
+        String vs_src =
+            "#version 140\n" +
+            "in vec4 position;\n" +
+            "out vec2 var_texcoord0;\n" +
+            "uniform sampler2D pose_matrix_cache;\n" +
+            "uniform sampler2D effects;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    var_texcoord0 = position.xy;\n" +
+            "    gl_Position = position + textureLod(pose_matrix_cache, vec2(0.0), 0.0) + textureLod(effects, vec2(0.0), 0.0);\n" +
+            "}\n";
+        String fs_src =
+            "#version 140\n" +
+            "in vec2 var_texcoord0;\n" +
+            "out vec4 color_out;\n" +
+            "uniform sampler2D effects;\n" +
+            "uniform sampler2D tex0;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    color_out = texture(tex0, var_texcoord0) + texture(effects, var_texcoord0);\n" +
+            "}\n";
+
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.forceSplitSamplers = true;
+        ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
+            new String[] {"/split_sampler_stages.vp", "/split_sampler_stages.fp"}, compileOptions);
+        ShaderDesc shaderDesc = addAndBuildShaderDescs(modules, new String[] {vs_src, fs_src}, "/split_sampler_stages.shbundle");
+
+        ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
+        debugPrintShaderReflection("Split samplers across stages", r);
+
+        Set<String> resolvedSamplers = new HashSet<>();
+        for (ShaderDesc.ResourceBinding binding : r.getTexturesList()) {
+            if (!binding.hasSamplerTextureIndex()) {
+                continue;
+            }
+            int textureIndex = binding.getSamplerTextureIndex();
+            assertTrue(binding.getName(), textureIndex < r.getTexturesCount());
+            ShaderDesc.ResourceBinding texture = r.getTextures(textureIndex);
+            assertEquals(texture.getName() + "_separated", binding.getName());
+            resolvedSamplers.add(binding.getName());
+        }
+
+        assertEquals(new HashSet<>(Arrays.asList("pose_matrix_cache_separated", "effects_separated", "tex0_separated")), resolvedSamplers);
+    }
+
     @Test
     public void testShaderPrograms() throws Exception {
         ShaderDesc.Language[] expectedLanguages = new ShaderDesc.Language[] { getDefaultPlatformShaderLanguage() };

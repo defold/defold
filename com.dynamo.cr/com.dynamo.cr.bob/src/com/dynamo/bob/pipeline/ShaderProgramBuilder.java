@@ -458,6 +458,8 @@ public class ShaderProgramBuilder extends Builder {
         ArrayList<Shaderc.ResourceTypeInfo> types   = reflector.getTypes();
 
         int typeMemberOffset = builder.getTypesCount();
+        // Each stage's sampler indices refer to its own texture list, which is appended to the merged list.
+        int textureIndexOffset = builder.getTexturesCount();
 
         HashMap<Integer, Integer> idToTextureIndex = new HashMap<>();
         ResolveSamplerIndices(textures, idToTextureIndex);
@@ -489,7 +491,7 @@ public class ShaderProgramBuilder extends Builder {
 
             Integer textureIndex = idToTextureIndex.get(texture.id);
             if (textureIndex != null) {
-                resourceBindingBuilder.setSamplerTextureIndex(textureIndex);
+                resourceBindingBuilder.setSamplerTextureIndex(textureIndexOffset + textureIndex);
             }
 
             builder.addTextures(resourceBindingBuilder);
