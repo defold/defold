@@ -353,6 +353,74 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    private static ShaderCompilePipeline.ShaderModuleDesc makeShaderModule(ShaderDesc.ShaderType type, String resourcePath, String source) {
+        ShaderCompilePipeline.ShaderModuleDesc module = new ShaderCompilePipeline.ShaderModuleDesc();
+        module.type = type;
+        module.resourcePath = resourcePath;
+        module.source = source;
+        return module;
+    }
+
+    private static List<String> getReflectedTextureNames(ShaderDesc.ShaderReflection reflection) {
+        List<String> names = new ArrayList<>();
+        for (ShaderDesc.ResourceBinding binding : reflection.getTexturesList()) {
+            names.add(binding.getName());
+        }
+        return names;
+    }
+
+    // Verifies that Bob and editor builds merge the program reflection in a fixed stage order, vertex before fragment,
+    // on every build and whatever order the modules are passed in. Guards against collecting the stages from a HashMap,
+    // which made the .spc reflection order differ between runs of the same project.
+    @Test
+    public void testMergedReflectionStageOrder() throws Exception {
+        String vs_src =
+            "#version 140\n" +
+            "in vec4 position;\n" +
+            "uniform sampler2D vertex_texture;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    gl_Position = position + textureLod(vertex_texture, vec2(0.0), 0.0);\n" +
+            "}\n";
+        String fs_src =
+            "#version 140\n" +
+            "out vec4 color_out;\n" +
+            "uniform sampler2D fragment_texture;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    color_out = texture(fragment_texture, vec2(0.0));\n" +
+            "}\n";
+        List<String> expectedTextures = Arrays.asList("vertex_texture", "fragment_texture");
+
+        IShaderCompiler compiler = getProject().getShaderCompiler(Platform.getHostPlatform());
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.shaderAdapters = "vulkan";
+
+        ShaderDesc.ShaderReflection firstReflection = null;
+        for (int i = 0; i < 4; ++i) {
+            ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
+            modules.add(makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, "/stage_order.fp", fs_src));
+            modules.add(makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, "/stage_order.vp", vs_src));
+            ShaderDesc.ShaderReflection reflection = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
+                compiler.compile(modules, "/stage_order.spc", compileOptions)).shaderDesc.getReflection();
+            assertEquals(expectedTextures, getReflectedTextureNames(reflection));
+            if (firstReflection == null) {
+                firstReflection = reflection;
+            }
+            assertEquals(firstReflection, reflection);
+
+            ShaderCompilePipeline.ShaderModuleDesc[] editorModules = {
+                makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, "/stage_order.fp", fs_src),
+                makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, "/stage_order.vp", vs_src)
+            };
+            ShaderProgramBuilder.ShaderDescBuildResult editorResult = ShaderProgramBuilderEditor.makeShaderDescWithVariants(
+                "/stage_order.spc", editorModules, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 }, 0,
+                Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
+            assertNotNull(Arrays.toString(editorResult.buildWarnings), editorResult.shaderDesc);
+            assertEquals(expectedTextures, getReflectedTextureNames(editorResult.shaderDesc.getReflection()));
+        }
+    }
+
     private ShaderDesc compileShaderWithCompiler(IShaderCompiler shaderCompiler, String shaderAdapters, String outputResource) throws Exception {
         return compileShaderWithCompiler(shaderCompiler, shaderAdapters, outputResource, fp);
     }

@@ -17,7 +17,7 @@ package com.dynamo.bob.pipeline;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -273,7 +273,8 @@ public class ShaderCompilers {
                 pipeline = ShaderProgramBuilder.newShaderPipeline(resourceOutputPath, shaderModules, opts);
                 ArrayList<ShaderProgramBuilder.ShaderBuildResult> shaderBuildResults = new ArrayList<>();
 
-                HashMap<ShaderDesc.ShaderType, Boolean> shaderTypeKeys = new HashMap<>();
+                // Stage order (vertex, fragment) keeps the merged reflection deterministic.
+                EnumSet<ShaderDesc.ShaderType> shaderTypes = EnumSet.noneOf(ShaderDesc.ShaderType.class);
                 Shaderc.HLSLRootSignature hlslRootSignature = null;
 
             for (ShaderDesc.Language shaderLanguage : shaderLanguages) {
@@ -292,9 +293,7 @@ public class ShaderCompilers {
                     boolean variantTextureArray = false;
                     Shaderc.ShaderCompileResult crossCompileResult = pipeline.crossCompile(shaderModule.type, shaderLanguage, null, false);
 
-                    if (!shaderTypeKeys.containsKey(shaderModule.type)) {
-                        shaderTypeKeys.put(shaderModule.type, true);
-                    }
+                    shaderTypes.add(shaderModule.type);
 
                     if (arrayTextureFallbackRequired) {
                         ShaderUtil.Common.GLSLCompileResult variantCompileResult = ShaderUtil.VariantTextureArrayFallback.transform(new String(crossCompileResult.data), compileOptions.maxPageCount, shaderLanguage);
@@ -379,7 +378,7 @@ public class ShaderCompilers {
             compileResult.shaderBuildResults = shaderBuildResults;
             compileResult.setShaderSourcePaths(shaderModules);
 
-            for(ShaderDesc.ShaderType type : shaderTypeKeys.keySet()) {
+            for (ShaderDesc.ShaderType type : shaderTypes) {
                 compileResult.reflectors.add(pipeline.getReflectionData(type));
             }
 
