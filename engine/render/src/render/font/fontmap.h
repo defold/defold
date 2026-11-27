@@ -280,7 +280,8 @@ namespace dmRender
     void UpdateCacheTexture(HFontMap font_map);
 
     /** Empties the glyph cache and allocates the cache texture again on the next UpdateCacheTexture,
-     * e.g. after the graphics context was lost. The glyphs are uploaded again as they are drawn.
+     * e.g. after the graphics context was lost. The glyphs are uploaded again as they are drawn,
+     * and the text effect records with the next text batch that uses them.
      * @param font_map [type: HFontMap] Font map handle
      */
     void InvalidateFontMapCache(HFontMap font_map);

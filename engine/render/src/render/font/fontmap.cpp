@@ -919,6 +919,10 @@ namespace dmRender
     {
         DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
         font_map->m_IsCacheSizeDirty = 1;
+        if (font_map->m_EffectCache)
+        {
+            FontInvalidateEffectTexture(font_map->m_EffectCache);
+        }
     }
 
     void PrepareVectorCache(HFontMap font_map, uint32_t frame)
