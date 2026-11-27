@@ -2045,7 +2045,7 @@
               shadow-alpha (:shadow-alpha default-font-desc-pb-field-values)
               shadow-blur (:shadow-blur default-font-desc-pb-field-values)
               shadow-x (:shadow-x default-font-desc-pb-field-values)
-              shadow-y (:shadow-x default-font-desc-pb-field-values)}} font-desc
+              shadow-y (:shadow-y default-font-desc-pb-field-values)}} font-desc
         scalable (scalable-font-path? font)
         mode (if (and (= :type-distance-field (:output-format font-desc))
                       (= :vector-font-mode-bitmap (:vector-font-mode font-desc :vector-font-mode-bitmap)))

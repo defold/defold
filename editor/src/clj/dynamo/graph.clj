@@ -1705,10 +1705,15 @@
 (defn- input-source-endpoints [basis node-id input-label]
   (mapv gt/source-endpoint (inputs basis node-id input-label)))
 
-(defn- predecessor-endpoints [basis node-id label dependency-labels-fn]
+(defn immediate-predecessor-endpoints
+  "Returns the declared dependencies of a label in the supplied basis.
+
+  Follows inputs to connected outputs and skips synthesized fnk arguments."
+  [basis node-id label]
   (let [node-type (node-type* basis node-id)]
     (if-let [output (get (declared-outputs node-type) label)]
-      (coll/into-> (dependency-labels-fn node-type label output) []
+      (coll/into-> (:dependencies output) []
+        (remove in/synthesized-arguments)
         (mapcat
           (fn [dependency-label]
             (if (not= label dependency-label)
@@ -1718,30 +1723,6 @@
                 (input-source-endpoints basis node-id label))))))
       (when (has-input? node-type label)
         (input-source-endpoints basis node-id label)))))
-
-(defn immediate-predecessor-endpoints
-  "Returns the declared dependencies of a label in the supplied basis. Inputs
-  lead to the outputs connected to them."
-  [basis node-id label]
-  (predecessor-endpoints
-    basis node-id label
-    (fn [_node-type _label output]
-      (:dependencies output))))
-
-(defn- value-dependency-labels [node-type label {:keys [arguments]}]
-  (cond
-    ;; Inspecting all properties evaluates their dynamic attributes too.
-    (= :_declared-properties label)
-    (let [outputs (declared-outputs node-type)]
-      (coll/into-> (declared-property-labels node-type) arguments
-        (mapcat #(get-in outputs [% :dependencies]))))
-
-    ;; A same-named argument reads the property's value function, if any.
-    (contains? arguments label)
-    (into arguments (get-in (in/all-properties node-type) [label :value :arguments]))
-
-    :else
-    arguments))
 
 (defn required-shell-node-ids
   "Finds shells with outputs that require materialization upstream of the
@@ -1760,7 +1741,7 @@
           (cond
             (or (not (shell-node? node))
                 (.contains required-node-ids node-id))
-            (predecessor-endpoints basis node-id label value-dependency-labels)
+            (immediate-predecessor-endpoints basis node-id label)
 
             ;; On a shell, a non-materializing output reads only intrinsics and
             ;; non-materializing outputs and properties on that shell. All other
@@ -1778,7 +1759,7 @@
               (.add required-node-ids node-id)
               (vswap! deferred-labels-by-node-id dissoc node-id)
               (coll/into-> (coll/conj-vector deferred-labels label) []
-                (mapcat #(predecessor-endpoints basis node-id % value-dependency-labels))))))))
+                (mapcat #(immediate-predecessor-endpoints basis node-id %))))))))
     (vec required-node-ids)))
 
 (defn invalidate-outputs!

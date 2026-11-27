@@ -33,13 +33,13 @@ Name functions that are stored or invoked later for clearer stack traces. Small 
 
 Don't do too much on a single line. Instead of nesting expressions, introduce `let` bindings for non-trivial work.
 
-If any of the arguments to a function or macro invocation are non-trivial, put each argument on its own line. 
+If any of the arguments to a function or macro invocation are non-trivial, put each argument on its own line.
 
 ## Grouping and spacing
 
 Use newlines between paired forms (e.g., `let`-bindings, `cond`, map literals) to keep indentation under control. Separate blocks with blank lines.
 
-# Requires and imports
+## Requires and imports
 
 Keep requires sorted.
 
