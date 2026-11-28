@@ -23,7 +23,7 @@ namespace dmPlatform
 
     struct OpenGLFormatScore
     {
-        uint32_t m_MissingBuffers, m_MissingBits, m_SampleError;
+        uint32_t m_MissingBuffers, m_BitError, m_SampleError;
         bool     m_Pbuffer;
     };
 
@@ -49,7 +49,20 @@ namespace dmPlatform
         if (available < requested)
         {
             score.m_MissingBuffers += available == 0;
-            score.m_MissingBits += requested - available;
+            score.m_BitError += requested - available;
+        }
+    }
+
+    static inline void ScoreOpenGLDepthStencil(OpenGLFormatScore& score, bool disable, int depth, int stencil)
+    {
+        if (disable)
+        {
+            score.m_BitError += depth + stencil;
+        }
+        else
+        {
+            ScoreOpenGLChannel(score, 24, depth);
+            ScoreOpenGLChannel(score, 8, stencil);
         }
     }
 
@@ -61,9 +74,9 @@ namespace dmPlatform
             return candidate.m_MissingBuffers < best.m_MissingBuffers;
         }
 
-        if (candidate.m_MissingBits != best.m_MissingBits)
+        if (candidate.m_BitError != best.m_BitError)
         {
-            return candidate.m_MissingBits < best.m_MissingBits;
+            return candidate.m_BitError < best.m_BitError;
         }
 
         if (candidate.m_SampleError != best.m_SampleError)

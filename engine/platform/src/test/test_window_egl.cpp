@@ -268,3 +268,22 @@ TEST(WindowEGL, FramebufferPrecisionFallback)
     g_Display = 0;
     g_EGL = {};
 }
+
+// Skip depth and stencil attachments when a color-only EGL config is available, even if the driver lists it last.
+TEST(WindowEGL, ColorOnlyFramebuffer)
+{
+    const EGLint surfaces = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
+    TestDisplay display = { { { 0, surfaces, 24, 8 }, { 0, surfaces, 0, 8 }, { 0, surfaces, 0, 0 } }, 3 };
+    g_EGL.m_ChooseConfig = ChooseConfigs;
+    g_EGL.m_GetConfigAttrib = GetConfigAttrib;
+    g_Display = &display;
+    WindowCreateParams params = {};
+    uint32_t samples = 0;
+    bool pbuffer = false;
+    EXPECT_EQ((EGLConfig) & display.m_Configs[0], dmPlatform::ChooseWindowConfig(params, &samples, &pbuffer));
+    params.m_DisableDepthStencil = 1;
+    EXPECT_EQ((EGLConfig) & display.m_Configs[2], dmPlatform::ChooseWindowConfig(params, &samples, &pbuffer));
+
+    g_Display = 0;
+    g_EGL = {};
+}

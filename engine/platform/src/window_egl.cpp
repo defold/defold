@@ -180,7 +180,7 @@ namespace dmPlatform
         };
         const EGLint channels[][2] = {
             { EGL_RED_SIZE, 8 }, { EGL_GREEN_SIZE, 8 }, { EGL_BLUE_SIZE, 8 },
-            { EGL_ALPHA_SIZE, params.m_ContextAlphabits }, { EGL_DEPTH_SIZE, 24 }, { EGL_STENCIL_SIZE, 8 }
+            { EGL_ALPHA_SIZE, params.m_ContextAlphabits }
         };
         EGLint count = 0;
         if (!g_EGL.m_ChooseConfig(g_Display, format, 0, 0, &count) || !count)
@@ -217,13 +217,21 @@ namespace dmPlatform
                 ScoreOpenGLChannel(score, channels[j][1], bits);
             }
 
+            EGLint depth = 0, stencil = 0;
+            if (!g_EGL.m_GetConfigAttrib(g_Display, config, EGL_DEPTH_SIZE, &depth) ||
+                !g_EGL.m_GetConfigAttrib(g_Display, config, EGL_STENCIL_SIZE, &stencil))
+            {
+                continue;
+            }
+
+            ScoreOpenGLDepthStencil(score, params.m_DisableDepthStencil, depth, stencil);
             if (!best || BetterOpenGLFormat(score, best_score))
             {
                 best = config;
                 best_score = score;
                 *sample_count = samples > 1 ? samples : 1;
                 *has_pbuffer = score.m_Pbuffer;
-                if (!score.m_MissingBits && !score.m_SampleError && score.m_Pbuffer)
+                if (!score.m_BitError && !score.m_SampleError && score.m_Pbuffer)
                 {
                     break;
                 }

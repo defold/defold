@@ -103,7 +103,7 @@ namespace dmPlatform
         HGLRC(WINAPI * m_CreateContext)(HDC, HGLRC, const int*);
     };
 
-    int       Win32ChoosePixelFormat(HDC dc, const WglFunctions& wgl, int format_count, uint32_t requested, uint32_t* samples);
+    int       Win32ChoosePixelFormat(HDC dc, const WglFunctions& wgl, int format_count, const WindowCreateParams& params, uint32_t* samples);
     bool      Win32OpenGLCreate(HWindow window);
     void      Win32OpenGLDestroy(HWindow window);
 }

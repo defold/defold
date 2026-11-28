@@ -44,14 +44,14 @@ static DWORD WINAPI Upload(void* data)
     return wglGetCurrentContext() != 0;
 }
 
-// Two displayable formats from a driver that only supports multisampling with 16-bit depth.
+// Only the 16-bit depth format supports multisampling on this driver.
 static int PixelFormatAttribute(int index, int attribute)
 {
     using namespace dmPlatform;
-    const int values[][3] = {
-        { WGL_DRAW_TO_WINDOW_ARB, TRUE, TRUE }, { WGL_SUPPORT_OPENGL_ARB, TRUE, TRUE }, { WGL_DOUBLE_BUFFER_ARB, TRUE, TRUE },
-        { WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB, WGL_TYPE_RGBA_ARB }, { WGL_COLOR_BITS_ARB, 24, 24 }, { WGL_ALPHA_BITS_ARB, 8, 8 },
-        { WGL_DEPTH_BITS_ARB, 24, 16 }, { WGL_STENCIL_BITS_ARB, 8, 8 }, { WGL_SAMPLE_BUFFERS_ARB, 0, 1 }, { WGL_SAMPLES_ARB, 0, 4 }
+    const int values[][4] = {
+        { WGL_DRAW_TO_WINDOW_ARB, TRUE, TRUE, TRUE }, { WGL_SUPPORT_OPENGL_ARB, TRUE, TRUE, TRUE }, { WGL_DOUBLE_BUFFER_ARB, TRUE, TRUE, TRUE },
+        { WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB, WGL_TYPE_RGBA_ARB, WGL_TYPE_RGBA_ARB }, { WGL_COLOR_BITS_ARB, 24, 24, 24 }, { WGL_ALPHA_BITS_ARB, 8, 8, 8 },
+        { WGL_DEPTH_BITS_ARB, 24, 16, 0 }, { WGL_STENCIL_BITS_ARB, 8, 8, 0 }, { WGL_SAMPLE_BUFFERS_ARB, 0, 1, 0 }, { WGL_SAMPLES_ARB, 0, 4, 0 }
     };
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(values); ++i)
     {
@@ -67,7 +67,7 @@ static int PixelFormatAttribute(int index, int attribute)
 static BOOL WINAPI ChooseFormats(HDC, const int* required, const FLOAT*, UINT capacity, int* formats, UINT* count)
 {
     *count = 0;
-    for (int index = 1; index <= 2 && *count < capacity; ++index)
+    for (int index = 1; index <= 3 && *count < capacity; ++index)
     {
         const int* attribute = required;
         while (*attribute && PixelFormatAttribute(index, attribute[0]) >= attribute[1])
@@ -102,9 +102,22 @@ static BOOL WINAPI GetFormat(HDC, int index, int, UINT count, const int* attribu
 TEST(Win32OpenGL, ReducedPrecisionMultisampling)
 {
     dmPlatform::WglFunctions wgl = { ChooseFormats, GetFormat, 0 };
+    WindowCreateParams params = {};
+    params.m_Samples = 4;
     uint32_t samples = 0;
-    EXPECT_EQ(2, dmPlatform::Win32ChoosePixelFormat(0, wgl, 2, 4, &samples));
+    EXPECT_EQ(2, dmPlatform::Win32ChoosePixelFormat(0, wgl, 3, params, &samples));
     EXPECT_EQ(4u, samples);
+}
+
+// A color-only request without MSAA still enumerates formats and selects the one with neither attachment.
+TEST(Win32OpenGL, ColorOnlyFramebuffer)
+{
+    dmPlatform::WglFunctions wgl = { ChooseFormats, GetFormat, 0 };
+    WindowCreateParams params = {};
+    params.m_DisableDepthStencil = 1;
+    uint32_t samples = 0;
+    EXPECT_EQ(3, dmPlatform::Win32ChoosePixelFormat(0, wgl, 3, params, &samples));
+    EXPECT_EQ(1u, samples);
 }
 
 // WGL reports the original FSAA request even when the driver selects a different framebuffer sample count.

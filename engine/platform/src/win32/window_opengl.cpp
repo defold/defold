@@ -54,7 +54,7 @@ namespace dmPlatform
         return index && DescribePixelFormat(dc, index, sizeof(format), &format) && SetPixelFormat(dc, index, &format);
     }
 
-    static int ChooseBasicFormat(HDC dc)
+    static int ChooseBasicFormat(HDC dc, bool disable_depth_stencil)
     {
         PIXELFORMATDESCRIPTOR format = {};
         format.nSize = sizeof(format);
@@ -63,8 +63,27 @@ namespace dmPlatform
         format.iPixelType = PFD_TYPE_RGBA;
         format.cColorBits = 24;
         format.cAlphaBits = 8;
-        format.cDepthBits = 24;
-        format.cStencilBits = 8;
+        format.cDepthBits = disable_depth_stencil ? 0 : 24;
+        format.cStencilBits = disable_depth_stencil ? 0 : 8;
+        if (disable_depth_stencil)
+        {
+            // ChoosePixelFormat can return a depth buffer for a zero-bit request.
+            int count = DescribePixelFormat(dc, 1, 0, 0);
+            for (int i = 1; i <= count; ++i)
+            {
+                PIXELFORMATDESCRIPTOR candidate;
+                if (DescribePixelFormat(dc, i, sizeof(candidate), &candidate) &&
+                    (candidate.dwFlags & format.dwFlags) == format.dwFlags &&
+                    (!(candidate.dwFlags & PFD_GENERIC_FORMAT) || (candidate.dwFlags & PFD_GENERIC_ACCELERATED)) &&
+                    candidate.iPixelType == format.iPixelType && candidate.iLayerType == PFD_MAIN_PLANE &&
+                    candidate.cColorBits >= format.cColorBits && candidate.cAlphaBits >= format.cAlphaBits &&
+                    !candidate.cDepthBits && !candidate.cStencilBits)
+                {
+                    return i;
+                }
+            }
+        }
+
         return ChoosePixelFormat(dc, &format);
     }
 
@@ -77,7 +96,7 @@ namespace dmPlatform
         }
 
         HDC dc = GetDC(helper);
-        HGLRC context = dc && SetFormat(dc, ChooseBasicFormat(dc)) ? wglCreateContext(dc) : 0;
+        HGLRC context = dc && SetFormat(dc, ChooseBasicFormat(dc, false)) ? wglCreateContext(dc) : 0;
         HDC previous_dc = wglGetCurrentDC();
         HGLRC previous = wglGetCurrentContext();
         bool bound = context && wglMakeCurrent(dc, context);
@@ -103,10 +122,10 @@ namespace dmPlatform
         return bound;
     }
 
-    int Win32ChoosePixelFormat(HDC dc, const WglFunctions& wgl, int format_count, uint32_t requested, uint32_t* samples)
+    int Win32ChoosePixelFormat(HDC dc, const WglFunctions& wgl, int format_count, const WindowCreateParams& params, uint32_t* samples)
     {
         *samples = 1;
-        if (!requested || !wgl.m_ChooseFormat || !wgl.m_GetFormat || format_count <= 0)
+        if ((!params.m_Samples && !params.m_DisableDepthStencil) || !wgl.m_ChooseFormat || !wgl.m_GetFormat || format_count <= 0)
         {
             return 0;
         }
@@ -123,8 +142,6 @@ namespace dmPlatform
 
         const int attributes[] = { WGL_COLOR_BITS_ARB, WGL_ALPHA_BITS_ARB, WGL_DEPTH_BITS_ARB, WGL_STENCIL_BITS_ARB,
                                    WGL_SAMPLE_BUFFERS_ARB, WGL_SAMPLES_ARB };
-        const int preferred_bits[] = { 24, 8, 24, 8 };
-        const uint32_t channel_count = DM_ARRAY_SIZE(preferred_bits);
         int best = 0;
         OpenGLFormatScore best_score = {};
         for (UINT i = 0; i < count; ++i)
@@ -136,12 +153,11 @@ namespace dmPlatform
                 continue;
             }
 
-            const uint32_t available = values[channel_count] ? values[channel_count + 1] : 0;
-            OpenGLFormatScore score = ScoreOpenGLSamples(requested, available, false);
-            for (uint32_t j = 0; j < channel_count; ++j)
-            {
-                ScoreOpenGLChannel(score, preferred_bits[j], values[j]);
-            }
+            const uint32_t available = values[4] ? values[5] : 0;
+            OpenGLFormatScore score = ScoreOpenGLSamples(params.m_Samples, available, false);
+            ScoreOpenGLChannel(score, 24, values[0]);
+            ScoreOpenGLChannel(score, 8, values[1]);
+            ScoreOpenGLDepthStencil(score, params.m_DisableDepthStencil, values[2], values[3]);
 
             if (!best || BetterOpenGLFormat(score, best_score))
             {
@@ -202,10 +218,10 @@ namespace dmPlatform
         }
 
         int format_count = DescribePixelFormat(window->m_DC, 1, 0, 0);
-        int format = Win32ChoosePixelFormat(window->m_DC, wgl, format_count, window->m_Params.m_Samples, &window->m_Samples);
+        int format = Win32ChoosePixelFormat(window->m_DC, wgl, format_count, window->m_Params, &window->m_Samples);
         if (!format)
         {
-            format = ChooseBasicFormat(window->m_DC);
+            format = ChooseBasicFormat(window->m_DC, window->m_Params.m_DisableDepthStencil);
         }
 
         if (!SetFormat(window->m_DC, format))
