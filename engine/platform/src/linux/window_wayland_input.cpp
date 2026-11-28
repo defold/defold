@@ -601,6 +601,7 @@ namespace dmPlatform
     void WaylandReleaseSeat(HWindow w)
     {
         LinuxWayland* wl = w->m_Wayland;
+        WaylandReleaseDataOffers(wl);
         WaylandStopClipboardWriters(wl);
         if (!wl->m_Seat)
         {
@@ -640,35 +641,138 @@ namespace dmPlatform
         wl->m_Seat = 0;
     }
 
-    static void Offer(void*, wl_data_device*, wl_data_offer* offer)
+    static const char* const FILE_DROP_MIME = "text/uri-list";
+
+    static void ReleaseDragOffer(LinuxWayland* wl)
     {
-        wl_data_offer_destroy(offer);
+        if (wl->m_DragOffer)
+        {
+            wl_data_offer_destroy(wl->m_DragOffer);
+            wl->m_DragOffer = 0;
+        }
     }
 
-    static void DragEnter(void*, wl_data_device*, uint32_t, wl_surface*, wl_fixed_t, wl_fixed_t, wl_data_offer*)
+    void WaylandReleaseDataOffers(LinuxWayland* wl)
     {
+        ReleaseDragOffer(wl);
+        for (uint32_t i = 0; i < wl->m_PendingOffers.Size(); ++i)
+        {
+            wl_data_offer_destroy(wl->m_PendingOffers[i].m_Offer);
+        }
+
+        wl->m_PendingOffers.SetSize(0);
     }
 
-    static void DragEvent(void*, wl_data_device*)
+    static int FindPendingOffer(LinuxWayland* wl, wl_data_offer* offer)
     {
+        for (uint32_t i = 0; i < wl->m_PendingOffers.Size(); ++i)
+        {
+            if (wl->m_PendingOffers[i].m_Offer == offer)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    static void OfferMime(void* data, wl_data_offer* offer, const char* mime)
+    {
+        if (strcmp(mime, FILE_DROP_MIME) == 0)
+        {
+            LinuxWayland* wl = (LinuxWayland*)data;
+            int index = FindPendingOffer(wl, offer);
+            if (index >= 0)
+            {
+                wl->m_PendingOffers[index].m_UriList = true;
+            }
+        }
+    }
+
+    static const wl_data_offer_listener g_DataOffer = { OfferMime, 0, 0 };
+    static void Offer(void* data, wl_data_device*, wl_data_offer* offer)
+    {
+        // The compositor announces the MIME types before it identifies the offer as a drag or selection.
+        LinuxWayland* wl = ((HWindow)data)->m_Wayland;
+        if (wl->m_PendingOffers.Full())
+        {
+            wl->m_PendingOffers.OffsetCapacity(4);
+        }
+
+        WaylandDataOffer pending = { offer, false };
+        wl->m_PendingOffers.Push(pending);
+        wl_data_offer_add_listener(offer, &g_DataOffer, wl);
+    }
+
+    static void DragEnter(void* data, wl_data_device*, uint32_t serial, wl_surface* surface, wl_fixed_t, wl_fixed_t, wl_data_offer* offer)
+    {
+        HWindow w = (HWindow)data;
+        LinuxWayland* wl = w->m_Wayland;
+        ReleaseDragOffer(wl);
+        int index = FindPendingOffer(wl, offer);
+        if (index < 0)
+        {
+            return;
+        }
+
+        const bool accept = surface && surface == w->m_Surface && wl->m_PendingOffers[index].m_UriList;
+        wl->m_PendingOffers.EraseSwap(index);
+        wl_data_offer_accept(offer, serial, accept ? FILE_DROP_MIME : 0);
+        if (accept)
+        {
+            wl->m_DragOffer = offer;
+        }
+        else
+        {
+            wl_data_offer_destroy(offer);
+        }
+    }
+
+    static void DragLeave(void* data, wl_data_device*)
+    {
+        ReleaseDragOffer(((HWindow)data)->m_Wayland);
     }
 
     static void DragMotion(void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t)
     {
     }
 
-    static void Selection(void*, wl_data_device*, wl_data_offer*)
+    static void DragDrop(void* data, wl_data_device*)
     {
+        LinuxWayland* wl = ((HWindow)data)->m_Wayland;
+        if (wl->m_DragOffer)
+        {
+            // The window API has no path callback. Let the source complete the transfer without blocking the event thread.
+            int fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+            if (fd >= 0)
+            {
+                wl_data_offer_receive(wl->m_DragOffer, FILE_DROP_MIME, fd);
+                close(fd);
+            }
+
+            ReleaseDragOffer(wl);
+        }
     }
 
-    static const wl_data_device_listener g_DataDevice = { Offer, DragEnter, DragEvent, DragMotion, DragEvent, Selection };
+    static void Selection(void* data, wl_data_device*, wl_data_offer* offer)
+    {
+        LinuxWayland* wl = ((HWindow)data)->m_Wayland;
+        int index = FindPendingOffer(wl, offer);
+        if (index >= 0)
+        {
+            wl->m_PendingOffers.EraseSwap(index);
+            wl_data_offer_destroy(offer);
+        }
+    }
+
+    const wl_data_device_listener g_WaylandDataDeviceListener = { Offer, DragEnter, DragLeave, DragMotion, DragDrop, Selection };
     void WaylandInitDataDevice(HWindow w)
     {
         LinuxWayland* wl = w->m_Wayland;
         if (wl->m_DataManager && wl->m_Seat && !wl->m_DataDevice)
         {
             wl->m_DataDevice = wl_data_device_manager_get_data_device(wl->m_DataManager, wl->m_Seat);
-            wl_data_device_add_listener(wl->m_DataDevice, &g_DataDevice, w);
+            wl_data_device_add_listener(wl->m_DataDevice, &g_WaylandDataDeviceListener, w);
         }
     }
 

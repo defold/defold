@@ -43,6 +43,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <stdarg.h>
 
 static bool g_TestHardwareRenderer;
 static __typeof__(&glXGetProcAddressARB) g_GLXGetProcAddress;
@@ -1097,6 +1098,125 @@ TEST(LinuxWindow, X11WindowClass)
     XFree(hint.res_name);
     XFree(hint.res_class);
     dmPlatform::DeleteWindow(w);
+}
+
+struct TestFileOffer
+{
+    const wl_data_offer_listener* m_Listener;
+    void*                         m_Data;
+    uint32_t                      m_Serial, m_Received, m_Destroyed;
+    const char*                   m_AcceptedMime;
+
+    wl_data_offer* Announce(HWindow w, const char* mime)
+    {
+        wl_data_offer* offer = (wl_data_offer*)this;
+        dmPlatform::g_WaylandDataDeviceListener.data_offer(w, 0, offer);
+        if (m_Listener)
+        {
+            m_Listener->offer(m_Data, offer, mime);
+        }
+
+        return offer;
+    }
+
+};
+
+static int ListenForFileOffer(wl_proxy* proxy, void(**listener)(void), void* data)
+{
+    TestFileOffer* offer = (TestFileOffer*)proxy;
+    offer->m_Listener = (const wl_data_offer_listener*)listener;
+    offer->m_Data = data;
+    return 0;
+}
+
+static uint32_t FileOfferVersion(wl_proxy*)
+{
+    return 2;
+}
+
+static wl_proxy* FileOfferRequest(wl_proxy* proxy, uint32_t opcode, const wl_interface*, uint32_t, uint32_t flags, ...)
+{
+    TestFileOffer* offer = (TestFileOffer*)proxy;
+    va_list args;
+    va_start(args, flags);
+    switch (opcode)
+    {
+        case WL_DATA_OFFER_ACCEPT:
+        {
+            offer->m_Serial = va_arg(args, uint32_t);
+            offer->m_AcceptedMime = va_arg(args, const char*);
+            break;
+        }
+        case WL_DATA_OFFER_RECEIVE:
+        {
+            const char* mime = va_arg(args, const char*);
+            int fd = va_arg(args, int);
+            const char uri[] = "file:///tmp/game.project\r\n";
+            EXPECT_STREQ("text/uri-list", mime);
+            EXPECT_EQ((ssize_t)(sizeof(uri) - 1), write(fd, uri, sizeof(uri) - 1));
+            ++offer->m_Received;
+            break;
+        }
+        case WL_DATA_OFFER_DESTROY:
+        {
+            ++offer->m_Destroyed;
+            break;
+        }
+    }
+
+    va_end(args);
+    return 0;
+}
+
+// A file drag must survive clipboard offers and transfer exactly once when dropped on the game surface.
+TEST(LinuxWindow, WaylandFileDrop)
+{
+    WaylandClient saved = g_WaylandClient;
+    g_WaylandClient.wl_proxy_add_listener_ = ListenForFileOffer;
+    g_WaylandClient.wl_proxy_get_version_ = FileOfferVersion;
+    g_WaylandClient.wl_proxy_marshal_flags_ = FileOfferRequest;
+
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    w.m_Wayland = &wl;
+    w.m_Surface = (wl_surface*)&w;
+    const wl_data_device_listener& device = dmPlatform::g_WaylandDataDeviceListener;
+    TestFileOffer file = {}, clipboard = {}, text = {}, decoration = {}, cancelled = {};
+    wl_data_offer* drag = file.Announce(&w, "text/uri-list");
+    device.selection(&w, 0, clipboard.Announce(&w, "text/plain"));
+    EXPECT_EQ(1u, clipboard.m_Destroyed);
+    device.enter(&w, 0, 27, w.m_Surface, 0, 0, drag);
+    EXPECT_EQ(27u, file.m_Serial);
+    EXPECT_STREQ("text/uri-list", file.m_AcceptedMime);
+    EXPECT_EQ(0u, file.m_Received);
+    device.drop(&w, 0);
+    device.leave(&w, 0);
+    EXPECT_EQ(1u, file.m_Received);
+    EXPECT_EQ(1u, file.m_Destroyed);
+
+    device.enter(&w, 0, 28, w.m_Surface, 0, 0, text.Announce(&w, "text/plain"));
+    EXPECT_EQ(28u, text.m_Serial);
+    EXPECT_EQ((const char*)0, text.m_AcceptedMime);
+    EXPECT_EQ(1u, text.m_Destroyed);
+    device.enter(&w, 0, 29, (wl_surface*)&wl, 0, 0, decoration.Announce(&w, "text/uri-list"));
+    EXPECT_EQ((const char*)0, decoration.m_AcceptedMime);
+    EXPECT_EQ(1u, decoration.m_Destroyed);
+    device.enter(&w, 0, 30, w.m_Surface, 0, 0, cancelled.Announce(&w, "text/uri-list"));
+    device.leave(&w, 0);
+    device.drop(&w, 0);
+    EXPECT_EQ(0u, cancelled.m_Received);
+    EXPECT_EQ(1u, cancelled.m_Destroyed);
+
+    TestFileOffer active = {}, pending = {};
+    device.enter(&w, 0, 31, w.m_Surface, 0, 0, active.Announce(&w, "text/uri-list"));
+    pending.Announce(&w, "text/uri-list");
+    dmPlatform::WaylandReleaseDataOffers(&wl);
+    device.drop(&w, 0);
+    EXPECT_EQ(0u, active.m_Received);
+    EXPECT_EQ(1u, active.m_Destroyed);
+    EXPECT_EQ(1u, pending.m_Destroyed);
+
+    g_WaylandClient = saved;
 }
 
 // A slow reader must receive its original selection even across an interrupted wait and a clipboard change.
