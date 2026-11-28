@@ -472,10 +472,12 @@ namespace dmPlatform
 
         Win32InputCallbacks callbacks = window->m_Callbacks;
         HWindow next = window->m_Next;
+        double wheel = window->m_Wheel;
         window->~dmWindow();
         new (window) dmWindow();
         window->m_Callbacks = callbacks;
         window->m_Next = next;
+        window->m_Wheel = wheel;
     }
 
     void ShowWindow(HWindow window)

@@ -477,11 +477,13 @@ namespace dmPlatform
             [window->m_Delegate release];
             [window->m_View release];
             [window->m_Window release];
-            // Input callbacks belong to the handle and may be installed before opening it.
+            // Input callbacks and the cumulative wheel position belong to the handle.
             WindowInputCallbacks callbacks = window->m_InputCallbacks;
+            double scroll = window->m_Scroll;
             window->~dmWindow();
             new (window) dmWindow();
             window->m_InputCallbacks = callbacks;
+            window->m_Scroll = scroll;
         }
     }
 

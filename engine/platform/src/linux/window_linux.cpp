@@ -231,7 +231,7 @@ namespace dmPlatform
         LinuxCloseGL(w);
         w->m_Ops->m_Close(w);
         w->m_Locked = w->m_Focused = w->m_Iconified = w->m_Shown = w->m_Maximized = w->m_LinkCursor = false;
-        w->m_MouseX = w->m_MouseY = w->m_Wheel = 0;
+        w->m_MouseX = w->m_MouseY = 0;
         memset(w->m_Keys, 0, sizeof(w->m_Keys));
         memset(w->m_Buttons, 0, sizeof(w->m_Buttons));
     }
