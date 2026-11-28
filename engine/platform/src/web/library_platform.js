@@ -279,9 +279,8 @@ var LibraryDefoldPlatform = {
 
     onMouseWheel: function(event) {
       if (DefoldPlatform.isCanvasActive(event)) {
-        // Emscripten preserves the DOM sign. Only legacy wheelDelta is positive for scrolling up.
-        var delta = Browser.getMouseWheelDelta(event);
-        DefoldPlatform.wheelPos += event.type === 'mousewheel' ? delta : -delta;
+        // Chrome exposes wheel steps even when deltaY is measured in scroll pixels.
+        DefoldPlatform.wheelPos += typeof event.wheelDelta === 'number' ? event.wheelDelta / 120 : -Browser.getMouseWheelDelta(event);
         if (event.cancelable && event.target === Module['canvas']) event.preventDefault();
       }
     },
