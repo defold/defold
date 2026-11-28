@@ -2827,6 +2827,31 @@ TEST(LinuxWindow, VulkanDisplaySelection)
     dmPlatform::DeleteWindow(w);
 }
 
+// An OpenGL or GLES drawable must keep ownership when a client also requests a Vulkan surface.
+TEST(LinuxWindow, VulkanRejectsOpenGL)
+{
+    VkInstanceCreateInfo info = {};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    VkInstance instance;
+    ASSERT_EQ(VK_SUCCESS, vkCreateInstance(&info, 0, &instance));
+
+    WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        HWindow w = dmPlatform::NewWindow();
+        WindowCreateParams params = Params();
+        params.m_GraphicsApi = apis[i];
+        params.m_Hidden = true;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, params));
+        VkSurfaceKHR surface = (VkSurfaceKHR)1;
+        EXPECT_EQ(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, dmPlatform::VulkanCreateWindowSurface(instance, w, &surface));
+        EXPECT_FALSE(surface);
+        dmPlatform::DeleteWindow(w);
+    }
+
+    vkDestroyInstance(instance, 0);
+}
+
 // An instance enabling only Xlib must still get a surface on drivers that also advertise XCB.
 TEST(LinuxWindow, VulkanXlibFallback)
 {

@@ -18,9 +18,31 @@
 #include <vulkan/vulkan.h>
 #include <dlib/array.h>
 #include <string.h>
+#include "window.h"
 
 namespace dmPlatform
 {
+    static inline VkResult CheckVulkanWindowSurface(VkInstance instance, const WindowCreateParams* params, VkSurfaceKHR* surface)
+    {
+        if (!surface)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        *surface = VK_NULL_HANDLE;
+        if (!instance || !params)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        if (params->m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGL || params->m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGLES)
+        {
+            return VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
+        }
+
+        return VK_SUCCESS;
+    }
+
     static inline bool HasVulkanExtension(const dmArray<VkExtensionProperties>& props, const char* name)
     {
         for (uint32_t i = 0; i < props.Size(); ++i)
