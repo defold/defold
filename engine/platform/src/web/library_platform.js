@@ -85,7 +85,6 @@ var LibraryDefoldPlatform = {
 
       if (value >= 112 && value <= 123) return 258 + value - 112;
       if (value >= 96 && value <= 105) return 302 + value - 96;
-      if (code === 'NumpadEnter' && value === 13) return DefoldPlatform.namedKeys.NumpadEnter;
       var named = DefoldPlatform.namedKeys[DefoldPlatform.legacyKeyNames[value]] || DefoldPlatform.punctuationKeys[code];
       if (named) return named;
       // A layout can put a printable key on a navigation, lock or other named key's position.
