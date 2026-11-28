@@ -370,7 +370,7 @@ function testKeyboardMappingFallbacks() {
     for (const [keyCode, code, expected] of [
         [65, "KeyA", 65], [32, "Space", 32], [37, "ArrowLeft", 285],
         [112, "F1", 258], [96, "Numpad0", 302], [109, "NumpadSubtract", 314],
-        [107, "NumpadAdd", 315], [110, "NumpadDecimal", 316], [13, "NumpadEnter", 318]
+        [107, "NumpadAdd", 315], [110, "NumpadDecimal", 316], [13, "NumpadEnter", 294]
     ]) {
         assert.strictEqual(platform.keyNumber({ keyCode, code }), expected);
     }
@@ -3125,6 +3125,14 @@ function testKeyboardTranslation() {
         assert.strictEqual(api.dmNativeGetKey(expected), 1);
         send("keyup", value, code);
         assert.strictEqual(api.dmNativeGetKey(expected), 0);
+    }
+    // Browsers report keyCode 13 for both Enter keys. Existing games bind that input to KEY_ENTER.
+    for (const code of ["Enter", "NumpadEnter"]) {
+        send("keydown", 13, code);
+        assert.strictEqual(api.dmNativeGetKey(294), 1);
+        assert.strictEqual(api.dmNativeGetKey(318), 0);
+        send("keyup", 13, code);
+        assert.strictEqual(api.dmNativeGetKey(294), 0);
     }
     send("keydown", 32, "Space");
     send("keypress", 0, "", 0x1f600);
