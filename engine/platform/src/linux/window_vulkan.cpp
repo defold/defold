@@ -29,7 +29,8 @@
 
 namespace dmPlatform
 {
-    static PFN_vkGetInstanceProcAddr g_GetInstanceProcAddr;
+    static PFN_vkGetInstanceProcAddr g_ExplicitLoader;
+    static bool g_HasExplicitLoader;
 
     static xcb_connection_t* GetXcbConnection(Display* display)
     {
@@ -42,7 +43,22 @@ namespace dmPlatform
 
     void VulkanSetLoader(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
     {
-        g_GetInstanceProcAddr = get_instance_proc_addr;
+        g_ExplicitLoader = get_instance_proc_addr;
+        g_HasExplicitLoader = true;
+    }
+
+    static PFN_vkGetInstanceProcAddr GetVulkanLoader()
+    {
+        // A caller can explicitly supply a null loader when its Vulkan runtime is unavailable.
+        if (g_HasExplicitLoader)
+        {
+            return g_ExplicitLoader;
+        }
+
+        // Standalone platform clients use the system loader. Keep it loaded while its entry points are in use.
+        static void* library = dlopen("libvulkan.so.1", RTLD_LAZY | RTLD_LOCAL);
+        static PFN_vkGetInstanceProcAddr loader = library ? (PFN_vkGetInstanceProcAddr)dlsym(library, "vkGetInstanceProcAddr") : 0;
+        return loader;
     }
 
     bool VulkanIsSurfaceUnmapped(HWindow w)
@@ -63,9 +79,9 @@ namespace dmPlatform
         return false;
     }
 
-    static const char* SurfaceExtension(Display* x11_display)
+    static const char* SurfaceExtension(Display* x11_display, PFN_vkGetInstanceProcAddr loader)
     {
-        PFN_vkEnumerateInstanceExtensionProperties enumerate = (PFN_vkEnumerateInstanceExtensionProperties)g_GetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
+        PFN_vkEnumerateInstanceExtensionProperties enumerate = (PFN_vkEnumerateInstanceExtensionProperties)loader(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
         if (!enumerate)
         {
             return 0;
@@ -109,7 +125,7 @@ namespace dmPlatform
         return HasExtension(props, VK_KHR_XLIB_SURFACE_EXTENSION_NAME) ? VK_KHR_XLIB_SURFACE_EXTENSION_NAME : 0;
     }
 
-    static const char* ProbeSurfaceExtension()
+    static const char* ProbeSurfaceExtension(PFN_vkGetInstanceProcAddr loader)
     {
         dmWindow probe = {};
         if (!LinuxConnectX11(&probe))
@@ -128,7 +144,7 @@ namespace dmPlatform
                     return 0;
                 }
 
-                return SurfaceExtension(0);
+                return SurfaceExtension(0, loader);
             }
 
             if (!LinuxConnectWayland(&probe))
@@ -137,7 +153,7 @@ namespace dmPlatform
             }
         }
 
-        const char* extension = SurfaceExtension(probe.m_Display);
+        const char* extension = SurfaceExtension(probe.m_Display, loader);
         probe.m_Ops->m_Disconnect(&probe);
         return extension;
     }
@@ -147,14 +163,15 @@ namespace dmPlatform
         static const char* xcb[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XCB_SURFACE_EXTENSION_NAME };
         static const char* xlib[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME };
         static const char* wayland[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME };
-        if (!g_GetInstanceProcAddr)
+        PFN_vkGetInstanceProcAddr loader = GetVulkanLoader();
+        if (!loader)
         {
             *count = 0;
             return 0;
         }
 
         HWindow w = LinuxActiveWindow();
-        const char* extension = w ? SurfaceExtension(w->m_Display) : ProbeSurfaceExtension();
+        const char* extension = w ? SurfaceExtension(w->m_Display, loader) : ProbeSurfaceExtension(loader);
         *count = extension ? 2 : 0;
         if (!extension)
         {
@@ -177,14 +194,20 @@ namespace dmPlatform
         }
 
         *surface = VK_NULL_HANDLE;
-        if (!instance || !w || !w->m_Open || !g_GetInstanceProcAddr)
+        if (!instance || !w || !w->m_Open)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        PFN_vkGetInstanceProcAddr loader = GetVulkanLoader();
+        if (!loader)
         {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
         if (w->m_WlDisplay)
         {
-            PFN_vkCreateWaylandSurfaceKHR create = (PFN_vkCreateWaylandSurfaceKHR)g_GetInstanceProcAddr(instance, "vkCreateWaylandSurfaceKHR");
+            PFN_vkCreateWaylandSurfaceKHR create = (PFN_vkCreateWaylandSurfaceKHR)loader(instance, "vkCreateWaylandSurfaceKHR");
             if (!create)
             {
                 return VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -197,7 +220,7 @@ namespace dmPlatform
             return create(instance, &info, 0, surface);
         }
 
-        PFN_vkCreateXcbSurfaceKHR xcb = (PFN_vkCreateXcbSurfaceKHR)g_GetInstanceProcAddr(instance, "vkCreateXcbSurfaceKHR");
+        PFN_vkCreateXcbSurfaceKHR xcb = (PFN_vkCreateXcbSurfaceKHR)loader(instance, "vkCreateXcbSurfaceKHR");
         if (xcb)
         {
             VkXcbSurfaceCreateInfoKHR info = {};
@@ -210,7 +233,7 @@ namespace dmPlatform
             }
         }
 
-        PFN_vkCreateXlibSurfaceKHR xlib = (PFN_vkCreateXlibSurfaceKHR)g_GetInstanceProcAddr(instance, "vkCreateXlibSurfaceKHR");
+        PFN_vkCreateXlibSurfaceKHR xlib = (PFN_vkCreateXlibSurfaceKHR)loader(instance, "vkCreateXlibSurfaceKHR");
         if (!xlib)
         {
             return VK_ERROR_EXTENSION_NOT_PRESENT;

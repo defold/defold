@@ -2771,7 +2771,7 @@ TEST(LinuxWindow, VulkanMissingLoader)
     ASSERT_EQ(0u, count);
 }
 
-// Probes Vulkan before the first window, then verifies the live window selects the same surface extension.
+// Standalone clients can probe extensions before opening a window and use them to create its Vulkan surface.
 TEST(LinuxWindow, VulkanDisplaySelection)
 {
     uint32_t count;
@@ -2802,6 +2802,21 @@ TEST(LinuxWindow, VulkanDisplaySelection)
         ASSERT_STREQ("VK_KHR_wayland_surface", early);
     }
 
+    WindowCreateParams params = Params();
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, params));
+    VkInstanceCreateInfo info = {};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.enabledExtensionCount = count;
+    info.ppEnabledExtensionNames = probe;
+    VkInstance instance;
+    ASSERT_EQ(VK_SUCCESS, vkCreateInstance(&info, 0, &instance));
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    EXPECT_EQ(VK_SUCCESS, dmPlatform::VulkanCreateWindowSurface(instance, w, &surface));
+    EXPECT_TRUE(surface);
+    vkDestroySurfaceKHR(instance, surface, 0);
+    vkDestroyInstance(instance, 0);
     dmPlatform::DeleteWindow(w);
 }
 
@@ -3560,7 +3575,6 @@ static int InputTest()
 
 int main(int argc, char** argv)
 {
-    dmPlatform::VulkanSetLoader(vkGetInstanceProcAddr);
     if (argc == 2 && (!strcmp(argv[1], "--reject-glx-context") || !strcmp(argv[1], "--reject-egl-context")))
     {
         HWindow w = dmPlatform::NewWindow();
