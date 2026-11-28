@@ -66,6 +66,7 @@ typedef struct
 {
     int                  opened, active, iconified;
     int                  width, height;
+    int                  depthBits, stencilBits;
     int                  clientAPI;
     int                  cursorHidden;
     void (*windowSizeCallback)(int width, int height);

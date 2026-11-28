@@ -124,6 +124,26 @@ function testWindowCloseAndReopen() {
     }
 }
 
+// WebGL depth and stencil are immutable context attributes. A reboot must apply the new setting to a fresh canvas.
+function testWebGLDepthStencil() {
+    const context = loadEnvironment();
+    const library = context.LibraryDefoldPlatform;
+    context.Module.canvas = createCanvas(context);
+    context.Browser = { createContext: (canvas, useWebGL, setInModule, attributes) => ({ canvas, attributes }) };
+    let previous;
+    for (const disable of [false, true, false]) {
+        assert.strictEqual(library.dmNativeOpenWindowJS(8, 0, 0, 0, 1, 2, disable), 1);
+        const { canvas, attributes } = context.Module.ctx;
+        assert.notStrictEqual(canvas, previous);
+        assert.strictEqual(attributes.depth, !disable);
+        assert.strictEqual(attributes.stencil, !disable);
+        assert.strictEqual(context.DefoldPlatform.params[9], disable ? 0 : 32);
+        assert.strictEqual(context.DefoldPlatform.params[10], disable ? 0 : 8);
+        previous = canvas;
+        library.dmNativeCloseWindow();
+    }
+}
+
 // Replacing a WebGPU canvas must transfer native input and loader context events without retaining old listeners.
 function testGraphicsFallbackCanvasListeners() {
     for (const canvasIsFullscreenContainer of [false, true]) {
@@ -3222,7 +3242,7 @@ function testWebGLFallbackAndRetry() {
 
 async function runTests() {
     for (const test of [testKeyboardTranslation, testPrintableKeysOnNamedPositions, testKeyboardComposition, testMouseWheelDirection, testPlatformReinitialization, testFullscreenBeforeInit,
-                       testWebGLFallbackAndRetry, testWindowCloseAndReopen, testGraphicsFallbackCanvasListeners,
+                       testWebGLFallbackAndRetry, testWindowCloseAndReopen, testWebGLDepthStencil, testGraphicsFallbackCanvasListeners,
                        testModifierKeyEvents, testModifierPhysicalKeyCodes, testRemappedModifierKeys,
                        testKeyboardMappingFallbacks, testPunctuationPhysicalKeyCodes, testGamepadCapabilitiesAndInput, testGamepadCallbackTeardown,
                        testLoaderFullscreenToggle, testUnrelatedDisplayOwner,

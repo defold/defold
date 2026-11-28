@@ -159,6 +159,8 @@ namespace dmPlatform
         dmNativeWin.iconified = 0;
         dmNativeWin.width = (int)width;
         dmNativeWin.height = (int)height;
+        dmNativeWin.depthBits = params.m_DisableDepthStencil ? 0 : 32;
+        dmNativeWin.stencilBits = params.m_DisableDepthStencil ? 0 : 8;
         dmNativeWin.opened = dmNativeOSOpenWindow((int)width, (int)height, use_gl ? NATIVE_OPENGL_API : NATIVE_NO_API);
         if (!dmNativeWin.opened || (use_gl && !dmNativeHasRequiredGLESVersion()))
         {
@@ -304,6 +306,14 @@ namespace dmPlatform
             case WINDOW_STATE_ICONIFIED:
             {
                 return dmNativeWin.opened && dmNativeWin.iconified;
+            }
+            case WINDOW_STATE_DEPTH_BITS:
+            {
+                return dmNativeWin.opened ? dmNativeWin.depthBits : 0;
+            }
+            case WINDOW_STATE_STENCIL_BITS:
+            {
+                return dmNativeWin.opened ? dmNativeWin.stencilBits : 0;
             }
             case WINDOW_STATE_REFRESH_RATE:
             {

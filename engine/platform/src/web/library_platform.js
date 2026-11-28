@@ -23,6 +23,7 @@ var LibraryDefoldPlatform = {
     fullscreenTarget: null,
     contextCanvas: null,
     contextUsesWebGL: false,
+    contextDisableDepthStencil: false,
     isFullscreen: false,
     isPointerLocked: false,
     NATIVE_PHASE_BEGAN: 0,
@@ -366,11 +367,12 @@ var LibraryDefoldPlatform = {
       platform.listen(canvas, ['blur'], function() { platform.onFocusChanged(0); }, true);
     },
 
-    prepareCanvas: function(useWebGL) {
+    prepareCanvas: function(useWebGL, disableDepthStencil) {
       var platform = DefoldPlatform;
       var previous = Module['canvas'];
-      if (previous && previous === platform.contextCanvas && useWebGL !== platform.contextUsesWebGL) {
-        // WebGPU and WebGL need separate canvases. Preserve the DOM attributes and rebind the listeners.
+      if (previous && previous === platform.contextCanvas &&
+          (useWebGL !== platform.contextUsesWebGL || (useWebGL && disableDepthStencil !== platform.contextDisableDepthStencil))) {
+        // A canvas keeps its graphics API and WebGL context attributes. Rebind listeners on the replacement.
         var canvas = previous.cloneNode(true);
         var focused = document.activeElement === previous;
         platform.listeners = platform.listeners.filter(function(entry) {
@@ -390,6 +392,7 @@ var LibraryDefoldPlatform = {
       }
       platform.contextCanvas = Module['canvas'];
       platform.contextUsesWebGL = useWebGL;
+      platform.contextDisableDepthStencil = disableDepthStencil;
     },
 
     updateCRC16: function(crc, string) {
@@ -589,16 +592,16 @@ var LibraryDefoldPlatform = {
     if (platform.params) platform.params[1] = 0;
   },
 
-  dmNativeOpenWindowJS: function(alphaBits, samples, fullscreen, highDPI, useWebGL, version) {
+  dmNativeOpenWindowJS: function(alphaBits, samples, fullscreen, highDPI, useWebGL, version, disableDepthStencil) {
     var platform = DefoldPlatform;
-    platform.prepareCanvas(!!useWebGL);
+    platform.prepareCanvas(!!useWebGL, !!disableDepthStencil);
     if (fullscreen) platform.requestFullScreen();
     if (useWebGL) {
       // WebGL 2 contexts on iOS before 15.2 could be created but failed to render.
       var ios = /CPU(?: iPhone)? OS (\d+)[_.](\d+)/.exec(navigator.userAgent);
       var legacy = ios && (Number(ios[1]) < 15 || (Number(ios[1]) === 15 && Number(ios[2]) < 2));
-      var attributes = { alpha: alphaBits > 0, antialias: samples > 1, depth: true,
-        stencil: true, majorVersion: legacy ? 1 : version };
+      var attributes = { alpha: alphaBits > 0, antialias: samples > 1, depth: !disableDepthStencil,
+        stencil: !disableDepthStencil, majorVersion: legacy ? 1 : version };
       var canvas = Module['canvas'];
       Module.ctx = Browser.createContext(canvas, true, true, attributes);
       if (!Module.ctx && attributes.majorVersion !== 1) {
@@ -607,7 +610,7 @@ var LibraryDefoldPlatform = {
       }
       if (!Module.ctx) return 0;
     }
-    platform.params.set([8, 8, 8, alphaBits, 32, 8], 5);
+    platform.params.set([8, 8, 8, alphaBits, disableDepthStencil ? 0 : 32, disableDepthStencil ? 0 : 8], 5);
     platform.params[19] = samples;
     platform.params[21] = highDPI;
     platform.params[1] = 1;

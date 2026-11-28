@@ -26,7 +26,7 @@ extern "C"
 {
     int   dmNativeInitJS();
     void  dmNativeTerminate();
-    int   dmNativeOpenWindowJS(int alpha_bits, int samples, int fullscreen, int high_dpi, int use_gl, int version);
+    int   dmNativeOpenWindowJS(int alpha_bits, int samples, int fullscreen, int high_dpi, int use_gl, int version, int disable_depth_stencil);
     void  dmNativeCloseWindow();
     void  dmNativeSetWindowTitle(const char* title);
     void  dmNativeGetWindowSize(int* width, int* height);
@@ -239,7 +239,8 @@ namespace dmPlatform
 
         dmNativeResetTouches(window->m_Touches);
         bool use_gl = params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGL || params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGLES;
-        if (!dmNativeOpenWindowJS(params.m_ContextAlphabits, params.m_Samples, params.m_Fullscreen, params.m_HighDPI, use_gl, params.m_GraphicsApiVersionHint))
+        if (!dmNativeOpenWindowJS(params.m_ContextAlphabits, params.m_Samples, params.m_Fullscreen, params.m_HighDPI,
+                                  use_gl, params.m_GraphicsApiVersionHint, params.m_DisableDepthStencil))
         {
             return WINDOW_RESULT_WINDOW_OPEN_ERROR;
         }
