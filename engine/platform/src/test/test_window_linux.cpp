@@ -2945,6 +2945,28 @@ TEST(LinuxWindow, WaylandLegacySeat)
     dmPlatform::DeleteWindow(w);
 }
 
+// Compositors can send 15 axis units for one notch. Keep that distance even when a discrete step accompanies it.
+TEST(LinuxWindow, WaylandWheelUsesAxisDistance)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    w.m_Wayland = &wl;
+    w.m_Surface = wl.m_PointerSurface = (wl_surface*)&w;
+    const wl_pointer_listener& listener = dmPlatform::g_WaylandPointerListener;
+    for (int i = 1; i <= 3; ++i)
+    {
+        listener.axis_discrete(&w, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, 1);
+        listener.axis(&w, 0, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(15));
+        listener.frame(&w, 0);
+        EXPECT_EQ(-1.5 * i, w.m_Wheel);
+    }
+
+    EXPECT_EQ(-5, dmPlatform::GetMouseWheel(&w));
+    listener.axis(&w, 0, 0, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_int(10));
+    listener.axis(&w, 0, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-5));
+    EXPECT_EQ(-4.0, w.m_Wheel);
+}
+
 // Only the content surface may deliver gameplay clicks, scrolling and client-relative positions.
 TEST(LinuxWindow, WaylandDecorationPointerEvents)
 {
@@ -2957,6 +2979,7 @@ TEST(LinuxWindow, WaylandDecorationPointerEvents)
     listener.button(&w, 0, 2, 0, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
     EXPECT_TRUE(w.m_Buttons[0]);
     listener.axis_discrete(&w, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, 1);
+    listener.axis(&w, 0, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(10));
     listener.frame(&w, 0);
     EXPECT_EQ(-1.0, w.m_Wheel);
     listener.leave(&w, 0, 3, w.m_Surface);
