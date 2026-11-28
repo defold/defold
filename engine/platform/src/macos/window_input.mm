@@ -98,7 +98,7 @@ static NSString* PlainText(id text)
     return [text isKindOfClass:[NSAttributedString class]] ? [text string] : text;
 }
 
-@interface DMInputView : NSView <NSTextInputClient>
+@interface DMInputView : NSView <NSTextInputClient, NSDraggingDestination>
 {
     @public
     HWindow handle;
@@ -118,6 +118,22 @@ static NSString* PlainText(id text)
 
 - (BOOL)isOpaque {
     return YES;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender
+{
+    return handle ? NSDragOperationGeneric : NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender
+{
+    if (handle && handle->m_CursorLocked)
+    {
+        NSPoint point = [self convertPoint:sender.draggingLocation fromView:nil];
+        handle->m_VirtualCursor = NSMakePoint(point.x, NSMaxY(self.bounds) - point.y);
+    }
+
+    return handle != 0;
 }
 
 - (void)dealloc {
@@ -347,6 +363,7 @@ namespace dmPlatform
         if (view)
         {
             view->handle = window;
+            [view registerForDraggedTypes:@[NSPasteboardTypeURL]];
         }
 
         return view;

@@ -152,6 +152,38 @@ class CocoaWindowTest : public jc_test_base_class
 
 };
 
+@interface DMTestFileDrag : NSObject
+@end
+
+@implementation DMTestFileDrag
+- (NSPoint)draggingLocation {
+    return NSMakePoint(12, 16);
+}
+
+@end
+
+// Native extensions can receive Finder drops on the game view, including after a reopen.
+TEST_F(CocoaWindowTest, FileDropDestination)
+{
+    @autoreleasepool
+    {
+        id<NSDraggingInfo> drag = (id<NSDraggingInfo>)[[[DMTestFileDrag alloc] init] autorelease];
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+            NSView* view = dmPlatform::GetOSXNSView(window);
+            ASSERT_TRUE([view.registeredDraggedTypes containsObject:NSPasteboardTypeURL]);
+            EXPECT_EQ(NSDragOperationGeneric, [view draggingEntered:drag]);
+            window->m_CursorLocked = true;
+            EXPECT_TRUE([view performDragOperation:drag]);
+            EXPECT_EQ(12.0, window->m_VirtualCursor.x);
+            EXPECT_EQ(NSMaxY(view.bounds) - 16.0, window->m_VirtualCursor.y);
+            window->m_CursorLocked = false;
+            dmPlatform::CloseWindow(window);
+        }
+    }
+}
+
 // Opening and reopening must show the window immediately and deliver focus after OpenWindow returns.
 TEST_F(CocoaWindowTest, OpenVisibleWindow)
 {

@@ -33,6 +33,7 @@
 #include <netdb.h>
 #include <unistd.h>
 #include <poll.h>
+#include <pthread.h>
 #include <locale.h>
 #include <dlib/time.h>
 
@@ -41,6 +42,20 @@ struct X11ResizeRequest
     unsigned long m_Serial;
     int           m_Width, m_Height;
     uint32_t      m_Count;
+};
+
+enum XdndAtom
+{
+    XDND_AWARE, XDND_ENTER, XDND_POSITION, XDND_STATUS, XDND_LEAVE, XDND_DROP, XDND_FINISHED,
+    XDND_SELECTION, XDND_TYPE_LIST, XDND_ACTION_COPY, XDND_URI_LIST, XDND_ATOM_COUNT
+};
+
+struct X11Drag
+{
+    Window m_Source;
+    int    m_Version;
+    bool   m_AcceptUris, m_Pending;
+    Time   m_Time;
 };
 
 struct LinuxX11
@@ -65,6 +80,8 @@ struct LinuxX11
     Atom          m_Delete, m_Ping, m_Protocols, m_State, m_Clipboard, m_Targets, m_Utf8;
     Atom          m_ClipboardManager, m_SaveTargets, m_Multiple, m_AtomPair;
     Window        m_ClipboardWindow;
+    Atom          m_Xdnd[XDND_ATOM_COUNT];
+    X11Drag       m_Drag;
     Atom          m_WmState, m_HiddenAtom, m_MaxVert, m_MaxHorz;
     Atom          m_WorkArea, m_CurrentDesktop;
     dmArray<char> m_Text;
@@ -121,6 +138,45 @@ namespace dmPlatform
         // Xlib keeps RandR callbacks on each display. Keep their library loaded across windows.
         g_RandR = functions;
         return true;
+    }
+
+    // Xlib uses a process-wide handler for asynchronous errors, including a drag source exiting during a reply.
+    static pthread_mutex_t g_XErrorLock = PTHREAD_MUTEX_INITIALIZER;
+    static Display* g_TrappedDisplay;
+    static int* g_TrappedError;
+    static int (*g_PreviousError)(Display*, XErrorEvent*);
+    static int TrapXError(Display* display, XErrorEvent* event)
+    {
+        if (display != g_TrappedDisplay)
+        {
+            return g_PreviousError(display, event);
+        }
+
+        if (!*g_TrappedError)
+        {
+            *g_TrappedError = event->error_code;
+        }
+
+        return 0;
+    }
+
+    void X11BeginErrorTrap(Display* d, int* error)
+    {
+        pthread_mutex_lock(&g_XErrorLock);
+        XSync(d, False);
+        g_TrappedDisplay = d;
+        *error = 0;
+        g_TrappedError = error;
+        g_PreviousError = XSetErrorHandler(TrapXError);
+    }
+
+    void X11EndErrorTrap(Display* d)
+    {
+        XSync(d, False);
+        XSetErrorHandler(g_PreviousError);
+        g_TrappedDisplay = 0;
+        g_TrappedError = 0;
+        pthread_mutex_unlock(&g_XErrorLock);
     }
 
     static Atom AtomFor(HWindow w, const char* name)
@@ -756,6 +812,165 @@ namespace dmPlatform
         XFlush(w->m_Display);
     }
 
+    static const long XDND_VERSION = 5;
+
+    static void RegisterFileDrops(HWindow w)
+    {
+        Atom* atoms = w->m_X11->m_Xdnd;
+        if (!atoms[XDND_AWARE])
+        {
+            const char* names[XDND_ATOM_COUNT] = { "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop", "XdndFinished",
+                                                   "XdndSelection", "XdndTypeList", "XdndActionCopy", "text/uri-list" };
+            XInternAtoms(w->m_Display, (char**)names, XDND_ATOM_COUNT, False, atoms);
+        }
+
+        XChangeProperty(w->m_Display, w->m_Xid, atoms[XDND_AWARE], XA_ATOM, 32, PropModeReplace, (const unsigned char*)&XDND_VERSION, 1);
+    }
+
+    static void DropReply(HWindow w, XdndAtom message, bool accepted)
+    {
+        LinuxX11* x = w->m_X11;
+        XEvent reply = {};
+        reply.xclient.type = ClientMessage;
+        reply.xclient.format = 32;
+        reply.xclient.window = x->m_Drag.m_Source;
+        reply.xclient.message_type = x->m_Xdnd[message];
+        reply.xclient.data.l[0] = w->m_Xid;
+        reply.xclient.data.l[1] = accepted;
+        if (accepted && x->m_Drag.m_Version >= 2)
+        {
+            reply.xclient.data.l[message == XDND_STATUS ? 4 : 2] = x->m_Xdnd[XDND_ACTION_COPY];
+        }
+
+        int error;
+        X11BeginErrorTrap(w->m_Display, &error);
+        XSendEvent(w->m_Display, reply.xclient.window, False, NoEventMask, &reply);
+        X11EndErrorTrap(w->m_Display);
+        if (error)
+        {
+            x->m_Drag.m_Source = None;
+        }
+    }
+
+    static void FinishDrop(HWindow w, bool accepted)
+    {
+        X11Drag& drag = w->m_X11->m_Drag;
+        if (drag.m_Version >= 2)
+        {
+            DropReply(w, XDND_FINISHED, accepted);
+        }
+
+        drag.m_Source = None;
+    }
+
+    static bool OffersFileUris(HWindow w, const XClientMessageEvent& event)
+    {
+        Atom* atoms = w->m_X11->m_Xdnd;
+        Atom uri = atoms[XDND_URI_LIST];
+        if (!(event.data.l[1] & 1))
+        {
+            return (Atom)event.data.l[2] == uri || (Atom)event.data.l[3] == uri || (Atom)event.data.l[4] == uri;
+        }
+
+        // Offers with more than three types keep the whole list on the source window.
+        dmArray<Atom> types;
+        int error;
+        X11BeginErrorTrap(w->m_Display, &error);
+        bool valid = ReadProperty(w, event.data.l[0], atoms[XDND_TYPE_LIST], XA_ATOM, XMaxRequestSize(w->m_Display), types);
+        X11EndErrorTrap(w->m_Display);
+        if (valid && !error)
+        {
+            for (unsigned i = 0; i < types.Size(); ++i)
+            {
+                if (types[i] == uri)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    static void HandleDropMessage(HWindow w, const XClientMessageEvent& event)
+    {
+        Atom* atoms = w->m_X11->m_Xdnd;
+        X11Drag& drag = w->m_X11->m_Drag;
+        Window source = event.data.l[0];
+        if (event.format != 32 || !source)
+        {
+            return;
+        }
+
+        if (event.message_type == atoms[XDND_ENTER])
+        {
+            drag.m_Version = ((uint32_t)event.data.l[1]) >> 24;
+            drag.m_Source = drag.m_Version <= XDND_VERSION ? source : None;
+            drag.m_Pending = false;
+            drag.m_AcceptUris = drag.m_Source && OffersFileUris(w, event);
+            return;
+        }
+
+        if (source != drag.m_Source)
+        {
+            return;
+        }
+
+        if (event.message_type == atoms[XDND_POSITION])
+        {
+            int x, y;
+            Window child;
+            uint32_t point = (uint32_t)event.data.l[2];
+            if (XTranslateCoordinates(w->m_Display, Root(w), w->m_Xid, (int16_t)(point >> 16), (int16_t)point, &x, &y, &child))
+            {
+                w->m_MouseX = x;
+                w->m_MouseY = y;
+            }
+
+            DropReply(w, XDND_STATUS, drag.m_AcceptUris);
+        }
+        else if (event.message_type == atoms[XDND_LEAVE])
+        {
+            drag.m_Source = None;
+        }
+        else if (event.message_type == atoms[XDND_DROP] && !drag.m_Pending)
+        {
+            if (!drag.m_AcceptUris)
+            {
+                FinishDrop(w, false);
+                return;
+            }
+
+            drag.m_Pending = true;
+            drag.m_Time = drag.m_Version >= 1 ? event.data.l[2] : CurrentTime;
+            XDeleteProperty(w->m_Display, w->m_Xid, atoms[XDND_SELECTION]);
+            XConvertSelection(w->m_Display, atoms[XDND_SELECTION], atoms[XDND_URI_LIST], atoms[XDND_SELECTION], w->m_Xid, drag.m_Time);
+            XFlush(w->m_Display);
+        }
+    }
+
+    static void HandleDropSelection(HWindow w, const XSelectionEvent& event)
+    {
+        Atom* atoms = w->m_X11->m_Xdnd;
+        const X11Drag& drag = w->m_X11->m_Drag;
+        if (!drag.m_Source || !drag.m_Pending || event.selection != atoms[XDND_SELECTION] || event.target != atoms[XDND_URI_LIST] ||
+            (drag.m_Time != CurrentTime && event.time != drag.m_Time))
+        {
+            return;
+        }
+
+        // Keep the URI list on the native window for extensions. Its type and length suffice for the acknowledgement.
+        Atom type;
+        int format;
+        unsigned long items, bytes;
+        unsigned char* data = 0;
+        bool accepted = event.property == atoms[XDND_SELECTION] &&
+                        XGetWindowProperty(w->m_Display, w->m_Xid, event.property, 0, 0, False, atoms[XDND_URI_LIST],
+                                           &type, &format, &items, &bytes, &data) == Success && type == atoms[XDND_URI_LIST] && format == 8 && bytes > 0;
+        XFree(data);
+        FinishDrop(w, accepted);
+    }
+
     static bool WriteSelection(HWindow w, Window requestor, Atom target, Atom dest)
     {
         LinuxX11* x = w->m_X11;
@@ -1184,6 +1399,11 @@ namespace dmPlatform
 
                     break;
                 }
+                case SelectionNotify:
+                {
+                    HandleDropSelection(w, e.xselection);
+                    break;
+                }
                 case ClientMessage:
                 {
                     if (e.xclient.message_type == x->m_Protocols)
@@ -1198,6 +1418,10 @@ namespace dmPlatform
                             e.xclient.window = Root(w);
                             XSendEvent(d, Root(w), False, SubstructureNotifyMask | SubstructureRedirectMask, &e);
                         }
+                    }
+                    else
+                    {
+                        HandleDropMessage(w, e.xclient);
                     }
 
                     break;
@@ -1325,6 +1549,7 @@ namespace dmPlatform
 
         Atom protocols[] = { x->m_Delete, x->m_Ping };
         XSetWMProtocols(d, w->m_Xid, protocols, 2);
+        RegisterFileDrops(w);
         XSizeHints hints = {};
         hints.flags = PWinGravity;
         hints.win_gravity = StaticGravity;
@@ -1376,6 +1601,7 @@ namespace dmPlatform
     static void Close(HWindow w)
     {
         LinuxX11* x = w->m_X11;
+        x->m_Drag.m_Source = None;
         if (x->m_GrabSerial)
         {
             ReleaseCursor(w);

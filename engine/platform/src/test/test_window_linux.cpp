@@ -1204,6 +1204,125 @@ extern "C" int __wrap_clock_gettime(clockid_t clock, struct timespec* time)
     return result;
 }
 
+static void SendFileDrag(Display* display, Window source, Window target, const char* message, long flags = 0, long value = 0)
+{
+    XEvent event = {};
+    event.xclient.type = ClientMessage;
+    event.xclient.window = target;
+    event.xclient.message_type = XInternAtom(display, message, False);
+    event.xclient.format = 32;
+    event.xclient.data.l[0] = source;
+    event.xclient.data.l[1] = flags;
+    event.xclient.data.l[2] = value;
+    XSendEvent(display, target, False, NoEventMask, &event);
+}
+
+static void PollFileDrag(HWindow w, Display* source)
+{
+    XSync(source, False);
+    XSync(w->m_Display, False);
+    dmPlatform::PollEvents(w);
+    XSync(w->m_Display, False);
+    XSync(source, False);
+}
+
+// A file manager can negotiate a URI drop, supply the selection and receive the completion reply.
+TEST(LinuxWindow, X11FileDrop)
+{
+    HWindow w = NewX11TestWindow();
+    if (!w)
+    {
+        SKIP();
+    }
+
+    WindowCreateParams params = Params();
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(w, &params));
+    Display* d = XOpenDisplay(0);
+    ASSERT_TRUE(d);
+    Window source = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, 1, 1, 0, 0, 0);
+    Atom uri = XInternAtom(d, "text/uri-list", False);
+    Atom copy = XInternAtom(d, "XdndActionCopy", False);
+    Atom status = XInternAtom(d, "XdndStatus", False);
+    Atom finished = XInternAtom(d, "XdndFinished", False);
+    Atom selection = XInternAtom(d, "XdndSelection", False);
+    Atom type;
+    int format;
+    unsigned long items, left;
+    unsigned char* data = 0;
+    XGetWindowProperty(d, w->m_Xid, XInternAtom(d, "XdndAware", False), 0, 1, False, XA_ATOM, &type, &format, &items, &left, &data);
+    ASSERT_EQ(XA_ATOM, type);
+    ASSERT_EQ(1UL, items);
+    EXPECT_EQ(5L, *(long*)data);
+    XFree(data);
+
+    XEvent reply;
+    SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, XA_STRING);
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    SendFileDrag(d, source, w->m_Xid, "XdndDrop");
+    PollFileDrag(w, d);
+    ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
+    EXPECT_EQ(status, reply.xclient.message_type);
+    EXPECT_EQ(0L, reply.xclient.data.l[1]);
+    ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
+    EXPECT_EQ(finished, reply.xclient.message_type);
+    EXPECT_EQ(0L, reply.xclient.data.l[1]);
+
+    SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, uri);
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    SendFileDrag(d, source, w->m_Xid, "XdndLeave");
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    PollFileDrag(w, d);
+    ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
+    EXPECT_EQ(status, reply.xclient.message_type);
+    EXPECT_EQ(1L, reply.xclient.data.l[1]);
+    EXPECT_FALSE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
+
+    Atom offers[] = { XA_STRING, XA_ATOM, XA_INTEGER, uri };
+    XChangeProperty(d, source, XInternAtom(d, "XdndTypeList", False), XA_ATOM, 32, PropModeReplace, (unsigned char*)offers, 4);
+    XSetSelectionOwner(d, selection, source, CurrentTime);
+    SendFileDrag(d, source, w->m_Xid, "XdndEnter", (5L << 24) | 1);
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    SendFileDrag(d, source, w->m_Xid, "XdndDrop");
+    PollFileDrag(w, d);
+    ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
+    EXPECT_EQ(status, reply.xclient.message_type);
+    EXPECT_EQ(1L, reply.xclient.data.l[1]);
+    EXPECT_EQ(copy, (Atom)reply.xclient.data.l[4]);
+    XEvent request;
+    ASSERT_TRUE(XCheckTypedWindowEvent(d, source, SelectionRequest, &request));
+    EXPECT_EQ(uri, request.xselectionrequest.target);
+    EXPECT_EQ(selection, request.xselectionrequest.property);
+    const char files[] = "file:///tmp/dropped.txt\r\n";
+    XChangeProperty(d, w->m_Xid, selection, uri, 8, PropModeReplace, (const unsigned char*)files, sizeof(files) - 1);
+    XEvent converted = {};
+    converted.xselection.type = SelectionNotify;
+    converted.xselection.requestor = w->m_Xid;
+    converted.xselection.selection = selection;
+    converted.xselection.target = uri;
+    converted.xselection.property = selection;
+    converted.xselection.time = request.xselectionrequest.time;
+    XSendEvent(d, w->m_Xid, False, NoEventMask, &converted);
+    PollFileDrag(w, d);
+    ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
+    EXPECT_EQ(finished, reply.xclient.message_type);
+    EXPECT_EQ(1L, reply.xclient.data.l[1]);
+    EXPECT_EQ(copy, (Atom)reply.xclient.data.l[2]);
+    XGetWindowProperty(d, w->m_Xid, selection, 0, sizeof(files), False, uri, &type, &format, &items, &left, &data);
+    ASSERT_EQ(sizeof(files) - 1, items);
+    EXPECT_STREQ(files, (const char*)data);
+    XFree(data);
+
+    // The source can disappear while the game has its drag messages queued.
+    SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, uri);
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    XDestroyWindow(d, source);
+    PollFileDrag(w, d);
+    XCloseDisplay(d);
+    dmPlatform::DeleteWindow(w);
+}
+
 static bool WaitForSelectionEvent(Display* display, int type, XEvent* event)
 {
     const uint64_t deadline = dmTime::GetMonotonicTime() + 3000000;
