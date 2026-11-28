@@ -2784,7 +2784,10 @@ TEST(LinuxWindow, WaylandFallbackFrame)
     wl->m_PointerSurface = wl->m_FrameParts[0].m_Surface;
     wl->m_FramePointerX = 1;
     wl->m_FramePointerY = 1;
-    EXPECT_STREQ("top_left_corner", dmPlatform::WaylandFrameCursor(wl));
+    const dmPlatform::WaylandFrameCursor* cursor = dmPlatform::WaylandGetFrameCursor(wl);
+    ASSERT_NE((const dmPlatform::WaylandFrameCursor*)0, cursor);
+    EXPECT_STREQ("nw-resize", cursor->m_Name);
+    EXPECT_STREQ("top_left_corner", cursor->m_Fallback);
     wl->m_FramePointerX = 400;
     wl->m_FramePointerY = 13;
     dmPlatform::WaylandFrameButton(w, 0, BTN_LEFT);
@@ -3004,14 +3007,15 @@ static wl_cursor_theme* ReadCursorTheme(const char* name, int size, wl_shm*)
     return 0;
 }
 
-static const char* g_HandName;
-static unsigned g_HandLookups;
-static wl_cursor* LookupHand(wl_cursor_theme*, const char* name)
+static const char* g_CursorNames[2];
+static const char* g_AvailableCursorName;
+static unsigned g_CursorLookups;
+static wl_cursor* LookupThemeCursor(wl_cursor_theme*, const char* name)
 {
     static wl_cursor cursor = {};
-    EXPECT_STREQ(g_HandLookups == 0 ? "pointer" : "hand2", name);
-    ++g_HandLookups;
-    return strcmp(name, g_HandName) == 0 ? &cursor : 0;
+    EXPECT_STREQ(g_CursorNames[g_CursorLookups == 0 ? 0 : 1], name);
+    ++g_CursorLookups;
+    return strcmp(name, g_AvailableCursorName) == 0 ? &cursor : 0;
 }
 
 static void InitWaylandLinkCursor(dmWindow& w, LinuxWayland& wl)
@@ -3026,25 +3030,41 @@ static void InitWaylandLinkCursor(dmWindow& w, LinuxWayland& wl)
     wl.m_EnterSerial = 1;
 }
 
+static void CheckWaylandCursorNames(HWindow w, const char* preferred, const char* fallback)
+{
+    WaylandClient saved = g_WaylandClient;
+    g_WaylandClient.wl_cursor_theme_load_ = ReadCursorTheme;
+    g_WaylandClient.wl_cursor_theme_get_cursor_ = LookupThemeCursor;
+    g_CursorNames[0] = preferred;
+    g_CursorNames[1] = fallback;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(g_CursorNames); ++i)
+    {
+        g_AvailableCursorName = g_CursorNames[i];
+        g_CursorLookups = 0;
+        dmPlatform::WaylandSetCursor(w);
+        EXPECT_EQ(i + 1, g_CursorLookups);
+    }
+
+    g_WaylandClient = saved;
+}
+
 // A Wayland link must prefer pointer and still accept themes that only provide hand2.
 TEST(LinuxWindow, WaylandLinkCursorNames)
 {
     dmWindow w = {};
     LinuxWayland wl = {};
     InitWaylandLinkCursor(w, wl);
-    WaylandClient saved = g_WaylandClient;
-    g_WaylandClient.wl_cursor_theme_load_ = ReadCursorTheme;
-    g_WaylandClient.wl_cursor_theme_get_cursor_ = LookupHand;
-    const char* names[] = { "pointer", "hand2" };
-    for (uint32_t i = 0; i < DM_ARRAY_SIZE(names); ++i)
-    {
-        g_HandName = names[i];
-        g_HandLookups = 0;
-        dmPlatform::WaylandSetCursor(&w);
-        EXPECT_EQ(i + 1, g_HandLookups);
-    }
+    CheckWaylandCursorNames(&w, "pointer", "hand2");
+}
 
-    g_WaylandClient = saved;
+// On a fallback window border, look up the standard resize cursor before its legacy theme alias.
+TEST(LinuxWindow, WaylandFrameCursorNames)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    InitWaylandLinkCursor(w, wl);
+    wl.m_PointerSurface = wl.m_FrameParts[1].m_Surface = (wl_surface*)&wl;
+    CheckWaylandCursorNames(&w, "e-resize", "right_side");
 }
 
 static wl_cursor* g_AnimatedHand;
