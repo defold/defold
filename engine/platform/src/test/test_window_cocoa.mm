@@ -972,6 +972,8 @@ struct WorkerUpload
 {
     HWindow window;
     GLuint  texture;
+    GLubyte framebuffer[4];
+    GLenum  error;
 };
 static void* Upload(void* data)
 {
@@ -985,6 +987,10 @@ static void* Upload(void* data)
             glBindTexture(GL_TEXTURE_2D, upload->texture);
             const GLubyte pixel[] = { 3, 147, 255, 255 };
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+            glClearColor(1, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, upload->framebuffer);
+            upload->error = glGetError();
             glFinish();
             dmPlatform::UnacquireAuxContext(upload->window, context);
         }
@@ -1052,25 +1058,34 @@ TEST_F(CocoaWindowTest, OccludedOpenGLSwapInterval)
     }
 }
 
-// A worker upload must be visible in the main OpenGL context after the worker releases its context.
+// The worker shares textures with the main context but renders to its own default framebuffer.
 TEST_F(CocoaWindowTest, SharedOpenGLUpload)
 {
     @autoreleasepool
     {
         params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+        params.m_Samples = 0;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         ASSERT_TRUE(dmPlatform::GetProcAddress(window, "glTexImage2D") != 0);
         ASSERT_TRUE(dmPlatform::GetWindowStateParam(window, WINDOW_STATE_AUX_CONTEXT));
-        WorkerUpload upload = { window, 0 };
+        glClearColor(0, 1, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        WorkerUpload upload = { window };
         pthread_t worker;
         ASSERT_EQ(0, pthread_create(&worker, 0, Upload, &upload));
         ASSERT_EQ(0, pthread_join(worker, 0));
+        ASSERT_EQ((GLenum)GL_NO_ERROR, upload.error);
+        ASSERT_EQ(255u, (unsigned)upload.framebuffer[0]);
+        ASSERT_EQ(0u, (unsigned)upload.framebuffer[1]);
         ASSERT_TRUE(glIsTexture(upload.texture));
         glBindTexture(GL_TEXTURE_2D, upload.texture);
         GLubyte pixel[4] = {};
         glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
         ASSERT_EQ(147u, (unsigned)pixel[1]);
         glDeleteTextures(1, &upload.texture);
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        ASSERT_EQ(0u, (unsigned)pixel[0]);
+        ASSERT_EQ(255u, (unsigned)pixel[1]);
         dmPlatform::SetSwapInterval(window, 0);
         dmPlatform::SwapBuffers(window);
     }

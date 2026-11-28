@@ -91,7 +91,17 @@ namespace dmPlatform
         window->m_Context = [[NSOpenGLContext alloc] initWithFormat:format shareContext:nil];
         if (window->m_Context)
         {
-            window->m_AuxContext = [[NSOpenGLContext alloc] initWithFormat:format shareContext:window->m_Context];
+            // A view in a hidden window gives the worker its own default framebuffer.
+            NSWindow* aux = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+            if (aux)
+            {
+                window->m_AuxWindow = aux;
+                aux.releasedWhenClosed = NO;
+                aux.excludedFromWindowsMenu = YES;
+                [aux.contentView setWantsBestResolutionOpenGLSurface:YES];
+                window->m_AuxContext = [[NSOpenGLContext alloc] initWithFormat:format shareContext:window->m_Context];
+                [window->m_AuxContext setView:aux.contentView];
+            }
         }
 
         [format release];
@@ -127,7 +137,10 @@ namespace dmPlatform
         }
 
         [window->m_Context clearDrawable];
+        [window->m_AuxContext clearDrawable];
         [window->m_AuxContext release];
+        [window->m_AuxWindow close];
+        [window->m_AuxWindow release];
         [window->m_Context release];
     }
 
