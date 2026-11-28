@@ -1278,14 +1278,55 @@ TEST(LinuxWindow, WaylandClipboardBackpressure)
     received.EnsureSize(expected.Size() + 1);
     const size_t size = fread(received.Begin(), 1, received.Size(), reader);
     fclose(reader);
-    dmPlatform::WaylandStopClipboardWriters(&wl);
+    dmPlatform::WaylandReleaseSeat(&window);
     g_ClipboardWriteFd = -1;
     EXPECT_GT(g_ClipboardWriteWaits, 1u);
     ASSERT_EQ((size_t)expected.Size(), size);
     EXPECT_EQ(0, memcmp(expected.Begin(), received.Begin(), size));
 }
 
-// Stalled paste requests leave capacity for a new reader and all writers release their pipes on window close.
+// Closing the source window must let a consumer finish a paste larger than the transfer pipe.
+TEST(LinuxWindow, WaylandClipboardFinishesAfterClose)
+{
+    HWindow window = dmPlatform::NewWindow();
+    ASSERT_NE((HWindow)0, window);
+    LinuxWayland* wl = window->m_Wayland;
+    if (!wl)
+    {
+        dmPlatform::DeleteWindow(window);
+        SKIP();
+    }
+
+    WindowCreateParams params = Params();
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    int fds[2];
+    ASSERT_EQ(0, pipe(fds));
+    int capacity = fcntl(fds[1], F_GETPIPE_SZ);
+    ASSERT_GT(capacity, 0);
+    wl->m_Clipboard.EnsureSize(2 * capacity + 1);
+    for (uint32_t i = 0; i < wl->m_Clipboard.Size(); ++i)
+    {
+        wl->m_Clipboard[i] = (char)(i % 127);
+    }
+
+    dmPlatform::g_WaylandDataSourceListener.send(window, 0, "text/plain", fds[1]);
+    FILE* reader = fdopen(fds[0], "rb");
+    ASSERT_NE((FILE*)0, reader);
+    ASSERT_EQ(0, fgetc(reader));
+    dmPlatform::CloseWindow(window);
+
+    dmArray<char> rest;
+    rest.EnsureSize(wl->m_Clipboard.Size() - 1);
+    size_t received = fread(rest.Begin(), 1, rest.Size(), reader);
+    EXPECT_EQ((size_t)rest.Size(), received);
+    EXPECT_EQ(0, memcmp(wl->m_Clipboard.Begin() + 1, rest.Begin(), received));
+    EXPECT_EQ(EOF, fgetc(reader));
+    fclose(reader);
+    dmPlatform::DeleteWindow(window);
+}
+
+// Stalled paste requests leave capacity for a new reader and release their pipes after window close.
 TEST(LinuxWindow, WaylandClipboardStalledReaders)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -1319,9 +1360,9 @@ TEST(LinuxWindow, WaylandClipboardStalledReaders)
     EXPECT_EQ(1, poll(readers, DM_ARRAY_SIZE(readers), 0));
     EXPECT_TRUE(readers[0].revents & POLLHUP);
     dmPlatform::CloseWindow(window);
-    EXPECT_EQ((int)DM_ARRAY_SIZE(readers), poll(readers, DM_ARRAY_SIZE(readers), 0));
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(readers); ++i)
     {
+        EXPECT_EQ(1, poll(&readers[i], 1, 5000));
         EXPECT_TRUE(readers[i].revents & POLLHUP);
         close(readers[i].fd);
     }

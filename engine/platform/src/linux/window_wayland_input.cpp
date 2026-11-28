@@ -17,6 +17,7 @@
 
 #include <dlib/time.h>
 #include <linux/input-event-codes.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -639,7 +640,15 @@ namespace dmPlatform
     void WaylandReleaseSeat(HWindow w)
     {
         LinuxWayland* wl = w->m_Wayland;
-        WaylandStopClipboardWriters(wl);
+        WaylandDrainClipboardWriters(wl);
+        for (uint32_t i = 0; i < wl->m_ClipboardWriters.Size(); ++i)
+        {
+            const WaylandClipboardWriter& writer = wl->m_ClipboardWriters[i];
+            pthread_join(writer.m_Thread, 0);
+            close(writer.m_ControlFd);
+        }
+
+        wl->m_ClipboardWriters.SetSize(0);
         if (!wl->m_Seat)
         {
             return;
@@ -855,7 +864,7 @@ namespace dmPlatform
 
     struct ClipboardWrite
     {
-        int      m_Fd, m_CancelFd;
+        int      m_Fd, m_ControlFd;
         unsigned m_Length;
         char     m_Text[1];
     };
@@ -868,23 +877,48 @@ namespace dmPlatform
         sigemptyset(&signals);
         sigaddset(&signals, SIGPIPE);
         pthread_sigmask(SIG_BLOCK, &signals, 0);
-        pollfd descriptors[] = { { request->m_Fd, POLLOUT, 0 }, { request->m_CancelFd, POLLIN, 0 } };
+        pollfd descriptors[] = { { request->m_Fd, POLLOUT, 0 }, { request->m_ControlFd, POLLIN, 0 } };
+        int timeout = -1;
         unsigned offset = 0;
         while (offset < request->m_Length)
         {
-            if (poll(descriptors, 2, -1) < 0)
+            int buffered = -1;
+            if (timeout >= 0)
             {
-                if (errno == EINTR)
+                ioctl(request->m_Fd, FIONREAD, &buffered);
+            }
+
+            const int ready = poll(descriptors, 2, timeout);
+            if (ready < 0 && errno == EINTR)
+            {
+                continue;
+            }
+
+            if (ready == 0 && buffered > 0)
+            {
+                // A pipe can drain a few bytes without freeing a buffer slot for POLLOUT.
+                int remaining;
+                if (ioctl(request->m_Fd, FIONREAD, &remaining) == 0 && remaining < buffered)
                 {
                     continue;
                 }
+            }
 
+            if (ready <= 0 || ((descriptors[0].revents | descriptors[1].revents) & (POLLERR | POLLHUP | POLLNVAL)))
+            {
                 break;
             }
 
-            if (descriptors[1].revents || (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)))
+            if (descriptors[1].revents & POLLIN)
             {
-                break;
+                // A half-close starts the idle timeout. A full hangup still cancels an evicted writer.
+                descriptors[1].events = 0;
+                timeout = 2000;
+            }
+
+            if (!(descriptors[0].revents & POLLOUT))
+            {
+                continue;
             }
 
             ssize_t sent = write(request->m_Fd, request->m_Text + offset, request->m_Length - offset);
@@ -902,26 +936,17 @@ namespace dmPlatform
         }
 
         close(request->m_Fd);
-        close(request->m_CancelFd);
+        close(request->m_ControlFd);
         free(request);
         return 0;
     }
 
-    static void StopClipboardWriter(const WaylandClipboardWriter& writer)
-    {
-        // Closing the control pipe wakes the writer even if the consumer never reads again.
-        close(writer.m_CancelFd);
-        pthread_join(writer.m_Thread, 0);
-    }
-
-    void WaylandStopClipboardWriters(LinuxWayland* wl)
+    void WaylandDrainClipboardWriters(LinuxWayland* wl)
     {
         for (uint32_t i = 0; i < wl->m_ClipboardWriters.Size(); ++i)
         {
-            StopClipboardWriter(wl->m_ClipboardWriters[i]);
+            shutdown(wl->m_ClipboardWriters[i].m_ControlFd, SHUT_WR);
         }
-
-        wl->m_ClipboardWriters.SetSize(0);
     }
 
     static void MakeClipboardWriterRoom(dmArray<WaylandClipboardWriter>& writers)
@@ -931,7 +956,7 @@ namespace dmPlatform
         {
             if (pthread_tryjoin_np(writers[i].m_Thread, 0) == 0)
             {
-                close(writers[i].m_CancelFd);
+                close(writers[i].m_ControlFd);
             }
             else
             {
@@ -942,7 +967,8 @@ namespace dmPlatform
         if (active == LinuxWayland::MAX_CLIPBOARD_WRITERS)
         {
             // Give the newest paste a slot when all previous transfers are still active.
-            StopClipboardWriter(writers[0]);
+            close(writers[0].m_ControlFd);
+            pthread_join(writers[0].m_Thread, 0);
             --active;
             memmove(writers.Begin(), writers.Begin() + 1, active * sizeof(WaylandClipboardWriter));
         }
@@ -959,8 +985,9 @@ namespace dmPlatform
         LinuxWayland* wl = ((HWindow)data)->m_Wayland;
         const dmArray<char>& text = wl->m_Clipboard;
         const int flags = fcntl(fd, F_GETFL);
-        int cancel[2];
-        if (text.Empty() || flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1 || pipe2(cancel, O_CLOEXEC) == -1)
+        int control[2];
+        if (text.Empty() || flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1 ||
+            socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, control) == -1)
         {
             close(fd);
             return;
@@ -971,11 +998,11 @@ namespace dmPlatform
         if (request)
         {
             request->m_Fd = fd;
-            request->m_CancelFd = cancel[0];
+            request->m_ControlFd = control[0];
             request->m_Length = text.Size();
             memcpy(request->m_Text, text.Begin(), text.Size());
             WaylandClipboardWriter writer;
-            writer.m_CancelFd = cancel[1];
+            writer.m_ControlFd = control[1];
             if (pthread_create(&writer.m_Thread, 0, WriteClipboard, request) == 0)
             {
                 wl->m_ClipboardWriters.Push(writer);
@@ -985,8 +1012,8 @@ namespace dmPlatform
             free(request);
         }
 
-        close(cancel[0]);
-        close(cancel[1]);
+        close(control[0]);
+        close(control[1]);
         close(fd);
     }
 

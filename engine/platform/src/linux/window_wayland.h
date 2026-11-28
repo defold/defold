@@ -35,7 +35,7 @@ struct LinuxOutput
 struct WaylandClipboardWriter
 {
     pthread_t m_Thread;
-    int       m_CancelFd;
+    int       m_ControlFd;
 };
 
 struct WaylandDataOffer
@@ -160,7 +160,7 @@ namespace dmPlatform
     void        WaylandInitDataDevice(HWindow window);
     void        WaylandCloseDataOffers(HWindow window);
     void        WaylandSetClipboard(HWindow window, const char* text, unsigned length);
-    void        WaylandStopClipboardWriters(LinuxWayland* wl);
+    void        WaylandDrainClipboardWriters(LinuxWayland* wl);
     void        WaylandSetCursor(HWindow window);
     void        WaylandReleaseCursor(HWindow window);
     void        WaylandRepeat(HWindow window, uint64_t now);
