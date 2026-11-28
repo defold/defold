@@ -123,6 +123,9 @@ struct LinuxWayland
     wl_cursor_theme*           m_ScaledCursorTheme;
     uint32_t                   m_CursorThemeScale;
     wl_surface*                m_CursorSurface;
+    wl_cursor*                 m_AnimatedCursor;
+    uint32_t                   m_CursorFrame, m_CursorBufferScale;
+    uint64_t                   m_NextCursorFrame;
     uint32_t                   m_EnterSerial;
     double                     m_Axis;
     int                        m_Discrete;
@@ -153,6 +156,7 @@ namespace dmPlatform
     void        WaylandCloseDataOffers(HWindow window);
     void        WaylandSetClipboard(HWindow window, const char* text, unsigned length);
     void        WaylandSetCursor(HWindow window);
+    void        WaylandAnimateCursor(HWindow window, uint64_t now);
     void        WaylandReleaseCursor(HWindow window);
     void        WaylandRepeat(HWindow window, uint64_t now);
     void        WaylandRequestClose(HWindow window);
