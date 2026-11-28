@@ -561,7 +561,9 @@ namespace dmPlatform
             return;
         }
 
-        WaylandRepeat(w, dmTime::GetMonotonicTime());
+        uint64_t now = dmTime::GetMonotonicTime();
+        WaylandAnimateCursor(w, now);
+        WaylandRepeat(w, now);
     }
 
     static void ApplyTitle(LinuxWayland* wl)
@@ -616,6 +618,7 @@ namespace dmPlatform
 
     static void ReleaseRole(LinuxWayland* wl)
     {
+        wl->m_AnimatedCursor = 0;
         ++wl->m_RoleGeneration;
         if (!wl->m_SurfaceEntered || !wl->m_Configured)
         {

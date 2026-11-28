@@ -2969,11 +2969,8 @@ static wl_cursor* LookupHand(wl_cursor_theme*, const char* name)
     return strcmp(name, g_HandName) == 0 ? &cursor : 0;
 }
 
-// A Wayland link must prefer pointer and still accept themes that only provide hand2.
-TEST(LinuxWindow, WaylandLinkCursorNames)
+static void InitWaylandLinkCursor(dmWindow& w, LinuxWayland& wl)
 {
-    dmWindow w = {};
-    LinuxWayland wl = {};
     w.m_Wayland = &wl;
     w.m_LinkCursor = true;
     w.m_Scale = 1;
@@ -2982,6 +2979,14 @@ TEST(LinuxWindow, WaylandLinkCursorNames)
     wl.m_Shm = (wl_shm*)&wl;
     wl.m_CursorTheme = (wl_cursor_theme*)&wl;
     wl.m_EnterSerial = 1;
+}
+
+// A Wayland link must prefer pointer and still accept themes that only provide hand2.
+TEST(LinuxWindow, WaylandLinkCursorNames)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    InitWaylandLinkCursor(w, wl);
     WaylandClient saved = g_WaylandClient;
     g_WaylandClient.wl_cursor_theme_load_ = ReadCursorTheme;
     g_WaylandClient.wl_cursor_theme_get_cursor_ = LookupHand;
@@ -2995,6 +3000,83 @@ TEST(LinuxWindow, WaylandLinkCursorNames)
     }
 
     g_WaylandClient = saved;
+}
+
+static wl_cursor* g_AnimatedHand;
+static wl_cursor_image* g_LastCursorImage;
+
+static wl_cursor* AnimatedHand(wl_cursor_theme*, const char* name)
+{
+    return !strcmp(name, "pointer") ? g_AnimatedHand : 0;
+}
+
+static wl_buffer* RecordCursorImage(wl_cursor_image* image)
+{
+    g_LastCursorImage = image;
+    return (wl_buffer*)image;
+}
+
+static wl_proxy* IgnoreCursorRequest(wl_proxy*, uint32_t, const wl_interface*, uint32_t, uint32_t, ...)
+{
+    return 0;
+}
+
+static uint32_t CursorProxyVersion(wl_proxy*)
+{
+    return 3;
+}
+
+// A stationary pointer must cycle at the theme's frame delays and stop updating after a pointer leave.
+TEST(LinuxWindow, WaylandAnimatedLinkCursor)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    InitWaylandLinkCursor(w, wl);
+    wl.m_CursorSurface = (wl_surface*)&wl;
+    wl_cursor_image first = { 24, 24, 7, 9, 30 }, second = { 24, 24, 9, 7, 70 };
+    wl_cursor_image* images[] = { &first, &second };
+    wl_cursor hand = { 2, images, 0 };
+    g_AnimatedHand = &hand;
+    g_LastCursorImage = 0;
+    WaylandClient saved = g_WaylandClient;
+    g_WaylandClient.wl_cursor_theme_load_ = ReadCursorTheme;
+    g_WaylandClient.wl_cursor_theme_get_cursor_ = AnimatedHand;
+    g_WaylandClient.wl_cursor_image_get_buffer_ = RecordCursorImage;
+    g_WaylandClient.wl_proxy_get_version_ = CursorProxyVersion;
+    g_WaylandClient.wl_proxy_marshal_flags_ = IgnoreCursorRequest;
+    dmPlatform::WaylandSetCursor(&w);
+    uint64_t due = wl.m_NextCursorFrame;
+    EXPECT_EQ(&first, g_LastCursorImage);
+    g_LastCursorImage = 0;
+    dmPlatform::WaylandAnimateCursor(&w, due - 1);
+    EXPECT_EQ((wl_cursor_image*)0, g_LastCursorImage);
+    dmPlatform::WaylandAnimateCursor(&w, due);
+    EXPECT_EQ(&second, g_LastCursorImage);
+    EXPECT_EQ(due + 70000, wl.m_NextCursorFrame);
+    dmPlatform::WaylandAnimateCursor(&w, due + 70000);
+    EXPECT_EQ(&first, g_LastCursorImage);
+    EXPECT_EQ(due + 100000, wl.m_NextCursorFrame);
+    dmPlatform::g_WaylandPointerListener.leave(&w, wl.m_Pointer, 2, w.m_Surface);
+    g_LastCursorImage = 0;
+    dmPlatform::WaylandAnimateCursor(&w, due + 100000);
+    EXPECT_EQ((wl_cursor_image*)0, g_LastCursorImage);
+
+    // All frames must fit the buffer scale, including those that will be attached on a later poll.
+    w.m_Scale = 2;
+    wl.m_CursorThemeScale = 2;
+    wl.m_ScaledCursorTheme = (wl_cursor_theme*)&w;
+    dmPlatform::g_WaylandPointerListener.enter(&w, wl.m_Pointer, 3, w.m_Surface, 0, 0);
+    EXPECT_EQ(2u, wl.m_CursorBufferScale);
+    second.width = 25;
+    dmPlatform::WaylandSetCursor(&w);
+    EXPECT_EQ(1u, wl.m_CursorBufferScale);
+    w.m_LinkCursor = false;
+    dmPlatform::WaylandSetCursor(&w);
+    g_LastCursorImage = 0;
+    dmPlatform::WaylandAnimateCursor(&w, wl.m_NextCursorFrame);
+    EXPECT_EQ((wl_cursor_image*)0, g_LastCursorImage);
+    g_WaylandClient = saved;
+    g_AnimatedHand = 0;
 }
 
 // A cursor must follow the player's theme and the current output scale, with a usable fallback.
@@ -3017,9 +3099,7 @@ TEST(LinuxWindow, WaylandCursorThemeSettings)
     wl.m_EnterSerial = 1;
     WaylandClient client = g_WaylandClient;
     g_WaylandClient.wl_cursor_theme_load_ = ReadCursorTheme;
-    g_WaylandClient.wl_proxy_get_version_ = [](wl_proxy*) -> uint32_t {
-                                                return 3;
-                                            };
+    g_WaylandClient.wl_proxy_get_version_ = CursorProxyVersion;
     dmPlatform::WaylandSetCursor(&w);
     EXPECT_EQ(64, g_CursorSize);
     // The pointer stays on the window as it moves to a fractional-scale output.

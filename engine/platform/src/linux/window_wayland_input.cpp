@@ -316,7 +316,7 @@ namespace dmPlatform
         return pixels <= INT_MAX / 4 / pixels ? g_WaylandClient.wl_cursor_theme_load_(getenv("XCURSOR_THEME"), (int)pixels, shm) : 0;
     }
 
-    static wl_cursor_image* CursorImage(wl_cursor_theme* theme, const char* name, const char* fallback)
+    static wl_cursor* FindCursor(wl_cursor_theme* theme, const char* name, const char* fallback, uint32_t scale)
     {
         wl_cursor* cursor = theme ? g_WaylandClient.wl_cursor_theme_get_cursor_(theme, name) : 0;
         if (theme && !cursor && fallback)
@@ -324,12 +324,59 @@ namespace dmPlatform
             cursor = g_WaylandClient.wl_cursor_theme_get_cursor_(theme, fallback);
         }
 
-        return cursor && cursor->image_count ? cursor->images[0] : 0;
+        if (!cursor || !cursor->image_count)
+        {
+            return 0;
+        }
+
+        // Wayland requires each attached buffer's dimensions to be exact multiples of its scale.
+        if (scale > 1)
+        {
+            for (unsigned i = 0; i < cursor->image_count; ++i)
+            {
+                if (cursor->images[i]->width % scale || cursor->images[i]->height % scale)
+                {
+                    return 0;
+                }
+            }
+        }
+
+        return cursor;
+    }
+
+    static void SetCursorFrame(LinuxWayland* wl, wl_cursor* cursor, uint32_t frame, uint64_t now)
+    {
+        wl_cursor_image* img = cursor->images[frame];
+        wl_buffer* buffer = g_WaylandClient.wl_cursor_image_get_buffer_(img);
+        if (!buffer)
+        {
+            wl->m_AnimatedCursor = 0;
+            return;
+        }
+
+        const uint32_t scale = wl->m_CursorBufferScale;
+        wl_pointer_set_cursor(wl->m_Pointer, wl->m_EnterSerial, wl->m_CursorSurface, img->hotspot_x / scale, img->hotspot_y / scale);
+        wl_surface_attach(wl->m_CursorSurface, buffer, 0, 0);
+        wl_surface_damage(wl->m_CursorSurface, 0, 0, img->width / scale, img->height / scale);
+        wl_surface_commit(wl->m_CursorSurface);
+        wl->m_CursorFrame = frame;
+        wl->m_NextCursorFrame = img->delay ? now + 1000ULL * img->delay : 0;
+    }
+
+    void WaylandAnimateCursor(HWindow w, uint64_t now)
+    {
+        LinuxWayland* wl = w->m_Wayland;
+        if (wl->m_AnimatedCursor && wl->m_NextCursorFrame && now >= wl->m_NextCursorFrame)
+        {
+            const uint32_t frame = (wl->m_CursorFrame + 1) % wl->m_AnimatedCursor->image_count;
+            SetCursorFrame(wl, wl->m_AnimatedCursor, frame, now);
+        }
     }
 
     void WaylandSetCursor(HWindow w)
     {
         LinuxWayland* wl = w->m_Wayland;
+        wl->m_AnimatedCursor = 0;
         if (!w->m_Locked || !w->m_Focused)
         {
             WaylandReleaseCursor(w);
@@ -369,7 +416,7 @@ namespace dmPlatform
         const char* name = frame_cursor ? frame_cursor : (link ? "pointer" : "left_ptr");
         const char* fallback = link ? "hand2" : 0;
         uint32_t scale = (uint32_t)ceilf(dmMath::Max(w->m_Scale, 1.0f));
-        wl_cursor_image* img = 0;
+        wl_cursor* cursor = 0;
         if (scale > 1 && wl_surface_get_version(w->m_Surface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION)
         {
             if (wl->m_CursorThemeScale != scale)
@@ -383,12 +430,10 @@ namespace dmPlatform
                 wl->m_CursorThemeScale = scale;
             }
 
-            img = CursorImage(wl->m_ScaledCursorTheme, name, fallback);
+            cursor = FindCursor(wl->m_ScaledCursorTheme, name, fallback, scale);
         }
 
-        // A theme may return the nearest available size. Wayland requires both
-        // buffer dimensions to be exact multiples of the surface's integer scale.
-        if (!img || img->width % scale || img->height % scale)
+        if (!cursor)
         {
             scale = 1;
             if (!wl->m_CursorTheme)
@@ -396,8 +441,8 @@ namespace dmPlatform
                 wl->m_CursorTheme = LoadCursorTheme(wl->m_Shm, scale);
             }
 
-            img = CursorImage(wl->m_CursorTheme, name, fallback);
-            if (!img)
+            cursor = FindCursor(wl->m_CursorTheme, name, fallback, scale);
+            if (!cursor)
             {
                 return;
             }
@@ -413,10 +458,9 @@ namespace dmPlatform
             wl_surface_set_buffer_scale(wl->m_CursorSurface, scale);
         }
 
-        wl_pointer_set_cursor(wl->m_Pointer, wl->m_EnterSerial, wl->m_CursorSurface, img->hotspot_x / scale, img->hotspot_y / scale);
-        wl_surface_attach(wl->m_CursorSurface, g_WaylandClient.wl_cursor_image_get_buffer_(img), 0, 0);
-        wl_surface_damage(wl->m_CursorSurface, 0, 0, img->width / scale, img->height / scale);
-        wl_surface_commit(wl->m_CursorSurface);
+        wl->m_CursorBufferScale = scale;
+        wl->m_AnimatedCursor = link && cursor->image_count > 1 ? cursor : 0;
+        SetCursorFrame(wl, cursor, 0, wl->m_AnimatedCursor ? dmTime::GetMonotonicTime() : 0);
     }
 
     static void Enter(void* data, wl_pointer*, uint32_t serial, wl_surface* surface, wl_fixed_t x, wl_fixed_t y)
@@ -446,6 +490,7 @@ namespace dmPlatform
     static void Leave(void* data, wl_pointer*, uint32_t, wl_surface*)
     {
         HWindow w = (HWindow)data;
+        w->m_Wayland->m_AnimatedCursor = 0;
         w->m_Wayland->m_PointerSurface = 0;
         w->m_Wayland->m_EnterSerial = 0;
         memset(w->m_Buttons, 0, sizeof(w->m_Buttons));
