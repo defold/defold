@@ -16,6 +16,7 @@
 #include "../platform_window_constants.h"
 
 #include <dbt.h>
+#include <shellapi.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
 #include <stdlib.h>
@@ -104,6 +105,12 @@ namespace dmPlatform
 
         switch (message)
         {
+            case WM_DROPFILES:
+            {
+                // Extensions can handle the drop before forwarding messages to this window procedure.
+                DragFinish((HDROP)wp);
+                return 0;
+            }
             case WM_CLOSE:
             {
                 UpdateWindowPlacement(window, true);
@@ -393,6 +400,8 @@ namespace dmPlatform
             dmLogError("Failed to create the Windows window (%lu).", GetLastError());
             return WINDOW_RESULT_WINDOW_OPEN_ERROR;
         }
+
+        DragAcceptFiles(hwnd, TRUE);
 
         // WM_GETICON queries the HWND directly, even when the class supplies a fallback icon.
         HICON icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);

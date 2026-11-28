@@ -19,6 +19,34 @@
 #include "../platform_window_win32.h"
 #include "../platform_window_constants.h"
 #include "../win32/window_win32.h"
+#include <shlobj.h>
+
+// Explorer can target the game HWND, and a drop forwarded by an extension releases its shell allocation.
+TEST(dmPlatform, WindowsAcceptsFileDrops)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    EXPECT_NE(0, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_ACCEPTFILES);
+
+    const WCHAR filename[] = L"dropped.txt\0";
+    HGLOBAL drop = GlobalAlloc(GHND, sizeof(DROPFILES) + sizeof(filename));
+    ASSERT_NE((HGLOBAL)0, drop);
+    DROPFILES* files = (DROPFILES*)GlobalLock(drop);
+    ASSERT_NE((DROPFILES*)0, files);
+    files->pFiles = sizeof(DROPFILES);
+    files->fWide = TRUE;
+    memcpy(files + 1, filename, sizeof(filename));
+    GlobalUnlock(drop);
+    SendMessageW(hwnd, WM_DROPFILES, (WPARAM)drop, 0);
+    EXPECT_EQ((UINT)GMEM_INVALID_HANDLE, GlobalFlags(drop));
+
+    dmPlatform::DeleteWindow(window);
+}
 
 // Cleanup before a native window exists must not query a null GLFW handle.
 TEST(dmPlatform, WindowsCloseUnopenedWindow)

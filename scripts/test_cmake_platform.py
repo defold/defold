@@ -1054,7 +1054,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/tools.txt"
 ''')
             result = self.configure_project(root)
             self.assertEqual(0, result.returncode, result.stdout)
-            imports = {'user32', 'gdi32', 'opengl32', 'imm32', 'dinput8', 'dxguid'}
+            imports = {'user32', 'gdi32', 'opengl32', 'imm32', 'dinput8', 'dxguid', 'shell32'}
             for backend, library in [('opengl', 'platform'), ('vulkan', 'platform_vulkan'), ('headless', 'platform_null')]:
                 expected = {library} if backend == 'headless' else imports | {library}
                 linked = (root / 'build' / f'{backend}.txt').read_text().split(';')

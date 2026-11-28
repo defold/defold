@@ -1,7 +1,7 @@
 defold_log("functions_platform.cmake:")
 
 set(DEFOLD_LINUX_WINDOW_LIBRARIES X11 dl pthread)
-set(DEFOLD_WIN32_WINDOW_LIBRARIES user32 gdi32 opengl32 imm32 dinput8 dxguid)
+set(DEFOLD_WIN32_WINDOW_LIBRARIES user32 gdi32 opengl32 imm32 dinput8 dxguid shell32)
 set(DEFOLD_COCOA_WINDOW_FRAMEWORKS "-framework AppKit" "-framework CoreGraphics" "-framework IOKit" "-framework QuartzCore")
 set(DEFOLD_IOS_WINDOW_FRAMEWORKS "-framework UIKit" "-framework QuartzCore" "-framework OpenGLES"
     "-framework CoreVideo" "-framework CoreGraphics" "-framework CoreMotion")
