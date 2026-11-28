@@ -49,11 +49,12 @@ def wayland_toplevel_test(executable, env, directory):
             raise RuntimeError(f'Unexpected Wayland app ID.\n{result.stderr}')
 
 
-def input_test(executable, app_env, x11, directory, nested):
+def input_test(executable, app_env, x11, directory, nested, client_env=None, pass_fds=()):
     def mouse(*args):
         subprocess.run(['xdotool', *args], env=x11, check=True, timeout=10)
 
-    with server([executable, '--input'], app_env, directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as app:
+    with server([executable, '--input'], client_env or app_env, directory, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, pass_fds=pass_fds, bufsize=0) as app:
         def expect(event):
             deadline = time.monotonic() + 15
             while app.poll() is None and time.monotonic() < deadline:
@@ -107,12 +108,20 @@ def input_test(executable, app_env, x11, directory, nested):
             mouse('keyup', 'a', 'keyup', 'b', 'mouseup', '1')
 
 
-def run_with_wayland_socket(executable, test, display, env, directory):
+@contextmanager
+def inherited_wayland_socket(display, env, directory):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as inherited:
         inherited.connect(str(directory / display))
         fd = inherited.fileno()
+        client_env = dict(env, WAYLAND_SOCKET=str(fd))
+        client_env.pop('WAYLAND_DISPLAY', None)
+        yield client_env, (fd,)
+
+
+def run_with_wayland_socket(executable, test, display, env, directory):
+    with inherited_wayland_socket(display, env, directory) as (client_env, fds):
         subprocess.run([executable, '--test-filter', test], cwd=directory,
-                       env=dict(env, WAYLAND_SOCKET=str(fd)), pass_fds=(fd,), check=True, timeout=30)
+                       env=client_env, pass_fds=fds, check=True, timeout=30)
 
 
 def run(args, directory):
@@ -251,6 +260,8 @@ def run(args, directory):
                 subprocess.run([args.native, '--test-filter', f'LinuxWindow.{case}'],
                                cwd=directory, env=nested, check=True, timeout=30)
             input_test(args.native, nested, x11, directory, True)
+            with inherited_wayland_socket(nested['WAYLAND_DISPLAY'], nested, directory) as (client_env, fds):
+                input_test(args.native, nested, x11, directory, True, client_env, fds)
             # Exercise standalone scale detection on HiDPI X11 and Wayland desktops.
             subprocess.run(['xprop', '-root', '-f', 'RESOURCE_MANAGER', '8s', '-set',
                             'RESOURCE_MANAGER', 'Xft.dpi: 192\n'], env=x11, check=True)

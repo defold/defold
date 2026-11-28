@@ -926,7 +926,7 @@ namespace dmPlatform
     static void Close(HWindow w)
     {
         LinuxWayland* wl = w->m_Wayland;
-        WaylandReleaseDataOffers(wl);
+        WaylandCloseDataOffers(w);
         WaylandStopClipboardWriters(wl);
         WaylandReleaseCursor(w);
         DROP(m_Token, xdg_activation_token_v1_destroy)
