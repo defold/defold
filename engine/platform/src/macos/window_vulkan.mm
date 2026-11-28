@@ -57,6 +57,12 @@ namespace dmPlatform
 
     VkResult VulkanCreateWindowSurface(VkInstance instance, HWindow window, VkSurfaceKHR* surface)
     {
+        VkResult result = CheckVulkanWindowSurface(instance, window && window->m_View ? &window->m_Params : 0, surface);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
+
         PFN_vkCreateMetalSurfaceEXT create_metal = (PFN_vkCreateMetalSurfaceEXT)g_VulkanLoader(instance, "vkCreateMetalSurfaceEXT");
         NSView* view = window->m_View;
         CAMetalLayer* layer = [CAMetalLayer layer];

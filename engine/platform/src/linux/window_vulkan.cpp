@@ -147,15 +147,10 @@ namespace dmPlatform
 
     VkResult VulkanCreateWindowSurface(VkInstance instance, HWindow w, VkSurfaceKHR* surface)
     {
-        if (!surface)
+        VkResult result = CheckVulkanWindowSurface(instance, w && w->m_Open ? &w->m_Params : 0, surface);
+        if (result != VK_SUCCESS)
         {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-
-        *surface = VK_NULL_HANDLE;
-        if (!instance || !w || !w->m_Open)
-        {
-            return VK_ERROR_INITIALIZATION_FAILED;
+            return result;
         }
 
         PFN_vkGetInstanceProcAddr loader = GetVulkanLoader();

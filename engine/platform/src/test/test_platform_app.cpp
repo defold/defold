@@ -224,25 +224,45 @@ TEST(App, Run)
 
 
 #if defined(DM_TEST_PLATFORM_VULKAN)
-static bool g_QueriedCustomLoader;
+static const char* g_RequestedVulkanProc;
 
-static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL EmptyVulkanLoader(VkInstance instance, const char* name)
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL EmptyVulkanLoader(VkInstance, const char* name)
 {
-    g_QueriedCustomLoader = instance == VK_NULL_HANDLE && !strcmp(name, "vkEnumerateInstanceExtensionProperties");
+    g_RequestedVulkanProc = name;
     return 0;
 }
 
 // A platform-only desktop client must be able to supply its own Vulkan implementation.
 TEST(App, VulkanCustomLoader)
 {
-    g_QueriedCustomLoader = false;
+    g_RequestedVulkanProc = "";
     dmPlatform::VulkanSetLoader(EmptyVulkanLoader);
     uint32_t count = 99;
     const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
     dmPlatform::VulkanSetLoader(0);
-    EXPECT_TRUE(g_QueriedCustomLoader);
+    EXPECT_STREQ("vkEnumerateInstanceExtensionProperties", g_RequestedVulkanProc);
     EXPECT_FALSE(extensions);
     EXPECT_EQ(0u, count);
+}
+
+// A live OpenGL drawable must be rejected before its Vulkan surface entry point is used.
+TEST(App, VulkanRejectsOpenGL)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    g_RequestedVulkanProc = 0;
+    dmPlatform::VulkanSetLoader(EmptyVulkanLoader);
+    VkSurfaceKHR surface = (VkSurfaceKHR)1;
+    VkResult result = dmPlatform::VulkanCreateWindowSurface((VkInstance)1, window, &surface);
+    dmPlatform::VulkanSetLoader(0);
+    dmPlatform::DeleteWindow(window);
+    EXPECT_EQ(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, result);
+    EXPECT_FALSE(surface);
+    EXPECT_FALSE(g_RequestedVulkanProc);
 }
 
 #if defined(_WIN32)
