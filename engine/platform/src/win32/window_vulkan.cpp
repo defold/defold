@@ -17,12 +17,29 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 #include "../platform_window_vulkan.h"
+#include "../window_vulkan_private.h"
 
 namespace dmPlatform
 {
+    static PFN_vkGetInstanceProcAddr GetVulkanLoader()
+    {
+        // Keep the runtime loaded while its entry points are in use by standalone clients.
+        static HMODULE library = LoadLibraryExW(L"vulkan-1.dll", 0, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        static PFN_vkGetInstanceProcAddr loader = library ? (PFN_vkGetInstanceProcAddr)::GetProcAddress(library, "vkGetInstanceProcAddr") : 0;
+        return loader;
+    }
+
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
         static const char* extensions[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+        dmArray<VkExtensionProperties> props;
+        if (!GetVulkanInstanceExtensions(GetVulkanLoader(), props) ||
+            !HasVulkanExtension(props, extensions[0]) || !HasVulkanExtension(props, extensions[1]))
+        {
+            *count = 0;
+            return 0;
+        }
+
         *count = sizeof(extensions) / sizeof(extensions[0]);
         return extensions;
     }
@@ -40,9 +57,7 @@ namespace dmPlatform
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
-        // Clients can load Vulkan at runtime before creating the instance.
-        HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
-        PFN_vkGetInstanceProcAddr get_instance_proc_addr = loader ? (PFN_vkGetInstanceProcAddr)::GetProcAddress(loader, "vkGetInstanceProcAddr") : 0;
+        PFN_vkGetInstanceProcAddr get_instance_proc_addr = GetVulkanLoader();
         if (!get_instance_proc_addr)
         {
             return VK_ERROR_INITIALIZATION_FAILED;

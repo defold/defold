@@ -1057,6 +1057,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/tools.txt"
             imports = {'user32', 'gdi32', 'opengl32', 'imm32', 'dinput8', 'dxguid', 'shell32'}
             for backend, library in [('opengl', 'platform'), ('vulkan', 'platform_vulkan'), ('headless', 'platform_null')]:
                 expected = {library} if backend == 'headless' else imports | {library}
+                if backend == 'vulkan':
+                    expected.add('dlib')
                 linked = (root / 'build' / f'{backend}.txt').read_text().split(';')
                 self.assertEqual(expected, set(linked), backend)
             sdk_lib = root / 'build/sdk/lib/x86_64-win32'
