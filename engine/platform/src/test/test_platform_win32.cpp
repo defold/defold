@@ -21,7 +21,7 @@
 #include "../win32/window_win32.h"
 #include <shlobj.h>
 
-// Explorer can target the game HWND, and a drop forwarded by an extension releases its shell allocation.
+// A file drop updates the locked cursor even without focus and releases its shell allocation.
 TEST(dmPlatform, WindowsAcceptsFileDrops)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -33,17 +33,26 @@ TEST(dmPlatform, WindowsAcceptsFileDrops)
     HWND hwnd = dmPlatform::GetWindowsHWND(window);
     EXPECT_NE(0, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_ACCEPTFILES);
 
+    dmPlatform::SetDeviceState(window, WINDOW_DEVICE_STATE_CURSOR, false);
+    int32_t x, y;
+    dmPlatform::GetMousePosition(window, &x, &y);
+    const POINT point = { x == 23 ? 24 : 23, 41 };
     const WCHAR filename[] = L"dropped.txt\0";
     HGLOBAL drop = GlobalAlloc(GHND, sizeof(DROPFILES) + sizeof(filename));
     ASSERT_NE((HGLOBAL)0, drop);
     DROPFILES* files = (DROPFILES*)GlobalLock(drop);
     ASSERT_NE((DROPFILES*)0, files);
     files->pFiles = sizeof(DROPFILES);
+    files->pt = point;
     files->fWide = TRUE;
     memcpy(files + 1, filename, sizeof(filename));
     GlobalUnlock(drop);
     SendMessageW(hwnd, WM_DROPFILES, (WPARAM)drop, 0);
     EXPECT_EQ((UINT)GMEM_INVALID_HANDLE, GlobalFlags(drop));
+    dmPlatform::PollEvents(window);
+    dmPlatform::GetMousePosition(window, &x, &y);
+    EXPECT_EQ(point.x, x);
+    EXPECT_EQ(point.y, y);
 
     dmPlatform::DeleteWindow(window);
 }
