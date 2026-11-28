@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_egl.h"
+#include "window_opengl_private.h"
 #include "platform_window_opengl.h"
 #include <dlib/array.h>
 #include <dmsdk/dlib/log.h>
@@ -172,6 +173,24 @@ static void ReleaseEGL()
 
 namespace dmPlatform
 {
+    struct ANGLEBinding
+    {
+        EGLContext m_Context;
+        EGLSurface m_Surface;
+
+        bool IsCurrent() const
+        {
+            return g_EGL.m_GetCurrentContext && g_EGL.m_GetCurrentContext() == m_Context;
+        }
+
+        bool SetCurrent(bool bind) const
+        {
+            EGLSurface surface = bind ? m_Surface : 0;
+            return g_EGL.m_MakeCurrent(g_Display, surface, surface, bind ? m_Context : 0);
+        }
+
+    };
+
     static EGLConfig ChooseWindowConfig(const WindowCreateParams& params, uint32_t* sample_count, bool* has_pbuffer)
     {
         const EGLint format[] = {
@@ -268,7 +287,7 @@ namespace dmPlatform
         egl->m_Context = g_EGL.m_CreateContext(g_Display, egl->m_Config, 0, version);
         egl->m_Surface = g_EGL.m_CreateWindowSurface(g_Display, egl->m_Config, native_window, 0);
         if (!egl->m_Context || !egl->m_Surface ||
-            !g_EGL.m_MakeCurrent(g_Display, egl->m_Surface, egl->m_Surface, egl->m_Context))
+            !BindOpenGLContext(ANGLEBinding{ egl->m_Context, egl->m_Surface }))
         {
             EGLDestroyWindow(egl);
             return 0;
@@ -291,12 +310,12 @@ namespace dmPlatform
         }
 
         // Surfaceless binding requires support from both the EGL display and this ES context.
-        if (!g_EGL.m_MakeCurrent(g_Display, 0, 0, egl->m_AuxContext))
+        if (!BindOpenGLContext(ANGLEBinding{ egl->m_AuxContext, 0 }))
         {
             g_EGL.m_DestroyContext(g_Display, egl->m_AuxContext);
             egl->m_AuxContext = 0;
         }
-        else if (!g_EGL.m_MakeCurrent(g_Display, egl->m_Surface, egl->m_Surface, egl->m_Context))
+        else if (!BindOpenGLContext(ANGLEBinding{ egl->m_Context, egl->m_Surface }))
         {
             EGLDestroyWindow(egl);
             return 0;
@@ -313,9 +332,9 @@ namespace dmPlatform
         }
 
         EGLContext current = g_EGL.m_GetCurrentContext();
-        if (current && (current == egl->m_Context || current == egl->m_AuxContext))
+        if (current && (current == egl->m_Context || current == egl->m_AuxContext) && g_EGL.m_MakeCurrent(g_Display, 0, 0, 0))
         {
-            g_EGL.m_MakeCurrent(g_Display, 0, 0, 0);
+            ThreadOpenGLContextAPI() = 0;
         }
 
         if (egl->m_AuxContext)
@@ -365,15 +384,15 @@ namespace dmPlatform
 
     void* EGLAcquireAuxContext(WindowEGL* egl)
     {
-        return egl->m_AuxContext && g_EGL.m_MakeCurrent(g_Display, egl->m_AuxSurface, egl->m_AuxSurface, egl->m_AuxContext)
+        return egl->m_AuxContext && BindOpenGLContext(ANGLEBinding{ egl->m_AuxContext, egl->m_AuxSurface })
                    ? egl->m_AuxContext : 0;
     }
 
     void EGLUnacquireAuxContext(WindowEGL* egl, void* context)
     {
-        if (context && context == egl->m_AuxContext && context == g_EGL.m_GetCurrentContext())
+        if (context && context == egl->m_AuxContext && context == g_EGL.m_GetCurrentContext() && g_EGL.m_MakeCurrent(g_Display, 0, 0, 0))
         {
-            g_EGL.m_MakeCurrent(g_Display, 0, 0, 0);
+            ThreadOpenGLContextAPI() = 0;
         }
     }
 

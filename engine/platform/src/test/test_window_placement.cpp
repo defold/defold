@@ -20,6 +20,7 @@
 #include <dlib/dstrings.h>
 #include <dlib/path.h>
 #include <dlib/sys.h>
+#include <dlib/thread.h>
 #include <dlib/time.h>
 #include "../window_placement.h"
 #include "test_window_placement_native.h"
@@ -49,6 +50,81 @@ static void SetStateEnvironment(const char* value)
     else
         unsetenv("DM_WINDOW_STATE");
 #endif
+}
+
+struct ContextHandoff
+{
+    HWindow m_Window;
+    void*   m_Acquired;
+};
+
+static void AcquireOnWorker(void* data)
+{
+    ContextHandoff* handoff = (ContextHandoff*)data;
+    handoff->m_Acquired = dmPlatform::AcquireAuxContext(handoff->m_Window);
+    if (handoff->m_Acquired)
+    {
+        dmPlatform::UnacquireAuxContext(handoff->m_Window, handoff->m_Acquired);
+    }
+}
+
+static void CheckContextHandoff(HWindow first, HWindow second, WindowCreateParams params, WindowsGraphicsApi first_api, WindowsGraphicsApi second_api)
+{
+    params.m_GraphicsApi = first_api;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(first, params));
+    void* first_aux = dmPlatform::AcquireAuxContext(first);
+    ASSERT_TRUE(first_aux);
+    params.m_GraphicsApi = second_api;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(second, params));
+
+    ContextHandoff handoff = { first, 0 };
+    dmThread::Join(dmThread::New(AcquireOnWorker, 0x80000, &handoff, "gl-handoff"));
+    ASSERT_EQ(first_aux, handoff.m_Acquired);
+
+    ASSERT_EQ(first_aux, dmPlatform::AcquireAuxContext(first));
+    void* second_aux = dmPlatform::AcquireAuxContext(second);
+    ASSERT_TRUE(second_aux);
+    handoff.m_Acquired = 0;
+    dmThread::Join(dmThread::New(AcquireOnWorker, 0x80000, &handoff, "gl-handoff"));
+    EXPECT_EQ(first_aux, handoff.m_Acquired);
+    dmPlatform::UnacquireAuxContext(second, second_aux);
+}
+
+// Switching graphics APIs on one thread must make its previous auxiliary context available to a worker.
+TEST(WindowOpenGL, MixedContextHandoff)
+{
+    const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApiVersionHint = 33;
+    params.m_OpenGLUseCoreProfileHint = true;
+    params.m_Hidden = true;
+    HWindow first = dmPlatform::NewWindow();
+    ASSERT_TRUE(first);
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        // ANGLE and shared contexts are optional. Check availability before exercising the mixed pair.
+        params.m_GraphicsApi = apis[i];
+        if (dmPlatform::OpenWindow(first, params) != WINDOW_RESULT_OK || !dmPlatform::GetWindowStateParam(first, WINDOW_STATE_AUX_CONTEXT))
+        {
+            dmPlatform::DeleteWindow(first);
+            SKIP();
+        }
+
+        dmPlatform::CloseWindow(first);
+    }
+
+    HWindow second = dmPlatform::NewWindow();
+    ASSERT_TRUE(second);
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        CheckContextHandoff(first, second, params, apis[i], apis[1 - i]);
+        dmPlatform::CloseWindow(second);
+        dmPlatform::CloseWindow(first);
+    }
+
+    dmPlatform::DeleteWindow(second);
+    dmPlatform::DeleteWindow(first);
 }
 
 class WindowPlacementTest : public jc_test_base_class

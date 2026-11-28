@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_macos.h"
+#include "../window_opengl_private.h"
 #include "../platform_window_opengl.h"
 #import <QuartzCore/CALayer.h>
 #include <dlib/log.h>
@@ -20,6 +21,30 @@
 
 namespace dmPlatform
 {
+    struct NSGLBinding
+    {
+        NSOpenGLContext* m_Context;
+        bool IsCurrent() const
+        {
+            return [NSOpenGLContext currentContext] == m_Context;
+        }
+
+        bool SetCurrent(bool bind) const
+        {
+            if (bind)
+            {
+                [m_Context makeCurrentContext];
+            }
+            else
+            {
+                [NSOpenGLContext clearCurrentContext];
+            }
+
+            return IsCurrent() == bind;
+        }
+
+    };
+
     bool OpenGLCreateContexts(HWindow window)
     {
         const WindowCreateParams& params = window->m_Params;
@@ -78,7 +103,10 @@ namespace dmPlatform
         [window->m_View setWantsBestResolutionOpenGLSurface:YES];
         window->m_Window.colorSpace = [NSColorSpace sRGBColorSpace];
         [window->m_Context setView:window->m_View];
-        [window->m_Context makeCurrentContext];
+        if (!BindOpenGLContext(NSGLBinding{ window->m_Context }))
+        {
+            return false;
+        }
         SetSwapInterval(window, 1);
         return true;
     }
@@ -95,6 +123,7 @@ namespace dmPlatform
         if (current && (current == window->m_Context || current == window->m_AuxContext))
         {
             [NSOpenGLContext clearCurrentContext];
+            ThreadOpenGLContextAPI() = 0;
         }
 
         [window->m_Context clearDrawable];
@@ -178,8 +207,7 @@ namespace dmPlatform
             return EGLAcquireAuxContext(window->m_EGL);
         }
 
-        [window->m_AuxContext makeCurrentContext];
-        return window->m_AuxContext;
+        return window->m_AuxContext && BindOpenGLContext(NSGLBinding{ window->m_AuxContext }) ? window->m_AuxContext : 0;
     }
 
     void UnacquireAuxContext(HWindow window, void* context)
@@ -190,7 +218,11 @@ namespace dmPlatform
             return;
         }
 
-        [NSOpenGLContext clearCurrentContext];
+        if (context && context == window->m_AuxContext && context == [NSOpenGLContext currentContext])
+        {
+            [NSOpenGLContext clearCurrentContext];
+            ThreadOpenGLContextAPI() = 0;
+        }
     }
 
 }

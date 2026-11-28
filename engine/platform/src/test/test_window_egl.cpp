@@ -87,6 +87,38 @@ static EGLContext EGL_CALL GetCurrentContext()
     return g_Worker.m_Current;
 }
 
+struct RejectedContextBinding
+{
+    bool* m_PreviousReleased;
+    bool IsCurrent() const
+    {
+        return false;
+    }
+
+    bool SetCurrent(bool) const
+    {
+        *m_PreviousReleased = GetCurrentContext() == 0;
+        return false;
+    }
+
+};
+
+// A failed bind through another API must restore the original context and drawable on the calling thread.
+TEST(WindowEGL, RestoreAfterFailedContextSwitch)
+{
+    g_Worker = {};
+    g_EGL.m_GetCurrentContext = GetCurrentContext;
+    g_EGL.m_MakeCurrent = MakeCurrent;
+    dmPlatform::ANGLEBinding main = { &g_Worker.m_Main, &g_Worker.m_Window };
+    ASSERT_TRUE(dmPlatform::BindOpenGLContext(main));
+    bool previous_released = false;
+    EXPECT_FALSE(dmPlatform::BindOpenGLContext(RejectedContextBinding{ &previous_released }));
+    EXPECT_TRUE(previous_released);
+    EXPECT_TRUE(main.IsCurrent());
+    main.SetCurrent(false);
+    g_EGL = {};
+}
+
 static int EGL_CALL DestroyObject(EGLDisplay, void*)
 {
     --g_Worker.m_LiveObjects;

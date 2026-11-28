@@ -14,6 +14,7 @@
 
 #include "window_wayland.h"
 #include "../platform_window_opengl.h"
+#include "../window_opengl_private.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GL/glxext.h>
@@ -95,6 +96,61 @@ struct LinuxGL
 
 namespace dmPlatform
 {
+    struct GLXBinding
+    {
+        __typeof__(&glXGetCurrentContext)  m_GetCurrent;
+        __typeof__(&glXMakeContextCurrent) m_MakeCurrent;
+        Display*                           m_Display;
+        GLXDrawable                        m_Drawable;
+        GLXContext                         m_Context;
+
+        bool IsCurrent() const
+        {
+            return m_GetCurrent() == m_Context;
+        }
+
+        bool SetCurrent(bool bind) const
+        {
+            GLXDrawable drawable = bind ? m_Drawable : None;
+            return m_MakeCurrent(m_Display, drawable, drawable, bind ? m_Context : 0);
+        }
+
+    };
+
+    static bool BindGLX(HWindow w, GLXDrawable drawable, GLXContext context)
+    {
+        LinuxGL* g = w->m_GL;
+        return BindOpenGLContext(GLXBinding{ g->m_glXGetCurrentContext, g->m_glXMakeContextCurrent, w->m_Display, drawable, context });
+    }
+
+    struct LinuxEGLBinding
+    {
+        __typeof__(&eglGetCurrentContext) m_GetCurrent;
+        __typeof__(&eglMakeCurrent)       m_MakeCurrent;
+        __typeof__(&eglBindAPI)           m_BindAPI;
+        EGLenum                           m_Api;
+        EGLDisplay                        m_Display;
+        EGLSurface                        m_Surface;
+        EGLContext                        m_Context;
+
+        bool IsCurrent() const
+        {
+            return m_GetCurrent() == m_Context;
+        }
+
+        bool SetCurrent(bool bind) const
+        {
+            EGLSurface surface = bind ? m_Surface : EGL_NO_SURFACE;
+            return m_BindAPI(m_Api) && m_MakeCurrent(m_Display, surface, surface, bind ? m_Context : EGL_NO_CONTEXT);
+        }
+
+    };
+
+    static bool BindEGL(LinuxGL* g, EGLSurface surface, EGLContext context)
+    {
+        return BindOpenGLContext(LinuxEGLBinding{ g->m_eglGetCurrentContext, g->m_eglMakeCurrent, g->m_eglBindAPI, g->m_Api, g->m_EDisplay, surface, context });
+    }
+
     static bool Extension(const char* list, const char* name)
     {
         if (!list)
@@ -414,7 +470,7 @@ namespace dmPlatform
         int error;
         X11BeginErrorTrap(d, &error);
         g->m_XMain = CreateContext(w, major, minor, 0);
-        bool ok = g->m_XMain && g->m_glXMakeContextCurrent(d, w->m_Xid, w->m_Xid, g->m_XMain);
+        bool ok = g->m_XMain && BindGLX(w, w->m_Xid, g->m_XMain);
         XSync(d, False);
         const int main_error = error;
         ok = ok && !main_error;
@@ -618,7 +674,7 @@ namespace dmPlatform
             return EGLFailure(g, "eglCreateWindowSurface", major, minor);
         }
 
-        if (!g->m_eglMakeCurrent(g->m_EDisplay, g->m_ESurface, g->m_ESurface, g->m_EMain))
+        if (!BindEGL(g, g->m_ESurface, g->m_EMain))
         {
             return EGLFailure(g, "eglMakeCurrent", major, minor);
         }
@@ -643,9 +699,9 @@ namespace dmPlatform
         // The display can advertise surfaceless binding even when this context requires a surface.
         const char* extensions = g->m_eglQueryString(g->m_EDisplay, EGL_EXTENSIONS);
         if (Extension(extensions, "EGL_KHR_surfaceless_context") &&
-            g->m_eglMakeCurrent(g->m_EDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, g->m_EAux))
+            BindEGL(g, EGL_NO_SURFACE, g->m_EAux))
         {
-            if (!g->m_eglMakeCurrent(g->m_EDisplay, g->m_ESurface, g->m_ESurface, g->m_EMain))
+            if (!BindEGL(g, g->m_ESurface, g->m_EMain))
             {
                 return EGLFailure(g, "eglMakeCurrent (restore render context)", major, minor);
             }
@@ -684,9 +740,9 @@ namespace dmPlatform
         if (g->m_XConfig)
         {
             GLXContext current = g->m_glXGetCurrentContext();
-            if (current && (current == g->m_XMain || current == g->m_XAux))
+            if (current && (current == g->m_XMain || current == g->m_XAux) && g->m_glXMakeContextCurrent(w->m_Display, None, None, 0))
             {
-                g->m_glXMakeContextCurrent(w->m_Display, None, None, 0);
+                ThreadOpenGLContextAPI() = 0;
             }
 
             if (g->m_XAux)
@@ -708,9 +764,9 @@ namespace dmPlatform
         if (g->m_EDisplay)
         {
             EGLContext current = g->m_eglGetCurrentContext();
-            if (current && (current == g->m_EMain || current == g->m_EAux))
+            if (current && (current == g->m_EMain || current == g->m_EAux) && g->m_eglMakeCurrent(g->m_EDisplay, 0, 0, 0))
             {
-                g->m_eglMakeCurrent(g->m_EDisplay, 0, 0, 0);
+                ThreadOpenGLContextAPI() = 0;
             }
 
             if (g->m_EAux)
@@ -797,12 +853,12 @@ namespace dmPlatform
             return 0;
         }
 
-        if (g->m_XAux && g->m_glXMakeContextCurrent(w->m_Display, g->m_XAuxDrawable, g->m_XAuxDrawable, g->m_XAux))
+        if (g->m_XAux && BindGLX(w, g->m_XAuxDrawable, g->m_XAux))
         {
             return g->m_XAux;
         }
 
-        if (g->m_EAux && g->m_eglBindAPI(g->m_Api) && g->m_eglMakeCurrent(g->m_EDisplay, g->m_EAuxSurface, g->m_EAuxSurface, g->m_EAux))
+        if (g->m_EAux && BindEGL(g, g->m_EAuxSurface, g->m_EAux))
         {
             return g->m_EAux;
         }
@@ -810,16 +866,19 @@ namespace dmPlatform
         return 0;
     }
 
-    void UnacquireAuxContext(HWindow w, void*)
+    void UnacquireAuxContext(HWindow w, void* context)
     {
         LinuxGL* g = w->m_GL;
         if (g->m_XConfig)
         {
-            g->m_glXMakeContextCurrent(w->m_Display, None, None, 0);
+            if (context && context == g->m_XAux && g->m_glXGetCurrentContext() == context && g->m_glXMakeContextCurrent(w->m_Display, None, None, 0))
+            {
+                ThreadOpenGLContextAPI() = 0;
+            }
         }
-        else
+        else if (context && context == g->m_EAux && g->m_eglGetCurrentContext() == context && g->m_eglMakeCurrent(g->m_EDisplay, 0, 0, 0))
         {
-            g->m_eglMakeCurrent(g->m_EDisplay, 0, 0, 0);
+            ThreadOpenGLContextAPI() = 0;
         }
     }
 
