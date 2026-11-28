@@ -352,9 +352,19 @@ void computeIconifiedState()
         has_renderable_window?"YES":"no");
 }
 
-int32_t dmNativeAndroidWindowOpened()
+int32_t dmNativeAndroidWindowOpened(void)
 {
-    return dmNativeWin.opened;
+    struct android_app* app = g_AndroidApp;
+    if (!app)
+    {
+        return 0;
+    }
+
+    // The app glue publishes the native window before the first graphics adapter opens it.
+    pthread_mutex_lock(&app->mutex);
+    int ready = app->window && app->window == app->pendingWindow;
+    pthread_mutex_unlock(&app->mutex);
+    return ready;
 }
 
 int32_t dmNativeAndroidVerifySurface()
@@ -368,12 +378,6 @@ void dmNativeAndroidDispatchCommand(struct android_app* app, int32_t cmd) {
     switch (cmd)
     {
     case APP_CMD_SAVE_STATE:
-        break;
-    case APP_CMD_INIT_WINDOW:
-        dmNativeWin.opened = 1;
-        break;
-    case APP_CMD_TERM_WINDOW:
-        // Defer surface teardown to the engine thread to avoid blocking the looper.
         break;
     case APP_CMD_GAINED_FOCUS:
         break;
@@ -1124,8 +1128,6 @@ void dmNativePreMain(struct android_app* state)
     LOGV("dmNativePreMain");
 
     g_AndroidApp = state;
-
-    dmNativeWin.opened = 0;
 
     int ret;
 
