@@ -387,7 +387,7 @@ namespace dmPlatform
             return;
         }
 
-        const char* frame_cursor = WaylandFrameCursor(wl);
+        const WaylandFrameCursor* frame_cursor = WaylandGetFrameCursor(wl);
         if (wl->m_PointerSurface != w->m_Surface && !frame_cursor)
         {
             return;
@@ -413,8 +413,8 @@ namespace dmPlatform
         }
 
         const bool link = !frame_cursor && w->m_LinkCursor;
-        const char* name = frame_cursor ? frame_cursor : (link ? "pointer" : "left_ptr");
-        const char* fallback = link ? "hand2" : 0;
+        const char* name = frame_cursor ? frame_cursor->m_Name : (link ? "pointer" : "left_ptr");
+        const char* fallback = frame_cursor ? frame_cursor->m_Fallback : (link ? "hand2" : 0);
         uint32_t scale = (uint32_t)ceilf(dmMath::Max(w->m_Scale, 1.0f));
         wl_cursor* cursor = 0;
         if (scale > 1 && wl_surface_get_version(w->m_Surface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION)
@@ -472,7 +472,7 @@ namespace dmPlatform
             LinuxWayland* wl = w->m_Wayland;
             wl->m_FramePointerX = wl_fixed_to_int(x);
             wl->m_FramePointerY = wl_fixed_to_int(y);
-            if (WaylandFrameCursor(wl))
+            if (WaylandGetFrameCursor(wl))
             {
                 wl->m_EnterSerial = serial;
                 WaylandSetCursor(w);
@@ -512,12 +512,12 @@ namespace dmPlatform
         else
         {
             LinuxWayland* wl = w->m_Wayland;
-            const char* cursor = WaylandFrameCursor(wl);
+            const WaylandFrameCursor* cursor = WaylandGetFrameCursor(wl);
             if (cursor)
             {
                 wl->m_FramePointerX = wl_fixed_to_int(x);
                 wl->m_FramePointerY = wl_fixed_to_int(y);
-                if (strcmp(cursor, WaylandFrameCursor(wl)))
+                if (cursor != WaylandGetFrameCursor(wl))
                 {
                     WaylandSetCursor(w);
                 }

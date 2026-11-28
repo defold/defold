@@ -243,7 +243,7 @@ namespace dmPlatform
         return part == TOP ? XDG_TOPLEVEL_RESIZE_EDGE_TOP : XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM;
     }
 
-    const char* WaylandFrameCursor(LinuxWayland* wl)
+    const WaylandFrameCursor* WaylandGetFrameCursor(LinuxWayland* wl)
     {
         int part = PointerPart(wl);
         if (part < 0)
@@ -251,45 +251,27 @@ namespace dmPlatform
             return 0;
         }
 
-        switch (ResizeEdge(wl, part))
+        static const WaylandFrameCursor cursors[] = {
+            { XDG_TOPLEVEL_RESIZE_EDGE_TOP,          "n-resize",  "top_side" },
+            { XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM,       "s-resize",  "bottom_side" },
+            { XDG_TOPLEVEL_RESIZE_EDGE_LEFT,         "w-resize",  "left_side" },
+            { XDG_TOPLEVEL_RESIZE_EDGE_RIGHT,        "e-resize",  "right_side" },
+            { XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT,     "nw-resize", "top_left_corner" },
+            { XDG_TOPLEVEL_RESIZE_EDGE_TOP_RIGHT,    "ne-resize", "top_right_corner" },
+            { XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_LEFT,  "sw-resize", "bottom_left_corner" },
+            { XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT, "se-resize", "bottom_right_corner" }
+        };
+        xdg_toplevel_resize_edge edge = ResizeEdge(wl, part);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(cursors); ++i)
         {
-            case XDG_TOPLEVEL_RESIZE_EDGE_TOP:
+            if (cursors[i].m_Edge == edge)
             {
-                return "top_side";
-            }
-            case XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM:
-            {
-                return "bottom_side";
-            }
-            case XDG_TOPLEVEL_RESIZE_EDGE_LEFT:
-            {
-                return "left_side";
-            }
-            case XDG_TOPLEVEL_RESIZE_EDGE_RIGHT:
-            {
-                return "right_side";
-            }
-            case XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT:
-            {
-                return "top_left_corner";
-            }
-            case XDG_TOPLEVEL_RESIZE_EDGE_TOP_RIGHT:
-            {
-                return "top_right_corner";
-            }
-            case XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_LEFT:
-            {
-                return "bottom_left_corner";
-            }
-            case XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT:
-            {
-                return "bottom_right_corner";
-            }
-            default:
-            {
-                return "left_ptr";
+                return &cursors[i];
             }
         }
+
+        static const WaylandFrameCursor title = { XDG_TOPLEVEL_RESIZE_EDGE_NONE, "left_ptr", 0 };
+        return &title;
     }
 
     void WaylandFrameButton(HWindow w, uint32_t serial, uint32_t button)

@@ -139,6 +139,13 @@ struct LinuxWayland
 
 namespace dmPlatform
 {
+    struct WaylandFrameCursor
+    {
+        xdg_toplevel_resize_edge m_Edge;
+        const char*              m_Name;
+        const char*              m_Fallback;
+    };
+
     extern const wl_registry_listener g_WaylandRegistryListener;
     extern const xdg_toplevel_listener g_WaylandToplevelListener;
     extern const zwp_relative_pointer_v1_listener g_WaylandRelativePointerListener;
@@ -162,7 +169,7 @@ namespace dmPlatform
     void        WaylandFrameContentSize(HWindow window, int* width, int* height);
     void        WaylandResizeFrame(HWindow window, int width, int height);
     void        WaylandDestroyFrame(LinuxWayland* wl);
-    const char* WaylandFrameCursor(LinuxWayland* wl);
+    const WaylandFrameCursor* WaylandGetFrameCursor(LinuxWayland* wl);
     void        WaylandFrameButton(HWindow window, uint32_t serial, uint32_t button);
 
     bool        WaylandSessionEnabled(HWindow window);
