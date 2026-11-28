@@ -16,11 +16,13 @@
   (:require [clojure.string :as string]
             [dynamo.graph :as g]
             [editor.lsp.async :as lsp.async]
+            [editor.system :as system]
             [editor.util :as util]
             [reitit.core :as reitit]
             [util.coll :as coll]
             [util.http-server :as http-server])
-  (:import [java.nio.charset StandardCharsets]
+  (:import [java.lang ProcessHandle]
+           [java.nio.charset StandardCharsets]
            [java.security MessageDigest SecureRandom]
            [java.util Base64]
            [org.apache.commons.io FilenameUtils]))
@@ -98,8 +100,30 @@
              "  </body>\n"
              "</html>\n")))))
 
+(defn- info-response [project]
+  (lsp.async/with-auto-evaluation-context evaluation-context
+    (http-server/json-response
+      {:version (system/defold-version)
+       :channel (system/defold-channel)
+       :editor_sha1 (system/defold-editor-sha1)
+       :engine_sha1 (system/defold-engine-sha1)
+       :pid (.pid (ProcessHandle/current))
+       :project_title (-> project
+                          (g/maybe-node-value :settings evaluation-context)
+                          (get ["project" "title"]))})))
+
 (defn built-in-routes [project]
   {"/" {"GET" (bound-fn [_] (index-response project))}
+   "/info"
+   {"GET" (with-meta
+            (bound-fn [_]
+              (info-response project))
+            {:openapi
+             {:summary "Get editor and project information"
+              :responses
+              {"200"
+               {:description "Editor version, process id and project details"
+                :content {"application/json" {:schema {:type "object"}}}}}}})}
    "/openapi.json" {"GET" openapi-response}})
 
 (defn make-dynamic-handler
