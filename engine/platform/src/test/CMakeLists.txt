@@ -337,6 +337,10 @@ if (NOT (TARGET_PLATFORM MATCHES "wasm-web|wasm_pthread-web|x86_64-xbone"))
     defold_target_link_opengl(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
 
     defold_target_link_platform(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
+    get_target_property(_window_libraries test_platform_app LINK_LIBRARIES)
+    if((PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32) AND "platform_vulkan" IN_LIST _window_libraries)
+        target_compile_definitions(test_platform_app PRIVATE DM_TEST_PLATFORM_VULKAN)
+    endif()
     defold_target_link_socket(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
 
     add_dependencies(test_platform_app platform)

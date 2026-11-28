@@ -970,7 +970,7 @@ defold_target_link_libraries(platform_consumer "${TARGET_PLATFORM}" hid graphics
                     for library in ('EGL', 'GLESv1_CM', 'GLESv2'):
                         self.assertNotIn(library, libraries)
 
-    # Both installed macOS window archives need the Cocoa frameworks on the consumer's link line.
+    # Installed macOS window archives supply Cocoa and the Vulkan backend supplies its selected loader.
     def test_macos_sdk_window_frameworks(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -981,17 +981,29 @@ project(macos_window_link_test LANGUAGES C)
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
 foreach(WITH_VULKAN IN ITEMS OFF ON)
-    add_executable(consumer_${WITH_VULKAN} main.c)
-    defold_target_link_platform(consumer_${WITH_VULKAN} arm64-macos)
+    foreach(WITH_VULKAN_VALIDATION IN ITEMS OFF ON)
+        set(target consumer_${WITH_VULKAN}_${WITH_VULKAN_VALIDATION})
+        add_executable(${target} main.c)
+        defold_target_link_platform(${target} arm64-macos)
+        get_target_property(libraries ${target} LINK_LIBRARIES)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${target}.txt" "${libraries}")
+    endforeach()
 endforeach()
 ''')
             result = self.configure_project(root)
             self.assertEqual(0, result.returncode, result.stdout)
-            for name in ('consumer_OFF', 'consumer_ON'):
+            for name, loader in (('consumer_OFF_OFF', None), ('consumer_OFF_ON', None),
+                                 ('consumer_ON_OFF', 'MoltenVK'), ('consumer_ON_ON', 'vulkan')):
                 consumer = self.read_target(root, name)
                 link_command = ' '.join(fragment['fragment'] for fragment in consumer['link']['commandFragments'])
                 for framework in ('AppKit', 'CoreGraphics', 'IOKit', 'QuartzCore'):
                     self.assertIn(framework, link_command, name)
+                libraries = (root / 'build' / f'{name}.txt').read_text().split(';')
+                for dependency in ('MoltenVK', 'vulkan'):
+                    self.assertEqual(dependency == loader, dependency in libraries, name)
+                self.assertEqual(loader is not None, 'dlib' in libraries, name)
+                for framework in ('Metal', 'IOSurface'):
+                    self.assertEqual(loader is not None, framework in link_command, name)
 
     # An installed iOS window archive needs its UIKit, motion and GL dependencies even for a Metal-only simulator.
     def test_ios_sdk_window_frameworks(self):
