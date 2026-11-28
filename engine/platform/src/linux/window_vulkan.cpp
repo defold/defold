@@ -19,13 +19,13 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR
 #include <vulkan/vulkan.h>
 #include <X11/Xlib-xcb.h>
-#include <dlib/array.h>
 #include <dlfcn.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include "../platform_window_vulkan.h"
+#include "../window_vulkan_private.h"
 
 namespace dmPlatform
 {
@@ -63,63 +63,25 @@ namespace dmPlatform
         return w && w->m_Wayland && w->m_Wayland->m_Unmapped;
     }
 
-    static bool HasExtension(const dmArray<VkExtensionProperties>& props, const char* name)
-    {
-        for (uint32_t i = 0; i < props.Size(); ++i)
-        {
-            if (!strcmp(props[i].extensionName, name))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     static const char* SurfaceExtension(Display* x11_display, PFN_vkGetInstanceProcAddr loader)
     {
-        PFN_vkEnumerateInstanceExtensionProperties enumerate = (PFN_vkEnumerateInstanceExtensionProperties)loader(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
-        if (!enumerate)
-        {
-            return 0;
-        }
-
         dmArray<VkExtensionProperties> props;
-        uint32_t count = 0;
-        VkResult result;
-        do
-        {
-            if (enumerate(0, &count, 0) != VK_SUCCESS || !count)
-            {
-                return 0;
-            }
-
-            props.EnsureSize(count);
-            result = enumerate(0, &count, props.Begin());
-        } while (result == VK_INCOMPLETE);
-
-        if (result != VK_SUCCESS)
-        {
-            return 0;
-        }
-
-        props.SetSize(count);
-        if (!HasExtension(props, VK_KHR_SURFACE_EXTENSION_NAME))
+        if (!GetVulkanInstanceExtensions(loader, props) || !HasVulkanExtension(props, VK_KHR_SURFACE_EXTENSION_NAME))
         {
             return 0;
         }
 
         if (!x11_display)
         {
-            return HasExtension(props, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME) ? VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME : 0;
+            return HasVulkanExtension(props, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME) ? VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME : 0;
         }
 
-        if (HasExtension(props, VK_KHR_XCB_SURFACE_EXTENSION_NAME) && GetXcbConnection(x11_display))
+        if (HasVulkanExtension(props, VK_KHR_XCB_SURFACE_EXTENSION_NAME) && GetXcbConnection(x11_display))
         {
             return VK_KHR_XCB_SURFACE_EXTENSION_NAME;
         }
 
-        return HasExtension(props, VK_KHR_XLIB_SURFACE_EXTENSION_NAME) ? VK_KHR_XLIB_SURFACE_EXTENSION_NAME : 0;
+        return HasVulkanExtension(props, VK_KHR_XLIB_SURFACE_EXTENSION_NAME) ? VK_KHR_XLIB_SURFACE_EXTENSION_NAME : 0;
     }
 
     static const char* ProbeSurfaceExtension(PFN_vkGetInstanceProcAddr loader)

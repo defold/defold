@@ -26,6 +26,7 @@
 #include "window.hpp"
 
 #if defined(DM_TEST_PLATFORM_VULKAN)
+#include <stdlib.h>
 #include <vulkan/vulkan.h>
 #include "platform_window_vulkan.h"
 #endif
@@ -223,6 +224,32 @@ TEST(App, Run)
 
 
 #if defined(DM_TEST_PLATFORM_VULKAN)
+#if defined(_WIN32)
+// A loader with no usable driver must not advertise Win32 presentation to standalone clients.
+TEST(App, VulkanWindowsDriverUnavailable)
+{
+    const char* variables[] = { "VK_DRIVER_FILES", "VK_ICD_FILENAMES" };
+    char* previous[2] = {};
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        size_t size;
+        _dupenv_s(&previous[i], &size, variables[i]);
+        _putenv_s(variables[i], "NUL");
+    }
+
+    uint32_t count = 99;
+    const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        _putenv_s(variables[i], previous[i] ? previous[i] : "");
+        free(previous[i]);
+    }
+
+    EXPECT_FALSE(extensions);
+    EXPECT_EQ(0u, count);
+}
+#endif
+
 // A platform-only client can use the Vulkan window API without linking the graphics adapter.
 TEST(App, VulkanWindowLink)
 {
