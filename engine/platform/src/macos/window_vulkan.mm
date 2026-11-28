@@ -18,55 +18,46 @@
 #define VK_USE_PLATFORM_MACOS_MVK
 #include <vulkan/vulkan.h>
 #include "../platform_window_vulkan.h"
+#include "../window_vulkan_private.h"
 
 namespace dmPlatform
 {
+    static PFN_vkGetInstanceProcAddr g_VulkanLoader = vkGetInstanceProcAddr;
+
+    void VulkanSetLoader(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
+    {
+        g_VulkanLoader = get_instance_proc_addr ? get_instance_proc_addr : vkGetInstanceProcAddr;
+    }
+
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
         static const char* metal[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_METAL_SURFACE_EXTENSION_NAME };
         static const char* macos[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_MVK_MACOS_SURFACE_EXTENSION_NAME };
         *count = 0;
         dmArray<VkExtensionProperties> properties;
-        uint32_t size = 0;
-        VkResult result;
-        do
-        {
-            if (vkEnumerateInstanceExtensionProperties(0, &size, 0) != VK_SUCCESS || !size)
-            {
-                return 0;
-            }
-
-            properties.SetCapacity(size);
-            properties.SetSize(size);
-            result = vkEnumerateInstanceExtensionProperties(0, &size, properties.Begin());
-        } while (result == VK_INCOMPLETE);
-
-        if (result != VK_SUCCESS)
+        if (!GetVulkanInstanceExtensions(g_VulkanLoader, properties) || !HasVulkanExtension(properties, metal[0]))
         {
             return 0;
         }
 
-        bool has_surface = false, has_metal = false, has_macos = false;
-        for (uint32_t i = 0; i < size; ++i)
+        if (HasVulkanExtension(properties, metal[1]))
         {
-            const char* name = properties[i].extensionName;
-            has_surface |= !strcmp(name, VK_KHR_SURFACE_EXTENSION_NAME);
-            has_metal |= !strcmp(name, VK_EXT_METAL_SURFACE_EXTENSION_NAME);
-            has_macos |= !strcmp(name, VK_MVK_MACOS_SURFACE_EXTENSION_NAME);
+            *count = 2;
+            return metal;
         }
 
-        if (!has_surface || (!has_metal && !has_macos))
+        if (HasVulkanExtension(properties, macos[1]))
         {
-            return 0;
+            *count = 2;
+            return macos;
         }
 
-        *count = 2;
-        return has_metal ? metal : macos;
+        return 0;
     }
 
     VkResult VulkanCreateWindowSurface(VkInstance instance, HWindow window, VkSurfaceKHR* surface)
     {
-        PFN_vkCreateMetalSurfaceEXT create_metal = (PFN_vkCreateMetalSurfaceEXT)vkGetInstanceProcAddr(instance, "vkCreateMetalSurfaceEXT");
+        PFN_vkCreateMetalSurfaceEXT create_metal = (PFN_vkCreateMetalSurfaceEXT)g_VulkanLoader(instance, "vkCreateMetalSurfaceEXT");
         NSView* view = window->m_View;
         CAMetalLayer* layer = [CAMetalLayer layer];
         layer.contentsScale = window->m_Scale;
@@ -81,7 +72,7 @@ namespace dmPlatform
             return create_metal(instance, &info, 0, surface);
         }
 
-        PFN_vkCreateMacOSSurfaceMVK create_macos = (PFN_vkCreateMacOSSurfaceMVK)vkGetInstanceProcAddr(instance, "vkCreateMacOSSurfaceMVK");
+        PFN_vkCreateMacOSSurfaceMVK create_macos = (PFN_vkCreateMacOSSurfaceMVK)g_VulkanLoader(instance, "vkCreateMacOSSurfaceMVK");
         if (!create_macos)
         {
             return VK_ERROR_EXTENSION_NOT_PRESENT;
