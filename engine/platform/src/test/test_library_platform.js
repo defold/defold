@@ -3006,7 +3006,7 @@ function loadPointerEnvironment(standardWheel = false) {
         getMouseWheelDelta(event) {
             if (event.type === "mousewheel") return event.wheelDelta / 120;
             if (event.type === "DOMMouseScroll") return event.detail / 3;
-            return event.deltaY / 3; // Emscripten's wheel conversion for DOM_DELTA_LINE.
+            return event.deltaY / (event.deltaMode === 0 ? 100 : 3);
         }
     };
     return context;
@@ -3106,6 +3106,22 @@ function testMouseWheelDirection() {
         context.window.dispatchEvent({ ...event, [field]: -down });
         assert.strictEqual(context.LibraryDefoldPlatform.dmNativeGetMouseWheel(), 0, type);
     }
+}
+
+// Pixel scrolling must preserve the browser's wheel steps and accumulate fractional movement when only pixels are available.
+function testMouseWheelSteps() {
+    const context = loadPointerEnvironment(true);
+    const wheel = (deltaY, fields) => {
+        context.window.dispatchEvent({ ...mouseEvent(context), type: "wheel", deltaMode: 0, deltaY, ...fields });
+        return context.LibraryDefoldPlatform.dmNativeGetMouseWheel();
+    };
+    for (const [index, pixels] of [1, 40, 53, 100].entries()) {
+        assert.strictEqual(wheel(pixels, { wheelDelta: -120 }), -(index + 1));
+    }
+    assert.strictEqual(wheel(-40, { wheelDelta: 120 }), -3);
+    assert.strictEqual(wheel(-10, { wheelDelta: 60 }), -2.5);
+    assert.strictEqual(wheel(40, { wheelDelta: 0 }), -2.5);
+    assert.strictEqual(wheel(-50), -2);
 }
 
 // Verify named and legacy DOM keys, layout-dependent letters and Unicode reach the engine through its callbacks.
@@ -3249,7 +3265,7 @@ function testWebGLFallbackAndRetry() {
 }
 
 async function runTests() {
-    for (const test of [testKeyboardTranslation, testPrintableKeysOnNamedPositions, testKeyboardComposition, testMouseWheelDirection, testPlatformReinitialization, testFullscreenBeforeInit,
+    for (const test of [testKeyboardTranslation, testPrintableKeysOnNamedPositions, testKeyboardComposition, testMouseWheelDirection, testMouseWheelSteps, testPlatformReinitialization, testFullscreenBeforeInit,
                        testWebGLFallbackAndRetry, testWindowCloseAndReopen, testWebGLDepthStencil, testGraphicsFallbackCanvasListeners,
                        testModifierKeyEvents, testModifierPhysicalKeyCodes, testRemappedModifierKeys,
                        testKeyboardMappingFallbacks, testPunctuationPhysicalKeyCodes, testGamepadCapabilitiesAndInput, testGamepadCallbackTeardown,
