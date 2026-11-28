@@ -62,7 +62,7 @@ struct LinuxX11
     XIM           m_IM;
     XIC           m_IC;
     bool          m_IMRegistered;
-    Cursor        m_Blank, m_Arrow, m_Hand;
+    Cursor        m_Blank, m_Hand;
     int           m_RandREventBase;
     int           m_XkbEventBase;
     int16_t       m_KeyCodes[256];
@@ -836,7 +836,9 @@ namespace dmPlatform
             ReleaseCursor(w);
         }
 
-        g_Xlib.XDefineCursor(w->m_Display, w->m_Xid, grab ? x->m_Blank : w->m_LinkCursor ? x->m_Hand : x->m_Arrow);
+        // None makes the normal cursor inherit the parent's current cursor.
+        Cursor cursor = w->m_LinkCursor ? x->m_Hand : None;
+        g_Xlib.XDefineCursor(w->m_Display, w->m_Xid, grab ? x->m_Blank : cursor);
         g_Xlib.XFlush(w->m_Display);
     }
 
@@ -1847,7 +1849,6 @@ namespace dmPlatform
         }
 
         g_Xlib.XFreeCursor(w->m_Display, x->m_Blank);
-        g_Xlib.XFreeCursor(w->m_Display, x->m_Arrow);
         g_Xlib.XFreeCursor(w->m_Display, x->m_Hand);
         if (x->m_IMRegistered)
         {
@@ -1941,7 +1942,6 @@ namespace dmPlatform
         x->m_AtomPair = AtomFor(w, "ATOM_PAIR");
         x->m_Targets = AtomFor(w, "TARGETS");
         x->m_Utf8 = AtomFor(w, "UTF8_STRING");
-        x->m_Arrow = g_Xlib.XCreateFontCursor(d, XC_left_ptr);
         x->m_Hand = g_Xlib.XCreateFontCursor(d, XC_hand2);
         const char empty = 0;
         Pixmap pixmap = g_Xlib.XCreateBitmapFromData(d, Root(w), &empty, 1, 1);

@@ -17,6 +17,7 @@
 #include "test_window_focus.h"
 #include "../linux/window_wayland.h"
 #include "../linux/joystick_linux.h"
+#include "../linux/x11_client.h"
 #include "../window_desktop_keys.h"
 #include <vulkan/vulkan.h>
 #include "../platform_window_vulkan.h"
@@ -1997,6 +1998,41 @@ static void ExpectX11MousePosition(HWindow w, int expected_x, int expected_y)
     dmPlatform::GetMousePosition(w, &x, &y);
     EXPECT_EQ(expected_x, x);
     EXPECT_EQ(expected_y, y);
+}
+
+static Cursor g_LastDefinedCursor;
+
+static int RecordDefinedCursor(Display* display, Window window, Cursor cursor)
+{
+    g_LastDefinedCursor = cursor;
+    return XDefineCursor(display, window, cursor);
+}
+
+// Clearing the link cursor must return control of the normal cursor to the parent window.
+TEST(LinuxWindow, X11NormalCursorInheritsFromParent)
+{
+    HWindow w = NewX11TestWindow();
+    if (!w)
+    {
+        SKIP();
+    }
+
+    WindowCreateParams p = Params();
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+
+    g_LastDefinedCursor = None;
+    auto define_cursor = dmPlatform::g_Xlib.XDefineCursor;
+    dmPlatform::g_Xlib.XDefineCursor = RecordDefinedCursor;
+    dmPlatform::SetLinuxLinkCursor(w, true);
+    Cursor link = g_LastDefinedCursor;
+    dmPlatform::SetLinuxLinkCursor(w, false);
+    Cursor normal = g_LastDefinedCursor;
+    dmPlatform::g_Xlib.XDefineCursor = define_cursor;
+
+    EXPECT_NE((Cursor)None, link);
+    EXPECT_EQ((Cursor)None, normal);
+    dmPlatform::DeleteWindow(w);
 }
 
 // X11 cursor lock starts at the live pointer and preserves relative motion across batched moves and recentering.
