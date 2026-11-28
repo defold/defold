@@ -5,7 +5,7 @@ from os.path import join, dirname, basename, relpath, expanduser, normpath, absp
 sys.path.append(os.path.join(normpath(join(dirname(abspath(__file__)), '..')), "build_tools"))
 
 import shutil, zipfile, re, json, platform, math, mimetypes, hashlib
-import optparse, pprint, subprocess, urllib, urllib.parse, tempfile, time
+import optparse, pprint, shlex, subprocess, urllib, urllib.parse, tempfile, time
 import github
 import build_android
 import build_ios
@@ -3019,6 +3019,17 @@ class Configuration(object):
 
 
     def shell(self):
+        # With Nix, java and the other tools only exist inside the Nix shell, so re-run this command
+        if os.path.exists("/nix") and 'DEFOLD_NIX_SHELL' not in os.environ:
+            nix_shell = join(self.defold, 'scripts', 'nix', 'shell.nix')
+            # forward only 'shell' and the options
+            argv = [arg for arg in sys.argv[1:] if arg == 'shell' or not callable(getattr(self, arg, None))]
+            command = shlex.join(['env', 'SHELL=%s' % SHELL, 'python3', abspath(__file__)] + argv)
+            returncode = subprocess.call(['nix-shell', nix_shell, '--run', command])
+            if returncode != 0:
+                sys.exit(returncode)
+            return
+
         self.check_python()
         print ('Setting up shell with DEFOLD_HOME, DYNAMO_HOME, PATH, JAVA_HOME, CMAKE_GENERATOR, and LD_LIBRARY_PATH/DYLD_LIBRARY_PATH (where applicable) set')
         self._print_configured_platforms()
@@ -3048,9 +3059,6 @@ class Configuration(object):
             # Keep legacy behavior on Windows/msys to preserve PATH rewriting
             # performed by the environment at shell startup.
             args = [SHELL, '-l']
-
-        if os.path.exists("/nix"):
-            args = ["nix-shell", os.path.join("scripts", "nix", "shell.nix"), "--run", " ".join(args)]
 
         process = subprocess.Popen(args, env=env)
         try:
@@ -3697,6 +3705,11 @@ class Configuration(object):
         ld_library_path = 'DYLD_LIBRARY_PATH' if 'macos' in self.host else 'LD_LIBRARY_PATH'
         ld_library_paths = ['%s/lib/%s' % (self.dynamo_home, self.target_platform),
                             '%s/ext/lib/%s' % (self.dynamo_home, self.host)]
+
+        nix_ld_library_path = os.environ.get('DEFOLD_NIX_LD_LIBRARY_PATH')
+        if inherit and nix_ld_library_path and ld_library_path == 'LD_LIBRARY_PATH':
+            # keep the native libraries provided by the Nix shell for all child processes
+            ld_library_paths.append(nix_ld_library_path)
 
         env[ld_library_path] = os.path.pathsep.join(ld_library_paths)
 
