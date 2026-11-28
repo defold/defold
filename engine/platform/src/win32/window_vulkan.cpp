@@ -21,8 +21,20 @@
 
 namespace dmPlatform
 {
+    static PFN_vkGetInstanceProcAddr g_ExplicitLoader;
+
+    void VulkanSetLoader(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
+    {
+        g_ExplicitLoader = get_instance_proc_addr;
+    }
+
     static PFN_vkGetInstanceProcAddr GetVulkanLoader()
     {
+        if (g_ExplicitLoader)
+        {
+            return g_ExplicitLoader;
+        }
+
         // Keep the runtime loaded while its entry points are in use by standalone clients.
         static HMODULE library = LoadLibraryExW(L"vulkan-1.dll", 0, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         static PFN_vkGetInstanceProcAddr loader = library ? (PFN_vkGetInstanceProcAddr)::GetProcAddress(library, "vkGetInstanceProcAddr") : 0;

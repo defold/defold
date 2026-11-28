@@ -224,6 +224,27 @@ TEST(App, Run)
 
 
 #if defined(DM_TEST_PLATFORM_VULKAN)
+static bool g_QueriedCustomLoader;
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL EmptyVulkanLoader(VkInstance instance, const char* name)
+{
+    g_QueriedCustomLoader = instance == VK_NULL_HANDLE && !strcmp(name, "vkEnumerateInstanceExtensionProperties");
+    return 0;
+}
+
+// A platform-only desktop client must be able to supply its own Vulkan implementation.
+TEST(App, VulkanCustomLoader)
+{
+    g_QueriedCustomLoader = false;
+    dmPlatform::VulkanSetLoader(EmptyVulkanLoader);
+    uint32_t count = 99;
+    const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
+    dmPlatform::VulkanSetLoader(0);
+    EXPECT_TRUE(g_QueriedCustomLoader);
+    EXPECT_FALSE(extensions);
+    EXPECT_EQ(0u, count);
+}
+
 #if defined(_WIN32)
 // A loader with no usable driver must not advertise Win32 presentation to standalone clients.
 TEST(App, VulkanWindowsDriverUnavailable)
