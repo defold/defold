@@ -715,7 +715,14 @@ namespace dmPlatform
             return;
         }
 
-        const bool accept = surface && surface == w->m_Surface && wl->m_PendingOffers[index].m_UriList;
+        // The compositor can send a sibling's drop to any data device on the shared connection.
+        HWindow target = wl->m_Queue ? LinuxActiveWindow() : w;
+        while (target && target->m_Surface != surface)
+        {
+            target = target->m_Next;
+        }
+
+        const bool accept = surface && target && !target->m_DeletePending && wl->m_PendingOffers[index].m_UriList;
         wl->m_PendingOffers.EraseSwap(index);
         wl_data_offer_accept(offer, serial, accept ? FILE_DROP_MIME : 0);
         if (accept)

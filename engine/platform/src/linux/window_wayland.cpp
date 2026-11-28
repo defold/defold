@@ -29,6 +29,8 @@
 
 namespace dmPlatform
 {
+    static WaylandConnection* g_InheritedConnection;
+
     // A compositor can supply its own frames. On desktops using client-side
     // decorations, libdecor integrates the shell's title bar and resize handles.
 #define DECOR_FUNCTIONS(F) \
@@ -406,7 +408,18 @@ namespace dmPlatform
         libdecor_state* state = g_Decor.libdecor_state_new_(width, height);
         g_Decor.libdecor_frame_commit_(w->m_Wayland->m_Frame, state, cfg);
         g_Decor.libdecor_state_free_(state);
-        Resize(w, width, height);
+        LinuxWayland* wl = w->m_Wayland;
+        if (cfg && wl->m_Queue)
+        {
+            // libdecor uses the display's default queue. Deliver each frame's resize during its own dispatch.
+            wl->m_PendingWidth = width;
+            wl->m_PendingHeight = height;
+        }
+        else
+        {
+            wl->m_PendingWidth = wl->m_PendingHeight = 0;
+            Resize(w, width, height);
+        }
     }
 
     static void DecorConfigure(libdecor_frame* frame, libdecor_configuration* cfg, void* data)
@@ -433,7 +446,15 @@ namespace dmPlatform
 
     static void DecorClose(libdecor_frame*, void* data)
     {
-        WaylandRequestClose((HWindow)data);
+        HWindow w = (HWindow)data;
+        if (w->m_Wayland->m_Queue)
+        {
+            w->m_Wayland->m_PendingClose = true;
+        }
+        else
+        {
+            WaylandRequestClose(w);
+        }
     }
 
     static void DecorCommit(libdecor_frame*, void* data)
@@ -446,6 +467,12 @@ namespace dmPlatform
     }
 
     static libdecor_frame_interface g_Frame = { DecorConfigure, DecorClose, DecorCommit, Dismiss };
+
+    static int Roundtrip(HWindow w)
+    {
+        wl_event_queue* queue = w->m_Wayland->m_Queue;
+        return queue ? g_WaylandClient.wl_display_roundtrip_queue_(w->m_WlDisplay, queue) : g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay);
+    }
 
     static bool Dispatch(HWindow w)
     {
@@ -489,7 +516,20 @@ namespace dmPlatform
             return false;
         }
 
-        return client.wl_display_dispatch_pending_(display) >= 0;
+        LinuxWayland* wl = w->m_Wayland;
+        if (client.wl_display_dispatch_pending_(display) < 0 || (wl->m_Queue && client.wl_display_dispatch_queue_pending_(display, wl->m_Queue) < 0))
+        {
+            return false;
+        }
+
+        if (wl->m_Frame && wl->m_Queue && wl->m_PendingWidth)
+        {
+            int width = wl->m_PendingWidth, height = wl->m_PendingHeight;
+            wl->m_PendingWidth = wl->m_PendingHeight = 0;
+            Resize(w, width, height);
+        }
+
+        return true;
     }
 
     static void Poll(HWindow w)
@@ -761,7 +801,12 @@ namespace dmPlatform
             static const bool available = LoadDecorBindings();
             if (available)
             {
-                wl->m_Decor = g_Decor.libdecor_new_(w->m_WlDisplay, &g_DecorInterface);
+                if (!wl->m_Connection->m_Decor)
+                {
+                    wl->m_Connection->m_Decor = g_Decor.libdecor_new_(w->m_WlDisplay, &g_DecorInterface);
+                }
+
+                wl->m_Decor = wl->m_Connection->m_Decor;
             }
         }
 
@@ -775,7 +820,7 @@ namespace dmPlatform
         if (wl->m_Unmapped || !w->m_Width || !w->m_Height)
         {
             // Output mode and geometry arrive after the registry binds. Map normally dispatches them.
-            if (g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay) < 0)
+            if (Roundtrip(w) < 0)
             {
                 return false;
             }
@@ -917,7 +962,6 @@ namespace dmPlatform
         DROP(m_CursorSurface, wl_surface_destroy)
         DROP(m_ScaledCursorTheme, g_WaylandClient.wl_cursor_theme_destroy_)
         DROP(m_CursorTheme, g_WaylandClient.wl_cursor_theme_destroy_)
-        DROP(m_Decor, g_Decor.libdecor_unref_)
         for (uint32_t i = 0; i < wl->m_FrameBuffers.Size(); ++i)
         {
             wl_buffer_destroy(wl->m_FrameBuffers[i]);
@@ -947,11 +991,86 @@ namespace dmPlatform
         DROP(m_Shm, wl_shm_destroy)
         DROP(m_Registry, wl_registry_destroy)
 #undef DROP
+        if (wl->m_Queue)
+        {
+            g_WaylandClient.wl_event_queue_destroy_(wl->m_Queue);
+        }
+
         g_WaylandClient.wl_display_flush_(w->m_WlDisplay);
-        g_WaylandClient.wl_display_disconnect_(w->m_WlDisplay);
+        WaylandConnection* connection = wl->m_Connection;
+        if (--connection->m_Windows == 0)
+        {
+            if (connection->m_Decor)
+            {
+                g_Decor.libdecor_unref_(connection->m_Decor);
+            }
+
+            if (connection == g_InheritedConnection)
+            {
+                g_InheritedConnection = 0;
+            }
+
+            g_WaylandClient.wl_display_disconnect_(connection->m_Display);
+            delete connection;
+        }
+
         delete wl;
         w->m_Wayland = 0;
         w->m_WlDisplay = 0;
+    }
+
+    static WaylandConnection* AcquireConnection()
+    {
+        if (g_InheritedConnection)
+        {
+            ++g_InheritedConnection->m_Windows;
+            return g_InheritedConnection;
+        }
+
+        // wl_display_connect consumes WAYLAND_SOCKET. Every window launched on that socket belongs to the same client.
+        const bool inherited = getenv("WAYLAND_SOCKET") != 0;
+        wl_display* display = g_WaylandClient.wl_display_connect_(0);
+        if (!display)
+        {
+            return 0;
+        }
+
+        WaylandConnection* connection = new WaylandConnection();
+        connection->m_Display = display;
+        connection->m_Windows = 1;
+        if (inherited)
+        {
+            g_InheritedConnection = connection;
+        }
+
+        return connection;
+    }
+
+    static wl_registry* GetWindowRegistry(HWindow w)
+    {
+        LinuxWayland* wl = w->m_Wayland;
+        if (wl->m_Connection != g_InheritedConnection)
+        {
+            return wl_display_get_registry(w->m_WlDisplay);
+        }
+
+        // Registry children inherit this queue, so opening or polling a window cannot run a sibling's input callbacks.
+        wl->m_Queue = g_WaylandClient.wl_display_create_queue_(w->m_WlDisplay);
+        if (!wl->m_Queue)
+        {
+            return 0;
+        }
+
+        wl_display* wrapper = (wl_display*)g_WaylandClient.wl_proxy_create_wrapper_(w->m_WlDisplay);
+        if (!wrapper)
+        {
+            return 0;
+        }
+
+        g_WaylandClient.wl_proxy_set_queue_((wl_proxy*)wrapper, wl->m_Queue);
+        wl_registry* registry = wl_display_get_registry(wrapper);
+        g_WaylandClient.wl_proxy_wrapper_destroy_(wrapper);
+        return registry;
     }
 
     bool LinuxConnectWayland(HWindow w)
@@ -961,8 +1080,8 @@ namespace dmPlatform
             return false;
         }
 
-        w->m_WlDisplay = g_WaylandClient.wl_display_connect_(0);
-        if (!w->m_WlDisplay)
+        WaylandConnection* connection = AcquireConnection();
+        if (!connection)
         {
             return false;
         }
@@ -970,6 +1089,8 @@ namespace dmPlatform
         static const LinuxWindowOps ops = { "wayland", Open, Close, Disconnect, Poll, Show, Iconify, Title, Size, WaylandSetCursor, WaylandSetClipboard };
         w->m_Ops = &ops;
         LinuxWayland* wl = w->m_Wayland = new LinuxWayland();
+        wl->m_Connection = connection;
+        w->m_WlDisplay = connection->m_Display;
         wl->m_Xkb = g_WaylandClient.xkb_context_new_(XKB_CONTEXT_NO_FLAGS);
         const char* locale = getenv("LC_ALL");
         if (!locale || !*locale)
@@ -992,9 +1113,15 @@ namespace dmPlatform
             }
         }
 
-        wl->m_Registry = wl_display_get_registry(w->m_WlDisplay);
+        wl->m_Registry = GetWindowRegistry(w);
+        if (!wl->m_Registry)
+        {
+            Disconnect(w);
+            return false;
+        }
+
         wl_registry_add_listener(wl->m_Registry, &g_WaylandRegistryListener, w);
-        if (g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay) < 0 || !wl->m_Shell || !wl->m_Compositor)
+        if (Roundtrip(w) < 0 || !wl->m_Shell || !wl->m_Compositor)
         {
             Disconnect(w);
             return false;

@@ -1168,14 +1168,19 @@ static wl_proxy* FileOfferRequest(wl_proxy* proxy, uint32_t opcode, const wl_int
     return 0;
 }
 
-// A file drag must survive clipboard offers and transfer exactly once when dropped on the game surface.
-TEST(LinuxWindow, WaylandFileDrop)
+static WaylandClient MockFileOfferRequests()
 {
     WaylandClient saved = g_WaylandClient;
     g_WaylandClient.wl_proxy_add_listener_ = ListenForFileOffer;
     g_WaylandClient.wl_proxy_get_version_ = FileOfferVersion;
     g_WaylandClient.wl_proxy_marshal_flags_ = FileOfferRequest;
+    return saved;
+}
 
+// A file drag must survive clipboard offers and transfer exactly once when dropped on the game surface.
+TEST(LinuxWindow, WaylandFileDrop)
+{
+    WaylandClient saved = MockFileOfferRequests();
     dmWindow w = {};
     LinuxWayland wl = {};
     w.m_Wayland = &wl;
@@ -3064,6 +3069,66 @@ TEST(LinuxWindow, VulkanDisplaySelection)
     vkDestroySurfaceKHR(instance, surface, 0);
     vkDestroyInstance(instance, 0);
     dmPlatform::DeleteWindow(w);
+}
+
+// A launcher-provided socket supports multiple windows and keeps the surviving window's EGL display alive.
+TEST(LinuxWindow, WaylandInheritedWindows)
+{
+    if (!getenv("WAYLAND_SOCKET"))
+    {
+        SKIP();
+    }
+
+    WindowCreateParams p = Params();
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
+    HWindow first = WindowNew();
+    ASSERT_TRUE(first);
+    if (!first->m_Wayland)
+    {
+        WindowDelete(first);
+        SKIP();
+    }
+
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(first, &p));
+    bool dispatched = false;
+    static const wl_callback_listener listener = { FrameDone };
+    wl_callback* sync = wl_display_sync(first->m_WlDisplay);
+    g_WaylandClient.wl_proxy_set_queue_((wl_proxy*)sync, first->m_Wayland->m_Queue);
+    wl_callback_add_listener(sync, &listener, &dispatched);
+
+    HWindow second = WindowNew();
+    ASSERT_TRUE(second);
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(second, &p));
+    EXPECT_EQ(first->m_WlDisplay, second->m_WlDisplay);
+    EXPECT_NE(first->m_Surface, second->m_Surface);
+    EXPECT_FALSE(dispatched);
+    WindowPollEvents(second);
+    EXPECT_TRUE(dispatched);
+    wl_callback_destroy(sync);
+
+    WaylandClient saved = MockFileOfferRequests();
+    const wl_data_device_listener& device = dmPlatform::g_WaylandDataDeviceListener;
+    TestFileOffer file = {};
+    device.enter(second, 0, 31, first->m_Surface, 0, 0, file.Announce(second, "text/uri-list"));
+    device.drop(second, 0);
+    g_WaylandClient = saved;
+    EXPECT_EQ(1u, file.m_Received);
+
+    int fd = g_WaylandClient.wl_display_get_fd_(first->m_WlDisplay);
+    WindowDelete(first);
+    WindowPollEvents(second);
+    EGLint width = 0;
+    ASSERT_TRUE(eglQuerySurface(eglGetCurrentDisplay(), eglGetCurrentSurface(EGL_DRAW), EGL_WIDTH, &width));
+    EXPECT_GT(width, 0);
+    void* aux = WindowAcquireAuxContext(second);
+    ASSERT_TRUE(aux);
+    WindowUnacquireAuxContext(second, aux);
+    WindowClose(second);
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(second, &p));
+    WindowDelete(second);
+    EXPECT_EQ(-1, fcntl(fd, F_GETFD));
+    EXPECT_EQ(EBADF, errno);
 }
 
 // An OpenGL or GLES drawable must keep ownership when a client also requests a Vulkan surface.

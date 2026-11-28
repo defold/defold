@@ -23,13 +23,20 @@
 #define DM_WL_CLIENT(F) \
     F(wl_display_connect) \
     F(wl_display_disconnect) \
+    F(wl_display_create_queue) \
+    F(wl_event_queue_destroy) \
     F(wl_display_roundtrip) \
+    F(wl_display_roundtrip_queue) \
     F(wl_display_dispatch_pending) \
+    F(wl_display_dispatch_queue_pending) \
     F(wl_display_flush) \
     F(wl_display_prepare_read) \
     F(wl_display_cancel_read) \
     F(wl_display_read_events) \
     F(wl_display_get_fd) \
+    F(wl_proxy_create_wrapper) \
+    F(wl_proxy_wrapper_destroy) \
+    F(wl_proxy_set_queue) \
     F(wl_proxy_marshal_flags) \
     F(wl_proxy_get_version) \
     F(wl_proxy_destroy) \
