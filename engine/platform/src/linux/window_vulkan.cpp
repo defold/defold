@@ -30,7 +30,6 @@
 namespace dmPlatform
 {
     static PFN_vkGetInstanceProcAddr g_ExplicitLoader;
-    static bool g_HasExplicitLoader;
 
     static xcb_connection_t* GetXcbConnection(Display* display)
     {
@@ -44,13 +43,11 @@ namespace dmPlatform
     void VulkanSetLoader(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
     {
         g_ExplicitLoader = get_instance_proc_addr;
-        g_HasExplicitLoader = true;
     }
 
     static PFN_vkGetInstanceProcAddr GetVulkanLoader()
     {
-        // A caller can explicitly supply a null loader when its Vulkan runtime is unavailable.
-        if (g_HasExplicitLoader)
+        if (g_ExplicitLoader)
         {
             return g_ExplicitLoader;
         }

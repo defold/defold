@@ -2760,15 +2760,22 @@ TEST(LinuxWindow, WaylandRepeatAcrossSlowFrames)
     g_WaylandClient.xkb_context_unref_(wl.m_Xkb);
 }
 
-// A missing runtime loader must report no Vulkan extensions even when the system supports them.
-TEST(LinuxWindow, VulkanMissingLoader)
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL MissingVulkanProc(VkInstance, const char*)
 {
-    dmPlatform::VulkanSetLoader(0);
+    return 0;
+}
+
+// Clearing a custom loader restores system discovery after the override reported no extensions.
+TEST(LinuxWindow, VulkanResetLoader)
+{
+    dmPlatform::VulkanSetLoader(MissingVulkanProc);
     uint32_t count = 99;
     const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
-    dmPlatform::VulkanSetLoader(vkGetInstanceProcAddr);
-    ASSERT_FALSE(extensions);
-    ASSERT_EQ(0u, count);
+    dmPlatform::VulkanSetLoader(0);
+    EXPECT_FALSE(extensions);
+    EXPECT_EQ(0u, count);
+    EXPECT_TRUE(dmPlatform::VulkanGetRequiredInstanceExtensions(&count));
+    EXPECT_EQ(2u, count);
 }
 
 // Standalone clients can probe extensions before opening a window and use them to create its Vulkan surface.
