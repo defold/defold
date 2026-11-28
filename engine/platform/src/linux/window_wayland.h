@@ -32,12 +32,6 @@ struct LinuxOutput
     bool       m_SwapAxes, m_Entered;
 };
 
-struct WaylandClipboardWriter
-{
-    pthread_t m_Thread;
-    int       m_ControlFd;
-};
-
 struct WaylandDataOffer
 {
     wl_data_offer* m_Offer;
@@ -140,8 +134,6 @@ struct LinuxWayland
     wl_data_source*            m_DataSource;
     dmArray<char>              m_Clipboard;
     dmArray<char>              m_Title;
-
-    dmArray<WaylandClipboardWriter> m_ClipboardWriters;
 };
 
 namespace dmPlatform
@@ -160,7 +152,6 @@ namespace dmPlatform
     void        WaylandInitDataDevice(HWindow window);
     void        WaylandCloseDataOffers(HWindow window);
     void        WaylandSetClipboard(HWindow window, const char* text, unsigned length);
-    void        WaylandDrainClipboardWriters(LinuxWayland* wl);
     void        WaylandSetCursor(HWindow window);
     void        WaylandReleaseCursor(HWindow window);
     void        WaylandRepeat(HWindow window, uint64_t now);

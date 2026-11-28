@@ -330,19 +330,14 @@ static WindowCreateParams Params()
 
 static int g_ResizeFd = -1;
 static unsigned g_ResizeWaits;
-static int g_ClipboardWriteFd = -1;
-static unsigned g_ClipboardWriteWaits;
+static std::atomic<int> g_ClipboardWriteFd(-1);
+static std::atomic<unsigned> g_ClipboardWriteWaits(0);
 extern "C" int __real_poll(struct pollfd*, nfds_t, int);
 extern "C" int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
     if (count == 2 && fds[0].fd == g_ClipboardWriteFd && fds[0].events == POLLOUT)
     {
         ++g_ClipboardWriteWaits;
-        if (g_ClipboardWriteWaits == 1 && timeout >= 0)
-        {
-            return 0;
-        }
-
         if (g_ClipboardWriteWaits == 2)
         {
             errno = EINTR;
@@ -1281,12 +1276,12 @@ TEST(LinuxWindow, WaylandClipboardBackpressure)
     fclose(reader);
     dmPlatform::WaylandReleaseSeat(&window);
     g_ClipboardWriteFd = -1;
-    EXPECT_GT(g_ClipboardWriteWaits, 1u);
+    EXPECT_GT(g_ClipboardWriteWaits.load(), 1u);
     ASSERT_EQ((size_t)expected.Size(), size);
     EXPECT_EQ(0, memcmp(expected.Begin(), received.Begin(), size));
 }
 
-// Closing the source window must let a consumer finish a paste larger than the transfer pipe.
+// A reader that resumes after the source window is closed and deleted must receive the entire selection.
 TEST(LinuxWindow, WaylandClipboardFinishesAfterClose)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -1305,29 +1300,34 @@ TEST(LinuxWindow, WaylandClipboardFinishesAfterClose)
     ASSERT_EQ(0, pipe(fds));
     int capacity = fcntl(fds[1], F_GETPIPE_SZ);
     ASSERT_GT(capacity, 0);
-    wl->m_Clipboard.EnsureSize(2 * capacity + 1);
-    for (uint32_t i = 0; i < wl->m_Clipboard.Size(); ++i)
+    dmArray<char> expected;
+    expected.EnsureSize(2 * capacity + 1);
+    for (uint32_t i = 0; i < expected.Size(); ++i)
     {
-        wl->m_Clipboard[i] = (char)(i % 127);
+        expected[i] = (char)(i % 127);
     }
 
+    wl->m_Clipboard.EnsureSize(expected.Size());
+    memcpy(wl->m_Clipboard.Begin(), expected.Begin(), expected.Size());
     dmPlatform::g_WaylandDataSourceListener.send(window, 0, "text/plain", fds[1]);
+    char first;
+    ASSERT_EQ(1, read(fds[0], &first, 1));
+    ASSERT_EQ(expected[0], first);
+    dmPlatform::CloseWindow(window);
+    dmPlatform::DeleteWindow(window);
+
     FILE* reader = fdopen(fds[0], "rb");
     ASSERT_NE((FILE*)0, reader);
-    ASSERT_EQ(0, fgetc(reader));
-    dmPlatform::CloseWindow(window);
-
     dmArray<char> rest;
-    rest.EnsureSize(wl->m_Clipboard.Size() - 1);
+    rest.EnsureSize(expected.Size() - 1);
     size_t received = fread(rest.Begin(), 1, rest.Size(), reader);
     EXPECT_EQ((size_t)rest.Size(), received);
-    EXPECT_EQ(0, memcmp(wl->m_Clipboard.Begin() + 1, rest.Begin(), received));
+    EXPECT_EQ(0, memcmp(expected.Begin() + 1, rest.Begin(), received));
     EXPECT_EQ(EOF, fgetc(reader));
     fclose(reader);
-    dmPlatform::DeleteWindow(window);
 }
 
-// Stalled paste requests leave capacity for a new reader and release their pipes after window close.
+// A full set of stalled readers leaves room for the newest paste, including after the source seats are gone.
 TEST(LinuxWindow, WaylandClipboardStalledReaders)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -1358,17 +1358,32 @@ TEST(LinuxWindow, WaylandClipboardStalledReaders)
         readers[i].events = 0; // Poll for hangup without consuming the buffered data.
     }
 
-    EXPECT_EQ(1, poll(readers, DM_ARRAY_SIZE(readers), 0));
+    EXPECT_EQ(1, poll(readers, 1, 5000));
     EXPECT_TRUE(readers[0].revents & POLLHUP);
     dmPlatform::CloseWindow(window);
+    dmPlatform::DeleteWindow(window);
+    EXPECT_EQ(0, poll(readers + 1, DM_ARRAY_SIZE(readers) - 1, 0));
+
+    // Retiring a second source transfers its accepted paste to the same bounded set.
+    dmWindow next_window = {};
+    LinuxWayland next_wl = {};
+    next_window.m_Wayland = &next_wl;
+    int next[2];
+    ASSERT_EQ(0, pipe(next));
+    int capacity = fcntl(next[1], F_GETPIPE_SZ);
+    ASSERT_GT(capacity, 0);
+    next_wl.m_Clipboard.EnsureSize(2 * capacity);
+    memset(next_wl.m_Clipboard.Begin(), 'z', next_wl.m_Clipboard.Size());
+    dmPlatform::g_WaylandDataSourceListener.send(&next_window, 0, "text/plain", next[1]);
+    dmPlatform::WaylandReleaseSeat(&next_window);
+    EXPECT_EQ(1, poll(&readers[1], 1, 5000));
+    EXPECT_TRUE(readers[1].revents & POLLHUP);
+    EXPECT_EQ(0, poll(readers + 2, DM_ARRAY_SIZE(readers) - 2, 0));
+    close(next[0]);
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(readers); ++i)
     {
-        EXPECT_EQ(1, poll(&readers[i], 1, 5000));
-        EXPECT_TRUE(readers[i].revents & POLLHUP);
         close(readers[i].fd);
     }
-
-    dmPlatform::DeleteWindow(window);
 }
 
 struct TestClipboardManager
