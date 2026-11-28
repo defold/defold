@@ -21,6 +21,12 @@ namespace dmPlatform
 {
     int32_t OpenGLGetDefaultFramebufferId();
 
+    // Desktop windows default to an eight-bit alpha channel when the caller leaves the hint unset.
+    static inline int OpenGLAlphaBits(uint8_t requested)
+    {
+        return requested ? requested : 8;
+    }
+
     struct OpenGLFormatScore
     {
         uint32_t m_MissingBuffers, m_BitError, m_SampleError;

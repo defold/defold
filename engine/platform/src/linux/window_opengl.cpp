@@ -134,7 +134,7 @@ namespace dmPlatform
         // Bit depths are preferences. A 16-bit depth buffer or an RGB565 visual can still run the game.
         const int channels[][3] = {
             { GLX_RED_SIZE, EGL_RED_SIZE, 8 }, { GLX_GREEN_SIZE, EGL_GREEN_SIZE, 8 },
-            { GLX_BLUE_SIZE, EGL_BLUE_SIZE, 8 }, { GLX_ALPHA_SIZE, EGL_ALPHA_SIZE, w->m_Params.m_ContextAlphabits }
+            { GLX_BLUE_SIZE, EGL_BLUE_SIZE, 8 }, { GLX_ALPHA_SIZE, EGL_ALPHA_SIZE, OpenGLAlphaBits(w->m_Params.m_ContextAlphabits) }
         };
         int samples = ConfigAttribute(w, glx, egl, GLX_SAMPLES, EGL_SAMPLES);
         OpenGLFormatScore score = ScoreOpenGLSamples(w->m_Params.m_Samples, samples, pbuffer);
