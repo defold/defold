@@ -38,6 +38,12 @@ struct WaylandClipboardWriter
     int       m_CancelFd;
 };
 
+struct WaylandDataOffer
+{
+    wl_data_offer* m_Offer;
+    bool           m_UriList;
+};
+
 struct LinuxWayland
 {
     enum
@@ -112,6 +118,8 @@ struct LinuxWayland
     bool                       m_PointerLocked;
     wl_data_device*            m_DataDevice;
     wl_data_source*            m_DataSource;
+    dmArray<WaylandDataOffer>  m_PendingOffers;
+    wl_data_offer*             m_DragOffer;
     dmArray<char>              m_Clipboard;
     dmArray<char>              m_Title;
 
@@ -126,11 +134,13 @@ namespace dmPlatform
     extern const zwp_locked_pointer_v1_listener g_WaylandLockedPointerListener;
     extern const wl_pointer_listener g_WaylandPointerListener;
     extern const wl_keyboard_listener g_WaylandKeyboardListener;
+    extern const wl_data_device_listener g_WaylandDataDeviceListener;
     extern const wl_data_source_listener g_WaylandDataSourceListener;
 
     void        WaylandBindSeat(HWindow window, uint32_t name, uint32_t version);
     void        WaylandReleaseSeat(HWindow window);
     void        WaylandInitDataDevice(HWindow window);
+    void        WaylandReleaseDataOffers(LinuxWayland* wl);
     void        WaylandSetClipboard(HWindow window, const char* text, unsigned length);
     void        WaylandStopClipboardWriters(LinuxWayland* wl);
     void        WaylandSetCursor(HWindow window);
