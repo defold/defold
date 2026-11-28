@@ -135,8 +135,7 @@ namespace dmPlatform
         // Bit depths are preferences. A 16-bit depth buffer or an RGB565 visual can still run the game.
         const int channels[][3] = {
             { GLX_RED_SIZE, EGL_RED_SIZE, 8 }, { GLX_GREEN_SIZE, EGL_GREEN_SIZE, 8 },
-            { GLX_BLUE_SIZE, EGL_BLUE_SIZE, 8 }, { GLX_ALPHA_SIZE, EGL_ALPHA_SIZE, w->m_Params.m_ContextAlphabits },
-            { GLX_DEPTH_SIZE, EGL_DEPTH_SIZE, 24 }, { GLX_STENCIL_SIZE, EGL_STENCIL_SIZE, 8 }
+            { GLX_BLUE_SIZE, EGL_BLUE_SIZE, 8 }, { GLX_ALPHA_SIZE, EGL_ALPHA_SIZE, w->m_Params.m_ContextAlphabits }
         };
         int samples = ConfigAttribute(w, glx, egl, GLX_SAMPLES, EGL_SAMPLES);
         OpenGLFormatScore score = ScoreOpenGLSamples(w->m_Params.m_Samples, samples, pbuffer);
@@ -146,6 +145,9 @@ namespace dmPlatform
             ScoreOpenGLChannel(score, channels[i][2], bits);
         }
 
+        int depth = ConfigAttribute(w, glx, egl, GLX_DEPTH_SIZE, EGL_DEPTH_SIZE);
+        int stencil = ConfigAttribute(w, glx, egl, GLX_STENCIL_SIZE, EGL_STENCIL_SIZE);
+        ScoreOpenGLDepthStencil(score, w->m_Params.m_DisableDepthStencil, depth, stencil);
         return score;
     }
 
@@ -181,7 +183,7 @@ namespace dmPlatform
             {
                 g->m_XConfig = configs[i];
                 best = score;
-                if (!best.m_MissingBits && !best.m_SampleError && best.m_Pbuffer)
+                if (!best.m_BitError && !best.m_SampleError && best.m_Pbuffer)
                 {
                     break;
                 }
@@ -328,7 +330,7 @@ namespace dmPlatform
                 best = score;
                 g->m_EConfig = config;
                 *visual = id;
-                if (!best.m_MissingBits && !best.m_SampleError && best.m_Pbuffer)
+                if (!best.m_BitError && !best.m_SampleError && best.m_Pbuffer)
                 {
                     break;
                 }
