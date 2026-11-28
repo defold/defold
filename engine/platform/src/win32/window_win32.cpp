@@ -108,7 +108,13 @@ namespace dmPlatform
             case WM_DROPFILES:
             {
                 // Extensions can handle the drop before forwarding messages to this window procedure.
-                DragFinish((HDROP)wp);
+                HDROP drop = (HDROP)wp;
+                if (window->m_CursorLocked)
+                {
+                    DragQueryPoint(drop, &window->m_VirtualCursor);
+                }
+
+                DragFinish(drop);
                 return 0;
             }
             case WM_CLOSE:
