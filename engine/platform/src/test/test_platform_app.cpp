@@ -25,6 +25,11 @@
 
 #include "window.hpp"
 
+#if defined(DM_TEST_PLATFORM_VULKAN)
+#include <vulkan/vulkan.h>
+#include "platform_window_vulkan.h"
+#endif
+
 // From engine_private.h
 enum UpdateResult
 {
@@ -216,6 +221,31 @@ TEST(App, Run)
     ASSERT_EQ(1, g_EngineCtx.m_WasResultCalled);
 }
 
+
+#if defined(DM_TEST_PLATFORM_VULKAN)
+// A platform-only client can use the Vulkan window API without linking the graphics adapter.
+TEST(App, VulkanWindowLink)
+{
+#if defined(_WIN32)
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    EXPECT_EQ(VK_ERROR_INITIALIZATION_FAILED, dmPlatform::VulkanCreateWindowSurface(VK_NULL_HANDLE, 0, &surface));
+#endif
+    uint32_t count = 0;
+    const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
+    if (!extensions)
+    {
+        ASSERT_EQ(0u, count);
+        SKIP();
+    }
+
+    bool has_surface = false;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        has_surface |= strcmp(extensions[i], VK_KHR_SURFACE_EXTENSION_NAME) == 0;
+    }
+    ASSERT_TRUE(has_surface);
+}
+#endif
 
 int main(int argc, char **argv)
 {

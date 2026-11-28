@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_win32.h"
+#define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 #include "../platform_window_vulkan.h"
@@ -39,7 +40,15 @@ namespace dmPlatform
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
-        PFN_vkCreateWin32SurfaceKHR create = (PFN_vkCreateWin32SurfaceKHR)vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR");
+        // Clients can load Vulkan at runtime before creating the instance.
+        HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
+        PFN_vkGetInstanceProcAddr get_instance_proc_addr = loader ? (PFN_vkGetInstanceProcAddr)::GetProcAddress(loader, "vkGetInstanceProcAddr") : 0;
+        if (!get_instance_proc_addr)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        PFN_vkCreateWin32SurfaceKHR create = (PFN_vkCreateWin32SurfaceKHR)get_instance_proc_addr(instance, "vkCreateWin32SurfaceKHR");
         if (!create)
         {
             return VK_ERROR_EXTENSION_NOT_PRESENT;

@@ -6,6 +6,16 @@ set(DEFOLD_COCOA_WINDOW_FRAMEWORKS "-framework AppKit" "-framework CoreGraphics"
 set(DEFOLD_IOS_WINDOW_FRAMEWORKS "-framework UIKit" "-framework QuartzCore" "-framework OpenGLES"
     "-framework CoreVideo" "-framework CoreGraphics" "-framework CoreMotion")
 
+# The macOS window backend and graphics adapter must use the same Vulkan implementation.
+function(defold_get_macos_vulkan_libraries out)
+    if(WITH_VULKAN_VALIDATION)
+        set(loader vulkan)
+    else()
+        set(loader MoltenVK)
+    endif()
+    set(${out} ${loader} "-framework Metal" "-framework IOSurface" PARENT_SCOPE)
+endfunction()
+
 # Link the correct platform library for a target and platform tuple.
 #
 # Usage:
@@ -51,6 +61,10 @@ function(defold_target_link_platform target platform)
         # Installed archives do not carry the CMake target's link requirements.
         if(platform MATCHES "^(arm64|x86_64)-macos$" AND _plat_lib MATCHES "^platform(_vulkan)?$")
             target_link_libraries(${target} ${DPL_SCOPE} ${DEFOLD_COCOA_WINDOW_FRAMEWORKS})
+            if(_plat_lib STREQUAL "platform_vulkan")
+                defold_get_macos_vulkan_libraries(vulkan_libraries)
+                target_link_libraries(${target} ${DPL_SCOPE} ${vulkan_libraries} dlib)
+            endif()
         elseif(platform MATCHES "-ios$" AND _plat_lib STREQUAL "platform")
             target_link_libraries(${target} ${DPL_SCOPE} ${DEFOLD_IOS_WINDOW_FRAMEWORKS})
         elseif(platform STREQUAL "x86_64-win32" AND _plat_lib MATCHES "^platform(_vulkan)?$")
