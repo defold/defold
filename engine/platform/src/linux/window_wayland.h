@@ -127,8 +127,6 @@ struct LinuxWayland
     uint32_t                   m_CursorFrame, m_CursorBufferScale;
     uint64_t                   m_NextCursorFrame;
     uint32_t                   m_EnterSerial;
-    double                     m_Axis;
-    int                        m_Discrete;
     zwp_relative_pointer_v1*   m_Relative;
     zwp_locked_pointer_v1*     m_Lock;
     double                     m_UnlockedX, m_UnlockedY;

@@ -545,28 +545,18 @@ namespace dmPlatform
         }
     }
 
-    static void Frame(void* data, wl_pointer*)
+    static void Axis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value)
     {
         HWindow w = (HWindow)data;
-        LinuxWayland* wl = w->m_Wayland;
-        w->m_Wheel -= wl->m_Discrete ? wl->m_Discrete : wl->m_Axis / 10.0;
-        wl->m_Discrete = 0;
-        wl->m_Axis = 0;
+        if (PointerOverContent(w) && axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
+        {
+            // Keep the compositor's scroll distance, in engine steps of ten Wayland axis units.
+            w->m_Wheel -= wl_fixed_to_double(value) / 10.0;
+        }
     }
 
-    static void Axis(void* data, wl_pointer* pointer, uint32_t, uint32_t axis, wl_fixed_t value)
+    static void Frame(void*, wl_pointer*)
     {
-        HWindow w = (HWindow)data;
-        if (!PointerOverContent(w) || axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
-        {
-            return;
-        }
-
-        w->m_Wayland->m_Axis += wl_fixed_to_double(value);
-        if (wl_pointer_get_version(pointer) < WL_POINTER_FRAME_SINCE_VERSION)
-        {
-            Frame(data, pointer);
-        }
     }
 
     static void AxisSource(void*, wl_pointer*, uint32_t)
@@ -577,13 +567,9 @@ namespace dmPlatform
     {
     }
 
-    static void Discrete(void* data, wl_pointer*, uint32_t axis, int32_t ticks)
+    static void Discrete(void*, wl_pointer*, uint32_t, int32_t)
     {
-        HWindow w = (HWindow)data;
-        if (PointerOverContent(w) && axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
-        {
-            w->m_Wayland->m_Discrete += ticks;
-        }
+        // The paired axis event reports the same motion.
     }
 
     const wl_pointer_listener g_WaylandPointerListener = { Enter, Leave, Motion, Button, Axis, Frame, AxisSource, AxisStop, Discrete };
