@@ -221,8 +221,27 @@ static EGLBoolean EGLAPIENTRY GetTestEGLConfigAttrib(EGLDisplay, EGLConfig confi
     return EGL_TRUE;
 }
 
+static decltype(XFilterEvent) FilterTestEvent;
+static decltype(XRegisterIMInstantiateCallback) RegisterTestIMCallback;
+static decltype(XSetICFocus) SetTestICFocus;
+
 extern "C" void* __wrap_dlsym(void* handle, const char* name)
 {
+    if (!strcmp(name, "XFilterEvent"))
+    {
+        return (void*)FilterTestEvent;
+    }
+
+    if (!strcmp(name, "XRegisterIMInstantiateCallback"))
+    {
+        return (void*)RegisterTestIMCallback;
+    }
+
+    if (!strcmp(name, "XSetICFocus"))
+    {
+        return (void*)SetTestICFocus;
+    }
+
     if (g_TestEGLConfigs)
     {
         if (!strcmp(name, "eglChooseConfig"))
@@ -1779,8 +1798,7 @@ static XPointer g_InstantiateData;
 static XIC g_FocusedIC;
 static unsigned g_FilterKeycode;
 
-extern "C" Bool __real_XFilterEvent(XEvent*, Window);
-extern "C" Bool __wrap_XFilterEvent(XEvent* event, Window window)
+static Bool FilterTestEvent(XEvent* event, Window window)
 {
     if (g_FilterKeycode && (event->type == KeyPress || event->type == KeyRelease) && event->xkey.keycode == g_FilterKeycode)
     {
@@ -1788,7 +1806,7 @@ extern "C" Bool __wrap_XFilterEvent(XEvent* event, Window window)
         return True;
     }
 
-    return __real_XFilterEvent(event, window);
+    return XFilterEvent(event, window);
 }
 
 static void Character(void* data, int character)
@@ -1836,19 +1854,17 @@ TEST(LinuxWindow, X11FilteredPhysicalKey)
     dmPlatform::DeleteWindow(w);
 }
 
-extern "C" Bool __real_XRegisterIMInstantiateCallback(Display*, XrmDatabase, char*, char*, XIDProc, XPointer);
-extern "C" Bool __wrap_XRegisterIMInstantiateCallback(Display* d, XrmDatabase db, char* name, char* cls, XIDProc callback, XPointer data)
+static Bool RegisterTestIMCallback(Display* d, XrmDatabase db, char* name, char* cls, XIDProc callback, XPointer data)
 {
     g_InstantiateIM = callback;
     g_InstantiateData = data;
-    return __real_XRegisterIMInstantiateCallback(d, db, name, cls, callback, data);
+    return XRegisterIMInstantiateCallback(d, db, name, cls, callback, data);
 }
 
-extern "C" void __real_XSetICFocus(XIC);
-extern "C" void __wrap_XSetICFocus(XIC ic)
+static void SetTestICFocus(XIC ic)
 {
     g_FocusedIC = ic;
-    __real_XSetICFocus(ic);
+    XSetICFocus(ic);
 }
 
 // An input method that restarts while the game is focused must receive a new focused context.

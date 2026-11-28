@@ -13,9 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_linux.h"
+#include "x11_client.h"
 #include "../platform_window_constants.h"
-#include <X11/Xutil.h>
-#include <X11/XKBlib.h>
 #include <X11/keysym.h>
 #include <linux/input-event-codes.h>
 #include <string.h>
@@ -128,11 +127,11 @@ namespace dmPlatform
     void X11ReadKeymap(Display* display, int16_t* keys)
     {
         int first, last, width;
-        XDisplayKeycodes(display, &first, &last);
-        KeySym* symbols = XGetKeyboardMapping(display, first, last - first + 1, &width);
-        XkbDescPtr keyboard = XkbGetMap(display, 0, XkbUseCoreKbd);
+        g_Xlib.XDisplayKeycodes(display, &first, &last);
+        KeySym* symbols = g_Xlib.XGetKeyboardMapping(display, first, last - first + 1, &width);
+        XkbDescPtr keyboard = g_Xlib.XkbGetMap(display, 0, XkbUseCoreKbd);
         XkbNamesPtr names = 0;
-        if (keyboard && XkbGetNames(display, XkbKeyNamesMask | XkbKeyAliasesMask, keyboard) == Success)
+        if (keyboard && g_Xlib.XkbGetNames(display, XkbKeyNamesMask | XkbKeyAliasesMask, keyboard) == Success)
         {
             names = keyboard->names;
         }
@@ -175,10 +174,10 @@ namespace dmPlatform
 
         if (keyboard)
         {
-            XkbFreeKeyboard(keyboard, XkbAllComponentsMask, True);
+            g_Xlib.XkbFreeKeyboard(keyboard, XkbAllComponentsMask, True);
         }
 
-        XFree(symbols);
+        g_Xlib.XFree(symbols);
     }
 
 }

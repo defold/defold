@@ -13,12 +13,10 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_linux.h"
+#include "x11_client.h"
 
 #include <X11/Xatom.h>
-#include <X11/XKBlib.h>
 #include <X11/Xproto.h>
-#include <X11/Xresource.h>
-#include <X11/Xutil.h>
 #include <X11/cursorfont.h>
 #include <X11/extensions/Xrandr.h>
 #include <dlfcn.h>
@@ -92,6 +90,36 @@ struct LinuxX11
 
 namespace dmPlatform
 {
+    XlibFunctions g_Xlib;
+
+    static bool LoadXlib()
+    {
+        void* library = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+        if (!library)
+        {
+            return false;
+        }
+
+        XlibFunctions functions = {};
+        bool complete = true;
+#define LOAD(name) \
+        functions.name = (decltype(functions.name))dlsym(library, #name); \
+        complete &= functions.name != 0;
+        DM_XLIB_FUNCTIONS(LOAD)
+#undef LOAD
+        if (!complete)
+        {
+            dlclose(library);
+            return false;
+        }
+
+        // Older Xlib versions may omit the legacy keysym-to-Unicode table.
+        functions.KeySymToUcs4 = (decltype(functions.KeySymToUcs4))dlsym(library, "KeySymToUcs4");
+        functions.XInitThreads();
+        g_Xlib = functions;
+        return true;
+    }
+
 #define RANDR_FUNCTIONS(F) \
     F(QueryExtension) \
     F(QueryVersion) \
@@ -163,17 +191,17 @@ namespace dmPlatform
     void X11BeginErrorTrap(Display* d, int* error)
     {
         pthread_mutex_lock(&g_XErrorLock);
-        XSync(d, False);
+        g_Xlib.XSync(d, False);
         g_TrappedDisplay = d;
         *error = 0;
         g_TrappedError = error;
-        g_PreviousError = XSetErrorHandler(TrapXError);
+        g_PreviousError = g_Xlib.XSetErrorHandler(TrapXError);
     }
 
     void X11EndErrorTrap(Display* d)
     {
-        XSync(d, False);
-        XSetErrorHandler(g_PreviousError);
+        g_Xlib.XSync(d, False);
+        g_Xlib.XSetErrorHandler(g_PreviousError);
         g_TrappedDisplay = 0;
         g_TrappedError = 0;
         pthread_mutex_unlock(&g_XErrorLock);
@@ -181,7 +209,7 @@ namespace dmPlatform
 
     static Atom AtomFor(HWindow w, const char* name)
     {
-        return XInternAtom(w->m_Display, name, False);
+        return g_Xlib.XInternAtom(w->m_Display, name, False);
     }
 
     static Window Root(HWindow w)
@@ -196,7 +224,7 @@ namespace dmPlatform
         unsigned long length, left;
         unsigned char* data = 0;
         result.SetSize(0);
-        bool valid = XGetWindowProperty(w->m_Display, owner, atom, 0, limit, False, type, &actual, &format, &length, &left, &data) == Success &&
+        bool valid = g_Xlib.XGetWindowProperty(w->m_Display, owner, atom, 0, limit, False, type, &actual, &format, &length, &left, &data) == Success &&
                      data && actual == type && format == 32;
         if (valid)
         {
@@ -207,7 +235,7 @@ namespace dmPlatform
             }
         }
 
-        XFree(data);
+        g_Xlib.XFree(data);
         return valid && !left;
     }
 
@@ -221,17 +249,17 @@ namespace dmPlatform
         event.xclient.data.l[0] = a;
         event.xclient.data.l[1] = b;
         event.xclient.data.l[2] = c;
-        XSendEvent(w->m_Display, Root(w), False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
+        g_Xlib.XSendEvent(w->m_Display, Root(w), False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
     }
 
     static float Scale(HWindow w)
     {
-        char* resources = XResourceManagerString(w->m_Display);
-        XrmDatabase db = resources ? XrmGetStringDatabase(resources) : 0;
+        char* resources = g_Xlib.XResourceManagerString(w->m_Display);
+        XrmDatabase db = resources ? g_Xlib.XrmGetStringDatabase(resources) : 0;
         float scale = 1.0f;
         XrmValue value;
         char* type;
-        if (db && XrmGetResource(db, "Xft.dpi", "Xft.Dpi", &type, &value) && value.addr)
+        if (db && g_Xlib.XrmGetResource(db, "Xft.dpi", "Xft.Dpi", &type, &value) && value.addr)
         {
             float dpi = strtof(value.addr, 0);
             if (dpi >= 24 && dpi <= 1536)
@@ -242,7 +270,7 @@ namespace dmPlatform
 
         if (db)
         {
-            XrmDestroyDatabase(db);
+            g_Xlib.XrmDestroyDatabase(db);
         }
 
         return scale;
@@ -372,14 +400,14 @@ namespace dmPlatform
     void X11GetPosition(HWindow w, int* x, int* y)
     {
         Window child;
-        XTranslateCoordinates(w->m_Display, w->m_Xid, Root(w), 0, 0, x, y, &child);
+        g_Xlib.XTranslateCoordinates(w->m_Display, w->m_Xid, Root(w), 0, 0, x, y, &child);
     }
 
     static bool WaitForMap(HWindow w)
     {
         uint64_t end = dmTime::GetMonotonicTime() + 250000;
         XWindowAttributes attrs;
-        while (XGetWindowAttributes(w->m_Display, w->m_Xid, &attrs))
+        while (g_Xlib.XGetWindowAttributes(w->m_Display, w->m_Xid, &attrs))
         {
             if (attrs.map_state == IsViewable)
             {
@@ -436,7 +464,7 @@ namespace dmPlatform
     {
         ConfigureQuery query = { w->m_Xid, serial, false };
         XEvent unused;
-        XCheckIfEvent(w->m_Display, &unused, ObserveConfigure, reinterpret_cast<XPointer>(&query));
+        g_Xlib.XCheckIfEvent(w->m_Display, &unused, ObserveConfigure, reinterpret_cast<XPointer>(&query));
         return query.m_Found;
     }
 
@@ -491,7 +519,7 @@ namespace dmPlatform
     static bool ReadDrawableSize(HWindow w)
     {
         XWindowAttributes attrs;
-        if (XGetWindowAttributes(w->m_Display, w->m_Xid, &attrs))
+        if (g_Xlib.XGetWindowAttributes(w->m_Display, w->m_Xid, &attrs))
         {
             // Keep the last dispatched size until ConfigureNotify acknowledges each request.
             w->m_PixelWidth = attrs.width;
@@ -561,16 +589,16 @@ namespace dmPlatform
         {
             XSizeHints hints = {};
             long supplied;
-            XGetWMNormalHints(w->m_Display, w->m_Xid, &hints, &supplied);
+            g_Xlib.XGetWMNormalHints(w->m_Display, w->m_Xid, &hints, &supplied);
             hints.flags |= PPosition;
             hints.x = x;
             hints.y = y;
-            XSetWMNormalHints(w->m_Display, w->m_Xid, &hints);
+            g_Xlib.XSetWMNormalHints(w->m_Display, w->m_Xid, &hints);
         }
 
         RecordGeometryRequest(w, false, x, y);
-        XMoveWindow(w->m_Display, w->m_Xid, x, y);
-        XFlush(w->m_Display);
+        g_Xlib.XMoveWindow(w->m_Display, w->m_Xid, x, y);
+        g_Xlib.XFlush(w->m_Display);
         WindowPlacementChanged(w);
     }
 
@@ -711,7 +739,7 @@ namespace dmPlatform
     static void SetClientMachine(HWindow w, const char* name)
     {
         XTextProperty machine = { (unsigned char*)name, XA_STRING, 8, strlen(name) };
-        XSetWMClientMachine(w->m_Display, w->m_Xid, &machine);
+        g_Xlib.XSetWMClientMachine(w->m_Display, w->m_Xid, &machine);
     }
 
     static void SetClientIdentity(HWindow w)
@@ -725,7 +753,7 @@ namespace dmPlatform
         w->m_X11->m_ClientMachinePending = !dmAtomicLoadAcquire32(&g_ClientHostnameResolved);
         SetClientMachine(w, !w->m_X11->m_ClientMachinePending && g_CanonicalHostname[0] ? g_CanonicalHostname : g_ClientHostname);
         unsigned long pid = getpid();
-        XChangeProperty(w->m_Display, w->m_Xid, AtomFor(w, "_NET_WM_PID"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&pid, 1);
+        g_Xlib.XChangeProperty(w->m_Display, w->m_Xid, AtomFor(w, "_NET_WM_PID"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&pid, 1);
     }
 
     static void Title(HWindow w, const char* title)
@@ -738,18 +766,18 @@ namespace dmPlatform
         XTextProperty utf8 = { (unsigned char*)title, w->m_X11->m_Utf8, 8, strlen(title) };
         XTextProperty legacy = {};
         char* text = (char*)title;
-        int result = Xutf8TextListToTextProperty(w->m_Display, &text, 1, XStdICCTextStyle, &legacy);
+        int result = g_Xlib.Xutf8TextListToTextProperty(w->m_Display, &text, 1, XStdICCTextStyle, &legacy);
         XTextProperty* name = result == Success ? &legacy : &utf8;
-        XSetWMName(w->m_Display, w->m_Xid, name);
-        XSetWMIconName(w->m_Display, w->m_Xid, name);
+        g_Xlib.XSetWMName(w->m_Display, w->m_Xid, name);
+        g_Xlib.XSetWMIconName(w->m_Display, w->m_Xid, name);
         if (legacy.value)
         {
-            XFree(legacy.value);
+            g_Xlib.XFree(legacy.value);
         }
 
-        XSetTextProperty(w->m_Display, w->m_Xid, &utf8, AtomFor(w, "_NET_WM_NAME"));
-        XSetTextProperty(w->m_Display, w->m_Xid, &utf8, AtomFor(w, "_NET_WM_ICON_NAME"));
-        XFlush(w->m_Display);
+        g_Xlib.XSetTextProperty(w->m_Display, w->m_Xid, &utf8, AtomFor(w, "_NET_WM_NAME"));
+        g_Xlib.XSetTextProperty(w->m_Display, w->m_Xid, &utf8, AtomFor(w, "_NET_WM_ICON_NAME"));
+        g_Xlib.XFlush(w->m_Display);
     }
 
     bool X11QueryPointer(HWindow w, int* x, int* y)
@@ -757,7 +785,7 @@ namespace dmPlatform
         Window root, child;
         int root_x, root_y;
         unsigned int mask;
-        return XQueryPointer(w->m_Display, w->m_Xid, &root, &child, &root_x, &root_y, x, y, &mask);
+        return g_Xlib.XQueryPointer(w->m_Display, w->m_Xid, &root, &child, &root_x, &root_y, x, y, &mask);
     }
 
     static void WarpCursor(HWindow w, int cursor_x, int cursor_y)
@@ -766,13 +794,13 @@ namespace dmPlatform
         x->m_WarpX = cursor_x;
         x->m_WarpY = cursor_y;
         x->m_WarpSerial = NextRequest(w->m_Display);
-        XWarpPointer(w->m_Display, None, w->m_Xid, 0, 0, 0, 0, cursor_x, cursor_y);
+        g_Xlib.XWarpPointer(w->m_Display, None, w->m_Xid, 0, 0, 0, 0, cursor_x, cursor_y);
     }
 
     static void ReleaseCursor(HWindow w)
     {
         LinuxX11* x = w->m_X11;
-        XUngrabPointer(w->m_Display, CurrentTime);
+        g_Xlib.XUngrabPointer(w->m_Display, CurrentTime);
         // A restore outside the window may send no motion event. Its serial still marks the end of grabbed input.
         WarpCursor(w, x->m_RestoreCursorX, x->m_RestoreCursorY);
         x->m_GrabSerial = 0;
@@ -795,7 +823,7 @@ namespace dmPlatform
         if (grab && !x->m_GrabSerial)
         {
             X11QueryPointer(w, &x->m_RestoreCursorX, &x->m_RestoreCursorY);
-            if (XGrabPointer(w->m_Display, w->m_Xid, True, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+            if (g_Xlib.XGrabPointer(w->m_Display, w->m_Xid, True, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
                              GrabModeAsync, GrabModeAsync, w->m_Xid, x->m_Blank, CurrentTime) == GrabSuccess)
             {
                 WarpCursor(w, w->m_Width / 2, w->m_Height / 2);
@@ -808,8 +836,8 @@ namespace dmPlatform
             ReleaseCursor(w);
         }
 
-        XDefineCursor(w->m_Display, w->m_Xid, grab ? x->m_Blank : w->m_LinkCursor ? x->m_Hand : x->m_Arrow);
-        XFlush(w->m_Display);
+        g_Xlib.XDefineCursor(w->m_Display, w->m_Xid, grab ? x->m_Blank : w->m_LinkCursor ? x->m_Hand : x->m_Arrow);
+        g_Xlib.XFlush(w->m_Display);
     }
 
     static const long XDND_VERSION = 5;
@@ -821,10 +849,10 @@ namespace dmPlatform
         {
             const char* names[XDND_ATOM_COUNT] = { "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop", "XdndFinished",
                                                    "XdndSelection", "XdndTypeList", "XdndActionCopy", "text/uri-list" };
-            XInternAtoms(w->m_Display, (char**)names, XDND_ATOM_COUNT, False, atoms);
+            g_Xlib.XInternAtoms(w->m_Display, (char**)names, XDND_ATOM_COUNT, False, atoms);
         }
 
-        XChangeProperty(w->m_Display, w->m_Xid, atoms[XDND_AWARE], XA_ATOM, 32, PropModeReplace, (const unsigned char*)&XDND_VERSION, 1);
+        g_Xlib.XChangeProperty(w->m_Display, w->m_Xid, atoms[XDND_AWARE], XA_ATOM, 32, PropModeReplace, (const unsigned char*)&XDND_VERSION, 1);
     }
 
     static void DropReply(HWindow w, XdndAtom message, bool accepted)
@@ -844,7 +872,7 @@ namespace dmPlatform
 
         int error;
         X11BeginErrorTrap(w->m_Display, &error);
-        XSendEvent(w->m_Display, reply.xclient.window, False, NoEventMask, &reply);
+        g_Xlib.XSendEvent(w->m_Display, reply.xclient.window, False, NoEventMask, &reply);
         X11EndErrorTrap(w->m_Display);
         if (error)
         {
@@ -876,7 +904,7 @@ namespace dmPlatform
         dmArray<Atom> types;
         int error;
         X11BeginErrorTrap(w->m_Display, &error);
-        bool valid = ReadProperty(w, event.data.l[0], atoms[XDND_TYPE_LIST], XA_ATOM, XMaxRequestSize(w->m_Display), types);
+        bool valid = ReadProperty(w, event.data.l[0], atoms[XDND_TYPE_LIST], XA_ATOM, g_Xlib.XMaxRequestSize(w->m_Display), types);
         X11EndErrorTrap(w->m_Display);
         if (valid && !error)
         {
@@ -921,7 +949,7 @@ namespace dmPlatform
             int x, y;
             Window child;
             uint32_t point = (uint32_t)event.data.l[2];
-            if (XTranslateCoordinates(w->m_Display, Root(w), w->m_Xid, (int16_t)(point >> 16), (int16_t)point, &x, &y, &child))
+            if (g_Xlib.XTranslateCoordinates(w->m_Display, Root(w), w->m_Xid, (int16_t)(point >> 16), (int16_t)point, &x, &y, &child))
             {
                 w->m_MouseX = x;
                 w->m_MouseY = y;
@@ -943,9 +971,9 @@ namespace dmPlatform
 
             drag.m_Pending = true;
             drag.m_Time = drag.m_Version >= 1 ? event.data.l[2] : CurrentTime;
-            XDeleteProperty(w->m_Display, w->m_Xid, atoms[XDND_SELECTION]);
-            XConvertSelection(w->m_Display, atoms[XDND_SELECTION], atoms[XDND_URI_LIST], atoms[XDND_SELECTION], w->m_Xid, drag.m_Time);
-            XFlush(w->m_Display);
+            g_Xlib.XDeleteProperty(w->m_Display, w->m_Xid, atoms[XDND_SELECTION]);
+            g_Xlib.XConvertSelection(w->m_Display, atoms[XDND_SELECTION], atoms[XDND_URI_LIST], atoms[XDND_SELECTION], w->m_Xid, drag.m_Time);
+            g_Xlib.XFlush(w->m_Display);
         }
     }
 
@@ -965,9 +993,9 @@ namespace dmPlatform
         unsigned long items, bytes;
         unsigned char* data = 0;
         bool accepted = event.property == atoms[XDND_SELECTION] &&
-                        XGetWindowProperty(w->m_Display, w->m_Xid, event.property, 0, 0, False, atoms[XDND_URI_LIST],
+                        g_Xlib.XGetWindowProperty(w->m_Display, w->m_Xid, event.property, 0, 0, False, atoms[XDND_URI_LIST],
                                            &type, &format, &items, &bytes, &data) == Success && type == atoms[XDND_URI_LIST] && format == 8 && bytes > 0;
-        XFree(data);
+        g_Xlib.XFree(data);
         FinishDrop(w, accepted);
     }
 
@@ -977,14 +1005,14 @@ namespace dmPlatform
         if (target == x->m_Targets)
         {
             Atom formats[] = { x->m_Targets, x->m_Multiple, x->m_SaveTargets, x->m_Utf8, XA_STRING };
-            XChangeProperty(w->m_Display, requestor, dest, XA_ATOM, 32, PropModeReplace, (unsigned char*)formats, DM_ARRAY_SIZE(formats));
+            g_Xlib.XChangeProperty(w->m_Display, requestor, dest, XA_ATOM, 32, PropModeReplace, (unsigned char*)formats, DM_ARRAY_SIZE(formats));
             return true;
         }
 
         if (target == x->m_SaveTargets)
         {
             // On CLIPBOARD, SAVE_TARGETS is a capability marker with an empty result.
-            XChangeProperty(w->m_Display, requestor, dest, AtomFor(w, "NULL"), 32, PropModeReplace, 0, 0);
+            g_Xlib.XChangeProperty(w->m_Display, requestor, dest, AtomFor(w, "NULL"), 32, PropModeReplace, 0, 0);
             return true;
         }
 
@@ -994,14 +1022,14 @@ namespace dmPlatform
         }
 
         // BIG-REQUESTS adds one length word to the regular ChangeProperty header.
-        long extended_words = XExtendedMaxRequestSize(w->m_Display);
-        unsigned long request_words = extended_words ? extended_words - 1 : XMaxRequestSize(w->m_Display);
+        long extended_words = g_Xlib.XExtendedMaxRequestSize(w->m_Display);
+        unsigned long request_words = extended_words ? extended_words - 1 : g_Xlib.XMaxRequestSize(w->m_Display);
         if (x->m_Text.Size() > INT_MAX || x->m_Text.Size() > request_words * 4 - sz_xChangePropertyReq)
         {
             return false;
         }
 
-        XChangeProperty(w->m_Display, requestor, dest, target, 8, PropModeReplace, (const unsigned char*)x->m_Text.Begin(), x->m_Text.Size());
+        g_Xlib.XChangeProperty(w->m_Display, requestor, dest, target, 8, PropModeReplace, (const unsigned char*)x->m_Text.Begin(), x->m_Text.Size());
         return true;
     }
 
@@ -1018,7 +1046,7 @@ namespace dmPlatform
         if (req.target == x->m_Multiple)
         {
             dmArray<Atom> pairs;
-            if (req.property && ReadProperty(w, req.requestor, req.property, x->m_AtomPair, XMaxRequestSize(w->m_Display) - 16, pairs) && !(pairs.Size() % 2))
+            if (req.property && ReadProperty(w, req.requestor, req.property, x->m_AtomPair, g_Xlib.XMaxRequestSize(w->m_Display) - 16, pairs) && !(pairs.Size() % 2))
             {
                 for (unsigned i = 0; i < pairs.Size(); i += 2)
                 {
@@ -1028,7 +1056,7 @@ namespace dmPlatform
                     }
                 }
 
-                XChangeProperty(w->m_Display, req.requestor, dest, x->m_AtomPair, 32, PropModeReplace, (unsigned char*)pairs.Begin(), pairs.Size());
+                g_Xlib.XChangeProperty(w->m_Display, req.requestor, dest, x->m_AtomPair, 32, PropModeReplace, (unsigned char*)pairs.Begin(), pairs.Size());
                 reply.xselection.property = dest;
             }
         }
@@ -1037,8 +1065,8 @@ namespace dmPlatform
             reply.xselection.property = dest;
         }
 
-        XSendEvent(w->m_Display, req.requestor, False, 0, &reply);
-        XFlush(w->m_Display);
+        g_Xlib.XSendEvent(w->m_Display, req.requestor, False, 0, &reply);
+        g_Xlib.XFlush(w->m_Display);
         return reply.xselection.property != None;
     }
 
@@ -1059,15 +1087,15 @@ namespace dmPlatform
     {
         Display* d = w->m_Display;
         LinuxX11* x = w->m_X11;
-        if (XGetSelectionOwner(d, x->m_Clipboard) != x->m_ClipboardWindow || !XGetSelectionOwner(d, x->m_ClipboardManager))
+        if (g_Xlib.XGetSelectionOwner(d, x->m_Clipboard) != x->m_ClipboardWindow || !g_Xlib.XGetSelectionOwner(d, x->m_ClipboardManager))
         {
             return;
         }
 
         Atom formats[] = { x->m_Utf8, XA_STRING };
-        XChangeProperty(d, x->m_ClipboardWindow, x->m_SaveTargets, XA_ATOM, 32, PropModeReplace, (unsigned char*)formats, 2);
-        XConvertSelection(d, x->m_ClipboardManager, x->m_SaveTargets, x->m_SaveTargets, x->m_ClipboardWindow, CurrentTime);
-        XFlush(d);
+        g_Xlib.XChangeProperty(d, x->m_ClipboardWindow, x->m_SaveTargets, XA_ATOM, 32, PropModeReplace, (unsigned char*)formats, 2);
+        g_Xlib.XConvertSelection(d, x->m_ClipboardManager, x->m_SaveTargets, x->m_SaveTargets, x->m_ClipboardWindow, CurrentTime);
+        g_Xlib.XFlush(d);
         // The manager can request several formats before acknowledging SAVE_TARGETS.
         const uint64_t idle_timeout = 1000000;
         uint64_t deadline = dmTime::GetMonotonicTime() + idle_timeout;
@@ -1075,7 +1103,7 @@ namespace dmPlatform
         while ((now = dmTime::GetMonotonicTime()) < deadline)
         {
             XEvent event;
-            if (XCheckIfEvent(d, &event, ClipboardHandoffEvent, (XPointer)w))
+            if (g_Xlib.XCheckIfEvent(d, &event, ClipboardHandoffEvent, (XPointer)w))
             {
                 if (event.type == SelectionNotify)
                 {
@@ -1101,7 +1129,7 @@ namespace dmPlatform
         if (!x->m_ClipboardWindow)
         {
             // Selection requests must still have an owner after the game window closes.
-            x->m_ClipboardWindow = XCreateSimpleWindow(w->m_Display, Root(w), 0, 0, 1, 1, 0, 0, 0);
+            x->m_ClipboardWindow = g_Xlib.XCreateSimpleWindow(w->m_Display, Root(w), 0, 0, 1, 1, 0, 0, 0);
         }
 
         x->m_Text.EnsureSize(length);
@@ -1110,8 +1138,8 @@ namespace dmPlatform
             memcpy(x->m_Text.Begin(), text, length);
         }
 
-        XSetSelectionOwner(w->m_Display, x->m_Clipboard, x->m_ClipboardWindow, CurrentTime);
-        XFlush(w->m_Display);
+        g_Xlib.XSetSelectionOwner(w->m_Display, x->m_Clipboard, x->m_ClipboardWindow, CurrentTime);
+        g_Xlib.XFlush(w->m_Display);
     }
 
     unsigned X11LookupCharacter(XKeyEvent* event)
@@ -1120,7 +1148,7 @@ namespace dmPlatform
         char byte;
         KeySym sym = NoSymbol;
         unsigned c = 0;
-        if (XLookupString(event, &byte, 1, &sym, 0) == 1)
+        if (g_Xlib.XLookupString(event, &byte, 1, &sym, 0) == 1)
         {
             c = (unsigned char)byte;
         }
@@ -1131,11 +1159,9 @@ namespace dmPlatform
         else
         {
             // Use Xlib's legacy keysym table even on installations without libxkbcommon.
-            typedef unsigned (*KeysymToUnicode)(KeySym);
-            static KeysymToUnicode lookup = (KeysymToUnicode)dlsym(RTLD_DEFAULT, "KeySymToUcs4");
-            if (lookup)
+            if (g_Xlib.KeySymToUcs4)
             {
-                c = lookup(sym);
+                c = g_Xlib.KeySymToUcs4(sym);
             }
         }
 
@@ -1169,12 +1195,12 @@ namespace dmPlatform
         KeySym sym;
         Status status;
         char buf[64];
-        int n = Xutf8LookupString(w->m_X11->m_IC, &e, buf, sizeof(buf), &sym, &status);
+        int n = g_Xlib.Xutf8LookupString(w->m_X11->m_IC, &e, buf, sizeof(buf), &sym, &status);
         if (status == XBufferOverflow)
         {
             dmArray<char> large;
             large.EnsureSize(n + 1);
-            n = Xutf8LookupString(w->m_X11->m_IC, &e, large.Begin(), large.Size(), &sym, &status);
+            n = g_Xlib.Xutf8LookupString(w->m_X11->m_IC, &e, large.Begin(), large.Size(), &sym, &status);
             if (n > 0)
             {
                 LinuxText(w, large.Begin(), n);
@@ -1193,7 +1219,7 @@ namespace dmPlatform
         if (w->m_Focused)
         {
             char down[32];
-            XQueryKeymap(w->m_Display, down);
+            g_Xlib.XQueryKeymap(w->m_Display, down);
             memset(w->m_Keys, 0, sizeof(w->m_Keys));
             for (unsigned i = 0; i < 256; ++i)
             {
@@ -1220,20 +1246,20 @@ namespace dmPlatform
 
         bool metrics = false;
         bool check_layout = false;
-        while (XPending(d))
+        while (g_Xlib.XPending(d))
         {
             XEvent e;
-            XNextEvent(d, &e);
+            g_Xlib.XNextEvent(d, &e);
             DispatchAppliedResizes(w, e.xany.serial);
             // Some input methods clear the keycode when they consume an event for text composition.
             unsigned keycode = (e.type == KeyPress || e.type == KeyRelease) ? e.xkey.keycode : 0;
-            bool filtered = XFilterEvent(&e, None);
+            bool filtered = g_Xlib.XFilterEvent(&e, None);
             if (x->m_XkbEventBase && e.type == x->m_XkbEventBase)
             {
                 XkbEvent* event = (XkbEvent*)&e;
                 if (event->any.xkb_type == XkbMapNotify)
                 {
-                    XkbRefreshKeyboardMapping(&event->map);
+                    g_Xlib.XkbRefreshKeyboardMapping(&event->map);
                 }
 
                 if (event->any.xkb_type == XkbMapNotify || event->any.xkb_type == XkbNewKeyboardNotify ||
@@ -1247,7 +1273,7 @@ namespace dmPlatform
 
             if (e.type == MappingNotify && e.xmapping.request != MappingPointer)
             {
-                XRefreshKeyboardMapping(&e.xmapping);
+                g_Xlib.XRefreshKeyboardMapping(&e.xmapping);
                 RefreshKeymap(w);
                 continue;
             }
@@ -1271,7 +1297,7 @@ namespace dmPlatform
                     Selection(w, e.xselectionrequest);
                 }
                 else if (e.type == SelectionClear && e.xselectionclear.selection == x->m_Clipboard &&
-                         XGetSelectionOwner(d, x->m_Clipboard) != x->m_ClipboardWindow)
+                         g_Xlib.XGetSelectionOwner(d, x->m_Clipboard) != x->m_ClipboardWindow)
                 {
                     x->m_Text.SetSize(0);
                 }
@@ -1346,11 +1372,11 @@ namespace dmPlatform
                         {
                             if (e.type == FocusIn)
                             {
-                                XSetICFocus(x->m_IC);
+                                g_Xlib.XSetICFocus(x->m_IC);
                             }
                             else
                             {
-                                XUnsetICFocus(x->m_IC);
+                                g_Xlib.XUnsetICFocus(x->m_IC);
                             }
                         }
 
@@ -1416,7 +1442,7 @@ namespace dmPlatform
                         if ((Atom)e.xclient.data.l[0] == x->m_Ping)
                         {
                             e.xclient.window = Root(w);
-                            XSendEvent(d, Root(w), False, SubstructureNotifyMask | SubstructureRedirectMask, &e);
+                            g_Xlib.XSendEvent(d, Root(w), False, SubstructureNotifyMask | SubstructureRedirectMask, &e);
                         }
                     }
                     else
@@ -1434,7 +1460,7 @@ namespace dmPlatform
         if (x->m_GrabSerial && !x->m_WarpSerial && (x->m_LastCursorX != cx || x->m_LastCursorY != cy))
         {
             WarpCursor(w, cx, cy);
-            XFlush(d);
+            g_Xlib.XFlush(d);
         }
 
         if ((metrics || check_layout) && w->m_Xid)
@@ -1451,20 +1477,20 @@ namespace dmPlatform
             return;
         }
 
-        x->m_IC = XCreateIC(x->m_IM, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+        x->m_IC = g_Xlib.XCreateIC(x->m_IM, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
                             XNClientWindow, w->m_Xid, XNFocusWindow, w->m_Xid, NULL);
         if (x->m_IC)
         {
             long mask = 0;
             XWindowAttributes attrs;
-            if (!XGetICValues(x->m_IC, XNFilterEvents, &mask, NULL) && mask && XGetWindowAttributes(w->m_Display, w->m_Xid, &attrs))
+            if (!g_Xlib.XGetICValues(x->m_IC, XNFilterEvents, &mask, NULL) && mask && g_Xlib.XGetWindowAttributes(w->m_Display, w->m_Xid, &attrs))
             {
-                XSelectInput(w->m_Display, w->m_Xid, attrs.your_event_mask | mask);
+                g_Xlib.XSelectInput(w->m_Display, w->m_Xid, attrs.your_event_mask | mask);
             }
 
             if (w->m_Focused)
             {
-                XSetICFocus(x->m_IC);
+                g_Xlib.XSetICFocus(x->m_IC);
             }
         }
     }
@@ -1485,13 +1511,13 @@ namespace dmPlatform
             return;
         }
 
-        XIM im = XOpenIM(display, 0, 0, 0);
+        XIM im = g_Xlib.XOpenIM(display, 0, 0, 0);
         if (im)
         {
             XIMCallback destroy = { data, InputMethodDestroyed };
-            if (XSetIMValues(im, XNDestroyCallback, &destroy, NULL))
+            if (g_Xlib.XSetIMValues(im, XNDestroyCallback, &destroy, NULL))
             {
-                XCloseIM(im);
+                g_Xlib.XCloseIM(im);
                 return;
             }
 
@@ -1512,15 +1538,15 @@ namespace dmPlatform
         }
 
         XVisualInfo pattern = {};
-        pattern.visualid = visual ? visual : XVisualIDFromVisual(DefaultVisual(d, screen));
+        pattern.visualid = visual ? visual : g_Xlib.XVisualIDFromVisual(DefaultVisual(d, screen));
         int count;
-        XVisualInfo* vi = XGetVisualInfo(d, VisualIDMask, &pattern, &count);
+        XVisualInfo* vi = g_Xlib.XGetVisualInfo(d, VisualIDMask, &pattern, &count);
         if (!vi)
         {
             return false;
         }
 
-        x->m_ColorMap = XCreateColormap(d, Root(w), vi->visual, AllocNone);
+        x->m_ColorMap = g_Xlib.XCreateColormap(d, Root(w), vi->visual, AllocNone);
         XSetWindowAttributes attrs = {};
         attrs.colormap = x->m_ColorMap;
         attrs.event_mask = StructureNotifyMask | FocusChangeMask | KeyPressMask | KeyReleaseMask | PointerMotionMask |
@@ -1539,16 +1565,16 @@ namespace dmPlatform
             height = r.m_Height;
         }
 
-        w->m_Xid = XCreateWindow(d, Root(w), left, top, width, height, 0, vi->depth, InputOutput, vi->visual,
+        w->m_Xid = g_Xlib.XCreateWindow(d, Root(w), left, top, width, height, 0, vi->depth, InputOutput, vi->visual,
                                  CWColormap | CWBorderPixel | CWEventMask, &attrs);
-        XFree(vi);
+        g_Xlib.XFree(vi);
         if (!w->m_Xid)
         {
             return false;
         }
 
         Atom protocols[] = { x->m_Delete, x->m_Ping };
-        XSetWMProtocols(d, w->m_Xid, protocols, 2);
+        g_Xlib.XSetWMProtocols(d, w->m_Xid, protocols, 2);
         RegisterFileDrops(w);
         XSizeHints hints = {};
         hints.flags = PWinGravity;
@@ -1561,7 +1587,7 @@ namespace dmPlatform
             hints.y = top;
         }
 
-        XSetWMNormalHints(d, w->m_Xid, &hints);
+        g_Xlib.XSetWMNormalHints(d, w->m_Xid, &hints);
         const char* title = w->m_Params.m_Title;
         const char* resource = getenv("RESOURCE_NAME");
         XClassHint class_hint = { (char*)(title && *title ? title : "defold"), (char*)(title && *title ? title : "Defold") };
@@ -1570,12 +1596,12 @@ namespace dmPlatform
             class_hint.res_name = (char*)resource;
         }
 
-        XSetClassHint(d, w->m_Xid, &class_hint);
+        g_Xlib.XSetClassHint(d, w->m_Xid, &class_hint);
         if (!w->m_Params.m_FocusOnShow)
         {
             // EWMH uses a zero user time for windows that should not take focus when mapped.
             unsigned long user_time = 0;
-            XChangeProperty(d, w->m_Xid, AtomFor(w, "_NET_WM_USER_TIME"), XA_CARDINAL, 32,
+            g_Xlib.XChangeProperty(d, w->m_Xid, AtomFor(w, "_NET_WM_USER_TIME"), XA_CARDINAL, 32,
                             PropModeReplace, (unsigned char*)&user_time, 1);
         }
 
@@ -1584,12 +1610,12 @@ namespace dmPlatform
         if (w->m_Params.m_Fullscreen)
         {
             Atom fullscreen = AtomFor(w, "_NET_WM_STATE_FULLSCREEN");
-            XChangeProperty(d, w->m_Xid, x->m_State, XA_ATOM, 32, PropModeReplace, (unsigned char*)&fullscreen, 1);
+            g_Xlib.XChangeProperty(d, w->m_Xid, x->m_State, XA_ATOM, 32, PropModeReplace, (unsigned char*)&fullscreen, 1);
             // Motif window managers use the decorations field even without EWMH fullscreen support.
             const unsigned long MWM_HINTS_DECORATIONS = 1ul << 1;
             const unsigned long motif_hints[] = { MWM_HINTS_DECORATIONS, 0, 0, 0, 0 };
             Atom motif = AtomFor(w, "_MOTIF_WM_HINTS");
-            XChangeProperty(d, w->m_Xid, motif, motif, 32, PropModeReplace, (const unsigned char*)motif_hints, 5);
+            g_Xlib.XChangeProperty(d, w->m_Xid, motif, motif, 32, PropModeReplace, (const unsigned char*)motif_hints, 5);
         }
 
         CreateInputContext(w);
@@ -1609,19 +1635,19 @@ namespace dmPlatform
 
         if (x->m_IC)
         {
-            XDestroyIC(x->m_IC);
+            g_Xlib.XDestroyIC(x->m_IC);
             x->m_IC = 0;
         }
 
         if (w->m_Xid)
         {
-            XDestroyWindow(w->m_Display, w->m_Xid);
+            g_Xlib.XDestroyWindow(w->m_Display, w->m_Xid);
             w->m_Xid = 0;
         }
 
         if (x->m_ColorMap)
         {
-            XFreeColormap(w->m_Display, x->m_ColorMap);
+            g_Xlib.XFreeColormap(w->m_Display, x->m_ColorMap);
             x->m_ColorMap = 0;
         }
 
@@ -1630,14 +1656,14 @@ namespace dmPlatform
         x->m_LastResizeWidth = x->m_LastResizeHeight = 0;
         x->m_ConfigureSerial = 0;
         x->m_ClampAfterResize = false;
-        XSync(w->m_Display, False);
+        g_Xlib.XSync(w->m_Display, False);
     }
 
     static void Focus(HWindow w, bool viewable)
     {
         Atom active = AtomFor(w, "_NET_ACTIVE_WINDOW");
         dmArray<Atom> supported;
-        ReadProperty(w, Root(w), AtomFor(w, "_NET_SUPPORTED"), XA_ATOM, XMaxRequestSize(w->m_Display), supported);
+        ReadProperty(w, Root(w), AtomFor(w, "_NET_SUPPORTED"), XA_ATOM, g_Xlib.XMaxRequestSize(w->m_Display), supported);
         for (uint32_t i = 0; i < supported.Size(); ++i)
         {
             if (supported[i] == active)
@@ -1650,8 +1676,8 @@ namespace dmPlatform
         // Bare X servers and older window managers need an explicit focus change on a viewable window.
         if (viewable)
         {
-            XRaiseWindow(w->m_Display, w->m_Xid);
-            XSetInputFocus(w->m_Display, w->m_Xid, RevertToParent, CurrentTime);
+            g_Xlib.XRaiseWindow(w->m_Display, w->m_Xid);
+            g_Xlib.XSetInputFocus(w->m_Display, w->m_Xid, RevertToParent, CurrentTime);
         }
     }
 
@@ -1659,7 +1685,7 @@ namespace dmPlatform
     {
         if (on)
         {
-            XMapWindow(w->m_Display, w->m_Xid);
+            g_Xlib.XMapWindow(w->m_Display, w->m_Xid);
             bool viewable = WaitForMap(w);
             if (w->m_Params.m_FocusOnShow)
             {
@@ -1668,16 +1694,16 @@ namespace dmPlatform
         }
         else
         {
-            XUnmapWindow(w->m_Display, w->m_Xid);
+            g_Xlib.XUnmapWindow(w->m_Display, w->m_Xid);
         }
 
-        XFlush(w->m_Display);
+        g_Xlib.XFlush(w->m_Display);
         return true;
     }
 
     static void SendResize(HWindow w, int width, int height)
     {
-        XResizeWindow(w->m_Display, w->m_Xid, width, height);
+        g_Xlib.XResizeWindow(w->m_Display, w->m_Xid, width, height);
         w->m_X11->m_LastResizeWidth = width;
         w->m_X11->m_LastResizeHeight = height;
     }
@@ -1689,7 +1715,7 @@ namespace dmPlatform
         if (x->m_LastResizeWidth && (x->m_LastResizeWidth != width || x->m_LastResizeHeight != height))
         {
             SendResize(w, width, height);
-            XFlush(w->m_Display);
+            g_Xlib.XFlush(w->m_Display);
         }
     }
 
@@ -1701,10 +1727,10 @@ namespace dmPlatform
             // Apply the resize directly while the window is withdrawn.
             XSetWindowAttributes attributes = {};
             attributes.override_redirect = True;
-            XChangeWindowAttributes(w->m_Display, w->m_Xid, CWOverrideRedirect, &attributes);
-            XResizeWindow(w->m_Display, w->m_Xid, width, height);
+            g_Xlib.XChangeWindowAttributes(w->m_Display, w->m_Xid, CWOverrideRedirect, &attributes);
+            g_Xlib.XResizeWindow(w->m_Display, w->m_Xid, width, height);
             attributes.override_redirect = False;
-            XChangeWindowAttributes(w->m_Display, w->m_Xid, CWOverrideRedirect, &attributes);
+            g_Xlib.XChangeWindowAttributes(w->m_Display, w->m_Xid, CWOverrideRedirect, &attributes);
             // The synchronous read includes all earlier ConfigureNotify events, including placement restoration.
             w->m_X11->m_SizeReadSerial = NextRequest(w->m_Display);
             if (ReadDrawableSize(w))
@@ -1775,7 +1801,7 @@ namespace dmPlatform
                 {
                     ResizeReplyQuery query = { w, read_serial, 0, w->m_Width, w->m_Height };
                     XEvent event = {};
-                    XCheckIfEvent(w->m_Display, &event, ObserveResizeReply, reinterpret_cast<XPointer>(&query));
+                    g_Xlib.XCheckIfEvent(w->m_Display, &event, ObserveResizeReply, reinterpret_cast<XPointer>(&query));
                     if (query.m_Next == requests.Size())
                     {
                         // An unchanged resize may produce no ConfigureNotify. Dispatch its callback
@@ -1807,8 +1833,8 @@ namespace dmPlatform
 
     static void Iconify(HWindow w)
     {
-        XIconifyWindow(w->m_Display, w->m_Xid, DefaultScreen(w->m_Display));
-        XFlush(w->m_Display);
+        g_Xlib.XIconifyWindow(w->m_Display, w->m_Xid, DefaultScreen(w->m_Display));
+        g_Xlib.XFlush(w->m_Display);
     }
 
     static void Disconnect(HWindow w)
@@ -1817,31 +1843,41 @@ namespace dmPlatform
         if (x->m_ClipboardWindow)
         {
             SaveClipboard(w);
-            XDestroyWindow(w->m_Display, x->m_ClipboardWindow);
+            g_Xlib.XDestroyWindow(w->m_Display, x->m_ClipboardWindow);
         }
 
-        XFreeCursor(w->m_Display, x->m_Blank);
-        XFreeCursor(w->m_Display, x->m_Arrow);
-        XFreeCursor(w->m_Display, x->m_Hand);
+        g_Xlib.XFreeCursor(w->m_Display, x->m_Blank);
+        g_Xlib.XFreeCursor(w->m_Display, x->m_Arrow);
+        g_Xlib.XFreeCursor(w->m_Display, x->m_Hand);
         if (x->m_IMRegistered)
         {
-            XUnregisterIMInstantiateCallback(w->m_Display, 0, 0, 0, OpenInputMethod, (XPointer)w);
+            g_Xlib.XUnregisterIMInstantiateCallback(w->m_Display, 0, 0, 0, OpenInputMethod, (XPointer)w);
         }
 
         if (x->m_IM)
         {
-            XCloseIM(x->m_IM);
+            g_Xlib.XCloseIM(x->m_IM);
         }
 
-        XCloseDisplay(w->m_Display);
+        g_Xlib.XCloseDisplay(w->m_Display);
         delete x;
     }
 
     bool LinuxConnectX11(HWindow w)
     {
-        static const bool threads = XInitThreads();
-        (void)threads;
-        Display* d = XOpenDisplay(0);
+        const char* display_name = getenv("DISPLAY");
+        if (!display_name || !*display_name)
+        {
+            return false;
+        }
+
+        static const bool available = LoadXlib();
+        if (!available)
+        {
+            return false;
+        }
+
+        Display* d = g_Xlib.XOpenDisplay(display_name);
         if (!d)
         {
             return false;
@@ -1853,7 +1889,7 @@ namespace dmPlatform
         LinuxX11* x = w->m_X11 = new LinuxX11();
         x->m_WorkArea = AtomFor(w, "_NET_WORKAREA");
         x->m_CurrentDesktop = AtomFor(w, "_NET_CURRENT_DESKTOP");
-        XSelectInput(d, Root(w), PropertyChangeMask);
+        g_Xlib.XSelectInput(d, Root(w), PropertyChangeMask);
         int error, event, major = 1, minor = 3;
         static const bool has_randr = LoadRandR();
         if (has_randr && g_RandR.QueryExtension(d, &event, &error) && g_RandR.QueryVersion(d, &major, &minor) &&
@@ -1864,26 +1900,26 @@ namespace dmPlatform
         }
 
         int opcode, xkb_major = XkbMajorVersion, xkb_minor = XkbMinorVersion, xkb_event;
-        if (XkbQueryExtension(d, &opcode, &xkb_event, &error, &xkb_major, &xkb_minor))
+        if (g_Xlib.XkbQueryExtension(d, &opcode, &xkb_event, &error, &xkb_major, &xkb_minor))
         {
             unsigned int events = XkbNewKeyboardNotifyMask | XkbMapNotifyMask | XkbNamesNotifyMask;
-            XkbSelectEvents(d, XkbUseCoreKbd, events, events);
+            g_Xlib.XkbSelectEvents(d, XkbUseCoreKbd, events, events);
             x->m_XkbEventBase = xkb_event;
         }
 
         RefreshKeymap(w);
         Bool repeat;
-        XkbSetDetectableAutoRepeat(d, True, &repeat);
+        g_Xlib.XkbSetDetectableAutoRepeat(d, True, &repeat);
         const char* locale = setlocale(LC_CTYPE, 0);
         if (locale && !strcmp(locale, "C"))
         {
             setlocale(LC_CTYPE, "");
         }
 
-        if (XSupportsLocale())
+        if (g_Xlib.XSupportsLocale())
         {
-            XSetLocaleModifiers("");
-            x->m_IMRegistered = XRegisterIMInstantiateCallback(d, 0, 0, 0, OpenInputMethod, (XPointer)w);
+            g_Xlib.XSetLocaleModifiers("");
+            x->m_IMRegistered = g_Xlib.XRegisterIMInstantiateCallback(d, 0, 0, 0, OpenInputMethod, (XPointer)w);
             if (!x->m_IMRegistered)
             {
                 OpenInputMethod(d, (XPointer)w, 0);
@@ -1905,13 +1941,13 @@ namespace dmPlatform
         x->m_AtomPair = AtomFor(w, "ATOM_PAIR");
         x->m_Targets = AtomFor(w, "TARGETS");
         x->m_Utf8 = AtomFor(w, "UTF8_STRING");
-        x->m_Arrow = XCreateFontCursor(d, XC_left_ptr);
-        x->m_Hand = XCreateFontCursor(d, XC_hand2);
+        x->m_Arrow = g_Xlib.XCreateFontCursor(d, XC_left_ptr);
+        x->m_Hand = g_Xlib.XCreateFontCursor(d, XC_hand2);
         const char empty = 0;
-        Pixmap pixmap = XCreateBitmapFromData(d, Root(w), &empty, 1, 1);
+        Pixmap pixmap = g_Xlib.XCreateBitmapFromData(d, Root(w), &empty, 1, 1);
         XColor color = {};
-        x->m_Blank = XCreatePixmapCursor(d, pixmap, pixmap, &color, &color, 0, 0);
-        XFreePixmap(d, pixmap);
+        x->m_Blank = g_Xlib.XCreatePixmapCursor(d, pixmap, pixmap, &color, &color, 0, 0);
+        g_Xlib.XFreePixmap(d, pixmap);
         return true;
     }
 

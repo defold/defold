@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_wayland.h"
+#include "x11_client.h"
 #include "../platform_window_opengl.h"
 #include "../window_opengl_private.h"
 #include <EGL/egl.h>
@@ -224,7 +225,7 @@ namespace dmPlatform
         GLXFBConfig* configs = g->m_glXChooseFBConfig(w->m_Display, DefaultScreen(w->m_Display), attrs, &count);
         if (!configs || !count)
         {
-            XFree(configs);
+            g_Xlib.XFree(configs);
             return false;
         }
 
@@ -245,7 +246,7 @@ namespace dmPlatform
             }
         }
 
-        XFree(configs);
+        g_Xlib.XFree(configs);
         XVisualInfo* vi = g->m_glXGetVisualFromFBConfig(w->m_Display, g->m_XConfig);
         if (!vi)
         {
@@ -253,7 +254,7 @@ namespace dmPlatform
         }
 
         *visual = vi->visualid;
-        XFree(vi);
+        g_Xlib.XFree(vi);
         return true;
     }
 
@@ -445,8 +446,8 @@ namespace dmPlatform
     {
         // The unmapped child inherits the main window's visual and depth.
         error = 0;
-        Window window = XCreateSimpleWindow(w->m_Display, w->m_Xid, 0, 0, 1, 1, 0, 0, 0);
-        XSync(w->m_Display, False);
+        Window window = g_Xlib.XCreateSimpleWindow(w->m_Display, w->m_Xid, 0, 0, 1, 1, 0, 0, 0);
+        g_Xlib.XSync(w->m_Display, False);
         w->m_GL->m_XAuxWindow = error ? None : window;
         return w->m_GL->m_XAuxWindow;
     }
@@ -460,7 +461,7 @@ namespace dmPlatform
         {
             int attrs[] = { GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None };
             GLXPbuffer pbuffer = g->m_glXCreatePbuffer(d, g->m_XConfig, attrs);
-            XSync(d, False);
+            g_Xlib.XSync(d, False);
             if (pbuffer && !error)
             {
                 return pbuffer;
@@ -478,7 +479,7 @@ namespace dmPlatform
         X11BeginErrorTrap(d, &error);
         g->m_XMain = CreateContext(w, major, minor, 0);
         bool ok = g->m_XMain && BindGLX(w, w->m_Xid, g->m_XMain);
-        XSync(d, False);
+        g_Xlib.XSync(d, False);
         const int main_error = error;
         ok = ok && !main_error;
         if (ok)
@@ -497,7 +498,7 @@ namespace dmPlatform
             const char* operation = g->m_XMain ? "make current" : "create context";
             if (main_error)
             {
-                XGetErrorText(d, main_error, reason, sizeof(reason));
+                g_Xlib.XGetErrorText(d, main_error, reason, sizeof(reason));
             }
 
             const char* detail = main_error ? reason : "the GLX driver rejected the request";
@@ -566,7 +567,7 @@ namespace dmPlatform
         LinuxGL* g = w->m_GL;
         if (g->m_XAuxWindow)
         {
-            XDestroyWindow(w->m_Display, g->m_XAuxWindow);
+            g_Xlib.XDestroyWindow(w->m_Display, g->m_XAuxWindow);
             g->m_XAuxWindow = None;
         }
 
