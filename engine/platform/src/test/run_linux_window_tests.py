@@ -107,11 +107,11 @@ def input_test(executable, app_env, x11, directory, nested):
             mouse('keyup', 'a', 'keyup', 'b', 'mouseup', '1')
 
 
-def run_with_wayland_socket(native, case, display, env, directory):
+def run_with_wayland_socket(executable, test, display, env, directory):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as inherited:
         inherited.connect(str(directory / display))
         fd = inherited.fileno()
-        subprocess.run([native, '--test-filter', f'LinuxWindow.{case}'], cwd=directory,
+        subprocess.run([executable, '--test-filter', test], cwd=directory,
                        env=dict(env, WAYLAND_SOCKET=str(fd)), pass_fds=(fd,), check=True, timeout=30)
 
 
@@ -148,6 +148,18 @@ def run(args, directory):
         # Weston publishes its listening socket after initialization. The clients
         # then synchronize with its registry and initial xdg_surface configure.
         wait_ready(weston, ['test', '-S', directory / wayland['WAYLAND_DISPLAY']], wayland)
+
+        if args.client:
+            # A standalone Wayland window must start even when the loader cannot open Xlib.
+            missing_xlib = directory / 'without-xlib'
+            missing_xlib.mkdir()
+            (missing_xlib / 'libX11.so.6').touch()
+            wayland_only = dict(clean, DISPLAY=':65534',
+                                LD_LIBRARY_PATH=str(missing_xlib) + ':' + clean.get('LD_LIBRARY_PATH', ''))
+            name = wayland['WAYLAND_DISPLAY']
+            subprocess.run([args.client], cwd=directory, env=dict(wayland_only, WAYLAND_DISPLAY=name),
+                           check=True, timeout=30)
+            run_with_wayland_socket(args.client, 'LinuxWindowClient.WaylandWithoutXlib', name, wayland_only, directory)
 
         if args.native:
             # Make each optional Wayland library unloadable on an X11-only installation.
@@ -212,7 +224,7 @@ def run(args, directory):
                            cwd=directory, env=fallback, check=True, timeout=30)
             # A launcher can pass the only Wayland connection as an inherited fd, without a named display.
             for backend, env in [('x11', x11), ('wayland', dict(clean, DISPLAY=':65534'))]:
-                run_with_wayland_socket(args.native, 'VulkanDisplaySelection', wayland['WAYLAND_DISPLAY'],
+                run_with_wayland_socket(args.native, 'LinuxWindow.VulkanDisplaySelection', wayland['WAYLAND_DISPLAY'],
                                         dict(env, DM_TEST_WINDOW_BACKEND=backend), directory)
             # Xlib-only tests must skip when an unreachable DISPLAY makes the window use Wayland.
             subprocess.run([args.native, '--test-filter', 'LinuxWindow.X11'],
@@ -233,7 +245,7 @@ def run(args, directory):
                                                      '--socket=defold-input', '--shell=kiosk-shell.so', '--idle-time=0'],
                                                     x11, directory))
             wait_ready(compositor, ['test', '-S', directory / nested['WAYLAND_DISPLAY']], nested)
-            run_with_wayland_socket(args.native, 'WaylandInheritedWindows', nested['WAYLAND_DISPLAY'], clean, directory)
+            run_with_wayland_socket(args.native, 'LinuxWindow.WaylandInheritedWindows', nested['WAYLAND_DISPLAY'], clean, directory)
             # A compositor with a seat also exercises libdecor during the initial map.
             for case in ('WaylandFirstSwapAfterOpen', 'WaylandCloseDuringShow', 'WaylandLegacySeat', 'WaylandLegacyClipboard'):
                 subprocess.run([args.native, '--test-filter', f'LinuxWindow.{case}'],
@@ -251,6 +263,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--placement', type=Path, required=True)
     parser.add_argument('--native', type=Path)
+    parser.add_argument('--client', type=Path)
     parser.add_argument('--joystick', type=Path)
     parser.add_argument('--headless', type=Path)
     parser.add_argument('--vulkan', type=Path)
@@ -258,6 +271,8 @@ def main():
     args.placement = args.placement.resolve()
     if args.native:
         args.native = args.native.resolve()
+    if args.client:
+        args.client = args.client.resolve()
     if args.joystick:
         args.joystick = args.joystick.resolve()
     if args.headless:

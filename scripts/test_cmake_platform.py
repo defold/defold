@@ -316,7 +316,7 @@ defold_finalize_sequential_run_tests()
                         env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     self.assertEqual(0, result.returncode, result.stdout)
 
-    # RandR, Wayland, and the X11-XCB bridge must stay optional for installed Linux archives.
+    # Installed Linux window archives must allow startup with either desktop's client libraries absent.
     def test_linux_window_archive_dependencies(self):
         for platform in ('x86_64-linux', 'arm64-linux'):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
@@ -339,7 +339,7 @@ endforeach()
                     libs = set((root / 'build' / f'{backend}.txt').read_text().split(';'))
                     expected = {backend}
                     if backend != 'platform_null':
-                        expected.update(('X11', 'dl', 'pthread'))
+                        expected.update(('dl', 'pthread'))
                     self.assertEqual(expected, libs)
 
     # Focused render builds must compile shared sanitizer support without configuring graphics.
