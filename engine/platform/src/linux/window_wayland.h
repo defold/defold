@@ -44,6 +44,13 @@ struct WaylandDataOffer
     bool           m_UriList;
 };
 
+struct WaylandConnection
+{
+    wl_display*      m_Display;
+    struct libdecor* m_Decor;
+    uint32_t         m_Windows, m_EGLUsers;
+};
+
 struct LinuxWayland
 {
     enum
@@ -51,6 +58,8 @@ struct LinuxWayland
         MAX_CLIPBOARD_WRITERS = 8
     };
 
+    WaylandConnection*               m_Connection;
+    wl_event_queue*                  m_Queue;
     wl_registry*                     m_Registry;
     wl_compositor*                   m_Compositor;
     wl_subcompositor*                m_Subcompositor;

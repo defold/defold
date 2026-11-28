@@ -107,6 +107,14 @@ def input_test(executable, app_env, x11, directory, nested):
             mouse('keyup', 'a', 'keyup', 'b', 'mouseup', '1')
 
 
+def run_with_wayland_socket(native, case, display, env, directory):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as inherited:
+        inherited.connect(str(directory / display))
+        fd = inherited.fileno()
+        subprocess.run([native, '--test-filter', f'LinuxWindow.{case}'], cwd=directory,
+                       env=dict(env, WAYLAND_SOCKET=str(fd)), pass_fds=(fd,), check=True, timeout=30)
+
+
 def run(args, directory):
     clean = dict(os.environ, XDG_RUNTIME_DIR=str(directory), LIBGL_ALWAYS_SOFTWARE='1',
                  GALLIUM_DRIVER='llvmpipe', LC_ALL='C.UTF-8')
@@ -204,12 +212,8 @@ def run(args, directory):
                            cwd=directory, env=fallback, check=True, timeout=30)
             # A launcher can pass the only Wayland connection as an inherited fd, without a named display.
             for backend, env in [('x11', x11), ('wayland', dict(clean, DISPLAY=':65534'))]:
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as inherited:
-                    inherited.connect(str(directory / wayland['WAYLAND_DISPLAY']))
-                    fd = inherited.fileno()
-                    subprocess.run([args.native, '--test-filter', 'LinuxWindow.VulkanDisplaySelection'],
-                                   cwd=directory, env=dict(env, WAYLAND_SOCKET=str(fd), DM_TEST_WINDOW_BACKEND=backend),
-                                   pass_fds=(fd,), check=True, timeout=30)
+                run_with_wayland_socket(args.native, 'VulkanDisplaySelection', wayland['WAYLAND_DISPLAY'],
+                                        dict(env, DM_TEST_WINDOW_BACKEND=backend), directory)
             # Xlib-only tests must skip when an unreachable DISPLAY makes the window use Wayland.
             subprocess.run([args.native, '--test-filter', 'LinuxWindow.X11'],
                            cwd=directory, env=fallback, check=True, timeout=30)
@@ -229,6 +233,7 @@ def run(args, directory):
                                                      '--socket=defold-input', '--shell=kiosk-shell.so', '--idle-time=0'],
                                                     x11, directory))
             wait_ready(compositor, ['test', '-S', directory / nested['WAYLAND_DISPLAY']], nested)
+            run_with_wayland_socket(args.native, 'WaylandInheritedWindows', nested['WAYLAND_DISPLAY'], clean, directory)
             # A compositor with a seat also exercises libdecor during the initial map.
             for case in ('WaylandFirstSwapAfterOpen', 'WaylandCloseDuringShow', 'WaylandLegacySeat', 'WaylandLegacyClipboard'):
                 subprocess.run([args.native, '--test-filter', f'LinuxWindow.{case}'],

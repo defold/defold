@@ -321,9 +321,16 @@ namespace dmPlatform
             return EGLFailure(g, "eglGetDisplay");
         }
 
-        if (!g->m_eglInitialize(g->m_EDisplay, 0, 0))
+        WaylandConnection* connection = w->m_Wayland ? w->m_Wayland->m_Connection : 0;
+        if ((!connection || !connection->m_EGLUsers) && !g->m_eglInitialize(g->m_EDisplay, 0, 0))
         {
+            g->m_EDisplay = EGL_NO_DISPLAY;
             return EGLFailure(g, "eglInitialize");
+        }
+
+        if (connection)
+        {
+            ++connection->m_EGLUsers;
         }
 
         if (!g->m_eglBindAPI(g->m_Api))
@@ -789,7 +796,10 @@ namespace dmPlatform
                 g->m_eglDestroySurface(g->m_EDisplay, g->m_ESurface);
             }
 
-            g->m_eglTerminate(g->m_EDisplay);
+            if (!w->m_Wayland || --w->m_Wayland->m_Connection->m_EGLUsers == 0)
+            {
+                g->m_eglTerminate(g->m_EDisplay);
+            }
         }
 
         DestroyAuxWindow(w);
