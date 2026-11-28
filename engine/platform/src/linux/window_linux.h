@@ -82,6 +82,8 @@ namespace dmPlatform
     void    LinuxCloseJoysticks();
 
     void     X11RequestWindowSize(HWindow window, int width, int height);
+    void     X11BeginErrorTrap(Display* display, int* error);
+    void     X11EndErrorTrap(Display* display);
     void     X11SetPosition(HWindow window, int x, int y);
     void     X11GetPosition(HWindow window, int* x, int* y);
     bool     X11QueryPointer(HWindow window, int* x, int* y);

@@ -21,7 +21,6 @@
 #include <dlfcn.h>
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
-#include <pthread.h>
 #include <string.h>
 
 #ifndef EGL_PRESENT_OPAQUE_EXT
@@ -359,43 +358,6 @@ namespace dmPlatform
         return w->m_X11 && w->m_Params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGL ? SelectGLX(w, visual) : SelectEGL(w, visual);
     }
 
-    // GLX reports a rejected profile/version via the display error handler.
-    static pthread_mutex_t g_ContextLock = PTHREAD_MUTEX_INITIALIZER;
-    static Display* g_Creating;
-    static int g_ContextError;
-    static int (*g_PreviousError)(Display*, XErrorEvent*);
-    static int ContextError(Display* display, XErrorEvent* event)
-    {
-        if (display != g_Creating)
-        {
-            return g_PreviousError(display, event);
-        }
-
-        if (!g_ContextError)
-        {
-            g_ContextError = event->error_code;
-        }
-
-        return 0;
-    }
-
-    static void BeginXErrorTrap(Display* d)
-    {
-        pthread_mutex_lock(&g_ContextLock);
-        XSync(d, False);
-        g_Creating = d;
-        g_ContextError = 0;
-        g_PreviousError = XSetErrorHandler(ContextError);
-    }
-
-    static void EndXErrorTrap(Display* d)
-    {
-        XSync(d, False);
-        XSetErrorHandler(g_PreviousError);
-        g_Creating = 0;
-        pthread_mutex_unlock(&g_ContextLock);
-    }
-
     static GLXContext CreateContext(HWindow w, int major, int minor, GLXContext share)
     {
         LinuxGL* g = w->m_GL;
@@ -416,17 +378,17 @@ namespace dmPlatform
         return create ? create(w->m_Display, g->m_XConfig, share, True, attrs) : 0;
     }
 
-    static Window CreateX11AuxWindow(HWindow w)
+    static Window CreateX11AuxWindow(HWindow w, int& error)
     {
         // The unmapped child inherits the main window's visual and depth.
-        g_ContextError = 0;
+        error = 0;
         Window window = XCreateSimpleWindow(w->m_Display, w->m_Xid, 0, 0, 1, 1, 0, 0, 0);
         XSync(w->m_Display, False);
-        w->m_GL->m_XAuxWindow = g_ContextError ? None : window;
+        w->m_GL->m_XAuxWindow = error ? None : window;
         return w->m_GL->m_XAuxWindow;
     }
 
-    static GLXDrawable CreateGLXAuxDrawable(HWindow w)
+    static GLXDrawable CreateGLXAuxDrawable(HWindow w, int& error)
     {
         LinuxGL* g = w->m_GL;
         Display* d = w->m_Display;
@@ -436,35 +398,36 @@ namespace dmPlatform
             int attrs[] = { GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None };
             GLXPbuffer pbuffer = g->m_glXCreatePbuffer(d, g->m_XConfig, attrs);
             XSync(d, False);
-            if (pbuffer && !g_ContextError)
+            if (pbuffer && !error)
             {
                 return pbuffer;
             }
         }
 
-        return CreateX11AuxWindow(w);
+        return CreateX11AuxWindow(w, error);
     }
 
     static bool CreateGLX(HWindow w, int major, int minor)
     {
         LinuxGL* g = w->m_GL;
         Display* d = w->m_Display;
-        BeginXErrorTrap(d);
+        int error;
+        X11BeginErrorTrap(d, &error);
         g->m_XMain = CreateContext(w, major, minor, 0);
         bool ok = g->m_XMain && g->m_glXMakeContextCurrent(d, w->m_Xid, w->m_Xid, g->m_XMain);
         XSync(d, False);
-        const int main_error = g_ContextError;
+        const int main_error = error;
         ok = ok && !main_error;
         if (ok)
         {
-            g->m_XAuxDrawable = CreateGLXAuxDrawable(w);
+            g->m_XAuxDrawable = CreateGLXAuxDrawable(w, error);
             if (g->m_XAuxDrawable)
             {
                 g->m_XAux = CreateContext(w, major, minor, g->m_XMain);
             }
         }
 
-        EndXErrorTrap(d);
+        X11EndErrorTrap(d);
         if (!ok)
         {
             char reason[256];
@@ -563,9 +526,10 @@ namespace dmPlatform
         EGLNativeWindowType native = 0;
         if (w->m_X11)
         {
-            BeginXErrorTrap(w->m_Display);
-            native = (EGLNativeWindowType)CreateX11AuxWindow(w);
-            EndXErrorTrap(w->m_Display);
+            int error;
+            X11BeginErrorTrap(w->m_Display, &error);
+            native = (EGLNativeWindowType)CreateX11AuxWindow(w, error);
+            X11EndErrorTrap(w->m_Display);
         }
         else
         {
