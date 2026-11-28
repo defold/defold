@@ -18,12 +18,15 @@
 #include <dlib/time.h>
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <poll.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <limits.h>
 #include <errno.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -598,10 +601,44 @@ namespace dmPlatform
         WaylandInitDataDevice(w);
     }
 
+    static void ReleaseDataDevice(HWindow w)
+    {
+        LinuxWayland* wl = w->m_Wayland;
+        WaylandDataDevice* device = wl->m_DataDevice;
+        if (!device)
+        {
+            return;
+        }
+
+        WaylandCloseDataOffers(w);
+        wl->m_DataDevice = 0;
+        if (--device->m_Users)
+        {
+            return;
+        }
+
+        WaylandDataDevice** link = &wl->m_Connection->m_DataDevices;
+        while (*link != device)
+        {
+            link = &(*link)->m_Next;
+        }
+
+        *link = device->m_Next;
+        if (wl_data_device_get_version(device->m_Device) >= WL_DATA_DEVICE_RELEASE_SINCE_VERSION)
+        {
+            wl_data_device_release(device->m_Device);
+        }
+        else
+        {
+            wl_data_device_destroy(device->m_Device);
+        }
+
+        delete device;
+    }
+
     void WaylandReleaseSeat(HWindow w)
     {
         LinuxWayland* wl = w->m_Wayland;
-        WaylandReleaseDataOffers(wl);
         WaylandStopClipboardWriters(wl);
         if (!wl->m_Seat)
         {
@@ -614,20 +651,8 @@ namespace dmPlatform
             wl_data_source_destroy(wl->m_DataSource);
         }
 
-        if (wl->m_DataDevice)
-        {
-            if (wl_data_device_get_version(wl->m_DataDevice) >= WL_DATA_DEVICE_RELEASE_SINCE_VERSION)
-            {
-                wl_data_device_release(wl->m_DataDevice);
-            }
-            else
-            {
-                wl_data_device_destroy(wl->m_DataDevice);
-            }
-        }
-
+        ReleaseDataDevice(w);
         wl->m_DataSource = 0;
-        wl->m_DataDevice = 0;
         wl->m_InputSerial = 0;
         if (wl_seat_get_version(wl->m_Seat) >= WL_SEAT_RELEASE_SINCE_VERSION)
         {
@@ -643,31 +668,45 @@ namespace dmPlatform
 
     static const char* const FILE_DROP_MIME = "text/uri-list";
 
-    static void ReleaseDragOffer(LinuxWayland* wl)
+    static void ReleaseDragOffer(WaylandDataDevice* device)
     {
-        if (wl->m_DragOffer)
+        if (device->m_DragOffer)
         {
-            wl_data_offer_destroy(wl->m_DragOffer);
-            wl->m_DragOffer = 0;
+            wl_data_offer_destroy(device->m_DragOffer);
+            device->m_DragOffer = 0;
+            device->m_DragWindow = 0;
         }
     }
 
-    void WaylandReleaseDataOffers(LinuxWayland* wl)
+    static void ReleaseDataOffers(WaylandDataDevice* device)
     {
-        ReleaseDragOffer(wl);
-        for (uint32_t i = 0; i < wl->m_PendingOffers.Size(); ++i)
+        ReleaseDragOffer(device);
+        for (uint32_t i = 0; i < device->m_PendingOffers.Size(); ++i)
         {
-            wl_data_offer_destroy(wl->m_PendingOffers[i].m_Offer);
+            wl_data_offer_destroy(device->m_PendingOffers[i].m_Offer);
         }
 
-        wl->m_PendingOffers.SetSize(0);
+        device->m_PendingOffers.SetSize(0);
     }
 
-    static int FindPendingOffer(LinuxWayland* wl, wl_data_offer* offer)
+    void WaylandCloseDataOffers(HWindow w)
     {
-        for (uint32_t i = 0; i < wl->m_PendingOffers.Size(); ++i)
+        WaylandDataDevice* device = w->m_Wayland->m_DataDevice;
+        if (device && device->m_Users == 1)
         {
-            if (wl->m_PendingOffers[i].m_Offer == offer)
+            ReleaseDataOffers(device);
+        }
+        else if (device && device->m_DragWindow == w)
+        {
+            ReleaseDragOffer(device);
+        }
+    }
+
+    static int FindPendingOffer(WaylandDataDevice* device, wl_data_offer* offer)
+    {
+        for (uint32_t i = 0; i < device->m_PendingOffers.Size(); ++i)
+        {
+            if (device->m_PendingOffers[i].m_Offer == offer)
             {
                 return i;
             }
@@ -680,11 +719,11 @@ namespace dmPlatform
     {
         if (strcmp(mime, FILE_DROP_MIME) == 0)
         {
-            LinuxWayland* wl = (LinuxWayland*)data;
-            int index = FindPendingOffer(wl, offer);
+            WaylandDataDevice* device = (WaylandDataDevice*)data;
+            int index = FindPendingOffer(device, offer);
             if (index >= 0)
             {
-                wl->m_PendingOffers[index].m_UriList = true;
+                device->m_PendingOffers[index].m_UriList = true;
             }
         }
     }
@@ -693,41 +732,41 @@ namespace dmPlatform
     static void Offer(void* data, wl_data_device*, wl_data_offer* offer)
     {
         // The compositor announces the MIME types before it identifies the offer as a drag or selection.
-        LinuxWayland* wl = ((HWindow)data)->m_Wayland;
-        if (wl->m_PendingOffers.Full())
+        WaylandDataDevice* device = (WaylandDataDevice*)data;
+        if (device->m_PendingOffers.Full())
         {
-            wl->m_PendingOffers.OffsetCapacity(4);
+            device->m_PendingOffers.OffsetCapacity(4);
         }
 
         WaylandDataOffer pending = { offer, false };
-        wl->m_PendingOffers.Push(pending);
-        wl_data_offer_add_listener(offer, &g_DataOffer, wl);
+        device->m_PendingOffers.Push(pending);
+        wl_data_offer_add_listener(offer, &g_DataOffer, device);
     }
 
     static void DragEnter(void* data, wl_data_device*, uint32_t serial, wl_surface* surface, wl_fixed_t, wl_fixed_t, wl_data_offer* offer)
     {
-        HWindow w = (HWindow)data;
-        LinuxWayland* wl = w->m_Wayland;
-        ReleaseDragOffer(wl);
-        int index = FindPendingOffer(wl, offer);
+        WaylandDataDevice* device = (WaylandDataDevice*)data;
+        ReleaseDragOffer(device);
+        int index = FindPendingOffer(device, offer);
         if (index < 0)
         {
             return;
         }
 
-        // The compositor can send a sibling's drop to any data device on the shared connection.
-        HWindow target = wl->m_Queue ? LinuxActiveWindow() : w;
+        // An inherited connection receives drops for every game surface on its seat.
+        HWindow target = device->m_SingleWindow ? device->m_SingleWindow : LinuxActiveWindow();
         while (target && target->m_Surface != surface)
         {
             target = target->m_Next;
         }
 
-        const bool accept = surface && target && !target->m_DeletePending && wl->m_PendingOffers[index].m_UriList;
-        wl->m_PendingOffers.EraseSwap(index);
+        const bool accept = surface && target && !target->m_DeletePending && device->m_PendingOffers[index].m_UriList;
+        device->m_PendingOffers.EraseSwap(index);
         wl_data_offer_accept(offer, serial, accept ? FILE_DROP_MIME : 0);
         if (accept)
         {
-            wl->m_DragOffer = offer;
+            device->m_DragOffer = offer;
+            device->m_DragWindow = target;
         }
         else
         {
@@ -737,7 +776,7 @@ namespace dmPlatform
 
     static void DragLeave(void* data, wl_data_device*)
     {
-        ReleaseDragOffer(((HWindow)data)->m_Wayland);
+        ReleaseDragOffer((WaylandDataDevice*)data);
     }
 
     static void DragMotion(void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t)
@@ -746,28 +785,28 @@ namespace dmPlatform
 
     static void DragDrop(void* data, wl_data_device*)
     {
-        LinuxWayland* wl = ((HWindow)data)->m_Wayland;
-        if (wl->m_DragOffer)
+        WaylandDataDevice* device = (WaylandDataDevice*)data;
+        if (device->m_DragOffer)
         {
             // The window API has no path callback. Let the source complete the transfer without blocking the event thread.
             int fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
             if (fd >= 0)
             {
-                wl_data_offer_receive(wl->m_DragOffer, FILE_DROP_MIME, fd);
+                wl_data_offer_receive(device->m_DragOffer, FILE_DROP_MIME, fd);
                 close(fd);
             }
 
-            ReleaseDragOffer(wl);
+            ReleaseDragOffer(device);
         }
     }
 
     static void Selection(void* data, wl_data_device*, wl_data_offer* offer)
     {
-        LinuxWayland* wl = ((HWindow)data)->m_Wayland;
-        int index = FindPendingOffer(wl, offer);
+        WaylandDataDevice* device = (WaylandDataDevice*)data;
+        int index = FindPendingOffer(device, offer);
         if (index >= 0)
         {
-            wl->m_PendingOffers.EraseSwap(index);
+            device->m_PendingOffers.EraseSwap(index);
             wl_data_offer_destroy(offer);
         }
     }
@@ -776,11 +815,38 @@ namespace dmPlatform
     void WaylandInitDataDevice(HWindow w)
     {
         LinuxWayland* wl = w->m_Wayland;
-        if (wl->m_DataManager && wl->m_Seat && !wl->m_DataDevice)
+        if (!wl->m_DataManager || !wl->m_Seat || wl->m_DataDevice)
         {
-            wl->m_DataDevice = wl_data_device_manager_get_data_device(wl->m_DataManager, wl->m_Seat);
-            wl_data_device_add_listener(wl->m_DataDevice, &g_WaylandDataDeviceListener, w);
+            return;
         }
+
+        WaylandDataDevice* device = wl->m_Connection->m_DataDevices;
+        while (device && device->m_SeatName != wl->m_SeatName)
+        {
+            device = device->m_Next;
+        }
+
+        if (!device)
+        {
+            wl_data_device* native_device = wl_data_device_manager_get_data_device(wl->m_DataManager, wl->m_Seat);
+            if (!native_device)
+            {
+                return;
+            }
+
+            device = new WaylandDataDevice();
+            device->m_SeatName = wl->m_SeatName;
+            device->m_Device = native_device;
+            // Clipboard and drag offers belong to the connection's seat and can outlive an individual window queue.
+            g_WaylandClient.wl_proxy_set_queue_((wl_proxy*)device->m_Device, 0);
+            wl_data_device_add_listener(device->m_Device, &g_WaylandDataDeviceListener, device);
+            device->m_SingleWindow = wl->m_Queue ? 0 : w;
+            device->m_Next = wl->m_Connection->m_DataDevices;
+            wl->m_Connection->m_DataDevices = device;
+        }
+
+        ++device->m_Users;
+        wl->m_DataDevice = device;
     }
 
     static void Target(void*, wl_data_source*, const char*)
@@ -936,14 +1002,56 @@ namespace dmPlatform
     }
 
     const wl_data_source_listener g_WaylandDataSourceListener = { Target, Send, Cancelled };
-    void WaylandSetClipboard(HWindow w, const char* text, unsigned length)
+
+    static bool SameCompositor(wl_display* a, wl_display* b)
     {
-        LinuxWayland* wl = w->m_Wayland;
-        if (!wl->m_DataDevice || !wl->m_InputSerial)
+        if (a == b)
+        {
+            return true;
+        }
+
+        // Named displays have one connection per window. Their peer socket identifies the compositor.
+        sockaddr_un first = {}, second = {};
+        socklen_t first_size = sizeof(first), second_size = sizeof(second);
+        return getpeername(g_WaylandClient.wl_display_get_fd_(a), (sockaddr*)&first, &first_size) == 0 &&
+               getpeername(g_WaylandClient.wl_display_get_fd_(b), (sockaddr*)&second, &second_size) == 0 &&
+               first_size > offsetof(sockaddr_un, sun_path) && first_size == second_size &&
+               memcmp(&first, &second, sizeof(first)) == 0;
+    }
+
+    static HWindow ClipboardOwner(HWindow window)
+    {
+        HWindow owner = 0;
+        for (HWindow w = LinuxActiveWindow(); w; w = w->m_Next)
+        {
+            LinuxWayland* wl = w->m_Wayland;
+            if (!w->m_Open || w->m_DeletePending || !pthread_equal(w->m_EventThread, window->m_EventThread) ||
+                !wl || wl->m_Lost || !wl->m_DataDevice || !wl->m_InputSerial ||
+                wl->m_SeatName != window->m_Wayland->m_SeatName || !SameCompositor(w->m_WlDisplay, window->m_WlDisplay))
+            {
+                continue;
+            }
+
+            // Selection belongs to the seat's focused client. Input serials order events across window queues.
+            if (!owner || (w->m_Focused && !owner->m_Focused) ||
+                (w->m_Focused == owner->m_Focused && (int32_t)(wl->m_InputSerial - owner->m_Wayland->m_InputSerial) > 0))
+            {
+                owner = w;
+            }
+        }
+
+        return owner;
+    }
+
+    void WaylandSetClipboard(HWindow window, const char* text, unsigned length)
+    {
+        HWindow w = ClipboardOwner(window);
+        if (!w)
         {
             return;
         }
 
+        LinuxWayland* wl = w->m_Wayland;
         if (wl->m_DataSource)
         {
             wl_data_source_destroy(wl->m_DataSource);
@@ -959,7 +1067,8 @@ namespace dmPlatform
         wl_data_source_add_listener(wl->m_DataSource, &g_WaylandDataSourceListener, w);
         wl_data_source_offer(wl->m_DataSource, "text/plain;charset=utf-8");
         wl_data_source_offer(wl->m_DataSource, "text/plain");
-        wl_data_device_set_selection(wl->m_DataDevice, wl->m_DataSource, wl->m_InputSerial);
+        wl_data_device_set_selection(wl->m_DataDevice->m_Device, wl->m_DataSource, wl->m_InputSerial);
+        g_WaylandClient.wl_display_flush_(w->m_WlDisplay);
     }
 
 }

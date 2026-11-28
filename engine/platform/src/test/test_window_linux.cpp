@@ -1126,10 +1126,10 @@ struct TestFileOffer
     uint32_t                      m_Serial, m_Received, m_Destroyed;
     const char*                   m_AcceptedMime;
 
-    wl_data_offer* Announce(HWindow w, const char* mime)
+    wl_data_offer* Announce(WaylandDataDevice* device, const char* mime)
     {
         wl_data_offer* offer = (wl_data_offer*)this;
-        dmPlatform::g_WaylandDataDeviceListener.data_offer(w, 0, offer);
+        dmPlatform::g_WaylandDataDeviceListener.data_offer(device, 0, offer);
         if (m_Listener)
         {
             m_Listener->offer(m_Data, offer, mime);
@@ -1202,40 +1202,44 @@ TEST(LinuxWindow, WaylandFileDrop)
     WaylandClient saved = MockFileOfferRequests();
     dmWindow w = {};
     LinuxWayland wl = {};
+    WaylandDataDevice data = {};
+    data.m_SingleWindow = &w;
+    data.m_Users = 1;
+    wl.m_DataDevice = &data;
     w.m_Wayland = &wl;
     w.m_Surface = (wl_surface*)&w;
     const wl_data_device_listener& device = dmPlatform::g_WaylandDataDeviceListener;
     TestFileOffer file = {}, clipboard = {}, text = {}, decoration = {}, cancelled = {};
-    wl_data_offer* drag = file.Announce(&w, "text/uri-list");
-    device.selection(&w, 0, clipboard.Announce(&w, "text/plain"));
+    wl_data_offer* drag = file.Announce(&data, "text/uri-list");
+    device.selection(&data, 0, clipboard.Announce(&data, "text/plain"));
     EXPECT_EQ(1u, clipboard.m_Destroyed);
-    device.enter(&w, 0, 27, w.m_Surface, 0, 0, drag);
+    device.enter(&data, 0, 27, w.m_Surface, 0, 0, drag);
     EXPECT_EQ(27u, file.m_Serial);
     EXPECT_STREQ("text/uri-list", file.m_AcceptedMime);
     EXPECT_EQ(0u, file.m_Received);
-    device.drop(&w, 0);
-    device.leave(&w, 0);
+    device.drop(&data, 0);
+    device.leave(&data, 0);
     EXPECT_EQ(1u, file.m_Received);
     EXPECT_EQ(1u, file.m_Destroyed);
 
-    device.enter(&w, 0, 28, w.m_Surface, 0, 0, text.Announce(&w, "text/plain"));
+    device.enter(&data, 0, 28, w.m_Surface, 0, 0, text.Announce(&data, "text/plain"));
     EXPECT_EQ(28u, text.m_Serial);
     EXPECT_EQ((const char*)0, text.m_AcceptedMime);
     EXPECT_EQ(1u, text.m_Destroyed);
-    device.enter(&w, 0, 29, (wl_surface*)&wl, 0, 0, decoration.Announce(&w, "text/uri-list"));
+    device.enter(&data, 0, 29, (wl_surface*)&wl, 0, 0, decoration.Announce(&data, "text/uri-list"));
     EXPECT_EQ((const char*)0, decoration.m_AcceptedMime);
     EXPECT_EQ(1u, decoration.m_Destroyed);
-    device.enter(&w, 0, 30, w.m_Surface, 0, 0, cancelled.Announce(&w, "text/uri-list"));
-    device.leave(&w, 0);
-    device.drop(&w, 0);
+    device.enter(&data, 0, 30, w.m_Surface, 0, 0, cancelled.Announce(&data, "text/uri-list"));
+    device.leave(&data, 0);
+    device.drop(&data, 0);
     EXPECT_EQ(0u, cancelled.m_Received);
     EXPECT_EQ(1u, cancelled.m_Destroyed);
 
     TestFileOffer active = {}, pending = {};
-    device.enter(&w, 0, 31, w.m_Surface, 0, 0, active.Announce(&w, "text/uri-list"));
-    pending.Announce(&w, "text/uri-list");
-    dmPlatform::WaylandReleaseDataOffers(&wl);
-    device.drop(&w, 0);
+    device.enter(&data, 0, 31, w.m_Surface, 0, 0, active.Announce(&data, "text/uri-list"));
+    pending.Announce(&data, "text/uri-list");
+    dmPlatform::WaylandCloseDataOffers(&w);
+    device.drop(&data, 0);
     EXPECT_EQ(0u, active.m_Received);
     EXPECT_EQ(1u, active.m_Destroyed);
     EXPECT_EQ(1u, pending.m_Destroyed);
@@ -2737,7 +2741,7 @@ TEST(LinuxWindow, WaylandLegacyClipboard)
     wl_registry_add_listener(registry, &listener, w);
     ASSERT_GE(g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay), 0);
     ASSERT_TRUE(wl->m_DataDevice);
-    EXPECT_EQ(1u, wl_data_device_get_version(wl->m_DataDevice));
+    EXPECT_EQ(1u, wl_data_device_get_version(wl->m_DataDevice->m_Device));
     dmPlatform::WaylandReleaseSeat(w);
     ASSERT_GE(g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay), 0);
     wl_registry_destroy(registry);
@@ -3122,13 +3126,19 @@ TEST(LinuxWindow, WaylandInheritedWindows)
     EXPECT_TRUE(dispatched);
     wl_callback_destroy(sync);
 
-    WaylandClient saved = MockFileOfferRequests();
-    const wl_data_device_listener& device = dmPlatform::g_WaylandDataDeviceListener;
-    TestFileOffer file = {};
-    device.enter(second, 0, 31, first->m_Surface, 0, 0, file.Announce(second, "text/uri-list"));
-    device.drop(second, 0);
-    g_WaylandClient = saved;
-    EXPECT_EQ(1u, file.m_Received);
+    if (second->m_Wayland->m_Seat && second->m_Wayland->m_DataManager)
+    {
+        WaylandDataDevice* data = second->m_Wayland->m_DataDevice;
+        ASSERT_TRUE(data);
+        EXPECT_EQ(first->m_Wayland->m_DataDevice, data);
+        WaylandClient saved = MockFileOfferRequests();
+        const wl_data_device_listener& device = dmPlatform::g_WaylandDataDeviceListener;
+        TestFileOffer file = {};
+        device.enter(data, 0, 31, first->m_Surface, 0, 0, file.Announce(data, "text/uri-list"));
+        device.drop(data, 0);
+        g_WaylandClient = saved;
+        EXPECT_EQ(1u, file.m_Received);
+    }
 
     int fd = g_WaylandClient.wl_display_get_fd_(first->m_WlDisplay);
     WindowDelete(first);
@@ -3807,7 +3817,31 @@ static void CopyOnWaylandFocus(void* data, uint32_t focused)
     }
 }
 
-// The driver pastes the focus callback's selection before sending the first button or key event.
+// A copy through an unfocused Wayland window must still be served after closing that window.
+static bool CopyInputTestClipboard(HWindow w)
+{
+    const char text[] = "Defold clipboard";
+    if (!w->m_Wayland)
+    {
+        dmPlatform::SetLinuxClipboard(w, text, sizeof(text) - 1);
+        return true;
+    }
+
+    HWindow sibling = dmPlatform::NewWindow();
+    WindowCreateParams params = Params();
+    params.m_Hidden = true;
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    bool ready = sibling && dmPlatform::OpenWindow(sibling, params) == WINDOW_RESULT_OK && w->m_Focused && !sibling->m_Focused;
+    if (ready)
+    {
+        dmPlatform::SetLinuxClipboard(sibling, text, sizeof(text) - 1);
+    }
+
+    dmPlatform::DeleteWindow(sibling);
+    return ready;
+}
+
+// The driver pastes once on initial focus and again after a copy through an unfocused Wayland window.
 static int InputTest()
 {
     HWindow w = dmPlatform::NewWindow();
@@ -3919,8 +3953,11 @@ static int InputTest()
         }
         else if (step == COPY && dmPlatform::GetKey(w, 'B'))
         {
-            const char text[] = "Defold clipboard";
-            dmPlatform::SetLinuxClipboard(w, text, sizeof(text) - 1);
+            if (!CopyInputTestClipboard(w))
+            {
+                break;
+            }
+
             dmPlatform::SetLinuxLinkCursor(w, true);
             // The paste client opens a separate connection as soon as it sees COPIED.
             bool owned = w->m_WlDisplay ? g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay) >= 0 :

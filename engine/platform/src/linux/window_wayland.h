@@ -44,11 +44,22 @@ struct WaylandDataOffer
     bool           m_UriList;
 };
 
+struct WaylandDataDevice
+{
+    WaylandDataDevice*        m_Next;
+    wl_data_device*           m_Device;
+    HWindow                   m_SingleWindow, m_DragWindow;
+    wl_data_offer*            m_DragOffer;
+    dmArray<WaylandDataOffer> m_PendingOffers;
+    uint32_t                  m_SeatName, m_Users;
+};
+
 struct WaylandConnection
 {
-    wl_display*      m_Display;
-    struct libdecor* m_Decor;
-    uint32_t         m_Windows, m_EGLUsers;
+    wl_display*        m_Display;
+    struct libdecor*   m_Decor;
+    WaylandDataDevice* m_DataDevices;
+    uint32_t           m_Windows, m_EGLUsers;
 };
 
 struct LinuxWayland
@@ -125,10 +136,8 @@ struct LinuxWayland
     zwp_locked_pointer_v1*     m_Lock;
     double                     m_UnlockedX, m_UnlockedY;
     bool                       m_PointerLocked;
-    wl_data_device*            m_DataDevice;
+    WaylandDataDevice*         m_DataDevice;
     wl_data_source*            m_DataSource;
-    dmArray<WaylandDataOffer>  m_PendingOffers;
-    wl_data_offer*             m_DragOffer;
     dmArray<char>              m_Clipboard;
     dmArray<char>              m_Title;
 
@@ -149,7 +158,7 @@ namespace dmPlatform
     void        WaylandBindSeat(HWindow window, uint32_t name, uint32_t version);
     void        WaylandReleaseSeat(HWindow window);
     void        WaylandInitDataDevice(HWindow window);
-    void        WaylandReleaseDataOffers(LinuxWayland* wl);
+    void        WaylandCloseDataOffers(HWindow window);
     void        WaylandSetClipboard(HWindow window, const char* text, unsigned length);
     void        WaylandStopClipboardWriters(LinuxWayland* wl);
     void        WaylandSetCursor(HWindow window);
