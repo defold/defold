@@ -3124,6 +3124,28 @@ function testMouseWheelSteps() {
     assert.strictEqual(wheel(-50), -2);
 }
 
+// Fractional wheel steps survive both a canvas reopen and a new handle in the same browser module.
+function testMouseWheelAcrossReopen() {
+    const context = loadPointerEnvironment(true);
+    const api = context.LibraryDefoldPlatform;
+    const open = () => api.dmNativeOpenWindowJS(8, 0, false, false, false, 2, false);
+    const scroll = wheelDelta => context.window.dispatchEvent({ ...mouseEvent(context), type: "wheel", wheelDelta });
+    assert.strictEqual(open(), 1);
+    assert.strictEqual(api.dmNativeGetMouseWheel(), 0);
+    scroll(-150);
+    assert.strictEqual(api.dmNativeGetMouseWheel(), -1.25);
+    api.dmNativeCloseWindow();
+    assert.strictEqual(open(), 1);
+    assert.strictEqual(api.dmNativeGetMouseWheel(), -1.25);
+    scroll(-90);
+    assert.strictEqual(api.dmNativeGetMouseWheel(), -2);
+    api.dmNativeCloseWindow();
+    api.dmNativeTerminate();
+    api.dmNativeInitJS();
+    assert.strictEqual(open(), 1);
+    assert.strictEqual(api.dmNativeGetMouseWheel(), -2);
+}
+
 // Verify named and legacy DOM keys, layout-dependent letters and Unicode reach the engine through its callbacks.
 function testKeyboardTranslation() {
     const context = loadEnvironment();
@@ -3265,7 +3287,7 @@ function testWebGLFallbackAndRetry() {
 }
 
 async function runTests() {
-    for (const test of [testKeyboardTranslation, testPrintableKeysOnNamedPositions, testKeyboardComposition, testMouseWheelDirection, testMouseWheelSteps, testPlatformReinitialization, testFullscreenBeforeInit,
+    for (const test of [testKeyboardTranslation, testPrintableKeysOnNamedPositions, testKeyboardComposition, testMouseWheelDirection, testMouseWheelSteps, testMouseWheelAcrossReopen, testPlatformReinitialization, testFullscreenBeforeInit,
                        testWebGLFallbackAndRetry, testWindowCloseAndReopen, testWebGLDepthStencil, testGraphicsFallbackCanvasListeners,
                        testModifierKeyEvents, testModifierPhysicalKeyCodes, testRemappedModifierKeys,
                        testKeyboardMappingFallbacks, testPunctuationPhysicalKeyCodes, testGamepadCapabilitiesAndInput, testGamepadCallbackTeardown,

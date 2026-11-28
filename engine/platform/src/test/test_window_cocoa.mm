@@ -837,6 +837,9 @@ TEST_F(CocoaWindowTest, TextModifiersAndPointer)
         dmPlatform::CloseWindow(window);
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         view = (NSView<NSTextInputClient>*)dmPlatform::GetOSXNSView(window);
+        ASSERT_EQ(2, dmPlatform::GetMouseWheel(window));
+        [view scrollWheel:pointer];
+        ASSERT_EQ(2, dmPlatform::GetMouseWheel(window)); // Four precise events total 2.4 steps.
         [view setMarkedText:@"y" selectedRange:NSMakeRange(0, 1) replacementRange:empty];
         ASSERT_STREQ("y", events.m_Marked);
         [view insertText:@"z" replacementRange:empty];

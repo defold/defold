@@ -18,6 +18,7 @@ var LibraryDefoldPlatform = {
 
     callbacks: {},
     listeners: [],
+    wheelPos: 0,
     initialized: false,
     watchingDisplay: false,
     fullscreenTarget: null,
@@ -545,7 +546,7 @@ var LibraryDefoldPlatform = {
     resetInput: function() {
       var platform = DefoldPlatform;
       platform.keys.fill(0);
-      platform.buttons = platform.wheelPos = 0;
+      platform.buttons = 0;
       platform.mouseTouchId = null;
       platform.mouseLeftButtonFromTouch = platform.mousePositionFromTouch = false;
     }

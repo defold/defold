@@ -799,6 +799,28 @@ TEST(LinuxWindow, X11ConstrainedResize)
     XCloseDisplay(manager);
 }
 
+// The cumulative wheel position, including partial steps, belongs to the handle across native window recreation.
+TEST(LinuxWindow, WheelPositionSurvivesReopen)
+{
+    HWindow w = dmPlatform::NewWindow();
+    if (!w)
+    {
+        SKIP();
+    }
+
+    WindowCreateParams p = Params();
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    p.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+    EXPECT_EQ(0, dmPlatform::GetMouseWheel(w));
+    w->m_Wheel = -1.25;
+    dmPlatform::CloseWindow(w);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+    EXPECT_EQ(-1, dmPlatform::GetMouseWheel(w));
+    EXPECT_EQ(-1.25, w->m_Wheel);
+    dmPlatform::DeleteWindow(w);
+}
+
 // Both Linux backends must report held input to the focus-loss callback and release it before returning.
 TEST(LinuxWindow, FocusLossReportsPressedInput)
 {
