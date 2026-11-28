@@ -115,6 +115,16 @@ namespace dmPlatform
 
         // Older Xlib versions may omit the legacy keysym-to-Unicode table.
         functions.KeySymToUcs4 = (decltype(functions.KeySymToUcs4))dlsym(library, "KeySymToUcs4");
+        void* xcursor = dlopen("libXcursor.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (xcursor)
+        {
+            functions.XcursorLibraryLoadCursor = (decltype(functions.XcursorLibraryLoadCursor))dlsym(xcursor, "XcursorLibraryLoadCursor");
+            if (!functions.XcursorLibraryLoadCursor)
+            {
+                dlclose(xcursor);
+            }
+        }
+
         functions.XInitThreads();
         g_Xlib = functions;
         return true;
@@ -1942,7 +1952,12 @@ namespace dmPlatform
         x->m_AtomPair = AtomFor(w, "ATOM_PAIR");
         x->m_Targets = AtomFor(w, "TARGETS");
         x->m_Utf8 = AtomFor(w, "UTF8_STRING");
-        x->m_Hand = g_Xlib.XCreateFontCursor(d, XC_hand2);
+        x->m_Hand = g_Xlib.XcursorLibraryLoadCursor ? g_Xlib.XcursorLibraryLoadCursor(d, "pointer") : None;
+        if (!x->m_Hand)
+        {
+            x->m_Hand = g_Xlib.XCreateFontCursor(d, XC_hand2);
+        }
+
         const char empty = 0;
         Pixmap pixmap = g_Xlib.XCreateBitmapFromData(d, Root(w), &empty, 1, 1);
         XColor color = {};

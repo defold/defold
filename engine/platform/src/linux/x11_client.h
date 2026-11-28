@@ -118,6 +118,7 @@ namespace dmPlatform
         DM_XLIB_FUNCTIONS(DM_XLIB_FIELD)
 #undef DM_XLIB_FIELD
         unsigned (*KeySymToUcs4)(KeySym);
+        Cursor (*XcursorLibraryLoadCursor)(Display*, const char*);
     };
 
     extern XlibFunctions g_Xlib;

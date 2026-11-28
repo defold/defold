@@ -316,9 +316,14 @@ namespace dmPlatform
         return pixels <= INT_MAX / 4 / pixels ? g_WaylandClient.wl_cursor_theme_load_(getenv("XCURSOR_THEME"), (int)pixels, shm) : 0;
     }
 
-    static wl_cursor_image* CursorImage(wl_cursor_theme* theme, const char* name)
+    static wl_cursor_image* CursorImage(wl_cursor_theme* theme, const char* name, const char* fallback)
     {
         wl_cursor* cursor = theme ? g_WaylandClient.wl_cursor_theme_get_cursor_(theme, name) : 0;
+        if (theme && !cursor && fallback)
+        {
+            cursor = g_WaylandClient.wl_cursor_theme_get_cursor_(theme, fallback);
+        }
+
         return cursor && cursor->image_count ? cursor->images[0] : 0;
     }
 
@@ -360,7 +365,9 @@ namespace dmPlatform
             return;
         }
 
-        const char* name = frame_cursor ? frame_cursor : (w->m_LinkCursor ? "hand2" : "left_ptr");
+        const bool link = !frame_cursor && w->m_LinkCursor;
+        const char* name = frame_cursor ? frame_cursor : (link ? "pointer" : "left_ptr");
+        const char* fallback = link ? "hand2" : 0;
         uint32_t scale = (uint32_t)ceilf(dmMath::Max(w->m_Scale, 1.0f));
         wl_cursor_image* img = 0;
         if (scale > 1 && wl_surface_get_version(w->m_Surface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION)
@@ -376,7 +383,7 @@ namespace dmPlatform
                 wl->m_CursorThemeScale = scale;
             }
 
-            img = CursorImage(wl->m_ScaledCursorTheme, name);
+            img = CursorImage(wl->m_ScaledCursorTheme, name, fallback);
         }
 
         // A theme may return the nearest available size. Wayland requires both
@@ -389,7 +396,7 @@ namespace dmPlatform
                 wl->m_CursorTheme = LoadCursorTheme(wl->m_Shm, scale);
             }
 
-            img = CursorImage(wl->m_CursorTheme, name);
+            img = CursorImage(wl->m_CursorTheme, name, fallback);
             if (!img)
             {
                 return;
