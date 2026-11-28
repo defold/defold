@@ -39,6 +39,7 @@ struct dmWindow
     DMWindowDelegate*              m_Delegate;
     NSOpenGLContext*               m_Context;
     NSOpenGLContext*               m_AuxContext;
+    NSWindow*                      m_AuxWindow;
     WindowEGL*                     m_EGL;
     WindowPlacement*               m_Placement;
     WindowCreateParams             m_Params;
