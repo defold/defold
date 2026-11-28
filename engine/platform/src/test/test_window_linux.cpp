@@ -32,6 +32,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xresource.h>
 #include <X11/Xutil.h>
+#include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <atomic>
 #include <errno.h>
@@ -2023,6 +2024,44 @@ static int RecordDefinedCursor(Display* display, Window window, Cursor cursor)
     return XDefineCursor(display, window, cursor);
 }
 
+static Cursor g_ThemedHand;
+static Cursor LoadThemedHand(Display* display, const char* name)
+{
+    EXPECT_STREQ("pointer", name);
+    g_ThemedHand = XCreateFontCursor(display, XC_crosshair);
+    return g_ThemedHand;
+}
+
+// An X11 link must select the theme's pointer cursor even when the theme has no hand2 alias.
+TEST(LinuxWindow, X11ThemedLinkCursor)
+{
+    HWindow first = NewX11TestWindow();
+    if (!first)
+    {
+        SKIP();
+    }
+
+    Cursor (*load)(Display*, const char*) = dmPlatform::g_Xlib.XcursorLibraryLoadCursor;
+    dmPlatform::g_Xlib.XcursorLibraryLoadCursor = LoadThemedHand;
+    g_ThemedHand = None;
+    HWindow w = NewX11TestWindow();
+    dmPlatform::g_Xlib.XcursorLibraryLoadCursor = load;
+    ASSERT_TRUE(w);
+    WindowCreateParams p = Params();
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+
+    int (*define)(Display*, Window, Cursor) = dmPlatform::g_Xlib.XDefineCursor;
+    dmPlatform::g_Xlib.XDefineCursor = RecordDefinedCursor;
+    g_LastDefinedCursor = None;
+    dmPlatform::SetLinuxLinkCursor(w, true);
+    dmPlatform::g_Xlib.XDefineCursor = define;
+    EXPECT_NE((Cursor)None, g_ThemedHand);
+    EXPECT_EQ(g_ThemedHand, g_LastDefinedCursor);
+    dmPlatform::DeleteWindow(w);
+    dmPlatform::DeleteWindow(first);
+}
+
 // Clearing the link cursor must return control of the normal cursor to the parent window.
 TEST(LinuxWindow, X11NormalCursorInheritsFromParent)
 {
@@ -2918,6 +2957,44 @@ static wl_cursor_theme* ReadCursorTheme(const char* name, int size, wl_shm*)
     g_PreviousCursorSize = g_CursorSize;
     g_CursorSize = size;
     return 0;
+}
+
+static const char* g_HandName;
+static unsigned g_HandLookups;
+static wl_cursor* LookupHand(wl_cursor_theme*, const char* name)
+{
+    static wl_cursor cursor = {};
+    EXPECT_STREQ(g_HandLookups == 0 ? "pointer" : "hand2", name);
+    ++g_HandLookups;
+    return strcmp(name, g_HandName) == 0 ? &cursor : 0;
+}
+
+// A Wayland link must prefer pointer and still accept themes that only provide hand2.
+TEST(LinuxWindow, WaylandLinkCursorNames)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    w.m_Wayland = &wl;
+    w.m_LinkCursor = true;
+    w.m_Scale = 1;
+    w.m_Surface = wl.m_PointerSurface = (wl_surface*)&w;
+    wl.m_Pointer = (wl_pointer*)&wl;
+    wl.m_Shm = (wl_shm*)&wl;
+    wl.m_CursorTheme = (wl_cursor_theme*)&wl;
+    wl.m_EnterSerial = 1;
+    WaylandClient saved = g_WaylandClient;
+    g_WaylandClient.wl_cursor_theme_load_ = ReadCursorTheme;
+    g_WaylandClient.wl_cursor_theme_get_cursor_ = LookupHand;
+    const char* names[] = { "pointer", "hand2" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(names); ++i)
+    {
+        g_HandName = names[i];
+        g_HandLookups = 0;
+        dmPlatform::WaylandSetCursor(&w);
+        EXPECT_EQ(i + 1, g_HandLookups);
+    }
+
+    g_WaylandClient = saved;
 }
 
 // A cursor must follow the player's theme and the current output scale, with a usable fallback.
