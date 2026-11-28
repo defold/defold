@@ -17,7 +17,7 @@
 
 struct TestConfig
 {
-    EGLint m_Samples, m_SurfaceTypes, m_DepthBits, m_StencilBits;
+    EGLint m_Samples, m_SurfaceTypes, m_DepthBits, m_StencilBits, m_AlphaBits;
 };
 
 struct TestDisplay
@@ -99,7 +99,7 @@ static int EGL_CALL GetConfigAttrib(EGLDisplay, EGLConfig config, EGLint attribu
     const EGLint attributes[][2] = {
         { EGL_SAMPLES, format->m_Samples }, { EGL_SURFACE_TYPE, format->m_SurfaceTypes },
         { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT }, { EGL_DEPTH_SIZE, format->m_DepthBits }, { EGL_STENCIL_SIZE, format->m_StencilBits },
-        { EGL_RED_SIZE, 8 }, { EGL_GREEN_SIZE, 8 }, { EGL_BLUE_SIZE, 8 }, { EGL_ALPHA_SIZE, 8 }
+        { EGL_RED_SIZE, 8 }, { EGL_GREEN_SIZE, 8 }, { EGL_BLUE_SIZE, 8 }, { EGL_ALPHA_SIZE, format->m_AlphaBits }
     };
     for (size_t i = 0; i < sizeof(attributes) / sizeof(attributes[0]); ++i)
     {
@@ -153,9 +153,9 @@ static int EGL_CALL ChooseConfigs(EGLDisplay handle, const EGLint* attributes, E
 // A window-only format can be the sole or closest match. Pbuffer support breaks ties between equivalent window formats.
 TEST(WindowEGL, OptionalPbuffer)
 {
-    TestDisplay display = { { { 4, EGL_WINDOW_BIT, 24, 8 },
-        { 0, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, 24, 8 },
-        { 4, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, 24, 8 } }, 0 };
+    TestDisplay display = { { { 4, EGL_WINDOW_BIT, 24, 8, 8 },
+        { 0, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, 24, 8, 8 },
+        { 4, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, 24, 8, 8 } }, 0 };
     g_EGL.m_ChooseConfig = ChooseConfigs;
     g_EGL.m_GetConfigAttrib = GetConfigAttrib;
     g_Display = &display;
@@ -180,7 +180,7 @@ TEST(WindowEGL, OptionalPbuffer)
 // Worker uploads can use a pbuffer or a surfaceless context. Window creation must leave the render context current.
 TEST(WindowEGL, SharedWorkerContext)
 {
-    TestDisplay display = { { { 0, EGL_WINDOW_BIT, 24, 8 } }, 1 };
+    TestDisplay display = { { { 0, EGL_WINDOW_BIT, 24, 8, 8 } }, 1 };
     g_Display = &display;
     g_Users = 1;
     g_EGL.m_BindAPI = BindAPI;
@@ -238,7 +238,7 @@ TEST(WindowEGL, SharedWorkerContext)
 // A missing stencil buffer can cost MSAA. A shallower depth buffer with stencil can preserve it.
 TEST(WindowEGL, FramebufferPrecisionFallback)
 {
-    TestDisplay display = { { { 4, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, 16, 0 }, { 0, EGL_WINDOW_BIT, 24, 8 } }, 1 };
+    TestDisplay display = { { { 4, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, 16, 0, 8 }, { 0, EGL_WINDOW_BIT, 24, 8, 8 } }, 1 };
     g_EGL.m_ChooseConfig = ChooseConfigs;
     g_EGL.m_GetConfigAttrib = GetConfigAttrib;
     g_Display = &display;
@@ -273,7 +273,7 @@ TEST(WindowEGL, FramebufferPrecisionFallback)
 TEST(WindowEGL, ColorOnlyFramebuffer)
 {
     const EGLint surfaces = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
-    TestDisplay display = { { { 0, surfaces, 24, 8 }, { 0, surfaces, 0, 8 }, { 0, surfaces, 0, 0 } }, 3 };
+    TestDisplay display = { { { 0, surfaces, 24, 8, 8 }, { 0, surfaces, 0, 8, 8 }, { 0, surfaces, 0, 0, 8 } }, 3 };
     g_EGL.m_ChooseConfig = ChooseConfigs;
     g_EGL.m_GetConfigAttrib = GetConfigAttrib;
     g_Display = &display;
@@ -284,6 +284,24 @@ TEST(WindowEGL, ColorOnlyFramebuffer)
     params.m_DisableDepthStencil = 1;
     EXPECT_EQ((EGLConfig) & display.m_Configs[2], dmPlatform::ChooseWindowConfig(params, &samples, &pbuffer));
 
+    g_Display = 0;
+    g_EGL = {};
+}
+
+// Prefer RGBA for an unset desktop alpha hint even when the driver lists an RGB config first.
+TEST(WindowEGL, DefaultFramebufferAlpha)
+{
+    const EGLint surfaces = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
+    TestDisplay display = { { { 0, surfaces, 24, 8, 0 }, { 0, surfaces, 24, 8, 8 } }, 2 };
+    g_EGL.m_ChooseConfig = ChooseConfigs;
+    g_EGL.m_GetConfigAttrib = GetConfigAttrib;
+    g_Display = &display;
+    WindowCreateParams params = {};
+    uint32_t samples;
+    bool pbuffer;
+    EXPECT_EQ((EGLConfig) & display.m_Configs[1], dmPlatform::ChooseWindowConfig(params, &samples, &pbuffer));
+    display.m_Count = 1;
+    EXPECT_EQ((EGLConfig) & display.m_Configs[0], dmPlatform::ChooseWindowConfig(params, &samples, &pbuffer));
     g_Display = 0;
     g_EGL = {};
 }

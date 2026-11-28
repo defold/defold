@@ -180,7 +180,7 @@ namespace dmPlatform
         };
         const EGLint channels[][2] = {
             { EGL_RED_SIZE, 8 }, { EGL_GREEN_SIZE, 8 }, { EGL_BLUE_SIZE, 8 },
-            { EGL_ALPHA_SIZE, params.m_ContextAlphabits }
+            { EGL_ALPHA_SIZE, OpenGLAlphaBits(params.m_ContextAlphabits) }
         };
         EGLint count = 0;
         if (!g_EGL.m_ChooseConfig(g_Display, format, 0, 0, &count) || !count)

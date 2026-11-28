@@ -3082,6 +3082,31 @@ TEST(LinuxWindow, VulkanRequestedSampleCount)
     dmPlatform::DeleteWindow(w);
 }
 
+// The desktop default must preserve as much framebuffer alpha as an explicit eight-bit request.
+TEST(LinuxWindow, DefaultFramebufferAlpha)
+{
+    HWindow w = dmPlatform::NewWindow();
+    ASSERT_TRUE(w);
+    WindowCreateParams p;
+    WindowCreateParamsInitialize(&p);
+    p.m_Hidden = true;
+    const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(apis); ++i)
+    {
+        p.m_GraphicsApi = apis[i];
+        p.m_ContextAlphabits = 0;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+        uint32_t default_alpha = dmPlatform::GetWindowStateParam(w, WINDOW_STATE_ALPHA_BITS);
+        dmPlatform::CloseWindow(w);
+        p.m_ContextAlphabits = 8;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+        EXPECT_EQ(dmPlatform::GetWindowStateParam(w, WINDOW_STATE_ALPHA_BITS), default_alpha);
+        dmPlatform::CloseWindow(w);
+    }
+
+    dmPlatform::DeleteWindow(w);
+}
+
 // A channel precision the driver cannot supply must still yield a usable GLX or EGL window.
 TEST(LinuxWindow, FramebufferPrecisionFallback)
 {
