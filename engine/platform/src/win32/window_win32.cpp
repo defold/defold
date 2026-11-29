@@ -409,6 +409,15 @@ namespace dmPlatform
 
         // Consume the process startup show command while the game window is still hidden.
         ::ShowWindow(hwnd, SW_HIDE);
+        // Explorer also transfers the drop handle and its data when dropping files onto an elevated window.
+        ChangeWindowMessageFilterExFn change_filter = (ChangeWindowMessageFilterExFn)::GetProcAddress(GetModuleHandleW(L"user32.dll"), "ChangeWindowMessageFilterEx");
+        if (change_filter)
+        {
+            change_filter(hwnd, WM_DROPFILES, MSGFLT_ALLOW, 0);
+            change_filter(hwnd, WM_COPYDATA, MSGFLT_ALLOW, 0);
+            change_filter(hwnd, WM_COPYGLOBALDATA, MSGFLT_ALLOW, 0);
+        }
+
         DragAcceptFiles(hwnd, TRUE);
 
         // WM_GETICON queries the HWND directly, even when the class supplies a fallback icon.

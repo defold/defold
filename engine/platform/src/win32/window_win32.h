@@ -23,6 +23,21 @@
 #define WM_DPICHANGED 0x02E0
 #endif
 
+// The Windows SDK hides the per-window filter declarations at the engine's minimum WINVER.
+#ifndef MSGFLT_ALLOW
+#define MSGFLT_ALLOW 1
+#define MSGFLTINFO_ALREADYALLOWED_FORWND 1
+typedef struct tagCHANGEFILTERSTRUCT
+{
+    DWORD cbSize;
+    DWORD ExtStatus;
+} CHANGEFILTERSTRUCT;
+#endif
+
+#ifndef WM_COPYGLOBALDATA
+#define WM_COPYGLOBALDATA 0x0049
+#endif
+
 struct Win32InputCallbacks
 {
     FWindowAddKeyboardCharCallback m_Char;
@@ -59,6 +74,8 @@ struct dmWindow
 
 namespace dmPlatform
 {
+    typedef BOOL (WINAPI* ChangeWindowMessageFilterExFn)(HWND, UINT, DWORD, CHANGEFILTERSTRUCT*);
+
     struct Win32JoystickDispatch
     {
         Win32JoystickDispatch();
