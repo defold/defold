@@ -462,17 +462,24 @@
             (is (= "AudioDecoderCustomVorbis" (re-matches (re-pattern osx-filter) "AudioDecoderCustomVorbis")))
             (is (= "AudioDecoderTremCustom" (re-matches (re-pattern android-filter) "AudioDecoderTremCustom")))
             (is (true? (:dirty save-data)))
-            (is (= {:common {:context {:excludeSymbols []}}
-                    :web {:context {:excludeSymbols ["AudioDecoderVorbis"] :libs ["decoder_ogg_nosimd" "decoder_ogg"]}}
-                    :wasm_pthread-web {:context {:excludeLibs ["decoder_ogg_nosimd"]}}
-                    :win32 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
-                    :x86_64-win32 {:context {:engineLibs_replace ["decoder_ogg_nosimd" "decoder_ogg"]}}
-                    :nx64 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
-                    :arm64-nx64 {:context {:excludeSymbols_replace ["AudioDecoderVorbis" "Custom"]}}
-                    :linux {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
-                    :osx {:context {:excludeSymbols [osx-filter] :symbols_replace ["AudioDecoderVorbis"]}}
-                    :android {:context {:excludeSymbols [android-filter "AudioDecoderVorbis"]}}}
-                   (:platforms manifest)))
+            (let [expected
+                  {:common {:context {:excludeSymbols []}}
+                   :web {:context {:excludeSymbols ["AudioDecoderVorbis"] :libs ["decoder_ogg_nosimd" "decoder_ogg"]}}
+                   :wasm_pthread-web {:context {:excludeLibs ["decoder_ogg_nosimd"]}}
+                   :win32 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :x86_64-win32 {:context {:engineLibs_replace ["decoder_ogg_nosimd" "decoder_ogg"]}}
+                   :nx64 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :arm64-nx64 {:context {:excludeSymbols_replace ["AudioDecoderVorbis" "Custom"]}}
+                   :linux {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :osx {:context {:excludeSymbols [osx-filter] :symbols_replace ["AudioDecoderVorbis"]}}
+                   :android {:context {:excludeSymbols [android-filter "AudioDecoderVorbis"]}}}
+
+                  platforms (:platforms manifest)]
+              (is (= expected (select-keys platforms (coll/key-set expected))))
+              (doseq [[platform entry] platforms
+                      :when (not (contains? expected platform))]
+                (is (= {:context {:excludeSymbols ["AudioDecoderVorbis"]}} entry) (name platform)))
+              (is (nil? (:ios platforms))))
             content))]
     (test-util/with-temp-project-content
       {"/current.appmanifest" (data/string->lines content)}

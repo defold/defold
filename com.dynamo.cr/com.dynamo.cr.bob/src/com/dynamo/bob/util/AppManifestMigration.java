@@ -40,7 +40,8 @@ public final class AppManifestMigration {
             new HashMap<>(Map.of("dmglfw", "platform", "dmglfw_vulkan", "platform_vulkan")));
 
     private static final Set<String> TREMOLO_LIBRARIES = Set.of("tremolo", "libtremolo", "libtremolo.a", "tremolo.lib", "libtremolo.lib");
-    private static final Set<String> STB_ONLY_FAMILIES = Set.of("web", "win32", "linux", "nx64");
+    // stb_vorbis was registered in the common SDK context. These families also registered Tremolo.
+    private static final Set<String> TREMOLO_FAMILIES = Set.of("osx", "ios", "android");
     private static final String STB = "AudioDecoderStbVorbis";
     private static final String TREMOLO = "AudioDecoderTremolo";
     private static final String VORBIS = "AudioDecoderVorbis";
@@ -302,7 +303,7 @@ public final class AppManifestMigration {
         Set<String> excluded = new HashSet<>();
         Set<String> included = new HashSet<>();
         boolean explicitNewFilter = false;
-        boolean hasTremolo = !STB_ONLY_FAMILIES.contains(vorbisFamily(platform));
+        boolean hasTremolo = TREMOLO_FAMILIES.contains(vorbisFamily(platform));
         for (String scope : vorbisScopes(platform)) {
             if (contexts.containsKey(scope)) {
                 VorbisFilter exclude = exclusions.get(scope);
@@ -373,7 +374,7 @@ public final class AppManifestMigration {
             List<?> original = items(context, "excludeSymbols");
             boolean exclude = entry.getValue();
             boolean addVorbis = exclude && !split.contains(platform) && (platform.equals("common") || split.contains(parent)
-                    || !disabled.get(parent) || excludesVorbis(original, STB_ONLY_FAMILIES.contains(family)));
+                    || !disabled.get(parent) || excludesVorbis(original, !TREMOLO_FAMILIES.contains(family)));
             Map<String, List<?>> filters = new LinkedHashMap<>();
             List<?> migrated = replaceVorbisSymbols(narrowVorbisPatterns(original, patterns, true), addVorbis);
             if (!migrated.equals(original) && (!context.containsKey("excludeSymbols") || context.get("excludeSymbols") instanceof List<?>)) {

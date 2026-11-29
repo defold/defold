@@ -20,6 +20,7 @@ import com.dynamo.bob.Platform;
 import com.dynamo.bob.Project;
 import com.dynamo.bob.fs.DefaultFileSystem;
 import com.dynamo.bob.fs.IResource;
+import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -32,8 +33,10 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -689,16 +692,21 @@ public class ExtenderUtilTest {
                 project.getResource("inherited.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
         byte[] migrated = resource.getContent();
         Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
-        assertEquals(Map.of(
+        var expected = new HashMap<>(Map.of(
                 "common", Map.of("context", Map.of("excludeSymbols", List.of("KeepCommon"))),
                 "web", Map.of("context", Map.of("libs", List.of("custom"), "excludeSymbols", List.of("AudioDecoderVorbis"))),
-                "win32", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
-                "nx64", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
-                "linux", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
                 "arm64-ios", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis", "KeepIos"))),
                 "osx", Map.of("context", Map.of("symbols", List.of("AudioDecoderVorbis"))),
                 "android", Map.of("context", Map.of("symbols", List.of("AudioDecoderVorbis"))),
-                "arm64-android", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis")))), manifest.get("platforms"));
+                "arm64-android", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis")))));
+        var tremoloTargets = Set.of(OS.OS_ID_OSX, OS.OS_ID_IOS, OS.OS_ID_ANDROID);
+        for (Platform platform : Platform.values()) {
+            if (!tremoloTargets.contains(platform.getOsID())) {
+                String family = platform.getExtenderPair().split("-", 2)[1];
+                expected.putIfAbsent(family, Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))));
+            }
+        }
+        assertEquals(expected, manifest.get("platforms"));
         createFile(fileSystem, "inherited.appmanifest", migrated);
         assertArrayEquals(migrated, resource.getContent());
     }

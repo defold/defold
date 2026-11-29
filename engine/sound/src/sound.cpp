@@ -210,7 +210,8 @@ namespace dmSound
         uint8_t     m_Playing : 1;
         uint8_t     m_ScaleDirty : 1;
         uint8_t     m_ScaleInit : 1;
-        uint8_t     : 3;
+        uint8_t     m_WaitingForInfo : 1;
+        uint8_t : 2;
         int8_t      m_Loopcounter; // if set to 3, there will be 3 loops effectively playing the sound 4 times.
     };
 
@@ -254,6 +255,7 @@ namespace dmSound
         uint32_t                m_FrameCount; // Updated for each available buffer
         uint32_t                m_PlayCounter;
         uint32_t                m_PlayingInstanceCount;
+        uint32_t                m_NextStartInstance;
 
         void*                   m_DecoderTempOutput;
         float*                  m_DecoderOutput[SOUND_MAX_DECODE_CHANNELS];
@@ -965,6 +967,7 @@ namespace dmSound
         }
 
         uint16_t index;
+        bool waiting_for_info = false;
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(ss->m_Mutex);
 
@@ -976,8 +979,21 @@ namespace dmSound
             }
 
             dmSoundCodec::Result r = dmSoundCodec::NewDecoder(ss->m_CodecContext, codec_format, sound_data, &decoder);
-            if (r != dmSoundCodec::RESULT_OK) {
-                if (r == dmSoundCodec::RESULT_UNSUPPORTED) {
+            if (r == dmSoundCodec::RESULT_OK && sound_data->m_DataCallbacks.m_GetData)
+            {
+                dmSoundCodec::Info info;
+                r = dmSoundCodec::GetInfo(ss->m_CodecContext, decoder, &info);
+                waiting_for_info = r == dmSoundCodec::RESULT_NO_DATA;
+                if (r != dmSoundCodec::RESULT_OK && !waiting_for_info)
+                {
+                    dmSoundCodec::DeleteDecoder(ss->m_CodecContext, decoder);
+                }
+            }
+
+            if (r != dmSoundCodec::RESULT_OK && !waiting_for_info)
+            {
+                if (r == dmSoundCodec::RESULT_UNSUPPORTED)
+                {
                     const char* name = dmHashReverseSafe64(sound_data->m_NameHash);
                     const char* format_str = dmSoundCodec::FormatToString(codec_format);
                     dmLogError("Sound '%s' uses %s, but no decoder was found. Ensure the codec is included in your App Manifest.", name, format_str);
@@ -1018,6 +1034,7 @@ namespace dmSound
         si->m_EndOfStream = 0;
         si->m_Playing = 0;
         si->m_Decoder = decoder;
+        si->m_WaitingForInfo = waiting_for_info;
         si->m_Group = MASTER_GROUP_HASH;
         ResetInstanceMixState(si);
 
@@ -1383,19 +1400,9 @@ namespace dmSound
         return instance->m_StartFramesToSkip || instance->m_StartTime > 0;
     }
 
-    static uint32_t CountPendingStartOffsets(const SoundSystem* sound)
+    static bool HasPendingStart(const SoundInstance* instance)
     {
-        uint32_t count = 0;
-        for (uint32_t i = 0; i < sound->m_Instances.Size(); ++i)
-        {
-            const SoundInstance& instance = sound->m_Instances[i];
-            if (instance.m_Playing && HasPendingStartOffset(&instance))
-            {
-                ++count;
-            }
-        }
-
-        return count;
+        return instance->m_WaitingForInfo || HasPendingStartOffset(instance);
     }
 
     static dmSoundCodec::Result SkipToStartFrameNoLock(HSoundInstance sound_instance, const dmSoundCodec::Info& info, uint64_t frame_limit, uint64_t deadline)
@@ -1459,6 +1466,7 @@ namespace dmSound
         sound_instance->m_StartTime = seconds;
         dmSoundCodec::Info info;
         dmSoundCodec::Result result = dmSoundCodec::GetInfo(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, &info);
+        sound_instance->m_WaitingForInfo = result == dmSoundCodec::RESULT_NO_DATA;
         if (result == dmSoundCodec::RESULT_OK)
         {
             result = SkipToStartFrameNoLock(sound_instance, info, UINT64_MAX, 0);
@@ -1655,37 +1663,76 @@ namespace dmSound
         return false;
     }
 
-    static inline void MixInstance(const MixContext* mix_context, SoundInstance* instance, uint32_t& pending_starts)
+    static void PreparePendingStarts(SoundSystem* sound, uint32_t frame_count)
     {
-        DM_PROFILE(__FUNCTION__);
-        SoundSystem* sound = g_SoundSystem;
-
-        dmSoundCodec::Info info;
-        dmSoundCodec::Result r = dmSoundCodec::GetInfo(sound->m_CodecContext, instance->m_Decoder, &info);
-        if (r == dmSoundCodec::RESULT_OK && HasPendingStartOffset(instance))
+        uint32_t instances = sound->m_Instances.Size();
+        uint32_t pending = 0;
+        for (uint32_t i = 0; i < instances; ++i)
         {
-            if (mix_context->m_CurrentBuffer != 0)
+            if (sound->m_Instances[i].m_Playing && HasPendingStart(&sound->m_Instances[i]))
             {
-                return;
-            }
-
-            if (pending_starts == 0)
-            {
-                pending_starts = CountPendingStartOffsets(sound);
-            }
-
-            // Share a quarter of one buffer period across pending voices. Also bound work on coarse clocks.
-            uint64_t time_per_voice = (250000ULL * mix_context->m_FrameCount) / sound->m_MixRate / pending_starts;
-            uint64_t frames_per_voice = dmMath::Max((uint64_t)1, (uint64_t)512 * mix_context->m_FrameCount / pending_starts);
-            r = SkipToStartFrameNoLock(instance, info, frames_per_voice, dmTime::GetMonotonicTime() + time_per_voice);
-            if (r == dmSoundCodec::RESULT_OK && instance->m_StartFramesToSkip)
-            {
-                return;
+                ++pending;
             }
         }
 
+        // Spend at most a quarter of this buffer period on headers and seeks together.
+        // Bound work on coarse clocks too. Resume at the next voice when a limit is reached.
+        uint64_t time_budget = 250000ULL * frame_count / sound->m_MixRate;
+        uint64_t time_per_voice = time_budget / pending;
+        uint64_t frames_per_voice = dmMath::Max((uint64_t)1, (uint64_t)512 * frame_count / pending);
+        uint32_t headers_left = dmMath::Max(1U, frame_count / 32);
+        uint64_t now = dmTime::GetMonotonicTime();
+        uint64_t deadline = now + time_budget;
+        for (uint32_t i = 0; i < instances; ++i)
+        {
+            SoundInstance* instance = &sound->m_Instances[sound->m_NextStartInstance];
+            if (++sound->m_NextStartInstance == instances)
+            {
+                sound->m_NextStartInstance = 0;
+            }
+
+            if (!instance->m_Playing || !HasPendingStart(instance))
+            {
+                continue;
+            }
+
+            dmSoundCodec::Info info;
+            dmSoundCodec::Result result = dmSoundCodec::GetInfo(sound->m_CodecContext, instance->m_Decoder, &info);
+            if (instance->m_WaitingForInfo && result == dmSoundCodec::RESULT_OK)
+            {
+                --headers_left;
+                now = dmTime::GetMonotonicTime();
+            }
+
+            instance->m_WaitingForInfo = result == dmSoundCodec::RESULT_NO_DATA;
+            if (result == dmSoundCodec::RESULT_OK && HasPendingStartOffset(instance) && now < deadline)
+            {
+                result = SkipToStartFrameNoLock(instance, info, frames_per_voice, dmMath::Min(deadline, now + time_per_voice));
+            }
+
+            if (result != dmSoundCodec::RESULT_OK && result != dmSoundCodec::RESULT_NO_DATA)
+            {
+                dmLogWarning("Unable to start sound '%s': %s", GetSoundName(sound, instance), dmSoundCodec::ResultToString(result));
+                SetInstancePlaying(sound, instance, false);
+            }
+
+            now = dmTime::GetMonotonicTime();
+            if (now >= deadline || headers_left == 0)
+            {
+                break;
+            }
+        }
+    }
+
+    static inline void MixInstance(const MixContext* mix_context, SoundInstance* instance)
+    {
+        DM_PROFILE(__FUNCTION__);
+        SoundSystem* sound = g_SoundSystem;
+        dmSoundCodec::Info info;
+        dmSoundCodec::Result r = dmSoundCodec::GetInfo(sound->m_CodecContext, instance->m_Decoder, &info);
         if (r == dmSoundCodec::RESULT_NO_DATA)
         {
+            instance->m_WaitingForInfo = true;
             return;
         }
 
@@ -1981,13 +2028,30 @@ namespace dmSound
         }
 
         uint32_t instances = sound->m_Instances.Size();
-        uint32_t pending_starts = 0;
+        bool prepare_starts = mix_context->m_CurrentBuffer == 0;
         for (uint32_t i = 0; i < instances; ++i) {
             SoundInstance* instance = &sound->m_Instances[i];
-            if (instance->m_Playing)
+            if (!instance->m_Playing)
             {
-                MixInstance(mix_context, instance, pending_starts);
+                continue;
             }
+
+            if (HasPendingStart(instance))
+            {
+                if (!prepare_starts)
+                {
+                    continue;
+                }
+
+                PreparePendingStarts(sound, frame_count);
+                prepare_starts = false;
+                if (!instance->m_Playing || HasPendingStart(instance))
+                {
+                    continue;
+                }
+            }
+
+            MixInstance(mix_context, instance);
         }
     }
 

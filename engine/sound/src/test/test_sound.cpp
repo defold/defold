@@ -1586,18 +1586,19 @@ TEST(SoundDecoder, VorbisStartupWaitsForHeaders)
     ASSERT_TRUE(dmSound::IsPlaying(instance));
     ASSERT_EQ(0, dmSound::GetInternalPos(instance));
     input.m_Available = input.m_Size;
-    for (uint32_t i = 0; i < 32 && dmSound::GetInternalPos(instance) == 0; ++i)
+    int64_t skipped = 0;
+    for (uint32_t i = 0; i < 64 && skipped == 0; ++i)
     {
         ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        skipped = dmSound::GetInternalPos(instance);
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+        skipped += dmSound::GetInternalPos(other);
+#endif
     }
 
-#if defined(DM_TEST_SOUND_USE_OPENAL)
-    ASSERT_GT(dmSound::GetInternalPos(instance), 0);
-#else
-    int64_t first_skip = dmSound::GetInternalPos(instance);
-    ASSERT_GT(first_skip, 0);
-    ASSERT_GT(dmSound::GetInternalPos(other), 0);
-    ASSERT_LE(first_skip + dmSound::GetInternalPos(other), 512 * params.m_FrameCount);
+    ASSERT_GT(skipped, 0);
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+    ASSERT_LE(skipped, 512 * params.m_FrameCount);
     for (uint32_t i = 0; i < g_LoopbackDevice->m_AllOutput.Size(); ++i)
     {
         ASSERT_EQ(0, g_LoopbackDevice->m_AllOutput[i]);
@@ -1620,6 +1621,61 @@ TEST(SoundDecoder, VorbisStartupWaitsForHeaders)
 }
 
 #if !defined(DM_TEST_SOUND_USE_OPENAL)
+// Cold voices share the startup budget while a voice with cached headers can play immediately.
+TEST(SoundDecoder, VorbisSpreadsDeferredHeadersAcrossBuffers)
+{
+    dmSound::InitializeParams params;
+    params.m_OutputDevice = "loopback";
+    params.m_FrameCount = 32;
+    params.m_UseThread = false;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    StreamingVorbisTestData input = { LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, 0 };
+    dmSound::HSoundData data;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundDataStreaming(ReadStreamingVorbis, &input, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
+    const uint32_t voice_count = 4;
+    dmSound::HSoundInstance voices[voice_count];
+    for (uint32_t i = 0; i < voice_count; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &voices[i]));
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(voices[i]));
+    }
+
+    input.m_Available = input.m_Size;
+    dmSound::HSoundInstance ready;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &ready));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(ready));
+
+    uint32_t started = 0;
+    for (uint32_t update = 0; update < 128 && started < voice_count; ++update)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        uint32_t previous = started;
+        started = 0;
+        for (uint32_t i = 0; i < voice_count; ++i)
+        {
+            started += dmSound::GetInternalPos(voices[i]) > 0;
+        }
+
+        ASSERT_LE(started - previous, 1U);
+        if (started)
+        {
+            ASSERT_GT(dmSound::GetInternalPos(ready), 0);
+        }
+    }
+
+    ASSERT_EQ(voice_count, started);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(ready));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(ready));
+    for (uint32_t i = 0; i < voice_count; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(voices[i]));
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(voices[i]));
+    }
+
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
 // A partial Ogg page must survive starvation. Compare both channels through EOS,
 // then rewind and skip an uneven number of frames before resuming playback.
 TEST(SoundDecoder, VorbisStreamingMatchesReference)
