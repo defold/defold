@@ -77,6 +77,7 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   physics_2d
   physics_2d_defold
   physics_3d
+  physics_3d_box3d
   physics_null
   platform
   platform_null
@@ -100,6 +101,7 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   script
   script_box2d
   script_box2d_defold
+  script_box3d
   script_bullet3d
   shaderc
   sound
@@ -157,7 +159,7 @@ function(defold_target_link_libraries target platform)
     if(_lib MATCHES "^(basis_encoder|basis_transcoder)$")
       defold_import_basisu("${_lib}" "${platform}")
     endif()
-    if(WITH_MSAN AND _lib MATCHES "^(harfbuzz|sheenbidi|unibreak|skribidi|opus|ogg|tremolo|openh264|box2d|box2d_nosimd|box2d_defold|astcenc|spirv-cross-.*)$")
+    if(WITH_MSAN AND _lib MATCHES "^(harfbuzz|sheenbidi|unibreak|skribidi|opus|ogg|tremolo|openh264|box2d|box2d_nosimd|box2d_defold|box3d|astcenc|spirv-cross-.*)$")
       defold_import_external("${_lib}" "${DEFOLD_SDK_ROOT}/ext/lib/${platform}/lib${_lib}.a")
     endif()
     set(_vendor_libs)
@@ -404,18 +406,11 @@ function(defold_get_physics_libraries out_var)
 
   if(_physics_disabled)
     set(_physics_libs physics_null)
+  elseif(_with_box2dv3)
+    defold_get_box2d_library(_box2d_lib)
+    set(_physics_libs physics BulletDynamics BulletCollision LinearMath ${_box2d_lib})
   else()
-    if(DEFOLD_WITH_BOX3D)
-      defold_get_box3d_library(_3d_libs)
-    else()
-      set(_3d_libs BulletDynamics BulletCollision LinearMath)
-    endif()
-    if(_with_box2dv3)
-      defold_get_box2d_library(_2d_lib)
-    else()
-      set(_2d_lib box2d_defold)
-    endif()
-    set(_physics_libs physics ${_3d_libs} ${_2d_lib})
+    set(_physics_libs physics BulletDynamics BulletCollision LinearMath box2d_defold)
   endif()
 
   set(${out_var} ${_physics_libs} PARENT_SCOPE)
@@ -453,10 +448,6 @@ function(defold_get_gamesys_libraries out_var)
     set(_gamesys_libs gamesys gamesys_gui gamesys_particle gamesys_model gamesys_rig script_box2d script_bullet3d)
   else()
     set(_gamesys_libs gamesys gamesys_gui gamesys_particle gamesys_model gamesys_rig script_box2d_defold script_bullet3d)
-  endif()
-  if(DEFOLD_WITH_BOX3D)
-    list(REMOVE_ITEM _gamesys_libs script_bullet3d)
-    list(APPEND _gamesys_libs script_box3d)
   endif()
   set(${out_var} ${_gamesys_libs} PARENT_SCOPE)
 endfunction()

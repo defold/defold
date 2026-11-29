@@ -317,6 +317,8 @@ namespace dmPhysics
         SetWorldTransformCallback m_SetWorldTransformCallback;
         /// max number of collision objects
         uint32_t m_MaxCollisionObjectsCount;
+        /// Full world matrix and authored world rotation before scaling, for backends that bake shear into shapes.
+        const dmVMath::Matrix4& (*m_GetWorldMatrixCallback)(void* user_data, dmVMath::Quat & world_rotation);
     };
 
     /**
@@ -402,9 +404,8 @@ namespace dmPhysics
      *
      * @param world Physics world
      * @param context Function parameter struct
-     * @return true when the backend advanced the simulation
      */
-    bool StepWorld3D(HWorld3D world, const StepWorldContext& context);
+    void StepWorld3D(HWorld3D world, const StepWorldContext& context);
 
     /**
      * Simulate 2D physics

@@ -50,9 +50,8 @@ namespace dmPhysics
     {
     }
 
-    bool StepWorld3D(HWorld3D world, const StepWorldContext& context)
+    void StepWorld3D(HWorld3D world, const StepWorldContext& context)
     {
-        return false;
     }
 
     void SetDrawDebug3D(HWorld3D world, bool draw_debug)

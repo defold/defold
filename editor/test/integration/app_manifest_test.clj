@@ -628,27 +628,106 @@
                        (app-manifest/update-setting-value setting update-fn)
                        (app-manifest/get-setting-value setting))))))))))
 
-;; Verifies the combined 2D/3D physics selection round-trips and excludes the
-;; Bullet3D script library and symbol on every platform exactly when 3D is disabled.
-;; This prevents editor writes from linking an unavailable API or stripping the
-;; API from projects that still use 3D physics.
+;; Switching 3D backends preserves the 2D choice and its Lua API.
 (deftest physics-setting-test
-  (testing "Bullet script API follows the 3D physics selection"
-    (doseq [[selection exclude-bullet-script]
-            [[{:2d :none :3d false} true]
-             [{:2d :legacy :3d false} true]
-             [{:2d :v3 :3d false} true]
-             [{:2d :none :3d true} false]
-             [{:2d :v3 :3d true} false]
-             [{:2d :legacy :3d true} false]]]
-      (let [manifest (app-manifest/set-setting-value {} app-manifest/physics-setting selection)]
-        (is (= selection (app-manifest/get-setting-value manifest app-manifest/physics-setting)))
+  (let [setting app-manifest/physics-setting
+
+        box3d-manifest
+        (app-manifest/set-setting-value {} setting {:2d :v3 :3d :box3d})]
+    (doseq [physics-2d [:none :legacy :v3]
+            physics-3d [:none :bullet :box3d]]
+      (let [selection {:2d physics-2d :3d physics-3d}
+
+            manifest
+            (app-manifest/set-setting-value box3d-manifest setting selection)]
+        (is (= selection (app-manifest/get-setting-value manifest setting)))
         (doseq [platform app-manifest/all-platforms]
-          (let [context (get-in manifest [:platforms platform :context])]
-            (is (= exclude-bullet-script
-                   (contains? (set (:excludeLibs context)) "script_bullet3d")))
-            (is (= exclude-bullet-script
-                   (contains? (set (:excludeSymbols context)) "ScriptBullet3DExt")))))))))
+          (let [context (get-in manifest [:platforms platform :context])
+                windows (contains? app-manifest/windows platform)
+
+                box3d-library
+                (cond
+                  windows "libbox3d"
+                  (app-manifest/web platform) "box3d_nosimd"
+                  :else "box3d")
+
+                physics-2d-libraries
+                (case physics-2d
+                  :none ["physics_null"]
+                  :legacy ["physics_2d_defold"]
+                  :v3 ["physics_2d"
+                       (cond
+                         windows "libbox2d"
+                         (app-manifest/web platform) "box2d_nosimd"
+                         :else "box2d")
+                       "script_box2d"])]
+            (is (= (not= :bullet physics-3d) (contains? (set (:excludeLibs context)) "script_bullet3d")))
+            (is (= (not= :bullet physics-3d) (contains? (set (:excludeSymbols context)) "ScriptBullet3DExt")))
+            (is (= (= :box3d physics-3d) (contains? (set (:symbols context)) "ScriptBox3DExt")))
+            (if (= :box3d physics-3d)
+              (is (= (into ["physics_3d_box3d" "script_box3d" box3d-library] physics-2d-libraries)
+                     (:libs context)))
+              (is (coll/not-any? #{"physics_3d_box3d" "script_box3d" "box3d" "libbox3d" "box3d_nosimd"}
+                                 (:libs context))))))))
+    (testing "Changing one physics backend preserves the other backend's web runtime"
+      (doseq [platform app-manifest/web]
+        (let [context-path [:platforms platform :context]
+              libs-path (conj context-path :libs)
+              selection {:2d :v3 :3d :box3d}
+
+              manifest
+              (-> box3d-manifest
+                  (update-in libs-path #(replace {"box3d_nosimd" "box3d" "box2d_nosimd" "box2d"} %))
+                  (assoc-in (conj context-path :linkFlags) ["-msimd128"]))
+
+              without-2d
+              (app-manifest/update-setting-value manifest setting assoc :2d :none)
+
+              with-bullet
+              (app-manifest/update-setting-value manifest setting assoc :3d :bullet)]
+          (is (= selection (app-manifest/get-setting-value manifest setting)))
+          (is (= {:2d :none :3d :box3d} (app-manifest/get-setting-value without-2d setting)))
+          (is (= ["physics_3d_box3d" "script_box3d" "box3d" "physics_null"] (get-in without-2d libs-path)))
+          (is (= ["-msimd128"] (get-in without-2d (conj context-path :linkFlags))))
+          (is (= {:2d :v3 :3d :bullet} (app-manifest/get-setting-value with-bullet setting)))
+          (is (= #{"physics_3d" "physics_2d" "box2d" "script_box2d"} (set (get-in with-bullet libs-path)))))))))
+
+;; Disabling Bullet preserves user-supplied web libraries in stock manifests.
+(deftest stock-physics-web-libraries-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")
+
+          manifest
+          {:platforms {:wasm-web {:context {:libs ["custom" "box2d_nosimd"]}}}}]
+      (g/set-property! node :manifest manifest)
+      (g/set-property! node :physics-3d :none)
+      (let [saved
+            (yaml/load (slurp (data/lines-reader (g/node-value node :modified-lines))) keyword)
+
+            context (get-in saved [:platforms :wasm-web :context])]
+        (is (= ["custom" "box2d_nosimd" "physics_2d_defold"] (:libs context)))
+        (is (not (contains? context :symbols)))))))
+
+;; The two physics controls must save the same web runtimes in either order.
+(deftest box3d-web-selection-order-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")]
+      (doseq [choices [[[:physics-2d :v3] [:physics-3d :box3d]]
+                       [[:physics-3d :box3d] [:physics-2d :v3]]]
+
+              [initial box2d box3d]
+              [[{} "box2d_nosimd" "box3d_nosimd"]
+               [{:platforms {:web {:context {:linkFlags ["-msimd128"]}}}} "box2d" "box3d"]]]
+        (g/set-property! node :manifest initial)
+        (doseq [[property selection] choices]
+          (g/set-property! node property selection))
+        (let [saved
+              (yaml/load (slurp (data/lines-reader (g/node-value node :modified-lines))) keyword)]
+          (doseq [platform app-manifest/web]
+            (is (= ["physics_3d_box3d" "script_box3d" box3d "physics_2d" box2d "script_box2d"]
+                   (get-in saved [:platforms platform :context :libs])))))))))
 
 ;; Switching Linux backends updates the libraries and symbols on both targets.
 (deftest linux-graphics-setting-test
@@ -1109,7 +1188,7 @@
     (testing "/app_manifest/default.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/default.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1129,7 +1208,7 @@
     (testing "/app_manifest/exclude_physics_2d.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/exclude_physics_2d.appmanifest")]
         (is (= :none (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1144,7 +1223,7 @@
     (testing "/app_manifest/exclude_physics_3d.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/exclude_physics_3d.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= false (g/node-value manifest :physics-3d)))
+        (is (= :none (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1159,7 +1238,7 @@
     (testing "/app_manifest/exclude_physics.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/exclude_physics.appmanifest")]
         (is (= :none (g/node-value manifest :physics-2d)))
-        (is (= false (g/node-value manifest :physics-3d)))
+        (is (= :none (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1174,7 +1253,7 @@
     (testing "/app_manifest/physics_2d_box2dv3.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/physics_2d_box2dv3.appmanifest")]
         (is (= :v3 (g/node-value manifest :physics-2d)))
-        (is (= false (g/node-value manifest :physics-3d)))
+        (is (= :none (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1189,7 +1268,7 @@
     (testing "/app_manifest/physics_box2dv3_3d.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/physics_box2dv3_3d.appmanifest")]
         (is (= :v3 (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1204,7 +1283,7 @@
     (testing "/app_manifest/exclude_many.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/exclude_many.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= true (g/node-value manifest :exclude-record)))
         (is (= :none (g/node-value manifest :profiler)))
         (is (= true (g/node-value manifest :exclude-sound)))
@@ -1219,7 +1298,7 @@
     (testing "/app_manifest/vulkan.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/vulkan.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1235,7 +1314,7 @@
     (testing "/app_manifest/vulkan_and_opengl.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/vulkan_and_opengl.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1251,7 +1330,7 @@
     (testing "/app_manifest/opengl_osx.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/opengl_osx.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1266,7 +1345,7 @@
     (testing "/app_manifest/vulkan_and_opengl_osx.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/vulkan_and_opengl_osx.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1287,7 +1366,7 @@
     (testing "/app_manifest/webgpu.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/webgpu.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1302,7 +1381,7 @@
     (testing "/app_manifest/webgpu_and_webgl.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/webgpu_and_webgl.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1317,7 +1396,7 @@
     (testing "/app_manifest/android_support.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/android_support.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))

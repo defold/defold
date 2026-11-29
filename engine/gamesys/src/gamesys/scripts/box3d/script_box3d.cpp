@@ -12,7 +12,6 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include <dlib/array.h>
 #include <extension/extension.hpp>
 #include <gameobject/script.h>
 #include <script/script.h>
@@ -249,59 +248,6 @@ namespace dmGameSystem
         return 0;
     }
 
-    /*# Get the game object on the other side of each touching contact.
-     * @name b3d.body.get_contact_ids
-     * @param body [type:userdata]
-     * @return ids [type:table] game object identifiers
-     */
-    static int GetContactIds(lua_State* L)
-    {
-        b3BodyId id = Body(L);
-        int capacity = b3Body_GetContactCapacity(id);
-        dmArray<b3ContactData> data;
-        data.SetCapacity(capacity);
-        int count = b3Body_GetContactData(id, data.Begin(), capacity);
-        data.SetSize(count);
-        lua_createtable(L, count, 0);
-        for (int i = 0; i < count; ++i)
-        {
-            b3BodyId other = b3Shape_GetBody(data[i].shapeIdA);
-            if (B3_ID_EQUALS(other, id))
-            {
-                other = b3Shape_GetBody(data[i].shapeIdB);
-            }
-
-            CollisionComponent* component = (CollisionComponent*)dmPhysics::GetCollisionObjectUserData3D(b3Body_GetUserData(other));
-            dmScript::PushHash(L, CompCollisionObjectGetIdentifier(component));
-            lua_rawseti(L, -2, i + 1);
-        }
-
-        return 1;
-    }
-
-    /*# Pause or resume simulation for this collection.
-     * @name b3d.world.set_paused
-     * @param world [type:userdata]
-     * @param paused [type:boolean]
-     */
-    static int SetPaused(lua_State* L)
-    {
-        luaL_checktype(L, 2, LUA_TBOOLEAN);
-        dmPhysics::SetBox3DPaused(World(L), lua_toboolean(L, 2));
-        return 0;
-    }
-
-    /*# Prepare sleeping hull contacts over successive physics ticks.
-     * The bodies keep their poses and gameplay contact events occur on the normal simulation step.
-     * @name b3d.world.prepare_sleeping_contacts
-     * @param world [type:userdata]
-     */
-    static int PrepareSleepingContacts(lua_State* L)
-    {
-        dmPhysics::PrepareBox3DSleepingContacts(World(L));
-        return 0;
-    }
-
     /*# Enable Defold collision, contact and trigger delivery in this collection.
      * Enabled by default. Disable when a native post-step observer consumes the Box3D buffers.
      * Raycasts and the native event buffers remain available.
@@ -316,36 +262,11 @@ namespace dmGameSystem
         return 0;
     }
 
-    /*# Apply a radial impulse in this collection.
-     * @name b3d.world.explode
-     * @param world [type:userdata]
-     * @param position [type:vector3]
-     * @param radius [type:number]
-     * @param falloff [type:number]
-     * @param impulse_per_area [type:number]
-     */
-    static int Explode(lua_State* L)
-    {
-        b3WorldId world = World(L);
-        float scale = dmPhysics::GetBox3DScale(world);
-        b3ExplosionDef def = b3DefaultExplosionDef();
-        def.position = Vec(L, 2, scale);
-        def.radius = luaL_checknumber(L, 3) * scale;
-        def.falloff = luaL_checknumber(L, 4) * scale;
-        def.impulsePerArea = luaL_checknumber(L, 5) / scale;
-        luaL_argcheck(L, b3IsValidFloat(def.radius) && def.radius >= 0, 3, "expected a nonnegative radius");
-        luaL_argcheck(L, b3IsValidFloat(def.falloff) && def.falloff >= 0, 4, "expected a nonnegative falloff");
-        luaL_argcheck(L, b3IsValidFloat(def.impulsePerArea), 5, "expected a finite impulse per area");
-        b3World_Explode(world, &def);
-        return 0;
-    }
-
     static const luaL_Reg MODULE[] = { { "get_body", GetBody }, { "get_world", GetWorld }, { 0, 0 } };
     static const luaL_Reg BODIES[] = { { "get_transform", GetTransform }, { "set_transform", SetTransform }, { "set_awake", SetAwake },
         { "get_linear_velocity", GetLinear }, { "set_linear_velocity", SetLinear }, { "get_angular_velocity", GetAngular },
-        { "set_angular_velocity", SetAngular }, { "get_contact_ids", GetContactIds }, { 0, 0 } };
-    static const luaL_Reg WORLDS[] = { { "set_paused", SetPaused }, { "prepare_sleeping_contacts", PrepareSleepingContacts },
-        { "set_component_events", SetComponentEvents }, { "explode", Explode }, { 0, 0 } };
+        { "set_angular_velocity", SetAngular }, { 0, 0 } };
+    static const luaL_Reg WORLDS[] = { { "set_component_events", SetComponentEvents }, { 0, 0 } };
 
     static dmExtension::Result Initialize(dmExtension::Params* params)
     {

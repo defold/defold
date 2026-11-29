@@ -417,8 +417,20 @@ set(ENGINE_COMPONENT_SYMBOLS
   ComponentTypeParticleFX ComponentTypeTileMap)
 if(DEFOLD_WITH_BOX3D)
   set(ENGINE_3D_SCRIPT_SYMBOL ScriptBox3DExt)
+  list(REMOVE_ITEM ENGINE_GAMESYS_LIBS script_bullet3d)
+  list(APPEND ENGINE_GAMESYS_LIBS script_box3d)
+
+  # Use the same backend archives and link order as an app manifest.
+  defold_get_box3d_library(_box3d_lib)
+  if(ENGINE_WITH_BOX2DV3)
+    defold_get_box2d_library(_box2d_lib)
+    set(ENGINE_PHYSICS_LIBS physics_3d_box3d physics_2d ${_box3d_lib} ${_box2d_lib})
+  else()
+    set(ENGINE_PHYSICS_LIBS physics_3d_box3d physics_2d_defold ${_box3d_lib} box2d_defold)
+  endif()
 else()
   set(ENGINE_3D_SCRIPT_SYMBOL ScriptBullet3DExt)
+  defold_get_physics_libraries(ENGINE_PHYSICS_LIBS)
 endif()
 set(ENGINE_EXPORTED_SYMBOLS
   DefaultSoundDevice AudioDecoderWav CrashExt LiveUpdateExt
@@ -490,8 +502,7 @@ function(engine_configure_executable target variant engine_lib engine_service_li
     ${ENGINE_FONT_GEN_LIB}
     ${ENGINE_EXECUTABLE_SUFFIX_DEPENDENCIES}
     ${ENGINE_EXTRA_LIBS})
-  defold_get_physics_libraries(_engine_physics_libs)
-  defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${_engine_physics_libs})
+  defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_PHYSICS_LIBS})
   if(NOT DEFOLD_WITH_BOX3D)
     defold_target_link_bullet3d(${target} "${TARGET_PLATFORM}")
   endif()
