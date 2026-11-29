@@ -3,6 +3,7 @@
  *  Profiler implementation that uses Performance API in browser.
  */
 var LibraryDmProfile = {
+    $DefoldProfiler__deps: ['free'],
     $DefoldProfiler: {
         threads: new Map(),
         enablePerformanceTimelineTimeline: false,
@@ -22,6 +23,12 @@ var LibraryDmProfile = {
             // Slots above the last issued id can still hold records from the previous frame.
             if(idx <= thread.idxMark)
                 return thread.marks[idx - thread.firstMarkId];
+        },
+        freeMarkNames: function(thread, first) {
+            for(let i = first; i < thread.marks.length; ++i) {
+                if(thread.marks[i].namePtr)
+                    _free(thread.marks[i].namePtr);
+            }
         }
     },
     dmProfileJSInit: function(enablePerformanceTimeline) {
@@ -49,8 +56,24 @@ var LibraryDmProfile = {
         thread.currentMark = thread.rootMark;
         thread.rootMark.firstChild = thread.rootMark.lastChild = undefined;
         // Keep the last frame's slots for reuse. Mark ids still advance each frame.
-        thread.marks.length = thread.idxMark - thread.firstMarkId + 1;
+        const count = thread.idxMark - thread.firstMarkId + 1;
+        DefoldProfiler.freeMarkNames(thread, count);
+        thread.marks.length = count;
         thread.firstMarkId = thread.idxMark + 1;
+    },
+    dmProfileJSThreadExited__deps: ['dmProfileJSReset'],
+    dmProfileJSThreadExited: function(thread_id) {
+        const thread = DefoldProfiler.threads.get(thread_id);
+        if(!thread)
+            return;
+        _dmProfileJSReset(thread_id);
+        DefoldProfiler.freeMarkNames(thread, 0);
+        DefoldProfiler.threads.delete(thread_id);
+    },
+    dmProfileJSFinalize__deps: ['dmProfileJSThreadExited'],
+    dmProfileJSFinalize: function() {
+        for(const thread_id of DefoldProfiler.threads.keys())
+            _dmProfileJSThreadExited(thread_id);
     },
     dmProfileJSEndFrame: function(thread_id) {
         const thread = DefoldProfiler.getThread(thread_id);
@@ -82,7 +105,10 @@ var LibraryDmProfile = {
             if(m.name !== name)
                 continue;
             // A caller can reuse a scratch buffer or supply a hash on only some calls.
-            if(!hasHash || m.hashLo !== hashLo || m.hashHi !== hashHi) {
+            if(hasHash && (m.hashLo !== 0 || m.hashHi !== 0)) {
+                if(m.hashLo !== hashLo || m.hashHi !== hashHi)
+                    continue;
+            } else {
                 if(label === undefined)
                     label = UTF8ToString(name);
                 if(m.nameStr !== label)
@@ -101,6 +127,10 @@ var LibraryDmProfile = {
                 mark = { begins: [], measures: [] };
                 thread.marks[slot] = mark;
             } else {
+                if(mark.namePtr) {
+                    _free(mark.namePtr);
+                    mark.namePtr = 0;
+                }
                 mark.begins.length = 0;
                 mark.measures.length = 0;
                 mark.firstChild = undefined;
@@ -161,9 +191,13 @@ var LibraryDmProfile = {
             return mark.nextSibling.idx;
         return -1;
     },
+    dmProfileJSGetName__deps: ['$stringToNewUTF8'],
     dmProfileJSGetName: function(thread_id, idx) {
         const mark = DefoldProfiler.getMark(thread_id, idx);
-        return mark.name;
+        // Allocate only for C accessors; the copy lives until this record is recycled or released.
+        if(!mark.namePtr)
+            mark.namePtr = stringToNewUTF8(mark.nameStr);
+        return mark.namePtr;
     },
     dmProfileJSGetStart: function(thread_id, idx) {
         const mark = DefoldProfiler.getMark(thread_id, idx);

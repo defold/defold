@@ -32,7 +32,9 @@
 extern "C" {
 // Implementation in library_profile.js
 bool dmProfileJSInit(uint8_t enablePerformanceTimeline);
+void dmProfileJSFinalize();
 void dmProfileJSReset(uint32_t thread_id);
+void dmProfileJSThreadExited(uint32_t thread_id);
 void dmProfileJSEndFrame(uint32_t thread_id);
 uint32_t dmProfileJSBeginMark(uint32_t thread_id, const char* name, uint32_t hash_lo, uint32_t hash_hi);
 bool dmProfileJSEndMark(uint32_t thread_id);
@@ -197,6 +199,7 @@ static void DestroyListener(void*)
         DM_MUTEX_SCOPED_LOCK(g_Lock);
         dmAtomicDecrement32(&g_ProfileInitialized);
 
+        dmProfileJSFinalize();
         delete g_ProfileContext;
         g_ProfileContext = 0;
     }
@@ -219,6 +222,30 @@ static ProfileResult SetThreadName(void*, const char* name)
 
 static ProfileResult FrameBegin(void*)
 {
+    return PROFILE_RESULT_OK;
+}
+
+static ProfileResult ThreadExited(void*)
+{
+    CHECK_INITIALIZED_RETVAL(PROFILE_RESULT_NOT_INITIALIZED);
+    void* data = dmThread::GetTlsValue(g_TlsKey);
+    if (!data)
+    {
+        return PROFILE_RESULT_OK;
+    }
+
+    dmThread::SetTlsValue(g_TlsKey, 0);
+
+    DM_MUTEX_SCOPED_LOCK(g_Lock);
+    uint32_t thread_id = (uint32_t)((uintptr_t)data - 1);
+    dmProfileJSThreadExited(thread_id);
+    const char** name = g_ProfileContext->m_ThreadNames.Get(thread_id);
+    if (name)
+    {
+        free((void*)*name);
+        g_ProfileContext->m_ThreadNames.Erase(thread_id);
+    }
+
     return PROFILE_RESULT_OK;
 }
 
@@ -374,6 +401,7 @@ struct ProfileListenerInitializer
         g_Listener.m_Create = CreateListener;
         g_Listener.m_Destroy = DestroyListener;
         g_Listener.m_SetThreadName = SetThreadName;
+        g_Listener.m_ThreadExited = ThreadExited;
 
         g_Listener.m_FrameBegin = FrameBegin;
         g_Listener.m_FrameEnd = FrameEnd;

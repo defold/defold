@@ -487,6 +487,7 @@ jobs:
         run: |
           source ci/env.sh
           cmake -S . -B engine/build/wasm-web -DBUILD_TESTS=ON
+          cmake --build engine/build/wasm-web --target run_test_profiler_js
           xvfb-run --auto-servernum cmake --build engine/build/wasm-web --target run_test_native_web_browser
       - name: "Upload browser test results"
         if: "!cancelled() && matrix.platform == 'wasm-web'"
