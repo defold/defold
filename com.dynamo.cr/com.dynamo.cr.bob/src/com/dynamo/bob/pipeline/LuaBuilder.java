@@ -123,6 +123,35 @@ public abstract class LuaBuilder extends Builder {
         return luaScannerResult;
     }
 
+    private boolean useLuaJIT() throws IOException, CompileExceptionError {
+        IResource appManifest = project.getResource("native_extension", "app_manifest", false);
+        for (Platform platform : project.getArchitectures()) {
+            if (platform != Platform.WasmWeb && platform != Platform.WasmPthreadWeb) {
+                continue;
+            }
+            if (appManifest == null) {
+                return false;
+            }
+            boolean selected = false;
+            for (String section : platform.getExtenderPaths()) {
+                Map<String, Object> settings = ExtenderUtil.addManifest(appManifest, new HashMap<>(), section);
+                Map<String, Object> context = (Map<String, Object>) settings.getOrDefault("context", Map.of());
+                List<String> libs = (List<String>) context.getOrDefault("libs", List.of());
+                List<String> engineLibs = (List<String>) context.getOrDefault("engineLibs", List.of());
+                List<String> excludedLibs = (List<String>) context.getOrDefault("excludeLibs", List.of());
+                if (excludedLibs.contains("luajit-5.1")) {
+                    return false;
+                }
+                selected |= libs.contains("luajit-5.1") || engineLibs.contains("luajit-5.1");
+            }
+            // Shared web content must also load in any selected Lua 5.1 engine.
+            if (!selected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         boolean useUncompressedLuaSource = project.option("use-uncompressed-lua-source", "false").equals("true");
@@ -131,6 +160,15 @@ public abstract class LuaBuilder extends Builder {
                 .addInput(input)
                 .addOutput(input.disableMinifyPath().changeExt(params.outExt()),
                         useUncompressedLuaSource ? Task.OutputFlags.UNCOMPRESSED : Task.OutputFlags.ENCRYPTED);
+
+        // The web runtime selection also determines whether scripts contain source or bytecode.
+        Platform platform = project.getPlatform();
+        if (platform == Platform.WasmWeb || platform == Platform.WasmPthreadWeb) {
+            IResource appManifest = project.getResource("native_extension", "app_manifest", false);
+            if (appManifest != null) {
+                taskBuilder.addInput(appManifest);
+            }
+        }
 
         LuaScanner.Result result = getLuaScannerResult(input);
         long finalLuaHash = MurmurHash.hash64(result.code());
@@ -498,7 +536,7 @@ public abstract class LuaBuilder extends Builder {
 
         // include uncompressed Lua source code instead of bytecode
         // see https://forum.defold.com/t/urgent-need-help-i-have-huge-problem-with-game-submission-to-apple/68031
-        if (useUncompressedLuaSource) {
+        if (useUncompressedLuaSource || !useLuaJIT()) {
             constructLuaJITBytecode(task, script, false);
             srcBuilder.setScript(ByteString.copyFrom(script.getBytes()));
         }

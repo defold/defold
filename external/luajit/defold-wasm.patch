@@ -40,7 +40,7 @@ diff --git a/doc/install.html b/doc/install.html
  <li>E.g. if you want to cross-compile to a 32 bit target on a 64 bit host, you need to install the multilib development package (e.g. <tt>libc6-dev-i386</tt> on Debian/Ubuntu) and build a 32 bit host part (<tt>HOST_CC="gcc -m32"</tt>).</li>
  <li>On some distro versions, multilib conflicts with cross-compilers. The workaround is to install the x86 cross-compiler package <tt>gcc-i686-linux-gnu</tt> and use it to build the host part (<tt>HOST_CC=i686-linux-gnu-gcc</tt>).</li>
  <li>64 bit targets always require compilation on a 64 bit host.</li>
-@@ -388,6 +389,105 @@
+@@ -388,6 +389,123 @@
  make DEFAULT_CC=clang CROSS="$(dirname $ICC)/" \
       TARGET_FLAGS="$ISDKF" TARGET_SYS=iOS
  </pre>
@@ -50,9 +50,22 @@ diff --git a/doc/install.html b/doc/install.html
 +The <tt>wasm32</tt> target uses a C bytecode interpreter. JIT compilation,
 +FFI and profiling are disabled. It builds a Node.js command
 +line executable and a static library with Emscripten. It requires GNU Make,
-+a native C compiler, and Emscripten and Node.js with WebAssembly exception
-+handling and tail-call support. It has been tested with Emscripten 6.0.3 and
++a native C compiler, Emscripten, and Node.js with WebAssembly support. It has been tested with Emscripten 6.0.3 and
 +Node.js 26.5.0.
++</p>
++<p>
++For browser embeddings, choose the supported browser baseline at build time.
++The application developer chooses Lua or LuaJIT at build time. This target
++provides no runtime browser feature checks or automatic engine selection.
++</p>
++<p>
++The interpreter uses an iterative dispatcher and requires no WebAssembly
++tail-call instructions. It preserves arithmetic, table, call and string
++fast paths while supporting Asyncify suspension through C callbacks.
++The Node.js executable and regression tests enable Asyncify, including
++tests which wait for JavaScript promises, resume Lua coroutines and raise
++errors after resumption. The static library can be linked with the
++application's normal <tt>-sASYNCIFY=1</tt> setting.
 +</p>
 +<p>
 +Run these commands from the repository root. Clean the build when switching
@@ -68,8 +81,9 @@ diff --git a/doc/install.html b/doc/install.html
 +<tt>src/libluajit.a</tt>. Keep the JavaScript and WebAssembly files together.
 +The Node.js executable accesses the host filesystem, so scripts and bytecode
 +can be loaded by their usual paths. Dynamic C modules are unavailable;
-+C API embeddings can link the static library with Emscripten, using
-+<tt>-mtail-call -sSUPPORT_LONGJMP=wasm</tt> at compile and link time.
++C API embeddings can link the static library with Emscripten and its default
++JavaScript-based <tt>setjmp</tt>/<tt>longjmp</tt> support. WebAssembly exception
++handling is not required.
 +</p>
 +<p>
 +Compile and run a bytecode file under Node.js:
@@ -95,8 +109,8 @@ diff --git a/doc/install.html b/doc/install.html
 +source are Emscripten's <tt>realloc</tt> and <tt>getentropy</tt>.
 +</p>
 +<p>
-+Ordinary C functions can run directly from the interpreter's call handlers.
-+C API calls to fixed-argument Lua functions can enter the same handlers,
++Ordinary C functions can run directly from the fast dispatcher.
++C API calls to fixed-argument Lua functions can enter the same dispatcher,
 +with direct zero-result and single-result returns to C. These paths retain
 +the C frame and error boundary for protected calls and callbacks. Hooks,
 +vararg entry, stack growth and other result layouts use the full interpreter.
@@ -122,6 +136,10 @@ diff --git a/doc/install.html b/doc/install.html
 +<p>
 +The baseline builds in <tt>build/wasm-benchmark</tt> without modifying its
 +sources. Both interpreters run their own bytecode with <tt>-O2</tt> builds
++and Asyncify enabled. The same asynchronous C callbacks stay registered
++in both programs, so indirect Lua-to-C calls remain capable of suspension
++during instrumentation. Each program first runs the async regression tests.
++The timed workloads perform computation without waiting on promises
 +under the same Node.js executable. Seven rounds alternate interpreter order;
 +each workload gets a fresh process and two warmups. Unrelated workload
 +functions are collected before warmup. Checksums must agree, and timing
@@ -176,9 +194,9 @@ diff --git a/src/Makefile b/src/Makefile
 +  BUILDMODE= static
 +  TARGET_AR= emar rcus
 +  TARGET_STRIP= @:
-+  TARGET_XCFLAGS+= -mtail-call -sSUPPORT_LONGJMP=wasm
++  TARGET_XCFLAGS+=
 +  # Emscripten also runs the Wasm optimizer at link time.
-+  TARGET_XLDFLAGS+= $(CCOPT) -mtail-call -sSUPPORT_LONGJMP=wasm -sENVIRONMENT=node \
++  TARGET_XLDFLAGS+= $(CCOPT) -sASYNCIFY=1 -sENVIRONMENT=node \
 +	-sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 \
 +	-sEXIT_RUNTIME=1
 +endif
@@ -613,7 +631,7 @@ diff --git a/src/lj_meta.c b/src/lj_meta.c
 diff --git a/src/lj_obj.h b/src/lj_obj.h
 --- a/src/lj_obj.h
 +++ b/src/lj_obj.h
-@@ -653,7 +653,11 @@
+@@ -655,7 +655,11 @@
    int32_t hookcount;	/* Instruction hook countdown. */
    int32_t hookcstart;	/* Start count for instruction hook counter. */
    lua_Hook hookf;	/* Hook function. */
@@ -680,15 +698,15 @@ diff --git a/src/lj_vminterp.c b/src/lj_vminterp.c
 new file mode 100644
 --- /dev/null
 +++ b/src/lj_vminterp.c
-@@ -0,0 +1,2485 @@
+@@ -0,0 +1,2182 @@
 +/*
 +** Portable bytecode interpreter for WebAssembly.
 +** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 +**
 +** The full interpreter handles hooks, stack growth, continuations and errors.
-+** Hook-free opcodes use small handlers joined by Wasm tail calls,
-+** following replicated dispatch in vm_arm.dasc and vm_arm64.dasc.
-+** Those handlers keep function, base and constants in arguments. They must
++** Hook-free opcodes use an iterative fast dispatcher with the frame and
++** constants kept in C locals. Operations follow vm_arm.dasc and vm_arm64.dasc.
++** Helpers must
 +** publish the active frame before calling a helper that can throw, allocate
 +** or reenter Lua, and reload stack pointers after a helper can resize it.
 +*/
@@ -1415,11 +1433,11 @@ new file mode 100644
 +#undef VM_CHAIN_NEXT
 +}
 +
-+/* -- Tail-call opcode dispatch ------------------------------------------- */
++/* -- Iterative opcode dispatch ------------------------------------------- */
 +
-+/* Mirror the replicated dispatch in the assembler VMs with Wasm tail calls.
-+** Handlers which need a helper return the unexecuted instruction to the full
-+** interpreter, preserving its error, GC and continuation paths.
++/* Keep hot frame state local, as in the assembler VMs. Unsupported fast
++** operations return the unexecuted instruction to the full interpreter,
++** preserving its error, GC and continuation paths.
 +*/
 +typedef struct VMFastState {
 +  lua_State *L;
@@ -1442,94 +1460,6 @@ new file mode 100644
 +  L->top = base+pt->framesize;
 +  if (want < 0 && dest+nres > L->top) L->top = dest+nres;
 +}
-+
-+#define VM_FASTARGS \
-+  VMFastState *vm, const BCIns *pc, TValue *base, cTValue *kbase, GCfunc *fn, BCIns ins
-+typedef const BCIns *(*VMFastHandler)(VM_FASTARGS);
-+#define VM_FASTDECL(name, ma, mb, mc, mt) \
-+  static const BCIns *vminterp_op_##name(VM_FASTARGS);
-+BCDEF(VM_FASTDECL)
-+#undef VM_FASTDECL
-+static const BCIns *vminterp_hotloop(VM_FASTARGS);
-+
-+static const VMFastHandler vminterp_handlers[] = {
-+#define VM_FASTENTRY(name, ma, mb, mc, mt) vminterp_op_##name,
-+BCDEF(VM_FASTENTRY)
-+#undef VM_FASTENTRY
-+};
-+
-+/* Shared dispatch includes the existing nonallocating table and iterator
-+** paths. Allocating operations and Lua/C calls keep their original handlers.
-+*/
-+#define VM_ENTRY_OPCODE(op) ((op) == BC_MOV || \
-+     (op) == BC_NOT || \
-+     (op) == BC_UNM || \
-+     (op) == BC_LEN || \
-+     (op) == BC_KSTR || \
-+     (op) == BC_KSHORT || \
-+     (op) == BC_KNUM || \
-+     (op) == BC_KPRI || \
-+     (op) == BC_KNIL || \
-+     (op) == BC_UGET || \
-+     (op) == BC_ISLT || \
-+     (op) == BC_ISGE || \
-+     (op) == BC_ISLE || \
-+     (op) == BC_ISGT || \
-+     (op) == BC_ISEQV || \
-+     (op) == BC_ISNEV || \
-+     (op) == BC_ISEQS || \
-+     (op) == BC_ISNES || \
-+     (op) == BC_ISEQN || \
-+     (op) == BC_ISNEN || \
-+     (op) == BC_ISEQP || \
-+     (op) == BC_ISNEP || \
-+     (op) == BC_ISTC || \
-+     (op) == BC_ISFC || \
-+     (op) == BC_IST || \
-+     (op) == BC_ISF || \
-+     (op) == BC_ISTYPE || \
-+     (op) == BC_ISNUM || \
-+     (op) == BC_ADDVN || \
-+     (op) == BC_SUBVN || \
-+     (op) == BC_MULVN || \
-+     (op) == BC_DIVVN || \
-+     (op) == BC_MODVN || \
-+     (op) == BC_ADDNV || \
-+     (op) == BC_SUBNV || \
-+     (op) == BC_MULNV || \
-+     (op) == BC_DIVNV || \
-+     (op) == BC_MODNV || \
-+     (op) == BC_ADDVV || \
-+     (op) == BC_SUBVV || \
-+     (op) == BC_MULVV || \
-+     (op) == BC_DIVVV || \
-+     (op) == BC_MODVV || \
-+     (op) == BC_GGET || \
-+     (op) == BC_GSET || \
-+     (op) == BC_TGETV || \
-+     (op) == BC_TGETS || \
-+     (op) == BC_TGETB || \
-+     (op) == BC_TSETV || \
-+     (op) == BC_TSETS || \
-+     (op) == BC_TSETB || \
-+     (op) == BC_ITERC || \
-+     (op) == BC_ITERL || \
-+     (op) == BC_IITERL || \
-+     (op) == BC_POW || \
-+     (op) == BC_FORI || \
-+     (op) == BC_FORL || \
-+     (op) == BC_IFORL || \
-+     (op) == BC_JMP || \
-+     (op) == BC_LOOP || \
-+     (op) == BC_ILOOP)
-+static const VMFastHandler vminterp_dispatchers[] = {
-+#define VM_HOTENTRY(name, ma, mb, mc, mt) \
-+  VM_ENTRY_OPCODE(BC_##name) ? vminterp_hotloop : vminterp_op_##name,
-+BCDEF(VM_HOTENTRY)
-+#undef VM_HOTENTRY
-+};
-+#undef VM_ENTRY_OPCODE
-+
 +
 +enum {
 +  VM_FAST_FALLBACK, VM_FAST_NEXT, VM_FAST_DISPATCH,
@@ -2155,228 +2085,13 @@ new file mode 100644
 +  return status;
 +}
 +
-+/* Constant opcodes let LLVM strip the switch from each generated handler.
-+** Function, base and constants stay in handler arguments across Lua calls.
-+** Publish the current base when leaving this stream; allocating/reentrant
-+** helpers also publish their frames before calling out.
-+*/
-+#define VM_FASTDEF(name, ma, mb, mc, mt) \
-+  static const BCIns *vminterp_op_##name(VM_FASTARGS) \
-+  { \
-+    int status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_##name); \
-+    if (status == VM_FAST_FALLBACK) { vm->L->base = base; return pc-1; } \
-+    if (status == VM_FAST_DISPATCH) { vm->L->base = base; return pc; } \
-+    if (status == VM_FAST_YIELD || status == VM_FAST_RETURN) { \
-+      vm->status = status == VM_FAST_RETURN ? LUA_OK : LUA_YIELD; \
-+      return NULL; \
-+    } \
-+    ins = *pc++; \
-+    if (bc_op(ins) >= BC__MAX) { vm->L->base = base; return pc-1; } \
-+    __attribute__((musttail)) \
-+    return vminterp_dispatchers[bc_op(ins)](vm, pc, base, kbase, fn, ins); \
-+  }
-+BCDEF(VM_FASTDEF)
-+#undef VM_FASTDEF
-+
-+/* Retain PC/BASE/KBASE/function as C locals across pure bytecodes. The cold
-+** handlers keep their existing frame publication, GC and callback rules.
-+*/
-+static const BCIns *vminterp_hotloop(VM_FASTARGS)
++/* Keep dispatch iterative so Asyncify can suspend across Lua and C calls. */
++static const BCIns *vminterp_dispatch(VMFastState *vm, const BCIns *pc,
++                                    TValue *base, cTValue *kbase, GCfunc *fn,
++                                    BCIns ins)
 +{
 +  for (;;) {
-+    int status;
-+    switch (bc_op(ins)) {
-+    case BC_MOV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_MOV);
-+      break;
-+    case BC_NOT:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_NOT);
-+      break;
-+    case BC_UNM:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_UNM);
-+      break;
-+    case BC_LEN: {
-+      BCReg a = bc_a(ins), d = bc_d(ins);
-+      if (!tvisstr(base+d)) goto cold;
-+      setintV(base+a, (int32_t)strV(base+d)->len);
-+      status = VM_FAST_NEXT;
-+      break;
-+    }
-+    case BC_KSTR:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_KSTR);
-+      break;
-+    case BC_KSHORT:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_KSHORT);
-+      break;
-+    case BC_KNUM:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_KNUM);
-+      break;
-+    case BC_KPRI:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_KPRI);
-+      break;
-+    case BC_KNIL:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_KNIL);
-+      break;
-+    case BC_UGET:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_UGET);
-+      break;
-+    case BC_ISLT:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISLT);
-+      break;
-+    case BC_ISGE:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISGE);
-+      break;
-+    case BC_ISLE:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISLE);
-+      break;
-+    case BC_ISGT:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISGT);
-+      break;
-+    case BC_ISEQV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISEQV);
-+      break;
-+    case BC_ISNEV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISNEV);
-+      break;
-+    case BC_ISEQS:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISEQS);
-+      break;
-+    case BC_ISNES:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISNES);
-+      break;
-+    case BC_ISEQN:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISEQN);
-+      break;
-+    case BC_ISNEN:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISNEN);
-+      break;
-+    case BC_ISEQP:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISEQP);
-+      break;
-+    case BC_ISNEP:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISNEP);
-+      break;
-+    case BC_ISTC:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISTC);
-+      break;
-+    case BC_ISFC:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISFC);
-+      break;
-+    case BC_IST:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_IST);
-+      break;
-+    case BC_ISF:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISF);
-+      break;
-+    case BC_ISTYPE:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISTYPE);
-+      break;
-+    case BC_ISNUM:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ISNUM);
-+      break;
-+    case BC_ADDVN:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ADDVN);
-+      break;
-+    case BC_SUBVN:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_SUBVN);
-+      break;
-+    case BC_MULVN:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_MULVN);
-+      break;
-+    case BC_DIVVN:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_DIVVN);
-+      break;
-+    case BC_MODVN:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_MODVN);
-+      break;
-+    case BC_ADDNV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ADDNV);
-+      break;
-+    case BC_SUBNV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_SUBNV);
-+      break;
-+    case BC_MULNV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_MULNV);
-+      break;
-+    case BC_DIVNV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_DIVNV);
-+      break;
-+    case BC_MODNV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_MODNV);
-+      break;
-+    case BC_ADDVV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ADDVV);
-+      break;
-+    case BC_SUBVV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_SUBVV);
-+      break;
-+    case BC_MULVV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_MULVV);
-+      break;
-+    case BC_DIVVV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_DIVVV);
-+      break;
-+    case BC_MODVV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_MODVV);
-+      break;
-+    case BC_GGET:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_GGET);
-+      break;
-+    case BC_GSET:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_GSET);
-+      break;
-+    case BC_TGETV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_TGETV);
-+      break;
-+    case BC_TGETS:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_TGETS);
-+      break;
-+    case BC_TGETB:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_TGETB);
-+      break;
-+    case BC_TSETV:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_TSETV);
-+      break;
-+    case BC_TSETS:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_TSETS);
-+      break;
-+    case BC_TSETB:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_TSETB);
-+      break;
-+    case BC_ITERC:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ITERC);
-+      break;
-+    case BC_ITERL:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ITERL);
-+      break;
-+    case BC_IITERL:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_IITERL);
-+      break;
-+    case BC_POW:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_POW);
-+      break;
-+    case BC_FORI:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_FORI);
-+      break;
-+    case BC_FORL: case BC_IFORL:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_FORL);
-+      break;
-+    case BC_JMP:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_JMP);
-+      break;
-+    case BC_LOOP:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_LOOP);
-+      break;
-+    case BC_ILOOP:
-+      status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, BC_ILOOP);
-+      break;
-+
-+    default:
-+    cold:
-+      if (bc_op(ins) >= BC__MAX) { vm->L->base = base; return pc-1; }
-+      __attribute__((musttail))
-+      return vminterp_handlers[bc_op(ins)](vm, pc, base, kbase, fn, ins);
-+    }
++    int status = vminterp_fastop(vm, &pc, &base, &kbase, &fn, ins, bc_op(ins));
 +    if (status == VM_FAST_FALLBACK) { vm->L->base = base; return pc-1; }
 +    if (status == VM_FAST_DISPATCH) { vm->L->base = base; return pc; }
 +    if (status == VM_FAST_YIELD || status == VM_FAST_RETURN) {
@@ -2384,9 +2099,9 @@ new file mode 100644
 +      return NULL;
 +    }
 +    ins = *pc++;
++    if (bc_op(ins) >= BC__MAX) { vm->L->base = base; return pc-1; }
 +  }
 +}
-+#undef VM_FASTARGS
 +#undef VM_FAST_SLOW
 +
 +/* -- Full interpreter and continuations ---------------------------------- */
@@ -2540,7 +2255,7 @@ new file mode 100644
 +    vm.L = L; vm.cf = cf;
 +    ins = *pc++;
 +    if (bc_op(ins) < BC__MAX)
-+      pc = vminterp_dispatchers[bc_op(ins)](&vm, pc, base, kbase, fn, ins);
++      pc = vminterp_dispatch(&vm, pc, base, kbase, fn, ins);
 +    else pc--;
 +    if (pc == NULL) return vm.status;
 +    fn = curr_func(L); pt = funcproto(fn);
@@ -3034,7 +2749,7 @@ new file mode 100644
 +/* -- VM entry points and error unwinding --------------------------------- */
 +
 +/* Resume a yielded C/fast function directly into its Lua caller. Ordinary
-+** coroutine loops stay in the small tail-call handlers between yields;
++** coroutine loops stay in the fast dispatcher between yields;
 +** continuations and hooks still enter the full interpreter.
 +*/
 +static const BCIns *vminterp_resumefast(VMFastState *vm, TValue *result)
@@ -3051,11 +2766,11 @@ new file mode 100644
 +  vminterp_fastresults(vm, pt, L->base, dest, result, nres, want);
 +  ins = *pc++;
 +  if (bc_op(ins) >= BC__MAX) return pc-1;
-+  return vminterp_dispatchers[bc_op(ins)](vm, pc, L->base,
++  return vminterp_dispatch(vm, pc, L->base,
 +                                    mref(pt->k, cTValue), fn, ins);
 +}
 +
-+/* Fixed-argument C API calls can enter the small handlers directly. Keep the
++/* Fixed-argument C API calls can enter the fast dispatcher directly. Keep the
 +** surrounding C frame and error boundary for callbacks and protected Lua
 +** calls; hooks, varargs and stack growth use the full interpreter entry.
 +*/
@@ -3076,7 +2791,7 @@ new file mode 100644
 +      vm.L = L; vm.cf = cf;
 +      ins = *pc++;
 +      if (bc_op(ins) < BC__MAX)
-+        pc = vminterp_dispatchers[bc_op(ins)](&vm, pc, base,
++        pc = vminterp_dispatch(&vm, pc, base,
 +                                         mref(pt->k, cTValue), fn, ins);
 +      else pc--;
 +      if (pc == NULL) return vm.status;
@@ -3442,11 +3157,137 @@ new file mode 100644
 +  puts("passed C API tests");
 +  return 0;
 +}
+diff --git a/tests/wasm/async.c b/tests/wasm/async.c
+new file mode 100644
+--- /dev/null
++++ b/tests/wasm/async.c
+@@ -0,0 +1,121 @@
++/* Asyncify C API regression tests and a Lua 5.1-compatible script runner.
++** Keep async callbacks registered when benchmarking: indirect Lua calls
++** must remain capable of suspending during whole-module analysis.
++*/
++#include <assert.h>
++#include <stdio.h>
++
++#include <emscripten.h>
++
++#include "lua.h"
++#include "lauxlib.h"
++#include "lualib.h"
++
++EM_ASYNC_JS(int, wait_tick, (int value), {
++  await new Promise(resolve => setTimeout(resolve, 1));
++  return value + 1;
++});
++
++static int async_wait(lua_State *L)
++{
++  int value = wait_tick((int)luaL_checkinteger(L, 1));
++  lua_pushinteger(L, value);
++  return 1;
++}
++
++static int async_results(lua_State *L)
++{
++  int value = wait_tick((int)luaL_checkinteger(L, 1));
++  assert(lua_checkstack(L, 1024));
++  lua_gc(L, LUA_GCCOLLECT, 0);
++  lua_pushinteger(L, value);
++  lua_pushnil(L);
++  lua_pushliteral(L, "resumed");
++  return 3;
++}
++
++static int async_error(lua_State *L)
++{
++  (void)wait_tick(0);
++  return luaL_error(L, "async C error");
++}
++
++static int async_yield(lua_State *L)
++{
++  int value = wait_tick((int)luaL_checkinteger(L, 1));
++  lua_pushinteger(L, value);
++  return lua_yield(L, 1);
++}
++
++static int async_nested(lua_State *L)
++{
++  (void)wait_tick(0);
++  lua_pushvalue(L, 1);
++  lua_call(L, 0, 1);
++  return 1;
++}
++
++static int run_tests(lua_State *L)
++{
++  static const char *cases[] = {
++    "local ok,n=pcall(async_wait,41); assert(ok and n==42)",
++    "local co=coroutine.create(function() "
++      "local n=async_wait(9); local next=coroutine.yield(n); return async_wait(next) end); "
++      "local ok,n=coroutine.resume(co); assert(ok and n==10); "
++      "ok,n=coroutine.resume(co,19); assert(ok and n==20)",
++    "local ok,e=pcall(function() async_wait(1); error('after await') end); "
++      "assert(not ok and e:match('after await'))",
++    "assert(async_nested(function() return async_wait(29) end)==30)",
++    "local n,missing,s=async_results(41); assert(n==42 and missing==nil and s=='resumed'); "
++      "local n=async_results(9); assert(n==10); async_results(0)",
++    "local ok,e=xpcall(function() async_nested(async_error) end,debug.traceback); "
++      "assert(not ok and e:match('async C error') and e:match('stack traceback'))",
++    "local co=coroutine.create(function() local n=async_yield(9); return async_wait(n) end); "
++      "local ok,n=coroutine.resume(co); assert(ok and n==10); "
++      "ok,n=coroutine.resume(co,19); assert(ok and n==20 and coroutine.status(co)=='dead')",
++    "local count=0; debug.sethook(function() count=count+1 end,'cr',1); "
++      "local n=async_wait(41); debug.sethook(); assert(n==42 and count>0)",
++    "local function recurse(n) if n==0 then return async_results(41) end; "
++      "local value,missing,s=recurse(n-1); assert(missing==nil and s=='resumed'); "
++      "return value+1,missing,s end; local n,missing,s=recurse(200); "
++      "assert(n==242 and missing==nil and s=='resumed')"
++  };
++  unsigned int i;
++  for (i = 0; i < sizeof(cases)/sizeof(cases[0]); i++) {
++    int status = luaL_dostring(L, cases[i]);
++    if (status) {
++      fprintf(stderr, "async test %u: %s\n", i+1, lua_tostring(L, -1));
++      return status;
++    }
++  }
++  puts("passed 9 async C API tests");
++  return 0;
++}
++
++int main(int argc, char **argv)
++{
++  lua_State *L = luaL_newstate();
++  int i, status;
++  assert(L);
++  luaL_openlibs(L);
++  lua_register(L, "async_wait", async_wait);
++  lua_register(L, "async_results", async_results);
++  lua_register(L, "async_error", async_error);
++  lua_register(L, "async_yield", async_yield);
++  lua_register(L, "async_nested", async_nested);
++  if (argc > 1) {
++    lua_createtable(L, argc-1, 0);
++    for (i = 1; i < argc; i++) {
++      lua_pushstring(L, argv[i]);
++      lua_rawseti(L, -2, i-1);
++    }
++    lua_setglobal(L, "arg");
++    status = luaL_loadfile(L, argv[1]);
++    if (!status) status = lua_pcall(L, 0, LUA_MULTRET, 0);
++    if (status) fprintf(stderr, "%s\n", lua_tostring(L, -1));
++  } else {
++    status = run_tests(L);
++  }
++  lua_close(L);
++  return status ? 1 : 0;
++}
 diff --git a/tests/wasm/benchmark.mjs b/tests/wasm/benchmark.mjs
 new file mode 100644
 --- /dev/null
 +++ b/tests/wasm/benchmark.mjs
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,207 @@
 +// Compare Wasm interpreters, optionally alongside native macOS interpreters.
 +import {execFileSync} from "node:child_process";
 +import {cpSync, mkdirSync, readFileSync, writeFileSync, statSync} from "node:fs";
@@ -3480,35 +3321,42 @@ new file mode 100644
 +  throw new Error("The baseline must be Lua 5.1.1");
 +mkdirSync(output, {recursive:true});
 +const emcc = process.env.EMCC || "emcc";
-+const flags = ["-O2", "-fomit-frame-pointer", "-mtail-call", "-sSUPPORT_LONGJMP=wasm",
++const flags = ["-O3", "-fomit-frame-pointer", "-mno-nontrapping-fptoint", "-sASYNCIFY=1",
 +  "-sENVIRONMENT=node", "-sNODERAWFS=1", "-sALLOW_MEMORY_GROWTH=1",
 +  "-sSTACK_SIZE=1048576", "-sEXIT_RUNTIME=1"];
 +const sources = ("lapi lcode ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes " +
 +  "lparser lstate lstring ltable ltm lundump lvm lzio lauxlib lbaselib ldblib " +
 +  "liolib lmathlib loslib ltablib lstrlib loadlib linit lua").split(" ");
-+const buildLua511 = (compiler, flags, target) =>
-+  execFileSync(compiler, [...flags, ...sources.map(s => join(baseline, s+".c")),
++const asyncRunner = join(root, "tests/wasm/async.c");
++const buildLua511 = (compiler, flags, target, asyncify = false) =>
++  execFileSync(compiler, [...flags,
++    ...(asyncify ? ["-I"+baseline, asyncRunner] : []),
++    ...sources.filter(s => !asyncify || s !== "lua").map(s => join(baseline, s+".c")),
 +    "-lm", "-o", target], {stdio:"inherit"});
 +const baselineJs = join(output, "lua-5.1.1.js");
-+console.log("Building the Lua 5.1.1 baseline with Emscripten -O2");
-+buildLua511(emcc, flags, baselineJs);
++console.log("Building the Lua 5.1.1 baseline with Emscripten -O3 and Asyncify");
++buildLua511(emcc, flags, baselineJs, true);
++const luajitJs = join(output, "luajit.js");
++console.log("Linking LuaJIT with Asyncify and the same async callbacks");
++execFileSync(emcc, [...flags, "-I"+join(root, "src"), asyncRunner,
++  join(root, "src/libluajit.a"), "-lm", "-o", luajitJs], {stdio:"inherit"});
 +
 +const runner = join(root, "tests/wasm/benchmark_runner.lua");
 +const workloads = join(root, "tests/wasm/benchmarks.lua");
 +const samples = 7;
 +const programs = {
 +  lua511:[process.execPath, baselineJs],
-+  luajit:[process.execPath, join(root, "src/luajit.js")]
++  luajit:[process.execPath, luajitJs]
 +};
 +let native;
 +if (compareNative) {
 +  const cc = process.env.CC || "cc";
 +  const target = process.env.MACOSX_DEPLOYMENT_TARGET || "15.0";
-+  const nativeFlags = ["-O2", "-fomit-frame-pointer"];
++  const nativeFlags = ["-O3", "-fomit-frame-pointer"];
 +  // Lua 5.1.1's LUA_USE_MACOSX selects the obsolete dyld module API.
 +  const luaFlags = [...nativeFlags, "-mmacosx-version-min="+target, "-DLUA_USE_POSIX", "-DLUA_USE_DLOPEN"];
 +  const nativeLua = join(output, "lua-5.1.1-macos");
-+  console.log("Building native Lua 5.1.1 with Clang -O2");
++  console.log("Building native Lua 5.1.1 with Clang -O3");
 +  buildLua511(cc, luaFlags, nativeLua);
 +
 +  const nativeRoot = join(output, "luajit-macos");
@@ -3540,6 +3388,10 @@ new file mode 100644
 +}
 +
 +// Compile each interpreter's bytecode, then measure isolated workloads.
++// Exercise a real suspension before timing; callbacks stay registered in both
++// Wasm interpreters so Asyncify must account for indirect async calls.
++run(programs.lua511, [], {stdio:"inherit"});
++run(programs.luajit, [], {stdio:"inherit"});
 +const data = {};
 +for (const [name, program] of Object.entries(programs)) {
 +  const bytecode = join(output, name+".bc");
@@ -3606,13 +3458,15 @@ new file mode 100644
 +  luajit:{path:root, commit:commit(root), working_tree:true, jit:false, ffi:false,
 +    interpreter_sha256:sha256(join(root, "src/lj_vminterp.c")),
 +    bytecode_reader_sha256:sha256(join(root, "src/lj_bcread.c")),
-+    wasm_sha256:sha256(join(root, "src/luajit.wasm"))},
-+  flags, native, programs, warmups:2, samples, orders, fresh_process_per_workload_per_round:true,
++    wasm_sha256:sha256(join(output, "luajit.wasm"))},
++  flags, native, programs, asyncify:true, async_callbacks_registered:true,
++  warmups:2, samples, orders, fresh_process_per_workload_per_round:true,
++  async_runner_sha256:sha256(asyncRunner),
 +  workloads_sha256:sha256(workloads),
 +  runner_sha256:sha256(runner),
 +  timing:"os.clock around workload only; parsing and process startup excluded; GC enabled; unrelated workload closures collected; two warmups per workload per round",
 +  wasm_bytes:{lua511:statSync(join(output, "lua-5.1.1.wasm")).size,
-+    luajit:statSync(join(root, "src/luajit.wasm")).size},
++    luajit:statSync(join(output, "luajit.wasm")).size},
 +  rows, raw:data
 +};
 +writeFileSync(join(output, "results.json"), JSON.stringify(result, null, 2)+"\n");
@@ -3620,6 +3474,7 @@ new file mode 100644
 +  luaMs.toFixed(2).padStart(9)+luajitMs.toFixed(2).padStart(10)+
 +  (luaMs/luajitMs).toFixed(2).padStart(15)+"x";
 +const lines = ["Wasm interpreter comparison: Lua 5.1.1 and the LuaJIT C backend",
++  "Asyncify is enabled for both Wasm programs; the same async C callbacks remain registered.",
 +  "Median milliseconds. Speedup = Lua 5.1.1 time / LuaJIT time; > 1 means LuaJIT is faster.",
 +  "Seven rounds with alternating interpreter order. Fresh process and two warmups per workload per round.",
 +  "Node startup and bytecode loading are excluded. GC is enabled.", "",
@@ -5640,7 +5495,7 @@ diff --git a/tests/wasm/run.sh b/tests/wasm/run.sh
 new file mode 100755
 --- /dev/null
 +++ b/tests/wasm/run.sh
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,65 @@
 +#!/bin/sh
 +set -eu
 +
@@ -5673,8 +5528,8 @@ new file mode 100755
 +  fi
 +fi
 +
-+"$WASM_EMCC" -O2 -mtail-call -I"$WASM_ROOT/src" "$WASM_ROOT/tests/wasm/api.c" \
-+  "$WASM_ROOT/src/libluajit.a" -sSUPPORT_LONGJMP=wasm -sENVIRONMENT=node \
++"$WASM_EMCC" -O2 -I"$WASM_ROOT/src" "$WASM_ROOT/tests/wasm/api.c" \
++  "$WASM_ROOT/src/libluajit.a" -sASYNCIFY=1 -sENVIRONMENT=node \
 +  -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 \
 +  -sEXIT_RUNTIME=1 -o "$WASM_TMP/api.js"
 +"$WASM_NODE" "$WASM_TMP/api.js"
@@ -5690,8 +5545,8 @@ new file mode 100755
 +  done
 +done
 +for test in callpath_api tailcall_api opcode_api concat_api; do
-+  "$WASM_EMCC" -O2 -mtail-call -I"$WASM_ROOT/src" "$WASM_ROOT/tests/wasm/$test.c" \
-+    "$WASM_ROOT/src/libluajit.a" -sSUPPORT_LONGJMP=wasm -sENVIRONMENT=node \
++  "$WASM_EMCC" -O2 -I"$WASM_ROOT/src" "$WASM_ROOT/tests/wasm/$test.c" \
++    "$WASM_ROOT/src/libluajit.a" -sASYNCIFY=1 -sENVIRONMENT=node \
 +    -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 \
 +    -sEXIT_RUNTIME=1 -o "$WASM_TMP/$test.js"
 +  case "$test" in
@@ -5700,6 +5555,12 @@ new file mode 100755
 +    *) "$WASM_NODE" "$WASM_TMP/$test.js" ;;
 +  esac
 +done
++
++"$WASM_EMCC" -O2 -I"$WASM_ROOT/src" "$WASM_ROOT/tests/wasm/async.c" \
++  "$WASM_ROOT/src/libluajit.a" -sASYNCIFY=1 -sENVIRONMENT=node \
++  -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 \
++  -sEXIT_RUNTIME=1 -o "$WASM_TMP/async.js"
++"$WASM_NODE" "$WASM_TMP/async.js"
 diff --git a/tests/wasm/tailcall_api.c b/tests/wasm/tailcall_api.c
 new file mode 100644
 --- /dev/null

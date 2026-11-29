@@ -3,7 +3,7 @@
 LuaJIT is built from the bundled upstream revision
 `63c8f1a9b479ba5518cf6a170ff7729178bc3cfd`. The patches are applied in order:
 
-1. `defold.patch` renames public Lua symbols to avoid conflicts with other libraries.
+1. `defold.patch` prefixes public Lua symbols and preserves Defold's 16-byte userdata and allocator alignment.
 2. `defold-wasm.patch` adds the Wasm interpreter and its regression tests.
 
 Both patch hashes participate in the extracted-source signature, so changing
@@ -63,33 +63,45 @@ and no package tarballs are built.
 
 ## Web runtime and bytecode
 
-Both web targets link `luajit-5.1`, using the portable C interpreter with JIT,
-FFI and profiling disabled, dual-number mode, the system allocator and Defold's
-16-byte userdata alignment. The generated headers use the Wasm target layout;
-there is no assembler VM on these targets. The native assembler backends remain
-in use on other platforms.
+Web builds use Lua 5.1 by default. To opt in to the experimental LuaJIT
+interpreter, select an app manifest in `game.project` under
+`native_extension.app_manifest` and add:
 
-Bob packages 32-bit, non-GC64 LuaJIT bytecode for web by default, including
-`.lua`, `.script`, `.gui_script` and `.render_script` resources. It uses the
-native host's rebuilt `luajit-64` and matching `jit` modules at the pinned
-revision, with the existing `-W` bytecode option. A Wasm host compiler backend
-is not required. The upstream version-2 bytecode format is unchanged; GC64
-(`-X`) bytecode is incompatible with the Wasm interpreter.
+```yaml
+platforms:
+  wasm-web:
+    context:
+      excludeLibs: [lua]
+      libs: [luajit-5.1]
+```
 
-The explicit `--use-uncompressed-lua-source` option still packages source.
-Default bytecode retains the existing encryption and archive-compression flags.
+Use `wasm_pthread-web` for the pthread target, or `web` to select both.
+The normal app-manifest library selection chooses the runtime; there is no
+runtime browser check or automatic fallback. CMake engine and test builds can
+select the interpreter with `-DWITH_LUAJIT=ON`.
+
+The Wasm interpreter disables JIT compilation, FFI and profiling, and uses
+dual-number mode, the system allocator and Defold's 16-byte userdata alignment.
+It uses an iterative dispatcher, requires no Wasm tail-call instructions, and
+works with Emscripten's default JavaScript-based setjmp/longjmp support.
+No additional tail-call or Wasm exception-handling flags are required.
+The web browser minimums are unchanged. Asyncify remains supported, including
+suspension from C callbacks through Lua, coroutines, protected calls and C/Lua
+reentry; the regression runner exercises JavaScript promises with Asyncify enabled.
+Native targets continue to use the existing assembler backends.
+
+For opted-in web builds, Bob packages 32-bit, non-GC64 LuaJIT bytecode for
+`.lua`, `.script`, `.gui_script` and `.render_script` resources. The app manifest
+is a Lua build input, so changing the runtime selection invalidates cached Lua
+resources. If a bundle includes both web architectures and only one selects
+LuaJIT, Bob keeps shared source that both engines can load. Use `web` in the
+manifest to select LuaJIT for both, or `--architectures=wasm-web` to build only
+that target with bytecode. Default Lua web builds keep source, and the explicit
+`--use-uncompressed-lua-source` option still packages source with either runtime.
+The default encryption and archive-compression flags are preserved.
+
+Bob uses the rebuilt native `luajit-64` and matching `jit` modules at the pinned
+revision, with the existing `-W` bytecode option. The upstream version-2 bytecode
+format is unchanged; GC64 (`-X`) bytecode is rejected by the Wasm interpreter.
 Rebuild Bob after installing the updated host compiler and modules, and rebuild
-web content together with the engine: older Lua 5.1 web engines cannot load
-LuaJIT bytecode.
-
-CMake and extension builds enable Wasm tail calls and `SUPPORT_LONGJMP=wasm`.
-The browser minimums are Chrome 112, Firefox 121 and Safari 18.2, matching
-[Wasm tail-call support](https://webassembly.org/features/?categories=browsers).
-
-### Remaining integration limit
-
-Emscripten 4.0.6's Asyncify pass rejects Wasm tail calls at link time. The current
-`WITH_WEBGPU` configuration enables Asyncify and therefore needs a compatible
-suspension/dispatch solution before it can use this interpreter. The normal
-web and pthread libraries and their bytecode paths can be built and tested
-without Asyncify.
+web content together with the selected engine.

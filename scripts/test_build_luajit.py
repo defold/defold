@@ -67,5 +67,44 @@ add_subdirectory("${LUAJIT_DIRECTORY}" luajit)
             self.assertTrue(probe.is_file())
 
 
+    # Default web engines retain Lua, explicit opt-in selects LuaJIT, and native/MSan choices stay intact.
+    def test_runtime_library_selection(self):
+        repository = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(lua_selection LANGUAGES C)
+function(defold_log)
+endfunction()
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_REPOSITORY}/scripts/cmake")
+include(functions_libs)
+file(WRITE "${CMAKE_BINARY_DIR}/empty.c" "int fixture;\\n")
+function(check_lua target platform expected)
+  add_library(${target} STATIC "${CMAKE_BINARY_DIR}/empty.c")
+  defold_target_link_libraries(${target} "${platform}" lua)
+  get_target_property(actual ${target} LINK_LIBRARIES)
+  if(NOT actual STREQUAL expected)
+    message(FATAL_ERROR "${target}: expected ${expected}, got ${actual}")
+  endif()
+endfunction()
+foreach(platform IN ITEMS wasm-web wasm_pthread-web)
+  set(WITH_LUAJIT OFF)
+  check_lua(default_${platform} ${platform} lua)
+  set(WITH_LUAJIT ON)
+  check_lua(opt_in_${platform} ${platform} luajit-5.1)
+endforeach()
+set(WITH_LUAJIT OFF)
+check_lua(native x86_64-linux luajit-5.1)
+set(WITH_MSAN ON)
+set(WITH_LUAJIT ON)
+check_lua(msan x86_64-linux lua)
+''')
+            result = subprocess.run(['cmake', '-S', str(root), '-B', str(root / 'build'), '-G', 'Ninja',
+                                     '-DDEFOLD_REPOSITORY=' + repository.as_posix()],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(0, result.returncode, result.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

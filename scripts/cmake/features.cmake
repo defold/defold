@@ -27,6 +27,7 @@ option(WITH_DX12 "Compatibility option: DirectX 12 is always enabled on Windows"
 option(WITH_METAL "Enable Metal graphics backend on iOS devices (always enabled on the simulator)" OFF)
 option(WITH_OPUS "Enable Opus audio support" OFF)
 option(WITH_WEBGPU "Enable WebGPU graphics backend" OFF)
+option(WITH_LUAJIT "Use the LuaJIT interpreter on web targets" OFF)
 option(DEFOLD_CODESIGN "Enable code signing" OFF)
 
 if(WITH_OPENAL AND TARGET_PLATFORM MATCHES "(macos|ios)$")
