@@ -1565,7 +1565,7 @@ TEST(SoundDecoder, VorbisStartupWaitsForHeaders)
     dmSound::InitializeParams params;
 #if !defined(DM_TEST_SOUND_USE_OPENAL)
     params.m_OutputDevice = "loopback";
-    params.m_FrameCount = 512;
+    params.m_FrameCount = 32;
 #endif
     params.m_UseThread = false;
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
@@ -1574,7 +1574,11 @@ TEST(SoundDecoder, VorbisStartupWaitsForHeaders)
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundDataStreaming(ReadPartialVorbis, &input, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &instance));
 #if !defined(DM_TEST_SOUND_USE_OPENAL)
+    dmSound::HSoundInstance other;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &other));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetStartFrame(other, 22050));
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetStartTime(instance, 0.5f));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(other));
 #endif
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(instance));
     input.m_Available = 16 * 1024;
@@ -1590,7 +1594,24 @@ TEST(SoundDecoder, VorbisStartupWaitsForHeaders)
 #if defined(DM_TEST_SOUND_USE_OPENAL)
     ASSERT_GT(dmSound::GetInternalPos(instance), 0);
 #else
+    int64_t first_skip = dmSound::GetInternalPos(instance);
+    ASSERT_GT(first_skip, 0);
+    ASSERT_GT(dmSound::GetInternalPos(other), 0);
+    ASSERT_LE(first_skip + dmSound::GetInternalPos(other), 512 * params.m_FrameCount);
+    for (uint32_t i = 0; i < g_LoopbackDevice->m_AllOutput.Size(); ++i)
+    {
+        ASSERT_EQ(0, g_LoopbackDevice->m_AllOutput[i]);
+    }
+
+    for (uint32_t i = 0; i < 512 && (dmSound::GetInternalPos(instance) <= 22050 || dmSound::GetInternalPos(other) <= 22050); ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    }
+
     ASSERT_GT(dmSound::GetInternalPos(instance), 22050);
+    ASSERT_GT(dmSound::GetInternalPos(other), 22050);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(other));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(other));
 #endif
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(instance));
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));

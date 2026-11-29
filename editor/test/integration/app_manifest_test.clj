@@ -451,7 +451,16 @@
           (let [node (test-util/resource-node project "/legacy.appmanifest")
                 save-data (g/node-value node :save-data)
                 content (resource-node/save-data-content save-data)
-                manifest (yaml/load content keyword)]
+                manifest (yaml/load content keyword)
+
+                osx-filter
+                (get-in manifest [:platforms :osx :context :excludeSymbols 0])
+
+                android-filter
+                (get-in manifest [:platforms :android :context :excludeSymbols 0])]
+            (is (nil? (re-matches (re-pattern osx-filter) "AudioDecoderVorbis")))
+            (is (= "AudioDecoderCustomVorbis" (re-matches (re-pattern osx-filter) "AudioDecoderCustomVorbis")))
+            (is (= "AudioDecoderTremCustom" (re-matches (re-pattern android-filter) "AudioDecoderTremCustom")))
             (is (true? (:dirty save-data)))
             (is (= {:common {:context {:excludeSymbols []}}
                     :web {:context {:excludeSymbols ["AudioDecoderVorbis"] :libs ["decoder_ogg_nosimd" "decoder_ogg"]}}
@@ -461,8 +470,8 @@
                     :nx64 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
                     :arm64-nx64 {:context {:excludeSymbols_replace ["AudioDecoderVorbis" "Custom"]}}
                     :linux {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
-                    :osx {:context {:excludeSymbols ["AudioDecoder.*Vorbis"] :includeSymbols ["AudioDecoderVorbis"] :symbols_replace ["AudioDecoderVorbis"]}}
-                    :android {:context {:excludeSymbols ["AudioDecoderTrem.*" "AudioDecoderVorbis"]}}}
+                    :osx {:context {:excludeSymbols [osx-filter] :symbols_replace ["AudioDecoderVorbis"]}}
+                    :android {:context {:excludeSymbols [android-filter "AudioDecoderVorbis"]}}}
                    (:platforms manifest)))
             content))]
     (test-util/with-temp-project-content
@@ -483,8 +492,11 @@
       "      symbols: [AudioDecoderStbVorbis, KeepLast]"
       "      excludeSymbols: [AudioDecoderTremolo]"
       "      excludeSymbols_replace: [AudioDecoderStbVorbis, KeepExcluded]"
+      "      libs_replace: [opus]"
+      "      libs: [decoder_opus]"
       "      defines: []"
-      "      flags: []"
+      "      flags: [-O1]"
+      "      flags_replace: [-O2]"
       "      linkFlags: []"
       "      includes: []"
       "      frameworks: []"]}
@@ -494,9 +506,13 @@
           (resource-node/save-data-content (g/node-value node :save-data))
 
           context
-          (get-in (yaml/load content keyword) [:platforms :arm64-osx :context])]
+          (get-in (yaml/load content keyword true) [:platforms :arm64-osx :context])]
       (is (= ["KeepFirst" "AudioDecoderVorbis" "KeepLast"] (:symbols_replace context)))
       (is (= ["KeepExcluded"] (:excludeSymbols_replace context)))
+      (is (= [[:libs_replace ["opus"]] [:libs ["decoder_opus"]]]
+             (filterv (comp #{:libs :libs_replace} key) context)))
+      (is (= [[:flags ["-O1"]] [:flags_replace ["-O2"]]]
+             (filterv (comp #{:flags :flags_replace} key) context)))
       (is (= [] (:symbols context) (:excludeSymbols context))))))
 
 (deftest toggle-test

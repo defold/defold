@@ -12,7 +12,8 @@
 ;; CONDITIONS OF ANY KIND, either express or implied. See the License for the
 ;; specific language governing permissions and limitations under the License.
 (ns editor.app-manifest
-  (:require [dynamo.graph :as g]
+  (:require [clojure.string :as string]
+            [dynamo.graph :as g]
             [editor.code.data :as data]
             [editor.code.resource :as r]
             [editor.code.util :as util]
@@ -853,7 +854,7 @@
     :both webgpu-toggles
     :web-gl))
 
-(def ^:private app-manifest-key-order-pattern
+(defn- app-manifest-key-order-pattern [manifest]
   (let [platform-pattern [[:context [;; defines
                                      :defines
                                      ;; excludes
@@ -873,24 +874,21 @@
                                      :linkFlags
                                      ;; booleans
                                      :jetifier]]]]
-    [[:platforms [;; ios
-                  [:arm64-ios platform-pattern]
-                  [:arm64_sim-ios platform-pattern]
-                  ;; android
-                  [:armv7-android platform-pattern]
-                  [:arm64-android platform-pattern]
-                  [:x86_64-android platform-pattern]
-                  ;; osx
-                  [:arm64-osx platform-pattern]
-                  [:x86_64-osx platform-pattern]
-                  ;; linux
-                  [:x86_64-linux platform-pattern]
-                  [:arm64-linux platform-pattern]
-                  ;; windows
-                  [:x86_64-win32 platform-pattern]
-                  ;; web
-                  [:wasm-web platform-pattern]
-                  [:wasm_pthread-web platform-pattern]]]]))
+    [[:platforms
+      (mapv (fn [platform]
+              (let [context
+                    (get-in-guarded manifest :platforms map? platform map? :context map?)]
+                ;; Extender applies replacements and appends in source order.
+                (if (coll/any? #(and (keyword? %) (string/ends-with? (name %) "_replace"))
+                               (coll/keys context))
+                  [platform [:context]]
+                  [platform platform-pattern])))
+            [:arm64-ios :arm64_sim-ios
+             :armv7-android :arm64-android :x86_64-android
+             :arm64-osx :x86_64-osx
+             :x86_64-linux :arm64-linux
+             :x86_64-win32
+             :wasm-web :wasm_pthread-web])]]))
 
 (defn- migrate-windows-library-names [manifest]
   (reduce (fn [manifest platform]
@@ -1192,7 +1190,7 @@
                      :modified-lines
                      (util/split-lines
                        (yaml/dump new-value
-                                  :order-pattern app-manifest-key-order-pattern
+                                  :order-pattern (app-manifest-key-order-pattern new-value)
                                   :indent (case (g/node-value self :indent-type evaluation-context)
                                             :two-spaces 2
                                             4)))))))

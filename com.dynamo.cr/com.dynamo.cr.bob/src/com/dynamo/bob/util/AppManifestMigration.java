@@ -188,8 +188,6 @@ public final class AppManifestMigration {
         return result;
     }
 
-    private enum VorbisChange { KEEP, EXCLUDE, INCLUDE }
-
     private static List<?> items(Map<?, ?> context, String key) {
         List<?> plain = context.get(key) instanceof List<?> list ? list : List.of();
         String replace = key + "_replace";
@@ -224,54 +222,61 @@ public final class AppManifestMigration {
         }
     }
 
-    private static Set<String> matchVorbisSymbols(String expression) {
+    private static Pattern compileSymbolFilter(String expression) {
         try {
             if (expression.contains("{{")) {
                 // Extender treats template variables as literals when it matches symbols.
                 expression = EXTENDER_VARIABLE.matcher(expression).replaceAll(m -> Matcher.quoteReplacement(Pattern.quote(m.group())));
             }
-            Pattern pattern = Pattern.compile(expression);
-            Set<String> matches = new HashSet<>();
+            return Pattern.compile(expression);
+        } catch (PatternSyntaxException ignored) {
+            return null;
+        }
+    }
+
+    private static Set<String> matchVorbisSymbols(String expression) {
+        Pattern pattern = compileSymbolFilter(expression);
+        Set<String> matches = new HashSet<>();
+        if (pattern != null) {
             for (String symbol : List.of(STB, TREMOLO, VORBIS)) {
                 if (pattern.matcher(symbol).matches()) {
                     matches.add(symbol);
                 }
             }
-            return matches;
-        } catch (PatternSyntaxException ignored) {
-            // Leave incomplete or invalid expressions for manifest validation.
-            return Set.of();
         }
+        return matches;
     }
 
-    private static String exceptVorbis(String expression) {
-        String start = "(?!" + VORBIS + "\\z)(?:" + expression;
-        // A valid Java regex may end in a line comment or an unterminated quoted literal.
-        for (String end : List.of(")", "\n)", "\\E)")) {
-            String narrowed = start + end;
-            if (matchVorbisSymbols(narrowed).contains(TREMOLO)) {
-                return narrowed;
+    private static String exemptVorbisSymbols(String expression, boolean legacy) {
+        String guard = legacy ? "(?!AudioDecoder(?:StbVorbis|Tremolo|Vorbis)$)" : "(?!" + VORBIS + "$)";
+        String start = guard + "(?:" + expression;
+        // Keep alternation and capture numbering intact. A quoted literal or line comment may extend to EOF.
+        for (String end : List.of(")", "\\E)")) {
+            if (compileSymbolFilter(start + end) != null) {
+                return start + end;
+            }
+        }
+        for (int comment = expression.lastIndexOf('#'); comment >= 0; comment = expression.lastIndexOf('#', comment - 1)) {
+            String wrapped = guard + "(?:" + expression.substring(0, comment) + ")";
+            if (compileSymbolFilter(wrapped) != null) {
+                return wrapped;
             }
         }
         return expression;
     }
 
-    private record VorbisFilter(Set<String> matches, Set<String> patternMatches, boolean targetsNewName) {
+    private record VorbisFilter(Set<String> matches, boolean targetsNewName) {
         static VorbisFilter from(List<?> items, Map<String, Set<String>> patterns) {
             Set<String> matches = new HashSet<>();
-            Set<String> patternMatches = new HashSet<>();
             boolean targetsNewName = false;
             for (Object item : items) {
                 if (item instanceof String expression) {
                     Set<String> symbols = patterns.computeIfAbsent(expression, AppManifestMigration::matchVorbisSymbols);
                     matches.addAll(symbols);
-                    if (!STB.equals(item) && !TREMOLO.equals(item)) {
-                        patternMatches.addAll(symbols);
-                    }
                     targetsNewName |= symbols.size() == 1 && symbols.contains(VORBIS);
                 }
             }
-            return new VorbisFilter(matches, patternMatches, targetsNewName);
+            return new VorbisFilter(matches, targetsNewName);
         }
     }
 
@@ -292,39 +297,24 @@ public final class AppManifestMigration {
         return platform.equals(family) ? List.of("common", family) : List.of("common", family, platform);
     }
 
-    private record VorbisSelection(boolean enabled, boolean enabledAfterRename, boolean explicitNewFilter, boolean excludesNew, boolean includesNew) {
-        static VorbisSelection forPlatform(String platform, Map<String, Map<?, ?>> contexts, Map<String, VorbisFilter> exclusions,
-                Map<String, VorbisFilter> inclusions) {
-            Set<String> excluded = new HashSet<>();
-            Set<String> patternExclusions = new HashSet<>();
-            Set<String> included = new HashSet<>();
-            boolean explicitNewFilter = false;
-            boolean defaultTremolo = !STB_ONLY_FAMILIES.contains(vorbisFamily(platform));
-            boolean hasTremolo = defaultTremolo;
-            for (String scope : vorbisScopes(platform)) {
-                if (contexts.containsKey(scope)) {
-                    VorbisFilter exclude = exclusions.get(scope);
-                    VorbisFilter include = inclusions.get(scope);
-                    excluded.addAll(exclude.matches);
-                    patternExclusions.addAll(exclude.patternMatches);
-                    included.addAll(include.matches);
-                    explicitNewFilter |= exclude.targetsNewName || include.targetsNewName;
-                    hasTremolo |= items(contexts.get(scope), "symbols").contains(TREMOLO);
-                }
+    private static boolean vorbisEnabled(String platform, Map<String, Map<?, ?>> contexts,
+            Map<String, VorbisFilter> exclusions, Map<String, VorbisFilter> inclusions) {
+        Set<String> excluded = new HashSet<>();
+        Set<String> included = new HashSet<>();
+        boolean explicitNewFilter = false;
+        boolean hasTremolo = !STB_ONLY_FAMILIES.contains(vorbisFamily(platform));
+        for (String scope : vorbisScopes(platform)) {
+            if (contexts.containsKey(scope)) {
+                VorbisFilter exclude = exclusions.get(scope);
+                VorbisFilter include = inclusions.get(scope);
+                excluded.addAll(exclude.matches);
+                included.addAll(include.matches);
+                explicitNewFilter |= exclude.targetsNewName || include.targetsNewName;
+                hasTremolo |= items(contexts.get(scope), "symbols").contains(TREMOLO);
             }
-            // The next migration will still see the regexes, but the legacy registration names will be gone.
-            return new VorbisSelection(hasLegacyVorbis(excluded, included, hasTremolo),
-                    hasLegacyVorbis(patternExclusions, included, defaultTremolo), explicitNewFilter,
-                    excluded.contains(VORBIS), included.contains(VORBIS));
         }
-
-        VorbisChange change(boolean includedAfterRename) {
-            boolean enabledNow = !excludesNew || includedAfterRename;
-            if (explicitNewFilter || (enabledNow == enabled && enabledAfterRename == enabled)) {
-                return VorbisChange.KEEP;
-            }
-            return enabled ? VorbisChange.INCLUDE : VorbisChange.EXCLUDE;
-        }
+        return explicitNewFilter ? !excluded.contains(VORBIS) || included.contains(VORBIS)
+                : hasLegacyVorbis(excluded, included, hasTremolo);
     }
 
     // Extender merges common, family and architecture lists, then applies includeSymbols over excludeSymbols.
@@ -336,7 +326,9 @@ public final class AppManifestMigration {
             exclusions.put(entry.getKey(), VorbisFilter.from(items(entry.getValue(), "excludeSymbols"), patterns));
             inclusions.put(entry.getKey(), VorbisFilter.from(items(entry.getValue(), "includeSymbols"), patterns));
         }
-        if (exclusions.values().stream().noneMatch(filter -> filter.matches.contains(STB) || filter.matches.contains(TREMOLO))) {
+        // Filters that match all three registrations already have the same effect after the rename.
+        if (exclusions.values().stream().noneMatch(filter -> filter.matches.contains(STB) || filter.matches.contains(TREMOLO))
+                || patterns.values().stream().noneMatch(matches -> matches.size() < 3 && (matches.contains(STB) || matches.contains(TREMOLO)))) {
             return Map.of();
         }
 
@@ -349,81 +341,66 @@ public final class AppManifestMigration {
             platforms.add(vorbisFamily(platform));
         }
 
-        Map<String, VorbisSelection> selections = new LinkedHashMap<>();
+        Map<String, Boolean> disabled = new LinkedHashMap<>();
         Set<String> narrowInclusions = new HashSet<>();
         for (String platform : platforms) {
-            VorbisSelection selection = VorbisSelection.forPlatform(platform, contexts, exclusions, inclusions);
-            selections.put(platform, selection);
-            if (!selection.explicitNewFilter && (!selection.enabled || !selection.enabledAfterRename) && selection.includesNew) {
+            boolean exclude = !vorbisEnabled(platform, contexts, exclusions, inclusions);
+            disabled.put(platform, exclude);
+            if (exclude) {
                 narrowInclusions.addAll(vorbisScopes(platform));
             }
         }
 
-        // An include regex can match Tremolo and the new name on a target which never registered Tremolo.
-        // Includes win over exclusions, so exempt the new name while keeping its matches for all other symbols.
-        Map<String, List<?>> updatedInclusions = new LinkedHashMap<>();
-        for (String scope : narrowInclusions) {
-            Map<?, ?> context = contexts.getOrDefault(scope, Map.of());
-            List<?> original = items(context, "includeSymbols");
-            List<Object> migrated = new ArrayList<>(original);
-            for (int i = 0; i < original.size(); ++i) {
-                Object item = original.get(i);
-                if (item instanceof String expr && patterns.get(expr).equals(Set.of(TREMOLO, VORBIS))) {
-                    migrated.set(i, exceptVorbis(expr));
-                }
-            }
-            if (!migrated.equals(original)) {
-                updatedInclusions.put(scope, migrated);
-                inclusions.put(scope, VorbisFilter.from(migrated, patterns));
-            }
-        }
-
-        Map<String, VorbisChange> changes = new LinkedHashMap<>();
-        for (var entry : selections.entrySet()) {
-            String platform = entry.getKey();
-            boolean included = vorbisScopes(platform).stream().anyMatch(scope ->
-                    inclusions.containsKey(scope) && inclusions.get(scope).matches.contains(VORBIS));
-            changes.put(platform, entry.getValue().change(included));
-        }
-
+        // Keep the patterns for other symbols. Express Vorbis selection with supported excludeSymbols entries.
         // Only put a rule on a shared scope if every descendant needs the same change.
         Set<String> split = new HashSet<>();
-        for (var entry : changes.entrySet()) {
+        for (var entry : disabled.entrySet()) {
             String family = vorbisFamily(entry.getKey());
-            if (entry.getValue() != changes.get(family)) {
+            boolean exclude = entry.getValue();
+            if (exclude != disabled.get(family)) {
                 split.add(family);
             }
-            if (entry.getValue() != changes.get("common")) {
+            if (exclude != disabled.get("common")) {
                 split.add("common");
             }
         }
         Map<String, Map<String, List<?>>> result = new LinkedHashMap<>();
-        for (var entry : changes.entrySet()) {
+        for (var entry : disabled.entrySet()) {
             String platform = entry.getKey();
             String family = vorbisFamily(platform);
             String parent = platform.equals(family) ? "common" : family;
             Map<?, ?> context = contexts.getOrDefault(platform, Map.of());
             List<?> original = items(context, "excludeSymbols");
-            boolean apply = !split.contains(platform) && (platform.equals("common") || split.contains(parent)
-                    || entry.getValue() != changes.get(parent) || excludesVorbis(original, STB_ONLY_FAMILIES.contains(family)));
+            boolean exclude = entry.getValue();
+            boolean addVorbis = exclude && !split.contains(platform) && (platform.equals("common") || split.contains(parent)
+                    || !disabled.get(parent) || excludesVorbis(original, STB_ONLY_FAMILIES.contains(family)));
             Map<String, List<?>> filters = new LinkedHashMap<>();
-            List<?> migrated = replaceVorbisSymbols(original, apply && entry.getValue() == VorbisChange.EXCLUDE);
+            List<?> migrated = replaceVorbisSymbols(narrowVorbisPatterns(original, patterns, true), addVorbis);
             if (!migrated.equals(original) && (!context.containsKey("excludeSymbols") || context.get("excludeSymbols") instanceof List<?>)) {
                 putVorbisItems(filters, context, "excludeSymbols", migrated);
             }
-            List<?> originalIncludes = items(context, "includeSymbols");
-            List<?> include = updatedInclusions.getOrDefault(platform, originalIncludes);
-            if (apply && entry.getValue() == VorbisChange.INCLUDE
-                    && (!context.containsKey("includeSymbols") || context.get("includeSymbols") instanceof List<?>)) {
-                List<Object> withVorbis = new ArrayList<>(include);
-                withVorbis.add(VORBIS);
-                include = withVorbis;
-            }
-            if (!include.equals(originalIncludes)) {
-                putVorbisItems(filters, context, "includeSymbols", include);
+            if (narrowInclusions.contains(platform)) {
+                List<?> originalIncludes = items(context, "includeSymbols");
+                List<?> include = narrowVorbisPatterns(originalIncludes, patterns, false);
+                if (!include.equals(originalIncludes)) {
+                    putVorbisItems(filters, context, "includeSymbols", include);
+                }
             }
             if (!filters.isEmpty()) {
                 result.put(platform, filters);
+            }
+        }
+        return result;
+    }
+
+    private static List<?> narrowVorbisPatterns(List<?> items, Map<String, Set<String>> patterns, boolean excluding) {
+        List<Object> result = new ArrayList<>(items);
+        for (int i = 0; i < items.size(); ++i) {
+            if (items.get(i) instanceof String expr && !STB.equals(expr) && !TREMOLO.equals(expr)) {
+                Set<String> matched = patterns.get(expr);
+                if ((matched.contains(STB) || matched.contains(TREMOLO)) && (excluding || matched.contains(VORBIS))) {
+                    result.set(i, exemptVorbisSymbols(expr, excluding));
+                }
             }
         }
         return result;

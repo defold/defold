@@ -703,6 +703,11 @@ public class ExtenderUtilTest {
         assertArrayEquals(migrated, resource.getContent());
     }
 
+    @SuppressWarnings("unchecked")
+    private static Map<String, List<String>> platformContext(Map<?, ?> platforms, String platform) {
+        return (Map<String, List<String>>) ((Map<?, ?>) platforms.get(platform)).get("context");
+    }
+
     // Preserve regex filters for other symbols and the effective Vorbis selection on each target.
     @Test
     public void testRegexVorbisExclusions() throws Exception {
@@ -719,16 +724,53 @@ public class ExtenderUtilTest {
                 project.getResource("regex.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
         byte[] migrated = resource.getContent();
         Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
-        assertEquals(Map.of(
-                "common", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderStb.*"))),
-                "web", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
-                "win32", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
-                "nx64", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
-                "linux", Map.of("context", Map.of("includeSymbols", List.of("AudioDecoderStb.*"))),
-                "ios", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderTrem.*|{{env.custom}}|CustomDecoder", "AudioDecoderVorbis"))),
-                "osx", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoder.*Vorbis"), "includeSymbols", List.of("AudioDecoderVorbis"))),
-                "android", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoder.*")))), manifest.get("platforms"));
+        Map<?, ?> platforms = (Map<?, ?>) manifest.get("platforms");
+        for (String target : List.of("web", "win32", "nx64")) {
+            assertEquals(List.of("AudioDecoderVorbis"), platformContext(platforms, target).get("excludeSymbols"));
+        }
+        assertEquals(List.of("AudioDecoderStb.*"), platformContext(platforms, "linux").get("includeSymbols"));
+        String common = platformContext(platforms, "common").get("excludeSymbols").get(0);
+        assertTrue("AudioDecoderStbCustom".matches(common));
+        assertFalse("AudioDecoderVorbis".matches(common));
+        var ios = platformContext(platforms, "ios").get("excludeSymbols");
+        assertEquals("AudioDecoderVorbis", ios.get(1));
+        assertTrue(ios.get(0).contains("{{env.custom}}"));
+        assertTrue("CustomDecoder".matches(ios.get(0).replace("{{env.custom}}", "ExtensionSymbol")));
+        var osx = platformContext(platforms, "osx");
+        assertFalse(osx.containsKey("includeSymbols"));
+        assertFalse("AudioDecoderVorbis".matches(osx.get("excludeSymbols").get(0)));
+        assertTrue("AudioDecoderCustomVorbis".matches(osx.get("excludeSymbols").get(0)));
+        var android = platformContext(platforms, "android").get("excludeSymbols");
+        assertTrue(android.stream().anyMatch("AudioDecoderVorbis"::matches));
+        assertTrue(android.stream().anyMatch("AudioDecoderWav"::matches));
         createFile(fileSystem, "regex.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    // A valid shared exclusion must still build on targets where Tremolo survived it.
+    @Test
+    public void testSharedVorbisRegexUsesOnlyExclusions() throws Exception {
+        String source = """
+                platforms:
+                  common: {context: {excludeSymbols_replace: ['(?x)AudioDecoder.*Vorbis|CustomDecoder#legacy']}}
+                """;
+        createFile(fileSystem, "shared.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        var resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("shared.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        Map<?, ?> platforms = (Map<?, ?>) manifest.get("platforms");
+        for (Object platform : platforms.keySet()) {
+            var context = platformContext(platforms, (String) platform);
+            assertTrue(context.keySet().stream().allMatch(key -> key.equals("excludeSymbols") || key.equals("excludeSymbols_replace")));
+        }
+        String common = platformContext(platforms, "common").get("excludeSymbols_replace").get(0);
+        assertTrue("CustomDecoder".matches(common));
+        assertTrue("AudioDecoderCustomVorbis".matches(common));
+        assertFalse("AudioDecoderVorbis".matches(common));
+        assertFalse(platforms.containsKey("osx"));
+        assertEquals(List.of("AudioDecoderVorbis"), platformContext(platforms, "web").get("excludeSymbols"));
+        createFile(fileSystem, "shared.appmanifest", migrated);
         assertArrayEquals(migrated, resource.getContent());
     }
 
@@ -778,14 +820,17 @@ public class ExtenderUtilTest {
         byte[] migrated = resource.getContent();
         Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
         Map<?, ?> platforms = (Map<?, ?>) manifest.get("platforms");
-        Map<?, ?> common = (Map<?, ?>) ((Map<?, ?>) platforms.get("common")).get("context");
-        String include = (String) ((List<?>) common.get("includeSymbols")).get(0);
+        var common = platformContext(platforms, "common");
+        String include = common.get("includeSymbols").get(0);
         assertTrue("CustomDecoder".matches(include));
         assertTrue("AudioDecoderTremolo".matches(include));
         assertFalse("AudioDecoderVorbis".matches(include));
-        assertEquals(Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderStb.*", "AudioDecoderVorbis"))), platforms.get("web"));
-        assertEquals(Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderStb.*"), "symbols", List.of("AudioDecoderVorbis"),
-                "includeSymbols", List.of("AudioDecoderVorbis"))), platforms.get("linux"));
+        var web = platformContext(platforms, "web");
+        assertTrue(web.get("excludeSymbols").contains("AudioDecoderVorbis"));
+        var linux = platformContext(platforms, "linux");
+        assertFalse(linux.containsKey("includeSymbols"));
+        assertEquals(List.of("AudioDecoderVorbis"), linux.get("symbols"));
+        assertFalse("AudioDecoderVorbis".matches(linux.get("excludeSymbols").get(0)));
         createFile(fileSystem, "includes.appmanifest", migrated);
         assertArrayEquals(migrated, resource.getContent());
     }
