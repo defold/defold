@@ -738,21 +738,23 @@ TEST_F(CocoaWindowTest, CursorModeReleasesTemporaries)
     }
 }
 
-// Querying density between event polls must release Cocoa temporaries before returning to the game.
-TEST_F(CocoaWindowTest, DisplayDensityReleasesTemporaries)
+// Display density and refresh-rate queries between event polls must release their Cocoa temporaries on return.
+TEST_F(CocoaWindowTest, DisplayQueriesReleaseTemporaries)
 {
     @autoreleasepool
     {
         DMTestAutoreleaseWindow* native = [[[DMTestAutoreleaseWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
                                             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES] autorelease];
+        const uint32_t refresh_rate = (uint32_t)native.screen.maximumFramesPerSecond;
         NSHashTable* temporaries = [NSHashTable weakObjectsHashTable];
         native.temporaries = temporaries;
         dmWindow handle = {};
         handle.m_Window = native;
-        float density = dmPlatform::GetDisplayDensity(&handle);
+        EXPECT_GT(dmPlatform::GetDisplayDensity(&handle), 0.0f);
+        EXPECT_EQ((NSUInteger)0, temporaries.allObjects.count);
+        EXPECT_EQ(refresh_rate, dmPlatform::GetWindowStateParam(&handle, WINDOW_STATE_REFRESH_RATE));
         native.temporaries = nil;
-        ASSERT_GT(density, 0.0f);
-        ASSERT_EQ((NSUInteger)0, temporaries.allObjects.count);
+        EXPECT_EQ((NSUInteger)0, temporaries.allObjects.count);
     }
 }
 
