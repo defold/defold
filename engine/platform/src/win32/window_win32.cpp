@@ -490,7 +490,7 @@ namespace dmPlatform
         UINT flags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE;
         if (!focus)
         {
-            flags |= SWP_NOACTIVATE | SWP_NOZORDER;
+            flags |= SWP_NOACTIVATE;
         }
 
         SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags);

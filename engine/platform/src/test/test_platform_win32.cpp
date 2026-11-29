@@ -485,6 +485,48 @@ TEST(dmPlatform, WindowsProcessStartupShowCommands)
     }
 }
 
+// Re-showing a covered game with focus on show disabled must raise it while the cover keeps keyboard focus.
+TEST(dmPlatform, WindowsShowWithoutFocusRaisesWindow)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_FocusOnShow = false;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmPlatform::ShowWindow(window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    HWND cover = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP | WS_VISIBLE,
+                                 0, 0, 64, 64, 0, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, cover);
+    SetActiveWindow(cover);
+    SetFocus(cover);
+    ASSERT_EQ(cover, GetFocus());
+
+    for (int hide = 0; hide <= 1; ++hide)
+    {
+        if (hide)
+        {
+            dmPlatform::HideWindow(window);
+        }
+
+        ASSERT_TRUE(SetWindowPos(hwnd, cover, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        dmPlatform::ShowWindow(window);
+        HWND above = GetWindow(cover, GW_HWNDPREV);
+        while (above && above != hwnd)
+        {
+            above = GetWindow(above, GW_HWNDPREV);
+        }
+
+        EXPECT_EQ(hwnd, above);
+        EXPECT_TRUE(IsWindowVisible(hwnd));
+        EXPECT_EQ(cover, GetFocus());
+    }
+
+    DestroyWindow(cover);
+    dmPlatform::DeleteWindow(window);
+}
+
 // Showing an already-visible player should take keyboard focus from a child only when focus on show is enabled.
 TEST(dmPlatform, WindowsShowWithFocusedChild)
 {
