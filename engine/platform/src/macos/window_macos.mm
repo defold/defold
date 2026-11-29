@@ -253,6 +253,8 @@ namespace dmPlatform
 
             if (g_WindowCount++ == 0)
             {
+                // The AppKit accent picker consumes key repeats for letters such as 'e'.
+                [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"ApplePressAndHoldEnabled": @NO }];
                 [NSApplication sharedApplication];
                 if (!NSApp.delegate)
                 {
