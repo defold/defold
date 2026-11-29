@@ -1042,6 +1042,53 @@ TEST(dmPlatform, WindowsCaptionActivationDefersCursorCapture)
     dmPlatform::DeleteWindow(window);
 }
 
+struct ShiftKeysAtCharacter
+{
+    HWindow m_Window;
+    int     m_Left, m_Right;
+};
+
+static void ReadShiftKeysAtCharacter(void* data, int)
+{
+    ShiftKeysAtCharacter* keys = (ShiftKeysAtCharacter*)data;
+    keys->m_Left = dmPlatform::GetKey(keys->m_Window, dmPlatform::PLATFORM_KEY_LSHIFT);
+    keys->m_Right = dmPlatform::GetKey(keys->m_Window, dmPlatform::PLATFORM_KEY_RSHIFT);
+}
+
+// A character callback after overlapping Shift presses must see the released keys and any Shift still held.
+TEST(dmPlatform, WindowsShiftReleaseBeforeCharCallback)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    ShiftKeysAtCharacter keys = { window, -1, -1 };
+    dmPlatform::SetKeyboardCharCallback(window, ReadShiftKeysAtCharacter, &keys);
+
+    BYTE saved[256], state[256];
+    ASSERT_TRUE(GetKeyboardState(saved));
+    memcpy(state, saved, sizeof(state));
+    for (int left_held = 0; left_held <= 1; ++left_held)
+    {
+        state[VK_SHIFT] = state[VK_LSHIFT] = left_held ? 0x80 : 0;
+        state[VK_RSHIFT] = 0;
+        EXPECT_TRUE(SetKeyboardState(state));
+        EXPECT_TRUE(PostMessageW(hwnd, WM_KEYDOWN, VK_SHIFT, 0x002a0001));
+        EXPECT_TRUE(PostMessageW(hwnd, WM_KEYDOWN, VK_SHIFT, 0x00360001));
+        EXPECT_TRUE(PostMessageW(hwnd, WM_KEYUP, VK_SHIFT, 0xc0360001));
+        EXPECT_TRUE(PostMessageW(hwnd, WM_CHAR, 'x', 0));
+        dmPlatform::PollEvents(window);
+        EXPECT_EQ(left_held, keys.m_Left);
+        EXPECT_EQ(0, keys.m_Right);
+    }
+
+    EXPECT_TRUE(SetKeyboardState(saved));
+    dmPlatform::DeleteWindow(window);
+}
+
 // Polling must reconcile missing key-up events from overlapping Shifts and Win+V while preserving held modifiers.
 TEST(dmPlatform, WindowsMissingModifierReleases)
 {
