@@ -891,6 +891,28 @@ TEST(LinuxWindow, EvdevMapping)
     ASSERT_EQ(0u, p.m_Buttons[0]);
 }
 
+// RandR scan flags adjust the refresh rate before rounding, including for standard 1080i60 timings.
+TEST(LinuxWindow, X11ModeRefreshRate)
+{
+    XRRModeInfo mode = {};
+    mode.dotClock = 74250000;
+    mode.hTotal = 2200;
+    mode.vTotal = 1125;
+    EXPECT_EQ(30, dmPlatform::X11ModeRefreshRate(mode));
+    mode.modeFlags = RR_Interlace;
+    EXPECT_EQ(60, dmPlatform::X11ModeRefreshRate(mode));
+    mode.modeFlags = RR_DoubleScan;
+    EXPECT_EQ(15, dmPlatform::X11ModeRefreshRate(mode));
+    mode.modeFlags = RR_Interlace | RR_DoubleScan;
+    EXPECT_EQ(30, dmPlatform::X11ModeRefreshRate(mode));
+
+    mode.modeFlags = RR_Interlace;
+    mode.dotClock = 73260000;
+    EXPECT_EQ(59, dmPlatform::X11ModeRefreshRate(mode));
+    mode.vTotal = 0;
+    EXPECT_EQ(0, dmPlatform::X11ModeRefreshRate(mode));
+}
+
 // Xvfb exposes one named RandR output. Without the library, Xlib supplies the default screen.
 TEST(LinuxWindow, X11RandRMonitors)
 {

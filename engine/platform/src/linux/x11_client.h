@@ -18,6 +18,7 @@
 #include <X11/XKBlib.h>
 #include <X11/Xresource.h>
 #include <X11/Xutil.h>
+#include <X11/extensions/Xrandr.h>
 
 #define DM_XLIB_FUNCTIONS(F) \
     F(XChangeProperty) \
@@ -122,6 +123,7 @@ namespace dmPlatform
     };
 
     extern XlibFunctions g_Xlib;
+    int X11ModeRefreshRate(const XRRModeInfo& mode);
 }
 
 #endif
