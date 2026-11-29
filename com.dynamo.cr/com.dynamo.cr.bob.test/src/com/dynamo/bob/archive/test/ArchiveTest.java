@@ -37,6 +37,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.HashSet;
@@ -52,6 +53,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -168,6 +170,71 @@ public class ArchiveTest {
         ArchiveReader ar = new ArchiveReader(outputIndex.getAbsolutePath(), outputData.getAbsolutePath(), null);
         ar.read();
         ar.close();
+    }
+
+    // Restoring bytes after add() must refresh the uncompressed size in the archive, manifest, and Live Update header.
+    @Test
+    public void testArchiveSizesMatchValidatedContent() throws Exception {
+        byte[] content = new byte[1024];
+        manifestBuilder.setProjectIdentifier("archive-size-test");
+        manifestBuilder.setResourceGraph(resourceGraph);
+        ArchiveBuilder archive = new ArchiveBuilder(contentRoot, manifestBuilder, 4, project,
+                (path, bytes) -> assertArrayEquals(content, bytes));
+        for (boolean compressed : List.of(false, true)) {
+            String path = createDummyFile(contentRoot, compressed ? "compressed" : "plain", new byte[0]);
+            archive.add(path, compressed, false);
+            Files.write(Paths.get(path), content);
+        }
+        try (var index = new RandomAccessFile(outputIndex, "rw");
+             var data = new RandomAccessFile(outputData, "rw")) {
+            archive.write(index, data, Set.of());
+        }
+        for (ArchiveEntry entry : archive.getIncludedEntries()) {
+            assertEquals(content.length, entry.getSize());
+            assertEquals(content.length, ByteBuffer.wrap(entry.getHeader()).getInt());
+            assertEquals(entry.getRelativeFilename().equals("/compressed"), entry.isCompressed());
+        }
+        var manifest = manifestBuilder.buildManifestData();
+        assertEquals(2, manifest.getResourcesCount());
+        for (var resource : manifest.getResourcesList()) {
+            assertEquals(content.length, resource.getSize());
+        }
+        ArchiveReader reader = new ArchiveReader(outputIndex.getAbsolutePath(), outputData.getAbsolutePath(), null);
+        try {
+            reader.read();
+            assertEquals(2, reader.getEntries().size());
+            for (ArchiveEntry entry : reader.getEntries()) {
+                assertEquals(content.length, entry.getSize());
+            }
+        } finally {
+            reader.close();
+        }
+    }
+
+    // Outputs deleted or replaced by directories after add() must retain the validator's diagnostic at worker read time.
+    @Test
+    public void testArchiveReadFailureValidatesMissingOutput() throws Exception {
+        for (boolean directory : List.of(false, true)) {
+            CompileExceptionError rejected = new CompileExceptionError("Compiled output is missing");
+            ArchiveBuilder archive = new ArchiveBuilder(contentRoot, manifestBuilder, 4, project, (path, content) -> {
+                assertEquals("/data", path);
+                assertNull(content);
+                throw rejected;
+            });
+            String path = createDummyFile(contentRoot, "data", new byte[]{1});
+            archive.add(path);
+            Files.delete(Paths.get(path));
+            if (directory) {
+                Files.createDirectory(Paths.get(path));
+            }
+            try (var index = new RandomAccessFile(outputIndex, "rw");
+                 var data = new RandomAccessFile(outputData, "rw")) {
+                archive.write(index, data, Set.of());
+                fail("Expected missing compiled output to fail validation");
+            } catch (CompileExceptionError e) {
+                assertSame(rejected, e);
+            }
+        }
     }
 
     // Canceling after the first payload stops queued archive reads and reports cancellation to the caller.

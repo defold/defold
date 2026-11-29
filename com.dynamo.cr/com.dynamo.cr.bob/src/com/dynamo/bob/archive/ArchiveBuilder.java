@@ -90,6 +90,7 @@ public class ArchiveBuilder {
 
     @FunctionalInterface
     public interface CompiledResourceValidator {
+        /** Null content reports an output that is missing or is no longer a regular file. */
         void validate(String path, byte[] content) throws CompileExceptionError;
     }
 
@@ -192,10 +193,19 @@ public class ArchiveBuilder {
         if (project.isBuildCanceled()) {
             throw new CompileExceptionError("Canceled");
         }
-        byte[] buffer = this.loadResourceData(entry.getFilename());
+        byte[] buffer;
+        try {
+            buffer = this.loadResourceData(entry.getFilename());
+        } catch (IOException e) {
+            if (compiledResourceValidator != null && !new File(entry.getFilename()).isFile()) {
+                compiledResourceValidator.validate(entry.getRelativeFilename(), null);
+            }
+            throw e;
+        }
         if (compiledResourceValidator != null) {
             compiledResourceValidator.validate(entry.getRelativeFilename(), buffer);
         }
+        entry.setSize(buffer.length);
 
         if (entry.isCompressed()) {
             // Compress data

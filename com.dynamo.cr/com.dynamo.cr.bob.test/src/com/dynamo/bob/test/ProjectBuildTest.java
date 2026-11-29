@@ -2454,6 +2454,29 @@ public class ProjectBuildTest {
         assertFalse(Files.exists(root.resolve("packages")));
     }
 
+    // Replacing a compiled output with a directory must report its path and rebuild instruction before publishing packages.
+    @Test
+    public void testBundleRejectsCompiledOutputDirectory() throws Exception {
+        createPackageProject();
+        try (Project project = packageReportProject(true)) {
+            for (TaskResult result : project.build(Progress.discarding(), "build")) {
+                assertTrue(result.toString(), result.isOk());
+            }
+        }
+        Path output = Path.of(contentRoot, "build/extra/data.json");
+        Files.delete(output);
+        Files.createDirectory(output);
+        try (Project project = packageReportProject(true)) {
+            try {
+                project.build(Progress.discarding(), "bundle");
+                fail("A directory cannot replace a compiled output");
+            } catch (CompileExceptionError expected) {
+                assertEquals("Compiled resource is missing or changed: /extra/data.json; run build again", expected.getMessage());
+            }
+        }
+        assertFalse(Files.exists(Path.of(contentRoot, "packages")));
+    }
+
     // Cancellation after task completion must retain the last successful graph for subsequent validation.
     @Test
     public void testCanceledBuildDoesNotPublishGraph() throws Exception {
