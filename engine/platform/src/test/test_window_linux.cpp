@@ -3357,6 +3357,55 @@ static void CountRepeatedKey(void* data, int character)
 static const char WAYLAND_TEST_KEYMAP[] = "xkb_keymap { xkb_keycodes { include \"evdev\" }; xkb_types { include \"complete\" }; "
                                           "xkb_compatibility { include \"complete\" }; xkb_symbols { include \"pc+us\" }; };";
 
+// Ctrl and Alt shortcuts must consume a pending dead key without emitting text or accenting the next letter.
+TEST(LinuxWindow, WaylandShortcutConsumesDeadKey)
+{
+    ASSERT_TRUE(LoadWaylandClient());
+    const char keymap[] = "xkb_keymap { xkb_keycodes { include \"evdev\" }; xkb_types { include \"complete\" }; "
+                          "xkb_compatibility { include \"complete\" }; xkb_symbols { include \"pc+us(intl)\" }; };";
+    LinuxWayland wl = {};
+    wl.m_Xkb = g_WaylandClient.xkb_context_new_(XKB_CONTEXT_NO_FLAGS);
+    ASSERT_TRUE(wl.m_Xkb);
+    wl.m_Keymap = g_WaylandClient.xkb_keymap_new_from_string_(wl.m_Xkb, keymap, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    ASSERT_TRUE(wl.m_Keymap);
+    wl.m_KeyState = g_WaylandClient.xkb_state_new_(wl.m_Keymap);
+    ASSERT_TRUE(wl.m_KeyState);
+    xkb_compose_table* table = g_WaylandClient.xkb_compose_table_new_from_locale_(wl.m_Xkb, "en_US.UTF-8", XKB_COMPOSE_COMPILE_NO_FLAGS);
+    ASSERT_TRUE(table);
+    wl.m_Compose = g_WaylandClient.xkb_compose_state_new_(table, XKB_COMPOSE_STATE_NO_FLAGS);
+    g_WaylandClient.xkb_compose_table_unref_(table);
+    ASSERT_TRUE(wl.m_Compose);
+
+    dmWindow w = {};
+    w.m_Wayland = &wl;
+    w.m_Surface = (wl_surface*)&w;
+    w.m_Open = w.m_Focused = true;
+    int character = 0;
+    dmPlatform::SetKeyboardCharCallback(&w, Character, &character);
+    const wl_keyboard_listener& keyboard = dmPlatform::g_WaylandKeyboardListener;
+    keyboard.key(&w, 0, 0, 0, KEY_APOSTROPHE, WL_KEYBOARD_KEY_STATE_PRESSED);
+    keyboard.key(&w, 0, 0, 0, KEY_E, WL_KEYBOARD_KEY_STATE_PRESSED);
+    EXPECT_EQ(0xe9, character);
+
+    const uint32_t modifiers[] = { ControlMask, Mod1Mask };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(modifiers); ++i)
+    {
+        character = 0;
+        keyboard.key(&w, 0, 0, 0, KEY_APOSTROPHE, WL_KEYBOARD_KEY_STATE_PRESSED);
+        keyboard.modifiers(&w, 0, 0, modifiers[i], 0, 0, 0);
+        keyboard.key(&w, 0, 0, 0, KEY_C, WL_KEYBOARD_KEY_STATE_PRESSED);
+        EXPECT_EQ(0, character);
+        keyboard.modifiers(&w, 0, 0, 0, 0, 0, 0);
+        keyboard.key(&w, 0, 0, 0, KEY_E, WL_KEYBOARD_KEY_STATE_PRESSED);
+        EXPECT_EQ('e', character);
+    }
+
+    g_WaylandClient.xkb_compose_state_unref_(wl.m_Compose);
+    g_WaylandClient.xkb_state_unref_(wl.m_KeyState);
+    g_WaylandClient.xkb_keymap_unref_(wl.m_Keymap);
+    g_WaylandClient.xkb_context_unref_(wl.m_Xkb);
+}
+
 // A slow frame must deliver each elapsed Wayland repeat and keep the next deadline on the keyboard's schedule.
 TEST(LinuxWindow, WaylandRepeatAcrossSlowFrames)
 {
