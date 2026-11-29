@@ -76,6 +76,7 @@ local function init_camera(camera, projection_fn, near, far, zoom)
     camera.far = far == nil and DEFAULT_FAR or far
     camera.zoom = zoom == nil and DEFAULT_ZOOM or zoom
     camera.projection_fn = projection_fn
+    camera.fallback_projection_fn = projection_fn
 end
 
 local function create_predicates(...)
@@ -248,7 +249,9 @@ function on_message(self, message_id, message)
         self.camera_projection = message.projection or vmath.matrix4()
         state.cameras_dirty = true
     elseif message_id == MSG_SET_CAMERA_PROJ then
-        camera.projection_fn = function() return self.camera_projection end
+        camera.projection_fn = function(camera, state)
+            return self.camera_projection or camera.proj or camera.fallback_projection_fn(camera, state)
+        end
         state.cameras_dirty = true
     elseif message_id == MSG_USE_STRETCH_PROJ then
         init_camera(camera, get_stretch_projection, message.near, message.far)

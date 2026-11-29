@@ -39,6 +39,7 @@
 #include <resource_private.h>
 #include <extension/extension.h>
 #include <gameobject/component.h>
+#include <gamesys/gamesys_ddf.h>
 #include <graphics/graphics_private.h>
 #include <graphics/null/graphics_null_private.h>
 #include <dmsdk/extension/extension.hpp>
@@ -2159,6 +2160,105 @@ TEST_F(EngineTest, OutOfBoundsPointerRelease)
     dmEngine::Delete(engine);
     dmEngineFinalize();
 }
+
+struct BuiltinCameraProjectionParams
+{
+    bool m_UseFixedProjection;
+    bool m_UpdateBeforeSelection;
+};
+
+class BuiltinCameraProjectionTest : public EngineParamsTest<BuiltinCameraProjectionParams>
+{
+};
+
+// Selecting camera projection before a camera exists must preserve rendering and adopt a later camera projection.
+TEST_P(BuiltinCameraProjectionTest, WaitsForCameraProjection)
+{
+    char project_path[512];
+    const char* argv[] = {
+        "dmengine", "--config=dmengine.unload_builtins=0",
+        "--config=bootstrap.main_collection=/render_script/main.collectionc",
+        "--config=bootstrap.render=/builtins/render/default.renderc",
+        "--config=display.width=640", "--config=display.height=480",
+        MAKE_PATH(project_path, "/game.projectc")
+    };
+    ASSERT_TRUE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+    dmRender::HRenderScriptInstance instance = m_Engine->m_RenderScriptPrototype->m_Instance;
+    dmPlatform::SetWindowSize(m_Engine->m_Window, 128, 96);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+
+    dmVMath::Matrix4 previous = dmVMath::Matrix4::orthographic(0, 640, 0, 480, -1, 1);
+    if (GetParam().m_UseFixedProjection)
+    {
+        ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("use_fixed_projection"), 0, 0, 0, 0, 0));
+        if (GetParam().m_UpdateBeforeSelection)
+        {
+            ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+            ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+        }
+
+        previous = dmVMath::Matrix4::orthographic(256, 384, 192, 288, -1, 1);
+    }
+
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("use_camera_projection"), 0, 0, 0, 0, 0));
+    dmGameSystemDDF::SetViewProjection message = {};
+    message.m_View = dmVMath::Matrix4::identity();
+    message.m_Projection = dmVMath::Matrix4::perspective(0.75f, 1.5f, 0.1f, 100.0f);
+    for (uint32_t frame = 0; frame < 4; ++frame)
+    {
+        if (frame == 2)
+        {
+            dmDDF::Descriptor* descriptor = dmGameSystemDDF::SetViewProjection::m_DDFDescriptor;
+            ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, descriptor->m_NameHash, 0, (uintptr_t)descriptor, &message, sizeof(message), 0));
+        }
+
+        ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+        dmRender::RenderScriptResult result = dmRender::UpdateRenderScriptInstance(instance, 0.0f);
+        EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, result);
+        if (result != dmRender::RENDER_SCRIPT_RESULT_OK)
+        {
+            return;
+        }
+
+        bool has_projection = false;
+        dmVMath::Matrix4 actual = dmVMath::Matrix4::identity();
+        // The world projection is recorded before the GUI projection.
+        for (uint32_t i = 0; i < instance->m_CommandBuffer.Size(); ++i)
+        {
+            const dmRender::Command& command = instance->m_CommandBuffer[i];
+            if (command.m_Type == dmRender::COMMAND_TYPE_SET_PROJECTION)
+            {
+                actual = *(const dmVMath::Matrix4*)command.m_Operands[0];
+                has_projection = true;
+                break;
+            }
+        }
+
+        EXPECT_TRUE(has_projection);
+        if (!has_projection)
+        {
+            return;
+        }
+
+        const dmVMath::Matrix4& expected = frame < 2 ? previous : message.m_Projection;
+        for (uint32_t row = 0; row < 4; ++row)
+        {
+            for (uint32_t col = 0; col < 4; ++col)
+            {
+                EXPECT_NEAR(expected.getElem(row, col), actual.getElem(row, col), 0.00001f);
+            }
+        }
+    }
+}
+
+const BuiltinCameraProjectionParams builtin_camera_projection_params[] = {
+    { false, false },
+    { true, false },
+    { true, true },
+};
+INSTANTIATE_TEST_CASE_P(BuiltinCameraProjection, BuiltinCameraProjectionTest, jc_test_values_in(builtin_camera_projection_params));
 
 class ZeroSizeProjectionTest : public jc_test_params_class<const char*>
 {
