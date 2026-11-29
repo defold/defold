@@ -21,7 +21,7 @@
 #include "../win32/window_win32.h"
 #include <shlobj.h>
 
-// A file drop updates the locked cursor even without focus and releases its shell allocation.
+// Explorer drops can reach elevated windows, update the locked cursor and release the shell allocation.
 TEST(dmPlatform, WindowsAcceptsFileDrops)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -32,6 +32,19 @@ TEST(dmPlatform, WindowsAcceptsFileDrops)
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
     HWND hwnd = dmPlatform::GetWindowsHWND(window);
     EXPECT_NE(0, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_ACCEPTFILES);
+
+    dmPlatform::ChangeWindowMessageFilterExFn change_filter =
+        (dmPlatform::ChangeWindowMessageFilterExFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ChangeWindowMessageFilterEx");
+    if (change_filter)
+    {
+        const UINT messages[] = { WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA };
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(messages); ++i)
+        {
+            CHANGEFILTERSTRUCT filter = { sizeof(filter) };
+            EXPECT_TRUE(change_filter(hwnd, messages[i], MSGFLT_ALLOW, &filter));
+            EXPECT_EQ((DWORD)MSGFLTINFO_ALREADYALLOWED_FORWND, filter.ExtStatus);
+        }
+    }
 
     dmPlatform::SetDeviceState(window, WINDOW_DEVICE_STATE_CURSOR, false);
     int32_t x, y;
