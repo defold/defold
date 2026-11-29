@@ -257,7 +257,11 @@ namespace dmPlatform
     {
         MONITORINFOEXW info = {};
         info.cbSize = sizeof(info);
-        if (!GetMonitorInfoW(MonitorFromWindow(window->m_Window, MONITOR_DEFAULTTOPRIMARY), &info))
+        DEVMODEW mode = {};
+        mode.dmSize = sizeof(mode);
+        // The display mode gives physical pixels even when Windows virtualizes the caller's monitor bounds.
+        if (!GetMonitorInfoW(MonitorFromWindow(window->m_Window, MONITOR_DEFAULTTOPRIMARY), &info) ||
+            !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode))
         {
             return 96.0f;
         }
@@ -270,8 +274,7 @@ namespace dmPlatform
 
         int mm = GetDeviceCaps(dc, HORZSIZE);
         DeleteDC(dc);
-        // Per-monitor-aware Win32 monitor rectangles are already in physical pixels.
-        return CalculateDisplayDensity(mm, (float)(info.rcMonitor.right - info.rcMonitor.left));
+        return CalculateDisplayDensity(mm, (float)mode.dmPelsWidth);
     }
 
 }
