@@ -672,6 +672,12 @@ TEST_F(CocoaWindowTest, StandaloneFrameAutosave)
 @property (assign) NSHashTable* temporaries;
 @end
 @implementation DMTestAutoreleaseWindow
+- (BOOL)isKeyWindow
+{
+    [self.temporaries addObject:[[[NSObject alloc] init] autorelease]];
+    return [super isKeyWindow];
+}
+
 - (NSScreen*)screen
 {
     [self.temporaries addObject:[[[NSObject alloc] init] autorelease]];
@@ -696,6 +702,26 @@ TEST_F(CocoaWindowTest, StandaloneFrameAutosave)
 }
 
 @end
+
+// Cursor lock and unlock calls between event polls must drain their AppKit temporaries on return.
+TEST_F(CocoaWindowTest, CursorModeReleasesTemporaries)
+{
+    @autoreleasepool
+    {
+        DMTestAutoreleaseWindow* native = [[[DMTestAutoreleaseWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+                                            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES] autorelease];
+        NSHashTable* temporaries = [NSHashTable weakObjectsHashTable];
+        native.temporaries = temporaries;
+        dmWindow handle = {};
+        handle.m_Window = native;
+        handle.m_View = native.contentView;
+        dmPlatform::SetDeviceState(&handle, WINDOW_DEVICE_STATE_CURSOR, false);
+        EXPECT_EQ((NSUInteger)0, temporaries.allObjects.count);
+        dmPlatform::SetDeviceState(&handle, WINDOW_DEVICE_STATE_CURSOR, true);
+        EXPECT_EQ((NSUInteger)0, temporaries.allObjects.count);
+        native.temporaries = nil;
+    }
+}
 
 // Querying density between event polls must release Cocoa temporaries before returning to the game.
 TEST_F(CocoaWindowTest, DisplayDensityReleasesTemporaries)
