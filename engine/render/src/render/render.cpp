@@ -2234,9 +2234,18 @@ namespace dmRender
                 // Another recreate of this resource is in flight, retry it next frame.
                 break;
             }
-            if (r != dmResource::RESULT_OK)
+            // Don't abort the whole restore over a single failing resource.
+            if (r == dmResource::RESULT_RESOURCE_NOT_FOUND)
             {
-                // Don't abort the whole restore over a single failing resource.
+                // A resource released since the reload started has nothing left to restore.
+                uint8_t bucket;
+                if (dmResource::GetResourceTypeGraphicsRestoreOrder(state->m_Factory, item.m_NameHash, &bucket))
+                {
+                    dmLogWarning("Skipped resource %s during context restore: it isn't in any mount. Mount the archive it was loaded from before render.reload_resources().", dmHashReverseSafe64(item.m_NameHash));
+                }
+            }
+            else if (r != dmResource::RESULT_OK)
+            {
                 dmLogWarning("Failed to recreate resource %s during context restore (%d)", dmHashReverseSafe64(item.m_NameHash), r);
             }
             state->m_Cursor++;

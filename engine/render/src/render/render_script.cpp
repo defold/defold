@@ -3321,6 +3321,13 @@ namespace dmRender
     * application must upload the content again itself (e.g. with `resource.set_texture`) — the
     * finish callback is a good place to trigger that.
     *
+    * Resources are read again from the mounts that are present when they are recreated. If the game
+    * loaded resources from Live Update archives, it must mount the same archives, in the same versions,
+    * before calling this function. A resource that isn't found in any mount is skipped with a warning
+    * in the log and can't be used until it is loaded again, for example by unloading and loading its
+    * collection proxy. If a mount holds other content under the same paths, the recreated resources
+    * may not match the ones that use them.
+    *
     * @name render.reload_resources
     * @param finish_callback [type:fun(self:script_instance)] Called once when all resources have been recreated.
     * @param [progress_callback] [type:fun(self:script_instance, done:integer, total:integer)] Called every frame
@@ -3330,7 +3337,7 @@ namespace dmRender
     * : [type:script_instance] The render script instance.
     *
     * `done`
-    * : [type:integer] The number of resources recreated so far.
+    * : [type:integer] The number of resources recreated so far, including the ones that were skipped.
     *
     * `total`
     * : [type:integer] The total number of resources to recreate.

@@ -17,6 +17,11 @@
 #include "../resources/res_meshset.h"
 #include "../resources/res_rig_scene.h"
 #include <gamesys/model_ddf.h>
+#include <dlib/log.h>
+#include <dlib/time.h>
+#include <graphics/null/graphics_null_private.h>
+#include <resource/providers/provider.h>
+#include <resource/resource_mounts.h>
 
 
 using namespace dmVMath;
@@ -2443,6 +2448,80 @@ TEST_F(ModelTest, ModelBuffersContextRestore)
     free(indices);
     dmResource::Release(m_Factory, other);
     dmResource::Release(m_Factory, model);
+}
+
+static uint32_t g_SkippedRestoreWarnings = 0;
+static uint32_t g_MissingMountWarnings = 0;
+
+static void CaptureSkippedRestoreWarning(LogSeverity severity, const char* domain, const char* formatted_string)
+{
+    if (severity != LOG_SEVERITY_WARNING || strstr(formatted_string, "Skipped resource") == 0)
+    {
+        return;
+    }
+
+    ++g_SkippedRestoreWarnings;
+    if (strstr(formatted_string, "Skipped resource /texture_valid_png.texturec during context restore: it isn't in any mount") != 0)
+    {
+        ++g_MissingMountWarnings;
+    }
+}
+
+// A context restore reads the resources again from the mounts present at that time. Verifies that a resource
+// whose mount was removed after it was loaded is skipped with a warning that names it and the missing mount,
+// and that a resource released while the restore runs is skipped without a warning. Guards against a restore
+// that leaves resources empty without saying why, and against that warning for resources that no longer exist.
+TEST_F(ModelTest, ContextRestoreSkipsResourcesMissingFromMounts)
+{
+    dmHashEnableReverseHash(true);
+    char mount_path[512];
+    dmTestUtil::MakeHostPathf(mount_path, sizeof(mount_path), "build/src/gamesys/test/model/model");
+    dmURI::Parts uri;
+    ASSERT_EQ(dmURI::RESULT_OK, dmURI::Parse(mount_path, &uri));
+    dmResourceProvider::HArchiveLoader loader = dmResourceProvider::FindLoaderByName(dmHashString64("file"));
+    ASSERT_NE((dmResourceProvider::HArchiveLoader)0, loader);
+    dmResourceProvider::HArchive archive = 0;
+    ASSERT_EQ(dmResourceProvider::RESULT_OK, dmResourceProvider::CreateMount(loader, &uri, 0, &archive));
+    dmResourceMounts::HContext mounts = dmResource::GetMountsContext(m_Factory);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResourceMounts::AddMount(mounts, dmHashString64("restore_test"), archive, 10));
+
+    // The extra mount is the only one that has this path.
+    void* missing = 0;
+    void* released = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/texture_valid_png.texturec", &missing));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/texture_valid_png.texturec", &released));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResourceMounts::RemoveMount(mounts, archive));
+    ASSERT_EQ(dmResourceProvider::RESULT_OK, dmResourceProvider::Unmount(archive));
+
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*)m_GraphicsContext;
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+
+    g_SkippedRestoreWarnings = 0;
+    g_MissingMountWarnings = 0;
+    dmLogRegisterListener(CaptureSkippedRestoreWarning);
+    ASSERT_TRUE(dmRender::StartResourceReload(m_RenderContext, 0, 0));
+    dmResource::Release(m_Factory, released);
+    for (uint32_t i = 0; i < 10000 && dmRender::IsRenderPaused(m_RenderContext); ++i)
+    {
+        dmRender::UpdateResourceReload(m_RenderContext, 0.0f);
+    }
+
+    uint64_t stop_time = dmTime::GetMonotonicTime() + 5000000;
+    while (dmLog::GetPendingLogCount() != 0 && dmTime::GetMonotonicTime() < stop_time)
+    {
+        dmTime::Sleep(1000);
+    }
+
+    dmLogUnregisterListener(CaptureSkippedRestoreWarning);
+
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+    ASSERT_EQ(1u, g_MissingMountWarnings);
+    ASSERT_EQ(1u, g_SkippedRestoreWarnings);
+    dmResource::Release(m_Factory, missing);
 }
 
 // Guards retained model registration across unchanged frames, component
