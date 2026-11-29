@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -45,6 +46,8 @@ public final class AppManifestMigration {
     private static final String STB = "AudioDecoderStbVorbis";
     private static final String TREMOLO = "AudioDecoderTremolo";
     private static final String VORBIS = "AudioDecoderVorbis";
+    private static final String SOUND_DEVICE = "DefaultSoundDevice";
+    public static final String SOUND_DEVICE_AND_VORBIS = SOUND_DEVICE + "|" + VORBIS;
     private static final String SCALAR_ARCHIVE = "decoder_ogg_nosimd";
     private static final String SIMD_ARCHIVE = "decoder_ogg";
     private static final Pattern EXTENDER_VARIABLE = Pattern.compile("\\{\\{[\\w.]+}}");
@@ -191,26 +194,33 @@ public final class AppManifestMigration {
         return result;
     }
 
-    private static List<?> items(Map<?, ?> context, String key) {
-        List<?> plain = context.get(key) instanceof List<?> list ? list : List.of();
+    private static boolean isPlainListEffective(Map<?, ?> context, String key) {
         String replace = key + "_replace";
-        if (!(context.get(replace) instanceof List<?> replacement)) {
-            return plain;
-        }
         // Extender applies entries in manifest order. A plain list following a replacement appends to it.
-        if (!plain.isEmpty()) {
+        if (context.get(replace) instanceof List<?>) {
             for (Object name : context.keySet()) {
-                if (key.equals(name)) {
+                if (replace.equals(name)) {
                     break;
                 }
-                if (replace.equals(name)) {
-                    List<Object> merged = new ArrayList<>(replacement);
-                    merged.addAll(plain);
-                    return merged;
+                if (key.equals(name)) {
+                    return false;
                 }
             }
         }
-        return replacement;
+        return true;
+    }
+
+    private static List<?> items(Map<?, ?> context, String key) {
+        List<?> plain = context.get(key) instanceof List<?> list ? list : List.of();
+        if (!(context.get(key + "_replace") instanceof List<?> replacement)) {
+            return plain;
+        }
+        if (plain.isEmpty() || !isPlainListEffective(context, key)) {
+            return replacement;
+        }
+        List<Object> merged = new ArrayList<>(replacement);
+        merged.addAll(plain);
+        return merged;
     }
 
     private static void putVorbisItems(Map<String, List<?>> changes, Map<?, ?> context, String key, List<?> migrated) {
@@ -269,12 +279,16 @@ public final class AppManifestMigration {
     }
 
     private record VorbisFilter(Set<String> matches, boolean targetsNewName) {
-        static VorbisFilter from(List<?> items, Map<String, Set<String>> patterns) {
+        static VorbisFilter from(Map<?, ?> context, String key, Map<String, Set<String>> patterns) {
             Set<String> matches = new HashSet<>();
             boolean targetsNewName = false;
-            for (Object item : items) {
+            for (Object item : items(context, key)) {
                 if (item instanceof String expression) {
                     Set<String> symbols = patterns.computeIfAbsent(expression, AppManifestMigration::matchVorbisSymbols);
+                    // The Sound checkbox has its own filter. Migrate only the independent decoder selection.
+                    if ("excludeSymbols".equals(key) && SOUND_DEVICE_AND_VORBIS.equals(expression)) {
+                        continue;
+                    }
                     matches.addAll(symbols);
                     targetsNewName |= symbols.size() == 1 && symbols.contains(VORBIS);
                 }
@@ -326,8 +340,8 @@ public final class AppManifestMigration {
         Map<String, VorbisFilter> exclusions = new HashMap<>();
         Map<String, VorbisFilter> inclusions = new HashMap<>();
         for (var entry : contexts.entrySet()) {
-            exclusions.put(entry.getKey(), VorbisFilter.from(items(entry.getValue(), "excludeSymbols"), patterns));
-            inclusions.put(entry.getKey(), VorbisFilter.from(items(entry.getValue(), "includeSymbols"), patterns));
+            exclusions.put(entry.getKey(), VorbisFilter.from(entry.getValue(), "excludeSymbols", patterns));
+            inclusions.put(entry.getKey(), VorbisFilter.from(entry.getValue(), "includeSymbols", patterns));
         }
         // Filters that match all three registrations already have the same effect after the rename.
         if (exclusions.values().stream().noneMatch(filter -> filter.matches.contains(STB) || filter.matches.contains(TREMOLO))
@@ -428,6 +442,76 @@ public final class AppManifestMigration {
             }
         }
         return false;
+    }
+
+    private static boolean selectsLibrary(List<Map<?, ?>> scopes, String library) {
+        return scopes.stream().anyMatch(scope -> selectsArchive(items(scope, "libs"), library)
+                || selectsArchive(items(scope, "engineLibs"), library));
+    }
+
+    private static boolean matchesFilter(List<Map<?, ?>> scopes, String key, String value) {
+        for (var scope : scopes) {
+            for (var item : items(scope, key)) {
+                if (item instanceof String expression) {
+                    Pattern filter = compileExtenderFilter(expression);
+                    if (filter != null && filter.matcher(value).matches()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isExcluded(List<Map<?, ?>> scopes, String list, String value) {
+        return matchesFilter(scopes, "exclude" + list, value) && !matchesFilter(scopes, "include" + list, value);
+    }
+
+    // Older editor checkboxes shared the literal Vorbis exclusion. Give Sound its own
+    // filter and retain the literal if Ogg would still be excluded after restoring Sound.
+    public static Map<String, Map<String, List<?>>> migrateSoundExclusions(Map<String, Map<?, ?>> contexts) {
+        Map<String, Map<String, List<?>>> result = new LinkedHashMap<>();
+        for (var entry : contexts.entrySet()) {
+            Map<?, ?> context = entry.getValue();
+            List<?> symbols = items(context, "excludeSymbols");
+            boolean localDevice = symbols.contains(SOUND_DEVICE);
+            if (symbols.contains(SOUND_DEVICE_AND_VORBIS) || (!localDevice && !symbols.contains(VORBIS))) {
+                continue;
+            }
+            var scopes = vorbisScopes(entry.getKey()).stream().map(contexts::get).filter(Objects::nonNull).toList();
+            if (!selectsLibrary(scopes, "sound_null")
+                    || !isExcluded(scopes, "Symbols", VORBIS)
+                    || (!localDevice && scopes.stream().noneMatch(scope -> items(scope, "excludeSymbols").contains(SOUND_DEVICE)))) {
+                continue;
+            }
+            // The SDK links the scalar decoder by default. SIMD is an explicit selection.
+            boolean keepVorbis = isExcluded(scopes, "Symbols", "ResourceTypeOgg")
+                    || (isExcluded(scopes, "Libs", SCALAR_ARCHIVE)
+                            && (!selectsLibrary(scopes, SIMD_ARCHIVE) || isExcluded(scopes, "Libs", SIMD_ARCHIVE)));
+            Map<String, List<?>> changes = new LinkedHashMap<>();
+            var keys = isPlainListEffective(context, "excludeSymbols")
+                    ? List.of("excludeSymbols_replace", "excludeSymbols") : List.of("excludeSymbols_replace");
+            for (String key : keys) {
+                if (!(context.get(key) instanceof List<?> list)) {
+                    continue;
+                }
+                List<Object> migrated = new ArrayList<>(list);
+                if (localDevice) {
+                    Collections.replaceAll(migrated, SOUND_DEVICE, SOUND_DEVICE_AND_VORBIS);
+                    if (!keepVorbis) {
+                        migrated.removeIf(VORBIS::equals);
+                    }
+                } else if (list.contains(VORBIS)) {
+                    // The device is inherited. Keep the explicit decoder exclusion in this scope.
+                    migrated.add(SOUND_DEVICE_AND_VORBIS);
+                }
+                if (!migrated.equals(list)) {
+                    changes.put(key, migrated);
+                }
+            }
+            result.put(entry.getKey(), changes);
+        }
+        return result;
     }
 
     private static boolean needsVorbisArchiveFallback(List<?> excludedLibs) {

@@ -638,6 +638,7 @@ public class ExtenderUtilTest {
                 platforms:
                   osx: {context: {symbols: [AudioDecoderStbVorbis], excludeSymbols: [AudioDecoderTremolo], libs: [tremolo, custom]}}
                   wasm-web: {context: {excludeSymbols: [AudioDecoderStbVorbis]}}
+                  arm64-linux: {context: {excludeSymbols_replace: ['DefaultSoundDevice|AudioDecoderVorbis']}}
                 """;
         createFile(fileSystem, "vorbis.appmanifest", source.getBytes(StandardCharsets.UTF_8));
         ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
@@ -648,7 +649,8 @@ public class ExtenderUtilTest {
                 manifest.get("context"));
         assertEquals(Map.of(
                 "osx", Map.of("context", Map.of("symbols", List.of("AudioDecoderVorbis"), "excludeSymbols", List.of(), "libs", List.of("custom"))),
-                "wasm-web", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis")))), manifest.get("platforms"));
+                "wasm-web", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
+                "arm64-linux", Map.of("context", Map.of("excludeSymbols_replace", List.of("DefaultSoundDevice|AudioDecoderVorbis")))), manifest.get("platforms"));
         createFile(fileSystem, "vorbis.appmanifest", migrated);
         assertArrayEquals(migrated, resource.getContent());
     }
