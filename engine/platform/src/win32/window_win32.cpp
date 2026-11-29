@@ -484,14 +484,20 @@ namespace dmPlatform
     {
         HWND hwnd = window->m_Window;
         const bool focus = window->m_Params.m_FocusOnShow;
-        // A launcher can override the first Win32 ShowWindow call with SW_HIDE.
-        // Change visibility directly and let the focus request below handle activation.
-        SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // Show and activate together, even when the launcher specified SW_HIDE.
+        UINT flags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE;
+        if (!focus)
+        {
+            flags |= SWP_NOACTIVATE | SWP_NOZORDER;
+        }
+
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags);
         // Each activation call can synchronously invoke a callback that closes or replaces the HWND.
         if (focus && (HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) == window)
         {
-            SetForegroundWindow(hwnd);
-            if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) == window)
+            const bool foreground = GetForegroundWindow() == hwnd || SetForegroundWindow(hwnd);
+            // A background window can still reclaim its thread's keyboard focus from its own child.
+            if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) == window && (foreground || IsChild(hwnd, GetFocus())))
             {
                 SetFocus(hwnd);
             }
