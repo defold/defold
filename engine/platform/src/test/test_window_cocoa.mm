@@ -841,6 +841,16 @@ TEST_F(CocoaWindowTest, FocusLossReportsPressedInput)
     }
 }
 
+// AppKit must default to repeating held letters even when they have accent alternatives.
+TEST_F(CocoaWindowTest, HeldLettersRepeatByDefault)
+{
+    @autoreleasepool
+    {
+        NSDictionary* defaults = [NSUserDefaults.standardUserDefaults volatileDomainForName:NSRegistrationDomain];
+        EXPECT_TRUE([defaults[@"ApplePressAndHoldEnabled"] isEqual:@NO]);
+    }
+}
+
 // Input reports modifier sides and Unicode text, clears marked text on blur and preserves locked pointer deltas.
 TEST_F(CocoaWindowTest, TextModifiersAndPointer)
 {
