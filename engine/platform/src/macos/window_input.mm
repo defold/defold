@@ -482,7 +482,12 @@ namespace dmPlatform
 
     void SetDeviceState(HWindow window, WindowDeviceState state, bool value, bool)
     {
-        if (state == WINDOW_DEVICE_STATE_CURSOR)
+        if (state != WINDOW_DEVICE_STATE_CURSOR)
+        {
+            return;
+        }
+
+        @autoreleasepool
         {
             bool lock_cursor = !value;
             if (lock_cursor && !window->m_CursorLocked)
