@@ -3357,13 +3357,11 @@ static void CountRepeatedKey(void* data, int character)
 static const char WAYLAND_TEST_KEYMAP[] = "xkb_keymap { xkb_keycodes { include \"evdev\" }; xkb_types { include \"complete\" }; "
                                           "xkb_compatibility { include \"complete\" }; xkb_symbols { include \"pc+us\" }; };";
 
-// Ctrl and Alt shortcuts must consume a pending dead key without emitting text or accenting the next letter.
-TEST(LinuxWindow, WaylandShortcutConsumesDeadKey)
+static void InitWaylandComposeKeyboard(dmWindow& w, LinuxWayland& wl, int* character)
 {
     ASSERT_TRUE(LoadWaylandClient());
     const char keymap[] = "xkb_keymap { xkb_keycodes { include \"evdev\" }; xkb_types { include \"complete\" }; "
                           "xkb_compatibility { include \"complete\" }; xkb_symbols { include \"pc+us(intl)\" }; };";
-    LinuxWayland wl = {};
     wl.m_Xkb = g_WaylandClient.xkb_context_new_(XKB_CONTEXT_NO_FLAGS);
     ASSERT_TRUE(wl.m_Xkb);
     wl.m_Keymap = g_WaylandClient.xkb_keymap_new_from_string_(wl.m_Xkb, keymap, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
@@ -3376,12 +3374,28 @@ TEST(LinuxWindow, WaylandShortcutConsumesDeadKey)
     g_WaylandClient.xkb_compose_table_unref_(table);
     ASSERT_TRUE(wl.m_Compose);
 
-    dmWindow w = {};
     w.m_Wayland = &wl;
     w.m_Surface = (wl_surface*)&w;
     w.m_Open = w.m_Focused = true;
+    dmPlatform::SetKeyboardCharCallback(&w, Character, character);
+}
+
+static void ReleaseWaylandComposeKeyboard(LinuxWayland& wl)
+{
+    g_WaylandClient.xkb_compose_state_unref_(wl.m_Compose);
+    g_WaylandClient.xkb_state_unref_(wl.m_KeyState);
+    g_WaylandClient.xkb_keymap_unref_(wl.m_Keymap);
+    g_WaylandClient.xkb_context_unref_(wl.m_Xkb);
+}
+
+// Ctrl and Alt shortcuts must consume a pending dead key without emitting text or accenting the next letter.
+TEST(LinuxWindow, WaylandShortcutConsumesDeadKey)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
     int character = 0;
-    dmPlatform::SetKeyboardCharCallback(&w, Character, &character);
+    InitWaylandComposeKeyboard(w, wl, &character);
+    ASSERT_TRUE(w.m_Focused);
     const wl_keyboard_listener& keyboard = dmPlatform::g_WaylandKeyboardListener;
     keyboard.key(&w, 0, 0, 0, KEY_APOSTROPHE, WL_KEYBOARD_KEY_STATE_PRESSED);
     keyboard.key(&w, 0, 0, 0, KEY_E, WL_KEYBOARD_KEY_STATE_PRESSED);
@@ -3400,10 +3414,37 @@ TEST(LinuxWindow, WaylandShortcutConsumesDeadKey)
         EXPECT_EQ('e', character);
     }
 
-    g_WaylandClient.xkb_compose_state_unref_(wl.m_Compose);
-    g_WaylandClient.xkb_state_unref_(wl.m_KeyState);
-    g_WaylandClient.xkb_keymap_unref_(wl.m_Keymap);
-    g_WaylandClient.xkb_context_unref_(wl.m_Xkb);
+    ReleaseWaylandComposeKeyboard(wl);
+}
+
+// Replacing US International with plain US while focused must discard the accent pending in the old layout.
+TEST(LinuxWindow, WaylandKeymapChangeClearsPendingDeadKey)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    int character = 0;
+    InitWaylandComposeKeyboard(w, wl, &character);
+    ASSERT_TRUE(w.m_Focused);
+    const wl_keyboard_listener& keyboard = dmPlatform::g_WaylandKeyboardListener;
+    keyboard.key(&w, 0, 1, 0, KEY_APOSTROPHE, WL_KEYBOARD_KEY_STATE_PRESSED);
+    keyboard.key(&w, 0, 2, 0, KEY_APOSTROPHE, WL_KEYBOARD_KEY_STATE_RELEASED);
+    ASSERT_EQ(XKB_COMPOSE_COMPOSING, g_WaylandClient.xkb_compose_state_get_status_(wl.m_Compose));
+
+    FILE* keymap = tmpfile();
+    ASSERT_NE((FILE*)0, keymap);
+    ASSERT_EQ(sizeof(WAYLAND_TEST_KEYMAP), fwrite(WAYLAND_TEST_KEYMAP, 1, sizeof(WAYLAND_TEST_KEYMAP), keymap));
+    ASSERT_EQ(0, fflush(keymap));
+    int fd = dup(fileno(keymap));
+    fclose(keymap);
+    ASSERT_GE(fd, 0);
+    keyboard.keymap(&w, 0, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, sizeof(WAYLAND_TEST_KEYMAP));
+    EXPECT_EQ(0, character);
+
+    keyboard.key(&w, 0, 3, 0, KEY_E, WL_KEYBOARD_KEY_STATE_PRESSED);
+    EXPECT_EQ('e', character);
+    keyboard.key(&w, 0, 4, 0, KEY_APOSTROPHE, WL_KEYBOARD_KEY_STATE_PRESSED);
+    EXPECT_EQ('\'', character);
+    ReleaseWaylandComposeKeyboard(wl);
 }
 
 // A slow frame must deliver each elapsed Wayland repeat and keep the next deadline on the keyboard's schedule.

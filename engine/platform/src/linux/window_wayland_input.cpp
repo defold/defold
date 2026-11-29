@@ -48,7 +48,7 @@ namespace dmPlatform
 
         wl->m_KeyState = 0;
         wl->m_Keymap = 0;
-        wl->m_NextRepeat = 0;
+        WaylandResetKeyboard(wl);
     }
 
     static void Keymap(void* data, wl_keyboard*, uint32_t format, int fd, uint32_t size)
