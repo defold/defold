@@ -710,6 +710,11 @@ namespace dmSound
         return RESULT_OK;
     }
 
+    bool IsSoundDataStreaming(HSoundData sound_data)
+    {
+        return sound_data->m_DataCallbacks.m_GetData != 0;
+    }
+
     // Called by the decoders in the context of a dmSound update loop
     Result SoundDataRead(HSoundData sound_data, uint32_t offset, uint32_t size, void* out, uint32_t* out_size)
     {

@@ -52,12 +52,41 @@ namespace dmSoundCodec
         uint8_t             m_HeaderCount;
         bool                m_HaveStream;
         bool                m_FinalPage;
+        bool                m_SkippingComment;
     };
 
+    // End a multi-page comment at its signature. The sync layer already checked the CRC
+    // on this private copy of the page. libogg will discard the continuation on later pages.
+    static bool ShortenPartialComment(ogg_page* page, uint8_t headers_read)
+    {
+        // Only the identification header can precede the unfinished comment on this page.
+        int segments = page->header[26];
+        uint8_t* lacing = page->header + 27;
+        if (!segments || lacing[segments - 1] != 255 || ogg_page_packets(page) != 1 - headers_read)
+        {
+            return false;
+        }
+
+        int first_comment_segment = segments - 1;
+        while (first_comment_segment > 0 && lacing[first_comment_segment - 1] == 255)
+        {
+            --first_comment_segment;
+        }
+
+        const int signature_size = 7;
+        page->body_len -= (segments - first_comment_segment) * 255 - signature_size;
+        page->header[26] = (uint8_t)(first_comment_segment + 1);
+        page->header_len = 27 + page->header[26];
+        lacing[first_comment_segment] = signature_size;
+        return true;
+    }
+
     // Packet and frame pointers belong to their respective decoders until the next read.
-    // A null packet with RESULT_OK means the resource is temporarily out of data.
+    // A null packet with RESULT_OK means more data or another header update is needed.
     static Result NextPacket(VorbisStream* stream, ogg_packet* packet)
     {
+        const uint32_t block_size = 16 * 1024;
+        const uint32_t start_offset = stream->m_ReadOffset;
         packet->packet = 0;
         for (;;)
         {
@@ -110,6 +139,20 @@ namespace dmSoundCodec
                     continue;
                 }
 
+                if (stream->m_SkippingComment)
+                {
+                    if (page.header[26] && !ogg_page_continued(&page))
+                    {
+                        return RESULT_INVALID_FORMAT;
+                    }
+
+                    stream->m_SkippingComment = ogg_page_packets(&page) == 0;
+                }
+                else if (stream->m_HeaderCount < 2)
+                {
+                    stream->m_SkippingComment = ShortenPartialComment(&page, stream->m_HeaderCount);
+                }
+
                 if (ogg_stream_pagein(&stream->m_Ogg, &page) != 0)
                 {
                     return RESULT_DECODE_ERROR;
@@ -117,10 +160,17 @@ namespace dmSoundCodec
 
                 stream->m_FinalPage = ogg_page_eos(&page) != 0;
                 stream->m_PageGranule = ogg_page_granulepos(&page);
+                // Yield at a page boundary during streaming startup. A cached loop or chain can
+                // keep returning audio in the same read once the voice has a decoder.
+                if (stream->m_SkippingComment && !stream->m_Decoder && stream->m_ReadOffset - start_offset >= block_size
+                    && dmSound::IsSoundDataStreaming(stream->m_Data))
+                {
+                    return RESULT_OK;
+                }
+
                 continue;
             }
 
-            const uint32_t block_size = 16 * 1024;
             char* data = ogg_sync_buffer(&stream->m_Sync, block_size);
             if (!data)
             {
@@ -279,6 +329,7 @@ namespace dmSoundCodec
 
         stream->m_FinalPage = false;
         stream->m_HeaderCount = 0;
+        stream->m_SkippingComment = false;
     }
 
     static void VorbisCloseStream(HDecodeStream handle)

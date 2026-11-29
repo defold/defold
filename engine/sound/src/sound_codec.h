@@ -17,6 +17,9 @@
 
 namespace dmSound {
     typedef struct SoundData* HSoundData;
+
+    // Called by decoders to distinguish resource callbacks from resident buffers.
+    bool IsSoundDataStreaming(HSoundData sound_data);
 }
 
 /**

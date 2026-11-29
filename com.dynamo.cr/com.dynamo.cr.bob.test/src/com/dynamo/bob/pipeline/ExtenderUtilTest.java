@@ -675,6 +675,28 @@ public class ExtenderUtilTest {
         assertArrayEquals(migrated, resource.getContent());
     }
 
+    // A legacy filter can discard scalar libraries while retaining the original Vorbis archive.
+    @Test
+    public void testVorbisArchiveFallbackForLegacyFilter() throws Exception {
+        String source = """
+                platforms:
+                  osx: {context: {excludeLibs: ['.*_nosimd']}}
+                  web: {context: {libs_replace: [sound, decoder_ogg], excludeLibs_replace: ['.*_nosimd']}}
+                  linux: {context: {excludeLibs: ['.*_nosimd', 'decoder_.*']}}
+                """;
+        createFile(fileSystem, "filters.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("filters.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        assertEquals(Map.of(
+                "osx", Map.of("context", Map.of("excludeLibs", List.of(".*_nosimd"), "engineLibs", List.of("decoder_ogg"))),
+                "web", Map.of("context", Map.of("libs_replace", List.of("sound", "decoder_ogg"), "excludeLibs_replace", List.of(".*_nosimd"))),
+                "linux", Map.of("context", Map.of("excludeLibs", List.of(".*_nosimd", "decoder_.*")))), manifest.get("platforms"));
+        createFile(fileSystem, "filters.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
     // A shared stb exclusion disabled Vorbis on stb-only targets and could combine with a target's Tremolo exclusion.
     @Test
     public void testInheritedVorbisExclusions() throws Exception {

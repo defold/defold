@@ -202,7 +202,7 @@ static bool GetOggPage(const uint8_t* data, uint32_t size, uint32_t page_index, 
     return false;
 }
 
-static bool MakeOggWithLargeVorbisComment(const uint8_t* src, uint32_t src_size, dmArray<uint8_t>& out)
+static bool MakeOggWithLargeVorbisComment(const uint8_t* src, uint32_t src_size, uint32_t full_pages, dmArray<uint8_t>& out)
 {
     uint32_t page_offset;
     uint32_t old_page_size;
@@ -233,77 +233,80 @@ static bool MakeOggWithLargeVorbisComment(const uint8_t* src, uint32_t src_size,
     if (comment_end > src_size || first_packet_size < 8 || src[comment_offset] != 3 || memcmp(src + comment_offset + 1, "vorbis", 6) != 0)
         return false;
 
-    uint32_t cursor = comment_offset + 7;
-    uint32_t vendor_size = ReadLE32(src + cursor);
-    cursor += 4 + vendor_size;
-    if (cursor + 4 >= comment_end)
-        return false;
-
-    uint32_t comment_count_offset = cursor;
-    uint32_t comment_count = ReadLE32(src + comment_count_offset);
-    cursor += 4;
-
-    for (uint32_t i = 0; i < comment_count; ++i)
-    {
-        if (cursor + 4 >= comment_end)
-            return false;
-        uint32_t comment_size = ReadLE32(src + cursor);
-        cursor += 4 + comment_size;
-        if (cursor >= comment_end)
-            return false;
-    }
-
-    uint32_t framing_flag_offset = cursor;
-    if (framing_flag_offset + 1 != comment_end || src[framing_flag_offset] != 1)
-        return false;
-
-    const uint32_t large_comment_size = 20 * 1024;
+    const uint32_t full_page_body = 255 * 255;
+    const uint32_t large_comment_size = full_pages * full_page_body + 20 * 1024;
     const char* comment_prefix = "id3v2_priv.XMP=";
     const uint32_t comment_prefix_size = (uint32_t)strlen(comment_prefix);
 
-    dmArray<uint8_t> comment_packet;
-    comment_packet.SetCapacity(first_packet_size + 4 + large_comment_size);
-    comment_packet.PushArray(src + comment_offset, comment_count_offset - comment_offset);
-    PushLE32(comment_packet, comment_count + 1);
-    comment_packet.PushArray(src + comment_count_offset + 4, framing_flag_offset - (comment_count_offset + 4));
-    PushLE32(comment_packet, large_comment_size);
+    dmArray<uint8_t> comment;
+    comment.SetCapacity(7 + 3 * sizeof(uint32_t) + large_comment_size + 1);
+    comment.PushArray(src + comment_offset, 7);
+    PushLE32(comment, 0); // Empty vendor.
+    PushLE32(comment, 1);
+    PushLE32(comment, large_comment_size);
     for (uint32_t i = 0; i < large_comment_size; ++i)
     {
-        comment_packet.Push(i < comment_prefix_size ? (uint8_t)comment_prefix[i] : (uint8_t)'x');
+        comment.Push(i < comment_prefix_size ? (uint8_t)comment_prefix[i] : (uint8_t)'x');
     }
-    comment_packet.PushArray(src + framing_flag_offset, comment_end - framing_flag_offset);
 
-    dmArray<uint8_t> new_segments;
-    new_segments.SetCapacity(255);
-    PushPacketLacing(new_segments, comment_packet.Size());
-    for (uint32_t i = first_packet_segment_count; i < old_segment_count; ++i)
+    comment.Push(1); // Vorbis framing bit.
+
+    dmArray<uint8_t> last_segments;
+    last_segments.SetCapacity(255);
+    const uint32_t tail_size = comment.Size() - full_pages * full_page_body;
+    PushPacketLacing(last_segments, tail_size);
+    if (last_segments.Size() + old_segment_count - first_packet_segment_count > 255)
     {
-        new_segments.Push(old_segments[i]);
+        return false;
     }
 
-    if (new_segments.Size() > 255)
-        return false;
+    last_segments.PushArray(old_segments + first_packet_segment_count, old_segment_count - first_packet_segment_count);
 
-    uint32_t new_page_size = 27 + new_segments.Size() + comment_packet.Size() + old_body_size - first_packet_size;
-    out.SetCapacity(src_size - old_page_size + new_page_size);
+    out.SetCapacity(src_size + comment.Size() + (full_pages + 1) * (27 + 255));
     out.SetSize(0);
     out.PushArray(src, page_offset);
+    for (uint32_t i = 0; i <= full_pages; ++i)
+    {
+        uint32_t offset = out.Size();
+        out.PushArray(src + page_offset, 27);
+        out[offset + 5] |= i ? 1 : 0; // Continuation flag.
+        WriteLE32(out.Begin() + offset + 18, ReadLE32(src + page_offset + 18) + i);
+        WriteLE32(out.Begin() + offset + 22, 0);
+        if (i == full_pages)
+        {
+            out[offset + 26] = (uint8_t)last_segments.Size();
+            out.PushArray(last_segments.Begin(), last_segments.Size());
+            out.PushArray(comment.Begin() + i * full_page_body, tail_size);
+            out.PushArray(src + comment_end, old_body_size - first_packet_size);
+        }
+        else
+        {
+            memset(out.Begin() + offset + 6, 0xff, 8); // No packet ends on this page.
+            out[offset + 26] = 255;
+            out.SetSize(out.Size() + 255);
+            memset(out.End() - 255, 255, 255);
+            out.PushArray(comment.Begin() + i * full_page_body, full_page_body);
+        }
 
-    uint32_t new_page_offset = out.Size();
-    out.PushArray(src + page_offset, 27);
-    out[new_page_offset + 22] = 0;
-    out[new_page_offset + 23] = 0;
-    out[new_page_offset + 24] = 0;
-    out[new_page_offset + 25] = 0;
-    out[new_page_offset + 26] = (uint8_t)new_segments.Size();
-    out.PushArray(new_segments.Begin(), new_segments.Size());
-    out.PushArray(comment_packet.Begin(), comment_packet.Size());
-    out.PushArray(src + body_offset + first_packet_size, old_body_size - first_packet_size);
+        WriteLE32(out.Begin() + offset + 22, OggCrc(out.Begin() + offset, out.Size() - offset));
+    }
 
-    uint32_t crc = OggCrc(out.Begin() + new_page_offset, new_page_size);
-    WriteLE32(out.Begin() + new_page_offset + 22, crc);
-
+    uint32_t audio_offset = out.Size();
     out.PushArray(src + page_offset + old_page_size, src_size - page_offset - old_page_size);
+    while (full_pages && audio_offset < out.Size())
+    {
+        uint32_t relative_offset, page_size;
+        uint8_t* page = out.Begin() + audio_offset;
+        if (!GetOggPage(page, out.Size() - audio_offset, 0, &relative_offset, &page_size))
+        {
+            return false;
+        }
+
+        WriteLE32(page + 18, ReadLE32(page + 18) + full_pages);
+        WriteLE32(page + 22, 0);
+        WriteLE32(page + 22, OggCrc(page, page_size));
+        audio_offset += page_size;
+    }
     return true;
 }
 
@@ -1560,7 +1563,7 @@ static dmSound::Result ReadPartialVorbis(void* context, uint32_t offset, uint32_
 TEST(SoundDecoder, VorbisStartupWaitsForHeaders)
 {
     dmArray<uint8_t> ogg;
-    ASSERT_TRUE(MakeOggWithLargeVorbisComment(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, ogg));
+    ASSERT_TRUE(MakeOggWithLargeVorbisComment(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, 0, ogg));
     StreamingVorbisTestData input = { ogg.Begin(), ogg.Size(), 0 };
     dmSound::InitializeParams params;
 #if !defined(DM_TEST_SOUND_USE_OPENAL)
@@ -1681,9 +1684,9 @@ TEST(SoundDecoder, VorbisSpreadsDeferredHeadersAcrossBuffers)
 TEST(SoundDecoder, VorbisStreamingMatchesReference)
 {
     dmArray<uint8_t> ogg;
-    ASSERT_TRUE(MakeOggWithLargeVorbisComment(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, ogg));
+    ASSERT_TRUE(MakeOggWithLargeVorbisComment(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, 2, ogg));
     uint32_t page_offset, page_size;
-    ASSERT_TRUE(GetOggPage(ogg.Begin(), ogg.Size(), 2, &page_offset, &page_size));
+    ASSERT_TRUE(GetOggPage(ogg.Begin(), ogg.Size(), 4, &page_offset, &page_size));
     StreamingVorbisTestData input = { ogg.Begin(), ogg.Size(), 16 * 1024 };
 
     dmSound::InitializeParams params;
@@ -1706,7 +1709,10 @@ TEST(SoundDecoder, VorbisStreamingMatchesReference)
     ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
     ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(left), &bytes));
     ASSERT_EQ(0U, bytes);
+    // The remaining bytes are cached. Each continued comment page yields before the setup is opened.
     input.m_Available = page_offset + page_size / 2;
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
     ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_GetStreamInfo(stream, &info));
     ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(left), &bytes));
     ASSERT_EQ(0U, bytes);
@@ -1748,6 +1754,7 @@ TEST(SoundDecoder, VorbisStreamingMatchesReference)
     ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_SkipInStream(stream, 37 * sizeof(float), &bytes));
     ASSERT_EQ(0U, bytes);
     ASSERT_EQ(0, decoder->m_GetInternalStreamPosition(stream));
+    // A cached rewind can return PCM on its first read without inserting silence at the loop.
     input.m_Available = input.m_Size;
     ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_SkipInStream(stream, 37 * sizeof(float), &bytes));
     ASSERT_EQ(37 * sizeof(float), bytes);
@@ -1763,6 +1770,21 @@ TEST(SoundDecoder, VorbisStreamingMatchesReference)
 
     stb_vorbis_close(reference);
     decoder->m_CloseStream(stream);
+
+    // Even a fully cached callback stream yields while opening a continued comment.
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_GetStreamInfo(stream, &info));
+    decoder->m_CloseStream(stream);
+
+    // Discarded comment pages still have their original checksum verified.
+    uint32_t comment_offset, comment_size;
+    ASSERT_TRUE(GetOggPage(ogg.Begin(), ogg.Size(), 2, &comment_offset, &comment_size));
+    ogg[comment_offset + comment_size - 1] ^= 1;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_DECODE_ERROR, decoder->m_GetStreamInfo(stream, &info));
+    decoder->m_CloseStream(stream);
+    ogg[comment_offset + comment_size - 1] ^= 1;
 
     // EOF while waiting for the rest of a header is a truncated stream.
     input.m_Available = 16 * 1024;
@@ -1944,7 +1966,7 @@ TEST(SoundDecoder, VorbisInterleavedPCM16)
 TEST(SoundDecoder, VorbisLargeStartupComment)
 {
     dmArray<uint8_t> ogg;
-    ASSERT_TRUE(MakeOggWithLargeVorbisComment(MONO_RESAMPLE_FRAMECOUNT_16000_OGG, MONO_RESAMPLE_FRAMECOUNT_16000_OGG_SIZE, ogg));
+    ASSERT_TRUE(MakeOggWithLargeVorbisComment(MONO_RESAMPLE_FRAMECOUNT_16000_OGG, MONO_RESAMPLE_FRAMECOUNT_16000_OGG_SIZE, 2, ogg));
 
     dmSound::InitializeParams params;
     params.m_MaxBuffers = MAX_BUFFERS;

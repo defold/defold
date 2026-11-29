@@ -45,6 +45,8 @@ public final class AppManifestMigration {
     private static final String STB = "AudioDecoderStbVorbis";
     private static final String TREMOLO = "AudioDecoderTremolo";
     private static final String VORBIS = "AudioDecoderVorbis";
+    private static final String SCALAR_ARCHIVE = "decoder_ogg_nosimd";
+    private static final String SIMD_ARCHIVE = "decoder_ogg";
     private static final Pattern EXTENDER_VARIABLE = Pattern.compile("\\{\\{[\\w.]+}}");
 
     static {
@@ -223,10 +225,10 @@ public final class AppManifestMigration {
         }
     }
 
-    private static Pattern compileSymbolFilter(String expression) {
+    private static Pattern compileExtenderFilter(String expression) {
         try {
             if (expression.contains("{{")) {
-                // Extender treats template variables as literals when it matches symbols.
+                // Extender treats template variables as literals when matching filters.
                 expression = EXTENDER_VARIABLE.matcher(expression).replaceAll(m -> Matcher.quoteReplacement(Pattern.quote(m.group())));
             }
             return Pattern.compile(expression);
@@ -236,7 +238,7 @@ public final class AppManifestMigration {
     }
 
     private static Set<String> matchVorbisSymbols(String expression) {
-        Pattern pattern = compileSymbolFilter(expression);
+        Pattern pattern = compileExtenderFilter(expression);
         Set<String> matches = new HashSet<>();
         if (pattern != null) {
             for (String symbol : List.of(STB, TREMOLO, VORBIS)) {
@@ -253,13 +255,13 @@ public final class AppManifestMigration {
         String start = guard + "(?:" + expression;
         // Keep alternation and capture numbering intact. A quoted literal or line comment may extend to EOF.
         for (String end : List.of(")", "\\E)")) {
-            if (compileSymbolFilter(start + end) != null) {
+            if (compileExtenderFilter(start + end) != null) {
                 return start + end;
             }
         }
         for (int comment = expression.lastIndexOf('#'); comment >= 0; comment = expression.lastIndexOf('#', comment - 1)) {
             String wrapped = guard + "(?:" + expression.substring(0, comment) + ")";
-            if (compileSymbolFilter(wrapped) != null) {
+            if (compileExtenderFilter(wrapped) != null) {
                 return wrapped;
             }
         }
@@ -412,28 +414,60 @@ public final class AppManifestMigration {
     }
 
     public static boolean selectsScalarVorbis(Map<?, ?> context) {
-        return selectsScalarVorbis(items(context, "libs")) || selectsScalarVorbis(items(context, "engineLibs"));
+        return selectsArchive(items(context, "libs"), SCALAR_ARCHIVE) || selectsArchive(items(context, "engineLibs"), SCALAR_ARCHIVE);
     }
 
-    private static boolean selectsScalarVorbis(List<?> items) {
+    private static boolean isArchive(Object item, String archive) {
+        return archive.equals(WINDOWS_LIBRARY_NAMES.get(item)) || ("lib" + archive + ".a").equals(item);
+    }
+
+    private static boolean selectsArchive(List<?> items, String archive) {
         for (Object item : items) {
-            if ("decoder_ogg_nosimd".equals(WINDOWS_LIBRARY_NAMES.get(item)) || "libdecoder_ogg_nosimd.a".equals(item)) {
+            if (isArchive(item, archive)) {
                 return true;
             }
         }
         return false;
     }
 
+    private static boolean needsVorbisArchiveFallback(List<?> excludedLibs) {
+        boolean excludesScalar = false;
+        for (Object item : excludedLibs) {
+            if (!(item instanceof String expression) || SCALAR_ARCHIVE.equals(expression)) {
+                continue;
+            }
+            Pattern filter = compileExtenderFilter(expression);
+            if (filter == null) {
+                continue;
+            }
+            if (filter.matcher(SIMD_ARCHIVE).matches()) {
+                return false;
+            }
+            excludesScalar |= filter.matcher(SCALAR_ARCHIVE).matches();
+        }
+        return excludesScalar;
+    }
+
     public static Map<String, List<?>> migrateVorbisContext(Map<?, ?> context, boolean expandArchiveExclusions) {
         Map<String, List<?>> changes = new LinkedHashMap<>();
         List<?> excludedLibs = items(context, "excludeLibs");
+        // A legacy filter such as .*_nosimd kept the SDK's decoder_ogg before the default archive changed.
+        boolean fallback = needsVorbisArchiveFallback(excludedLibs);
+        boolean preferScalar = !fallback && !selectsArchive(excludedLibs, SCALAR_ARCHIVE);
         for (String key : List.of("symbols", "excludeSymbols", "libs", "engineLibs", "excludeLibs")) {
             List<?> original = items(context, key);
-            List<?> migrated = migrateVorbisItems(key, original, excludedLibs, expandArchiveExclusions);
+            List<?> migrated = migrateVorbisItems(key, original, preferScalar, expandArchiveExclusions);
+            if (fallback && "engineLibs".equals(key) && !selectsArchive(items(context, "libs"), SIMD_ARCHIVE)
+                    && !selectsArchive(migrated, SIMD_ARCHIVE)
+                    && (!context.containsKey(key) || context.get(key) instanceof List<?>)) {
+                List<Object> libraries = new ArrayList<>(migrated);
+                libraries.add(SIMD_ARCHIVE);
+                migrated = libraries;
+            }
             if (!original.equals(migrated)) {
                 putVorbisItems(changes, context, key, migrated);
             } else if (context.get(key + "_replace") instanceof List<?> && context.get(key) instanceof List<?> plain
-                    && !plain.equals(migrateVorbisItems(key, plain, excludedLibs, expandArchiveExclusions))) {
+                    && !plain.equals(migrateVorbisItems(key, plain, preferScalar, expandArchiveExclusions))) {
                 // Remove obsolete entries even if the replacement already selected the correct decoder.
                 putVorbisItems(changes, context, key, migrated);
             }
@@ -441,7 +475,7 @@ public final class AppManifestMigration {
         return changes;
     }
 
-    private static List<?> migrateVorbisItems(String key, List<?> items, List<?> excludedLibs, boolean expandArchiveExclusions) {
+    private static List<?> migrateVorbisItems(String key, List<?> items, boolean preferScalar, boolean expandArchiveExclusions) {
         if ("symbols".equals(key) || "excludeSymbols".equals(key)) {
             boolean select = "symbols".equals(key) && (items.contains(STB) || items.contains(TREMOLO));
             return replaceVorbisSymbols(items, select || excludesVorbis(items, false));
@@ -450,13 +484,13 @@ public final class AppManifestMigration {
             List<Object> result = new ArrayList<>(items);
             result.removeIf(item -> item instanceof String && TREMOLO_LIBRARIES.contains(item));
             boolean excluding = "excludeLibs".equals(key);
-            boolean addScalar = excluding ? expandArchiveExclusions : !selectsScalarVorbis(excludedLibs);
-            if (addScalar && !selectsScalarVorbis(items)) {
+            boolean addScalar = excluding ? expandArchiveExclusions : preferScalar;
+            if (addScalar && !selectsArchive(items, SCALAR_ARCHIVE)) {
                 for (int i = 0; i < result.size(); i++) {
                     Object item = result.get(i);
-                    if ("decoder_ogg".equals(WINDOWS_LIBRARY_NAMES.get(item)) || "libdecoder_ogg.a".equals(item)) {
+                    if (isArchive(item, SIMD_ARCHIVE)) {
                         // The first archive supplies the decoder. A narrower platform can exclude it to select SIMD.
-                        result.add(excluding ? result.size() : i, ((String) item).replace("decoder_ogg", "decoder_ogg_nosimd"));
+                        result.add(excluding ? result.size() : i, ((String) item).replace(SIMD_ARCHIVE, SCALAR_ARCHIVE));
                         break;
                     }
                 }

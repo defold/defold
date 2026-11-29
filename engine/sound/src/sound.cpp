@@ -918,6 +918,11 @@ namespace dmSound
         return RESULT_OK;
     }
 
+    bool IsSoundDataStreaming(HSoundData sound_data)
+    {
+        return sound_data->m_DataCallbacks.m_GetData != 0;
+    }
+
     // Called by the decoders in the context of a dmSound update loop (MixInstances), the the mutex acquired
     Result SoundDataRead(HSoundData sound_data, uint32_t offset, uint32_t size, void* out, uint32_t* out_size)
     {
@@ -979,7 +984,7 @@ namespace dmSound
             }
 
             dmSoundCodec::Result r = dmSoundCodec::NewDecoder(ss->m_CodecContext, codec_format, sound_data, &decoder);
-            if (r == dmSoundCodec::RESULT_OK && sound_data->m_DataCallbacks.m_GetData)
+            if (r == dmSoundCodec::RESULT_OK && IsSoundDataStreaming(sound_data))
             {
                 dmSoundCodec::Info info;
                 r = dmSoundCodec::GetInfo(ss->m_CodecContext, decoder, &info);

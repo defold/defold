@@ -444,7 +444,11 @@
             "  common: {context: {excludeSymbols: [AudioDecoderStbVorbis]}}"
             "  web: {context: {libs: [decoder_ogg]}}"
             "  wasm_pthread-web: {context: {excludeLibs: [decoder_ogg_nosimd]}}"
-            "  osx: {context: {excludeSymbols: ['AudioDecoder.*Vorbis'], symbols_replace: [AudioDecoderTremolo]}}"
+            "  osx:"
+            "    context:"
+            "      excludeSymbols: ['AudioDecoder.*Vorbis']"
+            "      symbols_replace: [AudioDecoderTremolo]"
+            "      excludeLibs: ['.*_nosimd']"
             "  arm64-nx64: {context: {excludeSymbols_replace: [AudioDecoderStbVorbis, Custom]}}"
             "  x86_64-win32: {context: {engineLibs_replace: [libdecoder_ogg.lib]}}"
             "  android: {context: {excludeSymbols: ['AudioDecoderTrem.*']}}"]}
@@ -471,7 +475,10 @@
                    :nx64 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
                    :arm64-nx64 {:context {:excludeSymbols_replace ["AudioDecoderVorbis" "Custom"]}}
                    :linux {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
-                   :osx {:context {:excludeSymbols [osx-filter] :symbols_replace ["AudioDecoderVorbis"]}}
+                   :osx {:context {:excludeSymbols [osx-filter]
+                                   :symbols_replace ["AudioDecoderVorbis"]
+                                   :excludeLibs [".*_nosimd"]
+                                   :engineLibs ["decoder_ogg"]}}
                    :android {:context {:excludeSymbols [android-filter "AudioDecoderVorbis"]}}}
 
                   platforms (:platforms manifest)]
