@@ -63,31 +63,34 @@ namespace dmPlatform
             return result;
         }
 
-        PFN_vkCreateMetalSurfaceEXT create_metal = (PFN_vkCreateMetalSurfaceEXT)g_VulkanLoader(instance, "vkCreateMetalSurfaceEXT");
-        NSView* view = window->m_View;
-        CAMetalLayer* layer = [CAMetalLayer layer];
-        layer.contentsScale = window->m_Scale;
-        layer.drawableSize = window->m_DrawableSize;
-        view.layer = layer;
-        view.wantsLayer = YES;
-        if (create_metal)
+        @autoreleasepool
         {
-            VkMetalSurfaceCreateInfoEXT info = {};
-            info.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
-            info.pLayer = layer;
-            return create_metal(instance, &info, 0, surface);
-        }
+            PFN_vkCreateMetalSurfaceEXT create_metal = (PFN_vkCreateMetalSurfaceEXT)g_VulkanLoader(instance, "vkCreateMetalSurfaceEXT");
+            NSView* view = window->m_View;
+            CAMetalLayer* layer = [CAMetalLayer layer];
+            layer.contentsScale = window->m_Scale;
+            layer.drawableSize = window->m_DrawableSize;
+            view.layer = layer;
+            view.wantsLayer = YES;
+            if (create_metal)
+            {
+                VkMetalSurfaceCreateInfoEXT info = {};
+                info.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
+                info.pLayer = layer;
+                return create_metal(instance, &info, 0, surface);
+            }
 
-        PFN_vkCreateMacOSSurfaceMVK create_macos = (PFN_vkCreateMacOSSurfaceMVK)g_VulkanLoader(instance, "vkCreateMacOSSurfaceMVK");
-        if (!create_macos)
-        {
-            return VK_ERROR_EXTENSION_NOT_PRESENT;
-        }
+            PFN_vkCreateMacOSSurfaceMVK create_macos = (PFN_vkCreateMacOSSurfaceMVK)g_VulkanLoader(instance, "vkCreateMacOSSurfaceMVK");
+            if (!create_macos)
+            {
+                return VK_ERROR_EXTENSION_NOT_PRESENT;
+            }
 
-        VkMacOSSurfaceCreateInfoMVK info = {};
-        info.sType = VK_STRUCTURE_TYPE_MACOS_SURFACE_CREATE_INFO_MVK;
-        info.pView = view;
-        return create_macos(instance, &info, 0, surface);
+            VkMacOSSurfaceCreateInfoMVK info = {};
+            info.sType = VK_STRUCTURE_TYPE_MACOS_SURFACE_CREATE_INFO_MVK;
+            info.pView = view;
+            return create_macos(instance, &info, 0, surface);
+        }
     }
 
 }
