@@ -156,6 +156,43 @@ TEST(dmPlatform, WindowsCloseWindowTwiceAndReopen)
     dmPlatform::DeleteWindow(window);
 }
 
+// A DPI-unaware caller must get the same physical display density as a per-monitor-aware caller.
+TEST(dmPlatform, WindowsDisplayDensityAcrossDpiContexts)
+{
+    typedef HANDLE (WINAPI* SetThreadDpiContextFn)(HANDLE);
+    SetThreadDpiContextFn set_context = (SetThreadDpiContextFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext");
+    if (!set_context)
+    {
+        SKIP();
+    }
+
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+
+    MONITORINFOEXW info = {};
+    info.cbSize = sizeof(info);
+    ASSERT_TRUE(GetMonitorInfoW(MonitorFromWindow(dmPlatform::GetWindowsHWND(window), MONITOR_DEFAULTTOPRIMARY), &info));
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    ASSERT_TRUE(EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode));
+    HDC dc = CreateDCW(L"DISPLAY", info.szDevice, 0, 0);
+    ASSERT_NE((HDC)0, dc);
+    const float expected = dmPlatform::CalculateDisplayDensity(GetDeviceCaps(dc, HORZSIZE), (float)mode.dmPelsWidth);
+    DeleteDC(dc);
+    EXPECT_EQ(expected, dmPlatform::GetDisplayDensity(window));
+
+    HANDLE previous = set_context((HANDLE)(intptr_t)-1); // DPI_AWARENESS_CONTEXT_UNAWARE
+    ASSERT_NE((HANDLE)0, previous);
+    const float unaware_density = dmPlatform::GetDisplayDensity(window);
+    set_context(previous);
+    EXPECT_EQ(expected, unaware_density);
+    dmPlatform::DeleteWindow(window);
+}
+
 struct ResizeAction
 {
     HWindow                   m_Window;
