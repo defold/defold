@@ -386,7 +386,14 @@ namespace dmPlatform
                 int code = KeyCode(wp, lp);
                 if (code >= 0 && !AltGrControl(message, wp, lp))
                 {
-                    window->m_Input.m_Keys[code] = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+                    const bool pressed = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+                    window->m_Input.m_Keys[code] = pressed;
+                    // Windows can send a single key-up after both Shift keys are released.
+                    if (!pressed && wp == VK_SHIFT && !(GetKeyState(VK_SHIFT) & 0x8000))
+                    {
+                        window->m_Input.m_Keys[PLATFORM_KEY_LSHIFT] = 0;
+                        window->m_Input.m_Keys[PLATFORM_KEY_RSHIFT] = 0;
+                    }
                 }
 
                 break; // DefWindowProc handles system shortcuts, including Alt+F4.
