@@ -1137,6 +1137,30 @@ TEST_F(CocoaWindowTest, OccludedOpenGLSwapInterval)
     }
 }
 
+// An acquire/release pair must let a closed window release its auxiliary context and drawable.
+TEST_F(CocoaWindowTest, AuxiliaryOpenGLContextReleasesDrawable)
+{
+    @autoreleasepool
+    {
+        params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        NSHashTable* objects = [NSHashTable weakObjectsHashTable];
+        void* auxiliary = dmPlatform::AcquireAuxContext(window);
+        ASSERT_NE((void*)0, auxiliary);
+        @autoreleasepool
+        {
+            NSOpenGLContext* current = [NSOpenGLContext currentContext];
+            ASSERT_TRUE(current != nil && current.view != nil);
+            [objects addObject:current];
+            [objects addObject:current.view];
+        }
+
+        dmPlatform::UnacquireAuxContext(window, auxiliary);
+        dmPlatform::CloseWindow(window);
+        EXPECT_EQ((NSUInteger)0, objects.allObjects.count);
+    }
+}
+
 // The worker shares textures with the main context but renders to its own default framebuffer.
 TEST_F(CocoaWindowTest, SharedOpenGLUpload)
 {

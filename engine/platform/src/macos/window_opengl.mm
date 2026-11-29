@@ -218,26 +218,32 @@ namespace dmPlatform
 
     void* AcquireAuxContext(HWindow window)
     {
-        if (window->m_EGL)
+        @autoreleasepool
         {
-            return EGLAcquireAuxContext(window->m_EGL);
-        }
+            if (window->m_EGL)
+            {
+                return EGLAcquireAuxContext(window->m_EGL);
+            }
 
-        return window->m_AuxContext && BindOpenGLContext(NSGLBinding{ window->m_AuxContext }) ? window->m_AuxContext : 0;
+            return window->m_AuxContext && BindOpenGLContext(NSGLBinding{ window->m_AuxContext }) ? window->m_AuxContext : 0;
+        }
     }
 
     void UnacquireAuxContext(HWindow window, void* context)
     {
-        if (window->m_EGL)
+        @autoreleasepool
         {
-            EGLUnacquireAuxContext(window->m_EGL, context);
-            return;
-        }
+            if (window->m_EGL)
+            {
+                EGLUnacquireAuxContext(window->m_EGL, context);
+                return;
+            }
 
-        if (context && context == window->m_AuxContext && context == [NSOpenGLContext currentContext])
-        {
-            [NSOpenGLContext clearCurrentContext];
-            ThreadOpenGLContextAPI() = 0;
+            if (context && context == window->m_AuxContext && context == [NSOpenGLContext currentContext])
+            {
+                [NSOpenGLContext clearCurrentContext];
+                ThreadOpenGLContextAPI() = 0;
+            }
         }
     }
 
