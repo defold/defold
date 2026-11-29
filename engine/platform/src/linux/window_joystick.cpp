@@ -63,19 +63,11 @@ namespace dmPlatform
 
     static bool HasJoystickControls(int fd, const uint8_t* absolute, const uint8_t* keys, bool has_keys)
     {
+        // Dedicated controller axes also identify buttonless devices and single-axis hats.
         if (Bit(absolute, ABS_WHEEL) || Bit(absolute, ABS_THROTTLE) || Bit(absolute, ABS_RUDDER) ||
-            Bit(absolute, ABS_GAS) || Bit(absolute, ABS_BRAKE))
+            Bit(absolute, ABS_GAS) || Bit(absolute, ABS_BRAKE) || AnyBit(absolute, ABS_HAT0X, ABS_HAT3Y))
         {
             return true;
-        }
-
-        // A directional controller can expose just a hat pair, without any EV_KEY capability.
-        for (unsigned hat = ABS_HAT0X; hat <= ABS_HAT3X; hat += 2)
-        {
-            if (Bit(absolute, hat) && Bit(absolute, hat + 1))
-            {
-                return true;
-            }
         }
 
         if (!has_keys)

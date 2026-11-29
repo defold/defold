@@ -319,24 +319,6 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         ASSERT_EQ(3u + i, g_Disconnected);
     }
 
-    // A directional pad without EV_KEY must connect and report changes to its hat.
-    g_StandaloneAxis = ABS_HAT0X;
-    g_StandaloneAxisCount = 2;
-    g_StandaloneButton = -1;
-    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
-    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
-    ASSERT_GE(writer, 0);
-    dmPlatform::LinuxPollJoysticks();
-    ASSERT_TRUE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
-    input_event right = { {}, EV_ABS, ABS_HAT0X, 1 };
-    ASSERT_EQ((ssize_t)sizeof(right), write(writer, &right, sizeof(right)));
-    uint8_t hat;
-    ASSERT_EQ(1u, dmPlatform::GetJoystickHats(0, 0, &hat, 1));
-    EXPECT_EQ(2u, hat);
-    close(writer);
-    ASSERT_EQ(0, unlink(g_Fifo));
-    dmPlatform::LinuxPollJoysticks();
-
     unsigned connected = g_Connected;
     g_StandaloneAxisCount = 1;
     // Mice and accelerometers can also report a single absolute axis.
@@ -355,6 +337,48 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         dmPlatform::LinuxPollJoysticks();
         EXPECT_EQ(connected, g_Connected);
         EXPECT_FALSE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+        ASSERT_EQ(0, unlink(g_Fifo));
+        dmPlatform::LinuxPollJoysticks();
+    }
+}
+
+// Controllers with one or both hat axes must connect and report directions, including devices without buttons.
+TEST_F(LinuxJoystick, DirectionalHats)
+{
+    const struct
+    {
+        uint16_t axis;
+        unsigned count;
+        int      button;
+        uint8_t  direction;
+    } layouts[] = {
+        { ABS_HAT0X, 2, -1, 2 }, { ABS_HAT0X, 1, BTN_SOUTH, 2 }, { ABS_HAT3Y, 1, -1, 4 }
+    };
+    for (const auto& layout : layouts)
+    {
+        g_StandaloneAxis = layout.axis;
+        g_StandaloneAxisCount = layout.count;
+        g_StandaloneButton = layout.button;
+        ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+        int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+        ASSERT_GE(writer, 0);
+        dmPlatform::LinuxPollJoysticks();
+        ASSERT_TRUE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+        input_event move = { {}, EV_ABS, layout.axis, 1 };
+        ASSERT_EQ((ssize_t)sizeof(move), write(writer, &move, sizeof(move)));
+        uint8_t hat;
+        ASSERT_EQ(1u, dmPlatform::GetJoystickHats(0, 0, &hat, 1));
+        EXPECT_EQ(layout.direction, hat);
+        if (layout.button >= 0)
+        {
+            input_event press = { {}, EV_KEY, (uint16_t)layout.button, 1 };
+            ASSERT_EQ((ssize_t)sizeof(press), write(writer, &press, sizeof(press)));
+            uint8_t button;
+            ASSERT_EQ(1u, dmPlatform::GetJoystickButtons(0, 0, &button, 1));
+            EXPECT_EQ(1u, button);
+        }
+
+        close(writer);
         ASSERT_EQ(0, unlink(g_Fifo));
         dmPlatform::LinuxPollJoysticks();
     }
