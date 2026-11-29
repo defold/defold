@@ -415,7 +415,7 @@ public class ExtenderUtil {
 
         Map<String, Object> context = (Map<String, Object>) contextValue;
         boolean modified = false;
-        for (String key : List.of("excludeLibs", "libs", "engineLibs")) {
+        for (String key : List.of("excludeLibs", "excludeLibs_replace", "libs", "libs_replace", "engineLibs", "engineLibs_replace")) {
             Object librariesValue = context.get(key);
             if (!(librariesValue instanceof List<?>)) {
                 continue;
@@ -652,22 +652,13 @@ public class ExtenderUtil {
             return false;
         }
         Map<String, Object> context = (Map<String, Object>) value;
-        boolean modified = false;
-        for (String key : List.of("symbols", "excludeSymbols", "libs", "engineLibs", "excludeLibs")) {
-            if (context.get(key) instanceof List<?> items) {
-                List<?> migrated = AppManifestMigration.migrateVorbisItems(key, items, context.get("excludeLibs"), expandArchiveExclusions);
-                if (!items.equals(migrated)) {
-                    context.put(key, migrated);
-                    modified = true;
-                }
-            }
-        }
-        return modified;
+        var changes = AppManifestMigration.migrateVorbisContext(context, expandArchiveExclusions);
+        context.putAll(changes);
+        return !changes.isEmpty();
     }
 
     private static boolean selectsScalarVorbis(Object value) {
-        return value instanceof Map<?, ?> context && (AppManifestMigration.selectsScalarVorbis(context.get("libs"))
-                || AppManifestMigration.selectsScalarVorbis(context.get("engineLibs")));
+        return value instanceof Map<?, ?> context && AppManifestMigration.selectsScalarVorbis(context);
     }
 
     @SuppressWarnings("unchecked")

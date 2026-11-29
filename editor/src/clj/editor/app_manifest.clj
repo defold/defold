@@ -22,7 +22,8 @@
             [editor.resource-io :as resource-io]
             [editor.yaml :as yaml]
             [util.coll :as coll])
-  (:import [com.dynamo.bob.util AppManifestMigration]))
+  (:import [com.dynamo.bob.util AppManifestMigration]
+           [java.util LinkedHashMap]))
 
 (def macos #{:x86_64-osx :arm64-osx})
 
@@ -899,7 +900,7 @@
                                   (mapv #(get AppManifestMigration/WINDOWS_LIBRARY_NAMES % %) libs))
                         manifest))
                     manifest
-                    [:excludeLibs :libs :engineLibs]))
+                    [:excludeLibs :excludeLibs_replace :libs :libs_replace :engineLibs :engineLibs_replace]))
           manifest
           (conj windows :win32 :x86-win32)))
 
@@ -940,7 +941,7 @@
                                   (mapv #(get AppManifestMigration/NATIVE_PLATFORM_LIBRARY_NAMES % %) libs))
                         manifest))
                     manifest
-                    [:excludeLibs :libs :engineLibs]))
+                    [:excludeLibs :excludeLibs_replace :libs :libs_replace :engineLibs :engineLibs_replace]))
           manifest
           (into #{:android :ios :web} cat [android ios web])))
 
@@ -1079,21 +1080,17 @@
                     (remove (set excluded-symbols))))
                 [:libs :engineLibs])))))
 
-(defn- migrate-sound-context [context expand-archive-exclusions]
-  (reduce
-    (fn [context key]
-      (let [items (get context key)]
-        (if-not (vector? items)
-          context
-          (let [migrated-items
-                (AppManifestMigration/migrateVorbisItems
-                  (name key)
-                  items
-                  (:excludeLibs context)
-                  expand-archive-exclusions)]
-            (assoc context key (vec migrated-items))))))
-    context
-    [:symbols :excludeSymbols :libs :engineLibs :excludeLibs]))
+(defn- vorbis-context [context]
+  (let [result (LinkedHashMap.)]
+    (when (map? context)
+      (doseq [[key value] context
+              :when (keyword? key)]
+        (.put result (name key) value)))
+    result))
+
+(defn- apply-vorbis-changes [context changes]
+  (coll/into-> changes context
+    (map (fn [[key items]] [(keyword key) (vec items)]))))
 
 (defn- migrate-platform-vorbis-filters [manifest]
   (let [platforms (get-in-guarded manifest :platforms map?)
@@ -1103,7 +1100,7 @@
           (keep (fn [[platform value]]
                   (when (keyword? platform)
                     (when-let [context (get-in-guarded value :context map?)]
-                      [(name platform) (update-keys (select-keys context [:symbols :includeSymbols :excludeSymbols]) name)])))))]
+                      [(name platform) (vorbis-context context)])))))]
     (reduce (fn [manifest [platform filters]]
               (let [platform (keyword platform)
                     value (get platforms platform {})
@@ -1111,7 +1108,7 @@
                 (if-not (and (map? value) (map? context))
                   manifest
                   (assoc-in manifest [:platforms platform :context]
-                            (coll/into-> filters context (map (fn [[key items]] [(keyword key) (vec items)])))))))
+                            (apply-vorbis-changes context filters)))))
             manifest
             (AppManifestMigration/migrateVorbisFilters contexts))))
 
@@ -1145,8 +1142,7 @@
 (defn- migrate-vorbis [manifest]
   (let [selects-scalar?
         (fn selects-scalar? [context]
-          (or (AppManifestMigration/selectsScalarVorbis (:libs context))
-              (AppManifestMigration/selectsScalarVorbis (:engineLibs context))))
+          (AppManifestMigration/selectsScalarVorbis (vorbis-context context)))
 
         expand-archive-exclusions
         (not (or (selects-scalar? (:context manifest))
@@ -1155,7 +1151,10 @@
     (update-manifest-contexts
       (migrate-platform-vorbis-filters manifest)
       (fn [context _platform]
-        (migrate-sound-context context expand-archive-exclusions)))))
+        (apply-vorbis-changes context
+                              (AppManifestMigration/migrateVorbisContext
+                                (vorbis-context context)
+                                expand-archive-exclusions))))))
 
 (defn- load-app-manifest [_load-opts {self :node-id}]
   (g/expand-ec
@@ -1183,7 +1182,7 @@
                                           (resource-io/with-error-translation resource _node-id :manifest
                                             (yaml/with-error-translation _node-id :manifest resource
                                               (with-open [reader (data/lines-reader lines)]
-                                                (yaml/load reader keyword))))))
+                                                (yaml/load reader keyword true))))))
   (property manifest g/Any
             (dynamic visible (g/constantly false))
             (value (gu/passthrough parsed-manifest))

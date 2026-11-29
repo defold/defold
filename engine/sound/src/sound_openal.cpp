@@ -968,7 +968,12 @@ namespace dmSound
         SoundSystem* sound = g_SoundSystem;
         SoundData &sound_data = sound->m_SoundData[sound_instance->m_SoundDataIndex];
         dmSoundCodec::Info info;
-        dmSoundCodec::GetInfo(sound->m_CodecContext, sound_instance->m_Decoder, &info);
+        dmSoundCodec::Result result = dmSoundCodec::GetInfo(sound->m_CodecContext, sound_instance->m_Decoder, &info);
+        if (result != dmSoundCodec::RESULT_OK)
+        {
+            return result;
+        }
+
         sound_instance->m_Rate = info.m_Rate;
         sound_instance->m_Interleaved = info.m_IsInterleaved;
         uint8_t channels = sound_instance->m_Channels = info.m_Channels;
@@ -1019,6 +1024,11 @@ namespace dmSound
 
         if (!sound_instance->m_Rate) {
             r = GetInstanceProperties(sound_instance);
+            if (r == dmSoundCodec::RESULT_NO_DATA)
+            {
+                return dmSoundCodec::RESULT_OK;
+            }
+
             if (r != dmSoundCodec::RESULT_OK) {
                 sound_instance->m_Playing = false;
                 return r;

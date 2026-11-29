@@ -295,16 +295,32 @@ namespace dmSoundCodec
         delete stream;
     }
 
+    static Result PrepareVorbisStream(VorbisStream* stream)
+    {
+        if (stream->m_Decoder)
+        {
+            return RESULT_OK;
+        }
+
+        Result result = ReadHeaders(stream);
+        if (result == RESULT_END_OF_STREAM)
+        {
+            return RESULT_INVALID_FORMAT;
+        }
+
+        return result == RESULT_OK && !stream->m_Decoder ? RESULT_NO_DATA : result;
+    }
+
     static Result VorbisOpenStream(dmSound::HSoundData data, HDecodeStream* out)
     {
         VorbisStream* stream = new VorbisStream();
         stream->m_Data = data;
         ogg_sync_init(&stream->m_Sync);
-        Result result = ReadHeaders(stream);
-        if (result != RESULT_OK || !stream->m_Decoder)
+        Result result = PrepareVorbisStream(stream);
+        if (result != RESULT_OK && result != RESULT_NO_DATA)
         {
             VorbisCloseStream(stream);
-            return result == RESULT_OK || result == RESULT_END_OF_STREAM ? RESULT_INVALID_FORMAT : result;
+            return result;
         }
 
         dmSound::DecoderOutputSettings settings;
@@ -377,6 +393,12 @@ namespace dmSoundCodec
     {
         VorbisStream* stream = (VorbisStream*)handle;
         *decoded = 0;
+        Result ready = PrepareVorbisStream(stream);
+        if (ready != RESULT_OK)
+        {
+            return ready == RESULT_NO_DATA ? RESULT_OK : ready;
+        }
+
         uint32_t channels = stream->m_Info.m_Channels;
         uint32_t stride = stream->m_Info.m_IsInterleaved ? sizeof(int16_t) * channels : sizeof(float);
         uint32_t frames = buffer_size / stride;
@@ -448,9 +470,12 @@ namespace dmSoundCodec
         return VorbisDecodeStream(stream, 0, bytes, skipped);
     }
 
-    static void VorbisGetInfo(HDecodeStream handle, Info* info)
+    static Result VorbisGetInfo(HDecodeStream handle, Info* info)
     {
-        *info = ((VorbisStream*)handle)->m_Info;
+        VorbisStream* stream = (VorbisStream*)handle;
+        Result result = PrepareVorbisStream(stream);
+        *info = stream->m_Info;
+        return result;
     }
 
     static int64_t VorbisGetInternalPos(HDecodeStream handle)

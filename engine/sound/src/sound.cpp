@@ -200,6 +200,8 @@ namespace dmSound
         Value       m_ScaleR[SOUND_MAX_DECODE_CHANNELS];
         float       m_Speed;    // 1.0 = normal speed, 0.5 = half speed, 2.0 = double speed
         uint64_t    m_FrameFraction;
+        uint64_t    m_StartFramesToSkip;
+        float       m_StartTime;
 
         uint16_t    m_Index;
         uint16_t    m_SoundDataIndex;
@@ -784,6 +786,8 @@ namespace dmSound
     static void ResetInstanceMixState(SoundInstance* instance)
     {
         instance->m_FrameFraction = 0;
+        instance->m_StartFramesToSkip = 0;
+        instance->m_StartTime = 0;
         instance->m_EndOfStream = 0;
 
         for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
@@ -1374,59 +1378,81 @@ namespace dmSound
         return RESULT_OK;
     }
 
-    static inline uint32_t GetSkipStrideBytes(const dmSoundCodec::Info& info)
-    {
-        return GetDecoderOutputStrideBytes(info);
-    }
-
-    static Result SkipToStartFrameNoLock(HSoundInstance sound_instance, uint64_t start_frame)
+    static dmSoundCodec::Result SkipToStartFrameNoLock(HSoundInstance sound_instance, const dmSoundCodec::Info& info)
     {
         DM_PROFILE(__FUNCTION__);
-        dmSoundCodec::Info info;
-        dmSoundCodec::GetInfo(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, &info);
-
-        uint64_t total_bytes = start_frame * (uint64_t)GetSkipStrideBytes(info);
-        while (total_bytes > 0)
+        if (sound_instance->m_StartTime > 0)
         {
+            sound_instance->m_StartFramesToSkip = (uint64_t)((double)sound_instance->m_StartTime * info.m_Rate);
+            sound_instance->m_StartTime = 0;
+        }
+
+        uint32_t stride = GetDecoderOutputStrideBytes(info);
+        if (stride == 0)
+        {
+            return dmSoundCodec::RESULT_INVALID_FORMAT;
+        }
+
+        while (sound_instance->m_StartFramesToSkip)
+        {
+            uint32_t frames = (uint32_t)dmMath::Min(sound_instance->m_StartFramesToSkip, (uint64_t)(UINT32_MAX / stride));
             uint32_t skipped = 0;
-            dmSoundCodec::Result r = dmSoundCodec::Skip(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, total_bytes, &skipped);
+            dmSoundCodec::Result r = dmSoundCodec::Skip(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, frames * stride, &skipped);
             if (r == dmSoundCodec::RESULT_END_OF_STREAM)
             {
+                sound_instance->m_StartFramesToSkip = 0;
                 break;
             }
             if (r != dmSoundCodec::RESULT_OK)
             {
-                return RESULT_INVALID_STREAM_DATA;
+                return r;
             }
-            if (skipped == 0)
+
+            uint32_t frames_skipped = skipped / stride;
+            if (frames_skipped == 0)
             {
-                break;
+                return dmSoundCodec::RESULT_NO_DATA;
             }
-            total_bytes -= skipped;
+
+            sound_instance->m_StartFramesToSkip -= frames_skipped;
         }
-        return RESULT_OK;
+
+        return dmSoundCodec::RESULT_OK;
+    }
+
+    static Result SetStartOffset(HSoundInstance sound_instance, uint32_t frames, float seconds)
+    {
+        if (!g_SoundSystem)
+        {
+            return RESULT_OK;
+        }
+
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_SoundSystem->m_Mutex);
+        sound_instance->m_StartFramesToSkip = frames;
+        sound_instance->m_StartTime = seconds;
+        dmSoundCodec::Info info;
+        dmSoundCodec::Result result = dmSoundCodec::GetInfo(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, &info);
+        if (result == dmSoundCodec::RESULT_OK)
+        {
+            result = SkipToStartFrameNoLock(sound_instance, info);
+        }
+
+        return result == dmSoundCodec::RESULT_OK || result == dmSoundCodec::RESULT_NO_DATA ? RESULT_OK : RESULT_INVALID_STREAM_DATA;
     }
 
     Result SetStartFrame(HSoundInstance sound_instance, uint32_t start_frame)
     {
-        if (!g_SoundSystem)
-            return RESULT_OK;
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_SoundSystem->m_Mutex);
-        return SkipToStartFrameNoLock(sound_instance, (uint64_t)start_frame);
+        return SetStartOffset(sound_instance, start_frame, 0);
     }
 
     Result SetStartTime(HSoundInstance sound_instance, float start_time_seconds)
     {
-        if (!g_SoundSystem)
-            return RESULT_OK;
         if (start_time_seconds <= 0.0f)
+        {
             return RESULT_OK;
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_SoundSystem->m_Mutex);
+        }
 
-        dmSoundCodec::Info info;
-        dmSoundCodec::GetInfo(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, &info);
-        uint64_t start_frame = (uint64_t)((double)start_time_seconds * (double)info.m_Rate);
-        return SkipToStartFrameNoLock(sound_instance, start_frame);
+        return SetStartOffset(sound_instance, 0, start_time_seconds);
     }
 
     static inline void PrepTempBufferState(SoundInstance* instance, uint32_t channels)
@@ -1608,7 +1634,23 @@ namespace dmSound
         SoundSystem* sound = g_SoundSystem;
 
         dmSoundCodec::Info info;
-        dmSoundCodec::GetInfo(sound->m_CodecContext, instance->m_Decoder, &info);
+        dmSoundCodec::Result r = dmSoundCodec::GetInfo(sound->m_CodecContext, instance->m_Decoder, &info);
+        if (r == dmSoundCodec::RESULT_OK && (instance->m_StartFramesToSkip || instance->m_StartTime > 0))
+        {
+            r = SkipToStartFrameNoLock(instance, info);
+        }
+
+        if (r == dmSoundCodec::RESULT_NO_DATA)
+        {
+            return;
+        }
+
+        if (r != dmSoundCodec::RESULT_OK)
+        {
+            dmLogWarning("Unable to start sound '%s': %s", GetSoundName(sound, instance), dmSoundCodec::ResultToString(r));
+            SetInstancePlaying(sound, instance, false);
+            return;
+        }
 
         // TODO: Move this check to the NewSoundInstance
         bool correct_bit_depth = info.m_BitsPerSample == 32 || info.m_BitsPerSample == 16 || info.m_BitsPerSample == 8;
@@ -1629,8 +1671,6 @@ namespace dmSound
         }
 
         bool is_muted = dmSound::IsMuted(instance);
-
-        dmSoundCodec::Result r = dmSoundCodec::RESULT_OK;
 
         // Compute how many input samples we will need to produce the requested output samples
         uint64_t delta = GetResampleDelta(info, sound->m_MixRate, instance->m_Speed);

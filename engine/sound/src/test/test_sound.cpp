@@ -1550,6 +1550,54 @@ static dmSound::Result ReadStreamingVorbis(void* context, uint32_t offset, uint3
     return *read == size ? dmSound::RESULT_OK : dmSound::RESULT_PARTIAL_DATA;
 }
 
+static dmSound::Result ReadPartialVorbis(void* context, uint32_t offset, uint32_t size, void* out, uint32_t* read)
+{
+    dmSound::Result result = ReadStreamingVorbis(context, offset, size, out, read);
+    return result == dmSound::RESULT_NO_DATA ? dmSound::RESULT_PARTIAL_DATA : result;
+}
+
+// A voice can start before its identification or setup page arrives and resume on a later update.
+TEST(SoundDecoder, VorbisStartupWaitsForHeaders)
+{
+    dmArray<uint8_t> ogg;
+    ASSERT_TRUE(MakeOggWithLargeVorbisComment(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, ogg));
+    StreamingVorbisTestData input = { ogg.Begin(), ogg.Size(), 0 };
+    dmSound::InitializeParams params;
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+    params.m_OutputDevice = "loopback";
+    params.m_FrameCount = 512;
+#endif
+    params.m_UseThread = false;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    dmSound::HSoundData data;
+    dmSound::HSoundInstance instance;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundDataStreaming(ReadPartialVorbis, &input, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &instance));
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetStartTime(instance, 0.5f));
+#endif
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(instance));
+    input.m_Available = 16 * 1024;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    ASSERT_TRUE(dmSound::IsPlaying(instance));
+    ASSERT_EQ(0, dmSound::GetInternalPos(instance));
+    input.m_Available = input.m_Size;
+    for (uint32_t i = 0; i < 32 && dmSound::GetInternalPos(instance) == 0; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    }
+
+#if defined(DM_TEST_SOUND_USE_OPENAL)
+    ASSERT_GT(dmSound::GetInternalPos(instance), 0);
+#else
+    ASSERT_GT(dmSound::GetInternalPos(instance), 22050);
+#endif
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
 #if !defined(DM_TEST_SOUND_USE_OPENAL)
 // A partial Ogg page must survive starvation. Compare both channels through EOS,
 // then rewind and skip an uneven number of frames before resuming playback.
@@ -1559,7 +1607,7 @@ TEST(SoundDecoder, VorbisStreamingMatchesReference)
     ASSERT_TRUE(MakeOggWithLargeVorbisComment(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, ogg));
     uint32_t page_offset, page_size;
     ASSERT_TRUE(GetOggPage(ogg.Begin(), ogg.Size(), 2, &page_offset, &page_size));
-    StreamingVorbisTestData input = { ogg.Begin(), ogg.Size(), page_offset + page_size / 2 };
+    StreamingVorbisTestData input = { ogg.Begin(), ogg.Size(), 16 * 1024 };
 
     dmSound::InitializeParams params;
     params.m_OutputDevice = "loopback";
@@ -1577,6 +1625,12 @@ TEST(SoundDecoder, VorbisStreamingMatchesReference)
     char* out[] = { (char*)left, (char*)right };
     float* expected[] = { ref_left, ref_right };
     uint32_t bytes;
+    dmSoundCodec::Info info;
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(left), &bytes));
+    ASSERT_EQ(0U, bytes);
+    input.m_Available = page_offset + page_size / 2;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_GetStreamInfo(stream, &info));
     ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(left), &bytes));
     ASSERT_EQ(0U, bytes);
     ASSERT_EQ(0, decoder->m_GetInternalStreamPosition(stream));
@@ -1631,6 +1685,14 @@ TEST(SoundDecoder, VorbisStreamingMatchesReference)
     }
 
     stb_vorbis_close(reference);
+    decoder->m_CloseStream(stream);
+
+    // EOF while waiting for the rest of a header is a truncated stream.
+    input.m_Available = 16 * 1024;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    input.m_Size = input.m_Available;
+    ASSERT_EQ(dmSoundCodec::RESULT_INVALID_FORMAT, decoder->m_GetStreamInfo(stream, &info));
     decoder->m_CloseStream(stream);
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());

@@ -444,7 +444,9 @@
             "  common: {context: {excludeSymbols: [AudioDecoderStbVorbis]}}"
             "  web: {context: {libs: [decoder_ogg]}}"
             "  wasm_pthread-web: {context: {excludeLibs: [decoder_ogg_nosimd]}}"
-            "  osx: {context: {excludeSymbols: ['AudioDecoder.*Vorbis']}}"
+            "  osx: {context: {excludeSymbols: ['AudioDecoder.*Vorbis'], symbols_replace: [AudioDecoderTremolo]}}"
+            "  arm64-nx64: {context: {excludeSymbols_replace: [AudioDecoderStbVorbis, Custom]}}"
+            "  x86_64-win32: {context: {engineLibs_replace: [libdecoder_ogg.lib]}}"
             "  android: {context: {excludeSymbols: ['AudioDecoderTrem.*']}}"]}
           (let [node (test-util/resource-node project "/legacy.appmanifest")
                 save-data (g/node-value node :save-data)
@@ -455,8 +457,11 @@
                     :web {:context {:excludeSymbols ["AudioDecoderVorbis"] :libs ["decoder_ogg_nosimd" "decoder_ogg"]}}
                     :wasm_pthread-web {:context {:excludeLibs ["decoder_ogg_nosimd"]}}
                     :win32 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                    :x86_64-win32 {:context {:engineLibs_replace ["decoder_ogg_nosimd" "decoder_ogg"]}}
+                    :nx64 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                    :arm64-nx64 {:context {:excludeSymbols_replace ["AudioDecoderVorbis" "Custom"]}}
                     :linux {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
-                    :osx {:context {:excludeSymbols ["AudioDecoder.*Vorbis"] :includeSymbols ["AudioDecoderVorbis"]}}
+                    :osx {:context {:excludeSymbols ["AudioDecoder.*Vorbis"] :includeSymbols ["AudioDecoderVorbis"] :symbols_replace ["AudioDecoderVorbis"]}}
                     :android {:context {:excludeSymbols ["AudioDecoderTrem.*" "AudioDecoderVorbis"]}}}
                    (:platforms manifest)))
             content))]
@@ -466,6 +471,33 @@
             save-data (g/node-value node :save-data)]
         (is (false? (:dirty save-data)))
         (is (= content (resource-node/save-data-content save-data)))))))
+
+;; Extender applies replacement lists in source order, even in large contexts.
+(deftest vorbis-replacement-order-load-migration-test
+  (test-util/with-temp-project-content
+    {"/legacy.appmanifest"
+     ["platforms:"
+      "  arm64-osx:"
+      "    context:"
+      "      symbols_replace: [KeepFirst]"
+      "      symbols: [AudioDecoderStbVorbis, KeepLast]"
+      "      excludeSymbols: [AudioDecoderTremolo]"
+      "      excludeSymbols_replace: [AudioDecoderStbVorbis, KeepExcluded]"
+      "      defines: []"
+      "      flags: []"
+      "      linkFlags: []"
+      "      includes: []"
+      "      frameworks: []"]}
+    (let [node (test-util/resource-node project "/legacy.appmanifest")
+
+          content
+          (resource-node/save-data-content (g/node-value node :save-data))
+
+          context
+          (get-in (yaml/load content keyword) [:platforms :arm64-osx :context])]
+      (is (= ["KeepFirst" "AudioDecoderVorbis" "KeepLast"] (:symbols_replace context)))
+      (is (= ["KeepExcluded"] (:excludeSymbols_replace context)))
+      (is (= [] (:symbols context) (:excludeSymbols context))))))
 
 (deftest toggle-test
   (testing "contains toggles"

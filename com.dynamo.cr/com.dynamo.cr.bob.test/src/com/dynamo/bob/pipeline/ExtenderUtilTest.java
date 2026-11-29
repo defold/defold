@@ -693,6 +693,7 @@ public class ExtenderUtilTest {
                 "common", Map.of("context", Map.of("excludeSymbols", List.of("KeepCommon"))),
                 "web", Map.of("context", Map.of("libs", List.of("custom"), "excludeSymbols", List.of("AudioDecoderVorbis"))),
                 "win32", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
+                "nx64", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
                 "linux", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
                 "arm64-ios", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis", "KeepIos"))),
                 "osx", Map.of("context", Map.of("symbols", List.of("AudioDecoderVorbis"))),
@@ -722,11 +723,43 @@ public class ExtenderUtilTest {
                 "common", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderStb.*"))),
                 "web", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
                 "win32", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
+                "nx64", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
                 "linux", Map.of("context", Map.of("includeSymbols", List.of("AudioDecoderStb.*"))),
                 "ios", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderTrem.*|{{env.custom}}|CustomDecoder", "AudioDecoderVorbis"))),
                 "osx", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoder.*Vorbis"), "includeSymbols", List.of("AudioDecoderVorbis"))),
                 "android", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoder.*")))), manifest.get("platforms"));
         createFile(fileSystem, "regex.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    @Test
+    public void testVorbisReplacementLists() throws Exception {
+        String source = """
+                platforms:
+                  osx: {context: {symbols_replace: [Custom, AudioDecoderStbVorbis, AudioDecoderTremolo], libs_replace: [custom, tremolo, decoder_ogg]}}
+                  nx64: {context: {excludeSymbols_replace: [AudioDecoderStbVorbis, Keep], flags_replace: [-O2]}}
+                  web: {context: {excludeLibs_replace: [decoder_ogg]}}
+                  win32: {context: {engineLibs_replace: [libdecoder_ogg.lib]}}
+                  linux: {context: {libs_replace: [decoder_ogg], excludeLibs_replace: [decoder_ogg_nosimd]}}
+                  arm64-ios: {context: {excludeSymbols: [AudioDecoderTremolo], excludeSymbols_replace: [AudioDecoderStbVorbis, Keep]}}
+                  arm64-android: {context: {excludeSymbols_replace: [AudioDecoderStbVorbis, Keep], excludeSymbols: [AudioDecoderTremolo]}}
+                """;
+        createFile(fileSystem, "replace.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("replace.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        assertEquals(Map.of(
+                "osx", Map.of("context", Map.of("symbols_replace", List.of("Custom", "AudioDecoderVorbis"),
+                        "libs_replace", List.of("custom", "decoder_ogg_nosimd", "decoder_ogg"))),
+                "nx64", Map.of("context", Map.of("excludeSymbols_replace", List.of("AudioDecoderVorbis", "Keep"), "flags_replace", List.of("-O2"))),
+                "web", Map.of("context", Map.of("excludeLibs_replace", List.of("decoder_ogg", "decoder_ogg_nosimd"))),
+                "win32", Map.of("context", Map.of("engineLibs_replace", List.of("decoder_ogg_nosimd", "decoder_ogg"))),
+                "linux", Map.of("context", Map.of("libs_replace", List.of("decoder_ogg"), "excludeLibs_replace", List.of("decoder_ogg_nosimd"))),
+                "arm64-ios", Map.of("context", Map.of("excludeSymbols", List.of(), "excludeSymbols_replace", List.of("Keep"))),
+                "arm64-android", Map.of("context", Map.of("excludeSymbols_replace", List.of("AudioDecoderVorbis", "Keep"), "excludeSymbols", List.of()))),
+                manifest.get("platforms"));
+        createFile(fileSystem, "replace.appmanifest", migrated);
         assertArrayEquals(migrated, resource.getContent());
     }
 

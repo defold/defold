@@ -40,7 +40,7 @@ public final class AppManifestMigration {
             new HashMap<>(Map.of("dmglfw", "platform", "dmglfw_vulkan", "platform_vulkan")));
 
     private static final Set<String> TREMOLO_LIBRARIES = Set.of("tremolo", "libtremolo", "libtremolo.a", "tremolo.lib", "libtremolo.lib");
-    private static final List<String> STB_ONLY_FAMILIES = List.of("web", "win32", "linux");
+    private static final Set<String> STB_ONLY_FAMILIES = Set.of("web", "win32", "linux", "nx64");
     private static final String STB = "AudioDecoderStbVorbis";
     private static final String TREMOLO = "AudioDecoderTremolo";
     private static final String VORBIS = "AudioDecoderVorbis";
@@ -191,7 +191,37 @@ public final class AppManifestMigration {
     private enum VorbisChange { KEEP, EXCLUDE, INCLUDE }
 
     private static List<?> items(Map<?, ?> context, String key) {
-        return context.get(key) instanceof List<?> list ? list : List.of();
+        List<?> plain = context.get(key) instanceof List<?> list ? list : List.of();
+        String replace = key + "_replace";
+        if (!(context.get(replace) instanceof List<?> replacement)) {
+            return plain;
+        }
+        // Extender applies entries in manifest order. A plain list following a replacement appends to it.
+        if (!plain.isEmpty()) {
+            for (Object name : context.keySet()) {
+                if (key.equals(name)) {
+                    break;
+                }
+                if (replace.equals(name)) {
+                    List<Object> merged = new ArrayList<>(replacement);
+                    merged.addAll(plain);
+                    return merged;
+                }
+            }
+        }
+        return replacement;
+    }
+
+    private static void putVorbisItems(Map<String, List<?>> changes, Map<?, ?> context, String key, List<?> migrated) {
+        String replace = key + "_replace";
+        if (context.get(replace) instanceof List<?>) {
+            changes.put(replace, migrated);
+            if (context.get(key) instanceof List<?>) {
+                changes.put(key, List.of());
+            }
+        } else {
+            changes.put(key, migrated);
+        }
     }
 
     private static Set<String> matchVorbisSymbols(String expression) {
@@ -379,7 +409,7 @@ public final class AppManifestMigration {
             Map<String, List<?>> filters = new LinkedHashMap<>();
             List<?> migrated = replaceVorbisSymbols(original, apply && entry.getValue() == VorbisChange.EXCLUDE);
             if (!migrated.equals(original) && (!context.containsKey("excludeSymbols") || context.get("excludeSymbols") instanceof List<?>)) {
-                filters.put("excludeSymbols", migrated);
+                putVorbisItems(filters, context, "excludeSymbols", migrated);
             }
             List<?> originalIncludes = items(context, "includeSymbols");
             List<?> include = updatedInclusions.getOrDefault(platform, originalIncludes);
@@ -390,7 +420,7 @@ public final class AppManifestMigration {
                 include = withVorbis;
             }
             if (!include.equals(originalIncludes)) {
-                filters.put("includeSymbols", include);
+                putVorbisItems(filters, context, "includeSymbols", include);
             }
             if (!filters.isEmpty()) {
                 result.put(platform, filters);
@@ -403,18 +433,37 @@ public final class AppManifestMigration {
         return symbols.contains(VORBIS) || (symbols.contains(STB) && (stbOnly || symbols.contains(TREMOLO)));
     }
 
-    public static boolean selectsScalarVorbis(Object libraries) {
-        if (libraries instanceof List<?> items) {
-            for (Object item : items) {
-                if ("decoder_ogg_nosimd".equals(WINDOWS_LIBRARY_NAMES.get(item)) || "libdecoder_ogg_nosimd.a".equals(item)) {
-                    return true;
-                }
+    public static boolean selectsScalarVorbis(Map<?, ?> context) {
+        return selectsScalarVorbis(items(context, "libs")) || selectsScalarVorbis(items(context, "engineLibs"));
+    }
+
+    private static boolean selectsScalarVorbis(List<?> items) {
+        for (Object item : items) {
+            if ("decoder_ogg_nosimd".equals(WINDOWS_LIBRARY_NAMES.get(item)) || "libdecoder_ogg_nosimd.a".equals(item)) {
+                return true;
             }
         }
         return false;
     }
 
-    public static List<?> migrateVorbisItems(String key, List<?> items, Object excludedLibs, boolean expandArchiveExclusions) {
+    public static Map<String, List<?>> migrateVorbisContext(Map<?, ?> context, boolean expandArchiveExclusions) {
+        Map<String, List<?>> changes = new LinkedHashMap<>();
+        List<?> excludedLibs = items(context, "excludeLibs");
+        for (String key : List.of("symbols", "excludeSymbols", "libs", "engineLibs", "excludeLibs")) {
+            List<?> original = items(context, key);
+            List<?> migrated = migrateVorbisItems(key, original, excludedLibs, expandArchiveExclusions);
+            if (!original.equals(migrated)) {
+                putVorbisItems(changes, context, key, migrated);
+            } else if (context.get(key + "_replace") instanceof List<?> && context.get(key) instanceof List<?> plain
+                    && !plain.equals(migrateVorbisItems(key, plain, excludedLibs, expandArchiveExclusions))) {
+                // Remove obsolete entries even if the replacement already selected the correct decoder.
+                putVorbisItems(changes, context, key, migrated);
+            }
+        }
+        return changes;
+    }
+
+    private static List<?> migrateVorbisItems(String key, List<?> items, List<?> excludedLibs, boolean expandArchiveExclusions) {
         if ("symbols".equals(key) || "excludeSymbols".equals(key)) {
             boolean select = "symbols".equals(key) && (items.contains(STB) || items.contains(TREMOLO));
             return replaceVorbisSymbols(items, select || excludesVorbis(items, false));

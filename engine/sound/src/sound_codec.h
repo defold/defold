@@ -40,6 +40,7 @@ namespace dmSoundCodec
         RESULT_DECODE_ERROR = -3,    //!< RESULT_DECODE_ERROR
         RESULT_UNSUPPORTED = -4,     //!< RESULT_UNSUPPORTED
         RESULT_END_OF_STREAM = -5,   //!< RESULT_END_OF_STREAM
+        RESULT_NO_DATA = -6,         //!< Waiting for more streamed data
         RESULT_UNKNOWN_ERROR = -1000,//!< RESULT_UNKNOWN_ERROR
     };
 
@@ -119,8 +120,9 @@ namespace dmSoundCodec
      * @param context context
      * @param decoder decoder
      * @param info info
+     * @return RESULT_OK when the format is available, RESULT_NO_DATA while stream headers are loading
      */
-    void GetInfo(HCodecContext context, HDecoder decoder, Info* info);
+    Result GetInfo(HCodecContext context, HDecoder decoder, Info* info);
 
     /**
      * Decode data
