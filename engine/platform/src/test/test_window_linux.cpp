@@ -2772,6 +2772,20 @@ static int CountClose(void* data)
     return 0;
 }
 
+static int g_FrameAllocationError;
+extern "C" int __real_posix_fallocate(int, off_t, off_t);
+extern "C" int __wrap_posix_fallocate(int fd, off_t offset, off_t length)
+{
+    if (g_FrameAllocationError)
+    {
+        int error = g_FrameAllocationError;
+        g_FrameAllocationError = 0;
+        return error;
+    }
+
+    return __real_posix_fallocate(fd, offset, length);
+}
+
 // A windowed game still has move, resize and close controls when no decoration provider is installed.
 TEST(LinuxWindow, WaylandFallbackFrame)
 {
@@ -2793,6 +2807,18 @@ TEST(LinuxWindow, WaylandFallbackFrame)
     ASSERT_GE(g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay), 0);
     EXPECT_FALSE(wl->m_Frame || wl->m_Decoration);
     ASSERT_TRUE(wl->m_FrameParts[0].m_Surface);
+    // Keep the current decorations when storage is full, then retry the same resize.
+    int old_width = wl->m_FrameWidth;
+    int old_height = wl->m_FrameHeight;
+    uint32_t old_buffers = wl->m_FrameBuffers.Size();
+    g_FrameAllocationError = ENOSPC;
+    dmPlatform::WaylandResizeFrame(w, old_width + 1, old_height);
+    EXPECT_EQ(old_width, wl->m_FrameWidth);
+    EXPECT_EQ(old_buffers, wl->m_FrameBuffers.Size());
+    g_FrameAllocationError = EINTR;
+    dmPlatform::WaylandResizeFrame(w, old_width + 1, old_height);
+    g_FrameAllocationError = 0;
+    EXPECT_EQ(old_width + 1, wl->m_FrameWidth);
     dmPlatform::SetWindowSize(w, 321, 241);
     dmPlatform::SetWindowSize(w, 400, 300);
     dmPlatform::SwapBuffers(w);
