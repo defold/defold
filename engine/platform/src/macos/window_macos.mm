@@ -689,7 +689,10 @@ namespace dmPlatform
             }
             case WINDOW_STATE_REFRESH_RATE:
             {
-                return window->m_Window.screen.maximumFramesPerSecond;
+                @autoreleasepool
+                {
+                    return window->m_Window.screen.maximumFramesPerSecond;
+                }
             }
             default:
             {
