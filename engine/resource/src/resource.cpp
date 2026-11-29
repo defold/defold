@@ -256,7 +256,13 @@ static Result AddBuiltinMount(HFactory factory, NewFactoryParams* params)
         return RESULT_NOT_LOADED;
     }
 
-    dmResourceMounts::AddMount(factory->m_Mounts, dmHashString64("_builtin"), factory->m_BuiltinMount, -5);
+    // Below the game archive (_base, -10). The builtins archive stays mounted after startup
+    // (dmengine.unload_builtins defaults to 0) so that its resources can be read again after a lost
+    // graphics context. Above the game archive, the copies built together with the engine would shadow
+    // the game's own builds of the same paths: the /builtins/ files, and the shader programs, whose paths
+    // hash the shader sources, so project materials that reuse builtin shaders are affected too.
+    // This way it only serves the files the game archive lacks.
+    dmResourceMounts::AddMount(factory->m_Mounts, dmHashString64("_builtin"), factory->m_BuiltinMount, -20);
     return RESULT_OK;
 }
 
