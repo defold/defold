@@ -200,6 +200,59 @@ TEST(Win32Desktop, OpenGLESMultisampleFallback)
     dmPlatform::DeleteWindow(window);
 }
 
+// A per-monitor v1 window must keep its title bar and borders at the monitor's DPI after a move.
+TEST(Win32Desktop, PerMonitorV1WindowFrame)
+{
+    int monitors = dmWindowTest::MonitorCount();
+    typedef HANDLE (WINAPI* SetThreadDpiContextFn)(HANDLE);
+    SetThreadDpiContextFn set_context = (SetThreadDpiContextFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext");
+    if (monitors < 2 || !set_context)
+    {
+        SKIP();
+    }
+
+    HWindow window = dmPlatform::NewWindow();
+    HANDLE previous = set_context((HANDLE)(intptr_t)-3); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
+    if (!previous)
+    {
+        dmPlatform::DeleteWindow(window);
+        SKIP();
+    }
+
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_FocusOnShow = false;
+    params.m_Width = params.m_Height = 100;
+    WindowResult opened = dmPlatform::OpenWindow(window, params);
+    set_context(previous);
+    ASSERT_EQ(WINDOW_RESULT_OK, opened);
+    dmPlatform::ShowWindow(window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    float primary_scale = dmPlatform::Win32WindowScale(window);
+    bool mixed_dpi = false;
+    for (int i = 0; i < monitors; ++i)
+    {
+        int x, y, width, height;
+        dmWindowTest::WorkArea(i, &x, &y, &width, &height);
+        ASSERT_TRUE(SetWindowPos(hwnd, 0, x + width / 2, y + height / 2, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER));
+        float scale = dmPlatform::Win32WindowScale(window);
+        mixed_dpi |= scale != primary_scale;
+        WINDOWINFO info = { sizeof(info) };
+        ASSERT_TRUE(GetWindowInfo(hwnd, &info));
+        RECT frame = {};
+        dmPlatform::Win32AdjustFrame(&frame, info.dwStyle, info.dwExStyle, (UINT)(scale * 96.0f + 0.5f));
+        EXPECT_EQ(-frame.top, info.rcClient.top - info.rcWindow.top);
+        EXPECT_EQ(-frame.left, info.rcClient.left - info.rcWindow.left);
+    }
+
+    dmPlatform::DeleteWindow(window);
+    if (!mixed_dpi)
+    {
+        SKIP();
+    }
+}
+
 // DPI changes must notify once, including when the window retains its pixel dimensions.
 TEST(Win32Desktop, DpiResizeCallback)
 {

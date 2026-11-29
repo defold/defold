@@ -90,6 +90,17 @@ namespace dmPlatform
             {
                 window->m_Window = hwnd;
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)window);
+                if (!window->m_Params.m_Fullscreen)
+                {
+                    // Per-monitor v1 window frames must opt in during WM_NCCREATE.
+                    typedef BOOL (WINAPI* EnableNonClientDpiScalingFn)(HWND);
+                    EnableNonClientDpiScalingFn enable_scaling =
+                        (EnableNonClientDpiScalingFn)::GetProcAddress(GetModuleHandleW(L"user32.dll"), "EnableNonClientDpiScaling");
+                    if (enable_scaling)
+                    {
+                        enable_scaling(hwnd);
+                    }
+                }
             }
         }
 
