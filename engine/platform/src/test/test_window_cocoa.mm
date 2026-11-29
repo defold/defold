@@ -490,6 +490,21 @@ TEST_F(CocoaWindowTest, FailedOpenThenReopen)
     }
 }
 
+// Looking up a GL symbol must let the window release its main context before the caller's pool drains.
+TEST_F(CocoaWindowTest, OpenGLProcAddressReleasesContext)
+{
+    @autoreleasepool
+    {
+        params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        NSHashTable* contexts = [NSHashTable weakObjectsHashTable];
+        [contexts addObject:dmPlatform::GetOSXNSOpenGLContext(window)];
+        ASSERT_NE((uintptr_t)0, dmPlatform::GetProcAddress(window, "glGetString"));
+        dmPlatform::CloseWindow(window);
+        EXPECT_EQ((NSUInteger)0, contexts.allObjects.count);
+    }
+}
+
 // OpenGL functions are available with a current context and unavailable on Vulkan or after unbinding.
 TEST_F(CocoaWindowTest, OpenGLProcAddressRequiresContext)
 {
