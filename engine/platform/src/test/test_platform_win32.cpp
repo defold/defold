@@ -420,6 +420,28 @@ TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
     dmPlatform::DeleteWindow(window);
 }
 
+// An explicit show must make the game visible even when the launcher starts the process hidden.
+TEST(dmPlatform, WindowsHiddenProcessStartup)
+{
+    WCHAR executable[32768];
+    DWORD length = GetModuleFileNameW(0, executable, ARRAYSIZE(executable));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, ARRAYSIZE(executable));
+
+    WCHAR command[] = L"test_platform_win32 --test-filter dmPlatform.WindowsStartupVisibilityAndFocus";
+    STARTUPINFOW startup = { sizeof(startup) };
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process = {};
+    ASSERT_TRUE(CreateProcessW(executable, command, 0, 0, FALSE, 0, 0, 0, &startup, &process));
+    CloseHandle(process.hThread);
+    EXPECT_EQ((DWORD)WAIT_OBJECT_0, WaitForSingleObject(process.hProcess, INFINITE));
+    DWORD exit_code = 0;
+    EXPECT_TRUE(GetExitCodeProcess(process.hProcess, &exit_code));
+    CloseHandle(process.hProcess);
+    EXPECT_EQ(0u, exit_code);
+}
+
 // Showing an already-visible player should take keyboard focus from a child only when focus on show is enabled.
 TEST(dmPlatform, WindowsShowWithFocusedChild)
 {
