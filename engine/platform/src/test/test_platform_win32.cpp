@@ -70,6 +70,54 @@ TEST(dmPlatform, WindowsAcceptsFileDrops)
     dmPlatform::DeleteWindow(window);
 }
 
+struct InactiveDesktopCursor
+{
+    HDESK   m_Desktop;
+    BOOL    m_HasCursor;
+    int32_t m_X, m_Y;
+};
+
+static DWORD WINAPI ReadInactiveDesktopCursor(void* data)
+{
+    InactiveDesktopCursor* result = (InactiveDesktopCursor*)data;
+    if (!SetThreadDesktop(result->m_Desktop))
+    {
+        return GetLastError();
+    }
+
+    dmWindow window = {};
+    window.m_Window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 320, 180, 64, 64, 0, 0, GetModuleHandleW(0), 0);
+    if (!window.m_Window)
+    {
+        return GetLastError();
+    }
+
+    POINT cursor;
+    result->m_HasCursor = GetCursorPos(&cursor);
+    dmPlatform::GetMousePosition(&window, &result->m_X, &result->m_Y);
+    DestroyWindow(window.m_Window);
+    return ERROR_SUCCESS;
+}
+
+// Polling a window on an inactive desktop must return the client origin when Windows cannot read the pointer.
+TEST(dmPlatform, WindowsInactiveDesktopMousePosition)
+{
+    InactiveDesktopCursor result = {};
+    result.m_Desktop = CreateDesktopW(L"DefoldInactiveCursorTest", 0, 0, 0, DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS, 0);
+    ASSERT_NE((HDESK)0, result.m_Desktop);
+    HANDLE worker = CreateThread(0, 0, ReadInactiveDesktopCursor, &result, 0, 0);
+    ASSERT_NE((HANDLE)0, worker);
+    ASSERT_EQ(WAIT_OBJECT_0, WaitForSingleObject(worker, INFINITE));
+    DWORD error;
+    ASSERT_TRUE(GetExitCodeThread(worker, &error));
+    CloseHandle(worker);
+    CloseDesktop(result.m_Desktop);
+    ASSERT_EQ((DWORD)ERROR_SUCCESS, error);
+    EXPECT_FALSE(result.m_HasCursor);
+    EXPECT_EQ(0, result.m_X);
+    EXPECT_EQ(0, result.m_Y);
+}
+
 // Verify teardown is safe before the HWND exists.
 TEST(dmPlatform, WindowsCloseUnopenedWindow)
 {

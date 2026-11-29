@@ -264,8 +264,12 @@ namespace dmPlatform
 
     static POINT CursorPosition(HWND hwnd)
     {
-        POINT cursor = {};
-        GetCursorPos(&cursor);
+        POINT cursor;
+        if (!GetCursorPos(&cursor))
+        {
+            return POINT();
+        }
+
         ScreenToClient(hwnd, &cursor);
         return cursor;
     }
