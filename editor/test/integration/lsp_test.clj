@@ -499,7 +499,8 @@
 (g/defnode LSPViewNode
   (property diagnostics g/Any (default []))
   (property document-symbols g/Any (default []))
-  (property completion-trigger-characters g/Any (default #{})))
+  (property completion-trigger-characters g/Any (default #{}))
+  (property signature-help-trigger-characters g/Any (default #{})))
 
 (defn- make-lsp-view-node! [app-view]
   (first
