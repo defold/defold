@@ -406,11 +406,12 @@ TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
         ASSERT_FALSE(IsWindowVisible(hwnd));
         dmPlatform::ShowWindow(window);
         ASSERT_TRUE(IsWindowVisible(hwnd));
-        SetFocus(hwnd);
-        ASSERT_EQ(hwnd, GetFocus());
         ASSERT_EQ(0u, events[1]);
         dmPlatform::PollEvents(window);
         dmPlatform::PollEvents(window);
+        ASSERT_EQ(0u, events[0]);
+        SetFocus(hwnd);
+        ASSERT_EQ(hwnd, GetFocus());
         ASSERT_EQ(1u, events[1]);
         SetFocus(0);
         ASSERT_EQ(1u, events[0]);
@@ -420,7 +421,29 @@ TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
     dmPlatform::DeleteWindow(window);
 }
 
-// An explicit show must make the game visible even when the launcher starts the process hidden.
+// Showing without activation must make the window visible without sending any startup focus events.
+TEST(dmPlatform, WindowsStartupWithoutFocus)
+{
+    HWindow window = dmPlatform::NewWindow();
+    unsigned events[2] = {};
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_FocusOnShow = false;
+    params.m_FocusCallback = CountFocus;
+    params.m_FocusCallbackUserData = events;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    dmPlatform::ShowWindow(window);
+    dmPlatform::PollEvents(window);
+    EXPECT_TRUE(IsWindowVisible(hwnd));
+    EXPECT_NE(hwnd, GetFocus());
+    EXPECT_EQ(0u, events[0]);
+    EXPECT_EQ(0u, events[1]);
+    dmPlatform::DeleteWindow(window);
+}
+
+// A hidden process launch must honor an explicit show with either focus setting.
 TEST(dmPlatform, WindowsHiddenProcessStartup)
 {
     WCHAR executable[32768];
@@ -428,18 +451,24 @@ TEST(dmPlatform, WindowsHiddenProcessStartup)
     ASSERT_GT(length, 0u);
     ASSERT_LT(length, ARRAYSIZE(executable));
 
-    WCHAR command[] = L"test_platform_win32 --test-filter dmPlatform.WindowsStartupVisibilityAndFocus";
+    WCHAR commands[][128] = {
+        L"test_platform_win32 --test-filter dmPlatform.WindowsStartupVisibilityAndFocus",
+        L"test_platform_win32 --test-filter dmPlatform.WindowsStartupWithoutFocus",
+    };
     STARTUPINFOW startup = { sizeof(startup) };
     startup.dwFlags = STARTF_USESHOWWINDOW;
     startup.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION process = {};
-    ASSERT_TRUE(CreateProcessW(executable, command, 0, 0, FALSE, 0, 0, 0, &startup, &process));
-    CloseHandle(process.hThread);
-    EXPECT_EQ((DWORD)WAIT_OBJECT_0, WaitForSingleObject(process.hProcess, INFINITE));
-    DWORD exit_code = 0;
-    EXPECT_TRUE(GetExitCodeProcess(process.hProcess, &exit_code));
-    CloseHandle(process.hProcess);
-    EXPECT_EQ(0u, exit_code);
+    for (unsigned i = 0; i < ARRAYSIZE(commands); ++i)
+    {
+        PROCESS_INFORMATION process = {};
+        ASSERT_TRUE(CreateProcessW(executable, commands[i], 0, 0, FALSE, 0, 0, 0, &startup, &process));
+        CloseHandle(process.hThread);
+        EXPECT_EQ((DWORD)WAIT_OBJECT_0, WaitForSingleObject(process.hProcess, INFINITE));
+        DWORD exit_code = 0;
+        EXPECT_TRUE(GetExitCodeProcess(process.hProcess, &exit_code));
+        CloseHandle(process.hProcess);
+        EXPECT_EQ(0u, exit_code);
+    }
 }
 
 // Showing an already-visible player should take keyboard focus from a child only when focus on show is enabled.
