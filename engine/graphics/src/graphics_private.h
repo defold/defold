@@ -287,13 +287,17 @@ namespace dmGraphics
         dmOpaqueHandleContainer<uintptr_t> m_AssetHandleContainer;
         dmMutex::HMutex                    m_AssetHandleContainerMutex;
         uint64_t                           m_TextureFormatSupport;
+        uint64_t                           m_ProgramVersion;
         TextureFilter                      m_DefaultTextureMinFilter;
         TextureFilter                      m_DefaultTextureMagFilter;
         uint32_t                           m_ContextFeatureSupport;
         uint32_t                           m_Width;
         uint32_t                           m_Height;
-        uint32_t                           m_VerifyGraphicsCalls : 1;
-        uint32_t                           m_PrintDeviceInfo     : 1;
+        uint32_t                           m_VerifyGraphicsCalls       : 1;
+        uint32_t                           m_PrintDeviceInfo           : 1;
+        uint32_t                           m_DisableDepthStencil       : 1;
+        uint32_t                           m_OffscreenTargetBound      : 1;
+        uint32_t                           m_DepthStencilWarningIssued : 1;
     };
 
     static inline void SetContextFeatureSupported(GraphicsContext* context, ContextFeature feature)
@@ -383,6 +387,7 @@ namespace dmGraphics
 
     struct Program
     {
+        uint64_t                     m_Version;
         ProgramResourceBinding       m_ResourceBindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         ShaderMeta                   m_ShaderMeta;
         dmArray<Uniform>             m_Uniforms;

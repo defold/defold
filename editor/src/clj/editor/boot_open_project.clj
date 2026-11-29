@@ -16,6 +16,7 @@
   (:require [clojure.java.io :as io]
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
+            [editor.archive-manifest-view :as archive-manifest-view]
             [editor.asset-browser :as asset-browser]
             [editor.beta :as beta]
             [editor.breakpoints-view :as breakpoints-view]
@@ -41,6 +42,7 @@
             [editor.http-server.prefs :as http-server.prefs]
             [editor.icons :as icons]
             [editor.localization :as localization]
+            [editor.lsp :as lsp]
             [editor.lsp.project :as lsp.project]
             [editor.mouse-binding :as mouse-binding]
             [editor.notifications :as notifications]
@@ -93,7 +95,8 @@
         (code-view/register-view-types workspace)
         (scene/register-view-types workspace)
         (cljfx-form-view/register-view-types workspace)
-        (html-view/register-view-types workspace)))
+        (html-view/register-view-types workspace)
+        (archive-manifest-view/register-view-types workspace)))
 
     (workspace/clean-editor-plugins! workspace)
     (resource-types/register-resource-types! workspace)
@@ -296,6 +299,7 @@
       (.addEventFilter ^StackPane (.lookup root "#overlay") MouseEvent/ANY ui/ignore-event-filter)
       (ui/add-application-focused-callback! :main-stage app-view/handle-application-focused! app-view changes-view workspace prefs)
       (ui/add-application-unfocused-callback! :main-stage-unfocused app-view/handle-application-unfocused! app-view changes-view project prefs)
+      (lsp/set-render-progress! (lsp/get-lsp) (app-view/make-render-task-progress :language-server))
       (project/update-language-servers! project prefs {:project-language-server (lsp.project/language-server project)})
       (app-view/reload-extensions! app-view project :all workspace changes-view build-errors-view prefs localization web-server)
 
