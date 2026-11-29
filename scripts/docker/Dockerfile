@@ -45,7 +45,6 @@ RUN \
     libx11-xcb-dev \
     libxkbcommon-dev \
     libwayland-dev \
-    wayland-protocols \
     libdecor-0-dev \
     libdecor-0-plugin-1-cairo \
     libegl-dev \

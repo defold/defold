@@ -6,11 +6,6 @@ let
   jdk = pkgs.openjdk25;
 in
 pkgs.mkShell {
-  nativeBuildInputs = with pkgs; [
-    wayland-protocols
-    wayland-scanner
-  ];
-
   buildInputs = with pkgs; [
     clang
     cmake
