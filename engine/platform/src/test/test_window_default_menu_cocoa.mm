@@ -45,6 +45,18 @@ TEST(CocoaDefaultMenuTest, AboutAndServices)
     }
 }
 
+// A game without a menu nib must expose AppKit's command for bringing all of its windows forward.
+TEST(CocoaDefaultMenuTest, BringAllToFront)
+{
+    @autoreleasepool
+    {
+        HWindow window = dmPlatform::NewWindow();
+        NSMenuItem* item = [NSApp.windowsMenu itemWithTitle:@"Bring All to Front"];
+        EXPECT_TRUE(item.action == @selector(arrangeInFront:));
+        dmPlatform::DeleteWindow(window);
+    }
+}
+
 int main(int argc, char** argv)
 {
     jc_test_init(&argc, argv);
