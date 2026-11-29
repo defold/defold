@@ -1047,9 +1047,11 @@ namespace dmSound
         uint32_t buffer_size = SAMPLES_PER_FRAME / BUFFERS_PER_FRAME * sound_instance->m_Channels * sound_instance->m_BitsPerSample / 8;
         char *buffer_ptr = original_ptr;
         uint32_t total_decoded = 0;
+        const bool direct_stream = sound->m_DirectStreamingFormat[sound_data.m_Type] != 0;
         do {
             uint32_t decoded = 0;
-            if (sound->m_DirectStreamingFormat[sound_data.m_Type]) {
+            if (direct_stream)
+            {
                 // this is a supported streaming format; we can directly read from the stream and pipe that data to OpenAL
                 Result read_result = SoundDataRead(&sound_data, sound_instance->m_StreamOffset, buffer_size - total_decoded, buffer_ptr, &decoded);
                 sound_instance->m_StreamOffset += decoded;
@@ -1057,6 +1059,8 @@ namespace dmSound
                 {
                     r = dmSoundCodec::Result::RESULT_OK;
                 } else if (read_result == Result::RESULT_END_OF_STREAM) {
+                    // A repeat can start in the same OpenAL buffer.
+                    sound_instance->m_StreamOffset = 0;
                     r = dmSoundCodec::RESULT_END_OF_STREAM;
                 } else {
                     dmLogError("stream read error: %i\n", (int)read_result);
@@ -1068,8 +1072,11 @@ namespace dmSound
             }
             if (r == dmSoundCodec::RESULT_END_OF_STREAM) {
                 if (sound_instance->m_Looping && sound_instance->m_Loopcounter != 0) {
-                    // loop
-                    dmSoundCodec::Reset(sound->m_CodecContext, sound_instance->m_Decoder);
+                    if (!direct_stream)
+                    {
+                        dmSoundCodec::Reset(sound->m_CodecContext, sound_instance->m_Decoder);
+                    }
+
                     if (sound_instance->m_Loopcounter > 0) {
                         --sound_instance->m_Loopcounter;
                     }
@@ -1134,7 +1141,6 @@ namespace dmSound
             ++sound_instance->m_BufferCount;
         }
         if (r == dmSoundCodec::RESULT_END_OF_STREAM) {
-            sound_instance->m_StreamOffset = 0;
             alSourcei(source, sound->m_Eos, AL_TRUE);
             checkForAlErrors("alSourcei");
         }
