@@ -484,8 +484,9 @@ namespace dmPlatform
     {
         HWND hwnd = window->m_Window;
         const bool focus = window->m_Params.m_FocusOnShow;
-        // SW_SHOWNA keeps a minimized or maximized window in its current state.
-        ::ShowWindow(hwnd, focus ? SW_SHOW : SW_SHOWNA);
+        // A launcher can override the first Win32 ShowWindow call with SW_HIDE.
+        // Change visibility directly and let the focus request below handle activation.
+        SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         // Each activation call can synchronously invoke a callback that closes or replaces the HWND.
         if (focus && (HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) == window)
         {
