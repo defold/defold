@@ -64,6 +64,7 @@
 #include <hid/hid.h>
 #include <sound/sound.h>
 #include <render/render.h>
+#include <render/render_script.h>
 #include <render/render_ddf.h>
 #include <profiler/profiler.h>
 #include <platform/window.hpp>
@@ -1823,13 +1824,18 @@ namespace dmEngine
         for (int i = 0; i < 3 && IsDrawable(engine); ++i)
         {
             dmGraphics::BeginFrame(engine->m_GraphicsContext);
-            dmGraphics::SetViewport(engine->m_GraphicsContext, 0, 0, dmGraphics::GetWindowWidth(engine->m_GraphicsContext), dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
-            dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT,
-                                        (float)((engine->m_ClearColor>> 0)&0xFF),
-                                        (float)((engine->m_ClearColor>> 8)&0xFF),
-                                        (float)((engine->m_ClearColor>>16)&0xFF),
-                                        (float)((engine->m_ClearColor>>24)&0xFF),
-                                        1.0f, 0);
+            // BeginFrame can discover a canvas resize before acquiring the backbuffer.
+            if (IsDrawable(engine))
+            {
+                dmGraphics::SetViewport(engine->m_GraphicsContext, 0, 0, dmGraphics::GetWindowWidth(engine->m_GraphicsContext), dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+                dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT,
+                                  (float)((engine->m_ClearColor >> 0) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 8) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 16) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 24) & 0xFF),
+                                  1.0f, 0);
+            }
+
             dmGraphics::Flip(engine->m_GraphicsContext);
         }
 
@@ -2197,7 +2203,7 @@ bail:
                 do_render = do_render && window_size_valid;
                 if (!window_size_valid && engine->m_RenderScriptPrototype)
                 {
-                    dmRender::DispatchRenderScriptInstance(engine->m_RenderScriptPrototype->m_Instance);
+                    dmRender::UpdateRenderScriptInstanceWithoutRendering(engine->m_RenderScriptPrototype->m_Instance, dt);
                 }
 
                 // Don't render while iconified
@@ -2236,10 +2242,16 @@ bail:
                     {
                         dmGraphics::BeginFrame(engine->m_GraphicsContext);
                         frame_begun = true;
-                        if (captured)
-                        {
-                            dmGameSystem::SubmitRender(engine->m_GameSystem, script, dt, engine->m_ClearColor);
-                        }
+                        do_render = IsDrawable(engine);
+                    }
+
+                    if (do_render && captured)
+                    {
+                        dmGameSystem::SubmitRender(engine->m_GameSystem, script, dt, engine->m_ClearColor);
+                    }
+                    else if (!do_render && script)
+                    {
+                        dmRender::UpdateRenderScriptInstanceWithoutRendering(script, dt);
                     }
                 }
 
@@ -2274,7 +2286,7 @@ bail:
                 service_updated = true;
             }
 
-            do_render = frame_begun && IsDrawable(engine);
+            do_render = do_render && frame_begun && IsDrawable(engine);
             if (do_render)
             {
 #if !defined(DM_RELEASE)

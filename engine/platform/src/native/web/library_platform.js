@@ -1041,6 +1041,7 @@ var LibraryDefoldPlatform = {
       DefoldPlatform.prevWidth = width;
       DefoldPlatform.prevHeight = height;
       DefoldPlatform.consumeCanvasResize();
+      DefoldPlatform.getCanvasRect();
       if (DefoldPlatform.resizeFunc) {
         {{{ makeDynCall('vii', 'DefoldPlatform.resizeFunc') }}}(width, height);
       }
@@ -1077,6 +1078,7 @@ var LibraryDefoldPlatform = {
         // The page already changed the drawing buffer. Preserve its dimensions and CSS.
         canvas.widthNative = width;
         canvas.heightNative = height;
+        DefoldPlatform.getCanvasRect();
         if (DefoldPlatform.resizeFunc) {
           {{{ makeDynCall('vii', 'DefoldPlatform.resizeFunc') }}}(width, height);
         }

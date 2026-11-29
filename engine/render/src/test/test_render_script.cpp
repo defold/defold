@@ -2415,6 +2415,43 @@ TEST_F(dmRenderScriptTest, RecordedDrawSnapshotsCameraAfterLuaEdits)
     }
 }
 
+// Message commands discarded at zero size must not change the camera or frustum inherited by the restored frame.
+TEST_F(dmRenderScriptTest, ZeroSizeMessagesPreserveCameraSelection)
+{
+    dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+    dmRender::RenderCamera* camera_data = m_Context->m_Recording.m_RenderCameras.Get(camera);
+    camera_data->m_View = Matrix4::translation(Vector3(7, 0, 0));
+    camera_data->m_Projection = Matrix4::identity();
+    camera_data->m_ViewProjection = camera_data->m_View;
+    const char* source =
+        "function update(self)\n"
+        "    if not self.selected then\n"
+        "        render.set_camera(camera.get_cameras()[1], {use_frustum = true})\n"
+        "        self.selected = true\n"
+        "    end\n"
+        "    render.draw(render.predicate({'tag'}))\n"
+        "end\n"
+        "function on_message(self) render.set_camera() end\n";
+    dmRender::HRenderScript script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(source));
+    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, script);
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("discard_selection"), 0, 0, 0, 0, 0));
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+    EXPECT_EQ(camera, instance->m_SelectedRenderCamera);
+    EXPECT_TRUE(instance->m_SelectedCameraUseFrustum);
+    EXPECT_EQ(0u, instance->m_CommandBuffer.Size());
+    dmPlatform::SetWindowSize(m_Window, 20, 10);
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    EXPECT_EQ(7.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
+    dmRender::DeleteRenderScriptInstance(instance);
+    dmRender::DeleteRenderScript(m_Context, script);
+    dmRender::DeleteRenderCamera(m_Context, camera);
+}
+
 // Discarded init commands and failed recordings must not change the camera inherited by a later frame.
 TEST_F(dmRenderScriptTest, CameraSelectionCommitsOnlySuccessfulRecording)
 {

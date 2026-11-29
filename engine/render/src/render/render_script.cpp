@@ -3792,6 +3792,8 @@ bail:
     RenderScriptResult DispatchRenderScriptInstance(HRenderScriptInstance instance)
     {
         DM_PROFILE("DispatchRSI");
+        const HRenderCamera previous_camera = instance->m_SelectedRenderCamera;
+        const bool previous_use_frustum = instance->m_SelectedCameraUseFrustum;
         DispatchContext context;
         context.m_Instance = instance;
         context.m_Result = RENDER_SCRIPT_RESULT_OK;
@@ -3800,6 +3802,8 @@ bail:
         if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
         {
             // No update follows while the surface is unavailable, so release message command storage here.
+            instance->m_SelectedRenderCamera = previous_camera;
+            instance->m_SelectedCameraUseFrustum = previous_use_frustum;
             ClearRenderScriptCommands(instance);
             if (instance->m_ScratchFrame)
             {
@@ -3808,6 +3812,21 @@ bail:
         }
 
         return context.m_Result;
+    }
+
+    void UpdateRenderScriptInstanceWithoutRendering(HRenderScriptInstance instance, float dt)
+    {
+        const HRenderCamera previous_camera = instance->m_SelectedRenderCamera;
+        const bool previous_use_frustum = instance->m_SelectedCameraUseFrustum;
+        DispatchRenderScriptInstance(instance);
+        dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
+        instance->m_SelectedRenderCamera = previous_camera;
+        instance->m_SelectedCameraUseFrustum = previous_use_frustum;
+        ClearRenderScriptCommands(instance);
+        if (instance->m_ScratchFrame)
+        {
+            ResetRenderFrame(instance->m_ScratchFrame);
+        }
     }
 
     RenderScriptResult UpdateRenderScriptInstance(HRenderScriptInstance instance, float dt)
@@ -3881,7 +3900,8 @@ bail:
         {
             result = TrimRenderFrameTable(frame, instance->m_CommandTable, instance->m_CommandBuffer.Size());
         }
-        if (result != RENDER_FRAME_OK)
+
+        if (result != RENDER_FRAME_OK || dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
         {
             // A rejected snapshot cannot change selection inherited by the next frame.
             instance->m_SelectedRenderCamera = previous_camera;

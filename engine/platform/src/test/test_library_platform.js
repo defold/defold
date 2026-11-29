@@ -3167,6 +3167,40 @@ function testZeroSizePointerCoordinates() {
     assert.strictEqual(context.Browser.mouseY, -4);
 }
 
+// Resize polling and explicit requests must cache the latest complete geometry even without intervening pointer events (#9196).
+function testPointerScaleAfterUnobservedResize() {
+    for (const explicit of [false, true]) {
+        for (const [width, height] of [[0, 0], [800, 0], [0, 900]]) {
+            const context = loadPointerEnvironment();
+            const platform = context.DefoldPlatform;
+            const library = context.LibraryDefoldPlatform;
+            const canvas = context.Module.canvas;
+            const resizes = [];
+            context._dmNativeSwapBuffers = () => library.dmNativeSwapBuffers();
+            platform.resizeFunc = (width, height) => resizes.push([width, height]);
+            context.Browser.setCanvasSize = (width, height) => Object.assign(canvas, { width, height });
+            platform.getCanvasRect();
+            for (const [nextWidth, nextHeight] of [[200, 300], [width, height]]) {
+                if (explicit) library.dmNativeSetWindowSize(nextWidth, nextHeight);
+                else Object.assign(canvas, { width: nextWidth, height: nextHeight });
+                library.dmNativePollEvents();
+            }
+            assert.deepStrictEqual(resizes, [[200, 300], [width, height]]);
+            const releases = [];
+            platform.mouseButtonFunc = (button, status) => releases.push([button, status]);
+            const event = { ...mouseEvent(context), clientX: 50, clientY: 50 };
+            platform.onMousemove(event);
+            platform.onMouseButtonChanged(event, 0);
+            assert.deepStrictEqual([context.Browser.mouseX, context.Browser.mouseY], [100, 150]);
+            assert.deepStrictEqual(releases, [[0, 0]]);
+            const touches = [];
+            platform.touchFunc = (id, x, y, phase) => touches.push([x, y, phase]);
+            platform.onTouchEnd(touchEvent(context, [{ identifier: 1, clientX: 50, clientY: 50 }], []));
+            assert.deepStrictEqual(touches, [[100, 150, platform.NATIVE_PHASE_ENDED]]);
+        }
+    }
+}
+
 // Verifies primary-touch emulation tracks its origin, ignores secondary touches, and clears the held marker on end and cancellation.
 function testTouchMouseSources() {
     for (const finish of ["onTouchEnd", "onTouchCancel"]) {
@@ -3286,7 +3320,8 @@ async function runTests() {
                        testLoaderInitialSyncRetryBudget, testLoaderPersistentSyncRetryBudget,
                        testLoaderPixelRatioBounds, testLoaderPixelRatioScaleModes,
                        testLoaderPixelRatioChanges, testLoaderFullscreenPixelRatio,
-                       testTouchMouseSources, testMixedTouchAndMouseSources, testZeroSizePointerCoordinates]) {
+                       testTouchMouseSources, testMixedTouchAndMouseSources, testZeroSizePointerCoordinates,
+                       testPointerScaleAfterUnobservedResize]) {
         // Pending promises alone do not keep Node alive. Treat a missing completion
         // signal as a failure rather than silently exiting before the suite finishes.
         const unfinished = () => {
