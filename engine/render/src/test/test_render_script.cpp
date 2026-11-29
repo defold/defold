@@ -1510,6 +1510,45 @@ TEST_F(dmRenderScriptTest, TestDrawText)
     dmRender::DeleteRenderScript(m_Context, render_script);
 }
 
+// The engine keeps dispatching render script messages while rendering is paused for a lost graphics context.
+// Verifies that the text and lines sent then are dropped, and that other messages still reach on_message.
+// Guards against a backlog of draw_debug_text messages overflowing the text buffer in the first frame after
+// a restore.
+TEST_F(dmRenderScriptTest, DrawMessagesDroppedWhileRenderPaused)
+{
+    const char* script =
+        "function init(self)\n"
+        "    self.received = 0\n"
+        "    msg.post(\"@render:\", \"draw_text\", {position = vmath.vector3(0, 0, 0), text = \"text\"})\n"
+        "    msg.post(\"@render:\", \"draw_debug_text\", {position = vmath.vector3(0, 0, 0), text = \"debug\", color = vmath.vector4(1)})\n"
+        "    msg.post(\"@render:\", \"draw_line\", {start_point = vmath.vector3(0, 0, 0), end_point = vmath.vector3(1, 1, 0), color = vmath.vector4(1)})\n"
+        "    msg.post(\"@render:\", \"test_message\")\n"
+        "end\n"
+        "function update(self)\n"
+        "    assert(self.received == 1)\n"
+        "end\n"
+        "function on_message(self, message_id, message, sender)\n"
+        "    if message_id == hash(\"test_message\") then\n"
+        "        self.received = self.received + 1\n"
+        "    end\n"
+        "end\n";
+    dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
+    dmRender::HRenderScriptInstance render_script_instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
+
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::InitRenderScriptInstance(render_script_instance));
+    dmRender::SetRenderPause(m_Context, 1u);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(render_script_instance));
+    dmRender::SetRenderPause(m_Context, 0u);
+
+    ASSERT_EQ(0u, m_Context->m_TextContext.m_TextEntries.Size());
+    ASSERT_EQ(0u, m_Context->m_TextContext.m_TextBuffer.Size());
+    ASSERT_EQ(0u, m_Context->m_DebugRenderer.m_TypeData[dmRender::DEBUG_RENDER_TYPE_LINE_3D].m_RenderObject.m_VertexCount);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(render_script_instance, 0.0f));
+
+    dmRender::DeleteRenderScriptInstance(render_script_instance);
+    dmRender::DeleteRenderScript(m_Context, render_script);
+}
+
 #define REF_VALUE "__ref_value"
 
 int TestRef(lua_State* L)

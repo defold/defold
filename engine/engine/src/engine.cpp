@@ -2192,6 +2192,12 @@ bail:
                         dmGameSystem::SubmitRender(engine->m_GameSystem, script, dt, engine->m_ClearColor);
                     }
                 }
+                else if (engine->m_RenderScriptPrototype && dmRender::IsRenderPaused(engine->m_RenderContext))
+                {
+                    // Keep delivering messages while the graphics context is lost, so that they don't pile up
+                    // until the restore and overflow the text buffer in its first frame. Draw messages are dropped.
+                    dmRender::DispatchRenderScriptInstance(engine->m_RenderScriptPrototype->m_Instance);
+                }
 
                 if (!dmGameSystem::PostUpdate(engine->m_GameSystem, GetMainCollection(engine)))
                     Exit(engine, 1);

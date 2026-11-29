@@ -3835,6 +3835,14 @@ bail:
         if (message->m_Descriptor != 0)
         {
             dmDDF::Descriptor* descriptor = (dmDDF::Descriptor*)message->m_Descriptor;
+            bool is_draw_message = descriptor == dmRenderDDF::DrawText::m_DDFDescriptor || descriptor == dmRenderDDF::DrawDebugText::m_DDFDescriptor ||
+                                   descriptor == dmRenderDDF::DrawLine::m_DDFDescriptor;
+            if (is_draw_message && IsRenderPaused(instance->m_RenderContext))
+            {
+                // Nothing is drawn while the graphics context is lost, and the text and lines would only
+                // fill the buffers until the restore.
+                return;
+            }
             if (descriptor == dmRenderDDF::DrawText::m_DDFDescriptor || descriptor == dmRenderDDF::DrawDebugText::m_DDFDescriptor)
             {
                 if (instance->m_RenderContext->m_SystemFontMap == 0)

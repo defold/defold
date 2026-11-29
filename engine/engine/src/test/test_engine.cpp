@@ -29,6 +29,7 @@
 #include <dlib/time.h>
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
+#include <dlib/message.h>
 #include <dlib/profile.h>
 #include <script/sys_ddf.h>
 #include <dmsdk/script/script.h>
@@ -1874,6 +1875,45 @@ TEST_F(EngineTest, GraphicsContextEvents)
     ASSERT_EQ(dmEngine::GRAPHICS_CONTEXT_EVENT_RESTORED, events.m_Types[1]);
     ASSERT_LT(0u, events.m_ComponentRestores);
     ASSERT_EQ(1u, events.m_CountAtComponentRestore);
+}
+
+// Nothing is rendered while the graphics context is lost. Verifies that the render script still receives
+// its messages in those frames. Guards against draw_debug_text messages piling up during the loss and
+// overflowing the text buffer in the first frame after the restore.
+TEST_F(EngineTest, RenderScriptMessagesDispatchedWhileContextLost)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    bool initialized = dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
+
+    bool paused = false;
+    bool queued = false;
+    bool pending_after_step = true;
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    if (initialized && dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket) == dmMessage::RESULT_OK)
+    {
+        dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
+        graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+        dmEngine::Step(engine);
+        paused = dmRender::IsRenderPaused(engine->m_RenderContext);
+
+        dmMessage::URL sender;
+        dmMessage::ResetURL(&sender);
+        queued = dmMessage::Post(&sender, &receiver, dmHashString64("test_message"), 0, 0, 0, 0, 0) == dmMessage::RESULT_OK;
+        dmEngine::Step(engine);
+        pending_after_step = dmMessage::HasMessages(receiver.m_Socket);
+    }
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    ASSERT_TRUE(initialized);
+    ASSERT_TRUE(paused);
+    ASSERT_TRUE(queued);
+    ASSERT_FALSE(pending_after_step);
 }
 
 // Broadcasts during AppFinalize must not expose freed engine contexts after success or initialization failure.
