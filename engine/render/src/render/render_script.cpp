@@ -3792,8 +3792,6 @@ bail:
     RenderScriptResult DispatchRenderScriptInstance(HRenderScriptInstance instance)
     {
         DM_PROFILE("DispatchRSI");
-        const HRenderCamera previous_camera = instance->m_SelectedRenderCamera;
-        const bool previous_use_frustum = instance->m_SelectedCameraUseFrustum;
         DispatchContext context;
         context.m_Instance = instance;
         context.m_Result = RENDER_SCRIPT_RESULT_OK;
@@ -3802,8 +3800,6 @@ bail:
         if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
         {
             // No update follows while the surface is unavailable, so release message command storage here.
-            instance->m_SelectedRenderCamera = previous_camera;
-            instance->m_SelectedCameraUseFrustum = previous_use_frustum;
             ClearRenderScriptCommands(instance);
             if (instance->m_ScratchFrame)
             {

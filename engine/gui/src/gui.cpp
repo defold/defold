@@ -476,8 +476,8 @@ namespace dmGui
             inset_bottom = 0;
         }
 
-        *out_width = (uint32_t) dmMath::Max(1, (int32_t)window_width - inset_left - inset_right);
-        *out_height = (uint32_t) dmMath::Max(1, (int32_t)window_height - inset_top - inset_bottom);
+        *out_width = (uint32_t) dmMath::Max(0, (int32_t)window_width - inset_left - inset_right);
+        *out_height = (uint32_t) dmMath::Max(0, (int32_t)window_height - inset_top - inset_bottom);
         *out_offset_x = (float) inset_left;
         *out_offset_y = (float) inset_bottom;
     }
