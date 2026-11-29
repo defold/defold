@@ -388,6 +388,14 @@ TEST(dmPlatform, WindowsFocusLostBeforeFirstPoll)
     dmPlatform::DeleteWindow(window);
 }
 
+static void CheckNativeReshow(HWND hwnd)
+{
+    ::ShowWindow(hwnd, SW_SHOW);
+    EXPECT_TRUE(IsWindowVisible(hwnd));
+    EXPECT_FALSE(IsIconic(hwnd));
+    EXPECT_FALSE(IsZoomed(hwnd));
+}
+
 // The player stays hidden until shown and delivers startup focus after graphics initialization on each launch.
 TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
 {
@@ -415,6 +423,7 @@ TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
         ASSERT_EQ(1u, events[1]);
         SetFocus(0);
         ASSERT_EQ(1u, events[0]);
+        CheckNativeReshow(hwnd);
         dmPlatform::CloseWindow(window);
     }
 
@@ -440,34 +449,39 @@ TEST(dmPlatform, WindowsStartupWithoutFocus)
     EXPECT_NE(hwnd, GetFocus());
     EXPECT_EQ(0u, events[0]);
     EXPECT_EQ(0u, events[1]);
+    CheckNativeReshow(hwnd);
     dmPlatform::DeleteWindow(window);
 }
 
-// A hidden process launch must honor an explicit show with either focus setting.
-TEST(dmPlatform, WindowsHiddenProcessStartup)
+// A launcher's show command must be consumed before a later native show on the visible game window.
+TEST(dmPlatform, WindowsProcessStartupShowCommands)
 {
     WCHAR executable[32768];
     DWORD length = GetModuleFileNameW(0, executable, ARRAYSIZE(executable));
     ASSERT_GT(length, 0u);
     ASSERT_LT(length, ARRAYSIZE(executable));
 
-    WCHAR commands[][128] = {
-        L"test_platform_win32 --test-filter dmPlatform.WindowsStartupVisibilityAndFocus",
-        L"test_platform_win32 --test-filter dmPlatform.WindowsStartupWithoutFocus",
-    };
-    STARTUPINFOW startup = { sizeof(startup) };
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    for (unsigned i = 0; i < ARRAYSIZE(commands); ++i)
+    const WORD show_commands[] = { SW_HIDE, SW_SHOWMINIMIZED, SW_SHOWMAXIMIZED };
+    for (WORD show_command : show_commands)
     {
-        PROCESS_INFORMATION process = {};
-        ASSERT_TRUE(CreateProcessW(executable, commands[i], 0, 0, FALSE, 0, 0, 0, &startup, &process));
-        CloseHandle(process.hThread);
-        EXPECT_EQ((DWORD)WAIT_OBJECT_0, WaitForSingleObject(process.hProcess, INFINITE));
-        DWORD exit_code = 0;
-        EXPECT_TRUE(GetExitCodeProcess(process.hProcess, &exit_code));
-        CloseHandle(process.hProcess);
-        EXPECT_EQ(0u, exit_code);
+        WCHAR commands[][128] = {
+            L"test_platform_win32 --test-filter dmPlatform.WindowsStartupVisibilityAndFocus",
+            L"test_platform_win32 --test-filter dmPlatform.WindowsStartupWithoutFocus",
+        };
+        STARTUPINFOW startup = { sizeof(startup) };
+        startup.dwFlags = STARTF_USESHOWWINDOW;
+        startup.wShowWindow = show_command;
+        for (unsigned i = 0; i < ARRAYSIZE(commands); ++i)
+        {
+            PROCESS_INFORMATION process = {};
+            ASSERT_TRUE(CreateProcessW(executable, commands[i], 0, 0, FALSE, 0, 0, 0, &startup, &process));
+            CloseHandle(process.hThread);
+            EXPECT_EQ((DWORD)WAIT_OBJECT_0, WaitForSingleObject(process.hProcess, INFINITE));
+            DWORD exit_code = 0;
+            EXPECT_TRUE(GetExitCodeProcess(process.hProcess, &exit_code));
+            CloseHandle(process.hProcess);
+            EXPECT_EQ(0u, exit_code);
+        }
     }
 }
 

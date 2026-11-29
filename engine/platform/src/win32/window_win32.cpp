@@ -407,6 +407,8 @@ namespace dmPlatform
             return WINDOW_RESULT_WINDOW_OPEN_ERROR;
         }
 
+        // Consume the process startup show command while the game window is still hidden.
+        ::ShowWindow(hwnd, SW_HIDE);
         DragAcceptFiles(hwnd, TRUE);
 
         // WM_GETICON queries the HWND directly, even when the class supplies a fallback icon.
