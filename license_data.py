@@ -40,6 +40,7 @@ excluded_paths = [
     "./engine/graphics/src/opengl/win32",
     "./engine/lua/src/lua",
     "./engine/modelc/src/cgltf",
+    "./engine/platform/src/linux/wayland_protocols",
     "./engine/profiler/src/remotery/lib",
     "./engine/sound/src/stb_vorbis",
     "./engine/script/src/bitop",

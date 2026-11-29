@@ -26,6 +26,22 @@ show call returns. [Backend selection and polling](window_linux.cpp) ·
   [Wayland window](window_wayland.cpp) · [Input](window_wayland_input.cpp) ·
   [Session restoration](window_wayland_session.cpp)
 
+## Updating Wayland protocols
+
+Linux engine builds compile the C files and client headers in `wayland_protocols/`.
+To update them, change the release versions and SHA-256 checksums in
+`generate_wayland_protocols.sh`. Regeneration needs a Linux C compiler, Meson,
+Ninja, pkg-config, curl and the Expat development headers. Run this command
+from the repository root.
+
+```sh
+engine/platform/src/linux/generate_wayland_protocols.sh engine/platform/src/linux/wayland_protocols
+```
+
+The script builds the pinned scanner and uses the core XML from the same release.
+The extension XML comes from the pinned wayland-protocols release. CI regenerates
+all files into an empty directory and checks for differences.
+
 ## Graphics and controllers
 
 Desktop OpenGL on X11 uses GLX. OpenGL ES on X11 and both GL APIs on Wayland use

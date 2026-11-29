@@ -190,7 +190,6 @@ def install_linux(args):
         "uuid-dev",
         "xvfb",
         "xauth",
-        "wayland-protocols",
         "libwayland-dev",
         "libxkbcommon-dev",
         "libdecor-0-dev",
