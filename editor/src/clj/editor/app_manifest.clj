@@ -125,7 +125,12 @@
   ([platform key value]
    (contains-toggle platform key value [value]))
   ([platform key value values]
-   {:toggle :contains :platform platform :key key :value value :values (vec (distinct values))}))
+   {:toggle :contains
+    :platform platform
+    :key key
+    :replacement-key (keyword (str (name key) "_replace"))
+    :value value
+    :values (vec (distinct values))}))
 
 (defn boolean-toggle [platform key value]
   {:toggle :boolean :platform platform :key key :value value})
@@ -227,18 +232,28 @@
           `(~f-expr ~value-sym)
           (reverse forms)))))
 
+(defn- effective-list-keys [context {:keys [key replacement-key]}]
+  (if-not (vector? (get context replacement-key))
+    [key]
+    ;; Extender only appends the plain list if it follows its replacement.
+    (if (and (vector? (get context key))
+             (= replacement-key (coll/first-where #{key replacement-key} (coll/keys context))))
+      [replacement-key key]
+      [replacement-key])))
+
+(defn- contains-list-value? [context list-keys accepted-values]
+  (coll/any? (fn [list-key]
+               (coll/any? accepted-values (get-in-guarded context list-key vector? [])))
+             list-keys))
+
 (defn get-toggle-value [manifest toggle]
   (case (:toggle toggle)
-    :contains (let [{:keys [platform read-platforms key value values]} toggle
+    :contains (let [{:keys [platform read-platforms value values]} toggle
                     accepted-values (set (or values [value]))]
                 (coll/any? (fn [read-platform]
-                             (coll/any? accepted-values
-                                        (get-in-guarded manifest
-                                                        :platforms map?
-                                                        read-platform map?
-                                                        :context map?
-                                                        key vector?
-                                                        [])))
+                             (let [context
+                                   (get-in-guarded manifest :platforms map? read-platform map? :context map?)]
+                               (contains-list-value? context (effective-list-keys context toggle) accepted-values)))
                            (or read-platforms [platform])))
     :boolean (let [{:keys [platform key value]} toggle
                    default-value (not value)]
@@ -249,22 +264,35 @@
                                         key boolean?
                                         default-value)))))
 
+(defn- set-contains-toggle [context {:keys [key value values] :as toggle} enabled]
+  (let [list-keys (effective-list-keys context toggle)
+        accepted-values (set (or values [value]))]
+    (cond
+      (not enabled)
+      (reduce (fn [context list-key]
+                (let [items (get-in-guarded context list-key vector? [])]
+                  (assoc context list-key (filterv #(not (contains? accepted-values %)) items))))
+              context
+              list-keys)
+
+      (= key (first list-keys))
+      (let [items (get-in-guarded context key vector? [])]
+        (assoc context key (coll/into-> (conj items value) [] (distinct))))
+
+      (contains-list-value? context list-keys accepted-values)
+      context
+
+      :else
+      (update context (peek list-keys) conj value))))
+
 (defn set-toggle-value [manifest toggle value]
   (case (:toggle toggle)
-    :contains (let [enabled value
-                    {:keys [platform key value]} toggle
-                    accepted-values (set (or (:values toggle) [value]))]
-                (update-in-fixing
-                  manifest map? {}
-                  :platforms map? {}
-                  platform map? {}
-                  :context map? {}
-                  key vector? []
-                  (if enabled
-                    (fn [values]
-                      (into [] (distinct) (conj values value)))
-                    (fn [current-values]
-                      (filterv #(not (contains? accepted-values %)) current-values)))))
+    :contains (update-in-fixing
+                manifest map? {}
+                :platforms map? {}
+                (:platform toggle) map? {}
+                :context map? {}
+                #(set-contains-toggle % toggle value))
 
     :boolean (let [enabled value
                    {:keys [platform key value]} toggle]
@@ -304,8 +332,7 @@
 (defn get-setting-value [manifest setting]
   (case (:setting setting)
     :check-box
-    (->> setting
-         :toggles
+    (->> (:toggles setting)
          (mapv #(get-toggle-value manifest %))
          properties/unify-values)
 
@@ -435,7 +462,9 @@
   (make-check-box-setting
     (concat
       (exclude-libs-toggles all-platforms ["sound"])
-      (generic-contains-toggles all-platforms :excludeSymbols ["DefaultSoundDevice" "AudioDecoderWav" "AudioDecoderVorbis"])
+      ;; Sound and Ogg need separate filters for the Vorbis registration.
+      (generic-contains-toggles all-platforms :excludeSymbols
+                                [AppManifestMigration/SOUND_DEVICE_AND_VORBIS "AudioDecoderWav"])
       (libs-toggles all-platforms ["sound_null"]))))
 
 (def gui-setting
@@ -1090,7 +1119,7 @@
   (coll/into-> changes context
     (map (fn [[key items]] [(keyword key) (vec items)]))))
 
-(defn- migrate-platform-vorbis-filters [manifest]
+(defn- migrate-platform-filters [manifest migrate-filters]
   (let [platforms (get-in-guarded manifest :platforms map?)
 
         contexts
@@ -1108,7 +1137,7 @@
                   (assoc-in manifest [:platforms platform :context]
                             (apply-vorbis-changes context filters)))))
             manifest
-            (AppManifestMigration/migrateVorbisFilters contexts))))
+            (migrate-filters contexts))))
 
 (defn- update-manifest-contexts [manifest migrate-context]
   (if-not (map? manifest)
@@ -1146,13 +1175,15 @@
         (not (or (selects-scalar? (:context manifest))
                  (coll/any? (comp selects-scalar? :context val)
                             (get-in-guarded manifest :platforms map?))))]
-    (update-manifest-contexts
-      (migrate-platform-vorbis-filters manifest)
-      (fn [context _platform]
-        (apply-vorbis-changes context
-                              (AppManifestMigration/migrateVorbisContext
-                                (vorbis-context context)
-                                expand-archive-exclusions))))))
+    (-> manifest
+        (migrate-platform-filters #(AppManifestMigration/migrateVorbisFilters %))
+        (update-manifest-contexts
+          (fn [context _platform]
+            (apply-vorbis-changes context
+                                  (AppManifestMigration/migrateVorbisContext
+                                    (vorbis-context context)
+                                    expand-archive-exclusions))))
+        (migrate-platform-filters #(AppManifestMigration/migrateSoundExclusions %)))))
 
 (defn- load-app-manifest [_load-opts {self :node-id}]
   (g/expand-ec

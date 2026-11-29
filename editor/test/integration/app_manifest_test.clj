@@ -435,6 +435,156 @@
           (is (= ["AudioDecoderVorbis" "ResourceTypeOgg"]
                  (get-in manifest [:platforms platform :context :excludeSymbols]))))))))
 
+;; Re-enabling Ogg must clear migrated exclusions after saving and reloading.
+(deftest vorbis-replacement-exclusion-checkbox-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           (coll/into-> app-manifest/all-platforms
+             ["platforms:"]
+             (map (fn [platform]
+                    (str "  " (name platform) ": {context: {"
+                         "excludeLibs_replace: [custom], excludeLibs: [decoder_ogg], "
+                         "excludeSymbols_replace: [Custom, AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg]}}"))))}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+            (g/set-property! node :exclude-sound-decoder-ogg false)
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/current.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/current.appmanifest")
+            manifest (g/node-value node :manifest)]
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (doseq [platform app-manifest/all-platforms]
+          (is (= {:excludeLibs_replace ["custom"] :excludeLibs [] :excludeSymbols_replace ["Custom"]}
+                 (get-in manifest [:platforms platform :context]))
+              (name platform)))
+        (g/set-property! node :exclude-sound-decoder-ogg true)
+        (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+        (let [saved
+              (resource-node/save-data-content (g/node-value node :save-data))
+
+              context
+              (get-in (yaml/load saved keyword true) [:platforms :arm64-osx :context])]
+          (is (= [[:excludeLibs_replace ["custom"]]
+                  [:excludeLibs ["decoder_ogg" "decoder_ogg_nosimd"]]
+                  [:excludeSymbols_replace ["Custom" "AudioDecoderVorbis" "ResourceTypeOgg"]]]
+                 (vec context))))))))
+
+;; Toggling Sound across a save must preserve each platform's Ogg selection.
+(deftest sound-exclusion-preserves-vorbis-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           ["platforms:"
+            "  osx: {context: {excludeLibs: [decoder_ogg]}}"
+            "  x86_64-osx: {context: {excludeSymbols: [AudioDecoderStbVorbis, AudioDecoderTremolo]}}"
+            "  arm64-osx:"
+            "    context:"
+            "      excludeLibs_replace: [decoder_ogg]"
+            "      excludeSymbols_replace: [KeepFirst, AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg, KeepLast]"
+            "  arm64-linux: {context: {excludeLibs_replace: ['decoder_ogg.*'], excludeSymbols_replace: [AudioDecoderStbVorbis]}}"
+            "  x86_64-linux: {context: {excludeLibs_replace: [decoder_ogg_nosimd], excludeSymbols_replace: [AudioDecoderStbVorbis]}}"
+            "  wasm-web:"
+            "    context:"
+            "      engineLibs: [decoder_ogg]"
+            "      excludeLibs: [decoder_ogg_nosimd]"]}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (false? (g/node-value node :exclude-sound)))
+            (g/set-property! node :exclude-sound true)
+            (is (true? (g/node-value node :exclude-sound)))
+            (let [filters
+                  (get-in (g/node-value node :manifest)
+                          [:platforms :wasm-web :context :excludeSymbols])]
+              (doseq [symbol ["DefaultSoundDevice" "AudioDecoderWav" "AudioDecoderVorbis"]]
+                (is (coll/any? #(re-matches (re-pattern %) symbol) filters) symbol)))
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/current.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/current.appmanifest")]
+        (is (true? (g/node-value node :exclude-sound)))
+        (g/set-property! node :exclude-sound false)
+        (is (false? (g/node-value node :exclude-sound)))
+        (let [saved
+              (yaml/load (resource-node/save-data-content (g/node-value node :save-data)) keyword)
+
+              macos-context (get-in saved [:platforms :arm64-osx :context])
+              web-context (get-in saved [:platforms :wasm-web :context])]
+          (is (= ["decoder_ogg" "decoder_ogg_nosimd"] (:excludeLibs_replace macos-context)))
+          (is (= ["KeepFirst" "AudioDecoderVorbis" "ResourceTypeOgg" "KeepLast"]
+                 (:excludeSymbols_replace macos-context)))
+          (is (= ["AudioDecoderVorbis"]
+                 (get-in saved [:platforms :x86_64-osx :context :excludeSymbols])))
+          (doseq [platform [:arm64-linux :x86_64-linux]]
+            (is (= ["AudioDecoderVorbis"]
+                   (get-in saved [:platforms platform :context :excludeSymbols_replace]))
+                (name platform)))
+          (is (= [] (:excludeSymbols web-context)))
+          (is (= ["decoder_ogg"] (:engineLibs web-context)))
+          (is (= ["decoder_ogg_nosimd"] (:excludeLibs web-context))))))))
+
+;; Restoring Sound in an old preset must respect each platform's decoder.
+(deftest restore-legacy-sound-exclusion-test
+  (let [legacy-symbols
+        "DefaultSoundDevice, AudioDecoderWav, AudioDecoderStbVorbis, AudioDecoderTremolo"
+
+        platforms
+        [["arm64-osx" "sound, 'decoder_ogg.*'" "sound_null" legacy-symbols]
+         ["x86_64-osx" "sound, decoder_ogg_nosimd" "sound_null" legacy-symbols]
+         ["wasm-web" "sound, decoder_ogg_nosimd" "sound_null, decoder_ogg" legacy-symbols]
+         ["arm64-ios" "sound" "sound_null" "DefaultSoundDevice, AudioDecoderWav"]
+         ["x86_64-linux" "sound" "sound_null" "DefaultSoundDevice, AudioDecoderWav, AudioDecoderVorbis"]
+         ["arm64-linux" "sound" "sound_null" "'DefaultSoundDevice|AudioDecoderVorbis', AudioDecoderWav"]]]
+    (test-util/with-temp-project-content
+      {"/mixed.appmanifest"
+       (coll/into-> platforms
+         ["platforms:" "  ios: {context: {excludeSymbols: [AudioDecoderVorbis]}}"]
+         (map (fn [[platform excluded-libs libs symbols]]
+                (str "  " platform ": {context: {libs: [" libs "], excludeSymbols: [Shadowed], "
+                     "excludeLibs_replace: [" excluded-libs "], "
+                     "excludeSymbols_replace: [" symbols "]}}"))))}
+      (let [node (test-util/resource-node project "/mixed.appmanifest")]
+        (g/set-property! node :exclude-sound false)
+        (let [platforms (:platforms (g/node-value node :manifest))]
+          (doseq [platform [:arm64-osx :x86_64-osx]]
+            (is (= ["AudioDecoderVorbis"]
+                   (get-in platforms [platform :context :excludeSymbols_replace]))
+                (name platform)))
+          (is (= ["Shadowed"] (get-in platforms [:x86_64-linux :context :excludeSymbols])))
+          (is (= ["AudioDecoderVorbis"] (get-in platforms [:ios :context :excludeSymbols])))
+          (doseq [platform [:wasm-web :x86_64-linux :arm64-linux :arm64-ios]]
+            (is (= [] (get-in platforms [platform :context :excludeSymbols_replace]))
+                (name platform))))))))
+
+;; Enabling Ogg while Sound is excluded takes effect when Sound is restored.
+(deftest enable-vorbis-while-sound-excluded-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           (coll/into-> app-manifest/all-platforms
+             ["platforms:"]
+             (map (fn [platform]
+                    (str "  " (name platform) ": {context: {libs: [sound_null], "
+                         "excludeLibs_replace: [sound, decoder_ogg], "
+                         "excludeSymbols_replace: [DefaultSoundDevice, AudioDecoderWav, "
+                         "AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg]}}"))))}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+            (g/set-property! node :exclude-sound-decoder-ogg false)
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/saved.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/saved.appmanifest")
+            path [:platforms :arm64-osx :context :excludeSymbols_replace]
+            filters (get-in (g/node-value node :manifest) path)]
+        (is (true? (g/node-value node :exclude-sound)))
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (is (coll/any? #(re-matches (re-pattern %) "AudioDecoderVorbis") filters))
+        (g/set-property! node :exclude-sound false)
+        (is (false? (g/node-value node :exclude-sound)))
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (is (= [] (get-in (g/node-value node :manifest) path)))))))
+
 ;; Saving and reloading must preserve the effect of inherited Vorbis exclusions.
 (deftest inherited-vorbis-exclusions-load-migration-test
   (let [content
@@ -551,6 +701,26 @@
                  {:platforms {:common {:context {:libs "not-a-coll"}}}} toggle true)))
         (is (= {:platforms {:common {:context {:libs []}}}}
                (app-manifest/set-toggle-value {:platforms {:common :invalid}} toggle false)))))
+    (testing "a replacement discards earlier entries and retains later appends"
+      (let [toggle (app-manifest/contains-toggle :common :libs "foo")
+            context-path [:platforms :common :context]
+
+            append-first
+            (assoc-in {} context-path (array-map :libs ["foo"] :libs_replace ["keep"]))
+
+            replace-first
+            (assoc-in {} context-path (array-map :libs_replace ["keep"] :libs ["foo"]))]
+        (is (false? (app-manifest/get-toggle-value append-first toggle)))
+        (is (true? (app-manifest/get-toggle-value replace-first toggle)))
+        (is (= ["keep" "foo"]
+               (get-in (app-manifest/set-toggle-value append-first toggle true)
+                       (conj context-path :libs_replace))))
+        (is (= replace-first (app-manifest/set-toggle-value replace-first toggle true)))
+        (is (= {:libs_replace ["keep"] :libs []}
+               (-> replace-first
+                   (update-in (conj context-path :libs_replace) conj "foo")
+                   (app-manifest/set-toggle-value toggle false)
+                   (get-in context-path))))))
     (testing "windows library toggles read legacy and current names"
       (let [lib-toggle (first (app-manifest/libs-toggles [:x86_64-win32] ["record_script"]))
             exclude-lib-toggle (first (app-manifest/exclude-libs-toggles [:x86_64-win32] ["record"]))]
