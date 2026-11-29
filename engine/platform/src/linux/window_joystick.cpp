@@ -106,8 +106,8 @@ namespace dmPlatform
             return true;
         }
 
-        // Single-axis pedals and handbrakes can also report joystick buttons.
-        return AnyBit(absolute, ABS_X, ABS_RZ) &&
+        // Single-axis controllers can report a position axis or ABS_MISC alongside joystick buttons.
+        return (AnyBit(absolute, ABS_X, ABS_RZ) || Bit(absolute, ABS_MISC)) &&
                (AnyBit(keys, BTN_0, BTN_9) || AnyBit(keys, BTN_JOYSTICK, BTN_THUMBR) ||
                 AnyBit(keys, BTN_GEAR_DOWN, BTN_GEAR_UP) || AnyBit(keys, BTN_DPAD_UP, BTN_DPAD_RIGHT) ||
                 AnyBit(keys, BTN_TRIGGER_HAPPY1, BTN_TRIGGER_HAPPY40));

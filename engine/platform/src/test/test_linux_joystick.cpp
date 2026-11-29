@@ -154,6 +154,7 @@ extern "C"
             case _IOC_NR(EVIOCGABS(ABS_RZ)):
             case _IOC_NR(EVIOCGABS(ABS_WHEEL)):
             case _IOC_NR(EVIOCGABS(ABS_THROTTLE)):
+            case _IOC_NR(EVIOCGABS(ABS_MISC)):
             {
                 ((input_absinfo*)value)->maximum = 255;
                 break;
@@ -270,7 +271,7 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         int      button;
     } standalone[] = {
         { ABS_WHEEL, 1, -1 }, { ABS_THROTTLE, 1, -1 }, { ABS_X, 1, -1 }, { ABS_X, 3, -1 }, { ABS_RX, 3, -1 },
-        { ABS_X, 1, BTN_TRIGGER }, { ABS_RZ, 1, BTN_GEAR_UP }
+        { ABS_X, 1, BTN_TRIGGER }, { ABS_RZ, 1, BTN_GEAR_UP }, { ABS_MISC, 1, BTN_TRIGGER }
     };
     for (unsigned i = 0; i < sizeof(standalone) / sizeof(standalone[0]); ++i)
     {
@@ -286,11 +287,15 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         uint8_t button;
         if (g_StandaloneButton >= 0)
         {
-            input_event press = { {}, EV_KEY, (uint16_t)g_StandaloneButton, 1 };
-            ASSERT_EQ((ssize_t)sizeof(press), write(writer, &press, sizeof(press)));
+            input_event button_event = { {}, EV_KEY, (uint16_t)g_StandaloneButton, 1 };
+            ASSERT_EQ((ssize_t)sizeof(button_event), write(writer, &button_event, sizeof(button_event)));
             dmPlatform::LinuxPollJoysticks();
             ASSERT_EQ(1u, dmPlatform::GetJoystickButtons(0, 0, &button, 1));
             EXPECT_EQ(1u, button);
+            button_event.value = 0;
+            ASSERT_EQ((ssize_t)sizeof(button_event), write(writer, &button_event, sizeof(button_event)));
+            ASSERT_EQ(1u, dmPlatform::GetJoystickButtons(0, 0, &button, 1));
+            EXPECT_EQ(0u, button);
         }
         else
         {
@@ -302,6 +307,11 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         {
             EXPECT_EQ(-1.0f, axes[axis]);
         }
+
+        input_event move = { {}, EV_ABS, (uint16_t)g_StandaloneAxis, 255 };
+        ASSERT_EQ((ssize_t)sizeof(move), write(writer, &move, sizeof(move)));
+        ASSERT_EQ(g_StandaloneAxisCount, dmPlatform::GetJoystickAxes(0, 0, axes, 3));
+        EXPECT_EQ(1.0f, axes[0]);
 
         close(writer);
         ASSERT_EQ(0, unlink(g_Fifo));
@@ -328,13 +338,18 @@ TEST_F(LinuxJoystick, HotplugAndResync)
     dmPlatform::LinuxPollJoysticks();
 
     unsigned connected = g_Connected;
-    g_StandaloneAxis = ABS_X;
     g_StandaloneAxisCount = 1;
-    // A lone position axis on a sensor or pointer does not identify a joystick.
-    const int nongame_buttons[] = { -1, BTN_LEFT };
-    for (unsigned i = 0; i < sizeof(nongame_buttons) / sizeof(nongame_buttons[0]); ++i)
+    // Mice and accelerometers can also report a single absolute axis.
+    const struct
     {
-        g_StandaloneButton = nongame_buttons[i];
+        int axis, button;
+    } nongame[] = {
+        { ABS_X, -1 }, { ABS_X, BTN_LEFT }, { ABS_MISC, -1 }, { ABS_MISC, BTN_LEFT }
+    };
+    for (unsigned i = 0; i < sizeof(nongame) / sizeof(nongame[0]); ++i)
+    {
+        g_StandaloneAxis = nongame[i].axis;
+        g_StandaloneButton = nongame[i].button;
         g_Accelerometer = g_StandaloneButton < 0;
         ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
         dmPlatform::LinuxPollJoysticks();
