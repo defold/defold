@@ -500,12 +500,18 @@ namespace dmPlatform
 
     void HideWindow(HWindow window)
     {
-        [window->m_Window orderOut:nil];
+        @autoreleasepool
+        {
+            [window->m_Window orderOut:nil];
+        }
     }
 
     void IconifyWindow(HWindow window)
     {
-        [window->m_Window miniaturize:nil];
+        @autoreleasepool
+        {
+            [window->m_Window miniaturize:nil];
+        }
     }
 
     static HWindow ReadyWindow(NSWindow* native)

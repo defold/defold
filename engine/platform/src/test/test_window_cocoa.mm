@@ -340,6 +340,41 @@ TEST_F(CocoaWindowTest, HiddenFocusMinimizeQuitAndReopen)
     }
 }
 
+@interface DMTestVisibilityWindow : NSWindow
+@property(nonatomic, assign) NSPointerArray* temporaries;
+@end
+
+@implementation DMTestVisibilityWindow
+- (void)orderOut:(id)sender {
+    [self.temporaries addPointer:[[[NSObject alloc] init] autorelease]];
+}
+
+- (void)miniaturize:(id)sender {
+    [self.temporaries addPointer:[[[NSObject alloc] init] autorelease]];
+}
+
+@end
+
+// Hiding and minimizing must drain Cocoa temporaries before returning to the engine loop.
+TEST_F(CocoaWindowTest, VisibilityAutoreleasePools)
+{
+    @autoreleasepool
+    {
+        DMTestVisibilityWindow* native = [[[DMTestVisibilityWindow alloc] initWithContentRect:NSZeroRect
+                                           styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES] autorelease];
+        NSPointerArray* temporaries = [NSPointerArray weakObjectsPointerArray];
+        native.temporaries = temporaries;
+        dmWindow handle = {};
+        handle.m_Window = native;
+        dmPlatform::HideWindow(&handle);
+        dmPlatform::IconifyWindow(&handle);
+        native.temporaries = nil;
+        ASSERT_EQ(2u, temporaries.count);
+        EXPECT_EQ((void*)0, [temporaries pointerAtIndex:0]);
+        EXPECT_EQ((void*)0, [temporaries pointerAtIndex:1]);
+    }
+}
+
 struct CloseAction
 {
     HWindow             window;
