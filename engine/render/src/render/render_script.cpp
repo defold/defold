@@ -3376,7 +3376,7 @@ namespace dmRender
             return DM_LUA_ERROR("argument 2 to render.reload_resources() must be a function or nil (progress_callback)");
         }
 
-        if (script_instance->m_RenderContext->m_IsContextLost)
+        if (dmAtomicLoadAcquire32(&script_instance->m_RenderContext->m_IsContextLost))
         {
             return DM_LUA_ERROR("render.reload_resources() must be called after render.CONTEXT_EVENT_CONTEXT_RESTORED");
         }

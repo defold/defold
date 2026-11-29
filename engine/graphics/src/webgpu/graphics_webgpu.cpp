@@ -183,11 +183,11 @@ static WGPUSampler WebGPUGetOrCreateSampler(WebGPUContext* context, TextureFilte
     switch (minfilter)
     {
         case TEXTURE_FILTER_NEAREST:
-            desc.magFilter   = WGPUFilterMode_Nearest;
+            desc.minFilter   = WGPUFilterMode_Nearest;
             desc.lodMaxClamp = 0.25f;
             break;
         case TEXTURE_FILTER_LINEAR:
-            desc.magFilter   = WGPUFilterMode_Linear;
+            desc.minFilter   = WGPUFilterMode_Linear;
             desc.lodMaxClamp = 0.25f;
             break;
         case TEXTURE_FILTER_NEAREST_MIPMAP_NEAREST:
@@ -1355,7 +1355,12 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         else if (context->m_MainRenderTarget->m_Multisample != 1)
             context->m_MainRenderTarget->m_Multisample = 4; // only 1 and 4 are supported
         context->m_MainRenderTarget->m_Base.m_SampleCount = context->m_MainRenderTarget->m_Multisample;
-        context->m_MainRenderTarget->m_BufferTypeFlags = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+        context->m_MainRenderTarget->m_BufferTypeFlags = BUFFER_TYPE_COLOR0_BIT;
+        if (!context->m_BaseContext.m_DisableDepthStencil)
+        {
+            context->m_MainRenderTarget->m_BufferTypeFlags |= BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+        }
+
         context->m_MainRenderTarget->m_Base.m_ColorAttachmentCount       = 1;
         context->m_MainRenderTarget->m_ColorBufferTypes[0] = BUFFER_TYPE_COLOR0_BIT;
         context->m_MainRenderTarget->m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
@@ -1410,6 +1415,12 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         textureResolve->m_Base.m_Height = 0;
         textureResolve->m_Format = context->m_Format;
     }
+
+    if (context->m_BaseContext.m_DisableDepthStencil)
+    {
+        return;
+    }
+
     // depthstencil
     WebGPUTexture* textureDepthStencil = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
     if (textureDepthStencil)
@@ -1961,6 +1972,7 @@ static bool InitializeWebGPUContext(WebGPUContext* context, const ContextParams&
 {
     TRACE_CALL;
     context->m_BaseContext.m_Window = params.m_Window;
+    context->m_BaseContext.m_DisableDepthStencil = params.m_DisableDepthStencil;
     assert(dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED));
     context->m_OriginalWidth   = params.m_Width;
     context->m_OriginalHeight  = params.m_Height;
@@ -2862,7 +2874,9 @@ static void WebGPUBeginFrame(HContext _context)
             textureColor->m_Base.m_Width       = (uint16_t) dmMath::Min(currentWidth, 0xFFFFu);
             textureColor->m_Base.m_Height      = (uint16_t) dmMath::Min(currentHeight, 0xFFFFu);
 #if defined(DM_GRAPHICS_WEBGPU_WAGYU_USE_DEPTHSTENCIL)
-            if (WGPUTexture currentDepthStencilTexture = wgpuWagyuSurfaceGetCurrentDepthStencilTexture(context->m_Surface)) {
+            WGPUTexture currentDepthStencilTexture = textureDepthStencil ? wgpuWagyuSurfaceGetCurrentDepthStencilTexture(context->m_Surface) : NULL;
+            if (currentDepthStencilTexture)
+            {
                 WGPUTextureFormat currentDepthStencilFormat = wgpuTextureGetFormat(currentDepthStencilTexture);
                 WGPUTextureView currentDepthStencilTextureView;
                 {
@@ -2909,7 +2923,7 @@ static void WebGPUBeginFrame(HContext _context)
             textureResolve->m_Base.m_Height      = (uint16_t) dmMath::Min(currentHeight, 0xFFFFu);
         }
 
-        if (textureDepthStencil->m_Base.m_Width != currentWidth || textureDepthStencil->m_Base.m_Height != currentHeight || WebGPUIsTextureStale(textureDepthStencil))
+        if (textureDepthStencil && (textureDepthStencil->m_Base.m_Width != currentWidth || textureDepthStencil->m_Base.m_Height != currentHeight || WebGPUIsTextureStale(textureDepthStencil)))
         {
             if (textureDepthStencil->m_Texture)
             {
@@ -2919,12 +2933,14 @@ static void WebGPUBeginFrame(HContext _context)
                 wgpuTextureViewRelease(textureDepthStencil->m_TextureView);
                 textureDepthStencil->m_TextureView = NULL;
             }
+
             textureDepthStencil->m_Base.m_Width  = (uint16_t) dmMath::Min(currentWidth, 0xFFFFu);
             textureDepthStencil->m_Base.m_Height = (uint16_t) dmMath::Min(currentHeight, 0xFFFFu);
             WebGPURealizeTexture(textureDepthStencil, WGPUTextureFormat_Depth24PlusStencil8, 1, context->m_MainRenderTarget->m_Multisample, WGPUTextureUsage_RenderAttachment);
         }
     }
     context->m_CurrentRenderTarget = context->m_MainRenderTarget;
+    context->m_BaseContext.m_OffscreenTargetBound = 0;
     context->m_ApplyRenderTargetLoadOps = 1;
 }
 
@@ -4928,6 +4944,15 @@ static void WebGPUSetTextureParams(HContext context, HTexture _texture, TextureF
     WebGPUSetTextureParamsInternal(texture, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
 }
 
+static bool WebGPUIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+{
+    WebGPUContext* context = (WebGPUContext*)_context;
+    DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+    const WebGPUTexture* tex = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+    return (!params.m_SubUpdate && params.m_MipMap == 0) ||
+           (tex->m_Texture && params.m_MipMap < wgpuTextureGetMipLevelCount(tex->m_Texture));
+}
+
 static void WebGPUSetTexture(HContext context, HTexture _texture, const TextureParams& params)
 {
     TRACE_CALL;
@@ -5628,6 +5653,7 @@ static void WebGPUDeleteRenderTarget(HContext context, HRenderTarget _rt)
     if (webgpu_context->m_CurrentRenderTarget == rt)
     {
         webgpu_context->m_CurrentRenderTarget = webgpu_context->m_MainRenderTarget;
+        webgpu_context->m_BaseContext.m_OffscreenTargetBound = 0;
         webgpu_context->m_ViewportChanged = 1;
         webgpu_context->m_ApplyRenderTargetLoadOps = 1;
     }
@@ -5655,6 +5681,7 @@ static void WebGPUSetRenderTarget(HContext _context, HRenderTarget _rt, const Re
     next_target->m_Base.m_CubeMapFace = params.m_CubeMapFace;
     context->m_ViewportChanged = 1;
     context->m_CurrentRenderTarget = next_target;
+    context->m_BaseContext.m_OffscreenTargetBound = next_target != context->m_MainRenderTarget;
     context->m_CurrentRenderTarget->m_TransientBufferTypes = params.m_TransientBufferTypes;
     if (starts_new_activation)
         context->m_ApplyRenderTargetLoadOps = 1;

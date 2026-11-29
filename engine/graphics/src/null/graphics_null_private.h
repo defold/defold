@@ -41,6 +41,7 @@ namespace dmGraphics
         TextureSampler   m_Sampler;
         int32_t*         m_LastBoundUnit; // testing
         uint32_t         m_GpuGeneration; // testing: matches NullContext::m_GpuGeneration while the GPU object is valid
+        uint16_t         m_AllocatedMipMapMask; // Mips defined by full uploads, like OpenGL.
     };
 
     struct VertexStreamBuffer

@@ -79,6 +79,7 @@ namespace dmGraphics
         m_BaseContext.m_Width                   = params.m_Width;
         m_BaseContext.m_Height                  = params.m_Height;
         m_BaseContext.m_Window                  = params.m_Window;
+        m_BaseContext.m_DisableDepthStencil     = params.m_DisableDepthStencil;
         m_BaseContext.m_PrintDeviceInfo         = params.m_PrintDeviceInfo;
         m_JobContext              = params.m_JobContext;
 
@@ -184,6 +185,20 @@ namespace dmGraphics
         }
     }
 
+    static void AllocateMainFrameBuffer(NullContext* context, uint32_t buffer_size)
+    {
+        FrameBuffer& main = context->m_MainFrameBuffer;
+        main.m_ColorBuffer[0]     = new char[buffer_size];
+        main.m_ColorBufferSize[0] = buffer_size;
+        if (!context->m_BaseContext.m_DisableDepthStencil)
+        {
+            main.m_DepthBuffer       = new char[buffer_size];
+            main.m_DepthBufferSize   = buffer_size;
+            main.m_StencilBuffer     = new char[buffer_size];
+            main.m_StencilBufferSize = buffer_size;
+        }
+    }
+
     static bool NullInitialize(HContext _context, const ContextParams& params)
     {
         assert(_context);
@@ -191,12 +206,7 @@ namespace dmGraphics
         NullContext* context = (NullContext*) _context;
         uint32_t buffer_size = 4 * dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window) * dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
 
-        context->m_MainFrameBuffer.m_ColorBuffer[0]     = new char[buffer_size];
-        context->m_MainFrameBuffer.m_ColorBufferSize[0] = buffer_size;
-        context->m_MainFrameBuffer.m_DepthBuffer        = new char[buffer_size];
-        context->m_MainFrameBuffer.m_StencilBuffer      = new char[buffer_size];
-        context->m_MainFrameBuffer.m_DepthBufferSize    = buffer_size;
-        context->m_MainFrameBuffer.m_StencilBufferSize  = buffer_size;
+        AllocateMainFrameBuffer(context, buffer_size);
         context->m_CurrentFrameBuffer                   = &context->m_MainFrameBuffer;
         context->m_Program                              = 0x0;
         context->m_PipelineState                        = GetDefaultPipelineState();
@@ -278,12 +288,7 @@ namespace dmGraphics
             context->m_BaseContext.m_Width = width;
             context->m_BaseContext.m_Height = height;
             uint32_t buffer_size = 4 * width * height;
-            main.m_ColorBuffer[0] = new char[buffer_size];
-            main.m_ColorBufferSize[0] = buffer_size;
-            main.m_DepthBuffer = new char[buffer_size];
-            main.m_DepthBufferSize = buffer_size;
-            main.m_StencilBuffer = new char[buffer_size];
-            main.m_StencilBufferSize = buffer_size;
+            AllocateMainFrameBuffer(context, buffer_size);
 
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, width, height);
         }
@@ -1479,8 +1484,12 @@ namespace dmGraphics
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
             rt = GetAssetFromContainer<NullRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
             if (rt)
+            {
                 rt->m_Base.m_CubeMapFace = params.m_CubeMapFace;
+            }
         }
+
+        context->m_BaseContext.m_OffscreenTargetBound = rt != 0;
         context->m_CurrentFrameBuffer = rt ?
             (rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? &rt->m_CubeMapFrameBuffers[params.m_CubeMapFace] : &rt->m_FrameBuffer) :
             &context->m_MainFrameBuffer;
@@ -1596,6 +1605,7 @@ namespace dmGraphics
 
         NullTexture* tex = new NullTexture();
         tex->m_Data          = 0;
+        tex->m_AllocatedMipMapMask = 0;
         tex->m_LastBoundUnit = new int32_t[num_texture_ids];
         tex->m_GpuGeneration = context->m_GpuGeneration;
 
@@ -1762,6 +1772,13 @@ namespace dmGraphics
         g_NullContext->m_Samplers[g_NullContext->m_TextureUnit].m_MagFilter = magfilter == TEXTURE_FILTER_DEFAULT ? g_NullContext->m_BaseContext.m_DefaultTextureMagFilter : magfilter;
     }
 
+    static bool NullIsTextureUploadValid(HContext context, HTexture texture, const TextureParams& params)
+    {
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
+        const NullTexture* tex = GetAssetFromContainer<NullTexture>(g_NullContext->m_BaseContext.m_AssetHandleContainer, texture);
+        return !params.m_SubUpdate || (tex->m_AllocatedMipMapMask & (1u << params.m_MipMap));
+    }
+
     static void NullSetTexture(HContext context, HTexture texture, const TextureParams& params)
     {
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
@@ -1787,8 +1804,18 @@ namespace dmGraphics
         // The width/height of the texture can change from this function as well
         if (!params.m_SubUpdate && params.m_MipMap == 0)
         {
+            if (tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height)
+            {
+                tex->m_AllocatedMipMapMask = 0;
+            }
+
             tex->m_Base.m_Width  = params.m_Width;
             tex->m_Base.m_Height = params.m_Height;
+        }
+
+        if (!params.m_SubUpdate && params.m_MipMap < 16)
+        {
+            tex->m_AllocatedMipMapMask |= 1u << params.m_MipMap;
         }
 
         tex->m_Base.m_Depth        = dmMath::Max(1u, (uint32_t)params.m_Depth);

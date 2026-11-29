@@ -327,6 +327,7 @@ namespace dmGraphics
     , m_VerifyGraphicsCalls(0)
     , m_PrintDeviceInfo(0)
     , m_UseValidationLayers(0)
+    , m_DisableDepthStencil(0)
     {
     }
 
@@ -2922,6 +2923,46 @@ namespace dmGraphics
         return info;
     }
 
+    bool IsTextureUploadValid(HContext context, HTexture texture, const TextureParams& params)
+    {
+        const TextureInfo info = GetTextureInfo(context, texture);
+        if (info.m_Type != TEXTURE_TYPE_2D || info.m_Depth > 1 || info.m_PageCount > 1 || !info.m_Width || !info.m_Height)
+        {
+            return false;
+        }
+
+        if (!params.m_Width || !params.m_Height || params.m_Width > GetMaxTextureSize(context) || params.m_Height > GetMaxTextureSize(context))
+        {
+            return false;
+        }
+
+        // A full level-zero upload can resize the texture. Other uploads must fit
+        // the current size, including after an earlier queued resize.
+        if (params.m_SubUpdate || params.m_MipMap != 0)
+        {
+            if (params.m_MipMap >= GetMipmapCount(dmMath::Max(info.m_Width, info.m_Height)))
+            {
+                return false;
+            }
+
+            const uint32_t width = dmMath::Max(1u, (uint32_t)GetMipmapSize(info.m_Width, params.m_MipMap));
+            const uint32_t height = dmMath::Max(1u, (uint32_t)GetMipmapSize(info.m_Height, params.m_MipMap));
+            if (params.m_SubUpdate)
+            {
+                if (params.m_X > width || params.m_Width > width - params.m_X || params.m_Y > height || params.m_Height > height - params.m_Y)
+                {
+                    return false;
+                }
+            }
+            else if (params.m_Width != width || params.m_Height != height)
+            {
+                return false;
+            }
+        }
+
+        return g_functions.m_IsTextureUploadValid(context, texture, params);
+    }
+
     // SDK-friendly overload that preserves the Vector4-based adapter API.
     void SetConstantM4(HContext context, const dmVMath::Matrix4* data, int count, HUniformLocation base_location)
     {
@@ -2979,8 +3020,38 @@ namespace dmGraphics
         g_functions.m_Flip(context);
     }
 
+    static void WarnBackbufferDepthStencilDisabled(HContext context)
+    {
+        if (!context->m_DepthStencilWarningIssued)
+        {
+            dmLogWarning("Depth and stencil operations on the main framebuffer are ignored because 'graphics.depth_stencil_enable' is disabled.");
+            context->m_DepthStencilWarningIssued = 1;
+        }
+    }
+
+    static uint32_t FilterBackbufferFlags(HContext context, uint32_t flags)
+    {
+        const uint32_t depth_stencil = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+        if (flags & depth_stencil)
+        {
+            WarnBackbufferDepthStencilDisabled(context);
+            flags &= ~depth_stencil;
+        }
+
+        return flags;
+    }
+
     void Clear(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
+        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound)
+        {
+            flags = FilterBackbufferFlags(context, flags);
+            if (!flags)
+            {
+                return;
+            }
+        }
+
         g_functions.m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
     }
 
@@ -3211,6 +3282,11 @@ namespace dmGraphics
 
     void EnableState(HContext context, State state)
     {
+        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound && (state == STATE_DEPTH_TEST || state == STATE_STENCIL_TEST))
+        {
+            WarnBackbufferDepthStencilDisabled(context);
+        }
+
         g_functions.m_EnableState(context, state);
     }
 
@@ -3349,7 +3425,13 @@ namespace dmGraphics
             return;
         }
 
-        g_functions.m_SetRenderTarget(context, render_target, params);
+        RenderTargetBindingParams binding = params;
+        if (context->m_DisableDepthStencil && !render_target)
+        {
+            binding.m_TransientBufferTypes = FilterBackbufferFlags(context, binding.m_TransientBufferTypes);
+        }
+
+        g_functions.m_SetRenderTarget(context, render_target, binding);
     }
 
     void SetRenderTargetSize(HContext context, HRenderTarget render_target, uint32_t width, uint32_t height)
