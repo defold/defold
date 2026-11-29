@@ -18,7 +18,6 @@
 #include <X11/Xatom.h>
 #include <X11/Xproto.h>
 #include <X11/cursorfont.h>
-#include <X11/extensions/Xrandr.h>
 #include <dlfcn.h>
 #include <dlib/atomic.h>
 #include <dlib/dstrings.h>
@@ -286,6 +285,18 @@ namespace dmPlatform
         return scale;
     }
 
+    int X11ModeRefreshRate(const XRRModeInfo& mode)
+    {
+        if (!mode.hTotal || !mode.vTotal)
+        {
+            return 0;
+        }
+
+        const unsigned fields_per_frame = (mode.modeFlags & RR_Interlace) ? 2 : 1;
+        const unsigned scans_per_line = (mode.modeFlags & RR_DoubleScan) ? 2 : 1;
+        return (int)lround((double)mode.dotClock * fields_per_frame / mode.hTotal / mode.vTotal / scans_per_line);
+    }
+
     struct Output
     {
         dmWindowState::Monitor m_Monitor;
@@ -317,10 +328,11 @@ namespace dmPlatform
                     o.m_MM = crtc->rotation & (RR_Rotate_90 | RR_Rotate_270) ? info->mm_height : info->mm_width;
                     for (int m = 0; m < resources->nmode; ++m)
                     {
-                        XRRModeInfo& mode = resources->modes[m];
-                        if (mode.id == crtc->mode && mode.hTotal && mode.vTotal)
+                        const XRRModeInfo& mode = resources->modes[m];
+                        if (mode.id == crtc->mode)
                         {
-                            o.m_Refresh = (int)lround((double)mode.dotClock / mode.hTotal / mode.vTotal);
+                            o.m_Refresh = X11ModeRefreshRate(mode);
+                            break;
                         }
                     }
 
