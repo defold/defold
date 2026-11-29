@@ -15,6 +15,8 @@
 #include "window_wayland.h"
 #include <dlib/log.h>
 #include <dlib/math.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <string.h>
@@ -113,7 +115,14 @@ namespace dmPlatform
 
         int fd = fileno(file);
         wl_shm_pool* pool = 0;
-        if (ftruncate(fd, size) == 0)
+        // Reserve the backing pages before writing through the shared mapping.
+        int error;
+        do
+        {
+            error = posix_fallocate(fd, 0, size);
+        } while (error == EINTR);
+
+        if (error == 0)
         {
             void* pixels = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
             if (pixels != MAP_FAILED)

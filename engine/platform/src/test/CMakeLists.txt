@@ -100,7 +100,7 @@ if(PLATFORM_USE_LINUX)
     defold_target_link_libraries(test_window_linux "${TARGET_PLATFORM}" platform_vulkan dlib profile_null)
     target_link_libraries(test_window_linux PRIVATE X11 vulkan EGL)
     target_link_options(test_window_linux PRIVATE "-Wl,--wrap=dlsym" "-Wl,--wrap=poll" "-Wl,--wrap=clock_gettime"
-        "-Wl,--wrap=getaddrinfo")
+        "-Wl,--wrap=getaddrinfo" "-Wl,--wrap=posix_fallocate")
     defold_register_test_target(test_window_linux FALSE)
 
     defold_add_executable(test_window_linux_client test_window_linux_client.cpp)
