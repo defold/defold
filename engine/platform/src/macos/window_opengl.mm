@@ -156,9 +156,12 @@ namespace dmPlatform
             return EGLGetProcAddress(window->m_EGL, name);
         }
 
-        if (!window->m_Context || ![NSOpenGLContext currentContext])
+        @autoreleasepool
         {
-            return 0;
+            if (!window->m_Context || ![NSOpenGLContext currentContext])
+            {
+                return 0;
+            }
         }
 
         CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.opengl"));
