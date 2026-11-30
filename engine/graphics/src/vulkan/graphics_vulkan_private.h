@@ -629,6 +629,7 @@ namespace dmGraphics
         uint32_t                        m_SwapInterval;
         uint32_t                        m_SwapIntervalChanged  : 1;
         uint32_t                        m_SwapChainNeedsRecheck : 1;
+        uint32_t                        m_SwapChainNeedsRebuild : 1;
         uint32_t                        m_FrameBegun           : 1;
         uint32_t                        m_ImageAvailableConsumed : 1;
         uint32_t                        m_CurrentFrameInFlight : 2;
@@ -659,7 +660,9 @@ namespace dmGraphics
     // Implemented in graphics_vulkan.cpp
     VkResult CreateMainFrameBuffers(VulkanContext* context);
     VkResult DestroyMainFrameBuffers(VulkanContext* context);
-    void     SwapChainChanged(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
+    // VK_SUCCESS means ready, VK_NOT_READY means deferred; other results report a failure.
+    VkResult EnsureSwapChainReady(VulkanContext* context);
+    VkResult RecreateSwapChainResources(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
 
     // Implemented in graphics_vulkan_device.cpp
     // Create functions
@@ -727,7 +730,7 @@ namespace dmGraphics
     void     DestroySwapChain(VkDevice vk_device, SwapChain* swapChain);
     VkExtent2D GetSwapChainExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height);
     bool       SwapChainSurfaceSettingsMatch(const VkSurfaceCapabilitiesKHR& a, const VkSurfaceCapabilitiesKHR& b);
-    void       GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
+    VkResult   GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
 
     bool InitializeVulkan(HContext context);
     void InitializeVulkanTexture(VulkanTexture* t);
@@ -737,10 +740,10 @@ namespace dmGraphics
     int  OnWindowClose();
     void OnWindowFocus(int focus);
 
-    static inline void SynchronizeDevice(LogicalDevice* logical_device)
+    static inline VkResult SynchronizeDevice(LogicalDevice* logical_device)
     {
         DM_MUTEX_SCOPED_LOCK(logical_device->m_QueueMutex);
-        vkDeviceWaitIdle(logical_device->m_Device);
+        return vkDeviceWaitIdle(logical_device->m_Device);
     }
 
     // Implemented per supported platform

@@ -114,12 +114,21 @@ namespace dmGraphics
 
     VkExtent2D GetSwapChainExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height)
     {
+        if (!capabilities.maxImageExtent.width || !capabilities.maxImageExtent.height)
+        {
+            VkExtent2D extent = { 0, 0 };
+            return extent;
+        }
+
         if (capabilities.currentExtent.width != UINT32_MAX && capabilities.currentExtent.height != UINT32_MAX)
         {
             return capabilities.currentExtent;
         }
 
-        VkExtent2D extent = { width, height };
+        VkExtent2D extent = {
+            dmMath::Clamp(width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width),
+            dmMath::Clamp(height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height)
+        };
         return extent;
     }
 
@@ -201,6 +210,11 @@ namespace dmGraphics
         }
 
         VkExtent2D vk_extent = GetSwapChainExtent(capabilities.m_SurfaceCapabilities, *wantedWidth, *wantedHeight);
+        if (!vk_extent.width || !vk_extent.height)
+        {
+            return VK_NOT_READY;
+        }
+
         *wantedWidth  = vk_extent.width;
         *wantedHeight = vk_extent.height;
 
@@ -245,11 +259,14 @@ namespace dmGraphics
         vk_swap_chain_create_info.clipped        = VK_TRUE;
         vk_swap_chain_create_info.oldSwapchain   = vk_old_swap_chain;
 
-        VkResult res = vkCreateSwapchainKHR(vk_device, &vk_swap_chain_create_info, 0, &swapChain->m_SwapChain);
+        VkSwapchainKHR new_swap_chain = VK_NULL_HANDLE;
+        VkResult res = vkCreateSwapchainKHR(vk_device, &vk_swap_chain_create_info, 0, &new_swap_chain);
         if (res != VK_SUCCESS)
         {
             return res;
         }
+
+        swapChain->m_SwapChain = new_swap_chain;
 
         if (vk_old_swap_chain != VK_NULL_HANDLE)
         {
@@ -263,13 +280,26 @@ namespace dmGraphics
             DestroyTexture(vk_device, &swapChain->m_ResolveTexture->m_Handle);
         }
 
+        swapChain->m_ImageViews.SetSize(0);
+        swapChain->m_RenderFinishedSemaphores.SetSize(0);
+        swapChain->m_Images.SetSize(0);
         uint32_t swap_chain_image_count = 0;
-        vkGetSwapchainImagesKHR(vk_device, swapChain->m_SwapChain, &swap_chain_image_count, 0);
+        res = vkGetSwapchainImagesKHR(vk_device, swapChain->m_SwapChain, &swap_chain_image_count, 0);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         swapChain->m_Images.SetCapacity(swap_chain_image_count);
         swapChain->m_Images.SetSize(swap_chain_image_count);
 
-        vkGetSwapchainImagesKHR(vk_device, swapChain->m_SwapChain, &swap_chain_image_count, swapChain->m_Images.Begin());
+        res = vkGetSwapchainImagesKHR(vk_device, swapChain->m_SwapChain, &swap_chain_image_count, swapChain->m_Images.Begin());
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
+
+        swapChain->m_Images.SetSize(swap_chain_image_count);
 
         swapChain->m_ImageExtent = vk_extent;
         swapChain->m_ImageIndex  = 0;
@@ -361,6 +391,8 @@ namespace dmGraphics
         }
 
         swapChain->m_RenderFinishedSemaphores.SetSize(0);
+        swapChain->m_ImageViews.SetSize(0);
+        swapChain->m_Images.SetSize(0);
         DestroyTexture(vk_device, &swapChain->m_ResolveTexture->m_Handle);
         DestroyDeviceBufferAllocation(vk_device, &swapChain->m_ResolveTexture->m_DeviceBuffer.m_Allocation);
 
@@ -368,11 +400,12 @@ namespace dmGraphics
         swapChain->m_LastPresentId = 0;
     }
 
-    void GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities,
-                                  const VkSurfaceCapabilitiesKHR* surface_capabilities)
+    VkResult GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities,
+                                      const VkSurfaceCapabilitiesKHR* surface_capabilities)
     {
         uint32_t format_count        = 0;
         uint32_t present_modes_count = 0;
+        VkResult result;
 
         if (surface_capabilities)
         {
@@ -380,23 +413,51 @@ namespace dmGraphics
         }
         else
         {
-            vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk_device, surface, &capabilities.m_SurfaceCapabilities);
+            result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk_device, surface, &capabilities.m_SurfaceCapabilities);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
         }
-        vkGetPhysicalDeviceSurfaceFormatsKHR(vk_device, surface, &format_count, 0);
-        vkGetPhysicalDeviceSurfacePresentModesKHR(vk_device, surface, &present_modes_count, 0);
+
+        result = vkGetPhysicalDeviceSurfaceFormatsKHR(vk_device, surface, &format_count, 0);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
+
+        result = vkGetPhysicalDeviceSurfacePresentModesKHR(vk_device, surface, &present_modes_count, 0);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
 
         if (format_count > 0)
         {
             capabilities.m_SurfaceFormats.SetCapacity(format_count);
             capabilities.m_SurfaceFormats.SetSize(format_count);
-            vkGetPhysicalDeviceSurfaceFormatsKHR(vk_device, surface, &format_count, capabilities.m_SurfaceFormats.Begin());
+            result = vkGetPhysicalDeviceSurfaceFormatsKHR(vk_device, surface, &format_count, capabilities.m_SurfaceFormats.Begin());
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            capabilities.m_SurfaceFormats.SetSize(format_count);
         }
 
         if (present_modes_count > 0)
         {
             capabilities.m_PresentModes.SetCapacity(present_modes_count);
             capabilities.m_PresentModes.SetSize(present_modes_count);
-            vkGetPhysicalDeviceSurfacePresentModesKHR(vk_device, surface, &present_modes_count, capabilities.m_PresentModes.Begin());
+            result = vkGetPhysicalDeviceSurfacePresentModesKHR(vk_device, surface, &present_modes_count, capabilities.m_PresentModes.Begin());
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            capabilities.m_PresentModes.SetSize(present_modes_count);
         }
+
+        return VK_SUCCESS;
     }
 }

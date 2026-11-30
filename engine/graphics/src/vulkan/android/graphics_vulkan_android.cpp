@@ -247,14 +247,16 @@ namespace dmGraphics
         dmPlatform::AndroidBeginFrame(context->m_BaseContext.m_Window);
     }
 
-    bool AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, uint32_t window_width, uint32_t window_height)
+    VkResult AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, uint32_t window_width, uint32_t window_height)
     {
         ANativeWindow* native_window = dmPlatform::AcquireAndroidWindow();
         if (!native_window)
-            return false;
+        {
+            return VK_NOT_READY;
+        }
 
         ANativeWindow* context_native_window = (ANativeWindow*) context->m_AndroidVulkanWindow;
-        bool window_changed = native_window != context_native_window;
+        bool window_changed = native_window != context_native_window || context->m_WindowSurface == VK_NULL_HANDLE;
         uint32_t target_window_width = window_width;
         uint32_t target_window_height = window_height;
 
@@ -276,18 +278,21 @@ namespace dmGraphics
                 dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, target_window_width, target_window_height);
             }
 
-            context->m_WindowWidth  = target_window_width;
-            context->m_WindowHeight = target_window_height;
-            SwapChainChanged(context,
-                &context->m_WindowWidth,
-                &context->m_WindowHeight,
-                window_changed ? RecreateAndroidWindowSurface : 0,
-                context);
-            SyncAndroidVulkanWindowSize(context);
-            return true;
+            context->m_SwapChainNeedsRecheck = 1;
+            if (window_changed)
+            {
+                VkResult result = RecreateSwapChainResources(context, &target_window_width, &target_window_height,
+                                                             RecreateAndroidWindowSurface, context);
+                if (result == VK_SUCCESS)
+                {
+                    SyncAndroidVulkanWindowSize(context);
+                }
+
+                return result;
+            }
         }
 
-        return false;
+        return VK_SUCCESS;
     }
 
     void AndroidVulkanInitializeContext(VulkanContext* context)

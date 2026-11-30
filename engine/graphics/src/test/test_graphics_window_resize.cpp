@@ -24,6 +24,7 @@ extern "C" void GraphicsAdapterDX12();
 #else
 #include "vulkan/graphics_vulkan_defines.h"
 #include "vulkan/graphics_vulkan_private.h"
+#include <dmsdk/graphics/graphics_vulkan.h>
 extern "C" void GraphicsAdapterVulkan();
 #endif
 
@@ -167,6 +168,54 @@ TEST_F(WindowResizeTest, SetWindowSizeUpdatesLogicalSize)
 }
 
 #if !defined(DM_TEST_WINDOW_DX12)
+// Unspecified surface extents must clamp each dimension to the supported range.
+TEST(VulkanSwapChainExtent, ClampsRequestedDimensions)
+{
+    VkSurfaceCapabilitiesKHR capabilities = {};
+    capabilities.currentExtent.width = capabilities.currentExtent.height = UINT32_MAX;
+    capabilities.minImageExtent.width = 64;
+    capabilities.minImageExtent.height = 32;
+    capabilities.maxImageExtent.width = 320;
+    capabilities.maxImageExtent.height = 240;
+    VkExtent2D extent = GetSwapChainExtent(capabilities, 640, 480);
+    ASSERT_EQ(320u, extent.width);
+    ASSERT_EQ(240u, extent.height);
+    extent = GetSwapChainExtent(capabilities, 16, 480);
+    ASSERT_EQ(64u, extent.width);
+    ASSERT_EQ(240u, extent.height);
+    extent = GetSwapChainExtent(capabilities, 160, 16);
+    ASSERT_EQ(160u, extent.width);
+    ASSERT_EQ(32u, extent.height);
+}
+
+// A fixed current extent takes precedence over the requested window size.
+TEST(VulkanSwapChainExtent, UsesFixedCurrentExtent)
+{
+    VkSurfaceCapabilitiesKHR capabilities = {};
+    capabilities.currentExtent.width = 320;
+    capabilities.currentExtent.height = 240;
+    capabilities.maxImageExtent = capabilities.currentExtent;
+    VkExtent2D extent = GetSwapChainExtent(capabilities, 640, 480);
+    ASSERT_EQ(320u, extent.width);
+    ASSERT_EQ(240u, extent.height);
+}
+
+// A zero maximum in either dimension must defer creation instead of producing a nonzero extent.
+TEST(VulkanSwapChainExtent, DefersZeroMaximumExtent)
+{
+    VkSurfaceCapabilitiesKHR capabilities = {};
+    capabilities.currentExtent.width = capabilities.currentExtent.height = UINT32_MAX;
+    capabilities.maxImageExtent.height = 240;
+    VkExtent2D extent = GetSwapChainExtent(capabilities, 640, 480);
+    ASSERT_EQ(0u, extent.width);
+    ASSERT_EQ(0u, extent.height);
+    capabilities.maxImageExtent.width = 320;
+    capabilities.maxImageExtent.height = 0;
+    extent = GetSwapChainExtent(capabilities, 640, 480);
+    ASSERT_EQ(0u, extent.width);
+    ASSERT_EQ(0u, extent.height);
+}
+
 // A smaller visible region must survive both a suboptimal recheck and a forced rebuild of a fixed-size backing image.
 TEST_F(WindowResizeTest, FixedSwapchainPreservesVisibleSize)
 {
@@ -228,6 +277,9 @@ static PFN_vkAcquireNextImageKHR g_AcquireNextImageEntryPoint = (PFN_vkAcquireNe
 static PFN_vkQueuePresentKHR g_QueuePresentEntryPoint = (PFN_vkQueuePresentKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkQueuePresentKHR");
 static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEntryPoint = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
 static PFN_vkCreateSwapchainKHR g_CreateSwapchainEntryPoint = (PFN_vkCreateSwapchainKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateSwapchainKHR");
+static PFN_vkCreateImage g_CreateImageEntryPoint = (PFN_vkCreateImage) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImage");
+static PFN_vkCreateImageView g_CreateImageViewEntryPoint = (PFN_vkCreateImageView) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImageView");
+static PFN_vkCreateFramebuffer g_CreateFramebufferEntryPoint = (PFN_vkCreateFramebuffer) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateFramebuffer");
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
                                                                 VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
@@ -252,10 +304,31 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, 
     return g_CreateSwapchainEntryPoint(device, create_info, allocator, swapchain);
 }
 
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice device, const VkImageCreateInfo* create_info,
+                                                        const VkAllocationCallbacks* allocator, VkImage* image)
+{
+    return g_CreateImageEntryPoint(device, create_info, allocator, image);
+}
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* create_info,
+                                                            const VkAllocationCallbacks* allocator, VkImageView* view)
+{
+    return g_CreateImageViewEntryPoint(device, create_info, allocator, view);
+}
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo* create_info,
+                                                              const VkAllocationCallbacks* allocator, VkFramebuffer* framebuffer)
+{
+    return g_CreateFramebufferEntryPoint(device, create_info, allocator, framebuffer);
+}
+
 #define vkAcquireNextImageKHR g_AcquireNextImageEntryPoint
 #define vkQueuePresentKHR g_QueuePresentEntryPoint
 #define vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEntryPoint
 #define vkCreateSwapchainKHR g_CreateSwapchainEntryPoint
+#define vkCreateImage g_CreateImageEntryPoint
+#define vkCreateImageView g_CreateImageViewEntryPoint
+#define vkCreateFramebuffer g_CreateFramebufferEntryPoint
 #endif
 
 #if defined(VK_NO_PROTOTYPES) || (defined(DM_PLATFORM_WINDOWS) && !defined(DM_TEST_WINDOW_DX12))
@@ -263,15 +336,40 @@ static PFN_vkAcquireNextImageKHR g_AcquireNextImage;
 static PFN_vkQueuePresentKHR g_QueuePresent;
 static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilities;
 static PFN_vkCreateSwapchainKHR g_CreateSwapchain;
+static PFN_vkCreateImage g_CreateImage;
+static PFN_vkCreateImageView g_CreateImageView;
+static PFN_vkCreateFramebuffer g_CreateFramebuffer;
 static uint32_t g_SwapchainCreations;
+static uint32_t g_Acquisitions;
+static uint32_t g_ImageCreations;
+static uint32_t g_ImageViewCreations;
+static uint32_t g_FramebufferCreations;
+static VkResult g_SwapchainCreationResult;
+static VkResult g_SurfaceQueryResult;
+static bool g_FailImageCreation;
+static bool g_FailImageViewCreation;
+static bool g_FailFramebufferCreation;
 static bool g_ZeroSurfaceExtent;
+static bool g_ZeroMaximumExtent;
 static bool g_AcquireOutOfDate;
+
+static VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
+                                            VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
+{
+    ++g_Acquisitions;
+    if (g_AcquireOutOfDate)
+    {
+        return VK_ERROR_OUT_OF_DATE_KHR;
+    }
+
+    return g_AcquireNextImage(device, swapchain, timeout, semaphore, fence, image_index);
+}
 
 static VkResult VKAPI_CALL AcquireSuboptimal(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
                                              VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
 {
-    vkAcquireNextImageKHR = g_AcquireNextImage;
-    VkResult result = g_AcquireNextImage(device, swapchain, timeout, semaphore, fence, image_index);
+    vkAcquireNextImageKHR = AcquireNextImage;
+    VkResult result = AcquireNextImage(device, swapchain, timeout, semaphore, fence, image_index);
     return result == VK_SUCCESS ? VK_SUBOPTIMAL_KHR : result;
 }
 
@@ -282,24 +380,31 @@ static VkResult VKAPI_CALL PresentSuboptimal(VkQueue queue, const VkPresentInfoK
     return result == VK_SUCCESS ? VK_SUBOPTIMAL_KHR : result;
 }
 
-static VkResult VKAPI_CALL AcquireOutOfDate(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
-                                            VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
+static VkResult VKAPI_CALL PresentOutOfDate(VkQueue queue, const VkPresentInfoKHR* present_info)
 {
-    if (g_AcquireOutOfDate)
-    {
-        return VK_ERROR_OUT_OF_DATE_KHR;
-    }
-
-    return g_AcquireNextImage(device, swapchain, timeout, semaphore, fence, image_index);
+    vkQueuePresentKHR = g_QueuePresent;
+    VkResult result = g_QueuePresent(queue, present_info);
+    return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ? VK_ERROR_OUT_OF_DATE_KHR : result;
 }
 
 static VkResult VKAPI_CALL GetSurfaceCapabilities(VkPhysicalDevice device, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* capabilities)
 {
+    if (g_SurfaceQueryResult != VK_SUCCESS)
+    {
+        return g_SurfaceQueryResult;
+    }
+
     VkResult result = g_GetSurfaceCapabilities(device, surface, capabilities);
     if (result == VK_SUCCESS && g_ZeroSurfaceExtent)
     {
         capabilities->currentExtent.width = 0;
         capabilities->currentExtent.height = 0;
+    }
+
+    if (result == VK_SUCCESS && g_ZeroMaximumExtent)
+    {
+        capabilities->currentExtent.width = capabilities->currentExtent.height = UINT32_MAX;
+        capabilities->maxImageExtent.width = capabilities->maxImageExtent.height = 0;
     }
 
     return result;
@@ -309,6 +414,11 @@ static VkResult VKAPI_CALL CountSwapchainCreation(VkDevice device, const VkSwapc
                                                   const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain)
 {
     ++g_SwapchainCreations;
+    if (g_SwapchainCreationResult != VK_SUCCESS)
+    {
+        return g_SwapchainCreationResult;
+    }
+
     VkResult result = g_CreateSwapchain(device, create_info, allocator, swapchain);
     if (result == VK_SUCCESS)
     {
@@ -316,6 +426,29 @@ static VkResult VKAPI_CALL CountSwapchainCreation(VkDevice device, const VkSwapc
     }
 
     return result;
+}
+
+static VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateInfo* create_info,
+                                       const VkAllocationCallbacks* allocator, VkImage* image)
+{
+    ++g_ImageCreations;
+    return g_FailImageCreation ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g_CreateImage(device, create_info, allocator, image);
+}
+
+static VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkImageViewCreateInfo* create_info,
+                                           const VkAllocationCallbacks* allocator, VkImageView* view)
+{
+    ++g_ImageViewCreations;
+    // Fail after one successful view to exercise partial cleanup.
+    return g_FailImageViewCreation && g_ImageViewCreations % 2 == 0 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g_CreateImageView(device, create_info, allocator, view);
+}
+
+static VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo* create_info,
+                                             const VkAllocationCallbacks* allocator, VkFramebuffer* framebuffer)
+{
+    ++g_FramebufferCreations;
+    // Fail after one successful framebuffer to exercise partial cleanup.
+    return g_FailFramebufferCreation && g_FramebufferCreations % 2 == 0 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g_CreateFramebuffer(device, create_info, allocator, framebuffer);
 }
 
 struct VulkanWindowResizeTest : public WindowResizeTest
@@ -327,11 +460,28 @@ struct VulkanWindowResizeTest : public WindowResizeTest
         g_QueuePresent = vkQueuePresentKHR;
         g_GetSurfaceCapabilities = vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
         g_CreateSwapchain = vkCreateSwapchainKHR;
+        g_CreateImage = vkCreateImage;
+        g_CreateImageView = vkCreateImageView;
+        g_CreateFramebuffer = vkCreateFramebuffer;
         g_SwapchainCreations = 0;
+        g_Acquisitions = 0;
+        g_ImageCreations = 0;
+        g_ImageViewCreations = 0;
+        g_FramebufferCreations = 0;
+        g_SwapchainCreationResult = VK_SUCCESS;
+        g_SurfaceQueryResult = VK_SUCCESS;
+        g_FailImageCreation = false;
+        g_FailImageViewCreation = false;
+        g_FailFramebufferCreation = false;
         g_ZeroSurfaceExtent = false;
+        g_ZeroMaximumExtent = false;
         g_AcquireOutOfDate = false;
+        vkAcquireNextImageKHR = AcquireNextImage;
         vkGetPhysicalDeviceSurfaceCapabilitiesKHR = GetSurfaceCapabilities;
         vkCreateSwapchainKHR = CountSwapchainCreation;
+        vkCreateImage = CreateImage;
+        vkCreateImageView = CreateImageView;
+        vkCreateFramebuffer = CreateFramebuffer;
     }
 
     void TearDown()
@@ -340,7 +490,53 @@ struct VulkanWindowResizeTest : public WindowResizeTest
         vkQueuePresentKHR = g_QueuePresent;
         vkGetPhysicalDeviceSurfaceCapabilitiesKHR = g_GetSurfaceCapabilities;
         vkCreateSwapchainKHR = g_CreateSwapchain;
+        vkCreateImage = g_CreateImage;
+        vkCreateImageView = g_CreateImageView;
+        vkCreateFramebuffer = g_CreateFramebuffer;
         WindowResizeTest::TearDown();
+    }
+
+    void CheckRecreationFailure(VkResult expected)
+    {
+        VulkanContext* context = (VulkanContext*) m_Context;
+        context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+        SetSwapInterval(m_Context, context->m_SwapInterval ? 0 : 1);
+        ASSERT_EQ(expected, EnsureSwapChainReady(context));
+        ASSERT_EQ(VK_NULL_HANDLE, context->m_SwapChain->m_SwapChain);
+        EXPECT_EQ(0u, context->m_SwapChain->m_ImageViews.Size());
+        EXPECT_EQ(0u, context->m_SwapChain->m_RenderFinishedSemaphores.Size());
+        EXPECT_EQ(0u, context->m_MainFrameBuffers.Size());
+        EXPECT_EQ(VK_NULL_HANDLE, context->m_MainTextureDepthStencil.m_Handle.m_Image);
+        EXPECT_TRUE(context->m_SwapChainNeedsRebuild);
+        EXPECT_TRUE(context->m_SwapIntervalChanged);
+
+        BeginFrame(m_Context);
+        EXPECT_FALSE(context->m_FrameBegun);
+        EXPECT_EQ(VK_NULL_HANDLE, VulkanGetCurrentFrameCommandBuffer(m_Context));
+        EXPECT_EQ(0u, g_Acquisitions);
+        EXPECT_EQ(2u, g_SwapchainCreations);
+        ASSERT_EQ(VK_SUCCESS, vkGetFenceStatus(context->m_LogicalDevice.m_Device,
+                                               context->m_FrameResources[context->m_CurrentFrameInFlight].m_SubmitFence));
+        Flip(m_Context);
+    }
+
+    void CheckRecreationRecovery()
+    {
+        g_SwapchainCreationResult = VK_SUCCESS;
+        g_FailImageCreation = false;
+        g_FailImageViewCreation = false;
+        g_FailFramebufferCreation = false;
+        VulkanContext* context = (VulkanContext*) m_Context;
+        BeginFrame(m_Context);
+        ASSERT_TRUE(context->m_FrameBegun);
+        EXPECT_FALSE(context->m_SwapChainNeedsRebuild);
+        EXPECT_FALSE(context->m_SwapIntervalChanged);
+        EXPECT_EQ(3u, g_SwapchainCreations);
+        EXPECT_EQ(1u, g_Acquisitions);
+        Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 31, 73, 149, 255, 1.0f, 0);
+        Flip(m_Context);
+        DrawFrame();
+        EXPECT_EQ(3u, g_SwapchainCreations);
     }
 
 };
@@ -358,13 +554,15 @@ TEST_F(VulkanWindowResizeTest, OutOfDateAcquireAtZeroExtentSkipsRenderingAndReco
 
     g_ZeroSurfaceExtent = true;
     g_AcquireOutOfDate = true;
-    vkAcquireNextImageKHR = AcquireOutOfDate;
     for (uint32_t i = 0; i < 2; ++i)
     {
         BeginFrame(m_Context);
         ASSERT_FALSE(context->m_FrameBegun);
         EXPECT_TRUE(context->m_SwapChainNeedsRecheck);
+        EXPECT_TRUE(context->m_SwapChainNeedsRebuild);
         EXPECT_EQ(0u, g_SwapchainCreations);
+        EXPECT_EQ(2u, g_Acquisitions);
+        EXPECT_EQ(VK_NULL_HANDLE, VulkanGetCurrentFrameCommandBuffer(m_Context));
 
         // The engine still submits render commands after BeginFrame returns.
         // No program is needed: skipped commands must return before draw/compute setup.
@@ -389,18 +587,208 @@ TEST_F(VulkanWindowResizeTest, OutOfDateAcquireAtZeroExtentSkipsRenderingAndReco
     g_ZeroSurfaceExtent = false;
     BeginFrame(m_Context);
     ASSERT_TRUE(context->m_FrameBegun);
+    EXPECT_NE(VK_NULL_HANDLE, VulkanGetCurrentFrameCommandBuffer(m_Context));
     EXPECT_FALSE(context->m_SwapChainNeedsRecheck);
     EXPECT_EQ(1u, g_SwapchainCreations);
     EXPECT_EQ(frame_serial + 1, context->m_FrameSerial);
     EXPECT_EQ(VK_NOT_READY, vkGetFenceStatus(context->m_LogicalDevice.m_Device, submit_fence));
     Clear(m_Context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, 31, 73, 149, 255, 1.0f, 0);
     Flip(m_Context);
+    EXPECT_EQ(VK_NULL_HANDLE, VulkanGetCurrentFrameCommandBuffer(m_Context));
     EXPECT_EQ(frame_serial + 1, context->m_SubmittedFrameSerial[frame_slot]);
     EXPECT_EQ((frame_slot + 1) % context->m_NumFramesInFlight, context->m_CurrentFrameInFlight);
 
     DrawFrame();
     EXPECT_EQ(frame_serial + 2, context->m_FrameSerial);
     EXPECT_EQ(1u, g_SwapchainCreations);
+}
+
+// Observing zero surface dimensions must skip acquisition entirely and leave the frame fence signaled.
+TEST_F(VulkanWindowResizeTest, ZeroSurfaceExtentSkipsAcquisition)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    context->m_SwapChainNeedsRecheck = 1;
+    g_ZeroSurfaceExtent = true;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        DrawFrame();
+        EXPECT_FALSE(context->m_FrameBegun);
+        EXPECT_EQ(0u, g_Acquisitions);
+        EXPECT_EQ(0u, g_SwapchainCreations);
+        ASSERT_EQ(VK_SUCCESS, vkGetFenceStatus(context->m_LogicalDevice.m_Device, context->m_FrameResources[0].m_SubmitFence));
+    }
+
+    g_ZeroSurfaceExtent = false;
+    DrawFrame();
+    EXPECT_EQ(1u, g_Acquisitions);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+}
+
+// Unspecified current extent with a zero maximum must also defer both rebuilding and acquisition.
+TEST_F(VulkanWindowResizeTest, ZeroMaximumExtentSkipsAcquisition)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    context->m_SwapChainNeedsRecheck = 1;
+    g_ZeroMaximumExtent = true;
+    EXPECT_EQ(VK_NOT_READY, EnsureSwapChainReady(context));
+    DrawFrame();
+    EXPECT_EQ(0u, g_Acquisitions);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+    g_ZeroMaximumExtent = false;
+    DrawFrame();
+    EXPECT_EQ(1u, g_Acquisitions);
+}
+
+// A present-only out-of-date error must force rebuilding at the same extent after any deferred frames.
+TEST_F(VulkanWindowResizeTest, OutOfDatePresentPersistsThroughZeroExtent)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    vkQueuePresentKHR = PresentOutOfDate;
+    DrawFrame();
+    EXPECT_TRUE(context->m_SwapChainNeedsRebuild);
+    g_ZeroSurfaceExtent = true;
+    DrawFrame();
+    DrawFrame();
+    EXPECT_TRUE(context->m_SwapChainNeedsRebuild);
+    EXPECT_EQ(1u, g_Acquisitions);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+    g_ZeroSurfaceExtent = false;
+    DrawFrame();
+    EXPECT_FALSE(context->m_SwapChainNeedsRebuild);
+    EXPECT_EQ(2u, g_Acquisitions);
+    EXPECT_EQ(1u, g_SwapchainCreations);
+    DrawFrame();
+    EXPECT_EQ(1u, g_SwapchainCreations);
+}
+
+// Explicit resizes must preserve the current swapchain while the surface is zero-sized and recover at the requested size.
+TEST_F(VulkanWindowResizeTest, ExplicitResizeDefersAtZeroExtent)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    const VkSwapchainKHR original = context->m_SwapChain->m_SwapChain;
+    g_ZeroSurfaceExtent = true;
+    ResizeWindow(m_Context, 480, 320);
+    WaitForResize(480, 320);
+    EXPECT_EQ(original, context->m_SwapChain->m_SwapChain);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+    DrawFrame();
+    EXPECT_EQ(0u, g_Acquisitions);
+    EXPECT_EQ(original, context->m_SwapChain->m_SwapChain);
+    g_ZeroSurfaceExtent = false;
+    DrawFrame();
+    CheckSize(480, 320);
+    EXPECT_EQ(1u, g_SwapchainCreations);
+    EXPECT_EQ(1u, g_Acquisitions);
+}
+
+// Explicitly requesting the existing window size must not recreate matching swapchain resources.
+TEST_F(VulkanWindowResizeTest, ExplicitResizeKeepsMatchingSwapchain)
+{
+    ResizeWindow(m_Context, GetWindowWidth(m_Context), GetWindowHeight(m_Context));
+    DrawFrame();
+    EXPECT_EQ(0u, g_SwapchainCreations);
+    EXPECT_EQ(1u, g_Acquisitions);
+}
+
+// Resizing during a frame must leave its acquired image alive until Flip and apply the resize on the next frame.
+TEST_F(VulkanWindowResizeTest, ExplicitResizeDuringFrameDefersRecreation)
+{
+    BeginFrame(m_Context);
+    ResizeWindow(m_Context, 480, 320);
+    WaitForResize(480, 320);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 31, 73, 149, 255, 1.0f, 0);
+    Flip(m_Context);
+    DrawFrame();
+    CheckSize(480, 320);
+    EXPECT_EQ(1u, g_SwapchainCreations);
+}
+
+// Failed creation must propagate even without graphics verification, with no dependent allocation or acquisition.
+TEST_F(VulkanWindowResizeTest, SwapchainCreationFailureStopsRendering)
+{
+    g_SwapchainCreationResult = VK_ERROR_SURFACE_LOST_KHR;
+    CheckRecreationFailure(VK_ERROR_SURFACE_LOST_KHR);
+    EXPECT_EQ(0u, g_ImageViewCreations);
+    EXPECT_EQ(0u, g_ImageCreations);
+    EXPECT_EQ(0u, g_FramebufferCreations);
+    CheckRecreationRecovery();
+}
+
+// Partially created swapchain image views must be cleaned up before retrying or creating dependent depth/framebuffers.
+TEST_F(VulkanWindowResizeTest, ImageViewCreationFailureCleansPartialResources)
+{
+    g_FailImageViewCreation = true;
+    CheckRecreationFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    EXPECT_EQ(4u, g_ImageViewCreations);
+    EXPECT_EQ(0u, g_ImageCreations);
+    EXPECT_EQ(0u, g_FramebufferCreations);
+    CheckRecreationRecovery();
+}
+
+// Failed depth-image creation must discard the replacement swapchain without attempting to create framebuffers.
+TEST_F(VulkanWindowResizeTest, DepthCreationFailureStopsFramebufferCreation)
+{
+    g_FailImageCreation = true;
+    CheckRecreationFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    EXPECT_EQ(2u, g_ImageCreations);
+    EXPECT_EQ(0u, g_FramebufferCreations);
+    CheckRecreationRecovery();
+}
+
+// A failure after one successful framebuffer must release partial resources and keep recreation pending until recovery.
+TEST_F(VulkanWindowResizeTest, FramebufferCreationFailureCleansPartialResources)
+{
+    g_FailFramebufferCreation = true;
+    CheckRecreationFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    EXPECT_EQ(4u, g_FramebufferCreations);
+    CheckRecreationRecovery();
+}
+
+// Closing the context after a failed rebuild must safely handle the already-cleaned partial resources.
+TEST_F(VulkanWindowResizeTest, FailedRecreationCanCloseWithoutRecovery)
+{
+    g_FailFramebufferCreation = true;
+    CheckRecreationFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+}
+
+// A failed surface query must stop acquisition, retain the old resources, and retry after the query recovers.
+TEST_F(VulkanWindowResizeTest, SurfaceQueryFailureDefersRendering)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    const VkSwapchainKHR original = context->m_SwapChain->m_SwapChain;
+    context->m_SwapChainNeedsRecheck = 1;
+    g_SurfaceQueryResult = VK_ERROR_SURFACE_LOST_KHR;
+    EXPECT_EQ(VK_ERROR_SURFACE_LOST_KHR, EnsureSwapChainReady(context));
+    DrawFrame();
+    EXPECT_EQ(0u, g_Acquisitions);
+    EXPECT_EQ(original, context->m_SwapChain->m_SwapChain);
+    g_SurfaceQueryResult = VK_SUCCESS;
+    DrawFrame();
+    EXPECT_EQ(1u, g_Acquisitions);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+}
+
+static VkResult FailSurfaceReplacement(void*)
+{
+    return VK_ERROR_SURFACE_LOST_KHR;
+}
+
+// Native surface-replacement callbacks must propagate errors and leave resources safe for retry and teardown.
+TEST_F(VulkanWindowResizeTest, SurfaceReplacementFailureStopsRecreation)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+    uint32_t width = GetWindowWidth(m_Context);
+    uint32_t height = GetWindowHeight(m_Context);
+    EXPECT_EQ(VK_ERROR_SURFACE_LOST_KHR, RecreateSwapChainResources(context, &width, &height, FailSurfaceReplacement, 0));
+    EXPECT_EQ(VK_NULL_HANDLE, context->m_SwapChain->m_SwapChain);
+    EXPECT_TRUE(context->m_SwapChainNeedsRebuild);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+    EXPECT_EQ(0u, g_FramebufferCreations);
+    DrawFrame();
+    EXPECT_EQ(1u, g_SwapchainCreations);
+    EXPECT_EQ(1u, g_Acquisitions);
 }
 
 // A suboptimal acquire still begins the frame. Defer recreation at zero extent and rebuild once at the new size.

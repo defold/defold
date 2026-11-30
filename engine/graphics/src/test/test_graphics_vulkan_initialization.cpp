@@ -231,6 +231,7 @@ namespace dmGraphics
             memset(&capabilities.m_SurfaceCapabilities, 0, sizeof(capabilities.m_SurfaceCapabilities));
             capabilities.m_SurfaceCapabilities.currentExtent.width = 640;
             capabilities.m_SurfaceCapabilities.currentExtent.height = 480;
+            capabilities.m_SurfaceCapabilities.maxImageExtent = capabilities.m_SurfaceCapabilities.currentExtent;
             capabilities.m_SurfaceCapabilities.minImageCount = 1;
             capabilities.m_SurfaceCapabilities.supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
             // Poison unused capacity so cleanup cannot accidentally rely on zeroed allocator memory.

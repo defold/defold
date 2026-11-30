@@ -98,9 +98,6 @@ namespace dmGraphics
 #if ANDROID
         VulkanContext* context = (VulkanContext*) _context;
         AndroidVulkanBeginFrame(context);
-        uint32_t window_width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-        uint32_t window_height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-        AndroidVulkanHandleWindowSurfaceChange(context, window_width, window_height);
 #endif
     }
 
@@ -169,13 +166,8 @@ namespace dmGraphics
         {
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, width, height);
 
-            context->m_WindowWidth  = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-            context->m_WindowHeight = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-
-            SwapChainChanged(context, &context->m_WindowWidth, &context->m_WindowHeight, 0, 0);
-#if ANDROID
-            SyncAndroidVulkanWindowSize(context);
-#endif
+            context->m_SwapChainNeedsRecheck = 1;
+            EnsureSwapChainReady(context);
         }
     }
 

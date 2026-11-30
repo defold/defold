@@ -24,7 +24,7 @@ namespace dmGraphics
     struct VulkanContext;
 
     void     AndroidVulkanBeginFrame(VulkanContext* context);
-    bool     AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, uint32_t window_width, uint32_t window_height);
+    VkResult AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, uint32_t window_width, uint32_t window_height);
     void     AndroidVulkanInitializeContext(VulkanContext* context);
     bool     AndroidVulkanIsRecommended(const VkPhysicalDeviceProperties* physical_device_properties);
     void     SyncAndroidVulkanWindowSize(VulkanContext* context);

@@ -115,10 +115,13 @@ namespace dmGraphics
     VkRenderPass VulkanGetRenderPass(HContext context);
 
     /*#
-     * Get Vulkan command buffer which used at the current frame. Only available when using Mac/iOS.
+     * Get the Vulkan command buffer for the active frame.
+     * Returns VK_NULL_HANDLE outside an active frame, including when acquisition or
+     * swapchain recreation was deferred or failed. Extensions must check this result
+     * before recording commands and must not retain the buffer across frames.
      * @name VulkanGetCurrentFrameCommandBuffer
      * @param context [type:dmGraphics::HContext] the Vulkan context
-     * @return command_buffer [type:VkCommandBuffer] the Vulkan command buffer
+     * @return command_buffer [type:VkCommandBuffer] the active Vulkan command buffer, or VK_NULL_HANDLE
      */
     VkCommandBuffer VulkanGetCurrentFrameCommandBuffer(HContext context);
 

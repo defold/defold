@@ -1096,62 +1096,123 @@ namespace dmGraphics
         return res;
     }
 
-    void SwapChainChanged(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx,
-                          const VkSurfaceCapabilitiesKHR* surface_capabilities)
+    static void DestroySwapChainResources(VulkanContext* context)
     {
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
-
-        if (vk_device == VK_NULL_HANDLE)
-        {
-            return;
-        }
-
-        // Flush all current commands
-        SynchronizeDevice(&context->m_LogicalDevice);
-
         DestroyMainFrameBuffers(context);
-
-        // Destroy main Depth/Stencil buffer
         VulkanTexture* depth_stencil_texture = &context->m_MainTextureDepthStencil;
-        DestroyDeviceBufferAllocation(vk_device, &depth_stencil_texture->m_DeviceBuffer.m_Allocation);
         DestroyTexture(vk_device, &depth_stencil_texture->m_Handle);
+        DestroyDeviceBufferAllocation(vk_device, &depth_stencil_texture->m_DeviceBuffer.m_Allocation);
         DestroySwapChain(vk_device, context->m_SwapChain);
-
-        // Reset the image layout
         memset(depth_stencil_texture->m_ImageLayout, 0, sizeof(depth_stencil_texture->m_ImageLayout));
 
-        // At this point, we've destroyed the framebuffers, depth/stencil textures, and the swapchain
-        // and the platform may do extra setup
-        if (cb)
+        VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        rt->m_Handle.m_Framebuffer = VK_NULL_HANDLE;
+        VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
+        texture->m_Handle.m_Image = VK_NULL_HANDLE;
+        texture->m_Handle.m_ImageView = VK_NULL_HANDLE;
+    }
+
+    VkResult RecreateSwapChainResources(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx,
+                                        const VkSurfaceCapabilitiesKHR* surface_capabilities)
+    {
+        context->m_SwapChainNeedsRebuild = 1;
+        if (context->m_FrameBegun || !*width || !*height)
         {
-            VkResult res = cb(cb_ctx);
-            CHECK_VK_ERROR(res);
+            return VK_NOT_READY;
         }
 
-        // Update swap chain capabilities
         SwapChainCapabilities swap_chain_capabilities;
-        GetSwapChainCapabilities(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, swap_chain_capabilities, surface_capabilities);
-        context->m_SwapChainCapabilities.Swap(swap_chain_capabilities);
-
-        const bool want_vsync = context->m_SwapInterval != 0;
-
-        // Create the swap chain
-        VkResult res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, width, height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain);
-        CHECK_VK_ERROR(res);
-        context->m_SwapIntervalChanged = 0;
-
-        // Create the main Depth/Stencil buffer
+        VkResult res;
+        VkExtent2D extent;
         VkFormat vk_depth_format;
         VkImageTiling vk_depth_tiling;
+
+        // Check the surface before destroying a usable swapchain. A native surface
+        // replacement must instead query capabilities after its callback succeeds.
+        if (!cb)
+        {
+            res = GetSwapChainCapabilities(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, swap_chain_capabilities, surface_capabilities);
+            if (res != VK_SUCCESS)
+            {
+                return res;
+            }
+
+            extent = GetSwapChainExtent(swap_chain_capabilities.m_SurfaceCapabilities, *width, *height);
+            if (!extent.width || !extent.height)
+            {
+                return VK_NOT_READY;
+            }
+        }
+
+        res = SynchronizeDevice(&context->m_LogicalDevice);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
+
+        DestroySwapChainResources(context);
+        if (cb)
+        {
+            res = cb(cb_ctx);
+            if (res != VK_SUCCESS)
+            {
+                goto bail;
+            }
+
+            res = GetSwapChainCapabilities(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, swap_chain_capabilities);
+            if (res != VK_SUCCESS)
+            {
+                goto bail;
+            }
+
+            extent = GetSwapChainExtent(swap_chain_capabilities.m_SurfaceCapabilities, *width, *height);
+            if (!extent.width || !extent.height)
+            {
+                res = VK_NOT_READY;
+                goto bail;
+            }
+        }
+
+        context->m_SwapChainCapabilities.Swap(swap_chain_capabilities);
+
+        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, width, height, context->m_SwapInterval != 0,
+                              context->m_SwapChainCapabilities, context->m_SwapChain);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
         GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, 0, 0, &vk_depth_format, &vk_depth_tiling);
         res = CreateDepthStencilTexture(context,
-            vk_depth_format, vk_depth_tiling,
-            context->m_SwapChain->m_ImageExtent.width,
-            context->m_SwapChain->m_ImageExtent.height,
-            context->m_SwapChain->m_SampleCountFlag,
-            GetDefaultDepthAndStencilAspectFlags(vk_depth_format),
-            depth_stencil_texture);
-        CHECK_VK_ERROR(res);
+                                        vk_depth_format, vk_depth_tiling,
+                                        context->m_SwapChain->m_ImageExtent.width,
+                                        context->m_SwapChain->m_ImageExtent.height,
+                                        context->m_SwapChain->m_SampleCountFlag,
+                                        GetDefaultDepthAndStencilAspectFlags(vk_depth_format),
+                                        &context->m_MainTextureDepthStencil);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = CreateMainFrameBuffers(context);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = SetupMainRenderTarget(context);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = SynchronizeDevice(&context->m_LogicalDevice);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
 
         if (!context->m_FixedSwapChainExtent.width)
         {
@@ -1159,22 +1220,39 @@ namespace dmGraphics
             context->m_WindowHeight = context->m_SwapChain->m_ImageExtent.height;
         }
 
-        res = CreateMainFrameBuffers(context);
-        CHECK_VK_ERROR(res);
-
-        res = SetupMainRenderTarget(context);
-        CHECK_VK_ERROR(res);
-
-        // Flush once again to make sure all transitions are complete
-        SynchronizeDevice(&context->m_LogicalDevice);
+        context->m_SwapIntervalChanged = 0;
         context->m_SwapChainNeedsRecheck = 0;
+        context->m_SwapChainNeedsRebuild = 0;
+        return VK_SUCCESS;
+
+    bail:
+        // Leave no partially created resources for a later retry or context teardown.
+        DestroySwapChainResources(context);
+        return res;
     }
 
-    // After a resize or suboptimal result, check whether the surface extent or selected swapchain settings changed.
-    // An out-of-date result or swap interval change forces a rebuild once the extent is nonzero. Returns true if rebuilt.
-    static bool RecheckSwapChain(VulkanContext* context, bool out_of_date)
+    VkResult EnsureSwapChainReady(VulkanContext* context)
     {
-        bool force_rebuild = out_of_date || context->m_SwapIntervalChanged;
+        if (context->m_FrameBegun)
+        {
+            return VK_NOT_READY;
+        }
+
+#if ANDROID
+        VkResult native_result = AndroidVulkanHandleWindowSurfaceChange(context,
+                                                                        dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window), dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window));
+        if (native_result != VK_SUCCESS)
+        {
+            if (native_result != VK_NOT_READY)
+            {
+                dmLogOnceError("Failed to update the Vulkan window surface: %s", VkResultToStr(native_result));
+            }
+
+            return native_result;
+        }
+
+#endif
+        bool force_rebuild = context->m_SwapChainNeedsRebuild || context->m_SwapIntervalChanged;
         VkExtent2D requested = context->m_FixedSwapChainExtent;
         bool needs_recheck = force_rebuild || context->m_SwapChainNeedsRecheck;
         if (!requested.width)
@@ -1183,23 +1261,32 @@ namespace dmGraphics
             requested.height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
             needs_recheck |= requested.width != context->m_WindowWidth || requested.height != context->m_WindowHeight;
         }
-        if (!needs_recheck || !requested.width || !requested.height)
+
+        if (!requested.width || !requested.height)
         {
-            return false;
+            context->m_SwapChainNeedsRecheck = 1;
+            return VK_NOT_READY;
         }
 
+        if (!needs_recheck)
+        {
+            return VK_SUCCESS;
+        }
+
+        // Retain the request through a zero extent or a failed query/rebuild.
+        context->m_SwapChainNeedsRecheck = 1;
         VkSurfaceCapabilitiesKHR capabilities;
         VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, &capabilities);
         if (result != VK_SUCCESS)
         {
-            dmLogOnceWarning("Failed to query Vulkan surface capabilities: %s", VkResultToStr(result));
-            return false;
+            dmLogOnceError("Failed to query Vulkan surface capabilities: %s", VkResultToStr(result));
+            return result;
         }
 
         VkExtent2D extent = GetSwapChainExtent(capabilities, requested.width, requested.height);
         if (extent.width == 0 || extent.height == 0)
         {
-            return false;
+            return VK_NOT_READY;
         }
 
         const VkExtent2D current = context->m_SwapChain->m_ImageExtent;
@@ -1207,14 +1294,23 @@ namespace dmGraphics
             SwapChainSurfaceSettingsMatch(capabilities, context->m_SwapChainCapabilities.m_SurfaceCapabilities))
         {
             context->m_SwapChainNeedsRecheck = 0;
-            return false;
+            return VK_SUCCESS;
         }
 
-        SwapChainChanged(context, &requested.width, &requested.height, 0, 0, &capabilities);
+        result = RecreateSwapChainResources(context, &requested.width, &requested.height, 0, 0, &capabilities);
+        if (result != VK_SUCCESS && result != VK_NOT_READY)
+        {
+            dmLogOnceError("Failed to recreate Vulkan swapchain resources: %s", VkResultToStr(result));
+        }
+
 #if ANDROID
-        SyncAndroidVulkanWindowSize(context);
+        if (result == VK_SUCCESS)
+        {
+            SyncAndroidVulkanWindowSize(context);
+        }
+
 #endif
-        return true;
+        return result;
     }
 
     static void DestroyResourceImmediately(VulkanContext* context, ResourceToDestroy* resource)
@@ -1556,9 +1652,9 @@ namespace dmGraphics
             if (require_surface)
             {
                 SwapChainCapabilities swap_chain_capabilities;
-                GetSwapChainCapabilities(device->m_Device, surface, swap_chain_capabilities);
+                VkResult result = GetSwapChainCapabilities(device->m_Device, surface, swap_chain_capabilities);
 
-                if (swap_chain_capabilities.m_SurfaceFormats.Size() == 0 ||
+                if (result != VK_SUCCESS || swap_chain_capabilities.m_SurfaceFormats.Size() == 0 ||
                     swap_chain_capabilities.m_PresentModes.Size() == 0)
                 {
                     dmLogError("Device selection failed for device %s: Could not find a valid swap chain.", device->m_Properties.deviceName);
@@ -2117,7 +2213,10 @@ namespace dmGraphics
     {
         VulkanContext* context = (VulkanContext*) _context;
         NativeBeginFrame(_context);
-        RecheckSwapChain(context, false);
+        if (EnsureSwapChainReady(context) != VK_SUCCESS)
+        {
+            return;
+        }
 
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
         uint32_t frameInFlight = context->m_CurrentFrameInFlight;
@@ -2139,8 +2238,14 @@ namespace dmGraphics
 
         // Acquire next swap chain image
         VkResult res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
-        if (res == VK_ERROR_OUT_OF_DATE_KHR && RecheckSwapChain(context, true))
+        if (res == VK_ERROR_OUT_OF_DATE_KHR)
         {
+            context->m_SwapChainNeedsRebuild = 1;
+            if (EnsureSwapChainReady(context) != VK_SUCCESS)
+            {
+                return;
+            }
+
             res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
         }
 
@@ -2150,9 +2255,9 @@ namespace dmGraphics
         }
         else if (res == VK_ERROR_OUT_OF_DATE_KHR)
         {
-            // A zero surface extent can defer recreation. Keep the fence signaled and
-            // skip rendering until a later BeginFrame can acquire an image.
-            context->m_SwapChainNeedsRecheck = 1;
+            // The replacement can also become out of date. Keep the fence signaled
+            // and retry recreation before acquiring on a later frame.
+            context->m_SwapChainNeedsRebuild = 1;
             return;
         }
         else if (res != VK_SUCCESS)
@@ -2319,7 +2424,7 @@ namespace dmGraphics
 
         if (res == VK_ERROR_OUT_OF_DATE_KHR)
         {
-            dmLogOnceWarning("Vulkan swapchain is out of date, reason: VK_ERROR_OUT_OF_DATE_KHR.");
+            context->m_SwapChainNeedsRebuild = 1;
         }
         else if (res == VK_SUBOPTIMAL_KHR)
         {
@@ -6858,7 +6963,7 @@ namespace dmGraphics
     VkCommandBuffer VulkanGetCurrentFrameCommandBuffer(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        return context->m_MainCommandBuffers[context->m_CurrentFrameInFlight];
+        return context->m_FrameBegun ? context->m_MainCommandBuffers[context->m_CurrentFrameInFlight] : VK_NULL_HANDLE;
     }
 
     VkImage VulkanGetImage(HContext _context, HTexture texture)
