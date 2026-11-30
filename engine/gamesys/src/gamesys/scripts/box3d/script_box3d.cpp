@@ -31,6 +31,7 @@ extern "C" {
  * @document
  * @name Box3D
  * @namespace b3d
+ * @language Lua
  */
 namespace dmGameSystem
 {
@@ -85,7 +86,7 @@ namespace dmGameSystem
 
     /*# get the Box3D world of the calling script's collection
      * @name b3d.get_world
-     * @return world [type:userdata] engine-owned world
+     * @return world [type:userdata|nil] engine-owned world, or nil if the collection has no collision world
      */
     static int GetWorld(lua_State* L)
     {
@@ -108,7 +109,7 @@ namespace dmGameSystem
      * @param url [type:string|hash|url] address of the collision component
      * @param [with_id] [type:boolean] also return the generation-tagged Box3D body ID for native extensions
      * @return body [type:userdata] handle valid for the lifetime of this body and collection
-     * @return [id] [type:hash] exact b3StoreBodyId bits when with_id is true
+     * @return id [type:hash|nil] exact b3StoreBodyId bits when with_id is true
      */
     static int GetBody(lua_State* L)
     {
