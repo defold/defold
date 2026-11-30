@@ -345,7 +345,6 @@ static uint32_t g_ImageCreations;
 static uint32_t g_ImageViewCreations;
 static uint32_t g_FramebufferCreations;
 static VkResult g_SwapchainCreationResult;
-static VkResult g_SurfaceQueryResult;
 static bool g_FailImageCreation;
 static bool g_FailImageViewCreation;
 static bool g_FailFramebufferCreation;
@@ -389,11 +388,6 @@ static VkResult VKAPI_CALL PresentOutOfDate(VkQueue queue, const VkPresentInfoKH
 
 static VkResult VKAPI_CALL GetSurfaceCapabilities(VkPhysicalDevice device, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* capabilities)
 {
-    if (g_SurfaceQueryResult != VK_SUCCESS)
-    {
-        return g_SurfaceQueryResult;
-    }
-
     VkResult result = g_GetSurfaceCapabilities(device, surface, capabilities);
     if (result == VK_SUCCESS && g_ZeroSurfaceExtent)
     {
@@ -408,6 +402,12 @@ static VkResult VKAPI_CALL GetSurfaceCapabilities(VkPhysicalDevice device, VkSur
     }
 
     return result;
+}
+
+static VkResult VKAPI_CALL FailSurfaceQueryOnce(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR*)
+{
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR = GetSurfaceCapabilities;
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
 }
 
 static VkResult VKAPI_CALL CountSwapchainCreation(VkDevice device, const VkSwapchainCreateInfoKHR* create_info,
@@ -469,7 +469,6 @@ struct VulkanWindowResizeTest : public WindowResizeTest
         g_ImageViewCreations = 0;
         g_FramebufferCreations = 0;
         g_SwapchainCreationResult = VK_SUCCESS;
-        g_SurfaceQueryResult = VK_SUCCESS;
         g_FailImageCreation = false;
         g_FailImageViewCreation = false;
         g_FailFramebufferCreation = false;
@@ -823,14 +822,14 @@ TEST_F(VulkanWindowResizeTest, SurfaceQueryFailureDefersRendering)
     VulkanContext* context = (VulkanContext*) m_Context;
     const VkSwapchainKHR original = context->m_SwapChain->m_SwapChain;
     context->m_SwapChainNeedsRecheck = 1;
-    g_SurfaceQueryResult = VK_ERROR_SURFACE_LOST_KHR;
-    EXPECT_EQ(VK_ERROR_SURFACE_LOST_KHR, EnsureSwapChainReady(context));
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR = FailSurfaceQueryOnce;
     DrawFrame();
     EXPECT_EQ(0u, g_Acquisitions);
+    EXPECT_TRUE(context->m_SwapChainNeedsRecheck);
     EXPECT_EQ(original, context->m_SwapChain->m_SwapChain);
-    g_SurfaceQueryResult = VK_SUCCESS;
     DrawFrame();
     EXPECT_EQ(1u, g_Acquisitions);
+    EXPECT_FALSE(context->m_SwapChainNeedsRecheck);
     EXPECT_EQ(0u, g_SwapchainCreations);
 }
 
