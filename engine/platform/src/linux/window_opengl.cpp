@@ -880,14 +880,19 @@ namespace dmPlatform
     void UnacquireAuxContext(HWindow w, void* context)
     {
         LinuxGL* g = w->m_GL;
+        if (!g || !context)
+        {
+            return;
+        }
+
         if (g->m_XConfig)
         {
-            if (context && context == g->m_XAux && g->m_glXGetCurrentContext() == context && g->m_glXMakeContextCurrent(w->m_Display, None, None, 0))
+            if (context == g->m_XAux && g->m_glXGetCurrentContext() == context && g->m_glXMakeContextCurrent(w->m_Display, None, None, 0))
             {
                 ThreadOpenGLContextAPI() = 0;
             }
         }
-        else if (context && context == g->m_EAux && g->m_eglGetCurrentContext() == context && g->m_eglMakeCurrent(g->m_EDisplay, 0, 0, 0))
+        else if (context == g->m_EAux && g->m_eglGetCurrentContext() == context && g->m_eglMakeCurrent(g->m_EDisplay, 0, 0, 0))
         {
             ThreadOpenGLContextAPI() = 0;
         }
