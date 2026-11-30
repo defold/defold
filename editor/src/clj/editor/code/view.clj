@@ -3944,7 +3944,8 @@
       (suggestions-visible? view-node)
       (hide-suggestions! view-node)
 
-      (get-property view-node :signature-help)
+      (or (get-property view-node :signature-help)
+          (g/user-data view-node :signature-help-request))
       (hide-signature-help! view-node)
 
       (bar-ui-visible?)
