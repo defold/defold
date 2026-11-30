@@ -2225,6 +2225,8 @@ namespace dmGameSystem
         // In case if CompSpriteUpdate will be called several times before CompSpriteRender - assign flag with "bit or"
         // to save flag state from previous update until ReallocBuffers will be called
         world->m_ReallocBuffers   |= sizes.m_VertexMemorySize > world->m_VertexMemorySize || sizes.m_IndexCount > world->m_IndexCount;
+        // 16 bit indices can only address the first 65536 vertices
+        world->m_ReallocBuffers   |= world->m_Is16BitIndex && sizes.m_VertexCount > 65536;
         world->m_VertexCount      = sizes.m_VertexCount;
         world->m_IndexCount       = sizes.m_IndexCount;
         world->m_RequiredVertexMemorySize = sizes.m_VertexMemorySize;
@@ -2935,6 +2937,20 @@ namespace dmGameSystem
     uint32_t GetSpriteWorldChangedComponentCount(void* sprite_world)
     {
         return ((SpriteWorld*) sprite_world)->m_ChangedComponents.Size();
+    }
+
+    bool IsSpriteWorld16BitIndex(void* sprite_world)
+    {
+        return ((SpriteWorld*) sprite_world)->m_Is16BitIndex;
+    }
+
+    void SetSpriteWorldBufferSizes(void* sprite_world, uint32_t vertex_count, uint32_t index_count, uint32_t vertex_memory_size)
+    {
+        SpriteBufferSizes sizes;
+        sizes.m_VertexCount = vertex_count;
+        sizes.m_IndexCount = index_count;
+        sizes.m_VertexMemorySize = vertex_memory_size;
+        SetBufferSizes((SpriteWorld*) sprite_world, sizes);
     }
 
     // The size of the index data the render buffers were last sized for

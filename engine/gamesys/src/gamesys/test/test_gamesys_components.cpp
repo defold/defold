@@ -1553,6 +1553,35 @@ TEST_F(SpriteTest, FlipAfterUpdateRefreshesBoundsBeforeCulling)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+/*
+ * Verifies that the sprite render buffers switch to 32 bit indices when more than 65536 vertices
+ * are to be drawn, also when the allocated vertex and index memory is already large enough. The
+ * buffers used to keep 16 bit indices that wrapped around, e.g. after switching to a material with
+ * a smaller vertex stride. The test sprite count can't reach that many vertices, so the sizes the
+ * late update computes are set directly.
+ */
+TEST_F(SpriteTest, VertexCountAbove16BitSwitchesIndexType)
+{
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_TRUE(dmGameSystem::IsSpriteWorld16BitIndex(sprite_world));
+    uint32_t vertex_memory_size = dmGameSystem::GetSpriteWorldVertexBufferCapacity(sprite_world);
+
+    dmGameSystem::SetSpriteWorldBufferSizes(sprite_world, 65536, 6, vertex_memory_size);
+    RenderCollection(m_RenderContext, m_Collection);
+    ASSERT_TRUE(dmGameSystem::IsSpriteWorld16BitIndex(sprite_world));
+
+    dmGameSystem::SetSpriteWorldBufferSizes(sprite_world, 65537, 6, vertex_memory_size);
+    RenderCollection(m_RenderContext, m_Collection);
+    ASSERT_FALSE(dmGameSystem::IsSpriteWorld16BitIndex(sprite_world));
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies slice-9 combines animation and component flips for both borders and UVs.
 TEST_F(SpriteTest, Slice9AnimationFlips)
 {
