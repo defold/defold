@@ -121,21 +121,19 @@ namespace dmPlatform
     static void OnWindowResize(int width, int height)
     {
         assert(g_Window);
-#if defined(__EMSCRIPTEN__)
-        const bool size_changed = g_Window->m_Width != width || g_Window->m_Height != height;
-#endif
-        g_Window->m_Width  = (uint32_t) width;
-        g_Window->m_Height = (uint32_t) height;
         ++g_Window->m_ResizeGeneration;
 
 #if defined(__EMSCRIPTEN__)
         // Same-size canvas writes invalidate WebGPU's backbuffer without resizing the window.
-        if (!size_changed)
+        if (g_Window->m_Width == width && g_Window->m_Height == height)
         {
             return;
         }
 
 #endif
+
+        g_Window->m_Width  = (uint32_t) width;
+        g_Window->m_Height = (uint32_t) height;
 
         if (g_Window->m_ObserveReservedAreas)
             UpdateReservedAreas(g_Window);
