@@ -2374,8 +2374,8 @@ namespace dmGraphics
         // The combined pass clears every depth/stencil aspect. The main target's
         // clear variants alias each other, so a mid-frame color-only clear must use LOAD.
         const bool can_fold_combined_clear = clear_all_depth_stencil && current_rt->m_Handle.m_RenderPassClearColorDepth != VK_NULL_HANDLE;
-        const bool can_fold_color_clear = !clear_aspects && current_rt->m_Handle.m_RenderPassClear != VK_NULL_HANDLE &&
-                                          (!is_main_rt || !context->m_MainRTBegunThisFrame);
+        const bool can_fold_color_clear = !clear_aspects && current_rt->m_Handle.m_RenderPassClear != VK_NULL_HANDLE && (!is_main_rt || !context->m_MainRTBegunThisFrame);
+
         if (!context->m_RenderTargetBound && (clear_all_colors || current_rt->m_Base.m_ColorAttachmentCount == 0) &&
             (can_fold_combined_clear || can_fold_color_clear))
         {
@@ -4878,12 +4878,12 @@ namespace dmGraphics
                 fb_height = rtOut->m_Base.m_DepthStencilTextureParams.m_Height;
             }
 
-            rp_attachment_depth_stencil                    = &rp_attachments[fb_attachment_count];
-            rp_attachment_depth_stencil->m_ImageLayout     = GetDepthStencilFinalLayout(depth_stencil_texture_ptr);
+            rp_attachment_depth_stencil                       = &rp_attachments[fb_attachment_count];
+            rp_attachment_depth_stencil->m_ImageLayout        = GetDepthStencilFinalLayout(depth_stencil_texture_ptr);
             rp_attachment_depth_stencil->m_ImageLayoutInitial = rp_attachment_depth_stencil->m_ImageLayout;
-            rp_attachment_depth_stencil->m_Format          = depth_stencil_texture_ptr->m_Format;
-            rp_attachment_depth_stencil->m_LoadOp          = VK_ATTACHMENT_LOAD_OP_LOAD;
-            rp_attachment_depth_stencil->m_StoreOp         = VK_ATTACHMENT_STORE_OP_STORE;
+            rp_attachment_depth_stencil->m_Format             = depth_stencil_texture_ptr->m_Format;
+            rp_attachment_depth_stencil->m_LoadOp             = VK_ATTACHMENT_LOAD_OP_LOAD;
+            rp_attachment_depth_stencil->m_StoreOp            = VK_ATTACHMENT_STORE_OP_STORE;
 
             fb_attachments[fb_attachment_count++] = depth_stencil_texture_ptr->m_Handle.m_ImageView;
         }
