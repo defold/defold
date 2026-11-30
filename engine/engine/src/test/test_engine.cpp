@@ -47,8 +47,8 @@
 #include <dmsdk/engine/extension.hpp>
 #include <platform/window.hpp>
 #include <input/input_ddf.h>
-#include "../../../graphics/src/graphics_adapter.h"
-#include "../../../render/src/render/render_script.h"
+#include <graphics_adapter.h>
+#include <render/render_script.h>
 #include "test_engine.h"
 #include <graphics/graphics_test.hpp>
 #include "../engine.h"

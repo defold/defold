@@ -32,7 +32,7 @@
 #if defined(DM_GRAPHICS_DAWN)
 #include "../webgpu/graphics_webgpu_private.h"
 #if defined(DM_PLATFORM_MACOS)
-#include "../../../platform/src/platform_window_glfw3_private.h"
+#include <platform_window_glfw3_private.h>
 #endif
 #endif
 
