@@ -283,8 +283,8 @@ ordinary paths."
     :read-fn            a fn from read-opts, owner-resource and a readable to a
                         source-value. The readable can be a resource, stream or
                         reader. Embedded values retain their containing resource
-                        as owner; ownerless templates use nil. Protobuf readers
-                        also apply the registered :sanitize-fn. Readers and
+                        as owner; ownerless templates use nil. Protobuf and
+                        settings readers apply :sanitize-fn. Readers and
                         sanitizers must use the read-opts snapshot instead of
                         querying the graph. See make-read-opts for details.
     :write-fn           a fn from a data representation of the resource

@@ -316,6 +316,13 @@
                :path (path-fn pb-map path)))
            (coll/search-with-path pb-map init-path match-fn)))))
 
+(defn- with-sanitize-fn [read-fn sanitize-fn]
+  (if-not sanitize-fn
+    read-fn
+    (fn read-sanitized [read-opts owner-resource readable]
+      (let [source-value (read-fn read-opts owner-resource readable)]
+        (sanitize-fn read-opts owner-resource source-value)))))
+
 (defn register-ddf-resource-type
   "Registers a protobuf resource type. The optional :sanitize-fn receives
   [read-opts owner-resource source-value] and returns the sanitized source-value.
@@ -331,11 +338,6 @@
                         (protobuf/read-map-with-defaults ddf-type readable))
                       (fn read-without-defaults [_read-opts _owner-resource readable]
                         (protobuf/read-map-without-defaults ddf-type readable)))
-        read-fn (if-not sanitize-fn
-                  read-raw-fn
-                  (fn read-fn [read-opts owner-resource readable]
-                    (let [source-value (read-raw-fn read-opts owner-resource readable)]
-                      (sanitize-fn read-opts owner-resource source-value))))
         write-fn (cond-> (partial protobuf/map->str ddf-type)
                    (some? pb-encode-fn) (comp pb-encode-fn))
         search-fn (or search-fn default-ddf-resource-search-fn)
@@ -346,7 +348,7 @@
                  (dissoc :editor-dependencies :read-defaults :pb-encode-fn)
                  (assoc :textual? true
                         :dependencies-fn dependencies-fn
-                        :read-fn read-fn
+                        :read-fn (with-sanitize-fn read-raw-fn sanitize-fn)
                         :write-fn write-fn
                         :search-fn search-fn
                         :test-info {:type :ddf
@@ -359,13 +361,13 @@
   (with-open [setting-reader (io/reader readable)]
     (settings-core/parse-settings setting-reader)))
 
-(defn register-settings-resource-type [workspace & {:keys [ext node-type load-fn meta-settings icon view-types tags tag-opts label] :as args}]
+(defn register-settings-resource-type [workspace & {:keys [ext node-type load-fn meta-settings sanitize-fn icon view-types tags tag-opts label] :as args}]
   {:pre [(seqable? meta-settings)]}
   (let [write-fn (comp #(settings-core/settings->str % meta-settings :multi-line-list)
                        settings-core/settings-with-value)
         args (assoc args
                :textual? true
-               :read-fn read-settings
+               :read-fn (with-sanitize-fn read-settings sanitize-fn)
                :write-fn write-fn
                :dependencies-fn (settings-core/make-settings-dependencies-fn meta-settings)
                :search-fn settings-core/raw-settings-search-fn

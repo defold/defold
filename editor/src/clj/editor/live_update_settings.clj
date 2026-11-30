@@ -21,7 +21,8 @@
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
             [editor.settings :as settings]
-            [editor.settings-core :as settings-core]))
+            [editor.settings-core :as settings-core]
+            [editor.util :as util]))
 
 (def live-update-icon "icons/32/Icons_04-Project-file.png")
 
@@ -41,6 +42,14 @@
   (with-open [rdr (io/reader (io/resource "liveupdate-meta.properties"))]
     (settings-core/load-meta-properties rdr)))
 
+(defn- sanitize-live-update-settings [_read-opts _owner-resource settings]
+  ;; The publisher matched section and key names case-insensitively.
+  (filterv
+    (fn [{:keys [path]}]
+      (not= ["liveupdate" "supported-versions"]
+            (mapv util/lower-case* path)))
+    settings))
+
 (defn- load-live-update-settings [load-opts {:keys [owner-resource source-value] self :node-id}]
   (g/make-nodes [settings-node settings/SettingsNode]
     (g/connect settings-node :_node-id self :nodes)
@@ -54,6 +63,7 @@
     :label (localization/message "resource.type.settings")
     :node-type LiveUpdateSettingsNode
     :load-fn load-live-update-settings
+    :sanitize-fn sanitize-live-update-settings
     :meta-settings (:settings basic-meta-info)
     :icon live-update-icon
     :view-types [:form :text]))
