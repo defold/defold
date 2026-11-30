@@ -199,7 +199,8 @@
         (is (g/node-instance? view/NonResourceWorkbenchView view-id)))
 
       (testing "it has no resource"
-        (is (nil? (editor-tab/resource-node-id tab (g/make-evaluation-context))))
+        (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+          (is (nil? (editor-tab/resource-node-id tab evaluation-context))))
         (is (= {} (get (g/node-value app-view :open-views) view-id)))
         (is (not (contains? (set (g/node-value app-view :open-resource-nodes)) nil))))
 

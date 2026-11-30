@@ -1453,11 +1453,11 @@
                            (when (= :begin state)
                              (swap! evaluated-labels conj label)))]
               (g/clear-system-cache!)
-              (let [evaluation-context (g/make-evaluation-context {:tracer tracer})
-                    value (g/node-value box output evaluation-context)]
-                (case output
-                  :layer-index (is (integer? value))
-                  :basic-gui-scene-info (is (= 0 (get-in value [:texture-page-counts "validation-atlas/particle_blob"])))))
+              (g/with-evaluation-context [evaluation-context (g/make-evaluation-context {:tracer tracer})]
+                (let [value (g/node-value box output evaluation-context)]
+                  (case output
+                    :layer-index (is (integer? value))
+                    :basic-gui-scene-info (is (= 0 (get-in value [:texture-page-counts "validation-atlas/particle_blob"]))))))
               (is (contains? @evaluated-labels :basic-gui-scene-info))
               (doseq [costly-output [:font-map :font-data :costly-gui-scene-info :gpu-texture :vector-textures]]
                 (is (not (contains? @evaluated-labels costly-output)) (str costly-output))))))))))
@@ -1476,7 +1476,7 @@
                          (swap! evaluated-labels conj label)))]
           (add-texture! scene "validation-atlas" (workspace/find-resource workspace "/gui/gui.atlas"))
           (g/clear-system-cache!)
-          (let [evaluation-context (g/make-evaluation-context {:tracer tracer})]
+          (g/with-evaluation-context [evaluation-context (g/make-evaluation-context {:tracer tracer})]
             (is (vector? (build/resolve-node-dependencies scene project evaluation-context))))
           (is (contains? @evaluated-labels :markup-error))
           (is (not (contains? @evaluated-labels :font-map)))

@@ -228,18 +228,27 @@
       (prn "ERROR:" msg))
     (doall (map log-errors children))))
 
+(defn- project-build-impl! [project resource-node evaluation-context]
+  (let [workspace (project/workspace project evaluation-context)
+        old-artifact-map (workspace/artifact-map workspace)
+
+        build-results
+        (build/build-project! project resource-node old-artifact-map nil evaluation-context)]
+    (when-not (contains? build-results :error)
+      (workspace/artifact-map! workspace (:artifact-map build-results))
+      (workspace/etags! workspace (:etags build-results)))
+    build-results))
+
+(defn- project-build! [project resource-node]
+  (g/with-auto-evaluation-context evaluation-context
+    (project-build-impl! project resource-node evaluation-context)))
+
 (defmacro with-build-results [path & forms]
   `(with-loaded-project project-path
      (let [~'path              ~path
            ~'resource-node     (test-util/resource-node ~'project ~path)
-           evaluation-context# (g/make-evaluation-context)
-           old-artifact-map#   (workspace/artifact-map ~'workspace)
-           ~'build-results     (build/build-project! ~'project ~'resource-node old-artifact-map# nil evaluation-context#)
+           ~'build-results     (project-build! ~'project ~'resource-node)
            ~'build-artifacts   (:artifacts ~'build-results)
-           ~'_                 (when-not (contains? ~'build-results :error)
-                                 (workspace/artifact-map! ~'workspace (:artifact-map ~'build-results))
-                                 (workspace/etags! ~'workspace (:etags ~'build-results)))
-           ~'_                 (g/update-system-from-evaluation-context! evaluation-context#)
            ~'content-by-source (into {} (keep #(when-let [~'r (:resource (:resource %))]
                                                  [(resource/proj-path ~'r) (content-bytes %)])
                                               ~'build-artifacts))
@@ -278,19 +287,6 @@
 
 (defn- count-exts [paths ext]
   (count (filter #(.endsWith % ext) paths)))
-
-(defn- project-build-impl! [project resource-node evaluation-context]
-  (let [workspace (project/workspace project evaluation-context)
-        old-artifact-map (workspace/artifact-map workspace)
-        build-results (build/build-project! project resource-node old-artifact-map nil evaluation-context)]
-    (when-not (contains? build-results :error)
-      (workspace/artifact-map! workspace (:artifact-map build-results))
-      (workspace/etags! workspace (:etags build-results)))
-    build-results))
-
-(defn- project-build! [project resource-node]
-  (g/with-auto-evaluation-context evaluation-context
-    (project-build-impl! project resource-node evaluation-context)))
 
 (defn- project-build-artifacts-impl! [project resource-node evaluation-context]
   (let [build-results (project-build-impl! project resource-node evaluation-context)
@@ -457,15 +453,20 @@
     (with-loaded-project project-path
       (let [path "/game.project"
             resource-node (test-util/resource-node project path)
-            evaluation-context (g/make-evaluation-context)
-            first-time (measure (project-build-artifacts-impl! project resource-node evaluation-context))
-            _ (g/update-system-from-evaluation-context! evaluation-context)
-            evaluation-context (g/make-evaluation-context)
-            second-time (measure (project-build-artifacts-impl! project resource-node evaluation-context))]
+
+            first-time
+            (g/with-auto-evaluation-context evaluation-context
+              (measure (project-build-artifacts-impl! project resource-node evaluation-context)))
+
+            second-time
+            (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+              (measure (project-build-artifacts-impl! project resource-node evaluation-context)))]
         (is (< (* 20 second-time) first-time))
         (let [atlas (test-util/resource-node project "/background/background.atlas")]
           (g/transact (g/set-property atlas :margin 10))
-          (let [third-time (measure (project-build-artifacts-impl! project resource-node (g/make-evaluation-context)))]
+          (let [third-time
+                (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+                  (measure (project-build-artifacts-impl! project resource-node evaluation-context)))]
             (is (< (* 2 second-time) third-time))))))))
 
 (defn- build-path [workspace proj-path]

@@ -123,10 +123,10 @@
                                            helpers/ConnectionSourceNode source-node-id {:property :overridden})))]
             (is (coll/any? #(= (g/endpoint target-override-node-id :regular-output) %) (:outputs-modified tx-result)))
             (g/update-system-from-evaluation-context! old-evaluation-context)
-            (is (= :overridden
-                   (g/node-value target-override-node-id :regular-output)
-                   (g/node-value target-override-node-id :regular-output
-                                 (in/custom-evaluation-context {:basis (g/now)}))))))))))
+            (g/with-evaluation-context [uncached-evaluation-context (in/custom-evaluation-context {:basis (g/now)})]
+              (is (= :overridden
+                     (g/node-value target-override-node-id :regular-output)
+                     (g/node-value target-override-node-id :regular-output uncached-evaluation-context))))))))))
 
 ;; Even a new override tree can restore a dormant explicit connection to an
 ;; existing consumer. Skipping inherited arcs must still invalidate that input.
@@ -189,10 +189,10 @@
         (is (= :original (g/node-value target-override-node-id :regular-output)))
         (g/redo! ::add-source-override)
         (g/update-system-from-evaluation-context! old-evaluation-context)
-        (is (= :overridden
-               (g/node-value target-override-node-id :regular-output)
-               (g/node-value target-override-node-id :regular-output
-                             (in/custom-evaluation-context {:basis (g/now)}))))))))
+        (g/with-evaluation-context [uncached-evaluation-context (in/custom-evaluation-context {:basis (g/now)})]
+          (is (= :overridden
+                 (g/node-value target-override-node-id :regular-output)
+                 (g/node-value target-override-node-id :regular-output uncached-evaluation-context))))))))
 
 ;; An override can outlive its original when creation is undone separately.
 ;; Undo and redo invalidate cached inherited inputs and reject older

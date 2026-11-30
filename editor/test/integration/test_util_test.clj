@@ -16,6 +16,7 @@
   (:require [clojure.java.io :as io]
             [clojure.test :refer :all]
             [dynamo.graph :as g]
+            [editor.async :as ea]
             [editor.collection :as collection]
             [editor.defold-project :as project]
             [editor.game-object :as game-object]
@@ -29,6 +30,22 @@
             [integration.test-util :as test-util]
             [support.test-support :as test-support])
   (:import [java.nio.file Files]))
+
+;; A fixture running on the FX thread must publish a worker's queued commit
+;; before it checks for leaked evaluation contexts and returns to its caller.
+(deftest with-loaded-project-waits-for-queued-commit-test
+  (ui/run-now
+    (let [system
+          (test-util/with-loaded-project "test/resources/empty_project"
+            (let [worker
+                  (future
+                    (ea/with-auto-evaluation-context evaluation-context
+                      (g/node-value project :_node-id evaluation-context)))]
+              (is (= project (deref worker 10000 ::timed-out)))
+              (is (= 1 (g/evaluation-context-count)))
+              g/*the-system*))]
+      (binding [g/*the-system* system]
+        (is (zero? (g/evaluation-context-count)))))))
 
 ;; Preserves raw text and binary bytes, including empty files, while continuing
 ;; to serialize resource maps and script line vectors.

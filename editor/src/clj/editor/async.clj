@@ -15,9 +15,42 @@
 (ns editor.async
   (:require [cljfx.api :as fx]
             [dynamo.graph :as g]
+            [editor.future :as future]
             [util.coll :as coll]))
 
 (set! *warn-on-reflection* true)
+
+(defmacro future-on-fx-thread
+  "Evaluates body on the UI thread and returns a CompletableFuture.
+
+  Runs immediately when called on the UI thread. Exceptions complete the
+  returned future exceptionally."
+  [& body]
+  `(let [completion# (future/make)]
+     (fx/on-fx-thread
+       (try
+         (future/complete! completion# (do ~@body))
+         (catch Throwable error#
+           (future/fail! completion# error#))))
+     completion#))
+
+(defn call-with-auto-evaluation-context [await-commit result-fn]
+  (let [evaluation-context (g/make-evaluation-context)
+
+        result
+        (try
+          (result-fn evaluation-context)
+          (catch Throwable error
+            (g/close-evaluation-context! evaluation-context)
+            (throw error)))
+
+        commit
+        (fx/on-fx-thread
+          (g/update-system-from-evaluation-context! evaluation-context))]
+    ;; The wait is outside the try block. If it is interrupted, the queued UI
+    ;; commit still runs eventually and will close the evaluation-context.
+    (when await-commit @commit)
+    result))
 
 (defmacro with-auto-evaluation-context
   "Evaluates on the calling thread and queues a UI-thread commit.
@@ -29,14 +62,10 @@
   evaluation-context create their own evaluation-context and commit on the
   calling thread."
   [evaluation-context & body]
-  `(let [~evaluation-context (g/make-evaluation-context)]
-     (try
-       (let [result# (g/do-strict-evaluation-context-scope-body ~@body)]
-         (fx/on-fx-thread (g/update-system-from-evaluation-context! ~evaluation-context))
-         result#)
-       (catch Throwable error#
-         (g/close-evaluation-context! ~evaluation-context)
-         (throw error#)))))
+  `(call-with-auto-evaluation-context
+     false
+     (fn [~evaluation-context]
+       (g/do-strict-evaluation-context-scope-body ~@body))))
 
 (defmacro with-auto-evaluation-context!
   "Evaluates on the calling thread and waits for a UI-thread commit.
@@ -47,10 +76,10 @@
   evaluation-context create their own evaluation-context and commit on the
   calling thread."
   [evaluation-context & body]
-  `(g/with-evaluation-context [~evaluation-context (g/make-evaluation-context)]
-     (let [result# (g/do-strict-evaluation-context-scope-body ~@body)]
-       @(fx/on-fx-thread (g/update-system-from-evaluation-context! ~evaluation-context))
-       result#)))
+  `(call-with-auto-evaluation-context
+     true
+     (fn [~evaluation-context]
+       (g/do-strict-evaluation-context-scope-body ~@body))))
 
 (defn- let-ec-form
   [with-auto-evaluation-context-symbol bindings body]

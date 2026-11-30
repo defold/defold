@@ -52,10 +52,8 @@
         (is (= {} (:materialization-results @g/*the-system*)))
         (is (= {} @(:shared-materialization-registry-atom @g/*the-system*)))))))
 
-;; Background materializations must only be committed on the system thread,
-;; both when reusing the evaluated basis and when replaying over a newer basis.
-;; Rejection must preserve the context for handoff, then release it after
-;; commit.
+;; Rejecting a background commit closes the evaluation-context and discards its
+;; materializations, whether or not the system basis changed during evaluation.
 (deftest background-commit-rejected-test
   (doseq [replay [false true]]
     (testing (str "replay: " replay)
@@ -70,35 +68,21 @@
                           {:tx-data (g/set-property self :value 7)}))))
                   [shell (g/make-node! AsyncTestNode)]))
 
-              evaluation-context
-              @(future
-                 (let [evaluation-context (g/make-evaluation-context)]
-                   (g/node-value shell :value evaluation-context)
-                   evaluation-context))]
+              evaluation-context (g/make-evaluation-context)]
+          (is (= 7 @(future (g/node-value shell :value evaluation-context))))
           (when replay
             (ui/run-now (g/set-property! other :value 9)))
-          (let [basis (g/now)
-                error @(future
-                         (try
-                           (g/update-system-from-evaluation-context! evaluation-context)
-                           (catch AssertionError error
-                             error)))]
-            (is (instance? AssertionError error))
-            (is (some->> error
-                         ex-message
-                         (re-find #"System updates must be committed on the system thread")))
+          (let [basis (g/now)]
+            @(future
+               (is (thrown-with-msg? AssertionError #"System updates must be committed on the system thread"
+                                     (g/update-system-from-evaluation-context! evaluation-context))))
             (is (identical? basis (g/now)))
-            (is (some? @(:basis-ref evaluation-context)))
-            (is (= 1 (g/evaluation-context-count)))
-            (is (contains? @(:shared-materialization-registry-atom @g/*the-system*) shell)))
-          (ui/run-now
-            (g/update-system-from-evaluation-context! evaluation-context)
-            (is (= 7 (g/node-value shell :value)))
-            (is (= (if replay 9 0) (g/node-value other :value)))
-            (is (nil? @(:basis-ref evaluation-context)))
-            (is (zero? (g/evaluation-context-count)))
-            (is (= {} (:materialization-results @g/*the-system*)))
-            (is (= {} @(:shared-materialization-registry-atom @g/*the-system*)))))))))
+            (is (g/shell-node? (g/node-by-id basis shell)))
+            (is (= (if replay 9 0) (g/raw-property-value basis other :value))))
+          (is (nil? @(:basis-ref evaluation-context)))
+          (is (zero? (g/evaluation-context-count)))
+          (is (= {} (:materialization-results @g/*the-system*)))
+          (is (= {} @(:shared-materialization-registry-atom @g/*the-system*))))))))
 
 ;; Implicit cache-only evaluations must reject background commits and release
 ;; their evaluation-context instead of bypassing system-thread ownership.
@@ -124,8 +108,8 @@
         (is (= ::missing (cache/lookup (g/cache) (g/endpoint node :cached-value) ::missing)))
         (is (zero? (g/evaluation-context-count)))))))
 
-;; Cache hits, cache misses and empty evaluations all require a system-thread
-;; commit. Rejection must preserve the evaluation-context for a valid handoff.
+;; Rejecting a cache-only or empty background commit closes the
+;; evaluation-context and preserves the published cache.
 (deftest background-cache-only-commit-rejected-test
   (doseq [evaluation [:cache-hit :cache-miss :empty]]
     (with-clean-system {:on-system-thread? ui/on-ui-thread?}
@@ -133,26 +117,20 @@
                    (let [node (g/make-node! AsyncTestNode)]
                      (when (= :cache-hit evaluation)
                        (g/node-value node :cached-value))
-                     node))]
-        (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
-          (when-not (= :empty evaluation)
-            (is (= 0 @(future (g/node-value node :cached-value evaluation-context)))))
-          (let [system @g/*the-system*
-                error @(future
-                         (try
-                           (g/update-system-from-evaluation-context! evaluation-context)
-                           (catch AssertionError error
-                             error)))]
-            (is (instance? AssertionError error))
-            (is (identical? system @g/*the-system*))
-            (is (some? @(:basis-ref evaluation-context)))
-            (is (= 1 (g/evaluation-context-count))))
-          (ui/run-now
-            (g/update-system-from-evaluation-context! evaluation-context))
-          (is (= (if (= :empty evaluation) ::missing 0)
-                 (cache/lookup (g/cache) (g/endpoint node :cached-value) ::missing)))
-          (is (nil? @(:basis-ref evaluation-context)))
-          (is (zero? (g/evaluation-context-count))))))))
+                     node))
+
+            basis (g/now)
+            evaluation-context (g/make-evaluation-context)]
+        (when-not (= :empty evaluation)
+          (is (= 0 @(future (g/node-value node :cached-value evaluation-context)))))
+        @(future
+           (is (thrown-with-msg? AssertionError #"System updates must be committed on the system thread"
+                                 (g/update-system-from-evaluation-context! evaluation-context))))
+        (is (identical? basis (g/now)))
+        (is (= (if (= :cache-hit evaluation) 0 ::missing)
+               (cache/lookup (g/cache) (g/endpoint node :cached-value) ::missing)))
+        (is (nil? @(:basis-ref evaluation-context)))
+        (is (zero? (g/evaluation-context-count)))))))
 
 ;; Async scopes hand off cache-only and materializing evaluations to the UI
 ;; thread without blocking on its queue or losing edits after their snapshot.
@@ -252,7 +230,7 @@
 
 ;; Failed blocking evaluations must propagate the original error and discard
 ;; their uncommitted materializations without leaking an evaluation-context.
-(deftest failed-blocking-evaluation-closes-context-test
+(deftest failed-blocking-evaluation-closes-evaluation-context-test
   (doseq [scope [:with-auto-evaluation-context! :let-ec!]
           on-ui-thread [false true]]
     (testing (str scope ", on UI thread: " on-ui-thread)
@@ -299,7 +277,7 @@
 
 ;; A failed UI-thread commit must reach the blocking caller and close its
 ;; evaluation-context, rather than returning a successful result or hanging.
-(deftest failed-blocking-commit-closes-context-test
+(deftest failed-blocking-commit-closes-evaluation-context-test
   (doseq [scope [:with-auto-evaluation-context! :let-ec!]
           on-ui-thread [false true]]
     (testing (str scope ", on UI thread: " on-ui-thread)

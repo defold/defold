@@ -208,7 +208,10 @@
                            (coll/into-> (table-rows table) #{} (map :path))))))
         (f view)
         (finally
-          (close-manifest-view! view))))))
+          (close-manifest-view! view)
+          ;; A cancelled future can report done while its worker is unwinding.
+          (when (pos? (g/evaluation-context-count))
+            (await-ui! #(zero? (g/evaluation-context-count)))))))))
 
 (defn- build-bob-plan!
   ^PackageResolver$Plan [project contents manifest-path]
@@ -1980,15 +1983,10 @@
                                                     project app-view "/packages.archivemanifest" (test-util/make-test-prefs))
             generated (io/file (workspace/project-directory workspace) "build/tr")]
         (letfn [(build! []
-                  (let [evaluation-context (g/make-evaluation-context)
-                        game-project (test-util/resource-node project "/game.project")
-                        building (future (build/build-project! project game-project {} {} evaluation-context))]
-                    (try
-                      (await-ui! #(future-done? building))
-                      (is (nil? (:error @building)))
-                      (project/update-system-cache-build-targets! evaluation-context)
-                      (finally
-                        (future-cancel building)))))]
+                  (let [building
+                        (app-view/async-build! project :build-engine false :run-build-hooks false :lint false)]
+                    (await-ui! #(future-done? building))
+                    (is (nil? (:error @building)))))]
           (try
             (await-ui! #(some? (:error @state)))
             (is (string/includes? (ex-message (:error @state)) "Build the project to preview"))

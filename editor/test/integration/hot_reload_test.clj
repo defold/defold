@@ -43,7 +43,7 @@
   (format "%s%s" hot-reload/url-prefix file))
 
 (defn- project-build [project resource-node evaluation-context]
-  (let [workspace (project/workspace project)
+  (let [workspace (project/workspace project evaluation-context)
         old-artifact-map (workspace/artifact-map workspace)
         build-results (build/build-project! project resource-node old-artifact-map nil evaluation-context)]
     (when-not (contains? build-results :error)
@@ -58,12 +58,17 @@
     (let [game-project (test-util/resource-node project "/game.project")
           reload-message (promise)]
       (game-project/set-setting! game-project ["project" "custom_resources"] "root.stuff")
-      (let [old-build (project-build project game-project (g/make-evaluation-context))
+      (let [old-build
+            (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+              (project-build project game-project evaluation-context))
+
             deleted-file (workspace/build-path workspace "/root.stuff")]
         (is (nil? (:error old-build)))
         (is (.isFile deleted-file))
         (game-project/set-setting! game-project ["project" "custom_resources"] "")
-        (let [new-build (project-build project game-project (g/make-evaluation-context))
+        (let [new-build
+              (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+                (project-build project game-project evaluation-context))
 
               ordered-proj-paths
               (g/with-auto-evaluation-context evaluation-context

@@ -30,8 +30,12 @@
     (app-view/select! app-view (mapv first selection) opseq)
     (app-view/sub-select! app-view selection opseq)))
 
-(defn- selection [app-view]
-  (g/node-value app-view :sub-selection))
+(defn- selection
+  ([app-view]
+   (g/with-auto-evaluation-context evaluation-context
+     (selection app-view evaluation-context)))
+  ([app-view evaluation-context]
+   (g/node-value app-view :sub-selection evaluation-context)))
 
 (defrecord View [fb select-fn])
 
@@ -101,8 +105,11 @@
   (assoc view :fb {}))
 
 (defn- render-all [view renderables]
-  (reduce (fn [view r] (render (g/make-evaluation-context) r view))
-          view renderables))
+  (g/with-auto-evaluation-context evaluation-context
+    (reduce (fn [view renderable]
+              (render evaluation-context renderable view))
+            view
+            renderables)))
 
 (defn- box-select! [view box]
   (let [[minp maxp] box
@@ -144,17 +151,10 @@
                                            (repeat (double (count positions))))]
                              avg))))
 
-(defn- start-move [selection p]
-  {:selection selection
-   :origin p
-   :evaluation-context (g/make-evaluation-context)})
-
-(defn- move! [ctx p]
-  (let [origin (->p3 (:origin ctx))
+(defn- move! [selection origin p evaluation-context]
+  (let [origin (->p3 origin)
         delta (doto (->p3 p)
                 (.sub origin))
-        evaluation-context (:evaluation-context ctx)
-        selection (:selection ctx)
         transform (doto (Matrix4d.)
                     (.set (Vector3d. delta)))]
     (g/transact
@@ -205,8 +205,11 @@
       (box-select! view box)
       (is (not (empty? (selection app-view))))
       (is (= [(/ 2.0 3.0) (/ 2.0 3.0) 0.0] (g/node-value manip :position)))
-      (-> (start-move (selection app-view) (g/node-value manip :position))
-          (move! [2.0 2.0 0.0]))
+      (g/with-auto-evaluation-context evaluation-context
+        (move! (selection app-view evaluation-context)
+               (g/node-value manip :position evaluation-context)
+               [2.0 2.0 0.0]
+               evaluation-context))
       (let [view (-> view
                      render-clear
                      (render-all [model emitter]))]

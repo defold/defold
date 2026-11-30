@@ -1177,7 +1177,7 @@
     (try
       (ui/with-progress [_ render-progress!]
         (build/load-build-resources! project root-proj-paths render-load-progress! task-cancelled?)
-        (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+        (let [evaluation-context (g/make-evaluation-context)]
           (try
             (let [game-project (project/get-resource-node project game-project-proj-path evaluation-context)
                   opts (cond-> opts

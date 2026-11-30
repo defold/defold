@@ -13,7 +13,8 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns integration.test-util
-  (:require [clojure.java.io :as io]
+  (:require [cljfx.api :as fx]
+            [clojure.java.io :as io]
             [clojure.spec.alpha :as s]
             [clojure.string :as string]
             [clojure.test :as test :refer [is testing]]
@@ -85,6 +86,7 @@
            [java.util UUID]
            [java.util.concurrent LinkedBlockingQueue]
            [java.util.zip ZipEntry ZipOutputStream]
+           [javafx.application Platform]
            [javafx.event ActionEvent]
            [javafx.scene Parent Scene]
            [javafx.scene.control Button Cell ColorPicker Control Label ScrollBar Slider TextField ToggleButton]
@@ -694,6 +696,15 @@
                     forms)]
     [keyword-options forms]))
 
+(defn await-queued-ui-actions! []
+  (if-not (Platform/isFxApplicationThread)
+    @(fx/run-later nil)
+    (let [event-loop-key (Object.)]
+      ;; Process callbacks queued before the marker, including when the
+      ;; fixture itself is running on the FX thread.
+      (fx/run-later (Platform/exitNestedEventLoop event-loop-key nil))
+      (Platform/enterNestedEventLoop event-loop-key))))
+
 (defmacro with-loaded-project
   [& forms]
   (let [first-form (first forms)
@@ -708,8 +719,14 @@
                system-clone# (is/clone-system system#)
                ~'cache (:cache system-clone#)]
            (binding [g/*the-system* (atom system-clone#)]
-             (let [~'app-view (setup-app-view! ~'project)]
-               ~@forms)))))))
+             (try
+               (let [~'app-view (setup-app-view! ~'project)]
+                 ~@forms)
+               (finally
+                 (when (pos? (g/evaluation-context-count))
+                   (await-queued-ui-actions!))
+                 (is (zero? (g/evaluation-context-count))
+                     "Evaluation contexts must be closed before leaving with-loaded-project.")))))))))
 
 (defmacro with-scratch-project
   [project-path & forms]

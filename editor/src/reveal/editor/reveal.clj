@@ -19,6 +19,7 @@
             [cljfx.fx.v-box :as fx.v-box]
             [clojure.core.async :as a]
             [clojure.core.async.impl.channels]
+            [clojure.core.cache :as cache]
             [clojure.main :as m]
             [clojure.string :as str]
             [dynamo.graph :as g]
@@ -29,6 +30,7 @@
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
             [editor.workspace :as workspace]
+            [internal.cache]
             [internal.graph :as ig]
             [internal.graph.types :as gt]
             [internal.system :as is]
@@ -37,13 +39,16 @@
             [util.fn :as fn]
             [vlaaad.reveal :as r])
   (:import [clojure.core.async.impl.channels ManyToManyChannel]
+           [clojure.core.cache BasicCache]
            [clojure.lang IRef]
            [com.defold.util Endpoint]
            [editor.code.data Cursor CursorRange]
            [editor.gl.vertex2 VertexBuffer]
            [editor.resource FileResource ZipResource]
            [editor.workspace BuildResource]
+           [internal.cache RetainingLRUCache]
            [internal.graph.types Arc Graph]
+           [java.util.concurrent.atomic AtomicLong]
            [javafx.beans.value ChangeListener ObservableValue]
            [javafx.scene Parent]
            [javax.vecmath Color3f Color4f Matrix3d Matrix3f Matrix4d Matrix4f Point2d Point2f Point3d Point3f Point4d Point4f Quat4d Quat4f Tuple2d Tuple2f Tuple3d Tuple3f Tuple4d Tuple4f Vector2d Vector2f Vector3d Vector3f Vector4d Vector4f]))
@@ -84,13 +89,46 @@
                  (keyword? label))
         node-id+label))))
 
-(defn- make-evaluation-context
-  ([] (is/default-evaluation-context (or @g/*the-system* g/fake-system)))
-  ([options] (is/custom-evaluation-context (or @g/*the-system* g/fake-system) options)))
+(defn- inspection-cache [{:keys [cache-atom local-atom]}]
+  ;; Reuse the persistent entry map to avoid copying the entire system cache.
+  (let [cache (some-> cache-atom deref)
 
-(defn- node-value-or-err [evaluation-context node-id label]
+        entries
+        (condp instance? cache
+          RetainingLRUCache (.cache ^RetainingLRUCache cache)
+          BasicCache (.cache ^BasicCache cache)
+          (into {} cache))]
+    (cache/basic-cache-factory (into entries @local-atom))))
+
+(defn- make-inspection-system [evaluation-context]
+  ;; A tree can outlive its evaluation-context. Its own system keeps
+  ;; materialized children available for later expansions.
+  (let [source-system (or @g/*the-system* g/fake-system)
+        cloned-system (g/clone-system source-system)
+
+        system
+        (assoc cloned-system
+          :on-system-thread? fn/constantly-true
+          ::source-node-id-generator (is/node-id-generator source-system)
+          ::first-private-node-id (.get ^AtomicLong (is/node-id-generator cloned-system)))]
+    (atom
+      (if-not evaluation-context
+        system
+        (let [{:keys [basis-ref] :as evaluation-context}
+              (g/live-run-evaluation-context evaluation-context)]
+          (assoc system
+            :graph @basis-ref
+            :cache (inspection-cache evaluation-context)))))))
+
+(defn- inspection-system [annotation]
+  (or (::inspection-system annotation)
+      (make-inspection-system (::evaluation-context annotation))))
+
+(defn- node-value-or-err [system node-id label]
   (try
-    [(g/node-value node-id label evaluation-context) nil]
+    (locking system
+      (binding [g/*the-system* system]
+        [(g/node-value node-id label) nil]))
     (catch Exception e
       [nil e])))
 
@@ -100,12 +138,12 @@
       (r/as e (r/raw-string (or cause class) {:fill :error})))
     (r/stream v)))
 
-(defn- node-id-sf [{:keys [basis-ref] :as evaluation-context} node-id]
-  (let [type-sym (symbol (:k (g/node-type* @basis-ref node-id)))]
+(defn- node-id-sf [basis node-id]
+  (let [type-sym (symbol (:k (g/node-type* basis node-id)))]
     (r/horizontal
       (r/raw-string
-        (if (g/node-instance? @basis-ref resource-node/ResourceNode node-id)
-          (or (resource/proj-path (g/node-value node-id :resource evaluation-context))
+        (if (g/node-instance? basis resource-node/ResourceNode node-id)
+          (or (resource/proj-path (resource-node/resource basis node-id))
               "[in-memory]")
           "")
         {:fill :string})
@@ -114,45 +152,51 @@
 
 (declare label-tree-node)
 
-(defn- node-children-fn [evaluation-context node-id]
+(defn- node-children-fn [system node-id]
   (fn []
-    (let [{:keys [basis-ref]} evaluation-context
-          node-type-def @(g/node-type* @basis-ref node-id)
-          override-original (g/override-original @basis-ref node-id)
+    (let [basis (is/basis @system)
+          node-type-def @(g/node-type* basis node-id)
+          override-original (g/override-original basis node-id)
           children (->> [:input :property :output]
                         (mapcat (fn [k] (keys (get node-type-def k))))
                         distinct
                         sort
                         (map
                           (fn [label]
-                            (label-tree-node evaluation-context node-id label))))]
+                            (label-tree-node system node-id label))))]
       (cond->> children
         override-original
         (cons {:value override-original
+               :annotation {::inspection-system system}
                :render (r/horizontal
                          (r/raw-string "override-original" {:fill :symbol})
                          r/separator
-                         (node-id-sf evaluation-context override-original))
-               :children (node-children-fn evaluation-context override-original)})))))
+                         (node-id-sf basis override-original))
+               :children (node-children-fn system override-original)})))))
 
-(defn- label-tree-node [{:keys [basis-ref] :as evaluation-context} node-id label]
-  (let [[v e :as v-or-e] (node-value-or-err evaluation-context node-id label)
-        inputs (g/inputs @basis-ref node-id label)
-        outputs (g/outputs @basis-ref node-id label)
+(defn- label-tree-node [system node-id label]
+  (let [[v e :as v-or-e] (node-value-or-err system node-id label)
+        basis (is/basis @system)
+        inputs (g/inputs basis node-id label)
+        outputs (g/outputs basis node-id label)
         related-node (fn [relation rel-node-id related-label]
-                       (let [[v e :as v-or-e] (node-value-or-err evaluation-context rel-node-id related-label)]
+                       (let [[v e :as v-or-e]
+                             (node-value-or-err system rel-node-id related-label)]
                          {:value (or e v)
+                          :annotation {::inspection-system system
+                                       ::node-id+label [rel-node-id related-label]}
                           :render (r/horizontal
                                     (r/raw-string relation {:fill :util})
                                     (r/stream related-label)
                                     (r/raw-string " of " {:fill :util})
-                                    (node-id-sf evaluation-context rel-node-id)
+                                    (node-id-sf (is/basis @system) rel-node-id)
                                     (r/raw-string ": " {:fill :util})
                                     (node-value-or-err->sf v-or-e))
-                          :children (node-children-fn evaluation-context rel-node-id)}))]
+                          :children (node-children-fn system rel-node-id)}))]
     (cond->
       {:value (or e v)
-       :annotation {::node-id+label [node-id label]}
+       :annotation {::inspection-system system
+                    ::node-id+label [node-id label]}
        :render (r/horizontal
                  (r/stream label)
                  r/separator
@@ -166,15 +210,20 @@
                                  (related-node "-> " (gt/target-id arc) (gt/target-label arc)))
                                outputs))))))
 
-(defn root-tree-node [evaluation-context node-id]
+(defn- node-tree [system node-id]
   {:value node-id
-   :render (node-id-sf evaluation-context node-id)
-   :children (node-children-fn evaluation-context node-id)})
+   :annotation {::inspection-system system}
+   :render (node-id-sf (is/basis @system) node-id)
+   :children (node-children-fn system node-id)})
+
+(defn root-tree-node [evaluation-context node-id]
+  (let [inspection-system (make-inspection-system evaluation-context)]
+    (node-tree inspection-system node-id)))
 
 (r/defaction ::defold:node-tree [x ann]
   (when-some [node-id (as-node-id x ann)]
-    (let [{:keys [basis-ref] :as evaluation-context} (or (::evaluation-context ann) (make-evaluation-context))]
-      (when (g/node-by-id @basis-ref node-id)
+    (let [system (inspection-system ann)]
+      (when (g/node-by-id (is/basis @system) node-id)
         (fn []
           {:fx/type r/tree-view
            :branch? :children
@@ -182,36 +231,38 @@
            :valuate :value
            :annotate :annotation
            :children #((:children %))
-           :root (root-tree-node evaluation-context node-id)})))))
+           :root (node-tree system node-id)})))))
 
-(defn- render-endpoint [{:keys [basis-ref] :as evaluation-context} root-endpoint endpoint]
+(defn- render-endpoint [basis root-endpoint endpoint]
   (let [node-id (g/endpoint-node-id endpoint)
         label (g/endpoint-label endpoint)
-        cached (contains? (g/cached-outputs (g/node-type* @basis-ref node-id)) label)]
+        cached (contains? (g/cached-outputs (g/node-type* basis node-id)) label)]
     (r/horizontal
       (r/raw-string (str label) {:fill (if cached :object :keyword)})
       (r/raw-string " of " {:fill :util})
       (if (and (not= endpoint root-endpoint)
                (= node-id (g/endpoint-node-id root-endpoint)))
         (r/raw-string "self" {:fill :string})
-        (node-id-sf evaluation-context node-id)))))
+        (node-id-sf basis node-id)))))
 
 (r/defaction ::defold:predecessors [x ann]
   (when-let [root-endpoint (as-endpoint x ann)]
-    (let [{:keys [basis-ref] :as evaluation-context} (make-evaluation-context)
+    (let [system (inspection-system ann)
+          basis (is/basis @system)
 
           endpoint-predecessors
           (fn/memoize
             (fn endpoint-predecessors [endpoint]
               (coll/not-empty
                 (g/immediate-predecessor-endpoints
-                  @basis-ref
+                  basis
                   (g/endpoint-node-id endpoint)
                   (g/endpoint-label endpoint)))))]
       (when (endpoint-predecessors root-endpoint)
         (fn []
           {:fx/type r/tree-view
-           :render #(render-endpoint evaluation-context root-endpoint %)
+           :render #(render-endpoint basis root-endpoint %)
+           :annotate (constantly {::inspection-system system})
            :branch? endpoint-predecessors
            :children (comp sort endpoint-predecessors)
            :root root-endpoint})))))
@@ -221,20 +272,23 @@
 
 (r/defaction ::defold:successors [x ann]
   (when-some [endpoint (as-endpoint x ann)]
-    (let [{:keys [basis-ref] :as evaluation-context} (make-evaluation-context)]
-      (when (endpoint-successors @basis-ref endpoint)
+    (let [system (inspection-system ann)
+          basis (is/basis @system)]
+      (when (endpoint-successors basis endpoint)
         (fn []
           {:fx/type r/tree-view
-           :render #(render-endpoint evaluation-context endpoint %)
-           :branch? (comp seq #(endpoint-successors @basis-ref %))
-           :children (comp sort #(endpoint-successors @basis-ref %))
+           :render #(render-endpoint basis endpoint %)
+           :annotate (constantly {::inspection-system system})
+           :branch? (comp seq #(endpoint-successors basis %))
+           :children (comp sort #(endpoint-successors basis %))
            :root endpoint})))))
 
 (defn node-id-in-context
   ([node-id]
-   (node-id-in-context node-id (make-evaluation-context)))
+   (node-id-in-context node-id nil))
   ([node-id evaluation-context]
-   (r/stream node-id {::evaluation-context evaluation-context})))
+   (let [inspection-system (make-inspection-system evaluation-context)]
+     (r/stream node-id {::inspection-system inspection-system}))))
 
 (defn- de-duplicating-observable [ref f]
   (reify IRef
@@ -253,12 +307,21 @@
    :ref (de-duplicating-observable
           g/*the-system*
           (fn [sys]
-            (g/node-value node-id label (is/default-evaluation-context sys))))})
+            (binding [g/*the-system* (atom (g/clone-system sys))]
+              (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+                (g/node-value node-id label evaluation-context)))))})
 
 (r/defaction ::defold:watch [x ann]
-  (when-some [node-id+label (as-node-id+label x ann)]
-    (when @g/*the-system*
-      #(apply watch-all node-id+label))))
+  (when-let [[node-id label] (as-node-id+label x ann)]
+    (when-let [live-system @g/*the-system*]
+      (let [{::keys [source-node-id-generator first-private-node-id]}
+            (some-> ann ::inspection-system deref)]
+        ;; The live graph can assign a private id to an unrelated node.
+        (when (or (nil? source-node-id-generator)
+                  (and (identical? source-node-id-generator (is/node-id-generator live-system))
+                       (< (long node-id) (long first-private-node-id))
+                       (g/node-by-id (is/basis live-system) node-id)))
+          #(watch-all node-id label))))))
 
 (defn- stream-arc-contents [arc]
   (apply

@@ -173,10 +173,8 @@
           game-project (test-util/resource-node project "/game.project")
           main-dir (workspace/find-resource workspace "/main")]
       (is main-dir)
-      (let [evaluation-context (g/make-evaluation-context)
-            old-artifact-map (workspace/artifact-map workspace)
-            build-results (build/build-project! project game-project old-artifact-map nil evaluation-context)]
-        (g/update-system-from-evaluation-context! evaluation-context)
+      (g/let-ec [old-artifact-map (workspace/artifact-map workspace)
+                 build-results (build/build-project! project game-project old-artifact-map nil evaluation-context)]
         (is (seq (:artifacts build-results)))
         (is (not (g/error? (:error build-results))))
         (workspace/artifact-map! workspace (:artifact-map build-results)))

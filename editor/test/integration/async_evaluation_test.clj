@@ -37,7 +37,8 @@
             [integration.test-util :as test-util]
             [internal.node :as in]
             [support.test-support :refer [with-clean-system]])
-  (:import [java.nio.file Path]))
+  (:import [java.nio.file Path]
+           [java.util.concurrent CompletableFuture]))
 
 (set! *warn-on-reflection* true)
 
@@ -50,9 +51,9 @@
   (property trivial-gui-scene-info g/Any (default {:current-layout "Landscape"}))
   (property layout->prop->override g/Any (default {})))
 
-;; A background exception must release its context even though no successful
-;; result reaches the UI thread to commit it.
-(deftest failed-async-evaluation-closes-context-test
+;; A background exception closes the evaluation-context before a commit reaches
+;; the UI thread.
+(deftest failed-async-evaluation-closes-evaluation-context-test
   (let [result @(future
                   (try
                     (ea/with-auto-evaluation-context evaluation-context
@@ -63,9 +64,61 @@
     (is (= "Expected evaluation failure" result))
     (is (zero? (g/evaluation-context-count)))))
 
-;; Lua failures must release owned contexts, including the fresh context
-;; created when a coroutine resumes after suspension.
-(deftest failed-lua-evaluation-closes-context-test
+;; Interrupting a worker waiting for a queued commit must leave the
+;; evaluation-context open for the UI thread to publish the evaluated value.
+(deftest interrupted-commit-wait-test
+  (let [node-id
+        (ui/run-now
+          (let [[node-id] (g/take-node-ids 1)]
+            (g/transact
+              (g/add-node
+                (g/construct-shell LayoutTestNode {:_node-id node-id}
+                  (fn materialize-layout [_self _evaluation-context]
+                    {:tx-data []}))))
+            node-id))
+
+        evaluated (promise)
+        stopped (promise)]
+    (ui/run-now
+      (let [worker
+            (future
+              (try
+                (ea/with-auto-evaluation-context! evaluation-context
+                  (g/node-value node-id :layout->prop->override evaluation-context)
+                  (deliver evaluated evaluation-context))
+                (finally
+                  (deliver stopped true))))
+
+            evaluation-context (deref evaluated 10000 nil)]
+        (future-cancel worker)
+        (is (true? (deref stopped 10000 false)))
+        (is (some? (some-> evaluation-context :basis-ref deref)))
+        (is (= 1 (g/evaluation-context-count)))))
+    (ui/run-now
+      (is (zero? (g/evaluation-context-count)))
+      (is (not (in/shell-node? (g/node-by-id node-id)))))))
+
+;; A cancelled Lua continuation never acquires a new evaluation-context.
+;; The UI thread still commits and closes the previous evaluation-context.
+(deftest cancelled-lua-continuation-test
+  (let [resumed (promise)
+
+        runtime
+        (rt/make :env {"suspend" (rt/suspendable-lua-fn [_] (deliver resumed true) nil)})
+
+        script (rt/bind runtime (rt/read "suspend()"))]
+    (ui/run-now
+      (let [^CompletableFuture invocation
+            @(future (rt/invoke-suspending runtime script))]
+        (is (.cancel invocation false))
+        (is (= 1 (g/evaluation-context-count)))))
+    (ui/run-now
+      (is (zero? (g/evaluation-context-count)))
+      (is (not (realized? resumed))))))
+
+;; Lua failures must release owned evaluation-contexts, including the one
+;; acquired when a coroutine resumes after suspension.
+(deftest failed-lua-evaluation-closes-evaluation-context-test
   (let [runtime (rt/make :env {"suspend" (rt/suspendable-lua-fn [_] nil)})
         failing-script (rt/bind runtime (rt/read "error('Expected Lua failure')"))
         failing-coroutine (ui/run-now
@@ -84,8 +137,8 @@
 
 ;; Closing a scene or curve view during a drag must release the controller's
 ;; snapshot even though no mouse-release event reaches it.
-(deftest disposing-view-closes-drag-context-test
-  (doseq [[view-type controller-type property wrap-context]
+(deftest disposing-view-closes-drag-evaluation-context-test
+  (doseq [[view-type controller-type property wrap-evaluation-context]
           [[scene/SceneView scene-tools/ToolController :drag-start-state
             (fn drag-state [evaluation-context] {:initial-evaluation-context evaluation-context})]
            [curve-view/CurveView curve-view/CurveController :initial-evaluation-context atom]]]
@@ -94,7 +147,7 @@
             controller (g/make-node! controller-type)
             evaluation-context (g/make-evaluation-context)]
         (g/transact {:undoable false}
-          [(g/set-property controller property (wrap-context evaluation-context))
+          [(g/set-property controller property (wrap-evaluation-context evaluation-context))
            (g/connect controller :evaluation-context view :disposed-evaluation-contexts)])
         (is (= 1 (g/evaluation-context-count)))
         (scene/dispose-scene-view! view)

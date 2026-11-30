@@ -87,7 +87,7 @@
     strict-evaluation-context-scopes-setting))
 
 (defn- make-evaluation-context-impl [options]
-  ;; Register the snapshot atomically with respect to last-context cleanup.
+  ;; Register atomically with cleanup of the last open evaluation-context.
   ;; Construct it first so invalid options cannot leave a registration behind.
   (loop []
     (let [system @*the-system*
@@ -139,9 +139,10 @@
   update-system-from-evaluation-context! resets the reference to nil and closes
   the evaluation-context. Discard the evaluation-context after committing it.
   Use close-evaluation-context! to discard an evaluation without committing it.
-  Every context must be committed or closed, including after an exception.
-  Shared materializations are retained while evaluations remain open. A later
-  context created from an older basis can materialize its shells again.
+  Every evaluation-context must be committed or closed, including after an
+  exception. Shared materializations are retained while evaluations remain open.
+  A later evaluation-context created from an older basis can materialize its
+  shells again.
   Use dry-run-evaluation-context to enable dependency tracing."
   ([] (make-evaluation-context-impl nil))
   ([options] (make-evaluation-context-impl options)))
@@ -158,7 +159,8 @@
 
 (defmacro with-evaluation-context
   "Evaluates body with the supplied evaluation-context and closes it on exit.
-  Does not commit it; the body may explicitly commit or discard its work."
+
+  The body may explicitly commit or discard the evaluation-context."
   [[evaluation-context init-expr] & body]
   `(let [~evaluation-context ~init-expr]
      (try
@@ -167,17 +169,19 @@
          (close-evaluation-context! ~evaluation-context)))))
 
 (defn dry-run-evaluation-context
-  "Returns a dependency-tracing context with isolated graph caches and
-  transaction data. Existing values remain available, but tracing placeholders
-  and direct transaction-data mutations cannot pollute the real context.
-  The optional tracer replaces any existing tracer; omitting it or passing nil
-  selects no tracer. Converting an already isolated tracing context reuses its
-  state and only updates the tracer.
+  "Returns an evaluation-context for dependency tracing.
+
+  Isolates graph caches and transaction data. Existing values remain available
+  while tracing placeholders and transaction-data writes stay isolated from the
+  live evaluation-context.
+  The optional tracer replaces any existing tracer. Omitting it or passing nil
+  selects no tracer. Converting an already isolated tracing evaluation-context
+  reuses its state and only updates the tracer.
 
   Use this before entering tracing code, including helpers that surround
   node-value calls, instead of associating :dry-run directly. Graph state is
-  shared, so materializations remain visible to the original context. Restore
-  live evaluation with live-run-evaluation-context instead of clearing
+  shared, so materializations remain visible to the original evaluation-context.
+  Restore live evaluation with live-run-evaluation-context instead of clearing
   :dry-run."
   ([evaluation-context]
    (in/dry-run-evaluation-context evaluation-context nil))
@@ -185,11 +189,12 @@
    (in/dry-run-evaluation-context evaluation-context tracer)))
 
 (defn live-run-evaluation-context
-  "Restores the original graph caches and transaction-data atom of a tracing
-  context, retaining real materializations and discarding tracing-only writes.
-  Removes the tracer, including from an already live context, and preserves
-  other evaluation options. The returned context shares graph state with its
-  caller."
+  "Restores live evaluation after dependency tracing.
+
+  Restores the original graph caches and transaction-data atom. Retains real
+  materializations and discards tracing-only writes. Removes the tracer from
+  either a tracing or a live evaluation-context and preserves other evaluation
+  options. The returned evaluation-context shares graph state with its caller."
   [evaluation-context]
   (in/live-run-evaluation-context evaluation-context))
 
@@ -1371,16 +1376,14 @@
   finished, with exclusive ownership of the evaluation-context.
   Background evaluations must hand off their evaluation-context to that thread
   before calling this function, including for cache-only or empty evaluations.
-  A commit rejected for running on the wrong thread leaves the
-  evaluation-context open for handoff or explicit close. Otherwise, closes the
-  evaluation-context and all evaluation-contexts sharing its state,
-  including if the commit fails. They must then be discarded, even if their
-  changes were incompatible with the system. For a tracing context, commits
-  only real changes and cache entries, excluding placeholders."
+  Every commit attempt closes the evaluation-context and all evaluation-contexts
+  sharing its state, including when called on the wrong thread. For a tracing
+  evaluation-context, commits only real changes and cache entries, excluding
+  placeholders."
   [{:keys [basis-ref] :as evaluation-context}]
-  (assert @basis-ref "Evaluation context is closed.")
-  (is/assert-system-thread! @*the-system*)
   (try
+    (assert @basis-ref "Evaluation context is closed.")
+    (is/assert-system-thread! @*the-system*)
     (let [[old-system new-system] (swap-vals! *the-system* is/update-system-from-evaluation-context evaluation-context)]
       (reset! basis-ref nil)
       (it/log-committed-materialization-results! @(:materialization-results-atom evaluation-context) old-system new-system))

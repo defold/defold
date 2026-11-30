@@ -45,10 +45,10 @@
   are different evaluation semantics for invoke-suspending and invoke-immediate
   that the users of the runtime need to choose."
   (:refer-clojure :exclude [read])
-  (:require [cljfx.api :as fx]
-            [clojure.java.io :as io]
+  (:require [clojure.java.io :as io]
             [clojure.string :as string]
             [dynamo.graph :as g]
+            [editor.async :as ea]
             [editor.editor-extensions.coerce :as coerce]
             [editor.editor-extensions.vm :as vm]
             [editor.future :as future]
@@ -409,6 +409,16 @@
 
 (def ^:private lua-str-dead (->lua "dead"))
 
+(defn- with-refreshed-execution-context [execution-context continue!]
+  (future/then-async
+    (ea/future-on-fx-thread
+      (g/update-system-from-evaluation-context! (:evaluation-context execution-context)))
+    (fn resume-after-commit [_]
+      (let [evaluation-context (g/make-evaluation-context)
+            execution-context (assoc execution-context
+                                :evaluation-context evaluation-context)]
+        (continue! execution-context)))))
+
 (defn- invoke-suspending-impl [execution-context ^EditorExtensionsRuntime runtime co & lua-args]
   (try
     (binding [*execution-context* execution-context]
@@ -419,62 +429,41 @@
             (let [result (.subargs lua-success+rest-varargs 2)
                   evaluation-context (:evaluation-context execution-context)
                   has-materializations (coll/not-empty @(:changes-atom evaluation-context))
-                  completed (future/make)]
-              ;; Returned values may refer to children created by the final Lua
-              ;; evaluation. Publish them only after those nodes reach the
-              ;; system.
-              (fx/on-fx-thread
-                (try
-                  (g/update-system-from-evaluation-context! evaluation-context)
-                  (future/complete! completed result)
-                  (catch Throwable error
-                    (future/fail! completed error))))
-              ;; We only need to wait for the system to be updated if evaluation
-              ;; caused any node materializations. If not, we can proceed
-              ;; immediately.
+
+                  completed
+                  (ea/future-on-fx-thread
+                    (g/update-system-from-evaluation-context! evaluation-context)
+                    result)]
+              ;; Return immediately unless the result can refer to children
+              ;; that still need to be published on the UI thread.
               (when-not has-materializations
                 (future/complete! completed result))
               completed)
-            (let [^Suspend suspend (->clj runtime coerce/userdata (.arg lua-success+rest-varargs 2))
-                  materializations-committed (future/make)]
+            (let [^Suspend suspend (->clj runtime coerce/userdata (.arg lua-success+rest-varargs 2))]
               ;; Suspended functions can transact using node ids discovered by
               ;; the script. Those nodes must exist in the system first.
-              (fx/on-fx-thread
-                (try
-                  (g/update-system-from-evaluation-context! (:evaluation-context execution-context))
-                  (future/complete! materializations-committed
-                    (assoc execution-context :evaluation-context (g/make-evaluation-context)))
-                  (catch Throwable error
-                    (future/fail! materializations-committed error))))
-              (future/then-async materializations-committed
-                (fn [execution-context]
+              (with-refreshed-execution-context execution-context
+                (fn invoke-suspended-function [execution-context]
                   (-> (try
                         (future/wrap (apply (.-f suspend) execution-context (.-args suspend)))
                         (catch Throwable error
                           (future/failed error)))
-                      ;; treat thrown Exceptions as error signals to the scripts
+                      ;; Treat thrown Exceptions as error signals to the script.
                       (future/catch
-                        (fn [e]
-                          (if-not (instance? OrphanedThread e)
-                            e
+                        (fn handle-suspension-error [error]
+                          (if-not (instance? OrphanedThread error)
+                            error
                             (do
                               (g/close-evaluation-context! (:evaluation-context execution-context))
-                              (throw e)))))
+                              (throw error)))))
                       (future/then-async
-                        (fn [result]
-                          (if-not (refresh-execution-context? result)
-                            (invoke-suspending-impl execution-context runtime co (vm/wrap-userdata result))
-                            (let [refreshed-execution-context (future/make)]
-                              (fx/on-fx-thread
-                                (try
-                                  (g/update-system-from-evaluation-context! (:evaluation-context execution-context))
-                                  (future/complete! refreshed-execution-context
-                                    (assoc execution-context :evaluation-context (g/make-evaluation-context)))
-                                  (catch Throwable error
-                                    (future/fail! refreshed-execution-context error))))
-                              (future/then-async refreshed-execution-context
-                                (fn [new-execution-context]
-                                  (invoke-suspending-impl new-execution-context runtime co (vm/wrap-userdata result)))))))))))))
+                        (fn resume-coroutine [result]
+                          (let [arg (vm/wrap-userdata result)]
+                            (if-not (refresh-execution-context? result)
+                              (invoke-suspending-impl execution-context runtime co arg)
+                              (with-refreshed-execution-context execution-context
+                                (fn resume-after-refresh [execution-context]
+                                  (invoke-suspending-impl execution-context runtime co arg))))))))))))
           (do
             (g/close-evaluation-context! (:evaluation-context execution-context))
             (future/failed (LuaError. ^String (->clj runtime coerce/to-string (.arg lua-success+rest-varargs 2))))))))
@@ -543,17 +532,17 @@
     #(.arg1 ^Varargs %)))
 
 (defn- invoke-immediate-impl [^EditorExtensionsRuntime runtime opts vm-invoke-fn lua-fn lua-args]
-  (let [context-provided (contains? opts :evaluation-context)
+  (let [evaluation-context-provided (contains? opts :evaluation-context)
         execution-context (execution-context runtime :immediate opts)
         evaluation-context (:evaluation-context execution-context)]
     (try
       (let [result (binding [*execution-context* execution-context]
                      (apply vm-invoke-fn (.-lua-vm runtime) lua-fn lua-args))]
-        (when-not context-provided
+        (when-not evaluation-context-provided
           (g/update-system-from-evaluation-context! evaluation-context))
         result)
       (finally
-        (when-not context-provided
+        (when-not evaluation-context-provided
           (g/close-evaluation-context! evaluation-context))))))
 
 (defn invoke-immediate-1

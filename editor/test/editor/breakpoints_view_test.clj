@@ -24,75 +24,75 @@
 
 (deftest set-regions-with-action-test
   (test-util/with-loaded-project project-path
-    (let [evaluation-context (g/make-evaluation-context)
-          f #'breakpoints-view/set-regions-with-action!
-          set-regions-with-action! #(f project %1 %2 %3 evaluation-context)
-          script-resource (test-util/resource workspace "/main/main.script")
-          script-node (test-util/resource-node project script-resource)
-          lines (g/node-value script-node :lines evaluation-context)
-          call-set-regions! (fn [existing-breakpoints new-breakpoints action-fn]
-                              (set-regions-with-action!
-                                existing-breakpoints
-                                new-breakpoints
-                                action-fn))
-          set-breakpoints-on-script! (fn [breakpoints]
-                                       (g/set-property! script-node :regions
-                                         (mapv (partial #'breakpoints-view/breakpoint->region lines) breakpoints)))]
-      (testing "new breakpoints are mapped to regions"
-        (let [breakpoints [{:row 1 :resource script-resource :condition "x > 5" :enabled true}
-                           {:row 2 :resource script-resource :enabled false}]
-              _ (call-set-regions! [] breakpoints (fn [all new] (into all new)))
-              regions (g/node-value script-node :regions)]
-          (is (= 2 (count regions)))
-          (doseq [[bp region] (map vector breakpoints regions)]
-            (is (= (code.script/region->breakpoint script-resource region) bp)))))
+    (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+      (let [f #'breakpoints-view/set-regions-with-action!
+            set-regions-with-action! #(f project %1 %2 %3 evaluation-context)
+            script-resource (test-util/resource workspace "/main/main.script")
+            script-node (test-util/resource-node project script-resource)
+            lines (g/node-value script-node :lines evaluation-context)
+            call-set-regions! (fn [existing-breakpoints new-breakpoints action-fn]
+                                (set-regions-with-action!
+                                  existing-breakpoints
+                                  new-breakpoints
+                                  action-fn))
+            set-breakpoints-on-script! (fn [breakpoints]
+                                         (g/set-property! script-node :regions
+                                           (mapv (partial #'breakpoints-view/breakpoint->region lines) breakpoints)))]
+        (testing "new breakpoints are mapped to regions"
+          (let [breakpoints [{:row 1 :resource script-resource :condition "x > 5" :enabled true}
+                             {:row 2 :resource script-resource :enabled false}]
+                _ (call-set-regions! [] breakpoints (fn [all new] (into all new)))
+                regions (g/node-value script-node :regions)]
+            (is (= 2 (count regions)))
+            (doseq [[bp region] (map vector breakpoints regions)]
+              (is (= (code.script/region->breakpoint script-resource region) bp)))))
 
-      (testing "existing breakpoints are mapped to regions"
-        (let [breakpoints [{:row 1 :resource script-resource :condition "x > 5" :enabled true}
-                           {:row 2 :resource script-resource :enabled false}]
-              _ (set-breakpoints-on-script! breakpoints)
-              _ (call-set-regions! breakpoints breakpoints (fn [_all new] new))
-              regions (g/node-value script-node :regions)]
-          (is (= 2 (count regions)))
-          (doseq [[bp region] (map vector breakpoints regions)]
-            (is (= (code.script/region->breakpoint script-resource region) bp)))))
+        (testing "existing breakpoints are mapped to regions"
+          (let [breakpoints [{:row 1 :resource script-resource :condition "x > 5" :enabled true}
+                             {:row 2 :resource script-resource :enabled false}]
+                _ (set-breakpoints-on-script! breakpoints)
+                _ (call-set-regions! breakpoints breakpoints (fn [_all new] new))
+                regions (g/node-value script-node :regions)]
+            (is (= 2 (count regions)))
+            (doseq [[bp region] (map vector breakpoints regions)]
+              (is (= (code.script/region->breakpoint script-resource region) bp)))))
 
-      (testing "missing breakpoints are mapped to empty"
-        (let [breakpoints [{:row 1 :resource script-resource :condition "x > 5" :enabled true}
-                           {:row 2 :resource script-resource :enabled false}]
-              _ (set-breakpoints-on-script! breakpoints)
-              _ (call-set-regions! [] breakpoints #(vec (remove (set %2) %1)))
-              regions (g/node-value script-node :regions)]
-          (is (not (seq regions)))))
-      (testing "handles modified, removed, and new breakpoints"
-        (let [original-bps [{:row 1 :resource script-resource :enabled true}
-                            {:row 2 :resource script-resource :enabled true}
-                            {:row 3 :resource script-resource :enabled true}]
-              modified-bps [{:row 1 :resource script-resource :condition "modified1" :enabled true}
-                            {:row 2 :resource script-resource :enabled false}
-                            {:row 5 :resource script-resource :condition "new1" :enabled true}
-                            {:row 6 :resource script-resource :enabled false}]
-              _ (call-set-regions! original-bps modified-bps (fn [_all new] new))
-              new-bps (mapv (partial code.script/region->breakpoint script-resource)
-                            (g/node-value script-node :regions))]
+        (testing "missing breakpoints are mapped to empty"
+          (let [breakpoints [{:row 1 :resource script-resource :condition "x > 5" :enabled true}
+                             {:row 2 :resource script-resource :enabled false}]
+                _ (set-breakpoints-on-script! breakpoints)
+                _ (call-set-regions! [] breakpoints #(vec (remove (set %2) %1)))
+                regions (g/node-value script-node :regions)]
+            (is (not (seq regions)))))
+        (testing "handles modified, removed, and new breakpoints"
+          (let [original-bps [{:row 1 :resource script-resource :enabled true}
+                              {:row 2 :resource script-resource :enabled true}
+                              {:row 3 :resource script-resource :enabled true}]
+                modified-bps [{:row 1 :resource script-resource :condition "modified1" :enabled true}
+                              {:row 2 :resource script-resource :enabled false}
+                              {:row 5 :resource script-resource :condition "new1" :enabled true}
+                              {:row 6 :resource script-resource :enabled false}]
+                _ (call-set-regions! original-bps modified-bps (fn [_all new] new))
+                new-bps (mapv (partial code.script/region->breakpoint script-resource)
+                              (g/node-value script-node :regions))]
 
-          (is (= 4 (count new-bps)))
+            (is (= 4 (count new-bps)))
 
-          (let [modified-1 (first (filter #(= 1 (:row %)) new-bps))
-                modified-2 (first (filter #(= 2 (:row %)) new-bps))]
-            (is (= "modified1" (:condition modified-1)))
-            (is (true? (:enabled modified-1)))
-            (is (nil? (:condition modified-2)))
-            (is (false? (:enabled modified-2))))
+            (let [modified-1 (first (filter #(= 1 (:row %)) new-bps))
+                  modified-2 (first (filter #(= 2 (:row %)) new-bps))]
+              (is (= "modified1" (:condition modified-1)))
+              (is (true? (:enabled modified-1)))
+              (is (nil? (:condition modified-2)))
+              (is (false? (:enabled modified-2))))
 
-          (is (nil? (first (filter #(= 3 (:row %)) new-bps))))
+            (is (nil? (first (filter #(= 3 (:row %)) new-bps))))
 
-          (let [new-1 (first (filter #(= 5 (:row %)) new-bps))
-                new-2 (first (filter #(= 6 (:row %)) new-bps))]
-            (is (= "new1" (:condition new-1)))
-            (is (true? (:enabled new-1)))
-            (is (nil? (:condition new-2)))
-            (is (false? (:enabled new-2)))))))))
+            (let [new-1 (first (filter #(= 5 (:row %)) new-bps))
+                  new-2 (first (filter #(= 6 (:row %)) new-bps))]
+              (is (= "new1" (:condition new-1)))
+              (is (true? (:enabled new-1)))
+              (is (nil? (:condition new-2)))
+              (is (false? (:enabled new-2))))))))))
 
 (deftest restore-breakpoints-skips-stale-rows-test
   (test-util/with-loaded-project project-path

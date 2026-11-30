@@ -311,7 +311,7 @@
           saved-sha256 (digest/string->sha256-hex "saved")]
       (g/transact {:undoable false}
         (resource-node/set-disk-sha256 node-id initial-sha256))
-      (let [evaluation-context (g/make-evaluation-context)]
+      (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
         (is (= initial-sha256 (g/node-value node-id :sha256)))
         (is (contains? (g/cache) (g/endpoint node-id :sha256)))
         (is (= initial-sha256 (g/node-value node-id :sha256 evaluation-context)))

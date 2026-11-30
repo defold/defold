@@ -16,12 +16,12 @@
   (:require [dynamo.graph :as g]
             [editor.async :as ea]
             [editor.defold-project :as project]
+            [editor.future :as future]
             [editor.localization :as localization]
             [editor.progress :as progress]
             [editor.resource :as resource]
             [editor.resource-io :as resource-io]
             [editor.resource-node :as resource-node]
-            [editor.ui :as ui]
             [editor.workspace :as workspace]
             [internal.node :as in]
             [util.coll :as coll]))
@@ -205,7 +205,10 @@
         (doseq [node-id (rseq steps)]
           (g/node-value node-id evaluated-output-label evaluation-context-with-progress-trace))
         (g/node-value resource-node evaluated-output-label evaluation-context-with-progress-trace)
-        (ui/run-now
-          (throw-if-task-cancelled! task-cancelled?)
-          (g/update-system-from-evaluation-context! evaluation-context))
+        ;; future/unwrap uses CompletableFuture.join. Even an interrupted worker
+        ;; stays in the evaluation-context scope until the UI callback finishes.
+        (future/unwrap
+          (ea/future-on-fx-thread
+            (throw-if-task-cancelled! task-cancelled?)
+            (g/update-system-from-evaluation-context! evaluation-context)))
         (:initial-invalidate-counters evaluation-context)))))
