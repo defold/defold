@@ -3226,48 +3226,39 @@ namespace dmGraphics
         memcpy(&uniform_data_ptr[offset], data_ptr, data_size);
     }
 
-    static void CreateComputePipeline(DX12Context* context, DX12Pipeline* pipeline)
-    {
-        assert(context->m_CurrentProgram && context->m_CurrentProgram->m_ComputeModule);
-
-        D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {};
-        pipeline_desc.pRootSignature = context->m_CurrentProgram->m_RootSignature;
-
-        pipeline_desc.CS.pShaderBytecode = context->m_CurrentProgram->m_ComputeModule->m_Data;
-        pipeline_desc.CS.BytecodeLength  = context->m_CurrentProgram->m_ComputeModule->m_DataSize;
-
-        pipeline_desc.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
-
-        HRESULT hr = context->m_Device->CreateComputePipelineState(&pipeline_desc, DM_IID_PPV_ARGS(pipeline));
-        CHECK_HR_ERROR(hr);
-    }
-
-    static DX12Pipeline* GetOrCreateComputePipeline(DX12Context* context)
+    static HRESULT GetOrCreateComputePipeline(DX12Context* context, DX12ShaderProgram* program)
     {
         HashState64 pipeline_hash_state;
         dmHashInit64(&pipeline_hash_state, false);
-        dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentProgram->m_Hash, sizeof(context->m_CurrentProgram->m_Hash));
-
-        dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentProgram->m_RootSignature, sizeof(context->m_CurrentProgram->m_RootSignature));
+        dmHashUpdateBuffer64(&pipeline_hash_state, &program->m_Hash, sizeof(program->m_Hash));
+        dmHashUpdateBuffer64(&pipeline_hash_state, &program->m_RootSignature, sizeof(program->m_RootSignature));
         uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
         DX12Pipeline* cached_pipeline = context->m_PipelineCache.Get(pipeline_hash);
 
-        if (!cached_pipeline)
+        if (cached_pipeline)
         {
-            if (context->m_PipelineCache.Full())
-            {
-                context->m_PipelineCache.SetCapacity(32, context->m_PipelineCache.Capacity() + 4);
-            }
-
-            context->m_PipelineCache.Put(pipeline_hash, {});
-            cached_pipeline = context->m_PipelineCache.Get(pipeline_hash);
-
-            CreateComputePipeline(context, cached_pipeline);
-
-            dmLogDebug("Created new DX12 Compute Pipeline with hash %llu", (unsigned long long) pipeline_hash);
+            program->m_ComputePipeline = *cached_pipeline;
+            return S_OK;
         }
 
-        return cached_pipeline;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {};
+        desc.pRootSignature     = program->m_RootSignature;
+        desc.CS.pShaderBytecode = program->m_ComputeModule->m_Data;
+        desc.CS.BytecodeLength  = program->m_ComputeModule->m_DataSize;
+        HRESULT hr = context->m_Device->CreateComputePipelineState(&desc, DM_IID_PPV_ARGS(&program->m_ComputePipeline));
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+
+        if (context->m_PipelineCache.Full())
+        {
+            context->m_PipelineCache.SetCapacity(32, context->m_PipelineCache.Capacity() + 4);
+        }
+
+        context->m_PipelineCache.Put(pipeline_hash, program->m_ComputePipeline);
+        dmLogDebug("Created new DX12 Compute Pipeline with hash %llu", (unsigned long long) pipeline_hash);
+        return S_OK;
     }
 
     static void CreatePipeline(DX12Context* context, DX12RenderTarget* rt, const PipelineState& pipeline_state, uint32_t num_vx_decls, DX12Pipeline* pipeline)
@@ -3881,7 +3872,7 @@ namespace dmGraphics
     {
         DX12FrameResource& frame_resources = context->m_FrameResources[context->m_CurrentFrameIndex];
 
-        DX12Pipeline* pipeline = GetOrCreateComputePipeline(context);
+        DX12Pipeline pipeline = context->m_CurrentProgram->m_ComputePipeline;
         DX12DrawState& state = context->m_DrawState;
         if (state.m_ComputeRoot != context->m_CurrentProgram->m_RootSignature)
         {
@@ -3889,9 +3880,9 @@ namespace dmGraphics
             context->m_CommandList->SetComputeRootSignature(state.m_ComputeRoot);
             memset(state.m_ComputeTables, 0, sizeof(state.m_ComputeTables));
         }
-        if (state.m_Pipeline != *pipeline)
+        if (state.m_Pipeline != pipeline)
         {
-            state.m_Pipeline = *pipeline;
+            state.m_Pipeline = pipeline;
             context->m_CommandList->SetPipelineState(state.m_Pipeline);
         }
 
@@ -4235,6 +4226,22 @@ namespace dmGraphics
         }
 
         program->m_Hash = dmHashFinal64(&program_hash);
+
+        if (ddf_cp)
+        {
+            HRESULT hr = GetOrCreateComputePipeline(context, program);
+            if (FAILED(hr))
+            {
+                if (error_buffer && error_buffer_size)
+                {
+                    dmSnPrintf(error_buffer, error_buffer_size, "Failed to create DX12 compute pipeline: 0x%08x", (unsigned) hr);
+                }
+
+                DestroyProgram(&program->m_BaseProgram);
+                DX12DeleteProgram(_context, (HProgram) program);
+                return 0;
+            }
+        }
 
         return (HProgram) program;
     }

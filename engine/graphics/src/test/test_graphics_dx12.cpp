@@ -1516,6 +1516,23 @@ TEST_F(DX12Test, FrontAndBackCullingPreservesVertexWrites)
     DeleteRenderTarget(GetContext(), target);
 }
 
+// Verifies compute program loading populates the pipeline cache before the first dispatch.
+TEST_F(DX12Test, ComputePipelineReadyBeforeDispatch)
+{
+    TestProgram compute;
+    compute.AddShaderStage("[numthreads(1,1,1)] void main() {}", ShaderDesc::SHADER_TYPE_COMPUTE);
+    compute.SetRootSignature("");
+    uint32_t initial_count = m_Context->m_PipelineCache.Size();
+    HProgram program = compute.CreateProgram(GetContext());
+    ASSERT_NE((HProgram)0, program);
+    ASSERT_EQ(initial_count + 1, m_Context->m_PipelineCache.Size());
+
+    EnableProgram(GetContext(), program);
+    DispatchCompute(GetContext(), 1, 1, 1);
+    ASSERT_EQ(initial_count + 1, m_Context->m_PipelineCache.Size());
+    DeleteProgram(GetContext(), program);
+}
+
 // Verifies dependent image dispatches and compute-to-draw transitions synchronize writes.
 TEST_F(DX12Test, DependentImageDispatchesAndComputeToDraw)
 {

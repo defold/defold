@@ -155,6 +155,7 @@ namespace dmGraphics
         dmArray<uint8_t>             m_RootParameterTypes;
         uint8_t*                     m_UniformData;
         ID3D12RootSignature*         m_RootSignature;
+        DX12Pipeline                 m_ComputePipeline; // Owned by the context's pipeline cache.
         DX12ShaderModule*            m_VertexModule;
         DX12ShaderModule*            m_FragmentModule;
         DX12ShaderModule*            m_ComputeModule;
