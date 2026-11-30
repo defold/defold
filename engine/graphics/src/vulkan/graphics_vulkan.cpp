@@ -1167,6 +1167,8 @@ namespace dmGraphics
         context->m_SwapChainNeedsRecheck = 0;
     }
 
+    // After a resize or suboptimal result, check whether the surface extent or selected swapchain settings changed.
+    // An out-of-date result or swap interval change forces a rebuild once the extent is nonzero. Returns true if rebuilt.
     static bool RecheckSwapChain(VulkanContext* context, bool out_of_date)
     {
         uint32_t width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);

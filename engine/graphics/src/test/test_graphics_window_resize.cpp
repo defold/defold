@@ -15,6 +15,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include <testmain/testmain.h>
+#include <dlib/time.h>
 #include <platform/window.hpp>
 #include "graphics.h"
 #if defined(DM_TEST_WINDOW_DX12)
@@ -24,11 +25,6 @@ extern "C" void GraphicsAdapterDX12();
 #include "vulkan/graphics_vulkan_defines.h"
 #include "vulkan/graphics_vulkan_private.h"
 extern "C" void GraphicsAdapterVulkan();
-#endif
-
-#if defined(VK_NO_PROTOTYPES)
-#include <dlib/time.h>
-#include <glfw/glfw3.h>
 #endif
 
 using namespace dmGraphics;
@@ -118,21 +114,18 @@ struct WindowResizeTest : public jc_test_base_class
         Flip(m_Context);
     }
 
-#if defined(VK_NO_PROTOTYPES)
     void WaitForResize(uint32_t width, uint32_t height)
     {
         uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
         while ((GetWindowWidth(m_Context) != width || GetWindowHeight(m_Context) != height) &&
                dmTime::GetMonotonicTime() < deadline)
         {
-            glfwWaitEventsTimeout(0.01);
+            dmPlatform::PollEvents(m_Window);
         }
 
         ASSERT_EQ(width, GetWindowWidth(m_Context));
         ASSERT_EQ(height, GetWindowHeight(m_Context));
     }
-
-#endif
 };
 
 // Guards editor resize requests: the native window and swap chain must resize,
@@ -144,7 +137,7 @@ TEST_F(WindowResizeTest, ResizeWindowPreservesLogicalSize)
     {
         m_CallbackCount = 0;
         ResizeWindow(m_Context, sizes[i][0], sizes[i][1]);
-#if defined(VK_NO_PROTOTYPES)
+#if defined(DM_PLATFORM_LINUX)
         WaitForResize(sizes[i][0], sizes[i][1]);
         DrawFrame();
 #endif
@@ -163,7 +156,7 @@ TEST_F(WindowResizeTest, ResizeWindowPreservesLogicalSize)
 TEST_F(WindowResizeTest, SetWindowSizeUpdatesLogicalSize)
 {
     SetWindowSize(m_Context, 480, 320);
-#if defined(VK_NO_PROTOTYPES)
+#if defined(DM_PLATFORM_LINUX)
     WaitForResize(480, 320);
 #endif
     DrawFrame();
@@ -199,6 +192,7 @@ TEST_F(WindowResizeTest, SuboptimalRecheckUsesSelectedImageUsage)
 }
 #endif
 
+// These tests inject results through the dynamically loaded Vulkan entry points.
 #if defined(VK_NO_PROTOTYPES)
 static PFN_vkAcquireNextImageKHR g_AcquireNextImage;
 static PFN_vkQueuePresentKHR g_QueuePresent;
