@@ -1582,6 +1582,33 @@ TEST_F(SpriteTest, VertexCountAbove16BitSwitchesIndexType)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+/*
+ * Verifies that a sprite is resolved again from an atlas reloaded outside the update, when it is
+ * rendered without an update in between. The reload replaces the atlas data in place, so the
+ * animation data resolved before it can't be rendered.
+ */
+TEST_F(SpriteTest, ImageReloadedBeforeRenderWithoutUpdateIsResolvedAgain)
+{
+    dmhash_t sprite_comp_id = dmHashString64("sprite");
+    void* trimmed_atlas = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, TRIMMED_ATLAS_PATH, &trimmed_atlas));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    void* sprite_component = GetSpriteComponent(go, sprite_comp_id);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, dmHashString64("image"), dmHashString64(TRIMMED_ATLAS_PATH)));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    uint32_t animation_data_hash = dmGameSystem::GetSpriteComponentAnimationDataHash(sprite_component);
+
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, TRIMMED_ATLAS_PATH, 0));
+    RenderCollection(m_RenderContext, m_Collection);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    ASSERT_TRUE(dmGameSystem::IsSpriteComponentRenderable(sprite_component));
+    ASSERT_NE(animation_data_hash, dmGameSystem::GetSpriteComponentAnimationDataHash(sprite_component));
+
+    dmResource::Release(m_Factory, trimmed_atlas);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies slice-9 combines animation and component flips for both borders and UVs.
 TEST_F(SpriteTest, Slice9AnimationFlips)
 {

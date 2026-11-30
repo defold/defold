@@ -218,7 +218,7 @@ namespace dmGameSystem
         uint8_t                             m_Is16BitIndex : 1;
         uint8_t                             m_ReallocBuffers : 1;
         uint8_t                             m_TrackChanges : 1;     // Between the update and the render
-        uint8_t                             m_CheckAllComponents : 1; // A change that couldn't be queued, e.g. a resource reload
+        uint8_t                             m_CheckAllComponents : 1; // A change that couldn't be queued, e.g. a resource reload, also outside the update and render
     };
 
     DM_GAMESYS_PROP_VECTOR3(SPRITE_PROP_SCALE, scale, false);
@@ -2900,7 +2900,7 @@ namespace dmGameSystem
                 {
                     component->m_NumTextures = component->m_Resource->m_NumTextures;
                     component->m_ReHash = 1;
-                    sprite_world->m_CheckAllComponents |= sprite_world->m_TrackChanges;
+                    sprite_world->m_CheckAllComponents = 1;
                     dmRender::SetMaterial(sprite_world->m_RenderContext, component->m_RenderItem, GetComponentMaterial(component));
                     continue;
                 }
@@ -2913,7 +2913,7 @@ namespace dmGameSystem
                     if (texture == (uintptr_t) resource)
                     {
                         component->m_ReHash = 1;
-                        sprite_world->m_CheckAllComponents |= sprite_world->m_TrackChanges;
+                        sprite_world->m_CheckAllComponents = 1;
                         break;
                     }
                 }
