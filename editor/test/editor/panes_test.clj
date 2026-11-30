@@ -20,6 +20,7 @@
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
             [editor.handler :as handler]
+            [editor.outline :as outline]
             [editor.outline-view :as outline-view]
             [editor.panes :as panes]
             [editor.prefs :as prefs]
@@ -563,15 +564,16 @@
              :active-resource-node id
              :open-resource-nodes open
              :selection []
-             :active-outline (when active
-                               {:node-id id
-                                :label (str "Resource " id)
-                                :children [{:node-id (* 10 id)
-                                            :label "First branch"
-                                            :children [{:node-id (* 100 id) :label "Leaf"}]}
-                                           {:node-id (inc (* 10 id))
-                                            :label "Second branch"
-                                            :children [{:node-id (inc (* 100 id)) :label "Leaf"}]}]})
+             :entry-tree (when active
+                           (outline/make-entry-tree
+                             {:node-id id
+                              :label (str "Resource " id)
+                              :children [{:node-id (* 10 id)
+                                          :label "First branch"
+                                          :children [{:node-id (* 100 id) :label "Leaf"}]}
+                                         {:node-id (inc (* 10 id))
+                                          :label "Second branch"
+                                          :children [{:node-id (inc (* 100 id)) :label "Leaf"}]}]}))
              :hidden-node-outline-key-paths #{}
              :outline-name-paths #{}})
 
@@ -580,10 +582,15 @@
 
           component (volatile! (fx/create-component (describe 1 true [1 2 3])))]
       (try
-        (is (= 1 (:node-id (.getValue (.getRoot tree)))))
+        (let [{:keys [entry hidden]} (.getValue (.getRoot tree))]
+          (is (= (-> (describe 1 true [1 2 3]) :entry-tree :entry :item)
+                 (:item entry)))
+          (is (= [1] (:item-id-path entry)))
+          (is (= [1] (:node-outline-key-path entry)))
+          (is (false? hidden)))
         (.setExpanded ^TreeItem (branch 0) true)
         (vswap! component fx/advance-component (describe 2 true [1 2 3]))
-        (is (= 2 (:node-id (.getValue (.getRoot tree)))))
+        (is (= 2 (-> tree .getRoot .getValue :entry :item :node-id)))
         (is (not (.isExpanded ^TreeItem (branch 0))))
         (.setExpanded ^TreeItem (branch 1) true)
         (vswap! component fx/advance-component (describe 3 false [1 2 3]))

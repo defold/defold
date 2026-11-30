@@ -640,7 +640,7 @@
         (g/transact
           [(g/connect app-view :active-resource-node+type scene-visibility :active-resource-node+type)
            (g/connect app-view :outline-selection outline-view :selection)
-           (g/connect outline-view :selected-items scene-visibility :outline-selection)
+           (g/connect outline-view :selected-entries scene-visibility :selected-outline-entries)
            (g/connect scene-visibility :hidden-node-outline-key-paths app-view :hidden-node-outline-key-paths)])
         (doseq [path ["/models/albedo.ktx2" "/models/robot.gltf/images/Albedo_0.ktx2"]]
           (let [[node view] (test-util/open-scene-view! project app-view path 320 160)
@@ -654,10 +654,10 @@
                 mip-1 (outline/->OutlineEntrySelection node ["mip-1"])
                 outline-name-paths (g/node-value scene-visibility :outline-name-paths)
                 decorated-outline (:outline (outline-view/decorate-outline
-                                              (g/node-value node :node-outline)
+                                              (g/node-value outline-view :entry-tree)
                                               #{} outline-name-paths @test-util/localization []))]
             (is (= #{["mip-0"] ["mip-1"]} outline-name-paths))
-            (is (= [true true] (mapv :hideable (:children decorated-outline))))
+            (is (= [true true] (mapv #(-> % :value :hideable) (:children decorated-outline))))
             (app-view/select! app-view [node])
             (is (= outline-name-paths (g/node-value scene-visibility :unselected-hideable-outline-name-paths)))
             (app-view/select! app-view [mip-1])

@@ -32,10 +32,6 @@
 
 (set! *warn-on-reflection* true)
 
-(defonce/protocol ItemIterator
-  (value [this])
-  (parent [this]))
-
 (defn- req-satisfied? [req node]
   (g/node-instance*? (:node-type req) node))
 
@@ -57,15 +53,6 @@
           nil)
         (when (seq matched-reqs)
           [target-item matched-reqs])))))
-
-(defn- find-target-item [item-iterator root-nodes]
-  (if item-iterator
-    (->> item-iterator
-         (iterate parent)
-         (take-while some?)
-         (mapcat #(let [item (value %)] [item (:alt-outline item)]))
-         (some (partial match-reqs root-nodes)))
-    nil))
 
 (defn- valid-link? [value]
   (resource/resource? value))
@@ -122,77 +109,131 @@
     (:node-id selection)
     selection))
 
-(defn extend-node-outline-key-path [parent-path {:keys [node-id node-outline-key]}]
-  (if (coll/empty? parent-path)
-    [node-id]
-    (cond-> parent-path node-outline-key (conj node-outline-key))))
+;; An OutlineEntry represents one occurrence of an item in the outline. Its
+;; paths identify where it appears, even when the same node appears elsewhere.
+;; The parent field points to the entry one level up in the outline.
+;;
+;; For a sprite (3) inside a game object (2) in a collection (1), the entry
+;; looks like this.
+;;   item = original OutlineData for "sprite"
+;;   parent = OutlineEntry for "go"
+;;   item-id-path = [1 2 3]
+;;   node-outline-key-path = [1 "go" "sprite"]
+(defonce/record OutlineEntry [item parent item-id-path node-outline-key-path])
 
-(defonce/record OutlineItemIterator [item parent-iterator]
-  ItemIterator
-  (value [_this] item)
-  (parent [_this] parent-iterator))
+;; An OutlineTreeItem holds an entry and a vector of its immediate children.
+;; Each child is also an OutlineTreeItem. The view starts at the root and
+;; follows the children to build the visible outline.
+;;
+;;   OutlineTreeItem for "go"
+;;     entry = OutlineEntry for "go"
+;;     children = [OutlineTreeItem for "sprite"]
+(defonce/record OutlineTreeItem [^OutlineEntry entry children])
 
-(defn selection-iterators
-  "Resolves selection against an outline without accessing its TreeView.
+(definline tree-item-entry
+  ^OutlineEntry [^OutlineTreeItem tree-item]
+  `(.-entry ~(with-meta tree-item {:tag `OutlineTreeItem})))
+
+(definline tree-item-children [^OutlineTreeItem tree-item]
+  `(.-children ~(with-meta tree-item {:tag `OutlineTreeItem})))
+
+(definline entry-item [^OutlineEntry entry]
+  `(.-item ~(with-meta entry {:tag `OutlineEntry})))
+
+(definline entry-parent
+  ^OutlineEntry [^OutlineEntry entry]
+  `(.-parent ~(with-meta entry {:tag `OutlineEntry})))
+
+(definline entry-item-id-path [^OutlineEntry entry]
+  `(.-item-id-path ~(with-meta entry {:tag `OutlineEntry})))
+
+(definline entry-node-outline-key-path [^OutlineEntry entry]
+  `(.-node-outline-key-path ~(with-meta entry {:tag `OutlineEntry})))
+
+(defn make-outline-entry
+  ^OutlineEntry [parent {:keys [node-id node-outline-key] :as item}]
+  (let [parent-item-id-path (if (nil? parent) [] (entry-item-id-path parent))
+        parent-selection-id (peek parent-item-id-path)
+
+        parent-selection-path
+        (if (entry-selection? parent-selection-id)
+          (into [(:node-id parent-selection-id)] (:key-path parent-selection-id))
+          [parent-selection-id])
+
+        item-selection-id
+        (selection-id (selection-path parent-selection-path item))
+
+        node-outline-key-path
+        (if parent
+          (cond-> (entry-node-outline-key-path parent)
+            node-outline-key (conj node-outline-key))
+          [node-id])]
+    (->OutlineEntry item
+                    parent
+                    (conj parent-item-id-path item-selection-id)
+                    node-outline-key-path)))
+
+(defn entry-selection-id [entry]
+  (peek (entry-item-id-path entry)))
+
+(defn- make-entry-tree-impl [parent item]
+  (let [entry (make-outline-entry parent item)]
+    (->OutlineTreeItem entry (mapv #(make-entry-tree-impl entry %) (:children item)))))
+
+(defn make-entry-tree [outline]
+  (make-entry-tree-impl nil outline))
+
+(defn- find-target-item
+  "Returns the compatible item, its requirements, and the row it came from."
+  [entry root-nodes]
+  (loop [entry entry]
+    (when entry
+      (let [item (entry-item entry)]
+        (if-let [match (or (match-reqs root-nodes item)
+                           (match-reqs root-nodes (:alt-outline item)))]
+          (conj match entry)
+          (recur (entry-parent entry)))))))
+
+(defn selection-entries
+  "Resolves selection against an entry tree without accessing its TreeView.
 
   Preferred item paths retain selected occurrences of entries appearing more
   than once. Missing occurrences fall back to the first matching entry."
-  [root selection preferred-item-paths]
-  (if (or (nil? root) (coll/empty? selection))
+  [entry-tree selection preferred-item-paths]
+  (if (or (nil? entry-tree) (coll/empty? selection))
     []
     (let [selected-ids (set selection)
 
           candidates-by-id
-          ((fn collect [acc parent-iterator parent-selection-path item]
-             (let [selection-path (selection-path parent-selection-path item)
-                   id (selection-id selection-path)
-
-                   item-path
-                   (conj (:item-id-path (some-> parent-iterator value) []) id)
-
-                   node-outline-key-path
-                   (extend-node-outline-key-path
-                     (some-> parent-iterator value :node-outline-key-path)
-                     item)
-
-                   iterator
-                   (->OutlineItemIterator
-                     (assoc item
-                       :selection-id id
-                       :item-id-path item-path
-                       :node-outline-key-path node-outline-key-path
-                       :node-id-path (mapv selection-node-id item-path))
-                     parent-iterator)
-
-                   acc
-                   (cond-> acc
-                     (contains? selected-ids id) (update id (fnil conj []) iterator))]
-               (reduce #(collect %1 iterator selection-path %2) acc (:children item))))
-           {} nil [] root)]
+          (util/group-into {} [] entry-selection-id
+                           (coll/into-> [entry-tree] :eduction
+                             (coll/tree-xf tree-item-children tree-item-children)
+                             (map tree-item-entry)
+                             (filter #(contains? selected-ids (entry-selection-id %)))))]
       (coll/into-> selection []
         (distinct)
         (mapcat (fn selected-occurrences [id]
                   (let [candidates (get candidates-by-id id)
 
                         preferred
-                        (filterv #(contains? preferred-item-paths (:item-id-path (value %))) candidates)]
+                        (filterv #(contains? preferred-item-paths (entry-item-id-path %)) candidates)]
                     (or (coll/not-empty preferred)
-                        (some-> (first candidates) vector)))))))))
+                        (some-> (get candidates 0) vector)))))))))
 
 (defn selection-roots
-  "Excludes selected descendants and duplicate entries from outline iterators."
-  [iterators]
+  "Excludes selected descendants and duplicate occurrences from a selection."
+  [entries]
   (let [selected-paths
-        (coll/into-> iterators #{}
-          (map #(-> % value :item-id-path)))]
-    (coll/into-> iterators []
-      (filter (fn selection-root [iterator]
-                (loop [ancestor (parent iterator)]
+        (coll/into-> entries #{}
+          (map entry-item-id-path))]
+    (coll/into-> entries []
+      (filter (fn selection-root [entry]
+                (loop [ancestor (entry-parent entry)]
                   (if (nil? ancestor)
                     true
-                    (when-not (contains? selected-paths (:item-id-path (value ancestor)))
-                      (recur (parent ancestor)))))))
-      (util/distinct-by #(-> % value :selection-id)))))
+                    (when-not (contains? selected-paths (entry-item-id-path ancestor))
+                      (recur (entry-parent ancestor)))))))
+      (util/distinct-by entry-selection-id))))
 
 (defn- claim-outline-impl [outline old-node-id new-node-id]
   (if (not= old-node-id (:node-id outline))
@@ -203,11 +244,9 @@
               (fn claim-outline-children [children]
                 (if (coll/not-any? #(= old-node-id (:node-id %)) children)
                   children
-                  (localization/annotate-as-sorted
-                    (fn sort-claimed-outline-children [localization-state _items]
-                      (mapv #(claim-outline-impl % old-node-id new-node-id)
-                            (localization/sort-if-annotated localization-state children)))
-                    (mapv #(claim-outline-impl % old-node-id new-node-id) children))))))))
+                  (with-meta
+                    (mapv #(claim-outline-impl % old-node-id new-node-id) children)
+                    (meta children))))))))
 
 (defn claim-outline
   "Rebases an outline and its shared-node entries onto a new owner.
@@ -282,12 +321,14 @@
                        (some? (resource/path (g/node-value src-node :resource (g/make-evaluation-context {:basis basis :cache c/null-cache}))))))))))
 
 (defn copy
-  ([project src-item-iterators]
-   (copy project src-item-iterators default-copy-traverse))
-  ([project src-item-iterators traverse?]
-   (let [root-ids (coll/into-> src-item-iterators []
-                    (map #(:node-id (value %)))
-                    (distinct))
+  ([project source-entries]
+   (copy project source-entries default-copy-traverse))
+  ([project source-entries traverse?]
+   (let [root-ids
+         (coll/into-> source-entries []
+           (map #(-> % entry-item :node-id))
+           (distinct))
+
          fragment (-> (g/copy root-ids {:traverse? traverse?
                                         :external-refs {project :project}
                                         :external-labels {project #{:collision-groups
@@ -299,41 +340,43 @@
 
      (serialize fragment))))
 
-(defn- read-only? [item-it]
-  (:read-only (value item-it) false))
+(defn- read-only? [entry]
+  (-> entry entry-item (:read-only false)))
 
-(defn- root? [item-iterator]
-  (nil? (parent item-iterator)))
+(defn- root? [entry]
+  (nil? (entry-parent entry)))
 
-(defn delete? [item-iterators]
-  (and (not-any? read-only? item-iterators)
-       (not-any? root? item-iterators)))
+(defn delete? [entries]
+  (and (coll/not-any? read-only? entries)
+       (coll/not-any? root? entries)))
 
-(defn cut? [src-item-iterators]
-  (and (delete? src-item-iterators)
-       (loop [src-item-iterators src-item-iterators
+(defn cut? [source-entries]
+  (and (delete? source-entries)
+       (loop [source-entries source-entries
               common-node-types nil]
-         (if-let [item-it (first src-item-iterators)]
-           (let [root-nodes [(g/node-by-id (:node-id (value item-it)))]
-                 parent (parent item-it)
+         (if-let [entry (first source-entries)]
+           (let [root-nodes [(g/node-by-id (-> entry entry-item :node-id))]
+                 parent (entry-parent entry)
                  [_ reqs] (find-target-item parent root-nodes)
                  node-types (set (map :node-type reqs))
                  common-node-types (if common-node-types
                                      (set/intersection common-node-types node-types)
                                      node-types)]
              (if (and reqs (seq common-node-types))
-               (recur (rest src-item-iterators) common-node-types)
+               (recur (rest source-entries) common-node-types)
                false))
            true))))
 
 (defn cut!
-  ([project src-item-iterators]
-   (cut! project src-item-iterators []))
-  ([project src-item-iterators extra-tx-data]
-   (let [data (copy project src-item-iterators)
-         root-ids (coll/into-> src-item-iterators []
-                    (map #(:node-id (value %)))
-                    (distinct))]
+  ([project source-entries]
+   (cut! project source-entries []))
+  ([project source-entries extra-tx-data]
+   (let [data (copy project source-entries)
+
+         root-ids
+         (coll/into-> source-entries []
+           (map #(-> % entry-item :node-id))
+           (distinct))]
      (g/transact
        (concat
          (g/operation-label (localization/message "operation.cut"))
@@ -378,7 +421,7 @@
            reqs))))
 
 (defn- do-paste!
-  [op-label op-seq paste-data attachments item reqs select-fn]
+  [op-label op-seq {:keys [paste-data attachments item requirements]} select-fn]
   (let [serial-id->node-id (:serial-id->node-id paste-data)
         id->node (nodes-by-id paste-data)
         root-nodes (root-nodes paste-data)]
@@ -387,7 +430,7 @@
         (g/operation-label op-label)
         (g/operation-sequence op-seq)
         (:tx-data paste-data)))
-    (attach-pasted-nodes! op-label op-seq item reqs (:root-node-ids paste-data))
+    (attach-pasted-nodes! op-label op-seq item requirements (:root-node-ids paste-data))
     (doseq [[parent-serial-id child-serial-id] attachments]
       (let [parent-id (serial-id->node-id parent-serial-id)
             parent-outline (g/node-value parent-id :node-outline)
@@ -403,63 +446,60 @@
           (g/operation-sequence op-seq)
           (select-fn (mapv :_node-id root-nodes)))))))
 
-(defn- paste-target [project item-iterator data]
-  (let [paste-data (paste project (deserialize data))
-        root-nodes (root-nodes paste-data)]
-    (find-target-item item-iterator root-nodes)))
-
-(defn paste! [project item-iterator data select-fn]
+(defn- prepare-paste [project entry data]
   (let [fragment (deserialize data)
-        paste-data (paste project fragment)
-        root-nodes (root-nodes paste-data)]
-    (when-let [[item reqs] (find-target-item item-iterator root-nodes)]
-      (do-paste! (localization/message "operation.paste") (gensym) paste-data (:attachments fragment) item reqs select-fn))))
+        paste-data (paste project fragment)]
+    (when-let [[item requirements target-entry] (find-target-item entry (root-nodes paste-data))]
+      {:paste-data paste-data
+       :attachments (:attachments fragment)
+       :item item
+       :requirements requirements
+       :target-entry target-entry})))
 
-(defn paste? [project item-iterator data]
+(defn paste! [project entry data select-fn]
+  (when-let [prepared (prepare-paste project entry data)]
+    (do-paste! (localization/message "operation.paste") (gensym) prepared select-fn)))
+
+(defn paste? [project entry data]
   (try
-    (some? (paste-target project item-iterator data))
+    (some? (prepare-paste project entry data))
     (catch Exception e
       (log/warn :exception e)
       ; TODO - ignore
       false)))
 
-(defn drag? [item-iterators]
-  (delete? item-iterators))
+(defn drag? [entries]
+  (delete? entries))
 
-(defn- descendant? [src-item item-iterator]
-  (if item-iterator
-    (if (= src-item (value item-iterator))
-      true
-      (recur src-item (parent item-iterator)))
-    false))
+(defn- prepare-drop [project source-entries hovered-entry data]
+  (let [hovered-path (entry-item-id-path hovered-entry)]
+    ;; Block dropping a row onto itself or inside its own subtree.
+    (when (coll/not-any? #(util/seq-starts-with? hovered-path (entry-item-id-path %)) source-entries)
+      (when-let [{:keys [item target-entry] :as prepared} (prepare-paste project hovered-entry data)]
+        ;; The receiving row may be an ancestor of the hovered row.
+        (let [target-path (entry-item-id-path target-entry)
+              target-node-id (:node-id item)]
+          (when (coll/not-any? (fn dropping-into-source-parent? [source-entry]
+                                 (when-let [parent (entry-parent source-entry)]
+                                   (or (= target-path (entry-item-id-path parent))
+                                       (= target-node-id (-> parent entry-item :alt-outline :node-id)))))
+                               source-entries)
+            prepared))))))
 
-(defn drop? [project src-item-iterators item-iterator data]
-  (and
-    ; src is not descendant of target
-    (not
-      (reduce (fn [desc? it] (or desc?
-                                 (descendant? (value it) item-iterator)))
-              false src-item-iterators))
-    ; pasting is allowed
-    (when-let [[tgt _] (paste-target project item-iterator data)]
-      (not (reduce (fn [parent? it]
-                     (let [parent-item (value (parent it))]
-                       (or parent? (= parent-item tgt) (= (:alt-outline parent-item) tgt)))) false src-item-iterators)))))
+(defn drop? [project source-entries hovered-entry data]
+  (some? (prepare-drop project source-entries hovered-entry data)))
 
-(defn drop! [project src-item-iterators item-iterator data select-fn]
-  (when (drop? project src-item-iterators item-iterator data)
-    (let [fragment (deserialize data)
-          paste-data (paste project fragment)
-          root-nodes (root-nodes paste-data)]
-      (when-let [[item reqs] (find-target-item item-iterator root-nodes)]
-        (let [op-seq (gensym)]
-          (g/transact
-            (concat
-              (g/operation-label (localization/message "operation.drop"))
-              (g/operation-sequence op-seq)
-              (for [it src-item-iterators]
-                (g/delete-node (g/override-root (:node-id (value it)))))))
-          (do-paste! (localization/message "operation.drop") op-seq paste-data (:attachments fragment) item reqs select-fn))))))
+(defn drop! [project source-entries hovered-entry data select-fn]
+  (when-let [prepared (prepare-drop project source-entries hovered-entry data)]
+    (let [op-label (localization/message "operation.drop")
+          op-seq (gensym)]
+      (g/transact
+        (concat
+          (g/operation-label op-label)
+          (g/operation-sequence op-seq)
+          (for [source-entry source-entries]
+            (g/delete-node (g/override-root (-> source-entry entry-item :node-id))))))
+      (do-paste! op-label op-seq prepared select-fn))))
 
 (defn- trim-digits
   ^String [^String id]

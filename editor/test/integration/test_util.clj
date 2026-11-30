@@ -870,19 +870,14 @@
 (defn outline [root path]
   (get-in (g/node-value root :node-outline) (interleave (repeat :children) path)))
 
-(defrecord OutlineItemIterator [root path]
-  outline/ItemIterator
-  (value [_this]
-    (outline root path))
-  (parent [_this]
-    (when (not (empty? path))
-      (->OutlineItemIterator root (butlast path)))))
-
-(defn- make-outline-item-iterator [root-node-id outline-path]
-  {:pre [(g/node-id? root-node-id)
-         (vector? outline-path)
-         (every? nat-int? outline-path)]}
-  (->OutlineItemIterator root-node-id outline-path))
+(defn outline-entry
+  "Returns the Outline entry at a path of child indices."
+  [root-node-id outline-path]
+  (reduce (fn [entry child-index]
+            (let [child (nth (:children (:item entry)) child-index)]
+              (outline/make-outline-entry entry child)))
+          (outline/make-outline-entry nil (g/node-value root-node-id :node-outline))
+          outline-path))
 
 (defn outline-node-info
   "Given a node-id, evaluate its :node-outline output and locate the child
@@ -942,17 +937,18 @@
   edited scene. The returned value could be placed on the clipboard and later
   pasted into an edited scene."
   [project root-node-id & outline-paths]
-  (let [item-iterators (mapv #(make-outline-item-iterator root-node-id %) outline-paths)]
-    (outline/copy project item-iterators)))
+  (let [entries
+        (mapv #(outline-entry root-node-id %) outline-paths)]
+    (outline/copy project entries)))
 
 (defn outline-cut!
   "Cut the specified parts of the edited scene and return a data representation
   of the cut nodes that can be placed on the clipboard."
   [project root-node-id outline-path & mode-outline-paths]
-  (let [item-iterators (into [(make-outline-item-iterator root-node-id outline-path)]
-                             (map #(make-outline-item-iterator root-node-id %))
-                             mode-outline-paths)]
-    (outline/cut! project item-iterators)))
+  (let [entries
+        (mapv #(outline-entry root-node-id %)
+              (cons outline-path mode-outline-paths))]
+    (outline/cut! project entries)))
 
 (defn outline-paste!
   "Paste the copied-data into the edited scene, similar to how the user would
@@ -960,9 +956,9 @@
   ([project root-node-id outline-path copied-data]
    (outline-paste! project root-node-id outline-path copied-data nil))
   ([project root-node-id outline-path copied-data select-fn]
-   (let [item-iterator (make-outline-item-iterator root-node-id outline-path)]
-     (assert (outline/paste? project item-iterator copied-data))
-     (outline/paste! project item-iterator copied-data select-fn))))
+   (let [entry (outline-entry root-node-id outline-path)]
+     (assert (outline/paste? project entry copied-data))
+     (outline/paste! project entry copied-data select-fn))))
 
 (defn outline-duplicate!
   "Simulate a copy-paste operation of the specified node in-place, typically how

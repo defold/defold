@@ -39,6 +39,7 @@
             [editor.html-view :as html-view]
             [editor.library :as library]
             [editor.os :as os]
+            [editor.outline :as outline]
             [editor.outline-view :as outline-view]
             [editor.panes :as panes]
             [editor.pipeline.bob :as bob]
@@ -809,19 +810,11 @@ Omitting conflicting editor pane :test.new-built-in defined in /first.editor_scr
     (g/with-auto-evaluation-context evaluation-context
       (handler/eval-contexts [command-context] false evaluation-context))))
 
-(defn- decorated-outline [resource-node outline-path]
-  (let [node-outline (g/node-value resource-node :node-outline)
-        decorated-outline (:outline (outline-view/decorate-outline node-outline #{} #{} @test-util/localization #{}))]
-    (reduce (fn [outline-selection index]
-              (nth (:children outline-selection) index))
-            decorated-outline
-            outline-path)))
-
 (deftest editor-scripts-commands-test
   (test-util/with-loaded-project "test/resources/editor_extensions/commands_project"
     (let [resource-node (test-util/resource-node project "/main/main.collection")
-          sprite-outline (decorated-outline resource-node [0 0])
-          sprite-node-id (:node-id sprite-outline)]
+          sprite-entry (test-util/outline-entry resource-node [0 0])
+          sprite-node-id (:node-id (outline/entry-item sprite-entry))]
       (reload-editor-scripts! project)
       ;; This test project defines two commands with the same label:
       ;; - an outline command available from Outline and Edit that changes
@@ -831,7 +824,7 @@ Omitting conflicting editor pane :test.new-built-in defined in /first.editor_scr
       ;; Run the outline command from the Outline context menu:
       (let [handler+context (handler/active
                               (:command (first (handler/realize-menu :editor.outline-view/context-menu-end)))
-                              (eval-handler-contexts :outline [sprite-outline])
+                              (eval-handler-contexts :outline [sprite-entry])
                               {})]
         (is (= [0.0 0.0 0.0] (test-util/prop sprite-node-id :position)))
         (is (= 1.0 (test-util/prop sprite-node-id :playback-rate)))
@@ -946,11 +939,11 @@ Omitting conflicting editor pane :test.new-built-in defined in /first.editor_scr
     (let [output (atom [])
           _ (reload-editor-scripts! project :display-output! #(swap! output conj [%1 %2]))
           resource-node (test-util/resource-node project "/main/main.collection")
-          outline (decorated-outline resource-node [0 0])
-          node (:node-id outline)
+          entry (test-util/outline-entry resource-node [0 0])
+          node (:node-id (outline/entry-item entry))
           handler+context (handler/active
                             (:command (first (handler/realize-menu :editor.outline-view/context-menu-end)))
-                            (eval-handler-contexts :outline [outline])
+                            (eval-handler-contexts :outline [entry])
                             {})
           test-initial-state! (fn test-initial-state! []
                                 (is (= "properties" (test-util/prop node :id)))
@@ -1346,8 +1339,8 @@ scene.node.get_parent_succeeds=false
     (let [out (StringBuilder.)
           _ (reload-editor-scripts! project :display-output! #(doto out (.append %2) (.append \newline)))
           resource-node (test-util/resource-node project "/main/main.collection")
-          sprite-outline (decorated-outline resource-node [0 0])
-          sprite-node-id (:node-id sprite-outline)
+          sprite-entry (test-util/outline-entry resource-node [0 0])
+          sprite-node-id (:node-id (outline/entry-item sprite-entry))
 
           outline-selection
           (ui/run-now

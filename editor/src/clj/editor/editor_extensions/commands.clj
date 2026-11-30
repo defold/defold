@@ -25,10 +25,12 @@
             [editor.future :as future]
             [editor.handler :as handler]
             [editor.lsp.async :as lsp.async]
+            [editor.outline :as outline]
             [editor.resource :as resource]
             [editor.scene :as scene]
             [util.coll :as coll]
-            [util.fn :as fn]))
+            [util.fn :as fn])
+  (:import [editor.outline OutlineEntry]))
 
 (set! *warn-on-reflection* true)
 
@@ -55,7 +57,7 @@
 (defn- editor-lookup-userdata [editor-lookup]
   (rt/wrap-userdata editor-lookup (format "<node: 0x%x>" (graph/editor-lookup->node-id editor-lookup))))
 
-(defn- node-ids->lua-selection [selection q]
+(defn- editor-lookups->lua-selection [selection q]
   (ensure-selection-cardinality (mapv editor-lookup-userdata selection) q))
 
 (defmethod gen-selection-query :resource [q acc project]
@@ -70,7 +72,7 @@
                                         resource/proj-path
                                         some?)
                                    evaluation-context)
-                                 (node-ids->lua-selection q))
+                                 (editor-lookups->lua-selection q))
                          (some-> selection
                                  (handler/adapt-every resource/Resource evaluation-context)
                                  (->> (into
@@ -88,19 +90,19 @@
 (defmethod gen-selection-query :outline [q acc _]
   (gen-query acc [env cont]
     (let [evaluation-context (or (:evaluation-context env) (g/make-evaluation-context))
-          selection (:selection env)]
-      (when-let [res (if (coll/every? #(and (map? %)
-                                            (contains? % :node-id)
-                                            (contains? % :node-id-path))
-                                      selection)
-                       (some-> selection
-                               (coll/into-> []
-                                 (map #(editor-lookup-userdata (graph/node-id-with-ancestors (:node-id %) (pop (:node-id-path %))))))
-                               coll/not-empty
-                               (ensure-selection-cardinality q))
-                       (some-> selection
-                               (handler/adapt-every Long evaluation-context)
-                               (node-ids->lua-selection q)))]
+          selection (:selection env)
+
+          selected-nodes
+          (if (instance? OutlineEntry (first selection))
+            (mapv (fn [entry]
+                    (let [node-id (:node-id (outline/entry-item entry))
+
+                          ancestor-ids
+                          (mapv outline/selection-node-id (pop (outline/entry-item-id-path entry)))]
+                      (graph/node-id-with-ancestors node-id ancestor-ids)))
+                  selection)
+            (handler/adapt-every selection Long evaluation-context))]
+      (when-let [res (some-> selected-nodes (editor-lookups->lua-selection q))]
         (when-not (:evaluation-context env)
           (g/update-cache-from-evaluation-context! evaluation-context))
         (cont assoc :selection res)))))
@@ -110,7 +112,7 @@
     (let [evaluation-context (or (:evaluation-context env) (g/make-evaluation-context))]
       (when-let [res (some-> (:selection env)
                              (handler/adapt-every scene/SceneNode evaluation-context)
-                             (node-ids->lua-selection q))]
+                             (editor-lookups->lua-selection q))]
         (when-not (:evaluation-context env)
           (g/update-cache-from-evaluation-context! evaluation-context))
         (cont assoc :selection res)))))

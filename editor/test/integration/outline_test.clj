@@ -25,6 +25,7 @@
             [editor.localization :as localization]
             [editor.outline :as outline]
             [editor.outline-view :as outline-view]
+            [editor.resource :as resource]
             [editor.scene :as scene]
             [editor.scene-visibility :as scene-visibility]
             [editor.ui :as ui]
@@ -47,40 +48,32 @@
 
 (def ^:private ^:dynamic *clipboard* nil)
 (def ^:private ^:dynamic *dragboard* nil)
-(def ^:private ^:dynamic *drag-source-iterators* nil)
-
-(defrecord TestItemIterator [root-node path]
-  outline/ItemIterator
-  (value [this] (outline root-node path))
-  (parent [this] (when (not (empty? path))
-                   (TestItemIterator. root-node (butlast path)))))
-
-(defn- ->iterator [root-node path]
-  (TestItemIterator. root-node path))
+(def ^:private ^:dynamic *drag-source-entries* nil)
 
 (defn- delete? [node path]
-  (outline/delete? [(->iterator node path)]))
+  (outline/delete? [(test-util/outline-entry node path)]))
 
 (defn- delete! [node path]
   (when (delete? node path)
     (g/delete-node! (g/override-root (:node-id (outline node path))))))
 
 (defn- copy! [project node path]
-  (let [data (outline/copy project [(->iterator node path)])]
+  (let [data (test-util/outline-copy project node path)]
     (alter-var-root #'*clipboard* (constantly data))))
 
 (defn- cut? [node & paths]
-  (outline/cut? (mapv #(->iterator node %) paths)))
+  (outline/cut? (mapv #(test-util/outline-entry node %) paths)))
 
 (defn- cut! [project node & paths]
-  (let [data (outline/cut! project (mapv #(->iterator node %) paths))]
+  (let [entries (mapv #(test-util/outline-entry node %) paths)
+        data (outline/cut! project entries)]
     (alter-var-root #'*clipboard* (constantly data))))
 
 (defn- paste!
   ([project app-view node]
    (paste! project app-view node []))
   ([project app-view node path]
-   (let [it (->iterator node path)]
+   (let [it (test-util/outline-entry node path)]
      (assert (outline/paste? project it *clipboard*))
      (outline/paste! project it *clipboard* (partial app-view/select app-view)))))
 
@@ -89,25 +82,32 @@
   (paste! project app-view node (butlast path)))
 
 (defn- drag? [node path]
-  (outline/drag? [(->iterator node path)]))
+  (outline/drag? [(test-util/outline-entry node path)]))
 
 (defn- drag! [project node path]
-  (let [src-item-iterators [(->iterator node path)]
-        data (outline/copy project src-item-iterators)]
+  (let [source-entries [(test-util/outline-entry node path)]
+        data (outline/copy project source-entries)]
     (alter-var-root #'*dragboard* (constantly data))
-    (alter-var-root #'*drag-source-iterators* (constantly src-item-iterators))))
+    (alter-var-root #'*drag-source-entries* (constantly source-entries))))
 
 (defn- drop!
   ([project app-view node]
    (drop! project app-view node []))
   ([project app-view node path]
-   (outline/drop! project *drag-source-iterators* (->iterator node path) *dragboard* (partial app-view/select app-view))))
+   (outline/drop! project
+                  *drag-source-entries*
+                  (test-util/outline-entry node path)
+                  *dragboard*
+                  (partial app-view/select app-view))))
 
 (defn- drop?
   ([project node]
    (drop? project node []))
   ([project node path]
-   (outline/drop? project *drag-source-iterators* (->iterator node path) *dragboard*)))
+   (outline/drop? project
+                  *drag-source-entries*
+                  (test-util/outline-entry node path)
+                  *dragboard*)))
 
 (defn- child-count
   ([node]
@@ -521,8 +521,8 @@
       (let [root (test-util/resource-node project "/new.archivemanifest")
             original (g/node-value root :save-value)
             pasted (update-in original [:packages 1 :rules] into (get-in original [:packages 0 :rules]))
-            data (outline/copy project [(->iterator root [2 0]) (->iterator root [2 1])])]
-        (outline/paste! project (->iterator root [3]) data (partial app-view/select app-view))
+            data (test-util/outline-copy project root [2 0] [2 1])]
+        (outline/paste! project (test-util/outline-entry root [3]) data (partial app-view/select app-view))
         (is (= pasted (g/node-value root :save-value)))
         (g/undo! :undo/global)
         (is (= original (g/node-value root :save-value)))))))
@@ -1003,14 +1003,20 @@
 ;; An absent outline must decorate without crashing during startup or after
 ;; closing the last resource tab.
 (deftest decorate-empty-outline-test
-  (doseq [empty-outline [nil {}]]
-    (let [{:keys [outline default-selected-node-id->node-id-paths default-node-id-path->expanded]}
-          (outline-view/decorate-outline empty-outline #{} #{} @test-util/localization [])]
-      (is (nil? (:selection-id outline)))
-      (is (= [nil] (:item-id-path outline)))
-      (is (= [] (:children outline)))
-      (is (= {} default-selected-node-id->node-id-paths))
-      (is (= {[nil] true} default-node-id-path->expanded)))))
+  (let [decorated
+        (outline-view/decorate-outline nil #{} #{} @test-util/localization [])]
+    (is (nil? (:outline decorated)))
+    (is (= {} (:default-selected-node-id->node-id-paths decorated)))
+    (is (= {} (:default-node-id-path->expanded decorated))))
+  (let [entry-tree (outline/make-entry-tree {})
+
+        {:keys [outline default-selected-node-id->node-id-paths default-node-id-path->expanded]}
+        (outline-view/decorate-outline entry-tree #{} #{} @test-util/localization [])]
+    (is (nil? (outline/entry-selection-id (-> outline :value :entry))))
+    (is (= [nil] (-> outline :value :entry :item-id-path)))
+    (is (= [] (:children outline)))
+    (is (= {} default-selected-node-id->node-id-paths))
+    (is (= {[nil] true} default-node-id-path->expanded))))
 
 (defn- attach-shared-outline-node [parent-id child-id]
   (g/connect child-id :node-outline parent-id :child-outlines))
@@ -1036,24 +1042,41 @@
                            :children child-outlines}]}))))
 
 ;; Localized sorting must retain rebased owners and nested selection paths,
-;; including after an outline is claimed more than once.
+;; including after an outline is claimed more than once. Equal siblings keep
+;; their separate entries when the tree items are sorted.
 (deftest claim-outline-with-localized-derived-entries
-  (let [children [{:node-id 1 :node-outline-key "parent" :label "B"
-                   :children [{:node-id 1 :node-outline-key "tip" :label "Tip"}]}
-                  {:node-id 1 :node-outline-key "sibling" :label "A"}]
+  (let [sibling {:node-id 1 :node-outline-key "sibling" :label "A"}
+
+        children
+        [{:node-id 1
+          :node-outline-key "parent"
+          :label "B"
+          :children [{:node-id 1 :node-outline-key "tip" :label "Tip"}]}
+         sibling
+         sibling]
+
         source-outline {:node-id 1 :label "Source"
-                        :children (localization/annotate-as-sorted
-                                    (fn sort-source-children [localization-state _items]
-                                      (localization/natural-sort-by-label localization-state children))
-                                    children)}]
+                        :children (localization/annotate-as-sorted localization/natural-sort-by children)}]
     (doseq [claimed-outline [(outline/claim-outline source-outline 2)
                              (outline/claim-outline (outline/claim-outline source-outline 4) 2)]]
-      (let [decorated-outline (:outline (outline-view/decorate-outline
-                                          claimed-outline #{} #{} @test-util/localization []))]
-        (is (= ["sibling" "parent"] (mapv :node-outline-key (:children decorated-outline))))
-        (is (= [2 2] (mapv :node-id (:children decorated-outline))))
+      (let [entry-tree (outline/make-entry-tree claimed-outline)
+
+            decorated-outline
+            (:outline (outline-view/decorate-outline entry-tree #{} #{} @test-util/localization []))
+
+            [sibling other-sibling parent] (:children decorated-outline)
+            tip (first (:children parent))]
+        (is (= ["sibling" "parent"] (mapv #(-> % :value :entry :item :node-outline-key) [sibling parent])))
+        (is (= [2 2] (mapv #(-> % :value :entry :item :node-id) [sibling parent])))
         (is (= (outline/->OutlineEntrySelection 2 ["parent" "tip"])
-               (get-in decorated-outline [:children 1 :children 0 :selection-id])))))))
+               (outline/entry-selection-id (-> tip :value :entry))))
+        (is (identical? claimed-outline (-> decorated-outline :value :entry :item)))
+        (is (= [2 "parent" "tip"] (-> tip :value :entry :node-outline-key-path)))
+        (is (identical? (-> parent :value :entry) (-> tip :value :entry :parent)))
+        (is (identical? (-> entry-tree outline/tree-item-children (nth 1) outline/tree-item-entry)
+                        (-> sibling :value :entry)))
+        (is (identical? (-> entry-tree outline/tree-item-children (nth 2) outline/tree-item-entry)
+                        (-> other-sibling :value :entry)))))))
 
 (g/defnode SharedSceneOutlineNode
   (inherits SharedOutlineNode)
@@ -1090,22 +1113,26 @@
       (doseq [instance [component game-object-instance collection-instance]]
         (g/transact (g/connect instance :scene visibility :active-scene))
         (let [instance-outline (g/node-value instance :node-outline)
-              decorated-outline (:outline (outline-view/decorate-outline
-                                            instance-outline #{} #{} @test-util/localization []))
-              group (get-in decorated-outline [:children 0])
-              ordinary-child (get-in group [:children 0])
+              entry-tree (outline/make-entry-tree instance-outline)
+
+              decorated-outline
+              (:outline (outline-view/decorate-outline entry-tree #{} #{} @test-util/localization []))
+
+              group-row (first (:children decorated-outline))
+              group (-> group-row :value :entry)
+              ordinary-child (-> group-row :children first :value :entry)
               render-data (scene/produce-scene-render-data
                             {:scene (g/node-value instance :scene)
-                             :selection [(:selection-id group)]
+                             :selection [(outline/entry-selection-id group)]
                              :hidden-renderable-tags #{}
                              :hidden-node-outline-key-paths #{}
                              :local-camera (camera/make-camera)})]
-          (is (= instance (:node-id group)))
-          (is (= (outline/->OutlineEntrySelection instance ["group"]) (:selection-id group)))
-          (is (= child (:node-id ordinary-child)))
-          (is (= child (:selection-id ordinary-child)))
+          (is (= instance (-> group :item :node-id)))
+          (is (= (outline/->OutlineEntrySelection instance ["group"]) (outline/entry-selection-id group)))
+          (is (= child (-> ordinary-child :item :node-id)))
+          (is (= child (outline/entry-selection-id ordinary-child)))
           (is (= #{["group"]} (g/node-value visibility :outline-name-paths)))
-          (is (= [(:selection-id group)] (mapv :selection-id (:selected-renderables render-data))))
+          (is (= [(outline/entry-selection-id group)] (mapv :selection-id (:selected-renderables render-data))))
           (is (= #{instance}
                  (coll/into-> (get-in render-data [:renderables pass/selection]) #{}
                    (map :picking-node-id))))
@@ -1113,6 +1140,67 @@
 
 (g/defnode OutlineCopyState
   (property selection g/Any (default [])))
+
+;; A drag cannot target its own row, descendants, or parent even if the visible
+;; rows came from an earlier outline. A different parent remains a valid target.
+(deftest drag-drop-compares-outline-paths-test
+  (test-util/with-loaded-project
+    (let [[root first-parent second-parent child selection-state outline-view]
+          (g/tx-nodes-added
+            (g/transact
+              (g/make-nodes [root [SharedOutlineNode :name "Root"]
+                             first-parent [SharedOutlineNode :name "First"]
+                             second-parent [SharedOutlineNode :name "Second"]
+                             child [SharedOutlineNode :name "Child"]
+                             selection-state OutlineCopyState
+                             outline-view outline-view/OutlineView]
+                (attach-shared-outline-node root first-parent)
+                (attach-shared-outline-node root second-parent)
+                (attach-shared-outline-node first-parent child)
+                (attach-shared-outline-node second-parent child)
+                (g/connect selection-state :selection outline-view :selection)
+                (g/connect root :node-outline outline-view :active-outline))))
+
+          root-group (outline/->OutlineEntrySelection root ["group"])
+          first-group (outline/->OutlineEntrySelection first-parent ["group"])
+          second-group (outline/->OutlineEntrySelection second-parent ["group"])
+          child-group (outline/->OutlineEntrySelection child ["group"])
+          source-path [root root-group second-parent second-group child]
+
+          entry-tree (g/node-value outline-view :entry-tree)
+
+          visible-outline
+          (:outline (outline-view/decorate-outline entry-tree #{} #{} @test-util/localization []))
+
+          entries-by-path
+          (coll/into-> [visible-outline] {}
+            (coll/tree-xf :children :children)
+            (map (comp :entry :value))
+            (coll/pair-map-by :item-id-path))
+
+          source-row (entries-by-path source-path)
+          source-descendant (entries-by-path (conj source-path child-group))
+          source-parent (:parent source-row)
+
+          other-parent
+          (entries-by-path [root root-group first-parent first-group])]
+      (g/transact
+        [(g/set-property selection-state :selection [child])
+         (g/set-property outline-view :tree-selection-paths #{source-path})])
+      (is (identical? source-row (first (g/node-value outline-view :selected-root-entries))))
+
+      ;; Keep the visible targets from before the rename while the graph
+      ;; supplies the renamed source at the same path.
+      (g/transact (g/set-property child :name "Renamed Child"))
+      (let [sources (g/node-value outline-view :selected-root-entries)
+            source (first sources)
+            data (outline/copy project sources)]
+        (is (= source-path (outline/entry-item-id-path source)))
+        (is (not= source-row source))
+        (doseq [target [source-row source-descendant source-parent]]
+          (is (outline/paste? project target data))
+          (is (not (outline/drop? project sources target data))))
+        (is (outline/drop? project sources other-parent data))))))
 
 ;; Copy must reject shared-node entries and mixed selections containing them,
 ;; while ordinary nodes remain copyable, including those below such entries.
@@ -1128,9 +1216,7 @@
                 (attach-shared-outline-node source child)
                 (g/connect source :_node-id outline-view :active-resource-node)
                 (g/connect source :node-outline outline-view :active-outline)
-                (g/connect state :selection outline-view :selection))))
-          decorated-outline (:outline (outline-view/decorate-outline
-                                        (g/node-value source :node-outline) #{} #{} @test-util/localization []))]
+                (g/connect state :selection outline-view :selection))))]
       (doseq [[paths copyable] [[[] false]
                                 [[[]] true]
                                 [[[0]] false]
@@ -1139,17 +1225,61 @@
                                 [[[] [0]] false]
                                 [[[0 0] [0]] false]
                                 [[[0] [0 0 0]] false]]]
-        (let [selection (mapv #(reduce (fn [entry index] (get-in entry [:children index])) decorated-outline %) paths)]
-          (g/set-property! state :selection (mapv :selection-id selection))
-          (doseq [context-selection [selection (mapv :node-id selection)]]
+        (let [selection (mapv #(test-util/outline-entry source %) paths)
+              entry-node-id (comp :node-id outline/entry-item)]
+          (g/set-property! state :selection (mapv outline/entry-selection-id selection))
+          (doseq [context-selection [selection (mapv entry-node-id selection)]]
             (is (= copyable
                    (test-util/handler-enabled? :edit.copy
                                                [(handler/->context :workbench
                                                                    {:outline-view outline-view
                                                                     :selection context-selection}
-                                                                   nil {} {Long :node-id})]
+                                                                   nil {} {Long entry-node-id})]
                                                {}))
                 (str "Selected outline paths: " paths))))))))
+
+;; A mixed selection must keep using entries when commands try alternate
+;; targets.
+;; A referenced resource's alternate target has its own identity and ancestry.
+(deftest alternate-outline-selection-test
+  (test-util/with-loaded-project
+    (ui/run-now
+      (let [root
+            (test-util/resource-node project "/collection/sub_defaults.collection")
+
+            root-item (g/node-value root :node-outline)
+            child-item (coll/first-where :alt-outline (:children root-item))
+            child (:node-id child-item)
+            alternate-child (-> child-item :alt-outline :node-id)
+
+            outline-view
+            (outline-view/make-outline-view project app-view test-util/localization)
+
+            {:keys [selection-provider adapters]}
+            (ui/context (g/node-value outline-view :tree-view))
+
+            state
+            (first (g/tx-nodes-added
+                     (g/transact
+                       (g/make-nodes [state [OutlineCopyState :selection [root child]]]
+                         (g/connect state :selection outline-view :selection)
+                         (g/connect root :node-outline outline-view :active-outline)))))]
+        (g/with-auto-evaluation-context evaluation-context
+          (let [selection
+                (handler/selection selection-provider evaluation-context)
+
+                alternate
+                (handler/alt-selection selection-provider evaluation-context)]
+            (is (= [[root] [root child]] (mapv outline/entry-item-id-path selection)))
+            (is (= [[root] [alternate-child]] (mapv outline/entry-item-id-path alternate)))
+            (binding [handler/*adapters* adapters]
+              (is (= [root child] (handler/selection->node-ids selection evaluation-context)))
+              (is (= [root alternate-child] (handler/selection->node-ids alternate evaluation-context)))
+              (is (= (:link child-item)
+                     (handler/adapt-single [(peek selection)] resource/Resource evaluation-context))))))
+        (g/set-property! state :selection [root])
+        (g/with-auto-evaluation-context evaluation-context
+          (is (coll/empty? (handler/alt-selection selection-provider evaluation-context))))))))
 
 ;; Copy/paste passes through shared-id grouping entries, preserving real child
 ;; attachments without recursing back into or attaching the parent to itself.
@@ -1162,11 +1292,12 @@
                              child [SharedOutlineNode :name "Child"]
                              _target [SharedOutlineNode :name "Target"]]
                 (attach-shared-outline-node source child))))
-          data (outline/copy project [(->iterator source [])])]
+
+          data (test-util/outline-copy project source [])]
       (is (= source (:node-id (outline source [0]))))
       (is (= child (:node-id (outline source [0 0]))))
-      (is (outline/paste? project (->iterator target [0]) data))
-      (outline/paste! project (->iterator target [0]) data nil)
+      (is (outline/paste? project (test-util/outline-entry target [0]) data))
+      (outline/paste! project (test-util/outline-entry target [0]) data nil)
       (is (= "Source" (:label (outline target [0 0]))))
       (is (= "Child" (:label (outline target [0 0 0 0]))))
       (is (not= source (:node-id (outline target [0 0]))))
@@ -1237,10 +1368,11 @@
                 (vreset! component nil))
               (testing "A stale child selection cannot make the root cuttable"
                 (select! [root])
-                (is (= [[root]] (mapv :node-outline-key-path
-                                      (g/node-value outline-view :selected-items))))
+                (is (= [[root]] (mapv outline/entry-node-outline-key-path
+                                      (g/node-value outline-view :selected-entries))))
                 (g/with-auto-evaluation-context evaluation-context
-                  (is (= [root] (mapv :node-id (handler/selection selection-provider evaluation-context)))))
+                  (is (= [root] (mapv (comp :node-id outline/entry-item)
+                                      (handler/selection selection-provider evaluation-context)))))
                 (is (not (test-util/handler-enabled? :edit.cut (contexts) {}))))
               (testing "Copying a selected parent and descendant copies one subtree"
                 (select! [child first-parent])
@@ -1258,9 +1390,9 @@
 
                       path [root group second-parent parent-group child]]
                   (select! [child])
-                  (g/set-property! outline-view :tree-selection [{:selection-id child :item-id-path path}])
+                  (g/set-property! outline-view :tree-selection-paths #{path})
                   (is (= [[root "group" "Second" "group" "Child"]]
-                         (mapv :node-outline-key-path (g/node-value outline-view :selected-items))))
+                         (mapv outline/entry-node-outline-key-path (g/node-value outline-view :selected-entries))))
                   (run! :edit.copy)
                   (run! :edit.paste)
                   (is (= 1 (child-count first-parent [0]))))
@@ -1279,16 +1411,15 @@
                 (is (= 3 (child-count first-parent [0]))))
               (testing "Cut deletes the current target and Paste restores its subtree"
                 (select! [second-parent child])
-                (g/set-property! outline-view :tree-selection
-                  [{:selection-id child
-                    :item-id-path [root (outline/->OutlineEntrySelection root ["group"])
-                                   second-parent (outline/->OutlineEntrySelection second-parent ["group"])
-                                   child]}])
+                (g/set-property! outline-view :tree-selection-paths
+                  #{[root (outline/->OutlineEntrySelection root ["group"])
+                     second-parent (outline/->OutlineEntrySelection second-parent ["group"])
+                     child]})
                 (run! :edit.cut)
                 (is (nil? (g/node-by-id second-parent)))
                 (is (some? (g/node-by-id child)))
                 (g/with-auto-evaluation-context evaluation-context
-                  (is (coll/every? #(g/node-by-id (:node-id %))
+                  (is (coll/every? #(g/node-by-id (-> % outline/entry-item :node-id))
                                    (handler/selection selection-provider evaluation-context))))
                 (select! [root])
                 (run! :edit.paste)
@@ -1300,29 +1431,30 @@
 
 ;; Command selections resolve current hierarchy and occurrence paths without a
 ;; TreeView, excluding selected descendants and duplicate occurrences.
-(deftest selection-root-iterators-test
-  (let [root-iterators
-        (fn root-iterators [root selection preferred]
-          (outline/selection-roots (outline/selection-iterators root selection preferred)))
+(deftest selection-root-entries-test
+  (let [root-entries
+        (fn root-entries [entry-tree selection preferred]
+          (outline/selection-roots (outline/selection-entries entry-tree selection preferred)))
 
-        root
-        {:node-id 1
-         :children [{:node-id 2 :children [{:node-id 4}]}
-                    {:node-id 3 :children [{:node-id 4}]}]}
+        entry-tree
+        (outline/make-entry-tree
+          {:node-id 1
+           :children [{:node-id 2 :children [{:node-id 4}]}
+                      {:node-id 3 :children [{:node-id 4}]}]})
 
         paths
         (fn selected-paths [selection preferred]
-          (mapv #(-> % outline/value :item-id-path)
-                (root-iterators root selection preferred)))]
+          (mapv :item-id-path
+                (root-entries entry-tree selection preferred)))]
     (testing "Parents cover selected descendants regardless of selection order"
       (is (= [[1 2]] (paths [4 2] #{[1 2 4]})))
       (is (= [[1]] (paths [4 2 1] #{}))))
     (testing "Repeated entries retain their selected occurrence and ancestors"
-      (let [iterator
-            (first (root-iterators root [4] #{[1 3 4]}))]
-        (is (= [1 3 4] (:item-id-path (outline/value iterator))))
-        (is (= 3 (:node-id (outline/value (outline/parent iterator)))))
-        (is (= 1 (:node-id (outline/value (outline/parent (outline/parent iterator)))))))
+      (let [entry
+            (first (root-entries entry-tree [4] #{[1 3 4]}))]
+        (is (= [1 3 4] (:item-id-path entry)))
+        (is (= 3 (-> entry :parent :item :node-id)))
+        (is (= 1 (-> entry :parent :parent :item :node-id))))
       (is (= [[1 2 4]] (paths [4] #{})))
       (is (= [[1 2 4]] (paths [4] #{[99 4]})))
       (is (= [[1 2 4]] (paths [4 4] #{[1 2 4] [1 3 4]})))
@@ -1330,18 +1462,18 @@
     (testing "Shared-node entries have distinct selection identities"
       (let [group (outline/->OutlineEntrySelection 1 ["group"])
 
-            root
-            {:node-id 1
-             :children [{:node-id 1
-                         :node-outline-key "group"
-                         :children [{:node-id 2}]}]}
+            entry-tree
+            (outline/make-entry-tree
+              {:node-id 1
+               :children [{:node-id 1
+                           :node-outline-key "group"
+                           :children [{:node-id 2}]}]})
 
-            iterators (root-iterators root [group] #{})]
-        (is (= [group] (mapv #(-> % outline/value :selection-id) iterators)))
-        (is (= [1 group] (:item-id-path (outline/value (first iterators)))))
-        (is (= [group] (mapv #(-> % outline/value :selection-id)
-                             (root-iterators root [2 group] #{}))))))
+            entries (root-entries entry-tree [group] #{})]
+        (is (= [1 group] (:item-id-path (first entries))))
+        (is (= [group] (mapv #(peek (:item-id-path %))
+                             (root-entries entry-tree [2 group] #{}))))))
     (testing "Missing outlines, selections and stale occurrence paths are harmless"
-      (is (= [] (root-iterators nil [4] #{})))
+      (is (= [] (root-entries nil [4] #{})))
       (is (= [] (paths [] #{})))
       (is (= [] (paths [99] #{[1 2 4]}))))))
