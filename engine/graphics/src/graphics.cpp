@@ -2759,13 +2759,23 @@ namespace dmGraphics
             uint32_t index = GetBufferTypeIndex(buffer_type);
             return rt->m_TextureColorResolve[index] ? rt->m_TextureColorResolve[index] : rt->m_TextureColor[index];
         }
-        else if (buffer_type == BUFFER_TYPE_DEPTH_BIT)
+        if (buffer_type == BUFFER_TYPE_DEPTH_BIT || buffer_type == BUFFER_TYPE_STENCIL_BIT)
         {
-            return rt->m_TextureDepth ? rt->m_TextureDepth : rt->m_TextureDepthStencil;
-        }
-        else if (buffer_type == BUFFER_TYPE_STENCIL_BIT)
-        {
-            return rt->m_TextureStencil ? rt->m_TextureStencil : rt->m_TextureDepthStencil;
+            HTexture texture = buffer_type == BUFFER_TYPE_DEPTH_BIT ? rt->m_TextureDepth : rt->m_TextureStencil;
+            if (texture)
+            {
+                return texture;
+            }
+            if (rt->m_SampleCount > 1 && rt->m_TextureDepthStencil)
+            {
+                // A backend can keep its multisampled depth buffer here solely for rendering.
+                const Texture* attachment = GetAssetFromContainer<Texture>(gc->m_AssetHandleContainer, rt->m_TextureDepthStencil);
+                if (!attachment || !(attachment->m_UsageHintFlags & (TEXTURE_USAGE_FLAG_SAMPLE | TEXTURE_USAGE_FLAG_INPUT | TEXTURE_USAGE_FLAG_STORAGE)))
+                {
+                    return 0;
+                }
+            }
+            return rt->m_TextureDepthStencil;
         }
 
         return 0;

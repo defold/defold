@@ -403,6 +403,26 @@ TEST_F(VulkanInitializationTest, PartialLogicalDevice)
     ASSERT_EQ(1, g_DestroyedDevices);
 }
 
+// Shader-readable multisampled depth/stencil targets must fail before any attachment allocation.
+TEST_F(VulkanInitializationTest, RejectShaderReadableMultisampledDepthStencil)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    VkPhysicalDeviceLimits& limits = context.m_PhysicalDevice.m_Properties.limits;
+    limits.framebufferColorSampleCounts = limits.framebufferDepthSampleCounts = limits.framebufferStencilSampleCounts = VK_SAMPLE_COUNT_4_BIT;
+    const uint32_t flags = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    RenderTargetCreationParams params;
+    params.m_SampleCount = 4;
+    params.m_DepthTexture = true;
+    EXPECT_EQ((HRenderTarget) 0, VulkanNewRenderTarget((HContext) &context, flags, params));
+    params.m_DepthTexture = false;
+    params.m_StencilTexture = true;
+    EXPECT_EQ((HRenderTarget) 0, VulkanNewRenderTarget((HContext) &context, flags, params));
+    params.m_StencilTexture = false;
+    params.m_StencilBufferCreationParams.m_UsageHintBits = TEXTURE_USAGE_FLAG_INPUT;
+    EXPECT_EQ((HRenderTarget) 0, VulkanNewRenderTarget((HContext) &context, flags, params));
+}
+
 static VkFormat g_SampledPackedFormat;
 
 static void VKAPI_CALL GetDepthFormatProperties(VkPhysicalDevice, VkFormat format, VkFormatProperties* properties)

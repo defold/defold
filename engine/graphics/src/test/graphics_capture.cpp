@@ -1066,6 +1066,33 @@ static void ReadCapturePixels(HContext context, dmArray<uint8_t>& pixels)
     ReadPixels(context, 0, 0, CAPTURE_SIZE, CAPTURE_SIZE, pixels.Begin(), pixels.Size());
 }
 
+// A depth buffer used only for MSAA depth testing must remain usable for rendering without exposing it for shader sampling.
+static bool CheckMultisampledDepthAttachment(HContext context, HRenderTarget restore_target)
+{
+    RenderTargetCreationParams params;
+    params.m_SampleCount = 4;
+    params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = 32;
+    params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = 32;
+    params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_DEPTH_BIT, params);
+    if (!target)
+    {
+        dmLogError("Failed to create a render target with an attachment-only depth buffer.");
+        return false;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 0.25f, 0);
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    bool valid = GetRenderTargetSampleCount(context, target) == 1 || GetRenderTargetTexture(context, target, BUFFER_TYPE_DEPTH_BIT) == 0;
+    if (!valid)
+    {
+        dmLogError("A multisampled depth buffer was exposed as a shader texture.");
+    }
+    DeleteRenderTarget(context, target);
+    return valid;
+}
+
 // Sample a packed depth/stencil target with no color attachments, including
 // after writing new depth following a previous shader read in the same frame.
 static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& resources)
@@ -1575,7 +1602,12 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         valid &= CheckDepthStencilClears(context, resources);
         valid &= CheckCaptureReadPixelsTargets(context, resources);
         valid &= CheckCaptureBackbuffer(context, resources);
-        if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_VULKAN)
+        const AdapterFamily family = GetInstalledAdapterFamily();
+        if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_WEBGPU)
+        {
+            valid &= CheckMultisampledDepthAttachment(context, resources.m_Target);
+        }
+        if (family == ADAPTER_FAMILY_VULKAN)
         {
             valid &= CheckCaptureDepthSampling(context, resources);
         }

@@ -5082,6 +5082,18 @@ namespace dmGraphics
             rt->m_Base.m_SampleCount = ConformRenderTargetSampleCount(rt->m_Base.m_SampleCount, 1, "Vulkan cubemap");
         }
 
+        const bool has_depth = (buffer_type_flags & BUFFER_TYPE_DEPTH_BIT) != 0;
+        const bool has_stencil = (buffer_type_flags & BUFFER_TYPE_STENCIL_BIT) != 0;
+        const bool sample_attachment = (has_depth && params.m_DepthTexture) || (has_stencil && params.m_StencilTexture);
+        const bool input_attachment = (has_depth && (params.m_DepthBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT)) ||
+                                      (has_stencil && (params.m_StencilBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT));
+        if (rt->m_Base.m_SampleCount > 1 && (sample_attachment || input_attachment))
+        {
+            dmLogError("Cannot create a shader-readable multisampled Vulkan depth/stencil attachment. Use a render target sample count of 1 to read depth in a shader.");
+            delete rt;
+            return 0;
+        }
+
         // don't save the data
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
@@ -5094,8 +5106,6 @@ namespace dmGraphics
         HTexture texture_color_resolve[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
         HTexture texture_depth_stencil = 0;
 
-        uint8_t has_depth   = buffer_type_flags & dmGraphics::BUFFER_TYPE_DEPTH_BIT;
-        uint8_t has_stencil = buffer_type_flags & dmGraphics::BUFFER_TYPE_STENCIL_BIT;
         uint8_t color_index = 0;
 
         uint16_t fb_width  = 0;
@@ -5213,23 +5223,36 @@ namespace dmGraphics
             }
         }
 
-        if(has_depth || has_stencil)
+        if (has_depth || has_stencil)
         {
+            TextureCreationParams depth_stencil_params = has_depth ? params.m_DepthBufferCreationParams : params.m_StencilBufferCreationParams;
+            if (sample_attachment)
+            {
+                depth_stencil_params.m_UsageHintBits |= TEXTURE_USAGE_FLAG_SAMPLE;
+            }
+            else if (rt->m_Base.m_SampleCount > 1)
+            {
+                // The default texture hints include SAMPLE even for attachment-only MSAA depth.
+                depth_stencil_params.m_UsageHintBits &= ~TEXTURE_USAGE_FLAG_SAMPLE;
+            }
+            if (input_attachment)
+            {
+                depth_stencil_params.m_UsageHintBits |= TEXTURE_USAGE_FLAG_INPUT;
+            }
+
             VkFormat vk_depth_stencil_format = VK_FORMAT_UNDEFINED;
             VkImageTiling vk_depth_tiling    = VK_IMAGE_TILING_OPTIMAL;
 
-            const TextureCreationParams& stencil_depth_create_params = has_depth ? params.m_DepthBufferCreationParams : params.m_StencilBufferCreationParams;
-            const bool sampled = (stencil_depth_create_params.m_UsageHintBits & TEXTURE_USAGE_FLAG_SAMPLE) != 0;
-
             if (color_index == 0)
             {
-                fb_width  = stencil_depth_create_params.m_Width;
-                fb_height = stencil_depth_create_params.m_Height;
+                fb_width  = depth_stencil_params.m_Width;
+                fb_height = depth_stencil_params.m_Height;
             }
 
+            const bool sampled = (depth_stencil_params.m_UsageHintBits & TEXTURE_USAGE_FLAG_SAMPLE) != 0;
             GetDepthStencilAttachmentFormat(context->m_PhysicalDevice.m_Device, buffer_type_flags, sampled, &vk_depth_stencil_format, &vk_depth_tiling);
 
-            texture_depth_stencil                    = NewTexture((HContext) context, stencil_depth_create_params);
+            texture_depth_stencil                    = NewTexture((HContext) context, depth_stencil_params);
             VulkanTexture* texture_depth_stencil_ptr = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture_depth_stencil);
 
             VkResult res = CreateDepthStencilTexture(context,
