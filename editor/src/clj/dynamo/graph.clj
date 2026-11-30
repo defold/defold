@@ -46,7 +46,7 @@
 
 (namespaces/import-vars [internal.node value-type-schema value-type? node-type? value-type-dispatch-value inherits? has-input? has-output? has-property? type-compatible? merge-display-order NodeType supertypes declared-properties declared-property-labels declared-inputs declared-outputs cached-outputs input-dependencies input-cardinality cascade-deletes substitute-for input-type output-type input-labels output-labels abstract-output-labels property-display-order property-statics])
 
-(namespaces/import-vars [internal.graph connected? dependencies node-ids pre-traverse successors])
+(namespaces/import-vars [internal.graph connected? node-ids pre-traverse])
 
 (namespaces/import-vars [internal.invalidate-counters endpoint-invalidated-since? full-invalidation-since?])
 
@@ -256,7 +256,7 @@
      nil))
   ([sys-atom node-id]
    (let [outputs (cached-outputs (node-type* node-id))
-         entries (map (partial endpoint node-id) outputs)]
+         entries (mapv (partial endpoint node-id) outputs)]
      (swap! sys-atom update :cache c/cache-invalidate entries)
      nil)))
 
@@ -1472,6 +1472,34 @@
   ([basis node-id label]
    (some-> (first (inputs basis node-id label))
            gt/source-id)))
+
+(defn- input-source-endpoints [basis node-id input-label]
+  (mapv gt/source-endpoint (inputs basis node-id input-label)))
+
+(defn- predecessor-endpoints [basis node-id label dependency-labels-fn]
+  (let [node-type (node-type* basis node-id)]
+    (if-let [output (get (declared-outputs node-type) label)]
+      (coll/into-> (dependency-labels-fn node-type label output) []
+        (remove in/synthesized-arguments)
+        (mapcat
+          (fn [dependency-label]
+            (if (not= label dependency-label)
+              [(endpoint node-id dependency-label)]
+              ;; A passthrough output reads the input of the same name.
+              (when (has-input? node-type label)
+                (input-source-endpoints basis node-id label))))))
+      (when (has-input? node-type label)
+        (input-source-endpoints basis node-id label)))))
+
+(defn immediate-predecessor-endpoints
+  "Returns the declared dependencies of a label in the supplied basis.
+
+  Follows inputs to connected outputs and skips synthesized fnk arguments."
+  [basis node-id label]
+  (predecessor-endpoints
+    basis node-id label
+    (fn [_node-type _label output]
+      (:dependencies output))))
 
 (defn invalidate-outputs!
   "Invalidate the given outputs and _everything_ that could be

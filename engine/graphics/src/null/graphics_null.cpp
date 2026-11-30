@@ -78,6 +78,7 @@ namespace dmGraphics
         m_BaseContext.m_Width                   = params.m_Width;
         m_BaseContext.m_Height                  = params.m_Height;
         m_BaseContext.m_Window                  = params.m_Window;
+        m_BaseContext.m_DisableDepthStencil     = params.m_DisableDepthStencil;
         m_BaseContext.m_PrintDeviceInfo         = params.m_PrintDeviceInfo;
         m_JobContext              = params.m_JobContext;
 
@@ -183,6 +184,20 @@ namespace dmGraphics
         }
     }
 
+    static void AllocateMainFrameBuffer(NullContext* context, uint32_t buffer_size)
+    {
+        FrameBuffer& main = context->m_MainFrameBuffer;
+        main.m_ColorBuffer[0]     = new char[buffer_size];
+        main.m_ColorBufferSize[0] = buffer_size;
+        if (!context->m_BaseContext.m_DisableDepthStencil)
+        {
+            main.m_DepthBuffer       = new char[buffer_size];
+            main.m_DepthBufferSize   = buffer_size;
+            main.m_StencilBuffer     = new char[buffer_size];
+            main.m_StencilBufferSize = buffer_size;
+        }
+    }
+
     static bool NullInitialize(HContext _context, const ContextParams& params)
     {
         assert(_context);
@@ -190,12 +205,7 @@ namespace dmGraphics
         NullContext* context = (NullContext*) _context;
         uint32_t buffer_size = 4 * dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window) * dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
 
-        context->m_MainFrameBuffer.m_ColorBuffer[0]     = new char[buffer_size];
-        context->m_MainFrameBuffer.m_ColorBufferSize[0] = buffer_size;
-        context->m_MainFrameBuffer.m_DepthBuffer        = new char[buffer_size];
-        context->m_MainFrameBuffer.m_StencilBuffer      = new char[buffer_size];
-        context->m_MainFrameBuffer.m_DepthBufferSize    = buffer_size;
-        context->m_MainFrameBuffer.m_StencilBufferSize  = buffer_size;
+        AllocateMainFrameBuffer(context, buffer_size);
         context->m_CurrentFrameBuffer                   = &context->m_MainFrameBuffer;
         context->m_Program                              = 0x0;
         context->m_PipelineState                        = GetDefaultPipelineState();
@@ -205,6 +215,7 @@ namespace dmGraphics
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_TEXTURE_ARRAY);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_COMPUTE_SHADER);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_STORAGE_BUFFER);
+        SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_UNIFORM_BUFFER);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INSTANCING);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_3D_TEXTURES);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_BLEND_EQUATION_MIN_MAX);
@@ -276,12 +287,7 @@ namespace dmGraphics
             context->m_BaseContext.m_Width = width;
             context->m_BaseContext.m_Height = height;
             uint32_t buffer_size = 4 * width * height;
-            main.m_ColorBuffer[0] = new char[buffer_size];
-            main.m_ColorBufferSize[0] = buffer_size;
-            main.m_DepthBuffer = new char[buffer_size];
-            main.m_DepthBufferSize = buffer_size;
-            main.m_StencilBuffer = new char[buffer_size];
-            main.m_StencilBufferSize = buffer_size;
+            AllocateMainFrameBuffer(context, buffer_size);
 
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, width, height);
         }
@@ -361,12 +367,13 @@ namespace dmGraphics
 
     static void NullBeginFrame(HContext context)
     {
-        // NOP
+        ++((NullContext*)context)->m_BeginFrameCount;
     }
 
     static void NullFlip(HContext _context)
     {
         NullContext* context = (NullContext*) _context;
+        ++context->m_FlipCount;
         PostDeleteTextures(context, false);
 
         // Mimick glfw
@@ -668,6 +675,8 @@ namespace dmGraphics
                 vd->m_Streams[i].m_Type      = stream.m_Type;
                 vd->m_Streams[i].m_Normalize = stream.m_Normalize;
                 vd->m_Streams[i].m_Offset    = vd->m_Stride;
+                vd->m_Streams[i].m_Reserved0 = 0;
+                memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
 
                 vd->m_Stride += stream.m_Size * GetTypeSize(stream.m_Type);
             }
@@ -1097,6 +1106,11 @@ namespace dmGraphics
             memcpy((char*)p->m_FP->m_Data, ddf_fp->m_Source.m_Data, ddf_fp->m_Source.m_Count);
         }
 
+        delete[] p->m_UniformData;
+        p->m_UniformBuffers.SetSize(0);
+        CreateShaderMeta(&ddf->m_Reflection, &p->m_BaseProgram);
+        CreateProgramResourceBindings(p, p->m_VP, p->m_FP, p->m_Compute);
+
         return true;
     }
 
@@ -1130,15 +1144,18 @@ namespace dmGraphics
                 return language == ShaderDesc::LANGUAGE_GLSL_SM330 ||
                        language == ShaderDesc::LANGUAGE_GLES_SM300 ||
                        language == ShaderDesc::LANGUAGE_MSL_22 ||
+                       language == ShaderDesc::LANGUAGE_HLSL_60 ||
                        language == ShaderDesc::LANGUAGE_SPIRV;
             case ShaderDesc::SHADER_TYPE_FRAGMENT:
                 return language == ShaderDesc::LANGUAGE_GLSL_SM330 ||
                        language == ShaderDesc::LANGUAGE_GLES_SM300 ||
                        language == ShaderDesc::LANGUAGE_MSL_22 ||
+                       language == ShaderDesc::LANGUAGE_HLSL_60 ||
                        language == ShaderDesc::LANGUAGE_SPIRV;
             case ShaderDesc::SHADER_TYPE_COMPUTE:
                 return language == ShaderDesc::LANGUAGE_GLSL_SM430 ||
                        language == ShaderDesc::LANGUAGE_MSL_22 ||
+                       language == ShaderDesc::LANGUAGE_HLSL_60 ||
                        language == ShaderDesc::LANGUAGE_SPIRV;
         }
     #endif
@@ -1315,6 +1332,8 @@ namespace dmGraphics
         uint32_t supported_sample_counts = params.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? 1 : 255;
         rt->m_Base.m_SampleCount = ConformRenderTargetSampleCount(params.m_SampleCount, supported_sample_counts, "Null");
         rt->m_Base.m_TextureType = params.m_TextureType;
+        memcpy(rt->m_ColorBufferLoadOps, params.m_ColorBufferLoadOps, sizeof(rt->m_ColorBufferLoadOps));
+        memcpy(rt->m_ColorBufferStoreOps, params.m_ColorBufferStoreOps, sizeof(rt->m_ColorBufferStoreOps));
 
         BufferType color_buffer_flags[] = {
             BUFFER_TYPE_COLOR0_BIT,
@@ -1456,8 +1475,12 @@ namespace dmGraphics
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
             rt = GetAssetFromContainer<NullRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
             if (rt)
+            {
                 rt->m_Base.m_CubeMapFace = params.m_CubeMapFace;
+            }
         }
+
+        context->m_BaseContext.m_OffscreenTargetBound = rt != 0;
         context->m_CurrentFrameBuffer = rt ?
             (rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? &rt->m_CubeMapFrameBuffers[params.m_CubeMapFace] : &rt->m_FrameBuffer) :
             &context->m_MainFrameBuffer;
@@ -1573,6 +1596,7 @@ namespace dmGraphics
 
         NullTexture* tex = new NullTexture();
         tex->m_Data          = 0;
+        tex->m_AllocatedMipMapMask = 0;
         tex->m_LastBoundUnit = new int32_t[num_texture_ids];
 
         Texture& b     = tex->m_Base;
@@ -1610,12 +1634,9 @@ namespace dmGraphics
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, tex, ASSET_TYPE_TEXTURE);
     }
 
-    static int DoDeleteTexture(HJobContext, HJob hjob, void* _context, void* _h_texture)
+    static void DoDeleteTexture(NullContext* context, HTexture texture)
     {
-        NullContext* context = (NullContext*) _context;
-        HTexture texture = (HTexture) _h_texture;
-
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         NullTexture* tex = GetAssetFromContainer<NullTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
         if (tex)
         {
@@ -1626,25 +1647,40 @@ namespace dmGraphics
 
             delete [] tex->m_LastBoundUnit;
             delete tex;
+            context->m_BaseContext.m_AssetHandleContainer.Release(texture);
+        }
+    }
+
+    static int AsyncDeleteTextureProcess(HJobContext, HJob, void* _context, void* data)
+    {
+        NullContext* context = (NullContext*) _context;
+        HTexture texture = (HTexture) (uintptr_t) data;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        DoDeleteTexture(context, texture);
+        for (uint32_t i = 0; i < context->m_AsyncDeleteTextures.Size(); ++i)
+        {
+            if (context->m_AsyncDeleteTextures[i] == texture)
+            {
+                context->m_AsyncDeleteTextures.EraseSwap(i);
+                break;
+            }
         }
         return 0;
     }
 
-    static void DoDeleteTextureComplete(HJobContext, HJob hjob, JobSystemStatus status, void* _context, void* _h_texture, int result)
-    {
-        NullContext* context = (NullContext*) _context;
-        HTexture texture = (HTexture) _h_texture;
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
-        context->m_BaseContext.m_AssetHandleContainer.Release(texture);
-    }
-
     static void NullDeleteTextureAsync(NullContext* context, HTexture texture)
     {
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        // Keep ownership until the worker frees the texture, including jobs
+        // cancelled by JobSystemDestroy() before they can run.
+        if (context->m_AsyncDeleteTextures.Full())
+            context->m_AsyncDeleteTextures.OffsetCapacity(16);
+        context->m_AsyncDeleteTextures.Push(texture);
+
         Job job = {0};
-        job.m_Process = DoDeleteTexture;
-        job.m_Callback = DoDeleteTextureComplete;
+        job.m_Process = AsyncDeleteTextureProcess;
         job.m_Context = context;
-        job.m_Data = (void*)(uintptr_t)texture;
+        job.m_Data = (void*) (uintptr_t) texture;
 
         HJob hjob = JobSystemCreateJob(context->m_JobContext, &job);
         JobSystemPushJob(context->m_JobContext, hjob);
@@ -1654,12 +1690,17 @@ namespace dmGraphics
     {
         if (force_delete)
         {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            for (uint32_t i = 0; i < context->m_AsyncDeleteTextures.Size(); ++i)
+            {
+                DoDeleteTexture(context, context->m_AsyncDeleteTextures[i]);
+            }
+            context->m_AsyncDeleteTextures.SetSize(0);
+
             uint32_t size = context->m_SetTextureAsyncState.m_PostDeleteTextures.Size();
             for (uint32_t i = 0; i < size; ++i)
             {
-                void* texture = (void*) (size_t) context->m_SetTextureAsyncState.m_PostDeleteTextures[i];
-                DoDeleteTexture(context->m_JobContext, 0, context, texture);
-                DoDeleteTextureComplete(context->m_JobContext, 0, JOBSYSTEM_STATUS_FINISHED, context, texture, 0);
+                DoDeleteTexture(context, context->m_SetTextureAsyncState.m_PostDeleteTextures[i]);
             }
             context->m_SetTextureAsyncState.m_PostDeleteTextures.SetSize(0);
             return;
@@ -1684,23 +1725,17 @@ namespace dmGraphics
     static void NullDeleteTexture(HContext _context, HTexture texture)
     {
         NullContext* context = (NullContext*)_context;
-        if (g_NullContext->m_AsyncProcessingSupport && g_NullContext->m_UseAsyncTextureLoad)
+        if (context->m_AsyncProcessingSupport && context->m_UseAsyncTextureLoad)
         {
-            // If they're not uploaded yet, we cannot delete them
-            if(dmGraphics::GetTextureStatusFlags(_context, texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING)
-            {
-                PushSetTextureAsyncDeleteTexture(g_NullContext->m_SetTextureAsyncState, texture);
-            }
+            // If they're not uploaded yet, we cannot delete them.
+            if (dmGraphics::GetTextureStatusFlags(_context, texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING)
+                PushSetTextureAsyncDeleteTexture(context->m_SetTextureAsyncState, texture);
             else
-            {
-                NullDeleteTextureAsync(g_NullContext, texture);
-            }
+                NullDeleteTextureAsync(context, texture);
         }
         else
         {
-            void* htexture = (void*) texture;
-            DoDeleteTexture(context->m_JobContext, 0, g_NullContext, htexture);
-            DoDeleteTextureComplete(context->m_JobContext, 0, JOBSYSTEM_STATUS_FINISHED, g_NullContext, htexture, 0);
+            DoDeleteTexture(context, texture);
         }
     }
 
@@ -1727,6 +1762,13 @@ namespace dmGraphics
         g_NullContext->m_Samplers[g_NullContext->m_TextureUnit].m_MagFilter = magfilter == TEXTURE_FILTER_DEFAULT ? g_NullContext->m_BaseContext.m_DefaultTextureMagFilter : magfilter;
     }
 
+    static bool NullIsTextureUploadValid(HContext context, HTexture texture, const TextureParams& params)
+    {
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
+        const NullTexture* tex = GetAssetFromContainer<NullTexture>(g_NullContext->m_BaseContext.m_AssetHandleContainer, texture);
+        return !params.m_SubUpdate || (tex->m_AllocatedMipMapMask & (1u << params.m_MipMap));
+    }
+
     static void NullSetTexture(HContext context, HTexture texture, const TextureParams& params)
     {
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
@@ -1751,8 +1793,18 @@ namespace dmGraphics
         // The width/height of the texture can change from this function as well
         if (!params.m_SubUpdate && params.m_MipMap == 0)
         {
+            if (tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height)
+            {
+                tex->m_AllocatedMipMapMask = 0;
+            }
+
             tex->m_Base.m_Width  = params.m_Width;
             tex->m_Base.m_Height = params.m_Height;
+        }
+
+        if (!params.m_SubUpdate && params.m_MipMap < 16)
+        {
+            tex->m_AllocatedMipMapMask |= 1u << params.m_MipMap;
         }
 
         tex->m_Base.m_Depth        = dmMath::Max(1u, (uint32_t)params.m_Depth);

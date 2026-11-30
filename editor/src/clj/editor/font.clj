@@ -38,6 +38,7 @@
             [editor.id :as id]
             [editor.localization :as localization]
             [editor.material :as material]
+            [editor.math :as math]
             [editor.outline :as outline]
             [editor.pipeline :as pipeline]
             [editor.properties :as properties]
@@ -53,7 +54,7 @@
             [schema.core :as schema]
             [util.coll :as coll]
             [util.defonce :as defonce])
-  (:import [com.dynamo.bob.font BMFont Fontc Fontc$EditorFontMap FontRenderer FontRenderer$GlyphBank FontRenderer$GlyphBankGlyph FontRenderer$Layout FontRenderer$MarkupAttribute FontRenderer$MarkupDocument FontRenderer$MarkupError FontRenderer$MarkupException FontRenderer$MarkupNode FontRenderer$MarkupParseResult FontRenderer$MarkupSpan FontRenderer$Params FontRenderer$Properties FontRenderer$Style FontRenderer$Texture FontRenderer$VertexBufferRequirements FontStyles]
+  (:import [com.dynamo.bob.font BMFont Fontc Fontc$EditorFontMap FontRenderer FontRenderer$Arc FontRenderer$GlyphBank FontRenderer$GlyphBankGlyph FontRenderer$Layout FontRenderer$MarkupAttribute FontRenderer$MarkupDocument FontRenderer$MarkupError FontRenderer$MarkupException FontRenderer$MarkupNode FontRenderer$MarkupParseResult FontRenderer$MarkupSpan FontRenderer$Params FontRenderer$Properties FontRenderer$Style FontRenderer$Texture FontRenderer$VertexBufferRequirements FontStyles]
            [com.dynamo.bob.util MurmurHash]
            [com.dynamo.font.proto GlyphBankProto$GlyphBank]
            [com.dynamo.render.proto Font$CompiledStyle Font$FontDesc Font$FontMap Font$FontRenderMode Font$FontTextureFormat Font$StyleDesc Font$VectorFontMode]
@@ -299,6 +300,8 @@
             (set! (.-baseStyle properties) (if (= "" style) 0 (MurmurHash/hash64 ^String style)))
             (set! (.-useBaseStyle properties) true)
             (set! (.-fontSize properties) (float (or font-size 0.0)))
+            (set! (.-arcRadius properties) (float (:arc-radius font-map 0.0)))
+            (set! (.-arcAngle properties) (float (:arc-angle font-map 0.0)))
             (.setProperties renderer properties))
         [^FontRenderer$Layout layout use-rich-text native-text native-markup]
         (if-not (.-use-rich-text renderer-spec)
@@ -333,8 +336,9 @@
      :native-text native-text
      :native-markup native-markup
      :use-rich-text use-rich-text
+     :has-animated-effects (.-hasAnimatedEffects layout)
      :line-break line-break?
-     :layout-width max-width
+     :layout-width (if (zero? (double (:arc-angle font-map 0.0))) max-width (double (.-layoutWidth layout)))
      :text-tracking text-tracking
      :text-leading text-leading}))
 
@@ -671,7 +675,11 @@
   "Measures text through the native renderer at the preview's display size."
   [font-map text line-break max-width text-tracking text-leading font-size]
   (if (or (nil? font-map) (coll/empty? text))
-    (let [reference-size (double (or (:size font-map) 0))
+    (let [max-width (if (and (:native-renderer-spec font-map)
+                             (not (zero? (double (:arc-angle font-map 0.0)))))
+                      (:layout-width (native-layout-text font-map "" line-break max-width text-tracking text-leading font-size))
+                      max-width)
+          reference-size (double (or (:size font-map) 0))
           font-scale (if (and (some? font-size)
                               (pos? ^double font-size)
                               (pos? reference-size))
@@ -682,6 +690,7 @@
        :max-ascent (* (double (or (:max-ascent font-map) 0)) font-scale)
        :max-descent (* (double (or (:max-descent font-map) 0)) font-scale)
        :line-count 0
+       :has-animated-effects false
        :font-size font-size
        :style (:style font-map "default")
        :text (or text "")
@@ -744,6 +753,14 @@
     (.mul result translation)
     result))
 
+(defn make-text-animation-updatable [node-id name text-layout]
+  (when (:has-animated-effects text-layout)
+    {:node-id node-id
+     :name name
+     :initial-state {:t 0.0}
+     :update-fn (fn step-text-animation [{:keys [^double t] :as state} {:keys [dt]}]
+                  (assoc state :t (+ t (double dt))))}))
+
 (defn- make-native-entry-state
   [font-map entry use-gpu-effects]
   (let [text-layout (:text-layout entry)
@@ -772,6 +789,7 @@
         text (or (:native-text text-layout)
                  (filter-native-preview-plain-text renderer-spec (:text text-layout)))
         markup (:native-markup text-layout)
+        animation-time (double (:animation-time entry 0.0))
         transform (float-array (geom/as-array (entry-transform entry)))
         properties (FontRenderer$Properties.)]
     (set! (.-lineBreak properties) ^boolean line-break)
@@ -782,6 +800,8 @@
     (set! (.-height properties) height)
     (set! (.-leading properties) leading)
     (set! (.-tracking properties) tracking)
+    (set! (.-arcRadius properties) (float (:arc-radius entry 0.0)))
+    (set! (.-arcAngle properties) (float (:arc-angle entry 0.0)))
     (set! (.-align properties) (int align))
     (set! (.-verticalAlign properties) vertical-align)
     (set! (.-faceColor properties) (float-array face-color))
@@ -797,18 +817,58 @@
     {:properties properties
      :text text
      :markup markup
+     :animation-time animation-time
      :use-rich-text use-rich-text
      :transform transform
      :atlas-key [(:style text-layout) font-size use-rich-text line-break width tracking text markup]
      :state-key [use-gpu-effects (:style text-layout) font-size use-rich-text line-break width height leading tracking align vertical-align
-                 face-color outline-color shadow-color shadow-alpha sdf-scale text markup]}))
+                 face-color outline-color shadow-color shadow-alpha sdf-scale text markup
+                 (:arc-radius entry 0.0) (:arc-angle entry 0.0) animation-time]}))
 
 (defn- apply-native-entry-state!
   [^FontRenderer native-renderer native-entry-state]
+  (.setAnimationTime native-renderer (double (:animation-time native-entry-state)))
   (.setProperties native-renderer ^FontRenderer$Properties (:properties native-entry-state))
   (if-let [markup (:markup native-entry-state)]
     (.setMarkup native-renderer ^String markup)
     (.setText native-renderer ^String (:text native-entry-state))))
+
+(defn arc-property-error [node-id property value limits]
+  (validation/prop-error :fatal node-id property
+                         (partial validation/prop-outside-range? limits)
+                         value (properties/label-message :label property)))
+
+(defn arc-error [node-id arc-radius arc-angle]
+  (g/flatten-errors
+    (arc-property-error node-id :arc-radius arc-radius [(- Float/MAX_VALUE) Float/MAX_VALUE])
+    (arc-property-error node-id :arc-angle arc-angle [0.0 360.0])))
+
+(defn with-arc-properties [data arc-radius arc-angle arc-error]
+  ;; Keep invalid edits previewable.
+  ;; Property errors remain visible.
+  (cond-> data
+    (not (g/error-value? arc-error))
+    (assoc :arc-radius arc-radius :arc-angle arc-angle)))
+
+(def arc-angle-edit-type
+  "Angle scrubber bounds shared by label and GUI text arcs."
+  {:type g/Num
+   :min 0.0
+   :max 360.0})
+
+(defn arc-data
+  "Returns the curved outline and bounds enclosing it and the text vertices."
+  [font-map entry]
+  (when (and (not (zero? (double (:arc-angle entry 0.0))))
+             (:native-renderer-spec font-map))
+    (let [renderer-spec (:native-renderer-spec font-map)
+          ^FontRenderer renderer (scene-cache/request-object! ::native-measure-renderers renderer-spec nil renderer-spec)
+          state (make-native-entry-state font-map (assoc entry :world-transform math/identity-mat4) false)]
+      (apply-native-entry-state! renderer state)
+      (when-let [^FontRenderer$Arc arc (.getArc renderer)]
+        {:line-data (.-outlineLines arc)
+         :selected-line-data (.-selectedLines arc)
+         :aabb (geom/coords->aabb (.-min arc) (.-max arc))}))))
 
 (defn- generate-native-texture!
   [^GL3 gl ^FontRenderer native-renderer texture ^long known-atlas-version]
@@ -1069,6 +1129,9 @@
 
 (defn- scalable-font? [font]
   (scalable-font-path? (resource/proj-path font)))
+
+(defn- bitmap-font-path? [font-path]
+  (= "fnt" (resource/filename->type-ext font-path)))
 
 (defn- bitmap-font? [font]
   (= "fnt" (some-> font resource/type-ext)))
@@ -1865,6 +1928,22 @@
 
   (output save-value g/Any :cached produce-save-value)
   (output build-targets g/Any :cached produce-build-targets)
+  (output font-style-info g/Any :cached
+          (g/fnk [font font-source-size save-value runtime use-rich-text]
+            (let [font-desc (effective-font-desc font (assoc (protobuf/inject-defaults Font$FontDesc save-value) :runtime runtime))
+                  font-desc (cond-> font-desc
+                              (bitmap-font? font) (assoc :size font-source-size))
+                  ^Font$FontDesc font-desc-pb (protobuf/map->pb Font$FontDesc font-desc)]
+              {:layer-mask (Fontc/GetFontMapLayerMask font-desc-pb)
+               :outline-alpha (.getOutlineAlpha font-desc-pb)
+               :outline-width (.getOutlineWidth font-desc-pb)
+               :rich-text-render-kind (font-type font (:output-format font-desc))
+               :rich-text-shadow-blur-capacity (double (:shadow-blur font-desc))
+               :shadow-alpha (.getShadowAlpha font-desc-pb)
+               :size (.getSize font-desc-pb)
+               :styles (mapv #(select-keys % [:name]) (:styles font-desc))
+               :use-rich-text use-rich-text
+               :vector? (vector-font? font (:vector-font-mode font-desc))})))
   (output font-map g/Any :cached produce-font-map)
   (output scene g/Any :cached produce-scene)
   (output aabb AABB (g/fnk [font-map preview-text-layout]
@@ -1957,21 +2036,39 @@
         vector-font-mode :vector-font-mode
         runtime :runtime))))
 
-(defn sanitize-font [_read-opts _owner-resource {:keys [characters extra-characters font] :as font-desc}]
+(defonce ^:private default-font-desc-pb-field-values (protobuf/optional-field-defaults Font$FontDesc))
+
+(defn sanitize-font [_read-opts _owner-resource font-desc]
   {:pre [(map? font-desc)]} ; Font$FontDesc in map format.
   ;; In a previous file format, we would always include all printable ASCII
   ;; characters in the font, and the user could specify :extra-characters to
   ;; include in addition to the ASCII characters.
   ;; Now, we instead explicitly list the :characters to include, but default to
   ;; the printable ASCII characters.
-  (let [scalable (scalable-font-path? font)
+  (let [{:keys [characters
+                extra-characters
+                font
+                outline-alpha
+                outline-width
+                shadow-alpha
+                shadow-blur
+                shadow-x
+                shadow-y]
+         :or {outline-alpha (:outline-alpha default-font-desc-pb-field-values)
+              outline-width (:outline-width default-font-desc-pb-field-values)
+              shadow-alpha (:shadow-alpha default-font-desc-pb-field-values)
+              shadow-blur (:shadow-blur default-font-desc-pb-field-values)
+              shadow-x (:shadow-x default-font-desc-pb-field-values)
+              shadow-y (:shadow-x default-font-desc-pb-field-values)}} font-desc
+        scalable (scalable-font-path? font)
         mode (if (and (= :type-distance-field (:output-format font-desc))
                       (= :vector-font-mode-bitmap (:vector-font-mode font-desc :vector-font-mode-bitmap)))
                :vector-font-mode-sdf
-               (:vector-font-mode font-desc (protobuf/default Font$FontDesc :vector-font-mode)))
-        legacy-bitmap (and font
-                           (= "fnt" (resource/filename->type-ext font))
-                           (zero? (count characters)))
+               (:vector-font-mode font-desc (:vector-font-mode default-font-desc-pb-field-values)))
+        vector (and scalable (= :vector-font-mode-vector mode))
+        bitmap (bitmap-font-path? font)
+        legacy-bitmap (and bitmap (zero? (count characters)))
+        effects (font-effects-enabled? outline-alpha outline-width shadow-alpha shadow-blur shadow-x shadow-y)
 
         explicit-characters
         (if (pos? (count characters))
@@ -1996,6 +2093,8 @@
 
     (-> font-desc
         (dissoc :extra-characters :output-format)
+        (cond-> (or bitmap (and vector (not effects)))
+          (dissoc :size))
         (cond-> (or (not scalable) (not= :vector-font-mode-bitmap mode))
           (dissoc :render-mode))
         (cond-> (and scalable (not= mode (protobuf/default Font$FontDesc :vector-font-mode)))

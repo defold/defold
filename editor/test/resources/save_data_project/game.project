@@ -103,6 +103,7 @@ transparent_graphics_context = 1
 
 [ios]
 home_indicator_mode = auto_hide
+use_high_refresh_rate = 1
 app_icon_76x76 = /referenced/images/diamond.png
 app_icon_152x152 = /referenced/images/diamond.png
 app_icon_167x167 = /referenced/images/diamond.png
@@ -201,6 +202,7 @@ max_count = 32
 max_tile_count = 1024
 
 [engine]
+datastore = 1
 run_while_iconified = 1
 fixed_update_frequency = 30
 max_time_step = 0.1
@@ -216,6 +218,7 @@ max_characters = 4096
 max_font_batches = 128
 max_debug_vertices = 8192
 texture_profiles = /checked.texture_profiles
+depth_stencil_enable = 0
 verify_graphics_calls = 0
 webgl_version_hint = 1
 opengl_version_hint = 33
@@ -259,6 +262,7 @@ max_fixed_timesteps = 3
 velocity_iterations = 1
 position_iterations = 2
 sub_step_count = 3
+worker_count = 3
 
 [profiler]
 track_cpu = 1
@@ -287,6 +291,9 @@ defold_min_version = 1.10.0
 [liveupdate]
 enabled = 1
 settings = /liveupdate.settings
+
+[archive]
+manifest = /packages.archivemanifest
 
 [native_extension]
 app_manifest = /checked.appmanifest

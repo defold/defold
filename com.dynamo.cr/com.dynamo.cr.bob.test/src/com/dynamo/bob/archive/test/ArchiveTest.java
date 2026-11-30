@@ -14,16 +14,30 @@
 
 package com.dynamo.bob.archive.test;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertArrayEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import com.dynamo.bob.Bob;
+import com.dynamo.bob.CompileExceptionError;
+import com.dynamo.bob.Project;
+import com.dynamo.bob.archive.ArchiveBuilder;
+import com.dynamo.bob.archive.ArchiveEntry;
+import com.dynamo.bob.archive.ArchiveReader;
+import com.dynamo.bob.archive.ManifestBuilder;
+import com.dynamo.bob.fs.DefaultFileSystem;
+import com.dynamo.bob.pipeline.graph.ResourceGraph;
+import com.dynamo.bob.pipeline.graph.ResourceNode;
+import com.dynamo.liveupdate.proto.Manifest.HashAlgorithm;
+import com.sun.jna.Library;
+import com.sun.jna.Native;
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.FilenameUtils;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.HashSet;
@@ -31,28 +45,18 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.FilenameUtils;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-
-import com.dynamo.bob.CompileExceptionError;
-import com.dynamo.bob.Bob;
-import com.dynamo.bob.archive.ArchiveEntry;
-import com.dynamo.bob.archive.ArchiveBuilder;
-import com.dynamo.bob.archive.ArchiveReader;
-import com.dynamo.bob.archive.ManifestBuilder;
-import com.dynamo.bob.Project;
-import com.dynamo.bob.fs.DefaultFileSystem;
-import com.dynamo.bob.pipeline.graph.ResourceNode;
-import com.dynamo.bob.pipeline.graph.ResourceGraph;
-
-import com.dynamo.liveupdate.proto.Manifest.HashAlgorithm;
-import com.sun.jna.Library;
-import com.sun.jna.Native;
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class ArchiveTest {
 
@@ -166,6 +170,143 @@ public class ArchiveTest {
         ArchiveReader ar = new ArchiveReader(outputIndex.getAbsolutePath(), outputData.getAbsolutePath(), null);
         ar.read();
         ar.close();
+    }
+
+    // Restoring bytes after add() must refresh the uncompressed size in the archive, manifest, and Live Update header.
+    @Test
+    public void testArchiveSizesMatchValidatedContent() throws Exception {
+        byte[] content = new byte[1024];
+        manifestBuilder.setProjectIdentifier("archive-size-test");
+        manifestBuilder.setResourceGraph(resourceGraph);
+        ArchiveBuilder archive = new ArchiveBuilder(contentRoot, manifestBuilder, 4, project,
+                (path, bytes) -> assertArrayEquals(content, bytes));
+        for (boolean compressed : List.of(false, true)) {
+            String path = createDummyFile(contentRoot, compressed ? "compressed" : "plain", new byte[0]);
+            archive.add(path, compressed, false);
+            Files.write(Paths.get(path), content);
+        }
+        try (var index = new RandomAccessFile(outputIndex, "rw");
+             var data = new RandomAccessFile(outputData, "rw")) {
+            archive.write(index, data, Set.of());
+        }
+        for (ArchiveEntry entry : archive.getIncludedEntries()) {
+            assertEquals(content.length, entry.getSize());
+            assertEquals(content.length, ByteBuffer.wrap(entry.getHeader()).getInt());
+            assertEquals(entry.getRelativeFilename().equals("/compressed"), entry.isCompressed());
+        }
+        var manifest = manifestBuilder.buildManifestData();
+        assertEquals(2, manifest.getResourcesCount());
+        for (var resource : manifest.getResourcesList()) {
+            assertEquals(content.length, resource.getSize());
+        }
+        ArchiveReader reader = new ArchiveReader(outputIndex.getAbsolutePath(), outputData.getAbsolutePath(), null);
+        try {
+            reader.read();
+            assertEquals(2, reader.getEntries().size());
+            for (ArchiveEntry entry : reader.getEntries()) {
+                assertEquals(content.length, entry.getSize());
+            }
+        } finally {
+            reader.close();
+        }
+    }
+
+    // Outputs deleted or replaced by directories after add() must retain the validator's diagnostic at worker read time.
+    @Test
+    public void testArchiveReadFailureValidatesMissingOutput() throws Exception {
+        for (boolean directory : List.of(false, true)) {
+            CompileExceptionError rejected = new CompileExceptionError("Compiled output is missing");
+            ArchiveBuilder archive = new ArchiveBuilder(contentRoot, manifestBuilder, 4, project, (path, content) -> {
+                assertEquals("/data", path);
+                assertNull(content);
+                throw rejected;
+            });
+            String path = createDummyFile(contentRoot, "data", new byte[]{1});
+            archive.add(path);
+            Files.delete(Paths.get(path));
+            if (directory) {
+                Files.createDirectory(Paths.get(path));
+            }
+            try (var index = new RandomAccessFile(outputIndex, "rw");
+                 var data = new RandomAccessFile(outputData, "rw")) {
+                archive.write(index, data, Set.of());
+                fail("Expected missing compiled output to fail validation");
+            } catch (CompileExceptionError e) {
+                assertSame(rejected, e);
+            }
+        }
+    }
+
+    // Canceling after the first payload stops queued archive reads and reports cancellation to the caller.
+    @Test
+    public void testCancelBeforeNextArchiveRead() throws Exception {
+        AtomicBoolean canceled = new AtomicBoolean();
+        AtomicInteger reads = new AtomicInteger();
+        try (Project cancelable = new Project(new DefaultFileSystem()) {
+            @Override
+            public boolean isBuildCanceled() {
+                return canceled.get();
+            }
+        }) {
+            cancelable.setOption("max-cpu-threads", "1");
+            ArchiveBuilder archive = new ArchiveBuilder(contentRoot, manifestBuilder, 4, cancelable) {
+                @Override
+                public byte[] loadResourceData(String path) throws IOException {
+                    reads.incrementAndGet();
+                    return super.loadResourceData(path);
+                }
+            };
+            archive.setPreparedResourceConsumer((entry, payload) -> canceled.set(true));
+            archive.add(createDummyFile(contentRoot, "a", new byte[]{1}));
+            archive.add(createDummyFile(contentRoot, "b", new byte[]{2}));
+            try (var index = new RandomAccessFile(outputIndex, "rw");
+                 var data = new RandomAccessFile(outputData, "rw")) {
+                archive.write(index, data, Set.of());
+                fail("Expected archive cancellation");
+            } catch (CompileExceptionError e) {
+                assertEquals("Canceled", e.getMessage());
+            }
+            assertEquals(1, reads.get());
+        }
+    }
+
+    // A validation error interrupts an earlier busy worker and prevents the next queued read.
+    @Test(timeout = 10000)
+    public void testArchiveValidationStopsPendingReads() throws Exception {
+        project.setOption("max-cpu-threads", "2");
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch finishFirst = new CountDownLatch(1);
+        AtomicInteger validations = new AtomicInteger();
+        CompileExceptionError rejected = new CompileExceptionError("Changed compiled resource");
+        ArchiveBuilder archive = new ArchiveBuilder(contentRoot, manifestBuilder, 4, project, (path, content) -> {
+            validations.incrementAndGet();
+            try {
+                if (path.equals("/c")) {
+                    firstStarted.countDown();
+                    finishFirst.await();
+                } else {
+                    firstStarted.await();
+                    throw rejected;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CompileExceptionError("Interrupted", e);
+            }
+        });
+        // Archive entries are submitted in descending path order.
+        for (String name : List.of("c", "b", "a")) {
+            archive.add(createDummyFile(contentRoot, name, new byte[]{1}));
+        }
+        try (var index = new RandomAccessFile(outputIndex, "rw");
+             var data = new RandomAccessFile(outputData, "rw")) {
+            archive.write(index, data, Set.of());
+            fail("Expected archive validation to fail");
+        } catch (CompileExceptionError e) {
+            assertSame(rejected, e);
+        } finally {
+            finishFirst.countDown();
+        }
+        assertEquals(2, validations.get());
     }
 
     // New builds no longer need v5 archive compatibility. This minimal v5 index

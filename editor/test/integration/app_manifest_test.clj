@@ -61,6 +61,8 @@
           (is (false? (:dirty save-data)))
           (is (= migrated-content (resource-node/save-data-content save-data))))))))
 
+;; Verifies legacy macOS Vulkan manifests migrate all platform entries on load
+;; and remain unchanged after saving and reloading.
 (deftest legacy-macos-vulkan-load-migration-test
   (doseq [[filename selection] [["vulkan.appmanifest" :vulkan]
                                 ["vulkan_and_opengl_osx.appmanifest" :open-gl-vulkan]]]
@@ -77,6 +79,7 @@
               (is (true? (:dirty save-data)))
               (is (= manifest (-> original
                                   (#'app-manifest/migrate-windows-library-names)
+                                  (#'app-manifest/migrate-windows-vulkan-selection)
                                   (#'app-manifest/migrate-macos-vulkan-platform)
                                   (#'app-manifest/migrate-simulator-graphics)
                                   (#'app-manifest/migrate-bullet3d-exclusions))))
@@ -410,6 +413,272 @@
             (is (coll/not-any? #{"EngineRecord"}
                                (get-in manifest [:platforms platform :context :excludeSymbols])))))))))
 
+;; Older Ogg exclusions can be cleared and saved with the current decoder.
+(deftest vorbis-exclusion-load-migration-test
+  (test-util/with-temp-project-content
+    {"/legacy.appmanifest"
+     (coll/into-> app-manifest/all-platforms
+       ["platforms:"]
+       (map (fn [platform]
+              (str "  " (name platform) ": {context: {excludeLibs: [decoder_ogg], "
+                   "excludeSymbols: [AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg]}}"))))}
+    (let [node (test-util/resource-node project "/legacy.appmanifest")]
+      (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+      (g/set-property! node :exclude-sound-decoder-ogg false)
+      (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+      (g/set-property! node :exclude-sound-decoder-ogg true)
+      (let [manifest
+            (yaml/load (resource-node/save-data-content (g/node-value node :save-data)) keyword)]
+        (doseq [platform app-manifest/all-platforms]
+          (is (= ["decoder_ogg" "decoder_ogg_nosimd"]
+                 (get-in manifest [:platforms platform :context :excludeLibs])))
+          (is (= ["AudioDecoderVorbis" "ResourceTypeOgg"]
+                 (get-in manifest [:platforms platform :context :excludeSymbols]))))))))
+
+;; Re-enabling Ogg must clear migrated exclusions after saving and reloading.
+(deftest vorbis-replacement-exclusion-checkbox-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           (coll/into-> app-manifest/all-platforms
+             ["platforms:"]
+             (map (fn [platform]
+                    (str "  " (name platform) ": {context: {"
+                         "excludeLibs_replace: [custom], excludeLibs: [decoder_ogg], "
+                         "excludeSymbols_replace: [Custom, AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg]}}"))))}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+            (g/set-property! node :exclude-sound-decoder-ogg false)
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/current.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/current.appmanifest")
+            manifest (g/node-value node :manifest)]
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (doseq [platform app-manifest/all-platforms]
+          (is (= {:excludeLibs_replace ["custom"] :excludeLibs [] :excludeSymbols_replace ["Custom"]}
+                 (get-in manifest [:platforms platform :context]))
+              (name platform)))
+        (g/set-property! node :exclude-sound-decoder-ogg true)
+        (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+        (let [saved
+              (resource-node/save-data-content (g/node-value node :save-data))
+
+              context
+              (get-in (yaml/load saved keyword true) [:platforms :arm64-osx :context])]
+          (is (= [[:excludeLibs_replace ["custom"]]
+                  [:excludeLibs ["decoder_ogg" "decoder_ogg_nosimd"]]
+                  [:excludeSymbols_replace ["Custom" "AudioDecoderVorbis" "ResourceTypeOgg"]]]
+                 (vec context))))))))
+
+;; Toggling Sound across a save must preserve each platform's Ogg selection.
+(deftest sound-exclusion-preserves-vorbis-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           ["platforms:"
+            "  osx: {context: {excludeLibs: [decoder_ogg]}}"
+            "  x86_64-osx: {context: {excludeSymbols: [AudioDecoderStbVorbis, AudioDecoderTremolo]}}"
+            "  arm64-osx:"
+            "    context:"
+            "      excludeLibs_replace: [decoder_ogg]"
+            "      excludeSymbols_replace: [KeepFirst, AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg, KeepLast]"
+            "  arm64-linux: {context: {excludeLibs_replace: ['decoder_ogg.*'], excludeSymbols_replace: [AudioDecoderStbVorbis]}}"
+            "  x86_64-linux: {context: {excludeLibs_replace: [decoder_ogg_nosimd], excludeSymbols_replace: [AudioDecoderStbVorbis]}}"
+            "  wasm-web:"
+            "    context:"
+            "      engineLibs: [decoder_ogg]"
+            "      excludeLibs: [decoder_ogg_nosimd]"]}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (false? (g/node-value node :exclude-sound)))
+            (g/set-property! node :exclude-sound true)
+            (is (true? (g/node-value node :exclude-sound)))
+            (let [filters
+                  (get-in (g/node-value node :manifest)
+                          [:platforms :wasm-web :context :excludeSymbols])]
+              (doseq [symbol ["DefaultSoundDevice" "AudioDecoderWav" "AudioDecoderVorbis"]]
+                (is (coll/any? #(re-matches (re-pattern %) symbol) filters) symbol)))
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/current.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/current.appmanifest")]
+        (is (true? (g/node-value node :exclude-sound)))
+        (g/set-property! node :exclude-sound false)
+        (is (false? (g/node-value node :exclude-sound)))
+        (let [saved
+              (yaml/load (resource-node/save-data-content (g/node-value node :save-data)) keyword)
+
+              macos-context (get-in saved [:platforms :arm64-osx :context])
+              web-context (get-in saved [:platforms :wasm-web :context])]
+          (is (= ["decoder_ogg" "decoder_ogg_nosimd"] (:excludeLibs_replace macos-context)))
+          (is (= ["KeepFirst" "AudioDecoderVorbis" "ResourceTypeOgg" "KeepLast"]
+                 (:excludeSymbols_replace macos-context)))
+          (is (= ["AudioDecoderVorbis"]
+                 (get-in saved [:platforms :x86_64-osx :context :excludeSymbols])))
+          (doseq [platform [:arm64-linux :x86_64-linux]]
+            (is (= ["AudioDecoderVorbis"]
+                   (get-in saved [:platforms platform :context :excludeSymbols_replace]))
+                (name platform)))
+          (is (= [] (:excludeSymbols web-context)))
+          (is (= ["decoder_ogg"] (:engineLibs web-context)))
+          (is (= ["decoder_ogg_nosimd"] (:excludeLibs web-context))))))))
+
+;; Restoring Sound in an old preset must respect each platform's decoder.
+(deftest restore-legacy-sound-exclusion-test
+  (let [legacy-symbols
+        "DefaultSoundDevice, AudioDecoderWav, AudioDecoderStbVorbis, AudioDecoderTremolo"
+
+        platforms
+        [["arm64-osx" "sound, 'decoder_ogg.*'" "sound_null" legacy-symbols]
+         ["x86_64-osx" "sound, decoder_ogg_nosimd" "sound_null" legacy-symbols]
+         ["wasm-web" "sound, decoder_ogg_nosimd" "sound_null, decoder_ogg" legacy-symbols]
+         ["arm64-ios" "sound" "sound_null" "DefaultSoundDevice, AudioDecoderWav"]
+         ["x86_64-linux" "sound" "sound_null" "DefaultSoundDevice, AudioDecoderWav, AudioDecoderVorbis"]
+         ["arm64-linux" "sound" "sound_null" "'DefaultSoundDevice|AudioDecoderVorbis', AudioDecoderWav"]]]
+    (test-util/with-temp-project-content
+      {"/mixed.appmanifest"
+       (coll/into-> platforms
+         ["platforms:" "  ios: {context: {excludeSymbols: [AudioDecoderVorbis]}}"]
+         (map (fn [[platform excluded-libs libs symbols]]
+                (str "  " platform ": {context: {libs: [" libs "], excludeSymbols: [Shadowed], "
+                     "excludeLibs_replace: [" excluded-libs "], "
+                     "excludeSymbols_replace: [" symbols "]}}"))))}
+      (let [node (test-util/resource-node project "/mixed.appmanifest")]
+        (g/set-property! node :exclude-sound false)
+        (let [platforms (:platforms (g/node-value node :manifest))]
+          (doseq [platform [:arm64-osx :x86_64-osx]]
+            (is (= ["AudioDecoderVorbis"]
+                   (get-in platforms [platform :context :excludeSymbols_replace]))
+                (name platform)))
+          (is (= ["Shadowed"] (get-in platforms [:x86_64-linux :context :excludeSymbols])))
+          (is (= ["AudioDecoderVorbis"] (get-in platforms [:ios :context :excludeSymbols])))
+          (doseq [platform [:wasm-web :x86_64-linux :arm64-linux :arm64-ios]]
+            (is (= [] (get-in platforms [platform :context :excludeSymbols_replace]))
+                (name platform))))))))
+
+;; Enabling Ogg while Sound is excluded takes effect when Sound is restored.
+(deftest enable-vorbis-while-sound-excluded-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           (coll/into-> app-manifest/all-platforms
+             ["platforms:"]
+             (map (fn [platform]
+                    (str "  " (name platform) ": {context: {libs: [sound_null], "
+                         "excludeLibs_replace: [sound, decoder_ogg], "
+                         "excludeSymbols_replace: [DefaultSoundDevice, AudioDecoderWav, "
+                         "AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg]}}"))))}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+            (g/set-property! node :exclude-sound-decoder-ogg false)
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/saved.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/saved.appmanifest")
+            path [:platforms :arm64-osx :context :excludeSymbols_replace]
+            filters (get-in (g/node-value node :manifest) path)]
+        (is (true? (g/node-value node :exclude-sound)))
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (is (coll/any? #(re-matches (re-pattern %) "AudioDecoderVorbis") filters))
+        (g/set-property! node :exclude-sound false)
+        (is (false? (g/node-value node :exclude-sound)))
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (is (= [] (get-in (g/node-value node :manifest) path)))))))
+
+;; Saving and reloading must preserve the effect of inherited Vorbis exclusions.
+(deftest inherited-vorbis-exclusions-load-migration-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           ["platforms:"
+            "  common: {context: {excludeSymbols: [AudioDecoderStbVorbis]}}"
+            "  web: {context: {libs: [decoder_ogg]}}"
+            "  wasm_pthread-web: {context: {excludeLibs: [decoder_ogg_nosimd]}}"
+            "  osx:"
+            "    context:"
+            "      excludeSymbols: ['AudioDecoder.*Vorbis']"
+            "      symbols_replace: [AudioDecoderTremolo]"
+            "      excludeLibs: ['.*_nosimd']"
+            "  arm64-nx64: {context: {excludeSymbols_replace: [AudioDecoderStbVorbis, Custom]}}"
+            "  x86_64-win32: {context: {engineLibs_replace: [libdecoder_ogg.lib]}}"
+            "  android: {context: {excludeSymbols: ['AudioDecoderTrem.*']}}"]}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")
+                save-data (g/node-value node :save-data)
+                content (resource-node/save-data-content save-data)
+                manifest (yaml/load content keyword)
+
+                osx-filter
+                (get-in manifest [:platforms :osx :context :excludeSymbols 0])
+
+                android-filter
+                (get-in manifest [:platforms :android :context :excludeSymbols 0])]
+            (is (nil? (re-matches (re-pattern osx-filter) "AudioDecoderVorbis")))
+            (is (= "AudioDecoderCustomVorbis" (re-matches (re-pattern osx-filter) "AudioDecoderCustomVorbis")))
+            (is (= "AudioDecoderTremCustom" (re-matches (re-pattern android-filter) "AudioDecoderTremCustom")))
+            (is (true? (:dirty save-data)))
+            (let [expected
+                  {:common {:context {:excludeSymbols []}}
+                   :web {:context {:excludeSymbols ["AudioDecoderVorbis"] :libs ["decoder_ogg_nosimd" "decoder_ogg"]}}
+                   :wasm_pthread-web {:context {:excludeLibs ["decoder_ogg_nosimd"]}}
+                   :win32 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :x86_64-win32 {:context {:engineLibs_replace ["decoder_ogg_nosimd" "decoder_ogg"]}}
+                   :nx64 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :arm64-nx64 {:context {:excludeSymbols_replace ["AudioDecoderVorbis" "Custom"]}}
+                   :linux {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :osx {:context {:excludeSymbols [osx-filter]
+                                   :symbols_replace ["AudioDecoderVorbis"]
+                                   :excludeLibs [".*_nosimd"]
+                                   :engineLibs ["decoder_ogg"]}}
+                   :android {:context {:excludeSymbols [android-filter "AudioDecoderVorbis"]}}}
+
+                  platforms (:platforms manifest)]
+              (is (= expected (select-keys platforms (coll/key-set expected))))
+              (doseq [[platform entry] platforms
+                      :when (not (contains? expected platform))]
+                (is (= {:context {:excludeSymbols ["AudioDecoderVorbis"]}} entry) (name platform)))
+              (is (nil? (:ios platforms))))
+            content))]
+    (test-util/with-temp-project-content
+      {"/current.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/current.appmanifest")
+            save-data (g/node-value node :save-data)]
+        (is (false? (:dirty save-data)))
+        (is (= content (resource-node/save-data-content save-data)))))))
+
+;; Extender applies replacement lists in source order, even in large contexts.
+(deftest vorbis-replacement-order-load-migration-test
+  (test-util/with-temp-project-content
+    {"/legacy.appmanifest"
+     ["platforms:"
+      "  arm64-osx:"
+      "    context:"
+      "      symbols_replace: [KeepFirst]"
+      "      symbols: [AudioDecoderStbVorbis, KeepLast]"
+      "      excludeSymbols: [AudioDecoderTremolo]"
+      "      excludeSymbols_replace: [AudioDecoderStbVorbis, KeepExcluded]"
+      "      libs_replace: [opus]"
+      "      libs: [decoder_opus]"
+      "      defines: []"
+      "      flags: [-O1]"
+      "      flags_replace: [-O2]"
+      "      linkFlags: []"
+      "      includes: []"
+      "      frameworks: []"]}
+    (let [node (test-util/resource-node project "/legacy.appmanifest")
+
+          content
+          (resource-node/save-data-content (g/node-value node :save-data))
+
+          context
+          (get-in (yaml/load content keyword true) [:platforms :arm64-osx :context])]
+      (is (= ["KeepFirst" "AudioDecoderVorbis" "KeepLast"] (:symbols_replace context)))
+      (is (= ["KeepExcluded"] (:excludeSymbols_replace context)))
+      (is (= [[:libs_replace ["opus"]] [:libs ["decoder_opus"]]]
+             (filterv (comp #{:libs :libs_replace} key) context)))
+      (is (= [[:flags ["-O1"]] [:flags_replace ["-O2"]]]
+             (filterv (comp #{:flags :flags_replace} key) context)))
+      (is (= [] (:symbols context) (:excludeSymbols context))))))
+
 (deftest toggle-test
   (testing "contains toggles"
     (let [toggle (app-manifest/contains-toggle :common :libs "foo")]
@@ -432,6 +701,26 @@
                  {:platforms {:common {:context {:libs "not-a-coll"}}}} toggle true)))
         (is (= {:platforms {:common {:context {:libs []}}}}
                (app-manifest/set-toggle-value {:platforms {:common :invalid}} toggle false)))))
+    (testing "a replacement discards earlier entries and retains later appends"
+      (let [toggle (app-manifest/contains-toggle :common :libs "foo")
+            context-path [:platforms :common :context]
+
+            append-first
+            (assoc-in {} context-path (array-map :libs ["foo"] :libs_replace ["keep"]))
+
+            replace-first
+            (assoc-in {} context-path (array-map :libs_replace ["keep"] :libs ["foo"]))]
+        (is (false? (app-manifest/get-toggle-value append-first toggle)))
+        (is (true? (app-manifest/get-toggle-value replace-first toggle)))
+        (is (= ["keep" "foo"]
+               (get-in (app-manifest/set-toggle-value append-first toggle true)
+                       (conj context-path :libs_replace))))
+        (is (= replace-first (app-manifest/set-toggle-value replace-first toggle true)))
+        (is (= {:libs_replace ["keep"] :libs []}
+               (-> replace-first
+                   (update-in (conj context-path :libs_replace) conj "foo")
+                   (app-manifest/set-toggle-value toggle false)
+                   (get-in context-path))))))
     (testing "windows library toggles read legacy and current names"
       (let [lib-toggle (first (app-manifest/libs-toggles [:x86_64-win32] ["record_script"]))
             exclude-lib-toggle (first (app-manifest/exclude-libs-toggles [:x86_64-win32] ["record"]))]
@@ -647,6 +936,110 @@
             (is (= exclude-bullet-script
                    (contains? (set (:excludeSymbols context)) "ScriptBullet3DExt")))))))))
 
+;; Switching Linux backends updates the libraries and symbols on both targets.
+(deftest linux-graphics-setting-test
+  (let [setting app-manifest/graphics-setting
+        original {:platforms {:arm64-linux {:context {:libs ["custom"]}}}}]
+    (is (= :both (app-manifest/get-setting-value original setting)))
+    (doseq [from [:both :vulkan :open-gl]
+            to [:both :vulkan :open-gl]
+            [platform gl-lib gl-symbol] [[:x86_64-linux "graphics" "GraphicsAdapterOpenGL"]
+                                         [:arm64-linux "graphics_opengles" "GraphicsAdapterOpenGLES"]]]
+      (let [manifest (-> original
+                         (app-manifest/set-setting-value setting from)
+                         (app-manifest/set-setting-value setting to))
+            context (get-in manifest [:platforms platform :context])
+            excluded (set (:excludeLibs context))
+            excluded-symbols (set (:excludeSymbols context))]
+        (is (= to (app-manifest/get-setting-value manifest setting)))
+        (is (= (= :vulkan to) (contains? excluded gl-lib)))
+        (is (= (= :vulkan to) (contains? excluded-symbols gl-symbol)))
+        (is (= (= :open-gl to) (contains? excluded "graphics_vulkan")))
+        (is (= (= :open-gl to) (contains? excluded "platform_vulkan")))
+        (is (= (= :open-gl to) (contains? (set (:libs context)) "platform")))
+        (is (= (= :open-gl to) (contains? excluded-symbols "GraphicsAdapterVulkan")))
+        (is (= (= :open-gl to) (contains? (set (:excludeDynamicLibs context)) "vulkan")))
+        (is (coll/any? #{"custom"} (get-in manifest [:platforms :arm64-linux :context :libs])))))))
+
+;; Shared and architecture exclusions jointly determine the Linux choice.
+(deftest linux-shared-graphics-selection-test
+  (doseq [[shared-exclusions architecture-exclusions selection]
+          [[["GraphicsAdapterVulkan"] {} :open-gl]
+           [["GraphicsAdapterOpenGL" "GraphicsAdapterOpenGLES"] {} :vulkan]
+           [["GraphicsAdapterOpenGL"] {:arm64-linux ["GraphicsAdapterOpenGLES"]} :vulkan]
+           [["GraphicsAdapterOpenGLES"] {:x86_64-linux ["GraphicsAdapterOpenGL"]} :vulkan]
+           [["GraphicsAdapterOpenGL"] {} nil]
+           [["GraphicsAdapterVulkan"] {:x86_64-linux ["GraphicsAdapterOpenGL"]} nil]
+           [["GraphicsAdapterOpenGL" "GraphicsAdapterOpenGLES" "GraphicsAdapterVulkan"] {} nil]]]
+    (let [manifest
+          {:platforms (coll/into-> architecture-exclusions
+                        {:linux {:context {:excludeSymbols shared-exclusions}}}
+                        (map (fn [[platform exclusions]]
+                               [platform {:context {:excludeSymbols exclusions}}])))}]
+      (is (= selection (app-manifest/get-setting-value manifest app-manifest/graphics-setting))
+          (pr-str manifest)))))
+
+;; Switching adapters clears shared conflicts and preserves unrelated settings.
+(deftest linux-shared-graphics-transition-test
+  (let [setting app-manifest/graphics-setting
+
+        unrelated-context
+        {:libs ["custom"]
+         :symbols ["CustomExtension"]
+         :dynamicLibs ["custom-dynamic"]
+         :excludeLibs ["custom-excluded"]
+         :excludeSymbols ["CustomExcluded"]
+         :excludeDynamicLibs ["custom-excluded-dynamic"]
+         :defines ["CUSTOM_DEFINE"]}
+
+        shared-context
+        (merge-with into unrelated-context
+                    {:libs ["platform" "graphics_vulkan" "platform_vulkan" "X11-xcb"]
+                     :symbols ["GraphicsAdapterVulkan"]
+                     :dynamicLibs ["vulkan"]
+                     :excludeLibs ["graphics" "graphics_opengles" "graphics_vulkan" "platform_vulkan" "platform"]
+                     :excludeSymbols ["GraphicsAdapterOpenGL" "GraphicsAdapterOpenGLES" "GraphicsAdapterVulkan"]
+                     :excludeDynamicLibs ["GL" "GLU" "EGL" "GLESv1_CM" "GLESv2" "vulkan" "X11-xcb"]})
+
+        original
+        {:platforms {:linux {:context shared-context}
+                     :arm64-linux {:context {:libs ["custom-arm64"]}}
+                     :x86_64-win32 {:context unrelated-context}}}]
+    (doseq [selection [:both :vulkan :open-gl]]
+      (let [manifest (app-manifest/set-setting-value original setting selection)]
+        (is (= selection (app-manifest/get-setting-value manifest setting)))
+        (is (= unrelated-context (get-in manifest [:platforms :linux :context])))
+        (is (= unrelated-context (get-in manifest [:platforms :x86_64-win32 :context])))
+        (is (coll/any? #{"custom-arm64"} (get-in manifest [:platforms :arm64-linux :context :libs])))
+        (doseq [[platform gl-symbol] [[:x86_64-linux "GraphicsAdapterOpenGL"]
+                                      [:arm64-linux "GraphicsAdapterOpenGLES"]]]
+          (let [excluded-symbols
+                (into (set (get-in manifest [:platforms :linux :context :excludeSymbols]))
+                      (get-in manifest [:platforms platform :context :excludeSymbols]))
+
+                enabled-symbols
+                (coll/into-> [gl-symbol "GraphicsAdapterVulkan"] #{} (remove excluded-symbols))]
+            (is (= (case selection
+                     :both #{gl-symbol "GraphicsAdapterVulkan"}
+                     :vulkan #{"GraphicsAdapterVulkan"}
+                     :open-gl #{gl-symbol})
+                   enabled-symbols))))))))
+
+;; Editor properties and saved manifests must not disable both Linux adapters.
+(deftest linux-shared-graphics-property-test
+  (test-util/with-temp-project-content
+    {"/shared.appmanifest" (data/string->lines "platforms:\n  linux:\n    context:\n      excludeSymbols: [GraphicsAdapterVulkan]\n")}
+    (let [node (test-util/resource-node project "/shared.appmanifest")]
+      (is (= :open-gl (g/node-value node :graphics)))
+      (doseq [selection [:vulkan :both :open-gl]]
+        (g/set-property! node :graphics selection)
+        (is (= selection (g/node-value node :graphics)))
+        (let [saved
+              (yaml/load (resource-node/save-data-content (g/node-value node :save-data)) keyword)]
+          (is (= selection (app-manifest/get-setting-value saved app-manifest/graphics-setting)))
+          (is (coll/not-any? #{"GraphicsAdapterVulkan"}
+                             (get-in saved [:platforms :linux :context :excludeSymbols]))))))))
+
 ;; Verifies every Windows backend transition updates link inputs and preserves unrelated
 ;; settings, guarding against stale backend libraries and symbols.
 (deftest windows-graphics-setting-test
@@ -663,7 +1056,7 @@
                                                          :symbols ["CustomExtension"]}}
                                 :arm64-ios {:context {:libs ["custom_ios"]}}}}
                    app-manifest/graphics-setting :vulkan)]
-    (is (= :open-gl (app-manifest/get-setting-value {} setting)))
+    (is (= :dx12 (app-manifest/get-setting-value {} setting)))
     (is (= (set (keys selections)) (into #{} (map first) app-manifest/windows-graphics-choice-options)))
 
     (doseq [from (keys selections)
@@ -680,18 +1073,18 @@
           (is (= to (app-manifest/get-setting-value manifest setting)))
 
           (doseq [[backend library symbol] [[:vulkan "graphics_vulkan" "GraphicsAdapterVulkan"]
-                                            [:dx12 "graphics_dx12" "GraphicsAdapterDX12"]]]
+                                            [:open-gl "graphics" "GraphicsAdapterOpenGL"]]]
             (is (= (contains? backends backend) (contains? libs library)))
             (is (= (contains? backends backend) (contains? symbols symbol))))
 
           (doseq [library ["d3d12.lib" "dxgi.lib" "d3dcompiler.lib"]]
-            (is (= (contains? backends :dx12) (contains? libs library))))
+            (is (not (contains? libs library))))
 
           (doseq [library ["platform_vulkan" "vulkan-1"]]
             (is (= (contains? backends :vulkan) (contains? libs library))))
           (is (= (contains? backends :vulkan) (contains? excluded "platform")))
-          (is (= (not (contains? backends :open-gl)) (contains? excluded "graphics")))
-          (is (= (not (contains? backends :open-gl)) (contains? excluded-symbols "GraphicsAdapterOpenGL")))
+          (is (= (not (contains? backends :dx12)) (contains? excluded "graphics_dx12")))
+          (is (= (not (contains? backends :dx12)) (contains? excluded-symbols "GraphicsAdapterDX12")))
           (is (contains? libs "custom"))
           (is (contains? symbols "CustomExtension"))
           (is (= (dissoc (:platforms original) :x86_64-win32)
@@ -705,7 +1098,7 @@
 (deftest windows-graphics-legacy-library-names-test
   (doseq [libs [["libgraphics_vulkan.lib" "platform_vulkan.lib" "vulkan-1.lib"]
                 ["graphics_vulkan" "platform_vulkan" "vulkan-1"]]
-          [excluded selection] [[[] :open-gl-vulkan] [["libgraphics"] :vulkan]]]
+          [excluded selection] [[[] :vulkan-dx12] [["libgraphics"] :vulkan-dx12]]]
     (let [legacy {:platforms {:x86_64-win32
                               {:context {:libs libs
                                          :excludeLibs (conj excluded "platform")
@@ -716,12 +1109,12 @@
           context (get-in dx12 [:platforms :x86_64-win32 :context])]
       (is (= selection (app-manifest/get-setting-value legacy setting)))
       (is (= :dx12 (app-manifest/get-setting-value dx12 setting)))
-      (is (= #{"graphics_dx12" "d3d12.lib" "dxgi.lib" "d3dcompiler.lib"} (set (:libs context))))
-      (is (= ["graphics"] (:excludeLibs context)))
-      (is (= ["GraphicsAdapterDX12"] (:symbols context))))))
+      (is (= #{} (set (:libs context))))
+      (is (= [] (:excludeLibs context)))
+      (is (= [] (:symbols context))))))
 
-;; Verifies legacy DX12 system library names normalize to lowercase SDK filenames with
-;; .lib suffixes, guarding against linker failures on case-sensitive build hosts.
+;; Verifies redundant legacy DX12 libraries are removed on backend selection,
+;; since these libraries are now supplied by engine defaults.
 (deftest windows-dx12-system-library-names-test
   (let [setting app-manifest/graphics-setting-windows
         sdk-libs ["d3d12.lib" "dxgi.lib" "d3dcompiler.lib"]
@@ -735,18 +1128,41 @@
                                              :symbols ["GraphicsAdapterDX12"]}}}}
             normalized (app-manifest/set-setting-value manifest setting :open-gl-dx12)
             cleared (app-manifest/set-setting-value manifest setting :open-gl)]
-        (is (= :open-gl-dx12 (app-manifest/get-setting-value manifest setting)))
-        (is (= (into #{"custom" "graphics_dx12"} sdk-libs)
+        (is (= :dx12 (app-manifest/get-setting-value manifest setting)))
+        (is (= #{"custom" "graphics"}
                (set (get-in normalized [:platforms :x86_64-win32 :context :libs]))))
-        (is (= ["custom"] (get-in cleared [:platforms :x86_64-win32 :context :libs])))))))
+        (is (= #{"custom" "graphics"}
+               (set (get-in cleared [:platforms :x86_64-win32 :context :libs]))))))))
 
-;; Verifies existing manifests retain their Windows backend selection and all new choices
+;; Preserve Vulkan-only choices while retaining explicitly enabled DX12.
+(deftest windows-vulkan-selection-migration-test
+  (let [legacy
+        {:platforms {:x86_64-win32
+                     {:context {:libs ["graphics_vulkan.lib"]
+                                :excludeLibs ["graphics"]
+                                :symbols ["GraphicsAdapterVulkan"]
+                                :excludeSymbols ["GraphicsAdapterOpenGL"]}}}}
+
+        migrated
+        (#'app-manifest/migrate-windows-vulkan-selection legacy)
+
+        explicit-dx12
+        (update-in legacy [:platforms :x86_64-win32 :context :symbols]
+                   conj "GraphicsAdapterDX12")]
+    (is (= ["graphics" "graphics_dx12"]
+           (get-in migrated [:platforms :x86_64-win32 :context :excludeLibs])))
+    (is (= migrated (#'app-manifest/migrate-windows-vulkan-selection migrated)))
+    (is (= explicit-dx12
+           (#'app-manifest/migrate-windows-vulkan-selection explicit-dx12)))
+    (is (= {} (#'app-manifest/migrate-windows-vulkan-selection {})))))
+
+;; Verifies existing manifests pick up Windows defaults and all new choices
 ;; survive serialization, guarding against editor load/save compatibility regressions.
 (deftest windows-graphics-compatibility-test
   (test-util/with-loaded-project
-    (doseq [[filename selection] [["default.appmanifest" :open-gl]
+    (doseq [[filename selection] [["default.appmanifest" :dx12]
                                   ["vulkan.appmanifest" :vulkan]
-                                  ["vulkan_and_opengl.appmanifest" :open-gl-vulkan]]]
+                                  ["vulkan_and_opengl.appmanifest" :vulkan-dx12]]]
       (let [node (test-util/resource-node project (str "/app_manifest/" filename))]
         (is (= selection (g/node-value node :graphics-windows)))))
 
@@ -990,7 +1406,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :open-gl (g/node-value manifest :graphics-ios)))
         (is (= :both (g/node-value manifest :graphics-android)))
@@ -1007,7 +1423,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))
@@ -1022,7 +1438,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))
@@ -1037,7 +1453,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))
@@ -1052,7 +1468,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))
@@ -1067,7 +1483,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))
@@ -1082,7 +1498,7 @@
         (is (= true (g/node-value manifest :exclude-liveupdate)))
         (is (= true (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))
@@ -1129,7 +1545,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :open-gl (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))
@@ -1144,7 +1560,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :open-gl-vulkan (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))
@@ -1165,7 +1581,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gpu (g/node-value manifest :graphics-web)))))
@@ -1180,7 +1596,7 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :both (g/node-value manifest :graphics-web)))))
@@ -1195,10 +1611,39 @@
         (is (= false (g/node-value manifest :exclude-liveupdate)))
         (is (= false (g/node-value manifest :exclude-basis-transcoder)))
         (is (= true (g/node-value manifest :use-android-support-lib)))
-        (is (= :open-gl (g/node-value manifest :graphics)))
+        (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
         (is (= :both (g/node-value manifest :graphics-android)))
         (is (= :web-gl (g/node-value manifest :graphics-web)))))))
+
+;; The editor checkbox must replace the datastore on every platform, survive
+;; save/reload, and remove the replacement when the feature is enabled again.
+(deftest exclude-datastore-test
+  (let [content
+        (test-util/with-loaded-project
+          (let [node (test-util/resource-node project "/app_manifest/default.appmanifest")]
+            (is (false? (g/node-value node :exclude-datastore)))
+            (g/set-property! node :exclude-datastore true)
+            (is (true? (g/node-value node :exclude-datastore)))
+            (let [manifest (g/node-value node :manifest)
+                  content (resource-node/save-data-content (g/node-value node :save-data))]
+              (doseq [platform app-manifest/all-platforms]
+                (is (= ["datastore"] (get-in manifest [:platforms platform :context :excludeLibs])))
+                (is (= ["datastore_null"] (get-in manifest [:platforms platform :context :libs]))))
+              (is (= manifest (yaml/load content keyword)))
+              (g/set-property! node :exclude-datastore false)
+              (is (false? (g/node-value node :exclude-datastore)))
+              (doseq [platform app-manifest/all-platforms]
+                (is (= [] (get-in (g/node-value node :manifest) [:platforms platform :context :excludeLibs])))
+                (is (= [] (get-in (g/node-value node :manifest) [:platforms platform :context :libs]))))
+              content)))]
+    (test-util/with-temp-project-content
+      {"/datastore.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/datastore.appmanifest")
+            save-data (g/node-value node :save-data)]
+        (is (true? (g/node-value node :exclude-datastore)))
+        (is (false? (:dirty save-data)))
+        (is (= content (resource-node/save-data-content save-data)))))))
 
 (deftest modification-test
   (test-util/with-loaded-project

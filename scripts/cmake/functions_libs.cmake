@@ -1,4 +1,5 @@
 defold_log("functions_libs.cmake:")
+include(functions_external)
 
 if(TARGET_PLATFORM STREQUAL "x86_64-xbone")
   include(functions_libs_xbox OPTIONAL RESULT_VARIABLE _DEFOLD_FUNCTIONS_LIBS_XBOX)
@@ -13,6 +14,7 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   crashext
   crashext_null
   decoder_ogg
+  decoder_ogg_nosimd
   decoder_opus
   decoder_wav
   ddf
@@ -79,6 +81,7 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   physics_null
   platform
   platform_null
+  platform_service
   platform_vulkan
   profile
   profile_noasan
@@ -155,6 +158,9 @@ function(defold_target_link_libraries target platform)
     if(_lib MATCHES "^(basis_encoder|basis_transcoder)$")
       defold_import_basisu("${_lib}" "${platform}")
     endif()
+    if(WITH_MSAN AND _lib MATCHES "^(harfbuzz|sheenbidi|unibreak|skribidi|opus|ogg|openh264|box2d|box2d_nosimd|box2d_defold|astcenc|spirv-cross-.*)$")
+      defold_import_external("${_lib}" "${DEFOLD_SDK_ROOT}/ext/lib/${platform}/lib${_lib}.a")
+    endif()
     set(_vendor_libs)
     set(_vendor_libs_found OFF)
     if(COMMAND defold_xbox_resolve_library)
@@ -168,7 +174,7 @@ function(defold_target_link_libraries target platform)
     elseif(_lib STREQUAL "graphics" AND platform MATCHES "android$" AND WITH_VULKAN AND NOT WITH_OPENGL)
       # Generic graphics consumers must not reintroduce the GLES platform backend.
       list(APPEND _LIBS graphics_vulkan)
-    elseif(_lib STREQUAL "lua" AND NOT "${platform}" MATCHES "^(js-web|wasm-web|wasm_pthread-web)$")
+    elseif(_lib STREQUAL "lua" AND NOT WITH_MSAN AND NOT "${platform}" MATCHES "^(js-web|wasm-web|wasm_pthread-web)$")
       list(APPEND _LIBS luajit-5.1)
     else()
       list(APPEND _LIBS "${_lib}")
@@ -371,6 +377,11 @@ endfunction()
 function(defold_get_box2d_library out_var)
   defold_feature_enabled(box2dv3 _with_box2dv3)
   defold_feature_enabled(simd _with_simd)
+  defold_feature_disabled(simd _without_simd)
+  # ARM64 guarantees NEON support; keep an explicit scalar opt-out.
+  if(TARGET_PLATFORM MATCHES "^arm64[-_]" AND NOT _without_simd)
+    set(_with_simd ON)
+  endif()
   if(_with_box2dv3 AND NOT _with_simd)
     set(_box2d_lib box2d_nosimd)
   else()
@@ -409,6 +420,21 @@ function(defold_get_font_libraries out_var)
     list(APPEND _font_libs font_richtext)
   endif()
   set(${out_var} ${_font_libs} PARENT_SCOPE)
+endfunction()
+
+function(defold_get_sound_libraries out_mixer out_vorbis)
+  defold_feature_enabled(simd _with_simd)
+  set(_mixer sound)
+  if(_with_simd)
+    set(_vorbis decoder_ogg)
+  else()
+    set(_vorbis decoder_ogg_nosimd)
+    if(TARGET_PLATFORM MATCHES "web$")
+      set(_mixer sound_nosimd)
+    endif()
+  endif()
+  set(${out_mixer} ${_mixer} PARENT_SCOPE)
+  set(${out_vorbis} ${_vorbis} PARENT_SCOPE)
 endfunction()
 
 function(defold_get_font_gen_library out_var)

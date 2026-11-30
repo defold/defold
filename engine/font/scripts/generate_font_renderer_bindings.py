@@ -53,12 +53,15 @@ FUNCTIONS = (
     "FontcSetProperties",
     "FontcSetText",
     "FontcSetMarkup",
+    "FontcSetAnimationTime",
     "FontcHash",
     "FontcBeginBatch",
     "FontcGenerateTexture",
     "FontcGetEffectTexture",
     "FontcGetVectorTextures",
     "FontcFreeTexture",
+    "FontcGetArc",
+    "FontcFreeArc",
     "FontcGetVertexBufferSize",
     "FontcGetVertices",
 )
@@ -80,6 +83,7 @@ STRUCTS = (
     "FontcMarkupData",
     "FontcProperties",
     "FontcTexture",
+    "FontcArc",
 )
 TYPEDEFS = (
     "HFontRenderer",

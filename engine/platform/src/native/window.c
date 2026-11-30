@@ -281,8 +281,10 @@ int dmNativeOpenWindow(const WindowCreateParams* params)
     Nativewndconfig wndconfig = {0};
     fbconfig.redBits = fbconfig.greenBits = fbconfig.blueBits = 8;
     fbconfig.alphaBits = params->m_ContextAlphabits;
-    fbconfig.depthBits = 32;
-    fbconfig.stencilBits = 8;
+    fbconfig.depthBits = params->m_DisableDepthStencil ? 0 : 32;
+    fbconfig.stencilBits = params->m_DisableDepthStencil ? 0 : 8;
+    dmNativeWin.depthBits = fbconfig.depthBits;
+    dmNativeWin.stencilBits = fbconfig.stencilBits;
     fbconfig.samples = params->m_Samples;
     wndconfig.mode = mode;
     wndconfig.highDPI = params->m_HighDPI;
@@ -735,4 +737,18 @@ void dmNativeSetWindowBackgroundColor(unsigned int color)
 float dmNativeGetDisplayScaleFactor()
 {
     return dmNativeOSGetDisplayScaleFactor();
+}
+
+//========================================================================
+// Get display density
+//========================================================================
+float dmNativeGetDisplayDensity()
+{
+#if !defined(DM_PLATFORM_VENDOR)
+    return dmNativeOSGetDisplayDensity();
+#else
+    // The vendor platforms do not implement the OS query yet, so they report the same nominal value
+    // as a desktop driver without a physical monitor size.
+    return 96.0f;
+#endif
 }

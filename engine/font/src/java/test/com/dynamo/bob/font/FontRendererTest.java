@@ -16,6 +16,7 @@ package com.dynamo.bob.font;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -774,6 +775,123 @@ public class FontRendererTest {
         }
     }
 
+    // Playback eligibility must reflect resolved effects, including named styles and overrides,
+    // rather than enabling animation for plain text or static rich-text formatting.
+    @Test
+    public void testLayoutReportsAnimatedEffects() throws Exception {
+        String[] staticMarkup = {
+            "A", "<color=#ff0000>A</color>",
+            "<wave hz=0 amplitude=8>A</wave>", "<wave hz=1 amplitude=0>A</wave>",
+            "<shake hz=0 amplitude=8>A</shake>", "<shake hz=1 amplitude=0>A</shake>"
+        };
+        String[] animatedMarkup = {
+            "<wave hz=1 amplitude=8>A</wave>", "<wave direction=reverse hz=1 amplitude=8>A</wave>",
+            "<shake hz=1 amplitude=8>A</shake>"
+        };
+        String gradient = "<gradient type=linear hz=1 color0=#ff0000 color1=#0000ff>";
+        String staticGradient = "<gradient type=linear hz=0 color0=#ff0000 color1=#0000ff>";
+        for (boolean shaping : new boolean[] {false, true}) {
+            try (FontRenderer renderer = createRenderer(32, 512, 512, shaping)) {
+                for (String markup : staticMarkup)
+                    assertEquals(markup, false, renderer.measureMarkup(markup, false, 100, 1, 0).hasAnimatedEffects);
+                for (String markup : animatedMarkup)
+                    assertEquals(markup, true, renderer.measureMarkup(markup, false, 100, 1, 0).hasAnimatedEffects);
+                assertTrue(renderer.measureMarkup(gradient + "A</gradient>", false, 100, 1, 0).hasAnimatedEffects);
+                assertTrue(renderer.measureMarkup(gradient + staticGradient + "A</gradient>B</gradient>", false, 100, 1, 0).hasAnimatedEffects);
+                assertFalse(renderer.measureMarkup(staticGradient + "A</gradient>", false, 100, 1, 0).hasAnimatedEffects);
+                assertFalse(renderer.measureMarkup(gradient + staticGradient + "A</gradient></gradient>", false, 100, 1, 0).hasAnimatedEffects);
+                assertFalse(renderer.measureMarkup(gradient + "<color=#ffffff>A</color></gradient>", false, 100, 1, 0).hasAnimatedEffects);
+                assertFalse(renderer.measureMarkup("<wave hz=1></wave>", false, 100, 1, 0).hasAnimatedEffects);
+                assertFalse(renderer.measureMarkup("<wave hz=1>A</color>", false, 100, 1, 0).hasAnimatedEffects);
+                assertFalse(renderer.measure("A", false, 100, 1, 0).hasAnimatedEffects);
+
+                renderer.setStyle(1, FontRenderer.compileStyle("<wave hz=1 amplitude=8>"));
+                assertFalse(renderer.measureMarkup("A", false, 100, 1, 0).hasAnimatedEffects);
+                FontRenderer.Properties properties = properties(100, 1, 0);
+                properties.baseStyle = 1;
+                properties.useBaseStyle = true;
+                renderer.setProperties(properties);
+                assertTrue(renderer.measure("A", false, 100, 1, 0).hasAnimatedEffects);
+                assertTrue(renderer.measureMarkup("A", false, 100, 1, 0).hasAnimatedEffects);
+                assertFalse(renderer.measureMarkup("", false, 100, 1, 0).hasAnimatedEffects);
+                renderer.setStyle(1, FontRenderer.compileStyle("<color=#ff0000>"));
+                assertFalse(renderer.measure("A", false, 100, 1, 0).hasAnimatedEffects);
+                assertFalse(renderer.measureMarkup("A", false, 100, 1, 0).hasAnimatedEffects);
+            }
+        }
+    }
+
+    // Absolute clocks must animate every preview backend without reshaping or changing the atlas,
+    // and seeking back to zero must restore the original vertices on a shared renderer.
+    @Test
+    public void testAbsoluteAnimationTime() throws Exception {
+        byte[] fontBytes;
+        try (InputStream input = FontRendererTest.class.getResourceAsStream("/NotoSans-Regular.ttf")) {
+            fontBytes = input.readAllBytes();
+        }
+        String[] effects = {
+            "<wave hz=1 amplitude=8 wavelength=6>",
+            "<shake hz=20 amplitude=8>",
+            "<gradient type=linear hz=1 color0=#ff0000 color1=#0000ff>"
+        };
+        String[] closingTags = {"</wave>", "</shake>", "</gradient>"};
+        for (int mode = 0; mode < 4; ++mode) {
+            FontRenderer.Params params = new FontRenderer.Params();
+            params.size = 32;
+            params.cacheWidth = params.cacheHeight = 512;
+            params.outputBitmap = mode == 1;
+            params.vector = mode == 2;
+            try (FontRenderer renderer = mode == 3 ? createGlyphBankRenderer() :
+                    new FontRenderer("NotoSans-Regular.ttf", fontBytes, params)) {
+                for (boolean gpu : new boolean[] {false, true}) {
+                    for (boolean named : new boolean[] {false, true}) {
+                        for (int effect = 0; effect < effects.length; ++effect) {
+                            FontRenderer.Properties properties = properties(100, 1, 0);
+                            properties.useGpuEffects = gpu;
+                            properties.useBaseStyle = named;
+                            properties.baseStyle = named ? 1 : 0;
+                            if (named) {
+                                renderer.setStyle(1, FontRenderer.compileStyle(effects[effect]));
+                                renderer.setText("AA");
+                            } else {
+                                renderer.setMarkup(effects[effect] + "AA" + closingTags[effect]);
+                            }
+                            renderer.setProperties(properties);
+                            renderer.setAnimationTime(0);
+                            renderer.beginBatch();
+                            long atlasVersion = renderer.generateTexture(0).atlasVersion;
+                            long hash = renderer.hash();
+                            TestVertices initial = getVertices(renderer, IDENTITY);
+                            assertTrue(initial.vertexCount > 0);
+
+                            renderer.setAnimationTime(0.125);
+                            renderer.beginBatch();
+                            TestVertices animated = getVertices(renderer, IDENTITY);
+                            assertEquals(initial.vertexCount, animated.vertexCount);
+                            assertTrue("mode=" + mode + ", gpu=" + gpu + ", named=" + named + ", effect=" + effect,
+                                    !initial.vertices.equals(animated.vertices));
+                            assertEquals(animated.vertices, getVertices(renderer, IDENTITY).vertices);
+                            assertEquals(hash, renderer.hash());
+                            assertNull(renderer.generateTexture(atlasVersion).pixels);
+
+                            renderer.setAnimationTime(0);
+                            renderer.beginBatch();
+                            assertEquals(initial.vertices, getVertices(renderer, IDENTITY).vertices);
+                        }
+                    }
+                }
+                for (double invalid : new double[] {-1, Double.NaN, Double.POSITIVE_INFINITY}) {
+                    try {
+                        renderer.setAnimationTime(invalid);
+                        fail("Expected invalid animation time to be rejected");
+                    } catch (IllegalArgumentException expected) {
+                        assertTrue(expected.getMessage().contains("animation time"));
+                    }
+                }
+            }
+        }
+    }
+
     // Vector preview conversion must retain gradient rows, UVs, and animation phase for the shader.
     @Test
     public void testVectorGradientMetadata() throws Exception {
@@ -1073,6 +1191,371 @@ public class FontRendererTest {
             TestVertices emptyVertices = getVertices(renderer, IDENTITY);
             assertEquals(0, emptyVertices.vertexCount);
             assertEquals(0, emptyVertices.vertices.remaining());
+        }
+    }
+
+    // Verify that both arc properties reach native geometry and remain in the renderer cache key.
+    @Test
+    public void testMultilineArcProperties() throws Exception {
+        try (FontRenderer renderer = createRenderer(32.0f)) {
+            FontRenderer.Properties properties = properties(100.0f, 1.0f, 0);
+            renderer.setProperties(properties);
+            renderer.setText("AA\nAA");
+            renderer.beginBatch();
+            renderer.generateTexture(0);
+            TestVertices flat = getVertices(renderer, IDENTITY);
+            long flatHash = renderer.hash();
+            assertEquals(24, flat.vertexCount);
+            properties.arcRadius = 200.0f;
+            properties.arcAngle = 120.0f;
+            renderer.setProperties(properties);
+            TestVertices curved = getVertices(renderer, IDENTITY);
+            assertEquals(flat.vertexCount, curved.vertexCount);
+            assertTrue(flatHash != renderer.hash());
+            assertTrue(!flat.vertices.equals(curved.vertices));
+            properties.arcAngle = 0.0f;
+            renderer.setProperties(properties);
+            assertEquals(flat.vertices, getVertices(renderer, IDENTITY).vertices);
+            properties.arcRadius = 0.0f;
+            properties.arcAngle = 90.0f;
+            renderer.setProperties(properties);
+            FontRenderer.Arc zeroRadiusArc = renderer.getArc();
+            assertNotNull(zeroRadiusArc);
+            List<List<Float>> zeroRadiusBaselines = getArcBaselines(zeroRadiusArc);
+            int lineStride = zeroRadiusBaselines.size() / 2;
+            assertTrue(zeroRadiusBaselines.get(0).get(0) < 0.0f);
+            assertTrue(zeroRadiusBaselines.get(lineStride - 1).get(0) > 0.0f);
+            for (List<Float> point : zeroRadiusBaselines.subList(0, lineStride))
+                assertEquals(0.0f, point.get(1), 0.0001f);
+            properties.arcRadius = -200.0f;
+            renderer.setProperties(properties);
+            assertArcPoint(getArcBaselines(renderer.getArc()).get(0), -200.0, -Math.PI * 0.25);
+            assertEquals(24, getVertices(renderer, IDENTITY).vertexCount);
+            properties.arcRadius = Float.POSITIVE_INFINITY;
+            try {
+                renderer.setProperties(properties);
+                fail("Accepted an infinite radius");
+            } catch (IllegalStateException expected) {
+                assertTrue(expected.getMessage().contains("native result"));
+            }
+            properties.arcRadius = 200.0f;
+            properties.arcAngle = -1.0f;
+            try {
+                renderer.setProperties(properties);
+                fail("Accepted a negative arc angle");
+            } catch (IllegalStateException expected) {
+                assertTrue(expected.getMessage().contains("native result"));
+            }
+            properties.arcAngle = 361.0f;
+            try {
+                renderer.setProperties(properties);
+                fail("Accepted an arc greater than a circle");
+            } catch (IllegalStateException expected) {
+                assertTrue(expected.getMessage().contains("native result"));
+            }
+        }
+    }
+
+    private static List<List<Float>> getArcBaselines(FontRenderer.Arc arc) {
+        return arc.selectedLines.subList(arc.outlineLines.size(), arc.selectedLines.size() - 4);
+    }
+
+    private static void assertArcPoint(List<Float> point, double radius, double angle) {
+        assertEquals(Math.sin(angle) * radius, point.get(0), 0.001);
+        assertEquals(Math.cos(angle) * radius, point.get(1), 0.001);
+        assertEquals(0.0f, point.get(2), 0.0f);
+    }
+
+    // Measurement and retained rendering share native arc width/box preparation, independent of the stored textbox size.
+    @Test
+    public void testArcLayoutPrecalculations() throws Exception {
+        try (FontRenderer renderer = createRenderer(32.0f)) {
+            String text = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.";
+            float arcWidth = 200.0f * (float)Math.toRadians(90.0);
+            FontRenderer.Layout expected = renderer.measure(text, true, arcWidth, 1.0f, 0.0f);
+            FontRenderer.Layout expectedMarkup = renderer.measureMarkup("<size=2em>" + text + "</size>", true, arcWidth, 1.0f, 0.0f);
+            FontRenderer.Properties properties = properties(100.0f, 1.0f, 1);
+            properties.width = 40.0f;
+            properties.height = 1000.0f;
+            properties.lineBreak = true;
+            properties.arcRadius = 200.0f;
+            properties.arcAngle = 90.0f;
+            renderer.setProperties(properties);
+            renderer.setText(text);
+            FontRenderer.Layout measured = renderer.measure(text, true, properties.width, 1.0f, 0.0f);
+            assertEquals(arcWidth, measured.layoutWidth, 0.001f);
+            assertEquals(expected.lineCount, measured.lineCount);
+            assertEquals(expected.height, measured.height, 0.001f);
+            assertEquals(expectedMarkup.lineCount,
+                    renderer.measureMarkup("<size=2em>" + text + "</size>", true, properties.width, 1.0f, 0.0f).lineCount);
+            FontRenderer.Arc arc = renderer.getArc();
+            long hash = renderer.hash();
+            properties.width = 2000.0f;
+            properties.height = 5000.0f;
+            renderer.setProperties(properties);
+            assertEquals(hash, renderer.hash());
+            assertEquals(arc.selectedLines, renderer.getArc().selectedLines);
+            assertEquals(0.0f, renderer.measure(text, false, properties.width, 1.0f, 0.0f).layoutWidth, 0.0f);
+            assertEquals(arcWidth, renderer.measure("", true, 0.0f, 1.0f, 0.0f).layoutWidth, 0.001f);
+            properties.arcRadius = -200.0f;
+            renderer.setProperties(properties);
+            assertEquals(expected.lineCount, renderer.measure(text, true, properties.width, 1.0f, 0.0f).lineCount);
+            properties.arcAngle = 360.0f;
+            renderer.setProperties(properties);
+            assertEquals(arcWidth * 4.0f, renderer.measure(text, true, properties.width, 1.0f, 0.0f).layoutWidth, 0.001f);
+            properties.arcAngle = 0.0f;
+            renderer.setProperties(properties);
+            assertEquals(properties.width, renderer.measure(text, true, properties.width, 1.0f, 0.0f).layoutWidth, 0.0f);
+        }
+    }
+
+    // Arc guides anchor the first baseline at a fixed local center and expose rich-text baselines without building the atlas.
+    @Test
+    public void testArcGuideMatchesRichTextBaseline() throws Exception {
+        try (FontRenderer renderer = createRenderer(32.0f)) {
+            FontRenderer.Properties properties = properties(100.0f, 1.0f, 1);
+            properties.width = 200.0f;
+            properties.align = 1;
+            properties.arcRadius = 200.0f;
+            properties.arcAngle = 90.0f;
+            renderer.setProperties(properties);
+            renderer.setMarkup("<size=2em>AA</size>\nAA");
+            long atlasVersion = renderer.atlasVersion();
+            FontRenderer.Arc arc = renderer.getArc();
+            assertNotNull(arc);
+            assertEquals(atlasVersion, renderer.atlasVersion());
+            List<List<Float>> baselines = getArcBaselines(arc);
+            assertArcPoint(baselines.get(0), 200.0, -Math.PI * 0.25);
+            List<Float> second = baselines.get(baselines.size() / 2);
+            assertTrue(Math.hypot(second.get(0), second.get(1)) < 200.0);
+            properties.arcRadius = 400.0f;
+            properties.width = 700.0f;
+            properties.height = 300.0f;
+            properties.align = 2;
+            properties.verticalAlign = 0;
+            renderer.setProperties(properties);
+            assertArcPoint(getArcBaselines(renderer.getArc()).get(0), 400.0, -Math.PI * 0.25);
+            properties.arcAngle = 360.0f;
+            renderer.setProperties(properties);
+            baselines = getArcBaselines(renderer.getArc());
+            assertArcPoint(baselines.get(0), 400.0, -Math.PI);
+            assertArcPoint(baselines.get(baselines.size() / 2 - 1), 400.0, Math.PI);
+            properties.arcAngle = 0.0f;
+            renderer.setProperties(properties);
+            assertNull(renderer.getArc());
+            properties.arcAngle = 90.0f;
+            renderer.setProperties(properties);
+            renderer.setText("");
+            assertNull(renderer.getArc());
+        }
+    }
+
+    // Native guides supply complete selected/unselected line lists, preserving signed radii and excluding the marker from framing.
+    @Test
+    public void testArcGuideVerticesAndBounds() throws Exception {
+        try (FontRenderer renderer = createRenderer(32.0f)) {
+            FontRenderer.Properties properties = properties(100.0f, 1.2f, 1);
+            properties.align = 1;
+            renderer.setText("First line\nSecond line\nThird line");
+            long atlasVersion = renderer.atlasVersion();
+            for (float radius : new float[] {2000.0f, -2000.0f, 40.0f}) {
+                for (float degrees : new float[] {86.0f, 360.0f}) {
+                    properties.arcRadius = radius;
+                    properties.arcAngle = degrees;
+                    renderer.setProperties(properties);
+                    FontRenderer.Arc arc = renderer.getArc();
+                    assertNotNull(arc);
+                    assertEquals(atlasVersion, renderer.atlasVersion());
+                    assertEquals(arc.outlineLines, arc.selectedLines.subList(0, arc.outlineLines.size()));
+                    assertEquals(List.of(List.of(-5.0f, -5.0f, 0.0f), List.of(5.0f, 5.0f, 0.0f),
+                            List.of(-5.0f, 5.0f, 0.0f), List.of(5.0f, -5.0f, 0.0f)),
+                            arc.selectedLines.subList(arc.selectedLines.size() - 4, arc.selectedLines.size()));
+                    List<List<Float>> baselines = getArcBaselines(arc);
+                    int lineStride = baselines.size() / 3;
+                    assertTrue(lineStride > 0 && lineStride % 2 == 0);
+                    assertEquals(lineStride * 2 + (degrees == 360.0f ? 0 : 4), arc.outlineLines.size());
+                    double span = Math.toRadians(degrees);
+                    double previousRadius = Double.POSITIVE_INFINITY;
+                    for (int line = 0; line < 3; ++line) {
+                        List<Float> start = baselines.get(line * lineStride);
+                        double lineRadius = start.get(0) * Math.sin(-span * 0.5) + start.get(1) * Math.cos(-span * 0.5);
+                        if (line == 0)
+                            assertEquals(radius, lineRadius, 0.001);
+                        assertTrue(lineRadius < previousRadius);
+                        previousRadius = lineRadius;
+                        for (int vertex = 0; vertex < lineStride; ++vertex) {
+                            double angle = -span * 0.5 + span * ((vertex + 1) / 2) / (lineStride / 2);
+                            assertArcPoint(baselines.get(line * lineStride + vertex), lineRadius, angle);
+                        }
+                    }
+                    if (radius == 40.0f)
+                        assertTrue(previousRadius < 0.0);
+                    if (degrees == 86.0f && Math.abs(radius) == 2000.0f)
+                        assertTrue(0.0f < arc.min.get(1) || 0.0f > arc.max.get(1));
+                    // Native storage is freed before these immutable Java lists are returned.
+                    FontRenderer.Arc next = renderer.getArc();
+                    assertEquals(arc.selectedLines, next.selectedLines);
+                }
+            }
+        }
+    }
+
+    // Framing tightly encloses text and guides, including rich sizes and effects, without the distant center marker.
+    @Test
+    public void testArcBoundsMatchTextAndGuides() throws Exception {
+        byte[] fontBytes;
+        try (InputStream input = FontRendererTest.class.getResourceAsStream("/NotoSans-Regular.ttf")) {
+            assertNotNull(input);
+            fontBytes = input.readAllBytes();
+        }
+        for (boolean bitmap : new boolean[] {false, true}) {
+            FontRenderer.Params params = new FontRenderer.Params();
+            params.size = 32.0f;
+            params.cacheWidth = 512;
+            params.cacheHeight = 512;
+            params.outputBitmap = bitmap;
+            params.useTextShaping = true;
+            params.layerMask = FontRenderer.LAYER_FACE | FontRenderer.LAYER_OUTLINE | FontRenderer.LAYER_SHADOW;
+            params.outlineWidth = 2.0f;
+            params.shadowBlur = 1.0f;
+            params.hasOutline = true;
+            params.hasShadow = true;
+            try (FontRenderer renderer = new FontRenderer("NotoSans-Regular.ttf", fontBytes, params)) {
+                for (float radius : new float[] {-2000.0f, -200.0f, 200.0f, 2000.0f}) {
+                    for (float degrees : new float[] {90.0f, 270.0f}) {
+                        FontRenderer.Properties properties = properties(100.0f, 1.2f, 1);
+                        properties.width = 800.0f;
+                        properties.align = 1;
+                        properties.tracking = 10.0f;
+                        properties.arcRadius = radius;
+                        properties.arcAngle = degrees;
+                        renderer.setProperties(properties);
+                        renderer.setMarkup("<size=2em><outline color=#ffffff><shadow x=8 y=-4 color=#000000><ul>Arc</ul></shadow></outline></size>\nsecond line\nthird");
+                        long atlasVersion = renderer.atlasVersion();
+                        FontRenderer.Arc arc = renderer.getArc();
+                        assertEquals(atlasVersion, renderer.atlasVersion());
+                        renderer.beginBatch();
+                        renderer.generateTexture(0);
+                        TestVertices vertices = getVertices(renderer, IDENTITY);
+                        float minX = Float.POSITIVE_INFINITY;
+                        float minY = Float.POSITIVE_INFINITY;
+                        float maxX = Float.NEGATIVE_INFINITY;
+                        float maxY = Float.NEGATIVE_INFINITY;
+                        for (int index = 0; index < vertices.vertexCount; ++index) {
+                            float x = vertices.vertices.getFloat(index * VERTEX_STRIDE);
+                            float y = vertices.vertices.getFloat(index * VERTEX_STRIDE + Float.BYTES);
+                            minX = Math.min(minX, x);
+                            minY = Math.min(minY, y);
+                            maxX = Math.max(maxX, x);
+                            maxY = Math.max(maxY, y);
+                        }
+                        for (List<Float> point : arc.selectedLines.subList(0, arc.selectedLines.size() - 4)) {
+                            minX = Math.min(minX, point.get(0));
+                            minY = Math.min(minY, point.get(1));
+                            maxX = Math.max(maxX, point.get(0));
+                            maxY = Math.max(maxY, point.get(1));
+                        }
+                        assertEquals(minX, arc.min.get(0), 0.001f);
+                        assertEquals(minY, arc.min.get(1), 0.001f);
+                        assertEquals(maxX, arc.max.get(0), 0.001f);
+                        assertEquals(maxY, arc.max.get(1), 0.001f);
+                        if (degrees == 90.0f && Math.abs(radius) == 2000.0f)
+                            assertTrue(0.0f < arc.min.get(1) || 0.0f > arc.max.get(1));
+                    }
+                }
+            }
+        }
+    }
+
+    // Curved wave text uses the current time for its bounds in either query order and after seeking to zero.
+    @Test
+    public void testArcBoundsUseCurrentAnimationTime() throws Exception {
+        try (FontRenderer renderer = createRenderer(32.0f)) {
+            FontRenderer.Properties properties = properties(100.0f, 1.0f, 0);
+            properties.arcRadius = 200.0f;
+            properties.arcAngle = 90.0f;
+            renderer.setProperties(properties);
+            renderer.setMarkup("<wave fit=span hz=1 amplitude=20>Arc</wave>");
+            renderer.beginBatch();
+            renderer.generateTexture(0);
+
+            FontRenderer.Arc initial = renderer.getArc();
+            assertNotNull(initial);
+
+            renderer.setAnimationTime(0.25);
+            FontRenderer.Arc boundsBeforeVertices = renderer.getArc();
+            assertTrue(getVertices(renderer, IDENTITY).vertexCount > 0);
+            FontRenderer.Arc boundsAfterVertices = renderer.getArc();
+            assertFalse(initial.max.equals(boundsAfterVertices.max));
+            assertEquals(boundsAfterVertices.min, boundsBeforeVertices.min);
+            assertEquals(boundsAfterVertices.max, boundsBeforeVertices.max);
+
+            renderer.setAnimationTime(0);
+            FontRenderer.Arc reset = renderer.getArc();
+            assertEquals(initial.min, reset.min);
+            assertEquals(initial.max, reset.max);
+        }
+    }
+
+    // Inner-line glyph corners must not widen the guide beyond the authored angle.
+    @Test
+    public void testArcGuideRetainsRequestedAngle() throws Exception {
+        try (FontRenderer renderer = createRenderer("/SourceCodePro-Regular.otf", 32.0f, 512, 512, true)) {
+            FontRenderer.Properties properties = properties(0.0f, 1.2f, 1);
+            properties.arcAngle = 86.0f;
+            properties.align = 1;
+            properties.lineBreak = true;
+            String text = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.";
+            for (float radius : new float[] {293.0f, 330.0f}) {
+                properties.arcRadius = radius;
+                properties.width = radius * (float)Math.toRadians(properties.arcAngle);
+                renderer.setProperties(properties);
+                renderer.setText(text);
+                FontRenderer.Arc arc = renderer.getArc();
+                assertTrue(renderer.measure(text, true, properties.width, properties.leading, 0.0f).lineCount > 2);
+                List<Float> start = arc.outlineLines.get(1);
+                List<Float> end = arc.outlineLines.get(3);
+                assertEquals(Math.toRadians(-43.0), Math.atan2(start.get(0), start.get(1)), 0.00001);
+                assertEquals(Math.toRadians(43.0), Math.atan2(end.get(0), end.get(1)), 0.00001);
+            }
+        }
+    }
+
+    // Many wrapped lines extend inward from the first baseline, preserving the sweep when text crosses the center.
+    @Test
+    public void testWrappedArcCrossesCenterFromFirstBaseline() throws Exception {
+        try (FontRenderer renderer = createRenderer("/SourceCodePro-Regular.otf", 32.0f, 512, 512, true)) {
+            FontRenderer.Properties properties = properties(0.0f, 1.2f, 1);
+            properties.arcRadius = 240.0f;
+            properties.arcAngle = 104.0f;
+            properties.width = properties.arcRadius * (float)Math.toRadians(properties.arcAngle);
+            properties.align = 1;
+            properties.lineBreak = true;
+            String text = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.";
+            renderer.setProperties(properties);
+            renderer.setText(text);
+            FontRenderer.Layout layout = renderer.measure(text, true, properties.width, properties.leading, 0.0f);
+            assertTrue(layout.height > properties.arcRadius);
+            FontRenderer.Arc arc = renderer.getArc();
+            assertNotNull(arc);
+            List<List<Float>> baselines = getArcBaselines(arc);
+            int lineStride = baselines.size() / layout.lineCount;
+            assertEquals(baselines.size(), lineStride * layout.lineCount);
+            double angle = Math.toRadians(-52.0);
+            assertArcPoint(baselines.get(0), properties.arcRadius, angle);
+            double previousRadius = properties.arcRadius;
+            for (int line = 1; line < layout.lineCount; ++line) {
+                List<Float> point = baselines.get(line * lineStride);
+                double radius = point.get(0) * Math.sin(angle) + point.get(1) * Math.cos(angle);
+                assertTrue(previousRadius > radius);
+                previousRadius = radius;
+            }
+            assertTrue(previousRadius < 0.0);
+            List<Float> start = arc.outlineLines.get(1);
+            List<Float> end = arc.outlineLines.get(3);
+            assertEquals(angle, Math.atan2(start.get(0), start.get(1)), 0.00001);
+            assertEquals(-angle, Math.atan2(end.get(0), end.get(1)), 0.00001);
+            assertTrue(Math.hypot(start.get(0), start.get(1)) > properties.arcRadius);
         }
     }
 

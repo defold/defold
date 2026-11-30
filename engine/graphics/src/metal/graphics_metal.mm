@@ -64,8 +64,7 @@ namespace dmGraphics
     {
         float    m_ClearColor[4];
         float    m_ClearDepth;
-        uint32_t m_ClearStencil;
-        uint32_t m_Padding[2]; // metal will pad this struct to 32 bytes
+        uint32_t m_Padding[3]; // metal will pad this struct to 32 bytes
     };
 
     MetalContext::MetalContext(const ContextParams& params)
@@ -79,6 +78,7 @@ namespace dmGraphics
         m_BaseContext.m_Width                   = params.m_Width;
         m_BaseContext.m_Height                  = params.m_Height;
         m_BaseContext.m_Window                  = params.m_Window;
+        m_BaseContext.m_DisableDepthStencil     = params.m_DisableDepthStencil;
         m_SwapInterval                          = params.m_SwapInterval;
         m_JobContext                            = params.m_JobContext;
         m_ResourceRetirementQueue               = new ResourceRetirementQueue<MetalResourceToDestroy>();
@@ -316,6 +316,8 @@ namespace dmGraphics
 
     static void FlushResourcesToDestroy(MetalContext* context, MetalResourcesToDestroyList* resource_list)
     {
+        // Synchronize the completion thread's snapshot access with TakePending().
+        DM_MUTEX_SCOPED_LOCK(context->m_ResourceRetirementQueue->m_Mutex);
         if (resource_list->Size() > 0)
         {
             for (uint32_t i = 0; i < resource_list->Size(); ++i)
@@ -704,16 +706,19 @@ namespace dmGraphics
             MetalTexture* color         = new MetalTexture();
             memset(color, 0, sizeof(MetalTexture));
             rt->m_TextureColor[0]       = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, color, ASSET_TYPE_TEXTURE);
-            MetalTexture* depth         = new MetalTexture();
-            memset(depth, 0, sizeof(MetalTexture));
-            rt->m_TextureDepthStencil   = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, depth, ASSET_TYPE_TEXTURE);
+            if (!context->m_BaseContext.m_DisableDepthStencil)
+            {
+                MetalTexture* depth = new MetalTexture();
+                memset(depth, 0, sizeof(MetalTexture));
+                rt->m_TextureDepthStencil = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, depth, ASSET_TYPE_TEXTURE);
+            }
         }
 
         rt->m_Base.m_TextureColor[0]      = rt->m_TextureColor[0];
         rt->m_Base.m_TextureDepthStencil  = rt->m_TextureDepthStencil;
         rt->m_Base.m_ColorAttachmentCount = 1;
         rt->m_ColorFormat[0]              = MTL::PixelFormatBGRA8Unorm;
-        rt->m_DepthStencilFormat          = MTL::PixelFormatDepth32Float_Stencil8;
+        rt->m_DepthStencilFormat          = context->m_BaseContext.m_DisableDepthStencil ? MTL::PixelFormatInvalid : MTL::PixelFormatDepth32Float_Stencil8;
         rt->m_ColorAttachmentCount        = 1;
         rt->m_ColorBufferLoadOps[0] = ATTACHMENT_OP_CLEAR;
         rt->m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
@@ -930,19 +935,23 @@ namespace dmGraphics
 
     static void ResizeMainFramebufferResources(MetalContext* context, uint32_t width, uint32_t height)
     {
-        if (context->m_MainDepthStencilTexture &&
-            context->m_MainDepthStencilTexture->width() == width &&
-            context->m_MainDepthStencilTexture->height() == height)
+        MetalRenderTarget* main_rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        if (main_rt->m_Width == width && main_rt->m_Height == height &&
+            (context->m_BaseContext.m_DisableDepthStencil || context->m_MainDepthStencilTexture))
         {
             SetMainRenderTargetSize(context, width, height);
             return;
         }
 
-        if (context->m_MainDepthStencilTexture)
+        if (!context->m_BaseContext.m_DisableDepthStencil)
         {
-            context->m_MainDepthStencilTexture->release();
+            if (context->m_MainDepthStencilTexture)
+            {
+                context->m_MainDepthStencilTexture->release();
+            }
+
+            context->m_MainDepthStencilTexture = CreateMainDepthStencilTexture(context, width, height);
         }
-        context->m_MainDepthStencilTexture = CreateMainDepthStencilTexture(context, width, height);
 
         if (context->m_MSAASampleCount > 1)
         {
@@ -958,7 +967,10 @@ namespace dmGraphics
                     frame.m_MSAADepthTexture->release();
                 }
                 frame.m_MSAAColorTexture = CreateMSAATexture(context, width, height, MTL::PixelFormatBGRA8Unorm, context->m_MSAASampleCount);
-                frame.m_MSAADepthTexture = CreateMSAATexture(context, width, height, MTL::PixelFormatDepth32Float_Stencil8, context->m_MSAASampleCount);
+                if (!context->m_BaseContext.m_DisableDepthStencil)
+                {
+                    frame.m_MSAADepthTexture = CreateMSAATexture(context, width, height, MTL::PixelFormatDepth32Float_Stencil8, context->m_MSAASampleCount);
+                }
             }
         }
 
@@ -1021,19 +1033,18 @@ namespace dmGraphics
 
     // Clears requested after a render pass has started cannot use Metal load actions, so we
     // draw a fullscreen triangle that writes the requested clear values. The fragment output
-    // interface is part of the Metal shader at compile time: depth/stencil/color outputs must
+    // interface is part of the Metal shader at compile time: depth/color outputs must
     // only exist for the clear operation that needs them. We therefore compile and cache the
     // small set of output permutations here, while GetOrCreateClearPipeline handles the larger
     // set of render-target-dependent pipeline variants such as formats, sample count and masks.
-    static const MetalClearData::ClearShader* GetOrCreateClearShader(MetalContext* context, bool clear_color, bool clear_depth, bool clear_stencil)
+    static const MetalClearData::ClearShader* GetOrCreateClearShader(MetalContext* context, bool clear_color, bool clear_depth)
     {
         for (int i = 0; i < context->m_ClearData.m_ClearShaderPermutations.Size(); ++i)
         {
             MetalClearData::ClearShader* shader = &context->m_ClearData.m_ClearShaderPermutations[i];
 
             if (shader->m_ClearColor == clear_color &&
-                shader->m_ClearDepth == clear_depth &&
-                shader->m_ClearStencil == clear_stencil)
+                shader->m_ClearDepth == clear_depth)
             {
                 return shader;
             }
@@ -1049,10 +1060,6 @@ namespace dmGraphics
         if (clear_depth)
         {
             header_offset += dmStrlCat(header, "#define CLEAR_DEPTH\n", sizeof(header) - header_offset);
-        }
-        if (clear_stencil)
-        {
-            header_offset += dmStrlCat(header, "#define CLEAR_STENCIL\n", sizeof(header) - header_offset);
         }
 
         static const char* body = R"(
@@ -1081,9 +1088,9 @@ namespace dmGraphics
             {
                 float4 clearColor;
                 float  clearDepth;
-                uint   clearStencil;
             };
 
+            #if defined(CLEAR_COLOR) || defined(CLEAR_DEPTH)
             struct ClearFSOutput
             {
             #ifdef CLEAR_COLOR
@@ -1092,10 +1099,6 @@ namespace dmGraphics
 
             #ifdef CLEAR_DEPTH
                 float depth [[depth(any)]];
-            #endif
-
-            #ifdef CLEAR_STENCIL
-                uint stencil [[stencil]];
             #endif
             };
 
@@ -1110,11 +1113,12 @@ namespace dmGraphics
                 out.depth = params.clearDepth;
             #endif
 
-            #ifdef CLEAR_STENCIL
-                out.stencil = params.clearStencil;
-            #endif
                 return out;
             }
+            #else
+            // Stencil uses fixed-function replacement, which also works before Apple5.
+            fragment void ClearFS() {}
+            #endif
             )";
 
         uint32_t header_size = strlen(header);
@@ -1136,7 +1140,6 @@ namespace dmGraphics
         MetalClearData::ClearShader shader = {};
         shader.m_ClearColor   = clear_color;
         shader.m_ClearDepth   = clear_depth;
-        shader.m_ClearStencil = clear_stencil;
         shader.m_VsFunction   = library->newFunction(NS::String::string("ClearVS", NS::StringEncoding::UTF8StringEncoding));
         shader.m_FsFunction   = library->newFunction(NS::String::string("ClearFS", NS::StringEncoding::UTF8StringEncoding));
         library->release();
@@ -1160,7 +1163,7 @@ namespace dmGraphics
             return cached_pipeline;
         }
 
-        const MetalClearData::ClearShader* clear_shader = GetOrCreateClearShader(context, key.m_ClearColor, key.m_ClearDepth, key.m_ClearStencil);
+        const MetalClearData::ClearShader* clear_shader = GetOrCreateClearShader(context, key.m_ClearColor, key.m_ClearDepth);
         if (!clear_shader)
         {
             return 0;
@@ -1441,7 +1444,6 @@ namespace dmGraphics
 #endif
         GetDrawableSize(context, &window_width, &window_height);
 
-        SetMainRenderTargetSize(context, window_width, window_height);
         context->m_PolygonOffsetFactor = 0.0f;
         context->m_PolygonOffsetUnits  = 0.0f;
         context->m_PolygonOffsetChanged = true;
@@ -1451,6 +1453,7 @@ namespace dmGraphics
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_TEXTURE_ARRAY);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_COMPUTE_SHADER);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_STORAGE_BUFFER);
+        SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_UNIFORM_BUFFER);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INSTANCING);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_3D_TEXTURES);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_BLEND_EQUATION_MIN_MAX);
@@ -1500,12 +1503,6 @@ namespace dmGraphics
             context->m_FrameResources[i].m_AutoReleasePool = 0;
             context->m_FrameResources[i].m_RenderCommandEncoder = 0;
             context->m_FrameResources[i].m_InFlight = 0;
-
-            if (context->m_MSAASampleCount > 1)
-            {
-                context->m_FrameResources[i].m_MSAAColorTexture = CreateMSAATexture(context, window_width, window_height, MTL::PixelFormatBGRA8Unorm, context->m_MSAASampleCount);
-                context->m_FrameResources[i].m_MSAADepthTexture = CreateMSAATexture(context, window_width, window_height, MTL::PixelFormatDepth32Float_Stencil8, context->m_MSAASampleCount);
-            }
 
             // This is just the starting point size for the constant scratch buffer;
             // the buffer can grow as needed.
@@ -1605,7 +1602,7 @@ namespace dmGraphics
         [native_view setWantsLayer:YES];
 #endif
 
-        context->m_MainDepthStencilTexture = CreateMainDepthStencilTexture(context, window_width, window_height);
+        ResizeMainFramebufferResources(context, window_width, window_height);
 
         return true;
     }
@@ -1935,6 +1932,7 @@ namespace dmGraphics
         // Track the active encoder
         frame.m_RenderCommandEncoder = encoder;
         context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
         context->m_RenderTargetBound = 1;
         ++context->m_RenderPassSerial;
         ResetRenderEncoderStateCache(context);
@@ -2038,14 +2036,17 @@ namespace dmGraphics
         MetalRenderTarget* rt   = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
         rt->m_ResumePass = 0; // Do not resume the previous drawable's pass.
         MetalTexture* color_tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[0]);
-        MetalTexture* ds_tex    = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureDepthStencil);
 
         const uint32_t drawable_width = frame.m_Drawable->texture()->width();
         const uint32_t drawable_height = frame.m_Drawable->texture()->height();
         ResizeMainFramebufferResources(context, drawable_width, drawable_height);
 
         color_tex->m_Texture    = frame.m_Drawable->texture();
-        ds_tex->m_Texture       = context->m_MainDepthStencilTexture;
+        if (rt->m_TextureDepthStencil)
+        {
+            MetalTexture* ds_tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureDepthStencil);
+            ds_tex->m_Texture = context->m_MainDepthStencilTexture;
+        }
     }
 
     static void MetalCommandBufferCompleted(MetalContext* context, uint32_t frame_index)
@@ -2233,7 +2234,6 @@ namespace dmGraphics
         ClearParams clear_params = {};
         memcpy(clear_params.m_ClearColor, clear_color, sizeof(clear_params.m_ClearColor));
         clear_params.m_ClearDepth    = depth;
-        clear_params.m_ClearStencil  = stencil;
 
         enc->setFragmentBytes(&clear_params, sizeof(clear_params), 0);
         enc->setStencilReferenceValue(key.m_ClearStencil ? (uint32_t) stencil : 0);
@@ -2595,6 +2595,8 @@ namespace dmGraphics
             vd->m_Streams[i].m_Normalize = stream.m_Normalize;
             vd->m_Streams[i].m_Offset    = vd->m_Stride;
             vd->m_Streams[i].m_Location  = -1;
+            vd->m_Streams[i].m_Reserved0 = 0;
+            memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
             vd->m_Stride                += stream.m_Size * GetTypeSize(stream.m_Type);
 
             dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
@@ -2640,6 +2642,7 @@ namespace dmGraphics
         context->m_MainVertexDeclaration[binding_index].m_StepFunction = vertex_declaration->m_StepFunction;
         context->m_MainVertexDeclaration[binding_index].m_PipelineHash = vertex_declaration->m_PipelineHash;
 
+        context->m_EnabledVertexDeclarations[binding_index]            = vertex_declaration;
         context->m_CurrentVertexDeclaration[binding_index]             = &context->m_MainVertexDeclaration[binding_index];
         context->m_CurrentVertexBufferOffset[binding_index]            = base_offset;
 
@@ -2684,8 +2687,9 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*) _context;
         for (int i = 0; i < MAX_VERTEX_BUFFERS; ++i)
         {
-            if (context->m_CurrentVertexDeclaration[i] == vertex_declaration)
+            if (context->m_EnabledVertexDeclarations[i] == vertex_declaration)
             {
+                context->m_EnabledVertexDeclarations[i] = 0;
                 context->m_CurrentVertexDeclaration[i]  = 0;
                 context->m_CurrentVertexBufferOffset[i] = 0;
             }
@@ -4596,9 +4600,6 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*)_context;
         MetalRenderTarget* rt = new MetalRenderTarget(GetNextRenderTargetId());
 
-        memcpy(rt->m_ColorBufferLoadOps, params.m_ColorBufferLoadOps, sizeof(AttachmentOp) * MAX_BUFFER_COLOR_ATTACHMENTS);
-        memcpy(rt->m_ColorBufferStoreOps, params.m_ColorBufferStoreOps, sizeof(AttachmentOp) * MAX_BUFFER_COLOR_ATTACHMENTS);
-        memcpy(rt->m_ColorAttachmentClearValue, params.m_ColorBufferClearValue, sizeof(float) * MAX_BUFFER_COLOR_ATTACHMENTS * 4);
         memcpy(rt->m_ColorTextureParams, params.m_ColorBufferParams, sizeof(TextureParams) * MAX_BUFFER_COLOR_ATTACHMENTS);
         memcpy(rt->m_Base.m_ColorTextureParams, params.m_ColorBufferParams, sizeof(TextureParams) * MAX_BUFFER_COLOR_ATTACHMENTS);
         rt->m_Base.m_DepthBufferParams   = params.m_DepthBufferParams;
@@ -4690,6 +4691,11 @@ namespace dmGraphics
             rt->m_TextureColor[color_index]        = new_texture_color_handle;
             rt->m_Base.m_TextureColor[color_index] = new_texture_color_handle;
 
+            // Render-pass metadata uses the same packed indices as the textures.
+            rt->m_ColorBufferLoadOps[color_index]  = params.m_ColorBufferLoadOps[i];
+            rt->m_ColorBufferStoreOps[color_index] = params.m_ColorBufferStoreOps[i];
+            memcpy(rt->m_ColorAttachmentClearValue[color_index], params.m_ColorBufferClearValue[i], sizeof(params.m_ColorBufferClearValue[i]));
+
             uint8_t color_usage_hints = color_creation_params.m_UsageHintBits;
             if (has_msaa)
             {
@@ -4777,6 +4783,8 @@ namespace dmGraphics
         rt->m_ColorAttachmentCount = color_index;
         rt->m_Base.m_ColorAttachmentCount = color_index;
 
+        // Serialize slot reuse and container growth with the texture worker.
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, rt, ASSET_TYPE_RENDER_TARGET);
     }
 
@@ -4784,7 +4792,10 @@ namespace dmGraphics
     {
         MetalContext* context = (MetalContext*) _context;
         MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
-        context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+        }
 
         DeleteMetalRenderTargetTextures(_context, rt);
         delete rt;
@@ -4816,6 +4827,7 @@ namespace dmGraphics
         target->m_Base.m_CubeMapFace = params.m_CubeMapFace;
         target->m_ResumePass = 0;
         context->m_CurrentRenderTarget = new_rt;
+        context->m_BaseContext.m_OffscreenTargetBound = new_rt != context->m_MainRenderTarget;
         context->m_ViewportChanged = 1;
         context->m_ScissorChanged = 1;
     }
@@ -5519,6 +5531,15 @@ namespace dmGraphics
             params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
         MetalUploadTextureData(context, texture, params);
         SetTextureResourceSize(&texture->m_Base, sizeof(MetalTexture), params.m_MipMap == 0 ? params.m_DataSize : 0, true);
+    }
+
+    static bool MetalIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+    {
+        MetalContext* context = (MetalContext*)_context;
+        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        const MetalTexture* tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
+               (!tex->m_Destroyed && tex->m_Texture && params.m_MipMap < tex->m_Texture->mipmapLevelCount());
     }
 
     static void MetalSetTexture(HContext _context, HTexture texture, const TextureParams& params)

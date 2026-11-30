@@ -707,6 +707,21 @@ namespace dmGraphics
     };
 
     /*#
+     * Graphics adapter installation results.
+     * @enum
+     * @name Result
+     * @member RESULT_ADAPTER_UNAVAILABLE No matching graphics adapter is registered
+     * @member RESULT_ADAPTER_UNSUPPORTED A matching graphics adapter is registered but unsupported on this client
+     * @member RESULT_OK The graphics adapter was successfully installed
+     */
+    enum Result
+    {
+        RESULT_ADAPTER_UNAVAILABLE = -2,
+        RESULT_ADAPTER_UNSUPPORTED = -1,
+        RESULT_OK                  = 0,
+    };
+
+    /*#
      * Texture types
      * @enum
      * @name TextureType
@@ -1028,6 +1043,7 @@ namespace dmGraphics
 
     /*#
      * Render target binding parameters.
+     * The main framebuffer ignores transient depth and stencil flags when its depth/stencil buffer is disabled.
      * @struct
      * @name RenderTargetBindingParams
      * @member m_TransientBufferTypes [type:uint32_t] BufferType bit mask identifying attachments whose contents may be discarded after the render pass
@@ -1611,6 +1627,7 @@ namespace dmGraphics
     void SetStencilOpSeparate(HContext context, FaceType face_type, StencilOp sfail, StencilOp dpfail, StencilOp dppass);
 
     /*#
+     * Depth and stencil tests have no effect on a main framebuffer created without a depth/stencil buffer.
      * @name EnableState
      * @param context [type:dmGraphics::HContext] Graphics context
      * @param state [type:dmGraphics::State] Render state
@@ -1803,6 +1820,7 @@ namespace dmGraphics
      * @member m_GraphicsApiVersionMinorHint [type:uint16_t] Requested graphics API minor version hint.
      * @member m_VerifyGraphicsCalls [type:bool] Enable API call verification for debugging
      * @member m_PrintDeviceInfo [type:bool] Print graphics device information at startup
+     * @member m_DisableDepthStencil [type:bool] Omit depth and stencil attachments from the main framebuffer (default: false)
      * @member m_UseValidationLayers [type:bool] Enable validation layers for debugging (Vulkan/DirectX 12 only)
      */
     struct ContextParams
@@ -1822,7 +1840,8 @@ namespace dmGraphics
         uint8_t               m_VerifyGraphicsCalls : 1;
         uint8_t               m_PrintDeviceInfo : 1;
         uint8_t               m_UseValidationLayers : 1;
-        uint8_t               : 5;
+        uint8_t               m_DisableDepthStencil : 1;
+        uint8_t : 4;
     };
 
     /*#
@@ -1847,15 +1866,27 @@ namespace dmGraphics
     void DeleteContext(HContext context);
 
     /*#
-     * Installs a graphics adapter.
+     * Installs a specific graphics adapter.
      *
-     * Initializes the specified graphics backend (OpenGL, Vulkan, etc.).
-     * This must be called before creating any graphics context.
+     * Only the requested family is considered; this function never falls back to another family.
+     * Reinstalling the current adapter succeeds without reinitializing it. Delete any graphics
+     * context before changing adapters. ADAPTER_FAMILY_NONE does not request automatic selection;
+     * use the overload without arguments instead.
      * @name InstallAdapter
      * @param family [type:dmGraphics::AdapterFamily] Graphics adapter family to install
-     * @return success [type:bool] True if the adapter was successfully installed, false otherwise
+     * @return result [type:dmGraphics::Result] RESULT_OK, RESULT_ADAPTER_UNAVAILABLE, or RESULT_ADAPTER_UNSUPPORTED
      */
-    bool InstallAdapter(AdapterFamily family);
+    Result InstallAdapter(AdapterFamily family);
+
+    /*#
+     * Installs the highest-priority supported graphics adapter.
+     *
+     * Tries registered adapters in priority order until one is supported. Delete any graphics
+     * context before changing adapters. This checks support; it does not create a window or context.
+     * @name InstallAdapter
+     * @return result [type:dmGraphics::Result] RESULT_OK on success, RESULT_ADAPTER_UNAVAILABLE if no adapters are registered, or RESULT_ADAPTER_UNSUPPORTED if none are supported
+     */
+    Result InstallAdapter();
 
     /*#
      * Gets the adapter family from a string name.
@@ -1899,8 +1930,8 @@ namespace dmGraphics
     /*#
      * Finalizes the graphics system.
      *
-     * Cleans up global graphics resources and shuts down the graphics system.
-     * This should be called when the application is exiting.
+     * Cleans up global graphics resources and clears the installed adapter.
+     * Delete any graphics context before calling this when the application is exiting.
      * @name Finalize
      */
     void Finalize();
@@ -2102,6 +2133,7 @@ namespace dmGraphics
      *
      * Fills the specified buffers with predefined values. Commonly used at the
      * beginning of a frame to clear the screen to a specific color and depth.
+     * A main framebuffer created without a depth/stencil buffer ignores depth and stencil flags and still clears the requested color buffers.
      * @name Clear
      * @param context [type:dmGraphics::HContext] Graphics context
      * @param flags [type:uint32_t] Bitmask specifying which buffers to clear (BUFFER_TYPE_*)
