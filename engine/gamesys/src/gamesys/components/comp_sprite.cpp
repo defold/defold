@@ -2694,7 +2694,10 @@ namespace dmGameSystem
             dmGameObject::PropertyResult result = SetProperty(set_property, params.m_Value, component->m_Slice9, SPRITE_PROP_SLICE);
             if (dmGameObject::PROPERTY_RESULT_OK == result)
             {
-                component->m_UseSlice9 = sum(component->m_Slice9) != 0;
+                uint16_t use_slice9 = sum(component->m_Slice9) != 0;
+                // Resolves the vertex and index counts of the new geometry
+                component->m_AnimationReHash |= component->m_UseSlice9 != use_slice9;
+                component->m_UseSlice9 = use_slice9;
             }
             return result;
         }

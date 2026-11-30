@@ -1609,6 +1609,47 @@ TEST_F(SpriteTest, ImageReloadedBeforeRenderWithoutUpdateIsResolvedAgain)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+/*
+ * Verifies that setting the slice property switches the sprite between a quad and slice-9 geometry,
+ * before and after the sprite update, with the render buffers sized for the geometry that is drawn.
+ * The setter used to keep the vertex and index counts of the previous geometry.
+ */
+TEST_F(SpriteTest, SetSliceSwitchesGeometry)
+{
+    const dmhash_t sprite_id = dmHashString64("sprite");
+    const dmhash_t slice_id = dmHashString64("slice");
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/sprite_slice9.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    void* sprite_component = GetSpriteComponent(go, sprite_id);
+    dmGameObject::PropertyOptions options;
+    dmGameObject::PropertyVar no_slice(Vector4(0.0f, 0.0f, 0.0f, 0.0f));
+    dmGameObject::PropertyVar slice(Vector4(10.0f, 20.0f, 30.0f, 40.0f));
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_EQ(dmGameSystem::SLICE9_VERTEX_COUNT, GetSpriteVertexCount(sprite_component));
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite_id, slice_id, options, no_slice));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    ASSERT_EQ(4u, GetSpriteVertexCount(sprite_component));
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite_id, slice_id, options, slice));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    ASSERT_EQ(dmGameSystem::SLICE9_VERTEX_COUNT, GetSpriteVertexCount(sprite_component));
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite_id, slice_id, options, no_slice));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite_id, slice_id, options, slice));
+    RenderCollection(m_RenderContext, m_Collection);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    ASSERT_EQ(dmGameSystem::SLICE9_VERTEX_COUNT, GetSpriteVertexCount(sprite_component));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies slice-9 combines animation and component flips for both borders and UVs.
 TEST_F(SpriteTest, Slice9AnimationFlips)
 {
