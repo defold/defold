@@ -167,6 +167,35 @@ TEST_F(WindowResizeTest, SetWindowSizeUpdatesLogicalSize)
 }
 
 #if !defined(DM_TEST_WINDOW_DX12)
+// A smaller visible region must survive both a suboptimal recheck and a forced rebuild of a fixed-size backing image.
+TEST_F(WindowResizeTest, FixedSwapchainPreservesVisibleSize)
+{
+    DrawFrame();
+    VulkanContext* context = (VulkanContext*) m_Context;
+    const VkExtent2D backing = context->m_SwapChain->m_ImageExtent;
+    context->m_FixedSwapChainExtent = backing;
+    context->m_WindowWidth = backing.width / 2;
+    context->m_WindowHeight = backing.height / 2;
+
+    // This unused capability bit is restored from the driver only when the swapchain is rebuilt.
+    VkSurfaceCapabilitiesKHR& cached = context->m_SwapChainCapabilities.m_SurfaceCapabilities;
+    const VkImageUsageFlags usage = cached.supportedUsageFlags;
+    cached.supportedUsageFlags ^= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    context->m_SwapChainNeedsRecheck = 1;
+    DrawFrame();
+    ASSERT_EQ(usage ^ VK_IMAGE_USAGE_TRANSFER_DST_BIT, cached.supportedUsageFlags);
+    ASSERT_EQ(backing.width / 2, context->m_WindowWidth);
+    ASSERT_EQ(backing.height / 2, context->m_WindowHeight);
+
+    SetSwapInterval(m_Context, context->m_SwapInterval ? 0 : 1);
+    DrawFrame();
+    ASSERT_EQ(usage, cached.supportedUsageFlags);
+    ASSERT_EQ(backing.width, context->m_SwapChain->m_ImageExtent.width);
+    ASSERT_EQ(backing.height, context->m_SwapChain->m_ImageExtent.height);
+    ASSERT_EQ(backing.width / 2, context->m_WindowWidth);
+    ASSERT_EQ(backing.height / 2, context->m_WindowHeight);
+}
+
 // Rebuild at the same extent when the selected image usage changes, then keep the matching swapchain.
 TEST_F(WindowResizeTest, SuboptimalRecheckUsesSelectedImageUsage)
 {

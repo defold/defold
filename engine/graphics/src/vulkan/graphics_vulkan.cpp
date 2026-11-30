@@ -1153,8 +1153,11 @@ namespace dmGraphics
             depth_stencil_texture);
         CHECK_VK_ERROR(res);
 
-        context->m_WindowWidth  = context->m_SwapChain->m_ImageExtent.width;
-        context->m_WindowHeight = context->m_SwapChain->m_ImageExtent.height;
+        if (!context->m_FixedSwapChainExtent.width)
+        {
+            context->m_WindowWidth  = context->m_SwapChain->m_ImageExtent.width;
+            context->m_WindowHeight = context->m_SwapChain->m_ImageExtent.height;
+        }
 
         res = CreateMainFrameBuffers(context);
         CHECK_VK_ERROR(res);
@@ -1171,16 +1174,16 @@ namespace dmGraphics
     // An out-of-date result or swap interval change forces a rebuild once the extent is nonzero. Returns true if rebuilt.
     static bool RecheckSwapChain(VulkanContext* context, bool out_of_date)
     {
-        uint32_t width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-        uint32_t height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-        if (width == 0 || height == 0)
-        {
-            return false;
-        }
-
         bool force_rebuild = out_of_date || context->m_SwapIntervalChanged;
-        bool window_size_changed = width != context->m_WindowWidth || height != context->m_WindowHeight;
-        if (!force_rebuild && !window_size_changed && !context->m_SwapChainNeedsRecheck)
+        VkExtent2D requested = context->m_FixedSwapChainExtent;
+        bool needs_recheck = force_rebuild || context->m_SwapChainNeedsRecheck;
+        if (!requested.width)
+        {
+            requested.width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
+            requested.height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
+            needs_recheck |= requested.width != context->m_WindowWidth || requested.height != context->m_WindowHeight;
+        }
+        if (!needs_recheck || !requested.width || !requested.height)
         {
             return false;
         }
@@ -1193,20 +1196,21 @@ namespace dmGraphics
             return false;
         }
 
-        VkExtent2D extent = GetSwapChainExtent(capabilities, width, height);
+        VkExtent2D extent = GetSwapChainExtent(capabilities, requested.width, requested.height);
         if (extent.width == 0 || extent.height == 0)
         {
             return false;
         }
 
-        if (!force_rebuild && extent.width == context->m_WindowWidth && extent.height == context->m_WindowHeight &&
+        const VkExtent2D current = context->m_SwapChain->m_ImageExtent;
+        if (!force_rebuild && extent.width == current.width && extent.height == current.height &&
             SwapChainSurfaceSettingsMatch(capabilities, context->m_SwapChainCapabilities.m_SurfaceCapabilities))
         {
             context->m_SwapChainNeedsRecheck = 0;
             return false;
         }
 
-        SwapChainChanged(context, &width, &height, 0, 0, &capabilities);
+        SwapChainChanged(context, &requested.width, &requested.height, 0, 0, &capabilities);
 #if ANDROID
         SyncAndroidVulkanWindowSize(context);
 #endif
@@ -1825,8 +1829,12 @@ namespace dmGraphics
 
         QueueFamily selected_queue_family;
         LogicalDevice logical_device;
-        uint32_t created_width  = context->m_BaseContext.m_Width;
-        uint32_t created_height = context->m_BaseContext.m_Height;
+        VkExtent2D requested = context->m_FixedSwapChainExtent;
+        if (!requested.width)
+        {
+            requested.width  = context->m_BaseContext.m_Width;
+            requested.height = context->m_BaseContext.m_Height;
+        }
         const bool want_vsync   = context->m_SwapInterval != 0;
         VkSampleCountFlagBits vk_closest_multisample_flag;
 
@@ -1846,7 +1854,7 @@ namespace dmGraphics
         InitializeVulkanTexture(&context->m_ResolveTexture);
         context->m_SwapChain = new SwapChain(context->m_WindowSurface, vk_closest_multisample_flag, context->m_SwapChainCapabilities, selected_queue_family, &context->m_ResolveTexture, context->m_WaitForPresent);
 
-        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, &created_width, &created_height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain);
+        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, &requested.width, &requested.height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain);
         if (res != VK_SUCCESS)
         {
             dmLogError("Could not create a swap chain for Vulkan, reason: %s", VkResultToStr(res));
@@ -1855,9 +1863,9 @@ namespace dmGraphics
 
         // GLFW3 handles window size changes differently, so we need to cater for that.
     #ifndef __MACH__
-        if (created_width != context->m_BaseContext.m_Width || created_height != context->m_BaseContext.m_Height)
+        if (!context->m_FixedSwapChainExtent.width && (requested.width != context->m_BaseContext.m_Width || requested.height != context->m_BaseContext.m_Height))
         {
-            dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, created_width, created_height);
+            dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, requested.width, requested.height);
         }
     #endif
 

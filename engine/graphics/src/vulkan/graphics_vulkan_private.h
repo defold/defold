@@ -614,6 +614,9 @@ namespace dmGraphics
         int32_atomic_t                  m_DeleteContextRequested;
         PFN_vkWaitForPresentKHR         m_WaitForPresent;
 
+        // A native backend can request a fixed backing size and manage the visible window size independently.
+        // A zero extent follows the window size.
+        VkExtent2D                      m_FixedSwapChainExtent;
         uint32_t                        m_WindowWidth;
         uint32_t                        m_WindowHeight;
         float                           m_PolygonOffsetFactor;
