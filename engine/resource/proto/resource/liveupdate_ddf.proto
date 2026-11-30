@@ -141,12 +141,6 @@ message PackageMetadata {
  * The manifest data that contains all information about the project.
  *
  * - header                   : The manifest header
- * - engine_versions          : A list of engine versions (specified by their
- *                              hash and same as sys.engine_info) that are able
- *                              to support the manifest. An engine should only
- *                              attempt to initialize with a manifest that has
- *                              that version of the engine listed as a
- *                              supported engine.
  * - resources                : The resources that are part of the manifest.
  * - has_excluded_resources   : True when the build produced one or more
  *                              resources marked EXCLUDED, regardless of whether
@@ -154,7 +148,7 @@ message PackageMetadata {
  */
 message ManifestData {
     required ManifestHeader     header = 1;
-    repeated HashDigest         engine_versions = 2;
+    repeated HashDigest         engine_versions = 2 [deprecated = true]; // Older manifests may contain engine version hashes.
     repeated ResourceEntry      resources = 3;
     optional bool               has_excluded_resources = 4 [default = false];
     optional PackageMetadata    package_metadata = 5;
