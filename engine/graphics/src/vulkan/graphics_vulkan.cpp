@@ -647,15 +647,14 @@ namespace dmGraphics
         }
 
         // Render pass selection:
-        // 1. Both color and depth pending clears: use the color+depth CLEAR variant so both
-        //    attachments are initialized via load op with the requested clear values.
+        // 1. A pending depth/stencil clear covers every attachment, including any colors.
         // 2. Color-only pending clear: use the color CLEAR variant, which loads offscreen depth/stencil.
         // 3. For the main render target, subsequent rebinds within a frame must preserve the
         //    previously rendered contents, so we fall back to m_MainRenderPassLoad.
         // 4. Otherwise use the RT's default render pass (honoring user-configured load ops).
         VkRenderPass vk_render_pass = rt->m_Handle.m_RenderPass;
         const bool is_main_rt = (render_target == context->m_MainRenderTarget);
-        if (rt->m_HasPendingClearColor && rt->m_HasPendingClearDepth && rt->m_Handle.m_RenderPassClearColorDepth != VK_NULL_HANDLE)
+        if (rt->m_HasPendingClearDepth)
         {
             vk_render_pass = rt->m_Handle.m_RenderPassClearColorDepth;
         }
@@ -2377,7 +2376,7 @@ namespace dmGraphics
         const bool can_fold_combined_clear = clear_all_depth_stencil && current_rt->m_Handle.m_RenderPassClearColorDepth != VK_NULL_HANDLE;
         const bool can_fold_color_clear = !clear_aspects && current_rt->m_Handle.m_RenderPassClear != VK_NULL_HANDLE &&
                                           (!is_main_rt || !context->m_MainRTBegunThisFrame);
-        if (!context->m_RenderTargetBound && clear_all_colors && current_rt->m_Base.m_ColorAttachmentCount > 0 &&
+        if (!context->m_RenderTargetBound && (clear_all_colors || current_rt->m_Base.m_ColorAttachmentCount == 0) &&
             (can_fold_combined_clear || can_fold_color_clear))
         {
             // Record clear colors on the RT; BeginRenderPass reads these into pClearValues.
@@ -2388,12 +2387,17 @@ namespace dmGraphics
                 current_rt->m_ColorAttachmentClearValue[i][2] = b;
                 current_rt->m_ColorAttachmentClearValue[i][3] = a;
             }
-            current_rt->m_HasPendingClearColor = 1;
+            current_rt->m_HasPendingClearColor = current_rt->m_Base.m_ColorAttachmentCount > 0;
             if (can_fold_combined_clear)
             {
                 current_rt->m_DepthAttachmentClearValue   = depth;
                 current_rt->m_StencilAttachmentClearValue = stencil;
                 current_rt->m_HasPendingClearDepth        = 1;
+            }
+            if (!current_rt->m_HasPendingClearColor)
+            {
+                // A compute dispatch can sample the cleared depth image without a target switch.
+                BeginRenderPass(context, context->m_CurrentRenderTarget);
             }
             return;
         }
@@ -4940,17 +4944,17 @@ namespace dmGraphics
                 // to the normal one, so alias it to avoid creating a duplicate render pass.
                 rtOut->m_Handle.m_RenderPassClear = rtOut->m_Handle.m_RenderPass;
             }
+        }
 
-            // Color+depth CLEAR variant: same as above but depth also uses LOAD_OP_CLEAR.
-            if (rp_attachment_depth_stencil != 0)
+        // Clearing every attachment also applies to targets with only depth/stencil.
+        if (rp_attachment_depth_stencil)
+        {
+            RenderPassAttachment depth_stencil_clear = *rp_attachment_depth_stencil;
+            depth_stencil_clear.m_LoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures, &depth_stencil_clear, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClearColorDepth);
+            if (res != VK_SUCCESS)
             {
-                RenderPassAttachment depth_stencil_clear = *rp_attachment_depth_stencil;
-                depth_stencil_clear.m_LoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-                res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures, &depth_stencil_clear, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClearColorDepth);
-                if (res != VK_SUCCESS)
-                {
-                    return res;
-                }
+                return res;
             }
         }
 

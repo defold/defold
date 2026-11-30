@@ -263,10 +263,8 @@ namespace dmGraphics
             // For the main RT this aliases context->m_MainRenderPass.
             // For offscreen RTs this is a distinct, RT-owned render pass.
             VkRenderPass  m_RenderPassClear;
-            // Variant with LOAD_OP_CLEAR on all color AND depth/stencil attachments. Used when
-            // VulkanClear clears both color and depth before the pass begins, folding both into
-            // the attachment load ops. For the main RT this also aliases context->m_MainRenderPass
-            // (which already specifies CLEAR for both). VK_NULL_HANDLE when no depth attachment.
+            // Clears depth/stencil and every color attachment present, including on depth-only targets.
+            // For the main RT this aliases context->m_MainRenderPass.
             VkRenderPass  m_RenderPassClearColorDepth;
             VkRenderPass  m_RenderPassLoad;
             VkFramebuffer m_Framebuffer;
@@ -291,7 +289,7 @@ namespace dmGraphics
         // are being cleared. Consumed by the next BeginRenderPass which picks the CLEAR
         // variant render pass and uses m_ColorAttachmentClearValue as load-op clear colors.
         uint32_t       m_HasPendingClearColor : 1;
-        // Set alongside m_HasPendingClearColor when depth/stencil is also pending a clear.
+        // Set when all depth/stencil aspects and any color attachments are pending a clear.
         // BeginRenderPass picks m_RenderPassClearColorDepth and uses m_DepthAttachmentClearValue.
         uint32_t       m_HasPendingClearDepth : 1;
         uint32_t       m_ResumePass : 1;

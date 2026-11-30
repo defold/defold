@@ -490,6 +490,76 @@ TEST_F(VulkanInitializationTest, OffscreenDepthStencilLoadOps)
     ReleaseHandle(context.m_LogicalDevice.m_Device);
 }
 
+static VkRenderPass g_BegunDepthPass;
+static VkClearDepthStencilValue g_DepthClearValue;
+static VkImageAspectFlags g_ExplicitClearAspects;
+
+static void VKAPI_CALL BeginDepthPass(VkCommandBuffer, const VkRenderPassBeginInfo* info, VkSubpassContents)
+{
+    ASSERT_EQ(1u, info->clearValueCount);
+    g_BegunDepthPass = info->renderPass;
+    g_DepthClearValue = info->pClearValues[0].depthStencil;
+}
+
+static void VKAPI_CALL EndDepthPass(VkCommandBuffer)
+{
+}
+
+static void VKAPI_CALL ClearDepthAttachments(VkCommandBuffer, uint32_t count, const VkClearAttachment* attachments, uint32_t, const VkClearRect*)
+{
+    ASSERT_EQ(1u, count);
+    g_ExplicitClearAspects = attachments[0].aspectMask;
+}
+
+// A target without colors uses CLEAR for a full clear and LOAD to preserve the other aspect on a partial clear.
+TEST_F(VulkanInitializationTest, ClearWithoutColorAttachments)
+{
+    using namespace dmGraphics;
+    g_CapturedRenderPassCount = 0;
+    g_BegunDepthPass = VK_NULL_HANDLE;
+    g_ExplicitClearAspects = 0;
+    vkCreateRenderPass = CaptureRenderPass;
+    vkCreateFramebuffer = CreateFramebuffer;
+    vkCmdBeginRenderPass = BeginDepthPass;
+    vkCmdEndRenderPass = EndDepthPass;
+    vkCmdClearAttachments = ClearDepthAttachments;
+
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
+    context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    VulkanTexture depth;
+    InitializeVulkanTexture(&depth);
+    depth.m_Format = VK_FORMAT_D24_UNORM_S8_UINT;
+    depth.m_UsageFlags = VK_IMAGE_USAGE_SAMPLED_BIT;
+    depth.m_Handle.m_ImageView = NewHandle<VkImageView>();
+    HTexture depth_handle = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &depth, ASSET_TYPE_TEXTURE);
+    VulkanRenderTarget target(1);
+    target.m_Base.m_DepthStencilTextureParams.m_Width = target.m_Base.m_DepthStencilTextureParams.m_Height = 32;
+    context.m_CurrentRenderTarget = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &target, ASSET_TYPE_RENDER_TARGET);
+    ASSERT_EQ(VK_SUCCESS, CreateRenderTarget(&context, 0, 0, 0, 0, depth_handle, VK_SAMPLE_COUNT_1_BIT, 32, 32, &target));
+    ASSERT_EQ(3u, g_CapturedRenderPassCount);
+    EXPECT_EQ(VK_ATTACHMENT_LOAD_OP_LOAD, g_DepthStencilAttachments[0].loadOp);
+    EXPECT_EQ(VK_ATTACHMENT_LOAD_OP_CLEAR, g_DepthStencilAttachments[1].loadOp);
+    EXPECT_EQ(VK_ATTACHMENT_LOAD_OP_CLEAR, g_DepthStencilAttachments[1].stencilLoadOp);
+
+    VulkanClear((HContext) &context, BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT, 0, 0, 0, 0, 0.25f, 7);
+    EXPECT_EQ(target.m_Handle.m_RenderPassClearColorDepth, g_BegunDepthPass);
+    EXPECT_EQ(0.25f, g_DepthClearValue.depth);
+    EXPECT_EQ(7u, g_DepthClearValue.stencil);
+    EXPECT_EQ(0u, g_ExplicitClearAspects);
+    EndRenderPass(&context);
+
+    VulkanClear((HContext) &context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 0.75f, 0);
+    EXPECT_EQ(target.m_Handle.m_RenderPass, g_BegunDepthPass);
+    EXPECT_EQ((VkImageAspectFlags) VK_IMAGE_ASPECT_DEPTH_BIT, g_ExplicitClearAspects);
+    EndRenderPass(&context);
+
+    DestroyRenderTarget(context.m_LogicalDevice.m_Device, &target.m_Handle);
+    DestroyTexture(context.m_LogicalDevice.m_Device, &depth.m_Handle);
+    ReleaseHandle(context.m_LogicalDevice.m_Device);
+    dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
+}
+
 int main(int argc, char** argv)
 {
     jc_test_init(&argc, argv);
