@@ -1264,9 +1264,9 @@ namespace dmGraphics
             return VK_NOT_READY;
         }
 
+        VkExtent2D window_extent = { dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window), dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window) };
 #if ANDROID
-        VkResult native_result = AndroidVulkanHandleWindowSurfaceChange(context,
-                                                                        dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window), dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window));
+        VkResult native_result = AndroidVulkanHandleWindowSurfaceChange(context, window_extent);
         if (native_result != VK_SUCCESS)
         {
             if (native_result != VK_NOT_READY)
@@ -1283,9 +1283,8 @@ namespace dmGraphics
         bool needs_recheck = force_rebuild || context->m_SwapChainNeedsRecheck;
         if (!requested.width)
         {
-            requested.width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-            requested.height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-            needs_recheck |= requested.width != context->m_WindowWidth || requested.height != context->m_WindowHeight;
+            requested = window_extent;
+            needs_recheck |= requested.width != context->m_LastCheckedWindowExtent.width || requested.height != context->m_LastCheckedWindowExtent.height;
         }
 
         if (!requested.width || !requested.height)
@@ -1319,23 +1318,23 @@ namespace dmGraphics
         if (!force_rebuild && extent.width == current.width && extent.height == current.height &&
             SwapChainSurfaceSettingsMatch(capabilities, context->m_SwapChainCapabilities.m_SurfaceCapabilities))
         {
+            context->m_LastCheckedWindowExtent = window_extent;
             context->m_SwapChainNeedsRecheck = 0;
             return VK_SUCCESS;
         }
 
         result = RecreateSwapChainResources(context, &requested.width, &requested.height, 0, 0, &capabilities);
-        if (result != VK_SUCCESS && result != VK_NOT_READY)
+        if (result == VK_SUCCESS)
+        {
+            context->m_LastCheckedWindowExtent = window_extent;
+#if ANDROID
+            SyncAndroidVulkanWindowSize(context);
+#endif
+        }
+        else if (result != VK_NOT_READY)
         {
             dmLogOnceError("Failed to recreate Vulkan swapchain resources: %s", VkResultToStr(result));
         }
-
-#if ANDROID
-        if (result == VK_SUCCESS)
-        {
-            SyncAndroidVulkanWindowSize(context);
-        }
-
-#endif
         return result;
     }
 
@@ -1989,6 +1988,9 @@ namespace dmGraphics
             dmLogError("Could not create a swap chain for Vulkan, reason: %s", VkResultToStr(res));
             goto bail;
         }
+
+        context->m_LastCheckedWindowExtent.width = context->m_BaseContext.m_Width;
+        context->m_LastCheckedWindowExtent.height = context->m_BaseContext.m_Height;
 
         // GLFW3 handles window size changes differently, so we need to cater for that.
     #ifndef __MACH__

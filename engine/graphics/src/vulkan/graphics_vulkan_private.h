@@ -618,14 +618,13 @@ namespace dmGraphics
         // A native backend can request a fixed backing size and manage the visible window size independently.
         // A zero extent follows the window size.
         VkExtent2D                      m_FixedSwapChainExtent;
+        VkExtent2D                      m_LastCheckedWindowExtent; // Native size before surface clamping.
         uint32_t                        m_WindowWidth;
         uint32_t                        m_WindowHeight;
         float                           m_PolygonOffsetFactor;
         float                           m_PolygonOffsetUnits;
 #if ANDROID
         void*                           m_AndroidVulkanWindow;
-        uint32_t                        m_AndroidVulkanWindowWidth;
-        uint32_t                        m_AndroidVulkanWindowHeight;
 #endif
         uint32_t                        m_SwapInterval;
         uint32_t                        m_SwapIntervalChanged  : 1;

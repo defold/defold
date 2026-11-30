@@ -218,10 +218,6 @@ namespace dmGraphics
         {
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, width, height);
         }
-
-        context->m_AndroidVulkanWindowWidth  = width;
-        context->m_AndroidVulkanWindowHeight = height;
-
     }
 
     VkResult RecreateAndroidWindowSurface(void* ctx)
@@ -247,7 +243,7 @@ namespace dmGraphics
         dmPlatform::AndroidBeginFrame(context->m_BaseContext.m_Window);
     }
 
-    VkResult AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, uint32_t window_width, uint32_t window_height)
+    VkResult AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, VkExtent2D& window_extent)
     {
         ANativeWindow* native_window = dmPlatform::AcquireAndroidWindow();
         if (!native_window)
@@ -257,34 +253,35 @@ namespace dmGraphics
 
         ANativeWindow* context_native_window = (ANativeWindow*) context->m_AndroidVulkanWindow;
         bool window_changed = native_window != context_native_window || context->m_WindowSurface == VK_NULL_HANDLE;
-        uint32_t target_window_width = window_width;
-        uint32_t target_window_height = window_height;
+        const VkExtent2D platform_extent = window_extent;
 
         int native_width = ANativeWindow_getWidth(native_window);
         int native_height = ANativeWindow_getHeight(native_window);
         dmPlatform::ReleaseAndroidWindow(native_window);
         if (native_width > 0 && native_height > 0)
         {
-            target_window_width = (uint32_t) native_width;
-            target_window_height = (uint32_t) native_height;
+            window_extent.width = (uint32_t) native_width;
+            window_extent.height = (uint32_t) native_height;
         }
 
         if (window_changed ||
-            target_window_width != context->m_AndroidVulkanWindowWidth ||
-            target_window_height != context->m_AndroidVulkanWindowHeight)
+            window_extent.width != context->m_LastCheckedWindowExtent.width ||
+            window_extent.height != context->m_LastCheckedWindowExtent.height)
         {
-            if (window_width != target_window_width || window_height != target_window_height)
+            if (platform_extent.width != window_extent.width || platform_extent.height != window_extent.height)
             {
-                dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, target_window_width, target_window_height);
+                dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, window_extent.width, window_extent.height);
             }
 
             context->m_SwapChainNeedsRecheck = 1;
             if (window_changed)
             {
-                VkResult result = RecreateSwapChainResources(context, &target_window_width, &target_window_height,
+                VkExtent2D extent = window_extent;
+                VkResult result = RecreateSwapChainResources(context, &extent.width, &extent.height,
                                                              RecreateAndroidWindowSurface, context);
                 if (result == VK_SUCCESS)
                 {
+                    context->m_LastCheckedWindowExtent = window_extent;
                     SyncAndroidVulkanWindowSize(context);
                 }
 

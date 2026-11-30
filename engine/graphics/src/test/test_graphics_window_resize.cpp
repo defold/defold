@@ -340,6 +340,7 @@ static PFN_vkCreateImage g_CreateImage;
 static PFN_vkCreateImageView g_CreateImageView;
 static PFN_vkCreateFramebuffer g_CreateFramebuffer;
 static uint32_t g_SwapchainCreations;
+static uint32_t g_SurfaceQueries;
 static uint32_t g_Acquisitions;
 static uint32_t g_ImageCreations;
 static uint32_t g_ImageViewCreations;
@@ -349,7 +350,8 @@ static bool g_FailImageCreation;
 static bool g_FailImageViewCreation;
 static bool g_FailFramebufferCreation;
 static bool g_ZeroSurfaceExtent;
-static bool g_ZeroMaximumExtent;
+static bool g_OverrideMaximumExtent;
+static VkExtent2D g_MaximumExtent;
 static bool g_AcquireOutOfDate;
 
 static VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
@@ -388,6 +390,7 @@ static VkResult VKAPI_CALL PresentOutOfDate(VkQueue queue, const VkPresentInfoKH
 
 static VkResult VKAPI_CALL GetSurfaceCapabilities(VkPhysicalDevice device, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* capabilities)
 {
+    ++g_SurfaceQueries;
     VkResult result = g_GetSurfaceCapabilities(device, surface, capabilities);
     if (result == VK_SUCCESS && g_ZeroSurfaceExtent)
     {
@@ -395,10 +398,11 @@ static VkResult VKAPI_CALL GetSurfaceCapabilities(VkPhysicalDevice device, VkSur
         capabilities->currentExtent.height = 0;
     }
 
-    if (result == VK_SUCCESS && g_ZeroMaximumExtent)
+    if (result == VK_SUCCESS && g_OverrideMaximumExtent)
     {
         capabilities->currentExtent.width = capabilities->currentExtent.height = UINT32_MAX;
-        capabilities->maxImageExtent.width = capabilities->maxImageExtent.height = 0;
+        capabilities->minImageExtent.width = capabilities->minImageExtent.height = 1;
+        capabilities->maxImageExtent = g_MaximumExtent;
     }
 
     return result;
@@ -464,6 +468,7 @@ struct VulkanWindowResizeTest : public WindowResizeTest
         g_CreateImageView = vkCreateImageView;
         g_CreateFramebuffer = vkCreateFramebuffer;
         g_SwapchainCreations = 0;
+        g_SurfaceQueries = 0;
         g_Acquisitions = 0;
         g_ImageCreations = 0;
         g_ImageViewCreations = 0;
@@ -473,7 +478,8 @@ struct VulkanWindowResizeTest : public WindowResizeTest
         g_FailImageViewCreation = false;
         g_FailFramebufferCreation = false;
         g_ZeroSurfaceExtent = false;
-        g_ZeroMaximumExtent = false;
+        g_OverrideMaximumExtent = false;
+        g_MaximumExtent = {};
         g_AcquireOutOfDate = false;
         vkAcquireNextImageKHR = AcquireNextImage;
         vkGetPhysicalDeviceSurfaceCapabilitiesKHR = GetSurfaceCapabilities;
@@ -693,12 +699,12 @@ TEST_F(VulkanWindowResizeTest, ZeroMaximumExtentSkipsAcquisition)
 {
     VulkanContext* context = (VulkanContext*) m_Context;
     context->m_SwapChainNeedsRecheck = 1;
-    g_ZeroMaximumExtent = true;
+    g_OverrideMaximumExtent = true;
     EXPECT_EQ(VK_NOT_READY, EnsureSwapChainReady(context));
     DrawFrame();
     EXPECT_EQ(0u, g_Acquisitions);
     EXPECT_EQ(0u, g_SwapchainCreations);
-    g_ZeroMaximumExtent = false;
+    g_OverrideMaximumExtent = false;
     DrawFrame();
     EXPECT_EQ(1u, g_Acquisitions);
 }
@@ -814,6 +820,40 @@ TEST_F(VulkanWindowResizeTest, FailedRecreationCanCloseWithoutRecovery)
 {
     g_FailFramebufferCreation = true;
     CheckRecreationFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+}
+
+// A stable native size that clamps to the current swapchain needs only one query until a recheck is requested.
+TEST_F(VulkanWindowResizeTest, StableClampedWindowSkipsSurfaceQuery)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    g_OverrideMaximumExtent = true;
+    g_MaximumExtent = context->m_SwapChain->m_ImageExtent;
+    dmPlatform::SetWindowSize(m_Window, 480, 320);
+    WaitForResize(480, 320);
+
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
+    }
+
+    EXPECT_EQ(1u, g_SurfaceQueries);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+
+    context->m_SwapChainNeedsRecheck = 1;
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
+    EXPECT_EQ(2u, g_SurfaceQueries);
+    EXPECT_EQ(0u, g_SwapchainCreations);
+
+    // A new native size must trigger a check and be remembered after a successful rebuild.
+    g_OverrideMaximumExtent = false;
+    dmPlatform::SetWindowSize(m_Window, 512, 384);
+    WaitForResize(512, 384);
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
+    EXPECT_EQ(3u, g_SurfaceQueries);
+    EXPECT_EQ(1u, g_SwapchainCreations);
+    CheckSize(512, 384);
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
+    EXPECT_EQ(3u, g_SurfaceQueries);
 }
 
 // A failed surface query must stop acquisition, retain the old resources, and retry after the query recovers.
