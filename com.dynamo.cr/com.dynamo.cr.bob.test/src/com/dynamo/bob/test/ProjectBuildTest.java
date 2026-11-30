@@ -1170,6 +1170,19 @@ public class ProjectBuildTest {
         assertTrue(hasResource(publishedManifestData, "/logic/level.scriptc"));
     }
 
+    // Legacy version settings must leave both bundled and published manifests free of engine version hashes.
+    @Test
+    public void testArchiveBuildIgnoresSupportedEngineVersions() throws IOException, CompileExceptionError, MultipleCompileException {
+        createExcludedLiveUpdateProject(null);
+        Files.writeString(Path.of(contentRoot, "liveupdate.settings"), "supported-versions = 1.2.3, 4.5.6\n",
+                java.nio.file.StandardOpenOption.APPEND);
+
+        buildArchive(true);
+
+        assertEquals(0, readManifestData(getBundledManifestFile()).getEngineVersionsCount());
+        assertEquals(0, readManifestData(getPublishedManifestFile()).getEngineVersionsCount());
+    }
+
     @Test
     public void testArchiveBuildIgnoresDeprecatedManifestEntrySetting() throws IOException, CompileExceptionError, MultipleCompileException, ParseException {
         createExcludedLiveUpdateProject("exclude_entries_from_main_manifest = 0\n");
