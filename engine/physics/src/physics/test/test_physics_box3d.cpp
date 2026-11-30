@@ -627,3 +627,52 @@ TEST(Box3D, ExtensionOwnedBody)
     DeleteWorld3D(context, world);
     DeleteContext3D(context);
 }
+
+// A yawed cylinder resting on a box keeps its face contacts on the next collision query.
+TEST(Box3D, SharedPrismAxisFaceContact)
+{
+    b3BoxHull floor = b3MakeBoxHull(2.0f, 0.5f, 2.0f);
+    b3HullData* cylinder = b3CreateCylinder(1.0f, 0.5f, -0.5f, 8);
+    ASSERT_NE((b3HullData*)0, cylinder);
+    b3Transform pose = { { 0.3f, 0.98f, -0.1f }, b3MakeQuatFromAxisAngle(b3Vec3_axisY, 0.37f) };
+    b3LocalManifoldPoint points[4];
+    b3LocalManifold manifold = {};
+    manifold.points = points;
+    b3SATCache cache = {};
+    for (int i = 0; i < 2; ++i)
+    {
+        b3CollideHulls(&manifold, 4, &floor.base, cylinder, pose, &cache);
+        EXPECT_EQ(4, manifold.pointCount);
+        EXPECT_NEAR(1.0f, manifold.normal.y, 0.0001f);
+        EXPECT_EQ(i, (int)cache.hit);
+        for (int j = 0; j < manifold.pointCount; ++j)
+        {
+            EXPECT_NEAR(-0.02f, points[j].separation, 0.0001f);
+        }
+    }
+
+    b3DestroyHull(cylinder);
+}
+
+// Two differently rotated hulls can meet on edges even when their body rotations match.
+TEST(Box3D, DifferentPrismAxesEdgeContact)
+{
+    b3Transform rotation_y = b3Transform_identity;
+    rotation_y.q = b3MakeQuatFromAxisAngle(b3Vec3_axisY, 0.25f * B3_PI);
+    b3Transform rotation_z = b3Transform_identity;
+    rotation_z.q = b3MakeQuatFromAxisAngle(b3Vec3_axisZ, 0.25f * B3_PI);
+    b3BoxHull a = b3MakeTransformedBoxHull(0.5f, 0.5f, 0.5f, rotation_y);
+    b3BoxHull b = b3MakeTransformedBoxHull(0.5f, 0.5f, 0.5f, rotation_z);
+    b3Transform pose = b3Transform_identity;
+    pose.p.x = 1.4f;
+
+    b3LocalManifoldPoint points[4];
+    b3LocalManifold manifold = {};
+    manifold.points = points;
+    b3SATCache cache = {};
+    b3CollideHulls(&manifold, 4, &a.base, &b.base, pose, &cache);
+    ASSERT_EQ(1, manifold.pointCount);
+    EXPECT_EQ((int)b3_edgePairAxis, (int)cache.type);
+    EXPECT_NEAR(1.0f, manifold.normal.x, 0.0001f);
+    EXPECT_NEAR(1.4f - sqrtf(2.0f), points[0].separation, 0.0001f);
+}

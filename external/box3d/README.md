@@ -10,6 +10,10 @@ The stock engine uses Bullet for 3D physics.
 
 ![Physics 3D set to Box3D in the app manifest](app-manifest.png)
 
+The build applies [defold-prism.patch](defold-prism.patch) to a copy of the
+upstream hull collision code. When two right prisms share an extrusion axis,
+their face normals cover all separating axes, so Box3D can skip the edge-pair tests.
+
 Set `box3d.sub_step_count` to the number of solver substeps per engine physics
 update. The default is two. The engine owns the collection world and the bodies
 created from collision components. For local engine development, configure CMake
