@@ -81,7 +81,7 @@ runtime browser check or automatic fallback. CMake engine and test builds can
 select the interpreter with `-DWITH_LUAJIT=ON`.
 
 The Wasm interpreter disables JIT compilation, FFI and profiling, and uses
-dual-number mode, the system allocator and Defold's 16-byte userdata alignment.
+dual-number mode and LuaJIT's built-in allocator with Defold's 16-byte alignment.
 It uses an iterative dispatcher, requires no Wasm tail-call instructions, and
 works with Emscripten's default JavaScript-based setjmp/longjmp support.
 No additional tail-call or Wasm exception-handling flags are required.
@@ -91,9 +91,11 @@ reentry; the regression runner exercises JavaScript promises with Asyncify enabl
 Native targets continue to use the existing assembler backends.
 
 For opted-in web builds, Bob packages 32-bit, non-GC64 LuaJIT bytecode for
-`.lua`, `.script`, `.gui_script` and `.render_script` resources. The app manifest
-is a Lua build input, so changing the runtime selection invalidates cached Lua
-resources. If a bundle includes both web architectures and only one selects
+`.lua`, `.script`, `.gui_script` and `.render_script` resources. Bob computes the
+runtime selection once before creating build tasks and includes it in every Lua
+builder's compiler signature, so runtime changes invalidate cached Lua resources.
+Unrelated app-manifest edits retain their Lua cache signatures. If a bundle
+includes both web architectures and only one selects
 LuaJIT, Bob keeps shared source that both engines can load. Use `web` in the
 manifest to select LuaJIT for both, or `--architectures=wasm-web` to build only
 that target with bytecode. Default Lua web builds keep source, and the explicit

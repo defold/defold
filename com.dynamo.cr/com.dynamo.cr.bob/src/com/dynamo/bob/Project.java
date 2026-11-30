@@ -93,6 +93,7 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1763,6 +1764,31 @@ public class Project implements AutoCloseable {
         return String.join(",", adapters);
     }
 
+    private boolean useLuaJIT(List<Platform> architectures, Map<String, Map<String, Object>> platformsSettings) {
+        for (Platform platform : architectures) {
+            if (platform != Platform.WasmWeb && platform != Platform.WasmPthreadWeb) {
+                continue;
+            }
+            boolean selected = false;
+            for (String section : platform.getExtenderPaths()) {
+                Map<String, Object> settings = platformsSettings.getOrDefault(section, Map.of());
+                Map<String, Object> context = (Map<String, Object>) settings.getOrDefault("context", Map.of());
+                List<String> libs = (List<String>) context.getOrDefault("libs", List.of());
+                List<String> engineLibs = (List<String>) context.getOrDefault("engineLibs", List.of());
+                List<String> excludedLibs = (List<String>) context.getOrDefault("excludeLibs", List.of());
+                if (excludedLibs.contains("luajit-5.1")) {
+                    return false;
+                }
+                selected |= libs.contains("luajit-5.1") || engineLibs.contains("luajit-5.1");
+            }
+            // Shared web content must also load in any selected Lua 5.1 engine.
+            if (!selected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public void configurePreBuildProjectOptions() throws IOException, CompileExceptionError {
         TimeProfiler.start("configurePreBuildProjectOptions");
         List<GameProjectBuildOption> options = new ArrayList<>();
@@ -1791,11 +1817,12 @@ public class Project implements AutoCloseable {
             architectureSet.add(platform.toString());
         }
         architectureSet.addAll(Arrays.asList(currentPlatform.getExtenderPaths()));
-        List<Map<String, Object>> platformsSettings = new ArrayList<>();
+        Map<String, Map<String, Object>> platformsSettings = new LinkedHashMap<>();
         for(String arch : architectureSet) {
-            platformsSettings.add(ExtenderUtil.getPlatformSettings(this, arch));
+            platformsSettings.put(arch, ExtenderUtil.getPlatformSettings(this, arch));
         }
-        this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, platformsSettings));
+        this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, new ArrayList<>(platformsSettings.values())));
+        this.setOption("use-luajit", Boolean.toString(useLuaJIT(architectures, platformsSettings)));
 
         for(GameProjectBuildOption option:options) {
             this.setOption(option.outputOption, option.getValue(this));

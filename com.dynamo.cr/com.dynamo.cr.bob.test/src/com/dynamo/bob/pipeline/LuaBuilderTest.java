@@ -15,6 +15,7 @@
 package com.dynamo.bob.pipeline;
 
 import com.dynamo.bob.Bob;
+import com.dynamo.bob.ClassLoaderScanner;
 import com.dynamo.bob.CompileExceptionError;
 import com.dynamo.bob.Project;
 import com.dynamo.bob.Task;
@@ -39,8 +40,14 @@ import static org.junit.Assert.fail;
 
 public class LuaBuilderTest extends AbstractProtoBuilderTest {
 
+    private void configureLuaBuilders() throws Exception {
+        getProject().configurePreBuildProjectOptions();
+        getProject().scan(new ClassLoaderScanner(), "com.dynamo.bob.pipeline");
+    }
+
     private Task buildLuaTask(String path, String source) throws Exception {
         Bob.ensureBobInitialized();
+        configureLuaBuilders();
         addFile(path, source);
         Task task = getProject().createTask(getProject().getResource(path));
         task.getBuilder().build(task);
@@ -231,7 +238,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
-    // Changing only the app manifest must invalidate compiled Lua and select the matching runtime.
+    // Runtime changes invalidate all Lua builders; unrelated manifest edits retain their cache signatures.
     @Test
     public void testHTML5RuntimeSelectionInvalidatesLua() throws Exception {
         Project p = getProject();
@@ -240,23 +247,35 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
         String selected = "platforms:\n  web:\n    context:\n"
                 + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n";
-        addFile("/luajit.appmanifest", selected);
-        Task task = buildLuaTask("/runtime.script", "return 42");
-        byte[] bytecodeSignature = task.calculateSignature();
-        LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
-        assertFalse(source.getBytecode().isEmpty());
-        p.getResource("/luajit.appmanifest").setContent("platforms: {}\n".getBytes(StandardCharsets.UTF_8));
-        assertFalse(Arrays.equals(bytecodeSignature, task.calculateSignature()));
-        task.getBuilder().build(task);
-        source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
-        assertTrue(source.getBytecode().isEmpty());
-        assertFalse(source.getScript().isEmpty());
-        p.getResource("/luajit.appmanifest").setContent(selected.getBytes(StandardCharsets.UTF_8));
-        assertTrue(Arrays.equals(bytecodeSignature, task.calculateSignature()));
-        task.getBuilder().build(task);
-        source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
-        assertTrue(source.getScript().isEmpty());
-        assertFalse(source.getBytecode().isEmpty());
+        for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
+            addFile("/luajit.appmanifest", selected);
+            Task task = buildLuaTask("/runtime" + extension, "return 42");
+            byte[] bytecodeSignature = task.calculateSignature();
+            assertEquals("true", p.getCompilationOptions().get("use-luajit"));
+            LuaSource luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(luaSource.getBytecode().isEmpty());
+
+            p.getResource("/luajit.appmanifest").setContent((selected + "      optLevel: 2\n").getBytes(StandardCharsets.UTF_8));
+            configureLuaBuilders();
+            assertTrue(Arrays.equals(bytecodeSignature, task.calculateSignature()));
+
+            p.getResource("/luajit.appmanifest").setContent("platforms: {}\n".getBytes(StandardCharsets.UTF_8));
+            configureLuaBuilders();
+            assertEquals("false", p.getCompilationOptions().get("use-luajit"));
+            assertFalse(Arrays.equals(bytecodeSignature, task.calculateSignature()));
+            task.getBuilder().build(task);
+            luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(luaSource.getBytecode().isEmpty());
+            assertFalse(luaSource.getScript().isEmpty());
+
+            p.getResource("/luajit.appmanifest").setContent(selected.getBytes(StandardCharsets.UTF_8));
+            configureLuaBuilders();
+            assertTrue(Arrays.equals(bytecodeSignature, task.calculateSignature()));
+            task.getBuilder().build(task);
+            luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(luaSource.getScript().isEmpty());
+            assertFalse(luaSource.getBytecode().isEmpty());
+        }
     }
 
     // Platform exclusions override a shared web selection and other targets remain on Lua.
@@ -294,6 +313,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         assertTrue(source.getBytecode().isEmpty());
         p.getResource("/luajit.appmanifest").setContent(("platforms:\n  web:\n    context:\n"
                 + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n").getBytes(StandardCharsets.UTF_8));
+        configureLuaBuilders();
         task.getBuilder().build(task);
         source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
         assertTrue(source.getScript().isEmpty());

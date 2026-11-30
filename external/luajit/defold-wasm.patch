@@ -422,7 +422,7 @@ diff --git a/src/lj_arch.h b/src/lj_arch.h
  #define LUAJIT_OS	LUAJIT_OS_WINDOWS
  #elif defined(__linux__)
  #define LUAJIT_OS	LUAJIT_OS_LINUX
-@@ -475,6 +481,23 @@
+@@ -475,6 +481,20 @@
  #define LJ_ARCH_VERSION		10
  #endif
  
@@ -439,14 +439,11 @@ diff --git a/src/lj_arch.h b/src/lj_arch.h
 +#define LJ_ARCH_NOJIT		1
 +#define LJ_ARCH_NOFFI		1
 +#define LJ_NO_UNWIND		1
-+#ifndef LUAJIT_USE_SYSMALLOC
-+#define LUAJIT_USE_SYSMALLOC
-+#endif
 +
  #else
  #error "No target architecture defined"
  #endif
-@@ -628,7 +651,7 @@
+@@ -628,7 +648,7 @@
  #define LJ_HASBUFFER		1
  #endif
  
@@ -455,7 +452,7 @@ diff --git a/src/lj_arch.h b/src/lj_arch.h
  #define LJ_HASPROFILE		0
  #elif LJ_TARGET_POSIX
  #define LJ_HASPROFILE		1
-@@ -688,7 +711,7 @@
+@@ -688,7 +708,7 @@
  #if defined(__ANDROID__) || defined(__symbian__) || LJ_TARGET_XBOX360 || LJ_TARGET_WINDOWS
  #define LUAJIT_NO_LOG2
  #endif
@@ -698,7 +695,7 @@ diff --git a/src/lj_vminterp.c b/src/lj_vminterp.c
 new file mode 100644
 --- /dev/null
 +++ b/src/lj_vminterp.c
-@@ -0,0 +1,2182 @@
+@@ -0,0 +1,2193 @@
 +/*
 +** Portable bytecode interpreter for WebAssembly.
 +** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
@@ -2201,6 +2198,7 @@ new file mode 100644
 +    lj_state_checkstack(L, LUA_MINSTACK);
 +    if (fop >= BC__MAX && (id == FF_pcall || id == FF_xpcall)) {
 +      int delta = id == FF_pcall ? 1 : 2;
++      ptrdiff_t ftsz;
 +      lj_lib_checkany(L, 1);
 +      if (id == FF_xpcall) {
 +        TValue tmp;
@@ -2210,9 +2208,15 @@ new file mode 100644
 +        copyTV(L, L->base+1, &tmp);
 +      }
 +      mb = L->base+delta;
-+      if (!tvisfunc(mb-1)) { lj_meta_call(L, mb-1, L->top); L->top++; }
-+      setframe_ftsz(mb-1, delta*(ptrdiff_t)sizeof(TValue)+
-+                   (hook_active(G(L)) ? FRAME_PCALLH : FRAME_PCALL));
++      ftsz = delta*(ptrdiff_t)sizeof(TValue)+
++             (hook_active(G(L)) ? FRAME_PCALLH : FRAME_PCALL);
++      if (!tvisfunc(mb-1)) {
++        /* Non-callable targets need this delta to construct an error frame. */
++        setcframe_pc(cf, (const BCIns *)ftsz);
++        lj_meta_call(L, mb-1, L->top);
++        L->top++;
++      }
++      setframe_ftsz(mb-1, ftsz);
 +      L->base = mb;
 +      goto vm_enter;
 +    }
@@ -2840,7 +2844,11 @@ new file mode 100644
 +      }
 +    } else {
 +      ptrdiff_t delta = (char *)base-(char *)L->base;
-+      if (!tvisfunc(base-1)) { lj_meta_call(L, base-1, L->top); L->top++; }
++      if (!tvisfunc(base-1)) {
++        setcframe_pc(&cf, (const BCIns *)(delta+type));
++        lj_meta_call(L, base-1, L->top);
++        L->top++;
++      }
 +      setframe_ftsz(base-1, delta+type);
 +      L->base = base;
 +      status = vminterp_enter(L, &cf);
@@ -2895,9 +2903,10 @@ diff --git a/tests/wasm/api.c b/tests/wasm/api.c
 new file mode 100644
 --- /dev/null
 +++ b/tests/wasm/api.c
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,302 @@
 +/* Exercise C entry points, protected calls and coroutine suspension. */
 +#include <assert.h>
++#include <stdint.h>
 +#include <stdio.h>
 +#include <string.h>
 +
@@ -3050,12 +3059,52 @@ new file mode 100644
 +  }
 +}
 +
++/* Defold userdata must be 16-byte aligned for its vector and matrix types. */
++static void userdata_alignment(lua_State *L)
++{
++  int size;
++  assert(lua_checkstack(L, 256));
++  for (size = 1; size <= 256; size++)
++    assert(((uintptr_t)lua_newuserdata(L, size) & 15) == 0);
++  lua_settop(L, 0);
++}
++
++static int call_error_handler(lua_State *L)
++{
++  assert(strstr(lua_tostring(L, 1), "attempt to call"));
++  lua_pushliteral(L, "handled");
++  return 1;
++}
++
++/* Non-callable C API targets must return errors and invoke a supplied handler. */
++static void protected_type_errors(lua_State *L)
++{
++  int target, with_handler;
++  for (target = 0; target < 3; target++) {
++    for (with_handler = 0; with_handler < 2; with_handler++) {
++      if (with_handler) lua_pushcfunction(L, call_error_handler);
++      if (target == 0) lua_pushnil(L);
++      else if (target == 1) lua_newtable(L);
++      else {
++        assert(luaL_loadstring(L, "return setmetatable({}, {__call=false})") == 0);
++        lua_call(L, 0, 1);
++      }
++      assert(lua_pcall(L, 0, 1, with_handler) == LUA_ERRRUN);
++      if (with_handler) assert(!strcmp(lua_tostring(L, -1), "handled"));
++      else assert(strstr(lua_tostring(L, -1), "attempt to call"));
++      lua_settop(L, 0);
++    }
++  }
++}
++
 +int main(void)
 +{
 +  lua_State *L = luaL_newstate(), *co;
 +  int i;
 +  assert(L);
 +  luaL_openlibs(L);
++  userdata_alignment(L);
++  protected_type_errors(L);
 +  call_results(L);
 +  lua_register(L, "c_no_results", no_results);
 +  lua_register(L, "c_echo", echo);
@@ -4388,7 +4437,7 @@ diff --git a/tests/wasm/interpreter.lua b/tests/wasm/interpreter.lua
 new file mode 100644
 --- /dev/null
 +++ b/tests/wasm/interpreter.lua
-@@ -0,0 +1,849 @@
+@@ -0,0 +1,869 @@
 +-- Exercise the portable interpreter from source and precompiled bytecode.
 +local tests = 0
 +local function test(name, f)
@@ -4430,6 +4479,26 @@ new file mode 100644
 +end
 +
 +-- Configuration, arithmetic and control flow.
++
++test("non-callable protected targets", function()
++  local function check(target)
++    local ok, err = pcall(target)
++    same(ok, false)
++    assert(type(err) == "string" and err:match("attempt to call"))
++    local handled = 0
++    ok, err = xpcall(target, function(message)
++      assert(type(message) == "string" and message:match("attempt to call"))
++      handled = handled + 1
++      return "handled"
++    end)
++    same(ok, false)
++    same(err, "handled")
++    same(handled, 1)
++  end
++  checkpaths(check, nil)
++  checkpaths(check, {})
++  checkpaths(check, setmetatable({}, {__call = false}))
++end)
 +
 +test("interpreter configuration", function()
 +  same(jit.arch, "wasm32")
