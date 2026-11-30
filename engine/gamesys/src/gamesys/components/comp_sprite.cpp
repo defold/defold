@@ -2896,6 +2896,12 @@ namespace dmGameSystem
         return ((SpriteComponent*) sprite_component)->m_RenderItemEnabled;
     }
 
+    void* GetSpriteComponentRenderTextureSet(void* sprite_component, uint32_t index)
+    {
+        const AnimationData* anim_data = ((SpriteComponent*) sprite_component)->m_RenderAnimationData;
+        return anim_data && index < anim_data->m_NumTextures ? anim_data->m_TextureSets[index] : 0;
+    }
+
     dmRender::HRenderItem GetSpriteComponentRenderItem(void* sprite_component)
     {
         return ((SpriteComponent*) sprite_component)->m_RenderItem;

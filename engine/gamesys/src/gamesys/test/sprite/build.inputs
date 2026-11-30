@@ -20,3 +20,5 @@
 /sprite/textureless.go
 /sprite/valid_sprite.go
 /tile/valid.tileset
+/sprite/atlas_pivot.atlas
+/sprite/pivot_switch.go

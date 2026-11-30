@@ -1293,6 +1293,148 @@ TEST_F(SpriteTest, RuntimeAtlasRecreatedInLateUpdate)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+/*
+ * Verifies that a runtime atlas replaced from on_message, after the sprite update, can be
+ * released and created again at the same path, and is rendered in that frame.
+ */
+TEST_F(SpriteTest, RuntimeAtlasRecreatedInOnMessage)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/runtime_atlas_recreate.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    dmGameObject::PropertyVar on_message(true);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, dmHashString64("script"), dmHashString64("recreate_in_on_message"), dmGameObject::PropertyOptions(), on_message));
+
+    for (uint32_t i = 0; i < 8; ++i)
+    {
+        UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+        AssertSpriteShowsRuntimeAtlasFrame(m_Factory, m_Collection, GetRuntimeAtlasFrame(go));
+        AssertSpriteWorldDataFitsBuffers(m_Collection);
+    }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+/*
+ * Verifies that an image with another atlas pivot set after the sprite update moves the culling
+ * bounds in the same frame, while the render list sort position stays at the game object position,
+ * since the pivot only shifts the visual representation (#9917, #11313).
+ */
+TEST_F(SpriteTest, SetImageWithPivotAfterUpdateMovesBoundsNotSortPosition)
+{
+    dmhash_t sprite_comp_id = dmHashString64("sprite");
+    dmhash_t image_prop_id = dmHashString64("image");
+    dmhash_t pivot_atlas_id = dmHashString64("/sprite/atlas_pivot.a.texturesetc");
+    const Point3 position(100, 200, 0);
+    void* pivot_atlas = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/atlas_pivot.a.texturesetc", &pivot_atlas));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/pivot_switch.goc", dmHashString64("/go"), 0, position, Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    void* sprite_component = GetSpriteComponent(go, sprite_comp_id);
+    dmRender::HRenderItem item = dmGameSystem::GetSpriteComponentRenderItem(sprite_component);
+    dmhash_t original_image = GetHashProperty(go, sprite_comp_id, image_prop_id);
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    float centered_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, centered_bounds);
+    ASSERT_NEAR(position.getX(), centered_bounds[0], EPSILON);
+    ASSERT_NEAR(position.getY(), centered_bounds[1], EPSILON);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, pivot_atlas_id));
+    RenderCollection(m_RenderContext, m_Collection);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    float late_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, late_bounds);
+    Point3 sort_position = m_RenderContext->m_RenderList[(uint32_t)item].m_WorldPosition;
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, original_image));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, pivot_atlas_id));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    float steady_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, steady_bounds);
+
+    ASSERT_GT(fabsf(steady_bounds[0] - position.getX()) + fabsf(steady_bounds[1] - position.getY()), 1.0f);
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        ASSERT_NEAR(steady_bounds[i], late_bounds[i], EPSILON);
+    }
+    ASSERT_NEAR(position.getX(), sort_position.getX(), EPSILON);
+    ASSERT_NEAR(position.getY(), sort_position.getY(), EPSILON);
+
+    dmResource::Release(m_Factory, pivot_atlas);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+/*
+ * Verifies that a material set after the sprite update on one of two identical sprites splits
+ * them into separate batches in the same frame. The render used the new material while the batch
+ * key was only refreshed in the next update.
+ */
+TEST_F(SpriteTest, SetMaterialAfterUpdateRefreshesBatchKey)
+{
+    dmhash_t sprite_comp_id = dmHashString64("sprite");
+    void* mat4_material = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/attribute_stride_mat4.materialc", &mat4_material));
+    dmGameObject::HInstance go_a = Spawn(m_Factory, m_Collection, "/sprite/attribute_stride.goc", dmHashString64("/a"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    dmGameObject::HInstance go_b = Spawn(m_Factory, m_Collection, "/sprite/attribute_stride.goc", dmHashString64("/b"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go_a);
+    ASSERT_NE(0, go_b);
+    uint32_t item_a = (uint32_t)dmGameSystem::GetSpriteComponentRenderItem(GetSpriteComponent(go_a, sprite_comp_id));
+    uint32_t item_b = (uint32_t)dmGameSystem::GetSpriteComponentRenderItem(GetSpriteComponent(go_b, sprite_comp_id));
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_EQ(m_RenderContext->m_RenderList[item_a].m_BatchKey, m_RenderContext->m_RenderList[item_b].m_BatchKey);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go_b, sprite_comp_id, dmHashString64("material"), dmHashString64("/sprite/attribute_stride_mat4.materialc")));
+    RenderCollection(m_RenderContext, m_Collection);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    ASSERT_NE(m_RenderContext->m_RenderList[item_a].m_BatchKey, m_RenderContext->m_RenderList[item_b].m_BatchKey);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmResource::Release(m_Factory, mat4_material);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+/*
+ * Verifies that an image set after the sprite update on the second sampler of a multi texture
+ * sprite is rendered in the same frame, after the image it replaced has been released.
+ */
+TEST_F(SpriteTest, SetSecondImageAfterUpdateAppliesInSameFrame)
+{
+    dmhash_t sprite_comp_id = dmHashString64("sprite");
+    dmhash_t image_prop_id = dmHashString64("image");
+    dmhash_t atlas_64_id = dmHashString64("/sprite/atlas_valid_64x64.a.texturesetc");
+    void* atlas_64 = 0;
+    void* trimmed_atlas = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/atlas_valid_64x64.a.texturesetc", &atlas_64));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, TRIMMED_ATLAS_PATH, &trimmed_atlas));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/image_get_set_image_by_hash_noscript.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    void* sprite_component = GetSpriteComponent(go, sprite_comp_id);
+    dmGameObject::PropertyOptions tex1_options;
+    ASSERT_TRUE(dmGameObject::AddPropertyOptionsKey(&tex1_options, dmHashString64("tex1")));
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, atlas_64_id, &tex1_options));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_EQ(atlas_64, dmGameSystem::GetSpriteComponentRenderTextureSet(sprite_component, 1));
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, dmHashString64(TRIMMED_ATLAS_PATH), &tex1_options));
+    dmResource::Release(m_Factory, atlas_64);
+    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, atlas_64_id));
+    RenderCollection(m_RenderContext, m_Collection);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    ASSERT_EQ(trimmed_atlas, dmGameSystem::GetSpriteComponentRenderTextureSet(sprite_component, 1));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmResource::Release(m_Factory, trimmed_atlas);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies slice-9 combines animation and component flips for both borders and UVs.
 TEST_F(SpriteTest, Slice9AnimationFlips)
 {

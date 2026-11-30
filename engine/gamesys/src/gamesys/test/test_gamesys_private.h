@@ -161,6 +161,7 @@ namespace dmGameSystem
     extern uint32_t GetSpriteComponentAnimationDataHash(void* sprite_component);
     extern void SetSpriteComponentAnimationDataHash(void* sprite_component, uint32_t hash);
     extern dmRender::HRenderItem GetSpriteComponentRenderItem(void* sprite_component);
+    extern void* GetSpriteComponentRenderTextureSet(void* sprite_component, uint32_t index);
     extern void GetSpriteComponentVertexMetrics(void* sprite_component, uint32_t* vertex_count, uint32_t* index_count, uint32_t* vertex_stride);
     extern bool IsSpriteComponentRenderable(void* sprite_component);
     extern void GetModelWorldRenderBuffers(void* world, dmRender::HBufferedRenderBuffer** vx_buffers, uint32_t* vx_buffers_count);
