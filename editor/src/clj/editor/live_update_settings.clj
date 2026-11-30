@@ -22,7 +22,8 @@
             [editor.resource-node :as resource-node]
             [editor.settings :as settings]
             [editor.settings-core :as settings-core]
-            [editor.util :as util]))
+            [editor.util :as util]
+            [editor.workspace :as workspace]))
 
 (def live-update-icon "icons/32/Icons_04-Project-file.png")
 
@@ -59,15 +60,22 @@
     (settings/load-settings-node load-opts self settings-node owner-resource source-value basic-meta-info nil)))
 
 (defn register-resource-types [workspace]
-  (resource-node/register-settings-resource-type workspace
-    :ext "settings"
-    :label (localization/message "resource.type.settings")
-    :node-type LiveUpdateSettingsNode
-    :load-fn load-live-update-settings
-    :read-fn read-live-update-settings
-    :meta-settings (:settings basic-meta-info)
-    :icon live-update-icon
-    :view-types [:form :text]))
+  (let [meta-settings (:settings basic-meta-info)]
+    (workspace/register-resource-type workspace
+      :ext "settings"
+      :label (localization/message "resource.type.settings")
+      :node-type LiveUpdateSettingsNode
+      :textual? true
+      :read-fn read-live-update-settings
+      :write-fn (comp #(settings-core/settings->str % meta-settings :multi-line-list)
+                      settings-core/settings-with-value)
+      :load-fn load-live-update-settings
+      :dependencies-fn (settings-core/make-settings-dependencies-fn meta-settings)
+      :search-fn settings-core/raw-settings-search-fn
+      :test-info {:type :settings
+                  :meta-settings meta-settings}
+      :icon live-update-icon
+      :view-types [:form :text])))
 
 (defn get-live-update-settings-path [project]
   (resource/resource->proj-path (get (project/settings project) ["liveupdate" "settings"])))

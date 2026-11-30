@@ -365,7 +365,7 @@
                        settings-core/settings-with-value)
         args (assoc args
                :textual? true
-               :read-fn (or (:read-fn args) read-settings)
+               :read-fn read-settings
                :write-fn write-fn
                :dependencies-fn (settings-core/make-settings-dependencies-fn meta-settings)
                :search-fn settings-core/raw-settings-search-fn
