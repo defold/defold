@@ -549,9 +549,10 @@ namespace dmSoundCodec
         delete stream_info;
     }
 
-    static void OpusGetInfo(HDecodeStream stream, struct Info* out)
+    static Result OpusGetInfo(HDecodeStream stream, struct Info* out)
     {
         *out = ((DecodestreamInfo*)stream)->m_Info;
+        return RESULT_OK;
     }
 
     static int64_t OpusGetInternalPos(HDecodeStream stream)
