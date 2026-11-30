@@ -803,6 +803,37 @@ function testLoaderInvalidResize() {
     }
 }
 
+// A fitted buffer rounded down to zero must preserve the complete layout when an iframe is restored (#9196).
+function testLoaderTinyFitResize() {
+    for (const mode of ["fit", "downscale_fit"]) {
+        for (const buttonHeight of [0, 42]) {
+            const context = loadResizeEnvironment({ "display.high_dpi": false,
+                "html5.show_fullscreen_button": buttonHeight !== 0 }, mode);
+            Object.assign(context.window, { innerWidth: 800, innerHeight: 480 + buttonHeight });
+            context.EngineLoader.setupResizeCallback();
+            context.resize();
+            const style = { ...context.container.style };
+            const pixels = [context.Module.canvas.width, context.Module.canvas.height];
+            const resizeCount = context.resizes.length;
+            assert.strictEqual(style.marginLeft, "80px");
+            assert.strictEqual(style.marginTop, "0px");
+
+            Object.assign(context.window, { innerWidth: 1, innerHeight: 1 + buttonHeight });
+            context.resize();
+            assert.deepStrictEqual(context.container.style, style);
+            assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], pixels);
+
+            Object.assign(context.window, { innerWidth: 800, innerHeight: 480 + buttonHeight });
+            context.resize();
+            context.window.dispatchEvent({ type: "focus" });
+            context.resize();
+            assert.deepStrictEqual(context.container.style, style);
+            assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], pixels);
+            assert.strictEqual(context.resizes.length, resizeCount);
+        }
+    }
+}
+
 // Custom canvases must report zero through resize events, then recover during event polling without buffer swaps.
 function testZeroSizeCanvasPolling() {
     for (const fullscreen of [false, true]) {
@@ -3288,7 +3319,7 @@ async function runTests() {
                        testModifierKeyEvents, testModifierPhysicalKeyCodes, testKeyboardMappingFallbacks,
                        testRemappedModifierKeys,
                        testPunctuationPhysicalKeyCodes,
-                       testLoaderResizeCanvas, testLoaderInvalidResize, testZeroSizeCanvasPolling, testZeroSizeCanvasRequests,
+                       testLoaderResizeCanvas, testLoaderInvalidResize, testLoaderTinyFitResize, testZeroSizeCanvasPolling, testZeroSizeCanvasRequests,
                        testCanvasResizeMutations, testCanvasResizeObserverLifecycle, testLoaderProgressView,
                        testLoaderWebGLDetection, testLoaderErrorHandlerReadiness, testLoaderContextMenu,
                        testLoaderWebGLSkipsWebGPUProbe, testLoaderWebGPUProbeGatesStartup, testLoaderWebGPUCancelledStartup,

@@ -113,6 +113,8 @@ var CUSTOM_PARAMETERS = {
         }
         var width = {{display.width}};
         var height = {{display.height}};
+        var margin_left;
+        var margin_top;
         var targetRatio = width / height;
         var actualRatio = innerWidth / innerHeight;
     {{#DEFOLD_SCALE_MODE_IS_DOWNSCALE_FIT}}
@@ -121,19 +123,19 @@ var CUSTOM_PARAMETERS = {
             if (actualRatio > targetRatio) {
                 width = innerHeight * targetRatio;
                 height = innerHeight;
-                app_container.style.marginLeft = ((innerWidth - width) / 2) + "px";
-                app_container.style.marginTop = "0px";
+                margin_left = (innerWidth - width) / 2;
+                margin_top = 0;
             }
             else {
                 width = innerWidth;
                 height = innerWidth / targetRatio;
-                app_container.style.marginLeft = "0px";
-                app_container.style.marginTop = ((innerHeight - height) / 2) + "px";
+                margin_left = 0;
+                margin_top = (innerHeight - height) / 2;
             }
         }
         else {
-            app_container.style.marginLeft = ((innerWidth - width) / 2) + "px";
-            app_container.style.marginTop = ((innerHeight - height) / 2) + "px";
+            margin_left = (innerWidth - width) / 2;
+            margin_top = (innerHeight - height) / 2;
         }
     {{/DEFOLD_SCALE_MODE_IS_DOWNSCALE_FIT}}
     {{#DEFOLD_SCALE_MODE_IS_STRETCH}}
@@ -146,30 +148,32 @@ var CUSTOM_PARAMETERS = {
         if (actualRatio > targetRatio) {
             width = innerHeight * targetRatio;
             height = innerHeight;
-            app_container.style.marginLeft = ((innerWidth - width) / 2) + "px";
-            app_container.style.marginTop = "0px";
+            margin_left = (innerWidth - width) / 2;
+            margin_top = 0;
         }
         else {
             width = innerWidth;
             height = innerWidth / targetRatio;
-            app_container.style.marginLeft = "0px";
-            app_container.style.marginTop = ((innerHeight - height) / 2) + "px";
+            margin_left = 0;
+            margin_top = (innerHeight - height) / 2;
         }
     {{/DEFOLD_SCALE_MODE_IS_FIT}}
     {{#DEFOLD_SCALE_MODE_IS_NO_SCALE}}
         //No scale
-        var margin_left = ((innerWidth - width) / 2);
+        margin_left = ((innerWidth - width) / 2);
         margin_left = margin_left > 0 ? margin_left : 0;
-        var margin_top = ((innerHeight - height) / 2);
+        margin_top = ((innerHeight - height) / 2);
         margin_top = margin_top > 0 ? margin_top : 0;
-        app_container.style.marginLeft = margin_left + "px";
-        app_container.style.marginTop = margin_top + "px";
     {{/DEFOLD_SCALE_MODE_IS_NO_SCALE}}
         // Fullscreen uses the whole viewport, matching the browser backend.
         var canvasWidth = Math.floor((fullscreen ? window.innerWidth : width) * dpi);
         var canvasHeight = Math.floor((fullscreen ? window.innerHeight : height) * dpi);
         if (!Number.isFinite(canvasWidth) || !Number.isFinite(canvasHeight) || canvasWidth <= 0 || canvasHeight <= 0) {
             return;
+        }
+        if (margin_left !== undefined) {
+            app_container.style.marginLeft = margin_left + "px";
+            app_container.style.marginTop = margin_top + "px";
         }
         CUSTOM_PARAMETERS.resize_window_prev_inner_width = innerWidth;
         CUSTOM_PARAMETERS.resize_window_prev_inner_height = innerHeight;
