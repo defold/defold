@@ -44,6 +44,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -1612,6 +1613,124 @@ public class ExtenderUtil {
             platformSettings = addManifest(projectAppManifest, platformSettingsFromExtensions, platform);
         }
         return platformSettings;
+    }
+
+    private static Map<String, Object> getManifestContext(Map<String, Object> manifest, String section) {
+        Map<String, Object> platforms = (Map<String, Object>) manifest.get("platforms");
+        if (platforms == null) {
+            return Map.of();
+        }
+        Map<String, Object> settings = (Map<String, Object>) platforms.get(section);
+        if (settings == null) {
+            return Map.of();
+        }
+        Map<String, Object> context = (Map<String, Object>) settings.get("context");
+        return context == null ? Map.of() : context;
+    }
+
+    private static void mergeLibraryContext(Map<String, List<String>> libraries, Map<String, ?> context) {
+        for (Map.Entry<String, ?> entry : context.entrySet()) {
+            String key = entry.getKey();
+            boolean replace = key.endsWith("_replace");
+            if (replace) {
+                key = key.substring(0, key.length() - "_replace".length());
+            }
+            if (!List.of("libs", "engineLibs", "includeLibs", "excludeLibs").contains(key) || entry.getValue() == null) {
+                continue;
+            }
+            if (!isListOfStrings(entry.getValue())) {
+                throw new IllegalArgumentException("Manifest library settings must be lists of strings: " + entry.getKey());
+            }
+            List<String> items = (List<String>) entry.getValue();
+            if (replace || !libraries.containsKey(key)) {
+                libraries.put(key, new ArrayList<>(items));
+            } else {
+                libraries.get(key).addAll(items);
+            }
+        }
+    }
+
+    private static String literalManifestVariables(String expression) {
+        int begin = expression.indexOf("{{");
+        if (begin < 0) {
+            return expression;
+        }
+        int end = expression.indexOf("}}", begin + 2) + 2;
+        return expression.substring(0, begin)
+                + expression.substring(begin, end).replace("{", "\\{").replace("}", "\\}").replace(".", "\\.")
+                + literalManifestVariables(expression.substring(end));
+    }
+
+    private static boolean matchesLibrary(List<String> expressions, String library) {
+        for (String expression : expressions) {
+            if (expression.equals(library) || library.matches(literalManifestVariables(expression))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void applyLibraryFilters(Map<String, List<String>> libraries, Map<String, ?> context, String library) {
+        List<String> excludes = (List<String>) context.get("excludeLibs");
+        List<String> includes = (List<String>) context.get("includeLibs");
+        if (excludes != null && matchesLibrary(excludes, library)
+                && (includes == null || !matchesLibrary(includes, library))) {
+            for (String key : List.of("libs", "engineLibs")) {
+                if (libraries.containsKey(key)) {
+                    libraries.get(key).removeIf(library::equals);
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolve a library added by project/extension manifests, without platform defaults.
+     * Named engine extensions apply first, followed by the combined app manifest.
+     */
+    public static boolean isLibrarySelected(Project project, Platform platform, String library) throws IOException, CompileExceptionError {
+        List<String> sections = new ArrayList<>();
+        sections.add("common");
+        sections.addAll(Arrays.asList(platform.getExtenderPaths()));
+        Map<String, Map.Entry<IResource, Map<String, Object>>> extensions = new TreeMap<>();
+        for (String folder : getEngineExtensionFolders(project)) {
+            IResource resource = project.getResource(folder + "/" + ExtenderClient.extensionFilename);
+            Map<String, Object> manifest = readYaml(resource);
+            if (manifest == null || !(manifest.get("name") instanceof String)) {
+                throw new CompileExceptionError(resource, -1, "Extension manifest must specify a name.");
+            }
+            extensions.put((String) manifest.get("name"), Map.entry(resource, manifest));
+        }
+        Map<String, List<String>> libraries = new HashMap<>();
+        for (Map.Entry<IResource, Map<String, Object>> extension : extensions.values()) {
+            try {
+                for (String section : sections) {
+                    Map<String, Object> context = getManifestContext(extension.getValue(), section);
+                    mergeLibraryContext(libraries, context);
+                    applyLibraryFilters(libraries, context, library);
+                }
+            } catch (RuntimeException e) {
+                throw new CompileExceptionError(extension.getKey(), -1, e);
+            }
+        }
+        IResource appManifest = getProjectResource(project, "native_extension", "app_manifest");
+        if (appManifest != null) {
+            Map<String, Object> manifest = readYaml(appManifest);
+            Map<String, List<String>> appContext = new HashMap<>();
+            try {
+                for (String section : sections) {
+                    // Extender normalizes each app section before combining it, and filters only once.
+                    Map<String, List<String>> context = new HashMap<>();
+                    mergeLibraryContext(context, getManifestContext(manifest, section));
+                    mergeLibraryContext(appContext, context);
+                }
+                mergeLibraryContext(libraries, appContext);
+                applyLibraryFilters(libraries, appContext, library);
+            } catch (RuntimeException e) {
+                throw new CompileExceptionError(appManifest, -1, e);
+            }
+        }
+        return libraries.getOrDefault("libs", List.of()).contains(library)
+                || libraries.getOrDefault("engineLibs", List.of()).contains(library);
     }
 
     public static boolean hasSymbol(String symbolName, Map<String, Object> platformSettings) throws IOException, CompileExceptionError {

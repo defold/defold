@@ -93,7 +93,6 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1764,35 +1763,11 @@ public class Project implements AutoCloseable {
         return String.join(",", adapters);
     }
 
-    private static boolean matchesLuaJITLibrary(List<String> expressions) {
-        for (String expression : expressions) {
-            // Extender treats template-variable delimiters as literals in library filters.
-            String pattern = expression.replace("{{", "\\{\\{").replace("}}", "\\}\\}");
-            if (expression.equals("luajit-5.1") || "luajit-5.1".matches(pattern)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean useLuaJIT(List<Platform> architectures, Map<String, Map<String, Object>> platformsSettings) {
+    private boolean useLuaJIT(List<Platform> architectures) throws IOException, CompileExceptionError {
         for (Platform platform : architectures) {
-            if (platform != Platform.WasmWeb && platform != Platform.WasmPthreadWeb) {
-                continue;
-            }
-            boolean selected = false;
-            boolean excluded = false;
-            boolean included = false;
-            for (String section : platform.getExtenderPaths()) {
-                Map<String, Object> settings = platformsSettings.getOrDefault(section, Map.of());
-                selected |= getManifestContextList(settings, "libs").contains("luajit-5.1")
-                        || getManifestContextList(settings, "engineLibs").contains("luajit-5.1");
-                excluded |= matchesLuaJITLibrary(getManifestContextList(settings, "excludeLibs"));
-                included |= matchesLuaJITLibrary(getManifestContextList(settings, "includeLibs"));
-            }
-            // Includes override exclusions, but only for libraries already selected for linking.
             // Shared web content must also load in any selected Lua 5.1 engine.
-            if (!selected || (excluded && !included)) {
+            if ((platform == Platform.WasmWeb || platform == Platform.WasmPthreadWeb)
+                    && !ExtenderUtil.isLibrarySelected(this, platform, "luajit-5.1")) {
                 return false;
             }
         }
@@ -1827,12 +1802,12 @@ public class Project implements AutoCloseable {
             architectureSet.add(platform.toString());
         }
         architectureSet.addAll(Arrays.asList(currentPlatform.getExtenderPaths()));
-        Map<String, Map<String, Object>> platformsSettings = new LinkedHashMap<>();
+        List<Map<String, Object>> platformsSettings = new ArrayList<>();
         for(String arch : architectureSet) {
-            platformsSettings.put(arch, ExtenderUtil.getPlatformSettings(this, arch));
+            platformsSettings.add(ExtenderUtil.getPlatformSettings(this, arch));
         }
-        this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, new ArrayList<>(platformsSettings.values())));
-        this.setOption("use-luajit", Boolean.toString(useLuaJIT(architectures, platformsSettings)));
+        this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, platformsSettings));
+        this.setOption("use-luajit", Boolean.toString(useLuaJIT(architectures)));
 
         for(GameProjectBuildOption option:options) {
             this.setOption(option.outputOption, option.getValue(this));
