@@ -406,7 +406,7 @@
 (defn- setup-view! [debug-view app-view]
   (g/transact
     {:undoable false}
-    [(g/connect debug-view :execution-locations app-view :debugger-execution-locations)])
+    (g/connect debug-view :execution-locations app-view :debugger-execution-locations))
   debug-view)
 
 (defn make-view!

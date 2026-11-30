@@ -159,7 +159,8 @@
                   (constantly
                     (when-let [parent (single-parent-it root-its)]
                       {:parent-path (:item-id-path (outline/value parent))
-                       :selection-paths (coll/into-> root-its #{} (map #(-> % outline/value :item-id-path)))}))))
+                       :selection-paths (coll/into-> root-its #{}
+                                          (map #(-> % outline/value :item-id-path)))}))))
 
 (defn- update-selection! [app-view swap-state active-resource-node tree-items]
   ;; `tree-items` is a new selection. This means that, due to a JavaFX bug, some

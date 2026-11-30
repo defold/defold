@@ -2239,6 +2239,7 @@
   (when-some [editor-tab-pane (editor-tab-pane new-focus-owner)]
     ;; The new focus owner is or belongs to an editor TabPane.
     (on-active-tab-changed! app-view prefs (ui/selected-tab editor-tab-pane) true)))
+
 (defn set-built-in-panes!
   "Initialize built-in pane definitions before loading extensions."
   [app-view definitions]
