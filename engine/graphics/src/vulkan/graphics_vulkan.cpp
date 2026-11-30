@@ -236,9 +236,10 @@ namespace dmGraphics
         resources->Push(resource);
     }
 
-    static void DestroyDeviceBufferAllocationDeferred(VulkanContext* context, DeviceBufferAllocation* allocation)
+    static void DestroyDeviceBufferAllocationDeferred(VulkanContext* context, DeviceBufferAllocation* allocation, HOpaqueHandle pending_upload = INVALID_OPAQUE_HANDLE)
     {
         ResourceToDestroy resource;
+        resource.m_PendingUpload = pending_upload;
         resource.m_ResourceType = RESOURCE_TYPE_DEVICE_BUFFER;
         resource.m_DeviceBuffer = allocation->m_Handle;
         allocation->UnmapMemory(context->m_LogicalDevice.m_Device);
@@ -247,7 +248,7 @@ namespace dmGraphics
         *allocation = DeviceBufferAllocation();
     }
 
-    static void DestroyDeviceBufferDeferred(VulkanContext* context, DeviceBuffer* buffer)
+    static void DestroyDeviceBufferDeferred(VulkanContext* context, DeviceBuffer* buffer, HOpaqueHandle pending_upload = INVALID_OPAQUE_HANDLE)
     {
         assert(buffer && !buffer->m_Destroyed);
         if (buffer == 0 || buffer->m_Destroyed)
@@ -267,7 +268,7 @@ namespace dmGraphics
             delete buffer->m_Pool;
             buffer->m_Pool = 0;
         }
-        DestroyDeviceBufferAllocationDeferred(context, &buffer->m_Allocation);
+        DestroyDeviceBufferAllocationDeferred(context, &buffer->m_Allocation, pending_upload);
         buffer->m_Destroyed = 1;
     }
 
@@ -281,6 +282,7 @@ namespace dmGraphics
 
         ResourceToDestroy resource_to_destroy;
         resource_to_destroy.m_ResourceType = resource->GetType();
+        resource_to_destroy.m_PendingUpload = INVALID_OPAQUE_HANDLE;
 
         switch(resource_to_destroy.m_ResourceType)
         {
@@ -288,7 +290,8 @@ namespace dmGraphics
             {
                 VulkanTexture* tex = (VulkanTexture*) resource;
                 resource_to_destroy.m_Texture = tex->m_Handle;
-                DestroyDeviceBufferDeferred(context, &tex->m_DeviceBuffer);
+                resource_to_destroy.m_PendingUpload = tex->m_PendingUpload;
+                DestroyDeviceBufferDeferred(context, &tex->m_DeviceBuffer, tex->m_PendingUpload);
                 memset(tex->m_ImageLayout, 0, sizeof(tex->m_ImageLayout));
             }
             break;
@@ -1366,15 +1369,21 @@ namespace dmGraphics
 
     void FlushResourcesToDestroy(VulkanContext* context, ResourcesToDestroyList* resource_list)
     {
-        if (resource_list->Size() > 0)
+        uint32_t pending = 0;
+        for (uint32_t i = 0; i < resource_list->Size(); ++i)
         {
-            for (uint32_t i = 0; i < resource_list->Size(); ++i)
+            ResourceToDestroy& resource = (*resource_list)[i];
+            // An upload submitted outside a frame can outlive the slot's submit fence.
+            if (resource.m_PendingUpload != INVALID_OPAQUE_HANDLE && context->m_FenceResourcesToDestroy.Get(resource.m_PendingUpload))
             {
-                DestroyResourceImmediately(context, &resource_list->Begin()[i]);
+                (*resource_list)[pending++] = resource;
             }
-
-            resource_list->SetSize(0);
+            else
+            {
+                DestroyResourceImmediately(context, &resource);
+            }
         }
+        resource_list->SetSize(pending);
     }
 
     static void DeleteTextureUploadBlock(VulkanContext* context, TextureUploadBlock* block)
@@ -2233,13 +2242,11 @@ namespace dmGraphics
         dmLogOnceDebug("Vulkan swapchain is suboptimal. Rechecking surface capabilities before the next frame.");
     }
 
-    static void VulkanBeginFrame(HContext _context)
+    static bool AcquireFrameImage(VulkanContext* context)
     {
-        VulkanContext* context = (VulkanContext*) _context;
-        NativeBeginFrame(_context);
         if (EnsureSwapChainReady(context) != VK_SUCCESS)
         {
-            return;
+            return false;
         }
 
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
@@ -2251,7 +2258,7 @@ namespace dmGraphics
         CHECK_VK_ERROR(fence_result);
         if (fence_result != VK_SUCCESS)
         {
-            return;
+            return false;
         }
         // The graphics queue is ordered: completion of this submission also
         // retires earlier frame serials, regardless of which slot they used.
@@ -2267,7 +2274,7 @@ namespace dmGraphics
             context->m_SwapChainNeedsRebuild = 1;
             if (EnsureSwapChainReady(context) != VK_SUCCESS)
             {
-                return;
+                return false;
             }
 
             res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
@@ -2282,34 +2289,58 @@ namespace dmGraphics
             // The replacement can also become out of date. Keep the fence signaled
             // and retry recreation before acquiring on a later frame.
             context->m_SwapChainNeedsRebuild = 1;
-            return;
+            return false;
         }
         else if (res != VK_SUCCESS)
         {
             dmLogOnceError("Failed to acquire a Vulkan swapchain image: %s", VkResultToStr(res));
+            return false;
+        }
+
+        return true;
+    }
+
+    static void VulkanBeginFrame(HContext _context)
+    {
+        VulkanContext* context = (VulkanContext*) _context;
+        NativeBeginFrame(_context);
+        if (context->m_FrameBegun)
+        {
             return;
         }
 
+        VkDevice vk_device = context->m_LogicalDevice.m_Device;
+        bool acquired = AcquireFrameImage(context);
+        FlushFenceResourcesToDestroy(context);
+        if (!acquired)
+        {
+            // The frame slot will not advance while the surface is unavailable.
+            // Poll all slots so completed submissions can release their resources.
+            for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
+            {
+                ResourcesToDestroyList* resources = context->m_MainResourcesToDestroy[i];
+                if (resources->Size() > 0 && vkGetFenceStatus(vk_device, context->m_FrameResources[i].m_SubmitFence) == VK_SUCCESS)
+                {
+                    FlushResourcesToDestroy(context, resources);
+                }
+            }
+
+            return;
+        }
+
+        uint32_t frameInFlight = context->m_CurrentFrameInFlight;
+        FrameResource& currentFrame = context->m_FrameResources[frameInFlight];
         // Only reset after a successful acquire. If we bail before submitting, the fence must stay signaled.
         vkResetFences(vk_device, 1, &currentFrame.m_SubmitFence);
 
-        // Flush per-swapchain-image resources to destroy
-        if (context->m_MainResourcesToDestroy[frameInFlight]->Size() > 0)
-        {
-            FlushResourcesToDestroy(context, context->m_MainResourcesToDestroy[frameInFlight]);
-        }
-
-        if (context->m_FenceResourcesToDestroy.Capacity() > 0)
-        {
-            FlushFenceResourcesToDestroy(context);
-        }
+        FlushResourcesToDestroy(context, context->m_MainResourcesToDestroy[frameInFlight]);
 
         // Reset per-frame scratch buffer and descriptor pools
         ScratchBuffer* scratch = &context->m_MainScratchBuffers[frameInFlight];
         context->m_DescriptorAllocatorGeneration[frameInFlight]++;
         ResetScratchBuffer(vk_device, scratch);
 
-        res = scratch->m_DeviceBuffer.m_Allocation.MapMemory(vk_device);
+        VkResult res = scratch->m_DeviceBuffer.m_Allocation.MapMemory(vk_device);
         CHECK_VK_ERROR(res);
 
         // Begin command buffer for this frame-in-flight
@@ -6287,6 +6318,7 @@ namespace dmGraphics
             DestroyDescriptorAllocator(vk_device, &context->m_MainDescriptorAllocators[i]);
         }
 
+        FlushFenceResourcesToDestroy(context);
         for (uint8_t i = 0; i < DM_ARRAY_SIZE(context->m_MainCommandBuffers); i++)
         {
             if (context->m_MainResourcesToDestroy[i])
@@ -6294,8 +6326,6 @@ namespace dmGraphics
                 FlushResourcesToDestroy(context, context->m_MainResourcesToDestroy[i]);
             }
         }
-
-        FlushFenceResourcesToDestroy(context);
 
         {
             TextureUploadPool* pool = &context->m_TextureUploadPool;

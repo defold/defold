@@ -483,6 +483,7 @@ namespace dmGraphics
             VulkanCommandBuffer::VulkanHandle    m_CommandBuffer;
         };
         VulkanResourceType m_ResourceType;
+        HOpaqueHandle      m_PendingUpload;
     };
 
     struct FenceResourcesToDestroy

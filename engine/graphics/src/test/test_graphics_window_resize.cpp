@@ -541,6 +541,71 @@ struct VulkanWindowResizeTest : public WindowResizeTest
 
 };
 
+// Deferred frames must drain all completed slots and leave unsignaled slots alone.
+TEST_F(VulkanWindowResizeTest, DeferredFramesRetireCompletedBuffers)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    VkDevice device = context->m_LogicalDevice.m_Device;
+    ASSERT_EQ(VK_SUCCESS, vkDeviceWaitIdle(device));
+    VkFence pending = context->m_FrameResources[1].m_SubmitFence;
+    ASSERT_EQ(VK_SUCCESS, vkResetFences(device, 1, &pending));
+
+    for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
+    {
+        HVertexBuffer buffer = NewVertexBuffer(m_Context, 16, 0, BUFFER_USAGE_DYNAMIC_DRAW);
+        ((DeviceBuffer*)buffer)->m_Allocation.m_Handle.m_LastUsedFrameSlot = i;
+        DeleteVertexBuffer(buffer);
+    }
+
+    g_ZeroSurfaceExtent = true;
+    context->m_SwapChainNeedsRecheck = 1;
+    DrawFrame();
+    for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
+    {
+        EXPECT_EQ(i == 1 ? 1u : 0u, context->m_MainResourcesToDestroy[i]->Size());
+    }
+
+    ASSERT_EQ(VK_SUCCESS, QueueSubmit(&context->m_LogicalDevice, 0, 0, pending));
+    ASSERT_EQ(VK_SUCCESS, vkWaitForFences(device, 1, &pending, VK_TRUE, UINT64_MAX));
+    DrawFrame();
+    EXPECT_EQ(0u, context->m_MainResourcesToDestroy[1]->Size());
+    EXPECT_EQ(0u, g_Acquisitions);
+}
+
+// A signaled frame fence cannot retire an image or its memory while a separate upload is pending.
+TEST_F(VulkanWindowResizeTest, DeferredFramesRespectTextureUploadFence)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    VkDevice device = context->m_LogicalDevice.m_Device;
+    TextureCreationParams creation_params;
+    creation_params.m_Width = creation_params.m_Height = 1;
+    HTexture texture = NewTexture(m_Context, creation_params);
+    uint32_t pixel = 0;
+    TextureParams params;
+    params.m_Width = params.m_Height = 1;
+    params.m_Data = &pixel;
+    params.m_DataSize = sizeof(pixel);
+    SetTexture(m_Context, texture, params);
+    VulkanTexture* vk_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+    HOpaqueHandle upload = vk_texture->m_PendingUpload;
+    ASSERT_NE(INVALID_OPAQUE_HANDLE, upload);
+    VkFence fence = context->m_FenceResourcesToDestroy.Get(upload)->m_Fence;
+    ASSERT_EQ(VK_SUCCESS, vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+    ASSERT_EQ(VK_SUCCESS, vkResetFences(device, 1, &fence));
+    DeleteTexture(m_Context, texture);
+
+    g_ZeroSurfaceExtent = true;
+    context->m_SwapChainNeedsRecheck = 1;
+    DrawFrame();
+    EXPECT_EQ(2u, context->m_MainResourcesToDestroy[context->m_CurrentFrameInFlight]->Size());
+    ASSERT_EQ(VK_SUCCESS, QueueSubmit(&context->m_LogicalDevice, 0, 0, fence));
+    ASSERT_EQ(VK_SUCCESS, vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+    DrawFrame();
+    EXPECT_EQ((FenceResourcesToDestroy*)0, context->m_FenceResourcesToDestroy.Get(upload));
+    EXPECT_EQ(0u, context->m_MainResourcesToDestroy[context->m_CurrentFrameInFlight]->Size());
+    EXPECT_EQ(0u, g_Acquisitions);
+}
+
 // Failed acquisition at zero extent must discard rendering without resetting the fence, then recover after one rebuild.
 TEST_F(VulkanWindowResizeTest, OutOfDateAcquireAtZeroExtentSkipsRenderingAndRecovers)
 {
