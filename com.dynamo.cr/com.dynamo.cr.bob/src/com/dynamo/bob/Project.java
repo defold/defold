@@ -1764,25 +1764,35 @@ public class Project implements AutoCloseable {
         return String.join(",", adapters);
     }
 
+    private static boolean matchesLuaJITLibrary(List<String> expressions) {
+        for (String expression : expressions) {
+            // Extender treats template-variable delimiters as literals in library filters.
+            String pattern = expression.replace("{{", "\\{\\{").replace("}}", "\\}\\}");
+            if (expression.equals("luajit-5.1") || "luajit-5.1".matches(pattern)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean useLuaJIT(List<Platform> architectures, Map<String, Map<String, Object>> platformsSettings) {
         for (Platform platform : architectures) {
             if (platform != Platform.WasmWeb && platform != Platform.WasmPthreadWeb) {
                 continue;
             }
             boolean selected = false;
+            boolean excluded = false;
+            boolean included = false;
             for (String section : platform.getExtenderPaths()) {
                 Map<String, Object> settings = platformsSettings.getOrDefault(section, Map.of());
-                Map<String, Object> context = (Map<String, Object>) settings.getOrDefault("context", Map.of());
-                List<String> libs = (List<String>) context.getOrDefault("libs", List.of());
-                List<String> engineLibs = (List<String>) context.getOrDefault("engineLibs", List.of());
-                List<String> excludedLibs = (List<String>) context.getOrDefault("excludeLibs", List.of());
-                if (excludedLibs.contains("luajit-5.1")) {
-                    return false;
-                }
-                selected |= libs.contains("luajit-5.1") || engineLibs.contains("luajit-5.1");
+                selected |= getManifestContextList(settings, "libs").contains("luajit-5.1")
+                        || getManifestContextList(settings, "engineLibs").contains("luajit-5.1");
+                excluded |= matchesLuaJITLibrary(getManifestContextList(settings, "excludeLibs"));
+                included |= matchesLuaJITLibrary(getManifestContextList(settings, "includeLibs"));
             }
+            // Includes override exclusions, but only for libraries already selected for linking.
             // Shared web content must also load in any selected Lua 5.1 engine.
-            if (!selected) {
+            if (!selected || (excluded && !included)) {
                 return false;
             }
         }

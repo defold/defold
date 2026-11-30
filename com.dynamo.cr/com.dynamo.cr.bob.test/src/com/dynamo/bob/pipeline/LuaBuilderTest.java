@@ -299,6 +299,49 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         assertTrue(source.getBytecode().isEmpty());
     }
 
+    // Regex exclusions remove LuaJIT before Bob chooses the script format, as they do in Extender.
+    @Test
+    public void testHTML5RuntimeRegexExclusion() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n"
+                    + "      libs: [luajit-5.1]\n  " + platform + ":\n    context:\n"
+                    + "      excludeLibs: ['{{unused.library}}', 'luajit-.*']\n");
+            Task task = buildLuaTask("/excluded_" + platform + ".script", "return 42");
+            LuaSource luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(luaSource.getScript().isEmpty());
+            assertTrue(luaSource.getBytecode().isEmpty());
+        }
+    }
+
+    // Include filters override exclusions across app-manifest sections without adding absent libraries.
+    @Test
+    public void testHTML5RuntimeIncludeOverride() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            String manifest = "platforms:\n  web:\n    context:\n"
+                    + "      excludeLibs: [lua, luajit-5.1]\n  " + platform + ":\n    context:\n"
+                    + "      includeLibs: ['luajit-.*']\n";
+            addFile("/luajit.appmanifest", manifest + "      engineLibs: [luajit-5.1]\n");
+            Task task = buildLuaTask("/included_" + platform + ".script", "return 42");
+            LuaSource luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(luaSource.getScript().isEmpty());
+            assertFalse(luaSource.getBytecode().isEmpty());
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n"
+                    + "      includeLibs: ['luajit-.*']\n");
+            task = buildLuaTask("/absent_" + platform + ".script", "return 42");
+            luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(luaSource.getScript().isEmpty());
+            assertTrue(luaSource.getBytecode().isEmpty());
+        }
+    }
+
     // Shared resources use bytecode only when both bundled web architectures select LuaJIT.
     @Test
     public void testMixedHTML5RuntimesUseSource() throws Exception {
