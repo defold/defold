@@ -1104,7 +1104,56 @@ static void RefreshDecorations(HTextLayout layout)
     }
 }
 
-static bool ComputeHasAnimatedEffects(HTextLayout layout);
+static bool ComputeHasAnimatedEffects(HTextLayout layout)
+{
+    if (layout->m_SpanEffects.Empty())
+    {
+        return false;
+    }
+
+    // Style resolution can leave spans that no glyph uses.
+    uint16_t previous_span_index = MARKUP_INVALID_INDEX;
+    for (uint32_t i = 0; i < layout->m_Glyphs.Size(); ++i)
+    {
+        const uint16_t span_index = layout->m_Glyphs[i].m_MarkupSpanIndex;
+        if (span_index == previous_span_index || span_index >= layout->m_ResolvedSpans.Size())
+        {
+            continue;
+        }
+
+        previous_span_index = span_index;
+
+        const TextResolvedSpan& span = layout->m_ResolvedSpans[span_index];
+        const TextEffect*       gradient_effect = 0;
+        for (uint32_t j = 0; j < span.m_EffectCount; ++j)
+        {
+            const TextEffect& effect = layout->m_Effects[layout->m_SpanEffects[span.m_EffectIndex + j]];
+            if ((effect.m_Type == TEXT_EFFECT_WAVE && effect.m_Wave.m_Hz != 0.0f && effect.m_Wave.m_Amplitude != 0.0f) ||
+                (effect.m_Type == TEXT_EFFECT_SHAKE && effect.m_Shake.m_Hz != 0.0f && effect.m_Shake.m_Amplitude > 0.0f))
+            {
+                return true;
+            }
+
+            if (effect.m_Type == TEXT_EFFECT_GRADIENT && effect.m_TextLength != 0)
+            {
+                gradient_effect = &effect;
+            }
+        }
+
+        // Match rendering precedence: only the last gradient affects a span.
+        if (gradient_effect)
+        {
+            const TextGradientEffect& gradient = gradient_effect->m_Gradient;
+            if (gradient.m_Hz != 0.0f &&
+                (gradient.m_Mode != TEXT_GRADIENT_MODE_SPATIAL || gradient.m_Color.m_Type != FONT_COLOR_EFFECT_COLOR))
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
 
 bool TextLayoutRefreshObjectStyles(HTextLayout layout)
 {
@@ -1981,57 +2030,6 @@ void TextLayoutGetGlyphRenderData(HTextLayout layout, const TextGlyph& glyph, co
     {
         ApplyGradientEffect(internal, glyph, *gradient_effect, &data->m_FaceColors);
     }
-}
-
-static bool ComputeHasAnimatedEffects(HTextLayout layout)
-{
-    if (layout->m_SpanEffects.Empty())
-    {
-        return false;
-    }
-
-    // Style resolution can leave spans that no glyph uses.
-    uint16_t previous_span_index = MARKUP_INVALID_INDEX;
-    for (uint32_t i = 0; i < layout->m_Glyphs.Size(); ++i)
-    {
-        const uint16_t span_index = layout->m_Glyphs[i].m_MarkupSpanIndex;
-        if (span_index == previous_span_index || span_index >= layout->m_ResolvedSpans.Size())
-        {
-            continue;
-        }
-
-        previous_span_index = span_index;
-
-        const TextResolvedSpan& span = layout->m_ResolvedSpans[span_index];
-        const TextEffect*       gradient_effect = 0;
-        for (uint32_t j = 0; j < span.m_EffectCount; ++j)
-        {
-            const TextEffect& effect = layout->m_Effects[layout->m_SpanEffects[span.m_EffectIndex + j]];
-            if ((effect.m_Type == TEXT_EFFECT_WAVE && effect.m_Wave.m_Hz != 0.0f && effect.m_Wave.m_Amplitude != 0.0f) ||
-                (effect.m_Type == TEXT_EFFECT_SHAKE && effect.m_Shake.m_Hz != 0.0f && effect.m_Shake.m_Amplitude > 0.0f))
-            {
-                return true;
-            }
-
-            if (effect.m_Type == TEXT_EFFECT_GRADIENT && effect.m_TextLength != 0)
-            {
-                gradient_effect = &effect;
-            }
-        }
-
-        // Match rendering precedence: only the last gradient affects a span.
-        if (gradient_effect)
-        {
-            const TextGradientEffect& gradient = gradient_effect->m_Gradient;
-            if (gradient.m_Hz != 0.0f &&
-                (gradient.m_Mode != TEXT_GRADIENT_MODE_SPATIAL || gradient.m_Color.m_Type != FONT_COLOR_EFFECT_COLOR))
-            {
-                return true;
-            }
-        }
-    }
-
-    return false;
 }
 
 bool TextLayoutHasAnimatedEffects(HTextLayout layout)
