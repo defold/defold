@@ -2200,11 +2200,12 @@ bail:
                 dmSound::Update();
 
                 bool window_size_valid = IsDrawable(engine);
-                do_render = do_render && window_size_valid;
-                if (!window_size_valid && engine->m_RenderScriptPrototype)
+                if (do_render && !window_size_valid && engine->m_RenderScriptPrototype)
                 {
                     dmRender::UpdateRenderScriptInstanceWithoutRendering(engine->m_RenderScriptPrototype->m_Instance, dt);
                 }
+
+                do_render = do_render && window_size_valid;
 
                 // Don't render while iconified
                 if (!dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED) && do_render)

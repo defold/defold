@@ -2704,6 +2704,73 @@ TEST_F(EngineTest, ZeroSizeRenderTimerRestoresWindow)
     dmEngineFinalize();
 }
 
+class ZeroSizeRenderSuspensionTest : public EngineParamsTest<bool>
+{
+};
+
+// Zero-size resizes must respect render suspension and resume timers only after rendering is explicitly enabled again.
+TEST_P(ZeroSizeRenderSuspensionTest, PreservesSuspension)
+{
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    ASSERT_TRUE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmRender::HRenderScriptInstance instance = m_Engine->m_RenderScriptPrototype->m_Instance;
+    dmRender::HRenderScript script = instance->m_RenderScript;
+    lua_State* L = instance->m_RenderContext->m_Recording.m_RenderScriptContext.m_LuaState;
+    const char* source =
+        "return function(self)\n"
+        "    self.updates = (self.updates or 0) + 1\n"
+        "    if not self.timer then\n"
+        "        self.ticks = 0\n"
+        "        self.timer = timer.delay(0, true, function(self) self.ticks = self.ticks + 1 end)\n"
+        "    end\n"
+        "end";
+    ASSERT_EQ(0, luaL_loadstring(L, source));
+    ASSERT_EQ(0, lua_pcall(L, 0, 1, 0));
+    int callback = dmScript::Ref(L, LUA_REGISTRYINDEX);
+    int original = script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE];
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = callback;
+    dmEngine::StepFrames(m_Engine, 0.125f, 1);
+    if (GetParam())
+    {
+        dmRender::SetRenderPause(m_Engine->m_RenderContext, 1);
+    }
+    else
+    {
+        dmEngine::SetRenderEnabled(false);
+    }
+
+    // Stay suspended through zero and restoration, then resume first at zero and finally at a drawable size.
+    const uint32_t sizes[][2] = { { 128, 96 }, { 0, 0 }, { 128, 96 }, { 0, 0 }, { 128, 96 } };
+    for (uint32_t phase = 0; phase < DM_ARRAY_SIZE(sizes); ++phase)
+    {
+        dmPlatform::SetWindowSize(m_Engine->m_Window, sizes[phase][0], sizes[phase][1]);
+        if (phase == 3)
+        {
+            dmEngine::SetRenderEnabled(true);
+            dmRender::SetRenderPause(m_Engine->m_RenderContext, 0);
+        }
+
+        dmEngine::StepFrames(m_Engine, 0.125f, phase < 3 ? 2 : 1);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_RenderScriptDataReference);
+        lua_getfield(L, -1, "ticks");
+        EXPECT_EQ(phase < 3 ? 0 : (int) phase - 2, lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "updates");
+        EXPECT_EQ(phase == 4 ? 2 : 1, lua_tointeger(L, -1));
+        lua_pop(L, 2);
+    }
+
+    dmEngine::SetRenderEnabled(true);
+    dmRender::SetRenderPause(m_Engine->m_RenderContext, 0);
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = original;
+    dmScript::Unref(L, LUA_REGISTRYINDEX, callback);
+}
+
+const bool zero_size_render_suspension_modes[] = { false, true };
+INSTANTIATE_TEST_CASE_P(ZeroSizeRenderSuspension, ZeroSizeRenderSuspensionTest, jc_test_values_in(zero_size_render_suspension_modes));
+
 class ZeroSizeCameraSelectionTest : public EngineParamsTest<bool>
 {
 };
