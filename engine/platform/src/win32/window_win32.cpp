@@ -763,7 +763,7 @@ namespace dmPlatform
             }
             case WINDOW_STATE_ICONIFIED:
             {
-                return window->m_Iconified;
+                return window->m_Window && IsIconic(window->m_Window);
             }
             case WINDOW_STATE_HIGH_DPI:
             {

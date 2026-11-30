@@ -687,6 +687,45 @@ TEST(dmPlatform, WindowsCursorLockWithFocusedChild)
     dmPlatform::DeleteWindow(window);
 }
 
+struct RestoreFocusState
+{
+    HWindow m_Window;
+    int     m_Iconified;
+};
+
+static void ReadIconifiedOnFocusGain(void* data, uint32_t focused)
+{
+    RestoreFocusState* state = (RestoreFocusState*)data;
+    if (focused && state->m_Iconified < 0)
+    {
+        state->m_Iconified = (int)WindowGetStateParam(state->m_Window, WINDOW_STATE_ICONIFIED);
+    }
+}
+
+// A restored window must report its live state during focus gain, before Win32 sends WM_SIZE.
+TEST(dmPlatform, WindowsRestoredStateDuringFocusGain)
+{
+    RestoreFocusState state = { dmPlatform::NewWindow(), -1 };
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_FocusCallback = ReadIconifiedOnFocusGain;
+    params.m_FocusCallbackUserData = &state;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(state.m_Window, params));
+    dmPlatform::ShowWindow(state.m_Window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(state.m_Window);
+    SetFocus(hwnd);
+    dmPlatform::PollEvents(state.m_Window);
+
+    dmPlatform::IconifyWindow(state.m_Window);
+    EXPECT_EQ(1u, WindowGetStateParam(state.m_Window, WINDOW_STATE_ICONIFIED));
+    state.m_Iconified = -1;
+    ::ShowWindow(hwnd, SW_RESTORE);
+    EXPECT_EQ(0, state.m_Iconified);
+
+    dmPlatform::DeleteWindow(state.m_Window);
+}
+
 // Minimize and restore must each reach listeners before their corresponding resize.
 TEST(dmPlatform, WindowsMinimizeRestoreCallbackOrder)
 {
