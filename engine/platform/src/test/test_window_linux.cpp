@@ -3876,7 +3876,22 @@ TEST(LinuxWindow, ForwardCompatibleOpenGLContexts)
     dmPlatform::DeleteWindow(w);
 }
 
-// Closing the owner must unbind its auxiliary context, while closing a different window must preserve it.
+// Pairing acquire and release on a Vulkan window must work without GL state.
+TEST(LinuxWindow, ReleaseUnavailableAuxiliaryContext)
+{
+    HWindow window = WindowNew();
+    ASSERT_TRUE(window);
+    WindowCreateParams params = Params();
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
+    void* context = WindowAcquireAuxContext(window);
+    ASSERT_EQ((void*)0, context);
+    WindowUnacquireAuxContext(window, context);
+    WindowDelete(window);
+}
+
+// Closing the owner must unbind its auxiliary context and allow its release, while closing a different window must preserve it.
 TEST(LinuxWindow, CloseWithAuxiliaryContextCurrent)
 {
     HWindow owner = dmPlatform::NewWindow();
@@ -3904,6 +3919,7 @@ TEST(LinuxWindow, CloseWithAuxiliaryContextCurrent)
         EXPECT_EQ(aux, current_glx ? current_glx() : eglGetCurrentContext());
         dmPlatform::CloseWindow(owner);
         EXPECT_EQ((void*)0, current_glx ? current_glx() : eglGetCurrentContext());
+        dmPlatform::UnacquireAuxContext(owner, aux);
     }
 
     dmPlatform::DeleteWindow(other);
