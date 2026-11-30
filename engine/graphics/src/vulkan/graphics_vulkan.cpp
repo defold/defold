@@ -2148,6 +2148,13 @@ namespace dmGraphics
         {
             MarkSwapChainSuboptimal(context);
         }
+        else if (res == VK_ERROR_OUT_OF_DATE_KHR)
+        {
+            // A zero surface extent can defer recreation. Keep the fence signaled and
+            // skip rendering until a later BeginFrame can acquire an image.
+            context->m_SwapChainNeedsRecheck = 1;
+            return;
+        }
         else if (res != VK_SUCCESS)
         {
             dmLogOnceError("Failed to acquire a Vulkan swapchain image: %s", VkResultToStr(res));
@@ -2364,6 +2371,11 @@ namespace dmGraphics
         DM_PROFILE(__FUNCTION__);
 
         VulkanContext* context = (VulkanContext*) _context;
+        if (!context->m_FrameBegun)
+        {
+            return;
+        }
+
         assert(context->m_CurrentRenderTarget);
 
         VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
@@ -3989,7 +4001,11 @@ namespace dmGraphics
 
         VulkanContext* context = (VulkanContext*) _context;
 
-        assert(context->m_FrameBegun);
+        if (!context->m_FrameBegun)
+        {
+            return;
+        }
+
         const uint8_t ix = context->m_CurrentFrameInFlight;
 
         VkCommandBuffer vk_command_buffer = context->m_MainCommandBuffers[ix];
@@ -4011,7 +4027,10 @@ namespace dmGraphics
         DM_PROFILE(__FUNCTION__);
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
         VulkanContext* context = (VulkanContext*) _context;
-        assert(context->m_FrameBegun);
+        if (!context->m_FrameBegun)
+        {
+            return;
+        }
 
         const uint8_t ix = context->m_CurrentFrameInFlight;
         VkCommandBuffer vk_command_buffer = context->m_MainCommandBuffers[ix];
@@ -4029,6 +4048,10 @@ namespace dmGraphics
         DM_PROFILE(__FUNCTION__);
         DM_PROPERTY_ADD_U32(rmtp_DispatchCalls, 1);
         VulkanContext* context = (VulkanContext*) _context;
+        if (!context->m_FrameBegun)
+        {
+            return;
+        }
 
         // We can't run compute if we have started a render pass
         // Perhaps it would work if we could run it in a separate command buffer or a dedicated compute queue?

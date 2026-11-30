@@ -221,14 +221,51 @@ TEST_F(WindowResizeTest, SuboptimalRecheckUsesSelectedImageUsage)
 }
 #endif
 
-// These tests inject results through the dynamically loaded Vulkan entry points.
-#if defined(VK_NO_PROTOTYPES)
+// Windows links the loader directly. Forward these test-local entry points through
+// replaceable pointers so the same result injection works as with VK_NO_PROTOTYPES.
+#if defined(DM_PLATFORM_WINDOWS) && !defined(DM_TEST_WINDOW_DX12)
+static PFN_vkAcquireNextImageKHR g_AcquireNextImageEntryPoint = (PFN_vkAcquireNextImageKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkAcquireNextImageKHR");
+static PFN_vkQueuePresentKHR g_QueuePresentEntryPoint = (PFN_vkQueuePresentKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkQueuePresentKHR");
+static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEntryPoint = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+static PFN_vkCreateSwapchainKHR g_CreateSwapchainEntryPoint = (PFN_vkCreateSwapchainKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateSwapchainKHR");
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
+                                                                VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
+{
+    return g_AcquireNextImageEntryPoint(device, swapchain, timeout, semaphore, fence, image_index);
+}
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present_info)
+{
+    return g_QueuePresentEntryPoint(queue, present_info);
+}
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice device, VkSurfaceKHR surface,
+                                                                                    VkSurfaceCapabilitiesKHR* capabilities)
+{
+    return g_GetSurfaceCapabilitiesEntryPoint(device, surface, capabilities);
+}
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* create_info,
+                                                               const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain)
+{
+    return g_CreateSwapchainEntryPoint(device, create_info, allocator, swapchain);
+}
+
+#define vkAcquireNextImageKHR g_AcquireNextImageEntryPoint
+#define vkQueuePresentKHR g_QueuePresentEntryPoint
+#define vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEntryPoint
+#define vkCreateSwapchainKHR g_CreateSwapchainEntryPoint
+#endif
+
+#if defined(VK_NO_PROTOTYPES) || (defined(DM_PLATFORM_WINDOWS) && !defined(DM_TEST_WINDOW_DX12))
 static PFN_vkAcquireNextImageKHR g_AcquireNextImage;
 static PFN_vkQueuePresentKHR g_QueuePresent;
 static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilities;
 static PFN_vkCreateSwapchainKHR g_CreateSwapchain;
 static uint32_t g_SwapchainCreations;
 static bool g_ZeroSurfaceExtent;
+static bool g_AcquireOutOfDate;
 
 static VkResult VKAPI_CALL AcquireSuboptimal(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
                                              VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
@@ -243,6 +280,17 @@ static VkResult VKAPI_CALL PresentSuboptimal(VkQueue queue, const VkPresentInfoK
     vkQueuePresentKHR = g_QueuePresent;
     VkResult result = g_QueuePresent(queue, present_info);
     return result == VK_SUCCESS ? VK_SUBOPTIMAL_KHR : result;
+}
+
+static VkResult VKAPI_CALL AcquireOutOfDate(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
+                                            VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
+{
+    if (g_AcquireOutOfDate)
+    {
+        return VK_ERROR_OUT_OF_DATE_KHR;
+    }
+
+    return g_AcquireNextImage(device, swapchain, timeout, semaphore, fence, image_index);
 }
 
 static VkResult VKAPI_CALL GetSurfaceCapabilities(VkPhysicalDevice device, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* capabilities)
@@ -261,7 +309,13 @@ static VkResult VKAPI_CALL CountSwapchainCreation(VkDevice device, const VkSwapc
                                                   const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain)
 {
     ++g_SwapchainCreations;
-    return g_CreateSwapchain(device, create_info, allocator, swapchain);
+    VkResult result = g_CreateSwapchain(device, create_info, allocator, swapchain);
+    if (result == VK_SUCCESS)
+    {
+        g_AcquireOutOfDate = false;
+    }
+
+    return result;
 }
 
 struct VulkanWindowResizeTest : public WindowResizeTest
@@ -275,6 +329,7 @@ struct VulkanWindowResizeTest : public WindowResizeTest
         g_CreateSwapchain = vkCreateSwapchainKHR;
         g_SwapchainCreations = 0;
         g_ZeroSurfaceExtent = false;
+        g_AcquireOutOfDate = false;
         vkGetPhysicalDeviceSurfaceCapabilitiesKHR = GetSurfaceCapabilities;
         vkCreateSwapchainKHR = CountSwapchainCreation;
     }
@@ -289,6 +344,64 @@ struct VulkanWindowResizeTest : public WindowResizeTest
     }
 
 };
+
+// Failed acquisition at zero extent must discard rendering without resetting the fence, then recover after one rebuild.
+TEST_F(VulkanWindowResizeTest, OutOfDateAcquireAtZeroExtentSkipsRenderingAndRecovers)
+{
+    DrawFrame();
+    VulkanContext* context = (VulkanContext*) m_Context;
+    const uint32_t frame_slot = context->m_CurrentFrameInFlight;
+    const uint64_t frame_serial = context->m_FrameSerial;
+    const uint64_t submitted_serial = context->m_SubmittedFrameSerial[frame_slot];
+    VkFence submit_fence = context->m_FrameResources[frame_slot].m_SubmitFence;
+    VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+
+    g_ZeroSurfaceExtent = true;
+    g_AcquireOutOfDate = true;
+    vkAcquireNextImageKHR = AcquireOutOfDate;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        BeginFrame(m_Context);
+        ASSERT_FALSE(context->m_FrameBegun);
+        EXPECT_TRUE(context->m_SwapChainNeedsRecheck);
+        EXPECT_EQ(0u, g_SwapchainCreations);
+
+        // The engine still submits render commands after BeginFrame returns.
+        // No program is needed: skipped commands must return before draw/compute setup.
+        SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+        Clear(m_Context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, 31, 73, 149, 255, 1.0f, 0);
+        Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 149, 73, 31, 255, 1.0f, 0);
+        Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+        DrawElements(m_Context, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, 0, 1);
+        DispatchCompute(m_Context, 1, 1, 1);
+        Flip(m_Context);
+
+        EXPECT_FALSE(context->m_RenderTargetBound);
+        EXPECT_FALSE(rt->m_HasPendingClearColor);
+        EXPECT_FALSE(rt->m_HasPendingClearDepth);
+        EXPECT_EQ(frame_slot, context->m_CurrentFrameInFlight);
+        EXPECT_EQ(frame_serial, context->m_FrameSerial);
+        EXPECT_EQ(submitted_serial, context->m_SubmittedFrameSerial[frame_slot]);
+        ASSERT_EQ(VK_SUCCESS, vkGetFenceStatus(context->m_LogicalDevice.m_Device, submit_fence));
+    }
+
+    // Keep the original window size: OUT_OF_DATE must force a rebuild even at the same extent.
+    g_ZeroSurfaceExtent = false;
+    BeginFrame(m_Context);
+    ASSERT_TRUE(context->m_FrameBegun);
+    EXPECT_FALSE(context->m_SwapChainNeedsRecheck);
+    EXPECT_EQ(1u, g_SwapchainCreations);
+    EXPECT_EQ(frame_serial + 1, context->m_FrameSerial);
+    EXPECT_EQ(VK_NOT_READY, vkGetFenceStatus(context->m_LogicalDevice.m_Device, submit_fence));
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, 31, 73, 149, 255, 1.0f, 0);
+    Flip(m_Context);
+    EXPECT_EQ(frame_serial + 1, context->m_SubmittedFrameSerial[frame_slot]);
+    EXPECT_EQ((frame_slot + 1) % context->m_NumFramesInFlight, context->m_CurrentFrameInFlight);
+
+    DrawFrame();
+    EXPECT_EQ(frame_serial + 2, context->m_FrameSerial);
+    EXPECT_EQ(1u, g_SwapchainCreations);
+}
 
 // A suboptimal acquire still begins the frame. Defer recreation at zero extent and rebuild once at the new size.
 TEST_F(VulkanWindowResizeTest, SuboptimalAcquireDefersRebuild)
