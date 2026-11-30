@@ -33,7 +33,8 @@
 #include "../sound_codec.h"
 #include "../sound_decoder.h"
 #include "../sound_pfb.h"
-#include "../stb_vorbis/stb_vorbis.h"
+#include "stb_vorbis/stb_vorbis.h"
+#include "test/explosion_low_mono.ogg.embed.h"
 
 #include "test/mono_tone_2000_22050_5512.wav.embed.h"
 #include "test/mono_tone_2000_22050_44100.wav.embed.h"
@@ -201,7 +202,7 @@ static bool GetOggPage(const uint8_t* data, uint32_t size, uint32_t page_index, 
     return false;
 }
 
-static bool MakeOggWithLargeVorbisComment(const uint8_t* src, uint32_t src_size, dmArray<uint8_t>& out)
+static bool MakeOggWithLargeVorbisComment(const uint8_t* src, uint32_t src_size, uint32_t full_pages, dmArray<uint8_t>& out)
 {
     uint32_t page_offset;
     uint32_t old_page_size;
@@ -232,77 +233,80 @@ static bool MakeOggWithLargeVorbisComment(const uint8_t* src, uint32_t src_size,
     if (comment_end > src_size || first_packet_size < 8 || src[comment_offset] != 3 || memcmp(src + comment_offset + 1, "vorbis", 6) != 0)
         return false;
 
-    uint32_t cursor = comment_offset + 7;
-    uint32_t vendor_size = ReadLE32(src + cursor);
-    cursor += 4 + vendor_size;
-    if (cursor + 4 >= comment_end)
-        return false;
-
-    uint32_t comment_count_offset = cursor;
-    uint32_t comment_count = ReadLE32(src + comment_count_offset);
-    cursor += 4;
-
-    for (uint32_t i = 0; i < comment_count; ++i)
-    {
-        if (cursor + 4 >= comment_end)
-            return false;
-        uint32_t comment_size = ReadLE32(src + cursor);
-        cursor += 4 + comment_size;
-        if (cursor >= comment_end)
-            return false;
-    }
-
-    uint32_t framing_flag_offset = cursor;
-    if (framing_flag_offset + 1 != comment_end || src[framing_flag_offset] != 1)
-        return false;
-
-    const uint32_t large_comment_size = 20 * 1024;
+    const uint32_t full_page_body = 255 * 255;
+    const uint32_t large_comment_size = full_pages * full_page_body + 20 * 1024;
     const char* comment_prefix = "id3v2_priv.XMP=";
     const uint32_t comment_prefix_size = (uint32_t)strlen(comment_prefix);
 
-    dmArray<uint8_t> comment_packet;
-    comment_packet.SetCapacity(first_packet_size + 4 + large_comment_size);
-    comment_packet.PushArray(src + comment_offset, comment_count_offset - comment_offset);
-    PushLE32(comment_packet, comment_count + 1);
-    comment_packet.PushArray(src + comment_count_offset + 4, framing_flag_offset - (comment_count_offset + 4));
-    PushLE32(comment_packet, large_comment_size);
+    dmArray<uint8_t> comment;
+    comment.SetCapacity(7 + 3 * sizeof(uint32_t) + large_comment_size + 1);
+    comment.PushArray(src + comment_offset, 7);
+    PushLE32(comment, 0); // Empty vendor.
+    PushLE32(comment, 1);
+    PushLE32(comment, large_comment_size);
     for (uint32_t i = 0; i < large_comment_size; ++i)
     {
-        comment_packet.Push(i < comment_prefix_size ? (uint8_t)comment_prefix[i] : (uint8_t)'x');
+        comment.Push(i < comment_prefix_size ? (uint8_t)comment_prefix[i] : (uint8_t)'x');
     }
-    comment_packet.PushArray(src + framing_flag_offset, comment_end - framing_flag_offset);
 
-    dmArray<uint8_t> new_segments;
-    new_segments.SetCapacity(255);
-    PushPacketLacing(new_segments, comment_packet.Size());
-    for (uint32_t i = first_packet_segment_count; i < old_segment_count; ++i)
+    comment.Push(1); // Vorbis framing bit.
+
+    dmArray<uint8_t> last_segments;
+    last_segments.SetCapacity(255);
+    const uint32_t tail_size = comment.Size() - full_pages * full_page_body;
+    PushPacketLacing(last_segments, tail_size);
+    if (last_segments.Size() + old_segment_count - first_packet_segment_count > 255)
     {
-        new_segments.Push(old_segments[i]);
+        return false;
     }
 
-    if (new_segments.Size() > 255)
-        return false;
+    last_segments.PushArray(old_segments + first_packet_segment_count, old_segment_count - first_packet_segment_count);
 
-    uint32_t new_page_size = 27 + new_segments.Size() + comment_packet.Size() + old_body_size - first_packet_size;
-    out.SetCapacity(src_size - old_page_size + new_page_size);
+    out.SetCapacity(src_size + comment.Size() + (full_pages + 1) * (27 + 255));
     out.SetSize(0);
     out.PushArray(src, page_offset);
+    for (uint32_t i = 0; i <= full_pages; ++i)
+    {
+        uint32_t offset = out.Size();
+        out.PushArray(src + page_offset, 27);
+        out[offset + 5] |= i ? 1 : 0; // Continuation flag.
+        WriteLE32(out.Begin() + offset + 18, ReadLE32(src + page_offset + 18) + i);
+        WriteLE32(out.Begin() + offset + 22, 0);
+        if (i == full_pages)
+        {
+            out[offset + 26] = (uint8_t)last_segments.Size();
+            out.PushArray(last_segments.Begin(), last_segments.Size());
+            out.PushArray(comment.Begin() + i * full_page_body, tail_size);
+            out.PushArray(src + comment_end, old_body_size - first_packet_size);
+        }
+        else
+        {
+            memset(out.Begin() + offset + 6, 0xff, 8); // No packet ends on this page.
+            out[offset + 26] = 255;
+            out.SetSize(out.Size() + 255);
+            memset(out.End() - 255, 255, 255);
+            out.PushArray(comment.Begin() + i * full_page_body, full_page_body);
+        }
 
-    uint32_t new_page_offset = out.Size();
-    out.PushArray(src + page_offset, 27);
-    out[new_page_offset + 22] = 0;
-    out[new_page_offset + 23] = 0;
-    out[new_page_offset + 24] = 0;
-    out[new_page_offset + 25] = 0;
-    out[new_page_offset + 26] = (uint8_t)new_segments.Size();
-    out.PushArray(new_segments.Begin(), new_segments.Size());
-    out.PushArray(comment_packet.Begin(), comment_packet.Size());
-    out.PushArray(src + body_offset + first_packet_size, old_body_size - first_packet_size);
+        WriteLE32(out.Begin() + offset + 22, OggCrc(out.Begin() + offset, out.Size() - offset));
+    }
 
-    uint32_t crc = OggCrc(out.Begin() + new_page_offset, new_page_size);
-    WriteLE32(out.Begin() + new_page_offset + 22, crc);
-
+    uint32_t audio_offset = out.Size();
     out.PushArray(src + page_offset + old_page_size, src_size - page_offset - old_page_size);
+    while (full_pages && audio_offset < out.Size())
+    {
+        uint32_t relative_offset, page_size;
+        uint8_t* page = out.Begin() + audio_offset;
+        if (!GetOggPage(page, out.Size() - audio_offset, 0, &relative_offset, &page_size))
+        {
+            return false;
+        }
+
+        WriteLE32(page + 18, ReadLE32(page + 18) + full_pages);
+        WriteLE32(page + 22, 0);
+        WriteLE32(page + 22, OggCrc(page, page_size));
+        audio_offset += page_size;
+    }
     return true;
 }
 
@@ -1523,12 +1527,446 @@ const TestParams params_verify_ogg_test[] = {TestParams("loopback",
 INSTANTIATE_TEST_CASE_P(dmSoundVerifyOggTest, dmSoundVerifyOggTest, jc_test_values_in(params_verify_ogg_test));
 #endif
 
-// Regression for Ogg/Vorbis files whose metadata pushes the setup headers past
-// the initial STB Vorbis input block.
-TEST(SoundDecoder, StbVorbisLargeStartupComment)
+struct StreamingVorbisTestData
+{
+    const uint8_t* m_Bytes;
+    uint32_t       m_Size;
+    uint32_t       m_Available;
+};
+
+static dmSound::Result ReadStreamingVorbis(void* context, uint32_t offset, uint32_t size, void* out, uint32_t* read)
+{
+    StreamingVorbisTestData* data = (StreamingVorbisTestData*)context;
+    *read = 0;
+    if (offset >= data->m_Size)
+    {
+        return dmSound::RESULT_END_OF_STREAM;
+    }
+
+    if (offset >= data->m_Available)
+    {
+        return dmSound::RESULT_NO_DATA;
+    }
+
+    *read = dmMath::Min(137U, dmMath::Min(size, data->m_Available - offset));
+    memcpy(out, data->m_Bytes + offset, *read);
+    return *read == size ? dmSound::RESULT_OK : dmSound::RESULT_PARTIAL_DATA;
+}
+
+static dmSound::Result ReadPartialVorbis(void* context, uint32_t offset, uint32_t size, void* out, uint32_t* read)
+{
+    dmSound::Result result = ReadStreamingVorbis(context, offset, size, out, read);
+    return result == dmSound::RESULT_NO_DATA ? dmSound::RESULT_PARTIAL_DATA : result;
+}
+
+// A voice can start before its identification or setup page arrives and resume on a later update.
+TEST(SoundDecoder, VorbisStartupWaitsForHeaders)
 {
     dmArray<uint8_t> ogg;
-    ASSERT_TRUE(MakeOggWithLargeVorbisComment(MONO_RESAMPLE_FRAMECOUNT_16000_OGG, MONO_RESAMPLE_FRAMECOUNT_16000_OGG_SIZE, ogg));
+    ASSERT_TRUE(MakeOggWithLargeVorbisComment(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, 0, ogg));
+    StreamingVorbisTestData input = { ogg.Begin(), ogg.Size(), 0 };
+    dmSound::InitializeParams params;
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+    params.m_OutputDevice = "loopback";
+    params.m_FrameCount = 32;
+#endif
+    params.m_UseThread = false;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    dmSound::HSoundData data;
+    dmSound::HSoundInstance instance;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundDataStreaming(ReadPartialVorbis, &input, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &instance));
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+    dmSound::HSoundInstance other;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &other));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetStartFrame(other, 22050));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetStartTime(instance, 0.5f));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(other));
+#endif
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(instance));
+    input.m_Available = 16 * 1024;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    ASSERT_TRUE(dmSound::IsPlaying(instance));
+    ASSERT_EQ(0, dmSound::GetInternalPos(instance));
+    input.m_Available = input.m_Size;
+    int64_t skipped = 0;
+    for (uint32_t i = 0; i < 64 && skipped == 0; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        skipped = dmSound::GetInternalPos(instance);
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+        skipped += dmSound::GetInternalPos(other);
+#endif
+    }
+
+    ASSERT_GT(skipped, 0);
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+    ASSERT_LE(skipped, 512 * params.m_FrameCount);
+    for (uint32_t i = 0; i < g_LoopbackDevice->m_AllOutput.Size(); ++i)
+    {
+        ASSERT_EQ(0, g_LoopbackDevice->m_AllOutput[i]);
+    }
+
+    for (uint32_t i = 0; i < 512 && (dmSound::GetInternalPos(instance) <= 22050 || dmSound::GetInternalPos(other) <= 22050); ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    }
+
+    ASSERT_GT(dmSound::GetInternalPos(instance), 22050);
+    ASSERT_GT(dmSound::GetInternalPos(other), 22050);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(other));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(other));
+#endif
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
+#if !defined(DM_TEST_SOUND_USE_OPENAL)
+// Cold voices share the startup budget while a voice with cached headers can play immediately.
+TEST(SoundDecoder, VorbisSpreadsDeferredHeadersAcrossBuffers)
+{
+    dmSound::InitializeParams params;
+    params.m_OutputDevice = "loopback";
+    params.m_FrameCount = 32;
+    params.m_UseThread = false;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    StreamingVorbisTestData input = { LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, 0 };
+    dmSound::HSoundData data;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundDataStreaming(ReadStreamingVorbis, &input, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
+    const uint32_t voice_count = 4;
+    dmSound::HSoundInstance voices[voice_count];
+    for (uint32_t i = 0; i < voice_count; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &voices[i]));
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(voices[i]));
+    }
+
+    input.m_Available = input.m_Size;
+    dmSound::HSoundInstance ready;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &ready));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(ready));
+
+    uint32_t started = 0;
+    for (uint32_t update = 0; update < 128 && started < voice_count; ++update)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        uint32_t previous = started;
+        started = 0;
+        for (uint32_t i = 0; i < voice_count; ++i)
+        {
+            started += dmSound::GetInternalPos(voices[i]) > 0;
+        }
+
+        ASSERT_LE(started - previous, 1U);
+        if (started)
+        {
+            ASSERT_GT(dmSound::GetInternalPos(ready), 0);
+        }
+    }
+
+    ASSERT_EQ(voice_count, started);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(ready));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(ready));
+    for (uint32_t i = 0; i < voice_count; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(voices[i]));
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(voices[i]));
+    }
+
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
+// A partial Ogg page must survive starvation. Compare both channels through EOS,
+// then rewind and skip an uneven number of frames before resuming playback.
+TEST(SoundDecoder, VorbisStreamingMatchesReference)
+{
+    dmArray<uint8_t> ogg;
+    ASSERT_TRUE(MakeOggWithLargeVorbisComment(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, 2, ogg));
+    uint32_t page_offset, page_size;
+    ASSERT_TRUE(GetOggPage(ogg.Begin(), ogg.Size(), 4, &page_offset, &page_size));
+    StreamingVorbisTestData input = { ogg.Begin(), ogg.Size(), 16 * 1024 };
+
+    dmSound::InitializeParams params;
+    params.m_OutputDevice = "loopback";
+    params.m_UseThread = false;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    dmSound::HSoundData data;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundDataStreaming(ReadStreamingVorbis, &input, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
+    const dmSoundCodec::DecoderInfo* decoder = dmSoundCodec::FindBestDecoder(dmSoundCodec::FORMAT_VORBIS);
+    ASSERT_NE((const dmSoundCodec::DecoderInfo*)0, decoder);
+    ASSERT_STREQ("VorbisDecoder", decoder->m_Name);
+    dmSoundCodec::HDecodeStream stream;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+
+    float left[257], right[257], ref_left[257], ref_right[257];
+    char* out[] = { (char*)left, (char*)right };
+    float* expected[] = { ref_left, ref_right };
+    uint32_t bytes;
+    dmSoundCodec::Info info;
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(left), &bytes));
+    ASSERT_EQ(0U, bytes);
+    // The remaining bytes are cached. Each continued comment page yields before the setup is opened.
+    input.m_Available = page_offset + page_size / 2;
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_GetStreamInfo(stream, &info));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(left), &bytes));
+    ASSERT_EQ(0U, bytes);
+    ASSERT_EQ(0, decoder->m_GetInternalStreamPosition(stream));
+
+    input.m_Available = input.m_Size;
+    int error;
+    stb_vorbis* reference = stb_vorbis_open_memory(ogg.Begin(), ogg.Size(), &error, 0);
+    ASSERT_NE((stb_vorbis*)0, reference);
+    uint32_t frames = 0;
+    float max_error = 0;
+    for (;;)
+    {
+        uint32_t count = (uint32_t)stb_vorbis_get_samples_float(reference, 2, expected, DM_ARRAY_SIZE(left));
+        dmSoundCodec::Result result = decoder->m_DecodeStream(stream, out, sizeof(left), &bytes);
+        ASSERT_EQ(count * sizeof(float), bytes);
+        if (count == 0)
+        {
+            ASSERT_EQ(dmSoundCodec::RESULT_END_OF_STREAM, result);
+            break;
+        }
+
+        ASSERT_EQ(dmSoundCodec::RESULT_OK, result);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            max_error = dmMath::Max(max_error, dmMath::Abs(left[i] - ref_left[i] * 32767.0f));
+            max_error = dmMath::Max(max_error, dmMath::Abs(right[i] - ref_right[i] * 32767.0f));
+        }
+
+        frames += count;
+    }
+
+    ASSERT_EQ(116307U, frames);
+    ASSERT_EQ(frames, decoder->m_GetInternalStreamPosition(stream));
+    ASSERT_LT(max_error, 0.5f);
+
+    input.m_Available = 0;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_ResetStream(stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_SkipInStream(stream, 37 * sizeof(float), &bytes));
+    ASSERT_EQ(0U, bytes);
+    ASSERT_EQ(0, decoder->m_GetInternalStreamPosition(stream));
+    // A cached rewind can return PCM on its first read without inserting silence at the loop.
+    input.m_Available = input.m_Size;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_SkipInStream(stream, 37 * sizeof(float), &bytes));
+    ASSERT_EQ(37 * sizeof(float), bytes);
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(left), &bytes));
+    ASSERT_EQ(sizeof(left), bytes);
+    ASSERT_TRUE(stb_vorbis_seek(reference, 37));
+    ASSERT_EQ(257, stb_vorbis_get_samples_float(reference, 2, expected, DM_ARRAY_SIZE(left)));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(left); ++i)
+    {
+        ASSERT_NEAR(ref_left[i] * 32767.0f, left[i], 0.5f);
+        ASSERT_NEAR(ref_right[i] * 32767.0f, right[i], 0.5f);
+    }
+
+    stb_vorbis_close(reference);
+    decoder->m_CloseStream(stream);
+
+    // Even a fully cached callback stream yields while opening a continued comment.
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_GetStreamInfo(stream, &info));
+    decoder->m_CloseStream(stream);
+
+    // Discarded comment pages still have their original checksum verified.
+    uint32_t comment_offset, comment_size;
+    ASSERT_TRUE(GetOggPage(ogg.Begin(), ogg.Size(), 2, &comment_offset, &comment_size));
+    ogg[comment_offset + comment_size - 1] ^= 1;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_DECODE_ERROR, decoder->m_GetStreamInfo(stream, &info));
+    decoder->m_CloseStream(stream);
+    ogg[comment_offset + comment_size - 1] ^= 1;
+
+    // EOF while waiting for the rest of a header is a truncated stream.
+    input.m_Available = 16 * 1024;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_NO_DATA, decoder->m_GetStreamInfo(stream, &info));
+    input.m_Size = input.m_Available;
+    ASSERT_EQ(dmSoundCodec::RESULT_INVALID_FORMAT, decoder->m_GetStreamInfo(stream, &info));
+    decoder->m_CloseStream(stream);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
+// A chain can stall between streams and switch codebooks even when their identification headers match.
+TEST(SoundDecoder, VorbisChainedStreams)
+{
+    dmArray<uint8_t> ogg;
+    ogg.SetCapacity(CLICK_TRACK_OGG_SIZE + EXPLOSION_LOW_MONO_OGG_SIZE);
+    ogg.PushArray(CLICK_TRACK_OGG, CLICK_TRACK_OGG_SIZE);
+    ogg.PushArray(EXPLOSION_LOW_MONO_OGG, EXPLOSION_LOW_MONO_OGG_SIZE);
+    uint8_t* second_page = ogg.Begin() + CLICK_TRACK_OGG_SIZE;
+    uint32_t page_offset, page_size;
+    ASSERT_TRUE(GetOggPage(second_page, EXPLOSION_LOW_MONO_OGG_SIZE, 0, &page_offset, &page_size));
+    // These mono clips differ only in nominal bitrate in their 30-byte identification packets.
+    uint8_t* identification = second_page + 27 + second_page[26];
+    memcpy(identification, CLICK_TRACK_OGG + 27 + CLICK_TRACK_OGG[26], 30);
+    WriteLE32(second_page + 22, 0);
+    WriteLE32(second_page + 22, OggCrc(second_page, page_size));
+    StreamingVorbisTestData input = { ogg.Begin(), ogg.Size(), CLICK_TRACK_OGG_SIZE + 100 };
+
+    dmSound::InitializeParams params;
+    params.m_OutputDevice = "loopback";
+    params.m_UseThread = false;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    dmSound::HSoundData data;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundDataStreaming(ReadStreamingVorbis, &input, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
+    const dmSoundCodec::DecoderInfo* decoder = dmSoundCodec::FindBestDecoder(dmSoundCodec::FORMAT_VORBIS);
+    ASSERT_NE((const dmSoundCodec::DecoderInfo*)0, decoder);
+    dmSoundCodec::HDecodeStream stream;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+
+    uint32_t bytes;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_SkipInStream(stream, UINT32_MAX, &bytes));
+    ASSERT_EQ(176400U * sizeof(float), bytes);
+    input.m_Available = input.m_Size;
+    float samples[128], expected[128];
+    char* out[] = { (char*)samples };
+    float* reference_out[] = { expected };
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(samples), &bytes));
+    ASSERT_EQ(sizeof(samples), bytes);
+    int error;
+    stb_vorbis* reference = stb_vorbis_open_memory(EXPLOSION_LOW_MONO_OGG, EXPLOSION_LOW_MONO_OGG_SIZE, &error, 0);
+    ASSERT_NE((stb_vorbis*)0, reference);
+    ASSERT_EQ(128, stb_vorbis_get_samples_float(reference, 1, reference_out, DM_ARRAY_SIZE(expected)));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(samples); ++i)
+    {
+        ASSERT_NEAR(expected[i] * 32767.0f, samples[i], 0.5f);
+    }
+
+    stb_vorbis_close(reference);
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_SkipInStream(stream, UINT32_MAX, &bytes));
+    ASSERT_EQ((279300U - 128U) * sizeof(float), bytes);
+    ASSERT_EQ(dmSoundCodec::RESULT_END_OF_STREAM, decoder->m_SkipInStream(stream, sizeof(float), &bytes));
+    ASSERT_EQ(176400 + 279300, decoder->m_GetInternalStreamPosition(stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_ResetStream(stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_SkipInStream(stream, UINT32_MAX, &bytes));
+    ASSERT_EQ((176400U + 279300U) * sizeof(float), bytes);
+
+    // The same codebooks with a different sample rate must still be rejected on rewind.
+    input.m_Bytes = second_page;
+    input.m_Size = input.m_Available = EXPLOSION_LOW_MONO_OGG_SIZE;
+    WriteLE32(identification + 12, 22050);
+    WriteLE32(second_page + 22, 0);
+    WriteLE32(second_page + 22, OggCrc(second_page, page_size));
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_ResetStream(stream));
+    ASSERT_EQ(dmSoundCodec::RESULT_UNSUPPORTED, decoder->m_DecodeStream(stream, out, sizeof(samples), &bytes));
+    ASSERT_EQ(0U, bytes);
+    decoder->m_CloseStream(stream);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+#else
+struct StarvedVorbisTestData
+{
+    StreamingVorbisTestData m_Stream;
+    uint32_t                m_StarvedReads;
+};
+
+static dmSound::Result ReadVorbisAfterStall(void* context, uint32_t offset, uint32_t size, void* out, uint32_t* read)
+{
+    StarvedVorbisTestData* data = (StarvedVorbisTestData*)context;
+    if (offset == data->m_Stream.m_Available && ++data->m_StarvedReads == 2)
+    {
+        data->m_Stream.m_Available = data->m_Stream.m_Size;
+    }
+
+    return ReadStreamingVorbis(&data->m_Stream, offset, size, out, read);
+}
+
+// OpenAL must yield on an empty read and resume the same stream on the next update.
+TEST(SoundDecoder, VorbisOpenALResumesAfterStarvation)
+{
+    StarvedVorbisTestData input = { { LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, 0 }, 0 };
+    uint32_t page_size;
+    ASSERT_TRUE(GetOggPage(input.m_Stream.m_Bytes, input.m_Stream.m_Size, 2, &input.m_Stream.m_Available, &page_size));
+
+    dmSound::InitializeParams params;
+    params.m_UseThread = false;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    dmSound::HSoundData data;
+    dmSound::HSoundInstance instance;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundDataStreaming(ReadVorbisAfterStall, &input, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    EXPECT_EQ(1U, input.m_StarvedReads);
+    EXPECT_TRUE(dmSound::IsPlaying(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    EXPECT_EQ(2U, input.m_StarvedReads);
+    EXPECT_TRUE(dmSound::IsPlaying(instance));
+
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
+// OpenAL devices without float32 support can play stereo Vorbis as interleaved PCM16.
+TEST(SoundDecoder, VorbisInterleavedPCM16)
+{
+    dmSound::InitializeParams params;
+    params.m_UseThread = false;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    dmSound::HSoundData data;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundData(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &data, 0));
+    const dmSoundCodec::DecoderInfo* decoder = dmSoundCodec::FindBestDecoder(dmSoundCodec::FORMAT_VORBIS);
+    ASSERT_NE((const dmSoundCodec::DecoderInfo*)0, decoder);
+    dmSoundCodec::HDecodeStream stream;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_OpenStream(data, &stream));
+    dmSoundCodec::Info info;
+    decoder->m_GetStreamInfo(stream, &info);
+    ASSERT_TRUE(info.m_IsInterleaved);
+    ASSERT_EQ(16U, info.m_BitsPerSample);
+    ASSERT_EQ(2U, info.m_Channels);
+
+    int error;
+    stb_vorbis* reference = stb_vorbis_open_memory(LAYER_GUITAR_A_OGG, LAYER_GUITAR_A_OGG_SIZE, &error, 0);
+    ASSERT_NE((stb_vorbis*)0, reference);
+    int16_t DM_ALIGNED(16) samples[515];
+    int16_t expected[514];
+    const uint32_t skip_frames[] = { 0, 37, 0 };
+    for (uint32_t pass = 0; pass < DM_ARRAY_SIZE(skip_frames); ++pass)
+    {
+        // Exercise aligned stereo, an unaligned source after skipping, and an unaligned destination.
+        int16_t* dst = pass == 2 ? samples + 1 : samples;
+        char* out[] = { (char*)dst };
+        uint32_t bytes;
+        ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_ResetStream(stream));
+        ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_SkipInStream(stream, skip_frames[pass] * 4, &bytes));
+        ASSERT_EQ(skip_frames[pass] * 4, bytes);
+        ASSERT_TRUE(stb_vorbis_seek(reference, skip_frames[pass]));
+        ASSERT_EQ(dmSoundCodec::RESULT_OK, decoder->m_DecodeStream(stream, out, sizeof(expected), &bytes));
+        ASSERT_EQ(sizeof(expected), bytes);
+        ASSERT_EQ(257, stb_vorbis_get_samples_short_interleaved(reference, 2, expected, DM_ARRAY_SIZE(expected)));
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(expected); ++i)
+        {
+            ASSERT_NEAR(expected[i], dst[i], 2);
+        }
+    }
+
+    stb_vorbis_close(reference);
+    decoder->m_CloseStream(stream);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+#endif
+
+// Regression for Ogg/Vorbis files whose metadata pushes the setup headers past
+// the first input block.
+TEST(SoundDecoder, VorbisLargeStartupComment)
+{
+    dmArray<uint8_t> ogg;
+    ASSERT_TRUE(MakeOggWithLargeVorbisComment(MONO_RESAMPLE_FRAMECOUNT_16000_OGG, MONO_RESAMPLE_FRAMECOUNT_16000_OGG_SIZE, 2, ogg));
 
     dmSound::InitializeParams params;
     params.m_MaxBuffers = MAX_BUFFERS;
@@ -1541,7 +1979,7 @@ TEST(SoundDecoder, StbVorbisLargeStartupComment)
     dmSound::HSoundData sound_data = 0;
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundData(ogg.Begin(), ogg.Size(), dmSound::SOUND_DATA_TYPE_OGG_VORBIS, &sound_data, dmHashString64("large_startup_comment_ogg")));
 
-    const dmSoundCodec::DecoderInfo* decoder = dmSoundCodec::FindDecoderByName("VorbisDecoderStb");
+    const dmSoundCodec::DecoderInfo* decoder = dmSoundCodec::FindBestDecoder(dmSoundCodec::FORMAT_VORBIS);
     ASSERT_NE((const dmSoundCodec::DecoderInfo*)0, decoder);
 
     dmSoundCodec::HDecodeStream stream = 0;
@@ -2976,6 +3414,16 @@ int main(int argc, char **argv)
     dmExportedSymbols();
 
 #if defined(__EMSCRIPTEN__)
+    // Decoder and loopback tests can run under Node when selected explicitly.
+    for (int i = 1; i < argc; ++i)
+    {
+        if (strncmp(argv[i], "--test-filter=", 14) == 0 || strcmp(argv[i], "--test-filter") == 0)
+        {
+            jc_test_init(&argc, argv);
+            return jc_test_run_all();
+        }
+    }
+
     printf("Skipping sound tests on html5: WebAudio requires a browser window.\n");
     return 0;
 #endif
