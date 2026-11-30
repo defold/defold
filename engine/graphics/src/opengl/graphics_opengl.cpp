@@ -5305,6 +5305,8 @@ static void LogFrameBufferError(GLenum status)
         context->m_BaseContext.m_OffscreenTargetBound = rt != NULL;
 
     #if __EMSCRIPTEN__
+        // WebGL 1 exposes draw buffers through WEBGL_draw_buffers. WebGL 2 provides glDrawBuffers
+        // in core, so use Emscripten's entry point even when PFN_glDrawBuffers is unset.
         #define DRAW_BUFFERS_FN glDrawBuffers
     #else
         #define DRAW_BUFFERS_FN PFN_glDrawBuffers
@@ -5678,7 +5680,9 @@ static void LogFrameBufferError(GLenum status)
             return 0;
         }
 
-        // A single worker owns the shared GL context for texture uploads.
+        // The auxiliary GL context stays current on the upload worker. Multiple upload workers
+        // would need one context each or a mutex around binding, using and releasing a shared context.
+        // The window handle must stay valid until the last worker releases its context.
         SetTexture((HContext) _context, ap.m_Texture, ap.m_Params);
         glFlush();
 

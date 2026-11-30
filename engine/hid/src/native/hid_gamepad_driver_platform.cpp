@@ -478,11 +478,31 @@ namespace dmHID
 
         if (platform_gamepad->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT)
         {
-            // Legacy XInput mappings use all 16 bit positions in XINPUT_GAMEPAD::wButtons.
+            // Legacy bindings read button i from bit i of XINPUT_GAMEPAD::wButtons.
             gamepad->m_ButtonCount = 16;
 
-            // The destination starts after the four D-pad bits. Bits 10 and 11 are reserved,
-            // and the face buttons occupy bits 12 through 15.
+            // DecodeWin32XInput packs ten buttons first, then appends the four D-pad directions.
+            //
+            // wButtons flag                 Mask     Packet index   Legacy index
+            // XINPUT_GAMEPAD_DPAD_UP        0x0001       10              0
+            // XINPUT_GAMEPAD_DPAD_DOWN      0x0002       12              1
+            // XINPUT_GAMEPAD_DPAD_LEFT      0x0004       13              2
+            // XINPUT_GAMEPAD_DPAD_RIGHT     0x0008       11              3
+            // XINPUT_GAMEPAD_START          0x0010        7              4
+            // XINPUT_GAMEPAD_BACK           0x0020        6              5
+            // XINPUT_GAMEPAD_LEFT_THUMB     0x0040        8              6
+            // XINPUT_GAMEPAD_RIGHT_THUMB    0x0080        9              7
+            // XINPUT_GAMEPAD_LEFT_SHOULDER  0x0100        4              8
+            // XINPUT_GAMEPAD_RIGHT_SHOULDER 0x0200        5              9
+            // Reserved                      0x0400        -             10
+            // Reserved                      0x0800        -             11
+            // XINPUT_GAMEPAD_A              0x1000        0             12
+            // XINPUT_GAMEPAD_B              0x2000        1             13
+            // XINPUT_GAMEPAD_X              0x4000        2             14
+            // XINPUT_GAMEPAD_Y              0x8000        3             15
+            //
+            // The hat loop below fills legacy indices 0 through 3. buttons_remapped_start
+            // points at legacy index 4, so Start (packet index 7) goes at offset 0.
 
             buttons_remapped_start[0]  = buttons[7];
             buttons_remapped_start[1]  = buttons[6];
@@ -490,7 +510,7 @@ namespace dmHID
             buttons_remapped_start[3]  = buttons[9];
             buttons_remapped_start[4]  = buttons[4];
             buttons_remapped_start[5]  = buttons[5];
-            // NO button data for index (6,7)
+            // Offsets 6 and 7 correspond to the two reserved bits.
             buttons_remapped_start[8]  = buttons[0];
             buttons_remapped_start[9]  = buttons[1];
             buttons_remapped_start[10] = buttons[2];

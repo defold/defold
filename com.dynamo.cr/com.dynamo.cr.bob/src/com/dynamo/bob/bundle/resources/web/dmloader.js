@@ -98,13 +98,7 @@ var CUSTOM_PARAMETERS = {
         var innerWidth = window.innerWidth;
         var innerHeight = window.innerHeight - buttonHeight;
         var dpi = Module["getPixelRatio"]({{display.high_dpi}});
-        // The loader also sizes the canvas before the engine's browser backend is available.
-        var active = document.fullscreenElement || document.webkitFullscreenElement ||
-                     document.mozFullScreenElement || document.msFullscreenElement;
-        var fullscreen = typeof DefoldPlatform !== 'undefined' && DefoldPlatform.isGameFullscreen ?
-                         DefoldPlatform.isGameFullscreen(game_canvas) :
-                         !!(active && (active === game_canvas || active === Module.fullScreenContainer ||
-                                       (active.contains && active.contains(game_canvas))));
+        var fullscreen = EngineLoader.isGameFullscreen(game_canvas);
         if (innerWidth <= 0 || innerHeight <= 0) {
             return;
         }
@@ -621,6 +615,18 @@ var EngineLoader = {
         } finally {
             script.onload = script.onerror = null;
         }
+    },
+
+    isGameFullscreen: function(canvas) {
+        if (typeof DefoldPlatform !== "undefined" && DefoldPlatform.isGameFullscreen) {
+            return DefoldPlatform.isGameFullscreen(canvas);
+        }
+
+        // The first resize can run before the engine script loads.
+        var element = document.fullscreenElement || document.webkitFullscreenElement ||
+                      document.mozFullScreenElement || document.msFullscreenElement;
+        if (!element) return false;
+        return element === Module.fullScreenContainer || element.contains(canvas);
     },
 
     setupResizeCallback: function() {
