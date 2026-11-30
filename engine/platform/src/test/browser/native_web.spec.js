@@ -176,7 +176,9 @@ test("canvas mutations invalidate frames before the browser microtask", async ({
             Module._TestSnapshot();
             return Module.testState;
         }, mutation);
-        expect(current).toMatchObject({ resizes: previous.resizes + 1,
+        const sizeChanged = mutation === "zero" || mutation === "restore";
+        expect(current).toMatchObject({ resizes: previous.resizes + (sizeChanged ? 1 : 0),
+            resizeGeneration: previous.resizeGeneration + 1,
             width: mutation === "zero" ? 0 : 640, height: mutation === "zero" ? 0 : 480 });
         await page.evaluate(() => Module._TestFrame());
         expect((await state(page)).resizes).toBe(current.resizes);
@@ -192,13 +194,57 @@ test("canvas mutation notifications are consumed once", async ({ page }) => {
     const initial = await state(page);
     await page.evaluate(() => { Module.canvas.width = Module.canvas.width; });
     await page.evaluate(() => Module._TestFrame());
-    expect((await state(page)).resizes).toBe(initial.resizes + 1);
+    expect(await state(page)).toMatchObject({ resizes: initial.resizes, resizeGeneration: initial.resizeGeneration + 1 });
     await page.evaluate(() => {
         Module.canvas.style.width = "300px";
         Module.canvas.setAttribute("data-test", "unchanged-buffer");
     });
     await page.evaluate(() => Module._TestFrame());
-    expect((await state(page)).resizes).toBe(initial.resizes + 1);
+    expect(await state(page)).toMatchObject({ resizes: initial.resizes, resizeGeneration: initial.resizeGeneration + 1 });
+    await page.evaluate(() => Module._TestClose());
+});
+
+// A restoration listener that writes the reported size back must not trigger another public resize on every poll.
+test("canvas resize listener does not repeat events for same-size writes", async ({ page }) => {
+    await openWindow(page);
+    const initial = await state(page);
+    await page.evaluate(() => {
+        Module.canvas.width = 0;
+        Module.canvas.height = 0;
+        Module._TestFrame();
+    });
+    const zero = await state(page);
+    expect(zero).toMatchObject({ width: 0, height: 0, resizes: initial.resizes + 1 });
+    await page.evaluate(() => {
+        Module.rewriteCanvasOnResize = true;
+        Module.canvas.width = 640;
+        Module.canvas.height = 480;
+        for (let frame = 0; frame < 8; ++frame) Module._TestFrame();
+    });
+    const restored = await state(page);
+    expect(restored).toMatchObject({ width: 640, height: 480, resizes: zero.resizes + 1 });
+    expect(restored.resizeGeneration).toBeGreaterThan(zero.resizeGeneration);
+    await page.evaluate(() => Module._TestFrame());
+    expect(await state(page)).toMatchObject({ resizes: restored.resizes, resizeGeneration: restored.resizeGeneration });
+    expect(await page.evaluate(() => Module._TestRender())).toBe(1);
+    await page.evaluate(() => Module._TestClose());
+});
+
+// Explicit requests use the same callback boundary, including zero dimensions, restoration, and repeated sizes.
+test("explicit canvas size requests report each dimension change once", async ({ page }) => {
+    await openWindow(page);
+    let previous = await state(page);
+    for (const [width, height] of [[0, 0], [640, 0], [0, 480], [640, 480], [640, 480]]) {
+        await page.evaluate(([width, height]) => Module._TestSetWindowSize(width, height), [width, height]);
+        const current = await state(page);
+        const sizeChanged = previous.width !== width || previous.height !== height;
+        expect(current).toMatchObject({ width, height, resizes: previous.resizes + (sizeChanged ? 1 : 0),
+            resizeGeneration: previous.resizeGeneration + 1 });
+        await page.evaluate(() => Module._TestFrame());
+        expect(await state(page)).toMatchObject({ resizes: current.resizes, resizeGeneration: current.resizeGeneration });
+        previous = current;
+    }
+    expect(await page.evaluate(() => Module._TestRender())).toBe(1);
     await page.evaluate(() => Module._TestClose());
 });
 

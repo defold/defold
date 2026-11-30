@@ -121,9 +121,21 @@ namespace dmPlatform
     static void OnWindowResize(int width, int height)
     {
         assert(g_Window);
+#if defined(__EMSCRIPTEN__)
+        const bool size_changed = g_Window->m_Width != width || g_Window->m_Height != height;
+#endif
         g_Window->m_Width  = (uint32_t) width;
         g_Window->m_Height = (uint32_t) height;
         ++g_Window->m_ResizeGeneration;
+
+#if defined(__EMSCRIPTEN__)
+        // Same-size canvas writes invalidate WebGPU's backbuffer without resizing the window.
+        if (!size_changed)
+        {
+            return;
+        }
+
+#endif
 
         if (g_Window->m_ObserveReservedAreas)
             UpdateReservedAreas(g_Window);
@@ -301,6 +313,8 @@ namespace dmPlatform
     void SetWindowSize(HWindow window, uint32_t width, uint32_t height)
     {
         dmNativeSetWindowSize((int)width, (int)height);
+        // HTML5 reports the size synchronously through OnWindowResize instead.
+#if !defined(__EMSCRIPTEN__)
         int window_width, window_height;
         dmNativeGetWindowSize(&window_width, &window_height);
         window->m_Width  = window_width;
@@ -312,6 +326,8 @@ namespace dmPlatform
         {
             window->m_ResizeCallback(window->m_ResizeCallbackUserData, window_width, window_height);
         }
+
+#endif
     }
 
     void SetWindowPosition(HWindow window, int32_t x, int32_t y)
