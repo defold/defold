@@ -87,6 +87,9 @@ struct WindowResizeTest : public jc_test_base_class
         context_params.m_Height = 240;
         context_params.m_JobContext = m_Jobs;
         context_params.m_VerifyGraphicsCalls = 1;
+#if !defined(DM_TEST_WINDOW_DX12)
+        context_params.m_GraphicsApiVersionMajorHint = 1;
+#endif
         m_Context = NewContext(context_params);
         ASSERT_NE((HContext)0, m_Context);
     }
@@ -163,7 +166,7 @@ TEST(LinuxNativeHandles, NoGraphicsContext)
     ASSERT_FALSE(LinuxExtensionHasGLXContext());
 }
 
-// Hidden captures must keep rendering on Wayland and restore the requested VSync mode when shown.
+// Hidden captures must keep rendering on Wayland, including when a visible present is followed immediately by hide or shutdown.
 TEST_F(WindowResizeTest, WaylandHiddenPresentation)
 {
     if (dmPlatform::GetNativeWindowId(m_Window).m_Type == dmPlatform::NATIVE_WINDOW_TYPE_X11)
@@ -173,6 +176,7 @@ TEST_F(WindowResizeTest, WaylandHiddenPresentation)
 
     VulkanContext* context = (VulkanContext*)m_Context;
     ASSERT_TRUE(context->m_SwapChainUnmapped);
+    ASSERT_NE(PRESENT_SYNC_SEMAPHORE, context->m_PresentSync);
     for (unsigned i = 0; i <= context->m_SwapChain->m_Images.Size(); ++i)
     {
         DrawFrame();
@@ -182,10 +186,28 @@ TEST_F(WindowResizeTest, WaylandHiddenPresentation)
     DrawFrame();
     EXPECT_FALSE(context->m_SwapChainUnmapped);
     EXPECT_EQ(1u, context->m_SwapInterval);
+    if (context->m_PresentSync == PRESENT_SYNC_FENCE)
+    {
+        EXPECT_TRUE(context->m_SwapChain->m_ImageSync[context->m_SwapChain->m_ImageIndex].m_PresentPending);
+    }
+    else
+    {
+        EXPECT_TRUE(context->m_SwapChain->m_ImageSync[context->m_SwapChain->m_ImageIndex].m_RenderFinished == VK_NULL_HANDLE);
+    }
+
     dmPlatform::HideWindow(m_Window);
     DrawFrame();
     DrawFrame();
     EXPECT_TRUE(context->m_SwapChainUnmapped);
+
+    // Exercise the fallback on drivers that also support present fences. Show recreates the swapchain.
+    context->m_PresentSync = PRESENT_SYNC_HOST;
+    dmPlatform::ShowWindow(m_Window);
+    DrawFrame();
+    EXPECT_TRUE(context->m_SwapChain->m_ImageSync[context->m_SwapChain->m_ImageIndex].m_RenderFinished == VK_NULL_HANDLE);
+    DrawFrame();
+    dmPlatform::HideWindow(m_Window);
+    // Leave the last visible presentation for TearDown, without another BeginFrame to recreate the swapchain.
 }
 #endif
 
@@ -757,7 +779,7 @@ struct VulkanWindowResizeTest : public WindowResizeTest
         ASSERT_EQ(expected, EnsureSwapChainReady(context));
         ASSERT_EQ(VK_NULL_HANDLE, context->m_SwapChain->m_SwapChain);
         EXPECT_EQ(0u, context->m_SwapChain->m_ImageViews.Size());
-        EXPECT_EQ(0u, context->m_SwapChain->m_RenderFinishedSemaphores.Size());
+        EXPECT_EQ(0u, context->m_SwapChain->m_ImageSync.Size());
         EXPECT_EQ(0u, context->m_MainFrameBuffers.Size());
         EXPECT_EQ(VK_NULL_HANDLE, context->m_MainTextureDepthStencil.m_Handle.m_Image);
         EXPECT_TRUE(context->m_SwapChainNeedsRebuild);
