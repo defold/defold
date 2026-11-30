@@ -363,13 +363,16 @@ TEST(dmPlatform, WindowsPollSecondaryWindow)
     POINT center = { client.right / 2, client.bottom / 2 };
     POINT screen = center;
     ClientToScreen(hwnd, &screen);
-    SetCursorPos(screen.x + 10, screen.y);
+    BOOL cursor_available = SetCursorPos(screen.x + 10, screen.y);
     SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(center.x + 10, center.y));
     dmPlatform::PollEvents(main);
-    POINT actual;
-    GetCursorPos(&actual);
-    EXPECT_EQ(screen.x, actual.x);
-    EXPECT_EQ(screen.y, actual.y);
+    POINT actual = {};
+    // Inactive desktops cannot move or read the cursor; the focus assertions above still run.
+    if (cursor_available && GetCursorPos(&actual))
+    {
+        EXPECT_EQ(screen.x, actual.x);
+        EXPECT_EQ(screen.y, actual.y);
+    }
     dmPlatform::DeleteWindow(second);
     dmPlatform::DeleteWindow(main);
 }
