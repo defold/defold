@@ -738,6 +738,32 @@ TEST_F(CocoaWindowTest, CursorModeReleasesTemporaries)
     }
 }
 
+// Moving completely offscreen must preserve the primary display's density when AppKit clears the window's screen.
+TEST_F(CocoaWindowTest, OffscreenDisplayDensity)
+{
+    @autoreleasepool
+    {
+        params.m_Width = 100;
+        params.m_Height = 100;
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
+        NSScreen* primary = [NSScreen screens].firstObject;
+        ASSERT_TRUE(primary);
+        dmPlatform::SetWindowPosition(window, 50, 50);
+        ASSERT_EQ(primary, window->m_Window.screen);
+        float density = WindowGetDisplayDensity(window);
+
+        NSRect desktop = primary.frame;
+        for (NSScreen* screen in [NSScreen screens])
+        {
+            desktop = NSUnionRect(desktop, screen.frame);
+        }
+
+        dmPlatform::SetWindowPosition(window, (int)NSMaxX(desktop) + 100, 50);
+        ASSERT_TRUE(window->m_Window.screen == nil);
+        EXPECT_EQ(density, WindowGetDisplayDensity(window));
+    }
+}
+
 // Display density and refresh-rate queries between event polls must release their Cocoa temporaries on return.
 TEST_F(CocoaWindowTest, DisplayQueriesReleaseTemporaries)
 {

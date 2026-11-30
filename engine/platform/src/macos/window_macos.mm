@@ -656,7 +656,7 @@ namespace dmPlatform
     {
         @autoreleasepool
         {
-            NSScreen* screen = window->m_Window.screen;
+            NSScreen* screen = window->m_Window.screen ?: [NSScreen screens].firstObject;
             CGDirectDisplayID display = DisplayId(screen);
             CGFloat pixels = NSWidth(screen.frame) * screen.backingScaleFactor;
             return CalculateDisplayDensity(CGDisplayScreenSize(display).width, pixels);
