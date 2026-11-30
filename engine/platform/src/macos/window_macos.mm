@@ -610,8 +610,13 @@ namespace dmPlatform
     {
         @autoreleasepool
         {
+            NSWindow* native = [[window->m_Window retain] autorelease];
+            DMWindowDelegate* delegate = [[window->m_Delegate retain] autorelease];
             SetCocoaWindowPosition(window, x, y);
-            WindowPlacementChanged(window);
+            if (native.delegate == delegate)
+            {
+                WindowPlacementChanged(window);
+            }
         }
     }
 

@@ -438,6 +438,35 @@ TEST_F(CocoaWindowTest, ResizeCallbackCanDeleteWindow)
     EXPECT_EQ((HWindow)0, resized);
 }
 
+// A synchronous screen-change resize callback can delete its window while SetWindowPosition is moving it.
+TEST_F(CocoaWindowTest, PositionCallbackCanDeleteWindow)
+{
+    @autoreleasepool
+    {
+        HWindow moved = dmPlatform::NewWindow();
+        ASSERT_NE((HWindow)0, moved);
+        params.m_ResizeCallback = DeleteOnResize;
+        params.m_ResizeCallbackUserData = &moved;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(moved, params));
+
+        NSRect desktop = [NSScreen screens].firstObject.frame;
+        for (NSScreen* screen in [NSScreen screens])
+        {
+            desktop = NSUnionRect(desktop, screen.frame);
+        }
+
+        // Make the cached scale stale so a single-display runner also emits a resize on screen change.
+        moved->m_Scale = 0;
+        dmPlatform::SetWindowPosition(moved, (int)NSMaxX(desktop) + 100, 50);
+        bool deleted = moved == 0;
+        if (moved)
+        {
+            dmPlatform::DeleteWindow(moved);
+        }
+        EXPECT_TRUE(deleted);
+    }
+}
+
 // The Window menu must route Control-Command-F to AppKit's native fullscreen toggle.
 TEST_F(CocoaWindowTest, FullscreenShortcut)
 {
