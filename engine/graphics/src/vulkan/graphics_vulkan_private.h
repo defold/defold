@@ -189,6 +189,8 @@ namespace dmGraphics
         HOpaqueHandle     m_PendingUpload;
         uint16_t          m_TextureSamplerIndex : 10;
         uint16_t          m_Destroyed           : 1;
+        // Set when the device lacks linear filtering for this sampled depth format and tiling.
+        // Later sampler changes must keep nearest filtering and disable anisotropy.
         uint16_t          m_ForceNearestFiltering : 1;
         uint8_t           m_LayerCount;
 
