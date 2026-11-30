@@ -40,7 +40,7 @@ diff --git a/doc/install.html b/doc/install.html
  <li>E.g. if you want to cross-compile to a 32 bit target on a 64 bit host, you need to install the multilib development package (e.g. <tt>libc6-dev-i386</tt> on Debian/Ubuntu) and build a 32 bit host part (<tt>HOST_CC="gcc -m32"</tt>).</li>
  <li>On some distro versions, multilib conflicts with cross-compilers. The workaround is to install the x86 cross-compiler package <tt>gcc-i686-linux-gnu</tt> and use it to build the host part (<tt>HOST_CC=i686-linux-gnu-gcc</tt>).</li>
  <li>64 bit targets always require compilation on a 64 bit host.</li>
-@@ -388,6 +389,123 @@
+@@ -388,6 +389,124 @@
  make DEFAULT_CC=clang CROSS="$(dirname $ICC)/" \
       TARGET_FLAGS="$ISDKF" TARGET_SYS=iOS
  </pre>
@@ -50,7 +50,7 @@ diff --git a/doc/install.html b/doc/install.html
 +The <tt>wasm32</tt> target uses a C bytecode interpreter. JIT compilation,
 +FFI and profiling are disabled. It builds a Node.js command
 +line executable and a static library with Emscripten. It requires GNU Make,
-+a native C compiler, Emscripten, and Node.js with WebAssembly support. It has been tested with Emscripten 6.0.3 and
++a native C compiler, Emscripten, and Node.js with WebAssembly support. It has been tested with Emscripten 4.0.6 and 6.0.3 and
 +Node.js 26.5.0.
 +</p>
 +<p>
@@ -79,8 +79,9 @@ diff --git a/doc/install.html b/doc/install.html
 +<p>
 +The build produces <tt>src/luajit.js</tt>, <tt>src/luajit.wasm</tt>, and
 +<tt>src/libluajit.a</tt>. Keep the JavaScript and WebAssembly files together.
-+The Node.js executable accesses the host filesystem, so scripts and bytecode
-+can be loaded by their usual paths. Dynamic C modules are unavailable;
++The Node.js executable accesses the host filesystem and inherits the host
++environment, including <tt>LUA_PATH</tt>. Scripts and bytecode can be loaded by
++their usual paths. Dynamic C modules are unavailable;
 +C API embeddings can link the static library with Emscripten and its default
 +JavaScript-based <tt>setjmp</tt>/<tt>longjmp</tt> support. WebAssembly exception
 +handling is not required.
@@ -105,8 +106,8 @@ diff --git a/doc/install.html b/doc/install.html
 +build can use 64 bit host build tools without a multilib compiler.
 +Error handling uses
 +<a href="https://emscripten.org/docs/porting/setjmp-longjmp.html">Emscripten's
-+WebAssembly setjmp/longjmp support</a>. The default allocator and entropy
-+source are Emscripten's <tt>realloc</tt> and <tt>getentropy</tt>.
++default JavaScript-based setjmp/longjmp support</a>. The runtime uses LuaJIT's
++built-in allocator and Emscripten's <tt>getentropy</tt> entropy source.
 +</p>
 +<p>
 +Ordinary C functions can run directly from the fast dispatcher.
@@ -185,7 +186,7 @@ diff --git a/src/Makefile b/src/Makefile
  
  ifneq (,$(findstring LJ_TARGET_PS3 1,$(TARGET_TESTARCH)))
    TARGET_SYS= PS3
-@@ -308,6 +312,17 @@
+@@ -308,6 +312,18 @@
  ##############################################################################
  
  TARGET_SYS?= $(HOST_SYS)
@@ -194,16 +195,17 @@ diff --git a/src/Makefile b/src/Makefile
 +  BUILDMODE= static
 +  TARGET_AR= emar rcus
 +  TARGET_STRIP= @:
++  TARGET_JS= luajit_wasm.js
 +  TARGET_XCFLAGS+=
 +  # Emscripten also runs the Wasm optimizer at link time.
 +  TARGET_XLDFLAGS+= $(CCOPT) -sASYNCIFY=1 -sENVIRONMENT=node \
 +	-sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 \
-+	-sEXIT_RUNTIME=1
++	-sEXIT_RUNTIME=1 --pre-js $(TARGET_JS)
 +endif
  ifeq (Windows,$(TARGET_SYS))
    TARGET_STRIP+= --strip-unneeded
    TARGET_XSHLDFLAGS= -shared -Wl,--out-implib,$(TARGET_DLLDOTANAME)
-@@ -345,7 +360,9 @@
+@@ -345,7 +361,9 @@
    endif
    ifneq (SunOS,$(TARGET_SYS))
      ifneq (PS3,$(TARGET_SYS))
@@ -214,7 +216,7 @@ diff --git a/src/Makefile b/src/Makefile
      endif
    endif
    ifeq (Linux,$(TARGET_SYS))
-@@ -500,6 +517,7 @@
+@@ -500,6 +518,7 @@
  	   host/buildvm_lib.o host/buildvm_fold.o
  BUILDVM_T= host/buildvm
  BUILDVM_X= $(BUILDVM_T)
@@ -222,7 +224,7 @@ diff --git a/src/Makefile b/src/Makefile
  
  HOST_O= $(MINILUA_O) $(BUILDVM_O)
  HOST_T= $(MINILUA_T) $(BUILDVM_T)
-@@ -540,12 +558,21 @@
+@@ -540,12 +559,21 @@
  LUAJIT_SO= libluajit.so
  LUAJIT_T= luajit
  
@@ -245,6 +247,15 @@ diff --git a/src/Makefile b/src/Makefile
  
  ##############################################################################
  # Build mode handling.
+@@ -748,7 +776,7 @@
+ 	$(Q)$(TARGET_LD) $(TARGET_ASHLDFLAGS) -o $@ $(LJVMCORE_DYNO) $(TARGET_ALIBS)
+ 	$(Q)$(TARGET_STRIP) $@
+ 
+-$(LUAJIT_T): $(TARGET_O) $(LUAJIT_O) $(TARGET_DEP)
++$(LUAJIT_T): $(TARGET_O) $(LUAJIT_O) $(TARGET_DEP) $(TARGET_JS)
+ 	$(E) "LINK      $@"
+ 	$(Q)$(TARGET_LD) $(TARGET_ALDFLAGS) -o $@ $(LUAJIT_O) $(TARGET_O) $(TARGET_ALIBS)
+ 	$(Q)$(TARGET_STRIP) $@
 diff --git a/src/Makefile.dep b/src/Makefile.dep
 --- a/src/Makefile.dep
 +++ b/src/Makefile.dep
@@ -2899,6 +2910,16 @@ diff --git a/src/ljamalg.c b/src/ljamalg.c
 +#if LJ_TARGET_WASM32
 +#include "lj_vminterp.c"
 +#endif
+diff --git a/src/luajit_wasm.js b/src/luajit_wasm.js
+new file mode 100644
+--- /dev/null
++++ b/src/luajit_wasm.js
+@@ -0,0 +1,5 @@
++/* The Node command line inherits the host environment, like the native CLI. */
++if (typeof Module['preRun'] == 'function') Module['preRun'] = [Module['preRun']];
++(Module['preRun'] = Module['preRun'] || []).push(function() {
++  Object.assign(ENV, process.env);
++});
 diff --git a/tests/wasm/api.c b/tests/wasm/api.c
 new file mode 100644
 --- /dev/null
