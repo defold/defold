@@ -5087,6 +5087,8 @@ namespace dmGraphics
         const bool sample_attachment = (has_depth && params.m_DepthTexture) || (has_stencil && params.m_StencilTexture);
         const bool input_attachment = (has_depth && (params.m_DepthBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT)) ||
                                       (has_stencil && (params.m_StencilBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT));
+        // TODO: For sampled MSAA depth, use VkSubpassDescriptionDepthStencilResolve on devices
+        // with a supported depth resolve mode and expose the single-sample image to shaders.
         if (rt->m_Base.m_SampleCount > 1 && (sample_attachment || input_attachment))
         {
             dmLogError("Cannot create a shader-readable multisampled Vulkan depth/stencil attachment. Use a render target sample count of 1 to read depth in a shader.");
