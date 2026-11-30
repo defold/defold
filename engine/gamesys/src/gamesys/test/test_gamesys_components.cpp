@@ -1435,6 +1435,80 @@ TEST_F(SpriteTest, SetSecondImageAfterUpdateAppliesInSameFrame)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+/*
+ * Verifies that only sprites changed between the sprite update and the render are queued for the
+ * render time refresh, once each, and that the queue is empty after the render. Changes made before
+ * the update are resolved by the update itself.
+ */
+TEST_F(SpriteTest, OnlySpritesChangedAfterUpdateAreQueued)
+{
+    dmhash_t sprite_comp_id = dmHashString64("sprite");
+    dmhash_t image_prop_id = dmHashString64("image");
+    void* trimmed_atlas = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, TRIMMED_ATLAS_PATH, &trimmed_atlas));
+    dmGameObject::HInstance go_a = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/a"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    dmGameObject::HInstance go_b = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/b"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go_a);
+    ASSERT_NE(0, go_b);
+    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
+    dmhash_t original_image = GetHashProperty(go_a, sprite_comp_id, image_prop_id);
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go_a, sprite_comp_id, image_prop_id, dmHashString64(TRIMMED_ATLAS_PATH)));
+    ASSERT_EQ(0u, dmGameSystem::GetSpriteWorldChangedComponentCount(sprite_world));
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(0u, dmGameSystem::GetSpriteWorldChangedComponentCount(sprite_world));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go_b, sprite_comp_id, image_prop_id, dmHashString64(TRIMMED_ATLAS_PATH)));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go_b, sprite_comp_id, image_prop_id, original_image));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go_b, sprite_comp_id, image_prop_id, dmHashString64(TRIMMED_ATLAS_PATH)));
+    ASSERT_EQ(1u, dmGameSystem::GetSpriteWorldChangedComponentCount(sprite_world));
+    RenderCollection(m_RenderContext, m_Collection);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    ASSERT_EQ(0u, dmGameSystem::GetSpriteWorldChangedComponentCount(sprite_world));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    uint32_t vertex_stride;
+    uint32_t trimmed_vertex_count = GetSpriteVertexCount(GetSpriteComponent(go_b, sprite_comp_id), &vertex_stride);
+    ASSERT_EQ(trimmed_vertex_count, GetSpriteVertexCount(GetSpriteComponent(go_a, sprite_comp_id)));
+    ASSERT_EQ(2 * trimmed_vertex_count * vertex_stride, GetSpriteWorldVertexDataSize(m_Collection));
+
+    dmResource::Release(m_Factory, trimmed_atlas);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+/*
+ * Verifies that a sprite queued for the render time refresh can be deleted in a frame that isn't
+ * drawn, and that the queue is cleared by the next update without touching the deleted sprite.
+ */
+TEST_F(SpriteTest, QueuedSpriteDeletedWithoutDraw)
+{
+    dmhash_t sprite_comp_id = dmHashString64("sprite");
+    void* trimmed_atlas = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, TRIMMED_ATLAS_PATH, &trimmed_atlas));
+    dmGameObject::HInstance go_a = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/a"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    dmGameObject::HInstance go_b = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/b"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go_a);
+    ASSERT_NE(0, go_b);
+    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go_a, sprite_comp_id, dmHashString64("image"), dmHashString64(TRIMMED_ATLAS_PATH)));
+    ASSERT_EQ(1u, dmGameSystem::GetSpriteWorldChangedComponentCount(sprite_world));
+    dmGameObject::Delete(m_Collection, go_a, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_EQ(0u, dmGameSystem::GetSpriteWorldChangedComponentCount(sprite_world));
+    uint32_t vertex_stride;
+    ASSERT_EQ(4u, GetSpriteVertexCount(GetSpriteComponent(go_b, sprite_comp_id), &vertex_stride));
+    ASSERT_EQ(4u * vertex_stride, GetSpriteWorldVertexDataSize(m_Collection));
+
+    dmResource::Release(m_Factory, trimmed_atlas);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies slice-9 combines animation and component flips for both borders and UVs.
 TEST_F(SpriteTest, Slice9AnimationFlips)
 {

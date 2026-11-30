@@ -182,6 +182,7 @@ namespace dmGameSystem
         uint8_t                     m_LocalPoseIsIdentity : 1; // Fixed component position/rotation; scale is checked separately.
         uint8_t                     m_GeometryFlipHorizontal : 1; // Animation flips that also mirror the pivot (polygon geometry only)
         uint8_t                     m_GeometryFlipVertical : 1;
+        uint8_t                     m_ChangedAfterUpdate : 1; // Queued in SpriteWorld::m_ChangedComponents
         // Animation data the sprite is drawn from. Resolved in the update, and again in the render if the sprite changed after the update
         AnimationData*              m_RenderAnimationData;
     };
@@ -205,14 +206,19 @@ namespace dmGameSystem
         dmRender::HBufferedRenderBuffer     m_IndexBuffer;
         uint32_t                            m_VerticesWritten;
         uint32_t                            m_VertexMemorySize;
+        uint32_t                            m_RequiredVertexMemorySize; // For the sprites of the current frame, m_VertexMemorySize is the allocated size
         uint32_t                            m_VertexCount;
         uint32_t                            m_IndexCount;
         uint32_t                            m_DispatchCount;
         uint32_t                            m_EnabledRenderItemCount;
         uint8_t*                            m_IndexBufferData;
         uint8_t*                            m_IndexBufferWritePtr;
+        // Logical indices of the sprites changed between their update and the render, resolved again before the render
+        dmArray<uint32_t>                   m_ChangedComponents;
         uint8_t                             m_Is16BitIndex : 1;
         uint8_t                             m_ReallocBuffers : 1;
+        uint8_t                             m_TrackChanges : 1;     // Between the update and the render
+        uint8_t                             m_CheckAllComponents : 1; // A change that couldn't be queued, e.g. a resource reload
     };
 
     DM_GAMESYS_PROP_VECTOR3(SPRITE_PROP_SCALE, scale, false);
@@ -246,6 +252,29 @@ namespace dmGameSystem
         else
             --world->m_EnabledRenderItemCount;
         dmRender::Enable(render_context, component->m_RenderItem, enabled);
+    }
+
+    static void MarkChangedAfterUpdate(SpriteWorld* world, SpriteComponent* component, uint32_t index)
+    {
+        if (!world->m_TrackChanges || component->m_ChangedAfterUpdate)
+            return;
+        component->m_ChangedAfterUpdate = 1;
+        if (world->m_ChangedComponents.Full())
+            world->m_ChangedComponents.OffsetCapacity(32);
+        world->m_ChangedComponents.Push(index);
+    }
+
+    static void ClearChangedComponents(SpriteWorld* world)
+    {
+        for (uint32_t i = 0; i < world->m_ChangedComponents.Size(); ++i)
+        {
+            // The sprite may have been destroyed since it was queued
+            SpriteComponent* component = world->m_Components.GetPtr(world->m_ChangedComponents[i]);
+            if (component)
+                component->m_ChangedAfterUpdate = 0;
+        }
+        world->m_ChangedComponents.SetSize(0);
+        world->m_CheckAllComponents = 0;
     }
 
     static void ReAllocateBuffers(SpriteWorld* sprite_world, dmRender::HRenderContext render_context)
@@ -302,6 +331,9 @@ namespace dmGameSystem
         sprite_world->m_IndexBufferWritePtr  = 0;
         sprite_world->m_Is16BitIndex         = 0;
         sprite_world->m_ReallocBuffers       = 1;
+        sprite_world->m_TrackChanges         = 0;
+        sprite_world->m_CheckAllComponents   = 0;
+        sprite_world->m_RequiredVertexMemorySize = 0;
 
         InitializeMaterialAttributeInfos(sprite_world->m_DynamicVertexAttributePool, 8);
 
@@ -2127,6 +2159,10 @@ namespace dmGameSystem
 
         UpdateAnimationDataCache(world);
 
+        // The update resolves every changed sprite, later changes are queued for the render
+        ClearChangedComponents(world);
+        world->m_TrackChanges = 1;
+
         dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
         uint32_t n = components.Size();
 
@@ -2191,6 +2227,7 @@ namespace dmGameSystem
         world->m_ReallocBuffers   |= sizes.m_VertexMemorySize > world->m_VertexMemorySize || sizes.m_IndexCount > world->m_IndexCount;
         world->m_VertexCount      = sizes.m_VertexCount;
         world->m_IndexCount       = sizes.m_IndexCount;
+        world->m_RequiredVertexMemorySize = sizes.m_VertexMemorySize;
         world->m_VertexMemorySize = dmMath::Max(world->m_VertexMemorySize, sizes.m_VertexMemorySize);
     }
 
@@ -2244,32 +2281,63 @@ namespace dmGameSystem
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    // Sprites changed after their update (e.g. image, animation or material set from late_update or a message) are resolved
-    // again before the render buffers are sized and the render list is culled and drawn. Transforms are kept from the late update.
-    static void RefreshChangedComponents(SpriteWorld* world, dmRender::HRenderContext render_context)
+    static void RefreshChangedComponent(SpriteWorld* world, SpriteComponent* component, dmRender::HRenderContext render_context, SpriteBufferSizes* removed, SpriteBufferSizes* added)
     {
-        dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
-        uint32_t n = components.Size();
-        bool refreshed = false;
-        for (uint32_t i = 0; i < n; ++i)
-        {
-            SpriteComponent* component = &components[i];
-            if (!component->m_RenderItemEnabled || !(component->m_ReHash || component->m_AnimationReHash))
-                continue;
-            RefreshComponentAnimationData(world, component, render_context, false);
-            if (component->m_RenderItemEnabled)
-                UpdateBoundingSphere(render_context, component);
-            refreshed = true;
-        }
-        if (!refreshed)
+        component->m_ChangedAfterUpdate = 0;
+        if (!component->m_RenderItemEnabled || !(component->m_ReHash || component->m_AnimationReHash))
             return;
 
-        SpriteBufferSizes sizes = {};
-        for (uint32_t i = 0; i < n; ++i)
+        // An enabled render item was counted with these sizes in the late update
+        removed->m_VertexCount += component->m_VertexCount;
+        removed->m_IndexCount += component->m_IndexCount;
+        removed->m_VertexMemorySize += component->m_VertexCount * component->m_VertexStride;
+
+        RefreshComponentAnimationData(world, component, render_context, false);
+        if (!component->m_RenderItemEnabled)
+            return;
+        UpdateBoundingSphere(render_context, component);
+
+        // The stride is added for the alignment padding of the sprite
+        added->m_VertexCount += component->m_VertexCount;
+        added->m_IndexCount += component->m_IndexCount;
+        added->m_VertexMemorySize += component->m_VertexCount * component->m_VertexStride + component->m_VertexStride;
+    }
+
+    // Sprites changed after their update (e.g. image, animation or material set from late_update or a message) are resolved
+    // again before the render buffers are sized and the render list is culled and drawn. Transforms are kept from the late update.
+    // Only the queued sprites are visited, and the buffer sizes of the late update are adjusted by their difference.
+    static void RefreshChangedComponents(SpriteWorld* world, dmRender::HRenderContext render_context)
+    {
+        world->m_TrackChanges = 0;
+
+        SpriteBufferSizes removed = {};
+        SpriteBufferSizes added = {};
+        if (world->m_CheckAllComponents)
         {
-            if (HasGeometry(&components[i]))
-                AddBufferSizes(&components[i], &sizes);
+            dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
+            for (uint32_t i = 0; i < components.Size(); ++i)
+                RefreshChangedComponent(world, &components[i], render_context, &removed, &added);
         }
+        else
+        {
+            for (uint32_t i = 0; i < world->m_ChangedComponents.Size(); ++i)
+            {
+                // The sprite may have been destroyed since it was queued
+                SpriteComponent* component = world->m_Components.GetPtr(world->m_ChangedComponents[i]);
+                if (component && component->m_ChangedAfterUpdate)
+                    RefreshChangedComponent(world, component, render_context, &removed, &added);
+            }
+        }
+        ClearChangedComponents(world);
+
+        // Every refreshed sprite had indices
+        if (removed.m_IndexCount == 0)
+            return;
+
+        SpriteBufferSizes sizes;
+        sizes.m_VertexCount = world->m_VertexCount + added.m_VertexCount - removed.m_VertexCount;
+        sizes.m_IndexCount = world->m_IndexCount + added.m_IndexCount - removed.m_IndexCount;
+        sizes.m_VertexMemorySize = world->m_RequiredVertexMemorySize + added.m_VertexMemorySize - removed.m_VertexMemorySize;
         SetBufferSizes(world, sizes);
     }
 
@@ -2430,6 +2498,7 @@ namespace dmGameSystem
     {
         SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
         SpriteComponent* component = &sprite_world->m_Components.Get(*params.m_UserData);
+        MarkChangedAfterUpdate(sprite_world, component, *params.m_UserData);
         const dmhash_t message_id = params.m_Message->m_Id;
         if (message_id == dmGameObjectDDF::Enable::m_DDFDescriptor->m_NameHash)
         {
@@ -2496,6 +2565,7 @@ namespace dmGameSystem
     {
         SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
         SpriteComponent* component = &sprite_world->m_Components.Get(*params.m_UserData);
+        MarkChangedAfterUpdate(sprite_world, component, *params.m_UserData);
         if (component->m_IsPlaying)
         {
             PlayAnimation(component, component->m_CurrentAnimation, component->m_AnimTimer, component->m_PlaybackRate);
@@ -2587,6 +2657,7 @@ namespace dmGameSystem
     {
         SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
         SpriteComponent* component = &sprite_world->m_Components.Get(*params.m_UserData);
+        MarkChangedAfterUpdate(sprite_world, component, *params.m_UserData);
         dmhash_t set_property = params.m_PropertyId;
 
         if (IsReferencingProperty(SPRITE_PROP_SCALE, set_property))
@@ -2820,6 +2891,7 @@ namespace dmGameSystem
                 {
                     component->m_NumTextures = component->m_Resource->m_NumTextures;
                     component->m_ReHash = 1;
+                    sprite_world->m_CheckAllComponents |= sprite_world->m_TrackChanges;
                     dmRender::SetMaterial(sprite_world->m_RenderContext, component->m_RenderItem, GetComponentMaterial(component));
                     continue;
                 }
@@ -2832,6 +2904,7 @@ namespace dmGameSystem
                     if (texture == (uintptr_t) resource)
                     {
                         component->m_ReHash = 1;
+                        sprite_world->m_CheckAllComponents |= sprite_world->m_TrackChanges;
                         break;
                     }
                 }
@@ -2850,6 +2923,11 @@ namespace dmGameSystem
     uint32_t GetSpriteWorldVertexBufferCapacity(void* sprite_world)
     {
         return ((SpriteWorld*) sprite_world)->m_VertexMemorySize;
+    }
+
+    uint32_t GetSpriteWorldChangedComponentCount(void* sprite_world)
+    {
+        return ((SpriteWorld*) sprite_world)->m_ChangedComponents.Size();
     }
 
     // The size of the index data the render buffers were last sized for
