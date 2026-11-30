@@ -292,11 +292,20 @@ namespace dmPlatform
             ClipCursor(&rect);
         }
 
-        // Moving the HWND changes the screen center even if its client size stays the same.
-        if (moved || window->m_LastCursor.x != center.x || window->m_LastCursor.y != center.y)
+        const int center_x = rect.left + center.x;
+        const int center_y = rect.top + center.y;
+        bool recenter = moved || window->m_LastCursor.x != center.x || window->m_LastCursor.y != center.y;
+        if (!recenter)
+        {
+            // A queued mouse move can report the old center after the physical cursor has moved.
+            POINT cursor;
+            recenter = GetCursorPos(&cursor) && (cursor.x != center_x || cursor.y != center_y);
+        }
+
+        if (recenter)
         {
             window->m_LastCursor = center;
-            SetCursorPos(rect.left + center.x, rect.top + center.y);
+            SetCursorPos(center_x, center_y);
         }
     }
 
