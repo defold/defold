@@ -1860,6 +1860,32 @@
   (let [^Rect r (data/cursor-rect layout lines adjusted-cursor)]
     (Point2D. (.x r) (+ (.y r) (.h r)))))
 
+(def ^:private ^:const min-completions-width 150.0)
+
+(defn- completion-popup-anchor
+  [^Canvas canvas ^LayoutInfo layout lines visible-completion-ranges item-count hint-height screen-bounds]
+  (let [^Point2D cursor-bottom
+        (or (and (pos? (count visible-completion-ranges))
+                 (cursor-bottom layout lines (data/cursor-range-start (first visible-completion-ranges))))
+            Point2D/ZERO)
+
+        anchor (.localToScreen canvas cursor-bottom)
+        cell-height (double (data/line-height (.-glyph layout)))
+        min-completions-height (* (min 3 (long item-count)) cell-height)]
+    (transduce (map (fn [^Rectangle2D bounds]
+                      (pair
+                        (Point2D.
+                          (-> (.getX anchor)
+                              (min (- (.getMaxX bounds) min-completions-width))
+                              (max (.getMinX bounds)))
+                          (-> (.getY anchor)
+                              (min (- (.getMaxY bounds) min-completions-height (double hint-height)))
+                              (max (.getMinY bounds))))
+                        bounds)))
+               (partial min-key #(.distance anchor ^Point2D (key %)))
+               (pair (Point2D. Double/MAX_VALUE Double/MAX_VALUE) nil)
+               screen-bounds)))
+
 (defn- pref-suggestions-popup-position
   ^Point2D [^Canvas canvas width height ^Point2D cursor-bottom]
   (Utils/pointRelativeTo canvas width height HPos/CENTER VPos/CENTER (.getX cursor-bottom) (.getY cursor-bottom) true))
@@ -2444,31 +2470,16 @@
     (if (or (not completions-showing) (zero? item-count))
       {:fx/type ui/ext-value :value nil}
       (let [{:keys [^Canvas canvas ^LayoutInfo layout lines]} canvas-repaint-info
-            ^Point2D cursor-bottom (or (and (pos? (count visible-completion-ranges))
-                                            (cursor-bottom layout lines (data/cursor-range-start (first visible-completion-ranges))))
-                                       Point2D/ZERO)
-            anchor (.localToScreen canvas cursor-bottom)
             glyph-metrics (.-glyph layout)
             ^double cell-height (data/line-height glyph-metrics)
             max-visible-completions-count 10
             text (doto (Text.) (.setFont font))
             hint-height (if completions-shortcut-text 15 0)
             min-completions-height (* (min 3 item-count) cell-height)
-            min-completions-width 150.0
+
             [^Point2D anchor ^Rectangle2D screen-bounds]
-            (transduce (map (fn [^Rectangle2D bounds]
-                              (pair
-                                (Point2D.
-                                  (-> (.getX anchor)
-                                      (min (- (.getMaxX bounds) min-completions-width))
-                                      (max (.getMinX bounds)))
-                                  (-> (.getY anchor)
-                                      (min (- (.getMaxY bounds) min-completions-height hint-height))
-                                      (max (.getMinY bounds))))
-                                bounds)))
-                       (partial min-key #(.distance anchor ^Point2D (key %)))
-                       (pair (Point2D. Double/MAX_VALUE Double/MAX_VALUE) nil)
-                       screen-bounds)
+            (completion-popup-anchor canvas layout lines visible-completion-ranges item-count hint-height screen-bounds)
+
             max-completions-width (min 700.0 (- (.getMaxX screen-bounds) (.getX anchor)))
             max-completions-height (min (* cell-height max-visible-completions-count)
                                         (-> (- (.getMaxY screen-bounds) (.getY anchor) hint-height)
@@ -4157,32 +4168,49 @@
           :max-height max-popup-height}]}]}}))
 
 (defn- signature-help-popup-placement
-  [^Canvas canvas ^Rect caret font-size signature-count docs]
-  (let [width (.getWidth canvas)
-        height (.getHeight canvas)
-        caret-top (.y caret)
+  [^Canvas canvas ^Rect caret font-size signature-count docs completions-top]
+  (let [caret-top (.y caret)
         caret-bottom (+ caret-top (.h caret))]
-    (when (<= 0.0 caret-top caret-bottom height)
-      (let [preferred-height
-            (+ (* 1.5 (double font-size) (+ 3.0 (double signature-count)))
-               (if docs 400.0 0.0))
+    (when (and (< caret-top (.getHeight canvas)) (pos? caret-bottom))
+      (when-let [caret-screen-top (.localToScreen canvas (.x caret) caret-top)]
+        (let [caret-screen-x (.getX caret-screen-top)
 
-            space-below (- height caret-bottom)
+              ^Screen screen
+              (or (first (Screen/getScreensForRectangle caret-screen-x (.getY caret-screen-top) 1.0 1.0))
+                  (Screen/getPrimary))
 
-            above
-            (and (< space-below preferred-height) (< space-below caret-top))
+              screen-bounds (.getVisualBounds screen)
 
-            x
-            (-> (.x caret)
-                (min (- width (min 240.0 width)))
-                (max 0.0))
+              signatures-height
+              (* 1.5 (double font-size) (+ 3.0 (* 2.0 (double signature-count))))
 
-            max-width (Math/floor (min 600.0 (- width x)))
-            max-height (Math/floor (if above caret-top space-below))]
-        (when (and (pos? max-width) (pos? max-height))
-          (when-let [anchor (.localToScreen canvas x (if above (- caret-top max-height) caret-bottom))]
-            {:anchor-x (.getX anchor)
-             :anchor-y (.getY anchor)
+              preferred-height (+ signatures-height (if docs 400.0 0.0))
+
+              top
+              (cond-> (.getY caret-screen-top)
+                completions-top (min (double completions-top)))
+
+              bottom (+ (.getY caret-screen-top) (.h caret))
+              space-above (- top (.getMinY screen-bounds))
+              space-below (- (.getMaxY screen-bounds) bottom)
+
+              above
+              (if completions-top
+                (<= signatures-height space-above)
+                (and (< space-below preferred-height) (< space-below space-above)))
+
+              x
+              (-> caret-screen-x
+                  (min (- (.getMaxX screen-bounds) (min 240.0 (.getWidth screen-bounds))))
+                  (max (.getMinX screen-bounds)))
+
+              max-width (Math/floor (min 600.0 (- (.getMaxX screen-bounds) x)))
+
+              max-height
+              (Math/floor (if above (min preferred-height space-above) space-below))]
+          (when (and (pos? max-width) (pos? max-height))
+            {:anchor-x x
+             :anchor-y (if above (- top max-height) bottom)
              :above above
              :max-width max-width
              :max-height max-height}))))))
@@ -4387,6 +4415,20 @@
 
             {:keys [^Canvas canvas layout lines]} canvas-repaint-info
 
+            completions-top
+            (when (and completions-showing signature-help)
+              (let [item-count
+                    (count (g/node-value view-node :completions-combined))]
+                (when (pos? item-count)
+                  (let [[^Point2D anchor]
+                        (completion-popup-anchor
+                          canvas layout lines
+                          (g/node-value view-node :visible-completion-ranges)
+                          item-count
+                          (if (g/node-value view-node :completions-shortcut-text) 15 0)
+                          (mapv #(.getVisualBounds ^Screen %) (Screen/getScreens)))]
+                    (.getY anchor)))))
+
             focused
             (when (or signature-help signature-help-request)
               (identical? canvas (some-> canvas .getScene ui/focus-owner)))
@@ -4406,7 +4448,8 @@
                   caret
                   font-size
                   (count (:signatures signature-help))
-                  (and docs (coll/any? (some-fn :doc :parameter-doc) (:signatures signature-help))))))]
+                  (and docs (coll/any? (some-fn :doc :parameter-doc) (:signatures signature-help)))
+                  completions-top)))]
         (when (or signature-help signature-help-request)
           (cond
             (not focused)
