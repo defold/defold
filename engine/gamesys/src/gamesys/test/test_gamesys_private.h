@@ -153,12 +153,14 @@ namespace dmGameSystem
     void DumpResourceRefs(dmGameObject::HCollection collection);
     extern void GetSpriteWorldRenderBuffers(void* world, dmRender::HBufferedRenderBuffer* vx_buffer, dmRender::HBufferedRenderBuffer* ix_buffer);
     extern uint32_t GetSpriteWorldVertexBufferCapacity(void* sprite_world);
+    extern uint32_t GetSpriteWorldIndexBufferCapacity(void* sprite_world);
     extern void GetSpriteWorldDynamicAttributePool(void* sprite_world, DynamicAttributePool** pool_out);
     extern void GetSpriteComponentScale(void* sprite_component, dmVMath::Vector3* scale_out);
     extern uint16_t GetSpriteComponentAnimationIndex(void* sprite_component);
     extern void* GetSpriteComponentTextureSet(void* sprite_component);
     extern uint32_t GetSpriteComponentAnimationDataHash(void* sprite_component);
     extern void SetSpriteComponentAnimationDataHash(void* sprite_component, uint32_t hash);
+    extern dmRender::HRenderItem GetSpriteComponentRenderItem(void* sprite_component);
     extern void GetSpriteComponentVertexMetrics(void* sprite_component, uint32_t* vertex_count, uint32_t* index_count, uint32_t* vertex_stride);
     extern bool IsSpriteComponentRenderable(void* sprite_component);
     extern void GetModelWorldRenderBuffers(void* world, dmRender::HBufferedRenderBuffer** vx_buffers, uint32_t* vx_buffers_count);

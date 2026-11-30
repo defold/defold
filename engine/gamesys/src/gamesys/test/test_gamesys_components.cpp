@@ -19,6 +19,8 @@ extern "C" {
 #include "../geometry.h"
 #include "../scripts/script_window.h"
 
+#include <render/render_private.h>
+
 #include <float.h>
 
 using namespace dmVMath;
@@ -1032,6 +1034,17 @@ static uint32_t GetSpriteWorldVertexDataSize(dmGameObject::HCollection collectio
     return dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertex_buffer, 0));
 }
 
+// The sprite data written in the last render fits in the buffers sized before it
+static void AssertSpriteWorldDataFitsBuffers(dmGameObject::HCollection collection)
+{
+    void* sprite_world = dmGameObject::GetWorld(collection, dmGameObject::GetComponentTypeIndex(collection, dmHashString64("spritec")));
+    dmRender::HBufferedRenderBuffer vertex_buffer = 0;
+    dmRender::HBufferedRenderBuffer index_buffer = 0;
+    dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
+    ASSERT_LE(dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertex_buffer, 0)), dmGameSystem::GetSpriteWorldVertexBufferCapacity(sprite_world));
+    ASSERT_LE(dmGraphics::GetIndexBufferSize(dmRender::TestGetBufferedBuffer(index_buffer, 0)), dmGameSystem::GetSpriteWorldIndexBufferCapacity(sprite_world));
+}
+
 /*
  * Verifies that a sprite animation data cache hit is validated against the texture sets
  * the sprite currently uses, and that a mismatching entry is replaced rather than
@@ -1075,12 +1088,11 @@ TEST_F(SpriteTest, AnimationDataCacheHitIsValidatedAgainstTextureSet)
 }
 
 /*
- * Verifies that an image set after the sprite update is rendered from the next frame, and
- * that the rendered geometry always matches the vertex and index counts the render buffers
- * were sized for. Switching from a quad to a trimmed atlas after the update used to
- * overflow the buffers.
+ * Verifies that an image set after the sprite update is rendered in the same frame, and that
+ * the rendered geometry matches the vertex and index counts the render buffers were sized for.
+ * Switching from a quad to a trimmed atlas after the update used to overflow the buffers.
  */
-TEST_F(SpriteTest, SetImageAfterUpdateAppliesNextFrame)
+TEST_F(SpriteTest, SetImageAfterUpdateAppliesInSameFrame)
 {
     dmhash_t sprite_comp_id = dmHashString64("sprite");
     void* trimmed_atlas = 0;
@@ -1097,14 +1109,11 @@ TEST_F(SpriteTest, SetImageAfterUpdateAppliesNextFrame)
 
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, dmHashString64("image"), dmHashString64(TRIMMED_ATLAS_PATH)));
     RenderCollection(m_RenderContext, m_Collection);
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    ASSERT_EQ(4u, GetSpriteVertexCount(sprite_component));
-    ASSERT_EQ(4u * vertex_stride, GetSpriteWorldVertexDataSize(m_Collection));
-
-    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
     uint32_t vertex_count = GetSpriteVertexCount(sprite_component);
     ASSERT_GT(vertex_count, 4u);
     ASSERT_EQ(vertex_count * vertex_stride, GetSpriteWorldVertexDataSize(m_Collection));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
     dmResource::Release(m_Factory, trimmed_atlas);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
@@ -1112,11 +1121,10 @@ TEST_F(SpriteTest, SetImageAfterUpdateAppliesNextFrame)
 
 /*
  * Verifies that a sprite is not rendered from animation data resolved from an atlas that is
- * reloaded after the sprite update, since the reload replaces the atlas data in place. This
- * covers both the atlas the sprite uses and an atlas it was switched away from after the
- * update but still renders from. The sprite is rendered again from the next update.
+ * reloaded after the sprite update, since the reload replaces the atlas data in place. The
+ * sprite stays rendered and is resolved from the reloaded atlas in the same frame.
  */
-TEST_F(SpriteTest, ImageReloadedAfterUpdateIsNotRenderedStale)
+TEST_F(SpriteTest, ImageReloadedAfterUpdateIsRenderedInSameFrame)
 {
     dmhash_t sprite_comp_id = dmHashString64("sprite");
     dmhash_t image_prop_id = dmHashString64("image");
@@ -1134,45 +1142,40 @@ TEST_F(SpriteTest, ImageReloadedAfterUpdateIsNotRenderedStale)
     ASSERT_GT(trimmed_vertex_count, 4u);
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameSystem::IsSpriteComponentRenderable(sprite_component));
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, TRIMMED_ATLAS_PATH, 0));
-    ASSERT_FALSE(dmGameSystem::IsSpriteComponentRenderable(sprite_component));
     RenderCollection(m_RenderContext, m_Collection);
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-
-    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
     ASSERT_TRUE(dmGameSystem::IsSpriteComponentRenderable(sprite_component));
+    ASSERT_EQ(trimmed_vertex_count, GetSpriteVertexCount(sprite_component));
     ASSERT_EQ(trimmed_vertex_count * vertex_stride, GetSpriteWorldVertexDataSize(m_Collection));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, original_image));
-    ASSERT_TRUE(dmGameSystem::IsSpriteComponentRenderable(sprite_component));
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, TRIMMED_ATLAS_PATH, 0));
-    ASSERT_FALSE(dmGameSystem::IsSpriteComponentRenderable(sprite_component));
     RenderCollection(m_RenderContext, m_Collection);
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-
-    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
     ASSERT_TRUE(dmGameSystem::IsSpriteComponentRenderable(sprite_component));
     ASSERT_EQ(4u, GetSpriteVertexCount(sprite_component));
     ASSERT_EQ(4u * vertex_stride, GetSpriteWorldVertexDataSize(m_Collection));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
     dmResource::Release(m_Factory, trimmed_atlas);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
 /*
- * Verifies that an atlas replaced after the sprite update stays loaded until the end of the
- * frame, since the sprite renders from it in that frame, and that an atlas replaced between
- * frames is released right away.
+ * Verifies that an atlas replaced after the sprite update is released right away, and that
+ * the sprite is rendered from the new image in that frame.
  */
-TEST_F(SpriteTest, ReplacedImageIsReleasedAtEndOfFrame)
+TEST_F(SpriteTest, ReplacedImageIsReleasedImmediately)
 {
     dmhash_t sprite_comp_id = dmHashString64("sprite");
     dmhash_t image_prop_id = dmHashString64("image");
     dmhash_t trimmed_atlas = dmHashString64(TRIMMED_ATLAS_PATH);
     dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
     ASSERT_NE(0, go);
+    void* sprite_component = GetSpriteComponent(go, sprite_comp_id);
     dmhash_t original_image = GetHashProperty(go, sprite_comp_id, image_prop_id);
 
     void* resource = 0;
@@ -1183,19 +1186,65 @@ TEST_F(SpriteTest, ReplacedImageIsReleasedAtEndOfFrame)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, original_image));
     dmResource::Release(m_Factory, resource);
-    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, trimmed_atlas));
+    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, trimmed_atlas));
     RenderCollection(m_RenderContext, m_Collection);
-    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, trimmed_atlas));
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    uint32_t vertex_stride;
+    ASSERT_EQ(4u, GetSpriteVertexCount(sprite_component, &vertex_stride));
+    ASSERT_EQ(4u * vertex_stride, GetSpriteWorldVertexDataSize(m_Collection));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, trimmed_atlas));
 
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, TRIMMED_ATLAS_PATH, &resource));
-    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, trimmed_atlas));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+static void GetSpriteBoundingSphere(dmRender::HRenderContext render_context, void* sprite_component, float bounds[4])
+{
+    dmRender::HRenderItem item = dmGameSystem::GetSpriteComponentRenderItem(sprite_component);
+    memcpy(bounds, render_context->m_PersistentRenderItems[(uint32_t)item].m_Bounds, 4 * sizeof(float));
+}
+
+/*
+ * Verifies that frustum culling uses the bounds of an image set after the sprite update in the
+ * same frame: the bounds are refreshed before the render list is culled, and equal the bounds
+ * the sprite gets when the image is set before the update.
+ */
+TEST_F(SpriteTest, SetImageAfterUpdateRefreshesBoundsBeforeCulling)
+{
+    dmhash_t sprite_comp_id = dmHashString64("sprite");
+    dmhash_t image_prop_id = dmHashString64("image");
+    void* trimmed_atlas = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, TRIMMED_ATLAS_PATH, &trimmed_atlas));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/go"), 0, Point3(10, 20, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    void* sprite_component = GetSpriteComponent(go, sprite_comp_id);
+    dmhash_t original_image = GetHashProperty(go, sprite_comp_id, image_prop_id);
+
     UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
-    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, original_image));
-    dmResource::Release(m_Factory, resource);
-    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, trimmed_atlas));
+    float initial_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, initial_bounds);
 
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, dmHashString64(TRIMMED_ATLAS_PATH)));
+    RenderCollection(m_RenderContext, m_Collection);
+    AssertSpriteWorldDataFitsBuffers(m_Collection);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    float late_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, late_bounds);
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, original_image));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, image_prop_id, dmHashString64(TRIMMED_ATLAS_PATH)));
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    float steady_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, steady_bounds);
+
+    ASSERT_NE(0, memcmp(initial_bounds, steady_bounds, sizeof(steady_bounds)));
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        ASSERT_NEAR(steady_bounds[i], late_bounds[i], EPSILON);
+    }
+
+    dmResource::Release(m_Factory, trimmed_atlas);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -1217,6 +1266,29 @@ TEST_F(SpriteTest, RuntimeAtlasRecreatedWithoutDraw)
     }
     UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
     AssertSpriteShowsRuntimeAtlasFrame(m_Factory, m_Collection, GetRuntimeAtlasFrame(go));
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+/*
+ * Verifies that a runtime atlas replaced from the script late_update, after the sprite update,
+ * can be released and created again at the same path, and is rendered in that frame. The
+ * replaced atlas used to be kept until the end of the frame, so creating it again failed.
+ */
+TEST_F(SpriteTest, RuntimeAtlasRecreatedInLateUpdate)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/runtime_atlas_recreate.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    dmGameObject::PropertyVar late_update(true);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, dmHashString64("script"), dmHashString64("recreate_in_late_update"), dmGameObject::PropertyOptions(), late_update));
+
+    for (uint32_t i = 0; i < 8; ++i)
+    {
+        UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+        AssertSpriteShowsRuntimeAtlasFrame(m_Factory, m_Collection, GetRuntimeAtlasFrame(go));
+        AssertSpriteWorldDataFitsBuffers(m_Collection);
+    }
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
