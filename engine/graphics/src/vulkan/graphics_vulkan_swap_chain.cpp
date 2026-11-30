@@ -123,6 +123,55 @@ namespace dmGraphics
         return extent;
     }
 
+    static uint32_t GetSwapChainImageCount(const VkSurfaceCapabilitiesKHR& capabilities)
+    {
+        // Request one spare image when possible. A maximum of zero means there is no upper limit.
+        uint32_t count = capabilities.minImageCount + 1;
+        return capabilities.maxImageCount ? dmMath::Min(count, capabilities.maxImageCount) : count;
+    }
+
+    static VkImageUsageFlags GetSwapChainImageUsage(const VkSurfaceCapabilitiesKHR& capabilities)
+    {
+        return VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+               (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    }
+
+    static VkCompositeAlphaFlagBitsKHR GetSwapChainCompositeAlpha(const VkSurfaceCapabilitiesKHR& capabilities)
+    {
+        const VkCompositeAlphaFlagBitsKHR modes[] = {
+            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+            VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(modes); ++i)
+        {
+            if (capabilities.supportedCompositeAlpha & modes[i])
+            {
+                return modes[i];
+            }
+        }
+        return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    }
+
+    static VkSurfaceTransformFlagBitsKHR GetSwapChainPreTransform(const VkSurfaceCapabilitiesKHR& capabilities)
+    {
+#if defined(ANDROID)
+        return VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#else
+        return (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ?
+               VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : capabilities.currentTransform;
+#endif
+    }
+
+    bool SwapChainSurfaceSettingsMatch(const VkSurfaceCapabilitiesKHR& a, const VkSurfaceCapabilitiesKHR& b)
+    {
+        return GetSwapChainImageCount(a) == GetSwapChainImageCount(b) &&
+               GetSwapChainImageUsage(a) == GetSwapChainImageUsage(b) &&
+               GetSwapChainCompositeAlpha(a) == GetSwapChainCompositeAlpha(b) &&
+               GetSwapChainPreTransform(a) == GetSwapChainPreTransform(b);
+    }
+
     VkResult UpdateSwapChain(PhysicalDevice* physicalDevice, LogicalDevice* logicalDevice,
         uint32_t* wantedWidth, uint32_t* wantedHeight,
         bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain)
@@ -155,46 +204,21 @@ namespace dmGraphics
         *wantedWidth  = vk_extent.width;
         *wantedHeight = vk_extent.height;
 
-        // From the docs:
-        // ==============
-        // minImageCount: the minimum number of images the specified device supports for a swapchain created for the surface, and will be at least one.
-        // maxImageCount: the maximum number of images the specified device supports for a swapchain created for the surface,
-        //  and will be either 0, or greater than or equal to minImageCount. A value of 0 means that there is no limit on the number of images,
-        //  though there may be limits related to the total amount of memory used by presentable images.
-
-         // The +1 here is to add a little bit of headroom, from vulkan-tutorial.com:
-        // "we may sometimes have to wait on the driver to complete internal operations
-        // before we can acquire another image to render to"
-        uint32_t swap_chain_image_count = capabilities.m_SurfaceCapabilities.minImageCount + 1;
-
-        if (capabilities.m_SurfaceCapabilities.maxImageCount > 0)
-        {
-            swap_chain_image_count = dmMath::Clamp(swap_chain_image_count,
-                capabilities.m_SurfaceCapabilities.minImageCount,
-                capabilities.m_SurfaceCapabilities.maxImageCount);
-        }
-
         VkSwapchainCreateInfoKHR vk_swap_chain_create_info;
         memset((void*)&vk_swap_chain_create_info, 0, sizeof(vk_swap_chain_create_info));
 
         vk_swap_chain_create_info.sType   = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
         vk_swap_chain_create_info.surface = swapChain->m_Surface;
 
-        vk_swap_chain_create_info.minImageCount    = swap_chain_image_count;
+        vk_swap_chain_create_info.minImageCount    = GetSwapChainImageCount(capabilities.m_SurfaceCapabilities);
         vk_swap_chain_create_info.imageFormat      = swapChain->m_SurfaceFormat.format;
         vk_swap_chain_create_info.imageColorSpace  = swapChain->m_SurfaceFormat.colorSpace;
         vk_swap_chain_create_info.imageExtent      = vk_extent;
 
         // imageArrayLayers: the number of views in a multiview/stereo surface.
         // For non-stereoscopic-3D applications, this value is 1
-        VkImageUsageFlags vk_image_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        if (capabilities.m_SurfaceCapabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
-        {
-            vk_image_usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        }
-
         vk_swap_chain_create_info.imageArrayLayers = 1;
-        vk_swap_chain_create_info.imageUsage       = vk_image_usage;
+        vk_swap_chain_create_info.imageUsage       = GetSwapChainImageUsage(capabilities.m_SurfaceCapabilities);
 
          // Move queue indices over to uint32_t array
         uint32_t queue_family_indices[2] = {(uint32_t) swapChain->m_QueueFamily.m_GraphicsQueueIx, (uint32_t) swapChain->m_QueueFamily.m_PresentQueueIx};
@@ -215,32 +239,8 @@ namespace dmGraphics
             vk_swap_chain_create_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         }
 
-        VkCompositeAlphaFlagBitsKHR vk_composite_alpha_flag_selected = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        VkCompositeAlphaFlagBitsKHR vk_composite_alpha_flags[4] = {
-            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-            VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
-            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
-            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
-        };
-
-        for (int i = 0; i < sizeof(vk_composite_alpha_flags)/sizeof(VkCompositeAlphaFlagBitsKHR); ++i)
-        {
-            if (capabilities.m_SurfaceCapabilities.supportedCompositeAlpha & vk_composite_alpha_flags[i])
-            {
-                vk_composite_alpha_flag_selected = vk_composite_alpha_flags[i];
-                break;
-            }
-        }
-
-         // The preTransform field can be used to rotate the swap chain when presenting.
-        VkSurfaceTransformFlagBitsKHR vk_pre_transform = capabilities.m_SurfaceCapabilities.currentTransform;
-        if (capabilities.m_SurfaceCapabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
-        {
-            vk_pre_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-        }
-
-        vk_swap_chain_create_info.preTransform   = vk_pre_transform;
-        vk_swap_chain_create_info.compositeAlpha = vk_composite_alpha_flag_selected;
+        vk_swap_chain_create_info.preTransform   = GetSwapChainPreTransform(capabilities.m_SurfaceCapabilities);
+        vk_swap_chain_create_info.compositeAlpha = GetSwapChainCompositeAlpha(capabilities.m_SurfaceCapabilities);
         vk_swap_chain_create_info.presentMode    = vk_present_mode;
         vk_swap_chain_create_info.clipped        = VK_TRUE;
         vk_swap_chain_create_info.oldSwapchain   = vk_old_swap_chain;
@@ -263,6 +263,7 @@ namespace dmGraphics
             DestroyTexture(vk_device, &swapChain->m_ResolveTexture->m_Handle);
         }
 
+        uint32_t swap_chain_image_count = 0;
         vkGetSwapchainImagesKHR(vk_device, swapChain->m_SwapChain, &swap_chain_image_count, 0);
 
         swapChain->m_Images.SetCapacity(swap_chain_image_count);
@@ -383,10 +384,6 @@ namespace dmGraphics
         }
         vkGetPhysicalDeviceSurfaceFormatsKHR(vk_device, surface, &format_count, 0);
         vkGetPhysicalDeviceSurfacePresentModesKHR(vk_device, surface, &present_modes_count, 0);
-
-#if defined(ANDROID)
-        capabilities.m_SurfaceCapabilities.currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-#endif
 
         if (format_count > 0)
         {

@@ -173,6 +173,32 @@ TEST_F(WindowResizeTest, SetWindowSizeUpdatesLogicalSize)
     ASSERT_EQ(320u, GetWindowHeight(m_Context));
 }
 
+#if !defined(DM_TEST_WINDOW_DX12)
+// Rebuild at the same extent when the selected image usage changes, then keep the matching swapchain.
+TEST_F(WindowResizeTest, SuboptimalRecheckUsesSelectedImageUsage)
+{
+    DrawFrame();
+    VulkanContext* context = (VulkanContext*) m_Context;
+    const VkExtent2D extent = context->m_SwapChain->m_ImageExtent;
+    VkSurfaceCapabilitiesKHR& cached = context->m_SwapChainCapabilities.m_SurfaceCapabilities;
+    const VkImageUsageFlags surface_usage = cached.supportedUsageFlags;
+
+    // Model a previous surface snapshot with different transfer-source support.
+    cached.supportedUsageFlags ^= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    context->m_SwapChainNeedsRecheck = 1;
+    DrawFrame();
+    ASSERT_EQ(surface_usage, cached.supportedUsageFlags);
+    ASSERT_EQ(extent.width, context->m_SwapChain->m_ImageExtent.width);
+    ASSERT_EQ(extent.height, context->m_SwapChain->m_ImageExtent.height);
+
+    // Transfer-destination support does not affect creation. A rebuild would refresh this snapshot.
+    cached.supportedUsageFlags ^= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    context->m_SwapChainNeedsRecheck = 1;
+    DrawFrame();
+    ASSERT_EQ(surface_usage ^ VK_IMAGE_USAGE_TRANSFER_DST_BIT, cached.supportedUsageFlags);
+}
+#endif
+
 #if defined(VK_NO_PROTOTYPES)
 static PFN_vkAcquireNextImageKHR g_AcquireNextImage;
 static PFN_vkQueuePresentKHR g_QueuePresent;

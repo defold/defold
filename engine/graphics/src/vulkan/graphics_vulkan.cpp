@@ -1197,7 +1197,8 @@ namespace dmGraphics
             return false;
         }
 
-        if (!force_rebuild && extent.width == context->m_WindowWidth && extent.height == context->m_WindowHeight)
+        if (!force_rebuild && extent.width == context->m_WindowWidth && extent.height == context->m_WindowHeight &&
+            SwapChainSurfaceSettingsMatch(capabilities, context->m_SwapChainCapabilities.m_SurfaceCapabilities))
         {
             context->m_SwapChainNeedsRecheck = 0;
             return false;
@@ -2099,7 +2100,7 @@ namespace dmGraphics
     static void MarkSwapChainSuboptimal(VulkanContext* context)
     {
         context->m_SwapChainNeedsRecheck = 1;
-        dmLogOnceDebug("Vulkan swapchain is suboptimal. Rechecking surface size before the next frame.");
+        dmLogOnceDebug("Vulkan swapchain is suboptimal. Rechecking surface capabilities before the next frame.");
     }
 
     static void VulkanBeginFrame(HContext _context)
