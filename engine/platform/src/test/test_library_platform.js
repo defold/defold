@@ -826,7 +826,7 @@ function testZeroSizeCanvasPolling() {
     }
 }
 
-// Explicit zero-size requests must bypass Emscripten's cached-size fallback, including one zero axis.
+// Explicit zero-size requests must bypass Emscripten's fallback; unchanged requests must not invalidate the frame.
 function testZeroSizeCanvasRequests() {
     const context = loadResizeEnvironment();
     context.resize();
@@ -834,6 +834,10 @@ function testZeroSizeCanvasRequests() {
         context.LibraryDefoldPlatform.dmNativeSetWindowSize(width, height);
         assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], [width, height]);
         assert.deepStrictEqual(context.resizes.at(-1), [width, height]);
+        const count = context.resizes.length;
+        context.LibraryDefoldPlatform.dmNativeSetWindowSize(width, height);
+        context.LibraryDefoldPlatform.dmNativeSwapBuffers();
+        assert.strictEqual(context.resizes.length, count, "an unchanged request must not invalidate the frame");
     }
 }
 

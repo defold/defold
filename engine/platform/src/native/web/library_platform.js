@@ -1038,11 +1038,12 @@ var LibraryDefoldPlatform = {
       } else {
         Browser.setCanvasSize(width, height);
       }
+      var resized = DefoldPlatform.consumeCanvasResize() ||
+                    DefoldPlatform.prevWidth != width || DefoldPlatform.prevHeight != height;
       DefoldPlatform.prevWidth = width;
       DefoldPlatform.prevHeight = height;
-      DefoldPlatform.consumeCanvasResize();
       DefoldPlatform.getCanvasRect();
-      if (DefoldPlatform.resizeFunc) {
+      if (resized && DefoldPlatform.resizeFunc) {
         {{{ makeDynCall('vii', 'DefoldPlatform.resizeFunc') }}}(width, height);
       }
   },
@@ -1069,13 +1070,13 @@ var LibraryDefoldPlatform = {
 
     if (resized || DefoldPlatform.prevWidth != width || DefoldPlatform.prevHeight != height ||
         Module['canvas'].width != width || Module['canvas'].height != height) {
-      DefoldPlatform.prevWidth = width;
-      DefoldPlatform.prevHeight = height;
       var canvas = Module['canvas'];
       if (canvas.width != width || canvas.height != height) {
         _dmNativeSetWindowSize(width, height);
       } else {
         // The page already changed the drawing buffer. Preserve its dimensions and CSS.
+        DefoldPlatform.prevWidth = width;
+        DefoldPlatform.prevHeight = height;
         canvas.widthNative = width;
         canvas.heightNative = height;
         DefoldPlatform.getCanvasRect();

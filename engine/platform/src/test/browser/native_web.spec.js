@@ -171,6 +171,7 @@ test("canvas mutations invalidate frames before the browser microtask", async ({
                 canvas.setAttribute("width", "640");
             } else {
                 canvas.width = canvas.width;
+                Module._TestSetWindowSize(canvas.width, canvas.height);
             }
             Module._TestFrame();
             Module._TestSnapshot();
@@ -239,7 +240,7 @@ test("explicit canvas size requests report each dimension change once", async ({
         const current = await state(page);
         const sizeChanged = previous.width !== width || previous.height !== height;
         expect(current).toMatchObject({ width, height, resizes: previous.resizes + (sizeChanged ? 1 : 0),
-            resizeGeneration: previous.resizeGeneration + 1 });
+            resizeGeneration: previous.resizeGeneration + (sizeChanged ? 1 : 0) });
         await page.evaluate(() => Module._TestFrame());
         expect(await state(page)).toMatchObject({ resizes: current.resizes, resizeGeneration: current.resizeGeneration });
         previous = current;

@@ -46,7 +46,7 @@ namespace dmPlatform
 
     uint32_t       GetWindowWidth(HWindow window);
     uint32_t       GetWindowHeight(HWindow window);
-    // Changes on every resize notification or request, including repeated dimensions.
+    // Tracks resize notifications, including same-size drawing-buffer writes.
     // Graphics backends use this to detect invalidation of an acquired surface texture.
     uint32_t       GetWindowResizeGeneration(HWindow window);
     // Actual client dimensions in SetWindowSize units; never inferred from display scale.
