@@ -339,6 +339,37 @@ TEST(Box3D, TransformedHullInstances)
     DeleteContext3D(context);
 }
 
+// Resizing a shared sphere changes only that body's collision shape, including after a refresh.
+TEST(Box3D, ResizeSharedSphere)
+{
+    HContext3D context = NewContext3D(NewContextParams());
+    HWorld3D world = NewWorld3D(context, NewWorldParams());
+    HCollisionShape3D sphere = NewSphereShape3D(context, 1.0f);
+    CollisionObjectData def;
+    HCollisionObject3D first = NewCollisionObject3D(world, def, &sphere, 1);
+    HCollisionObject3D second = NewCollisionObject3D(world, def, &sphere, 1);
+    DeleteCollisionShape3D(sphere);
+
+    HCollisionShape3D owned;
+    ASSERT_TRUE(MakeCollisionShapeOwned3D(first, 0, &owned));
+    SetCollisionShapeRadius3D(world, owned, 2.0f);
+    RefreshCollisionShape3D(world, first);
+    RefreshCollisionShape3D(world, second);
+    b3ShapeId id;
+    ASSERT_EQ(1, b3Body_GetShapes(*(b3BodyId*)GetCollisionObjectContext3D(first), &id, 1));
+    EXPECT_EQ(2.0f, b3Shape_GetSphere(id).radius);
+    ASSERT_EQ(1, b3Body_GetShapes(*(b3BodyId*)GetCollisionObjectContext3D(second), &id, 1));
+    EXPECT_EQ(1.0f, b3Shape_GetSphere(id).radius);
+    HCollisionShape3D again;
+    ASSERT_TRUE(MakeCollisionShapeOwned3D(first, 0, &again));
+    EXPECT_EQ(owned, again);
+
+    DeleteCollisionObject3D(world, first);
+    DeleteCollisionObject3D(world, second);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
 // Nonuniform scale must use the smallest axis for round shapes and their local offsets.
 TEST(Box3D, RoundShapesUseUniformScale)
 {
@@ -542,9 +573,12 @@ TEST(Box3D, KinematicMeshContact)
     def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
     def.m_Mass = 0;
     def.m_UserData = &floor;
+    def.m_EventCollision = false;
     HCollisionObject3D platform = NewCollisionObject3D(world, def, &mesh, 1);
     def.m_Type = COLLISION_OBJECT_TYPE_KINEMATIC;
     def.m_UserData = &actor;
+    def.m_EventCollision = true;
+    def.m_EventContact = false;
     HCollisionObject3D object = NewCollisionObject3D(world, def, &sphere, 1);
     int contacts = 0;
     StepWorldContext step;
@@ -569,6 +603,16 @@ TEST(Box3D, KinematicMeshContact)
     EXPECT_NEAR(rotation.getZ(), GetWorldRotation3D(context, object).getZ(), 0.00001f);
     StepWorld3D(world, step);
     EXPECT_NEAR(0.0f, GetAngularVelocity3D(context, object).getZ(), 0.0001f);
+    EXPECT_EQ(4, contacts);
+
+    // Only the floor requested contact points. Now deliver only the sphere's collision event.
+    Hits hits = { &floor, &actor, 0, 0 };
+    step.m_ContactPointCallback = 0;
+    step.m_CollisionCallback = Collision;
+    step.m_CollisionUserData = &hits;
+    StepWorld3D(world, step);
+    EXPECT_EQ(1, hits.m_Collisions);
+
     DeleteCollisionObject3D(world, object);
     DeleteCollisionObject3D(world, platform);
     DeleteCollisionShape3D(sphere);

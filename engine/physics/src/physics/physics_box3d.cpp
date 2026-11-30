@@ -986,24 +986,17 @@ namespace dmPhysics
         }
 
         Attachment& attachment = body->m_Shapes[index];
+        Geometry* geometry = attachment.m_Geometry;
+        if (geometry->m_Type != SPHERE)
+        {
+            return false;
+        }
+
         if (!attachment.m_Owned)
         {
-            Geometry* old = attachment.m_Geometry;
-            if (old->m_Mesh)
-            {
-                return false;
-            }
-
-            Geometry* geometry = NewGeometry(old->m_Type);
-            geometry->m_Size = old->m_Size;
-            if (old->m_Hull)
-            {
-                geometry->m_Hull = b3CloneHull(old->m_Hull);
-            }
-
-            attachment.m_Geometry = geometry;
+            attachment.m_Geometry = (Geometry*)NewSphereShape3D(body->m_World->m_Context, geometry->m_Size.x);
             attachment.m_Owned = true;
-            DeleteCollisionShape3D(old);
+            DeleteCollisionShape3D(geometry);
         }
 
         *out = attachment.m_Geometry;
@@ -1318,6 +1311,13 @@ namespace dmPhysics
         Body* other = Owner(body->m_World, id);
         if (!other || other == body || other->m_Data.m_Type == COLLISION_OBJECT_TYPE_DYNAMIC || other->m_Data.m_Type == COLLISION_OBJECT_TYPE_TRIGGER ||
             (other->m_Data.m_Type == COLLISION_OBJECT_TYPE_KINEMATIC && other->m_Id.index1 < body->m_Id.index1))
+        {
+            return true;
+        }
+
+        bool report_collision = events.m_Collision && (body->m_Data.m_EventCollision || other->m_Data.m_EventCollision);
+        bool report_contact = events.m_Contact && (body->m_Data.m_EventContact || other->m_Data.m_EventContact);
+        if (!report_collision && !report_contact)
         {
             return true;
         }
