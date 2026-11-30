@@ -246,9 +246,13 @@ namespace dmPlatform
 
     void SetWindowSize(HWindow window, uint32_t width, uint32_t height)
     {
+        if (window->m_WindowWidth != width || window->m_WindowHeight != height)
+        {
+            ++window->m_ResizeGeneration;
+        }
+
         window->m_WindowWidth  = width;
         window->m_WindowHeight = height;
-        ++window->m_ResizeGeneration;
 
         if (window->m_CreateParams.m_ResizeCallback)
         {

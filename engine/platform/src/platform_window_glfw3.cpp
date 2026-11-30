@@ -49,10 +49,15 @@ namespace dmPlatform
 
     static void UpdateWindowSize(HWindow window)
     {
+        int width = window->m_Width;
+        int height = window->m_Height;
         glfwGetFramebufferSize(window->m_Window, &window->m_Width, &window->m_Height);
         glfwGetWindowSize(window->m_Window, &window->m_WidthScreen, &window->m_HeightScreen);
         UpdateMouseScale(window);
-        ++window->m_ResizeGeneration;
+        if (width != window->m_Width || height != window->m_Height)
+        {
+            ++window->m_ResizeGeneration;
+        }
     }
 
     static void OnError(int error, const char* description)

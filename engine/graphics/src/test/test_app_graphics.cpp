@@ -540,6 +540,17 @@ struct WebGPURenderingTest : ClearBackbufferTest
         const uint64_t start = dmTime::GetMonotonicTime();
         ClearBackbufferTest::Execute(engine);
         dmGraphics::HContext context = engine->m_GraphicsContext;
+#if defined(DM_PLATFORM_MACOS)
+        // "webgpu unchanged-window-size" must submit the frame acquired before the request.
+        if (HasArgument("unchanged-window-size"))
+        {
+            m_ZeroSizeLastSubmittedPass = ((dmGraphics::WebGPUContext*) context)->m_LastSubmittedRenderPass;
+            uint32_t width, height;
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &width, &height));
+            dmPlatform::SetWindowSize(engine->m_Window, width, height);
+        }
+
+#endif
         if (HasArgument("zero-size-startup") && engine->m_WasRun == 1)
         {
             dmGraphics::HTexture texture = dmGraphics::WebGPUGetActiveSwapChainTexture(context);
@@ -663,6 +674,13 @@ struct WebGPURenderingTest : ClearBackbufferTest
     void AfterFlip(EngineCtx* engine) override
     {
 #if defined(DM_PLATFORM_MACOS)
+        if (HasArgument("unchanged-window-size"))
+        {
+            dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*) engine->m_GraphicsContext;
+            ASSERT_GT(context->m_LastSubmittedRenderPass, m_ZeroSizeLastSubmittedPass);
+            return;
+        }
+
         if (!HasArgument("zero-size-frame") && !HasArgument("zero-size-pulse") && !HasArgument("zero-size-flush"))
         {
             return;

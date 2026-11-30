@@ -194,6 +194,30 @@ TEST_F(MousePositionTest, ZeroSizeMousePosition)
     }
 }
 
+// Native size requests must retain acquired frame generations when unchanged and invalidate them for real resizes.
+TEST_F(MousePositionTest, UnchangedWindowSizeGeneration)
+{
+    glfwGetFramebufferSize(m_Window.m_Window, &m_Window.m_Width, &m_Window.m_Height);
+    glfwGetWindowSize(m_Window.m_Window, &m_Window.m_WidthScreen, &m_Window.m_HeightScreen);
+    m_Window.m_WindowOpened = 1;
+    const uint32_t width = m_Window.m_Width;
+    const uint32_t height = m_Window.m_Height;
+    const uint32_t generation = dmPlatform::GetWindowResizeGeneration(&m_Window);
+    for (uint32_t frame = 0; frame < 8; ++frame)
+    {
+        dmPlatform::SetWindowSize(&m_Window, m_Window.m_WidthScreen, m_Window.m_HeightScreen);
+        ASSERT_EQ(width, dmPlatform::GetWindowWidth(&m_Window));
+        ASSERT_EQ(height, dmPlatform::GetWindowHeight(&m_Window));
+        ASSERT_EQ(generation, dmPlatform::GetWindowResizeGeneration(&m_Window));
+    }
+
+    dmPlatform::SetWindowSize(&m_Window, width + 1, height + 1);
+    uint32_t resized = dmPlatform::GetWindowResizeGeneration(&m_Window);
+    ASSERT_NE(generation, resized);
+    dmPlatform::SetWindowSize(&m_Window, width, height);
+    ASSERT_NE(resized, dmPlatform::GetWindowResizeGeneration(&m_Window));
+}
+
 // A null graphics fallback must fail cleanly on GLFW and leave the wrapper reusable for a rendering adapter.
 TEST_F(WindowPlacementTest, RejectsNullGraphicsApi)
 {

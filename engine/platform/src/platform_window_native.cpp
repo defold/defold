@@ -121,13 +121,19 @@ namespace dmPlatform
     static void OnWindowResize(int width, int height)
     {
         assert(g_Window);
-        ++g_Window->m_ResizeGeneration;
 
 #if defined(__EMSCRIPTEN__)
+        ++g_Window->m_ResizeGeneration;
         // Same-size canvas writes invalidate WebGPU's backbuffer without resizing the window.
         if (g_Window->m_Width == width && g_Window->m_Height == height)
         {
             return;
+        }
+
+#else
+        if (g_Window->m_Width != width || g_Window->m_Height != height)
+        {
+            ++g_Window->m_ResizeGeneration;
         }
 
 #endif
@@ -315,9 +321,13 @@ namespace dmPlatform
 #if !defined(__EMSCRIPTEN__)
         int window_width, window_height;
         dmNativeGetWindowSize(&window_width, &window_height);
+        if (window->m_Width != window_width || window->m_Height != window_height)
+        {
+            ++window->m_ResizeGeneration;
+        }
+
         window->m_Width  = window_width;
         window->m_Height = window_height;
-        ++window->m_ResizeGeneration;
 
         // The callback is not called from dmNative when the size is set manually
         if (window->m_ResizeCallback)

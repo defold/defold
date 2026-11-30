@@ -408,12 +408,14 @@ TEST_F(dmGraphicsTest, WindowResizeGeneration)
     dmPlatform::SetWindowSize(m_Window, WIDTH, 0);
     uint32_t invalid = dmPlatform::GetWindowResizeGeneration(m_Window);
     ASSERT_NE(original, invalid);
+    dmPlatform::SetWindowSize(m_Window, WIDTH, 0);
+    ASSERT_EQ(invalid, dmPlatform::GetWindowResizeGeneration(m_Window));
     dmPlatform::SetWindowSize(m_Window, WIDTH, HEIGHT);
     uint32_t restored = dmPlatform::GetWindowResizeGeneration(m_Window);
     ASSERT_NE(invalid, restored);
     ASSERT_NE(original, restored);
     dmPlatform::SetWindowSize(m_Window, WIDTH, HEIGHT);
-    ASSERT_NE(restored, dmPlatform::GetWindowResizeGeneration(m_Window));
+    ASSERT_EQ(restored, dmPlatform::GetWindowResizeGeneration(m_Window));
 }
 
 TEST_F(dmGraphicsTest, TestWindowSize)
