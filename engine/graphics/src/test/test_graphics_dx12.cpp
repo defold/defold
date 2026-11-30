@@ -156,6 +156,11 @@ struct TestProgram
     void AddBinding(const char* name, uint32_t binding, uint32_t root_index, ShaderDesc::ShaderDataType type, BindingType family, uint32_t shader_index = 0)
     {
         AddShaderResource(&m_Desc, name, type, binding, 0, family);
+        AddResourceMapping(name, binding, root_index, shader_index);
+    }
+
+    void AddResourceMapping(const char* name, uint32_t binding, uint32_t root_index, uint32_t shader_index)
+    {
         ShaderDesc::Shader& shader = m_Desc.m_Shaders[shader_index];
         shader.m_HlslResourceMapping.m_Data = (ShaderDesc::HLSLResourceMapping*)realloc(shader.m_HlslResourceMapping.m_Data,
             sizeof(ShaderDesc::HLSLResourceMapping) * (shader.m_HlslResourceMapping.m_Count + 1));
@@ -230,14 +235,17 @@ struct DX12Test : public jc_test_base_class
         RequireHR(m_Context->m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_Fence)));
         m_FenceValue = 0;
         GetFrame().m_CommandAllocator = m_Allocator.Get();
-        m_Context->m_FrameBegun = 1;
         m_Context->m_BaseContext.m_DefaultTextureMinFilter = TEXTURE_FILTER_NEAREST;
         m_Context->m_BaseContext.m_DefaultTextureMagFilter = TEXTURE_FILTER_NEAREST;
+        // Match the capability advertised by the production DX12 context.
+        SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_UNIFORM_BUFFER);
         m_Context->m_PipelineState = GetDefaultPipelineState();
         GetFrame().m_ScratchBuffer.Initialize(m_Context, 0);
         // Deliberately small to exercise the uniform fallback as well as ring allocations.
         GetFrame().m_UploadRing.Initialize(m_Context, 256 * 300);
         CreateTextureSampler(m_Context, TEXTURE_FILTER_NEAREST, TEXTURE_FILTER_NEAREST, TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, 1, 1);
+        ASSERT_TRUE(InitializeDefaultTextures(m_Context));
+        m_Context->m_FrameBegun = 1;
     }
 
     void SubmitAndWait()
@@ -264,7 +272,11 @@ struct DX12Test : public jc_test_base_class
     {
         SubmitAndWait();
         for (uint32_t i = 0; i < m_Textures.Size(); ++i)
+        {
             DeleteTexture(GetContext(), m_Textures[i]);
+        }
+
+        DestroyDefaultTextures(m_Context);
         FlushResourcesToDestroy(GetFrame());
         GetFrame().m_ScratchBuffer.Destroy();
         GetFrame().m_UploadRing.Destroy();
@@ -1176,6 +1188,148 @@ TEST_F(DX12Test, MRTShaderWithSingleBoundAttachment)
     SubmitAndWait();
     DisableProgram(GetContext());
     DeleteProgram(GetContext(), program);
+    DeleteRenderTarget(GetContext(), target);
+}
+
+// An unbound secondary sampler must sample zero without dropping the draw, and
+// binding then unbinding a texture must not leave a stale descriptor behind (#13931).
+TEST_F(DX12Test, MissingSamplerPreservesDrawAndBoundTextures)
+{
+    HRenderTarget target = CreateTestRenderTarget(4, 4);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    SetViewport(GetContext(), 0, 0, 4, 4);
+    DisableState(GetContext(), STATE_CULL_FACE);
+    DisableState(GetContext(), STATE_DEPTH_TEST);
+
+    TestProgram shader;
+    shader.AddShaderStage(FULLSCREEN_VS, ShaderDesc::SHADER_TYPE_VERTEX);
+    shader.AddShaderStage(
+        "Texture2D<float4> albedo:register(t0); SamplerState albedo_sampler:register(s0);"
+        "Texture2D<float4> normal:register(t1); SamplerState normal_sampler:register(s1);"
+        "float4 main():SV_Target {return albedo.Sample(albedo_sampler,float2(0.5,0.5))"
+        "+normal.Sample(normal_sampler,float2(0.5,0.5));}", ShaderDesc::SHADER_TYPE_FRAGMENT);
+    shader.SetRootSignature("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), "
+                            "DescriptorTable(SRV(t0)), DescriptorTable(Sampler(s0)), "
+                            "DescriptorTable(SRV(t1)), DescriptorTable(Sampler(s1))");
+    shader.AddBinding("albedo", 0, 0, ShaderDesc::SHADER_TYPE_SAMPLER2D, BINDING_TYPE_TEXTURE, 1);
+    shader.AddResourceMapping("albedo", 0, 1, 1);
+    shader.AddBinding("normal", 1, 2, ShaderDesc::SHADER_TYPE_SAMPLER2D, BINDING_TYPE_TEXTURE, 1);
+    shader.AddResourceMapping("normal", 1, 3, 1);
+    HProgram program = shader.CreateProgram(GetContext());
+    ASSERT_NE((HProgram)0, program);
+    EnableProgram(GetContext(), program);
+    SetSampler(GetContext(), FindUniformLocation(program, "albedo"), 0);
+    SetSampler(GetContext(), FindUniformLocation(program, "normal"), 3);
+
+    HTexture albedo = CreateTestTexture(TEXTURE_TYPE_2D, 1, 1, 1, 1);
+    HTexture normal = CreateTestTexture(TEXTURE_TYPE_2D, 1, 1, 1, 1);
+    const uint8_t red[] = { 255, 0, 0, 255 };
+    const uint8_t green[] = { 0, 255, 0, 0 };
+    TextureParams params;
+    params.m_Width = params.m_Height = 1;
+    params.m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_Data = red;
+    SetTexture(GetContext(), albedo, params);
+    params.m_Data = green;
+    SetTexture(GetContext(), normal, params);
+    EnableTexture(GetContext(), 0, 0, albedo);
+
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        if (i == 1)
+        {
+            EnableTexture(GetContext(), 3, 0, normal);
+        }
+        else
+        {
+            DisableTexture(GetContext(), 3, normal);
+        }
+
+        Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
+        Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+        uint8_t pixel[4] = {};
+        ReadPixels(GetContext(), 1, 1, 1, 1, pixel, sizeof(pixel));
+        ASSERT_EQ(0, pixel[0]);
+        ASSERT_EQ(i == 1 ? 255 : 0, pixel[1]);
+        ASSERT_EQ(255, pixel[2]);
+        ASSERT_EQ(255, pixel[3]);
+    }
+
+    DisableTexture(GetContext(), 0, albedo);
+    DisableProgram(GetContext());
+    SubmitAndWait();
+    DeleteProgram(GetContext(), program);
+    DeleteRenderTarget(GetContext(), target);
+}
+
+// Missing sampled resources need matching dimensions and integer formats, including
+// separate sampler bindings; otherwise DX12 can reject the descriptors or read garbage.
+TEST_F(DX12Test, MissingTexturesUseTypedZeroDefaults)
+{
+    const struct
+    {
+        ShaderDesc::ShaderDataType m_Type;
+        const char*                m_Declaration;
+        const char*                m_Sample;
+        bool                       m_CombinedSampler;
+    } cases[] = {
+        { ShaderDesc::SHADER_TYPE_SAMPLER2D, "Texture2D<float4>", "tex.SampleLevel(smp,float2(0.5,0.5),0)", true },
+        { ShaderDesc::SHADER_TYPE_TEXTURE2D, "Texture2D<float4>", "tex.SampleLevel(smp,float2(0.5,0.5),0)", false },
+        { ShaderDesc::SHADER_TYPE_RENDER_PASS_INPUT, "Texture2D<float4>", "tex.Load(int3(0,0,0))", false },
+        { ShaderDesc::SHADER_TYPE_SAMPLER2D_ARRAY, "Texture2DArray<float4>", "tex.SampleLevel(smp,float3(0.5,0.5,0),0)", true },
+        { ShaderDesc::SHADER_TYPE_TEXTURE2D_ARRAY, "Texture2DArray<float4>", "tex.SampleLevel(smp,float3(0.5,0.5,0),0)", false },
+        { ShaderDesc::SHADER_TYPE_SAMPLER_CUBE, "TextureCube<float4>",
+          "tex.SampleLevel(smp,float3(1,0,0),0)+tex.SampleLevel(smp,float3(-1,0,0),0)"
+          "+tex.SampleLevel(smp,float3(0,1,0),0)+tex.SampleLevel(smp,float3(0,-1,0),0)"
+          "+tex.SampleLevel(smp,float3(0,0,1),0)+tex.SampleLevel(smp,float3(0,0,-1),0)", true },
+        { ShaderDesc::SHADER_TYPE_TEXTURE_CUBE, "TextureCube<float4>", "tex.SampleLevel(smp,float3(1,0,0),0)", false },
+        { ShaderDesc::SHADER_TYPE_SAMPLER3D, "Texture3D<float4>", "tex.SampleLevel(smp,float3(0.5,0.5,0.5),0)", true },
+        { ShaderDesc::SHADER_TYPE_TEXTURE3D, "Texture3D<float4>", "tex.SampleLevel(smp,float3(0.5,0.5,0.5),0)", false },
+        { ShaderDesc::SHADER_TYPE_UTEXTURE2D, "Texture2D<uint4>", "tex.Load(int3(0,0,0))", false },
+        { ShaderDesc::SHADER_TYPE_UTEXTURE3D, "Texture3D<uint4>", "tex.Load(int4(0,0,0,0))", false },
+    };
+
+    HRenderTarget target = CreateTestRenderTarget(4, 4);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    SetViewport(GetContext(), 0, 0, 4, 4);
+    DisableState(GetContext(), STATE_CULL_FACE);
+    DisableState(GetContext(), STATE_DEPTH_TEST);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(cases); ++i)
+    {
+        TestProgram shader;
+        shader.AddShaderStage(FULLSCREEN_VS, ShaderDesc::SHADER_TYPE_VERTEX);
+        char source[1024];
+        dmSnPrintf(source, sizeof(source),
+                   "%s tex:register(t0); SamplerState smp:register(s0);"
+                   "float4 main():SV_Target {float4 value=%s; return all(value==0)?float4(0,1,0,1):float4(1,0,0,1);}",
+                   cases[i].m_Declaration, cases[i].m_Sample);
+        shader.AddShaderStage(source, ShaderDesc::SHADER_TYPE_FRAGMENT);
+        shader.SetRootSignature("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0)), DescriptorTable(Sampler(s0))");
+        shader.AddBinding("tex", 0, 0, cases[i].m_Type, BINDING_TYPE_TEXTURE, 1);
+        if (cases[i].m_CombinedSampler)
+        {
+            shader.AddResourceMapping("tex", 0, 1, 1);
+        }
+        else
+        {
+            shader.AddBinding("smp", 1, 1, ShaderDesc::SHADER_TYPE_SAMPLER, BINDING_TYPE_TEXTURE, 1);
+        }
+
+        HProgram program = shader.CreateProgram(GetContext());
+        ASSERT_NE((HProgram)0, program);
+        EnableProgram(GetContext(), program);
+        Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
+        Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+        uint8_t pixel[4] = {};
+        ReadPixels(GetContext(), 1, 1, 1, 1, pixel, sizeof(pixel));
+        ASSERT_EQ(0, pixel[0]);
+        ASSERT_EQ(255, pixel[1]);
+        ASSERT_EQ(0, pixel[2]);
+        ASSERT_EQ(255, pixel[3]);
+        DisableProgram(GetContext());
+        SubmitAndWait();
+        DeleteProgram(GetContext(), program);
+    }
     DeleteRenderTarget(GetContext(), target);
 }
 

@@ -54,6 +54,17 @@ namespace dmGraphics
         PIPELINE_TYPE_COMPUTE,
     };
 
+    enum DX12DefaultTextureType
+    {
+        DX12_DEFAULT_TEXTURE_2D,
+        DX12_DEFAULT_TEXTURE_2D_ARRAY,
+        DX12_DEFAULT_TEXTURE_CUBE,
+        DX12_DEFAULT_TEXTURE_3D,
+        DX12_DEFAULT_TEXTURE_2D_UINT,
+        DX12_DEFAULT_TEXTURE_3D_UINT,
+        DX12_DEFAULT_TEXTURE_COUNT,
+    };
+
     enum DX12RootParameterType
     {
         ROOT_TEXTURE_SRV,
@@ -363,6 +374,7 @@ namespace dmGraphics
         VertexDeclaration*                 m_CurrentVertexDeclaration[MAX_VERTEX_BUFFERS];
         uint32_t                           m_CurrentVertexBufferOffset[MAX_VERTEX_BUFFERS];
         HTexture                           m_CurrentTextures[DM_MAX_TEXTURE_UNITS];
+        HTexture                           m_DefaultTextures[DX12_DEFAULT_TEXTURE_COUNT];
         DX12UniformBuffer*                 m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         DX12StorageBuffer*                 m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         DX12Viewport                       m_CurrentViewport;
@@ -398,6 +410,8 @@ namespace dmGraphics
     DX12Context*    DX12NativeCreate(const struct ContextParams& params);
     bool            DX12NativeInitialize(DX12Context* context);
     void            DX12DestroyContextResources(DX12Context* context);
+    bool            InitializeDefaultTextures(DX12Context* context);
+    void            DestroyDefaultTextures(DX12Context* context);
     void            FlushPendingBufferUploads(DX12Context* context);
     void            DX12NativeDestroy(DX12Context* context);
     void            DX12NativeBeginFrame(DX12Context* context);
