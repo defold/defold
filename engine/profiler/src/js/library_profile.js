@@ -3,6 +3,7 @@
  *  Profiler implementation that uses Performance API in browser.
  */
 var LibraryDmProfile = {
+    $DefoldProfiler__deps: ['free'],
     $DefoldProfiler: {
         threads: new Map(),
         enablePerformanceTimelineTimeline: false,
@@ -11,11 +12,23 @@ var LibraryDmProfile = {
             if(!thread) {
                 const rootMark = { idx: 0, nameStr: "root" };
                 const rootProperty = { idx: 0, nameStr: "root" };
-                thread = { rootMark: rootMark, currentMark: rootMark, marks: new Map(), idxMark: 0,
+                thread = { rootMark: rootMark, currentMark: rootMark, marks: [], idxMark: 0, firstMarkId: 1,
                            rootProperty: rootProperty, properties: new Map(), idxProperty: 0 };
                 this.threads.set(thread_id, thread);
             }
             return thread;
+        },
+        getMark: function(thread_id, idx) {
+            const thread = this.getThread(thread_id);
+            // Slots above the last issued id can still hold records from the previous frame.
+            if(idx <= thread.idxMark)
+                return thread.marks[idx - thread.firstMarkId];
+        },
+        freeMarkNames: function(thread, first) {
+            for(let i = first; i < thread.marks.length; ++i) {
+                if(thread.marks[i].namePtr)
+                    _free(thread.marks[i].namePtr);
+            }
         }
     },
     dmProfileJSInit: function(enablePerformanceTimeline) {
@@ -42,7 +55,25 @@ var LibraryDmProfile = {
             resetProperties(c);
         thread.currentMark = thread.rootMark;
         thread.rootMark.firstChild = thread.rootMark.lastChild = undefined;
-        thread.marks.clear();
+        // Keep the last frame's slots for reuse. Mark ids still advance each frame.
+        const count = thread.idxMark - thread.firstMarkId + 1;
+        DefoldProfiler.freeMarkNames(thread, count);
+        thread.marks.length = count;
+        thread.firstMarkId = thread.idxMark + 1;
+    },
+    dmProfileJSThreadExited__deps: ['dmProfileJSReset'],
+    dmProfileJSThreadExited: function(thread_id) {
+        const thread = DefoldProfiler.threads.get(thread_id);
+        if(!thread)
+            return;
+        _dmProfileJSReset(thread_id);
+        DefoldProfiler.freeMarkNames(thread, 0);
+        DefoldProfiler.threads.delete(thread_id);
+    },
+    dmProfileJSFinalize__deps: ['dmProfileJSThreadExited'],
+    dmProfileJSFinalize: function() {
+        for(const thread_id of DefoldProfiler.threads.keys())
+            _dmProfileJSThreadExited(thread_id);
     },
     dmProfileJSEndFrame: function(thread_id) {
         const thread = DefoldProfiler.getThread(thread_id);
@@ -65,24 +96,61 @@ var LibraryDmProfile = {
         if(DefoldProfiler.enablePerformanceTimeline)
             performance.mark("frame", { detail: properties });
     },
-    dmProfileJSBeginMark: function(thread_id, name) {
+    dmProfileJSBeginMark: function(thread_id, name, hashLo, hashHi) {
         const thread = DefoldProfiler.getThread(thread_id);
         let mark;
+        const hasHash = hashLo !== 0 || hashHi !== 0;
+        let label;
         for(let m = thread.currentMark.firstChild; m; m = m.nextSibling) {
-            if(m.name == name) {
-                mark = m;
-                break;
+            if(m.name !== name)
+                continue;
+            // A caller can reuse a scratch buffer or supply a hash on only some calls.
+            if(hasHash && (m.hashLo !== 0 || m.hashHi !== 0)) {
+                if(m.hashLo !== hashLo || m.hashHi !== hashHi)
+                    continue;
+            } else {
+                if(label === undefined)
+                    label = UTF8ToString(name);
+                if(m.nameStr !== label)
+                    continue;
             }
+            mark = m;
+            break;
         }
         if(mark) {
             ++mark.calls;
         } else {
-            mark = { idx: ++thread.idxMark, nameStr: UTF8ToString(name), name, begins: [], measures: [], calls: 1, parent: thread.currentMark };
+            const idx = ++thread.idxMark;
+            const slot = idx - thread.firstMarkId;
+            mark = thread.marks[slot];
+            if(!mark) {
+                mark = { begins: [], measures: [] };
+                thread.marks[slot] = mark;
+            } else {
+                if(mark.namePtr) {
+                    _free(mark.namePtr);
+                    mark.namePtr = 0;
+                }
+                mark.begins.length = 0;
+                mark.measures.length = 0;
+                mark.firstChild = undefined;
+                mark.lastChild = undefined;
+                mark.nextSibling = undefined;
+            }
+            if(label !== undefined)
+                mark.nameStr = label;
+            else if(!hasHash || mark.hashLo !== hashLo || mark.hashHi !== hashHi)
+                mark.nameStr = UTF8ToString(name);
+            mark.hashLo = hashLo;
+            mark.hashHi = hashHi;
+            mark.idx = idx;
+            mark.name = name;
+            mark.calls = 1;
+            mark.parent = thread.currentMark;
             if(mark.parent.firstChild)
                 mark.parent.lastChild = mark.parent.lastChild.nextSibling = mark;
             else
                 mark.parent.firstChild = mark.parent.lastChild = mark;
-            thread.marks.set(mark.idx, mark);
         }
         if(DefoldProfiler.enablePerformanceTimeline) {
             if(performance.beginMeasure)
@@ -112,42 +180,40 @@ var LibraryDmProfile = {
         return thread.currentMark === thread.rootMark;
     },
     dmProfileJSFirstChild: function(thread_id, idx) {
-        const thread = DefoldProfiler.getThread(thread_id);
-        const mark = idx ? thread.marks.get(idx) : thread.rootMark;
+        const mark = idx ? DefoldProfiler.getMark(thread_id, idx) : DefoldProfiler.getThread(thread_id).rootMark;
         if(mark.firstChild)
             return mark.firstChild.idx;
         return -1;
     },
     dmProfileJSNextSibling: function(thread_id, idx) {
-        const thread = DefoldProfiler.getThread(thread_id);
-        const mark = thread.marks.get(idx);
+        const mark = DefoldProfiler.getMark(thread_id, idx);
         if(mark.nextSibling)
             return mark.nextSibling.idx;
         return -1;
     },
+    dmProfileJSGetName__deps: ['$stringToNewUTF8'],
     dmProfileJSGetName: function(thread_id, idx) {
-        const thread = DefoldProfiler.getThread(thread_id);
-        const mark = thread.marks.get(idx);
-        return mark.name;
+        const mark = DefoldProfiler.getMark(thread_id, idx);
+        // Allocate only for C accessors; the copy lives until this record is recycled or released.
+        if(!mark.namePtr)
+            mark.namePtr = stringToNewUTF8(mark.nameStr);
+        return mark.namePtr;
     },
     dmProfileJSGetStart: function(thread_id, idx) {
-        const thread = DefoldProfiler.getThread(thread_id);
-        const mark = thread.marks.get(idx);
+        const mark = DefoldProfiler.getMark(thread_id, idx);
         if(mark.measures.length)
             return mark.measures[0].startTime;
         return 0;
     },
     dmProfileJSGetDuration: function(thread_id, idx) {
-        const thread = DefoldProfiler.getThread(thread_id);
-        const mark = thread.marks.get(idx);
+        const mark = DefoldProfiler.getMark(thread_id, idx);
         let duration = 0;
         for(let m of mark.measures)
             duration += m.duration;
         return duration;
     },
     dmProfileJSGetSelfDuration: function(thread_id, idx) {
-        const thread = DefoldProfiler.getThread(thread_id);
-        const mark = thread.marks.get(idx);
+        const mark = DefoldProfiler.getMark(thread_id, idx);
         let duration = 0;
         for(let m of mark.measures)
             duration += m.duration;
@@ -158,8 +224,7 @@ var LibraryDmProfile = {
         return duration;
     },
     dmProfileJSGetCallCount: function(thread_id, idx) {
-        const thread = DefoldProfiler.getThread(thread_id);
-        const mark = thread.marks.get(idx);
+        const mark = DefoldProfiler.getMark(thread_id, idx);
         return mark.calls;
     },
     dmProfileJSFirstProperty: function(idx) {
