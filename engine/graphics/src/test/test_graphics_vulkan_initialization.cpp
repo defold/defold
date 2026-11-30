@@ -403,6 +403,44 @@ TEST_F(VulkanInitializationTest, PartialLogicalDevice)
     ASSERT_EQ(1, g_DestroyedDevices);
 }
 
+static VkFormat g_SampledPackedFormat;
+
+static void VKAPI_CALL GetDepthFormatProperties(VkPhysicalDevice, VkFormat format, VkFormatProperties* properties)
+{
+    *properties = {};
+    properties->optimalTilingFeatures = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    if (format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_S8_UINT || format == g_SampledPackedFormat)
+    {
+        properties->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    }
+}
+
+// A sampled target must retain every requested aspect even when only a lower-priority packed format supports sampling.
+TEST(VulkanFormatTest, SampledDepthStencilFallback)
+{
+    using namespace dmGraphics;
+    PFN_vkGetPhysicalDeviceFormatProperties previous = vkGetPhysicalDeviceFormatProperties;
+    vkGetPhysicalDeviceFormatProperties = GetDepthFormatProperties;
+    const uint32_t both = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    VkFormat format;
+    VkImageTiling tiling;
+    g_SampledPackedFormat = VK_FORMAT_D24_UNORM_S8_UINT;
+    GetDepthStencilAttachmentFormat(VK_NULL_HANDLE, both, true, &format, &tiling);
+    EXPECT_EQ(VK_FORMAT_D24_UNORM_S8_UINT, format);
+    EXPECT_EQ(VK_IMAGE_TILING_OPTIMAL, tiling);
+
+    g_SampledPackedFormat = VK_FORMAT_UNDEFINED;
+    GetDepthStencilAttachmentFormat(VK_NULL_HANDLE, both, true, &format, &tiling);
+    EXPECT_EQ(VK_FORMAT_UNDEFINED, format);
+    GetDepthStencilAttachmentFormat(VK_NULL_HANDLE, both, false, &format, &tiling);
+    EXPECT_EQ(VK_FORMAT_D32_SFLOAT_S8_UINT, format);
+    GetDepthStencilAttachmentFormat(VK_NULL_HANDLE, BUFFER_TYPE_DEPTH_BIT, true, &format, &tiling);
+    EXPECT_EQ(VK_FORMAT_D32_SFLOAT, format);
+    GetDepthStencilAttachmentFormat(VK_NULL_HANDLE, BUFFER_TYPE_STENCIL_BIT, true, &format, &tiling);
+    EXPECT_EQ(VK_FORMAT_S8_UINT, format);
+    vkGetPhysicalDeviceFormatProperties = previous;
+}
+
 // Verifies the offscreen pass variants preserve depth/stencil on rebind even
 // if the driver happens to leave DONT_CARE attachments intact.
 TEST_F(VulkanInitializationTest, OffscreenDepthStencilLoadOps)

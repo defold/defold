@@ -761,37 +761,47 @@ namespace dmGraphics
     }
 
     static void GetDepthFormatAndTiling(VkPhysicalDevice vk_physical_device, const VkFormat* vk_format_list, uint8_t vk_format_list_size,
-                                        VkFormat* vk_format_out, VkImageTiling* vk_tiling_out, bool sampled = false)
+                                        VkFormat* vk_format_out, VkImageTiling* vk_tiling_out, bool sampled)
     {
-        // Depth formats are optional, so we need to query
-        // what available formats we have.
-        const VkFormat vk_format_list_default[] = {
-            VK_FORMAT_D32_SFLOAT_S8_UINT,
-            VK_FORMAT_D32_SFLOAT,
-            VK_FORMAT_D24_UNORM_S8_UINT,
-            VK_FORMAT_D16_UNORM_S8_UINT,
-            VK_FORMAT_D16_UNORM
-        };
-
-        const VkFormat* vk_formats_to_test = vk_format_list ? vk_format_list : vk_format_list_default;
-        uint8_t vk_formats_to_test_size    = vk_format_list ? vk_format_list_size : sizeof(vk_format_list_default) / sizeof(vk_format_list_default[0]);
-        VkFormatFeatureFlags features     = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | (sampled ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : 0);
+        const VkFormatFeatureFlags features = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | (sampled ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : 0);
 
         // Check if we can use optimal tiling for this format, otherwise
         // we try to find the best format that supports linear
         VkImageTiling vk_image_tiling = VK_IMAGE_TILING_OPTIMAL;
-        VkFormat vk_depth_format      = GetSupportedTilingFormat(vk_physical_device, &vk_formats_to_test[0],
-                                                                 vk_formats_to_test_size, vk_image_tiling, features);
+        VkFormat vk_depth_format      = GetSupportedTilingFormat(vk_physical_device, vk_format_list,
+                                                                 vk_format_list_size, vk_image_tiling, features);
 
         if (vk_depth_format == VK_FORMAT_UNDEFINED)
         {
             vk_image_tiling = VK_IMAGE_TILING_LINEAR;
-            vk_depth_format = GetSupportedTilingFormat(vk_physical_device, &vk_formats_to_test[0],
-                                                       vk_formats_to_test_size, vk_image_tiling, features);
+            vk_depth_format = GetSupportedTilingFormat(vk_physical_device, vk_format_list,
+                                                       vk_format_list_size, vk_image_tiling, features);
         }
 
         *vk_format_out = vk_depth_format;
         *vk_tiling_out = vk_image_tiling;
+    }
+
+    static void GetDepthStencilAttachmentFormat(VkPhysicalDevice device, uint32_t buffer_flags, bool sampled, VkFormat* format, VkImageTiling* tiling)
+    {
+        *format = VK_FORMAT_UNDEFINED;
+        const uint32_t aspects = buffer_flags & (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT);
+        if (aspects == BUFFER_TYPE_DEPTH_BIT)
+        {
+            const VkFormat depth_formats[] = { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM };
+            GetDepthFormatAndTiling(device, depth_formats, DM_ARRAY_SIZE(depth_formats), format, tiling, sampled);
+        }
+        else if (aspects == BUFFER_TYPE_STENCIL_BIT)
+        {
+            const VkFormat stencil_format = VK_FORMAT_S8_UINT;
+            GetDepthFormatAndTiling(device, &stencil_format, 1, format, tiling, sampled);
+        }
+
+        if (*format == VK_FORMAT_UNDEFINED)
+        {
+            const VkFormat packed_formats[] = { VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT };
+            GetDepthFormatAndTiling(device, packed_formats, DM_ARRAY_SIZE(packed_formats), format, tiling, sampled);
+        }
     }
 
     static VkResult CreateDepthStencilTexture(VulkanContext* context, VkFormat vk_depth_format, VkImageTiling vk_depth_tiling,
@@ -854,7 +864,7 @@ namespace dmGraphics
 
         VkFormat format;
         VkImageTiling tiling;
-        GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, 0, 0, &format, &tiling);
+        GetDepthStencilAttachmentFormat(context->m_PhysicalDevice.m_Device, BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT, false, &format, &tiling);
         return CreateDepthStencilTexture(context, format, tiling,
                                          context->m_SwapChain->m_ImageExtent.width, context->m_SwapChain->m_ImageExtent.height,
                                          context->m_SwapChain->m_SampleCountFlag, GetDefaultDepthAndStencilAspectFlags(format), &context->m_MainTextureDepthStencil);
@@ -5213,24 +5223,7 @@ namespace dmGraphics
                 fb_height = stencil_depth_create_params.m_Height;
             }
 
-            // Only try depth formats first
-            if (has_depth && !has_stencil)
-            {
-                VkFormat vk_format_list[] = {
-                    VK_FORMAT_D32_SFLOAT,
-                    VK_FORMAT_D16_UNORM
-                };
-
-                GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, vk_format_list,
-                                        DM_ARRAY_SIZE(vk_format_list), &vk_depth_stencil_format, &vk_depth_tiling, sampled);
-            }
-
-            // If we request both depth & stencil OR test above failed,
-            // try with default depth stencil formats
-            if (vk_depth_stencil_format == VK_FORMAT_UNDEFINED)
-            {
-                GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, 0, 0, &vk_depth_stencil_format, &vk_depth_tiling, sampled);
-            }
+            GetDepthStencilAttachmentFormat(context->m_PhysicalDevice.m_Device, buffer_type_flags, sampled, &vk_depth_stencil_format, &vk_depth_tiling);
 
             texture_depth_stencil                    = NewTexture((HContext) context, stencil_depth_create_params);
             VulkanTexture* texture_depth_stencil_ptr = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture_depth_stencil);
