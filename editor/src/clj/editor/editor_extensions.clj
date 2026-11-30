@@ -1095,8 +1095,11 @@
     :web-server           http server associated with the project
     :prefs                editor prefs
     :localization         the editor localization instance
-    :set-panes!           1-arg function applying all nonconflicting extension
-                          panes and returning a map from rejected IDs to their
+    :set-panes!           1-arg function taking all compiled extension pane
+                          definitions as a vector of maps with :id, :location,
+                          :title, and :content. Replaces the registered
+                          extension panes with the nonconflicting definitions
+                          and returns a map from rejected IDs to their
                           conflicting definitions for error reporting
     :reload-resources!    0-arg function that asynchronously reloads the editor
                           resources, returns a CompletableFuture (that might
