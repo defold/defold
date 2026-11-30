@@ -918,6 +918,7 @@ def _render_namespace(
 
 
 def _render_function(name, variants, metadata, reference_namespaces):
+    # Give each overload its own stub so LuaLS preserves its documentation.
     groups = {}
     for source_path, element in variants:
         groups.setdefault(_function_identity(element, metadata), []).append((source_path, element))
