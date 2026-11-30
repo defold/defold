@@ -15,6 +15,7 @@
 #include <dlib/math.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
+#include <dlib/time.h>
 
 #include "graphics_vulkan_defines.h"
 #include "graphics_vulkan_private.h"
@@ -104,6 +105,101 @@ namespace dmGraphics
         return res;
     }
 
+    VkResult SwapChain::Present(LogicalDevice* device, VkFence submit_fence)
+    {
+        uint32_t image_index = m_ImageIndex;
+        SwapChainImageSync& sync = m_ImageSync[image_index];
+        VkPresentInfoKHR info = {};
+        info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        info.waitSemaphoreCount = sync.m_RenderFinished ? 1 : 0;
+        info.pWaitSemaphores = &sync.m_RenderFinished;
+        info.swapchainCount = 1;
+        info.pSwapchains = &m_SwapChain;
+        info.pImageIndices = &image_index;
+
+        VkSwapchainPresentFenceInfoEXT fence_info = {};
+        VkPresentIdKHR id_info = {};
+        uint64_t present_id = 0;
+        if (!sync.m_RenderFinished)
+        {
+            // Legacy Wayland drivers cannot fence a present, and a hidden surface may never be displayed.
+            // Finish rendering before handing the buffer to Wayland so WSI retains no engine semaphore.
+            VkResult res = vkWaitForFences(device->m_Device, 1, &submit_fence, VK_TRUE, UINT64_MAX);
+            if (res != VK_SUCCESS)
+            {
+                return res;
+            }
+        }
+        else if (sync.m_PresentFence)
+        {
+            if (sync.m_PresentPending)
+            {
+                VkResult res = vkWaitForFences(device->m_Device, 1, &sync.m_PresentFence, VK_TRUE, UINT64_MAX);
+                if (res != VK_SUCCESS)
+                {
+                    return res;
+                }
+
+                res = vkResetFences(device->m_Device, 1, &sync.m_PresentFence);
+                if (res != VK_SUCCESS)
+                {
+                    return res;
+                }
+            }
+
+            fence_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT;
+            fence_info.swapchainCount = 1;
+            fence_info.pFences = &sync.m_PresentFence;
+            info.pNext = &fence_info;
+        }
+        else if (m_WaitForPresent)
+        {
+            present_id = m_LastPresentId + 1;
+            id_info.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+            id_info.swapchainCount = 1;
+            id_info.pPresentIds = &present_id;
+            info.pNext = &id_info;
+        }
+
+        VkResult res = QueuePresent(device, &info);
+        if (sync.m_PresentFence)
+        {
+            // WSI still enqueues the semaphore wait when the presentation engine rejects a surface.
+            sync.m_PresentPending = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR ||
+                                    res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR;
+        }
+        else if (present_id && (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR))
+        {
+            m_LastPresentId = present_id;
+        }
+
+        return res;
+    }
+
+    static void DestroyPresentResources(VkDevice device, SwapChain* swap_chain, VkSwapchainKHR handle)
+    {
+        for (uint32_t i = 0; i < swap_chain->m_ImageSync.Size(); ++i)
+        {
+            const SwapChainImageSync& sync = swap_chain->m_ImageSync[i];
+            if (sync.m_PresentPending)
+            {
+                VkResult res = vkWaitForFences(device, 1, &sync.m_PresentFence, VK_TRUE, UINT64_MAX);
+                // A failed host wait leaves the presentation pending. Keep its handles alive until completion or device loss.
+                while (res != VK_SUCCESS && res != VK_ERROR_DEVICE_LOST)
+                {
+                    dmTime::Sleep(1000);
+                    res = vkGetFenceStatus(device, sync.m_PresentFence);
+                }
+            }
+
+            vkDestroyFence(device, sync.m_PresentFence, 0);
+            vkDestroySemaphore(device, sync.m_RenderFinished, 0);
+        }
+
+        swap_chain->m_ImageSync.SetSize(0);
+        DestroyVkSwapChain(device, handle, swap_chain->m_ImageViews);
+    }
+
     bool SwapChain::HasMultiSampling()
     {
         return m_SampleCountFlag > VK_SAMPLE_COUNT_1_BIT;
@@ -111,7 +207,7 @@ namespace dmGraphics
 
     VkResult UpdateSwapChain(PhysicalDevice* physicalDevice, LogicalDevice* logicalDevice,
         uint32_t* wantedWidth, uint32_t* wantedHeight,
-        bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain)
+        bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain, SwapChainPresentSync present_sync)
     {
         VkSwapchainKHR vk_old_swap_chain    = swapChain->m_SwapChain;
         uint64_t old_last_present_id        = swapChain->m_LastPresentId;
@@ -243,6 +339,7 @@ namespace dmGraphics
         vk_swap_chain_create_info.clipped        = VK_TRUE;
         vk_swap_chain_create_info.oldSwapchain   = vk_old_swap_chain;
 
+        WaitForLastPresent(vk_device, swapChain->m_WaitForPresent, vk_old_swap_chain, old_last_present_id);
         VkResult res = vkCreateSwapchainKHR(vk_device, &vk_swap_chain_create_info, 0, &swapChain->m_SwapChain);
         if (res != VK_SUCCESS)
         {
@@ -251,13 +348,7 @@ namespace dmGraphics
 
         if (vk_old_swap_chain != VK_NULL_HANDLE)
         {
-            WaitForLastPresent(vk_device, swapChain->m_WaitForPresent, vk_old_swap_chain, old_last_present_id);
-            DestroyVkSwapChain(vk_device, vk_old_swap_chain, swapChain->m_ImageViews);
-            for (uint32_t i = 0; i < swapChain->m_RenderFinishedSemaphores.Size(); ++i)
-            {
-                vkDestroySemaphore(vk_device, swapChain->m_RenderFinishedSemaphores[i], 0);
-            }
-            swapChain->m_RenderFinishedSemaphores.SetSize(0);
+            DestroyPresentResources(vk_device, swapChain, vk_old_swap_chain);
             DestroyTexture(vk_device, &swapChain->m_ResolveTexture->m_Handle);
         }
 
@@ -274,10 +365,10 @@ namespace dmGraphics
 
         swapChain->m_ImageViews.SetCapacity(swap_chain_image_count);
         swapChain->m_ImageViews.SetSize(swap_chain_image_count);
-        swapChain->m_RenderFinishedSemaphores.SetCapacity(swap_chain_image_count);
-        swapChain->m_RenderFinishedSemaphores.SetSize(swap_chain_image_count);
         memset(swapChain->m_ImageViews.Begin(), 0, sizeof(VkImageView) * swap_chain_image_count);
-        memset(swapChain->m_RenderFinishedSemaphores.Begin(), 0, sizeof(VkSemaphore) * swap_chain_image_count);
+        swapChain->m_ImageSync.SetCapacity(swap_chain_image_count);
+        swapChain->m_ImageSync.SetSize(swap_chain_image_count);
+        memset(swapChain->m_ImageSync.Begin(), 0, sizeof(SwapChainImageSync) * swap_chain_image_count);
 
         if (swapChain->HasMultiSampling())
         {
@@ -335,32 +426,37 @@ namespace dmGraphics
                 return res;
             }
 
-            VkSemaphoreCreateInfo semaphore_create_info = {};
-            semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-            res = vkCreateSemaphore(vk_device, &semaphore_create_info, 0, &swapChain->m_RenderFinishedSemaphores[i]);
-            if (res != VK_SUCCESS)
+            if (present_sync != PRESENT_SYNC_HOST)
             {
-                return res;
+                VkSemaphoreCreateInfo semaphore_create_info = {};
+                semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+                res = vkCreateSemaphore(vk_device, &semaphore_create_info, 0, &swapChain->m_ImageSync[i].m_RenderFinished);
+                if (res != VK_SUCCESS)
+                {
+                    return res;
+                }
+            }
+
+            if (present_sync == PRESENT_SYNC_FENCE)
+            {
+                VkFenceCreateInfo fence_info = {};
+                fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+                res = vkCreateFence(vk_device, &fence_info, 0, &swapChain->m_ImageSync[i].m_PresentFence);
+                if (res != VK_SUCCESS)
+                {
+                    return res;
+                }
             }
         }
 
         return VK_SUCCESS;
     }
 
-    void DestroySwapChain(VkDevice vk_device, SwapChain* swapChain, bool wait_for_present)
+    void DestroySwapChain(VkDevice vk_device, SwapChain* swapChain)
     {
         assert(swapChain);
-        if (wait_for_present)
-        {
-            WaitForLastPresent(vk_device, swapChain->m_WaitForPresent, swapChain->m_SwapChain, swapChain->m_LastPresentId);
-        }
-        DestroyVkSwapChain(vk_device, swapChain->m_SwapChain, swapChain->m_ImageViews);
-        for (uint32_t i = 0; i < swapChain->m_RenderFinishedSemaphores.Size(); ++i)
-        {
-            vkDestroySemaphore(vk_device, swapChain->m_RenderFinishedSemaphores[i], 0);
-        }
-
-        swapChain->m_RenderFinishedSemaphores.SetSize(0);
+        WaitForLastPresent(vk_device, swapChain->m_WaitForPresent, swapChain->m_SwapChain, swapChain->m_LastPresentId);
+        DestroyPresentResources(vk_device, swapChain, swapChain->m_SwapChain);
         DestroyTexture(vk_device, &swapChain->m_ResolveTexture->m_Handle);
         DestroyDeviceBufferAllocation(vk_device, &swapChain->m_ResolveTexture->m_DeviceBuffer.m_Allocation);
 
