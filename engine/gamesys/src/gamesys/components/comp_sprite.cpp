@@ -2284,8 +2284,15 @@ namespace dmGameSystem
     static void RefreshChangedComponent(SpriteWorld* world, SpriteComponent* component, dmRender::HRenderContext render_context, SpriteBufferSizes* removed, SpriteBufferSizes* added)
     {
         component->m_ChangedAfterUpdate = 0;
-        if (!component->m_RenderItemEnabled || !(component->m_ReHash || component->m_AnimationReHash))
+        if (!component->m_RenderItemEnabled)
             return;
+        if (!(component->m_ReHash || component->m_AnimationReHash))
+        {
+            // E.g. a flip or size set after the late update
+            if (component->m_BoundsDirty)
+                UpdateBoundingSphere(render_context, component);
+            return;
+        }
 
         // An enabled render item was counted with these sizes in the late update
         removed->m_VertexCount += component->m_VertexCount;

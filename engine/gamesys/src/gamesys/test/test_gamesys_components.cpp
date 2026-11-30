@@ -1509,6 +1509,50 @@ TEST_F(SpriteTest, QueuedSpriteDeletedWithoutDraw)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+/*
+ * Verifies that a flip set after the sprite update moves the culling bounds of a sprite with a
+ * non-centered pivot in the same frame. A flip only marks the bounds dirty, and they used to be
+ * updated in the next late update.
+ */
+TEST_F(SpriteTest, FlipAfterUpdateRefreshesBoundsBeforeCulling)
+{
+    dmhash_t go_id = dmHashString64("/go");
+    dmhash_t sprite_comp_id = dmHashString64("sprite");
+    const Point3 position(100, 200, 0);
+    void* pivot_atlas = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/atlas_pivot.a.texturesetc", &pivot_atlas));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/pivot_switch.goc", go_id, 0, position, Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    void* sprite_component = GetSpriteComponent(go, sprite_comp_id);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite_comp_id, dmHashString64("image"), dmHashString64("/sprite/atlas_pivot.a.texturesetc")));
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    float unflipped_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, unflipped_bounds);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    PostSpriteFlip(m_Collection, go_id, sprite_comp_id, true, false);
+    dmMessage::HSocket socket = dmGameObject::GetMessageSocket(m_Collection);
+    ASSERT_TRUE(dmGameObject::DispatchMessages(m_Collection, &socket, 1));
+    RenderCollection(m_RenderContext, m_Collection);
+    float late_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, late_bounds);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    UpdateAndRender(m_Collection, &m_UpdateContext, m_RenderContext);
+    float steady_bounds[4];
+    GetSpriteBoundingSphere(m_RenderContext, sprite_component, steady_bounds);
+
+    ASSERT_GT(fabsf(steady_bounds[0] - unflipped_bounds[0]), 1.0f);
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        ASSERT_NEAR(steady_bounds[i], late_bounds[i], EPSILON);
+    }
+
+    dmResource::Release(m_Factory, pivot_atlas);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies slice-9 combines animation and component flips for both borders and UVs.
 TEST_F(SpriteTest, Slice9AnimationFlips)
 {
