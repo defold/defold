@@ -1973,23 +1973,32 @@ TEST(LinuxWindow, X11PhysicalKeymapChanges)
     Display* display = w->m_Display;
     KeyCode q = XKeysymToKeycode(display, XK_q), other = XKeysymToKeycode(display, XK_w);
     KeyCode level5 = XKeysymToKeycode(display, XK_e);
+    KeyCode mode_switch = XKeysymToKeycode(display, XK_r);
     ASSERT_NE(0, q);
     ASSERT_NE(0, other);
     ASSERT_NE(0, level5);
+    ASSERT_NE(0, mode_switch);
     XkbDescPtr keyboard = XkbGetMap(display, 0, XkbUseCoreKbd);
     ASSERT_TRUE(keyboard);
     ASSERT_EQ(Success, XkbGetNames(display, XkbKeyNamesMask, keyboard));
-    int symbol_count;
+    int symbol_count, mode_switch_symbol_count;
     KeySym* original_symbols = XGetKeyboardMapping(display, level5, 1, &symbol_count);
     ASSERT_TRUE(original_symbols);
+    KeySym* original_mode_switch_symbols = XGetKeyboardMapping(display, mode_switch, 1, &mode_switch_symbol_count);
+    ASSERT_TRUE(original_mode_switch_symbols);
     KeySym level5_symbol = XK_ISO_Level5_Shift;
     XChangeKeyboardMapping(display, level5, 1, &level5_symbol, 1);
+    KeySym next_group = XK_ISO_Next_Group;
+    XChangeKeyboardMapping(display, mode_switch, 1, &next_group, 1);
     XkbKeyNameRec* names = keyboard->names->keys;
     XkbKeyNameRec original = names[q], original_other = names[other], original_level5 = names[level5];
+    XkbKeyNameRec original_mode_switch = names[mode_switch];
     names[q] = names[other];
     // One key has only the level-five physical name. The other has only the level-five keysym.
     memcpy(names[other].name, "LVL5", XkbKeyNameLength);
     memcpy(names[level5].name, "TST5", XkbKeyNameLength);
+    // The physical mode-switch key keeps its Right Alt binding when it switches layout groups.
+    memcpy(names[mode_switch].name, "MDSW", XkbKeyNameLength);
     ASSERT_TRUE(XkbSetNames(display, XkbKeyNamesMask, 0, 0, keyboard));
     XSync(display, False);
     dmPlatform::PollEvents(w);
@@ -2005,7 +2014,7 @@ TEST(LinuxWindow, X11PhysicalKeymapChanges)
     EXPECT_EQ(1, dmPlatform::GetKey(w, 'W'));
     EXPECT_EQ(0, dmPlatform::GetKey(w, 'Q'));
 
-    const KeyCode alt_keys[] = { other, level5 };
+    const KeyCode alt_keys[] = { other, level5, mode_switch };
     const int right_alt = dmPlatform::LinuxKeyCode(KEY_RIGHTALT);
     for (KeyCode code : alt_keys)
     {
@@ -2043,10 +2052,13 @@ TEST(LinuxWindow, X11PhysicalKeymapChanges)
     names[q] = original;
     names[other] = original_other;
     names[level5] = original_level5;
+    names[mode_switch] = original_mode_switch;
     EXPECT_TRUE(XkbSetNames(display, XkbKeyNamesMask, 0, 0, keyboard));
     XChangeKeyboardMapping(display, level5, symbol_count, original_symbols, 1);
+    XChangeKeyboardMapping(display, mode_switch, mode_switch_symbol_count, original_mode_switch_symbols, 1);
     XSync(display, False);
     XFree(original_symbols);
+    XFree(original_mode_switch_symbols);
     XkbFreeKeyboard(keyboard, XkbAllComponentsMask, True);
     dmPlatform::DeleteWindow(w);
 }
