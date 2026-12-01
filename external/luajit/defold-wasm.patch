@@ -1040,7 +1040,7 @@ new file mode 100644
 +    case FF_math_cosh: x = cosh(x); break;
 +    case FF_math_tanh: x = tanh(x); break;
 +    case FF_math_frexp: {
-+      int e;
++      int e = 0;
 +      x = frexp(x, &e);
 +      setnumV(L->top++, x);
 +      setintV(L->top++, e);
@@ -4502,7 +4502,7 @@ diff --git a/tests/wasm/interpreter.lua b/tests/wasm/interpreter.lua
 new file mode 100644
 --- /dev/null
 +++ b/tests/wasm/interpreter.lua
-@@ -0,0 +1,919 @@
+@@ -0,0 +1,927 @@
 +-- Exercise the portable interpreter from source and precompiled bytecode.
 +local tests = 0
 +local function test(name, f)
@@ -5084,6 +5084,14 @@ new file mode 100644
 +  same(math.sqrt(9), 3); same(math.pow(3, 2), 9)
 +  same(math.fmod(-5, 3), -2); same(math.ldexp(0.5, 4), 8)
 +  values({0.5, 4}, math.frexp(8))
++  -- Nonfinite inputs leave libc's exponent untouched; both interpreter paths must return zero.
++  checkpaths(function()
++    for _, x in ipairs({math.huge, -math.huge, 0/0}) do
++      local fraction, exponent = math.frexp(x)
++      same(exponent, 0)
++      if x ~= x then assert(fraction ~= fraction) else same(fraction, x) end
++    end
++  end)
 +  values({-2, -0.5}, math.modf(-2.5))
 +  same(math.min(3, -2, 1.5), -2); same(math.max(3, -2, 1.5), 3)
 +  for _, f in ipairs({math.sin, math.tan, math.asin, math.atan, math.sinh, math.tanh}) do same(f(0), 0) end
