@@ -2768,7 +2768,9 @@ namespace dmGraphics
             }
             if (rt->m_SampleCount > 1 && rt->m_TextureDepthStencil)
             {
-                // A backend can keep its multisampled depth buffer here solely for rendering.
+                // A backend may keep a multisampled attachment here solely for depth/stencil tests.
+                // Expose its handle only if shaders can sample it, read it as an input attachment,
+                // or access it as a storage image.
                 const Texture* attachment = GetAssetFromContainer<Texture>(gc->m_AssetHandleContainer, rt->m_TextureDepthStencil);
                 if (!attachment || !(attachment->m_UsageHintFlags & (TEXTURE_USAGE_FLAG_SAMPLE | TEXTURE_USAGE_FLAG_INPUT | TEXTURE_USAGE_FLAG_STORAGE)))
                 {
