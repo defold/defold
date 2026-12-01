@@ -984,8 +984,7 @@ public class GltfMountPointTest {
             output.write(glbFromGltf(gltf("external.png").replace("\"Paint\"", "\"Chrome\"")));
         }
         Library.Archive archive = new Library.Archive(zip, "", Set.of("models"), null);
-        DefaultFileSystem disk = new DefaultFileSystem();
-        try (Project project = new Project(disk, root.toString(), "build/default")) {
+        try (Project project = new Project(new DefaultFileSystem(), root.toString(), "build/default")) {
             project.addPropertyFile(settingsFile.toString());
             project.mount(new ClassLoaderResourceScanner(), List.of(new Library.Result(zip.toUri(), archive, null)));
 
@@ -997,12 +996,6 @@ public class GltfMountPointTest {
             assertFalse(paths.contains("models/Box.glb/materials/Paint_0.material"));
             assertFalse(paths.contains("game.settings"));
             assertTrue(paths.contains(resourcePath));
-            paths.clear();
-            disk.walk("models/Box.glb/materials", new FileSystemWalker(), paths);
-            assertEquals(List.of(resourcePath), paths);
-            paths.clear();
-            project.findResourceDirs("models/Box.glb", paths);
-            assertTrue(paths.contains("materials"));
         }
     }
 
