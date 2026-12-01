@@ -393,21 +393,27 @@ static void OnX11Resize(void* data, uint32_t width, uint32_t height)
     }
 }
 
-struct X11FocusListener
+struct FocusListener
 {
     dmArray<int>* m_Events;
     int           m_Id;
+    HWindow*      m_DeleteOnBlur;
 };
 
-static void RecordX11Focus(void* data, uint32_t focused)
+static void RecordFocus(void* data, uint32_t focused)
 {
-    X11FocusListener* listener = (X11FocusListener*)data;
+    FocusListener* listener = (FocusListener*)data;
     if (listener->m_Events->Full())
     {
         listener->m_Events->OffsetCapacity(8);
     }
 
     listener->m_Events->Push(focused ? listener->m_Id : -listener->m_Id);
+    if (!focused && listener->m_DeleteOnBlur)
+    {
+        WindowDelete(*listener->m_DeleteOnBlur);
+        *listener->m_DeleteOnBlur = 0;
+    }
 }
 
 // Focus transfers between X11 windows must reach listeners in server order, including multiple transfers in one poll.
@@ -422,13 +428,13 @@ TEST(LinuxWindow, X11FocusTransferOrder)
     HWindow second = NewX11TestWindow();
     ASSERT_TRUE(second);
     dmArray<int> events;
-    X11FocusListener listeners[] = { { &events, 1 }, { &events, 2 } };
+    FocusListener listeners[] = { { &events, 1, 0 }, { &events, 2, 0 } };
 
     WindowCreateParams p = Params();
     p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
     p.m_Hidden = true;
     p.m_FocusOnShow = false;
-    p.m_FocusCallback = RecordX11Focus;
+    p.m_FocusCallback = RecordFocus;
 
     HWindow windows[] = { first, second };
     for (unsigned i = 0; i < DM_ARRAY_SIZE(windows); ++i)
@@ -465,6 +471,71 @@ TEST(LinuxWindow, X11FocusTransferOrder)
 
     dmPlatform::DeleteWindow(second);
     dmPlatform::DeleteWindow(first);
+}
+
+static bool SyncWaylandRequests(wl_display* display)
+{
+    // Wait for the compositor to process requests without dispatching either window's input.
+    wl_event_queue* barrier = g_WaylandClient.wl_display_create_queue_(display);
+    if (!barrier)
+    {
+        return false;
+    }
+
+    int result = g_WaylandClient.wl_display_roundtrip_queue_(display, barrier);
+    g_WaylandClient.wl_event_queue_destroy_(barrier);
+    return result >= 0;
+}
+
+// Weston gives each newly mapped window keyboard focus. Both listeners must see every transfer in compositor order.
+TEST(LinuxWindow, WaylandFocusTransferOrder)
+{
+    if (!getenv("DM_TEST_WAYLAND_FOCUS"))
+    {
+        SKIP();
+    }
+
+    dmArray<int> events;
+    FocusListener listeners[] = { { &events, 1, 0 }, { &events, 2, 0 } };
+    HWindow windows[2];
+    WindowCreateParams p = Params();
+    p.m_Hidden = true;
+    p.m_FocusCallback = RecordFocus;
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(windows); ++i)
+    {
+        HWindow w = windows[i] = WindowNew();
+        ASSERT_TRUE(w && w->m_Wayland);
+        p.m_FocusCallbackUserData = &listeners[i];
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(w, &p));
+        dmPlatform::SetSwapInterval(w, 0);
+        WindowShow(w);
+        WindowSwapBuffers(w);
+
+        ASSERT_TRUE(SyncWaylandRequests(w->m_WlDisplay));
+        WindowPollEvents(windows[0]);
+    }
+
+    // Unmap and remap the newer window before the next poll.
+    HWindow second = windows[1];
+    WindowHide(second);
+    ASSERT_TRUE(SyncWaylandRequests(second->m_WlDisplay));
+    WindowShow(second);
+    WindowSwapBuffers(second);
+    ASSERT_TRUE(SyncWaylandRequests(second->m_WlDisplay));
+    // The losing window may delete itself from a callback dispatched while polling its sibling.
+    listeners[0].m_DeleteOnBlur = &windows[0];
+    WindowPollEvents(second);
+    EXPECT_FALSE(windows[0]);
+
+    const int expected[] = { 1, -1, 2, -2, 1, -1, 2 };
+    ASSERT_EQ(DM_ARRAY_SIZE(expected), events.Size());
+    for (unsigned i = 0; i < events.Size(); ++i)
+    {
+        EXPECT_EQ(expected[i], events[i]);
+    }
+
+    WindowDelete(windows[1]);
+    WindowDelete(windows[0]);
 }
 
 // Polling one X11 window dispatches resizes to its siblings, even when the callback deletes the resized window.
@@ -3112,7 +3183,7 @@ TEST(LinuxWindow, WaylandLegacySeat)
         SKIP();
     }
 
-    ASSERT_GE(g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay), 0);
+    ASSERT_GE(g_WaylandClient.wl_display_roundtrip_queue_(w->m_WlDisplay, wl->m_Queue), 0);
     if (!wl->m_Keyboard || !wl->m_Pointer)
     {
         dmPlatform::DeleteWindow(w);
@@ -3127,7 +3198,7 @@ TEST(LinuxWindow, WaylandLegacySeat)
     for (uint32_t version = 1; version <= 2; ++version)
     {
         dmPlatform::WaylandBindSeat(w, name, version);
-        ASSERT_GE(g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay), 0);
+        ASSERT_GE(g_WaylandClient.wl_display_roundtrip_queue_(w->m_WlDisplay, wl->m_Queue), 0);
         ASSERT_TRUE(wl->m_Keyboard);
         ASSERT_TRUE(wl->m_Pointer);
         EXPECT_EQ(version, wl_keyboard_get_version(wl->m_Keyboard));

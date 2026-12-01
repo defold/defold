@@ -22,8 +22,11 @@
 #include <limits.h>
 #include <math.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <dlib/math.h>
 
@@ -403,13 +406,18 @@ namespace dmPlatform
     }
 
     static libdecor_interface g_DecorInterface = { DecorError };
+    static bool IsDispatchingWindow(HWindow w)
+    {
+        return pthread_equal(w->m_EventThread, pthread_self()) && w->m_DispatchDepth;
+    }
+
     static void DecorSize(HWindow w, int width, int height, libdecor_configuration* cfg)
     {
         libdecor_state* state = g_Decor.libdecor_state_new_(width, height);
         g_Decor.libdecor_frame_commit_(w->m_Wayland->m_Frame, state, cfg);
         g_Decor.libdecor_state_free_(state);
         LinuxWayland* wl = w->m_Wayland;
-        if (cfg && wl->m_Queue)
+        if (cfg && !IsDispatchingWindow(w))
         {
             // libdecor uses the display's default queue. Deliver each frame's resize during its own dispatch.
             wl->m_PendingWidth = width;
@@ -447,13 +455,13 @@ namespace dmPlatform
     static void DecorClose(libdecor_frame*, void* data)
     {
         HWindow w = (HWindow)data;
-        if (w->m_Wayland->m_Queue)
+        if (IsDispatchingWindow(w))
         {
-            w->m_Wayland->m_PendingClose = true;
+            WaylandRequestClose(w);
         }
         else
         {
-            WaylandRequestClose(w);
+            w->m_Wayland->m_PendingClose = true;
         }
     }
 
@@ -470,8 +478,7 @@ namespace dmPlatform
 
     static int Roundtrip(HWindow w)
     {
-        wl_event_queue* queue = w->m_Wayland->m_Queue;
-        return queue ? g_WaylandClient.wl_display_roundtrip_queue_(w->m_WlDisplay, queue) : g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay);
+        return g_WaylandClient.wl_display_roundtrip_queue_(w->m_WlDisplay, w->m_Wayland->m_Queue);
     }
 
     static bool Dispatch(HWindow w)
@@ -517,12 +524,12 @@ namespace dmPlatform
         }
 
         LinuxWayland* wl = w->m_Wayland;
-        if (client.wl_display_dispatch_pending_(display) < 0 || (wl->m_Queue && client.wl_display_dispatch_queue_pending_(display, wl->m_Queue) < 0))
+        if (client.wl_display_dispatch_pending_(display) < 0 || client.wl_display_dispatch_queue_pending_(display, wl->m_Queue) < 0)
         {
             return false;
         }
 
-        if (wl->m_Frame && wl->m_Queue && wl->m_PendingWidth)
+        if (wl->m_Frame && wl->m_PendingWidth)
         {
             int width = wl->m_PendingWidth, height = wl->m_PendingHeight;
             wl->m_PendingWidth = wl->m_PendingHeight = 0;
@@ -530,6 +537,21 @@ namespace dmPlatform
         }
 
         return true;
+    }
+
+    static bool DispatchInput(HWindow w)
+    {
+        WaylandInputQueue* input = w->m_Wayland->m_Input;
+        if (input->m_Dispatching)
+        {
+            return true;
+        }
+
+        // A listener can poll another window before the current focus transition has finished.
+        input->m_Dispatching = true;
+        int result = g_WaylandClient.wl_display_dispatch_queue_pending_(w->m_WlDisplay, input->m_Queue);
+        input->m_Dispatching = false;
+        return result >= 0;
     }
 
     static void Poll(HWindow w)
@@ -550,7 +572,7 @@ namespace dmPlatform
             return;
         }
 
-        if (!Dispatch(w))
+        if (!Dispatch(w) || !DispatchInput(w))
         {
             w->m_Wayland->m_Lost = true;
             if (w->m_Open)
@@ -998,6 +1020,12 @@ namespace dmPlatform
             g_WaylandClient.wl_event_queue_destroy_(wl->m_Queue);
         }
 
+        if (wl->m_Input && --wl->m_Input->m_Windows == 0)
+        {
+            g_WaylandClient.wl_event_queue_destroy_(wl->m_Input->m_Queue);
+            delete wl->m_Input;
+        }
+
         g_WaylandClient.wl_display_flush_(w->m_WlDisplay);
         WaylandConnection* connection = wl->m_Connection;
         if (--connection->m_Windows == 0)
@@ -1021,6 +1049,30 @@ namespace dmPlatform
         w->m_WlDisplay = 0;
     }
 
+    static bool GetDisplaySocket(struct stat* info)
+    {
+        // Relative Wayland names are resolved under the runtime directory. Aliases of the socket identify the same display.
+        const char* name = getenv("WAYLAND_DISPLAY");
+        if (!name)
+        {
+            name = "wayland-0";
+        }
+
+        if (name[0] == '/')
+        {
+            return stat(name, info) == 0;
+        }
+
+        char path[sizeof(sockaddr_un::sun_path)];
+        const char* directory = getenv("XDG_RUNTIME_DIR");
+        if (!directory || snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path))
+        {
+            return false;
+        }
+
+        return stat(path, info) == 0;
+    }
+
     static WaylandConnection* AcquireConnection()
     {
         if (g_InheritedConnection)
@@ -1031,6 +1083,23 @@ namespace dmPlatform
 
         // wl_display_connect consumes WAYLAND_SOCKET. Every window launched on that socket belongs to the same client.
         const bool inherited = getenv("WAYLAND_SOCKET") != 0;
+        struct stat socket = {};
+        if (!inherited && GetDisplaySocket(&socket))
+        {
+            for (HWindow w = LinuxActiveWindow(); w; w = w->m_Next)
+            {
+                if (w->m_Wayland && !w->m_DeletePending && !w->m_Wayland->m_Lost && pthread_equal(w->m_EventThread, pthread_self()))
+                {
+                    WaylandConnection* connection = w->m_Wayland->m_Connection;
+                    if (connection->m_SocketDevice == socket.st_dev && connection->m_SocketInode == socket.st_ino)
+                    {
+                        ++connection->m_Windows;
+                        return connection;
+                    }
+                }
+            }
+        }
+
         wl_display* display = g_WaylandClient.wl_display_connect_(0);
         if (!display)
         {
@@ -1040,6 +1109,8 @@ namespace dmPlatform
         WaylandConnection* connection = new WaylandConnection();
         connection->m_Display = display;
         connection->m_Windows = 1;
+        connection->m_SocketDevice = socket.st_dev;
+        connection->m_SocketInode = socket.st_ino;
         if (inherited)
         {
             g_InheritedConnection = connection;
@@ -1048,15 +1119,25 @@ namespace dmPlatform
         return connection;
     }
 
+    static WaylandInputQueue* AcquireInputQueue(wl_display* display)
+    {
+        for (HWindow w = LinuxActiveWindow(); w; w = w->m_Next)
+        {
+            if (w->m_WlDisplay == display && !w->m_DeletePending && pthread_equal(w->m_EventThread, pthread_self()))
+            {
+                ++w->m_Wayland->m_Input->m_Windows;
+                return w->m_Wayland->m_Input;
+            }
+        }
+
+        wl_event_queue* queue = g_WaylandClient.wl_display_create_queue_(display);
+        return queue ? new WaylandInputQueue{ queue, 1, false } : 0;
+    }
+
     static wl_registry* GetWindowRegistry(HWindow w)
     {
         LinuxWayland* wl = w->m_Wayland;
-        if (wl->m_Connection != g_InheritedConnection)
-        {
-            return wl_display_get_registry(w->m_WlDisplay);
-        }
-
-        // Registry children inherit this queue, so opening or polling a window cannot run a sibling's input callbacks.
+        // Mapping a window can round-trip its configuration without running a sibling's callbacks.
         wl->m_Queue = g_WaylandClient.wl_display_create_queue_(w->m_WlDisplay);
         if (!wl->m_Queue)
         {
@@ -1115,8 +1196,9 @@ namespace dmPlatform
             }
         }
 
+        wl->m_Input = AcquireInputQueue(w->m_WlDisplay);
         wl->m_Registry = GetWindowRegistry(w);
-        if (!wl->m_Registry)
+        if (!wl->m_Input || !wl->m_Registry)
         {
             Disconnect(w);
             return false;

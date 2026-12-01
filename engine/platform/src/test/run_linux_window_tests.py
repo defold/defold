@@ -255,6 +255,10 @@ def run(args, directory):
                                                     x11, directory))
             wait_ready(compositor, ['test', '-S', directory / nested['WAYLAND_DISPLAY']], nested)
             run_with_wayland_socket(args.native, 'LinuxWindow.WaylandInheritedWindows', nested['WAYLAND_DISPLAY'], clean, directory)
+            focus_env = dict(nested, DM_TEST_WAYLAND_FOCUS='1')
+            focus_test = 'LinuxWindow.WaylandFocusTransferOrder'
+            subprocess.run([args.native, '--test-filter', focus_test], cwd=directory, env=focus_env, check=True, timeout=30)
+            run_with_wayland_socket(args.native, focus_test, nested['WAYLAND_DISPLAY'], focus_env, directory)
             # A compositor with a seat also exercises libdecor during the initial map.
             for case in ('WaylandFirstSwapAfterOpen', 'WaylandCloseDuringShow', 'WaylandLegacySeat', 'WaylandLegacyClipboard'):
                 subprocess.run([args.native, '--test-filter', f'LinuxWindow.{case}'],
