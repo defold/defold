@@ -938,7 +938,8 @@ namespace dmPlatform
 
     static void Size(HWindow w, int width, int height)
     {
-        if (w->m_Wayland->m_Frame)
+        // The first libdecor configure commits the window size once the toplevel is ready.
+        if (w->m_Wayland->m_Frame && w->m_Wayland->m_Configured)
         {
             DecorSize(w, width, height, 0);
         }
