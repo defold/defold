@@ -990,12 +990,12 @@ TEST(LinuxWindow, FocusLossReportsPressedInput)
     p.m_FocusCallback = dmWindowTest::FocusLossInput::Record;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
     dmPlatform::LinuxFocus(w, true);
-    w->m_Keys['A'] = w->m_Buttons[0] = 1;
+    w->m_Keys[dmPlatform::PLATFORM_KEY_A] = w->m_Buttons[0] = 1;
     dmPlatform::LinuxFocus(w, false);
     EXPECT_EQ(1, observed.m_Losses);
     EXPECT_EQ(1, observed.m_Key);
     EXPECT_EQ(1, observed.m_Button);
-    EXPECT_EQ(0, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(0, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A));
     EXPECT_EQ(0, dmPlatform::GetMouseButton(w, 0));
     dmPlatform::DeleteWindow(w);
 }
@@ -1003,7 +1003,7 @@ TEST(LinuxWindow, FocusLossReportsPressedInput)
 // Verifies physical key identities are independent of the active keyboard layout.
 TEST(LinuxWindow, PhysicalKeys)
 {
-    ASSERT_EQ('Q', dmPlatform::LinuxKeyCode(KEY_Q));
+    ASSERT_EQ(dmPlatform::PLATFORM_KEY_Q, dmPlatform::LinuxKeyCode(KEY_Q));
     ASSERT_EQ(340, dmPlatform::LinuxKeyCode(KEY_LEFTSHIFT));
     ASSERT_EQ(344, dmPlatform::LinuxKeyCode(KEY_RIGHTSHIFT));
     ASSERT_EQ(-1, dmPlatform::LinuxKeyCode(KEY_RESERVED));
@@ -2011,8 +2011,8 @@ TEST(LinuxWindow, X11PhysicalKeymapChanges)
     key.xkey.same_screen = True;
     XPutBackEvent(display, &key);
     dmPlatform::PollEvents(w);
-    EXPECT_EQ(1, dmPlatform::GetKey(w, 'W'));
-    EXPECT_EQ(0, dmPlatform::GetKey(w, 'Q'));
+    EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_W));
+    EXPECT_EQ(0, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_Q));
 
     const KeyCode alt_keys[] = { other, level5, mode_switch };
     const int right_alt = dmPlatform::LinuxKeyCode(KEY_RIGHTALT);
@@ -2155,24 +2155,24 @@ TEST(LinuxWindow, X11InputMethodKeyReplay)
     const Time first_press = UINT32_MAX - 2;
     g_FilterKeycode = a;
     PollX11Key(w, KeyPress, a, first_press);
-    EXPECT_EQ(1, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A));
     EXPECT_EQ(0, character);
     PollX11Key(w, KeyRelease, a, first_press + 1);
-    EXPECT_EQ(0, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(0, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A));
     g_FilterKeycode = 0;
 
     PollX11Key(w, KeyPress, a, first_press);
     EXPECT_EQ('a', character);
-    EXPECT_EQ(0, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(0, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A));
     PollX11Key(w, KeyPress, b, first_press);
-    EXPECT_EQ(1, dmPlatform::GetKey(w, 'B'));
+    EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_B));
 
     // The X server clock has wrapped since the original press.
     PollX11Key(w, KeyPress, a, 1);
-    EXPECT_EQ(1, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A));
     PollX11Key(w, KeyRelease, a, 2);
     PollX11Key(w, KeyPress, a, first_press);
-    EXPECT_EQ(0, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(0, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A));
 
     // A key idle for half the clock range can receive a genuine press with an apparently older timestamp.
     const uint32_t idle_ms = 1u << 31;
@@ -2181,12 +2181,12 @@ TEST(LinuxWindow, X11InputMethodKeyReplay)
     PollX11Key(w, KeyPress, a, 1 + idle_ms);
     g_UseTestClock = false;
     g_TestClockOffsetMs = 0;
-    EXPECT_EQ(1, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A));
 
     dmPlatform::CloseWindow(w);
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
     PollX11Key(w, KeyPress, a, 1 + idle_ms);
-    EXPECT_EQ(1, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A));
     dmPlatform::DeleteWindow(w);
 }
 
@@ -4566,14 +4566,14 @@ TEST(LinuxWindow, WaylandReopenCancelsStartingRepeat)
     EXPECT_EQ(1u, action.m_Count);
 
     keyboard.key(w, 0, 2, 0, KEY_C, WL_KEYBOARD_KEY_STATE_PRESSED);
-    EXPECT_EQ(0, dmPlatform::GetKey(w, 'C'));
+    EXPECT_EQ(0, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_C));
     EXPECT_EQ(0u, w->m_Wayland->m_NextRepeat);
     EXPECT_EQ(1u, action.m_Count);
     keyboard.enter(w, 0, 3, w->m_Surface, &keys);
     // A leave for a surface that was destroyed can arrive with a null surface.
     keyboard.leave(w, 0, 4, 0);
     keyboard.key(w, 0, 5, 0, KEY_C, WL_KEYBOARD_KEY_STATE_PRESSED);
-    EXPECT_EQ(1, dmPlatform::GetKey(w, 'C'));
+    EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_C));
     EXPECT_NE(0u, w->m_Wayland->m_NextRepeat);
     EXPECT_EQ(2u, action.m_Count);
 
@@ -4680,12 +4680,12 @@ static int InputTest()
             puts("KEYBOARD_READY");
             ++step;
         }
-        else if (step == PRESS && text == 'a' && dmPlatform::GetKey(w, 'A') && dmPlatform::GetMouseButton(w, 0))
+        else if (step == PRESS && text == 'a' && dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A) && dmPlatform::GetMouseButton(w, 0))
         {
             puts("PRESSED");
             ++step;
         }
-        else if (step == RELEASE && !dmPlatform::GetKey(w, 'A') && !dmPlatform::GetMouseButton(w, 0) && dmPlatform::GetMouseWheel(w) > 0)
+        else if (step == RELEASE && !dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_A) && !dmPlatform::GetMouseButton(w, 0) && dmPlatform::GetMouseWheel(w) > 0)
         {
             dmPlatform::SetDeviceState(w, WINDOW_DEVICE_STATE_CURSOR, false);
             if (!w->m_Wayland || w->m_Wayland->m_PointerLocked)
@@ -4706,7 +4706,7 @@ static int InputTest()
                 ++step;
             }
         }
-        else if (step == ACCENT && dmPlatform::GetKey(w, '\''))
+        else if (step == ACCENT && dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_QUOTE))
         {
             puts("ACCENT_DOWN");
             ++step;
@@ -4716,7 +4716,7 @@ static int InputTest()
             puts("COMPOSED");
             ++step;
         }
-        else if (step == SHORTCUT && dmPlatform::GetKey(w, 'K') && text == 0xe9)
+        else if (step == SHORTCUT && dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_K) && text == 0xe9)
         {
             puts("SHORTCUT");
             ++step;
@@ -4726,7 +4726,7 @@ static int InputTest()
             puts("ALTGR");
             ++step;
         }
-        else if (step == COPY && dmPlatform::GetKey(w, 'B'))
+        else if (step == COPY && dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_B))
         {
             if (!CopyInputTestClipboard(w))
             {
