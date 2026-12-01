@@ -17,6 +17,7 @@ package com.dynamo.bob.fs.test;
 import com.dynamo.bob.ClassLoaderResourceScanner;
 import com.dynamo.bob.Project;
 import com.dynamo.bob.fs.AbstractResource;
+import com.dynamo.bob.fs.DefaultFileSystem;
 import com.dynamo.bob.fs.FileSystemMountPoint;
 import com.dynamo.bob.fs.FileSystemWalker;
 import com.dynamo.bob.fs.GltfContainer;
@@ -31,12 +32,15 @@ import com.dynamo.bob.pipeline.ModelImporterJni;
 import com.dynamo.bob.pipeline.Modelimporter;
 import com.dynamo.bob.pipeline.TextureGenerator;
 import com.dynamo.bob.test.util.MockFileSystem;
+import com.dynamo.bob.util.Library;
 import com.dynamo.gamesys.proto.ModelProto.ModelDesc;
 import com.dynamo.render.proto.Material.MaterialDesc;
 import com.google.protobuf.TextFormat;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -49,6 +53,8 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -57,7 +63,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -77,6 +86,9 @@ public class GltfMountPointTest {
     private IntermittentlyUnreadableFileSystem fileSystem;
     private GltfMountPoint mountPoint;
     private byte[] png;
+
+    @Rule
+    public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Before
     public void setUp() throws IOException {
@@ -955,6 +967,36 @@ public class GltfMountPointTest {
         assertNotSame(first, second);
         assertEquals("Paint", first.getMaterialDesc().getName());
         assertEquals("Chrome", second.getMaterialDesc().getName());
+    }
+
+    // A staged model next to an absolute settings file must not shadow a library model or supply its materials.
+    @Test
+    public void testStagedSettingsDoNotShadowLibraryModel() throws Exception {
+        Path root = temporaryFolder.newFolder("project").toPath();
+        Path settings = Files.createDirectories(root.resolve("build/default/staging"));
+        Path models = Files.createDirectory(settings.resolve("models"));
+        Path settingsFile = Files.writeString(settings.resolve("game.settings"), "[project]\n");
+        Files.write(models.resolve("Box.glb"), glb("external.png"));
+
+        Path zip = temporaryFolder.newFile("library.zip").toPath();
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(zip))) {
+            output.putNextEntry(new ZipEntry("models/Box.glb"));
+            output.write(glbFromGltf(gltf("external.png").replace("\"Paint\"", "\"Chrome\"")));
+        }
+        Library.Archive archive = new Library.Archive(zip, "", Set.of("models"), null);
+        try (Project project = new Project(new DefaultFileSystem(), root.toString(), "build/default")) {
+            project.addPropertyFile(settingsFile.toString());
+            project.mount(new ClassLoaderResourceScanner(), List.of(new Library.Result(zip.toUri(), archive, null)));
+
+            assertArrayEquals(Files.readAllBytes(settingsFile), project.getPropertyFilesAsResources().get(0).getContent());
+            String resourcePath = "models/Box.glb/materials/Chrome_0.material";
+            assertTrue(project.getResource(resourcePath) instanceof GltfMaterialResource);
+            List<String> paths = new ArrayList<>();
+            project.findResourcePaths("", paths);
+            assertFalse(paths.contains("models/Box.glb/materials/Paint_0.material"));
+            assertFalse(paths.contains("game.settings"));
+            assertTrue(paths.contains(resourcePath));
+        }
     }
 
     @Test
