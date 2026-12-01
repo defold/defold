@@ -39,6 +39,8 @@ struct WindowResizeTest : public jc_test_base_class
     uint32_t    m_CallbackWidth;
     uint32_t    m_CallbackHeight;
 
+    virtual uint32_t GetSamples() const { return 1; }
+
     static void OnResize(void* user_data, uint32_t width, uint32_t height)
     {
         WindowResizeTest* test = (WindowResizeTest*) user_data;
@@ -59,7 +61,7 @@ struct WindowResizeTest : public jc_test_base_class
         params.m_Title = "Window resize regression";
         params.m_Hidden = 1;
         params.m_FocusOnShow = 0;
-        params.m_Samples = 1;
+        params.m_Samples = GetSamples();
         params.m_ResizeCallback = OnResize;
         params.m_ResizeCallbackUserData = this;
 #if defined(DM_TEST_WINDOW_DX12)
@@ -545,6 +547,38 @@ struct VulkanWindowResizeTest : public WindowResizeTest
     }
 
 };
+
+struct VulkanMsaaWindowResizeTest : public VulkanWindowResizeTest
+{
+    uint32_t GetSamples() const override { return 4; }
+};
+
+static VkResult VKAPI_CALL CheckResolveImageLayout(VkDevice device, const VkImageCreateInfo* info,
+                                                   const VkAllocationCallbacks* allocator, VkImage* image)
+{
+    if (info->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+    {
+        EXPECT_EQ(VK_IMAGE_LAYOUT_UNDEFINED, info->initialLayout);
+    }
+    return g_CreateImage(device, info, allocator, image);
+}
+
+// Rebuilding a multisampled swapchain must start the new color image in a fresh layout and transition it for rendering.
+TEST_F(VulkanMsaaWindowResizeTest, RebuildResetsResolveImageLayout)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    if (!context->m_SwapChain->HasMultiSampling())
+    {
+        SKIP();
+    }
+    ASSERT_EQ(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, context->m_ResolveTexture.m_ImageLayout[0]);
+    vkCreateImage = CheckResolveImageLayout;
+    context->m_SwapChainNeedsRebuild = 1;
+    DrawFrame();
+    ASSERT_EQ(1u, g_SwapchainCreations);
+    ASSERT_EQ(1u, g_Acquisitions);
+    ASSERT_EQ(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, context->m_ResolveTexture.m_ImageLayout[0]);
+}
 
 // Deferred frames must drain all completed slots and leave unsignaled slots alone.
 TEST_F(VulkanWindowResizeTest, DeferredFramesRetireCompletedBuffers)

@@ -186,7 +186,6 @@ namespace dmGraphics
         bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain)
     {
         VkSwapchainKHR vk_old_swap_chain    = swapChain->m_SwapChain;
-        uint64_t old_last_present_id        = swapChain->m_LastPresentId;
         VkDevice vk_device                  = logicalDevice->m_Device;
         VkPhysicalDevice vk_physical_device = physicalDevice->m_Device;
         VkPresentModeKHR vk_present_mode    = VK_PRESENT_MODE_FIFO_KHR;
@@ -266,20 +265,12 @@ namespace dmGraphics
             return res;
         }
 
-        swapChain->m_SwapChain = new_swap_chain;
-
         if (vk_old_swap_chain != VK_NULL_HANDLE)
         {
-            WaitForLastPresent(vk_device, swapChain->m_WaitForPresent, vk_old_swap_chain, old_last_present_id);
-            DestroyVkSwapChain(vk_device, vk_old_swap_chain, swapChain->m_ImageViews);
-            for (uint32_t i = 0; i < swapChain->m_RenderFinishedSemaphores.Size(); ++i)
-            {
-                vkDestroySemaphore(vk_device, swapChain->m_RenderFinishedSemaphores[i], 0);
-            }
-            swapChain->m_RenderFinishedSemaphores.SetSize(0);
-            DestroyTexture(vk_device, &swapChain->m_ResolveTexture->m_Handle);
+            DestroySwapChain(vk_device, swapChain);
         }
 
+        swapChain->m_SwapChain = new_swap_chain;
         swapChain->m_ImageViews.SetSize(0);
         swapChain->m_RenderFinishedSemaphores.SetSize(0);
         swapChain->m_Images.SetSize(0);
@@ -395,6 +386,7 @@ namespace dmGraphics
         swapChain->m_Images.SetSize(0);
         DestroyTexture(vk_device, &swapChain->m_ResolveTexture->m_Handle);
         DestroyDeviceBufferAllocation(vk_device, &swapChain->m_ResolveTexture->m_DeviceBuffer.m_Allocation);
+        swapChain->m_ResolveTexture->m_ImageLayout[0] = VK_IMAGE_LAYOUT_UNDEFINED;
 
         swapChain->m_SwapChain = VK_NULL_HANDLE;
         swapChain->m_LastPresentId = 0;
