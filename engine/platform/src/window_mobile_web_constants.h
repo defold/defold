@@ -18,8 +18,7 @@
 // Values shared by mobile input, browser events and the platform key constants.
 enum NativeKey
 {
-    NATIVE_KEY_SPACE = ' ',
-    NATIVE_KEY_ESC   = 257,
+    NATIVE_KEY_ESC = 257,
     NATIVE_KEY_F1, NATIVE_KEY_F2, NATIVE_KEY_F3, NATIVE_KEY_F4,
     NATIVE_KEY_F5, NATIVE_KEY_F6, NATIVE_KEY_F7, NATIVE_KEY_F8,
     NATIVE_KEY_F9, NATIVE_KEY_F10, NATIVE_KEY_F11, NATIVE_KEY_F12,
