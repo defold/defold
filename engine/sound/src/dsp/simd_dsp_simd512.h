@@ -16,7 +16,7 @@
 #define DM_SIMD_DSP_SIMD512_H
 
 #include "sound_dsp.h"
-#include <simd/simd_512.h>
+#include <dlib/simd/simd_512.h>
 
 #if !DM_SIMD_FORCE_SCALAR && defined(DM_SIMD_AVX512)
 

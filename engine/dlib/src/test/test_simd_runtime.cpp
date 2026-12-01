@@ -14,7 +14,7 @@
 
 // Include the implementation to exercise private feature decoders on every host.
 #define DM_TEST_SIMD 1
-#include "../simd/simd.cpp"
+#include "../dlib/simd/simd.cpp"
 #include <stdio.h>
 
 // Missing CPU features or OS register state must reject AVX before any kernel executes.

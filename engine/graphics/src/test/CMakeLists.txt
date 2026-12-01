@@ -1,7 +1,23 @@
 set(GRAPHICS_TEST_SRC_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
+# Adapter selection uses registered test adapters and a test-owned platform shim.
+defold_add_executable(test_graphics_adapter
+  "${GRAPHICS_TEST_SRC_DIR}/test_graphics_adapter.cpp"
+  "${GRAPHICS_SRC_DIR}/graphics.cpp")
+target_compile_definitions(test_graphics_adapter PRIVATE DM_GRAPHICS_NULL)
+target_include_directories(test_graphics_adapter PRIVATE "${GRAPHICS_SRC_DIR}")
+foreach(_headers_target graphics_sdk_headers platform_sdk_headers)
+  if(TARGET ${_headers_target})
+    add_dependencies(test_graphics_adapter ${_headers_target})
+  endif()
+endforeach()
+defold_target_link_libraries(test_graphics_adapter "${TARGET_PLATFORM}"
+  testmain graphics_proto ddf dlib image profile_null)
+defold_target_link_socket(test_graphics_adapter "${TARGET_PLATFORM}" PRIVATE)
+defold_register_test_target(test_graphics_adapter ON "${GRAPHICS_TEST_SRC_DIR}")
+
 # The SDK builds graphics_vulkan even when Vulkan is disabled for the engine.
-# Match defold_target_link_graphics so this test also links the Vulkan loader.
+# Match defold_target_link_graphics so this test gets the Vulkan platform dependencies.
 if(WITH_VULKAN AND TARGET graphics_vulkan AND NOT CMAKE_CROSSCOMPILING AND TARGET_PLATFORM MATCHES "^(x86_64-win32|x86_64-linux|arm64-linux|x86_64-macos|arm64-macos)$")
   set(_reuse_generated "${CMAKE_CURRENT_BINARY_DIR}/buffer_reuse_generated")
   find_program(_reuse_glslang NAMES glslang glslangValidator
@@ -55,6 +71,32 @@ if(WITH_ASAN AND TARGET_PLATFORM MATCHES "linux$" AND NOT CMAKE_CROSSCOMPILING)
     COMMAND ${_graphics_sanitizer_command} DEPENDS test_graphics_sanitizers)
   defold_register_sequential_test_command(graphics_sanitizers
     COMMAND ${_graphics_sanitizer_command} DEPENDS test_graphics_sanitizers)
+endif()
+
+# The runtime loader tests use injected library calls and require neither Vulkan nor a display.
+if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(linux|macos)$")
+  defold_add_executable(test_graphics_vulkan_loader "${GRAPHICS_TEST_SRC_DIR}/test_graphics_vulkan_loader.cpp")
+  defold_register_test_target(test_graphics_vulkan_loader ON)
+endif()
+
+# Inject Vulkan entry points so startup failure/cleanup tests do not require a GPU.
+if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(linux|macos)$")
+  defold_add_executable(test_graphics_vulkan_initialization
+    "${GRAPHICS_TEST_SRC_DIR}/test_graphics_vulkan_initialization.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_default.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_device.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_context.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_swap_chain.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_dynamic.cpp")
+  target_compile_definitions(test_graphics_vulkan_initialization PRIVATE VK_NO_PROTOTYPES)
+  target_include_directories(test_graphics_vulkan_initialization PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
+  defold_target_link_libraries(test_graphics_vulkan_initialization "${TARGET_PLATFORM}"
+    testmain graphics_null graphics_transcoder_null platform_null ddf dlib profile_null)
+  defold_target_link_socket(test_graphics_vulkan_initialization "${TARGET_PLATFORM}" PRIVATE)
+  if(TARGET_PLATFORM MATCHES "linux$")
+    target_link_libraries(test_graphics_vulkan_initialization PRIVATE dl)
+  endif()
+  defold_register_test_target(test_graphics_vulkan_initialization ON)
 endif()
 
 defold_create_exported_symbols_file(
@@ -167,7 +209,7 @@ endif()
 # wasm ASan builds run this with the existing nightly test suite.
 if(TARGET graphics_webgpu AND
     (TARGET_PLATFORM STREQUAL "arm64-macos" OR (WITH_ASAN AND TARGET_PLATFORM STREQUAL "wasm-web")))
-  foreach(_webgpu_test test_graphics_webgpu_pipeline test_graphics_webgpu_constants)
+  foreach(_webgpu_test test_graphics_webgpu_pipeline test_graphics_webgpu_constants test_graphics_webgpu_textures)
     defold_add_executable(${_webgpu_test} "${GRAPHICS_TEST_SRC_DIR}/${_webgpu_test}.cpp")
     target_include_directories(${_webgpu_test} PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
     defold_target_link_libraries(${_webgpu_test} "${TARGET_PLATFORM}"
@@ -175,11 +217,19 @@ if(TARGET graphics_webgpu AND
     defold_target_link_platform(${_webgpu_test} "${TARGET_PLATFORM}" SCOPE PRIVATE)
     defold_target_link_glfw(${_webgpu_test} "${TARGET_PLATFORM}" SCOPE PRIVATE)
     defold_target_link_socket(${_webgpu_test} "${TARGET_PLATFORM}" PRIVATE)
+    if(TARGET_PLATFORM STREQUAL "wasm-web" AND _webgpu_test STREQUAL "test_graphics_webgpu_textures")
+      target_link_options(${_webgpu_test} PRIVATE -sUSE_WEBGPU=1)
+    endif()
     defold_register_test_target(${_webgpu_test} ON "${GRAPHICS_TEST_SRC_DIR}")
   endforeach()
 endif()
 
 if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
+  # These GPU tests select OpenGL on Windows and do not yet support DX12.
+  set(_graphics_app_saved_opengl "${WITH_OPENGL}")
+  if(TARGET_PLATFORM STREQUAL "x86_64-win32")
+    set(WITH_OPENGL ON)
+  endif()
   defold_get_graphics_symbols(_graphics_app_symbols "${TARGET_PLATFORM}")
 
   if(_graphics_app_symbols)
@@ -203,6 +253,7 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
       dlib
       profile_null)
     defold_target_link_graphics(test_app_graphics "${TARGET_PLATFORM}" SCOPE PRIVATE)
+    set(WITH_OPENGL "${_graphics_app_saved_opengl}")
     defold_target_link_platform(test_app_graphics "${TARGET_PLATFORM}" SCOPE PRIVATE)
     defold_target_link_socket(test_app_graphics "${TARGET_PLATFORM}" PRIVATE)
     if("GraphicsAdapterDX12" IN_LIST _graphics_app_symbols)
@@ -245,6 +296,38 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
       # Follow fontviewer: generate aligned embedded assets in the build directory.
       set(_graphics_capture_generated "${CMAKE_CURRENT_BINARY_DIR}/graphics_capture_generated")
       set(_graphics_capture_shaders vp fp cube.fp vp.msl fp.msl cube.fp.msl vp.wgsl fp.wgsl cube.fp.wgsl texture.fp texture.fp.msl texture.fp.wgsl mrt.fp mrt.fp.msl mrt.fp.wgsl)
+      if("GraphicsAdapterDX12" IN_LIST _graphics_app_symbols)
+        set(_graphics_bob "${DEFOLD_SDK_ROOT}/share/java/bob-light.jar")
+        # Bob identifies shader stages by their .vp and .fp extensions.
+        set(_graphics_vertex "${_graphics_capture_generated}/capture.vp")
+        configure_file("${GRAPHICS_TEST_SRC_DIR}/graphics_capture.vert" "${_graphics_vertex}" COPYONLY)
+        set(_graphics_dx12_inputs "${_graphics_vertex}")
+        set(_graphics_dx12_outputs)
+        set(_graphics_dx12_args)
+        foreach(_program IN ITEMS color cube texture mrt)
+          set(_fragment "${GRAPHICS_TEST_SRC_DIR}/graphics_capture.${_program}.frag")
+          if(_program STREQUAL "color")
+            set(_fragment "${GRAPHICS_TEST_SRC_DIR}/graphics_capture.frag")
+          endif()
+          set(_input "${_graphics_capture_generated}/${_program}.fp")
+          set(_output "${_graphics_capture_generated}/graphics_capture.${_program}.spc")
+          configure_file("${_fragment}" "${_input}" COPYONLY)
+          list(APPEND _graphics_dx12_inputs "${_input}")
+          list(APPEND _graphics_dx12_outputs "${_output}")
+          list(APPEND _graphics_dx12_args "${_graphics_vertex}" "${_input}" "${_output}" "${TARGET_PLATFORM}" "${_graphics_capture_generated}")
+          list(APPEND _graphics_capture_shaders "${_program}.spc")
+        endforeach()
+        add_custom_command(OUTPUT ${_graphics_dx12_outputs}
+          COMMAND "${CMAKE_COMMAND}" -E env "DYNAMO_HOME=${DEFOLD_SDK_ROOT}"
+            "${DEFOLD_JAVA_EXECUTABLE}" -cp "${_graphics_bob}" com.dynamo.bob.pipeline.ShaderProgramBuilder --batch ${_graphics_dx12_args}
+          DEPENDS "${_graphics_bob}" ${_graphics_dx12_inputs}
+          WORKING_DIRECTORY "${_graphics_capture_generated}"
+          COMMENT "Compiling DX12 capture shaders with Bob Light"
+          VERBATIM)
+        if(TARGET bob_light)
+          add_dependencies(test_app_graphics bob_light)
+        endif()
+      endif()
       if("GraphicsAdapterVulkan" IN_LIST _graphics_app_symbols)
         find_program(_graphics_glslang NAMES glslang glslangValidator
           HINTS "${DEFOLD_SDK_ROOT}/ext/bin/${HOST_PLATFORM}" REQUIRED)
@@ -263,8 +346,9 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           list(APPEND _graphics_capture_shaders "${_shader}.spv")
         endforeach()
       endif()
+      set(_graphics_capture_includes "")
       foreach(_shader IN LISTS _graphics_capture_shaders)
-        if(_shader MATCHES "\\.spv$")
+        if(_shader MATCHES "\\.(spv|spc)$")
           set(_source "${_graphics_capture_generated}/graphics_capture.${_shader}")
         else()
           set(_source "${GRAPHICS_TEST_SRC_DIR}/graphics_capture.${_shader}")
@@ -275,7 +359,9 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           OUTPUT_CPP "${_graphics_capture_generated}/graphics_capture.${_shader}.cpp"
           SYMBOL "capture_${_symbol}" OUT_HEADER_VAR _header OUT_CPP_VAR _cpp)
         target_sources(test_app_graphics PRIVATE "${_header}" "${_cpp}")
+        string(APPEND _graphics_capture_includes "#include \"graphics_capture.${_shader}.h\"\n")
       endforeach()
+      file(GENERATE OUTPUT "${_graphics_capture_generated}/graphics_capture_shaders.h" CONTENT "${_graphics_capture_includes}")
       target_include_directories(test_app_graphics PRIVATE "${_graphics_capture_generated}")
       target_sources(test_app_graphics PRIVATE "${GRAPHICS_TEST_SRC_DIR}/graphics_capture.cpp")
       set(_graphics_texture_dir "${GRAPHICS_TEST_SRC_DIR}/texture_formats")
@@ -302,9 +388,7 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           COMMAND ${_graphics_shader_tests}
           DEPENDS shaderc_standalone
           VERBATIM)
-        defold_add_to_run_tests(run_test_graphics_shaders RUN_GROUP graphics
-          COMMAND ${_graphics_shader_tests} DEPENDS shaderc_standalone)
-        defold_register_sequential_test_command(graphics_shaders
+        defold_add_to_run_tests(run_test_graphics_shaders RUN_GROUP graphics SEQUENTIAL_NAME graphics_shaders
           COMMAND ${_graphics_shader_tests} DEPENDS shaderc_standalone)
       endif()
       defold_test_run_settings(_graphics_runner _graphics_run_options graphics)
@@ -315,7 +399,7 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
       elseif(TARGET_PLATFORM MATCHES "linux$")
         set(_graphics_matrix vulkan)
       else()
-        set(_graphics_matrix opengl vulkan)
+        set(_graphics_matrix opengl vulkan dx12)
       endif()
       set(_graphics_available)
       foreach(_backend IN LISTS _graphics_matrix)
@@ -327,6 +411,8 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           set(_symbol GraphicsAdapterVulkan)
         elseif(_backend STREQUAL "webgpu")
           set(_symbol GraphicsAdapterWebGPU)
+        elseif(_backend STREQUAL "dx12")
+          set(_symbol GraphicsAdapterDX12)
         endif()
         if(_symbol IN_LIST _graphics_app_symbols)
           list(APPEND _graphics_available "${_backend}")

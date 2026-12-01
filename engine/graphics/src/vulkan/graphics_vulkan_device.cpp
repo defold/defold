@@ -981,6 +981,7 @@ bail:
         {
             // Account for the complete allocation, including mips, layers, format expansion
             // and driver padding. Individual uploads must not replace this with their size.
+            textureOut->m_Handle.m_MipMapCount = imageMips;
             SetTextureResourceSizeExact(&textureOut->m_Base, sizeof(VulkanTexture), device_buffer.m_Base.m_Size);
         }
         return res;
@@ -1669,7 +1670,11 @@ bail:
         vkDestroyCommandPool(device->m_Device, device->m_CommandPool, 0);
         vkDestroyCommandPool(device->m_Device, device->m_CommandPoolWorker, 0);
         vkDestroyDevice(device->m_Device, 0);
-        dmMutex::Delete(device->m_QueueMutex);
+        if (device->m_QueueMutex)
+        {
+            dmMutex::Delete(device->m_QueueMutex);
+        }
+
         memset(device, 0, sizeof(*device));
     }
 

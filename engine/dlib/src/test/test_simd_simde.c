@@ -14,7 +14,7 @@
 
 // The reference is test-only and uses portable implementations without native intrinsics.
 #include "simde/simde.h"
-#include <simd/simd.h>
+#include <dlib/simd/simd.h>
 #include <float.h>
 #include <math.h>
 #include <stdio.h>

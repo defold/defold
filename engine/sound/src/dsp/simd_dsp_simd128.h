@@ -16,7 +16,7 @@
 #define DM_SIMD_DSP_SIMD128_H
 
 #include "sound_dsp.h"
-#include <simd/simd_128.h>
+#include <dlib/simd/simd_128.h>
 
 namespace dmSound
 {
