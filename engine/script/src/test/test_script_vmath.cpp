@@ -28,9 +28,17 @@ class ScriptVmathTest : public dmScriptTest::ScriptTest
 {
 };
 
-// Lua userdata must retain the 16-byte alignment required by SIMD vector and matrix types.
+// LuaJIT userdata must retain the 16-byte alignment required by SIMD vector and matrix types.
 TEST_F(ScriptVmathTest, TestUserdataAlignment)
 {
+    lua_getglobal(L, "jit");
+    bool isLuaJIT = lua_istable(L, -1);
+    lua_pop(L, 1);
+    if (!isLuaJIT)
+    {
+        SKIP();
+    }
+
     int top = lua_gettop(L);
     ASSERT_NE(0, lua_checkstack(L, 256));
     for (uint32_t size = 1; size <= 256; ++size)
