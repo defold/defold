@@ -21,8 +21,7 @@
 #include "dx12/graphics_dx12_private.h"
 extern "C" void GraphicsAdapterDX12();
 #else
-#include "vulkan/graphics_vulkan_defines.h"
-#include "vulkan/graphics_vulkan_private.h"
+#include "vulkan_depth_test.h"
 extern "C" void GraphicsAdapterVulkan();
 #endif
 
@@ -168,8 +167,7 @@ TEST_F(WindowResizeTest, AttachmentOnlyDepthStencil)
     DeleteRenderTarget(m_Context, target);
 }
 
-// Resizing replaces the image view while preserving the texture handle and shader-readable layout.
-TEST_F(WindowResizeTest, SampledDepthTargetResize)
+static void CheckSampledDepthTargetResize(HContext graphics_context, uint32_t flags)
 {
     RenderTargetCreationParams params = {};
     params.m_DepthTexture = true;
@@ -179,25 +177,34 @@ TEST_F(WindowResizeTest, SampledDepthTargetResize)
     params.m_StencilBufferCreationParams.m_Width = params.m_StencilBufferParams.m_Width = 64;
     params.m_StencilBufferCreationParams.m_Height = params.m_StencilBufferParams.m_Height = 64;
     params.m_StencilBufferParams.m_Format = TEXTURE_FORMAT_STENCIL;
-    const uint32_t flags = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
-    HRenderTarget target = NewRenderTarget(m_Context, flags, params);
+    HRenderTarget target = NewRenderTarget(graphics_context, flags, params);
     ASSERT_NE((HRenderTarget) 0, target);
 
-    VulkanContext* context = (VulkanContext*) m_Context;
-    HTexture handle = GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_DEPTH_BIT);
+    VulkanContext* context = (VulkanContext*) graphics_context;
+    HTexture handle = GetRenderTargetTexture(graphics_context, target, BUFFER_TYPE_DEPTH_BIT);
     VulkanTexture* depth = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, handle);
     ASSERT_NE((VulkanTexture*) 0, depth);
     const VkImageView first_view = depth->m_Handle.m_ImageView;
     ASSERT_NE(VK_NULL_HANDLE, first_view);
     EXPECT_EQ(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth->m_ImageLayout[0]);
 
-    SetRenderTargetSize(m_Context, target, 128, 128);
-    EXPECT_EQ(handle, GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_DEPTH_BIT));
+    SetRenderTargetSize(graphics_context, target, 128, 128);
+    EXPECT_EQ(handle, GetRenderTargetTexture(graphics_context, target, BUFFER_TYPE_DEPTH_BIT));
     EXPECT_EQ(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth->m_ImageLayout[0]);
     EXPECT_NE(first_view, depth->m_Handle.m_ImageView);
     EXPECT_NE(VK_NULL_HANDLE, depth->m_Handle.m_ImageView);
 
-    DeleteRenderTarget(m_Context, target);
+    DeleteRenderTarget(graphics_context, target);
+}
+
+// Resizing a depth texture preserves its handle and layout and replaces the image view, including on supported packed formats.
+TEST_F(WindowResizeTest, SampledDepthTargetResize)
+{
+    CheckSampledDepthTargetResize(m_Context, BUFFER_TYPE_DEPTH_BIT);
+    if (SupportsSampledPackedDepthStencil(m_Context, 128))
+    {
+        CheckSampledDepthTargetResize(m_Context, BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT);
+    }
 }
 
 // A packed stencil input exposes the stencil handle and retains its aspect across image replacement.

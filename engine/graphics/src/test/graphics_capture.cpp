@@ -26,6 +26,9 @@
 #include "test_app_graphics.h"
 #include "read_pixels_tests.h"
 #include "graphics_capture_shaders.h"
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+#include "vulkan_depth_test.h"
+#endif
 
 #define STB_IMAGE_WRITE_STATIC
 #define STBIWDEF static inline
@@ -1093,8 +1096,9 @@ static bool CheckMultisampledDepthAttachment(HContext context, HRenderTarget res
     return valid;
 }
 
-// Verify that stencil gates depth writes on a resized packed attachment and that each pass can sample the result.
-static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& resources)
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+// Sample the cleared and then written depth of a resized attachment. On packed formats, stencil gates the first draw.
+static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& resources, bool stencil)
 {
     const uint32_t size = 64;
     RenderTargetCreationParams params = {};
@@ -1105,7 +1109,7 @@ static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& 
     params.m_StencilBufferCreationParams.m_Width = params.m_StencilBufferParams.m_Width = size;
     params.m_StencilBufferCreationParams.m_Height = params.m_StencilBufferParams.m_Height = size;
     params.m_StencilBufferParams.m_Format = TEXTURE_FORMAT_STENCIL;
-    const uint32_t flags = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    const uint32_t flags = BUFFER_TYPE_DEPTH_BIT | (stencil ? BUFFER_TYPE_STENCIL_BIT : 0);
     HRenderTarget depth_target = NewRenderTarget(context, flags, params);
     HProgram program = NewCaptureProgram(context, ADAPTER_FAMILY_VULKAN, CAPTURE_PROGRAM_TEXTURE_2D);
     const CaptureVertex triangle[] = {
@@ -1120,8 +1124,9 @@ static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& 
     {
         const uint32_t resized = size * 2;
         SetRenderTargetSize(context, depth_target, resized, resized);
+        SetRenderTarget(context, resources.m_Target, RenderTargetBindingParams());
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1.0f, 0);
         SetDepthMask(context, true);
-        SetDepthFunc(context, COMPARE_FUNC_ALWAYS);
         SetStencilMask(context, 0xff);
         SetStencilOp(context, STENCIL_OP_KEEP, STENCIL_OP_KEEP, STENCIL_OP_KEEP);
         DisableState(context, STATE_BLEND);
@@ -1130,17 +1135,20 @@ static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& 
 
         // Sample both passes in one submission. Each draw covers half of the
         // output, so the readback observes each depth value without a mid-frame flush.
-        const uint32_t stencil_refs[] = { 0, 1 };
         const uint32_t half = CAPTURE_SIZE / 2;
-        for (uint32_t i = 0; i < DM_ARRAY_SIZE(stencil_refs); ++i)
+        for (uint32_t i = 0; i < 2; ++i)
         {
             SetRenderTarget(context, depth_target, RenderTargetBindingParams());
             SetViewport(context, 0, 0, resized, resized);
             Clear(context, flags, 0, 0, 0, 0, 0.25f, 1);
-            // The first draw fails stencil and preserves 0.25. The second passes and writes 0.75.
+            // Reject the first draw via depth or stencil, then allow the second to write 0.75.
             EnableState(context, STATE_DEPTH_TEST);
-            EnableState(context, STATE_STENCIL_TEST);
-            SetStencilFunc(context, COMPARE_FUNC_EQUAL, stencil_refs[i], 0xff);
+            SetDepthFunc(context, !stencil && i == 0 ? COMPARE_FUNC_NEVER : COMPARE_FUNC_ALWAYS);
+            if (stencil)
+            {
+                EnableState(context, STATE_STENCIL_TEST);
+                SetStencilFunc(context, COMPARE_FUNC_EQUAL, i, 0xff);
+            }
             EnableProgram(context, resources.m_Program);
             EnableVertexDeclaration(context, resources.m_Declaration, 0, 0, resources.m_Program);
             Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
@@ -1167,7 +1175,7 @@ static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& 
         valid = left == 64 && right == 191;
         if (!valid)
         {
-            dmLogError("Depth sampling readback expected 64 and 191 but got %u and %u", left, right);
+            dmLogError("Depth sampling (stencil %u) expected 64 and 191 but got %u and %u.", (uint32_t) stencil, left, right);
         }
     }
 
@@ -1188,6 +1196,7 @@ static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& 
 
     return valid;
 }
+#endif
 
 // Verifies readback preserves the active viewport and depth/stencil contents for subsequent draws.
 // Compare exact pixels with an uninterrupted draw sequence. The viewport probe
@@ -1621,10 +1630,16 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         {
             valid &= CheckMultisampledDepthAttachment(context, resources.m_Target);
         }
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
         if (family == ADAPTER_FAMILY_VULKAN)
         {
-            valid &= CheckCaptureDepthSampling(context, resources);
+            valid &= CheckCaptureDepthSampling(context, resources, false);
+            if (SupportsSampledPackedDepthStencil(context, 128))
+            {
+                valid &= CheckCaptureDepthSampling(context, resources, true);
+            }
         }
+#endif
     }
     else if (strcmp(name, "clear") == 0)
     {
