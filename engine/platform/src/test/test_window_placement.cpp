@@ -166,6 +166,7 @@ protected:
         remove(m_Path);
         WindowCreateParamsInitialize(&m_Params);
         m_Params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN; // This window needs no graphics context.
+        m_Params.m_UseEditorWindowState = true;
         m_Params.m_Title = "Defold window placement test";
         m_Params.m_Width = 400;
         m_Params.m_Height = 300;
@@ -495,6 +496,42 @@ TEST_F(WindowPlacementTest, RecreateRestoresActualGeometry)
     dmWindowTest::ClientSize(m_Window, &width, &height);
     ASSERT_EQ(expected.m_Width, width);
     ASSERT_EQ(expected.m_Height, height);
+}
+
+// A secondary window opened first and closed last must neither restore nor overwrite the player's placement.
+TEST_F(WindowPlacementTest, SecondaryWindowPreservesPlayerPlacement)
+{
+    OpenAndShow();
+    int initial_width, initial_height;
+    dmWindowTest::ClientSize(m_Window, &initial_width, &initial_height);
+    dmPlatform::SetWindowSize(m_Window, 501, 351);
+    DestroyWindow();
+
+    WindowCreateParams secondary_params;
+    WindowCreateParamsInitialize(&secondary_params);
+    secondary_params.m_GraphicsApi = m_Params.m_GraphicsApi;
+    secondary_params.m_Width = m_Params.m_Width;
+    secondary_params.m_Height = m_Params.m_Height;
+    secondary_params.m_FocusOnShow = false;
+    secondary_params.m_Title = "";
+    HWindow secondary = WindowNew();
+    ASSERT_TRUE(secondary);
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(secondary, &secondary_params));
+    WindowShow(secondary);
+    EXPECT_FALSE(dmPlatform::GetWindowPlacementPath(secondary));
+    int width, height;
+    dmWindowTest::ClientSize(secondary, &width, &height);
+    EXPECT_EQ(initial_width, width);
+    EXPECT_EQ(initial_height, height);
+
+    Recreate();
+    WindowSetSize(secondary, 620, 420);
+    DestroyWindow();
+    WindowDelete(secondary);
+    Recreate();
+    dmWindowTest::ClientSize(m_Window, &width, &height);
+    EXPECT_EQ(501, width);
+    EXPECT_EQ(351, height);
 }
 
 #if defined(__linux__)
@@ -856,6 +893,7 @@ static void ReopenHiddenOnFocus(void* data, uint32_t focused)
         WindowCreateParamsInitialize(&replacement);
         replacement.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
         replacement.m_Hidden = true;
+        replacement.m_UseEditorWindowState = true;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, replacement));
     }
 }

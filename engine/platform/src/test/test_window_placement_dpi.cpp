@@ -194,6 +194,7 @@ class WindowPlacementDpiTest : public jc_test_base_class
             monitor.m_ScaleX = monitor.m_ScaleY = i == 0 ? 2.0f : 1.5f;
         }
         memset(&m_Params, 0, sizeof(m_Params));
+        m_Params.m_UseEditorWindowState = true;
         m_Params.m_Width = 960;
         m_Params.m_Height = 640;
         memset(&m_Saved, 0, sizeof(m_Saved));
