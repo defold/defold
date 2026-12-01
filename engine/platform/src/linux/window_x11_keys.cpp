@@ -32,6 +32,10 @@ namespace dmPlatform
         { "ESC", XK_Escape, KEY_ESC }, { "TAB", XK_Tab, KEY_TAB }, { "RTRN", XK_Return, KEY_ENTER },
         { "BKSP", XK_BackSpace, KEY_BACKSPACE }, { "SPCE", XK_space, KEY_SPACE }, { "TLDE", XK_grave, KEY_GRAVE },
         { "BKSL", XK_backslash, KEY_BACKSLASH }, { "LSGT", XK_less, KEY_102ND }, { "CAPS", XK_Caps_Lock, KEY_CAPSLOCK },
+        { "AE11", XK_minus, KEY_MINUS }, { "AE12", XK_equal, KEY_EQUAL },
+        { "AD11", XK_bracketleft, KEY_LEFTBRACE }, { "AD12", XK_bracketright, KEY_RIGHTBRACE },
+        { "AC10", XK_semicolon, KEY_SEMICOLON }, { "AC11", XK_apostrophe, KEY_APOSTROPHE },
+        { "AB08", XK_comma, KEY_COMMA }, { "AB09", XK_period, KEY_DOT }, { "AB10", XK_slash, KEY_SLASH },
         { "LFSH", XK_Shift_L, KEY_LEFTSHIFT }, { "RTSH", XK_Shift_R, KEY_RIGHTSHIFT },
         { "LCTL", XK_Control_L, KEY_LEFTCTRL }, { "RCTL", XK_Control_R, KEY_RIGHTCTRL },
         { "LALT", XK_Alt_L, KEY_LEFTALT }, { "RALT", XK_Alt_R, KEY_RIGHTALT },
@@ -60,9 +64,15 @@ namespace dmPlatform
             int number = 10 * (name[2] - '0') + name[3] - '0';
             if (name[0] == 'A' && name[1] >= 'B' && name[1] <= 'E')
             {
-                static const char* const rows[] = { "ZXCVBNM,./", "ASDFGHJKL;'", "QWERTYUIOP[]", "1234567890-=" };
-                const char* row = rows[name[1] - 'B'];
-                return number > 0 && (size_t)number <= strlen(row) ? row[number - 1] : -1;
+                static const struct
+                {
+                    int m_First, m_Last;
+                } rows[] = {
+                    { KEY_Z, KEY_SLASH }, { KEY_A, KEY_APOSTROPHE }, { KEY_Q, KEY_RIGHTBRACE }, { KEY_1, KEY_EQUAL }
+                };
+                int row = name[1] - 'B';
+                int code = rows[row].m_First + number - 1;
+                return number > 0 && code <= rows[row].m_Last ? LinuxKeyCode(code) : -1;
             }
 
             if (name[0] == 'F' && name[1] == 'K' && number >= 1 && number <= 25)
@@ -86,12 +96,17 @@ namespace dmPlatform
     {
         if (symbol >= XK_a && symbol <= XK_z)
         {
-            return 'A' + symbol - XK_a;
+            return PLATFORM_KEY_A + symbol - XK_a;
         }
 
-        if (symbol > 0 && symbol < 128 && strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-=[];',./", (int)symbol))
+        if (symbol >= XK_A && symbol <= XK_Z)
         {
-            return (int)symbol;
+            return PLATFORM_KEY_A + symbol - XK_A;
+        }
+
+        if (symbol >= XK_0 && symbol <= XK_9)
+        {
+            return PLATFORM_KEY_0 + symbol - XK_0;
         }
 
         if (symbol >= XK_F1 && symbol <= XK_F25)
