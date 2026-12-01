@@ -84,6 +84,8 @@ import java.nio.file.attribute.FileTime;
 import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -315,6 +317,24 @@ public class ProjectBuildTest {
 
         assertTrue(result.success);
         assertTrue(new File(contentRoot, "build/default/data/valid.datac").exists());
+    }
+
+    // Explicit inputs must load their settings even when there is no game.project at the project root.
+    @Test
+    public void testBuildInputUsesSettingsWithoutGameProject() throws Exception {
+        Files.delete(Path.of(contentRoot, "game.project"));
+        String settings = createFile(contentRoot, "config/game.project", "[project]\ntitle=Direct build\n");
+        createFile(contentRoot, "main.collection", "name: \"main\"\n");
+        try (Project project = new Project(new DefaultFileSystem(), contentRoot, "build")) {
+            project.setInputs(List.of("/main.collection"));
+            project.addPropertyFile(settings);
+            project.mount(new ClassLoaderResourceScanner(), List.of());
+            for (TaskResult task : project.build(Progress.discarding(), "build")) {
+                assertTrue(task.toString(), task.isOk());
+            }
+            assertTrue(Files.isRegularFile(Path.of(contentRoot, "build/main.collectionc")));
+            checkProjectSetting(project.getProjectProperties(), "project", "title", "Direct build");
+        }
     }
 
     @Test
@@ -848,6 +868,63 @@ public class ProjectBuildTest {
         }
     }
 
+    // Checking several extension folders in a build must not rediscover all glTF files for each folder.
+    @Test
+    public void testBuildReusesGltfDiscovery() throws Exception {
+        createFile(contentRoot, "logic/main.collection", "name: \"main\"\n");
+        createFile(contentRoot, "input/game.input_binding", "");
+        List<String> extensions = List.of("extension1", "extension2", "extension3");
+        for (String extension : extensions) {
+            createFile(contentRoot, extension + "/ext.manifest", "name: " + extension + "\n");
+        }
+        List<String> walks = Collections.synchronizedList(new ArrayList<>());
+        DefaultFileSystem disk = new DefaultFileSystem() {
+            @Override
+            public void walk(String path, IWalker walker, Collection<String> results) {
+                walks.add(path);
+                super.walk(path, walker, results);
+            }
+        };
+        try (Project project = new Project(disk, contentRoot, "build")) {
+            project.mount(new ClassLoaderResourceScanner(), List.of());
+            project.setOption("platform", Platform.Armv7Android.getPair());
+            for (TaskResult task : project.build(Progress.discarding(), "build")) {
+                assertTrue(task.toString(), task.isOk());
+            }
+            assertTrue(walks.toString(), walks.containsAll(extensions));
+            // One root walk for project resources and one for the glTF mount.
+            assertEquals(2, Collections.frequency(walks, ""));
+
+            createFile(contentRoot, "added.gltf", "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"name\":\"Paint\"}]}");
+            List<String> directories = new ArrayList<>();
+            project.findResourceDirs("added.gltf", directories);
+            assertTrue(directories.contains("materials"));
+        }
+    }
+
+    // External settings directories expose shared manifests and other files once, even with multiple settings files.
+    @Test
+    public void testExternalSettingsDirectoryProvidesProjectResources() throws Exception {
+        String root = Path.of(contentRoot, "game").toString();
+        createFile(root, "game.project", "[project]\ntitle=Game\n");
+        String settings = createFile(contentRoot, "game-shared/org.settings", "[native_extension]\napp_manifest=/org.appmanifest\n");
+        String display = createFile(contentRoot, "game-shared/display.settings", "[display]\nwidth=701\n");
+        String manifest = createFile(contentRoot, "game-shared/org.appmanifest", "platforms: {}\n");
+        createFile(contentRoot, "game-shared/branding/notice.txt", "Shared notice");
+
+        try (Project project = new Project(new DefaultFileSystem(), root, "build")) {
+            project.addPropertyFile(settings);
+            project.addPropertyFile(display);
+            project.mount(new ClassLoaderResourceScanner(), List.of());
+            project.loadProjectFile();
+
+            assertArrayEquals(Files.readAllBytes(Path.of(manifest)), project.getResource("native_extension", "app_manifest").getContent());
+            List<String> paths = new ArrayList<>();
+            project.findResourcePaths("", paths);
+            assertEquals(1, Collections.frequency(paths, "branding/notice.txt"));
+        }
+    }
+
     static private void checkProjectSetting(BobProjectProperties properties, String category, String key, String expectedValue)
     {
         assertEquals(expectedValue, properties.getStringValue(category, key));
@@ -1213,6 +1290,19 @@ public class ProjectBuildTest {
         assertTrue(hasResource(publishedManifestData, "/logic/level.collectionc"));
         assertTrue(hasResource(publishedManifestData, "/logic/level.goc"));
         assertTrue(hasResource(publishedManifestData, "/logic/level.scriptc"));
+    }
+
+    // Legacy version settings must leave both bundled and published manifests free of engine version hashes.
+    @Test
+    public void testArchiveBuildIgnoresSupportedEngineVersions() throws IOException, CompileExceptionError, MultipleCompileException {
+        createExcludedLiveUpdateProject(null);
+        Files.writeString(Path.of(contentRoot, "liveupdate.settings"), "supported-versions = 1.2.3, 4.5.6\n",
+                java.nio.file.StandardOpenOption.APPEND);
+
+        buildArchive(true);
+
+        assertEquals(0, readManifestData(getBundledManifestFile()).getEngineVersionsCount());
+        assertEquals(0, readManifestData(getPublishedManifestFile()).getEngineVersionsCount());
     }
 
     @Test
@@ -2450,6 +2540,24 @@ public class ProjectBuildTest {
         }
     }
 
+    // Resolving a shared prototype once must preserve both collection edges and the hashes of compiled outputs.
+    @Test
+    public void testBuildGraphKeepsSharedDependenciesAndOutputHashes() throws Exception {
+        createLegacyPackageProject();
+        try (Project project = packageReportProject(false)) {
+            for (TaskResult result : project.build(Progress.discarding(), "build")) {
+                assertTrue(result.toString(), result.isOk());
+            }
+            BuildGraph saved = BuildGraph.load(project);
+            ResourceGraph graph = saved.graph(project);
+            var shared = graph.getResourceNodeFromPath("/logic/shared.goc");
+            for (String parent : List.of("/logic/included.collectionc", "/logic/level.collectionc")) {
+                assertTrue(parent, graph.getResourceNodeFromPath(parent).getChildren().contains(shared));
+            }
+            saved.validate(project);
+        }
+    }
+
     // A failed compilation cannot publish a graph, and bundle detects changes to recorded compiled bytes.
     @Test
     public void testFailedBuildDoesNotPublishGraph() throws Exception {
@@ -2479,6 +2587,29 @@ public class ProjectBuildTest {
             }
         }
         assertFalse(Files.exists(root.resolve("packages")));
+    }
+
+    // Replacing a compiled output with a directory must report its path and rebuild instruction before publishing packages.
+    @Test
+    public void testBundleRejectsCompiledOutputDirectory() throws Exception {
+        createPackageProject();
+        try (Project project = packageReportProject(true)) {
+            for (TaskResult result : project.build(Progress.discarding(), "build")) {
+                assertTrue(result.toString(), result.isOk());
+            }
+        }
+        Path output = Path.of(contentRoot, "build/extra/data.json");
+        Files.delete(output);
+        Files.createDirectory(output);
+        try (Project project = packageReportProject(true)) {
+            try {
+                project.build(Progress.discarding(), "bundle");
+                fail("A directory cannot replace a compiled output");
+            } catch (CompileExceptionError expected) {
+                assertEquals("Compiled resource is missing or changed: /extra/data.json; run build again", expected.getMessage());
+            }
+        }
+        assertFalse(Files.exists(Path.of(contentRoot, "packages")));
     }
 
     // Cancellation after task completion must retain the last successful graph for subsequent validation.
@@ -2697,6 +2828,28 @@ public class ProjectBuildTest {
         try (ZipFile zip = new ZipFile(new File(contentRoot, "packages/" + name + ".zip"))) {
             return Manifest.ManifestData.parseFrom(Manifest.ManifestFile.parseFrom(zip.getInputStream(zip.getEntry("liveupdate.game.dmanifest"))).getData());
         }
+    }
+
+    // Selective bundling still rejects changed outputs that are absent from the selected archive.
+    @Test
+    public void testSelectiveBundleVerifiesUnemittedOutputs() throws Exception {
+        createPackageProject();
+        try (Project project = packageReportProject(false)) {
+            for (TaskResult result : project.build(Progress.discarding(), "build")) {
+                assertTrue(result.toString(), result.isOk());
+            }
+        }
+        Files.writeString(Path.of(contentRoot, "build/game.projectc"), "changed");
+        try (Project project = packageReportProject(false)) {
+            project.setOption("package", "episode");
+            try {
+                project.build(Progress.discarding(), "bundle");
+                fail("Bundle must reject a changed output from the saved graph");
+            } catch (CompileExceptionError expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("Compiled resource is missing or changed: /game.projectc"));
+            }
+        }
+        assertFalse(Files.exists(Path.of(contentRoot, "packages/episode.zip")));
     }
 
     private Project packageReportProject(boolean export) {

@@ -131,6 +131,7 @@ public class Project implements AutoCloseable {
     private ExecutorService executor = Executors.newCachedThreadPool();
     private ResourceCache resourceCache = new ResourceCache();
     private IFileSystem fileSystem;
+    private GltfMountPoint gltfMountPoint;
     private final ProjectResourceWalker resourceWalker;
     private Map<String, Class<? extends Builder>> extToBuilder = new HashMap<String, Class<? extends Builder>>();
     private List<String> inputs = new ArrayList<String>();
@@ -144,6 +145,7 @@ public class Project implements AutoCloseable {
     private Map<String, String> options = new HashMap<String, String>();
     private List<URI> libUrls = new ArrayList<URI>();
     private List<String> propertyFiles = new ArrayList<>();
+    private final Map<String, String> projectRelativeSettingsPaths = new HashMap<>();
     private List<String> buildServerHeaders = new ArrayList<>();
     private List<String> engineBuildDirs = new ArrayList<>();
     private BobProjectProperties projectProperties;
@@ -748,7 +750,8 @@ public class Project implements AutoCloseable {
     // Loads the properties from a game project settings file
     // Also adds any properties specified with the "--settings" flag
     public static BobProjectProperties loadProperties(Project project, IResource projectFile, List<String> settingsFiles, boolean scanProjectPropertyFiles) throws IOException {
-        if (!projectFile.exists()) {
+        boolean hasProjectFile = projectFile.exists();
+        if (!hasProjectFile && settingsFiles.isEmpty()) {
             throw new IOException(String.format("Project file not found: %s", projectFile.getAbsPath()));
         }
 
@@ -778,8 +781,9 @@ public class Project implements AutoCloseable {
             if (gameProjectProperties.exists()) {
                loadPropertiesFile(properties, gameProjectProperties.getAbsPath(), true);
             }
-            // load game.project file
-            Project.loadPropertiesFile(properties, projectFile.getAbsPath(), false);
+            if (hasProjectFile) {
+                Project.loadPropertiesFile(properties, projectFile.getAbsPath(), false);
+            }
         } catch(ParseException e) {
             throw new IOException("Could not parse: " + projectFile.getAbsPath());
         }
@@ -793,7 +797,8 @@ public class Project implements AutoCloseable {
 
     public void loadProjectFile(boolean scanProjectPropertyFiles) throws IOException {
         IResource gameProject = getGameProjectResource();
-        if (gameProject.exists()) {
+        // Explicit build inputs can use --settings without a root game.project.
+        if (gameProject.exists() || (!inputs.isEmpty() && !propertyFiles.isEmpty())) {
             projectProperties = Project.loadProperties(this, gameProject, this.getPropertyFiles(), scanProjectPropertyFiles);
         }
     }
@@ -840,7 +845,7 @@ public class Project implements AutoCloseable {
             }
             else
             {
-                resources.add(fileSystem.get(path.getFileName().toString()));
+                resources.add(fileSystem.get(projectRelativeSettingsPaths.getOrDefault(propertyFile, path.getFileName().toString())));
             }
         }
         return resources;
@@ -862,6 +867,9 @@ public class Project implements AutoCloseable {
             } while (!locked);
             BundleHelper.throwIfCanceled(progress);
             buildProgress = progress;
+            if (gltfMountPoint != null) {
+                gltfMountPoint.beginBuild();
+            }
             if (Arrays.asList(commands).contains("bundle")) {
                 File bundleDir = getBundleOutputDirectory();
                 validateBundleOutputDirectory(bundleDir);
@@ -901,6 +909,9 @@ public class Project implements AutoCloseable {
             throw new CompileExceptionError(null, 0, e.getMessage(), e);
         } finally {
             if (locked) {
+                if (gltfMountPoint != null) {
+                    gltfMountPoint.endBuild();
+                }
                 buildProgress = null;
                 buildLock.unlock();
             }
@@ -919,22 +930,22 @@ public class Project implements AutoCloseable {
         this.fileSystem.clearMountPoints();
         this.fileSystem.addMountPoint(new ClassLoaderMountPoint(this.fileSystem, "builtins/**", resourceScanner));
 
-        // This code is a quick way to allow for settings files from outside of a project
-        // Those settings files are required to be using absolute paths.
-        // Caveat is that we're mounting the folder, which may contain other files
-        // TODO: Add way to insert specific (or virtual) files into the file system
-        Set<String> mounts = new HashSet<>();
+        // External settings directories can supply manifests and other shared project resources.
+        Path projectRoot = new File(getRootDirectory()).getCanonicalFile().toPath();
+        Set<Path> settingsDirectories = new HashSet<>();
+        projectRelativeSettingsPaths.clear();
         for (String propertyFile : propertyFiles) {
-            Path path = Paths.get(propertyFile);
-            if (path.isAbsolute()) {
-                String normalizedRoot = path.getParent().normalize().toString();
-                // do not add the same mount twice if multiple settings are passed on commandline in same directory
-                if (!mounts.contains(normalizedRoot)) {
-                    DefaultFileSystem fs = new DefaultFileSystem();
-                    fs.setRootDirectory(normalizedRoot);
-                    this.fileSystem.addMountPoint(new FileSystemMountPoint(this.fileSystem, fs));
-                    mounts.add(normalizedRoot);
-                }
+            File settings = new File(propertyFile);
+            if (!settings.isAbsolute() || settings.getParentFile() == null) {
+                continue;
+            }
+            Path directory = settings.getParentFile().getCanonicalFile().toPath();
+            if (directory.startsWith(projectRoot)) {
+                projectRelativeSettingsPaths.put(propertyFile, projectRoot.relativize(directory.resolve(settings.getName())).toString());
+            } else if (settingsDirectories.add(directory)) {
+                DefaultFileSystem disk = new DefaultFileSystem();
+                disk.setRootDirectory(directory.toString());
+                fileSystem.addMountPoint(new FileSystemMountPoint(fileSystem, disk));
             }
         }
 
@@ -950,7 +961,8 @@ public class Project implements AutoCloseable {
             }
         }
 
-        this.fileSystem.addMountPoint(new GltfMountPoint(this.fileSystem));
+        gltfMountPoint = new GltfMountPoint(fileSystem);
+        fileSystem.addMountPoint(gltfMountPoint);
 
         var problematicResults = dependencies.stream().filter(x -> x.problem() != null).toList();
         if (!problematicResults.isEmpty()) {
@@ -1083,7 +1095,7 @@ public class Project implements AutoCloseable {
                                 Map.of(FilenameUtils.getName(buildGraph.getPath()), buildGraph.getContent()));
                     }
                 }
-                graph.validate(this);
+                graph.validateConfiguration(this);
                 outputs.clear();
                 outputs.putAll(graph.outputFlags(this));
                 if (!GameProjectBuilder.bundle(this, graph)) {
