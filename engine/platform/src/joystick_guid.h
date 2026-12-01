@@ -12,35 +12,20 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_PLATFORM_NATIVE_TOUCH_H
-#define DM_PLATFORM_NATIVE_TOUCH_H
+#ifndef DM_JOYSTICK_GUID_H
+#define DM_JOYSTICK_GUID_H
 
-#define NATIVE_MAX_TOUCH (11)
-#define NATIVE_PHASE_BEGAN (0)
-#define NATIVE_PHASE_MOVED (1)
-#define NATIVE_PHASE_STATIONARY (2)
-#define NATIVE_PHASE_ENDED (3)
-#define NATIVE_PHASE_CANCELLED (4)
-#define NATIVE_PHASE_TAPPED (5)
-#define NATIVE_PHASE_IDLE (6)
-
-typedef struct {
-    int TapCount;
-    int Phase;
-    int X;
-    int Y;
-    int DX;
-    int DY;
-    void* Reference;
-    int Id;
-} NativeTouch;
+enum
+{
+    NATIVE_JOYSTICK_DEVICE_GUID_LENGTH = 32
+};
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Mobile cancellation releases the remaining touches on the following update.
-int dmNativeReadTouches(NativeTouch* states, NativeTouch* output, int capacity, int cancel_all);
+void dmNativeCreateJoystickDeviceGuid(unsigned short bus, unsigned short vendor, unsigned short product, unsigned short version, const char* vendor_name, const char* product_name, unsigned char driver_signature, unsigned char driver_data, char guid[NATIVE_JOYSTICK_DEVICE_GUID_LENGTH + 1]);
 #ifdef __cplusplus
 }
 #endif
+
 #endif

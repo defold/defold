@@ -19,11 +19,12 @@ endif()
 # test_platform (unit tests using null backend)
 defold_add_executable(test_platform
     "${CMAKE_CURRENT_LIST_DIR}/test_platform.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/test_mobile_input.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../mobile_shared/window_input.c"
     "${CMAKE_CURRENT_LIST_DIR}/test_native_touch.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/../native/native_touch.c")
+    "${CMAKE_CURRENT_LIST_DIR}/../window_touch.c")
 target_compile_definitions(test_platform PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
 
-# Include the platform src directory for headers
 target_include_directories(test_platform PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
 
 defold_target_link_libraries(test_platform "${TARGET_PLATFORM}"
@@ -54,14 +55,14 @@ defold_target_link_libraries(test_platform_vendor "${TARGET_PLATFORM}" dlib prof
 defold_target_link_socket(test_platform_vendor "${TARGET_PLATFORM}" PRIVATE)
 defold_register_test_target(test_platform_vendor ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
-if(PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32 OR PLATFORM_USE_LINUX)
+if(PLATFORM_USE_LINUX OR PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32)
     target_sources(test_platform PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/test_window_state.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../window_state.cpp")
 
 endif()
 
-if(PLATFORM_USE_WIN32 OR PLATFORM_USE_LINUX)
+if(PLATFORM_USE_LINUX OR PLATFORM_USE_WIN32)
     # Exercise the native Windows placement code with deterministic DPI transitions.
     defold_add_executable(test_window_placement_dpi
         "${CMAKE_CURRENT_LIST_DIR}/test_window_placement_dpi.cpp"
@@ -75,7 +76,7 @@ if(PLATFORM_USE_WIN32 OR PLATFORM_USE_LINUX)
 
 endif()
 
-if(PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32 OR PLATFORM_USE_LINUX)
+if(PLATFORM_USE_LINUX OR PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32)
     defold_add_executable(test_window_placement "${CMAKE_CURRENT_LIST_DIR}/test_window_placement.cpp")
     defold_target_link_libraries(test_window_placement "${TARGET_PLATFORM}" dlib profile_null testmain platform)
     defold_target_link_opengl(test_window_placement "${TARGET_PLATFORM}" PRIVATE)
@@ -278,17 +279,13 @@ endif()
 
 if(TARGET_PLATFORM MATCHES "-android$")
     defold_add_executable(test_platform_android_egl_config "${CMAKE_CURRENT_LIST_DIR}/test_platform_android_egl_config.c")
-    target_include_directories(test_platform_android_egl_config PRIVATE
-        "${CMAKE_CURRENT_LIST_DIR}/../native"
-        "${CMAKE_CURRENT_LIST_DIR}/../native/android")
+    target_include_directories(test_platform_android_egl_config PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
     defold_target_link_libraries(test_platform_android_egl_config "${TARGET_PLATFORM}" platform)
     defold_register_test_target(test_platform_android_egl_config ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
     defold_add_executable(test_platform_android_joystick
         "${CMAKE_CURRENT_LIST_DIR}/test_platform_android_joystick.cpp")
-    target_include_directories(test_platform_android_joystick PRIVATE
-        "${CMAKE_CURRENT_LIST_DIR}/../native"
-        "${CMAKE_CURRENT_LIST_DIR}/../native/android")
+    target_include_directories(test_platform_android_joystick PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
     defold_target_link_libraries(test_platform_android_joystick "${TARGET_PLATFORM}" dlib profile_null testmain platform)
     foreach(function IN ITEMS AInputEvent_getDeviceId AInputEvent_getType AInputEvent_getSource
             AKeyEvent_getKeyCode AKeyEvent_getAction AKeyEvent_getFlags AKeyEvent_getMetaState
@@ -303,9 +300,7 @@ if(TARGET_PLATFORM MATCHES "-android$")
         set(test_target "test_platform_android_insets_${backend}")
         defold_add_executable(${test_target}
             "${CMAKE_CURRENT_LIST_DIR}/test_platform_android_insets.cpp")
-        target_include_directories(${test_target} PRIVATE
-            "${CMAKE_CURRENT_LIST_DIR}/../native"
-            "${CMAKE_CURRENT_LIST_DIR}/../native/android")
+        target_include_directories(${test_target} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
         defold_target_link_libraries(${test_target} "${TARGET_PLATFORM}" dlib profile_null testmain)
         if(backend STREQUAL "gl")
             target_link_libraries(${test_target} PRIVATE platform)
