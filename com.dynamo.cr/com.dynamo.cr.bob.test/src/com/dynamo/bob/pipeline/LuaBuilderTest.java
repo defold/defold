@@ -273,7 +273,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
-    // Extender sorts extensions by manifest name and permits later contexts to select a removed library again.
+    // Extender sorts extension names as strings, including YAML boolean spellings.
     @Test
     public void testHTML5ExtensionRuntimeOrder() throws Exception {
         Project p = getProject();
@@ -281,8 +281,8 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         getFileSystem().addDirectory("/a/src");
         getFileSystem().addDirectory("/z/src");
         addFile("/a/src/zulu.cpp", "void zulu() {}\n");
-        addFile("/z/src/alpha.cpp", "void alpha() {}\n");
-        addFile("/z/ext.manifest", "name: Alpha\nplatforms:\n  common:\n    context:\n"
+        addFile("/z/src/off.cpp", "void off() {}\n");
+        addFile("/z/ext.manifest", "name: Off\nplatforms:\n  common:\n    context:\n"
                 + "      engineLibs: [luajit-5.1]\n      excludeLibs: [luajit-5.1]\n");
         addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      excludeLibs: [lua]\n");
         for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
@@ -433,6 +433,24 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         project.setOption("use-uncompressed-lua-source", "true");
         task = buildLuaTask("/native_source.script", script);
         assertEquals(script, LuaModule.parseFrom(task.output(0).getContent()).getSource().getScript().toStringUtf8());
+    }
+
+    // Explicit Lua linker flags precede library lists and select the compiler for script validation.
+    @Test
+    public void testLuaRuntimeFromLinkFlags() throws Exception {
+        Project project = getProject();
+        project.setOption("platform", "arm64-macos");
+        project.setOption("architectures", "arm64-macos");
+        project.getProjectProperties().putStringValue("native_extension", "app_manifest", "/runtime.appmanifest");
+        String context = "platforms:\n  arm64-osx:\n    context:\n";
+        addFile("/runtime.appmanifest", context + "      linkFlags: ['-Wl,-lluajit-5.1']\n      libs: [lua]\n");
+
+        Task task = buildLuaTask("/jit.script", "return 7 & 3");
+        assertFalse(LuaModule.parseFrom(task.output(0).getContent()).getSource().getBytecode().isEmpty());
+
+        addFile("/runtime.appmanifest", context + "      linkFlags: ['-Wl,-dead_strip,-l,lua']\n");
+        task = buildLuaTask("/stock.script", "return 7");
+        assertEquals("return 7", LuaModule.parseFrom(task.output(0).getContent()).getSource().getScript().toStringUtf8());
     }
 
     // Runtime selection must use the same migrated Windows library names that Bob sends to Extender.

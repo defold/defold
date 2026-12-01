@@ -48,6 +48,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -55,7 +56,12 @@ import java.util.zip.ZipOutputStream;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.Tag;
 
 import com.defold.extender.client.ExtenderClient;
 import com.defold.extender.client.ExtenderResource;
@@ -74,6 +80,7 @@ public class ExtenderUtil {
     public static final String r8KeepRulesPath = "_app/app.keep";
     public static final String privacyManifestPath = "_app/PrivacyInfo.xcprivacy";
     public static final String JAR_RE = "(.+\\.jar)";
+    private static final Pattern LINK_LIBRARY_OPTION = Pattern.compile("(?:^|,)-l,?([^,\\s]+)");
 
     private static class FSExtenderResource implements ExtenderResource {
 
@@ -1527,6 +1534,10 @@ public class ExtenderUtil {
     }
 
     public static Map<String, Object> readYaml(IResource resource) throws IOException {
+        return readYaml(resource, new Yaml());
+    }
+
+    private static Map<String, Object> readYaml(IResource resource, Yaml parser) throws IOException {
         String yaml = new String(resource.getContent(), StandardCharsets.UTF_8);
         if (yaml.contains("\t")) {
             int numLines = 1 + countLines(yaml.substring(0, yaml.indexOf("\t")));
@@ -1534,9 +1545,34 @@ public class ExtenderUtil {
         }
 
         try {
-            return new Yaml().load(yaml);
+            return parser.load(yaml);
         } catch(YAMLException e) {
             throw new IOException(String.format("%s:1: error: %s", resource.getAbsPath(), e));
+        }
+    }
+
+    private static final class ExtensionManifestConstructor extends SafeConstructor {
+        @Override
+        public Object getSingleData(Class<?> type) {
+            var root = composer.getSingleNode();
+            if (root == null || Tag.NULL.equals(root.getTag())) {
+                return null;
+            }
+            if (root instanceof MappingNode mapping) {
+                flattenMapping(mapping);
+                var fields = mapping.getValue();
+                for (int i = 0; i < fields.size(); i++) {
+                    NodeTuple field = fields.get(i);
+                    if (field.getKeyNode() instanceof ScalarNode key && key.getValue().equals("name")
+                            && field.getValueNode() instanceof ScalarNode name && !Tag.NULL.equals(name.getTag())) {
+                        // Extender reads name as a String, so preserve scalars such as On and OFF verbatim.
+                        var stringName = new ScalarNode(Tag.STR, name.getValue(), name.getStartMark(), name.getEndMark(), name.getScalarStyle());
+                        fields.set(i, new NodeTuple(key, stringName));
+                        break;
+                    }
+                }
+            }
+            return constructDocument(root);
         }
     }
 
@@ -1687,13 +1723,15 @@ public class ExtenderUtil {
             if (replace) {
                 key = key.substring(0, key.length() - "_replace".length());
             }
-            if (!List.of("libs", "engineLibs", "includeLibs", "excludeLibs").contains(key) || entry.getValue() == null) {
+            if (!List.of("libs", "engineLibs", "includeLibs", "excludeLibs", "linkFlags").contains(key) || entry.getValue() == null) {
                 continue;
             }
-            if (!isListOfStrings(entry.getValue())) {
+            boolean stringList = isListOfStrings(entry.getValue());
+            if (!stringList && !key.equals("linkFlags")) {
                 throw new IllegalArgumentException("Manifest library settings must be lists of strings: " + entry.getKey());
             }
-            List<String> items = (List<String>) entry.getValue();
+            List<String> items = stringList ? (List<String>) entry.getValue()
+                    : entry.getValue() instanceof String flag ? List.of(flag) : List.of();
             if (replace || !libraries.containsKey(key)) {
                 libraries.put(key, new ArrayList<>(items));
             } else {
@@ -1747,12 +1785,40 @@ public class ExtenderUtil {
     /** Lua implementations used by the engines in a build. */
     public enum LuaRuntime { LUA51, LUAJIT, MIXED }
 
+    private static LuaRuntime getLibraryLuaRuntime(Platform platform, String library) {
+        if (platform.isWindows()) {
+            library = normalizeLibraryName(library.toLowerCase(Locale.ROOT));
+        }
+        return switch (library) {
+            case "lua" -> LuaRuntime.LUA51;
+            case "luajit-5.1" -> LuaRuntime.LUAJIT;
+            default -> null;
+        };
+    }
+
+    private static LuaRuntime getLinkFlagLuaRuntime(Platform platform, List<String> flags) {
+        for (String flag : flags) {
+            if (!flag.startsWith("-Wl,") && !flag.startsWith("-l")) {
+                continue;
+            }
+            var libraries = LINK_LIBRARY_OPTION.matcher(flag.startsWith("-Wl,") ? flag.substring(4) : flag);
+            while (libraries.find()) {
+                LuaRuntime runtime = getLibraryLuaRuntime(platform, libraries.group(1));
+                if (runtime != null) {
+                    return runtime;
+                }
+            }
+        }
+        return null;
+    }
+
     /** The runtimes that will load the shared scripts for these architectures. */
     public static LuaRuntime getLuaRuntime(Project project, List<Platform> architectures) throws IOException, CompileExceptionError {
         Map<String, ParsedManifest> extensions = new TreeMap<>();
+        Yaml extensionParser = new Yaml(new ExtensionManifestConstructor());
         for (String folder : getEngineExtensionFolders(project)) {
             IResource resource = project.getResource(folder + "/" + ExtenderClient.extensionFilename);
-            Map<String, Object> manifest = readYaml(resource);
+            Map<String, Object> manifest = readYaml(resource, extensionParser);
             if (manifest == null || !(manifest.get("name") instanceof String)) {
                 throw new CompileExceptionError(resource, -1, "Extension manifest must specify a name.");
             }
@@ -1821,6 +1887,11 @@ public class ExtenderUtil {
                 throw new CompileExceptionError(app.resource(), -1, e);
             }
         }
+        // Extender passes explicit linker flags before the library lists.
+        LuaRuntime fromLinkFlags = getLinkFlagLuaRuntime(platform, libraries.getOrDefault("linkFlags", List.of()));
+        if (fromLinkFlags != null) {
+            return fromLinkFlags;
+        }
         // Extender links static archives supplied in an extension's lib/<platform> directories as ext.libs.
         List<String> extLibs = new ArrayList<>();
         List<String> providers = platform.isWindows() ? List.of("lua", "liblua", "luajit-5.1", "libluajit-5.1")
@@ -1843,11 +1914,8 @@ public class ExtenderUtil {
         for (String key : linkOrder) {
             LuaRuntime runtime = null;
             for (String library : libraries.getOrDefault(key, List.of())) {
-                if (platform.isWindows()) {
-                    library = normalizeLibraryName(library.toLowerCase(Locale.ROOT));
-                }
-                if (library.equals("lua") || library.equals("luajit-5.1")) {
-                    LuaRuntime selected = library.equals("lua") ? LuaRuntime.LUA51 : LuaRuntime.LUAJIT;
+                LuaRuntime selected = getLibraryLuaRuntime(platform, library);
+                if (selected != null) {
                     if (!key.equals("ext.libs")) {
                         return selected;
                     }
