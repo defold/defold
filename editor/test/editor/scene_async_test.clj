@@ -46,6 +46,8 @@
                 ^ByteBuffer initial-buffer
                 (get-in active-state [:images 0 :byte-buffer])]
 
+            ;; Floor 4.5 x 4.5 to 4 x 4 pixels, then multiply by 4 BGRA bytes
+            ;; per pixel: 64 bytes, instead of 4.5 x 4.5 x 4 = 81 bytes.
             (is (= 64 (.capacity initial-buffer)))
             (scene-async/dispose! spare-state gl)
 
