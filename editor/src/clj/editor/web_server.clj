@@ -16,6 +16,7 @@
   (:require [clojure.string :as string]
             [dynamo.graph :as g]
             [editor.lsp.async :as lsp.async]
+            [editor.targets :as targets]
             [editor.util :as util]
             [reitit.core :as reitit]
             [util.coll :as coll]
@@ -98,8 +99,46 @@
              "  </body>\n"
              "</html>\n")))))
 
+(defn- target-info [target]
+  (let [{:keys [debugger-port instance-index log-port name ^Process process url]} target
+        log-port (some-> log-port parse-long)
+        launched (targets/launched-target? target)]
+    (cond-> {:type (if launched "launched" "remote")
+             :name name}
+
+      launched
+      (assoc :pid (.pid process)
+             :instance_index instance-index)
+
+      url
+      (assoc :url url)
+
+      log-port
+      (assoc :log_port log-port)
+
+      debugger-port
+      (assoc :debugger_port debugger-port))))
+
+(defn- targets-response []
+  (http-server/json-response
+    (into []
+          (comp (remove targets/all-launched-targets?)
+                (map target-info))
+          (targets/all-targets))))
+
 (defn built-in-routes [project]
   {"/" {"GET" (bound-fn [_] (index-response project))}
+   "/targets"
+   {"GET" (with-meta
+            (bound-fn [_]
+              (targets-response))
+            {:openapi
+             {:summary "List launched and discovered game targets"
+              :responses
+              {"200"
+               {:description "Targets; launched ones include pid and instance_index"
+                :content {"application/json" {:schema {:type "array"
+                                                       :items {:type "object"}}}}}}}})}
    "/openapi.json" {"GET" openapi-response}})
 
 (defn make-dynamic-handler
