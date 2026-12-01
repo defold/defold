@@ -642,13 +642,19 @@ namespace dmPlatform
         {
             if (current->m_Ready && current->m_EventThread == thread)
             {
-                // A child can receive a button release while it owns capture. Keep buttons
-                // that are still down, even if the child holds capture across this poll.
-                HWND capture = GetCapture();
                 if (current->m_PendingButtonReset)
                 {
-                    if (capture == current->m_Window || GetAncestor(capture, GA_ROOT) == current->m_Window)
+                    HWND capture = GetCapture();
+                    // GetParent follows both child windows and the owners of popups.
+                    HWND ancestor = capture;
+                    while (ancestor && ancestor != current->m_Window)
                     {
+                        ancestor = GetParent(ancestor);
+                    }
+
+                    if (ancestor)
+                    {
+                        // The native window holding capture may have received a button release.
                         const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
                         const int keys[] = { swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON,
                                              VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
