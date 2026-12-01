@@ -2796,6 +2796,7 @@ struct WaylandShowClose
 static void CloseWaylandWindowOnResize(void* data, uint32_t, uint32_t)
 {
     WaylandShowClose* action = (WaylandShowClose*)data;
+    EXPECT_FALSE(action->m_Window->m_Wayland->m_Configured);
     WindowClose(action->m_Window);
     if (action->m_Reopen)
     {
@@ -2810,7 +2811,7 @@ static void CloseWaylandWindowOnResize(void* data, uint32_t, uint32_t)
     g_ResizeWaits = 0;
 }
 
-// Closing or replacing a window during its initial show cancels the old map immediately.
+// A resize before the first configure can close or replace the window and cancel its initial map.
 TEST(LinuxWindow, WaylandCloseDuringShow)
 {
     HWindow w = WindowNew();
