@@ -159,7 +159,7 @@ namespace dmGraphics
 #if defined(DM_PLATFORM_WINDOWS)
         if (context->m_SwapChain->m_WaitForPresent)
         {
-            dmPlatform::VulkanSetWindowCloseCallback(context->m_BaseContext.m_Window, WaitForWin32PresentBeforeClose, context);
+            dmPlatform::SetWindowGraphicsCloseCallback(context->m_BaseContext.m_Window, { WaitForWin32PresentBeforeClose, context });
         }
 
 #endif
@@ -181,7 +181,7 @@ namespace dmGraphics
 #if defined(DM_PLATFORM_WINDOWS)
             if (context->m_SwapChain && context->m_SwapChain->m_WaitForPresent)
             {
-                dmPlatform::VulkanSetWindowCloseCallback(context->m_BaseContext.m_Window, 0, 0);
+                dmPlatform::SetWindowGraphicsCloseCallback(context->m_BaseContext.m_Window, {});
             }
 
 #endif

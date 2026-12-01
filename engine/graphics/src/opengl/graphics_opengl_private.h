@@ -181,6 +181,8 @@ namespace dmGraphics
         void*                   m_AuxContext;
         int32_atomic_t          m_AuxContextJobPending;
         int32_atomic_t          m_DeleteContextRequested;
+        int32_atomic_t          m_References; // Owner and queued upload completions.
+        bool                    m_DeletingContext;
 
         OpenGLProgram*          m_CurrentProgram;
         OpenGLUniformBuffer*    m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];

@@ -40,6 +40,7 @@ struct dmWindow
     LinuxWayland*                  m_Wayland;
     LinuxGL*                       m_GL;
     WindowPlacement*               m_Placement;
+    dmPlatform::WindowGraphicsCloseCallback m_GraphicsClose;
     WindowCreateParams             m_Params;
     FWindowAddKeyboardCharCallback m_Char;
     void*                          m_CharData;
