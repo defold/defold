@@ -36,7 +36,6 @@
             [editor.editor-extensions.coerce :as coerce]
             [editor.editor-extensions.runtime :as rt]
             [editor.editor-extensions.ui-docs :as ui-docs]
-            [editor.error-reporting :as error-reporting]
             [editor.field-expression :as field-expression]
             [editor.future :as future]
             [editor.fxui :as fxui]
@@ -853,30 +852,31 @@
 (def ^:private ext-with-stage-props
   (fx/make-ext-with-props fx.stage/props))
 
-(defn- show-dialog-wrapper-view [{:keys [desc] :as props}]
-  {:fx/type ext-with-stage-props
-   :props {:showing (fxui/dialog-showing? props)}
-   :desc desc})
-
 (defn- make-lua-show-dialog-fn [workspace localization]
   (rt/suspendable-lua-fn show-dialog [{:keys [rt]} lua-dialog-component]
     (let [owner-window (current-owner-window)
-          desc {:fx/type show-dialog-wrapper-view
-                :desc {:fx/type root-view
-                       :localization localization
-                       :owner-window owner-window
-                       :workspace workspace
-                       :desc (rt/->clj rt ui-docs/component-coercer lua-dialog-component)}}
-          f (future/make)]
-      (fx/run-later
-        (future/complete!
-          f
-          (rt/and-refresh-context
-            (fxui/show-dialog-and-await-result!
-              :event-handler #(assoc %1 ::fxui/result (:result %2))
-              :error-handler #(future/fail! f %)
-              :description desc))))
-      f)))
+
+          dialog-desc
+          (rt/->clj rt ui-docs/component-coercer lua-dialog-component)
+
+          dialog-result
+          (fx/run-later
+            (fxui/show-stateless-dialog-and-await-result!
+              (fn [result-fn]
+                {:fx/type fxui/ext-set-opts
+                 :opts {:fx.opt/map-event-handler
+                        (fn handle-map-event [event]
+                          (when (contains? event :result)
+                            (result-fn (:result event))))}
+                 :desc {:fx/type ext-with-stage-props
+                        :props {:showing true}
+                        :desc {:fx/type root-view
+                               :localization localization
+                               :owner-window owner-window
+                               :workspace workspace
+                               :desc dialog-desc}}})))]
+      (future/io
+        (rt/and-refresh-context @dialog-result)))))
 
 ;; endregion
 
@@ -1091,34 +1091,26 @@
             component-state @state]
         (if (and (= (:rt component-state) rt)
                  (= (:lua-fn component-state) lua-fn))
-          (let [render-counter (:render-counter component-state)]
-            (try
-              (let [desc
-                    (if (and (zero? render-counter)
-                             (rt/tables-shallow-eq? rt (:lua-props component-state) lua-props))
-                      (:desc component-state)
-                      (rt/->clj rt ui-docs/nilable-component-coercer
-                                (invoke-with-hooks state rt lua-fn lua-props)))
+          (let [render-counter (:render-counter component-state)
 
-                    ;; Advancing mutates JavaFX and cannot be retried.
-                    new-child
-                    (fx.lifecycle/advance fx.lifecycle/dynamic child desc opts)]
-                (swap! state
-                       (fn finish-advance [current-state]
-                         (-> current-state
-                             (assoc :lua-props lua-props :desc desc)
-                             (complete-component-rendering render-counter))))
-                (if (identical? child new-child)
-                  component
-                  (->LuaComponent state new-child)))
-              (catch LuaError e
-                (swap! state complete-component-rendering render-counter)
-                (report-error-to-script rt (rt/->clj rt coerce/to-string lua-fn) e)
-                component)
-              (catch Throwable e
-                (swap! state complete-component-rendering render-counter)
-                (error-reporting/report-exception! e)
-                component)))
+                desc
+                (if (and (zero? render-counter)
+                         (rt/tables-shallow-eq? rt (:lua-props component-state) lua-props))
+                  (:desc component-state)
+                  (rt/->clj rt ui-docs/nilable-component-coercer
+                            (invoke-with-hooks state rt lua-fn lua-props)))
+
+                ;; Advancing mutates JavaFX and cannot be retried.
+                new-child
+                (fx.lifecycle/advance fx.lifecycle/dynamic child desc opts)]
+            (swap! state
+                   (fn finish-advance [current-state]
+                     (-> current-state
+                         (assoc :lua-props lua-props :desc desc)
+                         (complete-component-rendering render-counter))))
+            (if (identical? child new-child)
+              component
+              (->LuaComponent state new-child)))
           (do (fx.lifecycle/delete this component opts)
               (fx.lifecycle/create this this-desc opts)))))
     (delete [_ component opts]

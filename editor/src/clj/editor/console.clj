@@ -694,12 +694,17 @@
       (g/let-ec [basis (:basis evaluation-context)
                  resource-map (g/raw-property-value basis workspace :resource-map)
                  ^LayoutInfo prev-layout (g/node-value view-node :layout evaluation-context)
+                 has-viewport (pos? (.h ^Rect (.canvas prev-layout)))
                  prev-lines (g/node-value view-node :lines evaluation-context)
                  prev-regions (g/node-value view-node :regions evaluation-context)
                  prev-document-width (if clear 0.0 (.document-width prev-layout))
                  appended-width (data/max-line-width (.glyph prev-layout) (.tab-stops prev-layout) (mapv second entries))
                  document-width (max prev-document-width ^double appended-width)
-                 was-scrolled-to-bottom? (data/scrolled-to-bottom? prev-layout (count prev-lines))
+
+                 follow-tail
+                 (or (not has-viewport)
+                     (data/scrolled-to-bottom? prev-layout (count prev-lines)))
+
                  resource-suffix-map-delay (make-resource-suffix-map-delay resource-map)
                  props (append-entries {:lines (if clear [""] prev-lines)
                                         :regions (if clear [] prev-regions)}
@@ -707,10 +712,10 @@
         (when-let [tx-data (view/set-properties
                              view-node nil
                              (cond-> (assoc props :document-width document-width)
-                               was-scrolled-to-bottom? (assoc :scroll-y (data/scroll-to-bottom prev-layout (count (:lines props))))
+                               follow-tail (assoc :scroll-y (data/scroll-to-bottom prev-layout (count (:lines props))))
                                clear (assoc :cursor-ranges [data/document-start-cursor-range])
                                clear (assoc :invalidated-row 0)
-                               clear (data/frame-cursor prev-layout)))]
+                               (and clear has-viewport) (data/frame-cursor prev-layout)))]
           (g/transact {:undoable false} tx-data))))))
 
 (def ^:private console-grammar

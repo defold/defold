@@ -440,8 +440,8 @@
           game-project
           (g/node-value (test-util/resource-node project "/game.project") :resource)
 
-          script
-          (g/node-value (test-util/resource-node project "/panes.editor_script") :resource)
+          script-node (test-util/resource-node project "/panes.editor_script")
+          script (g/node-value script-node :resource)
 
           desc
           (fn desc [selection]
@@ -460,6 +460,17 @@
             (volatile! (ui/run-now (fx/create-component (desc [game-project]))))]
         (try
           (is (= "/game.project" (text-of @component ".ext-button")))
+          (testing "Reloading updates the renderer for the same selection"
+            (test-util/update-code-editor-lines!
+              script-node
+              (fn [lines]
+                (mapv #(string/replace %
+                                       "ui.button { text = path }"
+                                       "ui.button { text = 'Reloaded ' .. path }")
+                      lines)))
+            (reload-editor-scripts! project :set-panes! (partial app-view/set-extension-panes! app-view))
+            (ui/run-now (vswap! component fx/advance-component (desc [game-project])))
+            (is (= "Reloaded /game.project" (text-of @component ".ext-button"))))
           (ui/run-now
             (vswap! component fx/advance-component
                     ((:content (pane))
@@ -474,12 +485,9 @@
                       :contexts [(assoc (handler/->context :workbench {:selection [:selected]})
                                    :adapters {resource/Resource (constantly game-project)})
                                  (handler/->context :global {:selection [script]})]})))
-          (is (= "/game.project" (text-of @component ".ext-button")))
+          (is (= "Reloaded /game.project" (text-of @component ".ext-button")))
           (ui/run-now (vswap! component fx/advance-component (desc [script])))
           (is (= "/panes.editor_script" (text-of @component ".ext-label")))
-          (reload-editor-scripts! project :set-panes! (partial app-view/set-extension-panes! app-view))
-          (ui/run-now (vswap! component fx/advance-component (desc [game-project])))
-          (is (= "/game.project" (text-of @component ".ext-button")))
           (finally
             (ui/run-now (fx/delete-component @component))))))))
 
@@ -488,7 +496,7 @@
 (deftest editor-script-pane-render-context-test
   (test-util/with-loaded-project
     (let [observations (atom [])
-          fail (atom false)
+          failing-render (atom nil)
           output (StringWriter.)
 
           rt
@@ -501,20 +509,25 @@
                                       :runtime evaluation-context
                                       :lifecycle (ui-components/lifecycle-evaluation-context)})
                               (rt/->lua nil))
-                  "should_fail" (rt/lua-fn [_] (rt/->lua @fail))})
+                  "should_fail" (rt/lua-fn [{:keys [rt]} label]
+                                  (rt/->lua (= @failing-render (rt/->clj rt coerce/string label))))})
 
           render
           (rt/invoke-immediate-1 rt
                                  (rt/bind rt
                                           (rt/read "local ui = editor.ui
-local child = ui.component(function()
+local function fail_if_requested(label)
+    if should_fail(label) then error('Expected pane render failure with enough words to wrap inside a narrow pane.', 0) end
+end
+local child = ui.component(function(props)
     observe('component')
-    return ui.label {text = 'Ready'}
+    fail_if_requested('component')
+    return ui.button {text = 'Ready'}
 end)
-return function()
+return function(props)
     observe('render')
-    if should_fail() then error('Expected pane render failure with enough words to wrap inside a narrow pane.', 0) end
-    return child {}
+    fail_if_requested('render')
+    return child {selection = props.selection}
 end")))
 
           pane
@@ -538,27 +551,32 @@ end")))
               (is (= ["render" "component"] (mapv :label @observations)))
               (is (apply identical? (mapv :runtime @observations)))
               (is (coll/every? #(identical? (:runtime %) (:lifecycle %)) @observations)))
-            (reset! fail true)
-            (vswap! component fx/advance-component (describe "/logic/main.gui"))
-            (vswap! component fx/advance-component (describe "/logic/main.gui"))
-            (testing "The error message wraps and is reported once"
-              (let [^Labeled error-label
-                    (.lookup ^Node (fx/instance @component) ".label")]
-                (is (string/ends-with? (.getText error-label)
-                                       "Expected pane render failure with enough words to wrap inside a narrow pane."))
-                (is (.isWrapText error-label))
-                (expect-script-output
-                  (format "Rendering pane :test.context in /context.editor_script failed: %s%n"
-                          (.getText error-label))
-                  output)))
-            (reset! fail false)
-            (vswap! component fx/advance-component (describe "/game.project"))
-            (testing "Changed props recover inside the same pane with a fresh context"
-              (let [^Labeled label
-                    (.lookup ^Node (fx/instance @component) ".label")]
-                (is (= "Ready" (.getText label))))
-              (is (not (identical? (:runtime (first @observations)) (:runtime (last @observations)))))
-              (is (coll/every? #(identical? (:runtime %) (:lifecycle %)) @observations)))
+            (doseq [failure ["render" "component"]]
+              (.setLength (.getBuffer output) 0)
+              (is (instance? Button (.lookup ^Node (fx/instance @component) ".ext-button")))
+              (reset! failing-render failure)
+              (vswap! component fx/advance-component (describe "/logic/main.gui"))
+              (vswap! component fx/advance-component (describe "/logic/main.gui"))
+              (testing (str "A failed " failure " replaces the previous button and reports once")
+                (let [^Node root (fx/instance @component)
+                      ^Labeled error-label (.lookup root ".label")]
+                  (is (nil? (.lookup root ".ext-button")))
+                  (when (is (instance? Labeled error-label))
+                    (is (string/ends-with? (.getText error-label)
+                                           "Expected pane render failure with enough words to wrap inside a narrow pane."))
+                    (is (.isWrapText error-label))
+                    (expect-script-output
+                      (format "Rendering pane :test.context in /context.editor_script failed: %s%n"
+                              (.getText error-label))
+                      output))))
+              (reset! failing-render nil)
+              (vswap! component fx/advance-component (describe "/game.project"))
+              (testing "Changed props recover inside the same pane with a fresh context"
+                (let [^Labeled button
+                      (.lookup ^Node (fx/instance @component) ".ext-button")]
+                  (is (= "Ready" (.getText button))))
+                (is (not (identical? (:runtime (first @observations)) (:runtime (last @observations)))))
+                (is (coll/every? #(identical? (:runtime %) (:lifecycle %)) @observations))))
             (finally
               (fx/delete-component @component))))))))
 
@@ -702,7 +720,7 @@ end")))
             (ui/run-now (test-util/handler-run :window.toggle-pane contexts :test.counter))
             (is (ui/run-now (nil? (.lookup scene ".ext-label"))))
             (is (< (count (.getWatches ^IRef test-util/localization)) mounted-watches))))
-        (ui/run-now (app-view/show-pane! scene :test.counter))
+        (ui/run-now (app-view/show-panes! scene :test.counter))
         (is (= "2" (text)))
         (finally
           (ui/run-now (ui/advance-ui-user-data-component! scene :editor.app-view/ui nil)))))))

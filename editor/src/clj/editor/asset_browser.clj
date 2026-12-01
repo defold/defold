@@ -43,6 +43,7 @@
            [editor.resource FileResource]
            [java.io File]
            [java.nio.file Path Paths]
+           [javafx.application Platform]
            [javafx.scene Node]
            [javafx.scene.control SelectionMode TreeCell TreeItem TreeView]
            [javafx.scene.input Clipboard ClipboardContent DragEvent KeyCode KeyEvent MouseEvent TransferMode]
@@ -193,29 +194,25 @@
     (copy (fileify-resources! (roots (filterv resource/resource? selection))))))
 
 (defn- select-resource!
-  ([asset-browser resource]
-   (select-resource! asset-browser resource nil))
-  ([asset-browser resource {:keys [scroll?]
-                            :or   {scroll? false}
-                            :as opts}]
-   ;; This is a hack!
-   ;; The reason is that the FileResource 'next' fetched prior to the deletion
-   ;; may have changed after the deletion, due to the 'children' field in the record.
-   ;; This is why we can't use ui/select! directly, but do our own implementation based on path.
-   (let [^TreeView tree-view (g/node-value asset-browser :tree-view)
-         tree-items (ui/tree-item-seq (.getRoot tree-view))
-         path (resource/resource->proj-path resource)]
-     (when-let [tree-item (coll/first-where
-                            (fn [^TreeItem tree-item]
-                              (let [item (.getValue tree-item)]
-                                (and (resource/resource? item)
-                                     (= path (resource/proj-path item)))))
-                            tree-items)]
-       (doto (.getSelectionModel tree-view)
-         (.clearSelection)
-         (.select tree-item))
-       (when scroll?
-         (ui/scroll-tree-view-to-center-item! tree-view (.getRow tree-view tree-item)))))))
+  ^TreeItem [asset-browser resource]
+  ;; This is a hack!
+  ;; The reason is that the FileResource 'next' fetched prior to the deletion
+  ;; may have changed after the deletion, due to the 'children' field in the
+  ;; record. This is why we can't use ui/select! directly, but do our own
+  ;; implementation based on path.
+  (let [^TreeView tree-view (g/node-value asset-browser :tree-view)
+        tree-items (ui/tree-item-seq (.getRoot tree-view))
+        path (resource/resource->proj-path resource)]
+    (when-let [tree-item (coll/first-where
+                           (fn [^TreeItem tree-item]
+                             (let [item (.getValue tree-item)]
+                               (and (resource/resource? item)
+                                    (= path (resource/proj-path item)))))
+                           tree-items)]
+      (doto (.getSelectionModel tree-view)
+        (.clearSelection)
+        (.select tree-item))
+      tree-item)))
 
 (defn delete? [selection]
   (and (disk-availability/available?)
@@ -669,8 +666,23 @@
   (run [active-resource asset-browser selection main-stage]
     (when-let [r (g/with-auto-evaluation-context evaluation-context
                    (selected-or-active-resource selection active-resource evaluation-context))]
-      (app-view/show-pane! (.getScene ^Stage main-stage) :assets)
-      (select-resource! asset-browser r {:scroll? true}))))
+      (let [scene (.getScene ^Stage main-stage)]
+        (app-view/show-panes! scene :assets)
+        (when-let [tree-item (select-resource! asset-browser r)]
+          (let [^TreeView tree-view (g/node-value asset-browser :raw-tree-view)
+                selection-model (.getSelectionModel tree-view)]
+            (.addPostLayoutPulseListener
+              scene
+              (fn after-layout []
+                (.removePostLayoutPulseListener scene after-layout)
+                (when (and (identical? scene (.getScene tree-view))
+                           (identical? tree-item (.getSelectedItem selection-model)))
+                  (let [row (.getRow tree-view tree-item)]
+                    (when (<= 0 row)
+                      (if (= (inc row) (.getExpandedItemCount tree-view))
+                        (.scrollTo tree-view (inc row))
+                        (ui/scroll-tree-view-to-center-item! tree-view row)))))))
+            (Platform/requestNextPulse)))))))
 
 (defn- asset-group-or-resource->id [asset-group-or-resource]
   {:post [(some? %)]}

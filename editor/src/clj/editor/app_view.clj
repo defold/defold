@@ -358,16 +358,27 @@
     (g/with-auto-evaluation-context evaluation-context
       (refresh-pane-layout! app-view scene evaluation-context))))
 
-(defn show-pane! [^Scene scene id]
+(defn show-panes! [^Scene scene & ids]
   (let [{:keys [app-view prefs]} (:env (ui/context (.getRoot scene)))]
     (when (and app-view (g/node-value app-view :pane-controls))
-      (when-let [{:keys [location]} (get (g/node-value app-view :pane-definitions-by-id) id)]
-        (prefs/update! prefs [:window :layout :hidden-panes] disj id)
-        (prefs/update! prefs [:window :layout :selected-tabs] assoc location id)
-        (prefs/update! prefs prefs-hidden-panes disj
-                       (get-in panes/locations [location :region]))
-        (g/with-auto-evaluation-context evaluation-context
-          (refresh-pane-layout! app-view scene evaluation-context))))))
+      (g/with-auto-evaluation-context evaluation-context
+        (let [pane-definitions-by-id
+              (g/node-value app-view :pane-definitions-by-id evaluation-context)
+
+              pane-definitions
+              (coll/into-> ids []
+                (keep pane-definitions-by-id))]
+          (when-not (coll/empty? pane-definitions)
+            (prefs/update! prefs [:window]
+                           (fn update-pane-preferences [{:keys [hidden-panes layout]}]
+                             (reduce (fn [window {:keys [id location]}]
+                                       (-> window
+                                           (update :hidden-panes disj (:region (panes/locations location)))
+                                           (update-in [:layout :hidden-panes] disj id)
+                                           (assoc-in [:layout :selected-tabs location] id)))
+                                     {:hidden-panes hidden-panes :layout layout}
+                                     pane-definitions)))
+            (refresh-pane-layout! app-view scene evaluation-context)))))))
 
 (defn- selection->openable-resources [selection evaluation-context]
   (when-let [resources (handler/adapt-every selection resource/Resource evaluation-context)]
@@ -661,7 +672,7 @@
 (defn- make-render-build-error [main-scene build-errors-view]
   (fn [error-value]
     (build-errors-view/update-build-errors build-errors-view error-value)
-    (show-pane! main-scene :build-errors)))
+    (show-panes! main-scene :build-errors)))
 
 (defn- local-url [target web-server]
   (format "http://%s:%s%s" (:local-address target) (http-server/port web-server) hot-reload/url-prefix))
@@ -1426,7 +1437,7 @@
                  launch
                  (or engine skip-engine))
           (do
-            (show-pane! main-scene :console)
+            (show-panes! main-scene :console)
             (let [{:keys [error target]} (launch-built-project! project engine project-directory prefs web-server false focus)]
               (cond-> build-results
                 error (assoc :error (exception->target-error error))
@@ -3261,7 +3272,7 @@
     localization           the Localization instance"
   [app-view search-results-view node-id properties localization]
   (search-results-view/show-override-inspector! search-results-view node-id properties localization)
-  (show-pane! (g/node-value app-view :scene) :search-results))
+  (show-panes! (g/node-value app-view :scene) :search-results))
 
 (defn- select-possibly-overridable-resource-node [selection project evaluation-context]
   ;; TODO: This will return the outline-selected resource-node when used from an
@@ -3333,7 +3344,7 @@
   (let [{:keys [app-view prefs]} (:env (ui/context (.getRoot scene)))
         hidden (prefs/get prefs [:window :layout :hidden-panes])]
     (if (contains? hidden id)
-      (show-pane! scene id)
+      (show-panes! scene id)
       (do
         (prefs/update! prefs [:window :layout :hidden-panes] conj id)
         (g/with-auto-evaluation-context evaluation-context
@@ -3373,15 +3384,15 @@
       (set-region-enabled! main-scene :bottom (not (region-enabled? main-scene :bottom))))))
 
 (handler/defhandler :window.show-console :global
-  (run [^Stage main-stage] (show-pane! (.getScene main-stage) :console)))
+  (run [^Stage main-stage] (show-panes! (.getScene main-stage) :console)))
 
 (handler/defhandler :window.show-build-errors :global
-  (run [^Stage main-stage] (show-pane! (.getScene main-stage) :build-errors)))
+  (run [^Stage main-stage] (show-panes! (.getScene main-stage) :build-errors)))
 
 (handler/defhandler :window.show-search-results :global
   (enabled? [search-results-view evaluation-context]
     (some? (g/node-value search-results-view :search-results-container evaluation-context)))
-  (run [^Stage main-stage] (show-pane! (.getScene main-stage) :search-results)))
+  (run [^Stage main-stage] (show-panes! (.getScene main-stage) :search-results)))
 
 (defn- put-on-clipboard!
   [s]
@@ -3522,7 +3533,7 @@
     (let [main-scene (.getScene ^Stage main-stage)
 
           show-search-results-tab!
-          (fn show-results! [] (show-pane! main-scene :search-results))]
+          (fn show-results! [] (show-panes! main-scene :search-results))]
       (search-results-view/show-search-in-files-dialog! search-results-view project prefs localization show-search-results-tab!))))
 
 (handler/defhandler :project.bundle :global

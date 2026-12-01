@@ -237,8 +237,7 @@
                                                         (ui/invalidate-menubar-item! ::debug-view/debug)
                                                         (ui/user-data! scene ::ui/refresh-requested? true)
                                                         (when attention
-                                                          (doseq [id [:call-stack :variables :console]]
-                                                            (app-view/show-pane! scene id))))
+                                                          (app-view/show-panes! scene :call-stack :variables :console)))
                                                       localization)
 
           [breakpoints-view breakpoints-pane]

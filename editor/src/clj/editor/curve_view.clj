@@ -804,4 +804,4 @@
   (enabled? [curve-view evaluation-context]
     (has-curves? curve-view evaluation-context))
   (run [^Stage main-stage]
-    (app-view/show-pane! (.getScene main-stage) :curve-editor)))
+    (app-view/show-panes! (.getScene main-stage) :curve-editor)))

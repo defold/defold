@@ -19,6 +19,7 @@
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
+            [editor.fs :as fs]
             [editor.handler :as handler]
             [editor.outline :as outline]
             [editor.outline-view :as outline-view]
@@ -37,6 +38,9 @@
            [javafx.stage Stage]))
 
 (set! *warn-on-reflection* true)
+
+(defn- make-layout-test-prefs []
+  (prefs/global (fs/create-temp-file! "pane-layout-test" ".editor_settings")))
 
 ;; Extension replacements apply valid definitions atomically and report rejected
 ;; IDs afterward, preserving the initialized built-in definitions.
@@ -73,7 +77,7 @@
 ;; full pane instance and its native input state instead of adding more splits.
 (deftest grouped-pane-lifetime-test
   (ui/run-now
-    (let [prefs (test-util/make-test-prefs)
+    (let [prefs (make-layout-test-prefs)
           left (SplitPane.)
           right (SplitPane.)
           bottom (AnchorPane.)
@@ -165,7 +169,7 @@
 ;; Prefs changes update tab selection and split positions without advancing the
 ;; layout from outside, and deleting the layout removes its prefs subscription.
 (deftest pane-prefs-watcher-test
-  (let [prefs (test-util/make-test-prefs)
+  (let [prefs (make-layout-test-prefs)
 
         {:keys [component left host watches-before]}
         (ui/run-now
@@ -220,7 +224,7 @@
 ;; while explicit selection replaces that preference.
 (deftest preferred-pane-selection-test
   (ui/run-now
-    (let [prefs (test-util/make-test-prefs)
+    (let [prefs (make-layout-test-prefs)
           left (SplitPane.)
           right (SplitPane.)
           bottom (AnchorPane.)
@@ -266,7 +270,7 @@
 (deftest individual-pane-visibility-test
   (test-util/with-loaded-project
     (ui/run-now
-      (let [prefs (test-util/make-test-prefs)
+      (let [prefs (make-layout-test-prefs)
             root (ui/load-fxml "editor.fxml")
 
             scene
@@ -335,25 +339,25 @@
           (test-util/handler-run :window.toggle-pane contexts :properties)
           (is (nil? (.lookup scene "#right-pane")))
           (is (= #{:properties} (prefs/get prefs [:window :layout :hidden-panes])))
-          (app-view/show-pane! scene :properties)
+          (app-view/show-panes! scene :properties)
           (is (.lookup scene "#right-pane"))
           (is (identical? properties-input (.getContent ^Tab (ui/selected-tab (.lookup scene "#right-pane .tab-pane")))))
           (test-util/handler-run :window.toggle-right-pane contexts nil)
           (is (nil? (.lookup scene "#right-pane")))
           (is (= #{:bottom :right} (prefs/get prefs [:window :hidden-panes])))
           (is (= #{} (prefs/get prefs [:window :layout :hidden-panes])))
-          (app-view/show-pane! scene :properties)
+          (app-view/show-panes! scene :properties)
           (is (.lookup scene "#right-pane"))
           (is (= #{:bottom} (prefs/get prefs [:window :hidden-panes])))
           (test-util/handler-run :window.toggle-pane contexts :assets)
           (is (nil? (.lookup scene "#left-pane")))
           (is (= #{:bottom} (prefs/get prefs [:window :hidden-panes])))
           (is (pos? @console-descriptions))
-          (app-view/show-pane! scene :console)
+          (app-view/show-panes! scene :console)
           (is (= #{} (prefs/get prefs [:window :hidden-panes])))
           (is (= #{:assets} (prefs/get prefs [:window :layout :hidden-panes])))
           (is (identical? console-input (.getContent ^Tab (ui/selected-tab (.lookup scene "#bottom-pane .tab-pane")))))
-          (app-view/show-pane! scene :curve-editor)
+          (app-view/show-panes! scene :curve-editor)
           (let [descriptions-before @console-descriptions
 
                 ^TabPane host
@@ -370,7 +374,7 @@
           (test-util/handler-run :window.toggle-bottom-pane contexts nil)
           (is (= #{} (prefs/get prefs [:window :hidden-panes])))
           (is (identical? curve-input (.getContent ^Tab (ui/selected-tab (.lookup scene "#bottom-pane .tab-pane")))))
-          (app-view/show-pane! scene :assets)
+          (app-view/show-panes! scene :assets)
           (is (identical? input (.getContent ^Tab (ui/selected-tab (.lookup scene "#left-pane .tab-pane")))))
           (is (= "Retained" (.getText input)))
           (testing "Each region toggle saves immediately without closing the window"
@@ -381,6 +385,23 @@
               (is (= #{region} (prefs/get prefs [:window :hidden-panes])))
               (test-util/handler-run command contexts nil)
               (is (= #{} (prefs/get prefs [:window :hidden-panes])))))
+          (testing "Showing several panes refreshes the layout once"
+            (test-util/handler-run :window.toggle-pane contexts :properties)
+            (test-util/handler-run :window.toggle-pane contexts :curve-editor)
+            (test-util/handler-run :window.toggle-right-pane contexts nil)
+            (test-util/handler-run :window.toggle-bottom-pane contexts nil)
+            (let [descriptions-before @console-descriptions
+
+                  selected-tabs-before
+                  (prefs/get prefs [:window :layout :selected-tabs])]
+              (app-view/show-panes! scene :console :properties :missing :curve-editor)
+              (is (= (inc descriptions-before) @console-descriptions))
+              (is (= (assoc selected-tabs-before :right-bottom :properties :bottom :curve-editor)
+                     (prefs/get prefs [:window :layout :selected-tabs]))))
+            (is (= #{} (prefs/get prefs [:window :hidden-panes])))
+            (is (= #{} (prefs/get prefs [:window :layout :hidden-panes])))
+            (is (identical? properties-input (.getContent ^Tab (ui/selected-tab (.lookup scene "#right-pane .tab-pane")))))
+            (is (identical? curve-input (.getContent ^Tab (ui/selected-tab (.lookup scene "#bottom-pane .tab-pane"))))))
           (finally
             (ui/advance-ui-user-data-component! scene :editor.app-view/ui nil)))
         (is (= 1 @console-disposals))))))
@@ -390,7 +411,7 @@
 (deftest initially-hidden-pane-content-test
   (test-util/with-loaded-project
     (ui/run-now
-      (let [prefs (test-util/make-test-prefs)
+      (let [prefs (make-layout-test-prefs)
             root (ui/load-fxml "editor.fxml")
             scene (Scene. root)
             stage (doto (Stage.) (.setScene scene))
@@ -423,7 +444,7 @@
           (is (nil? (.lookup scene "#bottom-pane")))
           (is (= 1 @described-count))
           (is (zero? @disposed-count))
-          (app-view/show-pane! scene :console)
+          (app-view/show-panes! scene :console)
           (is (= 2 @described-count))
           (is (.lookup scene "#bottom-pane"))
           (test-util/handler-run :window.toggle-bottom-pane
@@ -438,7 +459,7 @@
                                                               :prefs prefs})]
                                  :console)
           (is (= 1 @disposed-count))
-          (app-view/show-pane! scene :console)
+          (app-view/show-panes! scene :console)
           (is (.lookup scene "#bottom-pane"))
           (is (= 4 @described-count))
           (finally
@@ -450,9 +471,12 @@
 (deftest restored-pane-split-positions-test
   (test-util/with-loaded-project
     (ui/run-now
-      (let [prefs (test-util/make-test-prefs)
+      (let [prefs (make-layout-test-prefs)
             root (ui/load-fxml "editor.fxml")
             scene (Scene. root)
+
+            saved-split-positions
+            {:assets-split [0.35] :right-split [0.65] :center-split [0.72]}
 
             stage
             (doto (Stage.)
@@ -479,18 +503,18 @@
           (.applyCss root)
           (.layout root)
           (prefs/set! prefs [:window :hidden-panes] #{:bottom})
-          (prefs/set! prefs [:window :split-positions]
-                      {:assets-split [0.575] :right-split [0.4] :center-split [0.72]})
+          (prefs/set! prefs [:window :split-positions] saved-split-positions)
           (g/transact (g/set-property app-view :scene scene))
           (ui/context! root :global {:app-view app-view :prefs prefs} nil)
           (app-view/set-built-in-panes! app-view definitions)
           (app-view/initialize-panes! app-view scene prefs test-util/localization)
           (app-view/restore-split-positions! scene prefs)
           (.layout root)
-          (doseq [[id expected] [["assets-split" 0.575] ["right-split" 0.4]]]
-            (let [split ^SplitPane (.lookup root (str "#" id))
+          (doseq [id [:assets-split :right-split]]
+            (let [^SplitPane split (.lookup root (str "#" (name id)))
+                  expected (double (first (saved-split-positions id)))
                   actual (aget (.getDividerPositions split) 0)]
-              (is (< (Math/abs (- (double expected) actual)) 0.01))))
+              (is (< (Math/abs (- expected actual)) 0.01))))
           (testing "Revealing a region that started hidden restores its saved ratio"
             (is (nil? (.lookup root "#bottom-pane")))
             (.resize root 1200.0 720.0)
@@ -533,7 +557,7 @@
               (is (= 1 (count (.getItems left))))
               (app-view/store-window-dimensions! stage prefs)
               (is (= positions (prefs/get prefs [:window :split-positions])))
-              (app-view/show-pane! scene :changed-files)
+              (app-view/show-panes! scene :changed-files)
               (.layout root)
               (is (< (Math/abs (- (double (first (:assets-split positions)))
                                   (aget (.getDividerPositions left) 0)))
@@ -680,7 +704,7 @@
 ;; Its tab and empty location disappear and reappear with the same pane.
 (deftest rendered-nil-pane-test
   (ui/run-now
-    (let [prefs (test-util/make-test-prefs)
+    (let [prefs (make-layout-test-prefs)
           left (SplitPane.)
           right (SplitPane.)
           bottom (AnchorPane.)
