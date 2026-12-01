@@ -584,6 +584,7 @@ namespace dmGraphics
         TextureUploadPool               m_TextureUploadPool;
         DescriptorAllocator             m_MainDescriptorAllocators[DM_MAX_FRAMES_IN_FLIGHT];
         uint32_t                        m_DescriptorAllocatorGeneration[DM_MAX_FRAMES_IN_FLIGHT];
+        VkFormat                        m_MainRenderPassFormat;
         VkRenderPass                    m_MainRenderPass;
         VkRenderPass                    m_MainRenderPassLoad; // Compatible with m_MainRenderPass, but uses LOAD_OP_LOAD to preserve contents when the main RT is rebound mid-frame.
         VulkanTexture                   m_MainTextureDepthStencil;
@@ -731,6 +732,8 @@ namespace dmGraphics
     void     DestroySwapChain(VkDevice vk_device, SwapChain* swapChain);
     VkExtent2D GetSwapChainExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height);
     bool       SwapChainSurfaceSettingsMatch(const VkSurfaceCapabilitiesKHR& a, const VkSurfaceCapabilitiesKHR& b);
+    VkResult   GetSwapChainSurfaceFormats(VkPhysicalDevice device, VkSurfaceKHR surface, dmArray<VkSurfaceFormatKHR>& formats);
+    VkSurfaceFormatKHR SelectSwapChainSurfaceFormat(const dmArray<VkSurfaceFormatKHR>& formats, const VkSurfaceFormatKHR* current);
     VkResult   GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
 
     void DestroyWindowSurface(VulkanContext* context);

@@ -378,6 +378,99 @@ class VulkanInitializationTest : public jc_test_base_class
     dmGraphics::ContextParams m_Params;
 };
 
+static uint32_t g_RenderPassCreations;
+static bool g_FailLoadPass;
+
+static VkResult VKAPI_CALL CreateFormatChangeRenderPass(VkDevice, const VkRenderPassCreateInfo* info,
+                                                        const VkAllocationCallbacks*, VkRenderPass* pass)
+{
+    ++g_RenderPassCreations;
+    EXPECT_EQ(VK_FORMAT_R8G8B8A8_UNORM, info->pAttachments[0].format);
+    if (g_FailLoadPass && info->pAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
+    {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    *pass = NewHandle<VkRenderPass>();
+    return VK_SUCCESS;
+}
+
+// A failed format change must keep both old main render passes usable and retry their replacement as a pair.
+TEST_F(VulkanInitializationTest, RetriesMainRenderPassFormatChange)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    const VkSurfaceFormatKHR format = { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    SwapChainCapabilities capabilities;
+    capabilities.m_SurfaceFormats.SetCapacity(1);
+    capabilities.m_SurfaceFormats.Push(format);
+    QueueFamily queues = {};
+    SwapChain swapchain(VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT, capabilities, queues, &context.m_ResolveTexture, 0);
+    context.m_SwapChain = &swapchain;
+    context.m_BaseContext.m_DisableDepthStencil = 1;
+    context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    const VkRenderPass clear_pass = context.m_MainRenderPass = NewHandle<VkRenderPass>();
+    const VkRenderPass load_pass = context.m_MainRenderPassLoad = NewHandle<VkRenderPass>();
+    context.m_MainRenderPassFormat = VK_FORMAT_B8G8R8A8_UNORM;
+
+    g_RenderPassCreations = 0;
+    g_FailLoadPass = true;
+    vkCreateRenderPass = CreateFormatChangeRenderPass;
+    EXPECT_EQ(VK_ERROR_OUT_OF_DEVICE_MEMORY, UpdateMainRenderPasses(&context));
+    EXPECT_EQ(clear_pass, context.m_MainRenderPass);
+    EXPECT_EQ(load_pass, context.m_MainRenderPassLoad);
+    EXPECT_EQ(VK_FORMAT_B8G8R8A8_UNORM, context.m_MainRenderPassFormat);
+
+    g_FailLoadPass = false;
+    EXPECT_EQ(VK_SUCCESS, UpdateMainRenderPasses(&context));
+    EXPECT_EQ(format.format, context.m_MainRenderPassFormat);
+    EXPECT_FALSE(g_LiveHandles[(uintptr_t) clear_pass]);
+    EXPECT_FALSE(g_LiveHandles[(uintptr_t) load_pass]);
+    EXPECT_EQ(VK_SUCCESS, UpdateMainRenderPasses(&context));
+    EXPECT_EQ(4u, g_RenderPassCreations);
+
+    ReleaseHandle(context.m_MainRenderPass);
+    ReleaseHandle(context.m_MainRenderPassLoad);
+    ReleaseHandle(context.m_LogicalDevice.m_Device);
+}
+
+static VkResult VKAPI_CALL CreateFormatChangePipeline(VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo*,
+                                                      const VkAllocationCallbacks*, VkPipeline* pipeline)
+{
+    *pipeline = NewHandle<VkPipeline>();
+    return VK_SUCCESS;
+}
+
+// The backbuffer keeps one target ID across format changes; draws must use a pipeline compatible with its current format.
+TEST_F(VulkanInitializationTest, BackbufferPipelinesUseRenderPassFormat)
+{
+    using namespace dmGraphics;
+    VulkanRenderTarget target(DM_RENDERTARGET_BACKBUFFER_ID);
+    VulkanProgram program;
+    PipelineCache cache;
+    cache.SetCapacity(4, 4);
+    VertexDeclaration::Stream stream = {};
+    stream.m_Size = 1;
+    stream.m_Type = TYPE_FLOAT;
+    VertexDeclaration decl = {};
+    decl.m_StreamCount = 1;
+    decl.m_Streams = &stream;
+    VertexDeclaration* declaration = &decl;
+    const PipelineState state = GetDefaultPipelineState();
+    vkCreateGraphicsPipelines = CreateFormatChangePipeline;
+
+    const VkFormat formats[] = { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM };
+    VkPipeline pipelines[DM_ARRAY_SIZE(formats)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(formats); ++i)
+    {
+        pipelines[i] = *GetOrCreatePipeline(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT, formats[i], state, cache,
+                                            &program, &target, &declaration, 1);
+    }
+    EXPECT_NE(pipelines[0], pipelines[1]);
+    EXPECT_EQ(pipelines[0], pipelines[2]);
+    ReleaseHandle(pipelines[0]);
+    ReleaseHandle(pipelines[1]);
+}
+
 // A replacement swapchain can gain or lose backbuffer readback through either its usage flags or its pixel format.
 TEST(VulkanSwapChainTest, BackbufferReadbackSupport)
 {

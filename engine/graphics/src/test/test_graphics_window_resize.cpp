@@ -218,6 +218,33 @@ TEST(VulkanSwapChainExtent, DefersZeroMaximumExtent)
     ASSERT_EQ(0u, extent.height);
 }
 
+// A format or color space removed from a surface must trigger recreation even when its dimensions stay the same.
+TEST_F(WindowResizeTest, RechecksBackbufferFormatAndColorSpace)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    const VkSurfaceFormatKHR supported = context->m_SwapChain->m_SurfaceFormat;
+    const VkRenderPass clear_pass = context->m_MainRenderPass;
+    const VkRenderPass load_pass = context->m_MainRenderPassLoad;
+
+    // Model a previously supported color space missing from the current driver's list.
+    context->m_SwapChain->m_SurfaceFormat.colorSpace = VK_COLOR_SPACE_MAX_ENUM_KHR;
+    context->m_SwapChainNeedsRecheck = 1;
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
+    EXPECT_EQ(supported.colorSpace, context->m_SwapChain->m_SurfaceFormat.colorSpace);
+    EXPECT_EQ(supported.format, context->m_SwapChain->m_SurfaceFormat.format);
+    EXPECT_EQ(clear_pass, context->m_MainRenderPass);
+    EXPECT_EQ(load_pass, context->m_MainRenderPassLoad);
+
+    // Replacing an unavailable pixel format also requires compatible render passes.
+    context->m_SwapChain->m_SurfaceFormat.format = VK_FORMAT_D32_SFLOAT;
+    context->m_MainRenderPassFormat = VK_FORMAT_D32_SFLOAT;
+    context->m_SwapChainNeedsRecheck = 1;
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
+    EXPECT_EQ(supported.format, context->m_SwapChain->m_SurfaceFormat.format);
+    EXPECT_EQ(supported.format, context->m_MainRenderPassFormat);
+    DrawFrame();
+}
+
 // A smaller visible region must survive both a suboptimal recheck and a forced rebuild of a fixed-size backing image.
 TEST_F(WindowResizeTest, FixedSwapchainPreservesVisibleSize)
 {

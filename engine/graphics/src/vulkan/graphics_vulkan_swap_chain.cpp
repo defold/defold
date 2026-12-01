@@ -21,38 +21,40 @@
 
 namespace dmGraphics
 {
-    static VkSurfaceFormatKHR SwapChainFindSurfaceFormat(const SwapChainCapabilities& capabilities)
+    VkSurfaceFormatKHR SelectSwapChainSurfaceFormat(const dmArray<VkSurfaceFormatKHR>& formats, const VkSurfaceFormatKHR* current)
     {
-        // We expect to have one or more formats here, otherwise this function wouldn't be called.
-        VkSurfaceFormatKHR vk_format_head = capabilities.m_SurfaceFormats[0];
-
-        // If the first window surface format is undefined, we can use whatever we want.
-        // Otherwise we must look through the available formats to see if any of them
-        // is the one that we want. Otherwise, we just select the first one.
-        if (vk_format_head.format != VK_FORMAT_UNDEFINED)
+        assert(formats.Size() > 0);
+        const VkSurfaceFormatKHR& first = formats[0];
+        if (first.format == VK_FORMAT_UNDEFINED)
         {
-            for (uint32_t i=0; i < capabilities.m_SurfaceFormats.Size(); ++i)
+            // The surface accepts any format in this color space.
+            VkSurfaceFormatKHR selected = { current ? current->format : VK_FORMAT_B8G8R8A8_UNORM, first.colorSpace };
+            return selected;
+        }
+
+        if (current)
+        {
+            for (uint32_t i = 0; i < formats.Size(); ++i)
             {
-                const VkSurfaceFormatKHR& candidate = capabilities.m_SurfaceFormats[i];
-
-                if (candidate.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
-                    continue;
-
-                switch (candidate.format)
+                if (formats[i].format == current->format && formats[i].colorSpace == current->colorSpace)
                 {
-                case VK_FORMAT_R8G8B8A8_UNORM:
-                case VK_FORMAT_B8G8R8A8_UNORM:
-                case VK_FORMAT_A8B8G8R8_UNORM_PACK32:   return candidate; break;
-                default: break;
+                    return *current;
                 }
             }
         }
-        else
+
+        for (uint32_t i = 0; i < formats.Size(); ++i)
         {
-            vk_format_head.format = VK_FORMAT_B8G8R8A8_UNORM;
+            const VkSurfaceFormatKHR& candidate = formats[i];
+            if (candidate.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
+                (candidate.format == VK_FORMAT_R8G8B8A8_UNORM || candidate.format == VK_FORMAT_B8G8R8A8_UNORM ||
+                 candidate.format == VK_FORMAT_A8B8G8R8_UNORM_PACK32))
+            {
+                return candidate;
+            }
         }
 
-        return vk_format_head;
+        return first;
     }
 
     static void DestroyVkSwapChain(const VkDevice vk_device, const VkSwapchainKHR vk_swap_chain, const dmArray<VkImageView>& vk_image_views)
@@ -73,7 +75,7 @@ namespace dmGraphics
         : m_ResolveTexture(resolveTexture)
         , m_Surface(surface)
         , m_QueueFamily(queueFamily)
-        , m_SurfaceFormat(SwapChainFindSurfaceFormat(capabilities))
+        , m_SurfaceFormat(SelectSwapChainSurfaceFormat(capabilities.m_SurfaceFormats, 0))
         , m_SwapChain(VK_NULL_HANDLE)
         , m_SampleCountFlag(vk_sample_flag)
         , m_WaitForPresent(wait_for_present)
@@ -388,10 +390,35 @@ namespace dmGraphics
         swapChain->m_LastPresentId = 0;
     }
 
+    VkResult GetSwapChainSurfaceFormats(VkPhysicalDevice device, VkSurfaceKHR surface, dmArray<VkSurfaceFormatKHR>& formats)
+    {
+        uint32_t count = 0;
+        VkResult res = vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &count, 0);
+        if (res != VK_SUCCESS || count == 0)
+        {
+            return res == VK_SUCCESS ? VK_NOT_READY : res;
+        }
+
+        if (formats.Capacity() < count)
+        {
+            formats.SetCapacity(count);
+        }
+        formats.SetSize(count);
+        res = vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &count, formats.Begin());
+        if (res == VK_SUCCESS)
+        {
+            formats.SetSize(count);
+            if (count == 0)
+            {
+                return VK_NOT_READY;
+            }
+        }
+        return res;
+    }
+
     VkResult GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities,
                                       const VkSurfaceCapabilitiesKHR* surface_capabilities)
     {
-        uint32_t format_count        = 0;
         uint32_t present_modes_count = 0;
         VkResult result;
 
@@ -408,7 +435,7 @@ namespace dmGraphics
             }
         }
 
-        result = vkGetPhysicalDeviceSurfaceFormatsKHR(vk_device, surface, &format_count, 0);
+        result = GetSwapChainSurfaceFormats(vk_device, surface, capabilities.m_SurfaceFormats);
         if (result != VK_SUCCESS)
         {
             return result;
@@ -418,19 +445,6 @@ namespace dmGraphics
         if (result != VK_SUCCESS)
         {
             return result;
-        }
-
-        if (format_count > 0)
-        {
-            capabilities.m_SurfaceFormats.SetCapacity(format_count);
-            capabilities.m_SurfaceFormats.SetSize(format_count);
-            result = vkGetPhysicalDeviceSurfaceFormatsKHR(vk_device, surface, &format_count, capabilities.m_SurfaceFormats.Begin());
-            if (result != VK_SUCCESS)
-            {
-                return result;
-            }
-
-            capabilities.m_SurfaceFormats.SetSize(format_count);
         }
 
         if (present_modes_count > 0)

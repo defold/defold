@@ -951,14 +951,13 @@ namespace dmGraphics
         return VK_SUCCESS;
     }
 
-    static VkResult CreateMainRenderingResources(VulkanContext* context)
+    static VkResult UpdateMainRenderPasses(VulkanContext* context)
     {
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
-
-        VkResult res = CreateMainDepthStencilTexture(context);
-        if (res != VK_SUCCESS)
+        const VkFormat format = context->m_SwapChain->m_SurfaceFormat.format;
+        if (context->m_MainRenderPassFormat == format)
         {
-            return res;
+            return VK_SUCCESS;
         }
 
         // Create the main render pass
@@ -966,7 +965,7 @@ namespace dmGraphics
         RenderPassAttachment* attachment_resolve = 0;
 
         // Main color attachment
-        attachments[0].m_Format             = context->m_SwapChain->m_SurfaceFormat.format;
+        attachments[0].m_Format             = format;
         attachments[0].m_ImageLayoutInitial = VK_IMAGE_LAYOUT_UNDEFINED;
         attachments[0].m_ImageLayout        = context->m_SwapChain->HasMultiSampling() ?
                                               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL :
@@ -989,7 +988,7 @@ namespace dmGraphics
         // Optional resolve attachment (for MSAA)
         if (context->m_SwapChain->HasMultiSampling())
         {
-            attachments[2].m_Format             = context->m_SwapChain->m_SurfaceFormat.format;
+            attachments[2].m_Format             = format;
             attachments[2].m_ImageLayoutInitial = VK_IMAGE_LAYOUT_UNDEFINED;
             attachments[2].m_ImageLayout        = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             attachments[2].m_LoadOp             = VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -998,7 +997,8 @@ namespace dmGraphics
             attachment_resolve = &attachments[2];
         }
 
-        res = CreateRenderPass(vk_device, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &context->m_MainRenderPass);
+        VkRenderPass clear_pass = VK_NULL_HANDLE;
+        VkResult res = CreateRenderPass(vk_device, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &clear_pass);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -1024,7 +1024,33 @@ namespace dmGraphics
             attachments[2].m_LoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         }
 
-        res = CreateRenderPass(vk_device, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &context->m_MainRenderPassLoad);
+        VkRenderPass load_pass = VK_NULL_HANDLE;
+        res = CreateRenderPass(vk_device, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &load_pass);
+        if (res != VK_SUCCESS)
+        {
+            DestroyRenderPass(vk_device, clear_pass);
+            return res;
+        }
+
+        DestroyRenderPass(vk_device, context->m_MainRenderPass);
+        DestroyRenderPass(vk_device, context->m_MainRenderPassLoad);
+        context->m_MainRenderPass = clear_pass;
+        context->m_MainRenderPassLoad = load_pass;
+        context->m_MainRenderPassFormat = format;
+        return VK_SUCCESS;
+    }
+
+    static VkResult CreateMainRenderingResources(VulkanContext* context)
+    {
+        VkDevice vk_device = context->m_LogicalDevice.m_Device;
+
+        VkResult res = CreateMainDepthStencilTexture(context);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
+
+        res = UpdateMainRenderPasses(context);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -1270,6 +1296,8 @@ namespace dmGraphics
         }
 
         context->m_SwapChainCapabilities.Swap(swap_chain_capabilities);
+        context->m_SwapChain->m_SurfaceFormat = SelectSwapChainSurfaceFormat(context->m_SwapChainCapabilities.m_SurfaceFormats,
+                                                                             &context->m_SwapChain->m_SurfaceFormat);
 
         res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, width, height, context->m_SwapInterval != 0,
                               context->m_SwapChainCapabilities, context->m_SwapChain);
@@ -1279,6 +1307,12 @@ namespace dmGraphics
         }
 
         res = CreateMainDepthStencilTexture(context);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = UpdateMainRenderPasses(context);
         if (res != VK_SUCCESS)
         {
             goto bail;
@@ -1387,9 +1421,21 @@ namespace dmGraphics
             if (!force_rebuild && extent.width == current.width && extent.height == current.height &&
                 SwapChainSurfaceSettingsMatch(capabilities, context->m_SwapChainCapabilities.m_SurfaceCapabilities))
             {
-                context->m_LastCheckedWindowExtent = window_extent;
-                context->m_SwapChainNeedsRecheck = 0;
-                return VK_SUCCESS;
+                dmArray<VkSurfaceFormatKHR>& formats = context->m_SwapChainCapabilities.m_SurfaceFormats;
+                result = GetSwapChainSurfaceFormats(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, formats);
+                if (result != VK_SUCCESS)
+                {
+                    return result;
+                }
+
+                const VkSurfaceFormatKHR& active = context->m_SwapChain->m_SurfaceFormat;
+                const VkSurfaceFormatKHR selected = SelectSwapChainSurfaceFormat(formats, &active);
+                if (selected.format == active.format && selected.colorSpace == active.colorSpace)
+                {
+                    context->m_LastCheckedWindowExtent = window_extent;
+                    context->m_SwapChainNeedsRecheck = 0;
+                    return VK_SUCCESS;
+                }
             }
 
             result = RecreateSwapChainResources(context, &requested.width, &requested.height, 0, 0, &capabilities);
@@ -2820,7 +2866,7 @@ namespace dmGraphics
     }
 
     static Pipeline* GetOrCreatePipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, VkSampleCountFlagBits vk_sample_count,
-        const PipelineState pipelineState, PipelineCache& pipelineCache,
+        VkFormat backbuffer_format, const PipelineState pipelineState, PipelineCache& pipelineCache,
         VulkanProgram* program, VulkanRenderTarget* rt, VertexDeclaration** vertexDeclaration, uint32_t vertexDeclarationCount)
     {
         HashState64 pipeline_hash_state;
@@ -2829,6 +2875,11 @@ namespace dmGraphics
         dmHashUpdateBuffer64(&pipeline_hash_state, &pipelineState, sizeof(pipelineState));
         dmHashUpdateBuffer64(&pipeline_hash_state, &rt->m_Base.m_Id, sizeof(rt->m_Base.m_Id));
         dmHashUpdateBuffer64(&pipeline_hash_state, &vk_sample_count, sizeof(vk_sample_count));
+
+        if (rt->m_Base.m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
+        {
+            dmHashUpdateBuffer64(&pipeline_hash_state, &backbuffer_format, sizeof(backbuffer_format));
+        }
 
         for (int i = 0; i < vertexDeclarationCount; ++i)
         {
@@ -4195,7 +4246,7 @@ namespace dmGraphics
         }
 
         Pipeline* pipeline = GetOrCreatePipeline(vk_device, context->m_VkPipelineCache, vk_sample_count,
-            pipeline_state_draw, context->m_PipelineCache,
+            context->m_MainRenderPassFormat, pipeline_state_draw, context->m_PipelineCache,
             program_ptr, current_rt, vx_declarations, num_vx_buffers);
 
         if (!pipeline || *pipeline == VK_NULL_HANDLE)
