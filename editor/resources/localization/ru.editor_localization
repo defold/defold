@@ -2653,8 +2653,6 @@ form.title.liveupdate.liveupdate.publickey = Выберите открытый �
 form.label.liveupdate.liveupdate.privatekey = Закрытый ключ
 form.help.liveupdate.liveupdate.privatekey = Устарело. Закрытые ключи манифеста больше не используются, а этот параметр вызывает критическую ошибку проекта. Ранее он указывал на закрытый ключ RSA в кодировке PKCS \#8 DER, соответствующий открытому ключу проверки и предназначенный для подписи манифеста Live Update. Закрытые ключи необходимо хранить в тайне.
 form.title.liveupdate.liveupdate.privatekey = Выберите закрытый ключ манифеста
-form.label.liveupdate.liveupdate.supported-versions = Поддерживаемые версии
-form.help.liveupdate.liveupdate.supported-versions = Дополнительные строки версий движка, которым разрешено монтировать этот манифест Live Update. Введите их через запятую. Версия движка, используемая для сборки, включается всегда. Монтирование завершается ошибкой `ENGINE_VERSION_MISMATCH`, если версия запущенного движка не совпадает ни с одной из них.
 
 form.label.material = Материал
 form.label.material.programs = Программы
