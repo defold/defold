@@ -312,16 +312,10 @@ namespace dmGraphics
         return texture->m_UsageFlags & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
     }
 
-    static inline bool IsRenderTargetbound(VulkanContext* context, HRenderTarget rt)
+    static void BeginPendingRenderTargetClear(VulkanContext* context)
     {
-        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        RenderTarget* current_rt = GetAssetFromContainer<RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, rt);
-        return current_rt ? current_rt->m_IsBound : 0;
-    }
-
-    static void FlushPendingRenderTargetClear(VulkanContext* context, HRenderTarget render_target)
-    {
-        if (render_target == 0x0 || context->m_RenderTargetBound)
+        HRenderTarget render_target = context->m_CurrentRenderTarget;
+        if (!render_target || context->m_RenderTargetBound)
         {
             return;
         }
@@ -335,9 +329,7 @@ namespace dmGraphics
 
         if (has_pending_clear)
         {
-            // Materialize clear-only passes before command order moves on to another target.
             BeginRenderPass(context, render_target);
-            EndRenderPass(context);
         }
     }
 
@@ -2244,7 +2236,7 @@ namespace dmGraphics
         uint32_t swapchainImageIndex = context->m_SwapChain->m_ImageIndex;
         VkSemaphore renderFinishedSemaphore = context->m_SwapChain->m_RenderFinishedSemaphores[swapchainImageIndex];
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         // End the current render pass
         EndRenderPass(context);
@@ -3974,12 +3966,9 @@ namespace dmGraphics
         DM_PROPERTY_ADD_U32(rmtp_DispatchCalls, 1);
         VulkanContext* context = (VulkanContext*) _context;
 
-        // We can't run compute if we have started a render pass
-        // Perhaps it would work if we could run it in a separate command buffer or a dedicated compute queue?
-        if (IsRenderTargetbound(context, context->m_CurrentRenderTarget))
-        {
-            SuspendRenderPass(context);
-        }
+        // A dispatch can sample the current target before the next draw or target switch.
+        BeginPendingRenderTargetClear(context);
+        SuspendRenderPass(context);
 
         const uint8_t ix = context->m_CurrentFrameInFlight;
         VkCommandBuffer vk_command_buffer = context->m_MainCommandBuffers[ix];
@@ -5343,7 +5332,7 @@ namespace dmGraphics
             return;
         }
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         // End the currently open render pass (if any) without eagerly beginning the new one.
         // The new pass is opened on demand by VulkanClear / DrawSetup, which both call
@@ -6587,10 +6576,10 @@ namespace dmGraphics
             return;
         }
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         HRenderTarget currentt_rt_h = context->m_CurrentRenderTarget;
-        bool in_render_pass = IsRenderTargetbound(context, currentt_rt_h);
+        bool in_render_pass = context->m_RenderTargetBound;
 
         // We can't copy an image if we are inside a render pass.
         // This is considered an expensive operation, but unless we have user facing functionality to begin/end render passes,

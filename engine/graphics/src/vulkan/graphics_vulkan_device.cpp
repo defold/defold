@@ -43,6 +43,7 @@ namespace dmGraphics
         , m_Destroyed(0)
         , m_HasPendingClearColor(0)
         , m_HasPendingClearDepth(0)
+        , m_ResumePass(0)
         , m_SubPassCount(0)
         , m_SubPassIndex(0)
     {

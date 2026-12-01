@@ -651,6 +651,81 @@ TEST_F(VulkanInitializationTest, ClearWithoutColorAttachments)
     dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
 }
 
+static uint32_t g_ComputeClearCommandCount;
+
+static void VKAPI_CALL BeginComputeClear(VkCommandBuffer, const VkRenderPassBeginInfo* info, VkSubpassContents)
+{
+    EXPECT_EQ(0u, g_ComputeClearCommandCount++);
+    ASSERT_EQ(2u, info->clearValueCount);
+    EXPECT_EQ(0.25f, info->pClearValues[1].depthStencil.depth);
+}
+
+static void VKAPI_CALL EndComputeClear(VkCommandBuffer)
+{
+    EXPECT_EQ(1u, g_ComputeClearCommandCount++);
+}
+
+static VkResult VKAPI_CALL CreateTestComputePipeline(VkDevice, VkPipelineCache, uint32_t, const VkComputePipelineCreateInfo*,
+                                                 const VkAllocationCallbacks*, VkPipeline* pipeline)
+{
+    *pipeline = NewHandle<VkPipeline>();
+    return VK_SUCCESS;
+}
+
+static void VKAPI_CALL BindComputePipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline)
+{
+}
+
+static void VKAPI_CALL DispatchAfterClear(VkCommandBuffer, uint32_t, uint32_t, uint32_t)
+{
+    EXPECT_EQ(2u, g_ComputeClearCommandCount++);
+}
+
+// A compute dispatch must follow a deferred color/depth clear and leave the target ready to resume with LOAD.
+TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
+{
+    using namespace dmGraphics;
+    g_ComputeClearCommandCount = 0;
+    vkCmdBeginRenderPass = BeginComputeClear;
+    vkCmdEndRenderPass = EndComputeClear;
+    vkCreateComputePipelines = CreateTestComputePipeline;
+    vkDestroyPipeline = DestroyDeviceResource<VkPipeline>;
+    vkCmdBindPipeline = BindComputePipeline;
+    vkCmdDispatch = DispatchAfterClear;
+
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
+    context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    VulkanTexture depth;
+    InitializeVulkanTexture(&depth);
+    depth.m_Format = VK_FORMAT_D32_SFLOAT;
+    VulkanRenderTarget target(1);
+    target.m_Base.m_ColorAttachmentCount = 1;
+    target.m_Base.m_TextureDepthStencil = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &depth, ASSET_TYPE_TEXTURE);
+    target.m_Handle.m_RenderPassClearColorDepth = NewHandle<VkRenderPass>();
+    context.m_CurrentRenderTarget = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &target, ASSET_TYPE_RENDER_TARGET);
+
+    ShaderModule compute = {};
+    VulkanProgram program;
+    program.m_ComputeModule = &compute;
+    context.m_CurrentProgram = &program;
+    uint32_t dynamic_offset = 0;
+    context.m_DynamicOffsetBuffer = &dynamic_offset;
+
+    VulkanClear((HContext) &context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 0.25f, 0);
+    g_VulkanContext = &context;
+    VulkanDispatchCompute((HContext) &context, 1, 1, 1);
+    g_VulkanContext = 0;
+    EXPECT_EQ(3u, g_ComputeClearCommandCount);
+    EXPECT_TRUE(target.m_ResumePass);
+    EXPECT_FALSE(target.m_Base.m_IsBound);
+
+    context.m_PipelineCache.Iterate(DestroyPipelineCacheCb, &context);
+    ReleaseHandle(context.m_LogicalDevice.m_Device);
+    ReleaseHandle(target.m_Handle.m_RenderPassClearColorDepth);
+    dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
+}
+
 int main(int argc, char** argv)
 {
     jc_test_init(&argc, argv);
