@@ -35,6 +35,11 @@
 #if defined(_WIN32)
 #include "../platform_window_win32.h"
 #endif
+#if defined(__linux__)
+#include "../linux/window_linux.h"
+#include <X11/Xatom.h>
+#include <X11/extensions/Xrandr.h>
+#endif
 
 static void SetStateEnvironment(const char* value)
 {
@@ -562,6 +567,48 @@ TEST_F(WindowPlacementTest, OnlyWorkAreaSettingsClampPosition)
 }
 #endif
 
+#if defined(__linux__)
+// On a private X server, RandR metadata must preserve a partial offscreen position until the work area changes.
+TEST_F(WindowPlacementTest, X11ClampOnlyOnLayoutChange)
+{
+    if (!getenv("DM_TEST_X11_NO_WM") || !m_Window->m_X11)
+    {
+        SKIP();
+    }
+
+    OpenAndShow();
+    SetPosition(-70, 80);
+    Display* display = m_Window->m_Display;
+    Window root = DefaultRootWindow(display);
+    int opcode, event_base, error_base;
+    ASSERT_TRUE(XQueryExtension(display, "RANDR", &opcode, &event_base, &error_base));
+    XEvent event = {};
+    event.xany.type = event_base + RRNotify;
+    event.xany.display = display;
+    event.xany.window = root;
+    ((XRRNotifyEvent*)&event)->subtype = RRNotify_OutputProperty;
+    XPutBackEvent(display, &event);
+    dmPlatform::PollEvents(m_Window);
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    int x, y;
+    dmWindowTest::Position(m_Window, &x, &y);
+    EXPECT_EQ(-70, x);
+    EXPECT_EQ(80, y);
+
+    Atom work_area = XInternAtom(display, "_NET_WORKAREA", False);
+    int screen = DefaultScreen(display);
+    unsigned long bounds[] = { 24, 0, (unsigned long)DisplayWidth(display, screen) - 24, (unsigned long)DisplayHeight(display, screen) };
+    XChangeProperty(display, root, work_area, XA_CARDINAL, 32, PropModeReplace, (unsigned char*)bounds, 4);
+    XSync(display, False);
+    dmPlatform::PollEvents(m_Window);
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    dmWindowTest::Position(m_Window, &x, &y);
+    EXPECT_EQ(24, x);
+    EXPECT_EQ(80, y);
+    XDeleteProperty(display, root, work_area);
+}
+#endif
+
 // Client metrics must use native setter units, independently of high-DPI drawable dimensions.
 TEST_F(WindowPlacementTest, ClientAndDrawableMetrics)
 {
@@ -692,6 +739,126 @@ TEST_F(WindowPlacementTest, SecondaryWindowPreservesPlayerPlacement)
     EXPECT_EQ(351, height);
 }
 
+#if defined(__linux__)
+// An X11 placement save must capture pending resizes without calling application code during close.
+TEST_F(WindowPlacementTest, X11SavePendingResizeWithoutCallback)
+{
+    if (!m_Window->m_X11)
+    {
+        SKIP();
+    }
+
+    m_ResizeEvents.m_Count = 0;
+    m_Params.m_ResizeCallback = OnResize;
+    m_Params.m_ResizeCallbackUserData = &m_ResizeEvents;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    XSetWindowAttributes attributes = {};
+    attributes.override_redirect = True;
+    XChangeWindowAttributes(m_Window->m_Display, m_Window->m_Xid, CWOverrideRedirect, &attributes);
+    dmPlatform::ShowWindow(m_Window);
+    XSync(m_Window->m_Display, False);
+    dmPlatform::PollEvents(m_Window);
+    m_ResizeEvents.m_Count = 0;
+
+    dmPlatform::SetWindowSize(m_Window, 501, 351);
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    EXPECT_EQ(0u, m_ResizeEvents.m_Count);
+    dmWindowState::State saved;
+    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    EXPECT_EQ(501, saved.m_Rect.m_Width);
+    EXPECT_EQ(351, saved.m_Rect.m_Height);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(1u, m_ResizeEvents.m_Count);
+
+    dmPlatform::SetWindowSize(m_Window, 517, 363);
+    dmPlatform::CloseWindow(m_Window);
+    EXPECT_EQ(1u, m_ResizeEvents.m_Count);
+    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    EXPECT_EQ(517, saved.m_Rect.m_Width);
+    EXPECT_EQ(363, saved.m_Rect.m_Height);
+}
+
+static bool SaveResizedPlacement(const char* path, const WindowCreateParams& params)
+{
+    dmWindowState::State saved = {};
+    saved.m_ConfigWidth = params.m_Width;
+    saved.m_ConfigHeight = params.m_Height;
+    saved.m_Rect = { 0, 0, 501, 351 };
+    saved.m_Monitor.m_WorkArea = { 0, 0, 1280, 1024 };
+    saved.m_Monitor.m_ScaleX = saved.m_Monitor.m_ScaleY = 1;
+    return dmWindowState::Save(path, saved);
+}
+
+// Restored drawable dimensions are available during startup, but resize callbacks require an initialized renderer.
+TEST_F(WindowPlacementTest, DeferredRestoreResize)
+{
+    ASSERT_TRUE(SaveResizedPlacement(m_Path, m_Params));
+    m_Params.m_ResizeCallback = OnResize;
+    m_Params.m_ResizeCallbackUserData = &m_ResizeEvents;
+    m_ResizeEvents.m_Count = 0;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    uint32_t width, height;
+    ASSERT_TRUE(dmPlatform::GetWindowClientSize(m_Window, &width, &height));
+    EXPECT_EQ(501u, width);
+    EXPECT_EQ(351u, height);
+    EXPECT_EQ(0u, m_ResizeEvents.m_Count);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(1u, m_ResizeEvents.m_Count);
+    EXPECT_EQ(WindowGetWidth(m_Window), m_ResizeEvents.m_Width);
+    EXPECT_EQ(WindowGetHeight(m_Window), m_ResizeEvents.m_Height);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(1u, m_ResizeEvents.m_Count);
+
+    dmPlatform::CloseWindow(m_Window);
+    m_ResizeEvents.m_Count = 0;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    WindowSetSize(m_Window, 480, 320);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(1u, m_ResizeEvents.m_Count);
+    EXPECT_EQ(WindowGetWidth(m_Window), m_ResizeEvents.m_Width);
+}
+
+struct WindowsToDelete
+{
+    HWindow m_Current;
+    HWindow m_Next;
+};
+
+static void DeleteOnResize(void* data, uint32_t, uint32_t)
+{
+    WindowsToDelete* windows = (WindowsToDelete*)data;
+    dmPlatform::DeleteWindow(windows->m_Current);
+    dmPlatform::DeleteWindow(windows->m_Next);
+    windows->m_Current = windows->m_Next = 0;
+}
+
+// Deleting both the dispatching window and its successor must still deliver the surviving window's restore event.
+TEST_F(WindowPlacementTest, DeleteWindowsDuringRestoreResize)
+{
+    ASSERT_TRUE(SaveResizedPlacement(m_Path, m_Params));
+    m_ResizeEvents.m_Count = 0;
+    m_Params.m_ResizeCallback = OnResize;
+    m_Params.m_ResizeCallbackUserData = &m_ResizeEvents;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+
+    WindowsToDelete windows;
+    windows.m_Next = dmPlatform::NewWindow();
+    ASSERT_NE((HWindow)0, windows.m_Next);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(windows.m_Next, m_Params));
+    windows.m_Current = dmPlatform::NewWindow();
+    ASSERT_NE((HWindow)0, windows.m_Current);
+    m_Params.m_ResizeCallback = DeleteOnResize;
+    m_Params.m_ResizeCallbackUserData = &windows;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(windows.m_Current, m_Params));
+
+    dmPlatform::PollEvents(windows.m_Current);
+    EXPECT_EQ((HWindow)0, windows.m_Current);
+    EXPECT_EQ(m_Window, dmPlatform::LinuxActiveWindow());
+    EXPECT_EQ(1u, m_ResizeEvents.m_Count);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(1u, m_ResizeEvents.m_Count);
+}
+#endif
 
 // Verifies repeated launches preserve size and position on secondary monitors, including mixed DPI.
 TEST_F(WindowPlacementTest, RecreateRestoresSecondaryMonitorGeometry)
