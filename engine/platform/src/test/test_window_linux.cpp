@@ -1437,16 +1437,16 @@ struct TestClipboardManager
     Window   m_Window;
 };
 
-// Advance the owner's handoff clock at protocol boundaries while the manager waits on real X11 replies.
-static thread_local bool g_UseClipboardClock;
-static std::atomic<unsigned> g_ClipboardDelayMs(0);
+// Only the selected thread observes the offset. Other threads still wait on real X11 replies.
+static thread_local bool g_UseTestClock;
+static std::atomic<unsigned> g_TestClockOffsetMs(0);
 extern "C" int __real_clock_gettime(clockid_t, struct timespec*);
 extern "C" int __wrap_clock_gettime(clockid_t clock, struct timespec* time)
 {
     int result = __real_clock_gettime(clock, time);
-    if (result == 0 && clock == CLOCK_MONOTONIC && g_UseClipboardClock)
+    if (result == 0 && clock == CLOCK_MONOTONIC && g_UseTestClock)
     {
-        const uint64_t ns = time->tv_nsec + 1000000ULL * g_ClipboardDelayMs.load();
+        const uint64_t ns = time->tv_nsec + 1000000ULL * g_TestClockOffsetMs.load();
         time->tv_sec += ns / 1000000000;
         time->tv_nsec = ns % 1000000000;
     }
@@ -1609,7 +1609,7 @@ static void* SaveClipboardSelection(void* data)
     XEvent converted;
     for (unsigned i = 0; i < DM_ARRAY_SIZE(targets); ++i)
     {
-        g_ClipboardDelayMs += 600;
+        g_TestClockOffsetMs += 600;
         XConvertSelection(d, clipboard, targets[i], targets[i], window, CurrentTime);
         if (!WaitForSelectionEvent(d, SelectionNotify, &converted) || converted.xselection.property != targets[i])
         {
@@ -1617,7 +1617,7 @@ static void* SaveClipboardSelection(void* data)
         }
     }
 
-    g_ClipboardDelayMs += 600;
+    g_TestClockOffsetMs += 600;
     Atom pairs[] = { utf8, utf8, XA_STRING, XA_STRING };
     XChangeProperty(d, window, multiple, XInternAtom(d, "ATOM_PAIR", False), 32, PropModeReplace, (unsigned char*)pairs, 4);
     XConvertSelection(d, clipboard, multiple, multiple, window, CurrentTime);
@@ -1723,12 +1723,12 @@ TEST(LinuxWindow, X11ClipboardManagerKeepsText)
     Atom selection = XInternAtom(d, "CLIPBOARD_MANAGER", False);
     XSetSelectionOwner(d, selection, manager.m_Window, CurrentTime);
     ASSERT_EQ(manager.m_Window, XGetSelectionOwner(d, selection));
-    g_ClipboardDelayMs = 0;
+    g_TestClockOffsetMs = 0;
     pthread_t worker;
     ASSERT_EQ(0, pthread_create(&worker, 0, SaveClipboardSelection, &manager));
-    g_UseClipboardClock = true;
+    g_UseTestClock = true;
     dmPlatform::DeleteWindow(w);
-    g_UseClipboardClock = false;
+    g_UseTestClock = false;
     void* saved = 0;
     ASSERT_EQ(0, pthread_join(worker, &saved));
     EXPECT_TRUE(saved == &manager);
@@ -1920,6 +1920,20 @@ static void Character(void* data, int character)
     *(int*)data = character;
 }
 
+static void PollX11Key(HWindow w, int type, KeyCode keycode, Time time)
+{
+    XEvent event = {};
+    event.xkey.type = type;
+    event.xkey.display = w->m_Display;
+    event.xkey.window = w->m_Xid;
+    event.xkey.root = DefaultRootWindow(w->m_Display);
+    event.xkey.same_screen = True;
+    event.xkey.keycode = keycode;
+    event.xkey.time = time;
+    XPutBackEvent(w->m_Display, &event);
+    dmPlatform::PollEvents(w);
+}
+
 // An XIM can clear a consumed event's keycode. Physical presses and releases must still reach the game.
 TEST(LinuxWindow, X11FilteredPhysicalKey)
 {
@@ -1937,26 +1951,78 @@ TEST(LinuxWindow, X11FilteredPhysicalKey)
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
     int character = 0;
     dmPlatform::SetKeyboardCharCallback(w, Character, &character);
-    XEvent key = {};
-    key.xkey.display = w->m_Display;
-    key.xkey.window = w->m_Xid;
-    key.xkey.keycode = XKeysymToKeycode(w->m_Display, XK_a);
-    ASSERT_NE(0u, key.xkey.keycode);
+    KeyCode keycode = XKeysymToKeycode(w->m_Display, XK_a);
+    ASSERT_NE(0, keycode);
     int16_t codes[256];
     dmPlatform::X11ReadKeymap(w->m_Display, codes);
-    int physical = codes[key.xkey.keycode];
+    int physical = codes[keycode];
     ASSERT_GE(physical, 0);
-    g_FilterKeycode = key.xkey.keycode;
-    key.type = KeyPress;
-    XPutBackEvent(w->m_Display, &key);
-    dmPlatform::PollEvents(w);
+    g_FilterKeycode = keycode;
+    PollX11Key(w, KeyPress, keycode, 1);
     EXPECT_EQ(1, dmPlatform::GetKey(w, physical));
     EXPECT_EQ(0, character);
-    key.type = KeyRelease;
-    XPutBackEvent(w->m_Display, &key);
-    dmPlatform::PollEvents(w);
+    PollX11Key(w, KeyRelease, keycode, 2);
     EXPECT_EQ(0, dmPlatform::GetKey(w, physical));
     g_FilterKeycode = 0;
+    dmPlatform::DeleteWindow(w);
+}
+
+// A replayed XIM press can commit text after release. Only a fresh press may put the physical key down again.
+TEST(LinuxWindow, X11InputMethodKeyReplay)
+{
+    if (!getenv("DM_TEST_X11_REMAP_KEYS"))
+    {
+        SKIP();
+    }
+
+    HWindow w = NewX11TestWindow();
+    ASSERT_TRUE(w);
+    WindowCreateParams p = Params();
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    p.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+    int character = 0;
+    dmPlatform::SetKeyboardCharCallback(w, Character, &character);
+    const KeyCode a = XKeysymToKeycode(w->m_Display, XK_a);
+    const KeyCode b = XKeysymToKeycode(w->m_Display, XK_b);
+    ASSERT_NE(0, a);
+    ASSERT_NE(0, b);
+
+    const Time first_press = UINT32_MAX - 2;
+    g_FilterKeycode = a;
+    PollX11Key(w, KeyPress, a, first_press);
+    EXPECT_EQ(1, dmPlatform::GetKey(w, 'A'));
+    EXPECT_EQ(0, character);
+    PollX11Key(w, KeyRelease, a, first_press + 1);
+    EXPECT_EQ(0, dmPlatform::GetKey(w, 'A'));
+    g_FilterKeycode = 0;
+
+    PollX11Key(w, KeyPress, a, first_press);
+    EXPECT_EQ('a', character);
+    EXPECT_EQ(0, dmPlatform::GetKey(w, 'A'));
+    PollX11Key(w, KeyPress, b, first_press);
+    EXPECT_EQ(1, dmPlatform::GetKey(w, 'B'));
+
+    // The X server clock has wrapped since the original press.
+    PollX11Key(w, KeyPress, a, 1);
+    EXPECT_EQ(1, dmPlatform::GetKey(w, 'A'));
+    PollX11Key(w, KeyRelease, a, 2);
+    PollX11Key(w, KeyPress, a, first_press);
+    EXPECT_EQ(0, dmPlatform::GetKey(w, 'A'));
+
+    // A key idle for half the clock range can receive a genuine press with an apparently older timestamp.
+    const uint32_t idle_ms = 1u << 31;
+    g_TestClockOffsetMs = idle_ms;
+    g_UseTestClock = true;
+    PollX11Key(w, KeyPress, a, 1 + idle_ms);
+    g_UseTestClock = false;
+    g_TestClockOffsetMs = 0;
+    EXPECT_EQ(1, dmPlatform::GetKey(w, 'A'));
+
+    dmPlatform::CloseWindow(w);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+    PollX11Key(w, KeyPress, a, 1 + idle_ms);
+    EXPECT_EQ(1, dmPlatform::GetKey(w, 'A'));
     dmPlatform::DeleteWindow(w);
 }
 
