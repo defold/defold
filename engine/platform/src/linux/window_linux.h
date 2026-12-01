@@ -73,6 +73,7 @@ namespace dmPlatform
     bool    LinuxConnectWayland(HWindow window);
     float   WaylandGetDisplayDensity(const LinuxWayland* wl);
     HWindow LinuxActiveWindow();
+    void    LinuxEndWindowDispatch(HWindow window);
     void    LinuxUpdateSize(HWindow window, int width, int height, float scale);
     void    LinuxFocus(HWindow window, bool focused);
     void    LinuxIconify(HWindow window, bool iconified);
@@ -81,6 +82,7 @@ namespace dmPlatform
     void    LinuxPollJoysticks();
     void    LinuxCloseJoysticks();
 
+    uint32_t& X11EGLUsers(HWindow window);
     void     X11RequestWindowSize(HWindow window, int width, int height);
     void     X11BeginErrorTrap(Display* display, int* error);
     void     X11EndErrorTrap(Display* display);

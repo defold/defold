@@ -61,8 +61,17 @@ struct X11KeyPress
     uint64_t m_ExpiresAt;
 };
 
+struct X11Connection
+{
+    Display* m_Display;
+    uint32_t m_References, m_EGLUsers;
+    bool     m_Polling;
+};
+
 struct LinuxX11
 {
+    X11Connection* m_Connection;
+
     Colormap      m_ColorMap;
     XIM           m_IM;
     XIC           m_IC;
@@ -81,6 +90,7 @@ struct LinuxX11
     int           m_RequestX, m_RequestY;
     int           m_LastResizeWidth, m_LastResizeHeight;
     bool          m_RequestIsSize, m_ClampAfterResize, m_ClientMachinePending;
+    bool          m_MetricsDirty, m_LayoutDirty;
     Atom          m_Delete, m_Ping, m_Protocols, m_State, m_Clipboard, m_Targets, m_Utf8;
     Atom          m_ClipboardManager, m_SaveTargets, m_Multiple, m_AtomPair;
     Window        m_ClipboardWindow;
@@ -1287,30 +1297,32 @@ namespace dmPlatform
         }
     }
 
-    static void Poll(HWindow w)
+    static HWindow FindEventWindow(Display* d, Window xid)
     {
-        Display* d = w->m_Display;
-        LinuxX11* x = w->m_X11;
-        if (w->m_Xid && x->m_ClientMachinePending && dmAtomicLoadAcquire32(&g_ClientHostnameResolved))
+        for (HWindow w = LinuxActiveWindow(); w; w = w->m_Next)
         {
-            x->m_ClientMachinePending = false;
-            if (g_CanonicalHostname[0])
+            if (w->m_Display == d && !w->m_DeletePending && xid && (w->m_Xid == xid || w->m_X11->m_ClipboardWindow == xid))
             {
-                SetClientMachine(w, g_CanonicalHostname);
+                return w;
             }
         }
 
-        bool metrics = false;
-        bool check_layout = false;
+        return 0;
+    }
+
+    static void PollDisplay(HWindow owner)
+    {
+        Display* d = owner->m_Display;
+        LinuxX11* backend = owner->m_X11;
         while (g_Xlib.XPending(d))
         {
             XEvent e;
             g_Xlib.XNextEvent(d, &e);
-            DispatchAppliedResizes(w, e.xany.serial);
             // Some input methods clear the keycode when they consume an event for text composition.
             unsigned keycode = (e.type == KeyPress || e.type == KeyRelease) ? e.xkey.keycode : 0;
             bool filtered = g_Xlib.XFilterEvent(&e, None);
-            if (x->m_XkbEventBase && e.type == x->m_XkbEventBase)
+            bool keymap = false, layout = false;
+            if (backend->m_XkbEventBase && e.type == backend->m_XkbEventBase)
             {
                 XkbEvent* event = (XkbEvent*)&e;
                 if (event->any.xkb_type == XkbMapNotify)
@@ -1318,34 +1330,50 @@ namespace dmPlatform
                     g_Xlib.XkbRefreshKeyboardMapping(&event->map);
                 }
 
-                if (event->any.xkb_type == XkbMapNotify || event->any.xkb_type == XkbNewKeyboardNotify ||
-                    event->any.xkb_type == XkbNamesNotify)
-                {
-                    RefreshKeymap(w);
-                }
-
-                continue;
+                keymap = event->any.xkb_type == XkbMapNotify || event->any.xkb_type == XkbNewKeyboardNotify ||
+                         event->any.xkb_type == XkbNamesNotify;
             }
-
-            if (e.type == MappingNotify && e.xmapping.request != MappingPointer)
+            else if (e.type == MappingNotify && e.xmapping.request != MappingPointer)
             {
                 g_Xlib.XRefreshKeyboardMapping(&e.xmapping);
-                RefreshKeymap(w);
+                keymap = true;
+            }
+            else if (backend->m_RandREventBase &&
+                     (e.type == backend->m_RandREventBase + RRScreenChangeNotify || e.type == backend->m_RandREventBase + RRNotify))
+            {
+                g_RandR.UpdateConfiguration(&e);
+                layout = true;
+            }
+            else if (e.type == PropertyNotify && e.xproperty.window == Root(owner) &&
+                     (e.xproperty.atom == backend->m_WorkArea || e.xproperty.atom == backend->m_CurrentDesktop))
+            {
+                layout = true;
+            }
+
+            if (keymap || layout)
+            {
+                for (HWindow w = LinuxActiveWindow(); w; w = w->m_Next)
+                {
+                    if (w->m_Display == d && !w->m_DeletePending)
+                    {
+                        if (keymap)
+                        {
+                            RefreshKeymap(w);
+                        }
+
+                        w->m_X11->m_LayoutDirty |= layout;
+                    }
+                }
                 continue;
             }
 
-            if (x->m_RandREventBase && (e.type == x->m_RandREventBase + RRScreenChangeNotify || e.type == x->m_RandREventBase + RRNotify))
+            HWindow w = FindEventWindow(d, e.xany.window);
+            if (!w)
             {
-                g_RandR.UpdateConfiguration(&e);
-                check_layout = true;
+                continue;
             }
 
-            if (e.type == PropertyNotify && e.xproperty.window == Root(w) &&
-                (e.xproperty.atom == x->m_WorkArea || e.xproperty.atom == x->m_CurrentDesktop))
-            {
-                check_layout = true;
-            }
-
+            LinuxX11* x = w->m_X11;
             if (x->m_ClipboardWindow && e.xany.window == x->m_ClipboardWindow)
             {
                 if (e.type == SelectionRequest && e.xselectionrequest.selection == x->m_Clipboard)
@@ -1361,8 +1389,12 @@ namespace dmPlatform
                 continue;
             }
 
-            if (!w->m_Xid || e.xany.window != w->m_Xid)
+            // A callback may close or delete its window, including a sibling of the window being polled.
+            ++w->m_DispatchDepth;
+            DispatchAppliedResizes(w, e.xany.serial);
+            if (w->m_DeletePending || e.xany.window != w->m_Xid)
             {
+                LinuxEndWindowDispatch(w);
                 continue;
             }
 
@@ -1458,7 +1490,7 @@ namespace dmPlatform
                     }
 
                     WindowPlacementChanged(w);
-                    metrics = true;
+                    x->m_MetricsDirty = true;
                     break;
                 }
                 case PropertyNotify:
@@ -1509,8 +1541,32 @@ namespace dmPlatform
                     break;
                 }
             }
+
+            LinuxEndWindowDispatch(w);
+        }
+    }
+
+    static void Poll(HWindow w)
+    {
+        LinuxX11* x = w->m_X11;
+        if (x->m_Connection->m_Polling)
+        {
+            return;
         }
 
+        if (w->m_Xid && x->m_ClientMachinePending && dmAtomicLoadAcquire32(&g_ClientHostnameResolved))
+        {
+            x->m_ClientMachinePending = false;
+            if (g_CanonicalHostname[0])
+            {
+                SetClientMachine(w, g_CanonicalHostname);
+            }
+        }
+
+        Display* d = w->m_Display;
+        x->m_Connection->m_Polling = true;
+        PollDisplay(w);
+        x->m_Connection->m_Polling = false;
         DispatchAppliedResizes(w, LastKnownRequestProcessed(d));
         const int cx = w->m_Width / 2, cy = w->m_Height / 2;
         if (x->m_GrabSerial && !x->m_WarpSerial && (x->m_LastCursorX != cx || x->m_LastCursorY != cy))
@@ -1519,8 +1575,10 @@ namespace dmPlatform
             g_Xlib.XFlush(d);
         }
 
-        if ((metrics || check_layout) && w->m_Xid)
+        if ((x->m_MetricsDirty || x->m_LayoutDirty) && w->m_Xid)
         {
+            bool check_layout = x->m_LayoutDirty;
+            x->m_MetricsDirty = x->m_LayoutDirty = false;
             DisplayChanged(w, check_layout);
         }
     }
@@ -1713,6 +1771,7 @@ namespace dmPlatform
         x->m_LastResizeWidth = x->m_LastResizeHeight = 0;
         x->m_ConfigureSerial = 0;
         x->m_ClampAfterResize = false;
+        x->m_MetricsDirty = x->m_LayoutDirty = false;
         g_Xlib.XSync(w->m_Display, False);
     }
 
@@ -1915,8 +1974,44 @@ namespace dmPlatform
             g_Xlib.XCloseIM(x->m_IM);
         }
 
-        g_Xlib.XCloseDisplay(w->m_Display);
+        X11Connection* connection = x->m_Connection;
+        if (--connection->m_References == 0)
+        {
+            g_Xlib.XCloseDisplay(connection->m_Display);
+            delete connection;
+        }
+
         delete x;
+    }
+
+    uint32_t& X11EGLUsers(HWindow w)
+    {
+        return w->m_X11->m_Connection->m_EGLUsers;
+    }
+
+    static X11Connection* Connect(const char* display_name)
+    {
+        // Windows polled by one thread need a single queue to preserve the X server's event order.
+        for (HWindow w = LinuxActiveWindow(); w; w = w->m_Next)
+        {
+            if (w->m_X11 && !w->m_DeletePending && pthread_equal(w->m_EventThread, pthread_self()) &&
+                strcmp(DisplayString(w->m_Display), display_name) == 0)
+            {
+                ++w->m_X11->m_Connection->m_References;
+                return w->m_X11->m_Connection;
+            }
+        }
+
+        Display* d = g_Xlib.XOpenDisplay(display_name);
+        if (!d)
+        {
+            return 0;
+        }
+
+        X11Connection* connection = new X11Connection();
+        connection->m_Display = d;
+        connection->m_References = 1;
+        return connection;
     }
 
     bool LinuxConnectX11(HWindow w)
@@ -1933,16 +2028,17 @@ namespace dmPlatform
             return false;
         }
 
-        Display* d = g_Xlib.XOpenDisplay(display_name);
-        if (!d)
+        X11Connection* connection = Connect(display_name);
+        if (!connection)
         {
             return false;
         }
 
         static const LinuxWindowOps ops = { "x11", Open, Close, Disconnect, Poll, Show, Iconify, Title, Size, CursorMode, Clipboard };
-        w->m_Display = d;
+        Display* d = w->m_Display = connection->m_Display;
         w->m_Ops = &ops;
         LinuxX11* x = w->m_X11 = new LinuxX11();
+        x->m_Connection = connection;
         x->m_WorkArea = AtomFor(w, "_NET_WORKAREA");
         x->m_CurrentDesktop = AtomFor(w, "_NET_CURRENT_DESKTOP");
         g_Xlib.XSelectInput(d, Root(w), PropertyChangeMask);

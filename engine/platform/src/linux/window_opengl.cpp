@@ -292,6 +292,11 @@ namespace dmPlatform
         return false;
     }
 
+    static uint32_t& EGLUsers(HWindow w)
+    {
+        return w->m_X11 ? X11EGLUsers(w) : w->m_Wayland->m_Connection->m_EGLUsers;
+    }
+
     static bool SelectEGL(HWindow w, VisualID* visual)
     {
         LinuxGL* g = w->m_GL;
@@ -322,18 +327,14 @@ namespace dmPlatform
             return EGLFailure(g, "eglGetDisplay");
         }
 
-        WaylandConnection* connection = w->m_Wayland ? w->m_Wayland->m_Connection : 0;
-        if ((!connection || !connection->m_EGLUsers) && !g->m_eglInitialize(g->m_EDisplay, 0, 0))
+        uint32_t& users = EGLUsers(w);
+        if (!users && !g->m_eglInitialize(g->m_EDisplay, 0, 0))
         {
             g->m_EDisplay = EGL_NO_DISPLAY;
             return EGLFailure(g, "eglInitialize");
         }
 
-        if (connection)
-        {
-            ++connection->m_EGLUsers;
-        }
-
+        ++users;
         if (!g->m_eglBindAPI(g->m_Api))
         {
             return EGLFailure(g, "eglBindAPI");
@@ -797,7 +798,7 @@ namespace dmPlatform
                 g->m_eglDestroySurface(g->m_EDisplay, g->m_ESurface);
             }
 
-            if (!w->m_Wayland || --w->m_Wayland->m_Connection->m_EGLUsers == 0)
+            if (--EGLUsers(w) == 0)
             {
                 g->m_eglTerminate(g->m_EDisplay);
             }
