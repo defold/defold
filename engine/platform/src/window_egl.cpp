@@ -16,7 +16,12 @@
 #include "window_opengl_private.h"
 #include "platform_window_opengl.h"
 #include <dlib/array.h>
+#include <dlib/mutex.h>
 #include <dmsdk/dlib/log.h>
+#if defined(__APPLE__)
+#include <OpenGL/OpenGL.h>
+#include <string.h>
+#endif
 
 // Load ANGLE only for windows that request OpenGL ES.
 #if defined(_WIN32)
@@ -78,7 +83,6 @@ struct EGLFunctions
     EGLContext(EGL_CALL * m_GetCurrentContext)();
     int(EGL_CALL * m_DestroySurface)(EGLDisplay, EGLSurface);
     int(EGL_CALL * m_DestroyContext)(EGLDisplay, EGLContext);
-    int(EGL_CALL * m_Terminate)(EGLDisplay);
     void*(EGL_CALL* m_GetProcAddress)(const char*);
     int(EGL_CALL * m_SwapBuffers)(EGLDisplay, EGLSurface);
     int(EGL_CALL * m_SwapInterval)(EGLDisplay, EGLint);
@@ -89,17 +93,43 @@ struct WindowEGL
     EGLConfig  m_Config;
     EGLContext m_Context, m_AuxContext;
     EGLSurface m_Surface, m_AuxSurface;
+#if defined(__APPLE__)
+    CGLContextObj m_DeviceContext;
+#endif
 };
 
 static EGLFunctions g_EGL;
+// Extensions can use the default display independently. Keep its libraries loaded for the process lifetime.
 static EGLDisplay g_Display;
-static uint32_t g_Users;
+
+static EGLDisplay GetANGLEDisplay()
+{
+#if defined(__APPLE__)
+    // AppKit and ANGLE can both make a CGL context current on this thread.
+    typedef EGLDisplay (*GetPlatformDisplay)(EGLenum, void*, const EGLint*);
+    GetPlatformDisplay get_platform_display = (GetPlatformDisplay)g_EGL.m_GetProcAddress("eglGetPlatformDisplayEXT");
+    if (get_platform_display)
+    {
+        const EGLenum EGL_PLATFORM_ANGLE_ANGLE = 0x3202;
+        const EGLint EGL_PLATFORM_ANGLE_DEVICE_CONTEXT_VOLATILE_CGL_ANGLE = 0x34A3;
+        const EGLint attributes[] = { EGL_PLATFORM_ANGLE_DEVICE_CONTEXT_VOLATILE_CGL_ANGLE, 1, EGL_NONE };
+        EGLDisplay display = get_platform_display(EGL_PLATFORM_ANGLE_ANGLE, 0, attributes);
+        if (display)
+        {
+            return display;
+        }
+    }
+
+#endif
+    return g_EGL.m_GetDisplay(0);
+}
 
 static bool LoadEGL()
 {
-    if (g_Users)
+    static dmMutex::HMutex mutex = dmMutex::New();
+    DM_MUTEX_SCOPED_LOCK(mutex);
+    if (g_Display)
     {
-        ++g_Users;
         return true;
     }
 
@@ -125,22 +155,15 @@ static bool LoadEGL()
     LOAD(GetCurrentContext)
     LOAD(DestroySurface)
     LOAD(DestroyContext)
-    LOAD(Terminate)
     LOAD(GetProcAddress)
     LOAD(SwapBuffers)
     LOAD(SwapInterval)
 #undef LOAD
 
-    g_Display = g_EGL.m_GetDisplay(0);
-    if (g_Display && g_EGL.m_Initialize(g_Display, 0, 0) && g_EGL.m_BindAPI(EGL_OPENGL_ES_API))
-    {
-        g_Users = 1;
-        return true;
-    }
-
+    g_Display = GetANGLEDisplay();
     if (g_Display)
     {
-        g_EGL.m_Terminate(g_Display);
+        return true;
     }
 
 fail:
@@ -155,28 +178,44 @@ fail:
     }
 
     g_EGL = {};
-    g_Display = 0;
     return false;
-}
-
-static void ReleaseEGL()
-{
-    if (--g_Users == 0)
-    {
-        g_EGL.m_Terminate(g_Display);
-        EGL_CLOSE(g_EGL.m_GLES);
-        EGL_CLOSE(g_EGL.m_Library);
-        g_EGL = {};
-        g_Display = 0;
-    }
 }
 
 namespace dmPlatform
 {
+#if defined(__APPLE__)
+    static CGLContextObj GetCGLDeviceContext()
+    {
+        // A display initialized by an extension already has its CGL volatility policy.
+        // Obtain the native device context so a later NSOpenGL window cannot strand this display.
+        typedef unsigned    (*QueryAttribute)(void*, EGLint, intptr_t*);
+        typedef const char* (*QueryString)(void*, EGLint);
+        QueryAttribute display_attribute = (QueryAttribute)g_EGL.m_GetProcAddress("eglQueryDisplayAttribEXT");
+        QueryAttribute device_attribute = (QueryAttribute)g_EGL.m_GetProcAddress("eglQueryDeviceAttribEXT");
+        QueryString device_string = (QueryString)g_EGL.m_GetProcAddress("eglQueryDeviceStringEXT");
+        const EGLint EGL_DEVICE_EXT = 0x322c, EGL_EXTENSIONS = 0x3055, EGL_CGL_CONTEXT_ANGLE = 0x3485;
+        intptr_t device, context;
+        if (display_attribute && device_attribute && device_string && display_attribute(g_Display, EGL_DEVICE_EXT, &device))
+        {
+            const char* extensions = device_string((void*)device, EGL_EXTENSIONS);
+            if (extensions && strstr(extensions, "EGL_ANGLE_device_cgl") && device_attribute((void*)device, EGL_CGL_CONTEXT_ANGLE, &context))
+            {
+                return (CGLContextObj)context;
+            }
+        }
+
+        return 0;
+    }
+
+#endif
+
     struct ANGLEBinding
     {
         EGLContext m_Context;
         EGLSurface m_Surface;
+#if defined(__APPLE__)
+        CGLContextObj m_DeviceContext;
+#endif
 
         bool IsCurrent() const
         {
@@ -185,11 +224,27 @@ namespace dmPlatform
 
         bool SetCurrent(bool bind) const
         {
+#if defined(__APPLE__)
+            if (bind && m_DeviceContext && m_DeviceContext != CGLGetCurrentContext() && CGLSetCurrentContext(m_DeviceContext) != kCGLNoError)
+            {
+                return false;
+            }
+
+#endif
             EGLSurface surface = bind ? m_Surface : 0;
             return g_EGL.m_MakeCurrent(g_Display, surface, surface, bind ? m_Context : 0);
         }
 
     };
+
+    static ANGLEBinding GetANGLEBinding(WindowEGL* egl, EGLContext context, EGLSurface surface)
+    {
+        ANGLEBinding binding = { context, surface };
+#if defined(__APPLE__)
+        binding.m_DeviceContext = egl->m_DeviceContext;
+#endif
+        return binding;
+    }
 
     static EGLConfig ChooseWindowConfig(const WindowCreateParams& params, uint32_t* sample_count, bool* has_pbuffer)
     {
@@ -262,13 +317,17 @@ namespace dmPlatform
 
     WindowEGL* EGLCreateWindow(void* native_window, const WindowCreateParams& params, uint32_t* sample_count)
     {
-        if (!LoadEGL())
+        // An external owner may have terminated the display since the previous window closed.
+        if (!LoadEGL() || !g_EGL.m_Initialize(g_Display, 0, 0))
         {
             dmLogError("Failed to load or initialize ANGLE EGL.");
             return 0;
         }
 
         WindowEGL* egl = new WindowEGL();
+#if defined(__APPLE__)
+        egl->m_DeviceContext = GetCGLDeviceContext();
+#endif
         if (!g_EGL.m_BindAPI(EGL_OPENGL_ES_API))
         {
             EGLDestroyWindow(egl);
@@ -287,7 +346,7 @@ namespace dmPlatform
         egl->m_Context = g_EGL.m_CreateContext(g_Display, egl->m_Config, 0, version);
         egl->m_Surface = g_EGL.m_CreateWindowSurface(g_Display, egl->m_Config, native_window, 0);
         if (!egl->m_Context || !egl->m_Surface ||
-            !BindOpenGLContext(ANGLEBinding{ egl->m_Context, egl->m_Surface }))
+            !BindOpenGLContext(GetANGLEBinding(egl, egl->m_Context, egl->m_Surface)))
         {
             EGLDestroyWindow(egl);
             return 0;
@@ -310,12 +369,12 @@ namespace dmPlatform
         }
 
         // Surfaceless binding requires support from both the EGL display and this ES context.
-        if (!BindOpenGLContext(ANGLEBinding{ egl->m_AuxContext, 0 }))
+        if (!BindOpenGLContext(GetANGLEBinding(egl, egl->m_AuxContext, 0)))
         {
             g_EGL.m_DestroyContext(g_Display, egl->m_AuxContext);
             egl->m_AuxContext = 0;
         }
-        else if (!BindOpenGLContext(ANGLEBinding{ egl->m_Context, egl->m_Surface }))
+        else if (!BindOpenGLContext(GetANGLEBinding(egl, egl->m_Context, egl->m_Surface)))
         {
             EGLDestroyWindow(egl);
             return 0;
@@ -358,7 +417,6 @@ namespace dmPlatform
         }
 
         delete egl;
-        ReleaseEGL();
     }
 
     uintptr_t EGLGetProcAddress(WindowEGL* egl, const char* name)
@@ -384,7 +442,7 @@ namespace dmPlatform
 
     void* EGLAcquireAuxContext(WindowEGL* egl)
     {
-        return egl->m_AuxContext && BindOpenGLContext(ANGLEBinding{ egl->m_AuxContext, egl->m_AuxSurface })
+        return egl->m_AuxContext && BindOpenGLContext(GetANGLEBinding(egl, egl->m_AuxContext, egl->m_AuxSurface))
                    ? egl->m_AuxContext : 0;
     }
 

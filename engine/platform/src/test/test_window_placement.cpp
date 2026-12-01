@@ -28,6 +28,7 @@
 
 #if defined(__MACH__)
 #include <CoreGraphics/CoreGraphics.h>
+#include <dlfcn.h>
 #include <unistd.h>
 #endif
 
@@ -67,6 +68,69 @@ static void AcquireOnWorker(void* data)
         dmPlatform::UnacquireAuxContext(handoff->m_Window, handoff->m_Acquired);
     }
 }
+
+#if defined(_WIN32) || defined(__MACH__)
+// An extension must still be able to use its own context after the last Defold ES window closes.
+TEST(WindowOpenGL, ExternalANGLEContextSurvivesClose)
+{
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
+    params.m_Hidden = true;
+    HWindow window = WindowNew();
+    if (WindowOpen(window, &params) != WINDOW_RESULT_OK)
+    {
+        WindowDelete(window);
+        SKIP();
+    }
+
+#if defined(_WIN32)
+    HMODULE library = LoadLibraryW(L"libEGL.dll");
+#define TEST_EGL_SYMBOL(name) ::GetProcAddress(library, name)
+#define TEST_EGL_CALL WINAPI
+#else
+    void* library = dlopen("libEGL.dylib", RTLD_LAZY | RTLD_LOCAL);
+#define TEST_EGL_SYMBOL(name) dlsym(library, name)
+#define TEST_EGL_CALL
+#endif
+    ASSERT_TRUE(library);
+    void* (TEST_EGL_CALL *get_display)(void*) = (decltype(get_display))TEST_EGL_SYMBOL("eglGetDisplay");
+    unsigned (TEST_EGL_CALL *initialize)(void*, int*, int*) = (decltype(initialize))TEST_EGL_SYMBOL("eglInitialize");
+    unsigned (TEST_EGL_CALL *choose_config)(void*, const int*, void**, int, int*) = (decltype(choose_config))TEST_EGL_SYMBOL("eglChooseConfig");
+    void* (TEST_EGL_CALL *create_context)(void*, void*, void*, const int*) = (decltype(create_context))TEST_EGL_SYMBOL("eglCreateContext");
+    unsigned (TEST_EGL_CALL *destroy_context)(void*, void*) = (decltype(destroy_context))TEST_EGL_SYMBOL("eglDestroyContext");
+    unsigned (TEST_EGL_CALL *terminate)(void*) = (decltype(terminate))TEST_EGL_SYMBOL("eglTerminate");
+#undef TEST_EGL_SYMBOL
+#undef TEST_EGL_CALL
+    ASSERT_TRUE(get_display && initialize && choose_config && create_context && destroy_context && terminate);
+    enum
+    {
+        EGL_NONE = 0x3038, EGL_RENDERABLE_TYPE = 0x3040, EGL_OPENGL_ES2_BIT = 4, EGL_CONTEXT_CLIENT_VERSION = 0x3098
+    };
+    void* display = get_display(0);
+    ASSERT_TRUE(initialize(display, 0, 0));
+    const int format[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+    void* config = 0;
+    int count = 0;
+    ASSERT_TRUE(choose_config(display, format, &config, 1, &count));
+    ASSERT_EQ(1, count);
+    const int version[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    void* external = create_context(display, config, 0, version);
+    ASSERT_TRUE(external);
+
+    WindowClose(window);
+    EXPECT_TRUE(destroy_context(display, external));
+    EXPECT_TRUE(terminate(display));
+    // The extension can also shut down the display between two Defold windows.
+    EXPECT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
+    WindowDelete(window);
+#if defined(_WIN32)
+    FreeLibrary(library);
+#else
+    dlclose(library);
+#endif
+}
+#endif
 
 static void CheckContextHandoff(HWindow first, HWindow second, WindowCreateParams params, WindowsGraphicsApi first_api, WindowsGraphicsApi second_api)
 {

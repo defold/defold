@@ -34,6 +34,16 @@ static struct
     bool       m_AllowPbuffer, m_AllowSurfaceless, m_RejectRestore;
 } g_Worker;
 
+static int EGL_CALL Initialize(EGLDisplay display, EGLint*, EGLint*)
+{
+    return display == g_Display;
+}
+
+static void* EGL_CALL NoExtension(const char*)
+{
+    return 0;
+}
+
 static int EGL_CALL BindAPI(EGLenum api)
 {
     return api == EGL_OPENGL_ES_API;
@@ -214,7 +224,8 @@ TEST(WindowEGL, SharedWorkerContext)
 {
     TestDisplay display = { { { 0, EGL_WINDOW_BIT, 24, 8, 8 } }, 1 };
     g_Display = &display;
-    g_Users = 1;
+    g_EGL.m_Initialize = Initialize;
+    g_EGL.m_GetProcAddress = NoExtension;
     g_EGL.m_BindAPI = BindAPI;
     g_EGL.m_ChooseConfig = ChooseConfigs;
     g_EGL.m_GetConfigAttrib = GetConfigAttrib;
@@ -259,10 +270,8 @@ TEST(WindowEGL, SharedWorkerContext)
 
         EXPECT_EQ((EGLContext)0, g_Worker.m_Current);
         EXPECT_EQ(0, g_Worker.m_LiveObjects);
-        EXPECT_EQ(1u, g_Users);
     }
 
-    g_Users = 0;
     g_Display = 0;
     g_EGL = {};
 }
