@@ -79,6 +79,9 @@ static VkFence g_PresentFence;
 static VkSemaphore g_PresentSemaphore;
 static VkSwapchainKHR g_PresentSwapChain;
 static uint32_t g_PresentFenceWaits;
+#if defined(DM_PLATFORM_LINUX)
+static HWindow g_InstanceExtensionWindow;
+#endif
 static VkAttachmentDescription g_DepthStencilAttachments[4];
 static uint32_t g_CapturedRenderPassCount;
 
@@ -249,6 +252,12 @@ namespace dmPlatform
     }
 
 #if defined(DM_PLATFORM_LINUX)
+    const char** VulkanGetRequiredInstanceExtensions(HWindow window, uint32_t* count)
+    {
+        g_InstanceExtensionWindow = window;
+        return VulkanGetRequiredInstanceExtensions(count);
+    }
+
     bool VulkanIsSurfaceUnmapped(HWindow)
     {
         return false;
@@ -276,8 +285,12 @@ namespace dmGraphics
         return VK_SUCCESS;
     }
 
-    VkResult CreateWindowSurface(HWindow, VkInstance, VkSurfaceKHR* surface, bool, void**)
+    VkResult CreateWindowSurface(HWindow window, VkInstance, VkSurfaceKHR* surface, bool, void**)
     {
+#if defined(DM_PLATFORM_LINUX)
+        // The instance must enable the extension for this surface's window.
+        EXPECT_EQ(window, g_InstanceExtensionWindow);
+#endif
         if (g_FailureStage == 0)
         {
             // A failed platform factory may overwrite the output with an invalid handle.
@@ -403,6 +416,9 @@ class VulkanInitializationTest : public jc_test_base_class
         g_DestroyedDevices = 0;
         g_FailureStage = 0;
         g_ResourceCreationAttempts = 0;
+#if defined(DM_PLATFORM_LINUX)
+        g_InstanceExtensionWindow = 0;
+#endif
         vkDestroyInstance = DestroyInstance;
         vkDestroySurfaceKHR = DestroySurface;
         vkDestroyDevice = DestroyDevice;

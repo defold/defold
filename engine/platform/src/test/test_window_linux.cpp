@@ -3713,6 +3713,27 @@ TEST(LinuxWindow, VulkanResetLoader)
     EXPECT_EQ(2u, count);
 }
 
+static void VerifyVulkanSurface(HWindow window, const char** extensions, uint32_t count)
+{
+    ASSERT_TRUE(extensions);
+    ASSERT_EQ(2u, count);
+    WindowCreateParams params = Params();
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    VkInstanceCreateInfo info = {};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.enabledExtensionCount = count;
+    info.ppEnabledExtensionNames = extensions;
+    VkInstance instance;
+    ASSERT_EQ(VK_SUCCESS, vkCreateInstance(&info, 0, &instance));
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    EXPECT_EQ(VK_SUCCESS, dmPlatform::VulkanCreateWindowSurface(instance, window, &surface));
+    EXPECT_TRUE(surface);
+    vkDestroySurfaceKHR(instance, surface, 0);
+    vkDestroyInstance(instance, 0);
+}
+
 // Standalone clients can probe extensions before opening a window and use them to create its Vulkan surface.
 TEST(LinuxWindow, VulkanDisplaySelection)
 {
@@ -3744,22 +3765,50 @@ TEST(LinuxWindow, VulkanDisplaySelection)
         ASSERT_STREQ("VK_KHR_wayland_surface", early);
     }
 
-    WindowCreateParams params = Params();
-    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
-    params.m_Hidden = true;
-    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, params));
-    VkInstanceCreateInfo info = {};
-    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    info.enabledExtensionCount = count;
-    info.ppEnabledExtensionNames = probe;
-    VkInstance instance;
-    ASSERT_EQ(VK_SUCCESS, vkCreateInstance(&info, 0, &instance));
-    VkSurfaceKHR surface = VK_NULL_HANDLE;
-    EXPECT_EQ(VK_SUCCESS, dmPlatform::VulkanCreateWindowSurface(instance, w, &surface));
-    EXPECT_TRUE(surface);
-    vkDestroySurfaceKHR(instance, surface, 0);
-    vkDestroyInstance(instance, 0);
+    VerifyVulkanSurface(w, probe, count);
     dmPlatform::DeleteWindow(w);
+}
+
+// A newer handle on a different display must not change the instance extensions for the original surface.
+TEST(LinuxWindow, VulkanMixedWindowBackends)
+{
+    if (!getenv("DISPLAY") || !getenv("WAYLAND_DISPLAY") || getenv("WAYLAND_SOCKET"))
+    {
+        SKIP();
+    }
+
+    HWindow x11 = dmPlatform::NewWindow();
+    ASSERT_TRUE(x11);
+    if (!x11->m_X11)
+    {
+        dmPlatform::DeleteWindow(x11);
+        SKIP();
+    }
+
+    char* display = strdup(getenv("DISPLAY"));
+    unsetenv("DISPLAY");
+    HWindow wayland = dmPlatform::NewWindow();
+    setenv("DISPLAY", display, 1);
+    free(display);
+    if (!wayland)
+    {
+        dmPlatform::DeleteWindow(x11);
+        SKIP();
+    }
+
+    ASSERT_TRUE(wayland->m_Wayland);
+    uint32_t count = 0;
+    const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(x11, &count);
+    VerifyVulkanSurface(x11, extensions, count);
+    dmPlatform::DeleteWindow(x11);
+
+    x11 = dmPlatform::NewWindow();
+    ASSERT_TRUE(x11);
+    ASSERT_TRUE(x11->m_X11);
+    extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(wayland, &count);
+    VerifyVulkanSurface(wayland, extensions, count);
+    dmPlatform::DeleteWindow(x11);
+    dmPlatform::DeleteWindow(wayland);
 }
 
 // A launcher-provided socket supports multiple windows and keeps the surviving window's EGL display alive.

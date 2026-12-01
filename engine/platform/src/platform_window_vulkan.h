@@ -23,6 +23,8 @@ namespace dmPlatform
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count);
     void         VulkanSetLoader(PFN_vkGetInstanceProcAddr get_instance_proc_addr);
 #if defined(DM_PLATFORM_LINUX)
+    // Use the display connection that will create this window's surface.
+    const char** VulkanGetRequiredInstanceExtensions(HWindow window, uint32_t* count);
     bool         VulkanIsSurfaceUnmapped(HWindow window);
 #else
     inline bool VulkanIsSurfaceUnmapped(HWindow)

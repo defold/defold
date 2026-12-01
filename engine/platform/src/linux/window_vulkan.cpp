@@ -117,7 +117,7 @@ namespace dmPlatform
         return extension;
     }
 
-    const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
+    const char** VulkanGetRequiredInstanceExtensions(HWindow window, uint32_t* count)
     {
         static const char* xcb[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XCB_SURFACE_EXTENSION_NAME };
         static const char* xlib[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME };
@@ -129,8 +129,8 @@ namespace dmPlatform
             return 0;
         }
 
-        HWindow w = LinuxActiveWindow();
-        const char* extension = w ? SurfaceExtension(w->m_Display, loader) : ProbeSurfaceExtension(loader);
+        HWindow target = window ? window : LinuxActiveWindow();
+        const char* extension = target ? SurfaceExtension(target->m_Display, loader) : ProbeSurfaceExtension(loader);
         *count = extension ? 2 : 0;
         if (!extension)
         {
@@ -143,6 +143,11 @@ namespace dmPlatform
         }
 
         return !strcmp(extension, xcb[1]) ? xcb : xlib;
+    }
+
+    const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
+    {
+        return VulkanGetRequiredInstanceExtensions(0, count);
     }
 
     VkResult VulkanCreateWindowSurface(VkInstance instance, HWindow w, VkSurfaceKHR* surface)
