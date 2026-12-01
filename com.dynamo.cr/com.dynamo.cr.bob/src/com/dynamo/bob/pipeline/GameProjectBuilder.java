@@ -25,7 +25,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -169,15 +168,8 @@ public class GameProjectBuilder extends Builder {
                 .addInput(input)
                 .addOutput(input.disableMinifyPath().changeExt(".projectc").disableCache());
 
-        List<IResource> settings = project.getPropertyFilesAsResources();
-        settings.forEach(builder::addInput);
-        if (settings.size() > 1) {
-            // Task inputs are sorted for hashing, but later settings override earlier ones.
-            StringBuilder settingsOrder = new StringBuilder();
-            for (IResource propertyFile : settings) {
-                HexFormat.of().formatHex(settingsOrder, propertyFile.sha1());
-            }
-            builder.addExtraCacheKey(settingsOrder.toString());
+        for (IResource propertyFile : project.getPropertyFilesAsResources()) {
+            builder.addInput(propertyFile);
         }
         String certificates = project.getProjectProperties().getStringValue("network", "ssl_certificates");
         if (isPathSet(certificates)) {

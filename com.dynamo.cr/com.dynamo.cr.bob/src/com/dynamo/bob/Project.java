@@ -145,6 +145,7 @@ public class Project implements AutoCloseable {
     private Map<String, String> options = new HashMap<String, String>();
     private List<URI> libUrls = new ArrayList<URI>();
     private List<String> propertyFiles = new ArrayList<>();
+    private final Map<String, String> projectRelativeSettingsPaths = new HashMap<>();
     private List<String> buildServerHeaders = new ArrayList<>();
     private List<String> engineBuildDirs = new ArrayList<>();
     private BobProjectProperties projectProperties;
@@ -844,11 +845,7 @@ public class Project implements AutoCloseable {
             }
             else
             {
-                // Track the exact file even if another settings file has the same name.
-                DefaultFileSystem disk = new DefaultFileSystem();
-                disk.setRootDirectory(path.getParent().toString());
-                IResource settings = disk.get(path.getFileName().toString());
-                resources.add(new FileSystemMountPoint.MountedFileSystemResource(fileSystem, settings));
+                resources.add(fileSystem.get(projectRelativeSettingsPaths.getOrDefault(propertyFile, path.getFileName().toString())));
             }
         }
         return resources;
@@ -936,13 +933,16 @@ public class Project implements AutoCloseable {
         // External settings directories can supply manifests and other shared project resources.
         Path projectRoot = new File(getRootDirectory()).getCanonicalFile().toPath();
         Set<Path> settingsDirectories = new HashSet<>();
+        projectRelativeSettingsPaths.clear();
         for (String propertyFile : propertyFiles) {
             File settings = new File(propertyFile);
             if (!settings.isAbsolute() || settings.getParentFile() == null) {
                 continue;
             }
             Path directory = settings.getParentFile().getCanonicalFile().toPath();
-            if (!directory.startsWith(projectRoot) && settingsDirectories.add(directory)) {
+            if (directory.startsWith(projectRoot)) {
+                projectRelativeSettingsPaths.put(propertyFile, projectRoot.relativize(directory.resolve(settings.getName())).toString());
+            } else if (settingsDirectories.add(directory)) {
                 DefaultFileSystem disk = new DefaultFileSystem();
                 disk.setRootDirectory(directory.toString());
                 fileSystem.addMountPoint(new FileSystemMountPoint(fileSystem, disk));

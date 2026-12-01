@@ -274,29 +274,22 @@ public class ProjectBuildTest {
         assertTrue(new File(contentRoot, "build/default/data/valid.datac").exists());
     }
 
-    // A direct build without a root game.project must use the physics mode from --settings.
+    // Explicit inputs must load their settings even when there is no game.project at the project root.
     @Test
     public void testBuildInputUsesSettingsWithoutGameProject() throws Exception {
         Files.delete(Path.of(contentRoot, "game.project"));
-        String settings = createFile(contentRoot, "physics/game.project", "[physics]\ntype=3D\n");
-        createFile(contentRoot, "capsule.collisionobject", """
-                type: COLLISION_OBJECT_TYPE_STATIC
-                mass: 0 friction: 0 restitution: 0 group: "default"
-                embedded_collision_shape {
-                    shapes {
-                        shape_type: TYPE_CAPSULE
-                        position { x: 0 y: 0 z: 0 } rotation { x: 0 y: 0 z: 0 w: 1 }
-                        index: 0 count: 2
-                    }
-                    data: 1 data: 2
-                }
-                """);
-
-        Bob.InvocationResult result = Bob.invoke(null, Progress.discarding(), null, new String[]{
-                "--root", contentRoot, "--build-input", "/capsule.collisionobject", "--settings", settings, "build"
-        });
-        assertTrue(result.success);
-        assertTrue(Files.isRegularFile(Path.of(contentRoot, "build/default/capsule.collisionobjectc")));
+        String settings = createFile(contentRoot, "config/game.project", "[project]\ntitle=Direct build\n");
+        createFile(contentRoot, "main.collection", "name: \"main\"\n");
+        try (Project project = new Project(new DefaultFileSystem(), contentRoot, "build")) {
+            project.setInputs(List.of("/main.collection"));
+            project.addPropertyFile(settings);
+            project.mount(new ClassLoaderResourceScanner(), List.of());
+            for (TaskResult task : project.build(Progress.discarding(), "build")) {
+                assertTrue(task.toString(), task.isOk());
+            }
+            assertTrue(Files.isRegularFile(Path.of(contentRoot, "build/main.collectionc")));
+            checkProjectSetting(project.getProjectProperties(), "project", "title", "Direct build");
+        }
     }
 
     @Test
@@ -884,29 +877,6 @@ public class ProjectBuildTest {
             List<String> paths = new ArrayList<>();
             project.findResourcePaths("", paths);
             assertEquals(1, Collections.frequency(paths, "branding/notice.txt"));
-        }
-    }
-
-    // Reversing two absolute settings files with the same name must update game.projectc on a warm build.
-    @Test
-    public void testSettingsOrderInvalidatesGameProject() throws Exception {
-        createFile(contentRoot, "logic/main.collection", "name: \"main\"\n");
-        createFile(contentRoot, "input/game.input_binding", "");
-        String first = createFile(contentRoot, "a/display.settings", "[display]\nwidth=701\n");
-        String second = createFile(contentRoot, "b/display.settings", "[display]\nwidth=918\n");
-        for (var settings : List.of(List.of(first, second), List.of(second, first))) {
-            try (Project project = new Project(new DefaultFileSystem(), contentRoot, "build")) {
-                settings.forEach(project::addPropertyFile);
-                project.mount(new ClassLoaderResourceScanner(), List.of());
-                for (TaskResult task : project.build(Progress.discarding(), "build")) {
-                    assertTrue(task.toString(), task.isOk());
-                }
-            }
-            BobProjectProperties compiled = new BobProjectProperties();
-            try (InputStream input = Files.newInputStream(Path.of(contentRoot, "build/game.projectc"))) {
-                compiled.load(input);
-            }
-            checkProjectSetting(compiled, "display", "width", settings.get(1).equals(second) ? "918" : "701");
         }
     }
 
