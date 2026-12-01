@@ -641,11 +641,29 @@ namespace dmPlatform
         {
             if (current->m_Ready && current->m_EventThread == thread)
             {
-                // If capture returned, the next button message can identify which buttons are still held.
-                if (current->m_PendingButtonReset && GetCapture() != current->m_Window)
+                // A child can receive a button release while it owns capture. Keep buttons
+                // that are still down, even if the child holds capture across this poll.
+                HWND capture = GetCapture();
+                if (current->m_PendingButtonReset && capture != current->m_Window)
                 {
-                    memset(current->m_Input.m_Buttons, 0, sizeof(current->m_Input.m_Buttons));
-                    current->m_PendingButtonReset = false;
+                    if (GetAncestor(capture, GA_ROOT) == current->m_Window)
+                    {
+                        const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+                        const int keys[] = { swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON,
+                                             VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
+                        for (unsigned i = 0; i < DM_ARRAY_SIZE(keys); ++i)
+                        {
+                            if (!(GetKeyState(keys[i]) & 0x8000))
+                            {
+                                current->m_Input.m_Buttons[i] = 0;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        memset(current->m_Input.m_Buttons, 0, sizeof(current->m_Input.m_Buttons));
+                        current->m_PendingButtonReset = false;
+                    }
                 }
 
                 UpdateWindowPlacement(current, false);
