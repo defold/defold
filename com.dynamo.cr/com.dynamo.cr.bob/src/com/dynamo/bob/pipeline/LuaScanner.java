@@ -28,6 +28,7 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.WritableToken;
 import org.antlr.v4.runtime.tree.ErrorNode;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.ParseTreeWalker;
@@ -215,6 +216,93 @@ public class LuaScanner {
         var result = new Result(errors.isEmpty(), errors, List.copyOf(modules), properties, resultCode);
         TimeProfiler.stop();
         return result;
+    }
+
+    /** Validate the Lua 5.1 subset of the shared grammar before packaging source for that runtime. */
+    public static List<ParseError> validateLua51(String source) {
+        List<ParseError> errors = new ArrayList<>();
+        ErrorListener errorListener = new ErrorListener(errors);
+        LuaLexer lexer = new LuaLexer(CharStreams.fromString(source));
+        lexer.removeErrorListeners();
+        lexer.addErrorListener(errorListener);
+        CommonTokenStream tokens = new CommonTokenStream(lexer);
+        // "goto" is an ordinary identifier in Lua 5.1.
+        tokens.fill();
+        for (Token token : tokens.getTokens()) {
+            if (token.getType() == LuaLexer.GOTO) {
+                ((WritableToken) token).setType(LuaLexer.NAME);
+            }
+        }
+        LuaParser parser = new LuaParser(tokens);
+        parser.removeErrorListeners();
+        parser.addErrorListener(errorListener);
+        new ParseTreeWalker().walk(new LuaParserBaseListener() {
+            private void unsupported(Token token) {
+                errorListener.syntaxError(parser, token, token.getLine(), token.getCharPositionInLine(),
+                        "Lua 5.1 does not support this syntax near '" + token.getText() + "'", null);
+            }
+
+            @Override
+            public void enterAttrib(LuaParser.AttribContext ctx) {
+                if (ctx.getChildCount() != 0) {
+                    unsupported(ctx.getStart());
+                }
+            }
+
+            @Override
+            public void enterBlock(LuaParser.BlockContext ctx) {
+                boolean afterBreak = false;
+                LuaParser.StatContext previous = null;
+                for (LuaParser.StatContext stat : ctx.stat()) {
+                    if (stat.SEMICOLON() != null) {
+                        if (previous == null || previous.SEMICOLON() != null) {
+                            unsupported(stat.getStart());
+                        }
+                    } else {
+                        if (afterBreak || (stat.variable() != null
+                                && !(stat.variable() instanceof LuaParser.FunctioncallContext))) {
+                            unsupported(stat.getStart());
+                        }
+                        afterBreak |= stat.breakstat() != null;
+                    }
+                    previous = stat;
+                }
+                if (afterBreak && ctx.retstat() != null) {
+                    unsupported(ctx.retstat().getStart());
+                }
+            }
+
+            @Override
+            public void visitTerminal(TerminalNode node) {
+                Token token = node.getSymbol();
+                int type = token.getType();
+                if (type == LuaLexer.BITAND || type == LuaLexer.BITOR || type == LuaLexer.BITNOT
+                        || type == LuaLexer.BITSHL || type == LuaLexer.BITSHR
+                        || type == LuaLexer.DIVFLOOR || type == LuaLexer.DCOLON) {
+                    unsupported(token);
+                } else if (type == LuaLexer.HEX_FLOAT) {
+                    // Lua 5.1's numeral scanner accepts unsigned hex exponents, but not hex fractions or signs.
+                    if (token.getText().contains(".") || token.getText().matches(".*[pP][+-].*")) {
+                        unsupported(token);
+                    }
+                } else if (type == LuaLexer.NORMALSTRING || type == LuaLexer.CHARSTRING) {
+                    String text = token.getText();
+                    for (int i = 1; i < text.length() - 1; i++) {
+                        char c = text.charAt(i);
+                        if (c == '\\') {
+                            i++;
+                            if (text.charAt(i) == '\r' && text.charAt(i + 1) == '\n') {
+                                i++;
+                            }
+                        } else if (c == '\r' || c == '\n') {
+                            unsupported(token);
+                            break;
+                        }
+                    }
+                }
+            }
+        }, parser.chunk());
+        return List.copyOf(errors);
     }
 
     private static class ErrorListener extends BaseErrorListener {

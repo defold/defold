@@ -1767,7 +1767,7 @@ public class Project implements AutoCloseable {
         for (Platform platform : architectures) {
             // Shared web content must also load in any selected Lua 5.1 engine.
             if ((platform == Platform.WasmWeb || platform == Platform.WasmPthreadWeb)
-                    && !ExtenderUtil.isLibrarySelected(this, platform, "luajit-5.1")) {
+                    && !ExtenderUtil.isLuaJITSelected(this, platform)) {
                 return false;
             }
         }

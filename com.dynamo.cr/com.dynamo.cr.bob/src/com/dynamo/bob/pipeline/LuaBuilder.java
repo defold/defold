@@ -499,6 +499,11 @@ public abstract class LuaBuilder extends Builder {
         // include uncompressed Lua source code instead of bytecode
         // see https://forum.defold.com/t/urgent-need-help-i-have-huge-problem-with-game-submission-to-apple/68031
         if (useUncompressedLuaSource || !project.option("use-luajit", "true").equals("true")) {
+            if (!project.option("use-luajit", "true").equals("true")) {
+                for (LuaScanner.ParseError error : LuaScanner.validateLua51(script)) {
+                    throw new CompileExceptionError(sourceResource, error.startLine() + 1, error.message());
+                }
+            }
             constructLuaJITBytecode(task, script, false);
             srcBuilder.setScript(ByteString.copyFrom(script.getBytes()));
         }

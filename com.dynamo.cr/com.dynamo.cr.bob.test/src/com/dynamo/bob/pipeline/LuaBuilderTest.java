@@ -449,6 +449,70 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // Default Lua precedes appended engine libraries; explicit libraries precede engine defaults.
+    @Test
+    public void testHTML5RuntimeLinkOrder() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      engineLibs: [luajit-5.1]\n");
+            Task task = buildLuaTask("/lua_first_" + platform + ".script", "return 42");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      libs: [luajit-5.1]\n");
+            task = buildLuaTask("/jit_first_" + platform + ".script", "return 42");
+            source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(source.getScript().isEmpty());
+            assertFalse(source.getBytecode().isEmpty());
+        }
+    }
+
+    // Default Lua validates every Lua resource against 5.1 syntax, including LuaJIT-only operators and labels.
+    @Test
+    public void testHTML5Lua51Syntax() throws Exception {
+        Project p = getProject();
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
+                for (String script : new String[]{"return 7 & 3", "::label:: return 1", "while true do break local x = 1 end"}) {
+                    try {
+                        buildLuaTask("/syntax_" + platform + extension, script);
+                        fail("Lua 5.1 must reject: " + script);
+                    } catch (CompileExceptionError e) {
+                        assertTrue(e.getMessage(), e.getMessage().contains("Lua 5.1"));
+                    }
+                }
+            }
+        }
+    }
+
+    // Mixed-runtime bundles require 5.1 syntax; all-LuaJIT bundles retain extensions even with source output forced.
+    @Test
+    public void testHTML5Lua51ValidationScope() throws Exception {
+        Project p = getProject();
+        p.setOption("platform", "wasm-web");
+        p.setOption("architectures", "wasm-web,wasm_pthread-web");
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        addFile("/luajit.appmanifest", "platforms:\n  wasm-web:\n    context:\n      libs: [luajit-5.1]\n      excludeLibs: [lua]\n");
+        try {
+            buildLuaTask("/mixed_syntax.script", "return 7 & 3");
+            fail("A bundled Lua 5.1 runtime must reject bitwise syntax");
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("Lua 5.1"));
+        }
+        addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      libs: [luajit-5.1]\n      excludeLibs: [lua]\n");
+        p.setOption("use-uncompressed-lua-source", "true");
+        Task task = buildLuaTask("/jit_syntax.script", "return 7 & 3");
+        LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+        assertFalse(source.getScript().isEmpty());
+        assertTrue(source.getBytecode().isEmpty());
+    }
+
     // Shared resources use bytecode only when both bundled web architectures select LuaJIT.
     @Test
     public void testMixedHTML5RuntimesUseSource() throws Exception {

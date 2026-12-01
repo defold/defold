@@ -47,6 +47,41 @@ public class LuaScannerTest {
         assertEquals(expected, modules.getFirst());
     }
 
+    // Validate the shared grammar's Lua 5.1 restrictions against source cases checked with stock web Lua.
+    @Test
+    public void testLua51Syntax() {
+        for (String source : new String[]{
+                "return 7 ^ 3, 7 ~= 3",
+                "local t = {}; for k,v in pairs(t) do if v then break end end",
+                "return [[& // ::label::]]",
+                "local f=function(...) return ... end; return f(1,2)",
+                "while true do break; end",
+                "local x=1; return x",
+                "return 0x1p2",
+                "return \"\\x41\"",
+                "local goto=1; return goto"}) {
+            assertTrue(source, LuaScanner.validateLua51(source).isEmpty());
+        }
+        for (String source : new String[]{
+                "return 7 & 3",
+                "return 7 | 3",
+                "return ~3",
+                "return 7 << 3",
+                "return 7 >> 3",
+                "return 7 // 3",
+                "::label:: return 1",
+                "goto label",
+                "local x <const> = 1",
+                "; return 1",
+                "local x=1;; return x",
+                "while true do break print(1) end",
+                "return \"\\z\nhi\"",
+                "return 0x1.2p3",
+                "return 0x1p-1"}) {
+            assertTrue(source, !LuaScanner.validateLua51(source).isEmpty());
+        }
+    }
+
     @Test
     public void testScanner() throws Exception {
         String file = getFile("test_scanner.lua");

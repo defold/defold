@@ -1684,10 +1684,10 @@ public class ExtenderUtil {
     }
 
     /**
-     * Resolve a library added by project/extension manifests, without platform defaults.
+     * Resolve the web Lua runtime, including the default Lua archive and link order.
      * Named engine extensions apply first, followed by the combined app manifest.
      */
-    public static boolean isLibrarySelected(Project project, Platform platform, String library) throws IOException, CompileExceptionError {
+    public static boolean isLuaJITSelected(Project project, Platform platform) throws IOException, CompileExceptionError {
         List<String> sections = new ArrayList<>();
         sections.add("common");
         sections.addAll(Arrays.asList(platform.getExtenderPaths()));
@@ -1701,12 +1701,14 @@ public class ExtenderUtil {
             extensions.put((String) manifest.get("name"), Map.entry(resource, manifest));
         }
         Map<String, List<String>> libraries = new HashMap<>();
+        libraries.put("engineLibs", new ArrayList<>(List.of("lua")));
         for (Map.Entry<IResource, Map<String, Object>> extension : extensions.values()) {
             try {
                 for (String section : sections) {
                     Map<String, Object> context = getManifestContext(extension.getValue(), section);
                     mergeLibraryContext(libraries, context);
-                    applyLibraryFilters(libraries, context, library);
+                    applyLibraryFilters(libraries, context, "lua");
+                    applyLibraryFilters(libraries, context, "luajit-5.1");
                 }
             } catch (RuntimeException e) {
                 throw new CompileExceptionError(extension.getKey(), -1, e);
@@ -1724,13 +1726,21 @@ public class ExtenderUtil {
                     mergeLibraryContext(appContext, context);
                 }
                 mergeLibraryContext(libraries, appContext);
-                applyLibraryFilters(libraries, appContext, library);
+                applyLibraryFilters(libraries, appContext, "lua");
+                applyLibraryFilters(libraries, appContext, "luajit-5.1");
             } catch (RuntimeException e) {
                 throw new CompileExceptionError(appManifest, -1, e);
             }
         }
-        return libraries.getOrDefault("libs", List.of()).contains(library)
-                || libraries.getOrDefault("engineLibs", List.of()).contains(library);
+        // Extender links explicit libraries before engine libraries; the first Lua API provider wins.
+        for (String key : List.of("libs", "engineLibs")) {
+            for (String library : libraries.getOrDefault(key, List.of())) {
+                if (library.equals("lua") || library.equals("luajit-5.1")) {
+                    return library.equals("luajit-5.1");
+                }
+            }
+        }
+        return false;
     }
 
     public static boolean hasSymbol(String symbolName, Map<String, Object> platformSettings) throws IOException, CompileExceptionError {
