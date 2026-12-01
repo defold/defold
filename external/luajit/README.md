@@ -1,8 +1,9 @@
 # LuaJIT
 
 LuaJIT is built from the bundled upstream revision
-`3e223cb8a41cff3b92931acb846af7b67a5d2537`, with `defold.patch` renaming its
-public Lua symbols to avoid conflicts with other libraries.
+`63c8f1a9b479ba5518cf6a170ff7729178bc3cfd`, with `defold.patch` renaming its
+public Lua symbols to avoid conflicts with other libraries and preserving
+Defold's 16-byte userdata and allocator alignment.
 
 Build and install it through the regular Defold platform setup:
 

@@ -20,7 +20,7 @@ diff -ruwN --exclude=.git repo_a/src/luajit_rolling.h repo_b/src/luajit_rolling.
  #define LUAJIT_VERSION_NUM	20199  /* Deprecated. */
 -#define LUAJIT_VERSION_SYM	luaJIT_version_2_1_ROLLING
 +#define LUAJIT_VERSION_SYM	dm_luaJIT_version_2_1_ROLLING
- #define LUAJIT_COPYRIGHT	"Copyright (C) 2005-2025 Mike Pall"
+ #define LUAJIT_COPYRIGHT	"Copyright (C) 2005-2026 Mike Pall"
  #define LUAJIT_URL		"https://luajit.org/"
  
 diff -ruwN --exclude=.git repo_a/src/lua.h repo_b/src/lua.h
@@ -204,3 +204,36 @@ diff -ruwN --exclude=.git repo_a/src/lua_rename.h repo_b/src/lua_rename.h
 +#define luaJIT_setmode DM_LUA_RENAME(luaJIT_setmode)
 +
 +#endif
+diff --git a/src/lj_obj.h b/src/lj_obj.h
+--- a/src/lj_obj.h
++++ b/src/lj_obj.h
+@@ -320,7 +320,7 @@
+ /* -- Userdata object ----------------------------------------------------- */
+ 
+ /* Userdata object. Payload follows. */
+-typedef struct GCudata {
++typedef struct LJ_ALIGN(16) GCudata {
+   GCHeader;
+   uint8_t udtype;	/* Userdata type. */
+   uint8_t unused2;
+@@ -329,6 +329,8 @@
+   GCRef metatable;	/* Must be at same offset in GCtab. */
+   uint32_t align1;	/* To force 8 byte alignment of the payload. */
+ } GCudata;
++
++LJ_STATIC_ASSERT((sizeof(GCudata) % 16) == 0);
+ 
+ /* Userdata types. */
+ enum {
+diff --git a/src/lj_alloc.c b/src/lj_alloc.c
+--- a/src/lj_alloc.c
++++ b/src/lj_alloc.c
+@@ -36,7 +36,7 @@
+ #ifndef LUAJIT_USE_SYSMALLOC
+ 
+ #define MAX_SIZE_T		(~(size_t)0)
+-#define MALLOC_ALIGNMENT	((size_t)8U)
++#define MALLOC_ALIGNMENT	((size_t)16U)
+ 
+ #define DEFAULT_GRANULARITY	((size_t)128U * (size_t)1024U)
+ #define DEFAULT_TRIM_THRESHOLD	((size_t)2U * (size_t)1024U * (size_t)1024U)

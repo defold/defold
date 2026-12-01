@@ -509,6 +509,9 @@ public abstract class LuaBuilder extends Builder {
         // this is unacceptable for html5 games where size is a key factor
         // see https://github.com/defold/defold/issues/6891 for more info
         if (useLua51) {
+            for (LuaScanner.ParseError error : LuaScanner.validateLua51(script)) {
+                throw new CompileExceptionError(sourceResource, error.startLine() + 1, error.message());
+            }
             constructLuaJITBytecode(task, script, false);
             srcBuilder.setScript(ByteString.copyFrom(script.getBytes()));
         }
