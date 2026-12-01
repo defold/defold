@@ -167,11 +167,13 @@ namespace dmGameSystem
         return 2;
     }
 
-    /*# Move the body and its game object immediately.
+    /*# Set the body's world position and rotation.
+     * The change applies immediately to the physics body only. An enabled kinematic body
+     * takes its game object's world transform on the next physics step.
      * @name b3d.body.set_transform
      * @param body [type:userdata]
-     * @param position [type:vector3]
-     * @param rotation [type:quaternion]
+     * @param position [type:vector3] world position in game units
+     * @param rotation [type:quaternion] world rotation as a unit quaternion
      */
     static int SetTransform(lua_State* L)
     {
@@ -180,7 +182,7 @@ namespace dmGameSystem
         dmVMath::Quat* q = dmScript::CheckQuat(L, 3);
         b3Quat rotation = { { q->getX(), q->getY(), q->getZ() }, q->getW() };
         luaL_argcheck(L, b3IsValidQuat(rotation), 3, "expected a unit quaternion");
-        dmPhysics::SetBox3DTransform(id, p, rotation);
+        b3Body_SetTransform(id, p, rotation);
         return 0;
     }
 

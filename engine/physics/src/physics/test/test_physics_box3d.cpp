@@ -167,7 +167,7 @@ TEST(Box3D, NativeEventsOnly)
     Simulate(true, true, false);
 }
 
-// Factory-created bodies retain their assigned motion through enable and update their game object.
+// Enabling a factory-created body reads its game object's pose and preserves assigned velocities.
 TEST(Box3D, BodyMotionBeforeEnable)
 {
     NewContextParams params;
@@ -175,7 +175,6 @@ TEST(Box3D, BodyMotionBeforeEnable)
     HContext3D context = NewContext3D(params);
     NewWorldParams world_params;
     world_params.m_GetWorldTransformCallback = ReadPose;
-    world_params.m_SetWorldTransformCallback = WritePose;
     HWorld3D world = NewWorld3D(context, world_params);
     Actor actor;
     actor.m_Transform.SetIdentity();
@@ -193,22 +192,22 @@ TEST(Box3D, BodyMotionBeforeEnable)
     const Quat rotation = Quat::rotationY(0.7f);
     const Vector3 linear_velocity(-3.0f, 5.0f, 1.0f);
     const Vector3 angular_velocity(1.0f, 2.0f, -1.0f);
-    b3Pos native_position = { position.getX() * params.m_Scale, position.getY() * params.m_Scale, position.getZ() * params.m_Scale };
-    SetBox3DTransform(id, native_position, b3MakeQuatFromAxisAngle(b3Vec3_axisY, 0.7f));
+    actor.m_Transform.SetTranslation(position);
+    actor.m_Transform.SetRotation(rotation);
     SetLinearVelocity3D(context, object, linear_velocity);
     SetAngularVelocity3D(context, object, angular_velocity);
     ASSERT_FALSE(b3Body_IsEnabled(id));
-    ASSERT_NEAR(0.0f, Length(actor.m_Transform.GetTranslation() - position), 0.0001f);
-    ASSERT_NEAR(1.0f, dot(actor.m_Transform.GetRotation(), rotation), 0.0001f);
+    ASSERT_NEAR(0.0f, Length(Vector3(GetWorldPosition3D(context, object))), 0.0001f);
+    ASSERT_NEAR(1.0f, GetWorldRotation3D(context, object).getW(), 0.0001f);
     for (int enabled = 0; enabled <= 1; ++enabled)
     {
         SetEnabled3D(world, object, enabled != 0);
-        ASSERT_NEAR(0.0f, Length(Vector3(GetWorldPosition3D(context, object)) - position), 0.0001f);
-        ASSERT_NEAR(1.0f, dot(GetWorldRotation3D(context, object), rotation), 0.0001f);
         ASSERT_NEAR(0.0f, Length(GetLinearVelocity3D(context, object) - linear_velocity), 0.0001f);
         ASSERT_NEAR(0.0f, Length(GetAngularVelocity3D(context, object) - angular_velocity), 0.0001f);
     }
 
+    ASSERT_NEAR(0.0f, Length(Vector3(GetWorldPosition3D(context, object)) - position), 0.0001f);
+    ASSERT_NEAR(1.0f, dot(GetWorldRotation3D(context, object), rotation), 0.0001f);
     ASSERT_TRUE(b3Body_IsAwake(id));
     SetEnabled3D(world, object, false);
     EXPECT_EQ(0.0f, Length(GetLinearVelocity3D(context, object)));

@@ -22,7 +22,6 @@ namespace dmPhysics
     float GetBox3DScale(b3WorldId world);
     void  SetBox3DComponentEvents(b3WorldId world, bool enabled);
     void  SetBox3DAwake(b3BodyId body, bool awake);
-    void  SetBox3DTransform(b3BodyId body, b3Pos position, b3Quat rotation);
 }
 
 #endif

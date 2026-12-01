@@ -146,17 +146,6 @@ namespace dmPhysics
         ((World3D*)b3World_GetUserData(id))->m_SkipComponentEvents = !enabled;
     }
 
-    void SetBox3DTransform(b3BodyId id, b3Pos p, b3Quat q)
-    {
-        b3Body_SetTransform(id, p, q);
-        Body* body = (Body*)b3Body_GetUserData(id);
-        HWorld3D world = body->m_World;
-        if (world->m_Params.m_SetWorldTransformCallback)
-        {
-            world->m_Params.m_SetWorldTransformCallback(body->m_Data.m_UserData, Point3(Vector(p) / world->m_Context->m_Params.m_Scale), Rotation(q));
-        }
-    }
-
     bool IsBox3DBackend()
     {
         return true;
