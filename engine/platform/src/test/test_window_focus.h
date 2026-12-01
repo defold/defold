@@ -15,6 +15,7 @@
 #ifndef DM_TEST_WINDOW_FOCUS_H
 #define DM_TEST_WINDOW_FOCUS_H
 
+#include "../platform_window_constants.h"
 #include "../window.hpp"
 
 namespace dmWindowTest
@@ -30,7 +31,7 @@ namespace dmWindowTest
             if (!focused)
             {
                 ++observed->m_Losses;
-                observed->m_Key = dmPlatform::GetKey(observed->m_Window, 'A');
+                observed->m_Key = dmPlatform::GetKey(observed->m_Window, dmPlatform::PLATFORM_KEY_A);
                 observed->m_Button = dmPlatform::GetMouseButton(observed->m_Window, 0);
             }
         }
