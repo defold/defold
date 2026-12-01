@@ -219,7 +219,7 @@ public class LuaScanner {
     }
 
     /** Validate the Lua 5.1 subset of the shared grammar before packaging source for that runtime. */
-    public static List<ParseError> validateLua51(String source) {
+    static List<ParseError> validateLua51(String source) {
         List<ParseError> errors = new ArrayList<>();
         ErrorListener errorListener = new ErrorListener(errors);
         LuaLexer lexer = new LuaLexer(CharStreams.fromString(source));
