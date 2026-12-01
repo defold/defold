@@ -922,6 +922,9 @@ defold_target_link_libraries(platform_consumer "${TARGET_PLATFORM}" hid graphics
                     for library in ('EGL', 'GLESv1_CM', 'GLESv2'):
                         self.assertIn(library, libraries)
                 else:
+                    adapter = self.read_target(Path(directory), 'graphics_vulkan')
+                    dependencies = [item['id'].split('::')[0] for item in adapter.get('dependencies', [])]
+                    self.assertIn('platform_sdk_headers', dependencies)
                     self.assertIn('graphics_vulkan', libraries)
                     self.assertNotRegex(libraries, r'\b(?:lib)?graphics\.(?:a|lib)\b')
                     self.assertIn('platform_vulkan', libraries)
@@ -1013,6 +1016,46 @@ target_link_libraries(profiled PRIVATE profile)
             self.assertIn('libprofile_null.a(', (build / 'standalone.map').read_text())
             self.assertIn('libprofile.a(', (build / 'profiled.map').read_text())
             self.assertNotIn('libprofile_null.a(', (build / 'profiled.map').read_text())
+
+    # Installed Win32 archives must bring their system imports, including for OpenGL-only tools.
+    def test_win32_sdk_window_libraries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(win32_window_link_test LANGUAGES NONE)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+foreach(backend IN ITEMS opengl vulkan headless)
+    set(WITH_VULKAN OFF)
+    if(backend STREQUAL "vulkan")
+        set(WITH_VULKAN ON)
+    elseif(backend STREQUAL "headless")
+        set(DEFOLD_PLATFORM_WINDOW_LIBRARY platform_null)
+    endif()
+    add_library(consumer_${backend} INTERFACE)
+    defold_target_link_platform(consumer_${backend} x86_64-win32 SCOPE INTERFACE)
+    get_target_property(libs consumer_${backend} INTERFACE_LINK_LIBRARIES)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${backend}.txt" "${libs}")
+endforeach()
+set(DEFOLD_SDK_ROOT "${CMAKE_BINARY_DIR}/sdk")
+add_library(standalone_gdc INTERFACE)
+defold_target_link_libraries(standalone_gdc x86_64-win32 SCOPE INTERFACE hid mbedtls)
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/tools.txt"
+    CONTENT "$<TARGET_GENEX_EVAL:standalone_gdc,$<TARGET_PROPERTY:standalone_gdc,INTERFACE_LINK_LIBRARIES>>")
+''')
+            result = self.configure_project(root)
+            self.assertEqual(0, result.returncode, result.stdout)
+            imports = {'user32', 'gdi32', 'opengl32', 'imm32', 'dinput8', 'dxguid', 'shell32'}
+            for backend, library in [('opengl', 'platform'), ('vulkan', 'platform_vulkan'), ('headless', 'platform_null')]:
+                expected = {library} if backend == 'headless' else imports | {library}
+                if backend == 'vulkan':
+                    expected.add('dlib')
+                linked = (root / 'build' / f'{backend}.txt').read_text().split(';')
+                self.assertEqual(expected, set(linked), backend)
+            sdk_lib = root / 'build/sdk/lib/x86_64-win32'
+            tools = (root / 'build/tools.txt').read_text().split(';')
+            self.assertEqual([(sdk_lib / name).as_posix() for name in ('hid.lib', 'dmbedtls.lib')], tools)
 
     # Staging the service headers must preserve headless linking with in-tree or standalone graphics.
     def test_platform_service_graphics_headers_preserve_headless_linking(self):
