@@ -55,6 +55,7 @@
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
+#include "../../../hid/src/hid_private.h"
 #endif
 
 #if !defined(DM_HAS_THREADS) && defined(DM_SANITIZE_ADDRESS)
@@ -1072,6 +1073,38 @@ TEST_F(EngineTest, TextInputActionFromHid)
 }
 
 #if defined(__EMSCRIPTEN__)
+// Firefox wheel events already use the platform's up-positive direction when the engine creates HID.
+TEST_F(EngineTest, FirefoxKeepsPlatformWheelDirection)
+{
+    EM_ASM({
+        Module.testNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+        Object.defineProperty(globalThis, 'navigator', {
+            configurable: true,
+            value: { userAgent: 'Mozilla/5.0 Firefox/161.0', language: 'en' }
+        });
+    });
+
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[256];
+    const char* argv[] = { "test_engine", MAKE_PATH(project_path, "/game.projectc") };
+    bool initialized = dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
+    bool flipped = initialized && engine->m_HidContext->m_FlipScrollDirection;
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    EM_ASM({
+        if (Module.testNavigatorDescriptor) {
+            Object.defineProperty(globalThis, 'navigator', Module.testNavigatorDescriptor);
+        } else {
+            delete globalThis.navigator;
+        }
+        delete Module.testNavigatorDescriptor;
+    });
+    ASSERT_TRUE(initialized);
+    ASSERT_FALSE(flipped);
+}
+
 // Startup must print the console banner without browser globals, as required by Node 20 in CI.
 TEST_F(EngineTest, ConsoleBannerWithoutNavigator)
 {
