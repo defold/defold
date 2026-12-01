@@ -146,9 +146,8 @@ TEST_F(WindowResizeTest, SetWindowSizeUpdatesLogicalSize)
 }
 
 #if !defined(DM_TEST_WINDOW_DX12)
-// Verifies sampled depth starts in the render pass's final layout and keeps a
-// separate shader view for packed depth/stencil, including after target resize.
-TEST_F(WindowResizeTest, DepthSamplingViewSurvivesResize)
+// Resizing replaces the image view while preserving the texture handle and shader-readable layout.
+TEST_F(WindowResizeTest, SampledDepthTargetResize)
 {
     RenderTargetCreationParams params = {};
     params.m_DepthTexture = true;
@@ -166,19 +165,15 @@ TEST_F(WindowResizeTest, DepthSamplingViewSurvivesResize)
     HTexture handle = GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_DEPTH_BIT);
     VulkanTexture* depth = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, handle);
     ASSERT_NE((VulkanTexture*) 0, depth);
-    const VkImageView first_view = depth->GetDescriptorImageView();
+    const VkImageView first_view = depth->m_Handle.m_ImageView;
+    ASSERT_NE(VK_NULL_HANDLE, first_view);
     EXPECT_EQ(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth->m_ImageLayout[0]);
 
     SetRenderTargetSize(m_Context, target, 128, 128);
     EXPECT_EQ(handle, GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_DEPTH_BIT));
     EXPECT_EQ(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth->m_ImageLayout[0]);
-    EXPECT_NE(first_view, depth->GetDescriptorImageView());
-    EXPECT_NE(VK_NULL_HANDLE, depth->GetDescriptorImageView());
-    if (depth->m_Format == VK_FORMAT_D32_SFLOAT_S8_UINT || depth->m_Format == VK_FORMAT_D24_UNORM_S8_UINT ||
-        depth->m_Format == VK_FORMAT_D16_UNORM_S8_UINT)
-    {
-        EXPECT_NE(depth->m_Handle.m_ImageView, depth->GetDescriptorImageView());
-    }
+    EXPECT_NE(first_view, depth->m_Handle.m_ImageView);
+    EXPECT_NE(VK_NULL_HANDLE, depth->m_Handle.m_ImageView);
 
     DeleteRenderTarget(m_Context, target);
 }

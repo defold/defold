@@ -967,6 +967,14 @@ bail:
         vk_view_create_info.subresourceRange.baseArrayLayer = 0;
         vk_view_create_info.subresourceRange.layerCount     = imageLayers;
 
+        // Depth/stencil framebuffer attachments ignore the view's aspect mask. Select
+        // depth for shader reads so the same view can serve both roles.
+        if (vk_aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) &&
+            (vk_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)))
+        {
+            vk_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        }
+
         VkImageView image_view;
         res = vkCreateImageView(vk_device, &vk_view_create_info, 0, &image_view);
         if (res != VK_SUCCESS)
@@ -975,21 +983,6 @@ bail:
         }
 
         handle.m_ImageView = image_view;
-
-        // A packed depth/stencil view can be attached to a framebuffer. A shader
-        // descriptor must select just one aspect, which is depth for these textures.
-        if (vk_aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) &&
-            (vk_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)))
-        {
-            vk_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-            res = vkCreateImageView(vk_device, &vk_view_create_info, 0, &image_view);
-            if (res != VK_SUCCESS)
-            {
-                goto bail;
-            }
-
-            handle.m_DepthSamplingView = image_view;
-        }
 
         textureOut->m_Format                  = vk_format;
         textureOut->m_Destroyed               = 0;
@@ -1605,12 +1598,6 @@ bail:
     void DestroyTexture(VkDevice vk_device, VulkanTexture::VulkanHandle* handle)
     {
         assert(handle);
-        if (handle->m_DepthSamplingView != VK_NULL_HANDLE)
-        {
-            vkDestroyImageView(vk_device, handle->m_DepthSamplingView, 0);
-            handle->m_DepthSamplingView = VK_NULL_HANDLE;
-        }
-
         if (handle->m_ImageView != VK_NULL_HANDLE)
         {
             vkDestroyImageView(vk_device, handle->m_ImageView, 0);

@@ -1093,8 +1093,7 @@ static bool CheckMultisampledDepthAttachment(HContext context, HRenderTarget res
     return valid;
 }
 
-// Sample a packed depth/stencil target with no color attachments, including
-// after writing new depth following a previous shader read in the same frame.
+// Verify that stencil gates depth writes on a resized packed attachment and that each pass can sample the result.
 static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& resources)
 {
     const uint32_t size = 64;
@@ -1110,31 +1109,46 @@ static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& 
     HRenderTarget depth_target = NewRenderTarget(context, flags, params);
     HProgram program = NewCaptureProgram(context, ADAPTER_FAMILY_VULKAN, CAPTURE_PROGRAM_TEXTURE_2D);
     const CaptureVertex triangle[] = {
-        { { -1.0f, -1.0f, 0.0f }, { 0.5f, 0.5f, 0.0f } },
-        { {  3.0f, -1.0f, 0.0f }, { 0.5f, 0.5f, 0.0f } },
-        { { -1.0f,  3.0f, 0.0f }, { 0.5f, 0.5f, 0.0f } },
+        { { -1.0f, -1.0f, 0.75f }, { 0.5f, 0.5f, 0.0f } },
+        { {  3.0f, -1.0f, 0.75f }, { 0.5f, 0.5f, 0.0f } },
+        { { -1.0f,  3.0f, 0.75f }, { 0.5f, 0.5f, 0.0f } },
     };
     HVertexBuffer vertices = NewVertexBuffer(context, sizeof(triangle), triangle, BUFFER_USAGE_STATIC_DRAW);
     HTexture depth = depth_target ? GetRenderTargetTexture(context, depth_target, BUFFER_TYPE_DEPTH_BIT) : 0;
     bool valid = depth && program && vertices;
     if (valid)
     {
-        DisableState(context, STATE_DEPTH_TEST);
-        DisableState(context, STATE_STENCIL_TEST);
+        const uint32_t resized = size * 2;
+        SetRenderTargetSize(context, depth_target, resized, resized);
+        SetDepthMask(context, true);
+        SetDepthFunc(context, COMPARE_FUNC_ALWAYS);
+        SetStencilMask(context, 0xff);
+        SetStencilOp(context, STENCIL_OP_KEEP, STENCIL_OP_KEEP, STENCIL_OP_KEEP);
         DisableState(context, STATE_BLEND);
         DisableState(context, STATE_CULL_FACE);
-        EnableProgram(context, program);
         EnableVertexBuffer(context, vertices, 0);
-        EnableVertexDeclaration(context, resources.m_Declaration, 0, 0, program);
 
         // Sample both passes in one submission. Each draw covers half of the
         // output, so the readback observes each depth value without a mid-frame flush.
-        const float values[] = { 0.25f, 0.75f };
+        const uint32_t stencil_refs[] = { 0, 1 };
         const uint32_t half = CAPTURE_SIZE / 2;
-        for (uint32_t i = 0; i < DM_ARRAY_SIZE(values); ++i)
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(stencil_refs); ++i)
         {
             SetRenderTarget(context, depth_target, RenderTargetBindingParams());
-            Clear(context, flags, 0, 0, 0, 0, values[i], 0);
+            SetViewport(context, 0, 0, resized, resized);
+            Clear(context, flags, 0, 0, 0, 0, 0.25f, 1);
+            // The first draw fails stencil and preserves 0.25. The second passes and writes 0.75.
+            EnableState(context, STATE_DEPTH_TEST);
+            EnableState(context, STATE_STENCIL_TEST);
+            SetStencilFunc(context, COMPARE_FUNC_EQUAL, stencil_refs[i], 0xff);
+            EnableProgram(context, resources.m_Program);
+            EnableVertexDeclaration(context, resources.m_Declaration, 0, 0, resources.m_Program);
+            Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+            DisableState(context, STATE_DEPTH_TEST);
+            DisableState(context, STATE_STENCIL_TEST);
+            EnableProgram(context, program);
+            EnableVertexDeclaration(context, resources.m_Declaration, 0, 0, program);
             SetRenderTarget(context, resources.m_Target, RenderTargetBindingParams());
             SetViewport(context, i * half, 0, half, CAPTURE_SIZE);
             EnableTexture(context, 0, 0, depth);

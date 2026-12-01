@@ -3380,7 +3380,7 @@ namespace dmGraphics
 
         VkImageLayout image_layout       = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkSampler image_sampler          = context->m_TextureSamplers[texture->m_TextureSamplerIndex].m_Sampler;
-        VkImageView image_view           = texture->GetDescriptorImageView();
+        VkImageView image_view           = texture->m_Handle.m_ImageView;
         VkDescriptorType descriptor_type = TextureTypeToDescriptorType(binding->m_Type.m_ShaderType);
 
         if (binding->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_RENDER_PASS_INPUT)
@@ -3589,7 +3589,7 @@ namespace dmGraphics
                 case BINDING_FAMILY_TEXTURE:
                 {
                     VulkanTexture* texture = ResolveTextureDescriptorTexture(context, context->m_TextureUnits[next->m_TextureUnit], res);
-                    VkImageView image_view = texture ? texture->GetDescriptorImageView() : VK_NULL_HANDLE;
+                    VkImageView image_view = texture ? texture->m_Handle.m_ImageView : VK_NULL_HANDLE;
                     VkSampler image_sampler = texture ? context->m_TextureSamplers[texture->m_TextureSamplerIndex].m_Sampler : VK_NULL_HANDLE;
 
                     if (res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_RENDER_PASS_INPUT)
