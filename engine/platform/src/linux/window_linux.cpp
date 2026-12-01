@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include "../window_desktop.h"
 #include "window_linux.h"
 
 #include <dlib/log.h>
@@ -580,6 +581,14 @@ namespace dmPlatform
     {
         UpdateWindowPlacement(w, true);
         return w->m_Params.m_CloseCallback ? w->m_Params.m_CloseCallback(w->m_Params.m_CloseCallbackUserData) : 1;
+    }
+
+    void RequestClose(HWindow w)
+    {
+        if (w->m_Open)
+        {
+            TriggerCloseCallback(w);
+        }
     }
 
     void SetLinuxClipboard(HWindow w, const char* text, unsigned length)

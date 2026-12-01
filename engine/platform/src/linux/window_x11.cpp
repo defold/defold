@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include "../window_desktop.h"
 #include "window_linux.h"
 #include "x11_client.h"
 
@@ -1524,7 +1525,7 @@ namespace dmPlatform
                     {
                         if ((Atom)e.xclient.data.l[0] == x->m_Delete)
                         {
-                            TriggerCloseCallback(w);
+                            RequestClose(w);
                         }
 
                         if ((Atom)e.xclient.data.l[0] == x->m_Ping)
