@@ -996,7 +996,7 @@ endforeach()
                                  ('consumer_ON_OFF', 'MoltenVK'), ('consumer_ON_ON', 'vulkan')):
                 consumer = self.read_target(root, name)
                 link_command = ' '.join(fragment['fragment'] for fragment in consumer['link']['commandFragments'])
-                for framework in ('AppKit', 'CoreGraphics', 'IOKit', 'QuartzCore'):
+                for framework in ('AppKit', 'CoreGraphics', 'IOKit', 'OpenGL', 'QuartzCore'):
                     self.assertIn(framework, link_command, name)
                 libraries = (root / 'build' / f'{name}.txt').read_text().split(';')
                 for dependency in ('MoltenVK', 'vulkan'):
