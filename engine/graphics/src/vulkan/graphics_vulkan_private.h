@@ -756,6 +756,14 @@ namespace dmGraphics
     bool         NativeInit(const struct ContextParams& params);
     void         NativeExit();
     void         NativeBeginFrame(HContext context);
+#if defined(ANDROID)
+    void         NativeCancelFrame(VulkanContext* context);
+#else
+    static inline void NativeCancelFrame(VulkanContext*)
+    {
+    }
+
+#endif
     bool         NativeInitializeContext(HContext context);
 
     void         VulkanCloseWindow(HContext context);

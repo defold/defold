@@ -2305,12 +2305,12 @@ namespace dmGraphics
     static void VulkanBeginFrame(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        NativeBeginFrame(_context);
         if (context->m_FrameBegun)
         {
             return;
         }
 
+        NativeBeginFrame(_context);
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
         bool acquired = AcquireFrameImage(context);
         FlushFenceResourcesToDestroy(context);
@@ -2327,6 +2327,7 @@ namespace dmGraphics
                 }
             }
 
+            NativeCancelFrame(context);
             return;
         }
 

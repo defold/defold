@@ -25,6 +25,19 @@ static PFN_vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2;
 
 namespace dmGraphics
 {
+    static uint32_t g_NativeFrameBegins;
+    static uint32_t g_NativeFrameCancels;
+
+    static void TestNativeBeginFrame(HContext)
+    {
+        ++g_NativeFrameBegins;
+    }
+
+    static void TestNativeCancelFrame(VulkanContext*)
+    {
+        ++g_NativeFrameCancels;
+    }
+
     bool     TestNativeInit(const ContextParams& params);
     bool     TestNativeInitializeContext(HContext context);
     void     TestLoadVulkanFunctions(VkInstance instance);
@@ -35,11 +48,15 @@ namespace dmGraphics
 
 // Exercise the real context lifetime and teardown using deterministic failures,
 // without a system Vulkan loader, native window, or GPU.
+#define NativeBeginFrame TestNativeBeginFrame
+#define NativeCancelFrame TestNativeCancelFrame
 #define NativeInit TestNativeInit
 #define NativeInitializeContext TestNativeInitializeContext
 #define LoadVulkanFunctions TestLoadVulkanFunctions
 #define CreateInstance TestCreateInstance
 #include "../vulkan/graphics_vulkan.cpp"
+#undef NativeBeginFrame
+#undef NativeCancelFrame
 #undef NativeInit
 #undef NativeInitializeContext
 #undef LoadVulkanFunctions
@@ -334,6 +351,38 @@ TEST(VulkanSwapChainTest, BackbufferReadbackSupport)
     ASSERT_TRUE(IsContextFeatureSupported(&context, CONTEXT_FEATURE_BACKBUFFER_READBACK));
     SetBackbufferReadbackSupport(&context, readback_usage, VK_FORMAT_R16G16B16A16_SFLOAT);
     ASSERT_FALSE(IsContextFeatureSupported(&context, CONTEXT_FEATURE_BACKBUFFER_READBACK));
+}
+
+// Repeated zero-extent frames must release the Android render lock, and an active frame must never acquire it twice.
+TEST_F(VulkanInitializationTest, NativeFrameLifetime)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    ResourcesToDestroyList resources[DM_MAX_FRAMES_IN_FLIGHT];
+    for (uint32_t i = 0; i < context.m_NumFramesInFlight; ++i)
+    {
+        context.m_MainResourcesToDestroy[i] = &resources[i];
+    }
+
+    g_NativeFrameBegins = 0;
+    g_NativeFrameCancels = 0;
+    context.m_FixedSwapChainExtent.width = 1;
+    context.m_FixedSwapChainExtent.height = 0;
+    for (uint32_t attempt = 1; attempt <= 2; ++attempt)
+    {
+        VulkanBeginFrame((HContext) & context);
+        ASSERT_FALSE(context.m_FrameBegun);
+        ASSERT_EQ(attempt, g_NativeFrameBegins);
+        ASSERT_EQ(attempt, g_NativeFrameCancels);
+        VulkanFlip((HContext) & context);
+        ASSERT_EQ(attempt, g_NativeFrameCancels);
+    }
+
+    context.m_FrameBegun = 1;
+    VulkanBeginFrame((HContext) & context);
+    ASSERT_TRUE(context.m_FrameBegun);
+    ASSERT_EQ(2u, g_NativeFrameBegins);
+    ASSERT_EQ(2u, g_NativeFrameCancels);
 }
 
 // A failed surface must release the instance and clear the global context for another attempt.

@@ -243,6 +243,11 @@ namespace dmGraphics
         dmPlatform::AndroidBeginFrame(context->m_BaseContext.m_Window);
     }
 
+    void NativeCancelFrame(VulkanContext* context)
+    {
+        dmPlatform::AndroidEndFrame(context->m_BaseContext.m_Window);
+    }
+
     VkResult AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, VkExtent2D& window_extent)
     {
         ANativeWindow* native_window = dmPlatform::AcquireAndroidWindow();
