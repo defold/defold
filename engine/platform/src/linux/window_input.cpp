@@ -21,26 +21,38 @@ namespace dmPlatform
 {
     int LinuxKeyCode(unsigned code)
     {
-        static const char digits[] = "1234567890";
-        static const char top[] = "QWERTYUIOP";
-        static const char home[] = "ASDFGHJKL";
-        static const char bottom[] = "ZXCVBNM";
-        if (code >= KEY_1 && code <= KEY_0)
+        static const uint8_t digits[] = {
+            PLATFORM_KEY_1, PLATFORM_KEY_2, PLATFORM_KEY_3, PLATFORM_KEY_4, PLATFORM_KEY_5, PLATFORM_KEY_6,
+            PLATFORM_KEY_7, PLATFORM_KEY_8, PLATFORM_KEY_9, PLATFORM_KEY_0, PLATFORM_KEY_MINUS, PLATFORM_KEY_EQUALS
+        };
+        static const uint8_t top[] = {
+            PLATFORM_KEY_Q, PLATFORM_KEY_W, PLATFORM_KEY_E, PLATFORM_KEY_R, PLATFORM_KEY_T, PLATFORM_KEY_Y,
+            PLATFORM_KEY_U, PLATFORM_KEY_I, PLATFORM_KEY_O, PLATFORM_KEY_P, PLATFORM_KEY_LBRACKET, PLATFORM_KEY_RBRACKET
+        };
+        static const uint8_t home[] = {
+            PLATFORM_KEY_A, PLATFORM_KEY_S, PLATFORM_KEY_D, PLATFORM_KEY_F, PLATFORM_KEY_G, PLATFORM_KEY_H,
+            PLATFORM_KEY_J, PLATFORM_KEY_K, PLATFORM_KEY_L, PLATFORM_KEY_SEMICOLON, PLATFORM_KEY_QUOTE
+        };
+        static const uint8_t bottom[] = {
+            PLATFORM_KEY_Z, PLATFORM_KEY_X, PLATFORM_KEY_C, PLATFORM_KEY_V, PLATFORM_KEY_B, PLATFORM_KEY_N,
+            PLATFORM_KEY_M, PLATFORM_KEY_COMMA, PLATFORM_KEY_PERIOD, PLATFORM_KEY_SLASH
+        };
+        if (code >= KEY_1 && code <= KEY_EQUAL)
         {
             return digits[code - KEY_1];
         }
 
-        if (code >= KEY_Q && code <= KEY_P)
+        if (code >= KEY_Q && code <= KEY_RIGHTBRACE)
         {
             return top[code - KEY_Q];
         }
 
-        if (code >= KEY_A && code <= KEY_L)
+        if (code >= KEY_A && code <= KEY_APOSTROPHE)
         {
             return home[code - KEY_A];
         }
 
-        if (code >= KEY_Z && code <= KEY_M)
+        if (code >= KEY_Z && code <= KEY_SLASH)
         {
             return bottom[code - KEY_Z];
         }
@@ -59,51 +71,15 @@ namespace dmPlatform
         {
             case KEY_SPACE:
             {
-                return ' ';
-            }
-            case KEY_APOSTROPHE:
-            {
-                return '\'';
-            }
-            case KEY_COMMA:
-            {
-                return ',';
-            }
-            case KEY_MINUS:
-            {
-                return '-';
-            }
-            case KEY_DOT:
-            {
-                return '.';
-            }
-            case KEY_SLASH:
-            {
-                return '/';
-            }
-            case KEY_SEMICOLON:
-            {
-                return ';';
-            }
-            case KEY_EQUAL:
-            {
-                return '=';
-            }
-            case KEY_LEFTBRACE:
-            {
-                return '[';
+                return PLATFORM_KEY_SPACE;
             }
             case KEY_BACKSLASH:
             {
-                return '\\';
-            }
-            case KEY_RIGHTBRACE:
-            {
-                return ']';
+                return PLATFORM_KEY_BACKSLASH;
             }
             case KEY_GRAVE:
             {
-                return '`';
+                return PLATFORM_KEY_BACKQUOTE;
             }
             case KEY_102ND:
             {
