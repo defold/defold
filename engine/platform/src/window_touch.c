@@ -12,9 +12,20 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "native_touch.h"
+#include "window_touch.h"
+#include <string.h>
 
-int dmNativeReadTouches(NativeTouch* states, NativeTouch* output, int capacity, int cancel_all)
+void dmNativeResetTouches(NativeTouch* states)
+{
+    memset(states, 0, sizeof(NativeTouch) * NATIVE_MAX_TOUCH);
+    for (int i = 0; i < NATIVE_MAX_TOUCH; ++i)
+    {
+        states[i].Id = i;
+        states[i].Phase = NATIVE_PHASE_IDLE;
+    }
+}
+
+uint32_t dmNativeReadTouches(NativeTouch* states, WindowTouchData* output, uint32_t capacity, int cancel_all)
 {
     int cancelled = 0;
     if (cancel_all)
@@ -23,7 +34,7 @@ int dmNativeReadTouches(NativeTouch* states, NativeTouch* output, int capacity, 
             cancelled |= states[i].Reference && states[i].Phase == NATIVE_PHASE_CANCELLED;
     }
 
-    int count = 0;
+    uint32_t count = 0;
     for (int i = 0; i < NATIVE_MAX_TOUCH; ++i)
     {
         NativeTouch* touch = &states[i];
@@ -37,7 +48,13 @@ int dmNativeReadTouches(NativeTouch* states, NativeTouch* output, int capacity, 
             continue;
         }
 
-        output[count] = *touch;
+        output[count].m_TapCount = touch->TapCount;
+        output[count].m_Phase = touch->Phase;
+        output[count].m_X = touch->X;
+        output[count].m_Y = touch->Y;
+        output[count].m_DX = touch->DX;
+        output[count].m_DY = touch->DY;
+        output[count].m_Id = touch->Id;
         // Consume movement once so frames without a new touch event report zero delta.
         touch->DX = 0;
         touch->DY = 0;
@@ -52,7 +69,7 @@ int dmNativeReadTouches(NativeTouch* states, NativeTouch* output, int capacity, 
             touch->Phase = NATIVE_PHASE_STATIONARY;
         else if (touch->Phase == NATIVE_PHASE_TAPPED)
         {
-            output[count].Phase = NATIVE_PHASE_BEGAN;
+            output[count].m_Phase = NATIVE_PHASE_BEGAN;
             touch->Phase = NATIVE_PHASE_ENDED;
         }
         ++count;

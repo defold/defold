@@ -301,6 +301,8 @@ SDK_PIPELINE_TOOL_PLATFORMS = (
 SDK_EXCLUDED_LIBS = {
     'astcenc',
     'basis_encoder',
+    'dmglfw',
+    'dmglfw_vulkan',
     'draco_decoder',
     'dxcompiler',
     'glfw3',
@@ -1455,9 +1457,8 @@ class Configuration(object):
                 return paths
 
             def _findjslibs(libdir):
-                paths = os.listdir(libdir)
-                paths = [os.path.join(libdir, x) for x in paths if os.path.splitext(x)[1] in ('.js',)]
-                return paths
+                return [os.path.join(libdir, name) for name in os.listdir(libdir)
+                        if os.path.splitext(name)[1] == '.js' and name != 'library_glfw.js']
 
             def _findfiles(directory, exts):
                 paths = []
