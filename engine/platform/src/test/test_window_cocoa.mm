@@ -893,11 +893,11 @@ TEST_F(CocoaWindowTest, FocusLossReportsPressedInput)
             [native.contentView mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint
                                            modifierFlags:0 timestamp:0 windowNumber:native.windowNumber context:nil
                                            eventNumber:1 clickCount:1 pressure:1]];
-            EXPECT_EQ(1, dmPlatform::GetKey(window, 'A'));
+            EXPECT_EQ(1, dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_A));
             EXPECT_EQ(1, dmPlatform::GetMouseButton(window, 0));
             dmWindowTest::SendFocusEvent(window, false);
             EXPECT_EQ(poll_first, observed.m_Losses);
-            EXPECT_EQ(0, dmPlatform::GetKey(window, 'A'));
+            EXPECT_EQ(0, dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_A));
             EXPECT_EQ(0, dmPlatform::GetMouseButton(window, 0));
             dmPlatform::PollEvents(window);
             EXPECT_EQ(1, observed.m_Losses);
