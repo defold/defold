@@ -18,11 +18,13 @@
   The change plan produced by resource-change-plan below has the following keys:
   * new - a list of resources to create new resource nodes for
   * delete - a list of resource nodes to remove - either because they were really removed or because they have been replaced
-  * transfer-overrides - a list of pairs of new resource & old node. The resource should be in :new, and any override nodes that used to have old node as override-original will be transferred to the newly created resource node.
+  * transfer-overrides - pairs of destination resource and old node. Overrides
+    follow the node at the destination, which may be new or existing.
   * transfer-outgoing-arcs - a list of pairs resource & list of [label [target node, target label]]. The connections will be added to the resource node corresponding to the resource.
   * mark-deleted - a list of resource nodes to be marked as deleted
   * invalidate-outputs - a list of resource nodes (stateless) whose outputs should be invalidated
-  * redirect - a list of [resource node, new resource] pairs, the resource nodes :resource will be reset to new resource."
+  * redirect - pairs of surviving node and new resource. Set their :resource
+    before loading dependencies."
   (:require [dynamo.graph :as g]
             [editor.graph-util :as gu]
             [editor.resource :as resource]
@@ -64,20 +66,24 @@
 (defn- merge-resource-change-plans [& plans]
   (apply merge-with into plans))
 
-(defn- keep-existing-node?
-  "Check if we can safely keep the existing node in the graph. Every time a file
-  has an updated timestamp it will be reported as changed, but if the contents
-  are unchanged we can keep nodes whose disk-sha256 was recorded when their
-  contents were read or saved."
-  [old-node new-resource old-node->old-disk-sha256]
-  (if-some [old-disk-sha256 (old-node->old-disk-sha256 old-node)]
-    (if-some [new-disk-sha256 (try
-                                (resource/resource->sha256-hex new-resource)
-                                (catch Exception _
-                                  nil))]
-      (= old-disk-sha256 new-disk-sha256)
-      false)
-    false))
+(defn- disk-contents-match?
+  "Check if we can safely keep the existing node in the graph.
+
+  Every time a file has an updated timestamp it will be reported as changed,
+  but if the contents are unchanged we can keep nodes whose disk-sha256 was
+  recorded when their contents were read or saved."
+  [old-disk-sha256 new-resource]
+  (and (some? old-disk-sha256)
+       (= old-disk-sha256
+          (try
+            (resource/resource->sha256-hex new-resource)
+            (catch Exception _
+              nil)))))
+
+(defn- transfer-nodes-plan [transfers]
+  {:transfer-overrides transfers
+   :transfer-outgoing-arcs (mapv (fn [[target old-node]] [target (gu/explicit-outputs old-node)]) transfers)
+   :delete (mapv second transfers)})
 
 (defn- replace-resources-plan [{:keys [resource->old-node old-node->old-disk-sha256]} resources force-replacement]
   ;; Creates new resource nodes for all resources, transfers overrides and outgoing arcs
@@ -91,20 +97,14 @@
         [kept replaced] (if force-replacement
                           [nil in-graph]
                           (coll/separate-by (fn [[resource old-node]]
-                                              (keep-existing-node? old-node resource old-node->old-disk-sha256))
+                                              (disk-contents-match? (old-node->old-disk-sha256 old-node) resource))
                                             in-graph))
-        transfer-overrides replaced
-        transfer-outgoing-arcs (mapv (fn [[resource old-node]]
-                                       [resource (gu/explicit-outputs old-node)])
-                                     replaced)
-        delete (mapv second replaced)
+
         kept-resources (into #{} (map first) kept)
         new-resources (into [] (remove kept-resources) resources)]
-    {:new new-resources
-     :transfer-overrides transfer-overrides
-     :transfer-outgoing-arcs transfer-outgoing-arcs
-     :delete delete
-     :kept kept-resources}))
+    (assoc (transfer-nodes-plan replaced)
+      :new new-resources
+      :kept kept-resources)))
 
 (defn- resource-added-plan [{:keys [added]} {:keys [move-target-paths] :as plan-info}]
   (let [non-moved-added (remove (comp move-target-paths resource/proj-path) added)]
@@ -155,47 +155,50 @@
 
 (defmulti resource-moved-case-plan (fn [case _ _] case))
 
-(defmethod resource-moved-case-plan [:removed :added] [_ move-pairs {:keys [resource->old-node]}]
-  ;; For added target resources we can still have a lingering mark-defectiv'ed/invalidate-output'ed node from a
-  ;; previously deleted version of the resource. We transfer all connections & overrides from the lingerers
-  ;; to the to-be-redirected resource before deleting them.
-  (let [redirects (mapv (fn redirects-selector [[source target]]
-                          [(resource->old-node source) target])
-                        move-pairs)
-        transfer-overrides (into []
-                                 (keep (fn transfer-overrides-selector [[source target]]
-                                         (when-some [old-target-node (resource->old-node target)]
-                                           [source old-target-node])))
-                                 move-pairs)
-        transfer-outgoing-arcs (mapv (fn transfer-outgoing-arcs-selector [[source old-target-node]]
-                                       [source (gu/explicit-outputs old-target-node)])
-                                     transfer-overrides)
-        delete (into []
-                     (keep (fn delete-selector [[_ target]]
-                             (resource->old-node target)))
-                     move-pairs)]
-    {:transfer-overrides transfer-overrides
-     :transfer-outgoing-arcs transfer-outgoing-arcs
-     :delete delete
-     :redirect redirects}))
+(defn- moved-node-needs-reload? [{:keys [basis old-node->old-disk-sha256 resource->old-node]} [source target]]
+  (let [node-id (resource->old-node source)]
+    (if-let [disk-sha256 (old-node->old-disk-sha256 node-id)]
+      (not (disk-contents-match? disk-sha256 target))
+      ;; An unread shell will read from its new path on demand. A node with
+      ;; cached contents and no digest must obtain those contents again.
+      (let [node (g/node-by-id basis node-id)]
+        (or (some? (g/raw-property-value* basis node :source-value))
+            (and (not (g/shell-node? node))
+                 (resource/stateful? target)))))))
+
+(defmethod resource-moved-case-plan [:removed :added]
+  [_ move-pairs {:keys [resource->old-node verify-moved-contents] :as plan-info}]
+  (let [[replacements redirects]
+        (if-not verify-moved-contents
+          [nil move-pairs]
+          (coll/separate-by (partial moved-node-needs-reload? plan-info)
+                            move-pairs))
+
+        ;; A missing-file node at the target can have consumers of its own.
+        ;; Transfer those along with any consumers of a replaced source.
+        transfers
+        (coll/into-> move-pairs
+          (mapv (fn [[source target]] [target (resource->old-node source)]) replacements)
+          (keep (fn [[_ target]]
+                  (when-let [old-target (resource->old-node target)]
+                    [target old-target]))))]
+    (assoc (transfer-nodes-plan transfers)
+      :redirect (mapv (fn [[source target]] [(resource->old-node source) target]) redirects)
+      :new (mapv second replacements))))
 
 (defmethod resource-moved-case-plan [:removed :changed] [_ move-pairs {:keys [resource->old-node]}]
   ;; We don't have to do the resource->changed-resource translation because move target always comes from new snapshot.
   (let [{loadable-targets-changed true stateless-targets-changed false} (group-by resource/stateful? (map second move-pairs))
-        ;; Transfer overrides from old source nodes to the new target node, and from the old loadable target nodes.
-        ;; We don't need to bother with stateless targets as those nodes are not replaced.
-        transfer-overrides (into (mapv (fn [[source target]] [target (resource->old-node source)]) move-pairs)
-                                 (mapv (fn [target] [target (resource->old-node target)]) loadable-targets-changed))
-        ;; Transfer arcs from old source nodes to the new target node, and from the old loadable target nodes.
-        ;; We dont need to bother with stateless targets as those nodes are not replaced.
-        transfer-outgoing-arcs (into (mapv (fn [[source target]] [target (gu/explicit-outputs (resource->old-node source))]) move-pairs)
-                                     (mapv (fn [target] [target (gu/explicit-outputs (resource->old-node target))]) loadable-targets-changed))
-        delete (mapv resource->old-node (concat (map first move-pairs) loadable-targets-changed))]
-    {:new (vec loadable-targets-changed)
-     :transfer-overrides transfer-overrides
-     :transfer-outgoing-arcs transfer-outgoing-arcs
-     :delete delete
-     :invalidate-outputs (mapv resource->old-node stateless-targets-changed)}))
+
+        ;; Both the removed source and any replaced target transfer to the
+        ;; destination. A stateless target keeps its own node.
+        transfers
+        (coll/into-> loadable-targets-changed
+          (mapv (fn [[source target]] [target (resource->old-node source)]) move-pairs)
+          (map (fn [target] [target (resource->old-node target)])))]
+    (assoc (transfer-nodes-plan transfers)
+      :new (vec loadable-targets-changed)
+      :invalidate-outputs (mapv resource->old-node stateless-targets-changed))))
 
 (defmethod resource-moved-case-plan [:changed :added] [_ move-pairs {:keys [resource->old-node resource-swapped? resource->changed-resource]}]
   ;; Just like in resource-changed-plan, we must handle the case of the actual resource value being updated
@@ -205,17 +208,12 @@
         transfer-overrides (into (mapv (fn [source] [source (resource->old-node source)]) loadable-sources-changed)
                                  (keep (fn [[_ target]] (when-let [old-target-node (resource->old-node target)] [target old-target-node])))
                                  move-pairs)
-        transfer-outgoing-arcs (into (mapv (fn [source] [source (gu/explicit-outputs (resource->old-node source))]) loadable-sources-changed)
-                                     (keep (fn [[_ target]] (when-let [old-target-node (resource->old-node target)] [target (gu/explicit-outputs old-target-node)])))
-                                     move-pairs)
-        delete (into [] (keep resource->old-node) (concat loadable-sources-changed (map second move-pairs)))
+
         {stateless-swapped true stateless-changed false} (group-by resource-swapped? stateless-sources-changed)]
-    {:new (vec new)
-     :transfer-overrides transfer-overrides
-     :transfer-outgoing-arcs transfer-outgoing-arcs
-     :delete delete
-     :invalidate-outputs (mapv resource->old-node stateless-changed)
-     :redirect (mapv (juxt resource->old-node identity) stateless-swapped)}))
+    (assoc (transfer-nodes-plan transfer-overrides)
+      :new (vec new)
+      :invalidate-outputs (mapv resource->old-node stateless-changed)
+      :redirect (mapv (juxt resource->old-node identity) stateless-swapped))))
 
 (defmethod resource-moved-case-plan [:changed :changed] [_ move-pairs {:keys [resource->old-node resource-swapped? resource->changed-resource]}]
   ;; Just like in resource-changed-plan, we must handle the case of the actual resource value being updated
@@ -225,17 +223,13 @@
         new (concat loadable-sources-changed loadable-targets-changed)
         transfer-overrides (into (mapv (fn [source] [source (resource->old-node source)]) loadable-sources-changed)
                                  (mapv (fn [target] [target (resource->old-node target)]) loadable-targets-changed))
-        transfer-outgoing-arcs (into (mapv (fn [source] [source (gu/explicit-outputs (resource->old-node source))]) loadable-sources-changed)
-                                     (mapv (fn [target] [target (gu/explicit-outputs (resource->old-node target))]) loadable-targets-changed))
-        delete (mapv resource->old-node (concat loadable-sources-changed loadable-targets-changed))
+
         stateless-changed (concat stateless-sources-changed stateless-targets-changed)
         {stateless-swapped true stateless-changed false} (group-by resource-swapped? stateless-changed)]
-    {:new (vec new)
-     :transfer-overrides transfer-overrides
-     :transfer-outgoing-arcs transfer-outgoing-arcs
-     :delete delete
-     :invalidate-outputs (mapv resource->old-node stateless-changed)
-     :redirect (mapv (juxt resource->old-node identity) stateless-swapped)}))
+    (assoc (transfer-nodes-plan transfer-overrides)
+      :new (vec new)
+      :invalidate-outputs (mapv resource->old-node stateless-changed)
+      :redirect (mapv (juxt resource->old-node identity) stateless-swapped))))
 
 (defn- resource-moved-plan [{:keys [added removed changed moved] :as changes} plan-info]
   (let [added-paths (into #{} (map resource/proj-path) added)
@@ -321,13 +315,17 @@
         resource-swapped? (fn [r] (not= r (resource->old-resource r)))
         changed-map (into {} (map (juxt resource/proj-path identity)) changed)
         resource->changed-resource (some-fn (comp changed-map resource/proj-path) identity) ; fallback to original
-        plan-info {:move-source-paths move-source-paths
-                   :move-target-paths move-target-paths
-                   :resource->old-node resource->old-node
-                   :resource->old-resource resource->old-resource
-                   :resource-swapped? resource-swapped?
-                   :resource->changed-resource resource->changed-resource
-                   :old-node->old-disk-sha256 old-node->old-disk-sha256}]
+
+        plan-info
+        {:basis basis
+         :verify-moved-contents (:verify-moved-contents changes)
+         :move-source-paths move-source-paths
+         :move-target-paths move-target-paths
+         :resource->old-node resource->old-node
+         :resource->old-resource resource->old-resource
+         :resource-swapped? resource-swapped?
+         :resource->changed-resource resource->changed-resource
+         :old-node->old-disk-sha256 old-node->old-disk-sha256}]
     ;; sanity checks
     (let [known? (fn [r] (contains? old-nodes-by-path (resource/proj-path r)))
           unknown? (complement known?)

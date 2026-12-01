@@ -223,8 +223,8 @@
                                                                               open-resource)
           properties-view      (properties-view/make-properties-view workspace project app-view search-results-view prefs)
           changes-view         (changes-view/make-changes-view project prefs localization (.lookup root "#changes-container")
-                                                               (fn [changes-view moved-files]
-                                                                 (app-view/async-reload! app-view changes-view workspace moved-files)))
+                                                               (fn reload-changes! [changes-view moved-files sync-opts]
+                                                                 (app-view/async-reload! app-view changes-view workspace moved-files sync-opts)))
           git                  (g/node-value changes-view :git)
           curve-tab            (find-tab tool-tabs "curve-editor-tab")
           curve-view           (curve-view/make-view! app-view

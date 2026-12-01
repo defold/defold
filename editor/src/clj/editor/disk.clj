@@ -74,7 +74,7 @@
 
 (defonce ^:private reload-job-atom (atom nil))
 
-(defn- start-reload-job! [render-progress! workspace moved-files changes-view]
+(defn- start-reload-job! [render-progress! workspace moved-files changes-view & {:as sync-opts}]
   (ea/let-ec [dependencies (workspace/dependencies workspace evaluation-context)
               snapshot-cache (g/node-value workspace :snapshot-cache evaluation-context)]
     (let [project-directory (workspace/project-directory workspace)
@@ -94,7 +94,9 @@
             (ui/run-later
               (try
                 (workspace/update-snapshot-cache! workspace (:snapshot-cache snapshot-info))
-                (let [diff (workspace/resource-sync! workspace moved-files render-progress! (:snapshot snapshot-info) (:map snapshot-info))]
+                (let [diff
+                      (workspace/resource-sync! workspace moved-files render-progress!
+                                                (:snapshot snapshot-info) (:map snapshot-info) sync-opts)]
                   (when (some? changes-view)
                     ;; resource-sync! refreshes the changes view when files
                     ;; change. Committing from the command line leaves files
@@ -112,8 +114,8 @@
 (defn async-reload!
   ([render-progress! workspace moved-files changes-view]
    (async-reload! render-progress! workspace moved-files changes-view nil))
-  ([render-progress! workspace moved-files changes-view callback!]
-   (async-job! callback! reload-job-atom start-reload-job! render-progress! workspace moved-files changes-view)))
+  ([render-progress! workspace moved-files changes-view callback! & {:as sync-opts}]
+   (async-job! callback! reload-job-atom start-reload-job! render-progress! workspace moved-files changes-view sync-opts)))
 
 (def ^:private blocking-reload! (partial blocking-job! reload-job-atom start-reload-job!))
 

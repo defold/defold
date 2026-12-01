@@ -19,7 +19,11 @@
             [editor.app-view :as app-view]
             [editor.asset-browser :as asset-browser]
             [editor.build :as build]
+            [editor.changes-view :as changes-view]
+            [editor.code.data :as data]
             [editor.defold-project :as project]
+            [editor.disk :as disk]
+            [editor.fs :as fs]
             [editor.game-project :as game-project]
             [editor.git :as git]
             [editor.localization :as localization]
@@ -31,7 +35,8 @@
             [internal.graph.types :as gt]
             [internal.node :as in]
             [support.test-support :refer [spit-until-new-mtime with-clean-system]]
-            [util.coll :as coll]))
+            [util.coll :as coll])
+  (:import [org.eclipse.jgit.api Git]))
 
 (deftest open-editor
   (testing "Opening editor only alters undo by selection"
@@ -111,7 +116,8 @@
           (app-view/select! app-view [root-node-0])
           (is (has-selection? "/logic/two_atlas_sprites.collection")))))))
 
-(defn- init-git [path]
+(defn- init-git
+  ^Git [path]
   (let [git (git/init path)]
     ;; Add project content
     (-> git (.add) (.addFilepattern ".") (.call))
@@ -130,13 +136,15 @@
       (spit-until-new-mtime resource content)
       (workspace/resource-sync! workspace []))))
 
-(defn- revert-all! [workspace git]
-  (let [status (git/unified-status git)
-        moved-files (->> status
-                         (filter #(= (:change-type %) :rename))
-                         (mapv #(vector (test-util/file workspace (:new-path %)) (test-util/file workspace (:old-path %)))))]
-    (git/revert git (mapv (fn [status] (or (:new-path status) (:old-path status))) status))
-    (workspace/resource-sync! workspace moved-files)))
+(defn- revert-changes! [project workspace git selection]
+  (test-util/run-event-loop!
+    (fn revert-and-reload! [exit-event-loop!]
+      (letfn [(reload-completed! [success]
+                (is success)
+                (exit-event-loop!))
+              (reload! [moved-files sync-opts]
+                (disk/async-reload! progress/null-render-progress! workspace moved-files nil reload-completed! sync-opts))]
+        (changes-view/revert-changes! project git selection reload!)))))
 
 (deftest revert-rename-of-opened-file
   (with-clean-system
@@ -154,8 +162,9 @@
       (is (= atlas-res (g/node-value app-view :active-resource)))
       (test-util/move-file! workspace atlas-path atlas-path2)
       (is (= atlas-res2 (g/node-value app-view :active-resource)))
-      (revert-all! workspace git)
+      (revert-changes! project workspace git (git/unified-status git))
       (is (= atlas-res (g/node-value app-view :active-resource)))
+      (is (= atlas (g/node-value app-view :active-resource-node)))
       (app-view/select! app-view [(:node-id (atlas-outline [0]))])
       (external-edit-and-save! workspace atlas 1)
       ;; Ensure reload has happened
@@ -163,8 +172,105 @@
       (is (= atlas-res (g/node-value app-view :active-resource)))
       ;; The external reload should have 'changed' selection back to the new root node
       (is (test-util/selected? app-view (g/node-value app-view :active-resource-node)))
-      (revert-all! workspace git)
+      (revert-changes! project workspace git (git/unified-status git))
       (is (= atlas-res (g/node-value app-view :active-resource))))))
+
+;; Reverting an edited rename restores the checked-out script for cached shells
+;; and open tabs, preserving the game object's reference and override.
+(deftest revert-modified-rename
+  (doseq [open [false true]]
+    (testing (if open "Open script" "Unopened script")
+      (let [original-lines
+            ["go.property(\"speed\", 1)"
+             ""
+             "function init(self)"
+             "    print(self.speed)"
+             "end"
+             ""]
+
+            edited-lines (assoc original-lines 0 "go.property(\"speed\", 2)")
+            overrides [{:id "speed" :value "42.0" :type :property-type-number}]]
+        (test-util/with-temp-project-content
+          {"/original.script" original-lines}
+          (with-open [git (init-git project-path)]
+            (let [original-file (test-util/file workspace "/original.script")
+                  renamed-file (test-util/file workspace "/renamed.script")]
+              (fs/move-file! original-file renamed-file)
+              (test-util/write-file-resource! workspace "/renamed.script" edited-lines)
+              (git/stage-all! git)
+              (when open
+                (test-util/write-file-resource! workspace "/player.go"
+                  {:components [{:id "movement" :component "/renamed.script" :properties overrides}]}))
+              (workspace/resource-sync! workspace)
+              (let [renamed-id
+                    (test-util/resource-node project "/renamed.script")
+
+                    selection
+                    (filterv #(= :rename (:change-type %)) (git/unified-status git))]
+                (is (= [["original.script" "renamed.script"]]
+                       (mapv (juxt :old-path :new-path) selection)))
+                (if open
+                  (do
+                    (test-util/open-tab! project app-view "/renamed.script")
+                    (is (= edited-lines (g/node-value renamed-id :save-value))))
+                  (is (not (resource-node/loaded? renamed-id))))
+                (revert-changes! project workspace git selection))
+              (let [restored-id
+                    (test-util/resource-node project "/original.script")]
+                (is (= open (resource-node/loaded? restored-id)))
+                (is (= original-lines (g/node-value restored-id :save-value)))
+                (is (= original-lines (data/string->lines (slurp original-file))))
+                (is (false? (g/node-value restored-id :dirty)))
+                (when open
+                  (is (= restored-id (g/node-value app-view :active-resource-node)))
+                  (is (test-util/selected? app-view restored-id))
+                  (let [player (test-util/resource-node project "/player.go")
+
+                        component
+                        (get-in (g/node-value player :save-value) [:components 0])]
+                    (is (= "/original.script" (:component component)))
+                    (is (= overrides (:properties component)))))))))))))
+
+;; A restored proxy must resolve a collection renamed in the same checkout.
+;; Loading the proxy too early creates a second, missing collection node.
+(deftest revert-renamed-dependency-and-modified-referencer
+  ;; The shared lines let Git recognize the edited proxy as a rename.
+  (let [header
+        "# Collection used when entering the world.\n# Shared by both game modes.\n"
+
+        original
+        (str header "collection: \"/world.collection\"\nexclude: false\n")
+
+        edited
+        (str header "collection: \"/level.collection\"\nexclude: true\n")]
+    (test-util/with-temp-project-content
+      {"/world.collection" {:name "world"}
+       "/menu.collectionproxy" original}
+      (with-open [git (init-git project-path)]
+        (doseq [[source target] [["/world.collection" "/level.collection"]
+                                 ["/menu.collectionproxy" "/hub.collectionproxy"]]]
+          (fs/move-file! (test-util/file workspace source)
+                         (test-util/file workspace target)))
+        (test-util/write-file-resource! workspace "/hub.collectionproxy" edited)
+        (git/stage-all! git)
+        (workspace/resource-sync! workspace)
+        (let [level (test-util/resource-node project "/level.collection")
+              hub (test-util/resource-node project "/hub.collectionproxy")
+              selection (git/unified-status git)]
+          (is (= #{["menu.collectionproxy" "hub.collectionproxy"]
+                   ["world.collection" "level.collection"]}
+                 (coll/into-> selection #{} (map (juxt :old-path :new-path)))))
+          (is (not (g/error? (g/node-value hub :build-targets))))
+          (revert-changes! project workspace git selection)
+          (let [menu (test-util/resource-node project "/menu.collectionproxy")]
+            (is (= [level]
+                   (coll/into-> (g/node-value project :node-id+resources) []
+                     (keep (fn [[node-id resource]]
+                             (when (= "/world.collection" (resource/proj-path resource))
+                               node-id))))))
+            (is (= "/world.collection" (:collection (g/node-value menu :save-value))))
+            (is (false? (g/node-value menu :exclude)))
+            (is (not (g/error? (g/node-value menu :build-targets))))))))))
 
 (deftest rename-directory-handles-all-files-in-directory
   (with-clean-system

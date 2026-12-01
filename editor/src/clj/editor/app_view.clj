@@ -958,7 +958,7 @@
        (not (bob-task-in-progress?))))
 
 (defn async-reload!
-  [app-view changes-view workspace moved-files]
+  [app-view changes-view workspace moved-files & {:as sync-opts}]
   (if-not (.isDirectory (workspace/project-directory workspace))
     (g/let-ec [^Stage stage (g/node-value app-view :stage evaluation-context)
                localization (g/node-value app-view :localization evaluation-context)]
@@ -980,7 +980,8 @@
       moved-files
       changes-view
       (fn [_success]
-        (ui/user-data! (g/node-value app-view :scene) ::ui/refresh-requested? true)))))
+        (ui/user-data! (g/node-value app-view :scene) ::ui/refresh-requested? true))
+      sync-opts)))
 
 (defn handle-application-focused! [app-view changes-view workspace prefs]
   (when (and (disk-availability/available?)

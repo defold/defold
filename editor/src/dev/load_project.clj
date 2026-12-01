@@ -410,7 +410,7 @@
 (defonce ^:private -simulate-reload-nodes-
   (run-and-measure-task!
     :simulate-reload-nodes
-    (project/perform-resource-change-plan simulated-reload-resource-change-plan project progress/null-render-progress!)
+    (project/perform-resource-change-plan! simulated-reload-resource-change-plan project progress/null-render-progress!)
     nil))
 
 (defonce total-duration-nanos

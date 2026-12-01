@@ -21,6 +21,7 @@
             [editor.data :as data]
             [editor.defold-project :as project]
             [editor.defold-project-search :as project-search]
+            [editor.fs :as fs]
             [editor.localization :as localization]
             [editor.progress :as progress]
             [editor.resource :as resource]
@@ -533,6 +534,35 @@
                   (is (instance? ShellNode (g/node-by-id (g/now) node-id)))
                   (is (not (resource-node/loaded? node-id)))))
               (is (= 11 (g/node-value (node-ids-by-proj-path "/a-consumer.prereq") :result))))))))))
+
+;; A changed consumer reads its prerequisite at the destination of a move in
+;; the same sync. A loaded prerequisite can reuse its earlier load.
+(deftest reload-with-renamed-prerequisite-test
+  (doseq [previously-loaded [false true]]
+    (call-with-prerequisite-project
+      {"/consumer.prereq" {:value 1}
+       "/before.prereq" {:value 42}}
+      (fn prerequisites [_read-opts _resource value]
+        (:prerequisites value))
+      (fn check-reload [project workspace load-fn-calls]
+        (let [prerequisite (test-util/resource-node project "/before.prereq")
+              source (test-util/file workspace "/before.prereq")
+              target (test-util/file workspace "/after.prereq")]
+          (is (= 1 (g/node-value (test-util/resource-node project "/consumer.prereq") :result)))
+          (when previously-loaded
+            (is (= 42 (g/node-value prerequisite :result))))
+          (reset! load-fn-calls [])
+          (fs/move-file! source target)
+          (test-util/write-file-resource! workspace "/consumer.prereq"
+            {:value 2 :prerequisites ["/after.prereq"]})
+          (workspace/resource-sync! workspace [[source target]])
+          (is (= (if previously-loaded
+                   ["/consumer.prereq"]
+                   ["/after.prereq" "/consumer.prereq"])
+                 @load-fn-calls))
+          (is (= prerequisite (test-util/resource-node project "/after.prereq")))
+          (is (= 2 (g/node-value (test-util/resource-node project "/consumer.prereq") :result)))
+          (is (= 42 (g/node-value prerequisite :result))))))))
 
 ;; Cancelling a build load keeps completed dependencies in the system. Retrying
 ;; loads the remaining shells once across shared, cyclic and missing references.

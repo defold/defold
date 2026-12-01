@@ -29,9 +29,9 @@
             [editor.ui :as ui]
             [editor.vcs-status :as vcs-status]
             [editor.workspace :as workspace]
-            [service.log :as log])
-  (:import [java.io File]
-           [javafx.beans.value ChangeListener]
+            [service.log :as log]
+            [util.coll :as coll])
+  (:import [javafx.beans.value ChangeListener]
            [javafx.scene Parent]
            [javafx.scene.control ListView SelectionMode]
            [org.eclipse.jgit.api Git]))
@@ -101,15 +101,24 @@
     :icon "icons/32/Icons_S_02_Reset.png"
     :command :vcs.revert}])
 
-(defn- path->file
-  ^File [workspace ^String path]
-  (File. (workspace/project-directory workspace) path))
+(defn revert-changes!
+  "Restores the selected files and requests a reload of their workspace."
+  [project git selection reload!]
+  (let [moved-files
+        (coll/into-> selection []
+          (keep (fn [{:keys [change-type new-path old-path]}]
+                  (when (= :rename change-type)
+                    [(git/file git new-path) (git/file git old-path)]))))]
+    (project/materialize-referencers-before-file-moves! project moved-files)
+    (git/revert git (mapv (some-fn :new-path :old-path) selection))
+    ;; Reverting a rename checks out the original file, including its contents.
+    (reload! moved-files {:verify-moved-contents true})))
 
 (handler/defhandler :vcs.revert :changes-view
   (enabled? [selection]
     (and (disk-availability/available?)
          (pos? (count selection))))
-  (run [async-reload! selection git changes-view project workspace localization]
+  (run [async-reload! selection git changes-view project localization]
     (when (dialogs/make-confirmation-dialog
             localization
             {:title (localization/message "dialog.changes-revert.title")
@@ -123,10 +132,7 @@
                        {:text (localization/message "dialog.changes-revert.button.revert-changes")
                         :variant :danger
                         :result true}]})
-      (let [moved-files (mapv #(vector (path->file workspace (:new-path %)) (path->file workspace (:old-path %))) (filter #(= (:change-type %) :rename) selection))]
-        (project/materialize-referencers-before-file-moves! project moved-files)
-        (git/revert git (mapv (fn [status] (or (:new-path status) (:old-path status))) selection))
-        (async-reload! changes-view moved-files)))))
+      (revert-changes! project git selection (partial async-reload! changes-view)))))
 
 (handler/defhandler :vcs.diff :changes-view
   (enabled? [selection]

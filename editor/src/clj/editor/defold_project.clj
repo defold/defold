@@ -374,7 +374,9 @@
     old-node-ids-by-proj-path
       A map of proj-paths to the resource node-id that corresponded to that
       proj-path before the resource-sync. May contain entries for nodes that
-      have been deleted earlier in the resource-sync.
+      have been deleted earlier in the resource-sync. For a move, the
+      destination proj-path can instead map to the source node-id. A supplied
+      node-load-info takes precedence for its proj-path.
 
     old-node-id->dependency-proj-paths
       A function from an old resource node-id in the old-node-ids-by-proj-path
@@ -705,7 +707,7 @@
                                {:ex-type :prerequisite-failed :prerequisite-proj-path proj-path})]
         (node-load-info-read-error node-load-info exception [(make-file-not-found-error node-id missing-resource)])))))
 
-(defn- validate-and-sort-load-prerequisites [node-load-infos basis old-node-ids-by-proj-path]
+(defn- validate-and-sort-load-prerequisites [node-load-infos basis old-node-ids-by-proj-path old-node-id->new-resource]
   ;; Bulk reloads do not claim materialization promises. Validate their read
   ;; results before any loader runs, propagating errors to dependent resources.
   ;; Preserve the dependency order where possible, giving prerequisites priority.
@@ -715,7 +717,7 @@
                               ;; supplied resources take precedence over old nodes.
                               (or (:resource (proj-path->info proj-path))
                                   (some->> (old-node-ids-by-proj-path proj-path)
-                                           (resource-node/as-resource basis))))
+                                           (old-node-id->new-resource))))
         node-load-infos (mapv #(check-missing-load-prerequisites basis % proj-path->resource) node-load-infos)
         proj-path->info (coll/pair-map-by (comp resource/proj-path :resource) node-load-infos)
         failed-loaded-prerequisites
@@ -850,7 +852,20 @@
       proj-path before the resource-sync. Used to look up information about the
       previous state of nodes that we may be about to replace with new nodes as
       part of the resource-sync. Should also contain entries for nodes that have
-      been deleted earlier in the resource-sync.
+      been deleted earlier in the resource-sync if their previous state is
+      still needed.
+
+      For a move, the destination proj-path can instead map to the source
+      node-id. This lets a replacement inherit the source's loaded state.
+      When resolving a prerequisite, a supplied replacement takes precedence
+      over the old node-id for the same proj-path.
+
+    :old-node-id->new-resource
+      Optional. Given a resource node-id from before the resource-sync,
+      returns the resource that node or its replacement will have after the
+      resource-sync. This lets us read a moved prerequisite at its destination
+      proj-path before the graph transaction applies the move. Defaults to the
+      node's resource in the supplied basis.
 
     :old-node-id->old-node-state
       Required for subsequent calls after the project has been loaded already.
@@ -881,11 +896,13 @@
              force-read
              node-ids-to-read
              old-node-id->dependency-proj-paths
+             old-node-id->new-resource
              old-node-id->old-node-state
              old-node-ids-by-proj-path
              render-progress!
              resource-metrics]
       :or {old-node-id->dependency-proj-paths fn/constantly-nil
+           old-node-id->new-resource (partial resource-node/as-resource basis)
            old-node-ids-by-proj-path {}
            render-progress! progress/null-render-progress!}
       :as read-nodes-opts}]
@@ -894,6 +911,7 @@
          (coll/every? #{:force-read
                         :node-ids-to-read
                         :old-node-id->dependency-proj-paths
+                        :old-node-id->new-resource
                         :old-node-id->old-node-state
                         :old-node-ids-by-proj-path
                         :read-opts
@@ -947,8 +965,8 @@
                 (let [proj-path (resource/proj-path resource)]
                   (if-not (unloaded-proj-path? proj-path)
                     true
-                    ;; The path is flagged as unloaded, but its old node may
-                    ;; have materialized to supply an output or to satisfy a
+                    ;; The proj-path is flagged as unloaded, but its old node
+                    ;; may have materialized to supply an output or satisfy a
                     ;; prerequisite. Keep its replacement loaded in that case.
                     ;; A newly added excluded resource, or the replacement for
                     ;; an unloaded node, can stay out of this first batch.
@@ -995,7 +1013,7 @@
                       ;; be loaded before the referencing resource.
                       (when-let [[node-id resource :as node-id+resource-pair]
                                  (or (new-node-id+resource-pairs-by-proj-path proj-path)
-                                     ;; We have no replacement for this path,
+                                     ;; No replacement for this proj-path,
                                      ;; so look up the existing node in the
                                      ;; basis. Return its pair if it is still
                                      ;; unloaded. For a loaded node, reuse the
@@ -1006,7 +1024,7 @@
                                      (when-let [node-id (old-node-ids-by-proj-path proj-path)]
                                        (when-let [node (g/node-by-id basis node-id)]
                                          (when-not (resource-node/node-loaded? basis node)
-                                           (pair node-id (resource/node-resource basis node))))))]
+                                           (pair node-id (old-node-id->new-resource node-id))))))]
                         ;; resource/loaded? here reflects the .defunload
                         ;; patterns. An excluded type that allows unloaded use
                         ;; can already supply its outputs from its placeholder.
@@ -1019,7 +1037,7 @@
           (let [node-load-infos
                 (validate-and-sort-load-prerequisites
                   (sort-node-load-infos-for-loading node-load-infos old-node-ids-by-proj-path old-node-id->dependency-proj-paths)
-                  basis old-node-ids-by-proj-path)]
+                  basis old-node-ids-by-proj-path old-node-id->new-resource)]
             (report-node-load-info-defunload-issues! workspace unloaded-proj-path? proj-path->resource-type node-load-infos)
             node-load-infos)
           (let [prerequisite-node-load-infos (read-node-load-infos-impl read-node-load-info-fn prerequisite-node-id+resource-pairs 0 render-progress!)]
@@ -1495,10 +1513,10 @@
               m))
           m key-m))
 
-(def ^:private make-resource-nodes-by-path-map
+(def ^:private make-resource-nodes-by-proj-path-map
   (partial into {} (map (juxt (comp resource/proj-path second) first))))
 
-(defn perform-resource-change-plan [plan project render-progress!]
+(defn perform-resource-change-plan! [plan project render-progress!]
   (let [process-metrics (du/make-metrics-collector)
         resource-metrics (du/make-metrics-collector)
         transaction-metrics (du/make-metrics-collector)
@@ -1508,12 +1526,18 @@
         collected-properties-by-resource
         (du/measuring process-metrics :collect-overridden-properties
           (g/with-auto-evaluation-context evaluation-context
-            (into {}
-                  (map (fn [[resource old-node-id]]
-                         (pair resource
-                               (du/measuring resource-metrics (resource/proj-path resource) :collect-overridden-properties
-                                 (g/collect-overridden-properties old-node-id evaluation-context)))))
-                  (:transfer-overrides plan))))]
+            (coll/reduce-> (:transfer-overrides plan) {}
+              (fn [collected [resource old-node-id]]
+                ;; Suppose one game object still references /original.script
+                ;; with speed overridden to 7, and another uses /renamed.script
+                ;; with speed overridden to 42. Reverting the edited rename can
+                ;; replace both the missing-file node and the renamed script
+                ;; node with one /original.script node. Merge the entries by
+                ;; [override-id node-key] so each game object keeps its value.
+                (let [properties
+                      (du/measuring resource-metrics (resource/proj-path resource) :collect-overridden-properties
+                        (g/collect-overridden-properties old-node-id evaluation-context))]
+                  (update collected resource coll/merge properties))))))]
     (g/with-evaluation-context [old-evaluation-context (g/make-evaluation-context)]
       (let [old-basis @(:basis-ref old-evaluation-context)
             old-node-ids-by-proj-path (g/tx-cached-node-value! project :nodes-by-resource-path old-evaluation-context :tx-cache/reuse)
@@ -1521,29 +1545,58 @@
             workspace (workspace project old-evaluation-context)
 
             new-node-ids-by-proj-path
-            (into {}
-                  (map (fn [[node-id resource]]
-                         (let [proj-path (resource/proj-path resource)]
-                           (pair proj-path node-id))))
-                  new-node-id+resource-pairs)
+            (make-resource-nodes-by-proj-path-map new-node-id+resource-pairs)
+
+            target-resource-by-old-node-id
+            (coll/into->
+              (:transfer-overrides plan)
+              (into {} (:redirect plan))
+              (map (fn [[target-resource old-node-id]]
+                     (pair old-node-id target-resource))))
+
+            ;; read-nodes resolves prerequisites before the graph transaction
+            ;; applies the plan. Remove the old proj-paths of deleted and
+            ;; redirected nodes, then index redirects by destination proj-path.
+            ;; For example, when /level.collection moves to /world.collection,
+            ;; a reloaded collection proxy referencing /world.collection should
+            ;; find the surviving collection node-id even if a missing-file node
+            ;; previously occupied that proj-path.
+            surviving-node-ids-by-proj-path
+            (let [vacated-proj-paths
+                  (e/map (fn [node-id]
+                           (let [resource (resource-node/resource old-basis node-id)]
+                             (resource/proj-path resource)))
+                         (e/concat (:delete plan)
+                                   (e/map first
+                                          (:redirect plan))))]
+              (into (reduce dissoc old-node-ids-by-proj-path vacated-proj-paths)
+                    (make-resource-nodes-by-proj-path-map (:redirect plan))))
 
             resource->new-node-id (comp new-node-ids-by-proj-path resource/proj-path)
-            resource->old-node-id (comp old-node-ids-by-proj-path resource/proj-path)
-
-            node-ids-to-read
-            ;; Moves can transfer a loaded source to a different path. Use the
-            ;; plan's replacement pairs to preserve that loaded state as well.
-            (coll/into-> (:transfer-overrides plan) #{}
-              (keep (fn [[resource old-node-id]]
-                      (when (resource-node/loaded? old-basis old-node-id)
-                        (resource->new-node-id resource)))))
 
             resource->node-id
-            (fn resource->node-id [resource]
-              ;; When transferring overrides and arcs, the target is either a
-              ;; newly created or already (still!) existing node.
-              (or (resource->new-node-id resource)
-                  (resource->old-node-id resource)))]
+            (comp (some-fn new-node-ids-by-proj-path surviving-node-ids-by-proj-path)
+                  resource/proj-path)
+
+            old->new
+            (coll/into-> (:transfer-overrides plan) {}
+              (map (fn [[resource old-node-id]]
+                     (pair old-node-id (resource->node-id resource)))))
+
+            ;; A moved source may have been loaded before the resource-sync.
+            ;; Record it under the destination proj-path so its replacement is
+            ;; read even when .defunload matches that proj-path.
+            loaded-predecessors-by-proj-path
+            (coll/into-> (:transfer-overrides plan) {}
+              (keep (fn [[resource old-node-id]]
+                      (when (and (resource->new-node-id resource)
+                                 (resource-node/loaded? old-basis old-node-id))
+                        (pair (resource/proj-path resource)
+                              old-node-id)))))
+
+            node-ids-to-read
+            (coll/into-> (coll/keys loaded-predecessors-by-proj-path) #{}
+              (map new-node-ids-by-proj-path))]
 
         ;; Significant resource changes can replace or delete nodes referenced
         ;; by existing undo entries, so clear undo before the first mutation.
@@ -1573,15 +1626,16 @@
                          (:transfer-overrides plan))
 
                   ;; Not doing metrics - submit as a single transaction step.
-                  (g/transfer-overrides
-                    (coll/into-> (:transfer-overrides plan) {}
-                      (map (fn [[resource old-node-id]]
-                             (pair old-node-id (resource->node-id resource)))))))
+                  (g/transfer-overrides old->new))
 
                 ;; Must delete old versions of resource nodes before loading to
                 ;; avoid load functions finding these when doing lookups of
                 ;; dependencies.
-                (e/map g/delete-node (:delete plan)))
+                (e/map g/delete-node (:delete plan))
+
+                ;; Load functions look up both new and redirected dependencies.
+                (e/map (fn [[node-id resource]] (g/set-property node-id :resource resource))
+                       (:redirect plan)))
 
               postlude-tx-data
               (g/expand-ec
@@ -1607,13 +1661,11 @@
               total-progress (progress/make localization/empty-message total-progress-span 0)
               deleted-node-id? (set (:delete plan))
 
-              old-node-id->old-node-state
-              (fn old-node-id->old-node-state [old-node-id]
-                ;; Returns the state of the supplied old-node-id as it existed
-                ;; in the graph before the resource change plan was executed.
-                (if (resource-node/loaded? old-basis old-node-id)
-                  :loaded
-                  :not-loaded))
+              dependency-proj-path-after-move
+              (fn dependency-proj-path-after-move [old-proj-path]
+                (if-let [target-resource (target-resource-by-old-node-id (old-node-ids-by-proj-path old-proj-path))]
+                  (resource/proj-path target-resource)
+                  old-proj-path))
 
               read-opts
               (workspace/make-read-opts
@@ -1625,21 +1677,38 @@
               (fn/memoize
                 (fn old-node-id->dependency-proj-paths [old-node-id]
                   (when (and (not (deleted-node-id? old-node-id))
-                             (= :loaded (old-node-id->old-node-state old-node-id)))
+                             (resource-node/loaded? old-basis old-node-id))
                     (let [resource (g/valid-node-value old-node-id :resource old-evaluation-context)]
                       (du/measuring resource-metrics (resource/proj-path resource) :find-old-reload-dependencies
                         (when-some [dependencies-fn (:dependencies-fn (resource/resource-type resource))]
                           (let [save-value (resource-io/evaluate-or-read-save-value! read-opts old-node-id resource old-evaluation-context)]
                             (when-not (g/error? save-value)
-                              (dependencies-fn read-opts resource save-value)))))))))
+                              (mapv dependency-proj-path-after-move
+                                    (dependencies-fn read-opts resource save-value))))))))))
 
               node-load-infos
-              (let [render-progress! (progress/nest-render-progress render-progress! total-progress read-progress-span)]
+              (let [render-progress!
+                    (progress/nest-render-progress render-progress! total-progress read-progress-span)
+
+                    old-node-id->old-node-state
+                    (fn old-node-state [node-id]
+                      (if (resource-node/loaded? old-basis node-id)
+                        :loaded
+                        :not-loaded))
+
+                    old-node-id->new-resource
+                    (some-fn target-resource-by-old-node-id
+                             (partial resource-node/as-resource old-basis))
+
+                    old-node-ids-by-proj-path
+                    (coll/merge surviving-node-ids-by-proj-path
+                                loaded-predecessors-by-proj-path)]
                 (du/measuring process-metrics :read-new-nodes
                   (read-nodes old-basis new-node-id+resource-pairs
                     :node-ids-to-read node-ids-to-read
                     :old-node-id->dependency-proj-paths old-node-id->dependency-proj-paths
                     :old-node-id->old-node-state old-node-id->old-node-state
+                    :old-node-id->new-resource old-node-id->new-resource
                     :old-node-ids-by-proj-path old-node-ids-by-proj-path
                     :render-progress! render-progress!
                     :resource-metrics resource-metrics)))
@@ -1658,11 +1727,6 @@
           (du/measuring process-metrics :update-cache-with-save-data
             (cache-loaded-save-data! node-load-infos project migrated-node-ids))
           (render-progress! progress/done))
-
-        (du/measuring process-metrics :redirect
-          (g/transact transact-opts
-            (for [[resource-node new-resource] (:redirect plan)]
-              (g/set-property resource-node :resource new-resource))))
 
         (du/measuring process-metrics :mark-deleted
           (let [basis (g/now)]
@@ -1709,10 +1773,6 @@
 
         (du/measuring process-metrics :update-selection
           (g/let-ec [{:keys [basis-ref]} evaluation-context
-                     old->new (into {}
-                                    (map (fn [[p n]]
-                                           [(old-node-ids-by-proj-path p) n]))
-                                    new-node-ids-by-proj-path)
                      dissoc-deleted (fn [x] (apply dissoc x (:mark-deleted plan)))
                      old-all-selections (g/node-value project :all-selections evaluation-context)
                      old-all-sub-selections (g/node-value project :all-sub-selections evaluation-context)
@@ -1848,10 +1908,10 @@
 
     ;; For debugging resource loading / reloading issues:
     ;; (resource-update/print-plan resource-change-plan)
-    (du/metrics-time "Perform resource change plan" (perform-resource-change-plan resource-change-plan project render-progress!))
-    (lsp/apply-resource-changes! (lsp/get-lsp) changes)
-    ;; Suggest fetching libraries if dependencies changed externally.
-    (update-fetch-libraries-notification! project)))
+    (du/metrics-time "Perform resource change plan" (perform-resource-change-plan! resource-change-plan project render-progress!)))
+  (lsp/apply-resource-changes! (lsp/get-lsp) changes)
+  ;; Suggest fetching libraries if dependencies changed externally.
+  (update-fetch-libraries-notification! project))
 
 (defn parse-filter-param
   [_node-id ^String s]
@@ -1967,7 +2027,7 @@
               (coll/map-vals
                 #(filterv (comp selected-node-id-set first) %)
                 all-sub-selections))))
-  (output nodes-by-resource-path g/Any :cached (g/fnk [node-id+resources] (make-resource-nodes-by-path-map node-id+resources)))
+  (output nodes-by-resource-path g/Any :cached (g/fnk [node-id+resources] (make-resource-nodes-by-proj-path-map node-id+resources)))
   (output save-data g/Any :cached (g/fnk [save-data] (filterv :save-value save-data)))
   (output dirty-save-data g/Any :cached (g/fnk [save-data]
                                           (filterv (fn [save-data]

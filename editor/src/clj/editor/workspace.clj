@@ -976,7 +976,7 @@ ordinary paths."
          {new-snapshot :snapshot new-map :map new-snapshot-cache :snapshot-cache} snapshot-info]
      (update-snapshot-cache! workspace new-snapshot-cache)
      (resource-sync! workspace moved-files render-progress! new-snapshot new-map)))
-  ([workspace moved-files render-progress! new-snapshot new-map]
+  ([workspace moved-files render-progress! new-snapshot new-map & {:keys [verify-moved-contents]}]
    (let [project-directory (project-directory workspace)
 
          physical-moved-proj-paths
@@ -1036,7 +1036,10 @@ ordinary paths."
                                       (= :file (resource/source-type tgt-resource))) ; paranoia
                                  [src-resource tgt-resource]))))
                          moved-proj-paths)
-             changes-with-moved (assoc changes :moved moved)]
+
+             changes-with-moved
+             (cond-> (assoc changes :moved moved)
+               verify-moved-contents (assoc :verify-moved-contents true))]
          (assert (= (count (distinct (map (comp resource/proj-path first) moved)))
                     (count (distinct (map (comp resource/proj-path second) moved)))
                     (count moved))) ; no overlapping sources, dito targets
