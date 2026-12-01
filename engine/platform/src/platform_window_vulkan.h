@@ -22,9 +22,6 @@ namespace dmPlatform
     VkResult     VulkanCreateWindowSurface(VkInstance instance, HWindow window, VkSurfaceKHR* surface_out);
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count);
     void         VulkanSetLoader(PFN_vkGetInstanceProcAddr get_instance_proc_addr);
-#if defined(DM_PLATFORM_WINDOWS)
-    void         VulkanSetWindowCloseCallback(HWindow window, void (*callback)(void*), void* user_data);
-#endif
 #if defined(DM_PLATFORM_LINUX)
     bool         VulkanIsSurfaceUnmapped(HWindow window);
 #else

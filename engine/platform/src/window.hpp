@@ -35,6 +35,33 @@ namespace dmPlatform
         uint64_t         m_Id;
     };
 
+    // The graphics adapter can finish using the drawable before native teardown.
+    struct WindowGraphicsCloseCallback
+    {
+        void  (*m_Callback)(void*);
+        void* m_UserData;
+
+        void Run()
+        {
+            WindowGraphicsCloseCallback callback = *this;
+            *this = {};
+            if (callback.m_Callback)
+            {
+                callback.m_Callback(callback.m_UserData);
+            }
+        }
+
+    };
+
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback);
+#else
+    inline void SetWindowGraphicsCloseCallback(HWindow, WindowGraphicsCloseCallback)
+    {
+    }
+
+#endif
+
     struct WindowPressedInput
     {
         uint8_t m_Keys[349], m_Buttons[8];

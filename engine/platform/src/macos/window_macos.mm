@@ -460,6 +460,11 @@ namespace dmPlatform
         }
     }
 
+    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback)
+    {
+        window->m_GraphicsClose = callback;
+    }
+
     void CloseWindow(HWindow window)
     {
         @autoreleasepool
@@ -472,6 +477,7 @@ namespace dmPlatform
             UpdateWindowPlacement(window, true);
             DeleteWindowPlacement(window);
             window->m_Ready = false;
+            window->m_GraphicsClose.Run();
             UpdateCursorMode(window, false);
             window->m_Window.delegate = nil;
             DetachContentView(window->m_View);
