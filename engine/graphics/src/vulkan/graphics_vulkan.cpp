@@ -5222,9 +5222,9 @@ namespace dmGraphics
             {
                 depth_stencil_params.m_UsageHintBits |= TEXTURE_USAGE_FLAG_SAMPLE;
             }
-            else if (rt->m_Base.m_SampleCount > 1)
+            else
             {
-                // The default texture hints include SAMPLE even for attachment-only MSAA depth.
+                // Ordinary textures default to SAMPLE. Render targets opt in per attachment.
                 depth_stencil_params.m_UsageHintBits &= ~TEXTURE_USAGE_FLAG_SAMPLE;
             }
             if (input_attachment)

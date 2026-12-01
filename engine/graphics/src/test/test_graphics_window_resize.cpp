@@ -146,6 +146,28 @@ TEST_F(WindowResizeTest, SetWindowSizeUpdatesLogicalSize)
 }
 
 #if !defined(DM_TEST_WINDOW_DX12)
+// A single-sample depth/stencil buffer used only for testing must work without sampled-format support.
+TEST_F(WindowResizeTest, AttachmentOnlyDepthStencil)
+{
+    RenderTargetCreationParams params;
+    params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = 32;
+    params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = 32;
+    params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+    params.m_StencilBufferCreationParams.m_Width = params.m_StencilBufferParams.m_Width = 32;
+    params.m_StencilBufferCreationParams.m_Height = params.m_StencilBufferParams.m_Height = 32;
+    params.m_StencilBufferParams.m_Format = TEXTURE_FORMAT_STENCIL;
+    HRenderTarget target = NewRenderTarget(m_Context, BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT, params);
+    ASSERT_NE((HRenderTarget) 0, target);
+
+    VulkanContext* context = (VulkanContext*) m_Context;
+    VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, target);
+    VulkanTexture* depth = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureDepthStencil);
+    ASSERT_NE((VulkanTexture*) 0, depth);
+    EXPECT_EQ(0u, depth->m_UsageFlags & VK_IMAGE_USAGE_SAMPLED_BIT);
+    EXPECT_EQ(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, depth->m_ImageLayout[0]);
+    DeleteRenderTarget(m_Context, target);
+}
+
 // Resizing replaces the image view while preserving the texture handle and shader-readable layout.
 TEST_F(WindowResizeTest, SampledDepthTargetResize)
 {
