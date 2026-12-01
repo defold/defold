@@ -30,6 +30,7 @@
             [internal.graph.types :as gt]
             [util.coll :as coll]
             [util.digest :as digest]
+            [util.eduction :as e]
             [util.fn :as fn]))
 
 (set! *warn-on-reflection* true)
@@ -275,25 +276,28 @@
    (some->> (owner-resource-node-id basis node-id)
             (resource basis))))
 
-(defn- prerequisite-proj-paths [node-id resource read-opts evaluation-context]
-  (let [{:keys [editable->type-ext->resource-type]} read-opts
-        {:keys [read-fn prerequisites-fn]} (resource/lookup-resource-type resource editable->type-ext->resource-type)]
-    (when (and read-fn prerequisites-fn)
-      (let [prerequisite-proj-paths
+(defn- referenced-proj-paths [dependency-purview node-id resource {:keys [editable->type-ext->resource-type] :as read-opts} evaluation-context]
+  (let [{:keys [read-fn dependencies-fn prerequisites-fn] :as resource-type}
+        (resource/lookup-resource-type resource editable->type-ext->resource-type)]
+    (when (or (and read-fn prerequisites-fn)
+              (and (= :all-dependencies dependency-purview) dependencies-fn))
+      (let [save-value
             (resource-io/with-error-translation resource node-id nil
-              (let [source-value
-                    (or (resource-io/evaluate-or-read-save-value! read-opts node-id resource evaluation-context)
-                        (g/node-value node-id :source-value evaluation-context))]
-                (when (and (some? source-value)
-                           (not (g/error? source-value)))
-                  (vec (prerequisites-fn read-opts resource source-value)))))]
-        (when-not (g/error? prerequisite-proj-paths)
-          prerequisite-proj-paths)))))
+              (if-some [save-value (resource-io/evaluate-or-read-save-value! read-opts node-id resource evaluation-context)]
+                save-value
+                (g/node-value node-id :source-value evaluation-context)))]
+        (when-not (g/error? save-value)
+          (let [{:keys [dependency-proj-paths prerequisite-proj-paths]}
+                (resource-io/resource-load-dependencies dependency-purview read-opts node-id resource resource-type save-value)]
+            (e/concat prerequisite-proj-paths dependency-proj-paths)))))))
 
 (defn materialize-resource-referencers!
-  "Materializes resource nodes that directly or transitively report any of the
-  supplied resources as prerequisites."
-  [project resources {:keys [basis-ref] :as evaluation-context}]
+  "Materializes direct and transitive referencers of the supplied resources.
+
+  :only-prerequisites follows prerequisites-fn.
+  :all-dependencies follows both prerequisites-fn and dependencies-fn."
+  [dependency-purview project resources {:keys [basis-ref] :as evaluation-context}]
+  {:pre [(#{:only-prerequisites :all-dependencies} dependency-purview)]}
   (when-not (coll/empty? resources)
     (let [basis @basis-ref
           workspace (resource/workspace (first resources))
@@ -307,10 +311,11 @@
                 (if (or (nil? resource)
                         (not (resource/loaded? resource)))
                   proj-path->referencing-resource-node-ids
-                  (let [prerequisite-proj-paths (prerequisite-proj-paths resource-node-id resource read-opts evaluation-context)]
-                    (coll/reduce-> prerequisite-proj-paths proj-path->referencing-resource-node-ids
-                      (fn [proj-path->referencing-resource-node-ids prerequisite-proj-path]
-                        (update proj-path->referencing-resource-node-ids prerequisite-proj-path coll/conj-vector resource-node-id))))))))
+                  (let [referenced-proj-paths
+                        (referenced-proj-paths dependency-purview resource-node-id resource read-opts evaluation-context)]
+                    (coll/reduce-> referenced-proj-paths proj-path->referencing-resource-node-ids
+                      (fn [proj-path->referencing-resource-node-ids referenced-proj-path]
+                        (update proj-path->referencing-resource-node-ids referenced-proj-path coll/conj-vector resource-node-id))))))))
 
           direct-referencing-resource-node-ids
           (coll/into-> resources [] ; De-duplicated by g/pre-traverse below.
@@ -327,14 +332,13 @@
         #(g/materialize-node! % evaluation-context)))))
 
 (defn materialize-owner-resource-referencers!
-  "Materializes resource nodes that directly or transitively report the owner
-  resource of the supplied node-id as a prerequisite."
-  [node-id evaluation-context]
+  "Applies materialize-resource-referencers! to the owner resource of node-id."
+  [dependency-purview node-id evaluation-context]
   (let [basis @(:basis-ref evaluation-context)
         project (g/graph-value basis :project-id) ; Can't call project/get-project, since they depend on us.
         owner-resource (owner-resource basis node-id)]
     (when owner-resource
-      (materialize-resource-referencers! project [owner-resource] evaluation-context))))
+      (materialize-resource-referencers! dependency-purview project [owner-resource] evaluation-context))))
 
 (defn sha256-or-throw
   ^String [resource-node-id evaluation-context]

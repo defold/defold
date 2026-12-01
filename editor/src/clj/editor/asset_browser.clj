@@ -20,6 +20,7 @@
             [clojure.string :as string]
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
+            [editor.defold-project :as project]
             [editor.dialogs :as dialogs]
             [editor.disk-availability :as disk-availability]
             [editor.error-reporting :as error-reporting]
@@ -399,16 +400,26 @@
         (paste! workspace resource src-files (partial select-files! workspace tree-view) localization)))))
 
 (defn- moved-files
-  [^File src-file ^File dest-file files]
+  [^File src-file ^File dest-file]
   (let [src-path (.toPath src-file)
         dest-path (.toPath dest-file)]
     (mapv (fn [^File f]
-            ;; (.relativize "foo" "foo") == "" so a plain file rename foo.clj -> bar.clj call of
-            ;; of (moved-files "foo.clj" "bar.clj" ["foo.clj"]) will (.resolve "bar.clj" "") == "bar.clj"
-            ;; just as we want.
+            ;; Renaming hero.go to player.go gives hero.go the relative path
+            ;; "", so it resolves to player.go. Moving art to ui/art gives
+            ;; art/icons/play.png the relative path icons/play.png, so it
+            ;; resolves to ui/art/icons/play.png.
             (let [dest-file (.toFile (.resolve dest-path (.relativize src-path (.toPath f))))]
               [f dest-file]))
-          files)))
+          (file-seq src-file))))
+
+(defn- move-files! [file-pairs]
+  (when-let [project (project/get-project)]
+    (project/materialize-referencers-before-file-moves! project file-pairs))
+  (coll/into-> file-pairs []
+    (mapcat (fn [[source target]]
+              (let [moved-file-pairs (moved-files source target)]
+                (fs/move! source target)
+                moved-file-pairs)))))
 
 (defn rename? [selection]
   (and (disk-availability/available?)
@@ -455,12 +466,7 @@
             (when (seq resolved-rename-pairs)
               (workspace/resource-sync!
                 workspace
-                (into []
-                      (mapcat (fn [[src-file dst-file]]
-                                (let [src-files (vec (file-seq src-file))]
-                                  (fs/move! src-file dst-file)
-                                  (moved-files src-file dst-file src-files))))
-                      resolved-rename-pairs)))))))))
+                (move-files! resolved-rename-pairs)))))))))
 
 (defn validate-new-resource-name [^File project-directory-file parent-path new-name]
   (let [prospect-path (str parent-path "/" new-name)]
@@ -832,13 +838,6 @@
               (.acceptTransferModes e (into-array TransferMode [TransferMode/COPY])))
             (.consume e)))))))
 
-(defn- drag-move-files [dragged-pairs]
-  (into [] (mapcat (fn [[src tgt]]
-                     (let [src-files (doall (file-seq src))]
-                       (fs/move! src tgt)
-                       (moved-files src tgt src-files)))
-                   dragged-pairs)))
-
 (defn- drag-copy-files [dragged-pairs]
   (doseq [[^File src ^File tgt] dragged-pairs]
     (fs/copy! src tgt {:fail :silently}))
@@ -853,7 +852,7 @@
       (let [moved (if move?
                     (let [{move-pairs false copy-pairs true} (group-by (partial fixed-move-source project-directory) dragged-pairs)]
                       (drag-copy-files copy-pairs)
-                      (drag-move-files move-pairs))
+                      (move-files! move-pairs))
                     (drag-copy-files dragged-pairs))]
         moved))))
 

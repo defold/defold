@@ -37,6 +37,7 @@
             [util.digest :as digest]
             [util.text-util :as text-util])
   (:import [com.dynamo.gameobject.proto GameObject$PrototypeDesc]
+           [com.dynamo.gamesys.proto CollectionProxy$CollectionProxyDesc]
            [internal.node ShellNode]
            [java.io File]
            [org.apache.commons.io FileUtils]
@@ -72,6 +73,56 @@
           atlas-id (test-util/resource-node project "/switcher/switcher.atlas")]
       (asset-browser/rename [(g/node-value atlas-id :resource)] "switcher2" test-util/localization)
       (is (not (g/error? (project/all-save-data project)))))))
+
+;; A folder move must update unopened collection proxies, including one whose
+;; own file moves with the collection it references.
+(deftest save-unopened-references-after-folder-move
+  (doseq [operation [:rename :drag]]
+    (testing (name operation)
+      (test-util/with-temp-project-content
+        {"/assets/level.collection" {:name "level"}
+         "/assets/inside.collectionproxy" {:collection "/assets/level.collection"}
+         "/outside.collectionproxy" {:collection "/assets/level.collection"}
+         "/other.collection" {:name "other"}
+         "/unrelated.collectionproxy" {:collection "/other.collection"}}
+        (let [assets (test-util/resource workspace "/assets")]
+          (doseq [proj-path ["/assets/inside.collectionproxy" "/outside.collectionproxy"]]
+            (let [node-id (test-util/resource-node project proj-path)]
+              (is (not (resource-node/loaded? node-id)))))
+          (case operation
+            :rename
+            (asset-browser/rename [assets] "moved" test-util/localization)
+
+            :drag
+            (let [source (io/as-file assets)
+                  target (io/file project-path "moved")
+
+                  moved-files
+                  (asset-browser/drop-files! workspace [[source target]] true)]
+              (workspace/resource-sync! workspace moved-files)))
+          (let [unrelated-node-id
+                (test-util/resource-node project "/unrelated.collectionproxy")]
+            (is (not (resource-node/loaded? unrelated-node-id))))
+          (test-util/save-project! project)
+          (doseq [proj-path ["/moved/inside.collectionproxy" "/outside.collectionproxy"]]
+            (let [proxy-resource (test-util/resource workspace proj-path)]
+              (is (= {:collection "/moved/level.collection"}
+                     (protobuf/read-map-without-defaults CollectionProxy$CollectionProxyDesc proxy-resource))))))))))
+
+;; A multi-file rename must prepare the whole selection before moving a file
+;; that references another selected file.
+(deftest save-unopened-reference-after-multi-file-rename
+  (test-util/with-temp-project-content
+    {"/level.collection" {:name "level"}
+     "/level.collectionproxy" {:collection "/level.collection"}}
+    (let [proxy-resource (test-util/resource workspace "/level.collectionproxy")
+          collection-resource (test-util/resource workspace "/level.collection")]
+      (asset-browser/rename [proxy-resource collection-resource] "renamed" test-util/localization)
+      (test-util/save-project! project)
+      (let [renamed-proxy-resource
+            (test-util/resource workspace "/renamed.collectionproxy")]
+        (is (= {:collection "/renamed.collection"}
+               (protobuf/read-map-without-defaults CollectionProxy$CollectionProxyDesc renamed-proxy-resource)))))))
 
 (defn- resource-line-endings
   [resource]

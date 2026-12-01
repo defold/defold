@@ -128,26 +128,14 @@
     (make-load-opts project evaluation-context tx-cache-policy)
     tx-cache-policy))
 
-(defn- resource-load-error [node-id resource exception]
-  (if-not (instance? ArityException exception)
-    (resource-io/invalid-content-error node-id nil :fatal resource exception)
-    ;; Only callback arity errors get extension-update advice. Other illegal
-    ;; arguments can come from malformed content in built-in resource types.
-    (g/->error
-      node-id nil :fatal nil
-      (localization/message
-        "error.resource-not-loaded-update-extension"
-        {"resource" (resource/proj-path resource)})
-      {:type :invalid-content
-       :resource resource
-       :exception exception})))
-
 (defn- load-resource-node [{:keys [project] :as load-opts} {:keys [node-id resource resource-type] :as node-load-info}]
   (let [load-error-tx-data
         (fn load-error-tx-data [exception]
           (log/warn :msg (format "Unable to load resource '%s'" (resource/proj-path resource)) :exception exception)
           (let [node-type (resource-type->node-type resource-type)
-                error-value (resource-load-error node-id resource exception)]
+
+                error-value
+                (resource-io/resource-load-error node-id resource exception)]
             (g/mark-defective node-id node-type error-value)))
 
         tx-data
@@ -215,45 +203,7 @@
   of :dependency-proj-paths alongside a vector of :prerequisite-proj-paths, or a
   :read-error ErrorValue."
   [read-opts node-id resource resource-type source-value]
-  (let [resource-metrics (:resource-metrics read-opts)
-
-        dependency-proj-paths
-        (when (or (some? source-value)
-                  (nil? (:read-fn resource-type)))
-          (when-let [dependencies-fn (:dependencies-fn resource-type)]
-            (try
-              (du/measuring resource-metrics (resource/proj-path resource) :find-new-reload-dependencies
-                (coll/not-empty (vec (dependencies-fn read-opts resource source-value))))
-              (catch ArityException exception
-                (log/warn :msg (format "Unable to determine dependencies for resource '%s'"
-                                       (resource/proj-path resource))
-                          :exception exception)
-                (resource-load-error node-id resource exception))
-              (catch Exception exception
-                (log/warn :msg (format "Unable to determine dependencies for resource '%s', assuming none."
-                                       (resource/proj-path resource))
-                          :exception exception)
-                nil))))
-
-        prerequisite-result
-        (when (some? source-value)
-          (when-let [prerequisites-fn (:prerequisites-fn resource-type)]
-            (try
-              (du/measuring resource-metrics (resource/proj-path resource) :find-new-reload-dependencies
-                (coll/not-empty (vec (prerequisites-fn read-opts resource source-value))))
-              (catch Exception exception
-                (resource-load-error node-id resource exception)))))]
-    (cond
-      (g/error-value? dependency-proj-paths)
-      {:read-error dependency-proj-paths}
-
-      (g/error-value? prerequisite-result)
-      {:read-error prerequisite-result}
-
-      :else
-      (cond-> {}
-        dependency-proj-paths (assoc :dependency-proj-paths dependency-proj-paths)
-        prerequisite-result (assoc :prerequisite-proj-paths prerequisite-result)))))
+  (resource-io/resource-load-dependencies :all-dependencies read-opts node-id resource resource-type source-value))
 
 (defn- make-node-load-info [read-opts node-id resource resource-type read-result]
   (let [node-load-info {:node-id node-id
@@ -338,7 +288,7 @@
               (make-file-not-found-error node-id resource))
             (catch Exception exception
               (log/warn :msg (format "Unable to read resource '%s'" (resource/proj-path resource)) :exception exception)
-              (resource-load-error node-id resource exception))
+              (resource-io/resource-load-error node-id resource exception))
             (catch Throwable throwable
               (let [proj-path (resource/proj-path resource)]
                 (throw (ex-info (format "Error when reading resource '%s'" proj-path)
@@ -1143,6 +1093,28 @@
   ([project evaluation-context]
    (g/node-value project :workspace evaluation-context)))
 
+(defn materialize-referencers-before-file-moves!
+  "Materializes referencers while all move sources are still readable.
+
+  A moved directory or container file can have referencing resources among
+  its own descendants."
+  [project file-pairs]
+  (when-not (coll/empty? file-pairs)
+    (g/with-auto-evaluation-context evaluation-context
+      (let [basis @(:basis-ref evaluation-context)
+            workspace (workspace project evaluation-context)
+            project-directory (workspace/project-directory basis workspace)
+
+            moved-resources
+            (coll/into-> file-pairs []
+              (keep (fn [[^File source ^File target]]
+                      (when (not= (.getPath source) (.getPath target))
+                        (resource/file->proj-path project-directory source))))
+              (keep (partial workspace/find-resource basis workspace))
+              resource/xform-recursive-resources
+              (remove resource/folder?))]
+        (resource-node/materialize-resource-referencers! :all-dependencies project moved-resources evaluation-context)))))
+
 (defn code-preprocessors
   ([project]
    (g/with-auto-evaluation-context evaluation-context
@@ -1280,7 +1252,8 @@
             (connect-fn project node-id resource))
           (catch ArityException exception
             (log/warn :msg (format "Unable to connect resource '%s'" (resource/proj-path resource)) :exception exception)
-            (let [error-value (resource-load-error node-id resource exception)]
+            (let [error-value
+                  (resource-io/resource-load-error node-id resource exception)]
               (e/concat
                 ;; Marking a shell defective must not invoke its load callback.
                 (g/materialize-shell node-id)

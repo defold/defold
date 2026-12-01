@@ -15,6 +15,7 @@
 (ns editor.changes-view
   (:require [dynamo.graph :as g]
             [editor.core :as core]
+            [editor.defold-project :as project]
             [editor.dialogs :as dialogs]
             [editor.diff-view :as diff-view]
             [editor.disk-availability :as disk-availability]
@@ -108,7 +109,7 @@
   (enabled? [selection]
     (and (disk-availability/available?)
          (pos? (count selection))))
-  (run [async-reload! selection git changes-view workspace localization]
+  (run [async-reload! selection git changes-view project workspace localization]
     (when (dialogs/make-confirmation-dialog
             localization
             {:title (localization/message "dialog.changes-revert.title")
@@ -123,6 +124,7 @@
                         :variant :danger
                         :result true}]})
       (let [moved-files (mapv #(vector (path->file workspace (:new-path %)) (path->file workspace (:old-path %))) (filter #(= (:change-type %) :rename) selection))]
+        (project/materialize-referencers-before-file-moves! project moved-files)
         (git/revert git (mapv (fn [status] (or (:new-path status) (:old-path status))) selection))
         (async-reload! changes-view moved-files)))))
 
@@ -162,12 +164,13 @@
            :message (localization/message "notification.changes-view.git-error")})
         nil))))
 
-(defn make-changes-view [workspace prefs localization ^Parent parent async-reload!]
+(defn make-changes-view [project prefs localization ^Parent parent async-reload!]
   (assert (fn? async-reload!))
   (let [^ListView list-view (.lookup parent "#changes")
         diff-button (.lookup parent "#changes-diff")
         revert-button (.lookup parent "#changes-revert")
         progress-overlay (.lookup parent "#changes-progress-overlay")
+        workspace (project/workspace project)
         git (try-open-git workspace)
         view-id (first
                   (g/tx-nodes-added
@@ -189,6 +192,7 @@
     (ui/context! parent :changes-view
                  {:async-reload! async-reload!
                   :changes-view view-id
+                  :project project
                   :workspace workspace
                   :localization localization}
                  (ui/->selection-provider list-view)

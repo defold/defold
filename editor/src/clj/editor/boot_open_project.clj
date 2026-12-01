@@ -222,7 +222,7 @@
           search-results-view  (search-results-view/make-search-results-view! (.lookup root "#search-results-container")
                                                                               open-resource)
           properties-view      (properties-view/make-properties-view workspace project app-view search-results-view prefs)
-          changes-view         (changes-view/make-changes-view workspace prefs localization (.lookup root "#changes-container")
+          changes-view         (changes-view/make-changes-view project prefs localization (.lookup root "#changes-container")
                                                                (fn [changes-view moved-files]
                                                                  (app-view/async-reload! app-view changes-view workspace moved-files)))
           git                  (g/node-value changes-view :git)

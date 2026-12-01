@@ -130,7 +130,7 @@
         (mapv (partial resource-node/resource @basis-ref)
               script-node-ids)]
 
-    (resource-node/materialize-resource-referencers! project script-resources evaluation-context)
+    (resource-node/materialize-resource-referencers! :only-prerequisites project script-resources evaluation-context)
     (owning-game-object-node-ids @basis-ref script-node-ids)))
 
 (defn- reference-completion-string [resource-node-id line character evaluation-context]

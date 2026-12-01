@@ -18,9 +18,13 @@
             [editor.localization :as localization]
             [editor.resource :as resource]
             [internal.node :as in]
+            [service.log :as log]
+            [util.coll :as coll]
+            [util.debug-util :as du]
             [util.path :as path]
             [util.text-util :as text-util])
-  (:import [java.io FileNotFoundException]))
+  (:import [clojure.lang ArityException]
+           [java.io FileNotFoundException]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -50,6 +54,20 @@
                                      {"resource" (resource/proj-path resource)}))
              {:type :invalid-content :resource resource :exception exception}))
 
+(defn resource-load-error [node-id resource exception]
+  (if-not (instance? ArityException exception)
+    (invalid-content-error node-id nil :fatal resource exception)
+    ;; Only callback arity errors get extension-update advice. Other illegal
+    ;; arguments can come from malformed content in built-in resource types.
+    (g/->error
+      node-id nil :fatal nil
+      (localization/message
+        "error.resource-not-loaded-update-extension"
+        {"resource" (resource/proj-path resource)})
+      {:type :invalid-content
+       :resource resource
+       :exception exception})))
+
 (defmacro with-error-translation
   "Perform body, translate io exceptions to g/errors"
   [resource node-id label & body]
@@ -74,6 +92,53 @@
     (when (or (not (resource/placeholder-resource-type? resource-type))
               (not (text-util/binary? resource)))
       (resource/read-source-value+sha256-hex resource #(read-fn read-opts resource %)))))
+
+(defn resource-load-dependencies
+  "Finds the resources referenced by a source-value or save-value.
+
+  Returns :prerequisite-proj-paths and, when dependency-purview is
+  :all-dependencies, :dependency-proj-paths. Load errors are in :read-error."
+  [dependency-purview read-opts node-id resource resource-type source-value]
+  (let [resource-metrics (:resource-metrics read-opts)
+
+        dependency-proj-paths
+        (when (and (= :all-dependencies dependency-purview)
+                   (or (some? source-value)
+                       (nil? (:read-fn resource-type))))
+          (when-let [dependencies-fn (:dependencies-fn resource-type)]
+            (try
+              (du/measuring resource-metrics (resource/proj-path resource) :find-new-reload-dependencies
+                (coll/not-empty (vec (dependencies-fn read-opts resource source-value))))
+              (catch ArityException exception
+                (log/warn :msg (format "Unable to determine dependencies for resource '%s'"
+                                       (resource/proj-path resource))
+                          :exception exception)
+                (resource-load-error node-id resource exception))
+              (catch Exception exception
+                (log/warn :msg (format "Unable to determine dependencies for resource '%s', assuming none."
+                                       (resource/proj-path resource))
+                          :exception exception)
+                nil))))
+
+        prerequisite-result
+        (when (some? source-value)
+          (when-let [prerequisites-fn (:prerequisites-fn resource-type)]
+            (try
+              (du/measuring resource-metrics (resource/proj-path resource) :find-new-reload-dependencies
+                (coll/not-empty (vec (prerequisites-fn read-opts resource source-value))))
+              (catch Exception exception
+                (resource-load-error node-id resource exception)))))]
+    (cond
+      (g/error-value? dependency-proj-paths)
+      {:read-error dependency-proj-paths}
+
+      (g/error-value? prerequisite-result)
+      {:read-error prerequisite-result}
+
+      :else
+      (cond-> {}
+        dependency-proj-paths (assoc :dependency-proj-paths dependency-proj-paths)
+        prerequisite-result (assoc :prerequisite-proj-paths prerequisite-result)))))
 
 (defn read-source-value!
   "Returns an unmaterialized resource node's cached source-value, or reads it

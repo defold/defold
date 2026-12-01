@@ -1406,7 +1406,7 @@
 
 (defmethod push-down-overrides-plan-alternatives :default
   [source-node-id source-prop-infos-by-prop-kw {:keys [basis-ref] :as evaluation-context}]
-  (resource-node/materialize-owner-resource-referencers! source-node-id evaluation-context)
+  (resource-node/materialize-owner-resource-referencers! :only-prerequisites source-node-id evaluation-context)
   (when-let [override-node-ids (coll/not-empty (g/overrides @basis-ref source-node-id))]
     (let [transfer-overrides-plan (basic-transfer-overrides-plan :push-down-overrides source-prop-infos-by-prop-kw override-node-ids evaluation-context)]
       [transfer-overrides-plan])))

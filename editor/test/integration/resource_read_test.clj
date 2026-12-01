@@ -592,14 +592,15 @@
           (is (= {:value 42} (g/node-value node-id :source-value evaluation-context)))
           (is (nil? (resource-io/evaluate-or-read-save-value! read-opts node-id resource evaluation-context))))))))
 
-;; Reverse materialization follows prerequisite chains while leaving ordinary
-;; dependents and unrelated resources, including broken ones, unmaterialized.
+;; Both dependency purviews follow prerequisite chains. The :all-dependencies
+;; purview also reaches referencers across a dependency-only link.
 (deftest materialize-resource-referencers-test
   (call-with-prerequisite-project
     {"/target.prereq" {:value 42}
      "/direct.prereq" {:prerequisites ["/target.prereq"]}
      "/transitive.prereq" {:prerequisites ["/direct.prereq"]}
      "/dependency-only.prereq" {:dependencies ["/target.prereq"]}
+     "/mixed-chain.prereq" {:dependencies [] :prerequisites ["/dependency-only.prereq"]}
      "/unrelated.prereq" {:value 1}
      "/broken.prereq" {:fail true}}
     (fn test-prerequisites [_read-opts _resource source-value]
@@ -610,13 +611,17 @@
       (let [target-resource (resource-node/resource (test-util/resource-node project "/target.prereq"))]
         (is (= [] @load-fn-calls))
         (g/with-auto-evaluation-context evaluation-context
-          (resource-node/materialize-resource-referencers! project [target-resource] evaluation-context))
+          (resource-node/materialize-resource-referencers! :only-prerequisites project [target-resource] evaluation-context))
         (is (= ["/target.prereq" "/direct.prereq" "/transitive.prereq"] @load-fn-calls))
-        (doseq [proj-path ["/dependency-only.prereq" "/unrelated.prereq" "/broken.prereq"]]
+        (doseq [proj-path ["/dependency-only.prereq" "/mixed-chain.prereq" "/unrelated.prereq" "/broken.prereq"]]
           (is (not (resource-node/loaded? (test-util/resource-node project proj-path)))))
         (g/with-auto-evaluation-context evaluation-context
-          (resource-node/materialize-resource-referencers! project [target-resource] evaluation-context))
-        (is (= ["/target.prereq" "/direct.prereq" "/transitive.prereq"] @load-fn-calls))))))
+          (resource-node/materialize-resource-referencers! :only-prerequisites project [target-resource] evaluation-context))
+        (is (= ["/target.prereq" "/direct.prereq" "/transitive.prereq"] @load-fn-calls))
+        (g/with-auto-evaluation-context evaluation-context
+          (resource-node/materialize-resource-referencers! :all-dependencies project [target-resource] evaluation-context))
+        (is (= ["/target.prereq" "/direct.prereq" "/transitive.prereq" "/dependency-only.prereq" "/mixed-chain.prereq"]
+               @load-fn-calls))))))
 
 (g/defnode CachedReadResource
   (inherits resource-node/ResourceNode)
@@ -879,7 +884,7 @@
                 ;; Prerequisite discovery caches the read without loading it.
                 (g/with-auto-evaluation-context evaluation-context
                   (resource-node/materialize-resource-referencers!
-                    project [resource] evaluation-context))
+                    :only-prerequisites project [resource] evaluation-context))
                 (is (instance? ShellNode (g/node-by-id (g/now) node-id)))
                 (is (= source-value (g/node-value node-id :source-value)))
                 (is (= disk-sha256 (g/node-value node-id :disk-sha256)))
@@ -971,7 +976,7 @@
                 (is (= {} @reads))
                 (dotimes [scan 2]
                   (g/with-auto-evaluation-context evaluation-context
-                    (resource-node/materialize-resource-referencers! project [target-resource] evaluation-context))
+                    (resource-node/materialize-resource-referencers! :only-prerequisites project [target-resource] evaluation-context))
                   (is (= #{"/resources/target.readcache" "/resources/referencer.readcache"}
                          (into #{} (coll/keys @load-infos))))
                   (doseq [[proj-path source-value] contents]
@@ -1035,10 +1040,10 @@
       (test-util/prop! component-node-id :path {:resource replacement-resource :overrides []})
       (is (not (resource-node/loaded? container-node-id)))
       (g/with-auto-evaluation-context evaluation-context
-        (resource-node/materialize-resource-referencers! project [original-resource] evaluation-context))
+        (resource-node/materialize-resource-referencers! :only-prerequisites project [original-resource] evaluation-context))
       (is (not (resource-node/loaded? container-node-id)))
       (g/with-auto-evaluation-context evaluation-context
-        (resource-node/materialize-resource-referencers! project [replacement-resource] evaluation-context))
+        (resource-node/materialize-resource-referencers! :only-prerequisites project [replacement-resource] evaluation-context))
       (is (resource-node/loaded? container-node-id)))))
 
 ;; Prerequisite discovery failures must prevent both the resource and its
