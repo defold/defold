@@ -316,67 +316,102 @@ TEST(Win32Joystick, RegisterWithConnectedGamepad)
     g_Connected[0] = false;
 }
 
+static HRESULT STDMETHODCALLTYPE MockSetDataFormat(IDirectInputDevice8W*, LPCDIDATAFORMAT)
+{
+    return DI_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE MockSetCooperativeLevel(IDirectInputDevice8W*, HWND, DWORD)
+{
+    return DI_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE MockEnumObjects(IDirectInputDevice8W*, LPDIENUMDEVICEOBJECTSCALLBACKW callback, void* data, DWORD)
+{
+    DIDEVICEOBJECTINSTANCEW control = {};
+    control.dwType = DIDFT_ABSAXIS;
+    control.guidType = GUID_XAxis;
+    callback(&control, data);
+    control.dwType = DIDFT_BUTTON;
+    callback(&control, data);
+    control.dwType = DIDFT_POV;
+    callback(&control, data);
+    return DI_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE MockSetProperty(IDirectInputDevice8W*, REFGUID, LPCDIPROPHEADER)
+{
+    return DI_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE MockDeviceReady(IDirectInputDevice8W*)
+{
+    return DI_OK;
+}
+
+static ULONG STDMETHODCALLTYPE MockReleaseDevice(IDirectInputDevice8W*)
+{
+    return 0;
+}
+
+static HRESULT STDMETHODCALLTYPE MockGetDeviceState(IDirectInputDevice8W*, DWORD size, void* data)
+{
+    memset(data, 0, size);
+    DIJOYSTATE2* state = (DIJOYSTATE2*)data;
+    state->lX = 32767;
+    state->rgbButtons[0] = 0x80;
+    state->rgdwPOV[0] = 9000;
+    return g_DirectRead;
+}
+
+static HRESULT STDMETHODCALLTYPE MockCreateDevice(IDirectInput8W*, REFGUID, IDirectInputDevice8W** result, IUnknown*)
+{
+    *result = &g_DirectDevice;
+    return DI_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENUMDEVICESCALLBACKW callback, void* data, DWORD)
+{
+    if (g_DirectStatus == DI_OK)
+    {
+        DIDEVICEINSTANCEW instance = {};
+        instance.dwSize = sizeof(instance);
+        instance.tszInstanceName[0] = L'J';
+        callback(&instance, data);
+    }
+
+    return DI_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE MockGetDeviceStatus(IDirectInput8W*, REFGUID)
+{
+    return g_DirectStatus;
+}
+
+static ULONG STDMETHODCALLTYPE MockReleaseDriver(IDirectInput8W*)
+{
+    return 0;
+}
+
 // Failed reads must release held controls while preserving the device until it is unplugged.
 TEST(Win32Joystick, DirectInputDisconnectAndReconnect)
 {
     IDirectInputDevice8WVtbl device = {};
-    device.SetDataFormat = [](IDirectInputDevice8W*, LPCDIDATAFORMAT) {
-                               return DI_OK;
-                           };
-    device.SetCooperativeLevel = [](IDirectInputDevice8W*, HWND, DWORD) {
-                                     return DI_OK;
-                                 };
-    device.EnumObjects = [](IDirectInputDevice8W*, LPDIENUMDEVICEOBJECTSCALLBACKW callback, void* data, DWORD) {
-                             DIDEVICEOBJECTINSTANCEW control = {};
-                             control.dwType = DIDFT_ABSAXIS;
-                             control.guidType = GUID_XAxis;
-                             callback(&control, data);
-                             control.dwType = DIDFT_BUTTON;
-                             callback(&control, data);
-                             control.dwType = DIDFT_POV;
-                             callback(&control, data);
-                             return DI_OK;
-                         };
-    device.SetProperty = [](IDirectInputDevice8W*, REFGUID, LPCDIPROPHEADER) {
-                             return DI_OK;
-                         };
-    device.Acquire = device.Unacquire = device.Poll = [](IDirectInputDevice8W*) {
-                                                          return DI_OK;
-                                                      };
-    device.Release = [](IDirectInputDevice8W*) {
-                         return 0UL;
-                     };
-    device.GetDeviceState = [](IDirectInputDevice8W*, DWORD size, void* data) {
-                                memset(data, 0, size);
-                                DIJOYSTATE2* state = (DIJOYSTATE2*)data;
-                                state->lX = 32767;
-                                state->rgbButtons[0] = 0x80;
-                                state->rgdwPOV[0] = 9000;
-                                return g_DirectRead;
-                            };
+    device.SetDataFormat = MockSetDataFormat;
+    device.SetCooperativeLevel = MockSetCooperativeLevel;
+    device.EnumObjects = MockEnumObjects;
+    device.SetProperty = MockSetProperty;
+    device.Acquire = MockDeviceReady;
+    device.Unacquire = MockDeviceReady;
+    device.Poll = MockDeviceReady;
+    device.Release = MockReleaseDevice;
+    device.GetDeviceState = MockGetDeviceState;
     g_DirectDevice.lpVtbl = &device;
     IDirectInput8WVtbl driver = {};
-    driver.CreateDevice = [](IDirectInput8W*, REFGUID, IDirectInputDevice8W** result, IUnknown*) {
-                              *result = &g_DirectDevice;
-                              return DI_OK;
-                          };
-    driver.EnumDevices = [](IDirectInput8W*, DWORD, LPDIENUMDEVICESCALLBACKW callback, void* data, DWORD) {
-                             if (g_DirectStatus == DI_OK)
-                             {
-                                 DIDEVICEINSTANCEW instance = {};
-                                 instance.dwSize = sizeof(instance);
-                                 instance.tszInstanceName[0] = L'J';
-                                 callback(&instance, data);
-                             }
-
-                             return DI_OK;
-                         };
-    driver.GetDeviceStatus = [](IDirectInput8W*, REFGUID) {
-                                 return g_DirectStatus;
-                             };
-    driver.Release = [](IDirectInput8W*) {
-                         return 0UL;
-                     };
+    driver.CreateDevice = MockCreateDevice;
+    driver.EnumDevices = MockEnumDevices;
+    driver.GetDeviceStatus = MockGetDeviceStatus;
+    driver.Release = MockReleaseDriver;
     IDirectInput8W direct = { &driver };
     g_DirectInput = &direct;
     g_DirectRead = g_DirectStatus = DI_OK;
