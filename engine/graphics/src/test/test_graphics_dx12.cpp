@@ -1195,9 +1195,8 @@ TEST_F(DX12Test, MRTShaderWithSingleBoundAttachment)
 // binding then unbinding a texture must not leave a stale descriptor behind (#13931).
 TEST_F(DX12Test, MissingSamplerPreservesDrawAndBoundTextures)
 {
-    HRenderTarget target = CreateTestRenderTarget(4, 4);
+    HRenderTarget target = CreateTestRenderTarget(3, 1);
     SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
-    SetViewport(GetContext(), 0, 0, 4, 4);
     DisableState(GetContext(), STATE_CULL_FACE);
     DisableState(GetContext(), STATE_DEPTH_TEST);
 
@@ -1234,6 +1233,7 @@ TEST_F(DX12Test, MissingSamplerPreservesDrawAndBoundTextures)
     SetTexture(GetContext(), normal, params);
     EnableTexture(GetContext(), 0, 0, albedo);
 
+    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
     for (uint32_t i = 0; i < 3; ++i)
     {
         if (i == 1)
@@ -1245,14 +1245,19 @@ TEST_F(DX12Test, MissingSamplerPreservesDrawAndBoundTextures)
             DisableTexture(GetContext(), 3, normal);
         }
 
-        Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
+        SetViewport(GetContext(), i, 0, 1, 1);
         Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
-        uint8_t pixel[4] = {};
-        ReadPixels(GetContext(), 1, 1, 1, 1, pixel, sizeof(pixel));
-        ASSERT_EQ(0, pixel[0]);
-        ASSERT_EQ(i == 1 ? 255 : 0, pixel[1]);
-        ASSERT_EQ(255, pixel[2]);
-        ASSERT_EQ(255, pixel[3]);
+    }
+
+    // Read back once so all three draws share the same command list and descriptor cache.
+    uint8_t pixels[3][4] = {};
+    ReadPixels(GetContext(), 0, 0, 3, 1, pixels, sizeof(pixels));
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        ASSERT_EQ(0, pixels[i][0]);
+        ASSERT_EQ(i == 1 ? 255 : 0, pixels[i][1]);
+        ASSERT_EQ(255, pixels[i][2]);
+        ASSERT_EQ(255, pixels[i][3]);
     }
 
     DisableTexture(GetContext(), 0, albedo);
