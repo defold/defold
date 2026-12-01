@@ -247,7 +247,7 @@ namespace dmPlatform
                     window->m_CaptionAction = false;
                     memset(&window->m_Input, 0, sizeof(window->m_Input));
                     window->m_HighSurrogate = 0;
-                    if (GetCapture() == hwnd)
+                    if (window->m_CapturedForButtons && GetCapture() == hwnd)
                     {
                         ReleaseCapture();
                     }
