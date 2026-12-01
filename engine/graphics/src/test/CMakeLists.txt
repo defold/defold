@@ -147,6 +147,23 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
 endif()
 defold_register_test_target(test_transcoder ON "${GRAPHICS_TEST_SRC_DIR}")
 
+# Installed dlib archives need their TLS backend when linking the native window tests.
+set(_window_test_libraries testmain ddf dlib profile_null "$<$<NOT:$<TARGET_EXISTS:dlib>>:dmbedtls>")
+
+if(TARGET graphics AND (TARGET_PLATFORM_OS STREQUAL "macos"))
+  defold_add_executable(test_graphics_opengl_close "${GRAPHICS_TEST_SRC_DIR}/test_graphics_opengl_close.cpp")
+  target_include_directories(test_graphics_opengl_close PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
+  defold_target_link_libraries(test_graphics_opengl_close "${TARGET_PLATFORM}"
+    ${_window_test_libraries} graphics graphics_transcoder_null)
+  if(TARGET_PLATFORM_OS STREQUAL "linux")
+    target_link_libraries(test_graphics_opengl_close PRIVATE GL)
+  endif()
+  defold_target_link_platform(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_socket(test_graphics_opengl_close "${TARGET_PLATFORM}" PRIVATE)
+  option(DEFOLD_RUN_OPENGL_CLOSE_TEST "Run the window-backed OpenGL teardown test in run_tests" OFF)
+  defold_register_test_target(test_graphics_opengl_close ${DEFOLD_RUN_OPENGL_CLOSE_TEST})
+endif()
+
 # Headless WARP tests; require the Windows Graphics Tools debug layer.
 if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
   include(shaderc_dxc)

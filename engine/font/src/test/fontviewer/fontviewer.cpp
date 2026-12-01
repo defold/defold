@@ -368,7 +368,7 @@ struct Viewer
 static int OnWindowClose(void* user_data)
 {
     ((Viewer*)user_data)->m_Closed = true;
-    return 1;
+    return 0; // Finalize needs the window's graphics context to release resources.
 }
 
 static bool ReadTextFile(const char* path, dmArray<char>* output)
@@ -3554,6 +3554,7 @@ static bool Initialize(Viewer* viewer)
     window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
     window_params.m_CloseCallback = OnWindowClose;
     window_params.m_CloseCallbackUserData = viewer;
+    window_params.m_UseEditorWindowState = true;
     window_params.m_Hidden = viewer->m_ExportMode ? 1 : 0;
     if (dmPlatform::OpenWindow(viewer->m_Window, window_params) != WINDOW_RESULT_OK)
     {
@@ -4281,6 +4282,11 @@ int             main(int argc, char** argv)
         const float    delta_time = (frame_time - previous_frame_time) / 1000000.0f;
         previous_frame_time = frame_time;
         dmPlatform::PollEvents(viewer.m_Window);
+        if (viewer.m_Closed)
+        {
+            break;
+        }
+
         HandleInput(&viewer);
         // Process only the heaviest requested update. Each heavier path also
         // subsumes and clears the lighter pending work.
@@ -4330,9 +4336,15 @@ int             main(int argc, char** argv)
         Draw(&viewer, 0, 0);
         if (auto_exit && ++frame_count == 2)
         {
-            viewer.m_Closed = true;
+            if (dmPlatform::TriggerCloseCallback(viewer.m_Window) || !viewer.m_Closed)
+            {
+                dmLogError("Font viewer did not defer window destruction until graphics cleanup.");
+                Finalize(&viewer);
+                return 1;
+            }
         }
     }
+
     Finalize(&viewer);
     return 0;
 }

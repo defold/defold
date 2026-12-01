@@ -25,6 +25,12 @@
 
 #include "window.hpp"
 
+#if defined(DM_TEST_PLATFORM_VULKAN)
+#include <stdlib.h>
+#include <vulkan/vulkan.h>
+#include "platform_window_vulkan.h"
+#endif
+
 // From engine_private.h
 enum UpdateResult
 {
@@ -216,6 +222,98 @@ TEST(App, Run)
     ASSERT_EQ(1, g_EngineCtx.m_WasResultCalled);
 }
 
+
+#if defined(DM_TEST_PLATFORM_VULKAN)
+static const char* g_RequestedVulkanProc;
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL EmptyVulkanLoader(VkInstance, const char* name)
+{
+    g_RequestedVulkanProc = name;
+    return 0;
+}
+
+// A platform-only desktop client must be able to supply its own Vulkan implementation.
+TEST(App, VulkanCustomLoader)
+{
+    g_RequestedVulkanProc = "";
+    dmPlatform::VulkanSetLoader(EmptyVulkanLoader);
+    uint32_t count = 99;
+    const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
+    dmPlatform::VulkanSetLoader(0);
+    EXPECT_STREQ("vkEnumerateInstanceExtensionProperties", g_RequestedVulkanProc);
+    EXPECT_FALSE(extensions);
+    EXPECT_EQ(0u, count);
+}
+
+// A live OpenGL drawable must be rejected before its Vulkan surface entry point is used.
+TEST(App, VulkanRejectsOpenGL)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    g_RequestedVulkanProc = 0;
+    dmPlatform::VulkanSetLoader(EmptyVulkanLoader);
+    VkSurfaceKHR surface = (VkSurfaceKHR)1;
+    VkResult result = dmPlatform::VulkanCreateWindowSurface((VkInstance)1, window, &surface);
+    dmPlatform::VulkanSetLoader(0);
+    dmPlatform::DeleteWindow(window);
+    EXPECT_EQ(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, result);
+    EXPECT_FALSE(surface);
+    EXPECT_FALSE(g_RequestedVulkanProc);
+}
+
+#if defined(_WIN32)
+// A loader with no usable driver must not advertise Win32 presentation to standalone clients.
+TEST(App, VulkanWindowsDriverUnavailable)
+{
+    const char* variables[] = { "VK_DRIVER_FILES", "VK_ICD_FILENAMES" };
+    char* previous[2] = {};
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        size_t size;
+        _dupenv_s(&previous[i], &size, variables[i]);
+        _putenv_s(variables[i], "NUL");
+    }
+
+    uint32_t count = 99;
+    const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        _putenv_s(variables[i], previous[i] ? previous[i] : "");
+        free(previous[i]);
+    }
+
+    EXPECT_FALSE(extensions);
+    EXPECT_EQ(0u, count);
+}
+#endif
+
+// A platform-only client can use the Vulkan window API without linking the graphics adapter.
+TEST(App, VulkanWindowLink)
+{
+#if defined(_WIN32)
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    EXPECT_EQ(VK_ERROR_INITIALIZATION_FAILED, dmPlatform::VulkanCreateWindowSurface(VK_NULL_HANDLE, 0, &surface));
+#endif
+    uint32_t count = 0;
+    const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
+    if (!extensions)
+    {
+        ASSERT_EQ(0u, count);
+        SKIP();
+    }
+
+    bool has_surface = false;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        has_surface |= strcmp(extensions[i], VK_KHR_SURFACE_EXTENSION_NAME) == 0;
+    }
+    ASSERT_TRUE(has_surface);
+}
+#endif
 
 int main(int argc, char **argv)
 {

@@ -35,6 +35,55 @@ namespace dmPlatform
         uint64_t         m_Id;
     };
 
+    // The graphics adapter can finish using the drawable before native teardown.
+    struct WindowGraphicsCloseCallback
+    {
+        void  (*m_Callback)(void*);
+        void* m_UserData;
+
+        void Run()
+        {
+            WindowGraphicsCloseCallback callback = *this;
+            *this = {};
+            if (callback.m_Callback)
+            {
+                callback.m_Callback(callback.m_UserData);
+            }
+        }
+
+    };
+
+#if defined(DM_PLATFORM_MACOS)
+    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback);
+#else
+    inline void SetWindowGraphicsCloseCallback(HWindow, WindowGraphicsCloseCallback)
+    {
+    }
+
+#endif
+
+    struct WindowPressedInput
+    {
+        uint8_t m_Keys[349], m_Buttons[8];
+    };
+
+    struct WindowFocusState
+    {
+        const WindowPressedInput* m_ReportedInput = 0;
+        bool                      m_Focused, m_DispatchEnabled;
+
+        ~WindowFocusState();
+    };
+
+    inline const WindowPressedInput& ReportedWindowInput(const WindowFocusState& state, const WindowPressedInput& current)
+    {
+        return state.m_ReportedInput ? *state.m_ReportedInput : current;
+    }
+
+    void WindowFocusChanged(WindowFocusState& state, const WindowCreateParams& params, bool focused, const WindowPressedInput& input);
+    void DispatchPendingWindowFocus();
+    void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count);
+
     HWindow        NewWindow();
     void           DeleteWindow(HWindow window);
     WindowResult   OpenWindow(HWindow window, const WindowCreateParams& params);
