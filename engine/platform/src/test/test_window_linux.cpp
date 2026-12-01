@@ -393,7 +393,81 @@ static void OnX11Resize(void* data, uint32_t width, uint32_t height)
     }
 }
 
-// Polling the main X11 connection must also dispatch external resizes on a secondary window's connection.
+struct X11FocusListener
+{
+    dmArray<int>* m_Events;
+    int           m_Id;
+};
+
+static void RecordX11Focus(void* data, uint32_t focused)
+{
+    X11FocusListener* listener = (X11FocusListener*)data;
+    if (listener->m_Events->Full())
+    {
+        listener->m_Events->OffsetCapacity(8);
+    }
+
+    listener->m_Events->Push(focused ? listener->m_Id : -listener->m_Id);
+}
+
+// Focus transfers between X11 windows must reach listeners in server order, including multiple transfers in one poll.
+TEST(LinuxWindow, X11FocusTransferOrder)
+{
+    HWindow first = NewX11TestWindow();
+    if (!first)
+    {
+        SKIP();
+    }
+
+    HWindow second = NewX11TestWindow();
+    ASSERT_TRUE(second);
+    dmArray<int> events;
+    X11FocusListener listeners[] = { { &events, 1 }, { &events, 2 } };
+
+    WindowCreateParams p = Params();
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    p.m_Hidden = true;
+    p.m_FocusOnShow = false;
+    p.m_FocusCallback = RecordX11Focus;
+
+    HWindow windows[] = { first, second };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(windows); ++i)
+    {
+        HWindow w = windows[i];
+        p.m_FocusCallbackUserData = &listeners[i];
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
+        XSetWindowAttributes attrs = {};
+        attrs.override_redirect = True;
+        XChangeWindowAttributes(w->m_Display, w->m_Xid, CWOverrideRedirect, &attrs);
+        dmPlatform::ShowWindow(w);
+        XSync(w->m_Display, False);
+    }
+
+    XSetInputFocus(first->m_Display, first->m_Xid, RevertToParent, CurrentTime);
+    XSync(first->m_Display, False);
+    XSync(second->m_Display, False);
+    dmPlatform::PollEvents(first);
+    events.SetSize(0);
+
+    XSetInputFocus(first->m_Display, second->m_Xid, RevertToParent, CurrentTime);
+    XSetInputFocus(first->m_Display, first->m_Xid, RevertToParent, CurrentTime);
+    XSetInputFocus(first->m_Display, second->m_Xid, RevertToParent, CurrentTime);
+    XSync(first->m_Display, False);
+    XSync(second->m_Display, False);
+    dmPlatform::PollEvents(first);
+
+    const int expected[] = { -1, 2, -2, 1, -1, 2 };
+    ASSERT_EQ(DM_ARRAY_SIZE(expected), events.Size());
+    for (unsigned i = 0; i < events.Size(); ++i)
+    {
+        EXPECT_EQ(expected[i], events[i]);
+    }
+
+    dmPlatform::DeleteWindow(second);
+    dmPlatform::DeleteWindow(first);
+}
+
+// Polling one X11 window dispatches resizes to its siblings, even when the callback deletes the resized window.
 TEST(LinuxWindow, X11PollSecondaryWindow)
 {
     HWindow main = NewX11TestWindow();
@@ -405,11 +479,13 @@ TEST(LinuxWindow, X11PollSecondaryWindow)
     WindowCreateParams p = Params();
     p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
     p.m_Hidden = true;
+    X11ResizeEvents main_events = {};
+    p.m_ResizeCallback = OnX11Resize;
+    p.m_ResizeCallbackUserData = &main_events;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(main, p));
     HWindow second = NewX11TestWindow();
     ASSERT_TRUE(second);
     X11ResizeEvents events = {};
-    p.m_ResizeCallback = OnX11Resize;
     p.m_ResizeCallbackUserData = &events;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(second, p));
     // Bypass the window manager so the X server applies the resize before the only event poll.
@@ -427,8 +503,13 @@ TEST(LinuxWindow, X11PollSecondaryWindow)
     EXPECT_EQ(1u, events.m_Count);
     EXPECT_EQ(450u, dmPlatform::GetWindowWidth(second));
     EXPECT_EQ(320u, dmPlatform::GetWindowHeight(second));
+    main_events.m_DeleteOnResize = &main;
+    XChangeWindowAttributes(main->m_Display, main->m_Xid, CWOverrideRedirect, &attributes);
+    XResizeWindow(main->m_Display, main->m_Xid, 410, 315);
+    XSync(main->m_Display, False);
+    dmPlatform::PollEvents(second);
+    EXPECT_EQ((HWindow)0, main);
     dmPlatform::DeleteWindow(second);
-    dmPlatform::DeleteWindow(main);
 }
 
 // An applied X11 resize updates size queries and preserves pointer coordinates before the next event poll.
@@ -3856,6 +3937,32 @@ TEST(LinuxWindow, FramebufferPrecisionFallback)
     }
 
     dmPlatform::DeleteWindow(w);
+}
+
+// Closing one X11 EGL window must leave the other window's surface and context usable.
+TEST(LinuxWindow, X11EGLWindowLifetime)
+{
+    HWindow first = NewX11TestWindow();
+    if (!first)
+    {
+        SKIP();
+    }
+
+    WindowCreateParams p = Params();
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
+    p.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(first, p));
+    HWindow second = NewX11TestWindow();
+    ASSERT_TRUE(second);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(second, p));
+    EGLDisplay display = eglGetCurrentDisplay();
+    EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
+    EGLContext context = eglGetCurrentContext();
+    dmPlatform::DeleteWindow(first);
+    EXPECT_TRUE(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+    EXPECT_TRUE(eglMakeCurrent(display, surface, surface, context));
+    EXPECT_TRUE(eglSwapBuffers(display, surface));
+    dmPlatform::DeleteWindow(second);
 }
 
 // Keep requested multisampling at reduced depth precision and prefer a pbuffer for otherwise equal formats.

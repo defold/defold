@@ -89,7 +89,7 @@ namespace dmPlatform
         }
     }
 
-    static void EndWindowDispatch(HWindow w)
+    void LinuxEndWindowDispatch(HWindow w)
     {
         if (--w->m_DispatchDepth == 0 && w->m_DeletePending)
         {
@@ -276,7 +276,7 @@ namespace dmPlatform
 
             HWindow polled = current;
             current = current->m_Next;
-            EndWindowDispatch(polled);
+            LinuxEndWindowDispatch(polled);
         }
 
         if (LinuxActiveWindow())
@@ -300,7 +300,7 @@ namespace dmPlatform
             WindowPlacementShown(w);
         }
 
-        EndWindowDispatch(w);
+        LinuxEndWindowDispatch(w);
     }
 
     void HideWindow(HWindow w)
@@ -343,7 +343,7 @@ namespace dmPlatform
             // A synchronous size acknowledgement can delete the window from its callback.
             ++w->m_DispatchDepth;
             X11RequestWindowSize(w, width, height);
-            EndWindowDispatch(w);
+            LinuxEndWindowDispatch(w);
             return;
         }
 
