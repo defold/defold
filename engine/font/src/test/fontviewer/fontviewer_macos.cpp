@@ -59,6 +59,6 @@ void FontViewerMacOSPollInput(HWindow window, uint32_t layout_width, uint32_t la
     bool clipboard_modifier = dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_LCTRL) != 0 ||
                               dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_RCTRL) != 0;
 #endif
-    input->m_CopyDown = clipboard_modifier && dmPlatform::GetKey(window, 'C') != 0;
-    input->m_SelectAllDown = clipboard_modifier && dmPlatform::GetKey(window, 'A') != 0;
+    input->m_CopyDown = clipboard_modifier && dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_C) != 0;
+    input->m_SelectAllDown = clipboard_modifier && dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_A) != 0;
 }
