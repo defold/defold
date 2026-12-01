@@ -56,6 +56,7 @@ import com.dynamo.input.proto.Input.GamepadMapsRuntime;
 import com.dynamo.liveupdate.proto.LiveUpdateManifest;
 import com.dynamo.liveupdate.proto.Manifest;
 import com.dynamo.liveupdate.proto.Manifest.ResourceEntryFlag;
+import com.dynamo.lua.proto.Lua.LuaModule;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -235,6 +236,10 @@ public class ProjectBuildTest {
     }
 
     private String runBob(int expectedExitCode, boolean minifyPaths, String... commands) throws Exception {
+        return runBob(expectedExitCode, minifyPaths, null, commands);
+    }
+
+    private String runBob(int expectedExitCode, boolean minifyPaths, Path toolsRoot, String... commands) throws Exception {
         String bobLocation = new File(Bob.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getAbsolutePath();
         List<String> args = new ArrayList<>(List.of(
                 new File(System.getProperty("java.home"), "bin/java").getAbsolutePath(),
@@ -250,10 +255,41 @@ public class ProjectBuildTest {
             args.add("--experimental-path-minification");
         }
         args.addAll(Arrays.asList(commands));
-        Process process = new ProcessBuilder(args).redirectErrorStream(true).start();
+        ProcessBuilder builder = new ProcessBuilder(args).redirectErrorStream(true);
+        if (toolsRoot != null) {
+            builder.environment().put("DM_BOB_ROOTFOLDER", toolsRoot.toString());
+        }
+        Process process = builder.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(output, expectedExitCode, process.waitFor());
         return output;
+    }
+
+    // A completed cache from an older Bob must let both versions keep using their own compiler and jit modules.
+    @Test
+    public void testLuaJITWithLegacyToolsFolder() throws Exception {
+        Platform host = Platform.getHostPlatform();
+        Path toolsRoot = Files.createTempDirectory("bob-luajit-cache");
+        try {
+            Path compiler = toolsRoot.resolve(host.getPair()).resolve(host.formatBinaryName("luajit-64").get(0));
+            Path module = toolsRoot.resolve("share/luajit/jit/bcsave.lua");
+            Files.createDirectories(compiler.getParent());
+            Files.createDirectories(module.getParent());
+            Files.writeString(compiler, "old compiler");
+            Files.writeString(module, "error('old bcsave')");
+            Files.writeString(toolsRoot.resolve(".bob-tools-" + host.getPair() + "-complete"), "ok\n");
+
+            createFile(contentRoot, "probe.script", "function init(self) self.value = 7 end\n");
+            createFile(contentRoot, "build.inputs", "/probe.script\n");
+            runBob(0, false, toolsRoot, "--build-input-file", "build.inputs", "build");
+
+            byte[] output = Files.readAllBytes(Path.of(contentRoot, "build/minified/probe.scriptc"));
+            assertFalse(LuaModule.parseFrom(output).getSource().getBytecode().isEmpty());
+            assertEquals("old compiler", Files.readString(compiler));
+            assertEquals("error('old bcsave')", Files.readString(module));
+        } finally {
+            FileUtils.deleteDirectory(toolsRoot.toFile());
+        }
     }
 
     @Test

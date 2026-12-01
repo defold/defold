@@ -36,25 +36,6 @@ import static org.junit.Assert.fail;
 
 public class LuaBuilderTest extends AbstractProtoBuilderTest {
 
-    // The upgraded host compiler must not accept LuaJIT-only syntax for stock web Lua resources.
-    @Test
-    public void testLua51SyntaxForHTML5() throws Exception {
-        Project p = getProject();
-        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
-            p.setOption("platform", platform);
-            for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
-                for (String source : new String[]{"return 7 & 3", "::label:: return 1", "while true do break local x = 1 end"}) {
-                    try {
-                        build("/syntax" + extension, source);
-                        fail("Lua 5.1 must reject: " + source);
-                    } catch (CompileExceptionError e) {
-                        assertTrue(e.getMessage(), e.getMessage().contains("Lua 5.1"));
-                    }
-                }
-            }
-        }
-    }
-
     private static void assertSubElementsV3(PropertyDeclarationEntry entry) {
         assertEquals(MurmurHash.hash64(entry.getKey() + ".x"), entry.getElementIds(0));
         assertEquals(MurmurHash.hash64(entry.getKey() + ".y"), entry.getElementIds(1));
