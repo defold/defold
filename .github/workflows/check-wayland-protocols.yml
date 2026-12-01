@@ -1,0 +1,29 @@
+name: Check Wayland protocols
+
+on:
+  pull_request:
+    paths: &protocol_paths
+      - .github/workflows/check-wayland-protocols.yml
+      - engine/platform/src/linux/generate_wayland_protocols.sh
+      - engine/platform/src/linux/wayland_protocols.cmake
+      - engine/platform/src/linux/wayland_protocols/**
+  push:
+    paths: *protocol_paths
+
+permissions:
+  contents: read
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install scanner build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build libexpat1-dev pkg-config
+      - name: Compare generated files with the checkout
+        run: |
+          generated=$(mktemp -d)
+          engine/platform/src/linux/generate_wayland_protocols.sh "$generated"
+          diff -ru engine/platform/src/linux/wayland_protocols "$generated"
