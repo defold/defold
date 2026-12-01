@@ -342,6 +342,32 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // Re-included Lua providers follow Extender's link order, so shared scripts use the matching format.
+    @Test
+    public void testHTML5IncludedLibraryLinkOrder() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            String manifest = "platforms:\n  web:\n    context:\n      libs: [luajit-5.1, lua]\n";
+            addFile("/luajit.appmanifest", manifest
+                    + "      excludeLibs: ['luajit-.*']\n      includeLibs: ['luajit-.*']\n");
+            Task task = buildLuaTask("/included_lua_" + platform + ".script", "return 42");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+
+            // Re-including both providers preserves their relative order from the original list.
+            addFile("/luajit.appmanifest", manifest
+                    + "      excludeLibs: ['lua.*']\n      includeLibs: ['lua.*']\n");
+            task = buildLuaTask("/included_luajit_" + platform + ".script", "return 42");
+            source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(source.getScript().isEmpty());
+            assertFalse(source.getBytecode().isEmpty());
+        }
+    }
+
     // App-manifest filters apply after extension filters; includes cannot restore an already removed library.
     @Test
     public void testHTML5ExtensionRuntimePrecedence() throws Exception {

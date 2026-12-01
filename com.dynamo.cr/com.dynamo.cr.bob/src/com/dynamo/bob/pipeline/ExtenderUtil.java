@@ -1670,14 +1670,23 @@ public class ExtenderUtil {
         return false;
     }
 
-    private static void applyLibraryFilters(Map<String, List<String>> libraries, Map<String, ?> context, String library) {
+    private static void applyLibraryFilters(Map<String, List<String>> libraries, Map<String, ?> context) {
         List<String> excludes = (List<String>) context.get("excludeLibs");
         List<String> includes = (List<String>) context.get("includeLibs");
-        if (excludes != null && matchesLibrary(excludes, library)
-                && (includes == null || !matchesLibrary(includes, library))) {
-            for (String key : List.of("libs", "engineLibs")) {
-                if (libraries.containsKey(key)) {
-                    libraries.get(key).removeIf(library::equals);
+        for (String key : List.of("libs", "engineLibs")) {
+            List<String> items = libraries.get(key);
+            if (items == null) {
+                continue;
+            }
+            // Extender appends included items after exclusions, in their original order.
+            List<String> included = includes == null ? List.of() : items.stream()
+                    .filter(library -> matchesLibrary(includes, library)).collect(Collectors.toList());
+            if (excludes != null) {
+                items.removeIf(library -> matchesLibrary(excludes, library));
+            }
+            for (String library : included) {
+                if (!items.contains(library)) {
+                    items.add(library);
                 }
             }
         }
@@ -1707,8 +1716,7 @@ public class ExtenderUtil {
                 for (String section : sections) {
                     Map<String, Object> context = getManifestContext(extension.getValue(), section);
                     mergeLibraryContext(libraries, context);
-                    applyLibraryFilters(libraries, context, "lua");
-                    applyLibraryFilters(libraries, context, "luajit-5.1");
+                    applyLibraryFilters(libraries, context);
                 }
             } catch (RuntimeException e) {
                 throw new CompileExceptionError(extension.getKey(), -1, e);
@@ -1726,8 +1734,7 @@ public class ExtenderUtil {
                     mergeLibraryContext(appContext, context);
                 }
                 mergeLibraryContext(libraries, appContext);
-                applyLibraryFilters(libraries, appContext, "lua");
-                applyLibraryFilters(libraries, appContext, "luajit-5.1");
+                applyLibraryFilters(libraries, appContext);
             } catch (RuntimeException e) {
                 throw new CompileExceptionError(appManifest, -1, e);
             }
