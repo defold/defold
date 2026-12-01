@@ -800,11 +800,8 @@ namespace dmGraphics
         context->m_PipelineState = GetDefaultPipelineState();
 
         CreateTextureSampler(context, TEXTURE_FILTER_LINEAR, TEXTURE_FILTER_LINEAR, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, 1, 1.0f);
-
-        if (!InitializeDefaultTextures(context))
-        {
-            return false;
-        }
+        context->m_FallbackSamplerIndex = CreateTextureSampler(context, TEXTURE_FILTER_NEAREST, TEXTURE_FILTER_NEAREST,
+            TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, 1, 1.0f);
 
         // Populate the shared GraphicsContextLimits.
         // D3D12 doesn't expose all of these as a single struct â€” many of the
@@ -1245,16 +1242,19 @@ namespace dmGraphics
             view_desc.TextureCube.ResourceMinLODClamp = 0.0f;
         }
 
+        AllocateTextureView(context, pipeline_type, texture->m_Resource, view_desc, texture_index);
+    }
+
+    void DX12ScratchBuffer::AllocateTextureView(DX12Context* context, DX12PipelineType pipeline_type, ID3D12Resource* resource,
+                                                const D3D12_SHADER_RESOURCE_VIEW_DESC& view_desc, uint32_t texture_index)
+    {
         DX12DescriptorPool& pool = m_DescriptorPools[m_CurrentPool];
         for (uint32_t i = 0; i < pool.m_TextureCount; ++i)
         {
             const DX12TextureDescriptor& entry = pool.m_Textures[(pool.m_NextTexture + DX12DescriptorPool::CACHE_SIZE - 1 - i) % DX12DescriptorPool::CACHE_SIZE];
-            if (entry.m_Resource == texture->m_Resource && memcmp(&entry.m_Desc, &view_desc, sizeof(view_desc)) == 0)
+            if (entry.m_Resource == resource && memcmp(&entry.m_Desc, &view_desc, sizeof(view_desc)) == 0)
             {
-                if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-                    SetRootDescriptorTable(context, true, texture_index, entry.m_Handle);
-                else
-                    SetRootDescriptorTable(context, false, texture_index, entry.m_Handle);
+                SetRootDescriptorTable(context, pipeline_type == PIPELINE_TYPE_GRAPHICS, texture_index, entry.m_Handle);
                 return;
             }
         }
@@ -1267,25 +1267,18 @@ namespace dmGraphics
             pool.m_ResourceCursor,
             desc_size);
 
-        context->m_Device->CreateShaderResourceView(texture->m_Resource, &view_desc, view_desc_handle);
+        context->m_Device->CreateShaderResourceView(resource, &view_desc, view_desc_handle);
         pool.m_ResourceCursor++;
 
         CD3DX12_GPU_DESCRIPTOR_HANDLE handle_texture(pool.m_ResourceHeap->GetGPUDescriptorHandleForHeapStart(), desc_offset);
         DX12TextureDescriptor& entry = pool.m_Textures[pool.m_NextTexture];
-        entry.m_Resource = texture->m_Resource;
+        entry.m_Resource = resource;
         entry.m_Desc = view_desc;
         entry.m_Handle = handle_texture;
         pool.m_NextTexture = (pool.m_NextTexture + 1) % DX12DescriptorPool::CACHE_SIZE;
         pool.m_TextureCount = dmMath::Min(pool.m_TextureCount + 1, DX12DescriptorPool::CACHE_SIZE);
 
-        if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-        {
-            SetRootDescriptorTable(context, true, texture_index, handle_texture);
-        }
-        else
-        {
-            SetRootDescriptorTable(context, false, texture_index, handle_texture);
-        }
+        SetRootDescriptorTable(context, pipeline_type == PIPELINE_TYPE_GRAPHICS, texture_index, handle_texture);
     }
 
     bool DX12ScratchBuffer::AllocateImage(DX12Context* context, DX12PipelineType pipeline_type, DX12Texture* texture, uint32_t index)
@@ -1813,7 +1806,6 @@ namespace dmGraphics
             context->m_FrameBegun = 0;
         }
         WaitForDX12Idle(context);
-        DestroyDefaultTextures(context);
         // Release all cached pipeline state objects
         context->m_PipelineCache.Iterate(ReleasePipelineCacheEntry, context);
 
@@ -3663,54 +3655,50 @@ namespace dmGraphics
         return true;
     }
 
-    static DX12Texture* GetDefaultTexture(DX12Context* context, ShaderDesc::ShaderDataType type)
+    static bool GetNullTextureView(ShaderDesc::ShaderDataType type, D3D12_SHADER_RESOURCE_VIEW_DESC* view)
     {
-        DX12DefaultTextureType default_type;
+        view->Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view->Format = type == ShaderDesc::SHADER_TYPE_UTEXTURE2D || type == ShaderDesc::SHADER_TYPE_UTEXTURE3D ?
+            DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R8G8B8A8_UNORM;
         switch (type)
         {
             case ShaderDesc::SHADER_TYPE_RENDER_PASS_INPUT:
             case ShaderDesc::SHADER_TYPE_TEXTURE2D:
-            case ShaderDesc::SHADER_TYPE_SAMPLER:
             case ShaderDesc::SHADER_TYPE_SAMPLER2D:
+            case ShaderDesc::SHADER_TYPE_UTEXTURE2D:
             {
-                default_type = DX12_DEFAULT_TEXTURE_2D;
-                break;
+                view->ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                view->Texture2D.MipLevels = 1;
+                return true;
             }
             case ShaderDesc::SHADER_TYPE_TEXTURE2D_ARRAY:
             case ShaderDesc::SHADER_TYPE_SAMPLER2D_ARRAY:
             {
-                default_type = DX12_DEFAULT_TEXTURE_2D_ARRAY;
-                break;
+                view->ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                view->Texture2DArray.MipLevels = 1;
+                view->Texture2DArray.ArraySize = 1;
+                return true;
             }
             case ShaderDesc::SHADER_TYPE_TEXTURE_CUBE:
             case ShaderDesc::SHADER_TYPE_SAMPLER_CUBE:
             {
-                default_type = DX12_DEFAULT_TEXTURE_CUBE;
-                break;
+                view->ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+                view->TextureCube.MipLevels = 1;
+                return true;
             }
             case ShaderDesc::SHADER_TYPE_TEXTURE3D:
             case ShaderDesc::SHADER_TYPE_SAMPLER3D:
-            {
-                default_type = DX12_DEFAULT_TEXTURE_3D;
-                break;
-            }
-            case ShaderDesc::SHADER_TYPE_UTEXTURE2D:
-            {
-                default_type = DX12_DEFAULT_TEXTURE_2D_UINT;
-                break;
-            }
             case ShaderDesc::SHADER_TYPE_UTEXTURE3D:
             {
-                default_type = DX12_DEFAULT_TEXTURE_3D_UINT;
-                break;
+                view->ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+                view->Texture3D.MipLevels = 1;
+                return true;
             }
             default:
             {
-                return 0;
+                return false;
             }
         }
-
-        return GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_DefaultTextures[default_type]);
     }
 
     static bool CommitUniforms(DX12Context* context, DX12FrameResource& frame_resources, DX12PipelineType pipeline_type)
@@ -3733,26 +3721,27 @@ namespace dmGraphics
                 {
                     const uint8_t root_type = root_index < program->m_RootParameterTypes.Size() ? program->m_RootParameterTypes[root_index] : ROOT_TEXTURE_SRV;
                     DX12Texture* texture = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentTextures[program_binding.m_TextureUnit]);
-                    // Match the other backends for unbound sampled textures. Writable images
-                    // still require an explicit binding and must never write into a shared fallback.
-                    if (!texture && root_type != ROOT_TEXTURE_UAV)
+                    const bool is_sampler = root_type == ROOT_SAMPLER || program_binding.m_Res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER;
+                    if (is_sampler)
                     {
-                        texture = GetDefaultTexture(context, program_binding.m_Res->m_Type.m_ShaderType);
+                        const uint32_t sampler_index = texture ? texture->m_TextureSamplerIndex : context->m_FallbackSamplerIndex;
+                        frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, context->m_TextureSamplers[sampler_index], root_index);
+                        break;
                     }
                     if (!texture || !texture->m_Resource)
                     {
+                        // Null SRVs read zero. Writable images always require an explicit resource.
+                        D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
+                        if (!texture && root_type == ROOT_TEXTURE_SRV && GetNullTextureView(program_binding.m_Res->m_Type.m_ShaderType, &view))
+                        {
+                            frame_resources.m_ScratchBuffer.AllocateTextureView(context, pipeline_type, 0, view, root_index);
+                            break;
+                        }
                         dmLogError("Cannot bind DX12 texture '%s' at set %u, binding %u: no texture resource is available. Skipping draw/dispatch.",
                                    program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
                         return false;
                     }
-                    bool is_sampler = root_type == ROOT_SAMPLER;
-
-                    if (is_sampler || program_binding.m_Res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER)
-                    {
-                        const DX12TextureSampler& sampler = context->m_TextureSamplers[texture->m_TextureSamplerIndex];
-                        frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, sampler, root_index);
-                    }
-                    else if (root_type == ROOT_TEXTURE_UAV)
+                    if (root_type == ROOT_TEXTURE_UAV)
                     {
                         if (!frame_resources.m_ScratchBuffer.AllocateImage(context, pipeline_type, texture, root_index))
                             return false;
@@ -5331,52 +5320,6 @@ namespace dmGraphics
         SetTextureResourceSize(&tex->m_Base, sizeof(DX12Texture));
 
         DX12SetTextureParamsInternal(g_DX12Context, tex, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
-    }
-
-    bool InitializeDefaultTextures(DX12Context* context)
-    {
-        const TextureType types[DX12_DEFAULT_TEXTURE_COUNT] = {
-            TEXTURE_TYPE_2D, TEXTURE_TYPE_2D_ARRAY, TEXTURE_TYPE_CUBE_MAP,
-            TEXTURE_TYPE_3D, TEXTURE_TYPE_2D, TEXTURE_TYPE_3D,
-        };
-        // Enough zero texels for every cube face and for a four-component uint texture.
-        const uint32_t data[CUBEMAP_FACE_COUNT * 4] = {};
-        for (uint32_t i = 0; i < DX12_DEFAULT_TEXTURE_COUNT; ++i)
-        {
-            TextureCreationParams creation_params;
-            creation_params.m_Type = types[i];
-            creation_params.m_Width = creation_params.m_Height = creation_params.m_Depth = 1;
-            creation_params.m_LayerCount = types[i] == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : 1;
-            creation_params.m_MipMapCount = 1;
-
-            TextureParams params;
-            params.m_Width = params.m_Height = params.m_Depth = 1;
-            params.m_LayerCount = creation_params.m_LayerCount;
-            params.m_Format = i == DX12_DEFAULT_TEXTURE_2D_UINT || i == DX12_DEFAULT_TEXTURE_3D_UINT ? TEXTURE_FORMAT_RGBA32UI : TEXTURE_FORMAT_RGBA;
-            params.m_Data = data;
-            params.m_DataSize = GetTextureFormatBitsPerPixel(params.m_Format) / 8;
-            params.m_MinFilter = params.m_MagFilter = TEXTURE_FILTER_NEAREST;
-
-            HTexture texture = DX12NewTexture((HContext) context, creation_params);
-            context->m_DefaultTextures[i] = texture;
-            DX12SetTexture((HContext) context, texture, params);
-            DX12Texture* texture_data = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-            if (!texture_data->m_Resource)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    void DestroyDefaultTextures(DX12Context* context)
-    {
-        for (uint32_t i = 0; i < DX12_DEFAULT_TEXTURE_COUNT; ++i)
-        {
-            DX12DeleteTexture((HContext) context, context->m_DefaultTextures[i]);
-            context->m_DefaultTextures[i] = 0;
-        }
     }
 
     static bool DX12IsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)

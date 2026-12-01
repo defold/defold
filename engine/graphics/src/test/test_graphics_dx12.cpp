@@ -244,7 +244,6 @@ struct DX12Test : public jc_test_base_class
         // Deliberately small to exercise the uniform fallback as well as ring allocations.
         GetFrame().m_UploadRing.Initialize(m_Context, 256 * 300);
         CreateTextureSampler(m_Context, TEXTURE_FILTER_NEAREST, TEXTURE_FILTER_NEAREST, TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, 1, 1);
-        ASSERT_TRUE(InitializeDefaultTextures(m_Context));
         m_Context->m_FrameBegun = 1;
     }
 
@@ -276,7 +275,6 @@ struct DX12Test : public jc_test_base_class
             DeleteTexture(GetContext(), m_Textures[i]);
         }
 
-        DestroyDefaultTextures(m_Context);
         FlushResourcesToDestroy(GetFrame());
         GetFrame().m_ScratchBuffer.Destroy();
         GetFrame().m_UploadRing.Destroy();
