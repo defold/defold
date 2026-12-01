@@ -1690,8 +1690,10 @@ class Configuration(object):
             launcherbin = join(bin_dir, launcher_name)
             self.upload_to_archive(launcherbin, '%s/%s' % (full_archive_path, launcher_name))
 
-        # upload gdc tool on desktop platforms
+        # Upload the desktop compilers and tools used by Bob.
         if self.is_desktop_target():
+            luac_name = format_exes("luac", self.target_platform)[0]
+            self.upload_to_archive(join(bin_dir, luac_name), '%s/%s' % (full_archive_path, luac_name))
             gdc_name = format_exes("gdc", self.target_platform)[0]
             gdc_bin = join(bin_dir, gdc_name)
             gdc_target_name = format_exes("gdc_" + self.target_platform.replace('-', '_'), self.target_platform)[0]

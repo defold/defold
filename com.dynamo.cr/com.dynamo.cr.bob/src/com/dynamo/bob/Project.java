@@ -1796,6 +1796,7 @@ public class Project implements AutoCloseable {
             platformsSettings.add(ExtenderUtil.getPlatformSettings(this, arch));
         }
         this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, platformsSettings));
+        this.setOption("lua-runtime", ExtenderUtil.getLuaRuntime(this, architectures).name());
 
         for(GameProjectBuildOption option:options) {
             this.setOption(option.outputOption, option.getValue(this));

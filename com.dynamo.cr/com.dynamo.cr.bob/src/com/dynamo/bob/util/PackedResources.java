@@ -101,23 +101,24 @@ public class PackedResources {
         }
     }
 
-    private static File getLuaJITToolsFolder() {
-        return new File(Bob.getRootFolder(), "luajit-" + EngineVersion.sha1);
+    private static File getLuaToolsFolder() {
+        return new File(Bob.getRootFolder(), "lua-" + EngineVersion.sha1);
     }
 
-    // Keep the bundled LuaJIT executable and modules together across Bob upgrades.
+    // Use the Lua compilers and modules shipped with this Bob revision.
     // Tools supplied externally in DM_BOB_ROOTFOLDER keep their original paths.
     public static File getToolRoot(String name) {
         Path path = Path.of(name).normalize();
         String resource;
         if (path.startsWith(Path.of("share", LUAJIT_SHARE_DIR))) {
             resource = "/" + LUAJIT_SHARE_ZIP;
-        } else if (path.getNameCount() == 2 && (path.endsWith("luajit-64") || path.endsWith("luajit-64.exe"))) {
+        } else if (path.getNameCount() == 2 && (path.endsWith("luac") || path.endsWith("luac.exe")
+                || path.endsWith("luajit-64") || path.endsWith("luajit-64.exe"))) {
             resource = "/libexec/" + path.toString().replace(File.separatorChar, '/');
         } else {
             return Bob.getRootFolder();
         }
-        File folder = getLuaJITToolsFolder();
+        File folder = getLuaToolsFolder();
         if (new File(folder, name).exists() || Bob.class.getResource(resource) != null) {
             return folder;
         }
@@ -135,7 +136,7 @@ public class PackedResources {
     }
 
     private static void atomicExtractLuaJITShare(URL luajitZip) throws IOException {
-        File shareDir = new File(getLuaJITToolsFolder(), "share");
+        File shareDir = new File(getLuaToolsFolder(), "share");
         Bob.atomicExtractDirectory(luajitZip, shareDir, LUAJIT_SHARE_DIR);
     }
 
@@ -231,7 +232,7 @@ public class PackedResources {
             File rootFolder = Bob.getRootFolder();
             String platformPair = platform.getPair();
             File lockFile = new File(rootFolder, TOOLS_LOCK);
-            File completionMarker = new File(getLuaJITToolsFolder(), String.format(TOOLS_COMPLETE, platformPair));
+            File completionMarker = new File(getLuaToolsFolder(), String.format(TOOLS_COMPLETE, platformPair));
             Files.createDirectories(completionMarker.toPath().getParent());
 
             try (RandomAccessFile lockAccess = new RandomAccessFile(lockFile, "rw");

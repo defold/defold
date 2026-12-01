@@ -236,18 +236,18 @@ public class ProjectBuildTest {
     }
 
     private String runBob(int expectedExitCode, boolean minifyPaths, String... commands) throws Exception {
-        return runBob(expectedExitCode, minifyPaths, null, commands);
+        return runBob(expectedExitCode, minifyPaths, Platform.getHostPlatform(), null, commands);
     }
 
-    private String runBob(int expectedExitCode, boolean minifyPaths, Path toolsRoot, String... commands) throws Exception {
+    private String runBob(int expectedExitCode, boolean minifyPaths, Platform target, Path toolsRoot, String... commands) throws Exception {
         String bobLocation = new File(Bob.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getAbsolutePath();
         List<String> args = new ArrayList<>(List.of(
                 new File(System.getProperty("java.home"), "bin/java").getAbsolutePath(),
                 "-cp", bobLocation + File.pathSeparator + System.getProperty("java.class.path"),
                 Bob.class.getName(),
                 "--root", contentRoot,
-                "--platform", Platform.getHostPlatform().getPair(),
-                "--architectures", Platform.getHostPlatform().getPair(),
+                "--platform", target.getPair(),
+                "--architectures", target.getPair(),
                 "--output", "build/minified",
                 "--bundle-output", new File(contentRoot, "bundle").getAbsolutePath(),
                 "--resource-cache-local", new File(contentRoot, "cache").getAbsolutePath()));
@@ -265,27 +265,36 @@ public class ProjectBuildTest {
         return output;
     }
 
-    // A completed cache from an older Bob must let both versions keep using their own compiler and jit modules.
+    // Reusing an old tools directory and switching the engine runtime must select matching compilers and rebuild scripts.
     @Test
-    public void testLuaJITWithLegacyToolsFolder() throws Exception {
+    public void testLuaCompilersWithLegacyToolsFolder() throws Exception {
         Platform host = Platform.getHostPlatform();
         Path toolsRoot = Files.createTempDirectory("bob-luajit-cache");
         try {
             Path compiler = toolsRoot.resolve(host.getPair()).resolve(host.formatBinaryName("luajit-64").get(0));
+            Path luac = compiler.resolveSibling(host.formatBinaryName("luac").get(0));
             Path module = toolsRoot.resolve("share/luajit/jit/bcsave.lua");
             Files.createDirectories(compiler.getParent());
             Files.createDirectories(module.getParent());
             Files.writeString(compiler, "old compiler");
+            Files.writeString(luac, "old luac");
             Files.writeString(module, "error('old bcsave')");
             Files.writeString(toolsRoot.resolve(".bob-tools-" + host.getPair() + "-complete"), "ok\n");
 
-            createFile(contentRoot, "probe.script", "function init(self) self.value = 7 end\n");
+            String script = "function init(self) self.value = 7 end\n";
+            createFile(contentRoot, "probe.script", script);
             createFile(contentRoot, "build.inputs", "/probe.script\n");
-            runBob(0, false, toolsRoot, "--build-input-file", "build.inputs", "build");
+            runBob(0, false, host, toolsRoot, "--build-input-file", "build.inputs", "build");
 
-            byte[] output = Files.readAllBytes(Path.of(contentRoot, "build/minified/probe.scriptc"));
-            assertFalse(LuaModule.parseFrom(output).getSource().getBytecode().isEmpty());
+            Path output = Path.of(contentRoot, "build/minified/probe.scriptc");
+            assertFalse(LuaModule.parseFrom(Files.readAllBytes(output)).getSource().getBytecode().isEmpty());
+            runBob(0, false, Platform.WasmWeb, toolsRoot, "--build-input-file", "build.inputs", "build");
+            assertEquals(script, LuaModule.parseFrom(Files.readAllBytes(output)).getSource().getScript().toStringUtf8());
+            createFile(contentRoot, "probe.script", "local x = 7\nreturn x & 3\n");
+            String failure = runBob(1, false, Platform.WasmWeb, toolsRoot, "--build-input-file", "build.inputs", "build");
+            assertTrue(failure, failure.contains("near '&'"));
             assertEquals("old compiler", Files.readString(compiler));
+            assertEquals("old luac", Files.readString(luac));
             assertEquals("error('old bcsave')", Files.readString(module));
         } finally {
             FileUtils.deleteDirectory(toolsRoot.toFile());

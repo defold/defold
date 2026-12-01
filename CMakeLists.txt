@@ -114,7 +114,7 @@ if(NOT TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     "${DEFOLD_HOME}/scripts/cmake/*.cmake"
     "${DEFOLD_HOME}/scripts/cmake/*.in"
     "${DEFOLD_HOME}/scripts/cmake/*.py")
-  foreach(_host_lib IN ITEMS dlib jni texc modelc font shaderc)
+  foreach(_host_lib IN ITEMS dlib jni texc modelc font shaderc lua)
     foreach(_source_pattern IN ITEMS
         *.c *.cc *.cpp *.cxx *.h *.hh *.hpp *.hxx *.inc *.inl
         *.m *.mm *.s *.S *.java *.py *.cs *.csproj *.js *.cmake CMakeLists.txt)
@@ -131,7 +131,8 @@ if(NOT TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     "${DEFOLD_HOME}/engine/texc/CMakeLists.txt"
     "${DEFOLD_HOME}/engine/modelc/CMakeLists.txt"
     "${DEFOLD_HOME}/engine/font/CMakeLists.txt"
-    "${DEFOLD_HOME}/engine/shaderc/CMakeLists.txt")
+    "${DEFOLD_HOME}/engine/shaderc/CMakeLists.txt"
+    "${DEFOLD_HOME}/engine/lua/CMakeLists.txt")
   set(_DEFOLD_HOST_TOOLS_STAMP "${CMAKE_BINARY_DIR}/CMakeFiles/host_tools-$<CONFIG>.stamp")
 
   add_custom_command(
@@ -199,7 +200,8 @@ set(DEFOLD_HOST_LIBS
   texc
   modelc
   font
-  shaderc)
+  shaderc
+  lua)
 set(DEFOLD_TARGET_LIBS ${DEFOLD_ENGINE_LIBS})
 # Bob archives ship compiler JNI libraries for these desktop targets, even when
 # the target is cross-built on a different host.
@@ -242,6 +244,13 @@ set(CMAKE_INSTALL_PREFIX "${DEFOLD_SDK_ROOT}" CACHE PATH "Install prefix" FORCE)
 
 set(_DEFOLD_BOB_LIGHT_DEPENDS)
 set(_DEFOLD_BOB_LIGHT_COPY_COMMANDS)
+if(TARGET luac AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
+  list(APPEND _DEFOLD_BOB_LIGHT_DEPENDS luac)
+  list(APPEND _DEFOLD_BOB_LIGHT_COPY_COMMANDS
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${DEFOLD_SDK_ROOT}/bin/${HOST_PLATFORM}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:luac>"
+      "${DEFOLD_SDK_ROOT}/bin/${HOST_PLATFORM}/$<TARGET_FILE_NAME:luac>")
+endif()
 foreach(_DEFOLD_BOB_LIGHT_LIB IN ITEMS dlib_shared texc_shared modelc_shared shaderc_shared fontc_shared shaderc_dxcompiler)
   if(TARGET ${_DEFOLD_BOB_LIGHT_LIB})
     # Track the runtime file too: imported libraries have no build rule.
