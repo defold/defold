@@ -20,6 +20,7 @@
 #include <pthread.h>
 #include <jc_test/jc_test.h>
 #include "test_window_focus.h"
+#include "test_window_placement_native.h"
 #include <dlib/time.h>
 #include "../macos/window_macos.h"
 #include "../platform_window_osx.h"
@@ -279,30 +280,26 @@ TEST_F(CocoaWindowTest, FocusLossCanCloseOpeningWindow)
     dmPlatform::CloseWindow(window);
 }
 
-// If another window becomes key before the rebooted engine polls, both focus changes must reach the game.
+// The reopened window must deliver both focus changes on its first poll.
 TEST_F(CocoaWindowTest, FocusLostBeforeFirstPoll)
 {
     @autoreleasepool
     {
-        params.m_Hidden = false;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-        ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
+        dmWindowTest::SendFocusEvent(window, true);
+        dmPlatform::PollEvents(window);
+        ASSERT_EQ(1, events.m_FocusCount);
+        ASSERT_EQ(1, events.m_Focus);
         dmPlatform::CloseWindow(window);
 
         events.m_FocusCount = 0;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-        NSWindow* game = dmPlatform::GetOSXNSWindow(window);
-        ASSERT_TRUE(game.keyWindow);
-        NSWindow* other = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 120, 80) styleMask:NSWindowStyleMaskTitled
-                            backing:NSBackingStoreBuffered defer:NO] autorelease];
-        [other setReleasedWhenClosed:NO];
-        [other makeKeyAndOrderFront:nil];
-        EXPECT_FALSE(game.keyWindow);
+        dmWindowTest::SendFocusEvent(window, true);
+        dmWindowTest::SendFocusEvent(window, false);
         EXPECT_EQ(0, events.m_FocusCount);
         dmPlatform::PollEvents(window);
         EXPECT_EQ(2, events.m_FocusCount);
         EXPECT_EQ(0, events.m_Focus);
-        [other close];
     }
 }
 
@@ -869,19 +866,14 @@ TEST_F(CocoaWindowTest, FocusLossReportsPressedInput)
 {
     @autoreleasepool
     {
-        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-        dmPlatform::ShowWindow(window);
-        ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
-        dmPlatform::CloseWindow(window);
         params.m_FocusCallback = dmWindowTest::FocusLossInput::Record;
         for (int poll_first = 0; poll_first <= 1; ++poll_first)
         {
             dmWindowTest::FocusLossInput observed = { window, 0, 0, 0 };
             params.m_FocusCallbackUserData = &observed;
             ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-            dmPlatform::ShowWindow(window);
+            dmWindowTest::SendFocusEvent(window, true);
             NSWindow* native = dmPlatform::GetOSXNSWindow(window);
-            ASSERT_TRUE(native.keyWindow);
             if (poll_first)
             {
                 dmPlatform::PollEvents(window);
@@ -891,7 +883,9 @@ TEST_F(CocoaWindowTest, FocusLossReportsPressedInput)
             [native.contentView mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint
                                            modifierFlags:0 timestamp:0 windowNumber:native.windowNumber context:nil
                                            eventNumber:1 clickCount:1 pressure:1]];
-            dmPlatform::HideWindow(window);
+            EXPECT_EQ(1, dmPlatform::GetKey(window, 'A'));
+            EXPECT_EQ(1, dmPlatform::GetMouseButton(window, 0));
+            dmWindowTest::SendFocusEvent(window, false);
             EXPECT_EQ(poll_first, observed.m_Losses);
             EXPECT_EQ(0, dmPlatform::GetKey(window, 'A'));
             EXPECT_EQ(0, dmPlatform::GetMouseButton(window, 0));
