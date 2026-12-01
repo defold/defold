@@ -73,9 +73,9 @@ namespace dmGraphics
     static void BeginRenderPass(DX12Context* context, HRenderTarget render_target);
 
     // Resolve SRV/UAV/sampler tables independently of reflection ordering.
-    static void BuildRootParameterTypes(DX12ShaderProgram* program, const uint8_t* data, uint32_t size)
+    static void BuildRootParameters(DX12ShaderProgram* program, const uint8_t* data, uint32_t size)
     {
-        program->m_RootParameterTypes.SetSize(0);
+        program->m_RootParameters.SetSize(0);
         ID3D12VersionedRootSignatureDeserializer* deserializer = 0;
 
         if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(data, size, DM_IID_PPV_ARGS(&deserializer)))) 
@@ -86,17 +86,20 @@ namespace dmGraphics
         const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc = 0;
         if (SUCCEEDED(deserializer->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_0, &desc)))
         {
-            program->m_RootParameterTypes.EnsureSize(desc->Desc_1_0.NumParameters);
+            program->m_RootParameters.EnsureSize(desc->Desc_1_0.NumParameters);
             for (uint32_t i = 0; i < desc->Desc_1_0.NumParameters; ++i)
             {
                 const D3D12_ROOT_PARAMETER& parameter = desc->Desc_1_0.pParameters[i];
-                uint8_t type = ROOT_CBV;
+                DX12RootParameter& root = program->m_RootParameters[i];
+                root.m_Type = ROOT_CBV;
+                root.m_SingleDescriptor = false;
                 if (parameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE && parameter.DescriptorTable.NumDescriptorRanges)
                 {
-                    const D3D12_DESCRIPTOR_RANGE_TYPE range = parameter.DescriptorTable.pDescriptorRanges[0].RangeType;
-                    type = range == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER ? ROOT_SAMPLER : range == D3D12_DESCRIPTOR_RANGE_TYPE_UAV ? ROOT_TEXTURE_UAV : ROOT_TEXTURE_SRV;
+                    const D3D12_DESCRIPTOR_RANGE& range = parameter.DescriptorTable.pDescriptorRanges[0];
+                    root.m_Type = range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER ? ROOT_SAMPLER : range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV ? ROOT_TEXTURE_UAV : ROOT_TEXTURE_SRV;
+                    root.m_SingleDescriptor = parameter.DescriptorTable.NumDescriptorRanges == 1 && range.NumDescriptors == 1 &&
+                                              (range.OffsetInDescriptorsFromTableStart == 0 || range.OffsetInDescriptorsFromTableStart == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
                 }
-                program->m_RootParameterTypes[i] = type;
             }
         }
         deserializer->Release();
@@ -777,6 +780,8 @@ namespace dmGraphics
         context->m_PipelineState = GetDefaultPipelineState();
 
         CreateTextureSampler(context, TEXTURE_FILTER_LINEAR, TEXTURE_FILTER_LINEAR, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, 1, 1.0f);
+        context->m_FallbackSamplerIndex = CreateTextureSampler(context, TEXTURE_FILTER_NEAREST, TEXTURE_FILTER_NEAREST,
+            TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, 1, 1.0f);
 
         // Populate the shared GraphicsContextLimits.
         // D3D12 doesn't expose all of these as a single struct â€” many of the
@@ -1217,16 +1222,19 @@ namespace dmGraphics
             view_desc.TextureCube.ResourceMinLODClamp = 0.0f;
         }
 
+        AllocateTextureView(context, pipeline_type, texture->m_Resource, view_desc, texture_index);
+    }
+
+    void DX12ScratchBuffer::AllocateTextureView(DX12Context* context, DX12PipelineType pipeline_type, ID3D12Resource* resource,
+                                                const D3D12_SHADER_RESOURCE_VIEW_DESC& view_desc, uint32_t texture_index)
+    {
         DX12DescriptorPool& pool = m_DescriptorPools[m_CurrentPool];
         for (uint32_t i = 0; i < pool.m_TextureCount; ++i)
         {
             const DX12TextureDescriptor& entry = pool.m_Textures[(pool.m_NextTexture + DX12DescriptorPool::CACHE_SIZE - 1 - i) % DX12DescriptorPool::CACHE_SIZE];
-            if (entry.m_Resource == texture->m_Resource && memcmp(&entry.m_Desc, &view_desc, sizeof(view_desc)) == 0)
+            if (entry.m_Resource == resource && memcmp(&entry.m_Desc, &view_desc, sizeof(view_desc)) == 0)
             {
-                if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-                    SetRootDescriptorTable(context, true, texture_index, entry.m_Handle);
-                else
-                    SetRootDescriptorTable(context, false, texture_index, entry.m_Handle);
+                SetRootDescriptorTable(context, pipeline_type == PIPELINE_TYPE_GRAPHICS, texture_index, entry.m_Handle);
                 return;
             }
         }
@@ -1239,25 +1247,18 @@ namespace dmGraphics
             pool.m_ResourceCursor,
             desc_size);
 
-        context->m_Device->CreateShaderResourceView(texture->m_Resource, &view_desc, view_desc_handle);
+        context->m_Device->CreateShaderResourceView(resource, &view_desc, view_desc_handle);
         pool.m_ResourceCursor++;
 
         CD3DX12_GPU_DESCRIPTOR_HANDLE handle_texture(pool.m_ResourceHeap->GetGPUDescriptorHandleForHeapStart(), desc_offset);
         DX12TextureDescriptor& entry = pool.m_Textures[pool.m_NextTexture];
-        entry.m_Resource = texture->m_Resource;
+        entry.m_Resource = resource;
         entry.m_Desc = view_desc;
         entry.m_Handle = handle_texture;
         pool.m_NextTexture = (pool.m_NextTexture + 1) % DX12DescriptorPool::CACHE_SIZE;
         pool.m_TextureCount = dmMath::Min(pool.m_TextureCount + 1, DX12DescriptorPool::CACHE_SIZE);
 
-        if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-        {
-            SetRootDescriptorTable(context, true, texture_index, handle_texture);
-        }
-        else
-        {
-            SetRootDescriptorTable(context, false, texture_index, handle_texture);
-        }
+        SetRootDescriptorTable(context, pipeline_type == PIPELINE_TYPE_GRAPHICS, texture_index, handle_texture);
     }
 
     bool DX12ScratchBuffer::AllocateImage(DX12Context* context, DX12PipelineType pipeline_type, DX12Texture* texture, uint32_t index)
@@ -3634,6 +3635,87 @@ namespace dmGraphics
         return true;
     }
 
+    static bool GetNullTextureView(const DX12ResourceBinding& binding, D3D12_SHADER_RESOURCE_VIEW_DESC* view)
+    {
+        // Older programs lack DXC reflection for SRVs. Their combined sampler type alone
+        // cannot distinguish float, integer and multisampled textures.
+        view->ViewDimension = (D3D12_SRV_DIMENSION) binding.m_SrvDimension;
+        switch (view->ViewDimension)
+        {
+            case D3D12_SRV_DIMENSION_TEXTURE2D:
+            {
+                view->Texture2D.MipLevels = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
+            {
+                view->Texture2DArray.MipLevels = 1;
+                view->Texture2DArray.ArraySize = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DMS:
+            {
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY:
+            {
+                view->Texture2DMSArray.ArraySize = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURECUBE:
+            {
+                view->TextureCube.MipLevels = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURECUBEARRAY:
+            {
+                view->TextureCubeArray.MipLevels = 1;
+                view->TextureCubeArray.NumCubes = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE3D:
+            {
+                view->Texture3D.MipLevels = 1;
+                break;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+
+        view->Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        switch (binding.m_SrvReturnType)
+        {
+            case D3D_RETURN_TYPE_UINT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_UINT;
+                break;
+            }
+            case D3D_RETURN_TYPE_SINT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_SINT;
+                break;
+            }
+            case D3D_RETURN_TYPE_SNORM:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_SNORM;
+                break;
+            }
+            case D3D_RETURN_TYPE_UNORM:
+            case D3D_RETURN_TYPE_FLOAT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                break;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static bool CommitUniforms(DX12Context* context, DX12FrameResource& frame_resources, DX12PipelineType pipeline_type)
     {
         DX12ShaderProgram* program = context->m_CurrentProgram;
@@ -3652,21 +3734,44 @@ namespace dmGraphics
             {
                 case BINDING_FAMILY_TEXTURE:
                 {
+                    const DX12RootParameter unknown_root = { ROOT_TEXTURE_SRV, false };
+                    const DX12RootParameter& root = root_index < program->m_RootParameters.Size() ? program->m_RootParameters[root_index] : unknown_root;
                     DX12Texture* texture = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentTextures[program_binding.m_TextureUnit]);
-                    if (!texture || !texture->m_Resource)
+                    if (!texture && !root.m_SingleDescriptor)
                     {
-                        dmLogError("DX12 missing texture binding");
+                        dmLogError("Cannot bind missing DX12 texture '%s' at set %u, binding %u: the fallback requires a single-descriptor table. Skipping draw/dispatch.",
+                                   program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
                         return false;
                     }
-                    const uint8_t root_type = root_index < program->m_RootParameterTypes.Size() ? program->m_RootParameterTypes[root_index] : ROOT_TEXTURE_SRV;
-                    bool is_sampler = root_type == ROOT_SAMPLER;
 
-                    if (is_sampler || program_binding.m_Res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER)
+                    const bool is_sampler = root.m_Type == ROOT_SAMPLER || program_binding.m_Res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER;
+                    if (is_sampler)
                     {
-                        const DX12TextureSampler& sampler = context->m_TextureSamplers[texture->m_TextureSamplerIndex];
-                        frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, sampler, root_index);
+                        const uint32_t sampler_index = texture ? texture->m_TextureSamplerIndex : context->m_FallbackSamplerIndex;
+                        frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, context->m_TextureSamplers[sampler_index], root_index);
+                        break;
                     }
-                    else if (root_type == ROOT_TEXTURE_UAV)
+                    // Null SRVs read zero. Writable images always require an explicit resource.
+                    if (!texture && root.m_Type == ROOT_TEXTURE_SRV)
+                    {
+                        D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
+                        if (!GetNullTextureView(root_binding, &view))
+                        {
+                            dmLogError("Cannot bind missing DX12 texture '%s' at set %u, binding %u: shader has no compatible SRV metadata. Bind a texture or rebuild the shader. Skipping draw/dispatch.",
+                                       program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
+                            return false;
+                        }
+                        frame_resources.m_ScratchBuffer.AllocateTextureView(context, pipeline_type, 0, view, root_index);
+                        break;
+                    }
+                    if (!texture || !texture->m_Resource)
+                    {
+                        dmLogError("Cannot bind DX12 texture '%s' at set %u, binding %u: no texture resource is available. Skipping draw/dispatch.",
+                                   program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
+                        return false;
+                    }
+
+                    if (root.m_Type == ROOT_TEXTURE_UAV)
                     {
                         if (!frame_resources.m_ScratchBuffer.AllocateImage(context, pipeline_type, texture, root_index))
                             return false;
@@ -3886,13 +3991,15 @@ namespace dmGraphics
 
     static void SynchronizeShaderWrites(DX12Context* context)
     {
-        const dmArray<uint8_t>& types = context->m_CurrentProgram->m_RootParameterTypes;
-        for (uint32_t i = 0; i < types.Size(); ++i)
-            if (types[i] == ROOT_TEXTURE_UAV)
+        const dmArray<DX12RootParameter>& parameters = context->m_CurrentProgram->m_RootParameters;
+        for (uint32_t i = 0; i < parameters.Size(); ++i)
+        {
+            if (parameters[i].m_Type == ROOT_TEXTURE_UAV)
             {
                 context->m_CommandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::UAV(NULL));
                 return;
             }
+        }
     }
 
     static void DX12DrawElements(HContext _context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
@@ -4078,12 +4185,16 @@ namespace dmGraphics
             for (int j = 0; j < shaders[i]->m_HlslResourceMapping.m_Count; ++j)
             {
                 uint32_t index = offset + j;
-                program->m_RootSignatureResources[index].m_RootParameterIndex = shaders[i]->m_HlslResourceMapping[j].m_RootParameterIndex;
-                program->m_RootSignatureResources[index].m_NameHash = shaders[i]->m_HlslResourceMapping[j].m_NameHash;
-                program->m_RootSignatureResources[index].m_Binding  = shaders[i]->m_HlslResourceMapping[j].m_Binding;
-                program->m_RootSignatureResources[index].m_Set      = shaders[i]->m_HlslResourceMapping[j].m_Set;
+                const ShaderDesc::HLSLResourceMapping& mapping = shaders[i]->m_HlslResourceMapping[j];
+                DX12ResourceBinding& binding = program->m_RootSignatureResources[index];
+                binding.m_RootParameterIndex = mapping.m_RootParameterIndex;
+                binding.m_NameHash           = mapping.m_NameHash;
+                binding.m_Binding            = mapping.m_Binding;
+                binding.m_Set                = mapping.m_Set;
+                binding.m_SrvDimension       = mapping.m_SrvDimension;
+                binding.m_SrvReturnType      = mapping.m_SrvReturnType;
 
-                if (program->m_RootSignatureResources[index].m_NameHash == HASH_SPIRV_Cross_NumWorkgroups)
+                if (binding.m_NameHash == HASH_SPIRV_Cross_NumWorkgroups)
                 {
                     program->m_NumWorkGroupsResourceIndex = index;
                 }
@@ -4136,13 +4247,13 @@ namespace dmGraphics
             // and so offline-compiled blobs can safely strip embedded root signature data.
             if (ddf->m_HlslRootSignature.m_Count > 0)
             {
-                BuildRootParameterTypes(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
+                BuildRootParameters(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
                 hr = context->m_Device->CreateRootSignature(0, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count, DM_IID_PPV_ARGS(&program->m_RootSignature));
             }
             else
             {
                 // Compatibility fallback for older assets where only embedded root signature data exists in the shader blob.
-                BuildRootParameterTypes(program, (const uint8_t*) program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize);
+                BuildRootParameters(program, (const uint8_t*) program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize);
                 hr = context->m_Device->CreateRootSignature(0, program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize, DM_IID_PPV_ARGS(&program->m_RootSignature));
             }
             if (FAILED(hr))
@@ -4190,7 +4301,7 @@ namespace dmGraphics
             ShaderDesc::Shader* shaders[] = { ddf_vp, ddf_fp };
             CreateRootSignatureResourceBindings(program, shaders, 2);
 
-            BuildRootParameterTypes(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
+            BuildRootParameters(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
             hr = context->m_Device->CreateRootSignature(0, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count, DM_IID_PPV_ARGS(&program->m_RootSignature));
             if (FAILED(hr))
             {
