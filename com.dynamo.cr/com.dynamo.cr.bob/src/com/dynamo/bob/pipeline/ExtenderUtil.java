@@ -80,7 +80,7 @@ public class ExtenderUtil {
     public static final String r8KeepRulesPath = "_app/app.keep";
     public static final String privacyManifestPath = "_app/PrivacyInfo.xcprivacy";
     public static final String JAR_RE = "(.+\\.jar)";
-    private static final Pattern LINK_LIBRARY_OPTION = Pattern.compile("(?:^|,)-l,?([^,\\s]+)");
+    private static final Pattern LINK_LIBRARY_OPTION = Pattern.compile("(?:^|,)(?:-l,?|--library[=,])([^,\\s]+)");
 
     private static class FSExtenderResource implements ExtenderResource {
 

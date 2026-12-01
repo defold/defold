@@ -453,6 +453,24 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         assertEquals("return 7", LuaModule.parseFrom(task.output(0).getContent()).getSource().getScript().toStringUtf8());
     }
 
+    // GNU linkers accept both -l and --library for the same Lua runtime.
+    @Test
+    public void testLuaRuntimeFromGnuLinkFlags() throws Exception {
+        Project project = getProject();
+        project.setOption("platform", "x86_64-linux");
+        project.setOption("architectures", "x86_64-linux");
+        project.getProjectProperties().putStringValue("native_extension", "app_manifest", "/runtime.appmanifest");
+        String context = "platforms:\n  x86_64-linux:\n    context:\n"
+                + "      libs: [lua]\n      excludeLibs: [luajit-5.1]\n";
+        for (String flag : new String[]{"-Wl,-lluajit-5.1", "-Wl,--library,luajit-5.1", "-Wl,--library=luajit-5.1"}) {
+            addFile("/runtime.appmanifest", context + "      linkFlags: ['" + flag + "']\n");
+            Task task = buildLuaTask("/jump.script", "goto done\n::done::\nreturn 42\n");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertEquals(flag, "LUAJIT", project.getCompilationOptions().get("lua-runtime"));
+            assertFalse(flag, source.getBytecode().isEmpty());
+        }
+    }
+
     // Runtime selection must use the same migrated Windows library names that Bob sends to Extender.
     @Test
     public void testWindowsLuaLibraryMigration() throws Exception {
