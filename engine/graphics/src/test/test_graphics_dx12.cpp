@@ -64,6 +64,7 @@ struct TestProgram
     ShaderDesc         m_Desc;
     // Own the compiled blobs referenced by the descriptor until the test finishes.
     dmArray<IUnknown*> m_Blobs;
+    dmArray<ID3D12ShaderReflection*> m_Reflections;
 
     TestProgram()
     {
@@ -75,6 +76,7 @@ struct TestProgram
     {
         for (uint32_t i = 0; i < m_Desc.m_Shaders.m_Count; ++i)
         {
+            m_Reflections[i]->Release();
             free(m_Desc.m_Shaders[i].m_HlslResourceMapping.m_Data);
             free(m_Desc.m_Shaders[i].m_HlslShaderOutputs.m_Data);
         }
@@ -132,6 +134,8 @@ struct TestProgram
             m_Blobs.OffsetCapacity(4);
         }
         m_Blobs.Push(code.Detach());
+        m_Reflections.EnsureSize(m_Desc.m_Shaders.m_Count);
+        m_Reflections[m_Desc.m_Shaders.m_Count - 1] = reflection.Detach();
     }
 
     void SetRootSignature(const char* text)
@@ -169,6 +173,12 @@ struct TestProgram
         map.m_NameHash = dmHashString64(name);
         map.m_Binding = binding;
         map.m_RootParameterIndex = root_index;
+        D3D12_SHADER_INPUT_BIND_DESC desc = {};
+        if (SUCCEEDED(m_Reflections[shader_index]->GetResourceBindingDescByName(name, &desc)) && desc.Type == D3D_SIT_TEXTURE)
+        {
+            map.m_SrvDimension  = desc.Dimension;
+            map.m_SrvReturnType = desc.ReturnType;
+        }
     }
 
     HProgram CreateProgram(HContext context)
@@ -1290,6 +1300,9 @@ TEST_F(DX12Test, MissingTexturesUseTypedZeroDefaults)
         { ShaderDesc::SHADER_TYPE_TEXTURE3D, "Texture3D<float4>", "tex.SampleLevel(smp,float3(0.5,0.5,0.5),0)", false },
         { ShaderDesc::SHADER_TYPE_UTEXTURE2D, "Texture2D<uint4>", "tex.Load(int3(0,0,0))", false },
         { ShaderDesc::SHADER_TYPE_UTEXTURE3D, "Texture3D<uint4>", "tex.Load(int4(0,0,0,0))", false },
+        { ShaderDesc::SHADER_TYPE_SAMPLER2D, "Texture2D<uint4>", "tex.Load(int3(0,0,0))", true },
+        { ShaderDesc::SHADER_TYPE_SAMPLER2D, "Texture2D<int4>", "tex.Load(int3(0,0,0))", true },
+        { ShaderDesc::SHADER_TYPE_TEXTURE2D, "Texture2DMS<float4,4>", "tex.Load(int2(0,0),0)", false },
     };
 
     HRenderTarget target = CreateTestRenderTarget(4, 4);
@@ -1323,6 +1336,22 @@ TEST_F(DX12Test, MissingTexturesUseTypedZeroDefaults)
         EnableProgram(GetContext(), program);
         Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
         Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+        // Even a mismatched null descriptor may return zero. Inspect the view before readback resets the cache.
+        const DX12DescriptorPool& pool = GetFrame().m_ScratchBuffer.m_DescriptorPools[0];
+        ASSERT_EQ(1u, pool.m_TextureCount);
+        const D3D12_SHADER_RESOURCE_VIEW_DESC& view = pool.m_Textures[0].m_Desc;
+        const ShaderDesc::HLSLResourceMapping& mapping = shader.m_Desc.m_Shaders[1].m_HlslResourceMapping[0];
+        ASSERT_EQ(mapping.m_SrvDimension, (uint32_t) view.ViewDimension);
+        DXGI_FORMAT expected_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (mapping.m_SrvReturnType == D3D_RETURN_TYPE_UINT)
+        {
+            expected_format = DXGI_FORMAT_R8G8B8A8_UINT;
+        }
+        else if (mapping.m_SrvReturnType == D3D_RETURN_TYPE_SINT)
+        {
+            expected_format = DXGI_FORMAT_R8G8B8A8_SINT;
+        }
+        ASSERT_EQ(expected_format, view.Format);
         uint8_t pixel[4] = {};
         ReadPixels(GetContext(), 1, 1, 1, 1, pixel, sizeof(pixel));
         ASSERT_EQ(0, pixel[0]);
@@ -1333,6 +1362,54 @@ TEST_F(DX12Test, MissingTexturesUseTypedZeroDefaults)
         SubmitAndWait();
         DeleteProgram(GetContext(), program);
     }
+    DeleteRenderTarget(GetContext(), target);
+}
+
+// Shaders compiled before SRV metadata was recorded must still draw with a bound
+// texture and skip a draw with a missing texture whose descriptor type is unknown.
+TEST_F(DX12Test, LegacyShaderRequiresTextureBinding)
+{
+    HRenderTarget target = CreateTestRenderTarget(2, 1);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    DisableState(GetContext(), STATE_CULL_FACE);
+    DisableState(GetContext(), STATE_DEPTH_TEST);
+
+    TestProgram shader;
+    shader.AddShaderStage(FULLSCREEN_VS, ShaderDesc::SHADER_TYPE_VERTEX);
+    shader.AddShaderStage("Texture2D<float4> tex:register(t0); float4 main():SV_Target{return tex.Load(int3(0,0,0));}",
+                          ShaderDesc::SHADER_TYPE_FRAGMENT);
+    shader.SetRootSignature("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), DescriptorTable(SRV(t0))");
+    shader.AddBinding("tex", 0, 0, ShaderDesc::SHADER_TYPE_TEXTURE2D, BINDING_TYPE_TEXTURE, 1);
+    ShaderDesc::HLSLResourceMapping& mapping = shader.m_Desc.m_Shaders[1].m_HlslResourceMapping[0];
+    mapping.m_SrvDimension = 0;
+    mapping.m_SrvReturnType = 0;
+    HProgram program = shader.CreateProgram(GetContext());
+    ASSERT_NE((HProgram)0, program);
+    EnableProgram(GetContext(), program);
+    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
+    SetViewport(GetContext(), 0, 0, 1, 1);
+    Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+    HTexture texture = CreateTestTexture(TEXTURE_TYPE_2D, 1, 1, 1, 1);
+    const uint8_t red[] = { 255, 0, 0, 255 };
+    TextureParams params;
+    params.m_Width = params.m_Height = 1;
+    params.m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_Data = red;
+    params.m_DataSize = sizeof(red);
+    SetTexture(GetContext(), texture, params);
+    EnableTexture(GetContext(), 0, 0, texture);
+    SetViewport(GetContext(), 1, 0, 1, 1);
+    Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+    uint8_t pixels[8] = {};
+    ReadPixels(GetContext(), 0, 0, 2, 1, pixels, sizeof(pixels));
+    const uint8_t expected_bgra[] = { 255, 0, 0, 255, 0, 0, 255, 255 };
+    ASSERT_EQ(0, memcmp(expected_bgra, pixels, sizeof(pixels)));
+    DisableTexture(GetContext(), 0, texture);
+    DisableProgram(GetContext());
+    SubmitAndWait();
+    DeleteProgram(GetContext(), program);
     DeleteRenderTarget(GetContext(), target);
 }
 

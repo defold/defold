@@ -3655,50 +3655,85 @@ namespace dmGraphics
         return true;
     }
 
-    static bool GetNullTextureView(ShaderDesc::ShaderDataType type, D3D12_SHADER_RESOURCE_VIEW_DESC* view)
+    static bool GetNullTextureView(const DX12ResourceBinding& binding, D3D12_SHADER_RESOURCE_VIEW_DESC* view)
     {
-        view->Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        view->Format = type == ShaderDesc::SHADER_TYPE_UTEXTURE2D || type == ShaderDesc::SHADER_TYPE_UTEXTURE3D ?
-            DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R8G8B8A8_UNORM;
-        switch (type)
+        // Older programs lack DXC reflection for SRVs. Their combined sampler type alone
+        // cannot distinguish float, integer and multisampled textures.
+        view->ViewDimension = (D3D12_SRV_DIMENSION) binding.m_SrvDimension;
+        switch (view->ViewDimension)
         {
-            case ShaderDesc::SHADER_TYPE_RENDER_PASS_INPUT:
-            case ShaderDesc::SHADER_TYPE_TEXTURE2D:
-            case ShaderDesc::SHADER_TYPE_SAMPLER2D:
-            case ShaderDesc::SHADER_TYPE_UTEXTURE2D:
+            case D3D12_SRV_DIMENSION_TEXTURE2D:
             {
-                view->ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
                 view->Texture2D.MipLevels = 1;
-                return true;
+                break;
             }
-            case ShaderDesc::SHADER_TYPE_TEXTURE2D_ARRAY:
-            case ShaderDesc::SHADER_TYPE_SAMPLER2D_ARRAY:
+            case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
             {
-                view->ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
                 view->Texture2DArray.MipLevels = 1;
                 view->Texture2DArray.ArraySize = 1;
-                return true;
+                break;
             }
-            case ShaderDesc::SHADER_TYPE_TEXTURE_CUBE:
-            case ShaderDesc::SHADER_TYPE_SAMPLER_CUBE:
+            case D3D12_SRV_DIMENSION_TEXTURE2DMS:
             {
-                view->ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY:
+            {
+                view->Texture2DMSArray.ArraySize = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURECUBE:
+            {
                 view->TextureCube.MipLevels = 1;
-                return true;
+                break;
             }
-            case ShaderDesc::SHADER_TYPE_TEXTURE3D:
-            case ShaderDesc::SHADER_TYPE_SAMPLER3D:
-            case ShaderDesc::SHADER_TYPE_UTEXTURE3D:
+            case D3D12_SRV_DIMENSION_TEXTURECUBEARRAY:
             {
-                view->ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+                view->TextureCubeArray.MipLevels = 1;
+                view->TextureCubeArray.NumCubes = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE3D:
+            {
                 view->Texture3D.MipLevels = 1;
-                return true;
+                break;
             }
             default:
             {
                 return false;
             }
         }
+
+        view->Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        switch (binding.m_SrvReturnType)
+        {
+            case D3D_RETURN_TYPE_UINT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_UINT;
+                break;
+            }
+            case D3D_RETURN_TYPE_SINT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_SINT;
+                break;
+            }
+            case D3D_RETURN_TYPE_SNORM:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_SNORM;
+                break;
+            }
+            case D3D_RETURN_TYPE_UNORM:
+            case D3D_RETURN_TYPE_FLOAT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                break;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     static bool CommitUniforms(DX12Context* context, DX12FrameResource& frame_resources, DX12PipelineType pipeline_type)
@@ -3728,15 +3763,21 @@ namespace dmGraphics
                         frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, context->m_TextureSamplers[sampler_index], root_index);
                         break;
                     }
+                    // Null SRVs read zero. Writable images always require an explicit resource.
+                    if (!texture && root_type == ROOT_TEXTURE_SRV)
+                    {
+                        D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
+                        if (!GetNullTextureView(root_binding, &view))
+                        {
+                            dmLogError("Cannot bind missing DX12 texture '%s' at set %u, binding %u: shader has no compatible SRV metadata. Bind a texture or rebuild the shader. Skipping draw/dispatch.",
+                                       program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
+                            return false;
+                        }
+                        frame_resources.m_ScratchBuffer.AllocateTextureView(context, pipeline_type, 0, view, root_index);
+                        break;
+                    }
                     if (!texture || !texture->m_Resource)
                     {
-                        // Null SRVs read zero. Writable images always require an explicit resource.
-                        D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
-                        if (!texture && root_type == ROOT_TEXTURE_SRV && GetNullTextureView(program_binding.m_Res->m_Type.m_ShaderType, &view))
-                        {
-                            frame_resources.m_ScratchBuffer.AllocateTextureView(context, pipeline_type, 0, view, root_index);
-                            break;
-                        }
                         dmLogError("Cannot bind DX12 texture '%s' at set %u, binding %u: no texture resource is available. Skipping draw/dispatch.",
                                    program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
                         return false;
@@ -4153,12 +4194,16 @@ namespace dmGraphics
             for (int j = 0; j < shaders[i]->m_HlslResourceMapping.m_Count; ++j)
             {
                 uint32_t index = offset + j;
-                program->m_RootSignatureResources[index].m_RootParameterIndex = shaders[i]->m_HlslResourceMapping[j].m_RootParameterIndex;
-                program->m_RootSignatureResources[index].m_NameHash = shaders[i]->m_HlslResourceMapping[j].m_NameHash;
-                program->m_RootSignatureResources[index].m_Binding  = shaders[i]->m_HlslResourceMapping[j].m_Binding;
-                program->m_RootSignatureResources[index].m_Set      = shaders[i]->m_HlslResourceMapping[j].m_Set;
+                const ShaderDesc::HLSLResourceMapping& mapping = shaders[i]->m_HlslResourceMapping[j];
+                DX12ResourceBinding& binding = program->m_RootSignatureResources[index];
+                binding.m_RootParameterIndex = mapping.m_RootParameterIndex;
+                binding.m_NameHash           = mapping.m_NameHash;
+                binding.m_Binding            = mapping.m_Binding;
+                binding.m_Set                = mapping.m_Set;
+                binding.m_SrvDimension       = mapping.m_SrvDimension;
+                binding.m_SrvReturnType      = mapping.m_SrvReturnType;
 
-                if (program->m_RootSignatureResources[index].m_NameHash == HASH_SPIRV_Cross_NumWorkgroups)
+                if (binding.m_NameHash == HASH_SPIRV_Cross_NumWorkgroups)
                 {
                     program->m_NumWorkGroupsResourceIndex = index;
                 }

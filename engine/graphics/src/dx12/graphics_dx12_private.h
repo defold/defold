@@ -145,6 +145,8 @@ namespace dmGraphics
         uint32_t m_RootParameterIndex;
         uint8_t  m_Binding;
         uint8_t  m_Set;
+        uint8_t  m_SrvDimension;
+        uint8_t  m_SrvReturnType;
     };
 
     struct DX12ShaderProgram
