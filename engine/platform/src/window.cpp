@@ -17,7 +17,7 @@
 #include <math.h>
 #include <string.h>
 
-#if defined(DM_PLATFORM_MACOS)
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS)
 #include <jc/ringbuffer.h>
 #endif
 
@@ -32,7 +32,7 @@ namespace dmPlatform
         }
     }
 
-#if defined(DM_PLATFORM_MACOS)
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS)
     struct WindowFocusEvent
     {
         WindowFocusState*    m_State;
