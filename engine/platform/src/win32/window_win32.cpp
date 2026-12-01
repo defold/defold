@@ -652,7 +652,8 @@ namespace dmPlatform
                         ancestor = GetParent(ancestor);
                     }
 
-                    if (ancestor)
+                    // An unowned helper can borrow capture on this thread while the game keeps focus.
+                    if (ancestor || (capture && focus_root == current->m_Window))
                     {
                         // The native window holding capture may have received a button release.
                         const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;

@@ -533,7 +533,7 @@ TEST(dmPlatform, WindowsCaptureReturnDuringDrag)
     dmPlatform::DeleteWindow(window);
 }
 
-// A drag survives capture by a child or an owned popup and releases capture on the final button-up.
+// A drag survives capture by a child, an owned popup or an unowned helper until the final button-up.
 TEST(dmPlatform, WindowsCaptureHeldAcrossPoll)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -550,16 +550,22 @@ TEST(dmPlatform, WindowsCaptureHeldAcrossPoll)
     ASSERT_TRUE(GetKeyboardState(saved));
     memcpy(state, saved, sizeof(state));
     int left_key = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-    const DWORD styles[] = { WS_CHILD, WS_POPUP };
-    for (unsigned i = 0; i < DM_ARRAY_SIZE(styles); ++i)
+    struct CaptureTarget
     {
-        HWND target = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", styles[i], 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
+        DWORD m_Style;
+        HWND  m_Parent;
+    };
+    const CaptureTarget targets[] = { { WS_CHILD, hwnd }, { WS_POPUP, hwnd }, { WS_POPUP, 0 } };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(targets); ++i)
+    {
+        HWND target = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", targets[i].m_Style, 0, 0, 40, 20, targets[i].m_Parent, 0, GetModuleHandleW(0), 0);
         ASSERT_NE((HWND)0, target);
         state[left_key] = 0x80;
         ASSERT_TRUE(SetKeyboardState(state));
         SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
         ASSERT_EQ(hwnd, SetCapture(target));
         dmPlatform::PollEvents(window);
+        EXPECT_EQ(hwnd, GetFocus());
         EXPECT_EQ(target, GetCapture());
         EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
 
