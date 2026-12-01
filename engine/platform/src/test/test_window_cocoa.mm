@@ -466,38 +466,48 @@ TEST_F(CocoaWindowTest, PositionCallbackCanDeleteWindow)
     }
 }
 
+@interface DMTestFullscreenTarget : NSObject
+@property(nonatomic, assign) NSMenuItem* sender;
+@end
+
+@implementation DMTestFullscreenTarget
+- (void)toggleFullScreen:(id)sender {
+    self.sender = sender;
+}
+
+@end
+
 // The Window menu must route Control-Command-F to AppKit's native fullscreen toggle.
 TEST_F(CocoaWindowTest, FullscreenShortcut)
 {
     @autoreleasepool
     {
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-        dmPlatform::ShowWindow(window);
-        ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
         NSWindow* native = dmPlatform::GetOSXNSWindow(window);
         NSEvent* shortcut = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagControl | NSEventModifierFlagCommand
                              timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:native.windowNumber context:nil
                              characters:@"f" charactersIgnoringModifiers:@"f" isARepeat:NO keyCode:kVK_ANSI_F];
-        __block int fullscreen = 0;
-        NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
-        id enter = [center addObserverForName:NSWindowDidEnterFullScreenNotification object:native queue:nil usingBlock:^(NSNotification*) {
-                        fullscreen = 1;
-                    }];
-        id exit = [center addObserverForName:NSWindowDidExitFullScreenNotification object:native queue:nil usingBlock:^(NSNotification*) {
-                       fullscreen = 0;
-                   }];
-        [NSApp sendEvent:shortcut];
-        bool entered = WaitFor(&fullscreen, 1);
-        if (entered)
+        NSMenuItem* item = nil;
+        for (NSMenuItem* candidate in NSApp.windowsMenu.itemArray)
         {
-            [NSApp sendEvent:shortcut];
+            if (candidate.keyEquivalentModifierMask == shortcut.modifierFlags && [candidate.keyEquivalent isEqualToString:shortcut.charactersIgnoringModifiers])
+            {
+                item = candidate;
+                break;
+            }
         }
 
-        bool exited = entered && WaitFor(&fullscreen, 0);
-        [center removeObserver:enter];
-        [center removeObserver:exit];
-        ASSERT_TRUE(entered);
-        ASSERT_TRUE(exited);
+        ASSERT_TRUE(item);
+        ASSERT_TRUE(item.action == @selector(toggleFullScreen:));
+        ASSERT_TRUE(item.target == nil);
+        ASSERT_TRUE([native respondsToSelector:item.action]);
+        // Observe the menu dispatch without switching the desktop to a fullscreen Space.
+        DMTestFullscreenTarget* target = [[[DMTestFullscreenTarget alloc] init] autorelease];
+        item.target = target;
+        BOOL handled = [NSApp.mainMenu performKeyEquivalent:shortcut];
+        item.target = nil;
+        EXPECT_TRUE(handled);
+        EXPECT_TRUE(target.sender == item);
     }
 }
 
