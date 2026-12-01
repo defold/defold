@@ -22,8 +22,8 @@
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
-;; Verifies that resizing into a cached image can copy the entire pixel buffer,
-;; guarding against the fractional-dimension BufferOverflowException in #13906.
+;; Verifies pixel buffer sizing and image reuse for fractional initial sizes and
+;; resizes, guarding against the BufferOverflowException in #13906.
 (deftest fractional-resize-with-cached-image-test
   (let [spare-images-atom @#'scene-async/spare-images-atom
         spare-images @spare-images-atom
@@ -36,16 +36,22 @@
             (reset! source-buffer-atom (ByteBuffer/allocateDirect byte-size)))
           (glDeleteBuffers [_count _buffers _offset]))]
     (try
-      (doseq [width [2.0 2.5]]
-        (testing (str "Resize to " width " x 2 with a cached 2 x 2 image")
+      (doseq [width [2.0 2.5]
+              height [2.0 2.5]]
+        (testing (str "Resize to " width " x " height " with a cached 2 x 2 image")
           (reset! spare-images-atom [])
           (let [spare-state (scene-async/make-async-copy-state 2.0 2.0)
-                active-state (scene-async/make-async-copy-state 4.0 2.0)]
+                active-state (scene-async/make-async-copy-state 4.5 4.5)
+
+                ^ByteBuffer initial-buffer
+                (get-in active-state [:images 0 :byte-buffer])]
+
+            (is (= 64 (.capacity initial-buffer)))
             (scene-async/dispose! spare-state gl)
 
             (let [resized-state
                   (-> active-state
-                      (scene-async/request-resize width 2.0)
+                      (scene-async/request-resize width height)
                       (#'scene-async/resize-pbo! gl)
                       (#'scene-async/resize-image-to-pbo!))
 
@@ -55,6 +61,10 @@
 
                   ^Callback callback
                   (scene-async/->PixelWriteCallback @source-buffer-atom)]
+
+              (is (identical? (scene-async/image resized-state)
+                              (scene-async/image
+                                (#'scene-async/resize-image-to-pbo! resized-state))))
 
               ;; Call the real pixel copy without a JavaFX event loop.
               (is (nil? (.call callback pixel-buffer)))))))
