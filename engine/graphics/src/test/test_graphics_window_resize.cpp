@@ -17,9 +17,11 @@
 #include <testmain/testmain.h>
 #include <platform/window.hpp>
 #include "graphics.h"
+#if defined(DM_PLATFORM_WINDOWS)
+#include <platform/platform_window_win32.h>
+#endif
 #if defined(DM_TEST_WINDOW_DX12)
 #include "dx12/graphics_dx12_private.h"
-#include <platform/platform_window_win32.h>
 extern "C" void GraphicsAdapterDX12();
 #else
 #include "vulkan/graphics_vulkan_defines.h"
@@ -128,6 +130,25 @@ struct WindowResizeTest : public jc_test_base_class
         Flip(m_Context);
     }
 };
+
+#if defined(DM_PLATFORM_WINDOWS) && !defined(DM_TEST_WINDOW_DX12)
+// An accepted WM_CLOSE after a frame must retire presentation while the HWND can still complete it.
+TEST_F(WindowResizeTest, AcceptedCloseAfterPresent)
+{
+    HWND hwnd = dmPlatform::GetWindowsHWND(m_Window);
+    DrawFrame();
+    ASSERT_TRUE(PostMessageW(hwnd, WM_CLOSE, 0, 0));
+    dmPlatform::PollEvents(m_Window);
+    ASSERT_FALSE(IsWindow(hwnd));
+
+    dmGraphics::CloseWindow(m_Context);
+    VulkanContext* context = (VulkanContext*)m_Context;
+    EXPECT_TRUE(context->m_LogicalDevice.m_Device == VK_NULL_HANDLE);
+    EXPECT_EQ((SwapChain*)0, context->m_SwapChain);
+    EXPECT_TRUE(context->m_WindowSurface == VK_NULL_HANDLE);
+    EXPECT_TRUE(context->m_Instance == VK_NULL_HANDLE);
+}
+#endif
 
 #if defined(DM_PLATFORM_LINUX)
 extern "C" bool LinuxExtensionHasX11Window();

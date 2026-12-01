@@ -130,6 +130,18 @@ namespace dmGraphics
         }
     }
 
+#if defined(DM_PLATFORM_WINDOWS)
+    static void WaitForWin32PresentBeforeClose(void* user_data)
+    {
+        VulkanContext* context = (VulkanContext*)user_data;
+        SwapChain* swap_chain = context->m_SwapChain;
+        // A queued present ID may never complete once its HWND has been destroyed.
+        swap_chain->WaitForLastPresent(context->m_LogicalDevice.m_Device);
+        swap_chain->m_WaitForPresent = 0;
+    }
+
+#endif
+
     bool NativeInitializeContext(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
@@ -144,6 +156,13 @@ namespace dmGraphics
         context->m_WindowHeight        = context->m_SwapChain->m_ImageExtent.height;
         context->m_CurrentRenderTarget = context->m_MainRenderTarget;
 
+#if defined(DM_PLATFORM_WINDOWS)
+        if (context->m_SwapChain->m_WaitForPresent)
+        {
+            dmPlatform::VulkanSetWindowCloseCallback(context->m_BaseContext.m_Window, WaitForWin32PresentBeforeClose, context);
+        }
+
+#endif
 #if ANDROID
         AndroidVulkanInitializeContext(context);
 #endif
@@ -156,8 +175,16 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*) _context;
         VulkanStopAsyncProcessing(context);
 
-        if (dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED))
+        // The native window can close before the graphics context releases its Vulkan resources.
+        if (context->m_Instance != VK_NULL_HANDLE)
         {
+#if defined(DM_PLATFORM_WINDOWS)
+            if (context->m_SwapChain && context->m_SwapChain->m_WaitForPresent)
+            {
+                dmPlatform::VulkanSetWindowCloseCallback(context->m_BaseContext.m_Window, 0, 0);
+            }
+
+#endif
             if (context->m_LogicalDevice.m_Device != VK_NULL_HANDLE)
             {
                 SynchronizeDevice(&context->m_LogicalDevice);
@@ -177,10 +204,8 @@ namespace dmGraphics
 
             DestroyInstance(&context->m_Instance);
 
-            if (context->m_DynamicOffsetBuffer)
-            {
-                free(context->m_DynamicOffsetBuffer);
-            }
+            free(context->m_DynamicOffsetBuffer);
+            context->m_DynamicOffsetBuffer = 0;
 
             delete context->m_SwapChain;
             context->m_SwapChain = 0;
