@@ -42,10 +42,11 @@
 namespace dmGraphics
 {
     /*#
-     * Get the current swap chain texture
+     * Get the acquired swapchain texture for the active frame. Its native image
+     * and view are available only until the frame is presented.
      * @name VulkanGetActiveSwapChainTexture
      * @param context [type: dmGraphics::HContext] the Vulkan context
-     * @return swapchain [type: dmGraphics::HTexture] the swap chain texture for the current frame
+     * @return swapchain [type: dmGraphics::HTexture] the active swapchain texture, or 0 outside an active frame
      */
     HTexture VulkanGetActiveSwapChainTexture(HContext context);
 

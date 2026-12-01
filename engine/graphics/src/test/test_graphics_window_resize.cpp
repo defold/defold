@@ -708,23 +708,40 @@ TEST_F(VulkanWindowResizeTest, OutOfDateAcquireAtZeroExtentSkipsRenderingAndReco
 }
 
 // Observing zero surface dimensions must skip acquisition entirely and leave the frame fence signaled.
+// Extensions holding the previous texture must see an unavailable image until the next successful acquire.
 TEST_F(VulkanWindowResizeTest, ZeroSurfaceExtentSkipsAcquisition)
 {
     VulkanContext* context = (VulkanContext*) m_Context;
+    EXPECT_EQ((HTexture)0, VulkanGetActiveSwapChainTexture(m_Context));
+    BeginFrame(m_Context);
+    HTexture previous_texture = VulkanGetActiveSwapChainTexture(m_Context);
+    ASSERT_NE((HTexture)0, previous_texture);
+    ASSERT_NE(VK_NULL_HANDLE, VulkanGetImage(m_Context, previous_texture));
+    ASSERT_NE(VK_NULL_HANDLE, VulkanGetImageView(m_Context, previous_texture));
+    Flip(m_Context);
+    EXPECT_EQ((HTexture)0, VulkanGetActiveSwapChainTexture(m_Context));
     context->m_SwapChainNeedsRecheck = 1;
     g_ZeroSurfaceExtent = true;
     for (uint32_t i = 0; i < 2; ++i)
     {
         DrawFrame();
         EXPECT_FALSE(context->m_FrameBegun);
-        EXPECT_EQ(0u, g_Acquisitions);
+        EXPECT_EQ(1u, g_Acquisitions);
         EXPECT_EQ(0u, g_SwapchainCreations);
-        ASSERT_EQ(VK_SUCCESS, vkGetFenceStatus(context->m_LogicalDevice.m_Device, context->m_FrameResources[0].m_SubmitFence));
+        EXPECT_EQ((HTexture)0, VulkanGetActiveSwapChainTexture(m_Context));
+        EXPECT_EQ(VK_NULL_HANDLE, VulkanGetImage(m_Context, previous_texture));
+        EXPECT_EQ(VK_NULL_HANDLE, VulkanGetImageView(m_Context, previous_texture));
+        ASSERT_EQ(VK_SUCCESS, vkGetFenceStatus(context->m_LogicalDevice.m_Device, context->m_FrameResources[context->m_CurrentFrameInFlight].m_SubmitFence));
     }
 
     g_ZeroSurfaceExtent = false;
-    DrawFrame();
-    EXPECT_EQ(1u, g_Acquisitions);
+    BeginFrame(m_Context);
+    HTexture active_texture = VulkanGetActiveSwapChainTexture(m_Context);
+    ASSERT_NE((HTexture)0, active_texture);
+    EXPECT_NE(VK_NULL_HANDLE, VulkanGetImage(m_Context, active_texture));
+    EXPECT_NE(VK_NULL_HANDLE, VulkanGetImageView(m_Context, active_texture));
+    Flip(m_Context);
+    EXPECT_EQ(2u, g_Acquisitions);
     EXPECT_EQ(0u, g_SwapchainCreations);
 }
 

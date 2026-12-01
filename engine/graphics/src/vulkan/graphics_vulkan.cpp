@@ -1131,6 +1131,14 @@ namespace dmGraphics
         return res;
     }
 
+    static void ClearCurrentSwapchainImage(VulkanContext* context)
+    {
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
+        texture->m_Handle.m_Image = VK_NULL_HANDLE;
+        texture->m_Handle.m_ImageView = VK_NULL_HANDLE;
+    }
+
     static void DestroySwapChainResources(VulkanContext* context)
     {
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
@@ -1143,9 +1151,7 @@ namespace dmGraphics
 
         VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
         rt->m_Handle.m_Framebuffer = VK_NULL_HANDLE;
-        VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
-        texture->m_Handle.m_Image = VK_NULL_HANDLE;
-        texture->m_Handle.m_ImageView = VK_NULL_HANDLE;
+        ClearCurrentSwapchainImage(context);
     }
 
     VkResult RecreateSwapChainResources(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx,
@@ -2496,6 +2502,7 @@ namespace dmGraphics
         // Advance frame-in-flight index
         context->m_CurrentFrameInFlight = (context->m_CurrentFrameInFlight + 1) % context->m_NumFramesInFlight;
         context->m_FrameBegun = 0;
+        ClearCurrentSwapchainImage(context);
 
     #if defined(ANDROID) || defined(DM_PLATFORM_IOS) || defined(DM_PLATFORM_VENDOR)
         dmPlatform::SwapBuffers(context->m_BaseContext.m_Window);
@@ -6981,7 +6988,7 @@ namespace dmGraphics
     HTexture VulkanGetActiveSwapChainTexture(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        return context->m_CurrentSwapchainTexture;
+        return context->m_FrameBegun ? context->m_CurrentSwapchainTexture : 0;
     }
 
     VkDevice VulkanGetDevice(HContext _context)
@@ -7030,16 +7037,16 @@ namespace dmGraphics
     VkImage VulkanGetImage(HContext _context, HTexture texture)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(g_VulkanContext->m_BaseContext.m_AssetHandleContainer, texture);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
         return tex ? tex->m_Handle.m_Image : 0;
     }
 
     VkImageView VulkanGetImageView(HContext _context, HTexture texture)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(g_VulkanContext->m_BaseContext.m_AssetHandleContainer, texture);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
         return tex ? tex->m_Handle.m_ImageView : 0;
     }
 
