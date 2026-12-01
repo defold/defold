@@ -716,6 +716,11 @@ TEST(dmPlatform, WindowsNativeCaptureSurvivesButtonReset)
     dmPlatform::DeleteWindow(window);
 }
 
+static void RecordFocusEvent(void* data, uint32_t focused)
+{
+    ((dmArray<uint32_t>*)data)->Push(focused);
+}
+
 // Losing focus before the first poll must deliver the gain and loss in order after graphics startup.
 TEST(dmPlatform, WindowsFocusLostBeforeFirstPoll)
 {
@@ -726,9 +731,7 @@ TEST(dmPlatform, WindowsFocusLostBeforeFirstPoll)
     dmArray<uint32_t> events;
     events.SetCapacity(4);
     params.m_FocusCallbackUserData = &events;
-    params.m_FocusCallback = [](void* data, uint32_t focused) {
-                                 ((dmArray<uint32_t>*)data)->Push(focused);
-                             };
+    params.m_FocusCallback = RecordFocusEvent;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
     dmPlatform::ShowWindow(window);
     HWND hwnd = dmPlatform::GetWindowsHWND(window);
@@ -1045,25 +1048,32 @@ TEST(dmPlatform, WindowsRestoredStateDuringFocusGain)
     dmPlatform::DeleteWindow(state.m_Window);
 }
 
+enum WindowSizeEvent
+{
+    WINDOW_MINIMIZED, WINDOW_RESTORED, WINDOW_RESIZED
+};
+
+static void RecordIconifyEvent(void* data, uint32_t minimized)
+{
+    ((dmArray<WindowSizeEvent>*)data)->Push(minimized ? WINDOW_MINIMIZED : WINDOW_RESTORED);
+}
+
+static void RecordResizeEvent(void* data, uint32_t, uint32_t)
+{
+    ((dmArray<WindowSizeEvent>*)data)->Push(WINDOW_RESIZED);
+}
+
 // Minimize and restore must each reach listeners before their corresponding resize.
 TEST(dmPlatform, WindowsMinimizeRestoreCallbackOrder)
 {
-    enum Event
-    {
-        MINIMIZED, RESTORED, RESIZED
-    };
-    dmArray<Event> events;
+    dmArray<WindowSizeEvent> events;
     events.SetCapacity(8);
     WindowCreateParams params;
     WindowCreateParamsInitialize(&params);
     params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
     params.m_ResizeCallbackUserData = params.m_IconifyCallbackUserData = &events;
-    params.m_IconifyCallback = [](void* data, uint32_t minimized) {
-                                   ((dmArray<Event>*)data)->Push(minimized ? MINIMIZED : RESTORED);
-                               };
-    params.m_ResizeCallback = [](void* data, uint32_t, uint32_t) {
-                                  ((dmArray<Event>*)data)->Push(RESIZED);
-                              };
+    params.m_IconifyCallback = RecordIconifyEvent;
+    params.m_ResizeCallback = RecordResizeEvent;
     HWindow window = dmPlatform::NewWindow();
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
     dmPlatform::ShowWindow(window);
@@ -1073,10 +1083,10 @@ TEST(dmPlatform, WindowsMinimizeRestoreCallbackOrder)
     dmPlatform::IconifyWindow(window);
     ::ShowWindow(dmPlatform::GetWindowsHWND(window), SW_RESTORE);
     ASSERT_EQ(4u, events.Size());
-    EXPECT_EQ(MINIMIZED, events[0]);
-    EXPECT_EQ(RESIZED, events[1]);
-    EXPECT_EQ(RESTORED, events[2]);
-    EXPECT_EQ(RESIZED, events[3]);
+    EXPECT_EQ(WINDOW_MINIMIZED, events[0]);
+    EXPECT_EQ(WINDOW_RESIZED, events[1]);
+    EXPECT_EQ(WINDOW_RESTORED, events[2]);
+    EXPECT_EQ(WINDOW_RESIZED, events[3]);
     dmPlatform::DeleteWindow(window);
 }
 
