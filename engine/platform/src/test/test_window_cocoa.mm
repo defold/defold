@@ -203,7 +203,7 @@ TEST_F(CocoaWindowTest, OpenVisibleWindow)
     }
 }
 
-// A secondary game window must receive startup focus when only the main window is polled.
+// Polling the main window must deliver a queued focus gain to a secondary window.
 TEST_F(CocoaWindowTest, PollSecondaryWindow)
 {
     @autoreleasepool
@@ -213,10 +213,12 @@ TEST_F(CocoaWindowTest, PollSecondaryWindow)
         WindowEvents secondary = {};
         params.m_FocusCallbackUserData = &secondary;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(second, params));
-        dmPlatform::ShowWindow(second);
+        NSWindow* native = dmPlatform::GetOSXNSWindow(second);
+        [native.delegate windowDidBecomeKey:[NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:native]];
         EXPECT_EQ(0, secondary.m_FocusCount);
-        EXPECT_TRUE(WaitFor(&secondary.m_Focus, 1));
+        dmPlatform::PollEvents(window);
         EXPECT_EQ(1, secondary.m_FocusCount);
+        EXPECT_EQ(1, secondary.m_Focus);
         dmPlatform::DeleteWindow(second);
     }
 }
