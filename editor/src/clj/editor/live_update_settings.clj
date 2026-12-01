@@ -21,9 +21,7 @@
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
             [editor.settings :as settings]
-            [editor.settings-core :as settings-core]
-            [editor.util :as util]
-            [editor.workspace :as workspace]))
+            [editor.settings-core :as settings-core]))
 
 (def live-update-icon "icons/32/Icons_04-Project-file.png")
 
@@ -43,15 +41,6 @@
   (with-open [rdr (io/reader (io/resource "liveupdate-meta.properties"))]
     (settings-core/load-meta-properties rdr)))
 
-(defn- read-live-update-settings [_read-opts _owner-resource readable]
-  (with-open [reader (io/reader readable)]
-    ;; The publisher matched section and key names case-insensitively.
-    (filterv
-      (fn [{:keys [path]}]
-        (not= ["liveupdate" "supported-versions"]
-              (mapv util/lower-case* path)))
-      (settings-core/parse-settings reader))))
-
 (defn- load-live-update-settings [load-opts {:keys [owner-resource source-value] self :node-id}]
   (g/make-nodes [settings-node settings/SettingsNode]
     (g/connect settings-node :_node-id self :nodes)
@@ -60,22 +49,14 @@
     (settings/load-settings-node load-opts self settings-node owner-resource source-value basic-meta-info nil)))
 
 (defn register-resource-types [workspace]
-  (let [meta-settings (:settings basic-meta-info)]
-    (workspace/register-resource-type workspace
-      :ext "settings"
-      :label (localization/message "resource.type.settings")
-      :node-type LiveUpdateSettingsNode
-      :textual? true
-      :read-fn read-live-update-settings
-      :write-fn (comp #(settings-core/settings->str % meta-settings :multi-line-list)
-                      settings-core/settings-with-value)
-      :load-fn load-live-update-settings
-      :dependencies-fn (settings-core/make-settings-dependencies-fn meta-settings)
-      :search-fn settings-core/raw-settings-search-fn
-      :test-info {:type :settings
-                  :meta-settings meta-settings}
-      :icon live-update-icon
-      :view-types [:form :text])))
+  (resource-node/register-settings-resource-type workspace
+    :ext "settings"
+    :label (localization/message "resource.type.settings")
+    :node-type LiveUpdateSettingsNode
+    :load-fn load-live-update-settings
+    :meta-settings (:settings basic-meta-info)
+    :icon live-update-icon
+    :view-types [:form :text]))
 
 (defn get-live-update-settings-path [project]
   (resource/resource->proj-path (get (project/settings project) ["liveupdate" "settings"])))

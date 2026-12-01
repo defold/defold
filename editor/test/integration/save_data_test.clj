@@ -863,23 +863,6 @@
         (is (= (g/node-value legacy-spine-fields-gui :source-value)
                (g/node-value legacy-spine-fields-gui :save-value)))))
 
-    (testing "Live Update settings"
-      (let [node
-            (test-util/resource-node project "/silently_migrated/supported_versions.settings")
-
-            mode-path ["liveupdate" "mode"]
-            form-data (g/node-value node :form-data)]
-        (is (coll/not-any? #(= ["liveupdate" "supported-versions"] (:path %))
-                           (:meta-settings form-data)))
-        (is (= [{:path mode-path :value "Zip"}
-                {:path ["custom" "supported-versions"] :value "keep"}]
-               (g/node-value node :source-value)
-               (g/node-value node :save-value)))
-        (test-util/set-setting! node mode-path "Folder")
-        (is (= (str "[liveupdate]\nmode = Folder\n\n"
-                    "[custom]\nsupported-versions = keep\n\n")
-               (resource-node/save-data-content (g/node-value node :save-data))))))
-
     (testing "material"
       (let [legacy-textures-material (project/get-resource-node project "/silently_migrated/legacy_textures.material")]
         (is (= [{:filter-mag :filter-mode-mag-linear
