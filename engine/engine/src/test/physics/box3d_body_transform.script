@@ -1,0 +1,31 @@
+-- Setting a parented kinematic body's transform must preserve the game object's local pose.
+local function check_transform(self)
+    local body = b3d.get_body("#co")
+    if self.teleported then
+        local position, rotation = b3d.body.get_transform(body)
+        assert(vmath.length(position - vmath.vector3(12, 0, 0)) < 0.0001,
+            "kinematic body did not return to its game object's world position")
+        assert(math.abs(rotation.x) > 0.99999, "kinematic body did not return to its game object's world rotation")
+        return true
+    end
+
+    local target = vmath.vector3(20, 0, 0)
+    b3d.body.set_transform(body, target, vmath.quat(0, 0, 1, 0))
+    local position, rotation = b3d.body.get_transform(body)
+    assert(vmath.length(position - target) < 0.0001 and math.abs(rotation.z) > 0.99999,
+        "body did not take the requested world transform")
+    assert(vmath.length(go.get_position() - vmath.vector3(2, 0, 0)) < 0.0001,
+        "body setter overwrote the child's local position")
+    assert(math.abs(go.get_rotation().w) > 0.99999, "body setter overwrote the child's local rotation")
+    self.teleported = true
+end
+
+function fixed_update(self, dt)
+    local ok, done = pcall(check_transform, self)
+    if not ok then
+        io.stderr:write(done, "\n")
+        sys.exit(1)
+    elseif done then
+        sys.exit(0)
+    end
+end
