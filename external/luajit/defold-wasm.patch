@@ -706,7 +706,7 @@ diff --git a/src/lj_vminterp.c b/src/lj_vminterp.c
 new file mode 100644
 --- /dev/null
 +++ b/src/lj_vminterp.c
-@@ -0,0 +1,2193 @@
+@@ -0,0 +1,2237 @@
 +/*
 +** Portable bytecode interpreter for WebAssembly.
 +** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
@@ -756,6 +756,36 @@ new file mode 100644
 +void lj_cont_condt(void) {}
 +void lj_cont_condf(void) {}
 +void lj_cont_hook(void) {}
++
++/* Share the assembler VM's string-error location and non-string error handling. */
++LJ_FUNCA_NORET void LJ_FASTCALL lj_ffh_coroutine_wrap_err(lua_State *L,
++                                                      lua_State *co);
++
++/* Traverse ITERN's internal cursor without exposing it as a Lua iterator call. */
++static int vminterp_itern(lua_State *L, GCtab *t, TValue *control, TValue *dest)
++{
++  uint32_t index = control->u32.lo;
++  for (; index < t->asize; index++) {
++    cTValue *value = arrayslot(t, index);
++    if (!tvisnil(value)) {
++      setintV(dest, index);
++      copyTV(L, dest+1, value);
++      control->u32.lo = index+1;
++      return 1;
++    }
++  }
++  index -= t->asize;
++  for (; index <= t->hmask; index++) {
++    Node *node = &noderef(t->node)[index];
++    if (!tvisnil(&node->val)) {
++      copyTV(L, dest, &node->key);
++      copyTV(L, dest+1, &node->val);
++      control->u32.lo = t->asize+index+1;
++      return 1;
++    }
++  }
++  return 0;
++}
 +
 +/* -- Numeric conversions ------------------------------------------------- */
 +
@@ -889,10 +919,7 @@ new file mode 100644
 +  setgcref(G(L)->cur_L, obj2gco(L));
 +  setvmstate(G(L), INTERP);
 +  if (status > LUA_YIELD) {
-+    if (wrap) {
-+      copyTV(L, L->top++, --co->top);
-+      lj_err_run(L);
-+    }
++    if (wrap) lj_ffh_coroutine_wrap_err(L, co);
 +    setboolV(L->top++, 0);
 +    copyTV(L, L->top++, --co->top);
 +    return 2;
@@ -1044,7 +1071,7 @@ new file mode 100644
 +    for (i = 2; i <= n; i++) {
 +      lj_lib_checknumber(L, i);
 +      x = numberVnum(&best); y = numberVnum(L->base+i-1);
-+      if (id == FF_math_min ? y < x : x < y)
++      if (id == FF_math_min ? !(x < y) : !(y < x))
 +        copyTV(L, &best, L->base+i-1);
 +    }
 +    copyTV(L, L->top++, &best);
@@ -1759,6 +1786,13 @@ new file mode 100644
 +    break;
 +  }
 +  case BC_ITERC: case BC_ITERN: {
++    if (op == BC_ITERN && tvisnil(base+a-3) && tvistab(base+a-2) &&
++        (base+a-1)->u32.hi == LJ_KEYINDEX) {
++      if (vminterp_itern(L, tabV(base+a-2), base+a-1, base+a))
++        pc += bc_j(*pc);
++      pc++;
++      break;
++    }
 +    GCfunc *iter;
 +    GCtab *t;
 +    TValue *dest = base+a;
@@ -2548,7 +2582,17 @@ new file mode 100644
 +    L->top = mb+c-1+(op == BC_CALLM ?
 +             cframe_multres_n(cf) : 0);
 +    goto vm_call;
-+  case BC_ITERC: case BC_ITERN:
++  case BC_ITERN:
++    if (tvisnil(base+a-3) && tvistab(base+a-2) &&
++        (base+a-1)->u32.hi == LJ_KEYINDEX) {
++      if (vminterp_itern(L, tabV(base+a-2), base+a-1, base+a))
++        pc += bc_j(*pc);
++      pc++;  /* ITERN handles the following ITERL branch itself. */
++      break;
++    }
++    /* A nonspecialized iterator retains the normal call path. */
++    /* fallthrough */
++  case BC_ITERC:
 +    copyTV(L, base+a, base+a-3);
 +    copyTV(L, base+a+1, base+a-2);
 +    copyTV(L, base+a+2, base+a-1);
@@ -4458,7 +4502,7 @@ diff --git a/tests/wasm/interpreter.lua b/tests/wasm/interpreter.lua
 new file mode 100644
 --- /dev/null
 +++ b/tests/wasm/interpreter.lua
-@@ -0,0 +1,869 @@
+@@ -0,0 +1,919 @@
 +-- Exercise the portable interpreter from source and precompiled bytecode.
 +local tests = 0
 +local function test(name, f)
@@ -5316,6 +5360,56 @@ new file mode 100644
 +  b:put("hello", " ", 42)
 +  same(b:get(), "hello 42")
 +  same(buffer.decode(buffer.encode({a=42})).a, 42)
++end)
++
++test("table.foreach internal iterator and hook fallback", function()
++  for _, hooked in ipairs({false, true}) do
++    if hooked then debug.sethook(function() end, "", 1) end
++    local t = {[1]=7, [3]=11, name=13}
++    local seen, count = {}, 0
++    same(table.foreach({}, function() error("empty callback") end), nil)
++    same(table.foreach(t, function(k, v)
++      assert(not seen[k]); seen[k] = v; count = count+1
++      collectgarbage("collect")
++    end), nil)
++    same(count, 3); same(seen[1], 7); same(seen[3], 11); same(seen.name, 13)
++    count = 0
++    same(table.foreach(t, function() count=count+1; return false end), false)
++    same(count, 1)
++    local co = coroutine.create(function()
++      table.foreach({7}, function(k,v) coroutine.yield(k,v) end)
++      return "done"
++    end)
++    local ok,k,v = coroutine.resume(co)
++    same(ok,true); same(k,1); same(v,7)
++    ok,k = coroutine.resume(co); same(ok,true); same(k,"done")
++    debug.sethook()
++  end
++end)
++
++test("wrapped coroutine error locations and object identity", function()
++  local wrapped = coroutine.wrap(function() error("wrap-location", 0) end)
++  local ok, err = pcall(function() wrapped() end)
++  same(ok, false)
++  assert(type(err)=="string" and err:match(":%d+: wrap%-location$"), tostring(err))
++  local object = {}
++  wrapped = coroutine.wrap(function() error(object, 0) end)
++  ok,err = pcall(wrapped); same(ok,false); assert(rawequal(err,object))
++  wrapped = coroutine.wrap(function() error(nil, 0) end)
++  ok,err = pcall(wrapped); same(ok,false); same(err,nil)
++end)
++
++test("math min/max unordered comparisons and signed zero", function()
++  local nan = 0/0
++  for _,name in ipairs({"min", "max"}) do
++    local f=math[name]
++    same(f(nan,7),7)
++    assert(f(7,nan) ~= f(7,nan))
++    same(f(3,nan,7),7)
++    assert(f(3,7,nan) ~= f(3,7,nan))
++    same(1/f(0,-0.0), -math.huge)
++    same(1/f(-0.0,0), math.huge)
++  end
 +end)
 +
 +test("Node filesystem access", function()
