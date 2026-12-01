@@ -554,7 +554,7 @@ TEST_F(CocoaWindowTest, OpenGLProcAddressRequiresContext)
     }
 }
 
-// An SDK caller can render with a supplied ANGLE runtime and reuse the window handle after closing or failing to open it.
+// An SDK caller can render with ANGLE after native OpenGL used the same thread, and reuse the handle when ANGLE is unavailable.
 TEST_F(CocoaWindowTest, OpenGLESWithOptionalANGLE)
 {
     const bool available = dlopen_preflight("libEGL.dylib") && dlopen_preflight("libGLESv2.dylib");
@@ -564,6 +564,12 @@ TEST_F(CocoaWindowTest, OpenGLESWithOptionalANGLE)
     if (available)
     {
         ASSERT_EQ(WINDOW_RESULT_OK, result);
+        WindowClose(window);
+        params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
+        WindowClose(window);
+        params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
         EXPECT_TRUE(dmPlatform::GetOSXNSOpenGLContext(window) == nil);
         typedef const GLubyte* (*GetString)(GLenum);
         typedef void           (*ClearColor)(GLfloat, GLfloat, GLfloat, GLfloat);
