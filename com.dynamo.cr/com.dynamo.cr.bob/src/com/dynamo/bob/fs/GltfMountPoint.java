@@ -25,7 +25,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.Predicate;
 
 /**
  * Mount point that projects materials, images, and meshes from glTF files into Bob's
@@ -34,6 +33,7 @@ import java.util.function.Predicate;
 public class GltfMountPoint implements IMountPoint {
 
     private final IFileSystem fileSystem;
+    private Set<String> buildContainerPaths;
     private final Map<String, GltfContainer> containers = new HashMap<String, GltfContainer>();
     private final Map<String, String> errors = new HashMap<String, String>();
     private final Set<String> loadingContainers = new HashSet<String>();
@@ -119,9 +119,20 @@ public class GltfMountPoint implements IMountPoint {
         mounted = true;
     }
 
+    /** Reuse the current model paths for the duration of a project build. */
+    public synchronized void beginBuild() {
+        buildContainerPaths = findContainerPaths();
+    }
+
+    /** Resume live discovery between builds. */
+    public synchronized void endBuild() {
+        buildContainerPaths = null;
+    }
+
     @Override
     public synchronized void unmount() {
         mounted = false;
+        buildContainerPaths = null;
         containers.clear();
         errors.clear();
         loadingContainers.clear();
@@ -129,17 +140,19 @@ public class GltfMountPoint implements IMountPoint {
 
     @Override
     public void walk(String path, IWalker walker, Collection<String> results) {
-        walk(normalizeWalkPath(path), walker, results, true);
-    }
+        Set<String> paths;
+        synchronized (this) {
+            if (!mounted || discovering) {
+                return;
+            }
+            paths = buildContainerPaths != null ? buildContainerPaths : findContainerPaths();
+        }
 
-    @Override
-    public void list(String path, IWalker walker, Collection<String> results) {
-        String directory = normalizeWalkPath(path);
-        walk(directory, FileSystemWalker.childrenOf(directory, walker), results, false);
-    }
-
-    private void walk(String normalizedWalkPath, IWalker walker, Collection<String> results, boolean recursive) {
-        for (String containerPath : findContainerPaths(normalizedWalkPath, recursive)) {
+        String normalizedWalkPath = normalizeWalkPath(path);
+        for (String containerPath : paths) {
+            if (!intersects(containerPath, normalizedWalkPath)) {
+                continue;
+            }
             if (containerPath.equals(normalizedWalkPath) && !walker.handleDirectory(containerPath, results)) {
                 continue;
             }
@@ -160,46 +173,20 @@ public class GltfMountPoint implements IMountPoint {
         }
     }
 
-    private static String containerSearchPath(String path) {
-        for (int end = path.length(); end > 0; end = path.lastIndexOf('/', end - 1)) {
-            String prefix = path.substring(0, end);
-            if (isGltfPath(prefix)) {
-                return prefix;
-            }
-        }
-        return path;
-    }
-
-    private synchronized Set<String> findContainerPaths(String walkPath, boolean recursive) {
-        if (!mounted || discovering || isBuildPath(walkPath)) {
-            return Set.of();
-        }
-        // For a virtual child, start at the model file. Other mounts can also supply concrete files below it.
-        String searchPath = containerSearchPath(walkPath);
-        // Only paths at or inside a model can have immediate virtual children.
-        if (!recursive && !isGltfPath(searchPath)) {
-            return Set.of();
-        }
-        Predicate<String> inScope = path -> path.equals(searchPath) || (recursive && isWithin(path, walkPath));
-        Set<String> paths = new TreeSet<>();
+    private Set<String> findContainerPaths() {
         discovering = true;
+        Set<String> paths = new TreeSet<>();
         try {
-            fileSystem.walk(searchPath, new FileSystemWalker() {
-                @Override
-                public boolean isCaseSensitive() {
-                    return true;
-                }
-
+            fileSystem.walk("", new FileSystemWalker() {
                 @Override
                 public boolean handleDirectory(String path, Collection<String> results) {
-                    String directory = normalizeWalkPath(path);
-                    return recursive && !isBuildPath(directory) && intersects(directory, walkPath);
+                    return !isBuildPath(normalizeWalkPath(path));
                 }
 
                 @Override
                 public void handleFile(String path, Collection<String> results) {
                     String normalizedPath = normalizePath(path);
-                    if (!isGltfPath(normalizedPath) || !inScope.test(normalizedPath) || isBuildPath(normalizedPath)) {
+                    if (!isGltfPath(normalizedPath) || isBuildPath(normalizedPath)) {
                         return;
                     }
 
@@ -213,9 +200,8 @@ public class GltfMountPoint implements IMountPoint {
             discovering = false;
         }
 
-        Predicate<String> removed = path -> inScope.test(path) && !paths.contains(path);
-        containers.keySet().removeIf(removed);
-        errors.keySet().removeIf(removed);
+        containers.keySet().retainAll(paths);
+        errors.keySet().retainAll(paths);
         return paths;
     }
 

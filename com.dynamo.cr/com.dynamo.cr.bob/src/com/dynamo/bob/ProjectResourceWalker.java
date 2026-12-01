@@ -100,17 +100,14 @@ class ProjectResourceWalker {
         // Make sure the path has Unix separators, since this is how
         // paths are specified game project relative internally.
         final String normalizedPath = Project.stripLeadingSlash(FilenameUtils.separatorsToUnix(path));
-        Predicate<String> ignored = makeIgnoredResourcePathPredicate();
-        if (isIgnoredResourcePath(ignored, normalizedPath)) {
-            return;
-        }
-        fileSystem.list(normalizedPath, new FileSystemWalker() {
+        walkResources(normalizedPath, new FileSystemWalker() {
             @Override
             public boolean handleDirectory(String dir, Collection<String> results) {
-                if (!isIgnoredResourcePath(ignored, dir)) {
-                    results.add(FilenameUtils.getName(dir));
+                if (normalizedPath.equals(dir)) {
+                    return true;
                 }
-                return false;
+                results.add(FilenameUtils.getName(FilenameUtils.normalizeNoEndSeparator(dir)));
+                return false; // skip recursion
             }
 
             @Override

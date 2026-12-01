@@ -131,6 +131,7 @@ public class Project implements AutoCloseable {
     private ExecutorService executor = Executors.newCachedThreadPool();
     private ResourceCache resourceCache = new ResourceCache();
     private IFileSystem fileSystem;
+    private GltfMountPoint gltfMountPoint;
     private final ProjectResourceWalker resourceWalker;
     private Map<String, Class<? extends Builder>> extToBuilder = new HashMap<String, Class<? extends Builder>>();
     private List<String> inputs = new ArrayList<String>();
@@ -866,6 +867,9 @@ public class Project implements AutoCloseable {
             } while (!locked);
             BundleHelper.throwIfCanceled(progress);
             buildProgress = progress;
+            if (gltfMountPoint != null) {
+                gltfMountPoint.beginBuild();
+            }
             if (Arrays.asList(commands).contains("bundle")) {
                 File bundleDir = getBundleOutputDirectory();
                 validateBundleOutputDirectory(bundleDir);
@@ -905,6 +909,9 @@ public class Project implements AutoCloseable {
             throw new CompileExceptionError(null, 0, e.getMessage(), e);
         } finally {
             if (locked) {
+                if (gltfMountPoint != null) {
+                    gltfMountPoint.endBuild();
+                }
                 buildProgress = null;
                 buildLock.unlock();
             }
@@ -935,7 +942,8 @@ public class Project implements AutoCloseable {
             }
         }
 
-        this.fileSystem.addMountPoint(new GltfMountPoint(this.fileSystem));
+        gltfMountPoint = new GltfMountPoint(fileSystem);
+        fileSystem.addMountPoint(gltfMountPoint);
 
         var problematicResults = dependencies.stream().filter(x -> x.problem() != null).toList();
         if (!problematicResults.isEmpty()) {

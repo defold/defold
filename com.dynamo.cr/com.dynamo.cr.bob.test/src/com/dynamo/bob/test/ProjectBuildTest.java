@@ -83,6 +83,8 @@ import java.nio.file.attribute.FileTime;
 import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -800,6 +802,40 @@ public class ProjectBuildTest {
             for (int i = 0; i < expectedDevices.length; i++) {
                 assertEquals(expectedDevices[i], maps.getMappings(i).getDevice());
             }
+        }
+    }
+
+    // Checking several extension folders in a build must not rediscover all glTF files for each folder.
+    @Test
+    public void testBuildReusesGltfDiscovery() throws Exception {
+        createFile(contentRoot, "logic/main.collection", "name: \"main\"\n");
+        createFile(contentRoot, "input/game.input_binding", "");
+        List<String> extensions = List.of("extension1", "extension2", "extension3");
+        for (String extension : extensions) {
+            createFile(contentRoot, extension + "/ext.manifest", "name: " + extension + "\n");
+        }
+        List<String> walks = Collections.synchronizedList(new ArrayList<>());
+        DefaultFileSystem disk = new DefaultFileSystem() {
+            @Override
+            public void walk(String path, IWalker walker, Collection<String> results) {
+                walks.add(path);
+                super.walk(path, walker, results);
+            }
+        };
+        try (Project project = new Project(disk, contentRoot, "build")) {
+            project.mount(new ClassLoaderResourceScanner(), List.of());
+            project.setOption("platform", Platform.Armv7Android.getPair());
+            for (TaskResult task : project.build(Progress.discarding(), "build")) {
+                assertTrue(task.toString(), task.isOk());
+            }
+            assertTrue(walks.toString(), walks.containsAll(extensions));
+            // One root walk for project resources and one for the glTF mount.
+            assertEquals(2, Collections.frequency(walks, ""));
+
+            createFile(contentRoot, "added.gltf", "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"name\":\"Paint\"}]}");
+            List<String> directories = new ArrayList<>();
+            project.findResourceDirs("added.gltf", directories);
+            assertTrue(directories.contains("materials"));
         }
     }
 
