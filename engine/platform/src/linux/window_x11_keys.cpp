@@ -36,6 +36,7 @@ namespace dmPlatform
         { "LCTL", XK_Control_L, KEY_LEFTCTRL }, { "RCTL", XK_Control_R, KEY_RIGHTCTRL },
         { "LALT", XK_Alt_L, KEY_LEFTALT }, { "RALT", XK_Alt_R, KEY_RIGHTALT },
         { "LVL3", XK_ISO_Level3_Shift, KEY_RIGHTALT }, { "LVL5", XK_ISO_Level5_Shift, KEY_RIGHTALT },
+        { "MDSW", XK_Mode_switch, KEY_RIGHTALT },
         { "LWIN", XK_Super_L, KEY_LEFTMETA }, { "RWIN", XK_Super_R, KEY_RIGHTMETA }, { "MENU", XK_Menu, KEY_MENU },
         { "COMP", XK_Multi_key, KEY_COMPOSE }, { "INS", XK_Insert, KEY_INSERT }, { "DELE", XK_Delete, KEY_DELETE },
         { "HOME", XK_Home, KEY_HOME }, { "END", XK_End, KEY_END }, { "PGUP", XK_Page_Up, KEY_PAGEUP },
@@ -108,7 +109,7 @@ namespace dmPlatform
             return PLATFORM_KEY_KP_DECIMAL;
         }
 
-        if (symbol == XK_Meta_L || symbol == XK_Meta_R || symbol == XK_Mode_switch)
+        if (symbol == XK_Meta_L || symbol == XK_Meta_R)
         {
             return symbol == XK_Meta_L ? PLATFORM_KEY_LALT : PLATFORM_KEY_RALT;
         }
