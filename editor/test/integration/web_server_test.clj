@@ -33,6 +33,7 @@
             [editor.prefs :as prefs]
             [editor.progress :as progress]
             [editor.scene :as scene]
+            [editor.targets :as targets]
             [editor.ui :as ui]
             [editor.web-server :as web-server]
             [editor.workspace :as workspace]
@@ -402,6 +403,20 @@
               (is (= (.pid (ProcessHandle/current)) (get json-body "pid")))
               (is (contains? json-body "project_title"))
               (is (not (contains? json-body "targets"))))
+            (with-redefs [targets/all-targets (fn all-targets []
+                                                [{:id :all-launched-targets}
+                                                 {:id "remote-id"
+                                                  :name "iPhone"
+                                                  :url "http://192.168.0.10:8001"
+                                                  :log-port "12345"}])]
+              (let [{:keys [status headers body]} @(http/request (str url "/targets") :as :string)]
+                (is (= 200 status))
+                (is (= "application/json" (get headers "content-type")))
+                (is (= [{"type" "remote"
+                         "name" "iPhone"
+                         "url" "http://192.168.0.10:8001"
+                         "log_port" 12345}]
+                       (json/read-str body)))))
             (let [{:keys [status headers body]} @(http/request (str url "/openapi.json") :as :string)]
               (is (= 200 status))
               (is (= "application/json" (get headers "content-type")))
@@ -413,6 +428,7 @@
                 (is (contains? (get json-body "paths") "/console/stream"))
                 (is (contains? (get json-body "paths") "/preview/{path}"))
                 (is (get-in json-body ["paths" "/info" "get" "responses" "200"]))
+                (is (get-in json-body ["paths" "/targets" "get" "responses" "200"]))
                 (let [get-ref (get-in json-body ["paths" "/ref" "get"])
                       param-names (into #{} (map #(get % "name")) (get get-ref "parameters"))]
                   (is get-ref)
