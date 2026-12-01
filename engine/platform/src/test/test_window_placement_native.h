@@ -23,6 +23,9 @@ namespace dmWindowTest
     void        Position(HWindow window, int* x, int* y);
     void        ClientSize(HWindow window, int* width, int* height);
     void        DrawableSize(HWindow window, int* width, int* height);
+#if defined(_WIN32) || defined(__MACH__)
+    void        SendFocusEvent(HWindow window, bool focused);
+#endif
     int         MonitorCount();
     void        WorkArea(int index, int* x, int* y, int* width, int* height);
 }

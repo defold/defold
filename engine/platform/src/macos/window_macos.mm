@@ -540,9 +540,11 @@ namespace dmPlatform
                 HWindow window = ReadyWindow(native);
                 if (window)
                 {
-                    PollWindowFocus(window->m_Focus, window->m_Params);
+                    window->m_Focus.m_DispatchEnabled = true;
                 }
             }
+
+            DispatchPendingWindowFocus();
 
             NSEvent* event;
             while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES]))

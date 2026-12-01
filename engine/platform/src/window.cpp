@@ -17,6 +17,10 @@
 #include <math.h>
 #include <string.h>
 
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS)
+#include <jc/ringbuffer.h>
+#endif
+
 namespace dmPlatform
 {
     void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count)
@@ -28,32 +32,57 @@ namespace dmPlatform
         }
     }
 
-    void PollWindowFocus(WindowFocusState& state, const WindowCreateParams& params)
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS)
+    struct WindowFocusEvent
     {
-        if (state.m_DispatchEnabled || state.m_Reporting)
+        WindowFocusState*    m_State;
+        FWindowFocusCallback m_Callback;
+        void*                m_UserData;
+        WindowPressedInput   m_Input;
+        bool                 m_Focused;
+    };
+
+    // Focus transfers span windows, but each native event thread has its own delivery order.
+    static thread_local jc::RingBuffer<WindowFocusEvent> g_PendingFocus;
+    static thread_local WindowFocusEvent* g_ReportingFocus;
+
+    WindowFocusState::~WindowFocusState()
+    {
+        if (g_ReportingFocus && g_ReportingFocus->m_State == this)
+        {
+            g_ReportingFocus->m_State = 0;
+        }
+
+        for (uint32_t i = g_PendingFocus.Size(); i > 0; --i)
+        {
+            if (g_PendingFocus[i - 1].m_State == this)
+            {
+                g_PendingFocus.Erase(i - 1);
+            }
+        }
+    }
+
+    void DispatchPendingWindowFocus()
+    {
+        if (g_ReportingFocus)
         {
             return;
         }
 
-        while (!state.m_Pending.Empty())
+        while (!g_PendingFocus.Empty() && g_PendingFocus[0].m_State->m_DispatchEnabled)
         {
-            dmArray<WindowFocusEvent> events;
-            events.Swap(state.m_Pending);
-            for (uint32_t i = 0; i < events.Size(); ++i)
+            // A callback may enqueue more events, close either window or poll again.
+            WindowFocusEvent event = g_PendingFocus.Pop();
+            g_ReportingFocus = &event;
+            event.m_State->m_ReportedInput = &event.m_Input;
+            event.m_Callback(event.m_UserData, event.m_Focused);
+            if (event.m_State)
             {
-                WindowFocusEvent& event = events[i];
-                state.m_Reporting = &event;
-                params.m_FocusCallback(params.m_FocusCallbackUserData, event.m_Focused);
-                if (event.m_Closed)
-                {
-                    return;
-                }
+                event.m_State->m_ReportedInput = 0;
             }
 
-            state.m_Reporting = 0;
+            g_ReportingFocus = 0;
         }
-
-        state.m_DispatchEnabled = true;
     }
 
     void WindowFocusChanged(WindowFocusState& state, const WindowCreateParams& params, bool focused, const WindowPressedInput& input)
@@ -61,22 +90,24 @@ namespace dmPlatform
         if (params.m_FocusCallback && state.m_Focused != focused)
         {
             state.m_Focused = focused;
-            if (state.m_DispatchEnabled)
+            if (state.m_DispatchEnabled && g_PendingFocus.Empty() && !g_ReportingFocus)
             {
                 params.m_FocusCallback(params.m_FocusCallbackUserData, focused);
                 return;
             }
 
-            // Startup callbacks run after graphics initialization. Preserve the input visible at each transition.
-            if (state.m_Pending.Full())
+            // Deliver startup callbacks after graphics initialization, with the input visible at the transition.
+            if (g_PendingFocus.Full())
             {
-                state.m_Pending.OffsetCapacity(2);
+                g_PendingFocus.OffsetCapacity(4);
             }
 
-            WindowFocusEvent event = { input, focused, false };
-            state.m_Pending.Push(event);
+            WindowFocusEvent event = { &state, params.m_FocusCallback, params.m_FocusCallbackUserData, input, focused };
+            g_PendingFocus.Push(event);
         }
     }
+
+#endif
 
     bool ConvertReservedArea(double left, double top, double right, double bottom,
                              double view_width, double view_height,
