@@ -462,6 +462,47 @@ TEST(dmPlatform, WindowsCaptureLossClearsButtons)
     dmPlatform::DeleteWindow(window);
 }
 
+// Returning capture from a native child must preserve a held drag and discard changes handled by the child.
+TEST(dmPlatform, WindowsCaptureReturnDuringDrag)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmPlatform::ShowWindow(window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, child);
+    SetFocus(hwnd);
+    dmPlatform::PollEvents(window);
+
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(hwnd, SetCapture(child));
+    ASSERT_EQ(child, SetCapture(hwnd));
+    ASSERT_TRUE(PostMessageW(hwnd, WM_RBUTTONDOWN, MK_LBUTTON | MK_RBUTTON, 0));
+    ASSERT_TRUE(PostMessageW(hwnd, WM_RBUTTONUP, MK_LBUTTON, 0));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(hwnd, GetCapture());
+    EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_RIGHT));
+
+    // The child receives the left release and the first side-button press. The game receives the other release.
+    SendMessageW(hwnd, WM_XBUTTONDOWN, MAKEWPARAM(MK_LBUTTON | MK_XBUTTON2, XBUTTON2), 0);
+    ASSERT_EQ(hwnd, SetCapture(child));
+    SendMessageW(child, WM_LBUTTONUP, MK_XBUTTON2, 0);
+    SendMessageW(child, WM_XBUTTONDOWN, MAKEWPARAM(MK_XBUTTON1 | MK_XBUTTON2, XBUTTON1), 0);
+    ASSERT_EQ(child, SetCapture(hwnd));
+    dmPlatform::PollEvents(window);
+    ASSERT_TRUE(PostMessageW(hwnd, WM_XBUTTONUP, MAKEWPARAM(MK_XBUTTON1, XBUTTON2), 0));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ((HWND)0, GetCapture());
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_4));
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_5));
+    dmPlatform::DeleteWindow(window);
+}
+
 // Losing focus before the first poll must deliver the gain and loss in order after graphics startup.
 TEST(dmPlatform, WindowsFocusLostBeforeFirstPoll)
 {

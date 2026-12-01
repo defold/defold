@@ -641,13 +641,10 @@ namespace dmPlatform
         {
             if (current->m_Ready && current->m_EventThread == thread)
             {
-                if (current->m_PendingButtonReset)
+                // If capture returned, the next button message can identify which buttons are still held.
+                if (current->m_PendingButtonReset && GetCapture() != current->m_Window)
                 {
-                    if (GetCapture() != current->m_Window)
-                    {
-                        memset(current->m_Input.m_Buttons, 0, sizeof(current->m_Input.m_Buttons));
-                    }
-
+                    memset(current->m_Input.m_Buttons, 0, sizeof(current->m_Input.m_Buttons));
                     current->m_PendingButtonReset = false;
                 }
 
