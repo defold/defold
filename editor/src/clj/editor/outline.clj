@@ -84,8 +84,9 @@
   (instance? OutlineEntrySelection selection))
 
 (defn selection-path
-  "Extends an outline selection path within a node; a different node starts a
-  new path."
+  "Extends an outline selection path within a node.
+
+  A different node starts a new path."
   [parent-path {:keys [node-id node-outline-key]}]
   (if (and (coll/not-empty parent-path)
            (= node-id (first parent-path)))
@@ -194,31 +195,33 @@
           (conj match entry)
           (recur (entry-parent entry)))))))
 
+(defn selection-candidates
+  "Collects occurrences of the selected items in outline source order."
+  [entry-tree selection]
+  (if (or (nil? entry-tree) (coll/empty? selection))
+    {}
+    (let [selected-ids (set selection)]
+      (util/group-into {} [] entry-selection-id
+                       (coll/into-> [entry-tree] :eduction
+                         (coll/tree-xf tree-item-children tree-item-children)
+                         (map tree-item-entry)
+                         (filter #(contains? selected-ids (entry-selection-id %))))))))
+
 (defn selection-entries
-  "Resolves selection against an entry tree without accessing its TreeView.
+  "Resolves the selected entries from their candidate occurrences.
 
   Preferred item paths retain selected occurrences of entries appearing more
   than once. Missing occurrences fall back to the first matching entry."
-  [entry-tree selection preferred-item-paths]
-  (if (or (nil? entry-tree) (coll/empty? selection))
-    []
-    (let [selected-ids (set selection)
+  [candidates-by-id selection preferred-item-paths]
+  (coll/into-> selection []
+    (distinct)
+    (mapcat (fn selected-occurrences [id]
+              (let [candidates (get candidates-by-id id)
 
-          candidates-by-id
-          (util/group-into {} [] entry-selection-id
-                           (coll/into-> [entry-tree] :eduction
-                             (coll/tree-xf tree-item-children tree-item-children)
-                             (map tree-item-entry)
-                             (filter #(contains? selected-ids (entry-selection-id %)))))]
-      (coll/into-> selection []
-        (distinct)
-        (mapcat (fn selected-occurrences [id]
-                  (let [candidates (get candidates-by-id id)
-
-                        preferred
-                        (filterv #(contains? preferred-item-paths (entry-item-id-path %)) candidates)]
-                    (or (coll/not-empty preferred)
-                        (some-> (get candidates 0) vector)))))))))
+                    preferred
+                    (filterv #(contains? preferred-item-paths (entry-item-id-path %)) candidates)]
+                (or (coll/not-empty preferred)
+                    (some-> (get candidates 0) vector)))))))
 
 (defn selection-roots
   "Excludes selected descendants and duplicate occurrences from a selection."
@@ -250,6 +253,7 @@
 
 (defn claim-outline
   "Rebases an outline and its shared-node entries onto a new owner.
+
   Ordinary child graph nodes keep their identities and subtrees."
   [outline new-node-id]
   (claim-outline-impl outline (:node-id outline) new-node-id))
@@ -268,8 +272,10 @@
   [node-id]
   (letfn [(collect [attachments parent-id item]
             (let [child-id (:node-id item)
-                  attachments (cond-> attachments
-                                (not= parent-id child-id) (conj [parent-id child-id]))]
+
+                  attachments
+                  (cond-> attachments
+                    (not= parent-id child-id) (conj [parent-id child-id]))]
               (reduce #(collect %1 child-id %2) attachments (:children item))))]
     ;; Shared-id entries group UI items without introducing graph attachments.
     ;; Traverse their children directly instead of reading the same node again.
@@ -278,33 +284,42 @@
 (defn- add-attachments
   [fragment root-ids]
   (let [{:keys [node-id->serial-id]} fragment
-        original-attachments (into []
-                                   (mapcat outline-attachments)
-                                   root-ids)
-        tx-attach-arcs (into #{}
-                             (mapcat (fn [[parent-id child-id]]
-                                       (let [parent-outline (g/node-value parent-id :node-outline)
-                                             child-node (g/node-by-id child-id)
-                                             [item [req]] (or (match-reqs [child-node] parent-outline)
-                                                              (match-reqs [child-node] (:alt-outline parent-outline)))]
-                                         (when-some [tx-attach-fn (:tx-attach-fn req)]
-                                           (let [target-id (g/override-root (:node-id item))
-                                                 tx-data (tx-attach-fn target-id child-id)]
-                                             (keep (fn [arc]
-                                                     (let [src-serial-id (node-id->serial-id (gt/source-id arc))
-                                                           tgt-serial-id (node-id->serial-id (gt/target-id arc))]
-                                                       (when (and src-serial-id tgt-serial-id)
-                                                         [src-serial-id (gt/source-label arc) tgt-serial-id (gt/target-label arc)])))
-                                                   (g/tx-data-added-arcs tx-data)))))))
-                             original-attachments)
 
-        attachments (into []
-                          (keep (fn [[parent-id child-id]]
-                                  (let [parent-serial-id (node-id->serial-id parent-id)
-                                        child-serial-id (node-id->serial-id child-id)]
-                                    (when (and parent-serial-id child-serial-id)
-                                      [parent-serial-id child-serial-id]))))
-                          original-attachments)]
+        original-attachments
+        (coll/into-> root-ids []
+          (mapcat outline-attachments))
+
+        tx-attach-arcs
+        (coll/into-> original-attachments #{}
+          (mapcat (fn [[parent-id child-id]]
+                    (let [parent-outline (g/node-value parent-id :node-outline)
+                          child-nodes [(g/node-by-id child-id)]
+
+                          [item [req]]
+                          (or (match-reqs child-nodes parent-outline)
+                              (match-reqs child-nodes (:alt-outline parent-outline)))]
+                      (when-some [tx-attach-fn (:tx-attach-fn req)]
+                        (let [target-id (g/override-root (:node-id item))
+                              tx-data (tx-attach-fn target-id child-id)]
+                          (eduction
+                            (keep (fn [arc]
+                                    (let [source-serial-id
+                                          (node-id->serial-id (gt/source-id arc))
+
+                                          target-serial-id
+                                          (node-id->serial-id (gt/target-id arc))]
+                                      (when (and source-serial-id target-serial-id)
+                                        [source-serial-id (gt/source-label arc)
+                                         target-serial-id (gt/target-label arc)]))))
+                            (g/tx-data-added-arcs tx-data))))))))
+
+        attachments
+        (coll/into-> original-attachments []
+          (keep (fn [[parent-id child-id]]
+                  (let [parent-serial-id (node-id->serial-id parent-id)
+                        child-serial-id (node-id->serial-id child-id)]
+                    (when (and parent-serial-id child-serial-id)
+                      [parent-serial-id child-serial-id])))))]
     (-> fragment
         (assoc :attachments attachments)
         (update :arcs (partial filterv #(not (contains? tx-attach-arcs %)))))))
@@ -329,14 +344,15 @@
            (map #(-> % entry-item :node-id))
            (distinct))
 
-         fragment (-> (g/copy root-ids {:traverse? traverse?
-                                        :external-refs {project :project}
-                                        :external-labels {project #{:collision-groups
-                                                                    :display-height
-                                                                    :display-width
-                                                                    :default-tex-params
-                                                                    :settings}}})
-                      (add-attachments root-ids))]
+         fragment
+         (-> (g/copy root-ids {:traverse? traverse?
+                               :external-refs {project :project}
+                               :external-labels {project #{:collision-groups
+                                                           :display-height
+                                                           :display-width
+                                                           :default-tex-params
+                                                           :settings}}})
+             (add-attachments root-ids))]
 
      (serialize fragment))))
 
@@ -359,9 +375,11 @@
                  parent (entry-parent entry)
                  [_ reqs] (find-target-item parent root-nodes)
                  node-types (set (map :node-type reqs))
-                 common-node-types (if common-node-types
-                                     (set/intersection common-node-types node-types)
-                                     node-types)]
+
+                 common-node-types
+                 (if common-node-types
+                   (set/intersection common-node-types node-types)
+                   node-types)]
              (if (and reqs (seq common-node-types))
                (recur (rest source-entries) common-node-types)
                false))
@@ -436,8 +454,10 @@
             parent-outline (g/node-value parent-id :node-outline)
             child-id (serial-id->node-id child-serial-id)
             child-node (id->node child-id)
-            [item reqs] (or (match-reqs [child-node] parent-outline)
-                            (match-reqs [child-node] (:alt-outline parent-outline)))]
+
+            [item reqs]
+            (or (match-reqs [child-node] parent-outline)
+                (match-reqs [child-node] (:alt-outline parent-outline)))]
         (attach-pasted-nodes! op-label op-seq item reqs [child-id])))
     (when select-fn
       (g/transact
@@ -520,7 +540,7 @@
          node-outline-keys []]
     (if-some [prefix (first prefixes)]
       (let [^long count (get counts-by-prefix prefix 0)]
-        (assert (string? (not-empty prefix)))
+        (assert (string? (coll/not-empty prefix)))
         (recur (next prefixes)
                (assoc counts-by-prefix prefix (inc count))
                (conj node-outline-keys (str prefix count))))
@@ -531,18 +551,19 @@
    (g/with-auto-evaluation-context evaluation-context
      (taken-node-outline-keys parent-outline-node evaluation-context)))
   ([parent-outline-node evaluation-context]
-   (into #{}
-         (keep :node-outline-key)
-         (:children (g/node-value parent-outline-node :node-outline evaluation-context)))))
+   (coll/into-> (:children (g/node-value parent-outline-node :node-outline evaluation-context)) #{}
+     (keep :node-outline-key))))
 
 (defn next-node-outline-key [template-node-outline-key taken-node-outline-keys]
   ;; Contrary to resolve-id, we want to return the next id following the highest
   ;; existing id. We don't want added nodes to reuse freed slots.
   (let [prefix (trim-digits template-node-outline-key)
-        next-index (inc (transduce (comp (filter #(string/starts-with? % prefix))
-                                         (map #(subs % (count prefix)))
-                                         (map #(Long/parseUnsignedLong %)))
-                                   max
-                                   -1
-                                   taken-node-outline-keys))]
+
+        next-index
+        (inc (transduce (comp (filter #(string/starts-with? % prefix))
+                              (map #(subs % (count prefix)))
+                              (map #(Long/parseUnsignedLong %)))
+                        max
+                        -1
+                        taken-node-outline-keys))]
     (str prefix next-index)))

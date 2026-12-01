@@ -1352,10 +1352,7 @@ scene.node.get_parent_succeeds=false
                  (g/connect resource-node :node-outline outline-view :active-outline)
                  (g/connect resource-node :_node-id outline-view :active-resource-node)])
               (app-view/select! app-view [sprite-node-id])
-              (g/with-auto-evaluation-context evaluation-context
-                (handler/selection
-                  (outline-view/->SelectionProvider outline-view (g/node-value outline-view :tree-view evaluation-context))
-                  evaluation-context))))
+              (g/node-value outline-view :selected-entries)))
 
           run-command!
           (fn run-command! [location context-name selection label]

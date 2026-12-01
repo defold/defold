@@ -28,11 +28,12 @@
             [integration.test-util :as test-util]
             [util.coll :as coll])
   (:import [clojure.lang IRef]
+           [com.defold.control ExtendedTreeViewSkin]
            [javafx.event Event]
-           [javafx.scene Scene]
+           [javafx.scene Node Scene]
            [javafx.scene.control Button SplitPane Tab TabPane TextField TreeItem TreeView]
            [javafx.scene.input MouseButton MouseEvent]
-           [javafx.scene.layout AnchorPane]
+           [javafx.scene.layout AnchorPane StackPane]
            [javafx.stage Stage]))
 
 (set! *warn-on-reflection* true)
@@ -550,64 +551,130 @@
             (ui/advance-ui-user-data-component! scene :editor.app-view/ui nil)
             (.close stage)))))))
 
-;; Outline keeps per-resource expansion state while returning nil. Resource
-;; closure while hidden must still discard the closed resource's local state.
+;; Automatic hiding clears the rows, preserves the tree and expansion, and
+;; reveals the remembered selection. Closing a resource or pane discards its
+;; view state.
 (deftest outline-resource-transition-test
-  (ui/run-now
-    (let [tree (TreeView.)
+  (test-util/with-loaded-project
+    (ui/run-now
+      (let [outline-view
+            (outline-view/make-outline-view project app-view test-util/localization)
 
-          describe
-          (fn describe [id active open]
-            {:fx/type outline-view/outline-tree-view
-             :tree-view tree
-             :localization test-util/localization
-             :active-resource-node id
-             :open-resource-nodes open
-             :selection []
-             :entry-tree (when active
-                           (outline/make-entry-tree
-                             {:node-id id
-                              :label (str "Resource " id)
-                              :children [{:node-id (* 10 id)
-                                          :label "First branch"
-                                          :children [{:node-id (* 100 id) :label "Leaf"}]}
-                                         {:node-id (inc (* 10 id))
-                                          :label "Second branch"
-                                          :children [{:node-id (inc (* 100 id)) :label "Leaf"}]}]}))
-             :hidden-node-outline-key-paths #{}
-             :outline-name-paths #{}})
+            describe
+            (fn describe [id active open]
+              {:fx/type outline-view/outline-tree-view
+               :project project
+               :app-view app-view
+               :outline-view outline-view
+               :localization test-util/localization
+               :active-resource-node id
+               :open-resource-nodes open
+               :selection []
+               :entry-tree (when active
+                             (outline/make-entry-tree
+                               {:node-id id
+                                :label (str "Resource " id)
+                                :children [{:node-id (* 10 id)
+                                            :label "First branch"
+                                            :children [{:node-id (* 100 id) :label "Leaf"}]}
+                                           {:node-id (inc (* 10 id))
+                                            :label "Second branch"
+                                            :children [{:node-id (* 100 id) :label "Leaf"}]}]}))
+               :hidden-node-outline-key-paths #{}
+               :outline-name-paths #{}})
 
-          branch
-          (fn branch [index] (.get (.getChildren (.getRoot tree)) (int index)))
+            describe-with-selection
+            (fn describe-with-selection [id]
+              (let [description (describe id true [1 2 3])
+                    selection [(* 100 id)]
 
-          component (volatile! (fx/create-component (describe 1 true [1 2 3])))]
-      (try
-        (let [{:keys [entry hidden]} (.getValue (.getRoot tree))]
-          (is (= (-> (describe 1 true [1 2 3]) :entry-tree :entry :item)
-                 (:item entry)))
-          (is (= [1] (:item-id-path entry)))
-          (is (= [1] (:node-outline-key-path entry)))
-          (is (false? hidden)))
-        (.setExpanded ^TreeItem (branch 0) true)
-        (vswap! component fx/advance-component (describe 2 true [1 2 3]))
-        (is (= 2 (-> tree .getRoot .getValue :entry :item :node-id)))
-        (is (not (.isExpanded ^TreeItem (branch 0))))
-        (.setExpanded ^TreeItem (branch 1) true)
-        (vswap! component fx/advance-component (describe 3 false [1 2 3]))
-        (is (nil? (fx/instance @component)))
-        (vswap! component fx/advance-component (describe 1 true [1 2 3]))
-        (is (identical? tree (fx/instance @component)))
-        (is (.isExpanded ^TreeItem (branch 0)))
-        (is (not (.isExpanded ^TreeItem (branch 1))))
-        (vswap! component fx/advance-component (describe 3 false [2 3]))
-        (is (nil? (fx/instance @component)))
-        (vswap! component fx/advance-component (describe 2 true [2 3]))
-        (is (not (.isExpanded ^TreeItem (branch 0))))
-        (is (.isExpanded ^TreeItem (branch 1)))
-        (vswap! component fx/advance-component (describe 1 true [1 2 3]))
-        (is (not (.isExpanded ^TreeItem (branch 0))))
-        (finally
-          (fx/delete-component @component))))))
+                    candidates
+                    (outline/selection-candidates (:entry-tree description) selection)]
+                (assoc description
+                  :selection selection
+                  :default-selected-entries (outline/selection-entries candidates selection #{}))))
+
+            component
+            (volatile! (fx/create-component (describe 1 true [1 2 3])))
+
+            ^TreeView tree (fx/instance @component)
+
+            branch
+            (fn branch [index]
+              (.get (.getChildren (.getRoot tree)) (int index)))
+
+            select-second-leaf!
+            (fn select-second-leaf! []
+              (let [^TreeItem second-branch (branch 1)
+                    ^TreeItem leaf (first (.getChildren second-branch))]
+                (.setExpanded second-branch true)
+                (.clearAndSelect (.getSelectionModel tree) (.getRow tree leaf))))]
+        (try
+          (let [{:keys [entry hidden]} (.getValue (.getRoot tree))]
+            (is (= (-> (describe 1 true [1 2 3]) :entry-tree :entry :item)
+                   (:item entry)))
+            (is (= [1] (:item-id-path entry)))
+            (is (= [1] (:node-outline-key-path entry)))
+            (is (false? hidden)))
+          (.setExpanded ^TreeItem (branch 0) true)
+          (vswap! component fx/advance-component (describe 2 true [1 2 3]))
+          (is (identical? tree (fx/instance @component)))
+          (is (= 2 (-> tree .getRoot .getValue :entry :item :node-id)))
+          (is (not (.isExpanded ^TreeItem (branch 0))))
+          (.setExpanded ^TreeItem (branch 1) true)
+          (vswap! component fx/advance-component (describe 3 false [1 2 3]))
+          (is (nil? (fx/instance @component)))
+          (is (nil? (.getRoot tree)))
+          (vswap! component fx/advance-component (describe 1 true [1 2 3]))
+          (is (identical? tree (fx/instance @component)))
+          (is (.isExpanded ^TreeItem (branch 0)))
+          (is (not (.isExpanded ^TreeItem (branch 1))))
+          (vswap! component fx/advance-component (describe 3 false [2 3]))
+          (is (nil? (fx/instance @component)))
+          (vswap! component fx/advance-component (describe 2 true [2 3]))
+          (is (not (.isExpanded ^TreeItem (branch 0))))
+          (is (.isExpanded ^TreeItem (branch 1)))
+          (vswap! component fx/advance-component (describe 1 true [1 2 3]))
+          (is (not (.isExpanded ^TreeItem (branch 0))))
+          (testing "The retained tree reveals the remembered selection occurrence"
+            (vswap! component fx/advance-component (describe-with-selection 1))
+            (select-second-leaf!)
+            (vswap! component fx/advance-component (describe-with-selection 2))
+            (select-second-leaf!)
+            (let [host (StackPane. (into-array Node [tree]))
+                  _ (Scene. host 269.0 60.0)]
+              (.resize host 269.0 60.0)
+              (.applyCss host)
+              (.layout host)
+              (let [^ExtendedTreeViewSkin skin (.getSkin tree)
+                    children (.getChildren host)]
+                (vswap! component fx/advance-component (describe 3 false [1 2 3]))
+                (.clear children)
+                (vswap! component fx/advance-component (describe-with-selection 1))
+                (is (identical? skin (.getSkin tree)))
+                (is (= [[1 11 100]]
+                       (mapv (comp outline/entry-item-id-path :entry) (ui/selection tree))))
+                (.add children tree)
+                (.applyCss host)
+                (.layout host)
+                (let [selected-index
+                      (.getSelectedIndex (.getSelectionModel tree))
+
+                      flow (.getVirtualFlowInstance skin)]
+                  (is (<= (.getIndex (.getFirstVisibleCell flow))
+                          selected-index
+                          (.getIndex (.getLastVisibleCell flow))))))))
+          (let [tree-before-close (fx/instance @component)]
+            (fx/delete-component @component)
+            (vreset! component nil)
+            (vreset! component (fx/create-component (describe-with-selection 1)))
+            (is (not (identical? tree-before-close (fx/instance @component)))))
+          (is (= [[1 10 100]]
+                 (mapv (comp outline/entry-item-id-path :entry)
+                       (ui/selection (fx/instance @component)))))
+          (finally
+            (when-let [mounted @component]
+              (fx/delete-component mounted))))))))
 
 ;; A nonnil content description can render nil without losing its local state.
 ;; Its tab and empty location disappear and reappear with the same pane.

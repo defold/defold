@@ -1920,7 +1920,9 @@
     (set-show-relative-to-window! cm true)
     cm))
 
-(defn- show-context-menu! [menu-location ^ContextMenuEvent event]
+(defn show-context-menu!
+  "Show a menu registered at menu-location and consume the request event."
+  [menu-location ^ContextMenuEvent event]
   (when-not (.isConsumed event)
     (.consume event)
     (let [node ^Node (.getTarget event)

@@ -34,7 +34,8 @@
             [service.log :as log]
             [support.test-support :refer [with-clean-system]]
             [util.coll :as coll])
-  (:import [javafx.scene.input Clipboard]))
+  (:import [javafx.scene.control TreeItem TreeView]
+           [javafx.scene.input Clipboard]))
 
 (defn- outline
   ([node]
@@ -1024,10 +1025,16 @@
 (g/defnode SharedOutlineNode
   (inherits outline/OutlineNode)
   (property name g/Str)
+  (property sort-children g/Bool (default false))
   (output node-outline outline/OutlineData
-          (g/fnk [_node-id name child-outlines]
+          (g/fnk [_node-id name sort-children child-outlines]
             (let [requirements [{:node-type outline/OutlineNode
-                                 :tx-attach-fn attach-shared-outline-node}]]
+                                 :tx-attach-fn attach-shared-outline-node}]
+
+                  children
+                  (if-not sort-children
+                    child-outlines
+                    (localization/annotate-as-sorted localization/natural-sort-by child-outlines))]
               {:node-id _node-id
                :node-outline-key name
                :label name
@@ -1039,7 +1046,7 @@
                            :icon "icons/32/Icons_13-Atlas.png"
                            :read-only true
                            :child-reqs requirements
-                           :children child-outlines}]}))))
+                           :children children}]}))))
 
 ;; Localized sorting must retain rebased owners and nested selection paths,
 ;; including after an outline is claimed more than once. Equal siblings keep
@@ -1140,6 +1147,76 @@
 
 (g/defnode OutlineCopyState
   (property selection g/Any (default [])))
+
+;; The displayed selection and command target use source order for the fallback
+;; even in a sorted tree. An explicit occurrence survives while its path exists.
+(deftest outline-selection-fallback-test
+  (test-util/with-loaded-project
+    (ui/run-now
+      (let [[root _zebra apple _mango child selection-state]
+            (g/tx-nodes-added
+              (g/transact
+                (g/make-nodes [root [SharedOutlineNode :name "Root" :sort-children true]
+                               zebra [SharedOutlineNode :name "Zebra"]
+                               apple [SharedOutlineNode :name "Apple"]
+                               mango [SharedOutlineNode :name "Mango"]
+                               child [SharedOutlineNode :name "Child"]
+                               _selection-state OutlineCopyState]
+                  (attach-shared-outline-node root zebra)
+                  (attach-shared-outline-node root apple)
+                  (attach-shared-outline-node root mango)
+                  (attach-shared-outline-node zebra child)
+                  (attach-shared-outline-node apple child)
+                  (attach-shared-outline-node mango child))))
+
+            outline-view
+            (outline-view/make-outline-view project app-view test-util/localization)
+
+            pane-content-desc
+            (fn pane-content-desc []
+              (assoc (g/node-value outline-view :pane-content-desc) :open-resource-nodes [root]))
+
+            command-paths
+            (fn command-paths []
+              (mapv outline/entry-node-outline-key-path
+                    (g/node-value outline-view :selected-root-entries)))
+
+            visible-paths
+            (fn visible-paths [tree]
+              (mapv (comp outline/entry-node-outline-key-path :entry) (ui/selection tree)))
+
+            zebra-path [root "group" "Zebra" "group" "Child"]
+            apple-path [root "group" "Apple" "group" "Child"]]
+        (g/transact
+          [(g/connect selection-state :selection outline-view :selection)
+           (g/connect root :node-outline outline-view :active-outline)
+           (g/connect root :_node-id outline-view :active-resource-node)
+           (g/set-property selection-state :selection [child])])
+        (is (= [zebra-path] (command-paths)))
+        (let [component (volatile! (fx/create-component (pane-content-desc)))
+              ^TreeView tree (fx/instance @component)]
+          (try
+            (let [^TreeItem group (first (.getChildren (.getRoot tree)))
+                  ^TreeItem apple-row (first (.getChildren group))
+                  ^TreeItem apple-group (first (.getChildren apple-row))
+                  ^TreeItem apple-child (first (.getChildren apple-group))]
+              (is (= ["Apple" "Mango" "Zebra"]
+                     (mapv #(-> ^TreeItem % .getValue :entry outline/entry-item :label)
+                           (.getChildren group))))
+              (is (= [zebra-path] (visible-paths tree) (command-paths)))
+              (.setExpanded apple-row true)
+              (.setExpanded apple-group true)
+              (.clearAndSelect (.getSelectionModel tree) (.getRow tree apple-child))
+              (is (= [apple-path] (visible-paths tree) (command-paths)))
+              (vswap! component fx/advance-component (pane-content-desc))
+              (is (= [apple-path] (visible-paths tree) (command-paths)))
+              (testing "A missing selected occurrence falls back to Zebra ahead of Mango in source order"
+                (g/transact (g/disconnect child :node-outline apple :child-outlines))
+                (is (= [zebra-path] (command-paths)))
+                (vswap! component fx/advance-component (pane-content-desc))
+                (is (= [zebra-path] (visible-paths tree) (command-paths)))))
+            (finally
+              (fx/delete-component @component))))))))
 
 ;; A drag cannot target its own row, descendants, or parent even if the visible
 ;; rows came from an earlier outline. A different parent remains a valid target.
@@ -1255,31 +1332,37 @@
             outline-view
             (outline-view/make-outline-view project app-view test-util/localization)
 
-            {:keys [selection-provider adapters]}
-            (ui/context (g/node-value outline-view :tree-view))
-
             state
             (first (g/tx-nodes-added
                      (g/transact
                        (g/make-nodes [state [OutlineCopyState :selection [root child]]]
                          (g/connect state :selection outline-view :selection)
-                         (g/connect root :node-outline outline-view :active-outline)))))]
-        (g/with-auto-evaluation-context evaluation-context
-          (let [selection
-                (handler/selection selection-provider evaluation-context)
+                         (g/connect root :node-outline outline-view :active-outline)
+                         (g/connect root :_node-id outline-view :active-resource-node)))))
 
-                alternate
-                (handler/alt-selection selection-provider evaluation-context)]
-            (is (= [[root] [root child]] (mapv outline/entry-item-id-path selection)))
-            (is (= [[root] [alternate-child]] (mapv outline/entry-item-id-path alternate)))
-            (binding [handler/*adapters* adapters]
-              (is (= [root child] (handler/selection->node-ids selection evaluation-context)))
-              (is (= [root alternate-child] (handler/selection->node-ids alternate evaluation-context)))
-              (is (= (:link child-item)
-                     (handler/adapt-single [(peek selection)] resource/Resource evaluation-context))))))
-        (g/set-property! state :selection [root])
-        (g/with-auto-evaluation-context evaluation-context
-          (is (coll/empty? (handler/alt-selection selection-provider evaluation-context))))))))
+            component
+            (fx/create-component (g/node-value outline-view :pane-content-desc))]
+        (try
+          (let [{:keys [selection-provider adapters]}
+                (ui/context (fx/instance component))]
+            (g/with-auto-evaluation-context evaluation-context
+              (let [selection
+                    (handler/selection selection-provider evaluation-context)
+
+                    alternate
+                    (handler/alt-selection selection-provider evaluation-context)]
+                (is (= [[root] [root child]] (mapv outline/entry-item-id-path selection)))
+                (is (= [[root] [alternate-child]] (mapv outline/entry-item-id-path alternate)))
+                (binding [handler/*adapters* adapters]
+                  (is (= [root child] (handler/selection->node-ids selection evaluation-context)))
+                  (is (= [root alternate-child] (handler/selection->node-ids alternate evaluation-context)))
+                  (is (= (:link child-item)
+                         (handler/adapt-single [(peek selection)] resource/Resource evaluation-context))))))
+            (g/set-property! state :selection [root])
+            (g/with-auto-evaluation-context evaluation-context
+              (is (coll/empty? (handler/alt-selection selection-provider evaluation-context)))))
+          (finally
+            (fx/delete-component component)))))))
 
 ;; Copy/paste passes through shared-id grouping entries, preserving real child
 ;; attachments without recursing back into or attaching the parent to itself.
@@ -1335,7 +1418,7 @@
                 (volatile! (fx/create-component (g/node-value outline-view :pane-content-desc)))
 
                 selection-provider
-                (outline-view/->SelectionProvider outline-view (g/node-value outline-view :tree-view))
+                (:selection-provider (ui/context (fx/instance @component)))
 
                 clipboard (Clipboard/getSystemClipboard)
 
@@ -1434,7 +1517,8 @@
 (deftest selection-root-entries-test
   (let [root-entries
         (fn root-entries [entry-tree selection preferred]
-          (outline/selection-roots (outline/selection-entries entry-tree selection preferred)))
+          (let [candidates (outline/selection-candidates entry-tree selection)]
+            (outline/selection-roots (outline/selection-entries candidates selection preferred))))
 
         entry-tree
         (outline/make-entry-tree
