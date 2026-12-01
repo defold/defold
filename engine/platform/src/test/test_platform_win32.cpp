@@ -525,6 +525,79 @@ TEST(dmPlatform, WindowsCaptureReturnDuringDrag)
     dmPlatform::DeleteWindow(window);
 }
 
+// Polling while a child owns capture must not end a drag whose button is still held.
+TEST(dmPlatform, WindowsCaptureHeldAcrossPoll)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmPlatform::ShowWindow(window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, child);
+    SetFocus(hwnd);
+    dmPlatform::PollEvents(window);
+
+    BYTE saved[256], state[256];
+    ASSERT_TRUE(GetKeyboardState(saved));
+    memcpy(state, saved, sizeof(state));
+    int left_key = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    state[left_key] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(state));
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(hwnd, SetCapture(child));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(child, GetCapture());
+    EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+
+    ASSERT_EQ(child, SetCapture(hwnd));
+    SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, 0);
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+
+    SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    EXPECT_TRUE(SetKeyboardState(saved));
+    dmPlatform::DeleteWindow(window);
+}
+
+// Polling must discard a release handled by a child even when that child keeps capture.
+TEST(dmPlatform, WindowsCaptureReleaseInChildAcrossPoll)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmPlatform::ShowWindow(window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, child);
+    SetFocus(hwnd);
+    dmPlatform::PollEvents(window);
+
+    BYTE saved[256], state[256];
+    ASSERT_TRUE(GetKeyboardState(saved));
+    memcpy(state, saved, sizeof(state));
+    int left_key = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    state[left_key] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(state));
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(hwnd, SetCapture(child));
+    SendMessageW(child, WM_LBUTTONUP, 0, 0);
+    state[left_key] = 0;
+    ASSERT_TRUE(SetKeyboardState(state));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(child, GetCapture());
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+
+    EXPECT_TRUE(SetKeyboardState(saved));
+    dmPlatform::DeleteWindow(window);
+}
+
 // Losing focus before the first poll must deliver the gain and loss in order after graphics startup.
 TEST(dmPlatform, WindowsFocusLostBeforeFirstPoll)
 {
