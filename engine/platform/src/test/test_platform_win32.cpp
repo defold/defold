@@ -925,6 +925,38 @@ TEST(dmPlatform, WindowsShowWithFocusedChild)
     dmPlatform::DeleteWindow(window);
 }
 
+// Moving focus to a child releases a game drag and preserves capture acquired by native code.
+TEST(dmPlatform, WindowsMouseCaptureOnChildFocus)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmPlatform::ShowWindow(window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    HWND child = CreateWindowW(L"EDIT", L"", WS_CHILD | WS_VISIBLE, 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, child);
+    SetFocus(hwnd);
+    dmPlatform::PollEvents(window);
+
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(hwnd, GetCapture());
+    ASSERT_EQ(hwnd, SetFocus(child));
+    EXPECT_EQ((HWND)0, GetCapture());
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+
+    ASSERT_EQ(child, SetFocus(hwnd));
+    ASSERT_EQ((HWND)0, SetCapture(hwnd));
+    ASSERT_EQ(hwnd, SetFocus(child));
+    EXPECT_EQ(hwnd, GetCapture());
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(hwnd, GetCapture());
+
+    ReleaseCapture();
+    dmPlatform::DeleteWindow(window);
+}
+
 // A focused native child shares the game's cursor lock, including when focus leaves or returns directly to the child.
 TEST(dmPlatform, WindowsCursorLockWithFocusedChild)
 {
