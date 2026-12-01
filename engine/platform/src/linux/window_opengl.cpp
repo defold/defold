@@ -104,24 +104,34 @@ namespace dmPlatform
         Display*                           m_Display;
         GLXDrawable                        m_Drawable;
         GLXContext                         m_Context;
-
-        bool IsCurrent() const
-        {
-            return m_GetCurrent() == m_Context;
-        }
-
-        bool SetCurrent(bool bind) const
-        {
-            GLXDrawable drawable = bind ? m_Drawable : None;
-            return m_MakeCurrent(m_Display, drawable, drawable, bind ? m_Context : 0);
-        }
-
     };
+
+    static bool IsGLXCurrent(const void* data)
+    {
+        const GLXBinding* binding = (const GLXBinding*)data;
+        return binding->m_GetCurrent() == binding->m_Context;
+    }
+
+    static bool SetGLXCurrent(const void* data, bool bind)
+    {
+        const GLXBinding* binding = (const GLXBinding*)data;
+        GLXDrawable drawable = bind ? binding->m_Drawable : None;
+        return binding->m_MakeCurrent(binding->m_Display, drawable, drawable, bind ? binding->m_Context : 0);
+    }
 
     static bool BindGLX(HWindow w, GLXDrawable drawable, GLXContext context)
     {
+        static thread_local GLXBinding last;
+        static thread_local const OpenGLContextAPI api = { &last, IsGLXCurrent, SetGLXCurrent };
         LinuxGL* g = w->m_GL;
-        return BindOpenGLContext(GLXBinding{ g->m_glXGetCurrentContext, g->m_glXMakeContextCurrent, w->m_Display, drawable, context });
+        GLXBinding binding = { g->m_glXGetCurrentContext, g->m_glXMakeContextCurrent, w->m_Display, drawable, context };
+        if (!BindOpenGLContext(api, &binding))
+        {
+            return false;
+        }
+
+        last = binding;
+        return true;
     }
 
     struct LinuxEGLBinding
@@ -133,23 +143,33 @@ namespace dmPlatform
         EGLDisplay                        m_Display;
         EGLSurface                        m_Surface;
         EGLContext                        m_Context;
-
-        bool IsCurrent() const
-        {
-            return m_GetCurrent() == m_Context;
-        }
-
-        bool SetCurrent(bool bind) const
-        {
-            EGLSurface surface = bind ? m_Surface : EGL_NO_SURFACE;
-            return m_BindAPI(m_Api) && m_MakeCurrent(m_Display, surface, surface, bind ? m_Context : EGL_NO_CONTEXT);
-        }
-
     };
+
+    static bool IsEGLCurrent(const void* data)
+    {
+        const LinuxEGLBinding* binding = (const LinuxEGLBinding*)data;
+        return binding->m_GetCurrent() == binding->m_Context;
+    }
+
+    static bool SetEGLCurrent(const void* data, bool bind)
+    {
+        const LinuxEGLBinding* binding = (const LinuxEGLBinding*)data;
+        EGLSurface surface = bind ? binding->m_Surface : EGL_NO_SURFACE;
+        return binding->m_BindAPI(binding->m_Api) && binding->m_MakeCurrent(binding->m_Display, surface, surface, bind ? binding->m_Context : EGL_NO_CONTEXT);
+    }
 
     static bool BindEGL(LinuxGL* g, EGLSurface surface, EGLContext context)
     {
-        return BindOpenGLContext(LinuxEGLBinding{ g->m_eglGetCurrentContext, g->m_eglMakeCurrent, g->m_eglBindAPI, g->m_Api, g->m_EDisplay, surface, context });
+        static thread_local LinuxEGLBinding last;
+        static thread_local const OpenGLContextAPI api = { &last, IsEGLCurrent, SetEGLCurrent };
+        LinuxEGLBinding binding = { g->m_eglGetCurrentContext, g->m_eglMakeCurrent, g->m_eglBindAPI, g->m_Api, g->m_EDisplay, surface, context };
+        if (!BindOpenGLContext(api, &binding))
+        {
+            return false;
+        }
+
+        last = binding;
+        return true;
     }
 
     static bool Extension(const char* list, const char* name)

@@ -92,17 +92,33 @@ namespace dmPlatform
     {
         HDC   m_DC;
         HGLRC m_Context;
-        bool IsCurrent() const
-        {
-            return wglGetCurrentContext() == m_Context;
-        }
-
-        bool SetCurrent(bool bind) const
-        {
-            return wglMakeCurrent(bind ? m_DC : 0, bind ? m_Context : 0) != FALSE;
-        }
-
     };
+
+    static bool IsWGLCurrent(const void* data)
+    {
+        const WGLBinding* binding = (const WGLBinding*)data;
+        return wglGetCurrentContext() == binding->m_Context;
+    }
+
+    static bool SetWGLCurrent(const void* data, bool bind)
+    {
+        const WGLBinding* binding = (const WGLBinding*)data;
+        return wglMakeCurrent(bind ? binding->m_DC : 0, bind ? binding->m_Context : 0) != FALSE;
+    }
+
+    static bool BindWGL(HDC dc, HGLRC context)
+    {
+        static thread_local WGLBinding last;
+        static thread_local const OpenGLContextAPI api = { &last, IsWGLCurrent, SetWGLCurrent };
+        WGLBinding binding = { dc, context };
+        if (!BindOpenGLContext(api, &binding))
+        {
+            return false;
+        }
+
+        last = binding;
+        return true;
+    }
 
     static bool LoadWgl(HWND main, WglFunctions* wgl)
     {
@@ -117,7 +133,7 @@ namespace dmPlatform
         HDC previous_dc = wglGetCurrentDC();
         HGLRC previous = wglGetCurrentContext();
         const OpenGLContextAPI* previous_api = CurrentOpenGLContextAPI();
-        bool bound = context && (!previous_api || previous_api->m_SetCurrent(false)) && wglMakeCurrent(dc, context);
+        bool bound = context && (!previous_api || previous_api->SetCurrent(false)) && wglMakeCurrent(dc, context);
         if (bound)
         {
             wgl->m_ChooseFormat = (decltype(wgl->m_ChooseFormat))GetWglProc("wglChoosePixelFormatARB");
@@ -129,10 +145,10 @@ namespace dmPlatform
         {
             if (previous_api)
             {
-                if (!previous_api->m_IsCurrent())
+                if (!previous_api->IsCurrent())
                 {
                     wglMakeCurrent(0, 0);
-                    previous_api->m_SetCurrent(true);
+                    previous_api->SetCurrent(true);
                 }
             }
             else
@@ -267,7 +283,7 @@ namespace dmPlatform
 
         HDC previous_dc = wglGetCurrentDC();
         HGLRC previous = wglGetCurrentContext();
-        if (!BindOpenGLContext(WGLBinding{ window->m_DC, window->m_Context }))
+        if (!BindWGL(window->m_DC, window->m_Context))
         {
             if (previous && wglGetCurrentContext() != previous)
             {
@@ -380,7 +396,7 @@ namespace dmPlatform
             return EGLAcquireAuxContext(window->m_EGL);
         }
 
-        return window->m_AuxContext && BindOpenGLContext(WGLBinding{ window->m_AuxDC, window->m_AuxContext }) ? window->m_AuxContext : 0;
+        return window->m_AuxContext && BindWGL(window->m_AuxDC, window->m_AuxContext) ? window->m_AuxContext : 0;
     }
 
     void UnacquireAuxContext(HWindow window, void* context)

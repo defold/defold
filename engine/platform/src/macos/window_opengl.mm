@@ -21,29 +21,39 @@
 
 namespace dmPlatform
 {
-    struct NSGLBinding
+    static bool IsNSGLCurrent(const void* data)
     {
-        NSOpenGLContext* m_Context;
-        bool IsCurrent() const
+        NSOpenGLContext* context = *(NSOpenGLContext* const*)data;
+        return [NSOpenGLContext currentContext] == context;
+    }
+
+    static bool SetNSGLCurrent(const void* data, bool bind)
+    {
+        NSOpenGLContext* context = *(NSOpenGLContext* const*)data;
+        if (bind)
         {
-            return [NSOpenGLContext currentContext] == m_Context;
+            [context makeCurrentContext];
+        }
+        else
+        {
+            [NSOpenGLContext clearCurrentContext];
         }
 
-        bool SetCurrent(bool bind) const
-        {
-            if (bind)
-            {
-                [m_Context makeCurrentContext];
-            }
-            else
-            {
-                [NSOpenGLContext clearCurrentContext];
-            }
+        return IsNSGLCurrent(data) == bind;
+    }
 
-            return IsCurrent() == bind;
+    static bool BindNSGL(NSOpenGLContext* context)
+    {
+        static thread_local NSOpenGLContext* last;
+        static thread_local const OpenGLContextAPI api = { &last, IsNSGLCurrent, SetNSGLCurrent };
+        if (!BindOpenGLContext(api, &context))
+        {
+            return false;
         }
 
-    };
+        last = context;
+        return true;
+    }
 
     bool OpenGLCreateContexts(HWindow window)
     {
@@ -113,7 +123,7 @@ namespace dmPlatform
         [window->m_View setWantsBestResolutionOpenGLSurface:YES];
         window->m_Window.colorSpace = [NSColorSpace sRGBColorSpace];
         [window->m_Context setView:window->m_View];
-        if (!BindOpenGLContext(NSGLBinding{ window->m_Context }))
+        if (!BindNSGL(window->m_Context))
         {
             return false;
         }
@@ -225,7 +235,7 @@ namespace dmPlatform
                 return EGLAcquireAuxContext(window->m_EGL);
             }
 
-            return window->m_AuxContext && BindOpenGLContext(NSGLBinding{ window->m_AuxContext }) ? window->m_AuxContext : 0;
+            return window->m_AuxContext && BindNSGL(window->m_AuxContext) ? window->m_AuxContext : 0;
         }
     }
 
