@@ -403,7 +403,7 @@ TEST(dmPlatform, WindowsFocusLossReportsPressedInput)
         SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
         SetFocus(0);
         EXPECT_EQ(poll_first, observed.m_Losses);
-        EXPECT_EQ(0, dmPlatform::GetKey(window, 'A'));
+        EXPECT_EQ(0, dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_A));
         EXPECT_EQ(0, dmPlatform::GetMouseButton(window, 0));
         dmPlatform::PollEvents(window);
         EXPECT_EQ(1, observed.m_Losses);
@@ -1235,10 +1235,10 @@ TEST(dmPlatform, WindowsInputMessages)
     ASSERT_EQ(1, dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_RSHIFT));
     ASSERT_EQ(0, dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_LSHIFT));
     SendMessageW(hwnd, WM_KEYDOWN, VK_PROCESSKEY, 0x00390001);
-    ASSERT_EQ(0, dmPlatform::GetKey(window, ' '));
+    ASSERT_EQ(0, dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_SPACE));
     SendMessageW(hwnd, WM_KEYDOWN, VK_SPACE, 0x00390001);
     SendMessageW(hwnd, WM_KEYUP, VK_PROCESSKEY, 0xc0390001);
-    ASSERT_EQ(1, dmPlatform::GetKey(window, ' '));
+    ASSERT_EQ(1, dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_SPACE));
     SendMessageW(hwnd, WM_KEYUP, VK_SPACE, 0xc0390001);
     SendMessageW(hwnd, WM_CHAR, 0xd83d, 0);
     ASSERT_EQ(0U, events.m_CharCount);
@@ -1383,7 +1383,7 @@ TEST(dmPlatform, WindowsKeyboardMenu)
     dmWindow window = {};
     LRESULT result = 0;
     EXPECT_FALSE(dmPlatform::Win32HandleInput(&window, WM_SYSKEYDOWN, VK_SPACE, 0x20390001, &result));
-    EXPECT_TRUE(dmPlatform::GetKey(&window, ' '));
+    EXPECT_TRUE(dmPlatform::GetKey(&window, dmPlatform::PLATFORM_KEY_SPACE));
     EXPECT_TRUE(dmPlatform::Win32HandleInput(&window, WM_SYSCHAR, ' ', 0x20390001, &result));
     EXPECT_TRUE(dmPlatform::Win32HandleInput(&window, WM_SYSCOMMAND, SC_KEYMENU, ' ', &result));
     EXPECT_FALSE(dmPlatform::Win32HandleInput(&window, WM_SYSKEYDOWN, VK_F4, 0x203e0001, &result));
