@@ -80,6 +80,18 @@ namespace dmGraphics
 #endif
     }
 
+#if defined(DM_PLATFORM_WINDOWS)
+    static void WaitForWin32PresentBeforeClose(void* user_data)
+    {
+        VulkanContext* context = (VulkanContext*)user_data;
+        SwapChain* swap_chain = context->m_SwapChain;
+        // A queued present ID may never complete once its HWND has been destroyed.
+        swap_chain->WaitForLastPresent(context->m_LogicalDevice.m_Device);
+        swap_chain->m_WaitForPresent = 0;
+    }
+
+#endif
+
     bool NativeInitializeContext(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
@@ -95,6 +107,13 @@ namespace dmGraphics
         context->m_CurrentRenderTarget = context->m_MainRenderTarget;
 
         NativeSyncWindowSize(context);
+#if defined(DM_PLATFORM_WINDOWS)
+        if (context->m_SwapChain->m_WaitForPresent)
+        {
+            dmPlatform::SetWindowGraphicsCloseCallback(context->m_BaseContext.m_Window, { WaitForWin32PresentBeforeClose, context });
+        }
+
+#endif
 
         return true;
     }
@@ -107,6 +126,13 @@ namespace dmGraphics
         // The native window can close before the graphics context releases its Vulkan resources.
         if (context->m_Instance != VK_NULL_HANDLE)
         {
+#if defined(DM_PLATFORM_WINDOWS)
+            if (context->m_SwapChain && context->m_SwapChain->m_WaitForPresent)
+            {
+                dmPlatform::SetWindowGraphicsCloseCallback(context->m_BaseContext.m_Window, {});
+            }
+
+#endif
             if (context->m_LogicalDevice.m_Device != VK_NULL_HANDLE)
             {
                 SynchronizeDevice(&context->m_LogicalDevice);

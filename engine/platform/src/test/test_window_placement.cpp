@@ -32,9 +32,15 @@
 #include <unistd.h>
 #endif
 
+#if defined(_WIN32)
+#include "../platform_window_win32.h"
+#endif
 
 static void SetStateEnvironment(const char* value)
 {
+#if defined(_WIN32)
+    _putenv_s("DM_WINDOW_STATE", value ? value : "");
+#else
     if (value)
     {
         setenv("DM_WINDOW_STATE", value, 1);
@@ -43,6 +49,7 @@ static void SetStateEnvironment(const char* value)
     {
         unsetenv("DM_WINDOW_STATE");
     }
+#endif
 }
 
 struct ContextHandoff
@@ -189,9 +196,15 @@ TEST(WindowOpenGL, ExternalANGLEContextSurvivesClose)
         SKIP();
     }
 
+#if defined(_WIN32)
+    HMODULE library = LoadLibraryW(L"libEGL.dll");
+#define TEST_EGL_SYMBOL(name) ::GetProcAddress(library, name)
+#define TEST_EGL_CALL WINAPI
+#else
     void* library = dlopen("libEGL.dylib", RTLD_LAZY | RTLD_LOCAL);
 #define TEST_EGL_SYMBOL(name) dlsym(library, name)
 #define TEST_EGL_CALL
+#endif
     ASSERT_TRUE(library);
     void* (TEST_EGL_CALL *get_display)(void*) = (decltype(get_display))TEST_EGL_SYMBOL("eglGetDisplay");
     unsigned (TEST_EGL_CALL *initialize)(void*, int*, int*) = (decltype(initialize))TEST_EGL_SYMBOL("eglInitialize");
@@ -223,7 +236,11 @@ TEST(WindowOpenGL, ExternalANGLEContextSurvivesClose)
     // The extension can also shut down the display between two Defold windows.
     EXPECT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
     WindowDelete(window);
+#if defined(_WIN32)
+    FreeLibrary(library);
+#else
     dlclose(library);
+#endif
 }
 #endif
 
@@ -457,7 +474,11 @@ TEST_F(WindowPlacementTest, NativeWindowIdentity)
     identity = dmPlatform::GetNativeWindowId(m_Window);
     ASSERT_EQ(expected_type, identity.m_Type);
     ASSERT_EQ(expected_type != dmPlatform::NATIVE_WINDOW_TYPE_NONE, identity.m_Id != 0);
-#if   defined(__MACH__)
+#if defined(_WIN32)
+    HWND hwnd = (HWND)(uintptr_t)identity.m_Id;
+    ASSERT_EQ(dmPlatform::GetWindowsHWND(m_Window), hwnd);
+    ASSERT_TRUE(IsWindow(hwnd));
+#elif defined(__MACH__)
     // Resolve the ID through WindowServer to catch accidentally exposing an NSWindow pointer.
     ASSERT_LE(identity.m_Id, (uint64_t)UINT32_MAX);
     CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)identity.m_Id);
@@ -482,6 +503,43 @@ TEST_F(WindowPlacementTest, NativeWindowIdentity)
     ASSERT_EQ(0U, identity.m_Id);
 }
 
+#if defined(_WIN32)
+// Wallpaper and same-layout display notifications must preserve saved placement until a work-area change.
+TEST_F(WindowPlacementTest, OnlyWorkAreaSettingsClampPosition)
+{
+    OpenAndShow();
+    HWND hwnd = dmPlatform::GetWindowsHWND(m_Window);
+    MONITORINFO monitor = {};
+    monitor.cbSize = sizeof(monitor);
+    ASSERT_TRUE(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor));
+    const int x = monitor.rcWork.left - 64;
+    const int y = monitor.rcWork.top + 80;
+    SetPosition(x, y);
+
+    SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETDESKWALLPAPER, 0);
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    int actual_x, actual_y;
+    dmWindowTest::Position(m_Window, &actual_x, &actual_y);
+    EXPECT_EQ(x, actual_x);
+    EXPECT_EQ(y, actual_y);
+
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    ASSERT_TRUE(EnumDisplaySettingsW(0, ENUM_CURRENT_SETTINGS, &mode));
+    SendMessageW(hwnd, WM_DISPLAYCHANGE, mode.dmBitsPerPel, MAKELPARAM(mode.dmPelsWidth, mode.dmPelsHeight));
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    dmWindowState::State saved = {};
+    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    EXPECT_EQ(x, saved.m_Rect.m_X);
+    EXPECT_EQ(y, saved.m_Rect.m_Y);
+
+    SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    dmWindowTest::Position(m_Window, &actual_x, &actual_y);
+    EXPECT_GE(actual_x, monitor.rcWork.left);
+    EXPECT_EQ(y, actual_y);
+}
+#endif
 
 // Client metrics must use native setter units, independently of high-DPI drawable dimensions.
 TEST_F(WindowPlacementTest, ClientAndDrawableMetrics)
@@ -770,6 +828,11 @@ TEST_F(WindowPlacementTest, ResetDoesNotOverrideExplicitSize)
 // Verifies hidden renderer initialization cannot acknowledge a reset before the player is shown.
 TEST_F(WindowPlacementTest, ResetDuringStartup)
 {
+#if defined(_WIN32)
+    // Exercise the player's normal Win32 startup, including its request for focus on first show.
+    m_Params.m_Hidden = false;
+    m_Params.m_FocusOnShow = true;
+#endif
     OpenAndShow();
     dmPlatform::SetWindowSize(m_Window, 501, 351);
     DestroyWindow();
