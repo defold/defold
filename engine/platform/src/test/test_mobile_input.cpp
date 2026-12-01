@@ -15,6 +15,7 @@
 #include <jc_test/jc_test.h>
 
 #include "../mobile_shared/window_mobile_private.h"
+#include "../platform_window_constants.h"
 
 // The null-backend test executable supplies the single mobile window used by window_input.c.
 Nativewin dmNativeWin;
@@ -99,14 +100,14 @@ TEST_F(MobileInput, TextEvents)
 TEST_F(MobileInput, Reset)
 {
     dmNativeInput.Touch[0].Reference = &dmNativeInput;
-    dmNativeInputKey('A', NATIVE_PRESS);
+    dmNativeInputKey(dmPlatform::PLATFORM_KEY_A, NATIVE_PRESS);
     dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LAST, NATIVE_PRESS);
     dmNativeWin.opened = 0;
-    ASSERT_EQ(0, dmNativeGetKey('A'));
+    ASSERT_EQ(0, dmNativeGetKey(dmPlatform::PLATFORM_KEY_A));
     ASSERT_EQ(0, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LAST));
     dmNativeClearInput();
     dmNativeWin.opened = 1;
-    ASSERT_EQ(0, dmNativeGetKey('A'));
+    ASSERT_EQ(0, dmNativeGetKey(dmPlatform::PLATFORM_KEY_A));
     ASSERT_EQ(0, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LAST));
     WindowTouchData touches[NATIVE_MAX_TOUCH];
     ASSERT_EQ(0u, dmNativeReadTouches(dmNativeInput.Touch, touches, NATIVE_MAX_TOUCH, 1));

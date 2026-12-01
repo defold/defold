@@ -32,8 +32,8 @@ var LibraryDefoldPlatform = {
     NATIVE_PHASE_ENDED: 3,
     NATIVE_PHASE_CANCELLED: 4,
 
-    // Named keys follow the mobile/browser key values in window_mobile_web_constants.h. Printable letters
-    // use the layout-dependent DOM value, while punctuation uses the physical key.
+    // Special keys follow window_mobile_web_constants.h. Printable keys use the ASCII values
+    // in platform_window_constants.h. Letters follow the active layout, punctuation the physical key.
     namedKeys: {
       Escape: 257, ArrowUp: 283, ArrowDown: 284, ArrowLeft: 285, ArrowRight: 286,
       ShiftLeft: 287, ShiftRight: 288, ControlLeft: 289, ControlRight: 290, AltLeft: 291, AltRight: 292,
@@ -42,14 +42,16 @@ var LibraryDefoldPlatform = {
       NumpadDivide: 312, NumpadMultiply: 313, NumpadSubtract: 314, NumpadAdd: 315,
       NumpadDecimal: 316, NumpadEnter: 318,
       NumLock: 319, CapsLock: 320, ScrollLock: 321, Pause: 322,
-      MetaLeft: 323, MetaRight: 324, ContextMenu: 325, Space: 32
+      MetaLeft: 323, MetaRight: 324, ContextMenu: 325, Space: ' '.charCodeAt(0)
     },
 
     punctuationKeys: {
       NumpadComma: 316, NumpadEqual: 317,
-      Quote: 39, Comma: 44, Minus: 45, Period: 46, Slash: 47, Semicolon: 59,
-      Equal: 61, BracketLeft: 91, Backslash: 92, IntlRo: 92, IntlYen: 92, IntlBackslash: 92,
-      BracketRight: 93, Backquote: 96
+      Quote: "'".charCodeAt(0), Comma: ','.charCodeAt(0), Minus: '-'.charCodeAt(0),
+      Period: '.'.charCodeAt(0), Slash: '/'.charCodeAt(0), Semicolon: ';'.charCodeAt(0),
+      Equal: '='.charCodeAt(0), BracketLeft: '['.charCodeAt(0), BracketRight: ']'.charCodeAt(0),
+      Backslash: '\\'.charCodeAt(0), IntlRo: '\\'.charCodeAt(0), IntlYen: '\\'.charCodeAt(0),
+      IntlBackslash: '\\'.charCodeAt(0), Backquote: '`'.charCodeAt(0)
     },
 
     // Older browsers and virtual keyboards can omit KeyboardEvent.code.
@@ -114,12 +116,12 @@ var LibraryDefoldPlatform = {
       if (event.isComposing || event.keyCode === 229 || !platform.isCanvasActive(event)) return;
       var key = platform.keyNumber(event);
       if (key) platform.keys[key] = 1;
-      if (key === 32 || (key >= 283 && key <= 286)) {
+      if (key === platform.namedKeys.Space || (key >= 283 && key <= 286)) {
         event.preventDefault();
         event.stopPropagation();
         // Preventing the default for Space also suppresses its keypress.
-        if (key === 32 && platform.callbacks.character) {
-          {{{ makeDynCall('vii', 'DefoldPlatform.callbacks.character') }}}(32, 1);
+        if (key === platform.namedKeys.Space && platform.callbacks.character) {
+          {{{ makeDynCall('vii', 'DefoldPlatform.callbacks.character') }}}(key, 1);
         }
       } else if (key === 293 || key === 294 || key === 295 || key === 318) {
         event.preventDefault();

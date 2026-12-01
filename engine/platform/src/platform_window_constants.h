@@ -15,8 +15,10 @@
 #ifndef DM_PLATFORM_WINDOW_CONSTANTS_H
 #define DM_PLATFORM_WINDOW_CONSTANTS_H
 
+#ifdef __cplusplus
 namespace dmPlatform
 {
+#endif
     // Printable keys use ASCII codes on all window backends. Letters use uppercase codes.
     enum PrintableKey
     {
@@ -96,6 +98,7 @@ namespace dmPlatform
         PLATFORM_KEY_TILDE  = '~',
     };
 
+#ifdef __cplusplus
     extern const int PLATFORM_KEY_START;
     extern const int PLATFORM_JOYSTICK_LAST;
     extern const int PLATFORM_KEY_ESC;
@@ -184,5 +187,6 @@ namespace dmPlatform
     extern const int PLATFORM_JOYSTICK_15;
     extern const int PLATFORM_JOYSTICK_16;
 }
+#endif
 
 #endif // DM_PLATFORM_WINDOW_CONSTANTS_H
