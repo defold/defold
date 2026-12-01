@@ -864,6 +864,29 @@ public class ProjectBuildTest {
         }
     }
 
+    // External settings directories expose shared manifests and other files once, even with multiple settings files.
+    @Test
+    public void testExternalSettingsDirectoryProvidesProjectResources() throws Exception {
+        String root = Path.of(contentRoot, "game").toString();
+        createFile(root, "game.project", "[project]\ntitle=Game\n");
+        String settings = createFile(contentRoot, "game-shared/org.settings", "[native_extension]\napp_manifest=/org.appmanifest\n");
+        String display = createFile(contentRoot, "game-shared/display.settings", "[display]\nwidth=701\n");
+        String manifest = createFile(contentRoot, "game-shared/org.appmanifest", "platforms: {}\n");
+        createFile(contentRoot, "game-shared/branding/notice.txt", "Shared notice");
+
+        try (Project project = new Project(new DefaultFileSystem(), root, "build")) {
+            project.addPropertyFile(settings);
+            project.addPropertyFile(display);
+            project.mount(new ClassLoaderResourceScanner(), List.of());
+            project.loadProjectFile();
+
+            assertArrayEquals(Files.readAllBytes(Path.of(manifest)), project.getResource("native_extension", "app_manifest").getContent());
+            List<String> paths = new ArrayList<>();
+            project.findResourcePaths("", paths);
+            assertEquals(1, Collections.frequency(paths, "branding/notice.txt"));
+        }
+    }
+
     // Reversing two absolute settings files with the same name must update game.projectc on a warm build.
     @Test
     public void testSettingsOrderInvalidatesGameProject() throws Exception {

@@ -844,7 +844,7 @@ public class Project implements AutoCloseable {
             }
             else
             {
-                // Track the selected file as an input without adding its directory to the project.
+                // Track the exact file even if another settings file has the same name.
                 DefaultFileSystem disk = new DefaultFileSystem();
                 disk.setRootDirectory(path.getParent().toString());
                 IResource settings = disk.get(path.getFileName().toString());
@@ -932,6 +932,22 @@ public class Project implements AutoCloseable {
         this.resourceWalker.clearCaches();
         this.fileSystem.clearMountPoints();
         this.fileSystem.addMountPoint(new ClassLoaderMountPoint(this.fileSystem, "builtins/**", resourceScanner));
+
+        // External settings directories can supply manifests and other shared project resources.
+        Path projectRoot = new File(getRootDirectory()).getCanonicalFile().toPath();
+        Set<Path> settingsDirectories = new HashSet<>();
+        for (String propertyFile : propertyFiles) {
+            File settings = new File(propertyFile);
+            if (!settings.isAbsolute() || settings.getParentFile() == null) {
+                continue;
+            }
+            Path directory = settings.getParentFile().getCanonicalFile().toPath();
+            if (!directory.startsWith(projectRoot) && settingsDirectories.add(directory)) {
+                DefaultFileSystem disk = new DefaultFileSystem();
+                disk.setRootDirectory(directory.toString());
+                fileSystem.addMountPoint(new FileSystemMountPoint(fileSystem, disk));
+            }
+        }
 
         Path libPath = Paths.get(getLibPath());
         if (!libUrls.isEmpty() && !Files.isDirectory(libPath)) {
