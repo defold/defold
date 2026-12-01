@@ -839,6 +839,29 @@ public class ProjectBuildTest {
         }
     }
 
+    // Reversing two absolute settings files with the same name must update game.projectc on a warm build.
+    @Test
+    public void testSettingsOrderInvalidatesGameProject() throws Exception {
+        createFile(contentRoot, "logic/main.collection", "name: \"main\"\n");
+        createFile(contentRoot, "input/game.input_binding", "");
+        String first = createFile(contentRoot, "a/display.settings", "[display]\nwidth=701\n");
+        String second = createFile(contentRoot, "b/display.settings", "[display]\nwidth=918\n");
+        for (var settings : List.of(List.of(first, second), List.of(second, first))) {
+            try (Project project = new Project(new DefaultFileSystem(), contentRoot, "build")) {
+                settings.forEach(project::addPropertyFile);
+                project.mount(new ClassLoaderResourceScanner(), List.of());
+                for (TaskResult task : project.build(Progress.discarding(), "build")) {
+                    assertTrue(task.toString(), task.isOk());
+                }
+            }
+            BobProjectProperties compiled = new BobProjectProperties();
+            try (InputStream input = Files.newInputStream(Path.of(contentRoot, "build/game.projectc"))) {
+                compiled.load(input);
+            }
+            checkProjectSetting(compiled, "display", "width", settings.get(1).equals(second) ? "918" : "701");
+        }
+    }
+
     static private void checkProjectSetting(BobProjectProperties properties, String category, String key, String expectedValue)
     {
         assertEquals(expectedValue, properties.getStringValue(category, key));
