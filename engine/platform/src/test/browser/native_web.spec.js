@@ -148,6 +148,19 @@ test("rendering, resize and input survive window recreation", async ({ page }) =
     expect((await state(page)).closes).toBe(1);
 });
 
+// Browser punctuation and Space must be pollable through their C++ platform keys and deliver their text once.
+test("printable punctuation and space reach the engine", async ({ page }) => {
+    await openWindow(page);
+    await page.locator("#canvas").focus();
+    for (const [key, field] of [[";", "semicolon"], [" ", "space"]]) {
+        const before = await state(page);
+        await page.keyboard.down(key);
+        expect(await state(page)).toMatchObject({ [field]: 1, characters: before.characters + 1, lastChar: key.charCodeAt(0) });
+        await page.keyboard.up(key);
+        expect((await state(page))[field]).toBe(0);
+    }
+});
+
 // A programmatic resize must notify once, including the next frame's canvas-size check.
 test("setting the window size delivers one resize callback", async ({ page }) => {
     await openWindow(page);
