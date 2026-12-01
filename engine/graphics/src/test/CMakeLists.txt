@@ -160,7 +160,6 @@ if(TARGET graphics AND TARGET_PLATFORM_OS MATCHES "^(macos|win32|linux)$")
   defold_target_link_libraries(test_graphics_opengl_close "${TARGET_PLATFORM}"
     ${_window_test_libraries} graphics graphics_transcoder_null)
   defold_target_link_platform(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
-  defold_target_link_glfw(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_opengl(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_socket(test_graphics_opengl_close "${TARGET_PLATFORM}" PRIVATE)
   option(DEFOLD_RUN_OPENGL_CLOSE_TEST "Run the window-backed OpenGL teardown test in run_tests" OFF)
