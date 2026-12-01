@@ -68,6 +68,7 @@ static uint32_t g_DestroyedInstances;
 static uint32_t g_DestroyedSurfaces;
 static uint32_t g_DestroyedDevices;
 static uint32_t g_FailureStage;
+static uint32_t g_ResourceCreationAttempts;
 
 template <typename T>
 static T NewHandle()
@@ -149,15 +150,47 @@ static VkResult VKAPI_CALL GetSwapchainImages(VkDevice, VkSwapchainKHR, uint32_t
     return VK_SUCCESS;
 }
 
-static VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView* view)
+template <typename CreateInfo, typename Handle>
+static VkResult VKAPI_CALL CreateDeviceResource(VkDevice, const CreateInfo*, const VkAllocationCallbacks*, Handle* handle)
 {
-    *view = NewHandle<VkImageView>();
+    *handle = NewHandle<Handle>();
     return VK_SUCCESS;
 }
 
-static VkResult VKAPI_CALL FailCreateSemaphore(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore*)
+template <typename CreateInfo, typename Handle>
+static VkResult VKAPI_CALL FailCreateDeviceResource(VkDevice, const CreateInfo*, const VkAllocationCallbacks*, Handle* handle)
 {
+    *handle = (Handle) (uintptr_t) -1;
     return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+
+template <typename CreateInfo, typename Handle>
+static VkResult VKAPI_CALL FailSecondCreateDeviceResource(VkDevice device, const CreateInfo* info, const VkAllocationCallbacks* allocator, Handle* handle)
+{
+    if (++g_ResourceCreationAttempts == 2)
+    {
+        return FailCreateDeviceResource(device, info, allocator, handle);
+    }
+
+    return CreateDeviceResource(device, info, allocator, handle);
+}
+
+static void VKAPI_CALL GetImageMemoryRequirements(VkDevice, VkImage, VkMemoryRequirements* requirements)
+{
+    requirements->size = 64;
+    requirements->alignment = 1;
+    requirements->memoryTypeBits = 1;
+}
+
+static void VKAPI_CALL GetMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* properties)
+{
+    properties->memoryTypeCount = 1;
+    properties->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+}
+
+static VkResult VKAPI_CALL BindImageMemory(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize)
+{
+    return VK_SUCCESS;
 }
 
 namespace dmPlatform
@@ -243,7 +276,7 @@ namespace dmGraphics
         InitializeVulkanTexture(&context->m_ResolveTexture);
         context->m_SwapChain = new SwapChain(context->m_WindowSurface, VK_SAMPLE_COUNT_1_BIT,
                                              capabilities, queues, &context->m_ResolveTexture, 0);
-        if (g_FailureStage == 3)
+        if (g_FailureStage >= 3)
         {
             memset(&capabilities.m_SurfaceCapabilities, 0, sizeof(capabilities.m_SurfaceCapabilities));
             capabilities.m_SurfaceCapabilities.currentExtent.width = 640;
@@ -265,6 +298,11 @@ namespace dmGraphics
             uint32_t width = 640, height = 480;
             VkResult result = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice,
                                               &width, &height, true, capabilities, context->m_SwapChain);
+            if (g_FailureStage == 4 && result == VK_SUCCESS)
+            {
+                DestroyMainFrameBuffers(context);
+                result = CreateMainFrameBuffers(context);
+            }
             EXPECT_EQ(VK_ERROR_OUT_OF_DEVICE_MEMORY, result);
             return false;
         }
@@ -296,6 +334,7 @@ class VulkanInitializationTest : public jc_test_base_class
         g_DestroyedSurfaces = 0;
         g_DestroyedDevices = 0;
         g_FailureStage = 0;
+        g_ResourceCreationAttempts = 0;
         vkDestroyInstance = DestroyInstance;
         vkDestroySurfaceKHR = DestroySurface;
         vkDestroyDevice = DestroyDevice;
@@ -313,8 +352,8 @@ class VulkanInitializationTest : public jc_test_base_class
         vkFreeMemory = DestroyDeviceResource<VkDeviceMemory>;
         vkCreateSwapchainKHR = CreateSwapchain;
         vkGetSwapchainImagesKHR = GetSwapchainImages;
-        vkCreateImageView = CreateImageView;
-        vkCreateSemaphore = FailCreateSemaphore;
+        vkCreateImageView = CreateDeviceResource<VkImageViewCreateInfo, VkImageView>;
+        vkCreateSemaphore = CreateDeviceResource<VkSemaphoreCreateInfo, VkSemaphore>;
         m_Params = dmGraphics::ContextParams();
         m_Params.m_Window = dmPlatform::NewWindow();
         WindowCreateParams window_params;
@@ -419,10 +458,65 @@ TEST_F(VulkanInitializationTest, PartialRenderingResources)
 TEST_F(VulkanInitializationTest, SwapChainSemaphoreFailure)
 {
     g_FailureStage = 3;
+    vkCreateSemaphore = FailSecondCreateDeviceResource<VkSemaphoreCreateInfo, VkSemaphore>;
     ASSERT_EQ((dmGraphics::HContext) 0, dmGraphics::VulkanNewContext(m_Params));
+    ASSERT_EQ(2u, g_ResourceCreationAttempts);
     ASSERT_EQ(1, g_DestroyedInstances);
     ASSERT_EQ(1, g_DestroyedSurfaces);
     ASSERT_EQ(1, g_DestroyedDevices);
+}
+
+// A failed second swapchain image view must release the first view and its semaphore exactly once.
+TEST_F(VulkanInitializationTest, SwapChainImageViewFailure)
+{
+    g_FailureStage = 3;
+    vkCreateImageView = FailSecondCreateDeviceResource<VkImageViewCreateInfo, VkImageView>;
+    ASSERT_EQ((dmGraphics::HContext) 0, dmGraphics::VulkanNewContext(m_Params));
+    ASSERT_EQ(2u, g_ResourceCreationAttempts);
+}
+
+// A failed second main framebuffer must release the first framebuffer and discard the failed output.
+TEST_F(VulkanInitializationTest, SwapChainFramebufferFailure)
+{
+    g_FailureStage = 4;
+    vkCreateFramebuffer = FailSecondCreateDeviceResource<VkFramebufferCreateInfo, VkFramebuffer>;
+    ASSERT_EQ((dmGraphics::HContext) 0, dmGraphics::VulkanNewContext(m_Params));
+    ASSERT_EQ(2u, g_ResourceCreationAttempts);
+}
+
+static void CheckTextureCreationFailure(VkDevice device, dmGraphics::VulkanTexture* texture)
+{
+    using namespace dmGraphics;
+    ASSERT_EQ(VK_ERROR_OUT_OF_DEVICE_MEMORY, CreateTexture(VK_NULL_HANDLE, device, 8, 8, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+                                                           VK_FORMAT_D32_SFLOAT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, texture));
+    ASSERT_EQ(VK_NULL_HANDLE, texture->m_Handle.m_Image);
+    ASSERT_EQ(VK_NULL_HANDLE, texture->m_Handle.m_ImageView);
+    ASSERT_EQ(VK_NULL_HANDLE, texture->m_DeviceBuffer.m_Allocation.m_Handle.m_Memory);
+}
+
+// Image, memory, and view creation failures must discard only the handles created by that attempt.
+TEST_F(VulkanInitializationTest, TextureCreationFailuresReleaseOnlyCreatedResources)
+{
+    using namespace dmGraphics;
+    VkDevice device = NewHandle<VkDevice>();
+    vkGetImageMemoryRequirements = GetImageMemoryRequirements;
+    vkGetPhysicalDeviceMemoryProperties = GetMemoryProperties;
+    vkBindImageMemory = BindImageMemory;
+    VulkanTexture texture;
+    InitializeVulkanTexture(&texture);
+
+    vkCreateImage = FailCreateDeviceResource<VkImageCreateInfo, VkImage>;
+    CheckTextureCreationFailure(device, &texture);
+
+    vkCreateImage = CreateDeviceResource<VkImageCreateInfo, VkImage>;
+    vkAllocateMemory = FailCreateDeviceResource<VkMemoryAllocateInfo, VkDeviceMemory>;
+    CheckTextureCreationFailure(device, &texture);
+
+    vkAllocateMemory = CreateDeviceResource<VkMemoryAllocateInfo, VkDeviceMemory>;
+    vkCreateImageView = FailCreateDeviceResource<VkImageViewCreateInfo, VkImageView>;
+    CheckTextureCreationFailure(device, &texture);
+    ReleaseHandle(device);
 }
 
 // A device whose command-pool setup failed has no queue mutex and must still be releasable.

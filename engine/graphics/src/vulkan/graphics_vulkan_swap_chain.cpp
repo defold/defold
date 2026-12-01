@@ -297,11 +297,7 @@ namespace dmGraphics
         swapChain->m_LastPresentId = 0;
 
         swapChain->m_ImageViews.SetCapacity(swap_chain_image_count);
-        swapChain->m_ImageViews.SetSize(swap_chain_image_count);
         swapChain->m_RenderFinishedSemaphores.SetCapacity(swap_chain_image_count);
-        swapChain->m_RenderFinishedSemaphores.SetSize(swap_chain_image_count);
-        memset(swapChain->m_ImageViews.Begin(), 0, sizeof(VkImageView) * swap_chain_image_count);
-        memset(swapChain->m_RenderFinishedSemaphores.Begin(), 0, sizeof(VkSemaphore) * swap_chain_image_count);
 
         if (swapChain->HasMultiSampling())
         {
@@ -329,11 +325,6 @@ namespace dmGraphics
 
         for (uint32_t i=0; i < swap_chain_image_count; i++)
         {
-            if (res != VK_SUCCESS)
-            {
-                return res;
-            }
-
             VkImageViewCreateInfo vk_create_info_image_view;
             memset((void*)&vk_create_info_image_view, 0, sizeof(vk_create_info_image_view));
 
@@ -352,20 +343,25 @@ namespace dmGraphics
             vk_create_info_image_view.subresourceRange.baseArrayLayer = 0;
             vk_create_info_image_view.subresourceRange.layerCount     = 1;
 
-            res = vkCreateImageView(vk_device, &vk_create_info_image_view, 0, &swapChain->m_ImageViews[i]);
-
+            VkImageView image_view;
+            res = vkCreateImageView(vk_device, &vk_create_info_image_view, 0, &image_view);
             if (res != VK_SUCCESS)
             {
                 return res;
             }
 
+            swapChain->m_ImageViews.Push(image_view);
+
+            VkSemaphore semaphore;
             VkSemaphoreCreateInfo semaphore_create_info = {};
             semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-            res = vkCreateSemaphore(vk_device, &semaphore_create_info, 0, &swapChain->m_RenderFinishedSemaphores[i]);
+            res = vkCreateSemaphore(vk_device, &semaphore_create_info, 0, &semaphore);
             if (res != VK_SUCCESS)
             {
                 return res;
             }
+
+            swapChain->m_RenderFinishedSemaphores.Push(semaphore);
         }
 
         return VK_SUCCESS;

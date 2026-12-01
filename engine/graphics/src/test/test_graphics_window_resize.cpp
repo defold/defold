@@ -422,6 +422,7 @@ static VkResult VKAPI_CALL CountSwapchainCreation(VkDevice device, const VkSwapc
     ++g_SwapchainCreations;
     if (g_SwapchainCreationResult != VK_SUCCESS)
     {
+        *swapchain = (VkSwapchainKHR) (uintptr_t) -1;
         return g_SwapchainCreationResult;
     }
 
@@ -438,7 +439,13 @@ static VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateInfo*
                                        const VkAllocationCallbacks* allocator, VkImage* image)
 {
     ++g_ImageCreations;
-    return g_FailImageCreation ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g_CreateImage(device, create_info, allocator, image);
+    if (g_FailImageCreation)
+    {
+        *image = (VkImage) (uintptr_t) -1;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+
+    return g_CreateImage(device, create_info, allocator, image);
 }
 
 static VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkImageViewCreateInfo* create_info,
@@ -446,7 +453,13 @@ static VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkImageViewCre
 {
     ++g_ImageViewCreations;
     // Fail after one successful view to exercise partial cleanup.
-    return g_FailImageViewCreation && g_ImageViewCreations % 2 == 0 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g_CreateImageView(device, create_info, allocator, view);
+    if (g_FailImageViewCreation && g_ImageViewCreations % 2 == 0)
+    {
+        *view = (VkImageView) (uintptr_t) -1;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+
+    return g_CreateImageView(device, create_info, allocator, view);
 }
 
 static VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo* create_info,
@@ -454,7 +467,13 @@ static VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const VkFramebuffe
 {
     ++g_FramebufferCreations;
     // Fail after one successful framebuffer to exercise partial cleanup.
-    return g_FailFramebufferCreation && g_FramebufferCreations % 2 == 0 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g_CreateFramebuffer(device, create_info, allocator, framebuffer);
+    if (g_FailFramebufferCreation && g_FramebufferCreations % 2 == 0)
+    {
+        *framebuffer = (VkFramebuffer) (uintptr_t) -1;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+
+    return g_CreateFramebuffer(device, create_info, allocator, framebuffer);
 }
 
 struct VulkanWindowResizeTest : public WindowResizeTest

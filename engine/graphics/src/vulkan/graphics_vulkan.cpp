@@ -846,15 +846,13 @@ namespace dmGraphics
         // We need to create a framebuffer per swap chain image
         // so that they can be used in different states in the rendering pipeline
         context->m_MainFrameBuffers.SetCapacity(context->m_SwapChain->m_Images.Size());
-        context->m_MainFrameBuffers.SetSize(context->m_SwapChain->m_Images.Size());
-        memset(context->m_MainFrameBuffers.Begin(), 0, sizeof(VkFramebuffer) * context->m_MainFrameBuffers.Size());
+        context->m_MainFrameBuffers.SetSize(0);
 
         SwapChain* swapChain = context->m_SwapChain;
-        VkResult res;
 
         VulkanTexture* depth_stencil_texture = &context->m_MainTextureDepthStencil;
 
-        for (uint8_t i=0; i < context->m_MainFrameBuffers.Size(); i++)
+        for (uint32_t i = 0; i < swapChain->m_Images.Size(); ++i)
         {
             // All swap chain images can share the same depth buffer,
             // that's why we create a single depth buffer at the start and reuse it.
@@ -874,21 +872,24 @@ namespace dmGraphics
                 vk_image_attachments[num_attachments++] = swap_view;
             }
 
-            res = CreateFramebuffer(context->m_LogicalDevice.m_Device, context->m_MainRenderPass,
-                                    swapChain->m_ImageExtent.width, swapChain->m_ImageExtent.height,
-                                    vk_image_attachments, num_attachments, &context->m_MainFrameBuffers[i]);
+            VkFramebuffer framebuffer;
+            VkResult res = CreateFramebuffer(context->m_LogicalDevice.m_Device, context->m_MainRenderPass,
+                                             swapChain->m_ImageExtent.width, swapChain->m_ImageExtent.height,
+                                             vk_image_attachments, num_attachments, &framebuffer);
             if (res != VK_SUCCESS)
             {
                 return res;
             }
+
+            context->m_MainFrameBuffers.Push(framebuffer);
         }
 
-        return res;
+        return VK_SUCCESS;
     }
 
     VkResult DestroyMainFrameBuffers(VulkanContext* context)
     {
-        for (uint8_t i=0; i < context->m_MainFrameBuffers.Size(); i++)
+        for (uint32_t i = 0; i < context->m_MainFrameBuffers.Size(); ++i)
         {
             DestroyFrameBuffer(context->m_LogicalDevice.m_Device, context->m_MainFrameBuffers[i]);
         }
