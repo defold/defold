@@ -749,7 +749,8 @@ public class Project implements AutoCloseable {
     // Loads the properties from a game project settings file
     // Also adds any properties specified with the "--settings" flag
     public static BobProjectProperties loadProperties(Project project, IResource projectFile, List<String> settingsFiles, boolean scanProjectPropertyFiles) throws IOException {
-        if (!projectFile.exists()) {
+        boolean hasProjectFile = projectFile.exists();
+        if (!hasProjectFile && settingsFiles.isEmpty()) {
             throw new IOException(String.format("Project file not found: %s", projectFile.getAbsPath()));
         }
 
@@ -779,8 +780,9 @@ public class Project implements AutoCloseable {
             if (gameProjectProperties.exists()) {
                loadPropertiesFile(properties, gameProjectProperties.getAbsPath(), true);
             }
-            // load game.project file
-            Project.loadPropertiesFile(properties, projectFile.getAbsPath(), false);
+            if (hasProjectFile) {
+                Project.loadPropertiesFile(properties, projectFile.getAbsPath(), false);
+            }
         } catch(ParseException e) {
             throw new IOException("Could not parse: " + projectFile.getAbsPath());
         }
@@ -794,7 +796,8 @@ public class Project implements AutoCloseable {
 
     public void loadProjectFile(boolean scanProjectPropertyFiles) throws IOException {
         IResource gameProject = getGameProjectResource();
-        if (gameProject.exists()) {
+        // Explicit build inputs can use --settings without a root game.project.
+        if (gameProject.exists() || (!inputs.isEmpty() && !propertyFiles.isEmpty())) {
             projectProperties = Project.loadProperties(this, gameProject, this.getPropertyFiles(), scanProjectPropertyFiles);
         }
     }
