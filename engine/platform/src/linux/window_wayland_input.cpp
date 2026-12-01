@@ -89,7 +89,7 @@ namespace dmPlatform
     static void KeyEnter(void* data, wl_keyboard*, uint32_t serial, wl_surface* surface, wl_array* keys)
     {
         HWindow w = (HWindow)data;
-        if (!surface || surface != w->m_Surface)
+        if (!surface || surface != w->m_Surface || w->m_DeletePending)
         {
             return;
         }
@@ -102,7 +102,10 @@ namespace dmPlatform
             PhysicalKey(w, key[i], true);
         }
 
+        // The shared seat queue can dispatch input to a window other than the one being polled.
+        ++w->m_DispatchDepth;
         LinuxFocus(w, true);
+        LinuxEndWindowDispatch(w);
     }
 
     void WaylandResetKeyboard(LinuxWayland* wl)
@@ -117,10 +120,12 @@ namespace dmPlatform
     static void KeyLeave(void* data, wl_keyboard*, uint32_t, wl_surface* surface)
     {
         HWindow w = (HWindow)data;
-        if (surface == w->m_Surface)
+        if (surface && surface == w->m_Surface && !w->m_DeletePending)
         {
             WaylandResetKeyboard(w->m_Wayland);
+            ++w->m_DispatchDepth;
             LinuxFocus(w, false);
+            LinuxEndWindowDispatch(w);
         }
     }
 
@@ -176,7 +181,9 @@ namespace dmPlatform
 
         if (length > 0 && length < (int)sizeof(text))
         {
+            ++w->m_DispatchDepth;
             LinuxText(w, text, length);
+            LinuxEndWindowDispatch(w);
         }
     }
 
@@ -402,6 +409,9 @@ namespace dmPlatform
         {
             if (!wl->m_Lock && wl->m_Constraints && wl->m_RelativeManager)
             {
+                // The manager proxies have no events. Their children must follow the seat's pointer event order.
+                g_WaylandClient.wl_proxy_set_queue_((wl_proxy*)wl->m_Constraints, wl->m_Input->m_Queue);
+                g_WaylandClient.wl_proxy_set_queue_((wl_proxy*)wl->m_RelativeManager, wl->m_Input->m_Queue);
                 wl->m_Lock = zwp_pointer_constraints_v1_lock_pointer(wl->m_Constraints, w->m_Surface, wl->m_Pointer, 0, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
                 zwp_locked_pointer_v1_add_listener(wl->m_Lock, &g_WaylandLockedPointerListener, w);
                 wl->m_Relative = zwp_relative_pointer_manager_v1_get_relative_pointer(wl->m_RelativeManager, wl->m_Pointer);
@@ -582,12 +592,30 @@ namespace dmPlatform
     {
         HWindow w = (HWindow)data;
         LinuxWayland* wl = w->m_Wayland;
-        if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !wl->m_Keyboard)
+        if (caps)
         {
-            wl->m_Keyboard = wl_seat_get_keyboard(seat);
-            wl_keyboard_add_listener(wl->m_Keyboard, &g_WaylandKeyboardListener, w);
+            // Create both devices on the seat input queue before another reader can receive their first events.
+            wl_seat* input_seat = (wl_seat*)g_WaylandClient.wl_proxy_create_wrapper_(seat);
+            if (input_seat)
+            {
+                g_WaylandClient.wl_proxy_set_queue_((wl_proxy*)input_seat, wl->m_Input->m_Queue);
+                if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !wl->m_Keyboard)
+                {
+                    wl->m_Keyboard = wl_seat_get_keyboard(input_seat);
+                    wl_keyboard_add_listener(wl->m_Keyboard, &g_WaylandKeyboardListener, w);
+                }
+
+                if ((caps & WL_SEAT_CAPABILITY_POINTER) && !wl->m_Pointer)
+                {
+                    wl->m_Pointer = wl_seat_get_pointer(input_seat);
+                    wl_pointer_add_listener(wl->m_Pointer, &g_WaylandPointerListener, w);
+                }
+
+                g_WaylandClient.wl_proxy_wrapper_destroy_(input_seat);
+            }
         }
-        else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && wl->m_Keyboard)
+
+        if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && wl->m_Keyboard)
         {
             KeyLeave(w, wl->m_Keyboard, 0, w->m_Surface);
             if (wl_keyboard_get_version(wl->m_Keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
@@ -603,12 +631,7 @@ namespace dmPlatform
             ReleaseKeymap(wl);
         }
 
-        if ((caps & WL_SEAT_CAPABILITY_POINTER) && !wl->m_Pointer)
-        {
-            wl->m_Pointer = wl_seat_get_pointer(seat);
-            wl_pointer_add_listener(wl->m_Pointer, &g_WaylandPointerListener, w);
-        }
-        else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && wl->m_Pointer)
+        if (!(caps & WL_SEAT_CAPABILITY_POINTER) && wl->m_Pointer)
         {
             WaylandReleaseCursor(w);
             if (wl_pointer_get_version(wl->m_Pointer) >= WL_POINTER_RELEASE_SINCE_VERSION)
@@ -833,7 +856,7 @@ namespace dmPlatform
             return;
         }
 
-        // An inherited connection receives drops for every game surface on its seat.
+        // A shared connection receives drops for every game surface on its seat.
         HWindow target = device->m_SingleWindow ? device->m_SingleWindow : LinuxActiveWindow();
         while (target && target->m_Surface != surface)
         {
@@ -920,11 +943,11 @@ namespace dmPlatform
             // Clipboard and drag offers belong to the connection's seat and can outlive an individual window queue.
             g_WaylandClient.wl_proxy_set_queue_((wl_proxy*)device->m_Device, 0);
             wl_data_device_add_listener(device->m_Device, &g_WaylandDataDeviceListener, device);
-            device->m_SingleWindow = wl->m_Queue ? 0 : w;
             device->m_Next = wl->m_Connection->m_DataDevices;
             wl->m_Connection->m_DataDevices = device;
         }
 
+        device->m_SingleWindow = device->m_Users ? 0 : w;
         ++device->m_Users;
         wl->m_DataDevice = device;
     }
@@ -1058,7 +1081,7 @@ namespace dmPlatform
             return true;
         }
 
-        // Named displays have one connection per window. Their peer socket identifies the compositor.
+        // Display sockets opened under different names can still reach the same compositor.
         sockaddr_un first = {}, second = {};
         socklen_t first_size = sizeof(first), second_size = sizeof(second);
         return getpeername(g_WaylandClient.wl_display_get_fd_(a), (sockaddr*)&first, &first_size) == 0 &&

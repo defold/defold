@@ -18,6 +18,7 @@
 #include "wayland_client.h"
 #include "window_linux.h"
 #include <dlib/array.h>
+#include <sys/types.h>
 
 struct xdg_session_manager_v1;
 struct xdg_session_v1;
@@ -54,6 +55,15 @@ struct WaylandConnection
     struct libdecor*   m_Decor;
     WaylandDataDevice* m_DataDevices;
     uint32_t           m_Windows, m_EGLUsers;
+    dev_t              m_SocketDevice;
+    ino_t              m_SocketInode;
+};
+
+struct WaylandInputQueue
+{
+    wl_event_queue* m_Queue;
+    uint32_t        m_Windows;
+    bool            m_Dispatching;
 };
 
 struct LinuxWayland
@@ -64,6 +74,7 @@ struct LinuxWayland
     };
 
     WaylandConnection*               m_Connection;
+    WaylandInputQueue*               m_Input;
     wl_event_queue*                  m_Queue;
     wl_registry*                     m_Registry;
     wl_compositor*                   m_Compositor;
