@@ -533,7 +533,7 @@ TEST(dmPlatform, WindowsCaptureReturnDuringDrag)
     dmPlatform::DeleteWindow(window);
 }
 
-// Polling while a child owns capture must not end a drag whose button is still held.
+// A drag survives capture by a child or an owned popup and releases capture on the final button-up.
 TEST(dmPlatform, WindowsCaptureHeldAcrossPoll)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -543,8 +543,6 @@ TEST(dmPlatform, WindowsCaptureHeldAcrossPoll)
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
     dmPlatform::ShowWindow(window);
     HWND hwnd = dmPlatform::GetWindowsHWND(window);
-    HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
-    ASSERT_NE((HWND)0, child);
     SetFocus(hwnd);
     dmPlatform::PollEvents(window);
 
@@ -552,22 +550,33 @@ TEST(dmPlatform, WindowsCaptureHeldAcrossPoll)
     ASSERT_TRUE(GetKeyboardState(saved));
     memcpy(state, saved, sizeof(state));
     int left_key = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-    state[left_key] = 0x80;
-    ASSERT_TRUE(SetKeyboardState(state));
-    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
-    ASSERT_EQ(hwnd, SetCapture(child));
-    dmPlatform::PollEvents(window);
-    EXPECT_EQ(child, GetCapture());
-    EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    const DWORD styles[] = { WS_CHILD, WS_POPUP };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(styles); ++i)
+    {
+        HWND target = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", styles[i], 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
+        ASSERT_NE((HWND)0, target);
+        state[left_key] = 0x80;
+        ASSERT_TRUE(SetKeyboardState(state));
+        SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+        ASSERT_EQ(hwnd, SetCapture(target));
+        dmPlatform::PollEvents(window);
+        EXPECT_EQ(target, GetCapture());
+        EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
 
-    ASSERT_EQ(child, SetCapture(hwnd));
-    SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, 0);
-    dmPlatform::PollEvents(window);
-    EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+        ASSERT_EQ(target, SetCapture(hwnd));
+        SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, 0);
+        dmPlatform::PollEvents(window);
+        EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
 
-    SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
-    dmPlatform::PollEvents(window);
-    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+        state[left_key] = 0;
+        ASSERT_TRUE(SetKeyboardState(state));
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+        dmPlatform::PollEvents(window);
+        EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+        EXPECT_EQ((HWND)0, GetCapture());
+        DestroyWindow(target);
+    }
+
     EXPECT_TRUE(SetKeyboardState(saved));
     dmPlatform::DeleteWindow(window);
 }
