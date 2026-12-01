@@ -461,6 +461,77 @@ TEST(VulkanFormatTest, SampledDepthStencilFallback)
     vkGetPhysicalDeviceFormatProperties = previous;
 }
 
+static VkPipelineStageFlags g_DepthReadStages;
+static VkPipelineStageFlags g_BeforeDepthPassStages;
+static VkPipelineStageFlags g_AfterDepthPassStages;
+
+static void VKAPI_CALL CaptureDepthReadBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags dst_stages,
+                                               VkDependencyFlags, uint32_t, const VkMemoryBarrier*,
+                                               uint32_t, const VkBufferMemoryBarrier*, uint32_t, const VkImageMemoryBarrier*)
+{
+    g_DepthReadStages = dst_stages;
+}
+
+static VkResult VKAPI_CALL CaptureDepthDependencies(VkDevice, const VkRenderPassCreateInfo* info, const VkAllocationCallbacks*, VkRenderPass* pass)
+{
+    for (uint32_t i = 0; i < info->dependencyCount; ++i)
+    {
+        const VkSubpassDependency& dep = info->pDependencies[i];
+        if (dep.srcSubpass == VK_SUBPASS_EXTERNAL && (dep.srcAccessMask & VK_ACCESS_SHADER_READ_BIT))
+        {
+            g_BeforeDepthPassStages = dep.srcStageMask;
+        }
+        if (dep.dstSubpass == VK_SUBPASS_EXTERNAL && (dep.dstAccessMask & VK_ACCESS_SHADER_READ_BIT))
+        {
+            g_AfterDepthPassStages = dep.dstStageMask;
+        }
+    }
+    *pass = NewHandle<VkRenderPass>();
+    return VK_SUCCESS;
+}
+
+// Depth image transitions and both ends of a depth pass must cover shader reads on the selected graphics queue.
+TEST_F(VulkanInitializationTest, SampledDepthQueueStages)
+{
+    using namespace dmGraphics;
+    PFN_vkCmdPipelineBarrier previous_barrier = vkCmdPipelineBarrier;
+    PFN_vkCreateRenderPass previous_render_pass = vkCreateRenderPass;
+    vkCmdPipelineBarrier = CaptureDepthReadBarrier;
+    vkCreateRenderPass = CaptureDepthDependencies;
+
+    const VkQueueFlags queues[] = { VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT };
+    const VkPipelineStageFlags graphics_stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    const VkPipelineStageFlags all_shader_stages = graphics_stages | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    LogicalDevice device = {};
+    device.m_Device = NewHandle<VkDevice>();
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(queues); ++i)
+    {
+        g_DepthReadStages = g_BeforeDepthPassStages = g_AfterDepthPassStages = 0;
+        device.m_GraphicsQueueFlags = queues[i];
+        VulkanTexture depth;
+        InitializeVulkanTexture(&depth);
+        depth.m_ImageLayout[0] = VK_IMAGE_LAYOUT_UNDEFINED;
+        TransitionImageLayoutWithCmdBuffer(&device, VK_NULL_HANDLE, &depth, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 1);
+
+        RenderPassAttachment attachment = {};
+        attachment.m_Format = VK_FORMAT_D32_SFLOAT;
+        attachment.m_ImageLayout = attachment.m_ImageLayoutInitial = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        attachment.m_LoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        attachment.m_StoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderPass pass = VK_NULL_HANDLE;
+        EXPECT_EQ(VK_SUCCESS, CreateRenderPass(&device, VK_SAMPLE_COUNT_1_BIT, 0, 0, &attachment, 0, &pass));
+
+        const VkPipelineStageFlags expected = (queues[i] & VK_QUEUE_COMPUTE_BIT) ? all_shader_stages : graphics_stages;
+        EXPECT_EQ(expected, g_DepthReadStages & all_shader_stages);
+        EXPECT_EQ(expected, g_BeforeDepthPassStages & all_shader_stages);
+        EXPECT_EQ(expected, g_AfterDepthPassStages & all_shader_stages);
+        vkDestroyRenderPass(device.m_Device, pass, 0);
+    }
+    ReleaseHandle(device.m_Device);
+    vkCmdPipelineBarrier = previous_barrier;
+    vkCreateRenderPass = previous_render_pass;
+}
+
 // Verifies the offscreen pass variants preserve depth/stencil on rebind even
 // if the driver happens to leave DONT_CARE attachments intact.
 TEST_F(VulkanInitializationTest, OffscreenDepthStencilLoadOps)

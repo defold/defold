@@ -1027,7 +1027,7 @@ namespace dmGraphics
             attachment_resolve = &attachments[2];
         }
 
-        res = CreateRenderPass(vk_device, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &context->m_MainRenderPass);
+        res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &context->m_MainRenderPass);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -1053,7 +1053,7 @@ namespace dmGraphics
             attachments[2].m_LoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         }
 
-        res = CreateRenderPass(vk_device, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &context->m_MainRenderPassLoad);
+        res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &context->m_MainRenderPassLoad);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -2256,6 +2256,7 @@ namespace dmGraphics
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
             VulkanTexture* tex_sc = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
             TransitionImageLayoutWithCmdBuffer(
+                &context->m_LogicalDevice,
                 context->m_MainCommandBuffers[frameInFlight],
                 tex_sc,
                 VK_IMAGE_ASPECT_COLOR_BIT,
@@ -4905,7 +4906,7 @@ namespace dmGraphics
             }
         }
 
-        VkResult res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPass);
+        VkResult res = CreateRenderPass(&context->m_LogicalDevice, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPass);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -4932,7 +4933,7 @@ namespace dmGraphics
             }
             if (needs_clear_variant)
             {
-                res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClear);
+                res = CreateRenderPass(&context->m_LogicalDevice, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClear);
                 if (res != VK_SUCCESS)
                 {
                     return res;
@@ -4951,7 +4952,7 @@ namespace dmGraphics
         {
             RenderPassAttachment depth_stencil_clear = *rp_attachment_depth_stencil;
             depth_stencil_clear.m_LoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures, &depth_stencil_clear, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClearColorDepth);
+            res = CreateRenderPass(&context->m_LogicalDevice, vk_sample_count, rp_attachments, num_color_textures, &depth_stencil_clear, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClearColorDepth);
             if (res != VK_SUCCESS)
             {
                 return res;
@@ -4963,7 +4964,7 @@ namespace dmGraphics
             rp_attachments[i].m_LoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             rp_attachments[i].m_ImageLayoutInitial = rp_attachments[i].m_ImageLayout;
         }
-        res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures,
+        res = CreateRenderPass(&context->m_LogicalDevice, vk_sample_count, rp_attachments, num_color_textures,
             rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassLoad);
         if (res != VK_SUCCESS) return res;
 
@@ -5800,6 +5801,7 @@ namespace dmGraphics
         }
 
         TransitionImageLayoutWithCmdBuffer(
+            &context->m_LogicalDevice,
             vk_command_buffer,
             texture_out,
             VK_IMAGE_ASPECT_COLOR_BIT,
@@ -5823,6 +5825,7 @@ namespace dmGraphics
             slice_size);
 
         TransitionImageLayoutWithCmdBuffer(
+            &context->m_LogicalDevice,
             vk_command_buffer,
             texture_out,
             VK_IMAGE_ASPECT_COLOR_BIT,
@@ -6223,7 +6226,7 @@ namespace dmGraphics
                     tex_data_ptr  = temp_data;
                 }
 
-                TransitionImageLayoutWithCmdBuffer(cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
+                TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
 
                 // TODO: Benchmark reusing a mapped staging buffer owned by the async worker.
                 // The worker can reuse it once the upload fence below signals. Cap the memory kept between jobs.
@@ -6233,7 +6236,7 @@ namespace dmGraphics
                 CopyToTextureWithStagingBuffer(context, cmd_buffer, &stage_buffer, tex, ap.m_Params, tex_data_size, tex_data_ptr);
             }
 
-            TransitionImageLayoutWithCmdBuffer(cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
+            TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
 
             VkFence fence;
             VkResult res = SubmitCommandBuffer(&context->m_LogicalDevice, cmd_buffer, &fence);

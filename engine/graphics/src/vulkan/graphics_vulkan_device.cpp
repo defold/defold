@@ -437,7 +437,17 @@ namespace dmGraphics
         VkPipelineStageFlags m_StageMask;
     };
 
-    static LayoutTransitionInfo GetAccessMaskAndStage(VkImageLayout layout)
+    static VkPipelineStageFlags GetShaderStages(const LogicalDevice* device)
+    {
+        VkPipelineStageFlags stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        if (device->m_GraphicsQueueFlags & VK_QUEUE_COMPUTE_BIT)
+        {
+            stages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        }
+        return stages;
+    }
+
+    static LayoutTransitionInfo GetAccessMaskAndStage(const LogicalDevice* device, VkImageLayout layout)
     {
         switch (layout)
         {
@@ -445,10 +455,7 @@ namespace dmGraphics
                 return { 0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT };
 
             case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-                return { VK_ACCESS_SHADER_READ_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT };
+                return { VK_ACCESS_SHADER_READ_BIT, GetShaderStages(device) };
 
             case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
                 return { VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT };
@@ -482,6 +489,7 @@ namespace dmGraphics
     }
 
     void TransitionImageLayoutWithCmdBuffer(
+            const LogicalDevice* device,
             VkCommandBuffer vk_command_buffer,
             VulkanTexture* texture,
             VkImageAspectFlags vk_image_aspect,
@@ -493,8 +501,8 @@ namespace dmGraphics
         if (old_layout == new_layout)
             return;
 
-        LayoutTransitionInfo src = GetAccessMaskAndStage(old_layout);
-        LayoutTransitionInfo dst = GetAccessMaskAndStage(new_layout);
+        LayoutTransitionInfo src = GetAccessMaskAndStage(device, old_layout);
+        LayoutTransitionInfo dst = GetAccessMaskAndStage(device, new_layout);
 
         VkImageMemoryBarrier barrier{};
         barrier.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -536,7 +544,7 @@ namespace dmGraphics
         VkCommandPool vk_command_pool = command_pool != VK_NULL_HANDLE ? command_pool : logical_device->m_CommandPool;
         VkCommandBuffer vk_command_buffer = BeginSingleTimeCommands(vk_device, vk_command_pool);
 
-        TransitionImageLayoutWithCmdBuffer(vk_command_buffer, texture, vk_image_aspect, vk_to_layout, base_mip_level, layer_count);
+        TransitionImageLayoutWithCmdBuffer(logical_device, vk_command_buffer, texture, vk_image_aspect, vk_to_layout, base_mip_level, layer_count);
 
         VkFence fence;
         SubmitCommandBuffer(logical_device, vk_command_buffer, &fence);
@@ -1035,7 +1043,7 @@ bail:
         return vkCreateSampler(vk_device, &vk_sampler_create_info, 0, vk_sampler_out);
     }
 
-    VkResult CreateRenderPass(VkDevice vk_device, VkSampleCountFlagBits vk_sample_flags,
+    VkResult CreateRenderPass(const LogicalDevice* device, VkSampleCountFlagBits vk_sample_flags,
         RenderPassAttachment* colorAttachments, uint8_t numColorAttachments,
         RenderPassAttachment* depthStencilAttachment,
         RenderPassAttachment* resolveAttachments,
@@ -1144,13 +1152,15 @@ bail:
         {
             // Order earlier shader reads before the attachment transition, and
             // make attachment writes visible to graphics or compute shader reads.
+            // ALL_COMMANDS in a subpass dependency only covers graphics stages.
+            const VkPipelineStageFlags shader_stages = GetShaderStages(device);
             vk_sub_pass_dependencies[1].srcSubpass = 0;
             vk_sub_pass_dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
             vk_sub_pass_dependencies[1].srcStageMask = vk_sub_pass_dependencies[0].srcStageMask;
             vk_sub_pass_dependencies[1].srcAccessMask = vk_sub_pass_dependencies[0].srcAccessMask;
-            vk_sub_pass_dependencies[1].dstStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            vk_sub_pass_dependencies[1].dstStageMask = shader_stages;
             vk_sub_pass_dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            vk_sub_pass_dependencies[0].srcStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            vk_sub_pass_dependencies[0].srcStageMask |= shader_stages;
             vk_sub_pass_dependencies[0].srcAccessMask |= VK_ACCESS_SHADER_READ_BIT;
             ++dependency_count;
         }
@@ -1177,7 +1187,7 @@ bail:
         render_pass_create_info.dependencyCount = dependency_count;
         render_pass_create_info.pDependencies   = vk_sub_pass_dependencies;
 
-        VkResult res = vkCreateRenderPass(vk_device, &render_pass_create_info, 0, renderPassOut);
+        VkResult res = vkCreateRenderPass(device->m_Device, &render_pass_create_info, 0, renderPassOut);
 
         delete[] vk_attachment_desc;
         delete[] vk_attachment_color_ref;
@@ -1851,6 +1861,7 @@ bail:
 
         if (res == VK_SUCCESS)
         {
+            logicalDeviceOut->m_GraphicsQueueFlags = device->m_QueueFamilyProperties[queueFamily.m_GraphicsQueueIx].queueFlags;
             vkGetDeviceQueue(logicalDeviceOut->m_Device, queueFamily.m_GraphicsQueueIx, 0, &logicalDeviceOut->m_GraphicsQueue);
             vkGetDeviceQueue(logicalDeviceOut->m_Device, queueFamily.m_PresentQueueIx, 0, &logicalDeviceOut->m_PresentQueue);
 
