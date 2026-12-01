@@ -45,6 +45,11 @@ namespace dmWindowTest
         ClientSize(window, width, height);
     }
 
+    void SendFocusEvent(HWindow window, bool focused)
+    {
+        SendMessageW(dmPlatform::GetWindowsHWND(window), focused ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
+    }
+
     int MonitorCount()
     {
         return GetSystemMetrics(SM_CMONITORS);

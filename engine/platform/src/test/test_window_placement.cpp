@@ -70,6 +70,119 @@ static void AcquireOnWorker(void* data)
 }
 
 #if defined(_WIN32) || defined(__MACH__)
+struct FocusRecorder
+{
+    dmArray<int>* m_Events;
+    int           m_Id;
+};
+
+static void RecordFocus(void* data, uint32_t focused)
+{
+    FocusRecorder* recorder = (FocusRecorder*)data;
+    if (recorder->m_Events->Full())
+    {
+        recorder->m_Events->OffsetCapacity(8);
+    }
+
+    recorder->m_Events->Push(focused ? recorder->m_Id : -recorder->m_Id);
+}
+
+struct WindowFocus : public jc_test_base_class
+{
+    dmArray<int>  m_Events;
+    FocusRecorder m_Recorders[3];
+    HWindow       m_First, m_Second;
+
+    void SetUp()
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            m_Recorders[i].m_Events = &m_Events;
+            m_Recorders[i].m_Id = i + 1;
+        }
+
+        m_First = WindowNew();
+        m_Second = WindowNew();
+    }
+
+    void TearDown()
+    {
+        WindowDelete(m_Second);
+        WindowDelete(m_First);
+    }
+
+    void Open(HWindow window, FWindowFocusCallback callback, void* data)
+    {
+        WindowCreateParams params;
+        WindowCreateParamsInitialize(&params);
+        params.m_GraphicsApi = WINDOW_GRAPHICS_API_WEBGPU;
+        params.m_Hidden = true;
+        params.m_FocusCallback = callback;
+        params.m_FocusCallbackUserData = data;
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
+    }
+
+    static void ReopenSecondOnFocus(void* data, uint32_t focused)
+    {
+        WindowFocus* test = (WindowFocus*)data;
+        RecordFocus(&test->m_Recorders[0], focused);
+        if (focused)
+        {
+            WindowClose(test->m_Second);
+            test->Open(test->m_Second, RecordFocus, &test->m_Recorders[2]);
+            dmWindowTest::SendFocusEvent(test->m_Second, true);
+            WindowPollEvents(test->m_Second);
+            EXPECT_EQ(1u, test->m_Events.Size());
+        }
+    }
+
+};
+
+// Focus transfers must keep their native order when both windows are new and when just one has polled.
+TEST_F(WindowFocus, StartupEventOrder)
+{
+    Open(m_First, RecordFocus, &m_Recorders[0]);
+    Open(m_Second, RecordFocus, &m_Recorders[1]);
+    dmWindowTest::SendFocusEvent(m_First, true);
+    dmWindowTest::SendFocusEvent(m_First, false);
+    dmWindowTest::SendFocusEvent(m_Second, true);
+    dmWindowTest::SendFocusEvent(m_Second, false);
+    dmWindowTest::SendFocusEvent(m_First, true);
+    EXPECT_EQ(0u, m_Events.Size());
+    WindowPollEvents(m_First);
+    const int startup[] = { 1, -1, 2, -2, 1 };
+    ASSERT_EQ(5u, m_Events.Size());
+    EXPECT_ARRAY_EQ_LEN(startup, m_Events.Begin(), m_Events.Size());
+
+    WindowClose(m_Second);
+    Open(m_Second, RecordFocus, &m_Recorders[1]);
+    m_Events.SetSize(0);
+    dmWindowTest::SendFocusEvent(m_First, false);
+    dmWindowTest::SendFocusEvent(m_Second, true);
+    dmWindowTest::SendFocusEvent(m_Second, false);
+    dmWindowTest::SendFocusEvent(m_First, true);
+    EXPECT_EQ(1u, m_Events.Size());
+    WindowPollEvents(m_First);
+    const int reopened[] = { -1, 2, -2, 1 };
+    ASSERT_EQ(4u, m_Events.Size());
+    EXPECT_ARRAY_EQ_LEN(reopened, m_Events.Begin(), m_Events.Size());
+}
+
+// Reopening another handle inside a focus callback must discard its old events, even during a nested poll.
+TEST_F(WindowFocus, ReopenDuringStartupCallback)
+{
+    Open(m_First, ReopenSecondOnFocus, this);
+    Open(m_Second, RecordFocus, &m_Recorders[1]);
+    dmWindowTest::SendFocusEvent(m_First, true);
+    dmWindowTest::SendFocusEvent(m_Second, true);
+    dmWindowTest::SendFocusEvent(m_Second, false);
+    dmWindowTest::SendFocusEvent(m_First, false);
+    WindowPollEvents(m_First);
+    const int expected[] = { 1, -1, 3 };
+    ASSERT_EQ(3u, m_Events.Size());
+    EXPECT_ARRAY_EQ_LEN(expected, m_Events.Begin(), m_Events.Size());
+}
+
 // An extension must still be able to use its own context after the last Defold ES window closes.
 TEST(WindowOpenGL, ExternalANGLEContextSurvivesClose)
 {

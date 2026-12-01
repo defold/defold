@@ -47,6 +47,19 @@ namespace dmWindowTest
         *height = NSHeight(bounds);
     }
 
+    void SendFocusEvent(HWindow handle, bool focused)
+    {
+        NSWindow* window = dmPlatform::GetOSXNSWindow(handle);
+        if (focused)
+        {
+            [window.delegate windowDidBecomeKey:[NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:window]];
+        }
+        else
+        {
+            [window.delegate windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:window]];
+        }
+    }
+
     int MonitorCount()
     {
         return (int)[NSScreen screens].count;

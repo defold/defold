@@ -544,14 +544,13 @@ namespace dmPlatform
     void PollEvents(HWindow)
     {
         DWORD thread = GetCurrentThreadId();
-        struct PendingWindow
+        struct PendingResize
         {
             HWindow  m_Handle;
             HWND     m_Window;
             uint32_t m_ResizeCount;
-            bool     m_Resize;
         };
-        dmArray<PendingWindow> pending;
+        dmArray<PendingResize> pending_resizes;
         for (HWindow current = g_Windows; current; current = current->m_Next)
         {
             if (!current->m_Ready || current->m_EventThread != thread)
@@ -559,32 +558,29 @@ namespace dmPlatform
                 continue;
             }
 
-            const bool resize = TakeWindowPlacementResize(current, current->m_ResizeCallbackCount);
-            if (resize || !current->m_Focus.m_DispatchEnabled)
+            current->m_Focus.m_DispatchEnabled = true;
+            if (TakeWindowPlacementResize(current, current->m_ResizeCallbackCount))
             {
-                if (pending.Full())
+                if (pending_resizes.Full())
                 {
-                    pending.OffsetCapacity(4);
+                    pending_resizes.OffsetCapacity(4);
                 }
 
-                PendingWindow item = { current, current->m_Window, current->m_ResizeCallbackCount, resize };
-                pending.Push(item);
+                PendingResize item = { current, current->m_Window, current->m_ResizeCallbackCount };
+                pending_resizes.Push(item);
             }
         }
 
+        DispatchPendingWindowFocus();
+
         // A deferred callback can close its own window or another one in the same poll.
-        for (uint32_t i = 0; i < pending.Size(); ++i)
+        for (uint32_t i = 0; i < pending_resizes.Size(); ++i)
         {
-            const PendingWindow& item = pending[i];
+            const PendingResize& item = pending_resizes[i];
             HWindow current = item.m_Handle;
-            if ((HWindow)GetWindowLongPtrW(item.m_Window, GWLP_USERDATA) == current)
+            if ((HWindow)GetWindowLongPtrW(item.m_Window, GWLP_USERDATA) == current && current->m_ResizeCallbackCount == item.m_ResizeCount)
             {
-                PollWindowFocus(current->m_Focus, current->m_Params);
-                if (item.m_Resize && (HWindow)GetWindowLongPtrW(item.m_Window, GWLP_USERDATA) == current &&
-                    current->m_ResizeCallbackCount == item.m_ResizeCount)
-                {
-                    NotifyWindowResize(current, current->m_Params, current->m_ResizeCallbackCount);
-                }
+                NotifyWindowResize(current, current->m_Params, current->m_ResizeCallbackCount);
             }
         }
 
