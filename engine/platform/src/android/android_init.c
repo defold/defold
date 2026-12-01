@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "mobile_shared/window_mobile_private.h"
+#include "platform_window_constants.h"
 
 #include "window_joystick.h"
 #include "android_log.h"
@@ -770,29 +771,29 @@ int32_t dmNativeAndroidDispatchInput(struct android_app* app, JNIEnv* env, struc
 
         // check for key events that should generate both a text and key trigger
         switch (code) {
-            case AKEYCODE_STAR: dmNativeInputKey( '*', dmNative_action ); break;
-            case AKEYCODE_POUND: dmNativeInputKey( '#', dmNative_action ); break;
-            case AKEYCODE_COMMA: dmNativeInputKey( ',', dmNative_action ); break;
-            case AKEYCODE_PERIOD: dmNativeInputKey( '.', dmNative_action ); break;
-            case AKEYCODE_SPACE: dmNativeInputKey( NATIVE_KEY_SPACE, dmNative_action ); break;
-            case AKEYCODE_GRAVE: dmNativeInputKey( '`', dmNative_action ); break;
-            case AKEYCODE_MINUS: dmNativeInputKey( '-', dmNative_action ); break;
-            case AKEYCODE_EQUALS: dmNativeInputKey( '=', dmNative_action ); break;
-            case AKEYCODE_LEFT_BRACKET: dmNativeInputKey( '[', dmNative_action ); break;
-            case AKEYCODE_RIGHT_BRACKET: dmNativeInputKey( ']', dmNative_action ); break;
-            case AKEYCODE_BACKSLASH: dmNativeInputKey( '\\', dmNative_action ); break;
-            case AKEYCODE_SEMICOLON: dmNativeInputKey( ';', dmNative_action ); break;
-            case AKEYCODE_APOSTROPHE: dmNativeInputKey( '\'', dmNative_action ); break;
-            case AKEYCODE_SLASH: dmNativeInputKey( '/', dmNative_action ); break;
-            case AKEYCODE_AT: dmNativeInputKey( '@', dmNative_action ); break;
-            case AKEYCODE_PLUS: dmNativeInputKey( '+', dmNative_action ); break;
+            case AKEYCODE_STAR: dmNativeInputKey( PLATFORM_KEY_ASTERISK, dmNative_action ); break;
+            case AKEYCODE_POUND: dmNativeInputKey( PLATFORM_KEY_HASH, dmNative_action ); break;
+            case AKEYCODE_COMMA: dmNativeInputKey( PLATFORM_KEY_COMMA, dmNative_action ); break;
+            case AKEYCODE_PERIOD: dmNativeInputKey( PLATFORM_KEY_PERIOD, dmNative_action ); break;
+            case AKEYCODE_SPACE: dmNativeInputKey( PLATFORM_KEY_SPACE, dmNative_action ); break;
+            case AKEYCODE_GRAVE: dmNativeInputKey( PLATFORM_KEY_BACKQUOTE, dmNative_action ); break;
+            case AKEYCODE_MINUS: dmNativeInputKey( PLATFORM_KEY_MINUS, dmNative_action ); break;
+            case AKEYCODE_EQUALS: dmNativeInputKey( PLATFORM_KEY_EQUALS, dmNative_action ); break;
+            case AKEYCODE_LEFT_BRACKET: dmNativeInputKey( PLATFORM_KEY_LBRACKET, dmNative_action ); break;
+            case AKEYCODE_RIGHT_BRACKET: dmNativeInputKey( PLATFORM_KEY_RBRACKET, dmNative_action ); break;
+            case AKEYCODE_BACKSLASH: dmNativeInputKey( PLATFORM_KEY_BACKSLASH, dmNative_action ); break;
+            case AKEYCODE_SEMICOLON: dmNativeInputKey( PLATFORM_KEY_SEMICOLON, dmNative_action ); break;
+            case AKEYCODE_APOSTROPHE: dmNativeInputKey( PLATFORM_KEY_QUOTE, dmNative_action ); break;
+            case AKEYCODE_SLASH: dmNativeInputKey( PLATFORM_KEY_SLASH, dmNative_action ); break;
+            case AKEYCODE_AT: dmNativeInputKey( PLATFORM_KEY_AT, dmNative_action ); break;
+            case AKEYCODE_PLUS: dmNativeInputKey( PLATFORM_KEY_PLUS, dmNative_action ); break;
             default:
                 if ((code >= AKEYCODE_A) && (code <= AKEYCODE_Z)) {
-                    const int key = 'A' + (code - AKEYCODE_A);
+                    const int key = PLATFORM_KEY_A + (code - AKEYCODE_A);
                     dmNativeInputKey( key, dmNative_action );
                 }
                 else if ((code >= AKEYCODE_0) && (code <= AKEYCODE_9)) {
-                    const int key = '0' + (code - AKEYCODE_0);
+                    const int key = PLATFORM_KEY_0 + (code - AKEYCODE_0);
                     dmNativeInputKey( key, dmNative_action );
                 }
                 break;
