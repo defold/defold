@@ -55,6 +55,12 @@ struct X11Drag
     Time   m_Time;
 };
 
+struct X11KeyPress
+{
+    uint32_t m_Timestamp;
+    uint64_t m_ExpiresAt;
+};
+
 struct LinuxX11
 {
     Colormap      m_ColorMap;
@@ -65,6 +71,7 @@ struct LinuxX11
     int           m_RandREventBase;
     int           m_XkbEventBase;
     int16_t       m_KeyCodes[256];
+    X11KeyPress   m_LastKeyPress[256];
     int           m_LastCursorX, m_LastCursorY, m_RestoreCursorX, m_RestoreCursorY;
     int           m_WarpX, m_WarpY;
     unsigned long m_GrabSerial, m_WarpSerial;
@@ -1192,12 +1199,37 @@ namespace dmPlatform
         return c >= 32 && !(c >= 127 && c < 160) && !(c >= 0xd800 && c <= 0xdfff) && c <= 0x10ffff ? c : 0;
     }
 
+    static bool AcceptXIMKeyPress(X11KeyPress& last, uint32_t timestamp)
+    {
+        if (timestamp == CurrentTime)
+        {
+            return true;
+        }
+
+        // X server timestamps wrap in 32 bits. After half a cycle of inactivity either order is possible.
+        const uint64_t now = dmTime::GetMonotonicTime();
+        if (now < last.m_ExpiresAt && (int32_t)(timestamp - last.m_Timestamp) <= 0)
+        {
+            return false;
+        }
+
+        last.m_Timestamp = timestamp;
+        last.m_ExpiresAt = now + (1ULL << 31) * 1000;
+        return true;
+    }
+
     static void KeyEvent(HWindow w, unsigned keycode, XKeyEvent& e, bool down, bool filtered)
     {
-        int code = keycode < 256 ? w->m_X11->m_KeyCodes[keycode] : -1;
-        if (code >= 0)
+        LinuxX11* x = w->m_X11;
+        // An input method can replay a press after release to commit text.
+        if (keycode < DM_ARRAY_SIZE(x->m_KeyCodes) &&
+            (!down || !x->m_IC || AcceptXIMKeyPress(x->m_LastKeyPress[keycode], (uint32_t)e.time)))
         {
-            w->m_Keys[code] = down;
+            int code = x->m_KeyCodes[keycode];
+            if (code >= 0)
+            {
+                w->m_Keys[code] = down;
+            }
         }
 
         if (!down || filtered || !w->m_Char || (e.state & (ControlMask | Mod1Mask)))
@@ -1205,7 +1237,7 @@ namespace dmPlatform
             return;
         }
 
-        if (!w->m_X11->m_IC)
+        if (!x->m_IC)
         {
             unsigned c = X11LookupCharacter(&e);
             if (c)
@@ -1219,12 +1251,12 @@ namespace dmPlatform
         KeySym sym;
         Status status;
         char buf[64];
-        int n = g_Xlib.Xutf8LookupString(w->m_X11->m_IC, &e, buf, sizeof(buf), &sym, &status);
+        int n = g_Xlib.Xutf8LookupString(x->m_IC, &e, buf, sizeof(buf), &sym, &status);
         if (status == XBufferOverflow)
         {
             dmArray<char> large;
             large.EnsureSize(n + 1);
-            n = g_Xlib.Xutf8LookupString(w->m_X11->m_IC, &e, large.Begin(), large.Size(), &sym, &status);
+            n = g_Xlib.Xutf8LookupString(x->m_IC, &e, large.Begin(), large.Size(), &sym, &status);
             if (n > 0)
             {
                 LinuxText(w, large.Begin(), n);
@@ -1675,6 +1707,7 @@ namespace dmPlatform
             x->m_ColorMap = 0;
         }
 
+        memset(x->m_LastKeyPress, 0, sizeof(x->m_LastKeyPress));
         x->m_ResizeRequests.Clear();
         x->m_AppliedResizeSerials.Clear();
         x->m_LastResizeWidth = x->m_LastResizeHeight = 0;
