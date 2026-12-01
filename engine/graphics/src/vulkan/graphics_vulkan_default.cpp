@@ -136,15 +136,7 @@ namespace dmGraphics
 
             VulkanDestroyResources(_context);
 
-            if (context->m_WindowSurface != VK_NULL_HANDLE)
-            {
-#if ANDROID
-                DestroyAndroidWindowSurface(context->m_Instance, context->m_WindowSurface);
-#else
-                vkDestroySurfaceKHR(context->m_Instance, context->m_WindowSurface, 0);
-#endif
-                context->m_WindowSurface = VK_NULL_HANDLE;
-            }
+            DestroyWindowSurface(context);
 
             DestroyInstance(&context->m_Instance);
 

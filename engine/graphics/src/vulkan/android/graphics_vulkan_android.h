@@ -29,7 +29,6 @@ namespace dmGraphics
     bool     AndroidVulkanIsRecommended(const VkPhysicalDeviceProperties* physical_device_properties);
     void     SyncAndroidVulkanWindowSize(VulkanContext* context);
     void     DestroyAndroidWindowSurface(VkInstance instance, VkSurfaceKHR surface);
-    VkResult RecreateAndroidWindowSurface(void* ctx);
 }
 
 #endif // DM_GRAPHICS_VULKAN_ANDROID_H

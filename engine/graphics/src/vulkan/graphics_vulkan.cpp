@@ -1140,6 +1140,61 @@ namespace dmGraphics
         texture->m_Handle.m_ImageView = VK_NULL_HANDLE;
     }
 
+    static VkResult CreateContextWindowSurface(VulkanContext* context)
+    {
+        VkSurfaceKHR surface;
+        void** native_window_out = 0;
+#if ANDROID
+        native_window_out = &context->m_AndroidVulkanWindow;
+#endif
+        bool high_dpi = dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_HIGH_DPI);
+        VkResult result = CreateWindowSurface(context->m_BaseContext.m_Window, context->m_Instance, &surface, high_dpi, native_window_out);
+        if (result == VK_SUCCESS)
+        {
+            context->m_WindowSurface = surface;
+        }
+
+        return result;
+    }
+
+    void DestroyWindowSurface(VulkanContext* context)
+    {
+        if (context->m_WindowSurface != VK_NULL_HANDLE)
+        {
+#if ANDROID
+            DestroyAndroidWindowSurface(context->m_Instance, context->m_WindowSurface);
+#else
+            vkDestroySurfaceKHR(context->m_Instance, context->m_WindowSurface, 0);
+#endif
+            context->m_WindowSurface = VK_NULL_HANDLE;
+        }
+    }
+
+    static VkResult ReplaceWindowSurface(void* ctx)
+    {
+        VulkanContext* context = (VulkanContext*) ctx;
+        DestroyWindowSurface(context);
+        context->m_SwapChain->m_Surface = VK_NULL_HANDLE;
+
+        VkResult result = CreateContextWindowSurface(context);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
+
+        VkBool32 supported;
+        result = vkGetPhysicalDeviceSurfaceSupportKHR(context->m_PhysicalDevice.m_Device, context->m_SwapChain->m_QueueFamily.m_PresentQueueIx,
+                                                      context->m_WindowSurface, &supported);
+        if (result != VK_SUCCESS || !supported)
+        {
+            return result != VK_SUCCESS ? result : VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        context->m_SwapChain->m_Surface = context->m_WindowSurface;
+        context->m_WindowSurfaceNeedsReplacement = 0;
+        return VK_SUCCESS;
+    }
+
     static void DestroySwapChainResources(VulkanContext* context)
     {
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
@@ -1264,7 +1319,7 @@ namespace dmGraphics
         return res;
     }
 
-    VkResult EnsureSwapChainReady(VulkanContext* context)
+    static VkResult UpdateWindowSwapChain(VulkanContext* context)
     {
         if (context->m_FrameBegun)
         {
@@ -1287,7 +1342,7 @@ namespace dmGraphics
 #endif
         bool force_rebuild = context->m_SwapChainNeedsRebuild || context->m_SwapIntervalChanged;
         VkExtent2D requested = context->m_FixedSwapChainExtent;
-        bool needs_recheck = force_rebuild || context->m_SwapChainNeedsRecheck;
+        bool needs_recheck = force_rebuild || context->m_SwapChainNeedsRecheck || context->m_WindowSurfaceNeedsReplacement;
         if (!requested.width)
         {
             requested = window_extent;
@@ -1307,30 +1362,39 @@ namespace dmGraphics
 
         // Retain the request through a zero extent or a failed query/rebuild.
         context->m_SwapChainNeedsRecheck = 1;
-        VkSurfaceCapabilitiesKHR capabilities;
-        VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, &capabilities);
-        if (result != VK_SUCCESS)
+        VkResult result;
+        if (context->m_WindowSurfaceNeedsReplacement)
         {
-            dmLogOnceError("Failed to query Vulkan surface capabilities: %s", VkResultToStr(result));
-            return result;
+            result = RecreateSwapChainResources(context, &requested.width, &requested.height, ReplaceWindowSurface, context);
+        }
+        else
+        {
+            VkSurfaceCapabilitiesKHR capabilities;
+            result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, &capabilities);
+            if (result != VK_SUCCESS)
+            {
+                dmLogOnceError("Failed to query Vulkan surface capabilities: %s", VkResultToStr(result));
+                return result;
+            }
+
+            VkExtent2D extent = GetSwapChainExtent(capabilities, requested.width, requested.height);
+            if (extent.width == 0 || extent.height == 0)
+            {
+                return VK_NOT_READY;
+            }
+
+            const VkExtent2D current = context->m_SwapChain->m_ImageExtent;
+            if (!force_rebuild && extent.width == current.width && extent.height == current.height &&
+                SwapChainSurfaceSettingsMatch(capabilities, context->m_SwapChainCapabilities.m_SurfaceCapabilities))
+            {
+                context->m_LastCheckedWindowExtent = window_extent;
+                context->m_SwapChainNeedsRecheck = 0;
+                return VK_SUCCESS;
+            }
+
+            result = RecreateSwapChainResources(context, &requested.width, &requested.height, 0, 0, &capabilities);
         }
 
-        VkExtent2D extent = GetSwapChainExtent(capabilities, requested.width, requested.height);
-        if (extent.width == 0 || extent.height == 0)
-        {
-            return VK_NOT_READY;
-        }
-
-        const VkExtent2D current = context->m_SwapChain->m_ImageExtent;
-        if (!force_rebuild && extent.width == current.width && extent.height == current.height &&
-            SwapChainSurfaceSettingsMatch(capabilities, context->m_SwapChainCapabilities.m_SurfaceCapabilities))
-        {
-            context->m_LastCheckedWindowExtent = window_extent;
-            context->m_SwapChainNeedsRecheck = 0;
-            return VK_SUCCESS;
-        }
-
-        result = RecreateSwapChainResources(context, &requested.width, &requested.height, 0, 0, &capabilities);
         if (result == VK_SUCCESS)
         {
             context->m_LastCheckedWindowExtent = window_extent;
@@ -1342,6 +1406,17 @@ namespace dmGraphics
         {
             dmLogOnceError("Failed to recreate Vulkan swapchain resources: %s", VkResultToStr(result));
         }
+        return result;
+    }
+
+    VkResult EnsureSwapChainReady(VulkanContext* context)
+    {
+        VkResult result = UpdateWindowSwapChain(context);
+        if (result == VK_ERROR_SURFACE_LOST_KHR)
+        {
+            context->m_WindowSurfaceNeedsReplacement = 1;
+        }
+
         return result;
     }
 
@@ -1950,11 +2025,7 @@ namespace dmGraphics
     bool InitializeVulkan(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        void** native_window_out = 0;
-#if ANDROID
-        native_window_out = &context->m_AndroidVulkanWindow;
-#endif
-        VkResult res = CreateWindowSurface(context->m_BaseContext.m_Window, context->m_Instance, &context->m_WindowSurface, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_HIGH_DPI), native_window_out);
+        VkResult res = CreateContextWindowSurface(context);
         if (res != VK_SUCCESS)
         {
             dmLogError("Could not create window surface for Vulkan, reason: %s.", VkResultToStr(res));
@@ -2302,6 +2373,10 @@ namespace dmGraphics
         }
         else if (res != VK_SUCCESS)
         {
+            if (res == VK_ERROR_SURFACE_LOST_KHR)
+            {
+                context->m_WindowSurfaceNeedsReplacement = 1;
+            }
             dmLogOnceError("Failed to acquire a Vulkan swapchain image: %s", VkResultToStr(res));
             return false;
         }
@@ -2487,7 +2562,11 @@ namespace dmGraphics
             context->m_SwapChain->m_LastPresentId = present_id;
         }
 
-        if (res == VK_ERROR_OUT_OF_DATE_KHR)
+        if (res == VK_ERROR_SURFACE_LOST_KHR)
+        {
+            context->m_WindowSurfaceNeedsReplacement = 1;
+        }
+        else if (res == VK_ERROR_OUT_OF_DATE_KHR)
         {
             context->m_SwapChainNeedsRebuild = 1;
         }

@@ -630,6 +630,7 @@ namespace dmGraphics
         uint32_t                        m_SwapIntervalChanged  : 1;
         uint32_t                        m_SwapChainNeedsRecheck : 1;
         uint32_t                        m_SwapChainNeedsRebuild : 1;
+        uint32_t                        m_WindowSurfaceNeedsReplacement : 1;
         uint32_t                        m_FrameBegun           : 1;
         uint32_t                        m_ImageAvailableConsumed : 1;
         uint32_t                        m_CurrentFrameInFlight : 2;
@@ -732,6 +733,7 @@ namespace dmGraphics
     bool       SwapChainSurfaceSettingsMatch(const VkSurfaceCapabilitiesKHR& a, const VkSurfaceCapabilitiesKHR& b);
     VkResult   GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
 
+    void DestroyWindowSurface(VulkanContext* context);
     bool InitializeVulkan(HContext context);
     void InitializeVulkanTexture(VulkanTexture* t);
     void VulkanStopAsyncProcessing(VulkanContext* context);

@@ -229,6 +229,8 @@ namespace dmGraphics
     {
         if (g_FailureStage == 0)
         {
+            // A failed platform factory may overwrite the output with an invalid handle.
+            *surface = (VkSurfaceKHR) (uintptr_t) 63;
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 

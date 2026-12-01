@@ -275,6 +275,7 @@ TEST_F(WindowResizeTest, SuboptimalRecheckUsesSelectedImageUsage)
 // Windows links the loader directly. Forward these test-local entry points through
 // replaceable pointers so the same result injection works as with VK_NO_PROTOTYPES.
 #if defined(DM_PLATFORM_WINDOWS) && !defined(DM_TEST_WINDOW_DX12)
+static PFN_vkDestroySurfaceKHR g_DestroySurfaceEntryPoint = (PFN_vkDestroySurfaceKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkDestroySurfaceKHR");
 static PFN_vkAcquireNextImageKHR g_AcquireNextImageEntryPoint = (PFN_vkAcquireNextImageKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkAcquireNextImageKHR");
 static PFN_vkQueuePresentKHR g_QueuePresentEntryPoint = (PFN_vkQueuePresentKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkQueuePresentKHR");
 static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEntryPoint = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
@@ -282,6 +283,11 @@ static PFN_vkCreateSwapchainKHR g_CreateSwapchainEntryPoint = (PFN_vkCreateSwapc
 static PFN_vkCreateImage g_CreateImageEntryPoint = (PFN_vkCreateImage) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImage");
 static PFN_vkCreateImageView g_CreateImageViewEntryPoint = (PFN_vkCreateImageView) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImageView");
 static PFN_vkCreateFramebuffer g_CreateFramebufferEntryPoint = (PFN_vkCreateFramebuffer) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateFramebuffer");
+
+extern "C" VKAPI_ATTR void VKAPI_CALL vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks* allocator)
+{
+    g_DestroySurfaceEntryPoint(instance, surface, allocator);
+}
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
                                                                 VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
@@ -324,6 +330,7 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(VkDevice device, c
     return g_CreateFramebufferEntryPoint(device, create_info, allocator, framebuffer);
 }
 
+#define vkDestroySurfaceKHR g_DestroySurfaceEntryPoint
 #define vkAcquireNextImageKHR g_AcquireNextImageEntryPoint
 #define vkQueuePresentKHR g_QueuePresentEntryPoint
 #define vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEntryPoint
@@ -334,6 +341,9 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(VkDevice device, c
 #endif
 
 #if defined(VK_NO_PROTOTYPES) || (defined(DM_PLATFORM_WINDOWS) && !defined(DM_TEST_WINDOW_DX12))
+static PFN_vkDestroySurfaceKHR g_DestroySurface;
+static VkSurfaceKHR g_LostSurface;
+static uint32_t g_DestroyedLostSurfaces;
 static PFN_vkAcquireNextImageKHR g_AcquireNextImage;
 static PFN_vkQueuePresentKHR g_QueuePresent;
 static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilities;
@@ -355,6 +365,23 @@ static bool g_ZeroSurfaceExtent;
 static bool g_OverrideMaximumExtent;
 static VkExtent2D g_MaximumExtent;
 static bool g_AcquireOutOfDate;
+
+static void VKAPI_CALL DestroySurface(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks* allocator)
+{
+    if (surface == g_LostSurface)
+    {
+        // Drivers can recycle the handle value for the next surface.
+        ++g_DestroyedLostSurfaces;
+        g_LostSurface = VK_NULL_HANDLE;
+    }
+
+    g_DestroySurface(instance, surface, allocator);
+}
+
+static VkResult VKAPI_CALL AcquireSurfaceLost(VkDevice, VkSwapchainKHR, uint64_t, VkSemaphore, VkFence, uint32_t*)
+{
+    return VK_ERROR_SURFACE_LOST_KHR;
+}
 
 static VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
                                             VkSemaphore semaphore, VkFence fence, uint32_t* image_index)
@@ -390,9 +417,21 @@ static VkResult VKAPI_CALL PresentOutOfDate(VkQueue queue, const VkPresentInfoKH
     return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ? VK_ERROR_OUT_OF_DATE_KHR : result;
 }
 
+static VkResult VKAPI_CALL PresentSurfaceLost(VkQueue queue, const VkPresentInfoKHR* present_info)
+{
+    vkQueuePresentKHR = g_QueuePresent;
+    VkResult result = g_QueuePresent(queue, present_info);
+    return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ? VK_ERROR_SURFACE_LOST_KHR : result;
+}
+
 static VkResult VKAPI_CALL GetSurfaceCapabilities(VkPhysicalDevice device, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* capabilities)
 {
     ++g_SurfaceQueries;
+    if (surface == g_LostSurface)
+    {
+        return VK_ERROR_SURFACE_LOST_KHR;
+    }
+
     VkResult result = g_GetSurfaceCapabilities(device, surface, capabilities);
     if (result == VK_SUCCESS && g_ZeroSurfaceExtent)
     {
@@ -420,6 +459,15 @@ static VkResult VKAPI_CALL CountSwapchainCreation(VkDevice device, const VkSwapc
                                                   const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain)
 {
     ++g_SwapchainCreations;
+    if (g_SwapchainCreationResult == VK_ERROR_SURFACE_LOST_KHR)
+    {
+        g_LostSurface = create_info->surface;
+    }
+
+    if (create_info->surface == g_LostSurface)
+    {
+        return VK_ERROR_SURFACE_LOST_KHR;
+    }
     if (g_SwapchainCreationResult != VK_SUCCESS)
     {
         *swapchain = (VkSwapchainKHR) (uintptr_t) -1;
@@ -481,6 +529,10 @@ struct VulkanWindowResizeTest : public WindowResizeTest
     void SetUp()
     {
         WindowResizeTest::SetUp();
+        g_DestroySurface = vkDestroySurfaceKHR;
+        g_LostSurface = VK_NULL_HANDLE;
+        g_DestroyedLostSurfaces = 0;
+        vkDestroySurfaceKHR = DestroySurface;
         g_AcquireNextImage = vkAcquireNextImageKHR;
         g_QueuePresent = vkQueuePresentKHR;
         g_GetSurfaceCapabilities = vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
@@ -512,6 +564,7 @@ struct VulkanWindowResizeTest : public WindowResizeTest
 
     void TearDown()
     {
+        vkDestroySurfaceKHR = g_DestroySurface;
         vkAcquireNextImageKHR = g_AcquireNextImage;
         vkQueuePresentKHR = g_QueuePresent;
         vkGetPhysicalDeviceSurfaceCapabilitiesKHR = g_GetSurfaceCapabilities;
@@ -844,7 +897,7 @@ TEST_F(VulkanWindowResizeTest, ExplicitResizeDuringFrameDefersRecreation)
     EXPECT_EQ(1u, g_SwapchainCreations);
 }
 
-// Failed creation must propagate even without graphics verification, with no dependent allocation or acquisition.
+// Repeated surface loss during creation must replace each lost surface before retrying.
 TEST_F(VulkanWindowResizeTest, SwapchainCreationFailureStopsRendering)
 {
     g_SwapchainCreationResult = VK_ERROR_SURFACE_LOST_KHR;
@@ -852,7 +905,41 @@ TEST_F(VulkanWindowResizeTest, SwapchainCreationFailureStopsRendering)
     EXPECT_EQ(0u, g_ImageViewCreations);
     EXPECT_EQ(0u, g_ImageCreations);
     EXPECT_EQ(0u, g_FramebufferCreations);
+    EXPECT_EQ(1u, g_DestroyedLostSurfaces);
     CheckRecreationRecovery();
+    EXPECT_EQ(2u, g_DestroyedLostSurfaces);
+}
+
+// A lost surface reported by capability queries, acquisition, or presentation must be replaced before the next acquire.
+TEST_F(VulkanWindowResizeTest, LostSurfaceReplacedBeforeRendering)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+
+    g_LostSurface = context->m_WindowSurface;
+    context->m_SwapChainNeedsRecheck = 1;
+    EXPECT_EQ(VK_ERROR_SURFACE_LOST_KHR, EnsureSwapChainReady(context));
+    DrawFrame();
+    ASSERT_EQ(1u, g_DestroyedLostSurfaces);
+    ASSERT_EQ(1u, g_Acquisitions);
+
+    g_LostSurface = context->m_WindowSurface;
+    vkAcquireNextImageKHR = AcquireSurfaceLost;
+    BeginFrame(m_Context);
+    EXPECT_FALSE(context->m_FrameBegun);
+    vkAcquireNextImageKHR = AcquireNextImage;
+    DrawFrame();
+    ASSERT_EQ(2u, g_DestroyedLostSurfaces);
+    ASSERT_EQ(2u, g_Acquisitions);
+
+    BeginFrame(m_Context);
+    ASSERT_TRUE(context->m_FrameBegun);
+    g_LostSurface = context->m_WindowSurface;
+    vkQueuePresentKHR = PresentSurfaceLost;
+    Flip(m_Context);
+    DrawFrame();
+    EXPECT_EQ(3u, g_DestroyedLostSurfaces);
+    EXPECT_EQ(4u, g_Acquisitions);
+    EXPECT_EQ(3u, g_SwapchainCreations);
 }
 
 // Partially created swapchain image views must be cleaned up before retrying or creating dependent depth/framebuffers.

@@ -181,14 +181,21 @@ namespace dmGraphics
             vk_surface_create_info.sType  = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
             vk_surface_create_info.window = native_window;
 
-            VkResult result = vkCreateAndroidSurfaceKHR(vkInstance, &vk_surface_create_info, 0, vkSurfaceOut);
+            VkSurfaceKHR surface;
+            VkResult result = vkCreateAndroidSurfaceKHR(vkInstance, &vk_surface_create_info, 0, &surface);
             bool is_current = dmPlatform::IsAndroidWindowCurrent(native_window);
 
             // A successfully created Vulkan surface retains the native window.
             // Keep its pointer only as an identity token so later frames can
             // detect when Android has replaced the window.
-            if (is_current && result == VK_SUCCESS && nativeWindowOut)
-                *nativeWindowOut = native_window;
+            if (is_current && result == VK_SUCCESS)
+            {
+                *vkSurfaceOut = surface;
+                if (nativeWindowOut)
+                {
+                    *nativeWindowOut = native_window;
+                }
+            }
 
             dmPlatform::ReleaseAndroidWindow(native_window);
 
@@ -199,9 +206,8 @@ namespace dmGraphics
             // Discard it and retry with the next current native window.
             if (result == VK_SUCCESS)
             {
-                DestroyAndroidWindowSurface(vkInstance, *vkSurfaceOut);
+                DestroyAndroidWindowSurface(vkInstance, surface);
             }
-            *vkSurfaceOut = VK_NULL_HANDLE;
         }
     }
 
@@ -218,24 +224,6 @@ namespace dmGraphics
         {
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, width, height);
         }
-    }
-
-    VkResult RecreateAndroidWindowSurface(void* ctx)
-    {
-        VulkanContext* context = (VulkanContext*) ctx;
-
-        if (context->m_WindowSurface != VK_NULL_HANDLE)
-        {
-            DestroyAndroidWindowSurface(context->m_Instance, context->m_WindowSurface);
-            context->m_WindowSurface = VK_NULL_HANDLE;
-        }
-
-        VkResult res = CreateWindowSurface(context->m_BaseContext.m_Window, context->m_Instance, &context->m_WindowSurface, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_HIGH_DPI), &context->m_AndroidVulkanWindow);
-        if (res == VK_SUCCESS)
-        {
-            context->m_SwapChain->m_Surface = context->m_WindowSurface;
-        }
-        return res;
     }
 
     void AndroidVulkanBeginFrame(VulkanContext* context)
@@ -281,16 +269,7 @@ namespace dmGraphics
             context->m_SwapChainNeedsRecheck = 1;
             if (window_changed)
             {
-                VkExtent2D extent = window_extent;
-                VkResult result = RecreateSwapChainResources(context, &extent.width, &extent.height,
-                                                             RecreateAndroidWindowSurface, context);
-                if (result == VK_SUCCESS)
-                {
-                    context->m_LastCheckedWindowExtent = window_extent;
-                    SyncAndroidVulkanWindowSize(context);
-                }
-
-                return result;
+                context->m_WindowSurfaceNeedsReplacement = 1;
             }
         }
 
