@@ -211,21 +211,6 @@ namespace dmGraphics
         }
     }
 
-    void SyncAndroidVulkanWindowSize(VulkanContext* context)
-    {
-        uint32_t width  = context->m_SwapChain->m_ImageExtent.width;
-        uint32_t height = context->m_SwapChain->m_ImageExtent.height;
-
-        context->m_WindowWidth          = width;
-        context->m_WindowHeight         = height;
-
-        if (dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window) != width ||
-            dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window) != height)
-        {
-            dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, width, height);
-        }
-    }
-
     void AndroidVulkanBeginFrame(VulkanContext* context)
     {
         dmPlatform::AndroidBeginFrame(context->m_BaseContext.m_Window);
@@ -246,7 +231,6 @@ namespace dmGraphics
 
         ANativeWindow* context_native_window = (ANativeWindow*) context->m_AndroidVulkanWindow;
         bool window_changed = native_window != context_native_window || context->m_WindowSurface == VK_NULL_HANDLE;
-        const VkExtent2D platform_extent = window_extent;
 
         int native_width = ANativeWindow_getWidth(native_window);
         int native_height = ANativeWindow_getHeight(native_window);
@@ -261,11 +245,6 @@ namespace dmGraphics
             window_extent.width != context->m_LastCheckedWindowExtent.width ||
             window_extent.height != context->m_LastCheckedWindowExtent.height)
         {
-            if (platform_extent.width != window_extent.width || platform_extent.height != window_extent.height)
-            {
-                dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, window_extent.width, window_extent.height);
-            }
-
             context->m_SwapChainNeedsRecheck = 1;
             if (window_changed)
             {
@@ -274,11 +253,6 @@ namespace dmGraphics
         }
 
         return VK_SUCCESS;
-    }
-
-    void AndroidVulkanInitializeContext(VulkanContext* context)
-    {
-        SyncAndroidVulkanWindowSize(context);
     }
 
 }

@@ -48,6 +48,9 @@ namespace dmGraphics
 
 // Exercise the real context lifetime and teardown using deterministic failures,
 // without a system Vulkan loader, native window, or GPU.
+// Exercise Android's window-size publication against the same null window used by the desktop fixture.
+#define NativeSyncWindowSize TestAndroidSyncWindowSize
+#include "../vulkan/android/graphics_vulkan_android.h"
 #define NativeBeginFrame TestNativeBeginFrame
 #define NativeCancelFrame TestNativeCancelFrame
 #define NativeInit TestNativeInit
@@ -55,6 +58,7 @@ namespace dmGraphics
 #define LoadVulkanFunctions TestLoadVulkanFunctions
 #define CreateInstance TestCreateInstance
 #include "../vulkan/graphics_vulkan.cpp"
+#undef NativeSyncWindowSize
 #undef NativeBeginFrame
 #undef NativeCancelFrame
 #undef NativeInit
@@ -328,6 +332,11 @@ namespace dmGraphics
 class VulkanInitializationTest : public jc_test_base_class
 {
     public:
+    static void CountResize(void* user_data, uint32_t, uint32_t)
+    {
+        ++*(uint32_t*) user_data;
+    }
+
     void SetUp()
     {
         memset(g_LiveHandles, 0, sizeof(g_LiveHandles));
@@ -360,6 +369,9 @@ class VulkanInitializationTest : public jc_test_base_class
         m_Params.m_Window = dmPlatform::NewWindow();
         WindowCreateParams window_params;
         WindowCreateParamsInitialize(&window_params);
+        m_ResizeCallbacks = 0;
+        window_params.m_ResizeCallback = CountResize;
+        window_params.m_ResizeCallbackUserData = &m_ResizeCallbacks;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Params.m_Window, window_params));
     }
 
@@ -376,6 +388,7 @@ class VulkanInitializationTest : public jc_test_base_class
     }
 
     dmGraphics::ContextParams m_Params;
+    uint32_t                  m_ResizeCallbacks;
 };
 
 static uint32_t g_RenderPassCreations;
@@ -517,6 +530,59 @@ TEST_F(VulkanInitializationTest, NativeFrameLifetime)
     ASSERT_TRUE(context.m_FrameBegun);
     ASSERT_EQ(2u, g_NativeFrameBegins);
     ASSERT_EQ(2u, g_NativeFrameCancels);
+}
+
+static VkResult VKAPI_CALL GetClampedSurfaceCapabilities(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR* capabilities)
+{
+    *capabilities = {};
+    capabilities->currentExtent = { UINT32_MAX, UINT32_MAX };
+    capabilities->maxImageExtent = { 320, 240 };
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL GetSurfaceFormats(VkPhysicalDevice, VkSurfaceKHR, uint32_t* count, VkSurfaceFormatKHR* formats)
+{
+    *count = 1;
+    if (formats)
+    {
+        formats[0] = { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    }
+
+    return VK_SUCCESS;
+}
+
+// A larger native window that clamps to the existing swapchain must publish the effective size even when no rebuild occurs.
+TEST_F(VulkanInitializationTest, ClampedWindowReportsMatchingSwapChainExtent)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR = GetClampedSurfaceCapabilities;
+    vkGetPhysicalDeviceSurfaceFormatsKHR = GetSurfaceFormats;
+    SwapChainCapabilities& cached = context.m_SwapChainCapabilities;
+    GetClampedSurfaceCapabilities(VK_NULL_HANDLE, VK_NULL_HANDLE, &cached.m_SurfaceCapabilities);
+    cached.m_SurfaceFormats.SetCapacity(1);
+    VkSurfaceFormatKHR format = { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    cached.m_SurfaceFormats.Push(format);
+    QueueFamily queues = {};
+    SwapChain swapchain(VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT, cached, queues, 0, 0);
+    swapchain.m_ImageExtent = cached.m_SurfaceCapabilities.maxImageExtent;
+    context.m_SwapChain = &swapchain;
+
+    // The second call also covers an Android event that republishes the same native size after the successful check.
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmPlatform::SetWindowSize(m_Params.m_Window, 640, 480);
+        m_ResizeCallbacks = 0;
+        ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
+        ASSERT_EQ(320u, dmPlatform::GetWindowWidth(m_Params.m_Window));
+        ASSERT_EQ(240u, dmPlatform::GetWindowHeight(m_Params.m_Window));
+        ASSERT_EQ(1u, m_ResizeCallbacks);
+        ASSERT_EQ(640u, context.m_LastCheckedWindowExtent.width);
+        ASSERT_EQ(480u, context.m_LastCheckedWindowExtent.height);
+    }
+
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
+    ASSERT_EQ(1u, m_ResizeCallbacks);
 }
 
 // A failed surface must release the instance and clear the global context for another attempt.

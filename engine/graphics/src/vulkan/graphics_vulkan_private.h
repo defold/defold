@@ -764,6 +764,10 @@ namespace dmGraphics
 #if defined(ANDROID)
     void         NativeCancelFrame(VulkanContext* context);
 #else
+    static inline void NativeSyncWindowSize(VulkanContext*)
+    {
+    }
+
     static inline void NativeCancelFrame(VulkanContext*)
     {
     }

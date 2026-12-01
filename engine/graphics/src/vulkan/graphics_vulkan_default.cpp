@@ -115,9 +115,7 @@ namespace dmGraphics
         context->m_WindowHeight        = context->m_SwapChain->m_ImageExtent.height;
         context->m_CurrentRenderTarget = context->m_MainRenderTarget;
 
-#if ANDROID
-        AndroidVulkanInitializeContext(context);
-#endif
+        NativeSyncWindowSize(context);
 
         return true;
     }

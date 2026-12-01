@@ -1444,9 +1444,6 @@ namespace dmGraphics
         if (result == VK_SUCCESS)
         {
             context->m_LastCheckedWindowExtent = window_extent;
-#if ANDROID
-            SyncAndroidVulkanWindowSize(context);
-#endif
         }
         else if (result != VK_NOT_READY)
         {
@@ -1458,7 +1455,12 @@ namespace dmGraphics
     VkResult EnsureSwapChainReady(VulkanContext* context)
     {
         VkResult result = UpdateWindowSwapChain(context);
-        if (result == VK_ERROR_SURFACE_LOST_KHR)
+        if (result == VK_SUCCESS)
+        {
+            // Android resize events can overwrite the reported size even when the swapchain still matches.
+            NativeSyncWindowSize(context);
+        }
+        else if (result == VK_ERROR_SURFACE_LOST_KHR)
         {
             context->m_WindowSurfaceNeedsReplacement = 1;
         }
