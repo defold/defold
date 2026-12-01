@@ -22,8 +22,9 @@ struct TestConfig
 
 struct TestDisplay
 {
-    TestConfig m_Configs[3];
-    EGLint     m_Count;
+    TestConfig  m_Configs[3];
+    EGLint      m_Count;
+    const char* m_Extensions;
 };
 
 static struct
@@ -37,6 +38,11 @@ static struct
 static int EGL_CALL Initialize(EGLDisplay display, EGLint*, EGLint*)
 {
     return display == g_Display;
+}
+
+static const char* EGL_CALL QueryString(EGLDisplay display, EGLint name)
+{
+    return name == EGL_EXTENSIONS ? ((TestDisplay*)display)->m_Extensions : 0;
 }
 
 static void* EGL_CALL NoExtension(const char*)
@@ -95,6 +101,56 @@ static int EGL_CALL MakeCurrent(EGLDisplay, EGLSurface draw, EGLSurface read, EG
 static EGLContext EGL_CALL GetCurrentContext()
 {
     return g_Worker.m_Current;
+}
+
+static void EGL_CALL Flush()
+{
+}
+
+static void* EGL_CALL GetGLProcAddress(const char* name)
+{
+    return strcmp(name, "glFlush") == 0 ? (void*)Flush : 0;
+}
+
+// EGL can provide core GL functions itself. Displays without the exact extension require the GLES library.
+TEST(WindowEGL, OptionalGLESClientLibrary)
+{
+    TestDisplay display = {};
+    g_Display = &display;
+    g_EGL.m_Initialize = Initialize;
+    g_EGL.m_QueryString = QueryString;
+    g_EGL.m_GetCurrentContext = GetCurrentContext;
+    g_EGL.m_GetProcAddress = GetGLProcAddress;
+    g_Worker.m_Current = &g_Worker.m_Main;
+    WindowEGL window = {};
+
+    display.m_Extensions = "EGL_test_before EGL_KHR_get_all_proc_addresses EGL_test_after";
+    EXPECT_TRUE(InitializeEGL());
+    EXPECT_FALSE(g_EGL.m_GLES);
+    EXPECT_EQ((uintptr_t)Flush, dmPlatform::EGLGetProcAddress(&window, "glFlush"));
+    EXPECT_EQ((uintptr_t)0, dmPlatform::EGLGetProcAddress(&window, "malloc"));
+
+    display.m_Extensions = "EGL_KHR_get_all_proc_addresses_extra other_EGL_KHR_get_all_proc_addresses";
+    g_EGL.m_GetProcAddress = NoExtension;
+    EGLLibrary client = EGL_OPEN("libGLESv2");
+    EXPECT_EQ(client != 0, InitializeEGL());
+    EXPECT_EQ(client, g_EGL.m_GLES);
+    if (client)
+    {
+        uintptr_t flush = (uintptr_t)EGL_SYMBOL(client, "glFlush");
+        EXPECT_NE((uintptr_t)0, flush);
+        EXPECT_EQ(flush, dmPlatform::EGLGetProcAddress(&window, "glFlush"));
+        EGL_CLOSE(client);
+    }
+
+    if (g_EGL.m_GLES)
+    {
+        EGL_CLOSE(g_EGL.m_GLES);
+    }
+
+    g_Worker.m_Current = 0;
+    g_Display = 0;
+    g_EGL = {};
 }
 
 static bool IsRejectedContextCurrent(const void*)
@@ -220,8 +276,10 @@ TEST(WindowEGL, OptionalPbuffer)
 TEST(WindowEGL, SharedWorkerContext)
 {
     TestDisplay display = { { { 0, EGL_WINDOW_BIT, 24, 8, 8 } }, 1 };
+    display.m_Extensions = "EGL_KHR_get_all_proc_addresses";
     g_Display = &display;
     g_EGL.m_Initialize = Initialize;
+    g_EGL.m_QueryString = QueryString;
     g_EGL.m_GetProcAddress = NoExtension;
     g_EGL.m_BindAPI = BindAPI;
     g_EGL.m_ChooseConfig = ChooseConfigs;

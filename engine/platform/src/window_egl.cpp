@@ -18,9 +18,9 @@
 #include <dlib/array.h>
 #include <dlib/mutex.h>
 #include <dmsdk/dlib/log.h>
+#include <string.h>
 #if defined(__APPLE__)
 #include <OpenGL/OpenGL.h>
-#include <string.h>
 #endif
 
 // Load ANGLE only for windows that request OpenGL ES.
@@ -50,6 +50,7 @@ typedef unsigned int EGLenum;
 enum
 {
     EGL_NONE                   = 0x3038,
+    EGL_EXTENSIONS             = 0x3055,
     EGL_RED_SIZE               = 0x3024,
     EGL_GREEN_SIZE             = 0x3023,
     EGL_BLUE_SIZE              = 0x3022,
@@ -73,6 +74,7 @@ struct EGLFunctions
     EGLLibrary m_Library, m_GLES;
     EGLDisplay(EGL_CALL * m_GetDisplay)(void*);
     int(EGL_CALL * m_Initialize)(EGLDisplay, EGLint*, EGLint*);
+    const char*(EGL_CALL* m_QueryString)(EGLDisplay, EGLint);
     int(EGL_CALL * m_BindAPI)(EGLenum);
     int(EGL_CALL * m_ChooseConfig)(EGLDisplay, const EGLint*, EGLConfig*, EGLint, EGLint*);
     int(EGL_CALL * m_GetConfigAttrib)(EGLDisplay, EGLConfig, EGLint, EGLint*);
@@ -126,18 +128,10 @@ static EGLDisplay GetANGLEDisplay()
 
 static bool LoadEGL()
 {
-    static dmMutex::HMutex mutex = dmMutex::New();
-    DM_MUTEX_SCOPED_LOCK(mutex);
-    if (g_Display)
-    {
-        return true;
-    }
-
     g_EGL.m_Library = EGL_OPEN("libEGL");
-    g_EGL.m_GLES = EGL_OPEN("libGLESv2");
-    if (!g_EGL.m_Library || !g_EGL.m_GLES)
+    if (!g_EGL.m_Library)
     {
-        goto fail;
+        return false;
     }
 
 #define LOAD(name) \
@@ -145,6 +139,7 @@ static bool LoadEGL()
     if (!g_EGL.m_##name) goto fail;
     LOAD(GetDisplay)
     LOAD(Initialize)
+    LOAD(QueryString)
     LOAD(BindAPI)
     LOAD(ChooseConfig)
     LOAD(GetConfigAttrib)
@@ -167,18 +162,42 @@ static bool LoadEGL()
     }
 
 fail:
-    if (g_EGL.m_GLES)
-    {
-        EGL_CLOSE(g_EGL.m_GLES);
-    }
-
-    if (g_EGL.m_Library)
-    {
-        EGL_CLOSE(g_EGL.m_Library);
-    }
-
+    EGL_CLOSE(g_EGL.m_Library);
     g_EGL = {};
     return false;
+}
+
+static bool HasEGLExtension(const char* extensions, const char* name)
+{
+    const size_t length = strlen(name);
+    for (const char* match = extensions; match && (match = strstr(match, name)); match += length)
+    {
+        if ((match == extensions || match[-1] == ' ') && (match[length] == ' ' || match[length] == 0))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool InitializeEGL()
+{
+    static dmMutex::HMutex mutex = dmMutex::New();
+    DM_MUTEX_SCOPED_LOCK(mutex);
+    // An external owner may have terminated the display since the previous window closed.
+    if ((!g_Display && !LoadEGL()) || !g_EGL.m_Initialize(g_Display, 0, 0))
+    {
+        return false;
+    }
+
+    if (g_EGL.m_GLES || HasEGLExtension(g_EGL.m_QueryString(g_Display, EGL_EXTENSIONS), "EGL_KHR_get_all_proc_addresses"))
+    {
+        return true;
+    }
+
+    g_EGL.m_GLES = EGL_OPEN("libGLESv2");
+    return g_EGL.m_GLES != 0;
 }
 
 namespace dmPlatform
@@ -193,12 +212,12 @@ namespace dmPlatform
         QueryAttribute display_attribute = (QueryAttribute)g_EGL.m_GetProcAddress("eglQueryDisplayAttribEXT");
         QueryAttribute device_attribute = (QueryAttribute)g_EGL.m_GetProcAddress("eglQueryDeviceAttribEXT");
         QueryString device_string = (QueryString)g_EGL.m_GetProcAddress("eglQueryDeviceStringEXT");
-        const EGLint EGL_DEVICE_EXT = 0x322c, EGL_EXTENSIONS = 0x3055, EGL_CGL_CONTEXT_ANGLE = 0x3485;
+        const EGLint EGL_DEVICE_EXT = 0x322c, EGL_CGL_CONTEXT_ANGLE = 0x3485;
         intptr_t device, context;
         if (display_attribute && device_attribute && device_string && display_attribute(g_Display, EGL_DEVICE_EXT, &device))
         {
             const char* extensions = device_string((void*)device, EGL_EXTENSIONS);
-            if (extensions && strstr(extensions, "EGL_ANGLE_device_cgl") && device_attribute((void*)device, EGL_CGL_CONTEXT_ANGLE, &context))
+            if (HasEGLExtension(extensions, "EGL_ANGLE_device_cgl") && device_attribute((void*)device, EGL_CGL_CONTEXT_ANGLE, &context))
             {
                 return (CGLContextObj)context;
             }
@@ -326,8 +345,7 @@ namespace dmPlatform
 
     WindowEGL* EGLCreateWindow(void* native_window, const WindowCreateParams& params, uint32_t* sample_count)
     {
-        // An external owner may have terminated the display since the previous window closed.
-        if (!LoadEGL() || !g_EGL.m_Initialize(g_Display, 0, 0))
+        if (!InitializeEGL())
         {
             dmLogError("Failed to load or initialize ANGLE EGL.");
             return 0;
@@ -436,7 +454,12 @@ namespace dmPlatform
         }
 
         void* proc = g_EGL.m_GetProcAddress(name);
-        return (uintptr_t)(proc ? proc : (void*)EGL_SYMBOL(g_EGL.m_GLES, name));
+        if (!proc && g_EGL.m_GLES)
+        {
+            proc = (void*)EGL_SYMBOL(g_EGL.m_GLES, name);
+        }
+
+        return (uintptr_t)proc;
     }
 
     void EGLSetSwapInterval(uint32_t interval)
