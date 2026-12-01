@@ -65,7 +65,7 @@ namespace dmPlatform
 
     void InitWindowPlacement(HWindow window, const WindowCreateParams& params)
     {
-        const char* prefix = dmSys::GetEnv("DM_WINDOW_STATE");
+        const char* prefix = params.m_UseEditorWindowState ? dmSys::GetEnv("DM_WINDOW_STATE") : 0;
         if (!prefix || !prefix[0])
         {
             return;
