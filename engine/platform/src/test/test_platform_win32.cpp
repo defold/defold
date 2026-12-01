@@ -931,7 +931,7 @@ TEST(dmPlatform, WindowsShowWithFocusedChild)
     dmPlatform::DeleteWindow(window);
 }
 
-// Moving focus to a child releases a game drag and preserves capture acquired by native code.
+// Child focus releases an active game drag and preserves native capture even before the next poll.
 TEST(dmPlatform, WindowsMouseCaptureOnChildFocus)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -959,7 +959,37 @@ TEST(dmPlatform, WindowsMouseCaptureOnChildFocus)
     dmPlatform::PollEvents(window);
     EXPECT_EQ(hwnd, GetCapture());
 
+    ASSERT_TRUE(ReleaseCapture());
+    BYTE saved[256], state[256];
+    ASSERT_TRUE(GetKeyboardState(saved));
+    memcpy(state, saved, sizeof(state));
+    int left_key = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    for (int released_in_child = 0; released_in_child <= 1; ++released_in_child)
+    {
+        ASSERT_EQ(child, SetFocus(hwnd));
+        state[left_key] = 0x80;
+        ASSERT_TRUE(SetKeyboardState(state));
+        SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+        ASSERT_EQ(hwnd, SetCapture(child));
+        if (released_in_child)
+        {
+            state[left_key] = 0;
+            ASSERT_TRUE(SetKeyboardState(state));
+            SendMessageW(child, WM_LBUTTONUP, 0, 0);
+            ReleaseCapture();
+        }
+
+        ASSERT_EQ(released_in_child ? (HWND)0 : child, SetCapture(hwnd));
+        ASSERT_EQ(hwnd, SetFocus(child));
+        HWND expected = released_in_child ? hwnd : 0;
+        EXPECT_EQ(expected, GetCapture());
+        EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+        dmPlatform::PollEvents(window);
+        EXPECT_EQ(expected, GetCapture());
+    }
+
     ReleaseCapture();
+    EXPECT_TRUE(SetKeyboardState(saved));
     dmPlatform::DeleteWindow(window);
 }
 

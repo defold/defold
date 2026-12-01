@@ -80,6 +80,31 @@ namespace dmPlatform
         }
     }
 
+    // A window that borrowed capture may have received releases for buttons pressed in the game.
+    static void ReconcileCapturedButtons(HWindow window)
+    {
+        const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        const int keys[] = { swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON,
+                             VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(keys); ++i)
+        {
+            if (!(GetKeyState(keys[i]) & 0x8000))
+            {
+                window->m_Input.m_Buttons[i] = 0;
+            }
+        }
+
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(window->m_Input.m_Buttons); ++i)
+        {
+            if (window->m_Input.m_Buttons[i])
+            {
+                return;
+            }
+        }
+
+        window->m_CapturedForButtons = false;
+    }
+
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
     {
         HWindow window = (HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -244,10 +269,17 @@ namespace dmPlatform
 
                 if (!focused)
                 {
+                    HWND capture = GetCapture();
+                    if (window->m_PendingButtonReset && capture == hwnd)
+                    {
+                        // Native code can recapture this HWND before the next poll.
+                        ReconcileCapturedButtons(window);
+                    }
+
                     window->m_CaptionAction = false;
                     memset(&window->m_Input, 0, sizeof(window->m_Input));
                     window->m_HighSurrogate = 0;
-                    if (window->m_CapturedForButtons && GetCapture() == hwnd)
+                    if (window->m_CapturedForButtons && capture == hwnd)
                     {
                         ReleaseCapture();
                     }
@@ -655,34 +687,12 @@ namespace dmPlatform
                     // An unowned helper can borrow capture on this thread while the game keeps focus.
                     if (ancestor || (capture && focus_root == current->m_Window))
                     {
-                        // The native window holding capture may have received a button release.
-                        const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
-                        const int keys[] = { swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON,
-                                             VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
-                        for (unsigned i = 0; i < DM_ARRAY_SIZE(keys); ++i)
-                        {
-                            if (!(GetKeyState(keys[i]) & 0x8000))
-                            {
-                                current->m_Input.m_Buttons[i] = 0;
-                            }
-                        }
-
-                        bool buttons_down = false;
-                        for (unsigned i = 0; i < DM_ARRAY_SIZE(current->m_Input.m_Buttons); ++i)
-                        {
-                            buttons_down |= current->m_Input.m_Buttons[i] != 0;
-                        }
-
+                        ReconcileCapturedButtons(current);
                         if (capture == current->m_Window)
                         {
                             // No further button message may arrive after the child returns capture.
                             // Native code may have acquired capture again, so leave it intact.
                             current->m_PendingButtonReset = false;
-                        }
-
-                        if (!buttons_down)
-                        {
-                            current->m_CapturedForButtons = false;
                         }
                     }
                     else
