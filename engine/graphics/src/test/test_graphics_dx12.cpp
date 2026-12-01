@@ -1275,6 +1275,41 @@ TEST_F(DX12Test, MissingSamplerPreservesDrawAndBoundTextures)
     DeleteRenderTarget(GetContext(), target);
 }
 
+// An unbound sampler array must leave the target untouched when the fallback can fill only one slot.
+TEST_F(DX12Test, MissingSamplerArraySkipsDraw)
+{
+    HRenderTarget target = CreateTestRenderTarget(1, 1);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    SetViewport(GetContext(), 0, 0, 1, 1);
+    DisableState(GetContext(), STATE_CULL_FACE);
+    DisableState(GetContext(), STATE_DEPTH_TEST);
+
+    TestProgram shader;
+    shader.AddShaderStage(FULLSCREEN_VS, ShaderDesc::SHADER_TYPE_VERTEX);
+    shader.AddShaderStage(
+        "Texture2D<float4> maps[2]:register(t0); SamplerState samplers[2]:register(s0);"
+        "float4 main(float4 pos:SV_Position):SV_Target {uint i=uint(pos.x)%2;"
+        "return float4(maps[i].Sample(samplers[i],float2(0.5,0.5)).r,1,0,1);}", ShaderDesc::SHADER_TYPE_FRAGMENT);
+    shader.SetRootSignature("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), "
+                            "DescriptorTable(SRV(t0,numDescriptors=2)), DescriptorTable(Sampler(s0,numDescriptors=2))");
+    shader.AddBinding("maps", 0, 0, ShaderDesc::SHADER_TYPE_SAMPLER2D, BINDING_TYPE_TEXTURE, 1);
+    shader.AddResourceMapping("samplers", 0, 1, 1);
+    HProgram program = shader.CreateProgram(GetContext());
+    ASSERT_NE((HProgram)0, program);
+    EnableProgram(GetContext(), program);
+    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
+    Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+    uint8_t pixel[4] = {};
+    ReadPixels(GetContext(), 0, 0, 1, 1, pixel, sizeof(pixel));
+    const uint8_t clear_bgra[] = { 255, 0, 0, 255 };
+    ASSERT_EQ(0, memcmp(clear_bgra, pixel, sizeof(pixel)));
+    DisableProgram(GetContext());
+    SubmitAndWait();
+    DeleteProgram(GetContext(), program);
+    DeleteRenderTarget(GetContext(), target);
+}
+
 // Missing sampled resources need matching dimensions and integer formats, including
 // separate sampler bindings; otherwise DX12 can reject the descriptors or read garbage.
 TEST_F(DX12Test, MissingTexturesUseTypedZeroDefaults)

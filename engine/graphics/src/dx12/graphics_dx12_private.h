@@ -62,6 +62,12 @@ namespace dmGraphics
         ROOT_CBV
     };
 
+    struct DX12RootParameter
+    {
+        uint8_t m_Type;
+        bool    m_SingleDescriptor;
+    };
+
     struct DX12Context;
 
     struct DX12Texture
@@ -153,8 +159,7 @@ namespace dmGraphics
     {
         Program                      m_BaseProgram;
         dmArray<DX12ResourceBinding> m_RootSignatureResources;
-        // Indexed by root parameter: selects SRV/UAV/sampler binding and detects shader writes.
-        dmArray<uint8_t>             m_RootParameterTypes;
+        dmArray<DX12RootParameter>   m_RootParameters;
         uint8_t*                     m_UniformData;
         ID3D12RootSignature*         m_RootSignature;
         DX12ShaderModule*            m_VertexModule;
