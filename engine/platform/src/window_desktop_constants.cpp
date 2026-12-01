@@ -17,7 +17,7 @@
 // WindowGetKey accepts raw desktop key codes, so keep their numeric values stable.
 namespace dmPlatform
 {
-    const int PLATFORM_KEY_START           = 32;
+    const int PLATFORM_KEY_START           = PLATFORM_KEY_SPACE;
     const int PLATFORM_JOYSTICK_LAST       = 15;
     const int PLATFORM_KEY_ESC             = 256;
     const int PLATFORM_KEY_F1              = 290;
