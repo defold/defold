@@ -2233,10 +2233,10 @@ TEST_F(SoundStreamingTest, WavDecodeRetry)
 TEST_F(SoundStreamingTest, OggDecodeRetry)
 {
     // This fixture's setup headers fit in 4096 bytes, but its audio does not.
-    // STB Vorbis uses RESULT_NO_DATA to signal that input is temporarily unavailable.
+    // Signal that input is temporarily unavailable with RESULT_NO_DATA.
     m_Source.m_UnavailableResult = dmSound::RESULT_NO_DATA;
     CreateSoundData(MONO_RESAMPLE_FRAMECOUNT_16000_OGG, MONO_RESAMPLE_FRAMECOUNT_16000_OGG_SIZE, 4096, dmSound::SOUND_DATA_TYPE_OGG_VORBIS);
-    VerifyDecode("VorbisDecoderStb");
+    VerifyDecode("VorbisDecoder");
 }
 
 // Guards against spinning or losing the remaining skip state when OpusTags is only partly cached.
