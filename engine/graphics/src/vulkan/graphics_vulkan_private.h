@@ -756,6 +756,15 @@ namespace dmGraphics
 
     // Implemented per supported platform
     const char** GetExtensionNames(uint16_t* num_extensions);
+#if defined(DM_PLATFORM_LINUX)
+    const char** GetExtensionNames(HWindow window, uint16_t* num_extensions);
+#else
+    inline const char** GetExtensionNames(HWindow, uint16_t* num_extensions)
+    {
+        return GetExtensionNames(num_extensions);
+    }
+
+#endif
     const char** GetValidationLayers(uint16_t* num_layers, bool use_validation);
     const char** GetValidationLayersExt(uint16_t* num_layers);
 
