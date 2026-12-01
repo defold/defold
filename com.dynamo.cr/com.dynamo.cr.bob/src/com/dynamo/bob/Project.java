@@ -1763,6 +1763,17 @@ public class Project implements AutoCloseable {
         return String.join(",", adapters);
     }
 
+    private boolean useLuaJIT(List<Platform> architectures) throws IOException, CompileExceptionError {
+        for (Platform platform : architectures) {
+            // Shared web content must also load in any selected Lua 5.1 engine.
+            if ((platform == Platform.WasmWeb || platform == Platform.WasmPthreadWeb)
+                    && !ExtenderUtil.isLuaJITSelected(this, platform)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public void configurePreBuildProjectOptions() throws IOException, CompileExceptionError {
         TimeProfiler.start("configurePreBuildProjectOptions");
         List<GameProjectBuildOption> options = new ArrayList<>();
@@ -1796,6 +1807,7 @@ public class Project implements AutoCloseable {
             platformsSettings.add(ExtenderUtil.getPlatformSettings(this, arch));
         }
         this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, platformsSettings));
+        this.setOption("use-luajit", Boolean.toString(useLuaJIT(architectures)));
 
         for(GameProjectBuildOption option:options) {
             this.setOption(option.outputOption, option.getValue(this));

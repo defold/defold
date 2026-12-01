@@ -44,6 +44,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -1612,6 +1613,141 @@ public class ExtenderUtil {
             platformSettings = addManifest(projectAppManifest, platformSettingsFromExtensions, platform);
         }
         return platformSettings;
+    }
+
+    private static Map<String, Object> getManifestContext(Map<String, Object> manifest, String section) {
+        Map<String, Object> platforms = (Map<String, Object>) manifest.get("platforms");
+        if (platforms == null) {
+            return Map.of();
+        }
+        Map<String, Object> settings = (Map<String, Object>) platforms.get(section);
+        if (settings == null) {
+            return Map.of();
+        }
+        Map<String, Object> context = (Map<String, Object>) settings.get("context");
+        return context == null ? Map.of() : context;
+    }
+
+    private static void mergeLibraryContext(Map<String, List<String>> libraries, Map<String, ?> context) {
+        for (Map.Entry<String, ?> entry : context.entrySet()) {
+            String key = entry.getKey();
+            boolean replace = key.endsWith("_replace");
+            if (replace) {
+                key = key.substring(0, key.length() - "_replace".length());
+            }
+            if (!List.of("libs", "engineLibs", "includeLibs", "excludeLibs").contains(key) || entry.getValue() == null) {
+                continue;
+            }
+            if (!isListOfStrings(entry.getValue())) {
+                throw new IllegalArgumentException("Manifest library settings must be lists of strings: " + entry.getKey());
+            }
+            List<String> items = (List<String>) entry.getValue();
+            if (replace || !libraries.containsKey(key)) {
+                libraries.put(key, new ArrayList<>(items));
+            } else {
+                libraries.get(key).addAll(items);
+            }
+        }
+    }
+
+    private static String literalManifestVariables(String expression) {
+        int begin = expression.indexOf("{{");
+        if (begin < 0) {
+            return expression;
+        }
+        int end = expression.indexOf("}}", begin + 2) + 2;
+        return expression.substring(0, begin)
+                + expression.substring(begin, end).replace("{", "\\{").replace("}", "\\}").replace(".", "\\.")
+                + literalManifestVariables(expression.substring(end));
+    }
+
+    private static boolean matchesLibrary(List<String> expressions, String library) {
+        for (String expression : expressions) {
+            if (expression.equals(library) || library.matches(literalManifestVariables(expression))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void applyLibraryFilters(Map<String, List<String>> libraries, Map<String, ?> context) {
+        List<String> excludes = (List<String>) context.get("excludeLibs");
+        List<String> includes = (List<String>) context.get("includeLibs");
+        for (String key : List.of("libs", "engineLibs")) {
+            List<String> items = libraries.get(key);
+            if (items == null) {
+                continue;
+            }
+            // Extender appends included items after exclusions, in their original order.
+            List<String> included = includes == null ? List.of() : items.stream()
+                    .filter(library -> matchesLibrary(includes, library)).collect(Collectors.toList());
+            if (excludes != null) {
+                items.removeIf(library -> matchesLibrary(excludes, library));
+            }
+            for (String library : included) {
+                if (!items.contains(library)) {
+                    items.add(library);
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolve the web Lua runtime, including the default Lua archive and link order.
+     * Named engine extensions apply first, followed by the combined app manifest.
+     */
+    public static boolean isLuaJITSelected(Project project, Platform platform) throws IOException, CompileExceptionError {
+        List<String> sections = new ArrayList<>();
+        sections.add("common");
+        sections.addAll(Arrays.asList(platform.getExtenderPaths()));
+        Map<String, Map.Entry<IResource, Map<String, Object>>> extensions = new TreeMap<>();
+        for (String folder : getEngineExtensionFolders(project)) {
+            IResource resource = project.getResource(folder + "/" + ExtenderClient.extensionFilename);
+            Map<String, Object> manifest = readYaml(resource);
+            if (manifest == null || !(manifest.get("name") instanceof String)) {
+                throw new CompileExceptionError(resource, -1, "Extension manifest must specify a name.");
+            }
+            extensions.put((String) manifest.get("name"), Map.entry(resource, manifest));
+        }
+        Map<String, List<String>> libraries = new HashMap<>();
+        libraries.put("engineLibs", new ArrayList<>(List.of("lua")));
+        for (Map.Entry<IResource, Map<String, Object>> extension : extensions.values()) {
+            try {
+                for (String section : sections) {
+                    Map<String, Object> context = getManifestContext(extension.getValue(), section);
+                    mergeLibraryContext(libraries, context);
+                    applyLibraryFilters(libraries, context);
+                }
+            } catch (RuntimeException e) {
+                throw new CompileExceptionError(extension.getKey(), -1, e);
+            }
+        }
+        IResource appManifest = getProjectResource(project, "native_extension", "app_manifest");
+        if (appManifest != null) {
+            Map<String, Object> manifest = readYaml(appManifest);
+            Map<String, List<String>> appContext = new HashMap<>();
+            try {
+                for (String section : sections) {
+                    // Extender normalizes each app section before combining it, and filters only once.
+                    Map<String, List<String>> context = new HashMap<>();
+                    mergeLibraryContext(context, getManifestContext(manifest, section));
+                    mergeLibraryContext(appContext, context);
+                }
+                mergeLibraryContext(libraries, appContext);
+                applyLibraryFilters(libraries, appContext);
+            } catch (RuntimeException e) {
+                throw new CompileExceptionError(appManifest, -1, e);
+            }
+        }
+        // Extender links explicit libraries before engine libraries; the first Lua API provider wins.
+        for (String key : List.of("libs", "engineLibs")) {
+            for (String library : libraries.getOrDefault(key, List.of())) {
+                if (library.equals("lua") || library.equals("luajit-5.1")) {
+                    return library.equals("luajit-5.1");
+                }
+            }
+        }
+        return false;
     }
 
     public static boolean hasSymbol(String symbolName, Map<String, Object> platformSettings) throws IOException, CompileExceptionError {

@@ -23,7 +23,7 @@ from pathlib import Path
 @unittest.skipUnless(all(shutil.which(tool) for tool in ('cmake', 'ninja', 'git')),
                      'CMake, Ninja and Git are required')
 class LuaJITSourceTests(unittest.TestCase):
-    # The native patch must apply inside a checkout, including recovery from an old cached extraction.
+    # Both patches must apply inside a checkout, including recovery from an old cached extraction.
     def test_patches_inside_git_checkout(self):
         repository = Path(__file__).resolve().parent.parent
         luajit = repository / 'external/luajit'
@@ -36,7 +36,7 @@ project(luajit_sources LANGUAGES C CXX)
 # Source preparation does not require a target SDK or a runtime build.
 set(DEFOLD_CMAKE_INCLUDED ON)
 set(DEFOLD_SDK_ROOT "${CMAKE_BINARY_DIR}/sdk")
-set(TARGET_PLATFORM arm64-macos)
+set(TARGET_PLATFORM wasm-web)
 add_library(defold_sdk INTERFACE)
 add_subdirectory("${LUAJIT_DIRECTORY}" luajit)
 ''')
@@ -46,16 +46,18 @@ add_subdirectory("${LUAJIT_DIRECTORY}" luajit)
             self.assertEqual(0, result.returncode, result.stdout)
             source = next((root / 'build/luajit/sources').glob('LuaJIT-*'))
             self.assertIn('lua_rename.h', (source / 'src/lua.h').read_text())
+            self.assertTrue((source / 'src/lj_vminterp.c').is_file())
+            self.assertIn('LJ_TARGET_WASM32', (source / 'src/lj_arch.h').read_text())
 
-            # The previous signature could be written even when Git skipped the patch.
+            # The previous signature could be written even when the Wasm patch was skipped.
             archive = luajit / (source.name.removeprefix('LuaJIT-') + '.zip')
             old_signature = ''.join(hashlib.sha256(path.read_bytes()).hexdigest() + '\n'
-                                    for path in (archive, luajit / 'defold.patch'))
+                                    for path in (archive, luajit / 'defold.patch', luajit / 'defold-wasm.patch'))
             (source / '.defold-source').write_text(old_signature)
-            (source / 'src/lua_rename.h').unlink()
+            (source / 'src/lj_vminterp.c').unlink()
             result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
-            self.assertTrue((source / 'src/lua_rename.h').is_file())
+            self.assertTrue((source / 'src/lj_vminterp.c').is_file())
 
             # Reuse a correctly patched cache without extracting and patching it again.
             probe = source / 'cache-probe'
@@ -63,6 +65,45 @@ add_subdirectory("${LUAJIT_DIRECTORY}" luajit)
             result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
             self.assertTrue(probe.is_file())
+
+
+    # Default web engines retain Lua, explicit opt-in selects LuaJIT, and native/MSan choices stay intact.
+    def test_runtime_library_selection(self):
+        repository = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(lua_selection LANGUAGES C)
+function(defold_log)
+endfunction()
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_REPOSITORY}/scripts/cmake")
+include(functions_libs)
+file(WRITE "${CMAKE_BINARY_DIR}/empty.c" "int fixture;\\n")
+function(check_lua target platform expected)
+  add_library(${target} STATIC "${CMAKE_BINARY_DIR}/empty.c")
+  defold_target_link_libraries(${target} "${platform}" lua)
+  get_target_property(actual ${target} LINK_LIBRARIES)
+  if(NOT actual STREQUAL expected)
+    message(FATAL_ERROR "${target}: expected ${expected}, got ${actual}")
+  endif()
+endfunction()
+foreach(platform IN ITEMS wasm-web wasm_pthread-web)
+  set(WITH_LUAJIT OFF)
+  check_lua(default_${platform} ${platform} lua)
+  set(WITH_LUAJIT ON)
+  check_lua(opt_in_${platform} ${platform} luajit-5.1)
+endforeach()
+set(WITH_LUAJIT OFF)
+check_lua(native x86_64-linux luajit-5.1)
+set(WITH_MSAN ON)
+set(WITH_LUAJIT ON)
+check_lua(msan x86_64-linux lua)
+''')
+            result = subprocess.run(['cmake', '-S', str(root), '-B', str(root / 'build'), '-G', 'Ninja',
+                                     '-DDEFOLD_REPOSITORY=' + repository.as_posix()],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(0, result.returncode, result.stdout)
 
 
 if __name__ == '__main__':

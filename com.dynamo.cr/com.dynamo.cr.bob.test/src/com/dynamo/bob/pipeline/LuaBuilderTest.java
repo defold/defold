@@ -14,6 +14,8 @@
 
 package com.dynamo.bob.pipeline;
 
+import com.dynamo.bob.Bob;
+import com.dynamo.bob.ClassLoaderScanner;
 import com.dynamo.bob.CompileExceptionError;
 import com.dynamo.bob.Project;
 import com.dynamo.bob.Task;
@@ -26,6 +28,8 @@ import com.dynamo.properties.proto.PropertiesProto.PropertyDeclarations;
 import com.dynamo.script.proto.Lua.LuaSource;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
@@ -36,23 +40,18 @@ import static org.junit.Assert.fail;
 
 public class LuaBuilderTest extends AbstractProtoBuilderTest {
 
-    // The upgraded host compiler must not accept LuaJIT-only syntax for stock web Lua resources.
-    @Test
-    public void testLua51SyntaxForHTML5() throws Exception {
-        Project p = getProject();
-        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
-            p.setOption("platform", platform);
-            for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
-                for (String source : new String[]{"return 7 & 3", "::label:: return 1", "while true do break local x = 1 end"}) {
-                    try {
-                        build("/syntax" + extension, source);
-                        fail("Lua 5.1 must reject: " + source);
-                    } catch (CompileExceptionError e) {
-                        assertTrue(e.getMessage(), e.getMessage().contains("Lua 5.1"));
-                    }
-                }
-            }
-        }
+    private void configureLuaBuilders() throws Exception {
+        getProject().configurePreBuildProjectOptions();
+        getProject().scan(new ClassLoaderScanner(), "com.dynamo.bob.pipeline");
+    }
+
+    private Task buildLuaTask(String path, String source) throws Exception {
+        Bob.ensureBobInitialized();
+        configureLuaBuilders();
+        addFile(path, source);
+        Task task = getProject().createTask(getProject().getResource(path));
+        task.getBuilder().build(task);
+        return task;
     }
 
     private static void assertSubElementsV3(PropertyDeclarationEntry entry) {
@@ -189,22 +188,399 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         assertTrue(p.getOutputFlags("build" + path + "c").contains(Task.OutputFlags.UNCOMPRESSED));
     }
 
+    // Opt-in web runtimes load non-GC64 LuaJIT bytecode for every Lua resource type.
     @Test
-    public void testCompressedLuaSourceForHTML5() throws Exception {
+    public void testLuaJITBytecode32ForHTML5() throws Exception {
+        ParseUtil.addParser("luac", LuaModule::parseFrom);
+        ParseUtil.addParser("gui_scriptc", LuaModule::parseFrom);
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      optLevel: 2\n  " + platform + ":\n    context:\n      optLevel: 3\n"
+                    + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n");
+            for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
+                String path = "/test_" + platform + extension;
+                Task task = buildLuaTask(path, "function foo() print('foo') end");
+                LuaSource luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+                assertEquals(0, luaSource.getScript().size());
+                assertTrue(luaSource.getBytecode().size() > 5);
+                assertEquals(0x1b, luaSource.getBytecode().byteAt(0));
+                assertEquals('L', luaSource.getBytecode().byteAt(1));
+                assertEquals('J', luaSource.getBytecode().byteAt(2));
+                assertEquals(2, luaSource.getBytecode().byteAt(3));
+                assertEquals(0, luaSource.getBytecode().byteAt(4) & 0x08); // BCDUMP_F_FR2: GC64.
+                assertEquals(0, luaSource.getBytecode32().size());
+                assertEquals(0, luaSource.getBytecode64().size());
+                assertEquals(0, luaSource.getDelta().size());
+                assertTrue(task.getOutputFlags(task.output(0)).contains(Task.OutputFlags.ENCRYPTED));
+                assertFalse(task.getOutputFlags(task.output(0)).contains(Task.OutputFlags.UNCOMPRESSED));
+            }
+        }
+    }
+
+    // Default web engines retain Lua source; enabling another web target must not change this.
+    @Test
+    public void testLuaSourceForHTML5() throws Exception {
+        ParseUtil.addParser("luac", LuaModule::parseFrom);
+        ParseUtil.addParser("gui_scriptc", LuaModule::parseFrom);
+        Project p = getProject();
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
+                String path = "/default_" + platform + extension;
+                LuaSource source = ((LuaModule) build(path, "return 42").get(0)).getSource();
+                assertFalse(source.getScript().isEmpty());
+                assertTrue(source.getBytecode().isEmpty());
+                assertTrue(p.getOutputFlags("build" + path + "c").contains(Task.OutputFlags.ENCRYPTED));
+            }
+        }
+    }
+
+    // Runtime changes invalidate all Lua builders; unrelated manifest edits retain their cache signatures.
+    @Test
+    public void testHTML5RuntimeSelectionInvalidatesLua() throws Exception {
         Project p = getProject();
         p.setOption("platform", "wasm-web");
+        p.setOption("architectures", "wasm-web");
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        String selected = "platforms:\n  web:\n    context:\n"
+                + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n";
+        for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
+            addFile("/luajit.appmanifest", selected);
+            Task task = buildLuaTask("/runtime" + extension, "return 42");
+            byte[] bytecodeSignature = task.calculateSignature();
+            assertEquals("true", p.getCompilationOptions().get("use-luajit"));
+            LuaSource luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(luaSource.getBytecode().isEmpty());
 
-        final String path = "/test.script";
-        final String scriptSource = "function foo() print('foo') end";
-        LuaModule luaModule = (LuaModule)build(path, scriptSource).get(0);
-        LuaSource luaSource = luaModule.getSource();
-        assertNotNull(luaSource.getScript());
-        assertTrue(luaSource.getScript().size() > 0);
-        assertEquals(0, luaSource.getBytecode().size());
-        assertEquals(0, luaSource.getBytecode64().size());
-        assertEquals(0, luaSource.getDelta().size());
-        assertTrue(p.getOutputFlags("build" + path + "c").contains(Task.OutputFlags.ENCRYPTED));
-        assertFalse(p.getOutputFlags("build" + path + "c").contains(Task.OutputFlags.UNCOMPRESSED));
+            p.getResource("/luajit.appmanifest").setContent((selected + "      optLevel: 2\n").getBytes(StandardCharsets.UTF_8));
+            configureLuaBuilders();
+            assertTrue(Arrays.equals(bytecodeSignature, task.calculateSignature()));
+
+            p.getResource("/luajit.appmanifest").setContent("platforms: {}\n".getBytes(StandardCharsets.UTF_8));
+            configureLuaBuilders();
+            assertEquals("false", p.getCompilationOptions().get("use-luajit"));
+            assertFalse(Arrays.equals(bytecodeSignature, task.calculateSignature()));
+            task.getBuilder().build(task);
+            luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(luaSource.getBytecode().isEmpty());
+            assertFalse(luaSource.getScript().isEmpty());
+
+            p.getResource("/luajit.appmanifest").setContent(selected.getBytes(StandardCharsets.UTF_8));
+            configureLuaBuilders();
+            assertTrue(Arrays.equals(bytecodeSignature, task.calculateSignature()));
+            task.getBuilder().build(task);
+            luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(luaSource.getScript().isEmpty());
+            assertFalse(luaSource.getBytecode().isEmpty());
+        }
+    }
+
+    // Platform exclusions override a shared web selection and other targets remain on Lua.
+    @Test
+    public void testHTML5RuntimeSelectionScope() throws Exception {
+        Project p = getProject();
+        p.setOption("platform", "wasm_pthread-web");
+        p.setOption("architectures", "wasm_pthread-web");
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        addFile("/luajit.appmanifest", "platforms:\n  wasm-web:\n    context:\n"
+                + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n");
+        Task task = buildLuaTask("/scope.script", "return 42");
+        LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+        assertFalse(source.getScript().isEmpty());
+        addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n"
+                + "      libs: [luajit-5.1]\n  wasm_pthread-web:\n    context:\n"
+                + "      excludeLibs: [luajit-5.1]\n");
+        task = buildLuaTask("/scope.script", "return 42");
+        source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+        assertFalse(source.getScript().isEmpty());
+        assertTrue(source.getBytecode().isEmpty());
+    }
+
+    // Regex exclusions remove LuaJIT before Bob chooses the script format, as they do in Extender.
+    @Test
+    public void testHTML5RuntimeRegexExclusion() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n"
+                    + "      libs: [luajit-5.1]\n  " + platform + ":\n    context:\n"
+                    + "      excludeLibs: ['{{unused.library}}', 'luajit-.*']\n");
+            Task task = buildLuaTask("/excluded_" + platform + ".script", "return 42");
+            LuaSource luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(luaSource.getScript().isEmpty());
+            assertTrue(luaSource.getBytecode().isEmpty());
+        }
+    }
+
+    // Include filters override exclusions across app-manifest sections without adding absent libraries.
+    @Test
+    public void testHTML5RuntimeIncludeOverride() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            String manifest = "platforms:\n  web:\n    context:\n"
+                    + "      excludeLibs: [lua, luajit-5.1]\n  " + platform + ":\n    context:\n"
+                    + "      includeLibs: ['luajit-.*']\n";
+            addFile("/luajit.appmanifest", manifest + "      engineLibs: [luajit-5.1]\n");
+            Task task = buildLuaTask("/included_" + platform + ".script", "return 42");
+            LuaSource luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(luaSource.getScript().isEmpty());
+            assertFalse(luaSource.getBytecode().isEmpty());
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n"
+                    + "      includeLibs: ['luajit-.*']\n");
+            task = buildLuaTask("/absent_" + platform + ".script", "return 42");
+            luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(luaSource.getScript().isEmpty());
+            assertTrue(luaSource.getBytecode().isEmpty());
+        }
+    }
+
+    // Re-included Lua providers follow Extender's link order, so shared scripts use the matching format.
+    @Test
+    public void testHTML5IncludedLibraryLinkOrder() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            String manifest = "platforms:\n  web:\n    context:\n      libs: [luajit-5.1, lua]\n";
+            addFile("/luajit.appmanifest", manifest
+                    + "      excludeLibs: ['luajit-.*']\n      includeLibs: ['luajit-.*']\n");
+            Task task = buildLuaTask("/included_lua_" + platform + ".script", "return 42");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+
+            // Re-including both providers preserves their relative order from the original list.
+            addFile("/luajit.appmanifest", manifest
+                    + "      excludeLibs: ['lua.*']\n      includeLibs: ['lua.*']\n");
+            task = buildLuaTask("/included_luajit_" + platform + ".script", "return 42");
+            source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(source.getScript().isEmpty());
+            assertFalse(source.getBytecode().isEmpty());
+        }
+    }
+
+    // App-manifest filters apply after extension filters; includes cannot restore an already removed library.
+    @Test
+    public void testHTML5ExtensionRuntimePrecedence() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        getFileSystem().addDirectory("/runtime/src");
+        addFile("/runtime/src/runtime.cpp", "void runtime() {}\n");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            String extension = "name: Runtime\nplatforms:\n  web:\n    context:\n"
+                    + "      libs: [luajit-5.1]\n";
+            addFile("/runtime/ext.manifest", extension + "      includeLibs: [luajit-5.1]\n");
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n"
+                    + "      excludeLibs: [luajit-5.1]\n");
+            Task task = buildLuaTask("/extension_" + platform + ".script", "return 42");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+
+            addFile("/runtime/ext.manifest", extension + "      excludeLibs: [luajit-5.1]\n");
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n"
+                    + "      includeLibs: [luajit-5.1]\n");
+            task = buildLuaTask("/removed_" + platform + ".script", "return 42");
+            source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+        }
+    }
+
+    // The common section participates in both library selection and exclusions on each web target.
+    @Test
+    public void testHTML5CommonRuntimeSelection() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            addFile("/luajit.appmanifest", "platforms:\n  common:\n    context:\n"
+                    + "      excludeLibs: [luajit-5.1]\n  web:\n    context:\n"
+                    + "      libs: [luajit-5.1]\n");
+            Task task = buildLuaTask("/common_" + platform + ".script", "return 42");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+
+            addFile("/luajit.appmanifest", "platforms:\n  common:\n    context:\n"
+                    + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n");
+            task = buildLuaTask("/common_selected_" + platform + ".script", "return 42");
+            source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(source.getScript().isEmpty());
+            assertFalse(source.getBytecode().isEmpty());
+
+            addFile("/luajit.appmanifest", "platforms:\n  common:\n  web:\n    context:\n      libs: [luajit-5.1]\n");
+            task = buildLuaTask("/empty_common_" + platform + ".script", "return 42");
+            source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(source.getScript().isEmpty());
+            assertFalse(source.getBytecode().isEmpty());
+        }
+    }
+
+    // Extender sorts extensions by manifest name and permits later contexts to select a removed library again.
+    @Test
+    public void testHTML5ExtensionRuntimeOrder() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        getFileSystem().addDirectory("/a/src");
+        getFileSystem().addDirectory("/z/src");
+        addFile("/a/src/zulu.cpp", "void zulu() {}\n");
+        addFile("/z/src/alpha.cpp", "void alpha() {}\n");
+        addFile("/z/ext.manifest", "name: Alpha\nplatforms:\n  common:\n    context:\n"
+                + "      engineLibs: [luajit-5.1]\n      excludeLibs: [luajit-5.1]\n");
+        addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      excludeLibs: [lua]\n");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            String extension = "name: Zulu\nplatforms:\n  common:\n    context:\n"
+                    + "      engineLibs: [luajit-5.1]\n";
+            addFile("/a/ext.manifest", extension);
+            Task task = buildLuaTask("/ordered_" + platform + ".script", "return 42");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(source.getScript().isEmpty());
+            assertFalse(source.getBytecode().isEmpty());
+
+            addFile("/a/ext.manifest", extension + "  " + platform + ":\n    context:\n      engineLibs_replace: []\n");
+            task = buildLuaTask("/replaced_" + platform + ".script", "return 42");
+            source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+        }
+    }
+
+    // Asset-only extension manifests are not uploaded to Extender and must not select a different Lua runtime.
+    @Test
+    public void testHTML5RuntimeIgnoresAssetManifests() throws Exception {
+        Project p = getProject();
+        addFile("/assets/ext.manifest", "name: Assets\nplatforms:\n  web:\n    context:\n      libs: [luajit-5.1]\n");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            Task task = buildLuaTask("/assets_" + platform + ".script", "return 42");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+        }
+    }
+
+    // Default Lua precedes appended engine libraries; explicit libraries precede engine defaults.
+    @Test
+    public void testHTML5RuntimeLinkOrder() throws Exception {
+        Project p = getProject();
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      engineLibs: [luajit-5.1]\n");
+            Task task = buildLuaTask("/lua_first_" + platform + ".script", "return 42");
+            LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertFalse(source.getScript().isEmpty());
+            assertTrue(source.getBytecode().isEmpty());
+
+            addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      libs: [luajit-5.1]\n");
+            task = buildLuaTask("/jit_first_" + platform + ".script", "return 42");
+            source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(source.getScript().isEmpty());
+            assertFalse(source.getBytecode().isEmpty());
+        }
+    }
+
+    // Default Lua validates every Lua resource against 5.1 syntax, including LuaJIT-only operators and labels.
+    @Test
+    public void testHTML5Lua51Syntax() throws Exception {
+        Project p = getProject();
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            p.setOption("architectures", platform);
+            for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
+                for (String script : new String[]{"return 7 & 3", "::label:: return 1", "while true do break local x = 1 end"}) {
+                    try {
+                        buildLuaTask("/syntax_" + platform + extension, script);
+                        fail("Lua 5.1 must reject: " + script);
+                    } catch (CompileExceptionError e) {
+                        assertTrue(e.getMessage(), e.getMessage().contains("Lua 5.1"));
+                    }
+                }
+            }
+        }
+    }
+
+    // Mixed-runtime bundles require 5.1 syntax; all-LuaJIT bundles retain extensions even with source output forced.
+    @Test
+    public void testHTML5Lua51ValidationScope() throws Exception {
+        Project p = getProject();
+        p.setOption("platform", "wasm-web");
+        p.setOption("architectures", "wasm-web,wasm_pthread-web");
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        addFile("/luajit.appmanifest", "platforms:\n  wasm-web:\n    context:\n      libs: [luajit-5.1]\n      excludeLibs: [lua]\n");
+        try {
+            buildLuaTask("/mixed_syntax.script", "return 7 & 3");
+            fail("A bundled Lua 5.1 runtime must reject bitwise syntax");
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("Lua 5.1"));
+        }
+        addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n      libs: [luajit-5.1]\n      excludeLibs: [lua]\n");
+        p.setOption("use-uncompressed-lua-source", "true");
+        Task task = buildLuaTask("/jit_syntax.script", "return 7 & 3");
+        LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+        assertFalse(source.getScript().isEmpty());
+        assertTrue(source.getBytecode().isEmpty());
+    }
+
+    // Shared resources use bytecode only when both bundled web architectures select LuaJIT.
+    @Test
+    public void testMixedHTML5RuntimesUseSource() throws Exception {
+        Project p = getProject();
+        p.setOption("platform", "wasm-web");
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        addFile("/luajit.appmanifest", "platforms:\n  wasm-web:\n    context:\n"
+                + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n");
+        Task task = buildLuaTask("/mixed.script", "return 42");
+        LuaSource source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+        assertFalse(source.getScript().isEmpty());
+        assertTrue(source.getBytecode().isEmpty());
+        p.getResource("/luajit.appmanifest").setContent(("platforms:\n  web:\n    context:\n"
+                + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n").getBytes(StandardCharsets.UTF_8));
+        configureLuaBuilders();
+        task.getBuilder().build(task);
+        source = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+        assertTrue(source.getScript().isEmpty());
+        assertFalse(source.getBytecode().isEmpty());
+        assertEquals(0, source.getBytecode().byteAt(4) & 0x08);
+    }
+
+    // The explicit source override remains available on both web targets.
+    @Test
+    public void testUseUncompressedLuaSourceForHTML5() throws Exception {
+        Project p = getProject();
+        p.setOption("use-uncompressed-lua-source", "true");
+        p.getProjectProperties().putStringValue("native_extension", "app_manifest", "/luajit.appmanifest");
+        addFile("/luajit.appmanifest", "platforms:\n  web:\n    context:\n"
+                + "      excludeLibs: [lua]\n      libs: [luajit-5.1]\n");
+        for (String platform : new String[]{"wasm-web", "wasm_pthread-web"}) {
+            p.setOption("platform", platform);
+            String path = "/source_" + platform + ".script";
+            Task task = buildLuaTask(path, "function foo() print('foo') end");
+            LuaSource luaSource = LuaModule.parseFrom(task.output(0).getContent()).getSource();
+            assertTrue(luaSource.getScript().size() > 0);
+            assertEquals(0, luaSource.getBytecode().size());
+            assertEquals(0, luaSource.getBytecode32().size());
+            assertEquals(0, luaSource.getBytecode64().size());
+            assertEquals(0, luaSource.getDelta().size());
+            assertTrue(task.getOutputFlags(task.output(0)).contains(Task.OutputFlags.UNCOMPRESSED));
+        }
     }
 
     // Verifies that every Lua output declares its archive flags before compilation, including cached and skipped builds.

@@ -3,8 +3,8 @@ defold_log("functions_lua.cmake:")
 include(functions_libs)
 
 # Link the correct Lua implementation for the given platform.
-# - Non-web platforms: link LuaJIT (luajit-5.1)
-# - Web platforms: link the vanilla lua library.
+# Web builds use Lua by default; WITH_LUAJIT selects the Wasm interpreter.
+# Other platforms use LuaJIT, except MemorySanitizer builds.
 #
 # Usage:
 #   defold_target_link_lua(<target> <platform> [SCOPE <PRIVATE|PUBLIC|INTERFACE>])
