@@ -561,16 +561,34 @@ TEST_F(CocoaWindowTest, OpenGLProcAddressRequiresContext)
     }
 }
 
+// The client extension lets the test check EGL-only installations without initializing the application's display.
+static bool ANGLEProvidesClientFunctions()
+{
+    void* library = dlopen("libEGL.dylib", RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
+    if (!library)
+    {
+        return false;
+    }
+
+    typedef const char* (*QueryString)(void*, int);
+    QueryString query = (QueryString)dlsym(library, "eglQueryString");
+    const int EGL_EXTENSIONS = 0x3055;
+    const char* extensions = query ? query(0, EGL_EXTENSIONS) : 0;
+    NSArray* names = extensions ? [[NSString stringWithUTF8String:extensions] componentsSeparatedByString:@" "] : nil;
+    dlclose(library);
+    return [names containsObject:@"EGL_KHR_client_get_all_proc_addresses"];
+}
+
 // An SDK caller can render with ANGLE after native OpenGL used the same thread, and reuse the handle when ANGLE is unavailable.
 TEST_F(CocoaWindowTest, OpenGLESWithOptionalANGLE)
 {
-    const bool available = dlopen_preflight("libEGL.dylib") && dlopen_preflight("libGLESv2.dylib");
+    const bool has_egl = dlopen_preflight("libEGL.dylib");
 
     params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
     WindowResult result = WindowOpen(window, &params);
-    if (available)
+    if (result == WINDOW_RESULT_OK)
     {
-        ASSERT_EQ(WINDOW_RESULT_OK, result);
+        EXPECT_TRUE(has_egl);
         WindowClose(window);
         params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
         ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
@@ -609,6 +627,7 @@ TEST_F(CocoaWindowTest, OpenGLESWithOptionalANGLE)
     }
     else
     {
+        EXPECT_FALSE(has_egl && (dlopen_preflight("libGLESv2.dylib") || ANGLEProvidesClientFunctions()));
         ASSERT_EQ(WINDOW_RESULT_WINDOW_OPEN_ERROR, result);
     }
 
