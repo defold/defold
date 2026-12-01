@@ -1524,7 +1524,7 @@ namespace dmPlatform
                     {
                         if ((Atom)e.xclient.data.l[0] == x->m_Delete)
                         {
-                            TriggerCloseCallback(w);
+                            RequestClose(w);
                         }
 
                         if ((Atom)e.xclient.data.l[0] == x->m_Ping)
