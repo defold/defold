@@ -553,6 +553,7 @@ namespace dmGraphics
 
         VkResult Advance(VkDevice vk_device, VkSemaphore);
         VkResult Present(LogicalDevice* device, VkFence submit_fence);
+        void     WaitForLastPresent(VkDevice device);
         bool     HasMultiSampling();
 
         VkImage     Image()     { return m_Images[m_ImageIndex]; }

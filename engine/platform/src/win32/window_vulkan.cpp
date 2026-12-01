@@ -23,6 +23,12 @@ namespace dmPlatform
 {
     static PFN_vkGetInstanceProcAddr g_ExplicitLoader;
 
+    void VulkanSetWindowCloseCallback(HWindow window, void (*callback)(void*), void* user_data)
+    {
+        window->m_VulkanCloseCallback = callback;
+        window->m_VulkanCloseUserData = user_data;
+    }
+
     void VulkanSetLoader(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
     {
         g_ExplicitLoader = get_instance_proc_addr;

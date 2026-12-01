@@ -71,6 +71,7 @@ static uint32_t g_HandleCount;
 static uint32_t g_DestroyedInstances;
 static uint32_t g_DestroyedSurfaces;
 static uint32_t g_DestroyedDevices;
+static const uint32_t NO_INITIALIZATION_FAILURE = UINT32_MAX;
 static uint32_t g_FailureStage;
 static uint32_t g_ResourceCreationAttempts;
 static VkResult g_PresentResult;
@@ -296,8 +297,7 @@ namespace dmGraphics
             return InitializeVulkan(hcontext);
         }
 
-        // Model failure after only some swap-chain and rendering resources exist.
-        // Every live handle is tracked, including gaps in partially filled arrays.
+        // Track the swap-chain and rendering resources, including gaps in partially filled arrays.
         VulkanContext* context = (VulkanContext*) hcontext;
         context->m_WindowSurface = NewHandle<VkSurfaceKHR>();
         context->m_LogicalDevice.m_Device = NewHandle<VkDevice>();
@@ -381,7 +381,7 @@ namespace dmGraphics
 
         context->m_ResolveTexture.m_Handle.m_Image = NewHandle<VkImage>();
         context->m_ResolveTexture.m_DeviceBuffer.m_Allocation.m_Handle.m_Memory = NewHandle<VkDeviceMemory>();
-        return false;
+        return g_FailureStage == NO_INITIALIZATION_FAILURE;
     }
 
 }
@@ -670,6 +670,21 @@ TEST_F(VulkanInitializationTest, PartialRenderingResources)
     ASSERT_EQ(1, g_DestroyedInstances);
     ASSERT_EQ(1, g_DestroyedSurfaces);
     ASSERT_EQ(1, g_DestroyedDevices);
+}
+
+// Accepting a native close before graphics shutdown must still release each Vulkan resource exactly once.
+TEST_F(VulkanInitializationTest, CloseAfterNativeWindow)
+{
+    g_FailureStage = NO_INITIALIZATION_FAILURE;
+    dmGraphics::HContext context = dmGraphics::VulkanNewContext(m_Params);
+    ASSERT_NE((dmGraphics::HContext)0, context);
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    dmGraphics::VulkanCloseWindow(context);
+    dmGraphics::VulkanCloseWindow(context);
+    EXPECT_EQ(1u, g_DestroyedDevices);
+    EXPECT_EQ(1u, g_DestroyedSurfaces);
+    EXPECT_EQ(1u, g_DestroyedInstances);
+    dmGraphics::VulkanDeleteContext(context);
 }
 
 // A failure partway through swap-chain allocation must not destroy uninitialized array entries.

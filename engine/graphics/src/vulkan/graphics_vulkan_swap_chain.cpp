@@ -84,14 +84,14 @@ namespace dmGraphics
     {
     }
 
-    static void WaitForLastPresent(const VkDevice vk_device, PFN_vkWaitForPresentKHR wait_for_present, VkSwapchainKHR vk_swap_chain, uint64_t last_present_id)
+    void SwapChain::WaitForLastPresent(VkDevice device)
     {
-        if (wait_for_present == 0 || vk_swap_chain == VK_NULL_HANDLE || last_present_id == 0)
+        if (m_WaitForPresent == 0 || m_SwapChain == VK_NULL_HANDLE || m_LastPresentId == 0)
         {
             return;
         }
 
-        VkResult res = wait_for_present(vk_device, vk_swap_chain, last_present_id, UINT64_MAX);
+        VkResult res = m_WaitForPresent(device, m_SwapChain, m_LastPresentId, UINT64_MAX);
         if (res != VK_SUCCESS)
         {
             dmLogWarning("vkWaitForPresentKHR failed while waiting for swapchain present completion: %d", res);
@@ -484,7 +484,7 @@ namespace dmGraphics
     void DestroySwapChain(VkDevice vk_device, SwapChain* swapChain)
     {
         assert(swapChain);
-        WaitForLastPresent(vk_device, swapChain->m_WaitForPresent, swapChain->m_SwapChain, swapChain->m_LastPresentId);
+        swapChain->WaitForLastPresent(vk_device);
         DestroyPresentResources(vk_device, swapChain, swapChain->m_SwapChain);
         swapChain->m_ImageViews.SetSize(0);
         swapChain->m_Images.SetSize(0);

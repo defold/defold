@@ -480,6 +480,13 @@ namespace dmPlatform
 
         UpdateWindowPlacement(window, true);
         window->m_Ready = false;
+        if (window->m_VulkanCloseCallback)
+        {
+            void (*callback)(void*) = window->m_VulkanCloseCallback;
+            window->m_VulkanCloseCallback = 0;
+            callback(window->m_VulkanCloseUserData);
+        }
+
         SelectConsoleWindow();
         Win32UpdateCursor(window, false);
         DeleteWindowPlacement(window);
