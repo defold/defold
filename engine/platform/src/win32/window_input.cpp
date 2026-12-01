@@ -354,6 +354,7 @@ namespace dmPlatform
         if (pressed && GetCapture() != window->m_Window)
         {
             SetCapture(window->m_Window);
+            window->m_CapturedForButtons = GetCapture() == window->m_Window;
         }
 
         if (window->m_PendingButtonReset && GetCapture() == window->m_Window)
@@ -372,7 +373,7 @@ namespace dmPlatform
         }
 
         window->m_Input.m_Buttons[button] = pressed;
-        if (!pressed && GetCapture() == window->m_Window)
+        if (!pressed && window->m_CapturedForButtons && GetCapture() == window->m_Window)
         {
             for (unsigned i = 0; i < sizeof(window->m_Input.m_Buttons); ++i)
             {
@@ -383,6 +384,7 @@ namespace dmPlatform
             }
 
             ReleaseCapture();
+            window->m_CapturedForButtons = false;
         }
     }
 

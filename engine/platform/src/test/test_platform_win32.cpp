@@ -510,18 +510,26 @@ TEST(dmPlatform, WindowsCaptureReturnDuringDrag)
     EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_RIGHT));
 
     // The child receives the left release and the first side-button press. The game receives the other release.
+    BYTE saved[256], state[256];
+    ASSERT_TRUE(GetKeyboardState(saved));
+    memcpy(state, saved, sizeof(state));
+    state[VK_XBUTTON2] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(state));
     SendMessageW(hwnd, WM_XBUTTONDOWN, MAKEWPARAM(MK_LBUTTON | MK_XBUTTON2, XBUTTON2), 0);
     ASSERT_EQ(hwnd, SetCapture(child));
     SendMessageW(child, WM_LBUTTONUP, MK_XBUTTON2, 0);
     SendMessageW(child, WM_XBUTTONDOWN, MAKEWPARAM(MK_XBUTTON1 | MK_XBUTTON2, XBUTTON1), 0);
     ASSERT_EQ(child, SetCapture(hwnd));
     dmPlatform::PollEvents(window);
+    state[VK_XBUTTON2] = 0;
+    ASSERT_TRUE(SetKeyboardState(state));
     ASSERT_TRUE(PostMessageW(hwnd, WM_XBUTTONUP, MAKEWPARAM(MK_XBUTTON1, XBUTTON2), 0));
     dmPlatform::PollEvents(window);
     EXPECT_EQ((HWND)0, GetCapture());
     EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
     EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_4));
     EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_5));
+    EXPECT_TRUE(SetKeyboardState(saved));
     dmPlatform::DeleteWindow(window);
 }
 
@@ -595,6 +603,123 @@ TEST(dmPlatform, WindowsCaptureReleaseInChildAcrossPoll)
     EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
 
     EXPECT_TRUE(SetKeyboardState(saved));
+    dmPlatform::DeleteWindow(window);
+}
+
+// Returning capture without another button message must retain a held drag or clear a child-handled release.
+TEST(dmPlatform, WindowsCaptureReturnWithoutButtonMessage)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmPlatform::ShowWindow(window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, child);
+    SetFocus(hwnd);
+    dmPlatform::PollEvents(window);
+
+    BYTE saved[256], state[256];
+    ASSERT_TRUE(GetKeyboardState(saved));
+    memcpy(state, saved, sizeof(state));
+    int left_key = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    state[left_key] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(state));
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(hwnd, SetCapture(child));
+    ASSERT_EQ(child, SetCapture(hwnd));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(hwnd, GetCapture());
+    EXPECT_EQ(1, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+
+    ASSERT_EQ(hwnd, SetCapture(child));
+    SendMessageW(child, WM_LBUTTONUP, 0, 0);
+    state[left_key] = 0;
+    ASSERT_TRUE(SetKeyboardState(state));
+    ASSERT_EQ(child, SetCapture(hwnd));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(hwnd, GetCapture());
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    EXPECT_TRUE(SetKeyboardState(saved));
+    ASSERT_TRUE(ReleaseCapture());
+    dmPlatform::DeleteWindow(window);
+}
+
+// Polling must leave capture acquired by native code alone after the game's button capture ends.
+TEST(dmPlatform, WindowsNativeCaptureSurvivesButtonReset)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmPlatform::ShowWindow(window);
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 40, 20, hwnd, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, child);
+    SetFocus(hwnd);
+    dmPlatform::PollEvents(window);
+
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+    ASSERT_EQ((HWND)0, GetCapture());
+    ASSERT_EQ((HWND)0, SetCapture(hwnd));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(hwnd, GetCapture());
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+
+    ASSERT_EQ(hwnd, SetCapture(child));
+    ASSERT_EQ(child, SetCapture(hwnd));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(hwnd, GetCapture());
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    ASSERT_TRUE(ReleaseCapture());
+
+    BYTE saved[256], state[256];
+    ASSERT_TRUE(GetKeyboardState(saved));
+    memcpy(state, saved, sizeof(state));
+    int left_key = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    state[left_key] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(state));
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(hwnd, SetCapture(child));
+    SendMessageW(child, WM_LBUTTONUP, 0, 0);
+    state[left_key] = 0;
+    ASSERT_TRUE(SetKeyboardState(state));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    ASSERT_TRUE(ReleaseCapture());
+    ASSERT_EQ((HWND)0, SetCapture(hwnd));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(hwnd, GetCapture());
+    ASSERT_TRUE(ReleaseCapture());
+
+    // The game window can already be captured by native code before its button events.
+    ASSERT_EQ((HWND)0, SetCapture(hwnd));
+    state[left_key] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(state));
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    state[left_key] = 0;
+    ASSERT_TRUE(SetKeyboardState(state));
+    SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+    EXPECT_EQ(hwnd, GetCapture());
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+
+    state[left_key] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(state));
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(hwnd, SetCapture(child));
+    SendMessageW(child, WM_LBUTTONUP, 0, 0);
+    state[left_key] = 0;
+    ASSERT_TRUE(SetKeyboardState(state));
+    ASSERT_EQ(child, SetCapture(hwnd));
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(hwnd, GetCapture());
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    EXPECT_TRUE(SetKeyboardState(saved));
+    ASSERT_TRUE(ReleaseCapture());
     dmPlatform::DeleteWindow(window);
 }
 

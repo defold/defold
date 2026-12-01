@@ -253,6 +253,7 @@ namespace dmPlatform
                     }
 
                     window->m_PendingButtonReset = false;
+                    window->m_CapturedForButtons = false;
                 }
 
                 break;
@@ -644,9 +645,9 @@ namespace dmPlatform
                 // A child can receive a button release while it owns capture. Keep buttons
                 // that are still down, even if the child holds capture across this poll.
                 HWND capture = GetCapture();
-                if (current->m_PendingButtonReset && capture != current->m_Window)
+                if (current->m_PendingButtonReset)
                 {
-                    if (GetAncestor(capture, GA_ROOT) == current->m_Window)
+                    if (capture == current->m_Window || GetAncestor(capture, GA_ROOT) == current->m_Window)
                     {
                         const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
                         const int keys[] = { swapped ? VK_RBUTTON : VK_LBUTTON, swapped ? VK_LBUTTON : VK_RBUTTON,
@@ -658,11 +659,30 @@ namespace dmPlatform
                                 current->m_Input.m_Buttons[i] = 0;
                             }
                         }
+
+                        bool buttons_down = false;
+                        for (unsigned i = 0; i < DM_ARRAY_SIZE(current->m_Input.m_Buttons); ++i)
+                        {
+                            buttons_down |= current->m_Input.m_Buttons[i] != 0;
+                        }
+
+                        if (capture == current->m_Window)
+                        {
+                            // No further button message may arrive after the child returns capture.
+                            // Native code may have acquired capture again, so leave it intact.
+                            current->m_PendingButtonReset = false;
+                        }
+
+                        if (!buttons_down)
+                        {
+                            current->m_CapturedForButtons = false;
+                        }
                     }
                     else
                     {
                         memset(current->m_Input.m_Buttons, 0, sizeof(current->m_Input.m_Buttons));
                         current->m_PendingButtonReset = false;
+                        current->m_CapturedForButtons = false;
                     }
                 }
 
