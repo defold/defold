@@ -37,6 +37,7 @@ namespace dmGraphics
 
     VulkanRenderTarget::VulkanRenderTarget(const uint32_t rtId)
         : m_Base()
+        , m_TextureDepthStencil(0)
         , m_DepthAttachmentClearValue(1.0f)
         , m_StencilAttachmentClearValue(0)
         , m_SubPasses(0)
@@ -975,14 +976,6 @@ bail:
         vk_view_create_info.subresourceRange.levelCount     = imageMips;
         vk_view_create_info.subresourceRange.baseArrayLayer = 0;
         vk_view_create_info.subresourceRange.layerCount     = imageLayers;
-
-        // Depth/stencil framebuffer attachments ignore the view's aspect mask. Select
-        // depth for shader reads so the same view can serve both roles.
-        if (vk_aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) &&
-            (vk_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)))
-        {
-            vk_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-        }
 
         VkImageView image_view;
         res = vkCreateImageView(vk_device, &vk_view_create_info, 0, &image_view);

@@ -1095,7 +1095,6 @@ struct DepthOnlyRenderTargetTest : ClearBackbufferTest
             const bool stencil = (attachments & 2) != 0;
             dmGraphics::RenderTargetCreationParams params = {};
             params.m_DepthTexture                         = 1;
-            params.m_StencilTexture                       = stencil;
             params.m_DepthBufferParams.m_Format           = dmGraphics::TEXTURE_FORMAT_DEPTH;
             params.m_DepthBufferParams.m_Width            = 64;
             params.m_DepthBufferParams.m_Height           = 32;

@@ -188,7 +188,7 @@ namespace dmGraphics
         HOpaqueHandle     m_PendingUpload;
         uint16_t          m_TextureSamplerIndex : 10;
         uint16_t          m_Destroyed           : 1;
-        // Set when the device lacks linear filtering for this sampled depth format and tiling.
+        // Set for stencil reads or when the sampled depth format and tiling lack linear filtering.
         // Later sampler changes must keep nearest filtering and disable anisotropy.
         uint16_t          m_ForceNearestFiltering : 1;
         uint8_t           m_LayerCount;
@@ -272,6 +272,7 @@ namespace dmGraphics
 
         RenderTarget   m_Base;
         VulkanHandle   m_Handle;
+        HTexture       m_TextureDepthStencil; // Owned attachment. The base exposes the shader-readable aspect.
         AttachmentOp   m_ColorBufferLoadOps[MAX_BUFFER_COLOR_ATTACHMENTS];
         AttachmentOp   m_ColorBufferStoreOps[MAX_BUFFER_COLOR_ATTACHMENTS];
         float          m_ColorAttachmentClearValue[MAX_BUFFER_COLOR_ATTACHMENTS][4];

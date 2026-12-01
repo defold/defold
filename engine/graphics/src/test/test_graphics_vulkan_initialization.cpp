@@ -423,6 +423,21 @@ TEST_F(VulkanInitializationTest, RejectShaderReadableMultisampledDepthStencil)
     EXPECT_EQ((HRenderTarget) 0, VulkanNewRenderTarget((HContext) &context, flags, params));
 }
 
+// Reading both packed aspects needs two descriptor views, including when one read is an input attachment.
+TEST_F(VulkanInitializationTest, RejectSimultaneousDepthAndStencilReads)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    const uint32_t flags = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    RenderTargetCreationParams params;
+    params.m_DepthTexture = true;
+    params.m_StencilTexture = true;
+    EXPECT_EQ((HRenderTarget) 0, VulkanNewRenderTarget((HContext) &context, flags, params));
+    params.m_StencilTexture = false;
+    params.m_StencilBufferCreationParams.m_UsageHintBits = TEXTURE_USAGE_FLAG_INPUT;
+    EXPECT_EQ((HRenderTarget) 0, VulkanNewRenderTarget((HContext) &context, flags, params));
+}
+
 static VkFormat g_SampledPackedFormat;
 
 static void VKAPI_CALL GetDepthFormatProperties(VkPhysicalDevice, VkFormat format, VkFormatProperties* properties)
@@ -701,7 +716,7 @@ TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
     depth.m_Format = VK_FORMAT_D32_SFLOAT;
     VulkanRenderTarget target(1);
     target.m_Base.m_ColorAttachmentCount = 1;
-    target.m_Base.m_TextureDepthStencil = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &depth, ASSET_TYPE_TEXTURE);
+    target.m_TextureDepthStencil = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &depth, ASSET_TYPE_TEXTURE);
     target.m_Handle.m_RenderPassClearColorDepth = NewHandle<VkRenderPass>();
     context.m_CurrentRenderTarget = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &target, ASSET_TYPE_RENDER_TARGET);
 

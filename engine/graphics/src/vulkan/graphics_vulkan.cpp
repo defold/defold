@@ -713,9 +713,9 @@ namespace dmGraphics
             }
         }
 
-        if (brt->m_TextureDepthStencil)
+        if (rt->m_TextureDepthStencil)
         {
-            VulkanTexture* depth_stencil_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, brt->m_TextureDepthStencil);
+            VulkanTexture* depth_stencil_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureDepthStencil);
             TouchResource(context, depth_stencil_texture);
         }
     }
@@ -796,7 +796,7 @@ namespace dmGraphics
     }
 
     static VkResult CreateDepthStencilTexture(VulkanContext* context, VkFormat vk_depth_format, VkImageTiling vk_depth_tiling,
-        uint32_t width, uint32_t height, VkSampleCountFlagBits vk_sample_count, VkImageAspectFlags vk_aspect_flags, VulkanTexture* depth_stencil_texture_out)
+        uint32_t width, uint32_t height, VkSampleCountFlagBits vk_sample_count, VulkanTexture* depth_stencil_texture_out)
     {
         if (vk_depth_format == VK_FORMAT_UNDEFINED)
         {
@@ -813,13 +813,17 @@ namespace dmGraphics
             vk_memory_type |= VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
         }
 
+        // A framebuffer uses both packed aspects even when its descriptor view selects just one.
+        const VkImageAspectFlags view_aspect = depth_stencil_texture_out->m_Base.m_Format == TEXTURE_FORMAT_STENCIL
+            ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+
         VkResult res = CreateTexture(
             vk_physical_device, vk_device,
             width, height, 1, depth_stencil_texture_out->m_Base.m_Type == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : 1, 1,
             vk_sample_count, vk_depth_format, vk_depth_tiling,
             vk_usage_flags,
             vk_memory_type,
-            vk_aspect_flags,
+            view_aspect,
             depth_stencil_texture_out);
 
         if (res == VK_SUCCESS)
@@ -828,14 +832,15 @@ namespace dmGraphics
             // Sampling after a pass then requires no separate command-buffer submission.
             res = TransitionImageLayout(&context->m_LogicalDevice,
                                         depth_stencil_texture_out,
-                                        vk_aspect_flags,
+                                        GetDefaultDepthAndStencilAspectFlags(vk_depth_format),
                                         GetDepthStencilFinalLayout(depth_stencil_texture_out),
                                         0,
                                         GetLayerCount(depth_stencil_texture_out->m_Base.m_Type));
         }
 
         if (res == VK_SUCCESS && (vk_usage_flags & VK_IMAGE_USAGE_SAMPLED_BIT) &&
-            GetSupportedTilingFormat(vk_physical_device, &vk_depth_format, 1, vk_depth_tiling, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == VK_FORMAT_UNDEFINED)
+            (view_aspect == VK_IMAGE_ASPECT_STENCIL_BIT ||
+             GetSupportedTilingFormat(vk_physical_device, &vk_depth_format, 1, vk_depth_tiling, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == VK_FORMAT_UNDEFINED))
         {
             depth_stencil_texture_out->m_ForceNearestFiltering = 1;
             const TextureSampler sampler = context->m_TextureSamplers[depth_stencil_texture_out->m_TextureSamplerIndex];
@@ -858,7 +863,7 @@ namespace dmGraphics
         GetDepthStencilAttachmentFormat(context->m_PhysicalDevice.m_Device, BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT, false, &format, &tiling);
         return CreateDepthStencilTexture(context, format, tiling,
                                          context->m_SwapChain->m_ImageExtent.width, context->m_SwapChain->m_ImageExtent.height,
-                                         context->m_SwapChain->m_SampleCountFlag, GetDefaultDepthAndStencilAspectFlags(format), &context->m_MainTextureDepthStencil);
+                                         context->m_SwapChain->m_SampleCountFlag, &context->m_MainTextureDepthStencil);
     }
 
     VkResult CreateMainFrameBuffers(VulkanContext* context)
@@ -2348,13 +2353,13 @@ namespace dmGraphics
         float a = ((float)alpha)/255.0f;
 
         const bool is_main_rt = current_rt->m_Base.m_Id == DM_RENDERTARGET_BACKBUFFER_ID;
-        const bool has_depth_stencil = is_main_rt ? !context->m_BaseContext.m_DisableDepthStencil : current_rt->m_Base.m_TextureDepthStencil != 0;
+        const bool has_depth_stencil = is_main_rt ? !context->m_BaseContext.m_DisableDepthStencil : current_rt->m_TextureDepthStencil != 0;
         VkImageAspectFlags clear_aspects = 0;
         bool clear_all_depth_stencil = false;
         if ((flags & (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT)) && has_depth_stencil)
         {
             const VkFormat format = is_main_rt ? context->m_MainTextureDepthStencil.m_Format :
-                                    GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, current_rt->m_Base.m_TextureDepthStencil)->m_Format;
+                                    GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, current_rt->m_TextureDepthStencil)->m_Format;
             const VkImageAspectFlags aspects = GetDefaultDepthAndStencilAspectFlags(format);
             const VkImageAspectFlags requested_aspects = ((flags & BUFFER_TYPE_DEPTH_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
                                                          ((flags & BUFFER_TYPE_STENCIL_BIT) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
@@ -5010,7 +5015,7 @@ namespace dmGraphics
         }
 
         rtOut->m_Base.m_ColorAttachmentCount = num_color_textures;
-        rtOut->m_Base.m_TextureDepthStencil  = depth_stencil_texture;
+        rtOut->m_TextureDepthStencil         = depth_stencil_texture;
         rtOut->m_Extent.width         = fb_width;
         rtOut->m_Extent.height        = fb_height;
         rtOut->m_Destroyed            = 0;
@@ -5075,8 +5080,18 @@ namespace dmGraphics
         const bool has_depth = (buffer_type_flags & BUFFER_TYPE_DEPTH_BIT) != 0;
         const bool has_stencil = (buffer_type_flags & BUFFER_TYPE_STENCIL_BIT) != 0;
         const bool sample_attachment = (has_depth && params.m_DepthTexture) || (has_stencil && params.m_StencilTexture);
-        const bool input_attachment = (has_depth && (params.m_DepthBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT)) ||
-                                      (has_stencil && (params.m_StencilBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT));
+        const bool depth_input = has_depth && (params.m_DepthBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT);
+        const bool stencil_input = has_stencil && (params.m_StencilBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT);
+        const bool input_attachment = depth_input || stencil_input;
+        const bool read_depth = (has_depth && params.m_DepthTexture) || depth_input;
+        const bool read_stencil = (has_stencil && params.m_StencilTexture) || stencil_input;
+        if (read_depth && read_stencil)
+        {
+            dmLogError("Cannot expose both depth and stencil to shaders because Vulkan render targets use one descriptor image view.");
+            delete rt;
+            return 0;
+        }
+
         // TODO: For sampled MSAA depth, use VkSubpassDescriptionDepthStencilResolve on devices
         // with a supported depth resolve mode and expose the single-sample image to shaders.
         if (rt->m_Base.m_SampleCount > 1 && (sample_attachment || input_attachment))
@@ -5247,10 +5262,10 @@ namespace dmGraphics
             texture_depth_stencil                    = NewTexture((HContext) context, depth_stencil_params);
             VulkanTexture* texture_depth_stencil_ptr = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture_depth_stencil);
 
+            texture_depth_stencil_ptr->m_Base.m_Format = (read_stencil || !has_depth) ? TEXTURE_FORMAT_STENCIL : TEXTURE_FORMAT_DEPTH;
             VkResult res = CreateDepthStencilTexture(context,
                 vk_depth_stencil_format, vk_depth_tiling,
                 fb_width, fb_height, (VkSampleCountFlagBits) rt->m_Base.m_SampleCount,
-                GetDefaultDepthAndStencilAspectFlags(vk_depth_stencil_format),
                 texture_depth_stencil_ptr);
             if (res != VK_SUCCESS)
             {
@@ -5268,6 +5283,9 @@ namespace dmGraphics
                 delete rt;
                 return 0;
             }
+
+            rt->m_Base.m_TextureDepth = read_depth ? texture_depth_stencil : 0;
+            rt->m_Base.m_TextureStencil = read_stencil ? texture_depth_stencil : 0;
         }
 
         if (color_index > 0 || has_depth || has_stencil)
@@ -5306,9 +5324,9 @@ namespace dmGraphics
             }
         }
 
-        if (brt->m_TextureDepthStencil)
+        if (rt->m_TextureDepthStencil)
         {
-            DeleteTexture(_context, brt->m_TextureDepthStencil);
+            DeleteTexture(_context, rt->m_TextureDepthStencil);
         }
 
         delete rt;
@@ -5448,12 +5466,12 @@ namespace dmGraphics
             }
         }
 
-        if (brt->m_TextureDepthStencil)
+        if (rt->m_TextureDepthStencil)
         {
             brt->m_DepthStencilTextureParams.m_Width = width;
             brt->m_DepthStencilTextureParams.m_Height = height;
 
-            VulkanTexture* depth_stencil_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, brt->m_TextureDepthStencil);
+            VulkanTexture* depth_stencil_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureDepthStencil);
             DestroyResourceDeferred(context, depth_stencil_texture);
 
             // Check tiling support for this format
@@ -5466,7 +5484,6 @@ namespace dmGraphics
             VkResult res = CreateDepthStencilTexture(context,
                 vk_depth_stencil_format, vk_image_tiling,
                 width, height, (VkSampleCountFlagBits) brt->m_SampleCount,
-                GetDefaultDepthAndStencilAspectFlags(vk_depth_stencil_format),
                 depth_stencil_texture);
             CHECK_VK_ERROR(res);
 
@@ -5479,7 +5496,7 @@ namespace dmGraphics
             brt->m_TextureColorResolve,
             rt->m_ColorAttachmentBufferTypes,
             brt->m_ColorAttachmentCount,
-            brt->m_TextureDepthStencil,
+            rt->m_TextureDepthStencil,
             (VkSampleCountFlagBits) brt->m_SampleCount,
             width, height,
             rt);
