@@ -349,17 +349,26 @@ namespace dmPlatform
         }
     }
 
-    static void Button(HWindow window, int button, bool pressed)
+    static void Button(HWindow window, int button, bool pressed, WPARAM button_state)
     {
-        if (pressed && window->m_PendingButtonReset)
-        {
-            memset(window->m_Input.m_Buttons, 0, sizeof(window->m_Input.m_Buttons));
-            window->m_PendingButtonReset = false;
-        }
-
         if (pressed && GetCapture() != window->m_Window)
         {
             SetCapture(window->m_Window);
+        }
+
+        if (window->m_PendingButtonReset && GetCapture() == window->m_Window)
+        {
+            // A child may have received button releases before returning capture.
+            static const WORD button_flags[] = { MK_LBUTTON, MK_RBUTTON, MK_MBUTTON, MK_XBUTTON1, MK_XBUTTON2 };
+            for (unsigned i = 0; i < DM_ARRAY_SIZE(button_flags); ++i)
+            {
+                if (!(button_state & button_flags[i]))
+                {
+                    window->m_Input.m_Buttons[i] = 0;
+                }
+            }
+
+            window->m_PendingButtonReset = false;
         }
 
         window->m_Input.m_Buttons[button] = pressed;
@@ -461,25 +470,25 @@ namespace dmPlatform
             case WM_LBUTTONDOWN:
             case WM_LBUTTONUP:
             {
-                Button(window, 0, message == WM_LBUTTONDOWN);
+                Button(window, 0, message == WM_LBUTTONDOWN, wp);
                 return true;
             }
             case WM_RBUTTONDOWN:
             case WM_RBUTTONUP:
             {
-                Button(window, 1, message == WM_RBUTTONDOWN);
+                Button(window, 1, message == WM_RBUTTONDOWN, wp);
                 return true;
             }
             case WM_MBUTTONDOWN:
             case WM_MBUTTONUP:
             {
-                Button(window, 2, message == WM_MBUTTONDOWN);
+                Button(window, 2, message == WM_MBUTTONDOWN, wp);
                 return true;
             }
             case WM_XBUTTONDOWN:
             case WM_XBUTTONUP:
             {
-                Button(window, HIWORD(wp) == XBUTTON1 ? 3 : 4, message == WM_XBUTTONDOWN);
+                Button(window, HIWORD(wp) == XBUTTON1 ? 3 : 4, message == WM_XBUTTONDOWN, wp);
                 *result = TRUE;
                 return true;
             }
