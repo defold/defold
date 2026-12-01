@@ -216,34 +216,43 @@ namespace dmPlatform
 #if defined(__APPLE__)
         CGLContextObj m_DeviceContext;
 #endif
-
-        bool IsCurrent() const
-        {
-            return g_EGL.m_GetCurrentContext && g_EGL.m_GetCurrentContext() == m_Context;
-        }
-
-        bool SetCurrent(bool bind) const
-        {
-#if defined(__APPLE__)
-            if (bind && m_DeviceContext && m_DeviceContext != CGLGetCurrentContext() && CGLSetCurrentContext(m_DeviceContext) != kCGLNoError)
-            {
-                return false;
-            }
-
-#endif
-            EGLSurface surface = bind ? m_Surface : 0;
-            return g_EGL.m_MakeCurrent(g_Display, surface, surface, bind ? m_Context : 0);
-        }
-
     };
 
-    static ANGLEBinding GetANGLEBinding(WindowEGL* egl, EGLContext context, EGLSurface surface)
+    static bool IsANGLECurrent(const void* data)
     {
+        const ANGLEBinding* binding = (const ANGLEBinding*)data;
+        return g_EGL.m_GetCurrentContext && g_EGL.m_GetCurrentContext() == binding->m_Context;
+    }
+
+    static bool SetANGLECurrent(const void* data, bool bind)
+    {
+        const ANGLEBinding* binding = (const ANGLEBinding*)data;
+#if defined(__APPLE__)
+        if (bind && binding->m_DeviceContext && binding->m_DeviceContext != CGLGetCurrentContext() && CGLSetCurrentContext(binding->m_DeviceContext) != kCGLNoError)
+        {
+            return false;
+        }
+
+#endif
+        EGLSurface surface = bind ? binding->m_Surface : 0;
+        return g_EGL.m_MakeCurrent(g_Display, surface, surface, bind ? binding->m_Context : 0);
+    }
+
+    static bool BindANGLEContext(WindowEGL* egl, EGLContext context, EGLSurface surface)
+    {
+        static thread_local ANGLEBinding last;
+        static thread_local const OpenGLContextAPI api = { &last, IsANGLECurrent, SetANGLECurrent };
         ANGLEBinding binding = { context, surface };
 #if defined(__APPLE__)
         binding.m_DeviceContext = egl->m_DeviceContext;
 #endif
-        return binding;
+        if (!BindOpenGLContext(api, &binding))
+        {
+            return false;
+        }
+
+        last = binding;
+        return true;
     }
 
     static EGLConfig ChooseWindowConfig(const WindowCreateParams& params, uint32_t* sample_count, bool* has_pbuffer)
@@ -346,7 +355,7 @@ namespace dmPlatform
         egl->m_Context = g_EGL.m_CreateContext(g_Display, egl->m_Config, 0, version);
         egl->m_Surface = g_EGL.m_CreateWindowSurface(g_Display, egl->m_Config, native_window, 0);
         if (!egl->m_Context || !egl->m_Surface ||
-            !BindOpenGLContext(GetANGLEBinding(egl, egl->m_Context, egl->m_Surface)))
+            !BindANGLEContext(egl, egl->m_Context, egl->m_Surface))
         {
             EGLDestroyWindow(egl);
             return 0;
@@ -369,12 +378,12 @@ namespace dmPlatform
         }
 
         // Surfaceless binding requires support from both the EGL display and this ES context.
-        if (!BindOpenGLContext(GetANGLEBinding(egl, egl->m_AuxContext, 0)))
+        if (!BindANGLEContext(egl, egl->m_AuxContext, 0))
         {
             g_EGL.m_DestroyContext(g_Display, egl->m_AuxContext);
             egl->m_AuxContext = 0;
         }
-        else if (!BindOpenGLContext(GetANGLEBinding(egl, egl->m_Context, egl->m_Surface)))
+        else if (!BindANGLEContext(egl, egl->m_Context, egl->m_Surface))
         {
             EGLDestroyWindow(egl);
             return 0;
@@ -442,7 +451,7 @@ namespace dmPlatform
 
     void* EGLAcquireAuxContext(WindowEGL* egl)
     {
-        return egl->m_AuxContext && BindOpenGLContext(GetANGLEBinding(egl, egl->m_AuxContext, egl->m_AuxSurface))
+        return egl->m_AuxContext && BindANGLEContext(egl, egl->m_AuxContext, egl->m_AuxSurface)
                    ? egl->m_AuxContext : 0;
     }
 

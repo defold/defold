@@ -31,7 +31,7 @@ static struct
     char       m_Main, m_Aux, m_Window, m_Pbuffer;
     EGLContext m_Current;
     int        m_LiveObjects, m_PbufferAttempts;
-    bool       m_AllowPbuffer, m_AllowSurfaceless, m_RejectRestore;
+    bool       m_AllowPbuffer, m_AllowSurfaceless, m_RejectRestore, m_PreviousReleased;
 } g_Worker;
 
 static int EGL_CALL Initialize(EGLDisplay display, EGLint*, EGLint*)
@@ -97,21 +97,16 @@ static EGLContext EGL_CALL GetCurrentContext()
     return g_Worker.m_Current;
 }
 
-struct RejectedContextBinding
+static bool IsRejectedContextCurrent(const void*)
 {
-    bool* m_PreviousReleased;
-    bool IsCurrent() const
-    {
-        return false;
-    }
+    return false;
+}
 
-    bool SetCurrent(bool) const
-    {
-        *m_PreviousReleased = GetCurrentContext() == 0;
-        return false;
-    }
-
-};
+static bool RejectContextSwitch(const void*, bool)
+{
+    g_Worker.m_PreviousReleased = GetCurrentContext() == 0;
+    return false;
+}
 
 // A failed bind through another API must restore the original context and drawable on the calling thread.
 TEST(WindowEGL, RestoreAfterFailedContextSwitch)
@@ -119,13 +114,15 @@ TEST(WindowEGL, RestoreAfterFailedContextSwitch)
     g_Worker = {};
     g_EGL.m_GetCurrentContext = GetCurrentContext;
     g_EGL.m_MakeCurrent = MakeCurrent;
-    dmPlatform::ANGLEBinding main = { &g_Worker.m_Main, &g_Worker.m_Window };
-    ASSERT_TRUE(dmPlatform::BindOpenGLContext(main));
-    bool previous_released = false;
-    EXPECT_FALSE(dmPlatform::BindOpenGLContext(RejectedContextBinding{ &previous_released }));
-    EXPECT_TRUE(previous_released);
-    EXPECT_TRUE(main.IsCurrent());
-    main.SetCurrent(false);
+    WindowEGL window = {};
+    EGLContext main = &g_Worker.m_Main;
+    ASSERT_TRUE(dmPlatform::BindANGLEContext(&window, main, &g_Worker.m_Window));
+    const dmPlatform::OpenGLContextAPI rejected = { 0, IsRejectedContextCurrent, RejectContextSwitch };
+    EXPECT_FALSE(dmPlatform::BindOpenGLContext(rejected, 0));
+    EXPECT_TRUE(g_Worker.m_PreviousReleased);
+    EXPECT_EQ(main, GetCurrentContext());
+    MakeCurrent(g_Display, 0, 0, 0);
+    dmPlatform::ThreadOpenGLContextAPI() = 0;
     g_EGL = {};
 }
 
