@@ -19,8 +19,19 @@ namespace dmPlatform
 {
     struct OpenGLContextAPI
     {
-        bool (*m_IsCurrent)();
-        bool (*m_SetCurrent)(bool bind);
+        const void* m_LastBinding;
+        bool        (*m_IsCurrent)(const void* binding);
+        bool        (*m_SetCurrent)(const void* binding, bool bind);
+
+        bool IsCurrent() const
+        {
+            return m_IsCurrent(m_LastBinding);
+        }
+
+        bool SetCurrent(bool bind) const
+        {
+            return m_SetCurrent(m_LastBinding, bind);
+        }
     };
 
     inline const OpenGLContextAPI*& ThreadOpenGLContextAPI()
@@ -32,40 +43,28 @@ namespace dmPlatform
     inline const OpenGLContextAPI* CurrentOpenGLContextAPI()
     {
         const OpenGLContextAPI* api = ThreadOpenGLContextAPI();
-        return api && api->m_IsCurrent() ? api : 0;
+        return api && api->IsCurrent() ? api : 0;
     }
 
-    // A native API can replace its own binding. A different API must release the calling thread first.
-    // Keep native handles by value so switching contexts never needs to dereference the previous window.
-    template <typename Binding>
-    bool BindOpenGLContext(const Binding& next)
+    // A different API must release the calling thread first. The caller saves its native handles only on success.
+    inline bool BindOpenGLContext(const OpenGLContextAPI& api, const void* next)
     {
-        static thread_local Binding last;
-        static const OpenGLContextAPI api = {
-            []() {
-                return last.IsCurrent();
-            },
-            [](bool bind) {
-                return last.SetCurrent(bind);
-            }
-        };
         const OpenGLContextAPI* previous = CurrentOpenGLContextAPI();
-        if (previous && previous != &api && !previous->m_SetCurrent(false))
+        if (previous && previous != &api && !previous->SetCurrent(false))
         {
             return false;
         }
 
-        if (!next.SetCurrent(true))
+        if (!api.m_SetCurrent(next, true))
         {
-            if (previous && !previous->m_IsCurrent())
+            if (previous && !previous->IsCurrent())
             {
-                previous->m_SetCurrent(true);
+                previous->SetCurrent(true);
             }
 
             return false;
         }
 
-        last = next;
         ThreadOpenGLContextAPI() = &api;
         return true;
     }
