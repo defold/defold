@@ -15,7 +15,7 @@
 #include "sound_dsp.h"
 #include "sound_dsp_scalar.h"
 #include <dlib/math.h>
-#include <dlib/profile.h>
+#include <dmsdk/dlib/profile.h>
 
 namespace dmSound
 {
