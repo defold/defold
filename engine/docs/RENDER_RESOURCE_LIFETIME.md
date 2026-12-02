@@ -167,8 +167,10 @@ that runs on the render owner, submits completion markers and checks them withou
 presenting a frame. Simply calling `Flip` from the service is not enough: a backend
 may require an active frame or drawable.
 
-Metal delivers accepted upload callbacks at context shutdown and releases native
-objects waiting for deletion. Other adapters still need the same callback-delivery
+OpenGL drains accepted uploads and their callbacks before deleting deferred textures
+at window closure or context destruction. Metal delivers accepted upload callbacks
+at context shutdown and releases native objects waiting for deletion.
+Other adapters still need the same callback-delivery
 guarantee. Dropping an upload callback during teardown leaves a cancelled request's
 pixel storage allocated; cancelling the Lua request alone cannot fix that.
 
