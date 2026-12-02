@@ -834,7 +834,7 @@
          (coll/sort-by
            key
            (util/comparator-chain
-            ;; Built-in first
+             ;; Built-in first
              (util/comparator-on #(not= bundle-editor-script-name %))
              util/natural-order
              compare))
