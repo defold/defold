@@ -3554,7 +3554,7 @@ static bool Initialize(Viewer* viewer)
     window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
     window_params.m_CloseCallback = OnWindowClose;
     window_params.m_CloseCallbackUserData = viewer;
-    window_params.m_UseEditorWindowState = true;
+    window_params.m_StorePlacement = true;
     window_params.m_Hidden = viewer->m_ExportMode ? 1 : 0;
     if (dmPlatform::OpenWindow(viewer->m_Window, window_params) != WINDOW_RESULT_OK)
     {
