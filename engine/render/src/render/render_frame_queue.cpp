@@ -148,7 +148,12 @@ namespace dmRender
     RenderFrameResult BeginRenderFrameMutation(HRenderFrameQueue queue)
     {
         assert(IsRenderExecutionOwner(queue->m_Params.m_Execution, EXECUTION_OWNER_GAME));
-        assert(!queue->m_InRetire);
+        // Releasing the last frame reference can run a resource destructor that
+        // requests another mutation. The retiring slot is still being reset.
+        if (queue->m_InRetire)
+        {
+            return RENDER_FRAME_INVALID_STATE;
+        }
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(queue->m_Mutex);
             if (queue->m_Stopping)

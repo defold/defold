@@ -468,6 +468,33 @@ TEST(RenderFrameQueue, MutationRetiresInlineReferences)
     DeleteFixture(&fixture);
 }
 
+static void RequestMutationOnRelease(void* context, void* resource)
+{
+    *(RenderFrameResult*)resource = BeginRenderFrameMutation((HRenderFrameQueue)context);
+}
+
+// A destructor requesting a mutation during retirement must leave the slot and admission state intact.
+TEST(RenderFrameQueue, RejectMutationFromReferenceRelease)
+{
+    QueueFixture fixture;
+    CreateFixture(&fixture, EXECUTION_MODE_INLINE);
+    RenderFrameTicket ticket;
+    RenderFrameResult result = RENDER_FRAME_OK;
+    ASSERT_EQ(RENDER_FRAME_OK, AcquireRenderFrame(fixture.m_Queue, &ticket));
+    ASSERT_EQ(RENDER_FRAME_OK, CaptureSample(ticket, 1));
+    ASSERT_EQ(RENDER_FRAME_OK, AddRenderFrameReference(ticket.m_Frame, &result, RequestMutationOnRelease, fixture.m_Queue));
+    ASSERT_EQ(RENDER_FRAME_OK, SubmitRenderFrame(fixture.m_Queue, ticket));
+    ASSERT_EQ(1u, RetireRenderFrames(fixture.m_Queue));
+    ASSERT_EQ(RENDER_FRAME_INVALID_STATE, result);
+    RenderFrameQueueStatus status = GetRenderFrameQueueStatus(fixture.m_Queue);
+    ASSERT_EQ((uint64_t)1, status.m_Retired);
+    ASSERT_FALSE(status.m_MutationPending);
+    ASSERT_EQ(RENDER_FRAME_OK, BeginRenderFrameMutation(fixture.m_Queue));
+    ASSERT_EQ(RENDER_FRAME_OK, EndRenderFrameMutation(fixture.m_Queue));
+    StopRenderFrameQueue(fixture.m_Queue);
+    DeleteFixture(&fixture);
+}
+
 // Verify the pre-simulation reservation survives a successful or failed resource change,
 // and neither inline nor threaded helpers wait for their own game-owner completion.
 TEST(RenderFrameQueue, MutationPreservesEmptyReservation)
