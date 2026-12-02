@@ -21,16 +21,6 @@
 
 @interface DMGameWindow : NSWindow
 @end
-@implementation DMGameWindow
-- (BOOL)canBecomeKeyWindow {
-    return YES;
-}
-
-- (BOOL)canBecomeMainWindow {
-    return YES;
-}
-
-@end
 
 @interface DMWindowDelegate : NSObject <NSWindowDelegate>
 {
@@ -83,7 +73,7 @@
 {
     [self retain];
     NSWindow* native = [handle->m_Window retain];
-    if (handle->m_Params.m_Fullscreen)
+    if (handle->m_BorderlessFullscreen)
     {
         native.level = focused ? NSMainMenuWindowLevel + 1 : NSNormalWindowLevel;
     }
@@ -322,6 +312,11 @@ namespace dmPlatform
 
     void UpdateWindowMetrics(HWindow window, bool notify)
     {
+        if (window->m_ChangingFullscreen)
+        {
+            return;
+        }
+
         NSRect bounds = window->m_View.bounds;
         NSSize drawable = [window->m_View convertRectToBacking:bounds].size;
         CGFloat scale = window->m_Window.backingScaleFactor;
@@ -373,6 +368,47 @@ namespace dmPlatform
         return delegate && native.delegate == delegate;
     }
 
+    static const NSWindowStyleMask WINDOWED_STYLE = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+
+    static void SetBorderlessFullscreen(HWindow window, bool fullscreen, NSScreen* screen)
+    {
+        NSWindow* native = [[window->m_Window retain] autorelease];
+        DMWindowDelegate* delegate = [[window->m_Delegate retain] autorelease];
+        if (fullscreen)
+        {
+            if (!screen)
+            {
+                return;
+            }
+            UpdateWindowPlacement(window, true);
+            if (native.delegate != delegate)
+            {
+                return;
+            }
+            window->m_WindowedFrame = native.frame;
+        }
+
+        const NSRect frame = fullscreen ? screen.frame : window->m_WindowedFrame;
+        NSString* title = [[native.title copy] autorelease];
+        window->m_ChangingFullscreen = true;
+        window->m_BorderlessFullscreen = fullscreen;
+        native.styleMask = fullscreen ? NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable : WINDOWED_STYLE;
+        if (native.delegate != delegate)
+        {
+            return;
+        }
+
+        native.title = title;
+        native.hasShadow = !fullscreen;
+        native.level = fullscreen && native.keyWindow ? NSMainMenuWindowLevel + 1 : NSNormalWindowLevel;
+        [native setFrame:frame display:native.visible];
+        if (native.delegate == delegate)
+        {
+            window->m_ChangingFullscreen = false;
+            UpdateWindowMetrics(window, true);
+        }
+    }
+
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
         @autoreleasepool
@@ -398,15 +434,10 @@ namespace dmPlatform
             window->m_Samples = params.m_Samples;
             InitWindowPlacement(window, params);
             NSScreen* screen = [NSScreen screens].firstObject;
-            NSRect rect = NSMakeRect(0, 0, params.m_Width, params.m_Height);
-            NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
-            if (params.m_Fullscreen && screen)
-            {
-                rect = screen.frame;
-                style = NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable;
-            }
-
-            NSWindow* native = [[DMGameWindow alloc] initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO];
+            WindowCreateParams defaults;
+            WindowCreateParamsInitialize(&defaults);
+            NSRect rect = NSMakeRect(0, 0, params.m_Width ? params.m_Width : defaults.m_Width, params.m_Height ? params.m_Height : defaults.m_Height);
+            NSWindow* native = [[DMGameWindow alloc] initWithContentRect:rect styleMask:WINDOWED_STYLE backing:NSBackingStoreBuffered defer:NO];
             window->m_Window = native;
             if (!native)
             {
@@ -421,15 +452,14 @@ namespace dmPlatform
             window->m_View = NewContentView(window, NSMakeRect(0, 0, rect.size.width, rect.size.height));
             native.contentView = window->m_View;
             [native makeFirstResponder:window->m_View];
-            if (params.m_Fullscreen)
+            [native center];
+            if (!window->m_Placement && native.title.length)
             {
-                native.hasShadow = NO;
-                [native setFrame:rect display:NO];
-            }
-            else
-            {
-                [native center];
-                if (!window->m_Placement && native.title.length)
+                if (params.m_Fullscreen)
+                {
+                    [native setFrameUsingName:native.title];
+                }
+                else
                 {
                     [native setFrameAutosaveName:native.title];
                     [native setContentSize:rect.size];
@@ -445,9 +475,10 @@ namespace dmPlatform
                 return WINDOW_RESULT_WINDOW_OPEN_ERROR;
             }
 
-            if (!params.m_Fullscreen)
+            RestoreWindowPlacement(window);
+            if (params.m_Fullscreen && screen)
             {
-                RestoreWindowPlacement(window);
+                SetBorderlessFullscreen(window, true, screen);
             }
 
             UpdateWindowMetrics(window, false);
@@ -654,7 +685,8 @@ namespace dmPlatform
 
     bool IsWindowResizeSupported(HWindow window)
     {
-        return window->m_Ready && !window->m_Params.m_Fullscreen && !(window->m_Window.styleMask & NSWindowStyleMaskFullScreen);
+        return window->m_Ready && !window->m_BorderlessFullscreen && !window->m_ChangingFullscreen &&
+               !(window->m_Window.styleMask & NSWindowStyleMaskFullScreen);
     }
 
     float GetDisplayScaleFactor(HWindow window)
@@ -794,3 +826,39 @@ namespace dmPlatform
     }
 
 }
+
+@implementation DMGameWindow
+- (BOOL)canBecomeKeyWindow {
+    return YES;
+}
+
+- (BOOL)canBecomeMainWindow {
+    return YES;
+}
+
+- (void)toggleFullScreen:(id)sender
+{
+    HWindow window = dmPlatform::ReadyWindow(self);
+    if (window && window->m_Params.m_Fullscreen)
+    {
+        if (!window->m_ChangingFullscreen)
+        {
+            dmPlatform::SetBorderlessFullscreen(window, !window->m_BorderlessFullscreen, self.screen ?: NSScreen.mainScreen);
+        }
+        return;
+    }
+
+    [super toggleFullScreen:sender];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem*)item
+{
+    HWindow window = dmPlatform::ReadyWindow(self);
+    if (item.action == @selector(toggleFullScreen:) && window && window->m_Params.m_Fullscreen)
+    {
+        item.title = window->m_BorderlessFullscreen ? @"Exit Full Screen" : @"Enter Full Screen";
+        return !window->m_ChangingFullscreen;
+    }
+    return [super validateMenuItem:item];
+}
+@end

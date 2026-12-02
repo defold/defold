@@ -70,7 +70,8 @@ namespace dmPlatform
     bool NormalPlacementWindow(HWindow window)
     {
         NSWindow* native = window->m_Window;
-        return native && !window->m_Params.m_Fullscreen && !(native.styleMask & NSWindowStyleMaskFullScreen) && !native.miniaturized && !native.zoomed;
+        return native && !window->m_BorderlessFullscreen && !window->m_ChangingFullscreen &&
+               !(native.styleMask & NSWindowStyleMaskFullScreen) && !native.miniaturized && !native.zoomed;
     }
 
     bool ReadPlacementGeometry(HWindow window, dmWindowState::State* state, bool)
