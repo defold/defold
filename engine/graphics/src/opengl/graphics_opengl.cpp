@@ -1111,7 +1111,9 @@ static void LogFrameBufferError(GLenum status)
     static void AcquireAuxContextOnThread(OpenGLContext* context, bool acquire_flag)
     {
         if (!context->m_JobContext || (!context->m_AsyncProcessingSupport && !context->m_AuxContext))
+        {
             return;
+        }
 
         // TODO: If we have multiple workers, we need to either tag one of them as a graphics-only worker,
         //       or create multiple aux contexts and do an acquire for each of them.
@@ -1167,10 +1169,12 @@ static void LogFrameBufferError(GLenum status)
             {
                 dmMutex::Delete(context->m_GLHandlesData.m_Mutex);
             }
+
             if (context->m_BaseContext.m_AssetHandleContainerMutex)
             {
                 dmMutex::Delete(context->m_BaseContext.m_AssetHandleContainerMutex);
             }
+
             delete context;
         }
     }
@@ -1187,6 +1191,7 @@ static void LogFrameBufferError(GLenum status)
             {
                 JobSystemUpdate(context->m_JobContext, 0);
             }
+
             g_Context = 0x0;
             ReleaseOpenGLContext(context);
         }
@@ -5596,11 +5601,13 @@ static void LogFrameBufferError(GLenum status)
                 handles[idx] = GetGLHandle(context, tex->m_TextureIds[idx]);
                 CleanupGLHandle(context, tex->m_TextureIds[idx]);
             }
+
             if (delete_gl_handles)
             {
                 glDeleteTextures(tex->m_Base.m_NumTextureIds, handles);
                 CHECK_GL_ERROR;
             }
+
             free(handles);
             free(tex->m_TextureIds);
         }
@@ -5649,6 +5656,7 @@ static void LogFrameBufferError(GLenum status)
             {
                 DoDeleteTexture(context, context->m_SetTextureAsyncState.m_PostDeleteTextures[i]);
             }
+
             context->m_SetTextureAsyncState.m_PostDeleteTextures.SetSize(0);
             return;
         }

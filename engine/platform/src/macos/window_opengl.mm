@@ -127,6 +127,7 @@ namespace dmPlatform
         {
             return false;
         }
+
         SetSwapInterval(window, 1);
         return true;
     }

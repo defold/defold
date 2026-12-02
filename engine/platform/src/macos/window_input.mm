@@ -286,6 +286,7 @@ static NSString* PlainText(id text)
             handle->m_InputCallbacks.m_CharCallback(handle->m_InputCallbacks.m_CharUserData, (int)scalar);
         }
     }
+
     [self release];
 }
 
