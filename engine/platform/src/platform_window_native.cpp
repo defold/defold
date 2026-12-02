@@ -679,6 +679,7 @@ namespace dmPlatform
         *count = 0;
         return 0;
     }
+
 #endif
 
     int32_t OpenGLGetDefaultFramebufferId()
