@@ -57,6 +57,22 @@ TEST(CocoaDefaultMenuTest, BringAllToFront)
     }
 }
 
+// The fallback File menu must offer Command-W to close the active window.
+TEST(CocoaDefaultMenuTest, CloseInFileMenu)
+{
+    @autoreleasepool
+    {
+        HWindow window = dmPlatform::NewWindow();
+        NSMenu* file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
+        NSMenuItem* close = [file itemWithTitle:@"Close"];
+        EXPECT_TRUE(close.action == @selector(performClose:));
+        EXPECT_TRUE([close.keyEquivalent isEqualToString:@"w"]);
+        EXPECT_EQ((NSUInteger)NSEventModifierFlagCommand, (NSUInteger)close.keyEquivalentModifierMask);
+        EXPECT_TRUE([NSApp.windowsMenu itemWithTitle:@"Close"] == nil);
+        dmPlatform::DeleteWindow(window);
+    }
+}
+
 int main(int argc, char** argv)
 {
     jc_test_init(&argc, argv);

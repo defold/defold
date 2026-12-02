@@ -228,11 +228,13 @@ namespace dmPlatform
         [app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
         [app addItem:[NSMenuItem separatorItem]];
         [app addItemWithTitle:[@"Quit " stringByAppendingString:name] action:@selector(terminate:) keyEquivalent:@"q"];
+        NSMenu* file = [[[NSMenu alloc] initWithTitle:@"File"] autorelease];
+        [main addItemWithTitle:@"File" action:nil keyEquivalent:@""].submenu = file;
+        [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
         NSMenu* windows = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
         [main addItemWithTitle:@"Window" action:nil keyEquivalent:@""].submenu = windows;
         [windows addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
         [windows addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
-        [windows addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
         [windows addItem:[NSMenuItem separatorItem]];
         [windows addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
         [windows addItem:[NSMenuItem separatorItem]];
