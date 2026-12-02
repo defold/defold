@@ -230,6 +230,10 @@ endif()
 
 install(FILES ${_DEFOLD_PLATFORM_HEADERS} DESTINATION include/platform)
 
+set(_DEFOLD_PLATFORM_DMSDK_HEADERS
+    "${PLAT_SRC_DIR}/dmsdk/platform/window.h"
+    "${PLAT_SRC_DIR}/dmsdk/platform/window.hpp")
+
 defold_add_sdk_headers_target(platform_public_sdk_headers
     DESTINATION include/platform
     FILES ${_DEFOLD_PLATFORM_HEADERS}
@@ -237,7 +241,7 @@ defold_add_sdk_headers_target(platform_public_sdk_headers
 defold_add_sdk_headers_target(platform_dmsdk_sdk_headers
     DESTINATION sdk/include/dmsdk
     SOURCE_ROOT "${PLAT_SRC_DIR}/dmsdk"
-    FILES "${PLAT_SRC_DIR}/dmsdk/platform/window.h"
+    FILES ${_DEFOLD_PLATFORM_DMSDK_HEADERS}
     DEPENDS platform)
 add_custom_target(platform_sdk_headers
     DEPENDS platform_public_sdk_headers platform_dmsdk_sdk_headers)
@@ -246,8 +250,7 @@ if(TARGET platform_vulkan)
     set_target_properties(platform_vulkan PROPERTIES DEFOLD_SDK_HEADERS_TARGET platform_sdk_headers)
 endif()
 
-install(FILES
-    "${PLAT_SRC_DIR}/dmsdk/platform/window.h"
+install(FILES ${_DEFOLD_PLATFORM_DMSDK_HEADERS}
     DESTINATION sdk/include/dmsdk/platform)
 
 if(TARGET_PLATFORM_OS STREQUAL "android")
