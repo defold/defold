@@ -12,7 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "fontviewer_macos.h"
+#include "fontviewer_input.h"
 #include <stdlib.h>
 #include <string.h>
 #include <platform/platform_window_glfw3.h>
@@ -20,7 +20,7 @@
 
 static GLFWcursor* g_LinkCursor = 0;
 
-void FontViewerMacOSSetClipboard(HWindow window, const char* text, uint32_t text_length)
+void FontViewerSetClipboard(HWindow window, const char* text, uint32_t text_length)
 {
     char* value = (char*)malloc(text_length + 1);
     memcpy(value, text, text_length);
@@ -29,7 +29,7 @@ void FontViewerMacOSSetClipboard(HWindow window, const char* text, uint32_t text
     free(value);
 }
 
-void FontViewerMacOSSetLinkCursor(HWindow window, bool link_cursor)
+void FontViewerSetLinkCursor(HWindow window, bool link_cursor)
 {
     if (link_cursor && !g_LinkCursor)
     {
@@ -39,7 +39,7 @@ void FontViewerMacOSSetLinkCursor(HWindow window, bool link_cursor)
     glfwSetCursor(dmPlatform::GetGLFWWindow(window), link_cursor ? g_LinkCursor : 0);
 }
 
-void FontViewerMacOSDestroyLinkCursor(HWindow window)
+void FontViewerDestroyLinkCursor(HWindow window)
 {
     glfwSetCursor(dmPlatform::GetGLFWWindow(window), 0);
 
