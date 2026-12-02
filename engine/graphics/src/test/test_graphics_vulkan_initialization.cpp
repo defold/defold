@@ -71,6 +71,7 @@ static uint32_t g_HandleCount;
 static uint32_t g_DestroyedInstances;
 static uint32_t g_DestroyedSurfaces;
 static uint32_t g_DestroyedDevices;
+static bool g_HasSurfaceExtensions;
 static const uint32_t NO_INITIALIZATION_FAILURE = UINT32_MAX;
 static uint32_t g_FailureStage;
 static uint32_t g_ResourceCreationAttempts;
@@ -243,8 +244,9 @@ namespace dmPlatform
 {
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
-        *count = 0;
-        return 0;
+        static const char* extensions[] = { VK_KHR_SURFACE_EXTENSION_NAME, "VK_EXT_test_surface" };
+        *count = g_HasSurfaceExtensions ? DM_ARRAY_SIZE(extensions) : 0;
+        return g_HasSurfaceExtensions ? extensions : 0;
     }
 
     void VulkanSetLoader(PFN_vkGetInstanceProcAddr)
@@ -414,6 +416,7 @@ class VulkanInitializationTest : public jc_test_base_class
         g_DestroyedInstances = 0;
         g_DestroyedSurfaces = 0;
         g_DestroyedDevices = 0;
+        g_HasSurfaceExtensions = true;
         g_FailureStage = 0;
         g_ResourceCreationAttempts = 0;
 #if defined(DM_PLATFORM_LINUX)
@@ -571,6 +574,14 @@ TEST(VulkanSwapChainTest, BackbufferReadbackSupport)
     ASSERT_TRUE(IsContextFeatureSupported(&context, CONTEXT_FEATURE_BACKBUFFER_READBACK));
     SetBackbufferReadbackSupport(&context, readback_usage, VK_FORMAT_R16G16B16A16_SFLOAT);
     ASSERT_FALSE(IsContextFeatureSupported(&context, CONTEXT_FEATURE_BACKBUFFER_READBACK));
+}
+
+// Without a presentation path, opening a graphics context must never allocate a Vulkan instance.
+TEST_F(VulkanInitializationTest, NoSurfaceExtensions)
+{
+    g_HasSurfaceExtensions = false;
+    EXPECT_EQ((dmGraphics::HContext)0, dmGraphics::VulkanNewContext(m_Params));
+    EXPECT_EQ(0u, g_HandleCount);
 }
 
 // Repeated zero-extent frames must release the Android render lock, and an active frame must never acquire it twice.

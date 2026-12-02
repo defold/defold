@@ -31,6 +31,13 @@ extern "C" {
 
 namespace dmPlatform
 {
+    const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
+    {
+        static const char* extensions[] = { "VK_KHR_surface", "VK_KHR_android_surface" };
+        *count = DM_ARRAY_SIZE(extensions);
+        return extensions;
+    }
+
     float GetDisplayDensity(HWindow)
     {
         // AConfiguration reports the density bucket the activity was started for (160, 240, 320, 420,
