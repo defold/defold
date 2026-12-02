@@ -321,7 +321,7 @@ protected:
         remove(m_Path);
         WindowCreateParamsInitialize(&m_Params);
         m_Params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN; // This window needs no graphics context.
-        m_Params.m_UseEditorWindowState = true;
+        m_Params.m_StorePlacement = true;
         m_Params.m_Title = "Defold window placement test";
         m_Params.m_Width = 400;
         m_Params.m_Height = 300;
@@ -841,7 +841,7 @@ static void ReopenHiddenOnFocus(void* data, uint32_t focused)
         WindowCreateParamsInitialize(&replacement);
         replacement.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
         replacement.m_Hidden = true;
-        replacement.m_UseEditorWindowState = true;
+        replacement.m_StorePlacement = true;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, replacement));
     }
 }
