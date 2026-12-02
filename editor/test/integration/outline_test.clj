@@ -867,6 +867,29 @@
         ;; Not possible to drag to the second collisionobject1 since they are references to the same file
         (is (not (drop? project root [1])))))))
 
+;; Dropping a modifier onto another appearance of its emitter preserves the
+;; original node. Dropping it onto a different emitter still moves it.
+(deftest drag-modifier-between-referenced-emitters
+  (test-util/with-loaded-project
+    (let [root (test-util/resource-node project "/collection/go_pfx.collection")
+          first-emitter [0 0 0]
+          modifier (conj first-emitter 0)
+          same-emitter [0 1 0]
+          other-emitter [0 1 1]]
+      (copy-paste! project app-view root [0 0])
+      (copy! project root [0 0 2])
+      (paste! project app-view root first-emitter)
+      (is (= (:node-id (outline root first-emitter)) (:node-id (outline root same-emitter))))
+      (let [modifier-id (:node-id (outline root modifier))]
+        (drag! project root modifier)
+        (is (not (drop? project root same-emitter)))
+        (drop! project app-view root same-emitter)
+        (is (= modifier-id (:node-id (outline root modifier))))
+        (is (drop? project root other-emitter))
+        (drop! project app-view root other-emitter)
+        (is (zero? (child-count root first-emitter)))
+        (is (= 1 (child-count root other-emitter)))))))
+
 (deftest alt-outlines
   (test-util/with-loaded-project
     (doseq [root (map #(test-util/resource-node project %) [;; Contains both embedded and referenced components
@@ -1414,8 +1437,12 @@
                      (g/connect root :node-outline outline-view :active-outline)
                      (g/connect root :_node-id outline-view :active-resource-node)])
 
+                pane-content-desc
+                (fn pane-content-desc []
+                  (assoc (g/node-value outline-view :pane-content-desc) :open-resource-nodes [root state]))
+
                 component
-                (volatile! (fx/create-component (g/node-value outline-view :pane-content-desc)))
+                (volatile! (fx/create-component (pane-content-desc)))
 
                 selection-provider
                 (:selection-provider (ui/context (fx/instance @component)))
@@ -1438,7 +1465,7 @@
                 (fn select! [selection]
                   (g/set-property! state :selection selection)
                   (when @component
-                    (vswap! component fx/advance-component (g/node-value outline-view :pane-content-desc))))
+                    (vswap! component fx/advance-component (pane-content-desc))))
 
                 run!
                 (fn run! [command]
@@ -1473,7 +1500,30 @@
 
                       path [root group second-parent parent-group child]]
                   (select! [child])
-                  (g/set-property! outline-view :tree-selection-paths #{path})
+                  (if-not mounted
+                    (g/set-property! outline-view :tree-selection-paths #{path})
+                    (testing "Automatic hide and show preserves the selected row and paste destination"
+                      (let [^TreeView tree (fx/instance @component)
+
+                            second-child
+                            (reduce
+                              (fn [^TreeItem parent index]
+                                (.setExpanded parent true)
+                                (.get (.getChildren parent) (int index)))
+                              (.getRoot tree)
+                              [0 1 0 0])]
+                        (.clearAndSelect (.getSelectionModel tree) (.getRow tree second-child))
+                        (g/transact
+                          [(g/disconnect root :node-outline outline-view :active-outline)
+                           (g/connect state :_node-id outline-view :active-resource-node)])
+                        (select! [])
+                        (is (nil? (fx/instance @component)))
+                        (g/transact
+                          [(g/connect root :node-outline outline-view :active-outline)
+                           (g/connect root :_node-id outline-view :active-resource-node)])
+                        (select! [child])
+                        (is (identical? tree (fx/instance @component)))
+                        (is (= [path] (mapv (comp outline/entry-item-id-path :entry) (ui/selection tree)))))))
                   (is (= [[root "group" "Second" "group" "Child"]]
                          (mapv outline/entry-node-outline-key-path (g/node-value outline-view :selected-entries))))
                   (run! :edit.copy)

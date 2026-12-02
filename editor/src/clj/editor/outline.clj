@@ -298,7 +298,7 @@
                           [item [req]]
                           (or (match-reqs child-nodes parent-outline)
                               (match-reqs child-nodes (:alt-outline parent-outline)))]
-                      (when-some [tx-attach-fn (:tx-attach-fn req)]
+                      (when-let [tx-attach-fn (:tx-attach-fn req)]
                         (let [target-id (g/override-root (:node-id item))
                               tx-data (tx-attach-fn target-id child-id)]
                           (eduction
@@ -429,7 +429,7 @@
     ;; get to see the names of the nodes that were pasted alongside them.
     (dorun
       (map (fn [node req]
-             (when-some [tx-attach-fn (:tx-attach-fn req)]
+             (when-let [tx-attach-fn (:tx-attach-fn req)]
                (g/transact
                  (concat
                    (g/operation-label op-label)
@@ -497,12 +497,15 @@
     (when (coll/not-any? #(util/seq-starts-with? hovered-path (entry-item-id-path %)) source-entries)
       (when-let [{:keys [item target-entry] :as prepared} (prepare-paste project hovered-entry data)]
         ;; The receiving row may be an ancestor of the hovered row.
-        (let [target-path (entry-item-id-path target-entry)
-              target-node-id (:node-id item)]
+        (let [basis (g/now)
+              target-node-id (g/override-root basis (:node-id item))
+              target-key-path (:key-path (entry-selection-id target-entry))]
           (when (coll/not-any? (fn dropping-into-source-parent? [source-entry]
                                  (when-let [parent (entry-parent source-entry)]
-                                   (or (= target-path (entry-item-id-path parent))
-                                       (= target-node-id (-> parent entry-item :alt-outline :node-id)))))
+                                   (let [parent-item (entry-item parent)]
+                                     (or (and (= target-key-path (:key-path (entry-selection-id parent)))
+                                              (= target-node-id (g/override-root basis (:node-id parent-item))))
+                                         (= target-node-id (some->> parent-item :alt-outline :node-id (g/override-root basis)))))))
                                source-entries)
             prepared))))))
 

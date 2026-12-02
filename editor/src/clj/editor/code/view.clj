@@ -1605,19 +1605,24 @@
     (focus-code-editor! view-node)
     (.consume e)))
 
-(defn structure-pane [{:keys [document-symbols view-node]}]
-  {:fx/type fx.ext.tree-view/with-selection-props
-   :props {:on-selected-item-changed #(navigate-to-document-symbol-tree-item! view-node %)}
-   :desc {:fx/type fxui/tree-view
-          :show-root false
-          :on-key-pressed #(handle-structure-pane-key-pressed! view-node %)
-          :on-mouse-clicked #(handle-structure-pane-mouse-clicked! view-node %)
-          :cell-factory {:fx/cell-type fx.tree-cell/lifecycle
-                         :describe describe-document-symbol}
-          :root {:fx/type fx/ext-recreate-on-key-changed
-                 :key view-node
-                 :desc {:fx/type fx.tree-item/lifecycle
-                        :children (document-symbol-items document-symbols)}}}})
+(ui/defc structure-pane
+  {:compose [;; When view-node and document-symbols stay equal, cljfx reuses
+             ;; the same child description. The identity check then skips
+             ;; every symbol row.
+             {:fx/type fxui/ext-dedupe-identical-desc}
+             {:fx/type fx.ext.tree-view/with-selection-props
+              :props {:on-selected-item-changed #(navigate-to-document-symbol-tree-item! (:view-node props) %)}}]}
+  [{:keys [document-symbols view-node]}]
+  {:fx/type fxui/tree-view
+   :show-root false
+   :on-key-pressed #(handle-structure-pane-key-pressed! view-node %)
+   :on-mouse-clicked #(handle-structure-pane-mouse-clicked! view-node %)
+   :cell-factory {:fx/cell-type fx.tree-cell/lifecycle
+                  :describe describe-document-symbol}
+   :root {:fx/type fx/ext-recreate-on-key-changed
+          :key view-node
+          :desc {:fx/type fx.tree-item/lifecycle
+                 :children (document-symbol-items document-symbols)}}})
 
 ;; endregion
 

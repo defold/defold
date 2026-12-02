@@ -216,7 +216,7 @@
 
           [build-errors-view build-pane]
           (build-errors-view/make-build-errors-view localization
-                                                    (fn [resource selected-node-ids opts]
+                                                    (fn open-build-error-resource! [resource selected-node-ids opts]
                                                       (when (open-resource resource opts)
                                                         (app-view/select! app-view selected-node-ids))))
 
@@ -226,7 +226,7 @@
 
           [changes-view changes-pane]
           (changes-view/make-changes-view workspace prefs localization stage
-                                          (fn [changes-view moved-files]
+                                          (fn reload-moved-files! [changes-view moved-files]
                                             (app-view/async-reload! app-view changes-view workspace moved-files)))
           git                  (g/node-value changes-view :git)
           debug-view           (debug-view/make-view! app-view
