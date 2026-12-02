@@ -62,13 +62,6 @@ namespace dmGameSystem
     /** Whether a queued resource change is still waiting for its completion callback. */
     bool IsResourceMutationPending(HContext context);
 
-    /**
-     * Mark the interval from PreRender through Flip on the game owner. Captured and
-     * queued changes cannot start while these graphics commands are still unsubmitted.
-     * Legacy synchronous setters keep their existing behavior during this interval.
-     */
-    void SetGraphicsFramePending(HContext context, bool pending);
-
     /// Config key to use for tweaking maximum number of collision objects
     extern const char* PHYSICS_MAX_COLLISION_OBJECTS_KEY;
     /// Config key to use for tweaking maximum number of collisions reported
@@ -410,8 +403,9 @@ namespace dmGameSystem
      * @param context Game-system instance with a renderer
      * @param time Accumulated simulation time
      * @param dt Simulation delta time
+     * @param present_inline The game owner will present this frame. Guard resource changes until PresentFrame returns.
      */
-    void BeginRender(HContext context, float time, float dt);
+    void BeginRender(HContext context, float time, float dt, bool present_inline = false);
 
     /**
      * Capture component inputs after final transforms and PreRender, before PostUpdate
@@ -455,6 +449,9 @@ namespace dmGameSystem
      * @param context Game-system instance with a renderer
      */
     void EndRender(HContext context);
+
+    /** Present the inline graphics frame after PostRender and allow resource changes again. */
+    void PresentFrame(HContext context);
 
     /**
      * Finish the frame after drawing, including frames where drawing was skipped. Performs

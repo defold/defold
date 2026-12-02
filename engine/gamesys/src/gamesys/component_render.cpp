@@ -49,6 +49,8 @@ namespace dmGameSystem
         // Active only during traversal, not while producer credit is merely reserved.
         dmRender::HRenderFrameStorage             m_ActiveFrame;
         dmRender::RenderFramePreparation          m_FramePreparation;
+        // Counts active resource mutations. A reload can trigger another reload,
+        // so frame capture stays paused until the outermost mutation ends.
         uint32_t                                  m_ResourceMutationDepth;
         uint8_t                                   m_BeginningResourceMutation : 1;
     };

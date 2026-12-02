@@ -1388,7 +1388,7 @@ TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
                                      preparations[preparation] == dmRender::RENDER_FRAME_PREPARATION_CONSUMER || capture != 0;
                 ASSERT_EQ(guarded, dmGameSystem::RequiresComponentRenderResourceBarrier(fixture.m_Render));
 
-                dmGameSystem::SetGraphicsFramePending(fixture.m_Context, true);
+                fixture.m_Context->m_GraphicsFramePending = true;
                 ASSERT_EQ(guarded ? dmResource::RESULT_NOT_SUPPORTED : dmResource::RESULT_OK,
                           dmGameSystem::BeginResourceMutation(fixture.m_Context));
                 if (!guarded)
@@ -1396,7 +1396,7 @@ TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
                     dmGameSystem::EndResourceMutation(fixture.m_Context);
                 }
 
-                dmGameSystem::SetGraphicsFramePending(fixture.m_Context, false);
+                fixture.m_Context->m_GraphicsFramePending = false;
                 ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
                 dmGameSystem::EndResourceMutation(fixture.m_Context);
                 DeleteComponentRenderFixture(&fixture);
@@ -1449,11 +1449,12 @@ TEST(ComponentRender, LegacyInlineQueuedMutationKeepsBarrier)
     ASSERT_TRUE(probe.m_AdmissionClosed);
     ASSERT_FALSE(dmRender::GetRenderFrameQueueStatus(queue).m_MutationPending);
 
-    dmGameSystem::SetGraphicsFramePending(fixture.m_Context, true);
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, true);
+    dmGraphics::BeginFrame(fixture.m_Graphics);
     ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
     dmGameSystem::EndResourceMutation(fixture.m_Context);
     ASSERT_EQ(dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT, dmGameSystem::EnqueueRenderResourceMutation(fixture.m_Context, task));
-    dmGameSystem::SetGraphicsFramePending(fixture.m_Context, false);
+    dmGameSystem::PresentFrame(fixture.m_Context);
     DeleteComponentRenderFixture(&fixture);
 }
 
@@ -1895,9 +1896,8 @@ TEST(ComponentRender, ResourceMutationWaitsForInlineGraphicsSubmission)
     dmGameObject::HCollection collection = NewCollection(&fixture, "inline_resource_submission");
     ASSERT_NE((dmGameObject::HCollection)0, collection);
     ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, true);
     ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
-    dmGameSystem::SetGraphicsFramePending(fixture.m_Context, true);
     dmGraphics::BeginFrame(fixture.m_Graphics);
     ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
     ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
@@ -1910,8 +1910,7 @@ TEST(ComponentRender, ResourceMutationWaitsForInlineGraphicsSubmission)
     ASSERT_EQ(dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT, dmGameSystem::EnqueueRenderResourceMutation(fixture.m_Context, task));
     ASSERT_EQ((uint64_t)0, dmRender::GetGraphicsServiceStatus(fixture.m_GraphicsService).m_Accepted);
 
-    dmGraphics::Flip(fixture.m_Graphics);
-    dmGameSystem::SetGraphicsFramePending(fixture.m_Context, false);
+    dmGameSystem::PresentFrame(fixture.m_Context);
     ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmGameSystem::EnqueueRenderResourceMutation(fixture.m_Context, task));
     ASSERT_EQ(dmRender::GRAPHICS_SERVICE_PUMP_PROGRESSED, dmRender::PumpGraphicsService(fixture.m_GraphicsService, 1));
     ASSERT_EQ(1u, dmRender::DispatchGraphicsCompletions(fixture.m_GraphicsService));

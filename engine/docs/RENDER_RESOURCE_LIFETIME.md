@@ -1,291 +1,287 @@
 # Resource lifetime across render frames
 
-A [frame packet](RENDERER_FRAME.md) may be rendered after game code moves on.
-Its resources must still exist **and** match the captured inputs. We use:
+A frame packet holds draw commands for the renderer to read later. If game
+code reloads a material in the meantime, the recorded draw still needs the
+material as it was when the draw was recorded.
 
-- **Retained references:** keep a resource alive while a frame needs it.
-- **A mutation barrier:** temporarily stop new frames and finish existing readers
-  before changing a resource. A mutation is a change to existing resource data.
+1. **Keep the resource alive.** The frame holds a reference until the renderer
+   finishes reading it.
+2. **Wait before changing the resource.** Even while the frame holds a reference,
+   a reload could change the material. The engine can pause new frames and let
+   the renderer finish reading earlier frames before replacing it. This pause
+   is called the *mutation barrier*.
 
-There are no per-frame resource versions yet. Production still runs inline: the
-game owner (simulation) and render owner (graphics execution) are the same thread.
+Frames share a single version of each resource. In production, the *game owner*
+(which runs simulation) and the *render owner* (which issues graphics commands)
+run on the same thread. See [The renderer frame](RENDERER_FRAME.md).
 
 ## Keeping resources alive
 
-`RetainComponentRenderResource(factory, frame, resource)` adds a loaded-resource
-reference to the frame. The factory must outlive it. Failed capture, cancellation
-and normal retirement release references on the game owner. **CPU retirement**
-allows packet reuse after the renderer finishes reading; it does not mean GPU completion.
+When capturing a component, call
+`RetainComponentRenderResource(factory, frame, resource)` with the loaded
+resource that owns the data the frame will read. A handle or pointer into an
+array cannot keep its owner alive. Each call uses one reference slot in the
+frame, even for the same resource.
 
-Retain the resource that owns the required arrays and dependencies, not a pointer
-to an element inside it. Repeated calls are allowed, but each uses another slot in
-the frame's reference list.
+For example, if a draw samples a render-target attachment, retain the target
+too. A material can hold a texture resource (the *wrapper*) that refers to the
+attachment, but the target owns the native texture.
 
-A resource-backed render script retains its whole **render prototype** before Lua
-recording, not once per draw. That owns the script, declared materials, compute
-programs and targets, including their dependencies and bindings inherited from
-earlier frames. The script's temporary command-storage path skips this reference
-to avoid keeping itself alive.
+A resource-backed render script retains its render prototype once, before Lua
+records any draws. The prototype owns the script, its declared materials,
+compute programs and render targets. This keeps their dependencies alive even
+when a draw uses a binding set in an earlier frame. A script using its own
+temporary command storage skips this step to avoid holding a reference to itself.
 
-Recording a handle alone does not retain it. Migrated components must retain the
-resources their captured inputs need.
-
-For render-target attachments, retain the owning target too. Keeping its texture
-wrapper alive does not keep the target's native attachment alive.
-
-## Replacing resources and refreshing bindings
-
-Material and compute handles keep their identity on successful resource replacement.
-Named render targets resolve the current handle through the wrapper retained by the
-prototype. Target replacement updates matching inherited attachment-texture bindings
-even when the factory has hot reload disabled or the prototype has been released.
-Replacing a prototype installs its new list of named resources. Inherited bindings
-survive while their underlying resources have owners. Materials prepare replacement
-program state and prototypes acquire replacement dependencies before they release
-the previous state. If preparation fails, the previous resource remains usable.
-
-Releasing a prototype preserves inherited bindings to dependencies still owned by
-another prototype or caller. Their material, compute or attachment-texture bindings
-are cleared when the underlying resource is actually destroyed.
-
-Render-target reload first creates the replacement target and obtains all its
-attachment wrappers before changing any handles visible to callers. A **wrapper**
-is a resource object that refers to an attachment texture. Existing wrappers keep
-their identity, so a material referencing one sees the replacement texture.
-
-If preparing the replacement fails, only the replacement is released. Removing an
-attachment or destroying its target clears any wrapper still held elsewhere
-(`m_Texture = 0`), rather than leaving it pointing to a deleted texture. Re-adding
-the same attachment reuses its wrapper. The target stores its original path so
-updates identified by a hash can rebuild attachment names without debug reverse-hash
-data.
+After the renderer finishes reading a packet, the game owner releases its
+references and can reuse the packet storage. This is *CPU retirement*. Failed
+capture and cancellation also release the references on the game owner. The
+resource factory must stay alive until all those references have been released.
 
 ## Waiting for frames before changing a resource
 
-`pause new frames → finish existing reads → release frame references → replace → resume`
+The barrier applies when the renderer prepares draw lists from captured data,
+when rendering runs on a separate thread, or when even one component has a
+capture callback. In legacy inline mode with no captured components, ordinary
+Lua setters still take effect immediately in render scripts, extension render
+hooks and `PostUpdate` callbacks.
 
-The barrier applies when the renderer prepares lists from captured inputs, when
-execution is threaded, or when any component has a registered capture callback.
-Even one captured component enables it in a setup that still has legacy components.
+- **Reserved but empty.** A frame slot reserved before simulation can stay
+  reserved during the reload.
+- **Partly recorded.** Once capture adds data or references, the engine rejects
+  a conflicting reload and keeps the frame. The caller must retry the reload.
+- **Accepted for rendering.** The engine pauses new frames and lets the renderer
+  finish reading the accepted frames. It then releases their references and
+  replaces the resource. A native game thread can wait for a signal while the
+  render thread keeps processing frames.
 
-The current legacy inline engine does not apply that barrier to ordinary synchronous
-Lua resource setters. They still work immediately in render scripts, extension
-render hooks and `PostUpdate` callbacks. This temporary compatibility rule preserves
-existing behavior while components are migrated; it does not make setters asynchronous
-or introduce a second resource implementation.
+Inline rendering can retire the CPU packet while draws are still waiting for
+submission. From `PreRender` until `Flip` returns, the engine rejects changes
+that require the barrier, including queued graphics changes in legacy inline mode.
 
-- The resource factory can call optional begin/end callbacks around replacement,
-  including reload notifications and deletion of the old resource. These callbacks
-  run without factory/loader locks held. Factories without callbacks are unchanged.
-  Gamesys installs these callbacks and applies the rule for the active mode.
-- In legacy inline mode, a worker can recreate a resource whose callbacks support
-  that thread. An active worker mutation excludes queued graphics changes and
-  registration of captured components. Captured rendering requires the game owner
-  to admit mutations and retire frame references.
-- Pausing the frame queue is temporary, unlike shutdown. Accepted frames finish
-  normally; none are discarded. A native game thread can wait for progress signals
-  while the render thread continues processing frames and submitting graphics work.
-- A frame slot reserved before simulation can stay reserved if it is still empty.
-  Once capture adds data or references, a conflicting change is rejected without
-  cancelling the frame. The caller must retry later; rejection does not queue a reload.
-- A synchronous reload started inside another reload shares the protected period.
-  Even failed replacement must end that period and allow frames again. Callbacks
-  cannot capture another frame while the barrier is active.
+Gamesys installs the resource factory's optional begin and end callbacks.
+They run outside the factory and loader locks. Together they protect the whole
+replacement, including reload notifications and deletion of the old resource.
+A synchronous reload started inside another reload shares the same pause.
+Capture resumes when the outer reload ends, even if it failed.
 
-Inline CPU retirement happens before presentation. For captured rendering and queued
-graphics changes, the engine also blocks mutation from `PreRender` through `Flip`.
-Finishing CPU reads is not enough if older draw commands are still waiting to be
-submitted by the graphics backend. Legacy synchronous setters keep their existing
-timing; this does not make arbitrary handle changes safe or wait for the GPU.
-The backend remains responsible for keeping native GPU objects alive long enough.
+In legacy inline mode, a worker thread can reload a resource if its callbacks
+support running on that thread. Until the worker finishes, the engine rejects
+queued graphics changes and attempts to register a component that captures
+render data. Once rendering uses captured data, the game owner must start
+resource changes and release the frame references.
+
+## Replacing resources and refreshing bindings
+
+A render script can leave a material selected for the next frame. This
+selection is a *binding*. Compute programs and attachment textures can also
+stay bound across frames.
+
+- **Reload a material or compute program.** Its handle stays the same, so the
+  script can keep using it. A material prepares its new program state before
+  releasing the old state. If preparation fails, the old material still works.
+- **Replace a render prototype.** The engine loads the new dependencies before
+  installing the new list of named resources. If loading fails, the old
+  prototype still works.
+- **Keep an existing binding.** When a prototype is replaced or released, the
+  binding stays valid for as long as someone still owns the underlying resource.
+  The engine clears the binding when it destroys that resource.
+
+### Render-target attachments
+
+A render prototype holds the resource for each named render target. When the
+script uses the name, it gets the current target handle from that resource.
+
+When a target reloads, the engine creates the replacement target and gets all
+its attachment wrappers before changing any visible handles. A material that
+already holds a wrapper sees the new texture through that same wrapper. If
+preparation fails, the engine discards the replacement and keeps the old target.
+
+The target also updates any texture bindings that still refer to its old
+attachments. This works even if the factory has hot reload disabled or the
+prototype that originally set up the binding has been released.
+
+Removing an attachment or destroying the target clears the texture handle in
+any surviving wrapper (`m_Texture = 0`). Adding the attachment back reuses that
+wrapper. The target keeps its original path so it can rebuild attachment names
+even when the caller supplies only a hash and debug reverse-hash data is unavailable.
 
 ## Queued resource changes
 
-`EnqueueRenderResourceMutation` keeps new frames paused while a graphics task runs
-and until its game-owner completion returns. The task owns a copy of its request
-data. The completion callback installs the successful replacement before frames
-resume. On failure, it must keep the previous usable resource or provide a fallback.
+Use `EnqueueRenderResourceMutation` when a graphics task will replace a resource.
 
-Accepting a request does not make its new handle ready for capture. While a change
-is pending, other mutations are rejected, including those requested from its own
-completion callback. This protection also applies in legacy inline mode. Rejection
-by the queue and cancellation during shutdown both release the barrier.
+1. The engine pauses new capture and waits for earlier frame reads. The queue
+   copies the request bytes. The caller keeps any handles in those bytes, the
+   callback code and the callback data alive through completion.
+2. The render owner runs the graphics task. The game owner's completion callback
+   installs the replacement. On failure, the callback must keep the previous
+   resource usable or provide a fallback.
+3. New frames can use the result after the callback returns. Until then, the
+   engine rejects other mutations, including ones requested by that callback.
+   This also applies in legacy inline mode. If the queue rejects the request or
+   shutdown cancels it, the engine releases the barrier.
 
-The caller must keep handles and callback code/data alive through completion;
-copying request bytes does not retain embedded handles. See
-[Graphics work outside render frames](GRAPHICS_OWNER_SERVICE.md) for queue rules.
+Before starting simulation, the engine services any pending mutation. If a
+later graphics task's callback queues another mutation during that service
+call, the engine defers the simulation step. If a mutation is accepted *during*
+update, the engine skips rendering for that step and completes the change when
+the service runs.
 
-Before allowing another frame, the engine services a pending mutation. If a completion
-queues another change, the engine defers that simulation step instead of exiting or
-busy-waiting. A mutation accepted during update skips rendering for that step and
-completes when the service runs.
-
-An unfinished mutation scope prevents finalization; new asynchronous mutations are
-rejected afterward. See [service shutdown](GRAPHICS_OWNER_SERVICE.md#engine-integration)
-for draining deletion callbacks before renderer teardown. Standalone callers must
-drain borrowed services themselves.
+An open mutation prevents finalization. After finalization the engine rejects
+new asynchronous mutations. Standalone callers that borrow a graphics service
+must drain it themselves. See the [graphics queue rules](GRAPHICS_OWNER_SERVICE.md)
+and the [shutdown sequence](GRAPHICS_OWNER_SERVICE.md#engine-integration).
 
 ## Lua resource updates
 
-Code that changes CPU data directly can use `dmResource::BeginResourceMutation` /
-`EndResourceMutation` to enter and leave the same protected period.
-`resource.set_buffer` does this when copying, transferring or replacing its buffer,
-using the legacy-versus-captured rule above. Rejection leaves the old buffer unchanged.
-On failure, the code leaves the protected period before raising a Lua error.
+### Buffers
 
-This does not catch direct writes through `resource.get_buffer` / `buffer.get_stream`.
-Captured mesh data must still copy those bytes or keep a separate version of them.
+Code that changes CPU data directly can bracket the change with
+`dmResource::BeginResourceMutation` and `EndResourceMutation`.
+`resource.set_buffer` uses these calls when it copies, transfers or replaces a
+buffer. The same rules for captured and legacy inline rendering apply. If the
+engine rejects the change, the old buffer stays usable. On failure the setter
+leaves the protected period before raising a Lua error.
 
-`resource.create_texture_async` owns a copy of the upload pixels and keeps its
-placeholder resource alive until the uploaded texture is installed:
+Lua can also write to buffer memory through `resource.get_buffer` and
+`buffer.get_stream`. Those writes bypass the barrier. A frame that captures
+mesh data from that memory needs a copy or a separate version of the bytes.
 
-1. The upload callback marks the request ready.
-2. The next script-resource update tries to install it through normal factory
-   recreation, including the mutation check and reload notifications.
-3. A conflict with a frame leaves the request for a later update, without busy-waiting.
-4. Successful replacement invokes the Lua callback, whose result still contains only
-   `path`. Permanent failure keeps the old texture, logs the error and cancels the
-   request without invoking that success callback.
+### Asynchronous textures
 
-Finalizing the script module cancels requests not yet installed and releases their
-Lua/factory state. If an upload callback arrives afterward, it only frees the
-remaining request and pixel storage. Upload execution still uses the existing
-graphics-adapter/job path, not the new graphics service.
+`resource.create_texture_async` copies the pixels it will upload and keeps the
+placeholder texture alive until it can install the result.
 
-## CPU completion is not GPU completion
+1. When the upload callback runs, it marks the request ready.
+2. On the next script-resource update, the factory tries to replace the texture.
+   It checks the mutation barrier and sends the usual reload notifications on
+   success. If a frame conflicts, a later update retries.
+3. After installation, the Lua callback receives a result containing only
+   `path`. On permanent failure, the engine keeps the old texture, logs the
+   error and cancels the request. The Lua callback runs only on success.
 
-The native test renderer submits graphics work before marking a packet finished,
-so later uploads cannot overtake unsubmitted draws. It does not wait for GPU idle.
-CPU retirement releases factory references; the backend separately keeps GPU
-objects and upload bytes alive until the GPU finishes.
+At shutdown, the script module cancels requests still waiting for installation
+and releases their Lua and factory state. An upload callback that arrives later
+frees the remaining request and pixel storage. Uploads still run through the
+graphics adapter's existing job path.
 
-Backends handle delayed deletion differently. Vulkan uses frames/fences, Metal uses
-submitted-command-buffer completion, and DX12 keeps per-frame deferred resources
-and pending uploads. OpenGL relies on driver object-lifetime rules; WebGPU has
-native-reference and command-submission rules. These mechanisms are not interchangeable.
-A task completion is not a GPU fence and does not even guarantee that a pending
-backend upload has been submitted.
+## When the GPU finishes with a resource
 
-If resources change while no frames are drawn, backend cleanup may wait for the
-next submission or context destruction. The graphics queue's memory limits do not
-limit this waiting GPU memory. Cleaning it up while idle needs a backend operation
-that runs on the render owner, submits completion markers and checks them without
-presenting a frame. Simply calling `Flip` from the service is not enough: a backend
-may require an active frame or drawable.
+CPU retirement lets the engine reuse a frame packet. The GPU may still be
+using its textures, buffers or upload bytes. The native test renderer submits
+draws before marking the packet finished, so later uploads cannot get ahead of
+those draws. The GPU can continue executing them after retirement.
 
-OpenGL drains accepted uploads and their callbacks before deleting deferred textures
-at window closure or context destruction. Metal delivers accepted upload callbacks
-at context shutdown and releases native objects waiting for deletion.
-Other adapters still need the same callback-delivery
-guarantee. Dropping an upload callback during teardown leaves a cancelled request's
-pixel storage allocated; cancelling the Lua request alone cannot fix that.
+Each backend tracks the lifetime of native objects differently. Vulkan uses
+frames and fences. Metal tracks completion of submitted command buffers. DX12
+keeps deferred resources and pending uploads per frame. OpenGL relies on driver
+lifetime rules, and WebGPU uses native references and submission rules. A
+graphics task can finish before the backend has even submitted an upload. Only
+the backend can tell when it is safe to release that memory.
+
+If resources change while drawing is paused, GPU memory may stay allocated
+until the next submission or context destruction. This memory falls outside the
+graphics queue's limits. To clean up while idle, the backend needs a way to
+submit completion markers on the render owner and check them without presenting
+a frame. Some backends require an active frame or drawable to call `Flip`.
+
+When an OpenGL window closes or its context is destroyed, OpenGL finishes
+accepted uploads and runs their callbacks before deleting textures that were
+waiting for cleanup. Metal delivers outstanding upload callbacks and releases
+deferred native objects at context shutdown. Other adapters still need to
+guarantee callback delivery. If an adapter drops a callback, the pixel storage
+for a cancelled Lua request stays allocated.
 
 ## What still needs to be done
 
-This implements shared resource references and the initial replacement barrier,
-not the complete resource migration. Production execution remains inline.
-
-- **Move resource graphics calls to their owner.** Factory recreate callbacks still
-  run on the game owner. Their graphics calls, async texture operations and component
-  uploads need routing before production threaded loading can use them. Guarding
-  async texture replacement and `resource.set_buffer` does not complete that move.
-- **Support immediate setters while recording.** Before production components enable
-  the barrier, synchronous setters must also work during frame recording. Older
-  frames can finish, but a frame being built cannot wait for itself. Resource versions
-  or correctly ordered operations must protect its inputs without making Lua setters
-  silently take effect later.
-- **Handle dynamic render targets.** A resize between draws must execute between
-  those draws, while game-side queries still need the requested size before rendering
-  catches up. Deletion must still happen if the frame carrying it is cancelled after
-  Lua has forgotten the target. Recording resize/delete commands alone is not enough.
-- **Adopt references and snapshots in components.** Atlas and material resources keep
-  their texture/program dependencies alive. Mesh, pose and other component captures
-  must retain what they need too. References do not freeze mutable component or Lua
-  buffer memory; those bytes need copies or versions.
-- **Refresh bindings only when readers have stopped.** Updating render-state bindings
-  is not a generally thread-safe way to modify a render context in use.
-- **Finish backend/platform integration.** Native/web context ownership, context loss,
-  cleanup without frames and GPU shutdown need backend work and real-platform tests.
-  Tests with the null graphics backend cannot prove those paths are safe.
+- **Run graphics calls on the render owner.** Factory recreate callbacks run
+  on the thread that starts the change. Before production can use threaded
+  loading, their graphics calls, asynchronous texture operations and component
+  uploads still need to reach the render owner.
+- **Keep setters immediate during recording.** A frame being recorded can wait
+  for older frames, but it cannot wait for itself. Before production components
+  enable the barrier, the engine needs resource versions or ordered operations
+  so Lua setters can take effect immediately without changing earlier draws.
+- **Handle dynamic render targets.** A resize between two draws must take effect
+  between those draws. Game code must also see the requested size immediately.
+  If Lua deletes a target and the frame carrying the delete is cancelled, the
+  engine still needs to delete the target.
+- **Capture component resources and mutable data.** Atlases keep their textures
+  alive, and materials keep their programs alive. Meshes, poses and other
+  component captures must also retain their dependencies. Mutable component
+  data and Lua buffer bytes need copies or versions.
+- **Refresh bindings safely.** Wait for readers to finish before changing
+  bindings in a render context they are using.
+- **Finish platform support.** Graphics-context ownership on native platforms
+  and the web, context loss, cleanup while idle and GPU shutdown still need
+  backend work and tests on real platforms.
 
 ## Tests
 
-Null-backend tests use explicit signals, not sleeps, to cover:
+The null-backend tests use explicit signals to coordinate the game and render
+owners. They cover these cases.
 
-- Reader completion, frame pause/resume, empty reservations and capture conflicts.
-- Game-owner reference release, dependency lifetime, failed reloads and preserved bindings.
-- Copied requests, queue limits, cancellation and completion order.
-- Capture before Lua, script errors and temporary command-storage lifetime.
-- Failed target/buffer replacement preserving old data and releasing the barrier.
-- Texture pixel copies, delayed publication, resource release and pending-upload teardown.
-- Context-loss cancellation and standalone renderers without a graphics service.
+- Frame pause and resume, reader completion, empty reservations and capture conflicts.
+- When the game owner releases references and which bindings survive a reload.
+- Request copies, queue limits, cancellation and callback order.
+- Capture before Lua recording, script errors and temporary command storage.
+- Recovery from a failed render-target or buffer replacement.
+- Texture pixel copies, delayed installation and cleanup of pending uploads.
+- Context loss and standalone renderers without a graphics service.
 
-`test_graphics_metal_lifetime` is a separate, opt-in real-Metal test target. It checks
+The opt-in `test_graphics_metal_lifetime` target uses real Metal. It checks
 upload readback, pending-upload callbacks and native-object deletion without
-`BeginFrame` or `Flip`. It uses worker signals and observes native-object destruction,
-not timing sleeps.
+`BeginFrame` or `Flip`. The tests use worker signals and observe native objects
+being destroyed.
 
 ## Relationship to the original branch
 
-This is the resource-lifetime part of
-`issue-13082-decoupled-rendering-foundation-3` (reference tip `6672023893`).
-It keeps the same retention helper, queue barrier, queued-mutation wrapper,
-transactional reloads and async-texture publication flow.
+This work comes from `issue-13082-decoupled-rendering-foundation-3` (tip
+`6672023893`). It keeps that branch's frame references, mutation barrier,
+queued changes, reload behavior and asynchronous texture installation.
 
-The newer merged code stays in place:
+The integration uses the code already merged into `dev`.
 
-- Gamesys installs loading and mutation hooks during context creation, before
-  extension initialization. No separate renderer-to-resource setup API is needed.
-- Graphics servicing uses `UpdateGraphicsService` / `DrainGraphicsService` and
-  the current context-loss gate and texture-upload validation.
-- Frame bookkeeping uses `RenderFrameUsage`; tests use narrow test helpers instead
-  of exposing graphics or gameobject internals.
-- Metal's upload-callback shutdown fix is already on dev; this change adds its
-  dedicated lifetime regression tests without replacing newer backend code.
-
-Component migration and production threaded execution are separate follow-ups.
+- Gamesys installs loading and mutation hooks when it creates the context,
+  before extensions initialize.
+- Graphics work uses `UpdateGraphicsService` and `DrainGraphicsService`, with
+  the current checks for context loss and texture uploads.
+- The engine tracks frames with `RenderFrameUsage`. Tests use focused helpers
+  to access the state they need.
+- `dev` already includes the Metal fix that delivers upload callbacks at
+  shutdown. This branch adds regression tests for it.
 
 ## Validation for this split
 
-Local arm64 macOS validation (2026-11-26):
+These tests ran on arm64 macOS on November 26, 2026.
 
 | Coverage | Thread support disabled | Thread support enabled |
 | --- | --- | --- |
-| Resource, loader, render and graphics-service suites | 695 passed; 11 native-thread cases skipped | 706 passed |
+| Resource, loader, render and graphics-service suites | 695 passed, 11 native-thread cases skipped | 706 passed |
 | Focused gamesys integration tests | 21 passed | 21 passed |
 | Engine startup, mutation and shutdown tests | 12 passed | 2 startup/gate tests passed |
 
-The enabled build still rejects production threaded startup; that gate is expected
-until component migration is complete. The tests exercise native-thread execution
-separately. The frame-queue, component-render and component-resource suites also
-passed 50 repeated runs with thread support enabled.
+Even with thread support enabled, the engine rejects production threaded startup
+until component migration is complete. Tests exercise native threads separately.
+The frame-queue, component-render and component-resource suites each passed 50
+times with thread support enabled.
 
-Three real-Metal lifetime tests passed with Metal API validation enabled. Browser,
-other GPU backends and ThreadSanitizer were not run locally. The nightly threaded
-sanitizer target now includes the new component-resource suite.
+Three lifetime tests passed on real Metal hardware with Metal API validation
+enabled. Local testing skipped browsers, other GPU backends and ThreadSanitizer.
+The nightly threaded sanitizer target includes the component-resource suite.
 
-The full gamesys suite is not green: `ResourceFolderTest.TestCreateTextureFromScript`
-fails with an empty resource path, then leaves fixture state that causes later tests
-to fail. The original branch documents this same fixture failure. It was not changed
-here; the focused texture, target, prototype and mutation tests pass.
+The full gamesys suite still had a known failure.
+`ResourceFolderTest.TestCreateTextureFromScript` failed with an empty resource
+path and left the test fixture in a state that caused later failures. The
+original branch documents the same issue. The focused texture, target,
+prototype and mutation tests passed.
 
 ## Benchmark against dev
 
-Local CPU comparison on 2026-11-26: `dev` at `a7887793e3` versus the uncommitted
-resource-lifetime changes. Both builds used Apple Clang 21, `RelWithDebInfo` (`-O2`),
-the null graphics backend and threaded rendering disabled. The laptop was an
-Apple M1 Pro with 16 GiB RAM, running macOS 26.5.2 on AC power. No thermal warning
-was reported. Builds were stopped during measurement.
-
-The full engine test uses an empty collection and the normal `StepFrames` path,
-without frame pacing. Unlike the renderer-only benchmarks, its render script is
-factory-owned, so this measures the new per-frame prototype retain/release work
-and the checks for pending resource changes. The same temporary standalone harness
-was compiled against both revisions, without test-specific extension callbacks.
-
-Each case has 500 warmup frames and 30 batches of 100 measured frames. Results below
-are the median of ten process-level medians, from ten alternating dev/PR3 pairs.
-Startup and sample printing are outside the measured interval. Lower is better.
+The November 26, 2026 benchmark compared `dev` (`a7887793e3`) with the uncommitted
+resource-lifetime changes (PR3). It measured CPU time per frame with inline
+rendering. The two 128-draw workloads took about 0.3 µs more per frame on PR3.
+Lower values are faster.
 
 | Engine frame workload | dev (µs/frame) | PR3 (µs/frame) | Change |
 | --- | ---: | ---: | ---: |
@@ -294,41 +290,58 @@ Startup and sample printing are outside the measured interval. Lower is better.
 | 128 draws | 41.885 | 42.205 | +0.76% |
 | 128 draws, 256 constant vectors per draw | 56.935 | 57.225 | +0.51% |
 
-There is no material steady-state slowdown evident in these cases. The two
-draw-heavy cases add about 0.3 µs/frame. Small gains should not be treated as an
-optimization result: background applications were still present and individual
-runs varied. For example, the constant-heavy process medians ranged from
-55.64–62.04 µs on dev and 55.81–109.88 µs on PR3. No outliers were removed. These
-measurements do not establish individual-frame tail latency.
+The results show little change in steady-state CPU time. Background applications
+were running, and the variation between runs makes small gains hard to interpret.
+For the constant-heavy case, the median time per run ranged from 55.64–62.04 µs
+on dev and 55.81–109.88 µs on PR3. The analysis kept all outliers.
+These medians give no estimate of the slowest individual frames.
 
-Additional controls used five alternating pairs per benchmark:
+### How the engine benchmark ran
 
-- Renderer preparation: 1,000/10,000 items, static/moving, one/four views, 5,000
-  measured frames per case. Snapshot-inline median changes range from -2.79% to
-  +0.77%. Direct and captured paths produced matching draw-order checksums, visible
-  counts and batch counts on both revisions.
-- Render-script recording: nine clear/draw/camera/constant workloads. Median
-  changes range from -4.88% to -1.28%; this harness does not retain a factory resource
-  and is only a regression control.
-- Frame storage: direct-arena capture changed by -0.65%, copied capture by +0.01%.
-  This small synthetic test includes phase-timer overhead.
+Both builds used Apple Clang 21, `RelWithDebInfo` (`-O2`), the null graphics
+backend and threaded rendering disabled. The Apple M1 Pro laptop had 16 GiB of
+RAM and ran macOS 26.5.2 on AC power. Builds were stopped during measurement,
+and the system reported no thermal warning.
 
-The script and renderer controls allocated no new dynamic frame-storage blocks
-after warmup. Copy counts and data checks matched. Fixed engine frame storage grew
-by **24 bytes per CPU slot**, from 1,062,090 to 1,062,114 bytes, for one additional
-retained reference. This is not a measurement of total engine memory.
+The same standalone harness ran an empty collection through the usual
+`StepFrames` path on both revisions, with frame pacing off and no test-specific
+extension callbacks. This exercises the check for pending resource changes.
+Where a render script was present, the factory owned it. On PR3, the prototype's
+reference count rose from 1 to 2 during recording and returned to 1 after the
+frame retired. On dev it stayed at 1.
 
-The engine harness verified all 3,500 frame/BeginFrame/Flip calls per case. During
-script recording, the prototype reference count changed from 1 to 2 on PR3 and
-returned to 1 after retirement; dev stayed at 1. Thus the comparison exercises the
-new lifetime work rather than accidentally bypassing it.
+Each process ran 500 warmup frames, then timed 30 batches of 100 frames. The
+harness verified all 3,500 frames and their `BeginFrame` and `Flip` calls in
+each case. The two builds alternated for ten pairs of runs. Each table entry is
+the median of the ten run medians for that build. Timing excluded startup and
+printing. Preliminary runs had printed samples between batches. The ten pairs
+reported here printed them after all measurements.
 
-The existing renderer benchmark needed the same automatic-adapter-selection fix
-on both revisions. Two unused engine test calls on dev also needed the current
-`Init` signature to compile; baseline production code was unchanged. Preliminary
-engine runs that printed samples between batches were superseded by the ten-pair
-results above, which print only after measurement.
+Both revisions needed the same fix for automatic adapter selection in the
+renderer benchmark. Compiling the dev tests also required updating two unused
+test calls to match the current `Init` signature. That fix was confined to test
+code.
 
-This is an inline CPU overhead check, not a threaded speedup or real-game FPS
-claim. It does not cover GPU work, upload-copy costs, reload throughput, waits for
-outstanding readers, or many captured component resources.
+### Other benchmark checks
+
+Each of these benchmarks ran five alternating pairs of dev and PR3 runs.
+
+- **Renderer preparation.** Each case measured 5,000 frames with 1,000 or 10,000
+  items, static or moving, in one or four views. Median time to prepare a captured
+  frame inline changed by -2.79% to +0.77%. On both revisions, the direct and
+  captured paths agreed on draw-order checksums, visible item counts and batch counts.
+- **Render-script recording.** Across nine clear, draw, camera and constant
+  workloads, median time changed by -4.88% to -1.28%. This harness records
+  commands without retaining a factory resource, so it checks recording overhead.
+- **Frame storage.** Capture directly into the frame arena took 0.65% less time.
+  Capture by copying took 0.01% more. Both include the time spent measuring each
+  phase of this small synthetic test.
+
+The script and renderer benchmarks needed no new dynamic frame-storage blocks
+after warmup. Copy counts and data checks matched. One extra retained reference
+increased fixed frame storage from 1,062,090 to 1,062,114 bytes, or **24 bytes per
+CPU slot**. This figure covers fixed frame storage only.
+
+Threaded speedup, game frame rates, GPU work, upload-copy costs, reload throughput,
+time spent waiting for readers and frames with many captured component resources
+are outside the scope of these measurements.

@@ -204,13 +204,13 @@ namespace dmGameSystem
         return context->m_AsyncResourceMutationPending;
     }
 
-    void SetGraphicsFramePending(HContext context, bool pending)
+    void BeginRender(HContext context, float time, float dt, bool present_inline)
     {
-        context->m_GraphicsFramePending = pending;
-    }
+        if (present_inline)
+        {
+            context->m_GraphicsFramePending = true;
+        }
 
-    void BeginRender(HContext context, float time, float dt)
-    {
         if (GetComponentRenderFramePreparation(context->m_ComponentRenderContext) == dmRender::RENDER_FRAME_PREPARATION_LEGACY)
         {
             dmRender::BeginFrame(context->m_Params.m_RenderContext, time, dt);
@@ -280,6 +280,12 @@ namespace dmGameSystem
             // consumers do this in EndRenderFrameConsumption after their last pass.
             dmRender::ClearRenderObjects(context->m_Params.m_RenderContext);
         }
+    }
+
+    void PresentFrame(HContext context)
+    {
+        dmGraphics::Flip(dmRender::GetGraphicsContext(context->m_Params.m_RenderContext));
+        context->m_GraphicsFramePending = false;
     }
 
     bool PostUpdate(HContext context, dmGameObject::HCollection collection)

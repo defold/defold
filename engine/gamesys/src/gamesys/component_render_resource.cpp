@@ -17,7 +17,18 @@
 
 namespace dmGameSystem
 {
-    static void ReleaseComponentRenderResource(void* context, void* resource)
+    // The following payload stays 16-byte aligned after this header. Only completion
+    // uses gamesys/game context; execution sees the copied operation bytes alone.
+    struct DM_ALIGNED(16) ResourceMutationTask
+    {
+        HContext                        m_GameSystemContext;
+        dmRender::FGraphicsTaskExecute  m_Execute;
+        dmRender::FGraphicsTaskComplete m_Complete;
+        void*                           m_CompleteContext;
+        uint32_t                        m_PayloadSize;
+    };
+
+    static void ReleaseComponentRenderResourceCallback(void* context, void* resource)
     {
         dmResource::Release((dmResource::HFactory)context, resource);
     }
@@ -25,7 +36,7 @@ namespace dmGameSystem
     dmRender::RenderFrameResult RetainComponentRenderResource(dmResource::HFactory factory, dmRender::HRenderFrameStorage frame, void* resource)
     {
         dmResource::IncRef(factory, resource);
-        dmRender::RenderFrameResult result = dmRender::AddRenderFrameReference(frame, resource, ReleaseComponentRenderResource, factory);
+        dmRender::RenderFrameResult result = dmRender::AddRenderFrameReference(frame, resource, ReleaseComponentRenderResourceCallback, factory);
         if (result != dmRender::RENDER_FRAME_OK)
         {
             dmResource::Release(factory, resource);
@@ -33,17 +44,6 @@ namespace dmGameSystem
 
         return result;
     }
-
-    // The following payload stays 16-byte aligned after this header. Only completion
-    // uses gamesys/game context; execution sees the copied operation bytes alone.
-    struct DM_ALIGNED(16) ResourceMutationTask
-    {
-        dmRender::FGraphicsTaskExecute  m_Execute;
-        dmRender::FGraphicsTaskComplete m_Complete;
-        void*                           m_CompleteContext;
-        HContext                        m_GameSystem;
-        uint32_t                        m_PayloadSize;
-    };
 
     static int32_t ExecuteResourceMutation(dmGraphics::HContext graphics, void* payload, uint32_t)
     {
@@ -60,8 +60,8 @@ namespace dmGameSystem
         }
 
         // Publish the callback's new handle/state before admitting subsequent captures.
-        request->m_GameSystem->m_AsyncResourceMutationPending = false;
-        EndRenderResourceMutation(request->m_GameSystem);
+        request->m_GameSystemContext->m_AsyncResourceMutationPending = false;
+        EndRenderResourceMutation(request->m_GameSystemContext);
     }
 
     dmRender::GraphicsServiceResult EnqueueRenderResourceMutation(HContext context, const dmRender::GraphicsTask& task)
@@ -81,15 +81,18 @@ namespace dmGameSystem
         request.m_Execute = task.m_Execute;
         request.m_Complete = task.m_Complete;
         request.m_CompleteContext = task.m_CompleteContext;
-        request.m_GameSystem = context;
+        request.m_GameSystemContext = context;
         request.m_PayloadSize = task.m_PayloadSize;
+
         dmRender::GraphicsTask owned = {};
         owned.m_Execute = ExecuteResourceMutation;
         owned.m_Complete = CompleteResourceMutation;
         owned.m_Payload = &request;
         owned.m_PayloadSize = sizeof(request);
+
         context->m_AsyncResourceMutationPending = true;
         dmRender::GraphicsServiceResult result = dmRender::EnqueueGraphicsTask(service, owned, task.m_Payload, task.m_PayloadSize);
+
         if (result != dmRender::GRAPHICS_SERVICE_OK)
         {
             context->m_AsyncResourceMutationPending = false;

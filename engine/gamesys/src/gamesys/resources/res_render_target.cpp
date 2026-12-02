@@ -208,7 +208,7 @@ namespace dmGameSystem
                 return res;
             }
 
-            rt_resource->m_ColorAttachmentPaths[buffer_index]                = dmHashString64(path_buffer);
+            rt_resource->m_ColorAttachmentPaths[buffer_index] = dmHashString64(path_buffer);
         }
         else if (buffer_type == dmGraphics::BUFFER_TYPE_DEPTH_BIT)
         {
@@ -220,7 +220,7 @@ namespace dmGameSystem
                 return res;
             }
 
-            rt_resource->m_DepthAttachmentPath                = dmHashString64(path_buffer);
+            rt_resource->m_DepthAttachmentPath = dmHashString64(path_buffer);
         }
 
         return dmResource::RESULT_OK;

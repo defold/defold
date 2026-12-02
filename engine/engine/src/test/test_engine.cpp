@@ -1216,6 +1216,7 @@ struct EngineMutationProbe
     uint8_t                         m_UpdateEnqueued : 1;
     uint8_t                         m_PreRenderDirectMutationAllowed : 1;
     uint8_t                         m_PreRenderQueuedMutationRejected : 1;
+    uint8_t                         m_PostRenderQueuedMutationRejected : 1;
 };
 
 static void CompleteEngineMutation(void* context, int32_t result, const void* payload, uint32_t size)
@@ -1319,6 +1320,14 @@ static dmExtension::Result PreRenderMutationExtension(dmExtension::Params*)
 
 static dmExtension::Result PostRenderMutationExtension(dmExtension::Params*)
 {
+    if (g_RenderMutationProbe)
+    {
+        uint32_t value = 71;
+        dmRender::GraphicsTask task = MakeEngineMutationTask(g_RenderMutationProbe, &value);
+        g_RenderMutationProbe->m_PostRenderQueuedMutationRejected =
+            dmGameSystem::EnqueueRenderResourceMutation(g_RenderMutationProbe->m_Engine->m_GameSystem, task) == dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT;
+    }
+
     if (g_ResourceCompatibilityLua)
     {
         EXPECT_TRUE(RunResourceCompatibilityScript(g_ResourceCompatibilityLua, "require('resource_mutation.mutation').check('post_render')"));
@@ -2072,8 +2081,8 @@ TEST_F(EngineTest, ResourceMutationProgressBeforeFrameAdmission)
     }
 }
 
-// Verify a mutation queued during extension update skips graphics and render hooks that
-// step; rendering resumes next update with only queued mutation prohibited inside PreRender.
+// Verify a queued mutation skips drawing for one step. On the next frame, render hooks
+// can use legacy setters while queued mutations stay blocked through PostRender.
 TEST_F(EngineTest, ResourceMutationDuringUpdateSkipsGraphics)
 {
 #if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
@@ -2118,6 +2127,7 @@ TEST_F(EngineTest, ResourceMutationDuringUpdateSkipsGraphics)
     ASSERT_EQ(1u, probe.m_PreRenderCalls);
     ASSERT_TRUE(probe.m_PreRenderDirectMutationAllowed);
     ASSERT_TRUE(probe.m_PreRenderQueuedMutationRejected);
+    ASSERT_TRUE(probe.m_PostRenderQueuedMutationRejected);
     ASSERT_EQ(1u, probe.m_Completions);
     dmEngine::Delete(engine);
     dmEngineFinalize();

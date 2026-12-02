@@ -44,12 +44,11 @@ namespace dmGameSystem
         RES_TEXTURE_RECREATE_REPLACE,
     };
 
-    // REPLACE transfers the completed texture handle only when SetResource succeeds.
     struct ResTextureReCreateParams
     {
-        dmGraphics::HTexture    m_Texture;
-        void*                  m_TextureImage;
         ResTextureUploadParams m_UploadParams;
+        dmGraphics::HTexture   m_Texture;
+        void*                  m_TextureImage;
         ResTextureRecreateMode m_Mode;
     };
 
