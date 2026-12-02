@@ -52,12 +52,15 @@ struct dmWindow
     NSPoint                        m_WarpDelta;
     NSSize                         m_ClientSize;
     NSSize                         m_DrawableSize;
+    NSRect                         m_WindowedFrame;
     CGFloat                        m_Scale;
     uint32_t                       m_ResizeCallbackCount;
     uint32_t                       m_Samples;
     dmPlatform::WindowPressedInput m_Input;
     bool                           m_CursorLocked;
     bool                           m_CursorDisabled;
+    bool                           m_BorderlessFullscreen;
+    bool                           m_ChangingFullscreen;
     bool                           m_Ready;
 };
 

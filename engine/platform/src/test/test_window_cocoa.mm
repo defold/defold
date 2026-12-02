@@ -511,6 +511,86 @@ TEST_F(CocoaWindowTest, FullscreenShortcut)
     }
 }
 
+static bool SendFullscreenShortcut(NSWindow* window)
+{
+    NSEvent* event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                         modifierFlags:NSEventModifierFlagControl | NSEventModifierFlagCommand
+                         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+                         characters:@"f" charactersIgnoringModifiers:@"f" isARepeat:NO keyCode:kVK_ANSI_F];
+    return [NSApp.mainMenu performKeyEquivalent:event];
+}
+
+// Control-Command-F must toggle a borderless launch on its current screen and restore the exact player-selected frame.
+TEST_F(CocoaWindowTest, BorderlessFullscreenShortcutRestoresWindowedFrame)
+{
+    @autoreleasepool
+    {
+        params.m_Title = "";
+        params.m_Fullscreen = true;
+        params.m_Width = 320;
+        params.m_Height = 200;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        dmPlatform::ShowWindow(window);
+        ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
+        NSInteger index = [NSApp.windowsMenu indexOfItemWithTarget:nil andAction:@selector(toggleFullScreen:)];
+        ASSERT_GE(index, (NSInteger)0);
+        NSMenuItem* toggle = [NSApp.windowsMenu itemAtIndex:index];
+        ASSERT_TRUE(toggle);
+        ASSERT_TRUE([native validateMenuItem:toggle]);
+        EXPECT_TRUE([toggle.title isEqualToString:@"Exit Full Screen"]);
+        EXPECT_FALSE(dmPlatform::IsWindowResizeSupported(window));
+        ASSERT_TRUE(SendFullscreenShortcut(native));
+        EXPECT_TRUE(native.styleMask & NSWindowStyleMaskTitled);
+        EXPECT_TRUE(native.styleMask & NSWindowStyleMaskResizable);
+        EXPECT_TRUE(native.hasShadow);
+        dmWindowTest::SendFocusEvent(window, true);
+        EXPECT_EQ((NSInteger)NSNormalWindowLevel, native.level);
+        EXPECT_TRUE(dmPlatform::IsWindowResizeSupported(window));
+        EXPECT_TRUE(dmPlatform::NormalPlacementWindow(window));
+        EXPECT_TRUE(NSEqualSizes(native.contentView.bounds.size, NSMakeSize(320, 200)));
+        ASSERT_TRUE([native validateMenuItem:toggle]);
+        EXPECT_TRUE([toggle.title isEqualToString:@"Enter Full Screen"]);
+
+        NSScreen* screen = [NSScreen screens].lastObject;
+        NSRect area = screen.visibleFrame;
+        NSRect moved = NSMakeRect(NSMinX(area) + 35, NSMinY(area) + 45, 431, 279);
+        [native setFrame:moved display:YES];
+        ASSERT_TRUE(SendFullscreenShortcut(native));
+        EXPECT_TRUE(NSEqualRects(native.frame, screen.frame));
+        EXPECT_FALSE(native.styleMask & NSWindowStyleMaskTitled);
+        EXPECT_FALSE(native.hasShadow);
+        EXPECT_EQ((NSInteger)NSMainMenuWindowLevel + 1, native.level);
+        ASSERT_TRUE(SendFullscreenShortcut(native));
+        EXPECT_TRUE(native == dmPlatform::GetOSXNSWindow(window));
+        EXPECT_TRUE(NSEqualRects(native.frame, moved));
+    }
+}
+
+// The first exit from borderless fullscreen must honor a previously saved AppKit window frame.
+TEST_F(CocoaWindowTest, BorderlessFullscreenRestoresSavedPlacement)
+{
+    @autoreleasepool
+    {
+        NSString* name = NSUUID.UUID.UUIDString;
+        params.m_Title = name.UTF8String;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        NSRect frame = native.frame;
+        frame.origin.x += 17;
+        frame.size.width -= 41;
+        [native setFrame:frame display:NO];
+        [native saveFrameUsingName:name];
+        dmPlatform::CloseWindow(window);
+        params.m_Fullscreen = true;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        native = dmPlatform::GetOSXNSWindow(window);
+        [native toggleFullScreen:nil];
+        EXPECT_TRUE(NSEqualRects(native.frame, frame));
+        [NSWindow removeFrameUsingName:name];
+    }
+}
+
 // An unavailable OpenGL profile must release the partially opened window so the same handle can be used again.
 TEST_F(CocoaWindowTest, FailedOpenThenReopen)
 {
