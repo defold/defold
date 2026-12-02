@@ -54,6 +54,7 @@ static uint32_t g_DestroyedInstances;
 static uint32_t g_DestroyedSurfaces;
 static uint32_t g_DestroyedDevices;
 static bool g_HasSurfaceExtensions;
+static bool g_ExpectPortabilityEnumeration;
 static const uint32_t NO_INITIALIZATION_FAILURE = UINT32_MAX;
 static uint32_t g_FailureStage;
 static VkResult g_PresentResult;
@@ -243,11 +244,16 @@ namespace dmGraphics
     VkResult TestCreateInstance(VkInstance* instance, uint32_t, const char** extensions, uint16_t count,
                                 const char**, uint16_t, const char**, uint16_t, SwapChainPresentSync*)
     {
-        EXPECT_EQ(2u, count);
-        if (count == 2)
+        const uint16_t expected_count = g_ExpectPortabilityEnumeration ? 3 : 2;
+        EXPECT_EQ(expected_count, count);
+        if (count == expected_count)
         {
             EXPECT_STREQ(VK_KHR_SURFACE_EXTENSION_NAME, extensions[0]);
             EXPECT_STREQ("VK_EXT_test_surface", extensions[1]);
+            if (g_ExpectPortabilityEnumeration)
+            {
+                EXPECT_STREQ(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, extensions[2]);
+            }
         }
 
         *instance = NewHandle<VkInstance>();
@@ -371,6 +377,7 @@ class VulkanInitializationTest : public jc_test_base_class
         g_DestroyedSurfaces = 0;
         g_DestroyedDevices = 0;
         g_HasSurfaceExtensions = true;
+        g_ExpectPortabilityEnumeration = false;
         g_FailureStage = 0;
 #if defined(DM_PLATFORM_LINUX)
         g_InstanceExtensionWindow = 0;
@@ -449,6 +456,9 @@ TEST_F(VulkanInitializationTest, SupportProbeUsesSurfaceExtensions)
 
     // The test driver has no devices, but its instance must use the backend's extension list.
     g_HasSurfaceExtensions = true;
+#ifdef DM_VULKAN_VALIDATION
+    g_ExpectPortabilityEnumeration = true;
+#endif
     EXPECT_FALSE(dmGraphics::VulkanIsSupported());
     EXPECT_EQ(1u, g_DestroyedInstances);
 }

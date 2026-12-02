@@ -1992,6 +1992,21 @@ namespace dmGraphics
             return false;
         }
 
+    #ifdef DM_VULKAN_VALIDATION
+        dmArray<const char*> support_probe_extension_names;
+        support_probe_extension_names.SetCapacity(extensionNameCount + 1);
+        for (uint16_t i = 0; i < extensionNameCount; ++i)
+        {
+            support_probe_extension_names.Push(extensionNames[i]);
+        }
+
+        const char* portabilityExt = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+        support_probe_extension_names.Push(portabilityExt);
+
+        extensionNames     = support_probe_extension_names.Begin();
+        extensionNameCount = (uint16_t) support_probe_extension_names.Size();
+    #endif
+
         uint32_t vk_api_version = VK_MAKE_API_VERSION(0, 1, 0, 0);
 
         VkInstance inst;
