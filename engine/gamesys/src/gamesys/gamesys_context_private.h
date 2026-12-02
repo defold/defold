@@ -17,6 +17,7 @@
 
 #include "gamesys.h"
 #include "component_render_state_private.h"
+#include <dlib/mutex.h>
 
 namespace dmGameSystem
 {
@@ -34,6 +35,10 @@ namespace dmGameSystem
         CollectionProxyContext     m_CollectionProxyContext;
         HComponentRenderContext    m_ComponentRenderContext;
         dmRender::HGraphicsService m_GraphicsService;
+        // Protect admission only. Factory callbacks and frame retirement can reenter.
+        dmMutex::HMutex            m_MutationMutex;
+        uint32_t                   m_WorkerMutations;
+        uint32_t                   m_RenderMutations;
         // An asynchronous change stays exclusive until its completion publishes the result.
         uint8_t                    m_AsyncResourceMutationPending : 1;
         uint8_t                    m_GraphicsFramePending : 1;

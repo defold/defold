@@ -943,6 +943,50 @@ namespace
         return task;
     }
 
+    struct WorkerRecreation
+    {
+        ComponentRenderFixture* m_Fixture;
+        dmResource::Result      m_Result;
+        uint32_t                m_Value;
+        bool                    m_Entered;
+        bool                    m_Released;
+        bool                    m_Finished;
+    };
+
+    static dmResource::Result CreateWorkerResource(const dmResource::ResourceCreateParams* params)
+    {
+        WorkerRecreation* worker = (WorkerRecreation*)params->m_Context;
+        dmResource::SetResource(params->m_Resource, &worker->m_Value);
+        return dmResource::RESULT_OK;
+    }
+
+    static dmResource::Result RecreateWorkerResource(const dmResource::ResourceRecreateParams* params)
+    {
+        WorkerRecreation* worker = (WorkerRecreation*)params->m_Context;
+        Probe& probe = worker->m_Fixture->m_Probe;
+        DM_MUTEX_SCOPED_LOCK(probe.m_Mutex);
+        worker->m_Entered = true;
+        dmConditionVariable::Broadcast(probe.m_Changed);
+        while (!worker->m_Released)
+        {
+            dmConditionVariable::Wait(probe.m_Changed, probe.m_Mutex);
+        }
+
+        worker->m_Value = *(const uint32_t*)params->m_Message;
+        return dmResource::RESULT_OK;
+    }
+
+    static void SetResourceFromWorker(void* data)
+    {
+        WorkerRecreation* worker = (WorkerRecreation*)data;
+        uint32_t replacement = worker->m_Value + 1;
+        worker->m_Result = dmResource::SetResource(worker->m_Fixture->m_Factory, dmHashString64("/test.workerc"), &replacement);
+        Probe& probe = worker->m_Fixture->m_Probe;
+        DM_MUTEX_SCOPED_LOCK(probe.m_Mutex);
+        worker->m_Finished = true;
+        dmConditionVariable::Broadcast(probe.m_Changed);
+    }
+
     static void NewGraphicsMutationFixture(ComponentRenderFixture* fixture, uint32_t type_count)
     {
         dmRender::GraphicsServiceParams params = {};
@@ -1410,6 +1454,75 @@ TEST(ComponentRender, LegacyInlineQueuedMutationKeepsBarrier)
     dmGameSystem::EndResourceMutation(fixture.m_Context);
     ASSERT_EQ(dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT, dmGameSystem::EnqueueRenderResourceMutation(fixture.m_Context, task));
     dmGameSystem::SetGraphicsFramePending(fixture.m_Context, false);
+    DeleteComponentRenderFixture(&fixture);
+}
+
+// A legacy game factory admits CPU recreation on a worker and excludes queued graphics
+// changes in both directions. Registering a captured component restores owner-only mutation.
+TEST(ComponentRender, WorkerResourceRecreationWithLegacyGameFactory)
+{
+    if (!dmThread::PlatformHasThreadSupport())
+    {
+        SKIP();
+    }
+
+    ComponentRenderFixture fixture;
+    dmRender::GraphicsServiceParams params = {};
+    params.m_Mode = dmRender::EXECUTION_MODE_INLINE;
+    params.m_MaxRequests = 1;
+    params.m_MaxPayloadBytes = 256;
+    InitializeComponentRenderFixture(&fixture, params.m_Mode, 0, false, true, &params, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+    WorkerRecreation worker = {};
+    worker.m_Fixture = &fixture;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(fixture.m_Factory, "workerc", &worker, 0,
+            CreateWorkerResource, 0, DestroyUnusedResource, RecreateWorkerResource));
+    uint32_t initial_value = 0;
+    void* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(fixture.m_Factory, "/test.workerc", &initial_value, sizeof(initial_value), &resource));
+
+    GraphicsMutationProbe mutation = {};
+    mutation.m_Context = fixture.m_Context;
+    uint32_t value = 17;
+    dmRender::GraphicsTask task = MakeGraphicsMutationTask(&mutation, &value);
+    dmThread::Thread thread = dmThread::New(SetResourceFromWorker, 0x20000, &worker, "WorkerRecreate");
+    {
+        DM_MUTEX_SCOPED_LOCK(fixture.m_Probe.m_Mutex);
+        while (!worker.m_Entered && !worker.m_Finished)
+        {
+            dmConditionVariable::Wait(fixture.m_Probe.m_Changed, fixture.m_Probe.m_Mutex);
+        }
+    }
+
+    dmRender::GraphicsServiceResult queued = dmGameSystem::EnqueueRenderResourceMutation(fixture.m_Context, task);
+    {
+        DM_MUTEX_SCOPED_LOCK(fixture.m_Probe.m_Mutex);
+        worker.m_Released = true;
+        dmConditionVariable::Broadcast(fixture.m_Probe.m_Changed);
+    }
+    dmThread::Join(thread);
+    EXPECT_EQ(dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT, queued);
+    EXPECT_EQ(dmResource::RESULT_OK, worker.m_Result);
+    EXPECT_EQ(1u, worker.m_Value);
+
+    if (queued != dmRender::GRAPHICS_SERVICE_OK)
+    {
+        ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmGameSystem::EnqueueRenderResourceMutation(fixture.m_Context, task));
+    }
+    thread = dmThread::New(SetResourceFromWorker, 0x20000, &worker, "PendingRecreate");
+    dmThread::Join(thread);
+    EXPECT_EQ(dmResource::RESULT_NOT_SUPPORTED, worker.m_Result);
+    ASSERT_TRUE(dmGameSystem::PrepareFrame(fixture.m_Context));
+    ASSERT_EQ(1u, mutation.m_Completions);
+
+    dmGameObject::ComponentType game_type = MakeGameType(&fixture, 0, "captured_cpu");
+    dmGameSystem::ComponentRenderType render_type = MakeRenderType(&fixture.m_Probe);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameSystem::RegisterComponentType(fixture.m_Context, game_type, &render_type));
+    thread = dmThread::New(SetResourceFromWorker, 0x20000, &worker, "CapturedRecreate");
+    dmThread::Join(thread);
+    EXPECT_EQ(dmResource::RESULT_NOT_SUPPORTED, worker.m_Result);
+    EXPECT_EQ(1u, worker.m_Value);
+
+    dmResource::Release(fixture.m_Factory, resource);
     DeleteComponentRenderFixture(&fixture);
 }
 

@@ -32,15 +32,31 @@ namespace dmGameSystem
         HContext context = (HContext)user_context;
         if (!dmRender::IsRenderExecutionOwner(dmRender::GetRenderExecution(context->m_Params.m_RenderContext), dmRender::EXECUTION_OWNER_GAME))
         {
-            return dmResource::RESULT_NOT_SUPPORTED;
+            // Legacy inline rendering has no captured component readers. Resource
+            // types that support recreation on a worker retain that calling convention.
+            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+            if (context->m_RenderMutations || !context->m_ComponentRenderContext ||
+                RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
+            {
+                return dmResource::RESULT_NOT_SUPPORTED;
+            }
+            ++context->m_WorkerMutations;
+            return dmResource::RESULT_OK;
         }
 
         return BeginResourceMutation(context);
     }
 
-    static void EndFactoryMutation(void* context)
+    static void EndFactoryMutation(void* user_context)
     {
-        EndResourceMutation((HContext)context);
+        HContext context = (HContext)user_context;
+        if (!dmRender::IsRenderExecutionOwner(dmRender::GetRenderExecution(context->m_Params.m_RenderContext), dmRender::EXECUTION_OWNER_GAME))
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+            --context->m_WorkerMutations;
+            return;
+        }
+        EndResourceMutation(context);
     }
 
     HContext NewContext(const ContextParams& params)
@@ -71,6 +87,7 @@ namespace dmGameSystem
             return 0;
         }
 
+        context->m_MutationMutex = dmMutex::New();
         // Graphics-free tests have no renderer to service. Both contexts outlive the
         // factory, so progress and mutation checks also work after Finalize.
         if (params.m_RenderContext)
@@ -84,6 +101,11 @@ namespace dmGameSystem
 
     dmGameObject::Result RegisterComponentType(HContext context, const dmGameObject::ComponentType& type, const ComponentRenderType* render_type)
     {
+        DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+        if (render_type && context->m_WorkerMutations)
+        {
+            return dmGameObject::RESULT_INVALID_OPERATION;
+        }
         return RegisterComponentType(context->m_ComponentRenderContext, type, render_type);
     }
 
@@ -150,9 +172,19 @@ namespace dmGameSystem
             return dmResource::RESULT_NOT_SUPPORTED;
         }
 
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+            if (context->m_WorkerMutations)
+            {
+                return dmResource::RESULT_NOT_SUPPORTED;
+            }
+            ++context->m_RenderMutations;
+        }
         dmRender::RenderFrameResult result = BeginComponentRenderResourceMutation(context->m_ComponentRenderContext);
         if (result != dmRender::RENDER_FRAME_OK)
         {
+            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+            --context->m_RenderMutations;
             dmLogError("Cannot begin resource mutation while frame capture or retirement is active (%d).", result);
             return dmResource::RESULT_NOT_SUPPORTED;
         }
@@ -163,6 +195,8 @@ namespace dmGameSystem
     void EndRenderResourceMutation(HContext context)
     {
         EndComponentRenderResourceMutation(context->m_ComponentRenderContext);
+        DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+        --context->m_RenderMutations;
     }
 
     bool IsResourceMutationPending(HContext context)
@@ -275,8 +309,12 @@ namespace dmGameSystem
             return false;
         }
 
-        DeleteComponentRenderContext(context->m_ComponentRenderContext);
-        context->m_ComponentRenderContext = 0;
+        HComponentRenderContext components = context->m_ComponentRenderContext;
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+            context->m_ComponentRenderContext = 0;
+        }
+        DeleteComponentRenderContext(components);
         return true;
     }
 
@@ -284,6 +322,7 @@ namespace dmGameSystem
     {
         // Resource types (notably modelc) retain pointers into this allocation.
         // It outlives the renderer bridge and is freed only after the factory.
+        dmMutex::Delete(context->m_MutationMutex);
         delete context;
     }
 }

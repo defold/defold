@@ -78,6 +78,10 @@ or introduce a second resource implementation.
   including reload notifications and deletion of the old resource. These callbacks
   run without factory/loader locks held. Factories without callbacks are unchanged.
   Gamesys installs these callbacks and applies the rule for the active mode.
+- In legacy inline mode, a worker can recreate a resource whose callbacks support
+  that thread. An active worker mutation excludes queued graphics changes and
+  registration of captured components. Captured rendering requires the game owner
+  to admit mutations and retire frame references.
 - Pausing the frame queue is temporary, unlike shutdown. Accepted frames finish
   normally; none are discarded. A native game thread can wait for progress signals
   while the render thread continues processing frames and submitting graphics work.
