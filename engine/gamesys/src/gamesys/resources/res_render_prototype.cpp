@@ -89,19 +89,8 @@ namespace dmGameSystem
         }
     }
 
-    static void ClearInheritedRenderResources(RenderScriptPrototype* prototype)
-    {
-        const dmGraphics::HTexture textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS + 1] = {};
-        for (uint32_t i = 0; i < prototype->m_RenderResourceBindings.Size(); ++i)
-        {
-            const RenderScriptResourceBinding& binding = prototype->m_RenderResourceBindings[i];
-            dmRender::RefreshRenderScriptInstanceRenderResource(prototype->m_Instance, binding.m_NameHash, 0,
-                                                                binding.m_AttachmentTextures, textures, DM_ARRAY_SIZE(textures));
-        }
-    }
-
     dmResource::Result AcquireResources(dmResource::HFactory factory, const void* buffer, uint32_t buffer_size,
-                                        dmRender::HRenderContext render_context, RenderScriptPrototype* prototype, const char* filename, RenderScriptPrototype* previous)
+                                        dmRender::HRenderContext render_context, RenderScriptPrototype* prototype, const char* filename)
     {
         dmRenderDDF::RenderPrototypeDesc* prototype_desc;
         dmDDF::Result e  = dmDDF::LoadMessage(buffer, buffer_size, &prototype_desc);
@@ -151,9 +140,8 @@ namespace dmGameSystem
             {
                 // A failed dependency load must not modify the live script or its registry.
                 dmResource::GetPath(factory, prototype->m_Script, &prototype->m_NameHash);
-                if (previous)
+                if (prototype->m_Instance)
                 {
-                    ClearInheritedRenderResources(previous);
                     dmRender::SetRenderScriptInstanceRenderScript(prototype->m_Instance, prototype->m_Script);
                     dmRender::ClearRenderScriptInstanceRenderResources(prototype->m_Instance);
                 }
@@ -204,7 +192,7 @@ namespace dmGameSystem
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
         RenderScriptPrototype* prototype = new RenderScriptPrototype();
         memset(prototype, 0, sizeof(RenderScriptPrototype));
-        dmResource::Result r = AcquireResources(params->m_Factory, params->m_Buffer, params->m_BufferSize, render_context, prototype, params->m_Filename, 0);
+        dmResource::Result r = AcquireResources(params->m_Factory, params->m_Buffer, params->m_BufferSize, render_context, prototype, params->m_Filename);
         if (r == dmResource::RESULT_OK)
         {
             dmResource::SetResource(params->m_Resource, prototype);
@@ -242,7 +230,7 @@ namespace dmGameSystem
         RenderScriptPrototype tmp_prototype;
         memset(&tmp_prototype, 0, sizeof(RenderScriptPrototype));
         tmp_prototype.m_Instance = prototype->m_Instance;
-        dmResource::Result r = AcquireResources(params->m_Factory, params->m_Buffer, params->m_BufferSize, render_context, &tmp_prototype, params->m_Filename, prototype);
+        dmResource::Result r = AcquireResources(params->m_Factory, params->m_Buffer, params->m_BufferSize, render_context, &tmp_prototype, params->m_Filename);
         if (r == dmResource::RESULT_OK)
         {
             ReleaseResources(params->m_Factory, prototype);

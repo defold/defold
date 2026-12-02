@@ -721,8 +721,8 @@ TEST_F(RenderResourceTest, ReloadRefreshesNamedAndInheritedBindings)
     ASSERT_EQ((dmGraphics::HTexture)0, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
 }
 
-// Destroying an unrelated prototype must preserve bindings used by a surviving prototype.
-TEST_F(RenderResourceTest, DestroySharedPrototypePreservesBindings)
+// Reloading or releasing an unused prototype must preserve shared bindings in the active renderer.
+TEST_F(RenderResourceTest, ReloadAndDestroySharedPrototypePreserveBindings)
 {
     dmGameSystem::RenderScriptPrototype* active = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/render/resources.renderc", (void**)&active));
@@ -745,6 +745,9 @@ TEST_F(RenderResourceTest, DestroySharedPrototypePreservesBindings)
     dmGraphics::HTexture expected_texture = target->m_ColorAttachmentResources[0]->m_Texture;
     dmRender::TestSetMaterial(m_RenderContext, expected_material);
     dmRender::TestSetTextureBindingByUnit(m_RenderContext, 0, expected_texture);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64("/render/unused.renderc"), bytes.Begin(), bytes.Size()));
+    EXPECT_EQ(expected_material, dmRender::GetContextMaterial(m_RenderContext));
+    EXPECT_EQ(expected_texture, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
     dmResource::Release(m_Factory, unused);
     EXPECT_EQ(expected_material, dmRender::GetContextMaterial(m_RenderContext));
     EXPECT_EQ(expected_texture, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
@@ -778,7 +781,7 @@ TEST_F(RenderResourceTest, RetainedDependenciesClearBindingsOnFinalRelease)
     ASSERT_EQ((dmGraphics::HTexture)0, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
 }
 
-// Failed prototype acquisition keeps the old script and registry; successful replacement clears old inherited state.
+// Failed prototype acquisition keeps the old script and registry; successful replacement preserves bindings to surviving resources.
 TEST_F(RenderResourceTest, FailedPrototypeReplacementPreservesBindings)
 {
     dmGameSystem::RenderScriptPrototype* prototype = 0;
@@ -809,7 +812,7 @@ TEST_F(RenderResourceTest, FailedPrototypeReplacementPreservesBindings)
     ASSERT_EQ(references, dmResource::GetRefCount(m_Factory, material));
 
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/render/resources.renderc", 0));
-    ASSERT_EQ((dmRender::HMaterial)0, dmRender::GetContextMaterial(m_RenderContext));
+    ASSERT_EQ(handle, dmRender::GetContextMaterial(m_RenderContext));
     ASSERT_EQ(3u, prototype->m_RenderResourceBindings.Size());
     ASSERT_EQ((uint64_t)handle, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_material")));
     dmResource::Release(m_Factory, prototype);

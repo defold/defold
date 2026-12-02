@@ -37,10 +37,10 @@ wrapper alive does not keep the target's native attachment alive.
 
 A successful dependency reload updates the script's named resources and matching
 material, compute or attachment-texture bindings left over from earlier frames.
-Replacing the whole prototype clears those old bindings before installing the new
-resource list. New material allocation and prototype dependency loading happen
-before discarding the previous state. Failure at those stages leaves the previous
-resource usable.
+Replacing a prototype installs its new list of named resources. Inherited bindings
+survive while their underlying resources have owners. New material allocation and
+prototype dependency loading happen before discarding the previous state. Failure
+at those stages leaves the previous resource usable.
 
 Releasing a prototype preserves inherited bindings to dependencies still owned by
 another prototype or caller. Their material, compute or attachment-texture bindings
