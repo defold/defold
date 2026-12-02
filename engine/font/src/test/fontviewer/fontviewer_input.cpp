@@ -12,13 +12,13 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "fontviewer_macos.h"
+#include "fontviewer_input.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 #include <platform/platform_window_constants.h>
-void FontViewerMacOSInstallInput(HWindow                              window,
+void FontViewerInstallInput(HWindow                              window,
                                  FontViewerKeyboardCharCallback       char_callback,
                                  FontViewerKeyboardMarkedTextCallback marked_text_callback,
                                  void*                                user_data)
@@ -27,7 +27,7 @@ void FontViewerMacOSInstallInput(HWindow                              window,
     dmPlatform::SetKeyboardMarkedTextCallback(window, marked_text_callback, user_data);
 }
 
-void FontViewerMacOSPollInput(HWindow window, uint32_t layout_width, uint32_t layout_height, FontViewerMacOSInput* input)
+void FontViewerPollInput(HWindow window, uint32_t layout_width, uint32_t layout_height, FontViewerInput* input)
 {
     memset(input, 0, sizeof(*input));
     dmPlatform::GetMousePosition(window, &input->m_MouseX, &input->m_MouseY);
