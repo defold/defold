@@ -16,6 +16,7 @@
 #define DM_PLATFORM_WINDOW_CPP_H
 
 #include <dlib/array.h>
+#include <dmsdk/platform/window.hpp>
 
 #include "window.h"
 
@@ -84,23 +85,11 @@ namespace dmPlatform
     void DispatchPendingWindowFocus();
     void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count);
 
-    HWindow        NewWindow();
-    // Release the handle and any native window it still owns.
-    void           DeleteWindow(HWindow window);
-    WindowResult   OpenWindow(HWindow window, const WindowCreateParams& params);
-    // Close the native window. The handle can be opened again.
-    void           CloseWindow(HWindow window);
 #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
     // Deliver a desktop close request. The application can defer teardown until after the frame.
     void           RequestClose(HWindow window);
 #endif
 
-    void           ShowWindow(HWindow window);
-    void           IconifyWindow(HWindow window);
-    void           PollEvents(HWindow window);
-
-    uint32_t       GetWindowWidth(HWindow window);
-    uint32_t       GetWindowHeight(HWindow window);
     // Actual client dimensions in SetWindowSize units; never inferred from display scale.
     // Backends without separate client metrics fall back to their existing window width/height.
     bool           GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height);
@@ -109,11 +98,6 @@ namespace dmPlatform
     // Call on the window owner thread. Valid only while the native window exists; IDs may be reused.
     // Null, closed, and unsupported windows (including Wayland) return NONE with ID zero.
     NativeWindowId GetNativeWindowId(HWindow window);
-    uint32_t       GetWindowStateParam(HWindow window, WindowState state);
-    float          GetDisplayScaleFactor(HWindow window);
-    // Logical density in dots per inch, as reported by the backend. 96 when the platform cannot
-    // report one.
-    float          GetDisplayDensity(HWindow window);
     // Density of a display with the given physical width and framebuffer width. Shared by the
     // backends and by the tests, which cannot create a display.
     float          CalculateDisplayDensity(int32_t physical_width_mm, float pixel_width);
@@ -149,7 +133,6 @@ namespace dmPlatform
     bool           GetDeviceState(HWindow window, WindowDeviceState state, int32_t op1);
 
     void           SetWindowTitle(HWindow window, const char* title);
-    void           SetWindowSize(HWindow window, uint32_t width, uint32_t height);
     void           SetWindowPosition(HWindow window, int32_t x, int32_t y);
     void           SetSwapInterval(HWindow window, uint32_t swap_interval);
     void           SetKeyboardCharCallback(HWindow window, FWindowAddKeyboardCharCallback cb, void* user_data);

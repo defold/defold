@@ -248,7 +248,7 @@ void WindowCreateParamsInitialize(WindowCreateParams* params);
  * @name WindowNew
  * @return window [type:HWindow] window handle
  */
-HWindow WindowNew();
+HWindow WindowNew(void);
 
 /*# delete a window handle
  * @name WindowDelete
