@@ -385,7 +385,7 @@ namespace dmPlatform
     {
         if (w->m_Open)
         {
-            TriggerCloseCallback(w);
+            RequestClose(w);
         }
         else
         {
@@ -394,12 +394,12 @@ namespace dmPlatform
         }
     }
 
-    static void RequestClose(void* data, xdg_toplevel*)
+    static void OnToplevelClose(void* data, xdg_toplevel*)
     {
         WaylandRequestClose((HWindow)data);
     }
 
-    const xdg_toplevel_listener g_WaylandToplevelListener = { Toplevel, RequestClose };
+    const xdg_toplevel_listener g_WaylandToplevelListener = { Toplevel, OnToplevelClose };
     static void DecorError(libdecor*, libdecor_error, const char* msg)
     {
         dmLogWarning("Wayland decoration: %s", msg);
@@ -560,7 +560,7 @@ namespace dmPlatform
         {
             w->m_Wayland->m_PendingClose = false;
             const uint32_t generation = w->m_OpenGeneration;
-            TriggerCloseCallback(w);
+            RequestClose(w);
             if (!w->m_Open || w->m_DeletePending || w->m_OpenGeneration != generation)
             {
                 return;
@@ -577,7 +577,7 @@ namespace dmPlatform
             w->m_Wayland->m_Lost = true;
             if (w->m_Open)
             {
-                TriggerCloseCallback(w);
+                RequestClose(w);
             }
 
             return;

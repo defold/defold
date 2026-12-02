@@ -582,6 +582,14 @@ namespace dmPlatform
         return w->m_Params.m_CloseCallback ? w->m_Params.m_CloseCallback(w->m_Params.m_CloseCallbackUserData) : 1;
     }
 
+    void RequestClose(HWindow w)
+    {
+        if (w->m_Open)
+        {
+            TriggerCloseCallback(w);
+        }
+    }
+
     void SetLinuxClipboard(HWindow w, const char* text, unsigned length)
     {
         if (w && w->m_Open)

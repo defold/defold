@@ -509,6 +509,14 @@ namespace dmPlatform
         window->m_GraphicsClose = callback;
     }
 
+    void RequestClose(HWindow window)
+    {
+        if (window->m_Ready)
+        {
+            SendMessageW(window->m_Window, WM_CLOSE, 0, 0);
+        }
+    }
+
     void CloseWindow(HWindow window)
     {
         if (!window->m_Window)
