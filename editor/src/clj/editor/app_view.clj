@@ -3083,7 +3083,7 @@
         (open-resource! app-view prefs localization project resource {:selected-view-type view-type
                                                                       :use-custom-editor false})))))
 
-(defn- async-save!
+(defn async-save!
   ([app-view changes-view project prefs save-data-fn]
    (async-save! app-view changes-view project prefs save-data-fn nil))
   ([app-view changes-view project prefs save-data-fn callback!]
