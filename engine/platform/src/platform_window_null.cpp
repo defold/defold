@@ -106,6 +106,16 @@ namespace dmPlatform
         window->m_WindowHeight = 0;
     }
 
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+    void RequestClose(HWindow window)
+    {
+        if (window->m_WindowOpened)
+        {
+            TriggerCloseCallback(window);
+        }
+    }
+#endif
+
     uint32_t GetWindowWidth(HWindow window)
     {
         return window->m_WindowWidth;

@@ -73,14 +73,22 @@ namespace dmPlatform
         }
     }
 
-    static void OnWindowClose(GLFWwindow* glfw_window)
+    void RequestClose(HWindow window)
     {
-        HWindow window = (HWindow) glfwGetWindowUserPointer(glfw_window);
+        if (!window->m_Window)
+        {
+            return;
+        }
         UpdateWindowPlacement(window, true);
         if (window->m_CloseCallback != 0x0)
         {
             window->m_CloseCallback(window->m_CloseCallbackUserData);
         }
+    }
+
+    static void OnWindowClose(GLFWwindow* glfw_window)
+    {
+        RequestClose((HWindow) glfwGetWindowUserPointer(glfw_window));
     }
 
     static void OnWindowPosition(GLFWwindow* glfw_window, int, int)

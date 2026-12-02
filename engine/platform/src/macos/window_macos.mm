@@ -32,16 +32,7 @@
 @implementation DMWindowDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender
 {
-    // The callback can close the sender and release its delegate, then reopen the same handle.
-    [self retain];
-    [sender retain];
-    if (dmPlatform::TriggerCloseCallback(handle) && sender.delegate == self)
-    {
-        dmPlatform::CloseWindow(handle);
-    }
-
-    [sender release];
-    [self release];
+    dmPlatform::RequestClose(handle);
     return NO;
 }
 
@@ -145,7 +136,7 @@
     {
         if ([window.delegate isKindOfClass:[DMWindowDelegate class]])
         {
-            [window.delegate windowShouldClose:window];
+            dmPlatform::RequestClose(((DMWindowDelegate*)window.delegate)->handle);
         }
     }
 
@@ -498,6 +489,28 @@ namespace dmPlatform
         window->m_GraphicsClose = callback;
     }
 
+    void RequestClose(HWindow window)
+    {
+        NSWindow* native = window->m_Window;
+        DMWindowDelegate* delegate = window->m_Delegate;
+        if (!delegate || native.delegate != delegate)
+        {
+            return;
+        }
+
+        // The callback can close, reopen or delete the handle. Only close the original window.
+        [native retain];
+        [delegate retain];
+        const WindowCreateParams& params = window->m_Params;
+        if ((!params.m_CloseCallback || params.m_CloseCallback(params.m_CloseCallbackUserData)) && native.delegate == delegate)
+        {
+            CloseWindow(window);
+        }
+
+        [native release];
+        [delegate release];
+    }
+
     void CloseWindow(HWindow window)
     {
         @autoreleasepool
@@ -510,9 +523,9 @@ namespace dmPlatform
             UpdateWindowPlacement(window, true);
             DeleteWindowPlacement(window);
             window->m_Ready = false;
+            window->m_Window.delegate = nil;
             window->m_GraphicsClose.Run();
             UpdateCursorMode(window, false);
-            window->m_Window.delegate = nil;
             DetachContentView(window->m_View);
             OpenGLDestroyContexts(window);
             [window->m_Window orderOut:nil];
