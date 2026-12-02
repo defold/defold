@@ -202,7 +202,7 @@ typedef enum WindowState
  * @member m_HighDPI [type:uint8_t:1] Request high-DPI framebuffer support where available
  * @member m_DisableDepthStencil [type:uint8_t:1] Request a window framebuffer without depth or stencil (default: 0)
  * @member m_FocusOnShow [type:uint8_t:1] Focus the window when shown on desktop platforms (default: 1)
- * @member m_UseEditorWindowState [type:uint8_t:1] Restore and save the primary window's placement when launched from the editor (default: 0)
+ * @member m_StorePlacement [type:uint8_t:1] Restore and save this window's placement when DM_WINDOW_STATE supplies a storage path (default: 0)
  */
 typedef struct WindowCreateParams
 {
@@ -230,7 +230,7 @@ typedef struct WindowCreateParams
     uint8_t                 m_HighDPI                   : 1;
     uint8_t                 m_FocusOnShow               : 1;
     uint8_t                 m_DisableDepthStencil       : 1;
-    uint8_t                 m_UseEditorWindowState      : 1;
+    uint8_t                 m_StorePlacement            : 1;
     uint8_t                                             : 1;
 } WindowCreateParams;
 

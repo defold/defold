@@ -2968,7 +2968,7 @@ TEST_F(WaylandSessionTest, RestorePlayerAndResetSize)
     snprintf(path, sizeof(path), "%s/player", m_Directory);
     ASSERT_EQ(0, setenv("DM_WINDOW_STATE", path, 1));
     WindowCreateParams p = Params();
-    p.m_UseEditorWindowState = true;
+    p.m_StorePlacement = true;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, p));
     EXPECT_FALSE(m_Window->m_Wayland->m_SessionRestored);
     dmPlatform::ShowWindow(m_Window);
