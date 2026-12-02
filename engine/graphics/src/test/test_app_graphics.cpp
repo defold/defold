@@ -220,8 +220,8 @@ struct EngineCtx
     HJobContext           m_JobContext;
 
     ITest* m_Test;
-    bool m_CloseRequested;
-    bool m_Failed;
+    bool   m_CloseRequested;
+    bool   m_Failed;
 
 } g_EngineCtx;
 
