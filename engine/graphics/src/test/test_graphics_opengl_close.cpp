@@ -33,7 +33,12 @@ static void CountUpload(HTexture, void* data)
     ++*(int*)data;
 }
 
-// Closing the native window with a queued upload must retire its texture before the drawable is destroyed.
+static void CountJobCompletion(HJobContext, HJob, JobSystemStatus, void* context, void*, int32_t)
+{
+    ++*(int*)context;
+}
+
+// Closing retires the pending texture before the drawable and leaves job callbacks for the owner.
 TEST(OpenGLClose, NativeWindowWithPendingTexture)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -67,6 +72,7 @@ TEST(OpenGLClose, NativeWindowWithPendingTexture)
     upload.m_Data = &pixel;
     upload.m_DataSize = sizeof(pixel);
     int completed = 0;
+    int unrelated_completions = 0;
     dmMutex::HMutex gate = dmMutex::New();
     {
         DM_MUTEX_SCOPED_LOCK(gate);
@@ -79,16 +85,25 @@ TEST(OpenGLClose, NativeWindowWithPendingTexture)
         if (!completed)
         {
             EXPECT_TRUE(IsAssetHandleValid(context, texture));
+            // The worker finishes this job before releasing the auxiliary GL context.
+            Job unrelated = wait;
+            unrelated.m_Callback = CountJobCompletion;
+            unrelated.m_Context = &unrelated_completions;
+            ASSERT_EQ(JOBSYSTEM_RESULT_OK, JobSystemPushJob(worker, JobSystemCreateJob(worker, &unrelated)));
         }
     }
 
+    const int completed_at_submit = completed;
     dmPlatform::CloseWindow(window);
     EXPECT_EQ(0u, GetNumSupportedExtensions(context));
     EXPECT_FALSE(IsAssetHandleValid(context, texture));
     dmGraphics::CloseWindow(context);
     DeleteContext(context);
+    EXPECT_EQ(completed_at_submit, completed);
+    EXPECT_EQ(0, unrelated_completions);
     JobSystemUpdate(worker, 0);
     EXPECT_EQ(1, completed);
+    EXPECT_EQ(completed_at_submit ? 0 : 1, unrelated_completions);
     JobSystemDestroy(worker);
     dmMutex::Delete(gate);
     dmPlatform::DeleteWindow(window);

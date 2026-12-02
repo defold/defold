@@ -1186,12 +1186,6 @@ static void LogFrameBufferError(GLenum status)
         {
             context->m_DeletingContext = true;
             OpenGLCloseWindow(_context);
-            // A nested job update may already own some completions. Each retains the CPU state it uses.
-            if (dmAtomicGet32(&context->m_References) > 1)
-            {
-                JobSystemUpdate(context->m_JobContext, 0);
-            }
-
             g_Context = 0x0;
             ReleaseOpenGLContext(context);
         }
