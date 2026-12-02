@@ -25,21 +25,6 @@
 
 namespace dmGraphics
 {
-#if !defined(DM_PLATFORM_MACOS) && !defined(DM_PLATFORM_LINUX)
-    static const char*   g_extension_names[] = {
-        VK_KHR_SURFACE_EXTENSION_NAME,
-    #if defined(VK_USE_PLATFORM_WIN32_KHR)
-        VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
-        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
-    #elif defined(VK_USE_PLATFORM_ANDROID_KHR)
-        VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
-    #elif defined(VK_USE_PLATFORM_IOS_MVK)
-        VK_MVK_IOS_SURFACE_EXTENSION_NAME,
-    #endif
-    };
-
-#endif
-
     static const char* DM_VULKAN_LAYER_VALIDATION   = "VK_LAYER_KHRONOS_validation";
     static const char* g_validation_layers[1];
     static const char* g_validation_layer_ext[]     = { VK_EXT_DEBUG_UTILS_EXTENSION_NAME };
@@ -64,22 +49,10 @@ namespace dmGraphics
 #else
     const char** GetExtensionNames(uint16_t* num_extensions)
     {
-        uint32_t required_platform_extensions_count = 0;
-        const char** required_platform_extensions   = dmPlatform::VulkanGetRequiredInstanceExtensions(&required_platform_extensions_count);
-
-        if (required_platform_extensions_count > 0)
-        {
-            *num_extensions = required_platform_extensions_count;
-            return required_platform_extensions;
-        }
-
-#if defined(DM_PLATFORM_MACOS)
-        *num_extensions = 0;
-        return 0;
-#else
-        *num_extensions = DM_ARRAY_SIZE(g_extension_names);
-        return g_extension_names;
-#endif
+        uint32_t count;
+        const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
+        *num_extensions = (uint16_t)count;
+        return extensions;
     }
 #endif
 

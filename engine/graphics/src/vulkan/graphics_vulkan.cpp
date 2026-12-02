@@ -2062,6 +2062,11 @@ namespace dmGraphics
 
             uint16_t extension_names_count;
             const char** extension_names = GetExtensionNames(params.m_Window, &extension_names_count);
+            if (!extension_names_count)
+            {
+                return 0;
+            }
+
             uint16_t validation_layers_count;
             const char** validation_layers = GetValidationLayers(&validation_layers_count, params.m_UseValidationLayers);
             uint16_t validation_layers_ext_count;

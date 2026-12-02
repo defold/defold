@@ -27,6 +27,13 @@
 
 namespace dmPlatform
 {
+    const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
+    {
+        static const char* extensions[] = { "VK_KHR_surface", "VK_MVK_ios_surface" };
+        *count = DM_ARRAY_SIZE(extensions);
+        return extensions;
+    }
+
     float GetDisplayDensity(HWindow)
     {
         // iOS expresses sizes in points, and a point is roughly 1/160 inch regardless of the device
