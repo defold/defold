@@ -155,7 +155,8 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*) _context;
         VulkanStopAsyncProcessing(context);
 
-        if (dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED))
+        // The native window can close before the graphics context releases its Vulkan resources.
+        if (context->m_Instance != VK_NULL_HANDLE)
         {
             if (context->m_LogicalDevice.m_Device != VK_NULL_HANDLE)
             {
@@ -176,10 +177,8 @@ namespace dmGraphics
 
             DestroyInstance(&context->m_Instance);
 
-            if (context->m_DynamicOffsetBuffer)
-            {
-                free(context->m_DynamicOffsetBuffer);
-            }
+            free(context->m_DynamicOffsetBuffer);
+            context->m_DynamicOffsetBuffer = 0;
 
             delete context->m_SwapChain;
             context->m_SwapChain = 0;
