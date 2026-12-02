@@ -79,6 +79,7 @@ namespace dmPlatform
         {
             return;
         }
+
         UpdateWindowPlacement(window, true);
         if (window->m_CloseCallback != 0x0)
         {

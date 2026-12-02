@@ -32,6 +32,7 @@ namespace dmPlatform
         {
             return m_SetCurrent(m_LastBinding, bind);
         }
+
     };
 
     inline const OpenGLContextAPI*& ThreadOpenGLContextAPI()

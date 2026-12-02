@@ -1957,7 +1957,10 @@ namespace dmGraphics
         const char** extensionNames = GetExtensionNames(&extensionNameCount);
 #if defined(DM_PLATFORM_MACOS)
         if (!extensionNameCount)
+        {
             return false;
+        }
+
 #endif
 
     #ifdef DM_VULKAN_VALIDATION
