@@ -702,7 +702,7 @@ TEST_F(RenderResourceTest, ReloadRefreshesNamedAndInheritedBindings)
     dmRender::TestSetTextureBindingByUnit(m_RenderContext, 0, previous_texture);
 
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/render/material_valid.materialc", 0));
-    ASSERT_NE(previous_material, material->m_Material);
+    ASSERT_EQ(previous_material, material->m_Material);
     ASSERT_EQ(material->m_Material, dmRender::GetContextMaterial(m_RenderContext));
     ASSERT_EQ((uint64_t)material->m_Material, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_material")));
     ASSERT_EQ((uint64_t)material->m_Material, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_material_2")));

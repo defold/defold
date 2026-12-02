@@ -1,1 +1,9 @@
 script: "/resource_mutation/default.render_script"
+render_resources {
+  name: "override"
+  path: "/gui/material_script_functions_a.material"
+}
+render_resources {
+  name: "replacement"
+  path: "/gui/material_script_functions_b.material"
+}

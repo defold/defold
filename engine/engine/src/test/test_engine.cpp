@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include <dmsdk/extension/extension.h>
+#include <dmsdk/gamesys/resources/res_material.h>
 #include <testmain/testmain.h>
 #include <dlib/testutil.h>
 
@@ -2146,6 +2147,16 @@ TEST_F(EngineTest, LegacyInlineResourceMutationCompatibility)
 
     ASSERT_TRUE(engine->m_Alive);
     ASSERT_TRUE(RunResourceCompatibilityScript(L, "require('resource_mutation.mutation').verify()"));
+    // enable_material recorded the override before Lua replaced its data. Replay
+    // must bind the live override and expose the replacement's material tags.
+    dmGameSystem::MaterialResource* material = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(engine->m_Factory, "/gui/material_script_functions_a.materialc", (void**)&material));
+    ASSERT_EQ(material->m_Material, dmRender::GetContextMaterial(engine->m_RenderContext));
+    dmRender::MaterialTagList tags;
+    dmRender::GetMaterialTagList(engine->m_RenderContext, dmRender::GetMaterialTagListKey(material->m_Material), &tags);
+    ASSERT_EQ(1u, tags.m_Count);
+    ASSERT_EQ(dmHashString64("material_b"), tags.m_Tags[0]);
+    dmResource::Release(engine->m_Factory, material);
     dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
     ASSERT_EQ(graphics->m_BeginFrameCount, graphics->m_FlipCount);
 

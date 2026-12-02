@@ -9,6 +9,8 @@ end
 function update(self)
     -- Mutate after recording a command, while the frame also retains its render prototype.
     render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0)})
+    render.enable_material("override")
+    resource.set("/gui/material_script_functions_a.materialc", resource.load("/gui/material_script_functions_b.materialc"))
     mutation.check("render_update")
     render.draw(render.predicate({"mutation"}))
 end

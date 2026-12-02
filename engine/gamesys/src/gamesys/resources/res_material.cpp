@@ -311,18 +311,18 @@ namespace dmGameSystem
         if (r == dmResource::RESULT_OK)
         {
             MaterialResource* resource = (MaterialResource*) dmResource::GetResource(params->m_Resource);
-            dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
-
-            // Keep the published material and its dependencies intact if replacement fails.
-            dmRender::HMaterial material = dmRender::NewMaterial(render_context, resources.m_Program);
-            if (!material)
+            dmRender::HMaterial material = resource->m_Material;
+            dmGraphics::HProgram previous_program = dmRender::GetMaterialProgram(material);
+            if (!dmRender::ReloadMaterial(material, resources.m_Program))
             {
                 ReleaseResources(params->m_Factory, &resources);
                 dmDDF::FreeMessage(ddf);
                 return dmResource::RESULT_DDF_ERROR;
             }
 
-            ReleaseMaterialFromResource(params->m_Factory, resource, render_context);
+            ReleaseTextures(params->m_Factory, resource->m_Textures);
+            dmResource::Release(params->m_Factory, (void*)previous_program);
+            memset(resource, 0, sizeof(*resource));
             resource->m_Material = material;
             SetMaterial(params->m_Filename, resource, &resources, ddf);
         }
