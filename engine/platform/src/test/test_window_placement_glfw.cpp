@@ -36,18 +36,23 @@ static void SetStateEnvironment(const char* value)
     _putenv_s("DM_WINDOW_STATE", value ? value : "");
 #else
     if (value)
+    {
         setenv("DM_WINDOW_STATE", value, 1);
+    }
     else
+    {
         unsetenv("DM_WINDOW_STATE");
+    }
+
 #endif
 }
 
 class WindowPlacementTest : public jc_test_base_class
 {
-protected:
-    HWindow m_Window;
-    char* m_PreviousEnvironment;
-    char m_Path[DMPATH_MAX_PATH];
+    protected:
+    HWindow            m_Window;
+    char*              m_PreviousEnvironment;
+    char               m_Path[DMPATH_MAX_PATH];
     WindowCreateParams m_Params;
 
     void SetUp()
@@ -62,10 +67,23 @@ protected:
         const char* backend = "cocoa";
         switch (glfwGetPlatform())
         {
-            case GLFW_PLATFORM_WIN32: backend = "win32"; break;
-            case GLFW_PLATFORM_X11: backend = "x11"; break;
-            case GLFW_PLATFORM_WAYLAND: backend = "wayland"; break;
+            case GLFW_PLATFORM_WIN32:
+            {
+                backend = "win32";
+                break;
+            }
+            case GLFW_PLATFORM_X11:
+            {
+                backend = "x11";
+                break;
+            }
+            case GLFW_PLATFORM_WAYLAND:
+            {
+                backend = "wayland";
+                break;
+            }
         }
+
         dmSnPrintf(m_Path, sizeof(m_Path), "test-window-placement/player-0-%s.ini", backend);
         remove(m_Path);
         WindowCreateParamsInitialize(&m_Params);
@@ -87,7 +105,10 @@ protected:
     void SetPosition(int x, int y)
     {
         if (glfwGetPlatform() == GLFW_PLATFORM_WAYLAND)
+        {
             return;
+        }
+
         dmPlatform::SetWindowPosition(m_Window, x, y);
         uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
         int actual_x, actual_y;
@@ -96,9 +117,13 @@ protected:
             glfwPollEvents();
             glfwGetWindowPos(m_Window->m_Window, &actual_x, &actual_y);
             if ((actual_x == x && actual_y == y) || dmTime::GetMonotonicTime() >= deadline)
+            {
                 break;
+            }
+
             glfwWaitEventsTimeout(0.01);
         }
+
         ASSERT_EQ(x, actual_x);
         ASSERT_EQ(y, actual_y);
     }
@@ -108,7 +133,10 @@ protected:
         if (m_Window)
         {
             if (m_Window->m_Window)
+            {
                 dmPlatform::CloseWindow(m_Window);
+            }
+
             dmPlatform::DeleteWindow(m_Window);
             m_Window = 0;
         }
@@ -131,6 +159,7 @@ protected:
         SetStateEnvironment(m_PreviousEnvironment);
         free(m_PreviousEnvironment);
     }
+
 };
 
 // A null graphics fallback must fail cleanly on GLFW and leave the wrapper reusable for a rendering adapter.
@@ -185,6 +214,7 @@ TEST_F(WindowPlacementTest, NativeWindowIdentity)
             break;
         }
     }
+
     identity = dmPlatform::GetNativeWindowId(m_Window);
     ASSERT_EQ(expected_type, identity.m_Type);
     ASSERT_EQ(expected_type != dmPlatform::NATIVE_WINDOW_TYPE_NONE, identity.m_Id != 0);
@@ -230,8 +260,10 @@ TEST_F(WindowPlacementTest, ClientAndDrawableMetrics)
         {
             break;
         }
+
         glfwWaitEventsTimeout(0.01);
     }
+
     uint32_t width, height;
     ASSERT_TRUE(dmPlatform::GetWindowClientSize(m_Window, &width, &height));
     glfwGetFramebufferSize(m_Window->m_Window, &drawable_width, &drawable_height);
@@ -252,7 +284,10 @@ TEST_F(WindowPlacementTest, RecreateRestoresActualGeometry)
     dmWindowState::Rect expected;
     glfwGetWindowSize(m_Window->m_Window, &expected.m_Width, &expected.m_Height);
     if (glfwGetPlatform() != GLFW_PLATFORM_WAYLAND)
+    {
         glfwGetWindowPos(m_Window->m_Window, &expected.m_X, &expected.m_Y);
+    }
+
     Recreate();
     int width, height;
     glfwGetWindowSize(m_Window->m_Window, &width, &height);
@@ -265,6 +300,7 @@ TEST_F(WindowPlacementTest, RecreateRestoresActualGeometry)
         ASSERT_EQ(expected.m_X, x);
         ASSERT_EQ(expected.m_Y, y);
     }
+
     // Repeat to detect cumulative scaling during creation.
     Recreate();
     glfwGetWindowSize(m_Window->m_Window, &width, &height);
@@ -279,12 +315,14 @@ TEST_F(WindowPlacementTest, RecreateRestoresSecondaryMonitorGeometry)
     {
         SKIP();
     }
+
     int count;
     GLFWmonitor** monitors = glfwGetMonitors(&count);
     if (count < 2)
     {
         SKIP();
     }
+
     m_Params.m_Width = 1200;
     m_Params.m_Height = 800;
     OpenAndShow();

@@ -34,34 +34,34 @@ struct WindowInputCallbacks
 
 struct dmWindow
 {
-    NSWindow*                      m_Window;
-    NSView*                        m_View;
-    DMWindowDelegate*              m_Delegate;
-    NSOpenGLContext*               m_Context;
-    NSOpenGLContext*               m_AuxContext;
-    NSWindow*                      m_AuxWindow;
-    WindowEGL*                     m_EGL;
-    WindowPlacement*               m_Placement;
-    WindowCreateParams             m_Params;
-    WindowInputCallbacks           m_InputCallbacks;
+    NSWindow*                               m_Window;
+    NSView*                                 m_View;
+    DMWindowDelegate*                       m_Delegate;
+    NSOpenGLContext*                        m_Context;
+    NSOpenGLContext*                        m_AuxContext;
+    NSWindow*                               m_AuxWindow;
+    WindowEGL*                              m_EGL;
+    WindowPlacement*                        m_Placement;
+    WindowCreateParams                      m_Params;
+    WindowInputCallbacks                    m_InputCallbacks;
     dmPlatform::WindowGraphicsCloseCallback m_GraphicsClose;
-    dmPlatform::WindowFocusState   m_Focus;
-    double                         m_Scroll;
-    NSPoint                        m_VirtualCursor;
-    NSPoint                        m_SavedCursor;
-    NSPoint                        m_WarpDelta;
-    NSSize                         m_ClientSize;
-    NSSize                         m_DrawableSize;
-    NSRect                         m_WindowedFrame;
-    CGFloat                        m_Scale;
-    uint32_t                       m_ResizeCallbackCount;
-    uint32_t                       m_Samples;
-    dmPlatform::WindowPressedInput m_Input;
-    bool                           m_CursorLocked;
-    bool                           m_CursorDisabled;
-    bool                           m_BorderlessFullscreen;
-    bool                           m_ChangingFullscreen;
-    bool                           m_Ready;
+    dmPlatform::WindowFocusState            m_Focus;
+    double                                  m_Scroll;
+    NSPoint                                 m_VirtualCursor;
+    NSPoint                                 m_SavedCursor;
+    NSPoint                                 m_WarpDelta;
+    NSSize                                  m_ClientSize;
+    NSSize                                  m_DrawableSize;
+    NSRect                                  m_WindowedFrame;
+    CGFloat                                 m_Scale;
+    uint32_t                                m_ResizeCallbackCount;
+    uint32_t                                m_Samples;
+    dmPlatform::WindowPressedInput          m_Input;
+    bool                                    m_CursorLocked;
+    bool                                    m_CursorDisabled;
+    bool                                    m_BorderlessFullscreen;
+    bool                                    m_ChangingFullscreen;
+    bool                                    m_Ready;
 };
 
 namespace dmPlatform

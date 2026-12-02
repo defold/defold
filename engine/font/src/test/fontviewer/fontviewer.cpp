@@ -3649,6 +3649,7 @@ static void Finalize(Viewer* viewer)
         {
             FontViewerDestroyLinkCursor(viewer->m_Window);
         }
+
         dmPlatform::CloseWindow(viewer->m_Window);
         dmPlatform::DeleteWindow(viewer->m_Window);
     }
