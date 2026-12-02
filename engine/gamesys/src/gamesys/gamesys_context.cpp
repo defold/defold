@@ -15,7 +15,6 @@
 #include <dlib/log.h>
 #include <gameobject/gameobject.h>
 #include <render/render_frame.h>
-#include <render/render_graphics_service.h>
 
 #include "gamesys_context_private.h"
 
@@ -35,7 +34,7 @@ namespace dmGameSystem
             // Legacy inline rendering has no captured component readers. Resource
             // types that support recreation on a worker retain that calling convention.
             DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
-            if (context->m_RenderMutations || !context->m_ComponentRenderContext ||
+            if (!context->m_ComponentRenderContext ||
                 RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
             {
                 return dmResource::RESULT_NOT_SUPPORTED;
@@ -79,7 +78,6 @@ namespace dmGameSystem
     {
         Context* context = new Context();
         context->m_Params = params;
-        context->m_GraphicsService = params.m_RenderContext ? dmRender::GetGraphicsService(params.m_RenderContext) : 0;
         context->m_ComponentRenderContext = NewComponentRenderContext(params.m_Register, execution, limits, params.m_RenderContext, preparation);
         if (!context->m_ComponentRenderContext)
         {
@@ -122,30 +120,8 @@ namespace dmGameSystem
         return CheckRenderResult(BeginComponentRenderFrame(context->m_ComponentRenderContext), "begin");
     }
 
-    dmRender::HGraphicsService GetGraphicsService(HContext context)
-    {
-        return context->m_GraphicsService;
-    }
-
-    bool PrepareFrame(HContext context)
-    {
-        if (context->m_AsyncResourceMutationPending)
-        {
-            dmRender::UpdateGraphicsService(context->m_Params.m_RenderContext);
-        }
-
-        // Completion callbacks may have queued another mutation. Defer rather than
-        // treating ordinary backpressure as a frame failure or waiting on this thread.
-        return !context->m_AsyncResourceMutationPending;
-    }
-
     dmResource::Result BeginResourceMutation(HContext context)
     {
-        if (context->m_AsyncResourceMutationPending)
-        {
-            return dmResource::RESULT_NOT_SUPPORTED;
-        }
-
         // Preserve synchronous setters in legacy inline callbacks, including render
         // scripts and PostUpdate. Captured components must opt into the barrier even
         // before their render-list preparation moves to the consumer.
@@ -154,37 +130,14 @@ namespace dmGameSystem
             return dmResource::RESULT_OK;
         }
 
-        return BeginRenderResourceMutation(context);
-    }
-
-    void EndResourceMutation(HContext context)
-    {
-        if (context->m_ComponentRenderContext && RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
-        {
-            EndRenderResourceMutation(context);
-        }
-    }
-
-    dmResource::Result BeginRenderResourceMutation(HContext context)
-    {
-        if (context->m_AsyncResourceMutationPending || context->m_GraphicsFramePending)
+        if (context->m_GraphicsFramePending)
         {
             return dmResource::RESULT_NOT_SUPPORTED;
         }
 
-        {
-            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
-            if (context->m_WorkerMutations)
-            {
-                return dmResource::RESULT_NOT_SUPPORTED;
-            }
-            ++context->m_RenderMutations;
-        }
         dmRender::RenderFrameResult result = BeginComponentRenderResourceMutation(context->m_ComponentRenderContext);
         if (result != dmRender::RENDER_FRAME_OK)
         {
-            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
-            --context->m_RenderMutations;
             dmLogError("Cannot begin resource mutation while frame capture or retirement is active (%d).", result);
             return dmResource::RESULT_NOT_SUPPORTED;
         }
@@ -192,16 +145,12 @@ namespace dmGameSystem
         return dmResource::RESULT_OK;
     }
 
-    void EndRenderResourceMutation(HContext context)
+    void EndResourceMutation(HContext context)
     {
-        EndComponentRenderResourceMutation(context->m_ComponentRenderContext);
-        DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
-        --context->m_RenderMutations;
-    }
-
-    bool IsResourceMutationPending(HContext context)
-    {
-        return context->m_AsyncResourceMutationPending;
+        if (context->m_ComponentRenderContext && RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
+        {
+            EndComponentRenderResourceMutation(context->m_ComponentRenderContext);
+        }
     }
 
     void BeginRender(HContext context, float time, float dt, bool present_inline)

@@ -34,13 +34,9 @@ namespace dmGameSystem
         LabelContext               m_LabelContext;
         CollectionProxyContext     m_CollectionProxyContext;
         HComponentRenderContext    m_ComponentRenderContext;
-        dmRender::HGraphicsService m_GraphicsService;
-        // Protect admission only. Factory callbacks and frame retirement can reenter.
+        // Check worker reloads under the same lock used to register captured components.
         dmMutex::HMutex            m_MutationMutex;
         uint32_t                   m_WorkerMutations;
-        uint32_t                   m_RenderMutations;
-        // An asynchronous change stays exclusive until its completion publishes the result.
-        uint8_t                    m_AsyncResourceMutationPending : 1;
         uint8_t                    m_GraphicsFramePending : 1;
     };
 
@@ -48,11 +44,6 @@ namespace dmGameSystem
     // and preparation choice. The engine uses legacy preparation until its components
     // support captured inputs. Keep execution and render contexts alive through Finalize.
     HContext NewContext(const ContextParams& params, dmRender::HRenderExecution execution, const dmRender::RenderFrameLimits& limits, dmRender::RenderFramePreparation preparation);
-
-    // Queued changes hold frame admission closed until completion. They cannot start
-    // while inline rendering has graphics commands waiting for Flip.
-    dmResource::Result BeginRenderResourceMutation(HContext context);
-    void               EndRenderResourceMutation(HContext context);
 }
 
 #endif // DM_GAMESYS_CONTEXT_PRIVATE_H

@@ -56,20 +56,21 @@ hooks and `PostUpdate` callbacks.
   render thread keeps processing frames.
 
 Inline rendering can retire the CPU packet while draws are still waiting for
-submission. From `PreRender` until `Flip` returns, the engine rejects changes
-that require the barrier, including queued graphics changes in legacy inline mode.
+submission. If a change requires the barrier, the engine rejects it from
+`PreRender` until `Flip` returns.
 
 Gamesys installs the resource factory's optional begin and end callbacks.
 They run outside the factory and loader locks. Together they protect the whole
 replacement, including reload notifications and deletion of the old resource.
 A synchronous reload started inside another reload shares the same pause.
-Capture resumes when the outer reload ends, even if it failed.
+Capture resumes when the outer reload ends, even if it failed. Gamesys rejects
+finalization while the barrier is active.
 
 In legacy inline mode, a worker thread can reload a resource if its callbacks
-support running on that thread. Until the worker finishes, the engine rejects
-queued graphics changes and attempts to register a component that captures
-render data. Once rendering uses captured data, the game owner must start
-resource changes and release the frame references.
+support running on that thread. The engine rejects attempts to register a
+component that captures render data while a worker reload is in progress. Once
+rendering uses captured data, the game owner must start resource changes and
+release the frame references.
 
 ## Replacing resources and refreshing bindings
 
@@ -106,32 +107,6 @@ any surviving wrapper (`m_Texture = 0`). Adding the attachment back reuses that
 wrapper. The target keeps its original path so it can rebuild attachment names
 even when the caller supplies only a hash and debug reverse-hash data is unavailable.
 
-## Queued resource changes
-
-Use `EnqueueRenderResourceMutation` when a graphics task will replace a resource.
-
-1. The engine pauses new capture and waits for earlier frame reads. The queue
-   copies the request bytes. The caller keeps any handles in those bytes, the
-   callback code and the callback data alive through completion.
-2. The render owner runs the graphics task. The game owner's completion callback
-   installs the replacement. On failure, the callback must keep the previous
-   resource usable or provide a fallback.
-3. New frames can use the result after the callback returns. Until then, the
-   engine rejects other mutations, including ones requested by that callback.
-   This also applies in legacy inline mode. If the queue rejects the request or
-   shutdown cancels it, the engine releases the barrier.
-
-Before starting simulation, the engine services any pending mutation. If a
-later graphics task's callback queues another mutation during that service
-call, the engine defers the simulation step. If a mutation is accepted *during*
-update, the engine skips rendering for that step and completes the change when
-the service runs.
-
-An open mutation prevents finalization. After finalization the engine rejects
-new asynchronous mutations. Standalone callers that borrow a graphics service
-must drain it themselves. See the [graphics queue rules](GRAPHICS_OWNER_SERVICE.md)
-and the [shutdown sequence](GRAPHICS_OWNER_SERVICE.md#engine-integration).
-
 ## Lua resource updates
 
 ### Buffers
@@ -163,7 +138,7 @@ placeholder texture alive until it can install the result.
 At shutdown, the script module cancels requests still waiting for installation
 and releases their Lua and factory state. An upload callback that arrives later
 frees the remaining request and pixel storage. Uploads still run through the
-graphics adapter's existing job path.
+graphics adapter, which can run the upload inline or on a job worker.
 
 ## When the GPU finishes with a resource
 
@@ -223,11 +198,14 @@ owners. They cover these cases.
 
 - Frame pause and resume, reader completion, empty reservations and capture conflicts.
 - When the game owner releases references and which bindings survive a reload.
-- Request copies, queue limits, cancellation and callback order.
+- Worker reloads in legacy inline mode and capture registration during a reload.
+- Resource changes in standalone renderers without a graphics service.
 - Capture before Lua recording, script errors and temporary command storage.
 - Recovery from a failed render-target or buffer replacement.
 - Texture pixel copies, delayed installation and cleanup of pending uploads.
-- Context loss and standalone renderers without a graphics service.
+
+The [graphics service](GRAPHICS_OWNER_SERVICE.md) has separate tests for request
+copies, queue limits, callback order and cancellation on context loss.
 
 The opt-in `test_graphics_metal_lifetime` target uses real Metal. It checks
 upload readback, pending-upload callbacks and native-object deletion without
@@ -237,8 +215,8 @@ being destroyed.
 ## Relationship to the original branch
 
 This work comes from `issue-13082-decoupled-rendering-foundation-3` (tip
-`6672023893`). It keeps that branch's frame references, mutation barrier,
-queued changes, reload behavior and asynchronous texture installation.
+`6672023893`). It keeps that branch's frame references, synchronous mutation
+barrier, reload behavior and asynchronous texture installation.
 
 The integration uses the code already merged into `dev`.
 
@@ -253,7 +231,8 @@ The integration uses the code already merged into `dev`.
 
 ## Validation for this split
 
-These tests ran on arm64 macOS on November 26, 2026.
+These tests ran on arm64 macOS on November 26, 2026. That revision still
+included a helper for queuing resource changes.
 
 | Coverage | Thread support disabled | Thread support enabled |
 | --- | --- | --- |
@@ -305,7 +284,8 @@ and the system reported no thermal warning.
 
 The same standalone harness ran an empty collection through the usual
 `StepFrames` path on both revisions, with frame pacing off and no test-specific
-extension callbacks. This exercises the check for pending resource changes.
+extension callbacks. The measured PR3 revision checked for queued resource
+changes on each frame.
 Where a render script was present, the factory owned it. On PR3, the prototype's
 reference count rose from 1 to 2 during recording and returned to 1 after the
 frame retired. On dev it stayed at 1.

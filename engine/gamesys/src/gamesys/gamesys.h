@@ -42,25 +42,15 @@ namespace dmGameSystem
     typedef Context* HContext;
     struct ComponentRenderType;
 
-    /** Borrow the renderer's graphics service. The renderer owns its lifetime. */
-    dmRender::HGraphicsService GetGraphicsService(HContext context);
-
-    /** Progress a pending graphics change. Return false to defer this simulation step. */
-    bool PrepareFrame(HContext context);
-
     /**
      * Begin a synchronous resource change. Captured rendering waits for accepted frames
      * to finish, but rejects changes after capture has already started in this frame.
-     * Legacy inline setters still take effect immediately. No other changes are allowed
-     * while an asynchronous change is pending. Call EndResourceMutation after success.
+     * Legacy inline setters still take effect immediately. Call EndResourceMutation after success.
      */
     dmResource::Result BeginResourceMutation(HContext context);
 
     /** Finish a synchronous resource change and allow frame capture again. */
     void EndResourceMutation(HContext context);
-
-    /** Whether a queued resource change is still waiting for its completion callback. */
-    bool IsResourceMutationPending(HContext context);
 
     /// Config key to use for tweaking maximum number of collision objects
     extern const char* PHYSICS_MAX_COLLISION_OBJECTS_KEY;

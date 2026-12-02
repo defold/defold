@@ -40,7 +40,6 @@
 #include <resource_private.h>
 #include <extension/extension.h>
 #include <gameobject/component.h>
-#include <gamesys/component_render_resource.h>
 #include <graphics/graphics_private.h>
 #include <graphics/null/graphics_null_private.h>
 #include <dmsdk/extension/extension.hpp>
@@ -1203,81 +1202,6 @@ static bool InitGraphicsServiceTestEngine(dmEngine::HEngine engine)
     return dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
 }
 
-// Test-owned completion state outlives the engine; execution receives only copied bytes.
-struct EngineMutationProbe
-{
-    dmEngine::HEngine               m_Engine;
-    dmRender::GraphicsServiceResult m_EnqueueResult;
-    uint32_t                        m_Completions;
-    uint32_t                        m_Followups;
-    uint32_t                        m_Value;
-    uint32_t                        m_PreRenderCalls;
-    uint8_t                         m_ExtensionFinalized : 1;
-    uint8_t                         m_UpdateEnqueued : 1;
-    uint8_t                         m_PreRenderDirectMutationAllowed : 1;
-    uint8_t                         m_PreRenderQueuedMutationRejected : 1;
-    uint8_t                         m_PostRenderQueuedMutationRejected : 1;
-};
-
-static void CompleteEngineMutation(void* context, int32_t result, const void* payload, uint32_t size)
-{
-    EngineMutationProbe* probe = (EngineMutationProbe*)context;
-    ASSERT_EQ(7, result);
-    ASSERT_EQ(sizeof(uint32_t), size);
-    ASSERT_TRUE(dmGameSystem::IsResourceMutationPending(probe->m_Engine->m_GameSystem));
-    probe->m_Value = *(const uint32_t*)payload;
-    ++probe->m_Completions;
-}
-
-static dmRender::GraphicsTask MakeEngineMutationTask(EngineMutationProbe* probe, const uint32_t* value)
-{
-    dmRender::GraphicsTask task = {};
-    task.m_Execute = ExecuteGraphicsServiceProbe;
-    task.m_Complete = CompleteEngineMutation;
-    task.m_CompleteContext = probe;
-    task.m_Payload = value;
-    task.m_PayloadSize = sizeof(*value);
-    return task;
-}
-
-static void EnqueueMutationFromCompletion(void* context, int32_t result, const void* payload, uint32_t size)
-{
-    EngineMutationProbe* probe = (EngineMutationProbe*)context;
-    ASSERT_EQ(7, result);
-    ASSERT_EQ(sizeof(uint32_t), size);
-    ++probe->m_Followups;
-    dmRender::GraphicsTask task = MakeEngineMutationTask(probe, (const uint32_t*)payload);
-    probe->m_EnqueueResult = dmGameSystem::EnqueueRenderResourceMutation(probe->m_Engine->m_GameSystem, task);
-    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, probe->m_EnqueueResult);
-}
-
-static void EnqueueMutationChain(EngineMutationProbe* probe, uint32_t value)
-{
-    dmRender::GraphicsTask mutation = MakeEngineMutationTask(probe, &value);
-    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmGameSystem::EnqueueRenderResourceMutation(probe->m_Engine->m_GameSystem, mutation));
-    dmRender::GraphicsTask followup = mutation;
-    followup.m_Complete = EnqueueMutationFromCompletion;
-    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(dmGameSystem::GetGraphicsService(probe->m_Engine->m_GameSystem), followup));
-}
-
-static bool ReloadEmptyRenderScript(dmEngine::HEngine engine)
-{
-    // The fixture's original render script exits after one update.
-    const char* script = "function update(self) end\n";
-    dmLuaDDF::LuaSource source = {};
-    source.m_Script.m_Data = (uint8_t*)script;
-    source.m_Script.m_Count = strlen(script);
-    source.m_Bytecode.m_Data = (uint8_t*)script;
-    source.m_Bytecode.m_Count = strlen(script);
-    source.m_Bytecode64.m_Data = (uint8_t*)script;
-    source.m_Bytecode64.m_Count = strlen(script);
-    source.m_Filename = "graphics-mutation-progress";
-    return dmRender::ReloadRenderScript(engine->m_RenderContext, engine->m_RenderScriptPrototype->m_Script, &source);
-}
-
-static EngineMutationProbe* g_DeleteMutationProbe = 0;
-static EngineMutationProbe* g_UpdateMutationProbe = 0;
-static EngineMutationProbe* g_RenderMutationProbe = 0;
 static lua_State* g_ResourceCompatibilityLua = 0;
 
 static bool RunResourceCompatibilityScript(lua_State* L, const char* script)
@@ -1294,22 +1218,6 @@ static bool RunResourceCompatibilityScript(lua_State* L, const char* script)
 
 static dmExtension::Result PreRenderMutationExtension(dmExtension::Params*)
 {
-    if (g_RenderMutationProbe)
-    {
-        ++g_RenderMutationProbe->m_PreRenderCalls;
-        dmResource::Result direct = dmGameSystem::BeginResourceMutation(g_RenderMutationProbe->m_Engine->m_GameSystem);
-        if (direct == dmResource::RESULT_OK)
-        {
-            dmGameSystem::EndResourceMutation(g_RenderMutationProbe->m_Engine->m_GameSystem);
-        }
-
-        uint32_t value = 71;
-        dmRender::GraphicsTask task = MakeEngineMutationTask(g_RenderMutationProbe, &value);
-        dmRender::GraphicsServiceResult queued = dmGameSystem::EnqueueRenderResourceMutation(g_RenderMutationProbe->m_Engine->m_GameSystem, task);
-        g_RenderMutationProbe->m_PreRenderDirectMutationAllowed = direct == dmResource::RESULT_OK;
-        g_RenderMutationProbe->m_PreRenderQueuedMutationRejected = queued == dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT;
-    }
-
     if (g_ResourceCompatibilityLua)
     {
         EXPECT_TRUE(RunResourceCompatibilityScript(g_ResourceCompatibilityLua, "require('resource_mutation.mutation').check('pre_render')"));
@@ -1320,14 +1228,6 @@ static dmExtension::Result PreRenderMutationExtension(dmExtension::Params*)
 
 static dmExtension::Result PostRenderMutationExtension(dmExtension::Params*)
 {
-    if (g_RenderMutationProbe)
-    {
-        uint32_t value = 71;
-        dmRender::GraphicsTask task = MakeEngineMutationTask(g_RenderMutationProbe, &value);
-        g_RenderMutationProbe->m_PostRenderQueuedMutationRejected =
-            dmGameSystem::EnqueueRenderResourceMutation(g_RenderMutationProbe->m_Engine->m_GameSystem, task) == dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT;
-    }
-
     if (g_ResourceCompatibilityLua)
     {
         EXPECT_TRUE(RunResourceCompatibilityScript(g_ResourceCompatibilityLua, "require('resource_mutation.mutation').check('post_render')"));
@@ -1336,71 +1236,62 @@ static dmExtension::Result PostRenderMutationExtension(dmExtension::Params*)
     return dmExtension::RESULT_OK;
 }
 
-static dmExtension::Result UpdateMutationExtension(dmExtension::Params*)
+struct ExtensionCleanupProbe
 {
-    if (g_UpdateMutationProbe && !g_UpdateMutationProbe->m_UpdateEnqueued)
-    {
-        uint32_t value = 67;
-        dmRender::GraphicsTask task = MakeEngineMutationTask(g_UpdateMutationProbe, &value);
-        g_UpdateMutationProbe->m_UpdateEnqueued = true;
-        g_UpdateMutationProbe->m_EnqueueResult = dmGameSystem::EnqueueRenderResourceMutation(g_UpdateMutationProbe->m_Engine->m_GameSystem, task);
-    }
+    dmEngine::HEngine    m_Engine;
+    GraphicsServiceProbe m_DeleteBegin;
+    bool                 m_FinalizeCleanupComplete;
+};
 
-    return dmExtension::RESULT_OK;
+static ExtensionCleanupProbe* g_ExtensionCleanupProbe = 0;
+
+static void EnqueueExtensionCleanup(uint32_t value, dmRender::FGraphicsTaskComplete complete, void* context)
+{
+    dmRender::GraphicsTask task = {};
+    task.m_Execute = ExecuteGraphicsServiceProbe;
+    task.m_Complete = complete;
+    task.m_CompleteContext = context;
+    task.m_Payload = &value;
+    task.m_PayloadSize = sizeof(value);
+    dmRender::HGraphicsService service = dmRender::GetGraphicsService(g_ExtensionCleanupProbe->m_Engine->m_RenderContext);
+    EXPECT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(service, task));
 }
 
-static void MutationDeleteEvent(dmExtension::Params*, dmhash_t event_id, const void* data, uint32_t data_size)
+static void ExtensionCleanupEvent(dmExtension::Params*, dmhash_t event_id, const void* data, uint32_t)
 {
-    if (!g_DeleteMutationProbe || event_id != dmEngine::EVENT_STATE)
+    if (g_ExtensionCleanupProbe && event_id == dmEngine::EVENT_STATE &&
+        ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN)
     {
-        return;
-    }
-
-    ASSERT_NE((const void*)0, data);
-    ASSERT_EQ(sizeof(dmEngine::StateEvent), data_size);
-    const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
-    if (event->m_State == dmEngine::STATE_DELETE_BEGIN)
-    {
-        uint32_t value = 55;
-        dmRender::GraphicsTask task = MakeEngineMutationTask(g_DeleteMutationProbe, &value);
-        g_DeleteMutationProbe->m_EnqueueResult = dmGameSystem::EnqueueRenderResourceMutation(g_DeleteMutationProbe->m_Engine->m_GameSystem, task);
+        EnqueueExtensionCleanup(55, CompleteGraphicsServiceProbe, &g_ExtensionCleanupProbe->m_DeleteBegin);
     }
 }
 
-static void CompleteExtensionCleanup(void* context, int32_t result, const void* payload, uint32_t size)
+static void CompleteExtensionCleanup(void* context, int32_t result, const void*, uint32_t)
 {
-    EngineMutationProbe* probe = (EngineMutationProbe*)context;
+    ExtensionCleanupProbe* probe = (ExtensionCleanupProbe*)context;
     ASSERT_EQ(7, result);
-    ASSERT_TRUE(probe->m_ExtensionFinalized);
     ASSERT_FALSE(dmRender::IsRendererInitialized(probe->m_Engine->m_RenderContext));
     ASSERT_NE((dmResource::HFactory)0, probe->m_Engine->m_Factory);
-    ASSERT_EQ(dmRender::GetGraphicsService(probe->m_Engine->m_RenderContext), dmGameSystem::GetGraphicsService(probe->m_Engine->m_GameSystem));
-    ++probe->m_Followups;
+    probe->m_FinalizeCleanupComplete = true;
 }
 
-static dmExtension::Result FinalizeMutationExtension(dmExtension::Params* params)
+static dmExtension::Result FinalizeExtensionCleanup(dmExtension::Params* params)
 {
-    if (g_DeleteMutationProbe)
+    if (g_ExtensionCleanupProbe)
     {
-        g_DeleteMutationProbe->m_ExtensionFinalized = true;
+        EXPECT_EQ(1u, g_ExtensionCleanupProbe->m_DeleteBegin.m_Completed);
         EXPECT_EQ((void*)0, ContextRegistryGet(dmExtension::ParamsGetContextRegistry(params), RENDER_CONTEXT_NAME));
-        uint32_t value = 79;
-        dmRender::GraphicsTask task = MakeEngineMutationTask(g_DeleteMutationProbe, &value);
-        task.m_Complete = CompleteExtensionCleanup;
-        EXPECT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(
-                      dmRender::GetGraphicsService(g_DeleteMutationProbe->m_Engine->m_RenderContext), task));
+        EnqueueExtensionCleanup(79, CompleteExtensionCleanup, g_ExtensionCleanupProbe);
     }
-
     return dmExtension::RESULT_OK;
 }
 
 static dmExtension::Result RegisterMutationTest(dmExtension::HExtension extension)
 {
-    dmExtension::SetUpdateFn(extension, UpdateMutationExtension);
     dmExtension::SetPreRenderFn(extension, PreRenderMutationExtension);
     dmExtension::SetPostRenderFn(extension, PostRenderMutationExtension);
-    dmExtension::SetEventFn(extension, MutationDeleteEvent);
-    dmExtension::SetFinalizeFn(extension, FinalizeMutationExtension);
+    dmExtension::SetEventFn(extension, ExtensionCleanupEvent);
+    dmExtension::SetFinalizeFn(extension, FinalizeExtensionCleanup);
     return dmExtension::RESULT_OK;
 }
 
@@ -2016,123 +1907,6 @@ TEST_F(EngineTest, RenderScriptGraphicsFrameBoundary)
     dmEngineFinalize();
 }
 
-// Verify pending mutations are serviced before admission, callback-enqueued followups defer
-// a step without exiting, and paused/multistep updates resume after bounded service progress.
-TEST_F(EngineTest, ResourceMutationProgressBeforeFrameAdmission)
-{
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    // Production threaded startup remains disabled until component migration.
-    SKIP();
-#endif
-    for (uint32_t paused = 0; paused < 2; ++paused)
-    {
-        InitializeTestEngine();
-        dmEngine::HEngine engine = dmEngine::New(0);
-        ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
-        ASSERT_TRUE(ReloadEmptyRenderScript(engine));
-        dmRender::SetRenderPause(engine->m_RenderContext, paused);
-        dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
-        const uint32_t initial_frames = graphics->m_BeginFrameCount;
-        const uint32_t initial_flips = graphics->m_FlipCount;
-        const uint32_t initial_steps = engine->m_Stats.m_FrameCount;
-        const float initial_time = engine->m_Stats.m_TotalTime;
-        const float dt = 1.0f / 60.0f;
-        EngineMutationProbe probe = {};
-        probe.m_Engine = engine;
-
-        EnqueueMutationChain(&probe, 11);
-        dmEngine::StepFrames(engine, dt, 1);
-        ASSERT_TRUE(engine->m_Alive);
-        ASSERT_EQ(dmEngine::RunResult::NONE, engine->m_RunResult.m_Action);
-        ASSERT_EQ(2u, probe.m_Completions);
-        ASSERT_EQ(1u, probe.m_Followups);
-        ASSERT_EQ(13u, probe.m_Value);
-        ASSERT_FALSE(dmGameSystem::IsResourceMutationPending(engine->m_GameSystem));
-        ASSERT_EQ(initial_steps, engine->m_Stats.m_FrameCount);
-        ASSERT_EQ(initial_time, engine->m_Stats.m_TotalTime);
-        ASSERT_EQ(initial_frames, graphics->m_BeginFrameCount);
-        ASSERT_EQ(initial_flips, graphics->m_FlipCount);
-
-        dmEngine::StepFrames(engine, dt, 2);
-        ASSERT_TRUE(engine->m_Alive);
-        ASSERT_EQ(initial_steps + 2, engine->m_Stats.m_FrameCount);
-        ASSERT_EQ(initial_frames + (paused ? 0 : 2), graphics->m_BeginFrameCount);
-        ASSERT_EQ(initial_flips + (paused ? 0 : 2), graphics->m_FlipCount);
-
-        uint32_t value = 23;
-        dmRender::GraphicsTask task = MakeEngineMutationTask(&probe, &value);
-        ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmGameSystem::EnqueueRenderResourceMutation(engine->m_GameSystem, task));
-        dmEngine::StepFrames(engine, dt, 1);
-        ASSERT_TRUE(engine->m_Alive);
-        ASSERT_EQ(3u, probe.m_Completions);
-        ASSERT_EQ(24u, probe.m_Value);
-        ASSERT_EQ(initial_steps + 3, engine->m_Stats.m_FrameCount);
-
-        EnqueueMutationChain(&probe, 41);
-        dmEngine::StepFrames(engine, dt, 2);
-        ASSERT_TRUE(engine->m_Alive);
-        ASSERT_EQ(5u, probe.m_Completions);
-        ASSERT_EQ(2u, probe.m_Followups);
-        ASSERT_EQ(43u, probe.m_Value);
-        ASSERT_EQ(initial_steps + 4, engine->m_Stats.m_FrameCount);
-        ASSERT_FALSE(dmGameSystem::IsResourceMutationPending(engine->m_GameSystem));
-        dmEngine::Delete(engine);
-        dmEngineFinalize();
-    }
-}
-
-// Verify a queued mutation skips drawing for one step. On the next frame, render hooks
-// can use legacy setters while queued mutations stay blocked through PostRender.
-TEST_F(EngineTest, ResourceMutationDuringUpdateSkipsGraphics)
-{
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    // Production threaded startup remains disabled until component migration.
-    SKIP();
-#endif
-    InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
-    ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
-    ASSERT_TRUE(ReloadEmptyRenderScript(engine));
-    dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
-    const uint32_t initial_frames = graphics->m_BeginFrameCount;
-    const uint32_t initial_flips = graphics->m_FlipCount;
-    const uint32_t initial_steps = engine->m_Stats.m_FrameCount;
-    const float dt = 1.0f / 60.0f;
-    EngineMutationProbe probe = {};
-    probe.m_Engine = engine;
-    g_UpdateMutationProbe = &probe;
-    g_RenderMutationProbe = &probe;
-    dmEngine::StepFrames(engine, dt, 1);
-    g_UpdateMutationProbe = 0;
-    g_RenderMutationProbe = 0;
-
-    ASSERT_TRUE(probe.m_UpdateEnqueued);
-    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, probe.m_EnqueueResult);
-    ASSERT_EQ(1u, probe.m_Completions);
-    ASSERT_EQ(68u, probe.m_Value);
-    ASSERT_TRUE(engine->m_Alive);
-    ASSERT_FALSE(dmGameSystem::IsResourceMutationPending(engine->m_GameSystem));
-    ASSERT_EQ(initial_steps + 1, engine->m_Stats.m_FrameCount);
-    ASSERT_EQ(initial_frames, graphics->m_BeginFrameCount);
-    ASSERT_EQ(initial_flips, graphics->m_FlipCount);
-    ASSERT_EQ(0u, probe.m_PreRenderCalls);
-
-    g_RenderMutationProbe = &probe;
-    dmEngine::StepFrames(engine, dt, 1);
-    g_RenderMutationProbe = 0;
-    ASSERT_TRUE(engine->m_Alive);
-    ASSERT_EQ(initial_steps + 2, engine->m_Stats.m_FrameCount);
-    ASSERT_EQ(initial_frames + 1, graphics->m_BeginFrameCount);
-    ASSERT_EQ(initial_flips + 1, graphics->m_FlipCount);
-    ASSERT_EQ(1u, probe.m_PreRenderCalls);
-    ASSERT_TRUE(probe.m_PreRenderDirectMutationAllowed);
-    ASSERT_TRUE(probe.m_PreRenderQueuedMutationRejected);
-    ASSERT_TRUE(probe.m_PostRenderQueuedMutationRejected);
-    ASSERT_EQ(1u, probe.m_Completions);
-    dmEngine::Delete(engine);
-    dmEngineFinalize();
-}
-
 // Verify Lua setters remain synchronous throughout legacy inline rendering, including
 // render scripts, extension hooks and final/message callbacks dispatched by PostUpdate.
 TEST_F(EngineTest, LegacyInlineResourceMutationCompatibility)
@@ -2174,29 +1948,24 @@ TEST_F(EngineTest, LegacyInlineResourceMutationCompatibility)
     dmEngineFinalize();
 }
 
-// Verify DELETE_BEGIN callbacks can enqueue cleanup before the shutdown drain,
-// and its completion runs before gamesys teardown. Extension finalization can also
-// submit cleanup after drawing state has been released, while the factory is alive.
-TEST_F(EngineTest, DeleteCallbacksDrainResourceMutationsBeforeFinalization)
+// Cleanup queued at DELETE_BEGIN must complete before extension finalization.
+// The graphics service must still accept cleanup from the finalizer itself.
+TEST_F(EngineTest, GraphicsServiceDrainsExtensionCleanup)
 {
 #if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    // Production threaded startup remains disabled until component migration.
     SKIP();
 #endif
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);
     ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
-    EngineMutationProbe probe = {};
+    ExtensionCleanupProbe probe = {};
     probe.m_Engine = engine;
-    g_DeleteMutationProbe = &probe;
+    g_ExtensionCleanupProbe = &probe;
     dmEngine::Delete(engine);
-    g_DeleteMutationProbe = 0;
+    g_ExtensionCleanupProbe = 0;
 
-    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, probe.m_EnqueueResult);
-    ASSERT_EQ(1u, probe.m_Completions);
-    ASSERT_EQ(56u, probe.m_Value);
-    ASSERT_TRUE(probe.m_ExtensionFinalized);
-    ASSERT_EQ(1u, probe.m_Followups);
+    ASSERT_EQ(56u, probe.m_DeleteBegin.m_Value);
+    ASSERT_TRUE(probe.m_FinalizeCleanupComplete);
     ASSERT_EQ((dmGraphics::HContext)0, dmGraphics::GetInstalledContext());
     dmEngineFinalize();
 }

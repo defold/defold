@@ -16,14 +16,10 @@
 #define DM_GAMESYS_COMPONENT_RENDER_RESOURCE_H
 
 #include <render/render_frame_storage.h>
-#include <render/render_graphics_service.h>
 #include <resource/resource.h>
 
 namespace dmGameSystem
 {
-    struct Context;
-    typedef Context* HContext;
-
     /**
      * Keep a loaded resource alive for captured component inputs. Call on the game owner;
      * cancellation or retirement releases the added reference on that same owner.
@@ -37,22 +33,6 @@ namespace dmGameSystem
      * @return Frame result; failure leaves the caller's reference count unchanged
      */
     dmRender::RenderFrameResult RetainComponentRenderResource(dmResource::HFactory factory, dmRender::HRenderFrameStorage frame, void* resource);
-
-    /**
-     * Drain captured readers, then enqueue an owned graphics mutation. Frame admission
-     * stays closed until its game-owner completion returns, including failure/cancellation.
-     * Only one asynchronous mutation may be pending; synchronous reloads are rejected too.
-     * A rejected request reopens admission and has no callback. This is for already owned
-     * handles: the caller keeps them and the completion context alive through delivery.
-     * Requests after gamesys finalization are rejected before accessing the renderer.
-     * The task must not synchronously wait for game work. Finalize drains an owned service;
-     * callers must drain borrowed services themselves. Call on the game owner, never browser main in
-     * threaded mode; native callers may wait for previously accepted frames to submit.
-     * @param context Gamesys context with a graphics service
-     * @param task Execute/completion callbacks and copied payload, as for EnqueueGraphicsTask
-     * @return Admission result; INVALID_ARGUMENT includes a conflict with current capture
-     */
-    dmRender::GraphicsServiceResult EnqueueRenderResourceMutation(HContext context, const dmRender::GraphicsTask& task);
 }
 
 #endif // DM_GAMESYS_COMPONENT_RENDER_RESOURCE_H

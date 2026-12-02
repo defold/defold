@@ -567,8 +567,11 @@ namespace dmGameSystem
         dmRender::RenderFrameResult result = dmRender::RENDER_FRAME_OK;
         if (context->m_Queue)
         {
+            // Pause new captures while the renderer finishes earlier frames. On each pass,
+            // release the references held by finished frames and check whether any readers remain.
             for (;;)
             {
+                // Read the revision first so a queue change between the check and the wait is still observed.
                 dmRender::RenderFrameQueueStatus status = dmRender::GetRenderFrameQueueStatus(context->m_Queue);
                 result = dmRender::BeginRenderFrameMutation(context->m_Queue);
                 if (result != dmRender::RENDER_FRAME_WOULD_BLOCK)

@@ -13,21 +13,9 @@
 // specific language governing permissions and limitations under the License.
 
 #include "component_render_resource.h"
-#include "gamesys_context_private.h"
 
 namespace dmGameSystem
 {
-    // The following payload stays 16-byte aligned after this header. Only completion
-    // uses gamesys/game context; execution sees the copied operation bytes alone.
-    struct DM_ALIGNED(16) ResourceMutationTask
-    {
-        HContext                        m_GameSystemContext;
-        dmRender::FGraphicsTaskExecute  m_Execute;
-        dmRender::FGraphicsTaskComplete m_Complete;
-        void*                           m_CompleteContext;
-        uint32_t                        m_PayloadSize;
-    };
-
     static void ReleaseComponentRenderResourceCallback(void* context, void* resource)
     {
         dmResource::Release((dmResource::HFactory)context, resource);
@@ -44,62 +32,4 @@ namespace dmGameSystem
 
         return result;
     }
-
-    static int32_t ExecuteResourceMutation(dmGraphics::HContext graphics, void* payload, uint32_t)
-    {
-        ResourceMutationTask* request = (ResourceMutationTask*)payload;
-        return request->m_Execute(graphics, request->m_PayloadSize ? request + 1 : 0, request->m_PayloadSize);
-    }
-
-    static void CompleteResourceMutation(void*, int32_t result, const void* payload, uint32_t)
-    {
-        const ResourceMutationTask* request = (const ResourceMutationTask*)payload;
-        if (request->m_Complete)
-        {
-            request->m_Complete(request->m_CompleteContext, result, request->m_PayloadSize ? request + 1 : 0, request->m_PayloadSize);
-        }
-
-        // Publish the callback's new handle/state before admitting subsequent captures.
-        request->m_GameSystemContext->m_AsyncResourceMutationPending = false;
-        EndRenderResourceMutation(request->m_GameSystemContext);
-    }
-
-    dmRender::GraphicsServiceResult EnqueueRenderResourceMutation(HContext context, const dmRender::GraphicsTask& task)
-    {
-        if (!context->m_ComponentRenderContext || !task.m_Execute || (task.m_PayloadSize && !task.m_Payload))
-        {
-            return dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT;
-        }
-
-        dmRender::HGraphicsService service = dmRender::GetGraphicsService(context->m_Params.m_RenderContext);
-        if (!service || BeginRenderResourceMutation(context) != dmResource::RESULT_OK)
-        {
-            return dmRender::GRAPHICS_SERVICE_INVALID_ARGUMENT;
-        }
-
-        ResourceMutationTask request;
-        request.m_Execute = task.m_Execute;
-        request.m_Complete = task.m_Complete;
-        request.m_CompleteContext = task.m_CompleteContext;
-        request.m_GameSystemContext = context;
-        request.m_PayloadSize = task.m_PayloadSize;
-
-        dmRender::GraphicsTask owned = {};
-        owned.m_Execute = ExecuteResourceMutation;
-        owned.m_Complete = CompleteResourceMutation;
-        owned.m_Payload = &request;
-        owned.m_PayloadSize = sizeof(request);
-
-        context->m_AsyncResourceMutationPending = true;
-        dmRender::GraphicsServiceResult result = dmRender::EnqueueGraphicsTask(service, owned, task.m_Payload, task.m_PayloadSize);
-
-        if (result != dmRender::GRAPHICS_SERVICE_OK)
-        {
-            context->m_AsyncResourceMutationPending = false;
-            EndRenderResourceMutation(context);
-        }
-
-        return result;
-    }
-
 }
