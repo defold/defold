@@ -5692,7 +5692,7 @@ static void LogFrameBufferError(GLenum status)
         {
             PushSetTextureAsyncDeleteTexture(context->m_SetTextureAsyncState, texture);
         }
-        else if (dmAtomicGet32(&context->m_DeleteContextRequested))
+        else if (dmAtomicLoadAcquire32(&context->m_DeleteContextRequested))
         {
             // The window owns the native GL objects once its share group is torn down.
             DoDeleteTexture(context, texture, false);
@@ -5759,7 +5759,7 @@ static void LogFrameBufferError(GLenum status)
         if (context->m_AsyncProcessingSupport)
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-            if (!dmAtomicGet32(&context->m_DeleteContextRequested))
+            if (!dmAtomicLoadAcquire32(&context->m_DeleteContextRequested))
             {
                 OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
                 int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
@@ -5782,7 +5782,7 @@ static void LogFrameBufferError(GLenum status)
                 dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
             }
         }
-        else if (!dmAtomicGet32(&context->m_DeleteContextRequested))
+        else if (!dmAtomicLoadAcquire32(&context->m_DeleteContextRequested))
         {
             SetTexture(_context, texture, params);
         }
