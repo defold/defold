@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "fontviewer_nuklear.h"
-#include "fontviewer_macos.h"
+#include "fontviewer_input.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -47,7 +47,7 @@ static bool                         g_Initialized;
 
 static void CopyToClipboard(nk_handle window, const char* text, int length)
 {
-    FontViewerMacOSSetClipboard((HWindow)window.ptr, text, (uint32_t)length);
+    FontViewerSetClipboard((HWindow)window.ptr, text, (uint32_t)length);
 }
 
 static void                         SetFont(float height)

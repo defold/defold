@@ -402,7 +402,7 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|x86_64-linux|x86_64-win32
   defold_add_executable(fontviewer EXCLUDE_FROM_ALL
     "${FONT_TEST_ROOT}/fontviewer/fontviewer.cpp"
     "${FONT_TEST_ROOT}/fontviewer/fontviewer_nuklear.cpp"
-    "${FONT_TEST_ROOT}/fontviewer/fontviewer_macos.cpp"
+    "${FONT_TEST_ROOT}/fontviewer/fontviewer_input.cpp"
     "${FONTVIEWER_GENERATED_DIR}/__exported_symbols_fontviewer.cpp"
     "${FONTVIEWER_ENGLISH_FONT_CPP}"
     "${FONTVIEWER_ARABIC_FONT_CPP}"

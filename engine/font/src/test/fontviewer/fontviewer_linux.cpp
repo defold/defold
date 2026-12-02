@@ -12,20 +12,20 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "fontviewer_macos.h"
+#include "fontviewer_input.h"
 #include <platform/platform_window_linux.h>
 
-void FontViewerMacOSSetClipboard(HWindow window, const char* text, uint32_t text_length)
+void FontViewerSetClipboard(HWindow window, const char* text, uint32_t text_length)
 {
     dmPlatform::SetLinuxClipboard(window, text, text_length);
 }
 
-void FontViewerMacOSSetLinkCursor(HWindow window, bool link_cursor)
+void FontViewerSetLinkCursor(HWindow window, bool link_cursor)
 {
     dmPlatform::SetLinuxLinkCursor(window, link_cursor);
 }
 
-void FontViewerMacOSDestroyLinkCursor(HWindow window)
+void FontViewerDestroyLinkCursor(HWindow window)
 {
     dmPlatform::SetLinuxLinkCursor(window, false);
 }

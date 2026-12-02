@@ -12,7 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "fontviewer_macos.h"
+#include "fontviewer_input.h"
 #include <platform/platform_window_win32.h>
 #include <limits.h>
 #include <dlib/array.h>
@@ -49,7 +49,7 @@ int wmain(int argc, wchar_t** argv)
     return FontViewerMain(argc, arguments.Begin());
 }
 
-void FontViewerMacOSSetClipboard(HWindow window, const char* text, uint32_t text_length)
+void FontViewerSetClipboard(HWindow window, const char* text, uint32_t text_length)
 {
     if (text_length > INT_MAX)
     {
@@ -90,7 +90,7 @@ void FontViewerMacOSSetClipboard(HWindow window, const char* text, uint32_t text
     }
 }
 
-void FontViewerMacOSSetLinkCursor(HWindow window, bool link_cursor)
+void FontViewerSetLinkCursor(HWindow window, bool link_cursor)
 {
     HWND hwnd = dmPlatform::GetWindowsHWND(window);
     HCURSOR cursor = LoadCursorW(0, MAKEINTRESOURCEW(link_cursor ? 32649 : 32512)); // IDC_HAND or IDC_ARROW
@@ -102,7 +102,7 @@ void FontViewerMacOSSetLinkCursor(HWindow window, bool link_cursor)
     }
 }
 
-void FontViewerMacOSDestroyLinkCursor(HWindow window)
+void FontViewerDestroyLinkCursor(HWindow window)
 {
-    FontViewerMacOSSetLinkCursor(window, false);
+    FontViewerSetLinkCursor(window, false);
 }

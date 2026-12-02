@@ -12,10 +12,10 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "fontviewer_macos.h"
+#include "fontviewer_input.h"
 #import <AppKit/AppKit.h>
 
-void FontViewerMacOSSetClipboard(HWindow, const char* text, uint32_t length)
+void FontViewerSetClipboard(HWindow, const char* text, uint32_t length)
 {
     NSString* string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
     if (string)
@@ -27,12 +27,12 @@ void FontViewerMacOSSetClipboard(HWindow, const char* text, uint32_t length)
     }
 }
 
-void FontViewerMacOSSetLinkCursor(HWindow, bool link)
+void FontViewerSetLinkCursor(HWindow, bool link)
 {
     [(link ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor]) set];
 }
 
-void FontViewerMacOSDestroyLinkCursor(HWindow)
+void FontViewerDestroyLinkCursor(HWindow)
 {
     [[NSCursor arrowCursor] set];
 }
