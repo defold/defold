@@ -311,6 +311,7 @@ TEST(App, VulkanWindowLink)
     {
         has_surface |= strcmp(extensions[i], VK_KHR_SURFACE_EXTENSION_NAME) == 0;
     }
+
     ASSERT_TRUE(has_surface);
 }
 #endif

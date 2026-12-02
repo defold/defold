@@ -371,11 +371,13 @@ namespace dmPlatform
             {
                 return;
             }
+
             UpdateWindowPlacement(window, true);
             if (native.delegate != delegate)
             {
                 return;
             }
+
             window->m_WindowedFrame = native.frame;
         }
 
@@ -858,6 +860,7 @@ namespace dmPlatform
         {
             dmPlatform::SetBorderlessFullscreen(window, !window->m_BorderlessFullscreen, self.screen ?: NSScreen.mainScreen);
         }
+
         return;
     }
 
@@ -872,6 +875,8 @@ namespace dmPlatform
         item.title = window->m_BorderlessFullscreen ? @"Exit Full Screen" : @"Enter Full Screen";
         return !window->m_ChangingFullscreen;
     }
+
     return [super validateMenuItem:item];
 }
+
 @end

@@ -114,6 +114,7 @@ namespace dmPlatform
             TriggerCloseCallback(window);
         }
     }
+
 #endif
 
     uint32_t GetWindowWidth(HWindow window)

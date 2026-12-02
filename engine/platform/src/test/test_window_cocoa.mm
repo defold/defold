@@ -476,6 +476,7 @@ TEST_F(CocoaWindowTest, PositionCallbackCanDeleteWindow)
         {
             dmPlatform::DeleteWindow(moved);
         }
+
         EXPECT_TRUE(deleted);
     }
 }
@@ -528,9 +529,9 @@ TEST_F(CocoaWindowTest, FullscreenShortcut)
 static bool SendFullscreenShortcut(NSWindow* window)
 {
     NSEvent* event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
-                         modifierFlags:NSEventModifierFlagControl | NSEventModifierFlagCommand
-                         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
-                         characters:@"f" charactersIgnoringModifiers:@"f" isARepeat:NO keyCode:kVK_ANSI_F];
+                      modifierFlags:NSEventModifierFlagControl | NSEventModifierFlagCommand
+                      timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+                      characters:@"f" charactersIgnoringModifiers:@"f" isARepeat:NO keyCode:kVK_ANSI_F];
     return [NSApp.mainMenu performKeyEquivalent:event];
 }
 

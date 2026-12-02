@@ -47,9 +47,13 @@ static void SetStateEnvironment(const char* value)
     _putenv_s("DM_WINDOW_STATE", value ? value : "");
 #else
     if (value)
+    {
         setenv("DM_WINDOW_STATE", value, 1);
+    }
     else
+    {
         unsetenv("DM_WINDOW_STATE");
+    }
 #endif
 }
 
@@ -373,8 +377,11 @@ protected:
             dmPlatform::PollEvents(m_Window);
             dmWindowTest::Position(m_Window, &actual_x, &actual_y);
             if ((actual_x == x && actual_y == y) || dmTime::GetMonotonicTime() >= deadline)
+            {
                 break;
+            }
         }
+
         ASSERT_EQ(x, actual_x);
         ASSERT_EQ(y, actual_y);
     }
