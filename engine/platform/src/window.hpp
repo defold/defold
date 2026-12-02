@@ -85,9 +85,15 @@ namespace dmPlatform
     void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count);
 
     HWindow        NewWindow();
+    // Release the handle and any native window it still owns.
     void           DeleteWindow(HWindow window);
     WindowResult   OpenWindow(HWindow window, const WindowCreateParams& params);
+    // Close the native window. The handle can be opened again.
     void           CloseWindow(HWindow window);
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+    // Deliver a desktop close request. The application can defer teardown until after the frame.
+    void           RequestClose(HWindow window);
+#endif
 
     void           ShowWindow(HWindow window);
     void           IconifyWindow(HWindow window);

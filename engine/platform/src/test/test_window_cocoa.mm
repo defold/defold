@@ -245,15 +245,16 @@ static void CloseOpeningWindowOnBlur(void* data, uint32_t focused)
         }
         else
         {
-            dmPlatform::CloseWindow(opening);
+            dmPlatform::RequestClose(opening);
         }
     }
 }
 
-// Losing focus to an opening window can close or delete it before AppKit returns to OpenWindow.
+// Losing focus can request an opening window to close or delete it before AppKit returns to OpenWindow.
 TEST_F(CocoaWindowTest, FocusLossCanCloseOpeningWindow)
 {
     params.m_Hidden = false;
+    events.m_AllowClose = true;
     const WindowCreateParams secondary_params = params;
     CloseOpeningWindow action = {};
     params.m_FocusCallback = CloseOpeningWindowOnBlur;
@@ -277,6 +278,7 @@ TEST_F(CocoaWindowTest, FocusLossCanCloseOpeningWindow)
         EXPECT_EQ(WINDOW_RESULT_OK, result);
     }
 
+    EXPECT_EQ(1, events.m_Closes);
     dmPlatform::CloseWindow(window);
 }
 
@@ -408,7 +410,7 @@ TEST_F(CocoaWindowTest, CloseCallbackCanReplaceOrDeleteWindow)
         params.m_CloseCallback = ReopenOrDeleteOnClose;
         params.m_CloseCallbackUserData = &action;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(action.window, params));
-        [dmPlatform::GetOSXNSWindow(action.window) performClose:nil];
+        dmPlatform::RequestClose(action.window);
         ASSERT_EQ(WINDOW_RESULT_OK, action.result);
         ASSERT_EQ(1u, dmPlatform::GetWindowStateParam(action.window, WINDOW_STATE_OPENED));
 
@@ -416,6 +418,18 @@ TEST_F(CocoaWindowTest, CloseCallbackCanReplaceOrDeleteWindow)
         [dmPlatform::GetOSXNSWindow(action.window) performClose:nil];
         EXPECT_EQ((HWindow)0, action.window);
     }
+}
+
+// A close request is harmless before open, closes by default and leaves the handle reusable.
+TEST_F(CocoaWindowTest, RequestCloseWithoutCallback)
+{
+    dmPlatform::RequestClose(window);
+    params.m_CloseCallback = 0;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmPlatform::RequestClose(window);
+    ASSERT_EQ(0u, dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
+    dmPlatform::RequestClose(window);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
 }
 
 static void DeleteOnResize(void* data, uint32_t, uint32_t)
