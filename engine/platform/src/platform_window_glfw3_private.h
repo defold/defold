@@ -58,6 +58,7 @@ struct dmWindow
 
 namespace dmPlatform
 {
+    bool InitGLFW();
     void InitWindowPlacement(HWindow window, const WindowCreateParams& params);
     bool RestoreWindowPlacement(HWindow window);
     void WindowPlacementChanged(HWindow window);

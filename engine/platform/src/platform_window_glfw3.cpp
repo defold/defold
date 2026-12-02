@@ -178,7 +178,7 @@ namespace dmPlatform
         }
     }
 
-    HWindow NewWindow()
+    bool InitGLFW()
     {
         glfwSetErrorCallback(OnError);
 
@@ -194,16 +194,26 @@ namespace dmPlatform
             if (glfwInit() == GL_FALSE)
             {
                 dmLogError("Could not initialize glfw.");
-                return 0;
+                return false;
             }
         }
     #else
         if (glfwInit() == GL_FALSE)
         {
             dmLogError("Could not initialize glfw.");
-            return 0;
+            return false;
         }
     #endif
+
+        return true;
+    }
+
+    HWindow NewWindow()
+    {
+        if (!InitGLFW())
+        {
+            return 0;
+        }
 
         dmWindow* wnd = new dmWindow;
         memset(wnd, 0, sizeof(dmWindow));
