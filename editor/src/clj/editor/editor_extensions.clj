@@ -729,7 +729,8 @@
                                                                     :redefined "Any"
                                                                     :type-check "Any"
                                                                     :unused "Any"}
-                                                  :disable ["trailing-space" "unused-local"]}
+                                                  :disable ["trailing-space"]
+                                                  :unusedLocalExclude ["self"]}
                                     :workspace {:checkThirdParty "Disable" :library [lua-annotations-path]}
                                     :window {:progressBar true :statusBar false}}
                               :files {:exclude
