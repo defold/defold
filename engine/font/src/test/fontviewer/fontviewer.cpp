@@ -4341,7 +4341,8 @@ int main(int argc, char** argv)
         Draw(&viewer, 0, 0);
         if (auto_exit && ++frame_count == 2)
         {
-            if (dmPlatform::TriggerCloseCallback(viewer.m_Window) || !viewer.m_Closed)
+            dmPlatform::RequestClose(viewer.m_Window);
+            if (!viewer.m_Closed || !dmPlatform::GetWindowStateParam(viewer.m_Window, WINDOW_STATE_OPENED))
             {
                 dmLogError("Font viewer did not defer window destruction until graphics cleanup.");
                 Finalize(&viewer);
