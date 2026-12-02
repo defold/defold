@@ -260,19 +260,8 @@ namespace dmGameSystem
         bool m_Debug;
     };
 
-    // Cached names and handles let dependency reload replace inherited script bindings.
-    struct RenderScriptResourceBinding
-    {
-        dmGraphics::HTexture         m_AttachmentTextures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS + 1];
-        dmhash_t                     m_NameHash;
-        dmhash_t                     m_PathHash;
-        uint64_t                     m_Handle;
-        dmRender::RenderResourceType m_Type;
-    };
-
     struct RenderScriptPrototype
     {
-        dmArray<RenderScriptResourceBinding> m_RenderResourceBindings;
         dmArray<void*>                       m_RenderResources;
         dmhash_t                             m_NameHash;
         dmRender::HRenderScriptInstance      m_Instance;

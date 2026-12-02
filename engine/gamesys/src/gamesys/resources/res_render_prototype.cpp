@@ -15,7 +15,6 @@
 #include "res_render_prototype.h"
 #include "../component_render_resource.h"
 #include <render/render_frame.h>
-#include "res_texture.h"
 #include "res_render_target.h"
 #include "res_compute.h"
 
@@ -28,61 +27,9 @@
 
 namespace dmGameSystem
 {
-    static void ReadRenderResourceBinding(void* resource, RenderScriptResourceBinding* binding)
-    {
-        switch (binding->m_Type)
-        {
-            case dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET:
-            {
-                RenderTargetResource* target = (RenderTargetResource*)resource;
-                binding->m_Handle = (uint64_t)target->m_RenderTarget;
-                for (uint32_t i = 0; i < dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
-                {
-                    binding->m_AttachmentTextures[i] = target->m_ColorAttachmentResources[i] ? target->m_ColorAttachmentResources[i]->m_Texture : 0;
-                }
-
-                // Resource render targets expose color and optional depth textures, not stencil textures.
-                binding->m_AttachmentTextures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS] = target->m_DepthAttachmentResource ? target->m_DepthAttachmentResource->m_Texture : 0;
-                break;
-            }
-            case dmRender::RENDER_RESOURCE_TYPE_MATERIAL:
-            {
-                binding->m_Handle = (uint64_t)((MaterialResource*)resource)->m_Material;
-                break;
-            }
-            case dmRender::RENDER_RESOURCE_TYPE_COMPUTE:
-            {
-                binding->m_Handle = (uint64_t)((ComputeResource*)resource)->m_Program;
-                break;
-            }
-            default:
-            {
-                break;
-            }
-        }
-    }
-
     void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* params)
     {
         RenderScriptPrototype* prototype = (RenderScriptPrototype*) params->m_UserData;
-        for (uint32_t i = 0; i < prototype->m_RenderResourceBindings.Size(); ++i)
-        {
-            RenderScriptResourceBinding& binding = prototype->m_RenderResourceBindings[i];
-            if (binding.m_PathHash != params->m_FilenameHash)
-            {
-                continue;
-            }
-
-            RenderScriptResourceBinding previous = binding;
-            prototype->m_RenderResources[i] = dmResource::GetResource(params->m_Resource);
-            ReadRenderResourceBinding(prototype->m_RenderResources[i], &binding);
-            uint32_t texture_count = binding.m_Type == dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET ? DM_ARRAY_SIZE(binding.m_AttachmentTextures) : 0;
-            // Factory mutation admission has finished older readers before native
-            // handle replacement. Refresh inherited and named bindings together.
-            dmRender::RefreshRenderScriptInstanceRenderResource(prototype->m_Instance, binding.m_NameHash, binding.m_Handle,
-                                                                previous.m_AttachmentTextures, binding.m_AttachmentTextures, texture_count);
-        }
-
         if (params->m_FilenameHash == prototype->m_NameHash)
         {
             dmRender::OnReloadRenderScriptInstance(prototype->m_Instance);
@@ -102,7 +49,8 @@ namespace dmGameSystem
         dmResource::Result result = dmResource::Get(factory, prototype_desc->m_Script, (void**)&prototype->m_Script);
         if (result == dmResource::RESULT_OK)
         {
-            prototype->m_RenderResourceBindings.SetCapacity(prototype_desc->m_RenderResources.m_Count);
+            dmArray<dmRender::RenderResourceType> types;
+            types.SetCapacity(prototype_desc->m_RenderResources.m_Count);
             prototype->m_RenderResources.SetCapacity(prototype_desc->m_RenderResources.m_Count);
 
             if (prototype_desc->m_RenderResources.m_Count > 0)
@@ -126,13 +74,7 @@ namespace dmGameSystem
                     }
 
                     prototype->m_RenderResources.Push(res);
-
-                    RenderScriptResourceBinding binding = {};
-                    binding.m_NameHash = dmHashString64(prototype_desc->m_RenderResources[i].m_Name);
-                    binding.m_Type = render_resource_type;
-                    dmResource::GetPath(factory, res, &binding.m_PathHash);
-                    ReadRenderResourceBinding(res, &binding);
-                    prototype->m_RenderResourceBindings.Push(binding);
+                    types.Push(render_resource_type);
                 }
             }
 
@@ -152,12 +94,20 @@ namespace dmGameSystem
 
                 for (uint32_t i = 0; i < prototype->m_RenderResources.Size(); ++i)
                 {
-                    const RenderScriptResourceBinding& binding = prototype->m_RenderResourceBindings[i];
-                    dmRender::AddRenderScriptInstanceRenderResource(
-                        prototype->m_Instance,
-                        prototype_desc->m_RenderResources[i].m_Name,
-                        binding.m_Handle,
-                        binding.m_Type);
+                    const char* name = prototype_desc->m_RenderResources[i].m_Name;
+                    void* resource = prototype->m_RenderResources[i];
+                    if (types[i] == dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET)
+                    {
+                        RenderTargetResource* target = (RenderTargetResource*)resource;
+                        dmRender::AddRenderScriptInstanceRenderTarget(prototype->m_Instance, name, &target->m_RenderTarget);
+                    }
+                    else
+                    {
+                        uint64_t handle = types[i] == dmRender::RENDER_RESOURCE_TYPE_MATERIAL
+                            ? (uint64_t)((MaterialResource*)resource)->m_Material
+                            : (uint64_t)((ComputeResource*)resource)->m_Program;
+                        dmRender::AddRenderScriptInstanceRenderResource(prototype->m_Instance, name, handle, types[i]);
+                    }
                 }
             }
         }
@@ -237,7 +187,6 @@ namespace dmGameSystem
             prototype->m_Script = tmp_prototype.m_Script;
             prototype->m_NameHash = tmp_prototype.m_NameHash;
             prototype->m_RenderResources.Swap(tmp_prototype.m_RenderResources);
-            prototype->m_RenderResourceBindings.Swap(tmp_prototype.m_RenderResourceBindings);
         }
         else
         {

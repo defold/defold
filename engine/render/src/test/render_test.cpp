@@ -127,7 +127,7 @@ namespace dmRender
     uint64_t TestGetRenderScriptInstanceResource(HRenderScriptInstance instance, dmhash_t name_hash)
     {
         const RenderResource* resource = instance->m_RenderResources.Get(name_hash);
-        return resource ? resource->m_Resource : 0;
+        return resource ? resource->GetHandle() : 0;
     }
 
     void TestSetMultiBufferingRequired(HRenderContext context, bool required)

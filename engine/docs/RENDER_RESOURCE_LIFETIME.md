@@ -35,12 +35,14 @@ wrapper alive does not keep the target's native attachment alive.
 
 ## Replacing resources and refreshing bindings
 
-A successful dependency reload updates the script's named resources and matching
-material, compute or attachment-texture bindings left over from earlier frames.
+Material and compute handles keep their identity on successful resource replacement.
+Named render targets resolve the current handle through the wrapper retained by the
+prototype. Target replacement updates matching inherited attachment-texture bindings
+even when the factory has hot reload disabled or the prototype has been released.
 Replacing a prototype installs its new list of named resources. Inherited bindings
-survive while their underlying resources have owners. New material allocation and
-prototype dependency loading happen before discarding the previous state. Failure
-at those stages leaves the previous resource usable.
+survive while their underlying resources have owners. Materials prepare replacement
+program state and prototypes acquire replacement dependencies before they release
+the previous state. If preparation fails, the previous resource remains usable.
 
 Releasing a prototype preserves inherited bindings to dependencies still owned by
 another prototype or caller. Their material, compute or attachment-texture bindings

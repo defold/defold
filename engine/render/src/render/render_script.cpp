@@ -1412,7 +1412,7 @@ namespace dmRender
                 return luaL_error(L, "Render resource is not a render target");
             }
 
-            return render_resource->m_Resource;
+            return render_resource->GetHandle();
         }
         return luaL_error(L, "Invalid render target.");
     }
@@ -1700,7 +1700,7 @@ namespace dmRender
                 return DM_LUA_ERROR("Render resource is not a render target");
             }
 
-            asset_handle = (dmGraphics::HRenderTarget) render_resource->m_Resource;
+            asset_handle = render_resource->GetHandle();
             asset_type   = dmGraphics::ASSET_TYPE_RENDER_TARGET;
         }
         else
@@ -3614,7 +3614,7 @@ bail:
         render_script_instance->m_RenderScript = render_script;
     }
 
-    void AddRenderScriptInstanceRenderResource(HRenderScriptInstance render_script_instance, const char* name, uint64_t resource, RenderResourceType type)
+    static void AddRenderScriptBinding(HRenderScriptInstance render_script_instance, const char* name, const RenderResource& binding)
     {
         if (render_script_instance->m_RenderResources.Full())
         {
@@ -3622,10 +3622,23 @@ bail:
             render_script_instance->m_RenderResources.SetCapacity(2 * new_capacity, new_capacity);
         }
 
-        RenderResource res = {};
-        res.m_Resource     = resource;
-        res.m_Type         = type;
-        render_script_instance->m_RenderResources.Put(dmHashString64(name), res);
+        render_script_instance->m_RenderResources.Put(dmHashString64(name), binding);
+    }
+
+    void AddRenderScriptInstanceRenderResource(HRenderScriptInstance instance, const char* name, uint64_t resource, RenderResourceType type)
+    {
+        RenderResource binding = {};
+        binding.m_Resource = resource;
+        binding.m_Type = type;
+        AddRenderScriptBinding(instance, name, binding);
+    }
+
+    void AddRenderScriptInstanceRenderTarget(HRenderScriptInstance instance, const char* name, const dmGraphics::HRenderTarget* target)
+    {
+        RenderResource binding = {};
+        binding.m_RenderTarget = target;
+        binding.m_Type = RENDER_RESOURCE_TYPE_RENDER_TARGET;
+        AddRenderScriptBinding(instance, name, binding);
     }
 
     void ClearRenderScriptInstanceRenderResources(HRenderScriptInstance render_script_instance)
@@ -3669,8 +3682,14 @@ bail:
                                                    const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count)
     {
         RenderResource* binding = instance->m_RenderResources.Get(name_hash);
-        RefreshRenderResourceBindings(instance->m_RenderContext, binding->m_Type, binding->m_Resource, resource, previous_textures, textures, texture_count);
+        RefreshRenderResourceBindings(instance->m_RenderContext, binding->m_Type, binding->GetHandle(), resource, previous_textures, textures, texture_count);
         binding->m_Resource = resource;
+        binding->m_RenderTarget = 0;
+    }
+
+    void RefreshRenderTargetTextureBindings(HRenderContext context, const dmGraphics::HTexture* previous, const dmGraphics::HTexture* textures, uint32_t count)
+    {
+        RefreshRenderResourceBindings(context, RENDER_RESOURCE_TYPE_RENDER_TARGET, 0, 0, previous, textures, count);
     }
 
     void ClearRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t resource,

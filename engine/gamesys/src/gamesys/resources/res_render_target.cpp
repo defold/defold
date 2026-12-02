@@ -296,18 +296,23 @@ namespace dmGameSystem
         return dmResource::RESULT_OK;
     }
 
+    static void GetAttachmentTextures(const RenderTargetResource* resource, dmGraphics::HTexture* textures)
+    {
+        for (uint32_t i = 0; i < dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            textures[i] = resource->m_ColorAttachmentResources[i] ? resource->m_ColorAttachmentResources[i]->m_Texture : 0;
+        }
+
+        textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS] = resource->m_DepthAttachmentResource ? resource->m_DepthAttachmentResource->m_Texture : 0;
+    }
+
     dmResource::Result ResRenderTargetDestroy(const dmResource::ResourceDestroyParams* params)
     {
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
         dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
         RenderTargetResource* rt_resource = (RenderTargetResource*) dmResource::GetResource(params->m_Resource);
         dmGraphics::HTexture textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS + 1];
-        for (uint32_t i = 0; i < dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
-        {
-            textures[i] = rt_resource->m_ColorAttachmentResources[i] ? rt_resource->m_ColorAttachmentResources[i]->m_Texture : 0;
-        }
-
-        textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS] = rt_resource->m_DepthAttachmentResource ? rt_resource->m_DepthAttachmentResource->m_Texture : 0;
+        GetAttachmentTextures(rt_resource, textures);
         dmRender::ClearRenderResourceBindings(render_context, dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET, (uint64_t)rt_resource->m_RenderTarget, textures, DM_ARRAY_SIZE(textures));
         DestroyResources(graphics_context, params->m_Factory, rt_resource);
         return dmResource::RESULT_OK;
@@ -352,10 +357,15 @@ namespace dmGameSystem
         // handles together, preserving wrappers held by materials or other users.
         // Removed attachments remain empty if an external owner still retains them.
         RenderTargetResource previous = *rt_resource;
+        dmGraphics::HTexture previous_textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS + 1];
+        GetAttachmentTextures(&previous, previous_textures);
         UpdateAttachments(graphics_context, &previous, 0);
         *rt_resource = replacement;
         UpdateAttachments(graphics_context, rt_resource, rt_resource->m_RenderTarget);
 
+        dmGraphics::HTexture textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS + 1];
+        GetAttachmentTextures(rt_resource, textures);
+        dmRender::RefreshRenderTargetTextureBindings(render_context, previous_textures, textures, DM_ARRAY_SIZE(textures));
         dmGraphics::DeleteRenderTarget(graphics_context, previous.m_RenderTarget);
         ReleaseAttachments(params->m_Factory, &previous);
         return dmResource::RESULT_OK;

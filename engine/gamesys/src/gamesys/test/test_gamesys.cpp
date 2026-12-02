@@ -706,18 +706,57 @@ TEST_F(RenderResourceTest, ReloadRefreshesNamedAndInheritedBindings)
     ASSERT_EQ(material->m_Material, dmRender::GetContextMaterial(m_RenderContext));
     ASSERT_EQ((uint64_t)material->m_Material, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_material")));
     ASSERT_EQ((uint64_t)material->m_Material, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_material_2")));
-    ASSERT_EQ((uint64_t)material->m_Material, prototype->m_RenderResourceBindings[0].m_Handle);
-    ASSERT_EQ((uint64_t)material->m_Material, prototype->m_RenderResourceBindings[1].m_Handle);
 
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/render/render_target_valid.render_targetc", 0));
     dmGraphics::HTexture texture = target->m_ColorAttachmentResources[0]->m_Texture;
     ASSERT_NE(previous_texture, texture);
     ASSERT_EQ(texture, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
     ASSERT_EQ((uint64_t)target->m_RenderTarget, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_render_target")));
-    ASSERT_EQ(texture, prototype->m_RenderResourceBindings[2].m_AttachmentTextures[0]);
 
     dmResource::Release(m_Factory, prototype);
     ASSERT_EQ((dmRender::HMaterial)0, dmRender::GetContextMaterial(m_RenderContext));
+    ASSERT_EQ((dmGraphics::HTexture)0, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
+}
+
+class RuntimeRenderResourceTest : public RenderResourceTest
+{
+    void ConfigureFactoryParams(dmResource::NewFactoryParams* params) override
+    {
+        params->m_Flags &= ~RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT;
+    }
+};
+
+// Runtime replacement updates script names and inherited attachments, even after the declaring prototype is released.
+TEST_F(RuntimeRenderResourceTest, ReplaceBoundResourcesWithoutReloadCallbacks)
+{
+    dmGameSystem::RenderScriptPrototype* prototype = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/render/resources.renderc", (void**)&prototype));
+    dmGameSystem::MaterialResource* material = (dmGameSystem::MaterialResource*)prototype->m_RenderResources[0];
+    dmRender::TestSetMaterial(m_RenderContext, material->m_Material);
+    const char* material_path = "/render/material_valid.materialc";
+    void* material_bytes;
+    uint32_t material_size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, material_path, &material_bytes, &material_size));
+    dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(material_path), material_bytes, material_size);
+    free(material_bytes);
+    ASSERT_EQ(dmResource::RESULT_OK, result);
+    ASSERT_EQ(material->m_Material, dmRender::GetContextMaterial(m_RenderContext));
+    ASSERT_EQ((uint64_t)material->m_Material, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_material")));
+
+    dmGameSystem::RenderTargetResource* target = (dmGameSystem::RenderTargetResource*)prototype->m_RenderResources[2];
+    dmResource::IncRef(m_Factory, target);
+    dmRender::TestSetTextureBindingByUnit(m_RenderContext, 0, target->m_ColorAttachmentResources[0]->m_Texture);
+    dmhash_t path = dmHashString64("/render/render_target_valid.render_targetc");
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, MakeRenderTargetBuffer(1, 4, false, bytes));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, path, bytes.Begin(), bytes.Size()));
+    ASSERT_EQ(target->m_RenderTarget, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_render_target")));
+    ASSERT_EQ(target->m_ColorAttachmentResources[0]->m_Texture, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
+
+    dmResource::Release(m_Factory, prototype);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, path, bytes.Begin(), bytes.Size()));
+    ASSERT_EQ(target->m_ColorAttachmentResources[0]->m_Texture, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
+    dmResource::Release(m_Factory, target);
     ASSERT_EQ((dmGraphics::HTexture)0, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
 }
 
@@ -813,7 +852,6 @@ TEST_F(RenderResourceTest, FailedPrototypeReplacementPreservesBindings)
 
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/render/resources.renderc", 0));
     ASSERT_EQ(handle, dmRender::GetContextMaterial(m_RenderContext));
-    ASSERT_EQ(3u, prototype->m_RenderResourceBindings.Size());
     ASSERT_EQ((uint64_t)handle, dmRender::TestGetRenderScriptInstanceResource(prototype->m_Instance, dmHashString64("test_material")));
     dmResource::Release(m_Factory, prototype);
 }

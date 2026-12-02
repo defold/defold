@@ -97,6 +97,12 @@ namespace dmRender
     /** Set the game-owned resource capture callback; arguments are borrowed while recording. */
     void SetRenderScriptInstanceResourceCapture(HRenderScriptInstance instance, FRenderScriptResourceCapture capture, void* context, void* resource);
 
+    /** Register a target whose handle can change. Its owner retains the handle storage until the binding is cleared. */
+    void AddRenderScriptInstanceRenderTarget(HRenderScriptInstance instance, const char* name, const dmGraphics::HRenderTarget* target);
+
+    /** Remap inherited texture bindings when a resource replaces its native target and attachments. */
+    void RefreshRenderTargetTextureBindings(HRenderContext context, const dmGraphics::HTexture* previous, const dmGraphics::HTexture* textures, uint32_t count);
+
     /**
      * Refresh a declared resource after replacement, including matching inherited
      * material/compute and target-attachment texture bindings. Unrelated bindings stay
