@@ -2120,7 +2120,7 @@ bail:
                     dmGameSystem::UpdateScriptLibs(script_lib_context);
                     dmScript::Update(engine->m_ScriptContext);
                     extension_params.SetLuaContext(engine->m_ScriptContext);
-                    dmExtension::Update(extension_params, dt);
+                    dmExtension::Update(extension_params, engine->m_Stats.m_TotalTime + dt, dt);
                 }
 
                 bool esc_pressed = false;

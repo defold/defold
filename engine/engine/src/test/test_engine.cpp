@@ -114,8 +114,10 @@ static FPostRun g_PostRun = 0;
 static void*    g_TextCtx = 0;
 
 static float    g_ExtensionTotalDT              = 0.0f;
+static float    g_ExtensionTime                 = 0.0f;
 static uint32_t g_ExtensionUpdateCount          = 0;
 static bool     g_ExtensionFloatLookupSucceeded = true;
+static bool     g_ExtensionTimeMatchesTotalDT   = true;
 
 struct EngineEventObservations
 {
@@ -204,27 +206,32 @@ static void EngineEvent(dmExtension::Params* params, dmhash_t event_id, const vo
     }
 }
 
-static dmExtension::Result DeltaTimeTestLifecycle(dmExtension::Params*)
+static dmExtension::Result DeltaTimeTestLifecycle(dmExtension::Params* params)
 {
+    float time = -1.0f;
+    g_ExtensionFloatLookupSucceeded &= dmExtension::ParamsGetFloat(params, dmExtension::PARAM_TIME, &time) && time == 0.0f;
     return dmExtension::RESULT_OK;
 }
 
 static dmExtension::Result DeltaTimeTestUpdate(dmExtension::Params* params)
 {
     float dt;
-    if (!dmExtension::ParamsGetFloat(params, dmExtension::PARAM_DT, &dt))
+    if (!dmExtension::ParamsGetFloat(params, dmExtension::PARAM_DT, &dt) ||
+        !dmExtension::ParamsGetFloat(params, dmExtension::PARAM_TIME, &g_ExtensionTime))
     {
         g_ExtensionFloatLookupSucceeded = false;
         return dmExtension::RESULT_INIT_ERROR;
     }
 
     g_ExtensionTotalDT += dt;
+    g_ExtensionTimeMatchesTotalDT &= g_ExtensionTime == g_ExtensionTotalDT;
     ++g_ExtensionUpdateCount;
     return dmExtension::RESULT_OK;
 }
 
-static dmExtension::Result DeltaTimeTestFinalize(dmExtension::Params*)
+static dmExtension::Result DeltaTimeTestFinalize(dmExtension::Params* params)
 {
+    DeltaTimeTestLifecycle(params);
     if (g_ObserveEngineEvents)
     {
         ++g_EngineEvents.m_Finalized;
@@ -2313,7 +2320,7 @@ TEST_F(EngineTest, AppFinalizeBroadcastContexts)
     }
 }
 
-// Extension and engine time must agree after every update, including when delta time is zero.
+// Extension time and delta must match engine time after every calculated timestep.
 TEST_F(EngineTest, ExtensionDeltaTime)
 {
     InitializeTestEngine();
@@ -2332,6 +2339,7 @@ TEST_F(EngineTest, ExtensionDeltaTime)
     g_ExtensionTotalDT = 0.0f;
     g_ExtensionUpdateCount = 0;
     g_ExtensionFloatLookupSucceeded = true;
+    g_ExtensionTimeMatchesTotalDT = true;
 
     dmEngine::Stats engine_stats[3];
     dmEngine::Stats extension_stats[DM_ARRAY_SIZE(engine_stats)];
@@ -2347,11 +2355,65 @@ TEST_F(EngineTest, ExtensionDeltaTime)
     dmEngineFinalize();
 
     ASSERT_TRUE(g_ExtensionFloatLookupSucceeded);
+    ASSERT_TRUE(g_ExtensionTimeMatchesTotalDT);
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(engine_stats); ++i)
     {
         ASSERT_EQ(i + 1, extension_stats[i].m_FrameCount);
         ASSERT_EQ(engine_stats[i].m_FrameCount, extension_stats[i].m_FrameCount);
         ASSERT_EQ(engine_stats[i].m_TotalTime, extension_stats[i].m_TotalTime);
+    }
+}
+
+// Explicit steps keep extension time current with zero delta, multiple updates, and rendering disabled, including after restart.
+TEST_F(EngineTest, ExtensionTime)
+{
+    for (uint32_t cycle = 0; cycle < 2; ++cycle)
+    {
+        InitializeTestEngine();
+        dmEngine::HEngine engine = dmEngine::New(0);
+
+        char project_path[512];
+        MAKE_PATH(project_path, "/game.projectc");
+        const char* argv[] = {
+            "dmengine",
+            "--config=dmengine.unload_builtins=0",
+            project_path
+        };
+
+        g_ExtensionTotalDT = 0.0f;
+        g_ExtensionTime = 0.0f;
+        g_ExtensionUpdateCount = 0;
+        g_ExtensionFloatLookupSucceeded = true;
+        g_ExtensionTimeMatchesTotalDT = true;
+        ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+
+        const float dts[] = { 0.125f, 0.0f, 0.25f, 0.5f, 0.0f };
+        const uint32_t steps[] = { 1, 1, 3, 0, 1 };
+        const float expected_times[] = { 0.125f, 0.125f, 0.875f, 0.875f, 0.875f };
+        uint32_t expected_updates = 0;
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(dts); ++i)
+        {
+            dmEngine::SetRenderEnabled(i < 2);
+            dmEngine::StepFrames(engine, dts[i], steps[i]);
+            dmEngine::SetRenderEnabled(true);
+
+            expected_updates += steps[i];
+            dmEngine::Stats stats;
+            dmEngine::GetStats(engine, stats);
+            EXPECT_EQ(expected_updates, g_ExtensionUpdateCount);
+            EXPECT_EQ(expected_times[i], g_ExtensionTime);
+            EXPECT_EQ(stats.m_TotalTime, g_ExtensionTime);
+            EXPECT_TRUE(g_ExtensionTimeMatchesTotalDT);
+            if (i < 2)
+            {
+                EXPECT_EQ(engine->m_RenderContext->m_Time, g_ExtensionTime);
+                EXPECT_EQ(engine->m_RenderContext->m_Dt, dts[i]);
+            }
+        }
+
+        dmEngine::Delete(engine);
+        dmEngineFinalize();
+        ASSERT_TRUE(g_ExtensionFloatLookupSucceeded);
     }
 }
 
