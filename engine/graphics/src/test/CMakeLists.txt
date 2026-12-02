@@ -89,6 +89,9 @@ if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(linux|macos)$")
     "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_swap_chain.cpp"
     "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_dynamic.cpp")
   target_compile_definitions(test_graphics_vulkan_initialization PRIVATE VK_NO_PROTOTYPES)
+  if(WITH_VULKAN_VALIDATION)
+    target_compile_definitions(test_graphics_vulkan_initialization PRIVATE DM_VULKAN_VALIDATION=1)
+  endif()
   target_include_directories(test_graphics_vulkan_initialization PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
   defold_target_link_libraries(test_graphics_vulkan_initialization "${TARGET_PLATFORM}"
     testmain graphics_null graphics_transcoder_null platform_null ddf dlib profile_null)
