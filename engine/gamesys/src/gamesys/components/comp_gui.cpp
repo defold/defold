@@ -3346,6 +3346,20 @@ namespace dmGameSystem
             ClearGuiLayoutObjectInteraction(gui_component);
             gui_component->m_Enabled = 0;
         }
+        else if (params.m_Message->m_Descriptor == (uintptr_t)dmGameObjectDDF::ScriptUnrefMessage::m_DDFDescriptor)
+        {
+            lua_State* L = dmGui::GetLuaState(gui_component->m_Resource->m_GuiContext);
+            if (L)
+            {
+                const dmGameObjectDDF::ScriptUnrefMessage* message = (const dmGameObjectDDF::ScriptUnrefMessage*)params.m_Message->m_Data;
+                lua_rawgeti(L, LUA_REGISTRYINDEX, dmGui::GetContextTableRef(gui_component->m_Scene));
+                luaL_unref(L, -1, message->m_Reference + LUA_NOREF);
+                lua_pop(L, 1);
+            }
+
+            return dmGameObject::UPDATE_RESULT_OK;
+        }
+
         dmGui::Result result = dmGui::DispatchMessage(gui_component->m_Scene, params.m_Message);
         if (result != dmGui::RESULT_OK)
         {

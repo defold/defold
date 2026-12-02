@@ -18,6 +18,22 @@
 // Exercise private allocation and decoder layout without adding a runtime test API.
 #include "../sound.cpp"
 
+// A missing output device must leave no mixer or worker to run or tear down at shutdown.
+TEST(SoundBuffers, FinalizeWithoutDevice)
+{
+    dmSound::InitializeParams params;
+    params.m_OutputDevice = "missing";
+#if !defined(DM_HAS_THREADS)
+    params.m_UseThread = false;
+#endif
+    ASSERT_EQ(dmSound::RESULT_DEVICE_NOT_FOUND, dmSound::Initialize(0, &params));
+    ASSERT_EQ((dmThread::Thread)0, dmSound::g_SoundSystem->m_Thread);
+    ASSERT_EQ((dmSoundCodec::HCodecContext)0, dmSound::g_SoundSystem->m_CodecContext);
+    ASSERT_EQ(0u, dmSound::g_SoundSystem->m_OutBufferCount);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
 // Verifies 512-bit alignment and preserved contents when audio buffers grow or shrink.
 TEST(SoundBuffers, AllocationAndGrowth)
 {

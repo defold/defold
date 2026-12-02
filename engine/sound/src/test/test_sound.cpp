@@ -659,9 +659,15 @@ struct LoopbackDevice
 
 
 LoopbackDevice *g_LoopbackDevice = 0;
+static bool g_LoopbackFailOpen = false;
 
 static dmSound::Result DeviceLoopbackOpen(const dmSound::OpenDeviceParams* params, dmSound::HDevice* device)
 {
+    if (g_LoopbackFailOpen)
+    {
+        return dmSound::RESULT_INIT_ERROR;
+    }
+
     LoopbackDevice* d = new LoopbackDevice;
 
     d->m_DeviceFrameCount = params->m_FrameCount;
@@ -3400,6 +3406,56 @@ TEST(SoundAVAudio, ReconfigureHandlesEngineStoppedAfterRestart)
 #endif
 
 #if !defined(DM_TEST_SOUND_USE_OPENAL)
+// A failed open leaves resources usable and voices disabled until Initialize opens the device.
+TEST(SoundSdk, DeviceOpenFailureAndRetry)
+{
+    dmSound::InitializeParams params;
+    params.m_OutputDevice = "loopback";
+    params.m_FrameCount = 64;
+    params.m_UseThread = false;
+    g_LoopbackFailOpen = true;
+    dmSound::Result result = dmSound::Initialize(0, &params);
+    g_LoopbackFailOpen = false;
+    ASSERT_EQ(dmSound::RESULT_INIT_ERROR, result);
+
+    dmSound::RequestDeviceReset();
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    ASSERT_EQ((LoopbackDevice*)0, g_LoopbackDevice);
+
+    dmhash_t group = dmHashString64("effects");
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::AddGroup("effects"));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetGroupGain(group, 0.5f));
+    float left, right;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::GetGroupRMS(group, 0.1f, &left, &right));
+    ASSERT_EQ(0.0f, left);
+    ASSERT_EQ(0.0f, right);
+
+    dmSound::HSoundData data;
+    dmSound::HSoundInstance instance;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundData(MONO_TONE_440_44100_11025_WAV, MONO_TONE_440_44100_11025_WAV_SIZE, dmSound::SOUND_DATA_TYPE_WAV, &data, 0));
+    ASSERT_EQ(dmSound::RESULT_DEVICE_NOT_FOUND, dmSound::NewSoundInstance(data, &instance));
+    ASSERT_EQ((dmSound::HSoundInstance)0, instance);
+
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    float gain;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::GetGroupGain(group, &gain));
+    ASSERT_EQ(0.5f, gain);
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetInstanceGroup(instance, group));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(instance));
+    for (int i = 0; i <= LOOPBACK_DEVICE_PROCESS_TIME; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    }
+
+    ASSERT_GT(g_LoopbackDevice->m_TotalBuffersQueued, 0u);
+
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Stop(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
 // Verifies the unsigned PCM8 midpoint survives decoding and mixing as silence.
 TEST(SoundSdk, UnsignedPCM8Silence)
 {
