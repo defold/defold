@@ -39,6 +39,7 @@ namespace dmGraphics
     }
 
     bool     TestNativeInit(const ContextParams& params);
+    bool     TestLoadVulkanLibrary();
     bool     TestNativeInitializeContext(HContext context);
     void     TestLoadVulkanFunctions(VkInstance instance);
     VkResult TestCreateInstance(VkInstance* instance, uint32_t api_version,
@@ -54,6 +55,7 @@ namespace dmGraphics
 #define NativeBeginFrame TestNativeBeginFrame
 #define NativeCancelFrame TestNativeCancelFrame
 #define NativeInit TestNativeInit
+#define LoadVulkanLibrary TestLoadVulkanLibrary
 #define NativeInitializeContext TestNativeInitializeContext
 #define LoadVulkanFunctions TestLoadVulkanFunctions
 #define CreateInstance TestCreateInstance
@@ -62,6 +64,7 @@ namespace dmGraphics
 #undef NativeBeginFrame
 #undef NativeCancelFrame
 #undef NativeInit
+#undef LoadVulkanLibrary
 #undef NativeInitializeContext
 #undef LoadVulkanFunctions
 #undef CreateInstance
@@ -276,13 +279,25 @@ namespace dmGraphics
         return true;
     }
 
+    bool TestLoadVulkanLibrary()
+    {
+        return true;
+    }
+
     void TestLoadVulkanFunctions(VkInstance)
     {
     }
 
-    VkResult TestCreateInstance(VkInstance* instance, uint32_t, const char**, uint16_t,
+    VkResult TestCreateInstance(VkInstance* instance, uint32_t, const char** extensions, uint16_t count,
                                 const char**, uint16_t, const char**, uint16_t, SwapChainPresentSync*)
     {
+        EXPECT_EQ(2u, count);
+        if (count == 2)
+        {
+            EXPECT_STREQ(VK_KHR_SURFACE_EXTENSION_NAME, extensions[0]);
+            EXPECT_STREQ("VK_EXT_test_surface", extensions[1]);
+        }
+
         *instance = NewHandle<VkInstance>();
         return VK_SUCCESS;
     }
@@ -582,6 +597,19 @@ TEST_F(VulkanInitializationTest, NoSurfaceExtensions)
     g_HasSurfaceExtensions = false;
     EXPECT_EQ((dmGraphics::HContext)0, dmGraphics::VulkanNewContext(m_Params));
     EXPECT_EQ(0u, g_HandleCount);
+}
+
+// The probe must only try to create an instance when the backend supplies its presentation extensions.
+TEST_F(VulkanInitializationTest, SupportProbeUsesSurfaceExtensions)
+{
+    g_HasSurfaceExtensions = false;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(0u, g_HandleCount);
+
+    // The test driver has no devices, but its instance must use the backend's extension list.
+    g_HasSurfaceExtensions = true;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(1u, g_DestroyedInstances);
 }
 
 // Repeated zero-extent frames must release the Android render lock, and an active frame must never acquire it twice.
