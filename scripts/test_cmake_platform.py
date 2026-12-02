@@ -962,7 +962,7 @@ endforeach()
                 for framework in ('Metal', 'IOSurface'):
                     self.assertEqual(loader is not None, framework in link_command, name)
 
-    # The service uses private headers and must work with headless and standalone graphics builds.
+    # Staging the service headers must preserve headless linking with in-tree or standalone graphics.
     def test_platform_service_graphics_headers_preserve_headless_linking(self):
         for in_tree in ('OFF', 'ON'):
             with self.subTest(in_tree=in_tree), tempfile.TemporaryDirectory() as directory:
@@ -991,8 +991,8 @@ defold_target_link_libraries(headless_consumer "${TARGET_PLATFORM}" platform_ser
 ''')
                 service = self.configure_target(root, 'platform_service', IN_TREE_GRAPHICS=in_tree)
                 platform_headers = root / 'build/platform/include/platform'
-                self.assertTrue((platform_headers / 'platform_app.h').is_file())
-                self.assertEqual([], list(platform_headers.glob('platform_service*.h')))
+                for header in ('platform_app.h', 'platform_service.h', 'platform_service_openapi.h'):
+                    self.assertTrue((platform_headers / header).is_file(), header)
                 dependencies = [dependency['id'].split('::')[0]
                                 for dependency in service.get('dependencies', [])]
                 self.assertEqual(in_tree == 'ON', 'graphics_sdk_headers' in dependencies, dependencies)
