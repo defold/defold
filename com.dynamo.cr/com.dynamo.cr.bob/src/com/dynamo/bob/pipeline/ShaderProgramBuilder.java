@@ -589,6 +589,10 @@ public class ShaderProgramBuilder extends Builder {
                 hlslResourceMappingBuilder.setRootParameterIndex(mapping.rootParameterIndex);
                 hlslResourceMappingBuilder.setBinding(mapping.shaderResourceBinding);
                 hlslResourceMappingBuilder.setSet(mapping.shaderResourceSet);
+                if (mapping.srvDimension != 0) {
+                    hlslResourceMappingBuilder.setSrvDimension(mapping.srvDimension);
+                    hlslResourceMappingBuilder.setSrvReturnType(mapping.srvReturnType);
+                }
                 builder.addHlslResourceMapping(hlslResourceMappingBuilder);
             }
         }

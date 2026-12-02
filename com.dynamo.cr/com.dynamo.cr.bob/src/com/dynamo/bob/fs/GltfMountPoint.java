@@ -18,15 +18,12 @@ import com.dynamo.bob.fs.IFileSystem.IWalker;
 import org.apache.commons.io.FilenameUtils;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.SortedSet;
 import java.util.TreeSet;
 
 /**
@@ -36,7 +33,7 @@ import java.util.TreeSet;
 public class GltfMountPoint implements IMountPoint {
 
     private final IFileSystem fileSystem;
-    private final SortedSet<String> containerPaths = new TreeSet<String>();
+    private Set<String> buildContainerPaths;
     private final Map<String, GltfContainer> containers = new HashMap<String, GltfContainer>();
     private final Map<String, String> errors = new HashMap<String, String>();
     private final Set<String> loadingContainers = new HashSet<String>();
@@ -101,13 +98,11 @@ public class GltfMountPoint implements IMountPoint {
 
             IResource sourceResource = fileSystem.get(normalizedPath);
             if (sourceResource == null || !sourceResource.exists() || !sourceResource.isFile()) {
-                containerPaths.remove(normalizedPath);
                 throw new IOException(String.format("glTF source does not exist: '%s'", normalizedPath));
             }
 
             container = GltfContainer.load(fileSystem, sourceResource);
             containers.put(normalizedPath, container);
-            containerPaths.add(normalizedPath);
             errors.remove(normalizedPath);
             return container;
         } finally {
@@ -121,23 +116,23 @@ public class GltfMountPoint implements IMountPoint {
 
     @Override
     public synchronized void mount() {
-        if (mounted) {
-            return;
-        }
-
-        containerPaths.clear();
-        containers.clear();
-        errors.clear();
-        loadingContainers.clear();
-
-        refreshContainerPaths();
         mounted = true;
+    }
+
+    /** Reuse the current model paths for the duration of a project build. */
+    public synchronized void beginBuild() {
+        buildContainerPaths = findContainerPaths();
+    }
+
+    /** Resume live discovery between builds. */
+    public synchronized void endBuild() {
+        buildContainerPaths = null;
     }
 
     @Override
     public synchronized void unmount() {
         mounted = false;
-        containerPaths.clear();
+        buildContainerPaths = null;
         containers.clear();
         errors.clear();
         loadingContainers.clear();
@@ -145,13 +140,12 @@ public class GltfMountPoint implements IMountPoint {
 
     @Override
     public void walk(String path, IWalker walker, Collection<String> results) {
-        List<String> paths;
+        Set<String> paths;
         synchronized (this) {
             if (!mounted || discovering) {
                 return;
             }
-            refreshContainerPaths();
-            paths = new ArrayList<String>(containerPaths);
+            paths = buildContainerPaths != null ? buildContainerPaths : findContainerPaths();
         }
 
         String normalizedWalkPath = normalizeWalkPath(path);
@@ -179,15 +173,16 @@ public class GltfMountPoint implements IMountPoint {
         }
     }
 
-    private void refreshContainerPaths() {
-        if (discovering) {
-            return;
-        }
-
+    private Set<String> findContainerPaths() {
         discovering = true;
-        final SortedSet<String> discoveredPaths = new TreeSet<String>();
+        Set<String> paths = new TreeSet<>();
         try {
             fileSystem.walk("", new FileSystemWalker() {
+                @Override
+                public boolean handleDirectory(String path, Collection<String> results) {
+                    return !isBuildPath(normalizeWalkPath(path));
+                }
+
                 @Override
                 public void handleFile(String path, Collection<String> results) {
                     String normalizedPath = normalizePath(path);
@@ -197,18 +192,17 @@ public class GltfMountPoint implements IMountPoint {
 
                     IResource resource = fileSystem.get(normalizedPath);
                     if (resource != null && resource.exists() && resource.isFile()) {
-                        discoveredPaths.add(normalizedPath);
+                        results.add(normalizedPath);
                     }
                 }
-            }, new ArrayList<String>());
+            }, paths);
         } finally {
             discovering = false;
         }
 
-        containerPaths.clear();
-        containerPaths.addAll(discoveredPaths);
-        containers.keySet().retainAll(discoveredPaths);
-        errors.keySet().retainAll(discoveredPaths);
+        containers.keySet().retainAll(paths);
+        errors.keySet().retainAll(paths);
+        return paths;
     }
 
     private boolean isBuildPath(String path) {

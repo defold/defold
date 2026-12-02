@@ -327,6 +327,7 @@ namespace dmGraphics
     , m_VerifyGraphicsCalls(0)
     , m_PrintDeviceInfo(0)
     , m_UseValidationLayers(0)
+    , m_DisableDepthStencil(0)
     {
     }
 
@@ -2758,13 +2759,25 @@ namespace dmGraphics
             uint32_t index = GetBufferTypeIndex(buffer_type);
             return rt->m_TextureColorResolve[index] ? rt->m_TextureColorResolve[index] : rt->m_TextureColor[index];
         }
-        else if (buffer_type == BUFFER_TYPE_DEPTH_BIT)
+        if (buffer_type == BUFFER_TYPE_DEPTH_BIT || buffer_type == BUFFER_TYPE_STENCIL_BIT)
         {
-            return rt->m_TextureDepth ? rt->m_TextureDepth : rt->m_TextureDepthStencil;
-        }
-        else if (buffer_type == BUFFER_TYPE_STENCIL_BIT)
-        {
-            return rt->m_TextureStencil ? rt->m_TextureStencil : rt->m_TextureDepthStencil;
+            HTexture texture = buffer_type == BUFFER_TYPE_DEPTH_BIT ? rt->m_TextureDepth : rt->m_TextureStencil;
+            if (texture)
+            {
+                return texture;
+            }
+            if (rt->m_SampleCount > 1 && rt->m_TextureDepthStencil)
+            {
+                // A backend may keep a multisampled attachment here solely for depth/stencil tests.
+                // Expose its handle only if shaders can sample it, read it as an input attachment,
+                // or access it as a storage image.
+                const Texture* attachment = GetAssetFromContainer<Texture>(gc->m_AssetHandleContainer, rt->m_TextureDepthStencil);
+                if (!attachment || !(attachment->m_UsageHintFlags & (TEXTURE_USAGE_FLAG_SAMPLE | TEXTURE_USAGE_FLAG_INPUT | TEXTURE_USAGE_FLAG_STORAGE)))
+                {
+                    return 0;
+                }
+            }
+            return rt->m_TextureDepthStencil;
         }
 
         return 0;
@@ -3019,8 +3032,38 @@ namespace dmGraphics
         g_functions.m_Flip(context);
     }
 
+    static void WarnBackbufferDepthStencilDisabled(HContext context)
+    {
+        if (!context->m_DepthStencilWarningIssued)
+        {
+            dmLogWarning("Depth and stencil operations on the main framebuffer are ignored because 'graphics.depth_stencil_enable' is disabled.");
+            context->m_DepthStencilWarningIssued = 1;
+        }
+    }
+
+    static uint32_t FilterBackbufferFlags(HContext context, uint32_t flags)
+    {
+        const uint32_t depth_stencil = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+        if (flags & depth_stencil)
+        {
+            WarnBackbufferDepthStencilDisabled(context);
+            flags &= ~depth_stencil;
+        }
+
+        return flags;
+    }
+
     void Clear(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
+        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound)
+        {
+            flags = FilterBackbufferFlags(context, flags);
+            if (!flags)
+            {
+                return;
+            }
+        }
+
         g_functions.m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
     }
 
@@ -3251,6 +3294,11 @@ namespace dmGraphics
 
     void EnableState(HContext context, State state)
     {
+        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound && (state == STATE_DEPTH_TEST || state == STATE_STENCIL_TEST))
+        {
+            WarnBackbufferDepthStencilDisabled(context);
+        }
+
         g_functions.m_EnableState(context, state);
     }
 
@@ -3365,7 +3413,13 @@ namespace dmGraphics
             return;
         }
 
-        g_functions.m_SetRenderTarget(context, render_target, params);
+        RenderTargetBindingParams binding = params;
+        if (context->m_DisableDepthStencil && !render_target)
+        {
+            binding.m_TransientBufferTypes = FilterBackbufferFlags(context, binding.m_TransientBufferTypes);
+        }
+
+        g_functions.m_SetRenderTarget(context, render_target, binding);
     }
 
     void SetRenderTargetSize(HContext context, HRenderTarget render_target, uint32_t width, uint32_t height)

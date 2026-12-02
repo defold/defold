@@ -79,7 +79,7 @@ class RenderGraphicsResource : public jc_test_base_class
 
     virtual void SetUp()
     {
-        ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter());
+        ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_NULL));
         WindowCreateParams window_params;
         WindowCreateParamsInitialize(&window_params);
         window_params.m_Width = 20;

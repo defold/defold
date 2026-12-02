@@ -657,6 +657,78 @@ static ExtensionResult DatastoreAppFinalize(ExtensionAppParams* params)
 
 DM_DECLARE_EXTENSION(TestDatastoreExtension, "TestDatastore", DatastoreAppInitialize, DatastoreAppFinalize, DatastoreInitialize, 0, 0, DatastoreFinalize)
 
+static dmResource::Result StreamingResourceCreate(const dmResource::ResourceCreateParams*)
+{
+    return dmResource::RESULT_OK;
+}
+
+static dmResource::Result StreamingResourceDestroy(const dmResource::ResourceDestroyParams*)
+{
+    return dmResource::RESULT_OK;
+}
+
+struct StreamingResourceTypesParams
+{
+    uint32_t    m_RegisteredTypes;
+    const char* m_Config;
+    bool        m_ExpectedSuccess;
+};
+
+class StreamingResourceTypesTest : public jc_test_params_class<StreamingResourceTypesParams>
+{
+    protected:
+    void SetUp() override
+    {
+        const char* config = GetParam().m_Config;
+        ASSERT_EQ(dmConfigFile::RESULT_OK, dmConfigFile::LoadFromBuffer(config, strlen(config), 0, 0, &m_Config));
+        dmResource::NewFactoryParams params;
+        m_Factory = dmResource::NewFactory(&params, ".");
+        ASSERT_NE((dmResource::HFactory)0, m_Factory);
+    }
+
+    void TearDown() override
+    {
+        dmResource::DeleteFactory(m_Factory);
+        dmConfigFile::Delete(m_Config);
+    }
+
+    dmResource::HFactory  m_Factory;
+    dmConfigFile::HConfig m_Config;
+};
+
+// Streaming setup succeeds when disabled or any Ogg, WAV or Opus format is registered (#13841).
+TEST_P(StreamingResourceTypesTest, Setup)
+{
+    const StreamingResourceTypesParams& params = GetParam();
+    const char* extensions[] = { "oggc", "wavc", "opusc" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(extensions); ++i)
+    {
+        if (params.m_RegisteredTypes & (1u << i))
+        {
+            ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(m_Factory, extensions[i], 0, 0, StreamingResourceCreate, 0, StreamingResourceDestroy, 0));
+        }
+    }
+
+    EXPECT_EQ(params.m_ExpectedSuccess, dmEngine::SetupStreamingResourceTypes(m_Factory, m_Config));
+}
+
+static StreamingResourceTypesParams streaming_resource_types_params[] = {
+    { 0, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", false },
+    { 1, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 2, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 3, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 4, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 5, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 6, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 7, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 7, "[sound]\nstream_enabled = 1\n", true },
+    { 0, "[sound]\nstream_enabled = 0\nstream_preload_size = 4096\n", true },
+    { 7, "[sound]\nstream_enabled = 0\nstream_preload_size = 4096\n", true },
+    { 0, "", true },
+    { 7, "", true },
+};
+INSTANTIATE_TEST_CASE_P(SoundStreaming, StreamingResourceTypesTest, jc_test_values_in(streaming_resource_types_params));
+
 // Repeated New/Init lifecycles must reinstall the adapter cleared by engine finalization.
 TEST_F(EngineTest, GraphicsAdapterReinstalledAfterFinalize)
 {
@@ -1390,7 +1462,7 @@ static void StartupRenderDispatch(const dmRender::RenderListDispatchParams&)
 TEST_F(EngineTest, GraphicsServiceBeforeRendererSetup)
 {
     // This test creates graphics directly, without the engine's adapter setup.
-    ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter());
+    ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_NULL));
     WindowCreateParams window_params;
     WindowCreateParamsInitialize(&window_params);
     window_params.m_Width = 16;
@@ -2106,6 +2178,55 @@ TEST_F(EngineTest, DeleteCallbacksDrainResourceMutationsBeforeFinalization)
     ASSERT_EQ(1u, probe.m_Followups);
     ASSERT_EQ((dmGraphics::HContext)0, dmGraphics::GetInstalledContext());
     dmEngineFinalize();
+}
+
+static uint32_t g_DepthStencilWarnings;
+
+static void CountDepthStencilWarnings(LogSeverity severity, const char* domain, const char* message)
+{
+    if (severity == LOG_SEVERITY_WARNING && strstr(message, "graphics.depth_stencil_enable"))
+    {
+        ++g_DepthStencilWarnings;
+    }
+}
+
+// The built-in script draws without a warning and leaves the one-time warning for explicit depth or stencil requests.
+TEST_F(EngineTest, DepthStencilDisabled)
+{
+    InitializeTestEngine();
+    g_DepthStencilWarnings = 0;
+    dmLogRegisterListener(CountDepthStencilWarnings);
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    const char* argv[] = {
+        "dmengine",
+        "--config=bootstrap.main_collection=/render_script/main.collectionc",
+        "--config=dmengine.unload_builtins=0",
+        "--config=graphics.depth_stencil_enable=0",
+        "--config=render.clear_color_green=1",
+        "--config=render.clear_color_alpha=1",
+        MAKE_PATH(project_path, "/game.projectc")
+    };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+    dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
+    ASSERT_EQ((void*)0, graphics->m_MainFrameBuffer.m_DepthBuffer);
+    ASSERT_EQ((void*)0, graphics->m_MainFrameBuffer.m_StencilBuffer);
+    const uint32_t initial_frames = graphics->m_FlipCount;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+        dmEngine::Step(engine);
+        ASSERT_EQ(0x00ff00ffu, ((const uint32_t*)graphics->m_MainFrameBuffer.m_ColorBuffer[0])[0]);
+    }
+
+    ASSERT_EQ(initial_frames + 2, graphics->m_FlipCount);
+    EXPECT_FALSE(graphics->m_BaseContext.m_DepthStencilWarningIssued);
+    dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_STENCIL_BIT, 0, 0, 0, 0, 1.0f, 0);
+    dmGraphics::EnableState(engine->m_GraphicsContext, dmGraphics::STATE_DEPTH_TEST);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+    dmLogUnregisterListener(CountDepthStencilWarnings);
+    ASSERT_EQ(1u, g_DepthStencilWarnings);
 }
 
 struct WindowResizeMessages

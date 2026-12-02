@@ -589,9 +589,10 @@ namespace dmSoundCodec
         return res;
     }
 
-    static void WavGetInfo(HDecodeStream stream, struct Info* out)
+    static Result WavGetInfo(HDecodeStream stream, struct Info* out)
     {
         *out = ((DecodeStreamInfo *)stream)->m_Info;
+        return RESULT_OK;
     }
 
     static int64_t WavGetInternalPos(HDecodeStream stream)

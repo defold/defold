@@ -26,6 +26,9 @@
 #include "test_app_graphics.h"
 #include "read_pixels_tests.h"
 #include "graphics_capture_shaders.h"
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+#include "vulkan_depth_test.h"
+#endif
 
 #define STB_IMAGE_WRITE_STATIC
 #define STBIWDEF static inline
@@ -1066,6 +1069,135 @@ static void ReadCapturePixels(HContext context, dmArray<uint8_t>& pixels)
     ReadPixels(context, 0, 0, CAPTURE_SIZE, CAPTURE_SIZE, pixels.Begin(), pixels.Size());
 }
 
+// A depth buffer used only for MSAA depth testing must remain usable for rendering without exposing it for shader sampling.
+static bool CheckMultisampledDepthAttachment(HContext context, HRenderTarget restore_target)
+{
+    RenderTargetCreationParams params;
+    params.m_SampleCount = 4;
+    params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = 32;
+    params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = 32;
+    params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_DEPTH_BIT, params);
+    if (!target)
+    {
+        dmLogError("Failed to create a render target with an attachment-only depth buffer.");
+        return false;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 0.25f, 0);
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    bool valid = GetRenderTargetSampleCount(context, target) == 1 || GetRenderTargetTexture(context, target, BUFFER_TYPE_DEPTH_BIT) == 0;
+    if (!valid)
+    {
+        dmLogError("A multisampled depth buffer was exposed as a shader texture.");
+    }
+    DeleteRenderTarget(context, target);
+    return valid;
+}
+
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+// Sample the cleared and then written depth of a resized attachment. On packed formats, stencil gates the first draw.
+static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& resources, bool stencil)
+{
+    const uint32_t size = 64;
+    RenderTargetCreationParams params = {};
+    params.m_DepthTexture = true;
+    params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = size;
+    params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = size;
+    params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+    params.m_StencilBufferCreationParams.m_Width = params.m_StencilBufferParams.m_Width = size;
+    params.m_StencilBufferCreationParams.m_Height = params.m_StencilBufferParams.m_Height = size;
+    params.m_StencilBufferParams.m_Format = TEXTURE_FORMAT_STENCIL;
+    const uint32_t flags = BUFFER_TYPE_DEPTH_BIT | (stencil ? BUFFER_TYPE_STENCIL_BIT : 0);
+    HRenderTarget depth_target = NewRenderTarget(context, flags, params);
+    HProgram program = NewCaptureProgram(context, ADAPTER_FAMILY_VULKAN, CAPTURE_PROGRAM_TEXTURE_2D);
+    const CaptureVertex triangle[] = {
+        { { -1.0f, -1.0f, 0.75f }, { 0.5f, 0.5f, 0.0f } },
+        { {  3.0f, -1.0f, 0.75f }, { 0.5f, 0.5f, 0.0f } },
+        { { -1.0f,  3.0f, 0.75f }, { 0.5f, 0.5f, 0.0f } },
+    };
+    HVertexBuffer vertices = NewVertexBuffer(context, sizeof(triangle), triangle, BUFFER_USAGE_STATIC_DRAW);
+    HTexture depth = depth_target ? GetRenderTargetTexture(context, depth_target, BUFFER_TYPE_DEPTH_BIT) : 0;
+    bool valid = depth && program && vertices;
+    if (valid)
+    {
+        const uint32_t resized = size * 2;
+        SetRenderTargetSize(context, depth_target, resized, resized);
+        SetRenderTarget(context, resources.m_Target, RenderTargetBindingParams());
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1.0f, 0);
+        SetDepthMask(context, true);
+        SetStencilMask(context, 0xff);
+        SetStencilOp(context, STENCIL_OP_KEEP, STENCIL_OP_KEEP, STENCIL_OP_KEEP);
+        DisableState(context, STATE_BLEND);
+        DisableState(context, STATE_CULL_FACE);
+        EnableVertexBuffer(context, vertices, 0);
+
+        // Sample both passes in one submission. Each draw covers half of the
+        // output, so the readback observes each depth value without a mid-frame flush.
+        const uint32_t half = CAPTURE_SIZE / 2;
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            SetRenderTarget(context, depth_target, RenderTargetBindingParams());
+            SetViewport(context, 0, 0, resized, resized);
+            Clear(context, flags, 0, 0, 0, 0, 0.25f, 1);
+            // Reject the first draw via depth or stencil, then allow the second to write 0.75.
+            EnableState(context, STATE_DEPTH_TEST);
+            SetDepthFunc(context, !stencil && i == 0 ? COMPARE_FUNC_NEVER : COMPARE_FUNC_ALWAYS);
+            if (stencil)
+            {
+                EnableState(context, STATE_STENCIL_TEST);
+                SetStencilFunc(context, COMPARE_FUNC_EQUAL, i, 0xff);
+            }
+            EnableProgram(context, resources.m_Program);
+            EnableVertexDeclaration(context, resources.m_Declaration, 0, 0, resources.m_Program);
+            Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+            DisableState(context, STATE_DEPTH_TEST);
+            DisableState(context, STATE_STENCIL_TEST);
+            EnableProgram(context, program);
+            EnableVertexDeclaration(context, resources.m_Declaration, 0, 0, program);
+            SetRenderTarget(context, resources.m_Target, RenderTargetBindingParams());
+            SetViewport(context, i * half, 0, half, CAPTURE_SIZE);
+            EnableTexture(context, 0, 0, depth);
+            Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+            DisableTexture(context, 0, depth);
+        }
+
+        DisableVertexDeclaration(context, resources.m_Declaration);
+        DisableVertexBuffer(context, vertices);
+        DisableProgram(context);
+
+        uint8_t row[CAPTURE_SIZE * 4] = {};
+        ReadPixels(context, 0, half, CAPTURE_SIZE, 1, row, sizeof(row));
+        const uint8_t left = row[half / 2 * 4 + 2];
+        const uint8_t right = row[(half + half / 2) * 4 + 2];
+        valid = left == 64 && right == 191;
+        if (!valid)
+        {
+            dmLogError("Depth sampling (stencil %u) expected 64 and 191 but got %u and %u.", (uint32_t) stencil, left, right);
+        }
+    }
+
+    if (vertices)
+    {
+        DeleteVertexBuffer(vertices);
+    }
+
+    if (program)
+    {
+        DeleteProgram(context, program);
+    }
+
+    if (depth_target)
+    {
+        DeleteRenderTarget(context, depth_target);
+    }
+
+    return valid;
+}
+#endif
+
 // Verifies readback preserves the active viewport and depth/stencil contents for subsequent draws.
 // Compare exact pixels with an uninterrupted draw sequence. The viewport probe
 // catches a changed triangle position/scale; the depth/stencil probe catches a
@@ -1143,6 +1275,74 @@ static bool CheckReadbackContinuation(HContext context, const CaptureResources& 
     return valid;
 }
 
+// Checks that offscreen depth and stencil survive a target switch and that
+// partial or consecutive clears preserve unselected aspects.
+static bool CheckDepthStencilClears(HContext context, const CaptureResources& resources)
+{
+    const struct
+    {
+        uint32_t m_ClearFlags;
+        bool     m_Rebind;
+    } checks[] = {
+        { 0, true },
+        { BUFFER_TYPE_COLOR0_BIT, true },
+        { BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, true },
+        { BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_STENCIL_BIT, true },
+        { BUFFER_TYPE_COLOR0_BIT, false },
+    };
+    const CaptureRectangleData& rect = CAPTURE_RECTANGLES[RECT_DEPTH_NEAR];
+    const uint32_t rectangle_pixels = (rect.m_Right - rect.m_Left) * (rect.m_Bottom - rect.m_Top);
+    dmArray<uint8_t> pixels;
+    bool valid = true;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(checks); ++i)
+    {
+        RenderCapture(context, resources, "clear");
+        Clear(context, CAPTURE_BUFFERS, 37, 73, 109, 255, 0.5f, 7);
+        if (checks[i].m_Rebind)
+        {
+            SetRenderTarget(context, 0, RenderTargetBindingParams());
+            SetRenderTarget(context, resources.m_Target, RenderTargetBindingParams());
+        }
+
+        const uint32_t flags = checks[i].m_ClearFlags;
+        if (flags)
+        {
+            Clear(context, flags, 37, 73, 109, 255, 1.0f, 9);
+        }
+
+        EnableState(context, STATE_DEPTH_TEST);
+        SetDepthFunc(context, COMPARE_FUNC_LESS);
+        SetDepthMask(context, false);
+        EnableState(context, STATE_STENCIL_TEST);
+        SetStencilFunc(context, COMPARE_FUNC_EQUAL, (flags & BUFFER_TYPE_STENCIL_BIT) ? 9 : 7, 0xff);
+        SetStencilOp(context, STENCIL_OP_KEEP, STENCIL_OP_KEEP, STENCIL_OP_KEEP);
+        DrawRectangle(context, RECT_DEPTH_NEAR);
+        DrawRectangle(context, RECT_DEPTH_FAR);
+        ReadCapturePixels(context, pixels);
+
+        // Both rectangles contain the same number of pixels. The near one
+        // always passes, while the far one passes only after an explicit depth clear.
+        uint32_t white_pixels = 0;
+        for (uint32_t p = 0; p < pixels.Size(); p += 4)
+        {
+            white_pixels += pixels[p] == 255 && pixels[p + 1] == 255 && pixels[p + 2] == 255 && pixels[p + 3] == 255;
+        }
+
+        const uint32_t expected = (flags & BUFFER_TYPE_DEPTH_BIT) ? rectangle_pixels * 2 : rectangle_pixels;
+        if (white_pixels != expected)
+        {
+            dmLogError("Depth/stencil clear flags %u (rebind %u) expected %u white pixels but got %u",
+                       flags, (uint32_t) checks[i].m_Rebind, expected, white_pixels);
+            valid = false;
+        }
+    }
+
+    DisableState(context, STATE_DEPTH_TEST);
+    SetDepthMask(context, true);
+    DisableState(context, STATE_STENCIL_TEST);
+    return valid;
+}
+
 // Populate distinct MRT attachments on all adapters, including OpenGL where
 // Clear(COLOR0_BIT) clears every enabled draw buffer and COLOR1_BIT is ignored.
 static void DrawReadPixelsMRT(HContext context, uint32_t size, void* user_data)
@@ -1198,6 +1398,76 @@ static bool CheckCaptureBackbuffer(HContext context, const CaptureResources& res
     ReadPixels(context, 0, 0, 1, 1, pixel, sizeof(pixel));
     dmLogSetLevel(log_level);
     return pixel[0] == 0xa5 && pixel[1] == 0xa5 && pixel[2] == 0xa5 && pixel[3] == 0xa5;
+}
+
+// An implicit switch to the color-only backbuffer must warn on the first stencil clear.
+static bool CheckOpenGLBackbufferAfterFlip(HContext context, HRenderTarget offscreen)
+{
+    SetRenderTarget(context, offscreen, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_STENCIL_BIT, 0, 0, 0, 0, 1.0f, 0);
+    if (context->m_DepthStencilWarningIssued)
+    {
+        dmLogError("Unexpected backbuffer depth/stencil warning while rendering offscreen.");
+        return false;
+    }
+
+    Flip(context);
+    BeginFrame(context);
+    Clear(context, BUFFER_TYPE_STENCIL_BIT, 0, 0, 0, 0, 1.0f, 0);
+    if (!context->m_DepthStencilWarningIssued)
+    {
+        dmLogError("Expected a stencil warning on the backbuffer after ending the previous frame offscreen.");
+        return false;
+    }
+
+    return true;
+}
+
+// The color-only backbuffer must draw, and the offscreen target must restore each requested test.
+static bool CheckColorOnlyBackbuffer(HContext context, const CaptureResources& resources)
+{
+    CaptureResources main = resources;
+    main.m_Target = 0;
+    RenderTargetBindingParams binding = {};
+    binding.m_TransientBufferTypes = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    const State tests[] = { STATE_DEPTH_TEST, STATE_STENCIL_TEST };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(tests); ++i)
+    {
+        RenderCapture(context, main, "clear");
+        SetRenderTarget(context, 0, binding);
+        EnableState(context, tests[i]);
+        const bool test_depth = tests[i] == STATE_DEPTH_TEST;
+        const char* test_name = test_depth ? "depth" : "stencil";
+        SetDepthFunc(context, test_depth ? COMPARE_FUNC_NEVER : COMPARE_FUNC_ALWAYS);
+        SetStencilFunc(context, test_depth ? COMPARE_FUNC_ALWAYS : COMPARE_FUNC_NEVER, 0, 0xff);
+        Clear(context, BUFFER_TYPE_STENCIL_BIT, 0, 0, 0, 0, 1.0f, 0);
+        // White has the same readback bytes on linear and sRGB swapchains.
+        DrawRectangle(context, RECT_BASIC_MASK);
+        uint8_t pixel[4] = {};
+        if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+        {
+            ReadPixels(context, CAPTURE_SIZE / 2, CAPTURE_SIZE / 2, 1, 1, pixel, sizeof(pixel));
+            if (pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255 || pixel[3] != 255)
+            {
+                dmLogError("Expected a white pixel on the color-only backbuffer with the %s test enabled, got RGBA (%u, %u, %u, %u).",
+                           test_name, pixel[2], pixel[1], pixel[0], pixel[3]);
+                return false;
+            }
+        }
+
+        // Rebind without enabling the test again.
+        SetRenderTarget(context, resources.m_Target, RenderTargetBindingParams());
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 37, 73, 109, 255, 1.0f, 0);
+        DrawRectangle(context, RECT_ORANGE);
+        ReadPixels(context, CAPTURE_SIZE / 2, CAPTURE_SIZE / 2, 1, 1, pixel, sizeof(pixel));
+        if (pixel[0] != 109 || pixel[1] != 73 || pixel[2] != 37)
+        {
+            dmLogError("Expected the offscreen %s test to reject the draw, got RGB (%u, %u, %u).", test_name, pixel[2], pixel[1], pixel[0]);
+            return false;
+        }
+    }
+
+    return true;
 }
 
 // Verifies OpenGL uses the actual resized framebuffer bounds, including requests
@@ -1352,9 +1622,35 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
 
     if (strcmp(name, "triangle") == 0)
     {
+        valid &= CheckDepthStencilClears(context, resources);
         valid &= CheckCaptureReadPixelsTargets(context, resources);
         valid &= CheckCaptureBackbuffer(context, resources);
+        const AdapterFamily family = GetInstalledAdapterFamily();
+        if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_WEBGPU)
+        {
+            valid &= CheckMultisampledDepthAttachment(context, resources.m_Target);
+        }
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+        if (family == ADAPTER_FAMILY_VULKAN)
+        {
+            valid &= CheckCaptureDepthSampling(context, resources, false);
+            if (SupportsSampledPackedDepthStencil(context, 128))
+            {
+                valid &= CheckCaptureDepthSampling(context, resources, true);
+            }
+        }
+#endif
     }
+    else if (strcmp(name, "clear") == 0)
+    {
+        if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
+        {
+            valid &= CheckOpenGLBackbufferAfterFlip(context, resources.m_Target);
+        }
+
+        valid &= CheckColorOnlyBackbuffer(context, resources);
+    }
+
     SetRenderTarget(context, 0, RenderTargetBindingParams());
     SetColorMask(context, true, true, true, true);
     DisableState(context, STATE_STENCIL_TEST);
@@ -1380,7 +1676,7 @@ static int CloseCaptureWindow(void* user_data)
     return 0; // Keep the context alive until its resources have been deleted.
 }
 
-static bool InitializeCapture(const CaptureBackend& backend, CaptureContext* capture)
+static bool InitializeCapture(const CaptureBackend& backend, bool disable_depth_stencil, CaptureContext* capture)
 {
     capture->m_Window = dmPlatform::NewWindow();
 
@@ -1388,7 +1684,8 @@ static bool InitializeCapture(const CaptureBackend& backend, CaptureContext* cap
     WindowCreateParamsInitialize(&window_params);
     window_params.m_Width = CAPTURE_SIZE;
     window_params.m_Height = CAPTURE_SIZE;
-    window_params.m_Samples = 1;
+    window_params.m_Samples = disable_depth_stencil ? 4 : 1;
+    window_params.m_DisableDepthStencil = disable_depth_stencil;
     window_params.m_Title = "Graphics capture";
     window_params.m_CloseCallback = CloseCaptureWindow;
     window_params.m_CloseCallbackUserData = &capture->m_WindowClosed;
@@ -1407,6 +1704,7 @@ static bool InitializeCapture(const CaptureBackend& backend, CaptureContext* cap
 
     ContextParams context_params = {};
     context_params.m_Window = capture->m_Window;
+    context_params.m_DisableDepthStencil = disable_depth_stencil;
     context_params.m_Width = CAPTURE_SIZE;
     context_params.m_Height = CAPTURE_SIZE;
     context_params.m_VerifyGraphicsCalls = 1;
@@ -1613,13 +1911,15 @@ static int CaptureMain(int argc, char** argv)
     remove(filename);
 
     CaptureContext capture = {};
-    if (!InitializeCapture(*backend, &capture))
+    // Use a color-only window for the clear case. The stencil preview clips directly on the backbuffer.
+    const bool clear_case = strcmp(name, "clear") == 0;
+    if (!InitializeCapture(*backend, clear_case, &capture))
     {
         FinalizeCapture(&capture);
         return 1;
     }
 
-    if (strcmp(name, "clear") == 0)
+    if (clear_case)
     {
         ReportTextureCaseSupport(capture.m_Context, backend->m_Family);
     }
