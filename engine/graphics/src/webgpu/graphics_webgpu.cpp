@@ -5068,6 +5068,8 @@ static HRenderTarget WebGPUNewRenderTarget(HContext _context, uint32_t buffer_ty
     // and the usable subset also depends on the requested attachment formats.
     rt->m_Base.m_SampleCount = ConformRenderTargetSampleCount(params.m_SampleCount, supported_sample_counts, "WebGPU");
     rt->m_Multisample        = rt->m_Base.m_SampleCount;
+    // TODO: WebGPU only provides resolveTarget for color attachments. To support sampled MSAA depth,
+    // add a shader pass that reads the depth samples and writes a single-sample depth texture.
     if (rt->m_Multisample > 1 && params.m_DepthTexture)
         return WebGPUFailRenderTargetCreation(_context, rt, "sampled multisampled depth attachments require a depth resolve path, which WebGPU does not provide.");
 
