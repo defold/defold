@@ -15,6 +15,8 @@ set(PLATFORM_DEPENDENCIES dlib)
 file(MAKE_DIRECTORY "${PLATFORM_GENERATED_INCLUDE_DIR}/platform")
 set(_DEFOLD_PLATFORM_HEADERS
     "${PLAT_SRC_DIR}/platform_app.h"
+    "${PLAT_SRC_DIR}/service/platform_service.h"
+    "${PLAT_SRC_DIR}/service/platform_service_openapi.h"
     "${PLAT_SRC_DIR}/platform_window_android.h"
     "${PLAT_SRC_DIR}/platform_window_constants.h"
     "${PLAT_SRC_DIR}/platform_window_ios.h"
@@ -230,7 +232,6 @@ install(FILES ${_DEFOLD_PLATFORM_HEADERS} DESTINATION include/platform)
 
 defold_add_sdk_headers_target(platform_public_sdk_headers
     DESTINATION include/platform
-    SOURCE_ROOT "${PLAT_SRC_DIR}"
     FILES ${_DEFOLD_PLATFORM_HEADERS}
     DEPENDS platform)
 defold_add_sdk_headers_target(platform_dmsdk_sdk_headers
