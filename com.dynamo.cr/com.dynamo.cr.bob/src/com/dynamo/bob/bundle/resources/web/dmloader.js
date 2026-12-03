@@ -1524,19 +1524,26 @@ var Module = {
                 // previously saved data before boot.
                 FS.mount(IDBFS, {}, dir);
             }
-            // Patch FS.close so it will try to sync MEM->IDB
+            // Patch FS.close so it will try to sync MEM->IDB. Atomic saves write a temporary file and rename it into
+            // place, so defer their sync until the rename: IDBFS reads file contents asynchronously after the initial
+            // close-triggered sync starts, and the temporary path no longer exists by then.
+            var isSaveTemporaryPath = function(path) {
+                return typeof path === "string" && /\.defoldtmp_[0-9a-f]+_\d+$/.test(path);
+            };
             var _close = FS.close;
             FS.close = function(stream) {
                 var r = _close(stream);
-                Module.persistentSync();
+                if (!isSaveTemporaryPath(stream.path)) {
+                    Module.persistentSync();
+                }
                 return r;
             };
-            // A close-triggered sync snapshots the local file system before a following rename.
-            // Queue another sync after the rename so the target file rather than the temporary one is persisted.
             var _rename = FS.rename;
             FS.rename = function(oldPath, newPath) {
                 var r = _rename(oldPath, newPath);
-                Module.persistentSync();
+                if (isSaveTemporaryPath(oldPath)) {
+                    Module.persistentSync();
+                }
                 return r;
             };
         }
