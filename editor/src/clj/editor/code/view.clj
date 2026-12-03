@@ -4252,11 +4252,11 @@
                    (coll/join-to-string "\n\n<hr>\n\n")))
 
         signature-text
-        (fn signature-text [text style-class bold]
+        (fn signature-text [text style-class]
           {:fx/type fx.text/lifecycle
            :text text
            :style-class style-class
-           :font {:family font-name :size font-size :weight (if bold :bold :normal)}})
+           :font {:family font-name :size font-size :weight :normal}})
 
         signature-labels
         (coll/into-> signatures []
@@ -4266,13 +4266,13 @@
 
                     runs
                     (if-not (and selected start)
-                      [(signature-text label (if selected "signature-help-text" "signature-help-dim") false)]
-                      [(signature-text (subs label 0 start) "signature-help-text" false)
-                       (signature-text (subs label start end) "signature-help-parameter" true)
-                       (signature-text (subs label end) "signature-help-text" false)])]
+                      [(signature-text label (if selected "signature-help-text" "signature-help-dim"))]
+                      [(signature-text (subs label 0 start) "signature-help-text")
+                       (signature-text (subs label start end) "signature-help-parameter")
+                       (signature-text (subs label end) "signature-help-text")])]
                 (cond->> runs
                   (pos? (long index))
-                  (into [(signature-text "\n" "signature-help-dim" false)])))))
+                  (into [(signature-text "\n" "signature-help-dim")])))))
           cat)
 
         card
