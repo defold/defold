@@ -168,6 +168,8 @@ namespace dmScript
             return 0;
         }
 
+        luaL_checktype(L, 1, LUA_TFUNCTION);
+
         if (g_InteractionCallback)
         {
             dmScript::DestroyCallback(g_InteractionCallback);

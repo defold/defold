@@ -196,6 +196,8 @@ static int SetListener(lua_State* L)
         return 0;
     }
 
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+
     if (window_info->m_Callback)
         dmScript::DestroyCallback(window_info->m_Callback);
     window_info->m_Callback = dmScript::CreateCallback(L, 1);
