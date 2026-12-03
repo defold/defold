@@ -82,6 +82,7 @@
   (:import [com.defold.control ListView]
            [com.sun.javafx.font FontResource FontStrike PGFont]
            [com.sun.javafx.geom.transform BaseTransform]
+           [com.sun.javafx.scene NodeHelper]
            [com.sun.javafx.perf PerformanceTracker]
            [com.sun.javafx.scene.text FontHelper TextLayout TextLayout$CaretGeometry$Single TextLayout$CaretGeometry$Split TextLayout$GeometryCallback]
            [com.sun.javafx.text GlyphLayout GlyphLayoutManager]
@@ -4310,9 +4311,18 @@
       :on-window true
       :anchor-x anchor-x
       :anchor-y anchor-y
-      :on-created (fn store-signature-help-window [window]
+      :on-created (fn on-signature-help-window-created [^PopupWindow window]
+                    (let [^ChangeListener on-canvas-visible-changed
+                          (fn [_ _ visible]
+                            (when-not visible
+                              (hide-signature-help! view-node)
+                              (ui/advance-graph-user-data-component! view-node :signature-help-popup nil)))]
+                      (.addListener (NodeHelper/treeVisibleProperty canvas) on-canvas-visible-changed)
+                      (.put (.getProperties window) ::canvas-visible-listener on-canvas-visible-changed))
                     (g/user-data! view-node :signature-help-window window))
-      :on-deleted (fn clear-signature-help-window [_]
+      :on-deleted (fn on-signature-help-window-deleted [^PopupWindow window]
+                    (.removeListener (NodeHelper/treeVisibleProperty canvas)
+                                     ^ChangeListener (.get (.getProperties window) ::canvas-visible-listener))
                     (g/user-data! view-node :signature-help-window nil))
       :desc
       {:fx/type fx.popup/lifecycle
