@@ -113,8 +113,8 @@ struct ResourceFactory
     dmResource::LoadContext*                     m_LoadContext;
     dmResource::FResourceService                 m_Service;
     void*                                        m_ServiceContext;
-    dmResource::FResourceBeginMutation            m_BeginMutation;
-    dmResource::FResourceEndMutation              m_EndMutation;
+    dmResource::FResourceBeginMutation           m_BeginMutation;
+    dmResource::FResourceEndMutation             m_EndMutation;
     void*                                        m_MutationContext;
 
     // Serial version that increases per resource insertion
