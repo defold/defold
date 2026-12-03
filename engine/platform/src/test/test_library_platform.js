@@ -2703,6 +2703,49 @@ function testLoaderPersistentSyncRetryBudget() {
     assert.strictEqual(context.Module._syncInProgress, false);
 }
 
+// Renaming an atomic save into place must schedule another storage sync because the close-triggered sync snapshots MEMFS before the rename (#13909).
+function testLoaderPersistentSyncAfterRename() {
+    const context = loadLoaderEnvironment();
+    context.console = { info() {}, warn() {} };
+    context.Module.persistentStorage = true;
+    context.DMSYS = { GetUserPersistentDataRoot: () => "/data" };
+    context.IDBFS = {};
+    const target = "/data/save";
+    const temporary = target + ".defoldtmp";
+    const files = new Map([[target, { content: "old" }], [temporary, { content: "new" }]]);
+    const callbacks = [];
+    const snapshots = [];
+    context.FS = {
+        mkdir() {}, mount() {},
+        close() {},
+        rename(oldPath, newPath) {
+            files.set(newPath, files.get(oldPath));
+            files.delete(oldPath);
+        },
+        syncfs(populate, callback) {
+            if (populate) {
+                callback(null);
+                return;
+            }
+            snapshots.push(new Map(files));
+            callbacks.push(callback);
+        }
+    };
+    context.Module.preInit[0]();
+    assert.strictEqual(context.Module._syncInitial, true);
+
+    context.FS.close({});
+    assert.strictEqual(callbacks.length, 1);
+    context.FS.rename(temporary, target);
+    assert.strictEqual(callbacks.length, 1, "the rename must queue rather than overlap the close-triggered sync");
+    callbacks[0](null);
+    assert.strictEqual(callbacks.length, 2, "the rename must schedule a sync with the renamed state");
+    assert.strictEqual(snapshots[0].get(target).content, "old");
+    assert.strictEqual(snapshots[1].get(target).content, "new");
+    assert.strictEqual(snapshots[1].has(temporary), false);
+    callbacks[1](null);
+}
+
 // Every engine failure must reject startup once, cancel archive peers, and prevent later readiness events from starting main.
 async function testLoaderStartupFailure() {
     for (const failure of ["script-hash", "wasm-hash", "script-execution", "instantiation", "transport"]) {
@@ -3099,6 +3142,7 @@ async function runTests() {
                        testLoaderAbortCallbackFailure, testLoaderMainSuccessStatus,
                        testLoaderEngineSelection, testLoaderStartupDMFS, testLoaderStartupStorageFallback,
                        testLoaderInitialSyncRetryBudget, testLoaderPersistentSyncRetryBudget,
+                       testLoaderPersistentSyncAfterRename,
                        testLoaderPixelRatioBounds, testLoaderPixelRatioScaleModes,
                        testLoaderPixelRatioChanges, testLoaderFullscreenPixelRatio,
                        testTouchMouseSources, testMixedTouchAndMouseSources]) {
