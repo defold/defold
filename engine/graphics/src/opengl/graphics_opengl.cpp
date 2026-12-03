@@ -628,6 +628,7 @@ static void LogFrameBufferError(GLenum status)
     OpenGLContext::OpenGLContext(const ContextParams& params)
     {
         memset(this, 0, sizeof(*this));
+        m_PendingTextureUploads.Clear(); // Restore the hash table's empty free list after zeroing the context.
         dmAtomicStore32(&m_References, 1);
         m_ModificationVersion     = 1;
         m_BaseContext.m_VerifyGraphicsCalls     = params.m_VerifyGraphicsCalls;
@@ -5712,38 +5713,41 @@ static void LogFrameBufferError(GLenum status)
     }
 
     // Called on worker thread
-    static int AsyncProcessCallback(HJobContext, HJob job, void* _context, void* data)
+    static int AsyncProcessCallback(HJobContext, HJob job, void*, void*)
     {
-        OpenGLContext* context     = (OpenGLContext*) _context;
-        uint16_t param_array_index = (uint16_t) (size_t) data;
-        SetTextureAsyncParams ap   = GetSetTextureAsyncParams(context->m_SetTextureAsyncState, param_array_index);
+        // CloseWindow waits for this worker before the active OpenGL context can be replaced.
+        OpenGLContext* context = g_Context;
+        OpenGLTextureUpload upload;
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            upload = *context->m_PendingTextureUploads.Get(job);
+            context->m_PendingTextureUploads.Erase(job);
+        }
 
         // The auxiliary GL context stays current on the upload worker. Multiple upload workers
         // would need one context each or a mutex around binding, using and releasing a shared context.
         // The window handle must stay valid until the last worker releases its context.
-        SetTexture((HContext) _context, ap.m_Texture, ap.m_Params);
+        SetTexture((HContext) context, upload.m_Texture, upload.m_Params);
         glFlush();
 
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, ap.m_Texture);
-        int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
-        data_state &= ~(1<<ap.m_Params.m_MipMap);
-        dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
-        return 0;
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, upload.m_Texture);
+            int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
+            data_state &= ~(1 << upload.m_Params.m_MipMap);
+            dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
+        }
+        ReleaseOpenGLContext(context);
+        return (int32_t) GetOpaqueHandle(upload.m_Texture);
     }
 
-    // Called on thread where we update (which should be the main thread)
-    static void AsyncCompleteCallback(HJobContext, HJob job, JobSystemStatus status, void* _context, void* data, int result)
+    // The job carries the callback, user data and 32-bit opaque texture ID through graphics teardown.
+    static void AsyncCompleteCallback(HJobContext, HJob, JobSystemStatus status, void* callback, void* user_data, int result)
     {
-        OpenGLContext* context     = (OpenGLContext*) _context;
-        uint16_t param_array_index = (uint16_t) (size_t) data;
-        SetTextureAsyncParams ap   = GetSetTextureAsyncParams(context->m_SetTextureAsyncState, param_array_index);
-
-        ReturnSetTextureAsyncIndex(context->m_SetTextureAsyncState, param_array_index);
-        ReleaseOpenGLContext(context);
-        if (ap.m_Callback)
+        if (status == JOBSYSTEM_STATUS_FINISHED)
         {
-            ap.m_Callback(ap.m_Texture, ap.m_UserData);
+            SetTextureAsyncCallback on_uploaded = (SetTextureAsyncCallback) callback;
+            on_uploaded(MakeAssetHandle((HOpaqueHandle) result, ASSET_TYPE_TEXTURE), user_data);
         }
     }
 
@@ -5758,13 +5762,19 @@ static void LogFrameBufferError(GLenum status)
                 OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
                 int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
                 dmAtomicStore32(&tex->m_Base.m_DataState, data_state | (1 << params.m_MipMap));
-                uint16_t index = PushSetTextureAsyncState(context->m_SetTextureAsyncState, texture, params, callback, user_data);
                 Job job = {};
                 job.m_Process = AsyncProcessCallback;
-                job.m_Callback = AsyncCompleteCallback;
-                job.m_Context = context;
-                job.m_Data = (void*)(uintptr_t)index;
+                job.m_Callback = callback ? AsyncCompleteCallback : 0;
+                job.m_Context = (void*) callback;
+                job.m_Data = user_data;
                 HJob hjob = JobSystemCreateJob(context->m_JobContext, &job);
+                if (context->m_PendingTextureUploads.Full())
+                {
+                    context->m_PendingTextureUploads.OffsetCapacity(64);
+                }
+
+                OpenGLTextureUpload upload = { texture, params };
+                context->m_PendingTextureUploads.Put(hjob, upload);
                 dmAtomicIncrement32(&context->m_References);
                 if (JobSystemPushJob(context->m_JobContext, hjob) == JOBSYSTEM_RESULT_OK)
                 {
@@ -5772,7 +5782,7 @@ static void LogFrameBufferError(GLenum status)
                 }
 
                 dmAtomicDecrement32(&context->m_References);
-                ReturnSetTextureAsyncIndex(context->m_SetTextureAsyncState, index);
+                context->m_PendingTextureUploads.Erase(hjob);
                 dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
             }
         }
