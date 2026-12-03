@@ -88,6 +88,7 @@ class WindowPlacementTest : public jc_test_base_class
         remove(m_Path);
         WindowCreateParamsInitialize(&m_Params);
         m_Params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN; // GLFW_NO_API, no renderer required.
+        m_Params.m_StorePlacement = true;
         m_Params.m_Title = "Defold window placement test";
         m_Params.m_Width = 400;
         m_Params.m_Height = 300;
