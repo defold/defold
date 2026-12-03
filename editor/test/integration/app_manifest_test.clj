@@ -18,6 +18,8 @@
             [dynamo.graph :as g]
             [editor.app-manifest :as app-manifest]
             [editor.code.data :as data]
+            [editor.editor-extensions.graph :as ext-graph]
+            [editor.editor-extensions.runtime :as rt]
             [editor.resource-node :as resource-node]
             [editor.yaml :as yaml]
             [integration.test-util :as test-util]
@@ -1014,6 +1016,46 @@
           (doseq [platform app-manifest/web]
             (is (= ["physics_3d_box3d" "script_box3d" box3d "physics_2d" box2d "script_box2d"]
                    (get-in saved [:platforms platform :context :libs])))))))))
+
+;; Switching 3D backends preserves scalar Box2D V3 on both web targets.
+(deftest scalar-physics-web-roundtrip-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")]
+      (g/set-property! node :physics-3d :box3d)
+      (g/set-property! node :physics-2d :v3)
+      (doseq [backend [:bullet :box3d :none :box3d]]
+        (g/set-property! node :physics-3d backend)
+        (is (= backend (g/node-value node :physics-3d)))
+        (is (= :v3 (g/node-value node :physics-2d)))
+        (let [saved
+              (yaml/load (slurp (data/lines-reader (g/node-value node :modified-lines))) keyword)]
+          (doseq [platform app-manifest/web]
+            (let [context (get-in saved [:platforms platform :context])]
+              (is (= ["box2d_nosimd"] (filterv #{"box2d" "box2d_nosimd"} (:libs context))))
+              (is (= [] (:linkFlags context))))))))))
+
+;; Existing editor scripts can still read and write a boolean for Physics 3D.
+(deftest physics-3d-editor-script-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")
+
+          runtime (rt/make)]
+      (doseq [[backend enabled new-backend] [[:bullet false :none]
+                                             [:none true :bullet]
+                                             [:box3d true :box3d]
+                                             [:box3d false :none]]]
+        (g/set-property! node :physics-3d backend)
+        (g/with-auto-evaluation-context evaluation-context
+          (let [getter
+                (ext-graph/ext-value-getter node "physics_3d" project evaluation-context)
+
+                setter
+                (ext-graph/ext-lua-value-setter node "physics_3d" runtime project evaluation-context)]
+            (is (= (not= :none backend) (getter)))
+            (g/transact (setter (rt/->lua enabled)))))
+        (is (= new-backend (g/node-value node :physics-3d)))))))
 
 ;; Switching Linux backends updates the libraries and symbols on both targets.
 (deftest linux-graphics-setting-test

@@ -559,20 +559,17 @@
         (assoc (contains-toggle platform :linkFlags "-msimd128")
           :read-platforms [:common :web platform])
 
-        libs
-        (get-in-guarded manifest :platforms map? platform map? :context map? :libs vector?)
-
         scalar-default
         (not (get-toggle-value manifest simd-flag))
 
-        selected-lib
-        (cond
-          (not= :box3d (:3d choice)) lib
-          ;; A V3-only preset writes "box2d" even without a SIMD flag.
-          (and scalar-default (coll/not-any? #{"box3d" "box3d_nosimd"} libs)) scalar-lib
-          :else (or (coll/first-where (set variants) libs)
-                    (if scalar-default scalar-lib lib)))]
-    (contains-toggle platform :libs selected-lib variants)))
+        use-scalar
+        (or (get-toggle-value manifest (contains-toggle platform :libs scalar-lib))
+            (and (= :box3d (:3d choice))
+                 scalar-default
+                 ;; A stock V3 preset writes "box2d" even without a SIMD flag.
+                 (or (not (get-toggle-value manifest (contains-toggle platform :libs lib)))
+                     (not (get-toggle-value manifest (contains-toggle platform :libs "box3d" ["box3d" "box3d_nosimd"]))))))]
+    (contains-toggle platform :libs (if use-scalar scalar-lib lib) variants)))
 
 (def physics-setting
   ;; by default, legacy 2d and 3d are included in `physics` lib
@@ -629,8 +626,10 @@
 
             {:2d :legacy :3d :bullet}))
 
-        stock
-        (stock-setting (libs-toggles all-platforms ["physics_2d" "box2d" "script_box2d"]))
+        stock-v3-toggles
+        (vec (libs-toggles all-platforms ["physics_2d" "box2d" "script_box2d"]))
+
+        stock (stock-setting stock-v3-toggles)
 
         box3d-backend
         (libs-toggles all-platforms ["physics_3d_box3d" "script_box3d"])
@@ -640,7 +639,20 @@
            (fn select-physics-choices [manifest choice]
              (if-not (or (= :box3d (:3d choice))
                          (coll/any? #(get-toggle-value manifest %) box3d-backend))
-               (:choices stock)
+               (let [scalar-platforms
+                     (coll/into-> web #{}
+                       (filter (fn [platform]
+                                 (and (get-toggle-value manifest (contains-toggle platform :libs "box2d_nosimd"))
+                                      (get-toggle-value manifest (contains-toggle platform :libs "physics_2d"))))))]
+                 (if (coll/empty? scalar-platforms)
+                   (:choices stock)
+                   (:choices
+                     (stock-setting
+                       (mapv (fn [{:keys [platform value] :as toggle}]
+                               (if (and (= "box2d" value) (contains? scalar-platforms platform))
+                                 (web-physics-lib-toggle manifest choice platform value)
+                                 toggle))
+                             stock-v3-toggles)))))
                (let [include-2d-v3
                      (coll/into-> [(libs-toggles all-platforms ["physics_2d"])
                                    (libs-toggles native-platforms ["box2d"])
@@ -1312,6 +1324,16 @@
                                               :options [[:bullet "Bullet"]
                                                         [:box3d "Box3D"]
                                                         [:none "None"]]}))
+            (dynamic ext-edit-type
+                     (g/constantly
+                       {:type g/Bool
+                        :to-type (fn physics-3d-enabled [backend]
+                                   (some-> backend (not= :none)))
+                        :set-fn (fn set-physics-3d-enabled [_evaluation-context node-id backend enabled]
+                                  (g/set-property node-id :physics-3d
+                                    (if enabled
+                                      (if (= :box3d backend) :box3d :bullet)
+                                      :none)))}))
             (value (g/fnk [manifest] (:3d (get-setting-value manifest physics-setting))))
             (set (setting-property-updater physics-setting assoc :3d)))
   (property rig+model g/Any
