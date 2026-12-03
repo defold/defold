@@ -23,6 +23,7 @@
     #  include <errno.h>
     #elif defined(__EMSCRIPTEN__)
     #  include <unistd.h>
+    #  include <errno.h>
     #else
     #  include <errno.h>
     #endif
