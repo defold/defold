@@ -664,6 +664,56 @@ namespace dmGameSystem
         *weights_count_out = wcount;
     }
 
+    static inline bool MorphTargetsNeedShaderData(const MeshRenderItem* render_item, dmRender::HMaterial material)
+    {
+        return render_item->m_Mesh->m_MorphTargetCount > 0 && dmRender::GetMaterialHasMorphTargetsSampler(material);
+    }
+
+    static inline bool MorphTargetsNeedUniformWeights(const MeshRenderItem* render_item, dmRender::HMaterial material)
+    {
+        return MorphTargetsNeedShaderData(render_item, material) && !dmRender::GetMaterialHasMorphTargetWeightsAttribute(material);
+    }
+
+    static dmArray<dmVMath::Vector4>& GetPackedMorphWeights(ModelWorld* world, const MeshRenderItem* render_item, uint32_t capacity)
+    {
+        const float* weights;
+        uint32_t count;
+        GetRenderItemMorphWeights(render_item->m_Component, render_item, &weights, &count);
+        count = dmMath::Min(count, render_item->m_Mesh->m_MorphTargetCount);
+
+        dmArray<dmVMath::Vector4>& scratch = world->m_ScratchMorphWeightsConstants;
+        scratch.EnsureSize((capacity + 3) / 4);
+        for (uint32_t i = 0; i < capacity; ++i)
+        {
+            scratch[i / 4].setElem(i % 4, i < count ? weights[i] : 0.0f);
+        }
+        return scratch;
+    }
+
+    static dmArray<dmVMath::Vector4>& GetUniformMorphWeights(ModelWorld* world, const MeshRenderItem* render_item, dmRender::HMaterial material)
+    {
+        dmRender::HConstant mw_constant = 0;
+        uint32_t shader_vec4_slots = 1;
+        if (dmRender::GetMaterialProgramConstant(material, dmRender::CONSTANT_MORPH_TARGETS_WEIGHTS, mw_constant))
+        {
+            dmRender::GetConstantValues(mw_constant, &shader_vec4_slots);
+            if (shader_vec4_slots == 0)
+            {
+                shader_vec4_slots = 1;
+            }
+        }
+
+        const uint32_t mesh_morph_count = render_item->m_Mesh->m_MorphTargetCount;
+        const uint32_t max_weights_in_shader = shader_vec4_slots * 4;
+        if (mesh_morph_count > max_weights_in_shader)
+        {
+            dmLogOnceError("Model mesh has %u morph targets; material uniform `morph_targets_weights` has %u vec4 slot(s) (%u weights). Increase the array size in the vertex shader. Extra weights are ignored.",
+                mesh_morph_count, shader_vec4_slots, max_weights_in_shader);
+        }
+
+        return GetPackedMorphWeights(world, render_item, max_weights_in_shader);
+    }
+
     static void HashRenderItem(HashState32* state, ModelWorld* world, ModelComponent* component, const MeshRenderItem& item, dmRender::HMaterial material)
     {
         dmGraphics::HVertexDeclaration instance_vx_decl = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
@@ -696,13 +746,11 @@ namespace dmGameSystem
                 // Uniform morph weights are render constants, so they still need to split
                 // instanced batches. Materials using the morph-target weight instance
                 // attribute carry the weights in the instance stream instead.
-                if (!dmRender::GetMaterialHasMorphTargetWeightsAttribute(material))
+                if (MorphTargetsNeedUniformWeights(&item, material))
                 {
                     component->m_HasUniformMorphWeights = 1;
-                    const float* weights;
-                    uint32_t weights_count;
-                    GetRenderItemMorphWeights(component, &item, &weights, &weights_count);
-                    dmHashUpdateBuffer32(state, weights, sizeof(float) * weights_count);
+                    const dmArray<dmVMath::Vector4>& weights = GetUniformMorphWeights(world, &item, material);
+                    dmHashUpdateBuffer32(state, weights.Begin(), weights.Size() * sizeof(dmVMath::Vector4));
                 }
             }
 
@@ -992,14 +1040,6 @@ namespace dmGameSystem
         return 0;
     }
 
-    static void FillMorphWeightsFloatSlots(const float* weights, uint32_t weight_count, float* out, uint32_t slot_count)
-    {
-        for (uint32_t i = 0; i < slot_count; ++i)
-        {
-            out[i] = i < weight_count ? weights[i] : 0.0f;
-        }
-    }
-
     static uint8_t* WriteMeshAttributes(ModelWorld* world, dmRender::HRenderContext render_context, MeshRenderItem* render_item, dmGraphics::VertexStepFunction step_function, dmGraphics::VertexAttributeInfos* attribute_infos, uint8_t* write_ptr, uint32_t vertex_count)
     {
         const uint32_t mesh_semantics = dmGraphics::SEMANTIC_FLAG_POSITION | dmGraphics::SEMANTIC_FLAG_NORMAL |
@@ -1041,19 +1081,8 @@ namespace dmGameSystem
         {
             morph_target_weights_vector_type = morph_attribute->m_VectorType;
             const uint32_t weight_capacity = dmGraphics::VectorTypeToElementCount(morph_target_weights_vector_type);
-            const uint32_t vec4_slots      = (weight_capacity + 3) / 4;
-            const float* weights           = 0;
-            uint32_t weights_count         = 0;
-
-            GetRenderItemMorphWeights(render_item->m_Component, render_item, &weights, &weights_count);
-
-            // Apply at most this mesh's own morph-target count; extra weights are ignored (set_blend_weights docs).
-            weights_count = dmMath::Min(weights_count, render_item->m_Mesh->m_MorphTargetCount);
-
-            dmArray<dmVMath::Vector4>& scratch = world->m_ScratchMorphWeightsConstants;
-            scratch.EnsureSize(vec4_slots);
-            FillMorphWeightsFloatSlots(weights, weights_count, (float*) scratch.Begin(), weight_capacity);
-            morph_target_weights_channels[0] = (float*) scratch.Begin();
+            const dmArray<dmVMath::Vector4>& weights = GetPackedMorphWeights(world, render_item, weight_capacity);
+            morph_target_weights_channels[0] = (const float*)weights.Begin();
 
             const uint32_t mesh_morph_count = render_item->m_Mesh->m_MorphTargetCount;
             if (mesh_morph_count > weight_capacity)
@@ -1597,30 +1626,7 @@ namespace dmGameSystem
         }
     }
 
-    static void FillMorphWeightsVector4Slots(const float* weights, uint32_t weight_count, dmVMath::Vector4* out, uint32_t num_vec4_slots)
-    {
-        for (uint32_t s = 0; s < num_vec4_slots; ++s)
-        {
-            const uint32_t base = s * 4;
-            out[s].setX(base + 0 < weight_count ? weights[base + 0] : 0.0f);
-            out[s].setY(base + 1 < weight_count ? weights[base + 1] : 0.0f);
-            out[s].setZ(base + 2 < weight_count ? weights[base + 2] : 0.0f);
-            out[s].setW(base + 3 < weight_count ? weights[base + 3] : 0.0f);
-        }
-    }
-
-    static inline bool MorphTargetsNeedShaderData(const MeshRenderItem* render_item, dmRender::HMaterial material)
-    {
-        return render_item->m_Mesh->m_MorphTargetCount > 0 && dmRender::GetMaterialHasMorphTargetsSampler(material);
-    }
-
-    static inline bool MorphTargetsNeedUniformWeights(const MeshRenderItem* render_item, dmRender::HMaterial material)
-    {
-        return MorphTargetsNeedShaderData(render_item, material) && !dmRender::GetMaterialHasMorphTargetWeightsAttribute(material);
-    }
-
-    static void ApplyMorphToRenderObject(ModelWorld* world, dmRender::RenderObject* ro, dmRender::HMaterial material,
-        ModelComponent* component, const MeshRenderItem* render_item)
+    static void ApplyMorphToRenderObject(ModelWorld* world, dmRender::RenderObject* ro, dmRender::HMaterial material, const MeshRenderItem* render_item)
     {
         if (!MorphTargetsNeedShaderData(render_item, material))
         {
@@ -1630,47 +1636,13 @@ namespace dmGameSystem
         uint32_t unit = dmRender::GetMaterialInternalTextureSlot(material, dmRender::SAMPLER_MORPH_TARGETS);
         ro->m_Textures[unit] = render_item->m_MorphTargetTexture;
 
-        if (dmRender::GetMaterialHasMorphTargetWeightsAttribute(material))
+        if (dmRender::GetMaterialHasMorphTargetWeightsAttribute(material) || !ro->m_ConstantBuffer)
         {
             return;
         }
 
-        dmRender::HConstant mw_constant = 0;
-        uint32_t shader_vec4_slots = 1;
-        if (dmRender::GetMaterialProgramConstant(material, dmRender::CONSTANT_MORPH_TARGETS_WEIGHTS, mw_constant))
-        {
-            dmRender::GetConstantValues(mw_constant, &shader_vec4_slots);
-            if (shader_vec4_slots == 0)
-            {
-                shader_vec4_slots = 1;
-            }
-        }
-
-        const uint32_t mesh_morph_count = render_item->m_Mesh->m_MorphTargetCount;
-        const uint32_t max_weights_in_shader = shader_vec4_slots * 4;
-        if (mesh_morph_count > max_weights_in_shader)
-        {
-            dmLogOnceError("Model mesh has %u morph targets; material uniform `morph_targets_weights` has %u vec4 slot(s) (%u weights). Increase the array size in the vertex shader. Extra weights are ignored.",
-                mesh_morph_count, shader_vec4_slots, max_weights_in_shader);
-        }
-
-        if (!ro->m_ConstantBuffer)
-        {
-            return;
-        }
-
-        uint32_t weights_count = 0;
-        const float* weights = 0;
-        GetRenderItemMorphWeights(component, render_item, &weights, &weights_count);
-
-        // Apply at most this mesh's own morph-target count; extra weights are ignored (set_blend_weights docs).
-        weights_count = dmMath::Min(weights_count, mesh_morph_count);
-
-        dmArray<dmVMath::Vector4>& scratch = world->m_ScratchMorphWeightsConstants;
-        scratch.EnsureSize(shader_vec4_slots);
-        FillMorphWeightsVector4Slots(weights, weights_count, scratch.Begin(), shader_vec4_slots);
-
-        dmRender::SetNamedConstant(ro->m_ConstantBuffer, dmRender::CONSTANT_MORPH_TARGETS_WEIGHTS, scratch.Begin(), shader_vec4_slots);
+        dmArray<dmVMath::Vector4>& weights = GetUniformMorphWeights(world, render_item, material);
+        dmRender::SetNamedConstant(ro->m_ConstantBuffer, dmRender::CONSTANT_MORPH_TARGETS_WEIGHTS, weights.Begin(), weights.Size());
     }
 
     static inline void EnsureBindPoseCacheBufferSize(ModelWorld* world, uint32_t max_width, uint32_t max_height)
@@ -2117,7 +2089,7 @@ namespace dmGameSystem
             dmGameSystem::EnableRenderObjectConstants(&ro, constants);
         }
 
-        ApplyMorphToRenderObject(world, &ro, render_material, component, render_item);
+        ApplyMorphToRenderObject(world, &ro, render_material, render_item);
 
         dmRender::AddToRender(render_context, &ro);
 
@@ -2265,7 +2237,7 @@ namespace dmGameSystem
                 dmGameSystem::EnableRenderObjectConstants(&ro, constants);
             }
 
-            ApplyMorphToRenderObject(world, &ro, render_material, component, render_item);
+            ApplyMorphToRenderObject(world, &ro, render_material, render_item);
 
             dmRender::AddToRender(render_context, &ro);
 
@@ -2289,21 +2261,7 @@ namespace dmGameSystem
         dmRender::HMaterial material             = GetRenderMaterial(render_context_material,component, component->m_Resource, material_index);
         dmGraphics::HVertexDeclaration inst_decl = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
 
-        // Uniform weights are shared by all instances in a draw.
-        bool uniform_morph_override = render_context_material && MorphTargetsNeedUniformWeights(render_item, material);
-        if (inst_decl && uniform_morph_override)
-        {
-            // Keep the override's instance layout (e.g. world matrices), but give
-            // each set of uniform weights its own draw.
-            for (uint32_t* entry = begin; entry != end; ++entry)
-            {
-                const MeshRenderItem* item = (MeshRenderItem*)buf[*entry].m_UserData;
-                RenderBatchLocalVSInstanced(world, render_context, render_context_material, item->m_MaterialIndex,
-                    item->m_Component, buf, entry, entry + 1, inst_decl);
-                world->m_RenderBatchLocalVSInstancedCount++;
-            }
-        }
-        else if (inst_decl)
+        if (inst_decl)
         {
             RenderBatchLocalVSInstanced(world, render_context, render_context_material, material_index, component, buf, begin, end, inst_decl);
             world->m_RenderBatchLocalVSInstancedCount++;

@@ -4392,31 +4392,48 @@ TEST_F(ModelTest, MaterialTextureAfterArrayFallback)
     dmResource::Release(m_Factory, material);
 }
 
-// A render-script override can replace per-instance morph weights with uniforms.
-// Keep each model's weights and the override's instance layout in separate draws.
+// A uniform-weight override batches equal uploaded weights and splits different weights between draws.
 TEST_F(ModelInstancingCompatibilityTest, UniformMorphMaterialOverride)
 {
     dmGameSystem::MaterialResource* override_resource = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/morph_instanced_legacy.materialc", (void**)&override_resource));
-    for (uint32_t i = 0; i < 2; ++i)
+    float common_weights[] = { 0.25f };
+    dmGameObject::HComponent components[2];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(components); ++i)
     {
         uint32_t component_type;
-        dmGameObject::HComponent component;
         dmGameObject::HComponentWorld world;
-        ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(m_Instances[i], dmHashString64("model"), &component_type, &component, &world));
-        float weights[] = {i ? 0.75f : 0.25f, 0.5f};
-        dmGameSystem::CompModelSetBlendWeights((dmGameSystem::ModelComponent*)component, weights, DM_ARRAY_SIZE(weights));
+        ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(m_Instances[i], dmHashString64("model"), &component_type, &components[i], &world));
+        dmGameSystem::CompModelSetBlendWeights((dmGameSystem::ModelComponent*)components[i], common_weights, DM_ARRAY_SIZE(common_weights));
     }
+
     DrawAndAssertBatches(1);
     dmRender::HRenderContext context = m_RenderContext;
     uint64_t hash = dmRender::GetMaterialRenderHash(override_resource->m_Material);
     dmRender::TestSetMaterial(context, override_resource->m_Material);
-    DrawAndAssertBatches(2);
+    DrawSubmittedAndAssertBatches(1);
+
+    float different_weights[] = { 0.75f, 0.5f };
+    dmGameSystem::CompModelSetBlendWeights((dmGameSystem::ModelComponent*)components[1], different_weights, DM_ARRAY_SIZE(different_weights));
+    DrawSubmittedAndAssertBatches(2);
     for (uint32_t i = 0; i < dmRender::TestGetRenderObjectCount(context); ++i)
     {
-        ASSERT_EQ(1u, dmRender::TestGetRenderObject(context, i)->m_InstanceCount);
-        ASSERT_NE((dmGraphics::HVertexDeclaration)0, dmRender::TestGetRenderObject(context, i)->m_VertexDeclarations[1]);
+        const dmRender::RenderObject& ro = *dmRender::TestGetRenderObject(context, i);
+        ASSERT_EQ(1u, ro.m_InstanceCount);
+        ASSERT_NE((dmGraphics::HVertexDeclaration)0, ro.m_VertexDeclarations[1]);
+        dmVMath::Vector4* values;
+        uint32_t count;
+        ASSERT_TRUE(dmRender::GetNamedConstant(ro.m_ConstantBuffer, dmRender::CONSTANT_MORPH_TARGETS_WEIGHTS, &values, &count));
+        ASSERT_EQ(1u, count);
+        bool first = ro.m_Material == m_Materials[0]->m_Material;
+        ASSERT_EQ(first ? common_weights[0] : different_weights[0], values[0].getX());
+        ASSERT_EQ(first ? 0.0f : different_weights[1], values[0].getY());
     }
+
+    // The mesh has two targets. An explicit zero and an unused third weight have the same uploaded value.
+    float equivalent_weights[] = { 0.25f, 0.0f, 1.0f };
+    dmGameSystem::CompModelSetBlendWeights((dmGameSystem::ModelComponent*)components[1], equivalent_weights, DM_ARRAY_SIZE(equivalent_weights));
+    DrawSubmittedAndAssertBatches(1);
     ASSERT_EQ(hash, dmRender::GetMaterialRenderHash(override_resource->m_Material));
     dmRender::TestSetMaterial(context, 0);
     dmResource::Release(m_Factory, override_resource);
