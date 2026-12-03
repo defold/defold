@@ -253,6 +253,7 @@
            ["F10" :debugger.step-over]
            ["F11" :debugger.step-into]
            ["F2" :edit.rename]
+           ["F3" :code.find-next]
            ["F5" :debugger.start]
            ["F5" :debugger.continue]
            ["F6" :window.toggle-left-pane]

@@ -37,10 +37,6 @@ public abstract class Publisher {
 
     public IResource getPublisherSettingsResorce() { return this.settings.getResource(); }
 
-    public String getSupportedVersions() {
-        return this.settings.getSupportedVersions();
-    }
-
     public boolean shouldBeMovedIntoBundleFolder() { return this.settings.getSaveZipInBundleFolder(); }
 
     public boolean shouldFolderBeMovedIntoBundleFolder() { return this.settings.getSaveFolderInBundleFolder(); }
