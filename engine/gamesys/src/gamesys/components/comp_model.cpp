@@ -101,6 +101,7 @@ namespace dmGameSystem
         dmGraphics::HVertexDeclaration m_InstanceVertexDeclaration;
         dmRender::HMaterial            m_Material;          // Material this was set up for; re-setup when effective material changes
         uint32_t                       m_MaterialAttributeVersion;
+        uint32_t                       m_DynamicAttributeVersion;
         uint16_t                       m_RenderItemIndex;   // Index into ModelComponent::m_RenderItems this data belongs to
         uint8_t                        m_LastUsedFrame;      // Last frame (ModelWorld::m_CurrentFrameTick) this entry was used
         uint8_t                        m_Initialized   : 1;
@@ -122,13 +123,13 @@ namespace dmGameSystem
         uint32_t                    m_InstanceRenderHash;
         uint32_t                    m_MaterialVersion;
         uint32_t                    m_TextureBindingsVersion;
+        uint32_t                    m_DynamicAttributeVersion;
         uint32_t                    m_BoneIndex;
         uint32_t                    m_MaterialIndex;
         uint16_t                    m_AttributeRenderDataIndex;
         uint16_t                    m_DynamicVertexAttributeIndex;
         uint8_t                     m_LocalTransformIsIdentity : 1;
         uint8_t                     m_PerInstanceCustomAttributes  : 1;
-        uint8_t                     m_DynamicVertexAttributesDirty : 1;
         uint8_t                     m_Enabled                      : 1;
     };
 
@@ -153,6 +154,8 @@ namespace dmGameSystem
         TextureResource*                 m_Textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
         /// Override material
         MaterialResource*                m_Material;
+        dmRender::HMaterial              m_BatchOverrideMaterial;
+        uint32_t                         m_BatchOverrideVersion;
         /// Node instances corresponding to the bones
         dmArray<dmGameObject::HInstance> m_NodeInstances;
         dmArray<MeshRenderItem>          m_RenderItems;
@@ -661,10 +664,8 @@ namespace dmGameSystem
         *weights_count_out = wcount;
     }
 
-    static void HashRenderItem(HashState32* state, ModelWorld* world, ModelComponent* component, const MeshRenderItem& item)
+    static void HashRenderItem(HashState32* state, ModelWorld* world, ModelComponent* component, const MeshRenderItem& item, dmRender::HMaterial material)
     {
-        MaterialResource* material_res =  GetMaterialResource(component, component->m_Resource, item.m_MaterialIndex);
-        dmRender::HMaterial material = material_res->m_Material;
         dmGraphics::HVertexDeclaration instance_vx_decl = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
 
         // A draw can supply only one immutable PBR material, including when a render
@@ -695,8 +696,6 @@ namespace dmGameSystem
                 // Uniform morph weights are render constants, so they still need to split
                 // instanced batches. Materials using the morph-target weight instance
                 // attribute carry the weights in the instance stream instead.
-                // Render-script overrides are resolved later. RenderBatchLocalVS
-                // handles overrides which replace the instance attribute with a uniform.
                 if (!dmRender::GetMaterialHasMorphTargetWeightsAttribute(material))
                 {
                     component->m_HasUniformMorphWeights = 1;
@@ -749,7 +748,8 @@ namespace dmGameSystem
         }
         else
         {
-            dmHashUpdateBuffer32(state, &material_res->m_Material, sizeof(material_res->m_Material));
+            dmRender::HMaterial component_material = GetComponentMaterial(component, component->m_Resource, item.m_MaterialIndex);
+            dmHashUpdateBuffer32(state, &component_material, sizeof(component_material));
         }
     }
 
@@ -779,13 +779,14 @@ namespace dmGameSystem
         {
             HashState32 state_clone;
             dmHashClone32(&state_clone, &state, false);
-            HashRenderItem(&state_clone, world, component, component->m_RenderItems[i]);
-            component->m_RenderItems[i].m_InstanceRenderHash = dmHashFinal32(&state_clone);
             MaterialResource* material = GetMaterialResource(component, component->m_Resource, component->m_RenderItems[i].m_MaterialIndex);
+            dmRender::HMaterial draw_material = component->m_BatchOverrideMaterial ? component->m_BatchOverrideMaterial : material->m_Material;
+            HashRenderItem(&state_clone, world, component, component->m_RenderItems[i], draw_material);
+            component->m_RenderItems[i].m_InstanceRenderHash = dmHashFinal32(&state_clone);
             component->m_RenderItems[i].m_MaterialVersion = dmRender::GetMaterialVersion(material->m_Material);
             component->m_RenderItems[i].m_TextureBindingsVersion = material->m_TextureBindingsVersion;
             dmRender::SetBatchKey(world->m_RenderContext, component->m_RenderItems[i].m_RenderItem, component->m_RenderItems[i].m_InstanceRenderHash);
-            SetRenderItemMaterial(world, &component->m_RenderItems[i], GetComponentMaterial(component, component->m_Resource, component->m_RenderItems[i].m_MaterialIndex));
+            SetRenderItemMaterial(world, &component->m_RenderItems[i], material->m_Material);
         }
 
         component->m_ReHash = 0;
@@ -794,6 +795,8 @@ namespace dmGameSystem
     static void PrepareRenderList(void* user_data)
     {
         ModelWorld* world = (ModelWorld*)user_data;
+        dmRender::HMaterial override_material = dmRender::GetContextMaterial(world->m_RenderContext);
+        uint32_t override_version = override_material ? dmRender::GetMaterialVersion(override_material) : 0;
         const dmArray<ModelComponent*>& components = world->m_Components.GetRawObjects();
         for (uint32_t i = 0; i < components.Size(); ++i)
         {
@@ -804,6 +807,12 @@ namespace dmGameSystem
             }
 
             // Reuse the final batch keys until a component or shared resource changes.
+            if (component.m_BatchOverrideMaterial != override_material || component.m_BatchOverrideVersion != override_version)
+            {
+                component.m_BatchOverrideMaterial = override_material;
+                component.m_BatchOverrideVersion = override_version;
+                component.m_ReHash = 1;
+            }
             for (uint32_t j = 0; j < component.m_RenderItems.Size() && !component.m_ReHash; ++j)
             {
                 MeshRenderItem& render_item = component.m_RenderItems[j];
@@ -1111,7 +1120,6 @@ namespace dmGameSystem
         // Instance-only layouts reuse the mesh's existing vertex buffer.
         if (non_default_attribute->m_NumInfos == 0)
         {
-            render_item->m_DynamicVertexAttributesDirty = 0;
             return;
         }
 
@@ -1133,7 +1141,7 @@ namespace dmGameSystem
 
         free(attribute_data);
 
-        render_item->m_DynamicVertexAttributesDirty = 0;
+        rd->m_DynamicAttributeVersion = render_item->m_DynamicAttributeVersion;
     }
 
     static void SetMeshAttributeRenderData(ModelWorld* world, ModelComponent* component, dmRender::HRenderContext render_context, dmRender::HMaterial material, MeshRenderItem* render_item, dmGraphics::VertexAttribute* model_attributes, uint32_t model_attribute_count, MeshAttributeRenderData* rd)
@@ -1352,6 +1360,7 @@ namespace dmGameSystem
             item.m_InstanceRenderHash = 0;
             item.m_MaterialVersion = 0;
             item.m_TextureBindingsVersion = 0;
+            item.m_DynamicAttributeVersion = 0;
 
             // This model is a child under a bone, but isn't actually skinned
             if (item.m_Model->m_BoneId && bone_id_to_indices)
@@ -1940,7 +1949,8 @@ namespace dmGameSystem
                                                                                  instance_component->m_Resource->m_Materials[instance_material_index].m_AttributeCount,
                                                                                  attribute_rd);
 
-                    if (!use_transform_layout || instance_render_item->m_DynamicVertexAttributesDirty)
+                    bool vertex_values_changed = attribute_rd->m_VertexBuffer && attribute_rd->m_DynamicAttributeVersion != instance_render_item->m_DynamicAttributeVersion;
+                    if (!use_transform_layout || vertex_values_changed)
                     {
                         // A fresh descriptor forwards this material's infos without writing
                         // through the pointer borrowed from the previous material.
@@ -1960,7 +1970,7 @@ namespace dmGameSystem
                                            attribute_infos,
                                            GetRenderMaterialCoordinateSpace(instance_material));
 
-                        if (instance_render_item->m_DynamicVertexAttributesDirty)
+                        if (vertex_values_changed)
                         {
                             SetMeshAttributeRenderData(world, instance_component, render_context, &instance_material_infos, attribute_infos, instance_render_item, instance_component->m_Resource->m_Materials[instance_material_index].m_Attributes, instance_component->m_Resource->m_Materials[instance_material_index].m_AttributeCount, attribute_rd);
 
@@ -2180,7 +2190,7 @@ namespace dmGameSystem
                         component->m_Resource->m_Materials[material_index].m_AttributeCount,
                         attribute_rd);
 
-                if (render_item->m_DynamicVertexAttributesDirty)
+                if (attribute_rd->m_VertexBuffer && attribute_rd->m_DynamicAttributeVersion != render_item->m_DynamicAttributeVersion)
                 {
                     SetMeshAttributeRenderData(world, component,
                         render_context,
@@ -2279,8 +2289,7 @@ namespace dmGameSystem
         dmRender::HMaterial material             = GetRenderMaterial(render_context_material,component, component->m_Resource, material_index);
         dmGraphics::HVertexDeclaration inst_decl = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
 
-        // The dispatch key was made before the render-script material override.
-        // A uniform cannot represent distinct instance weights in a single draw.
+        // Uniform weights are shared by all instances in a draw.
         bool uniform_morph_override = render_context_material && MorphTargetsNeedUniformWeights(render_item, material);
         if (inst_decl && uniform_morph_override)
         {
@@ -3358,16 +3367,11 @@ namespace dmGameSystem
             uint16_t* dynamic_attribute_index_ptr = render_item ? &render_item->m_DynamicVertexAttributeIndex : 0;
 
             res = SetMaterialAttribute(world->m_DynamicVertexAttributePool, dynamic_attribute_index_ptr, material, params.m_PropertyId, params.m_Value, CompModelGetMaterialAttributeCallback, component, &attribute);
-            if (res == dmGameObject::PROPERTY_RESULT_OK)
+            if (res == dmGameObject::PROPERTY_RESULT_OK && render_item)
             {
-                // Mark the render item as dirty if the overridden attribute is not an instanced attribute
-                // For instanced attributes, we will copy the data anyway so this just makes sure we don't
-                // copy the base vertex data when we don't need to.
-                if (attribute->m_StepFunction != dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE && render_item)
-                {
-                    render_item->m_DynamicVertexAttributesDirty = 1;
-                    component->m_ReHash = 1;
-                }
+                // Each pass can give this attribute a different step function and cached vertex buffer.
+                ++render_item->m_DynamicAttributeVersion;
+                component->m_ReHash |= component->m_BatchOverrideMaterial != 0 || attribute->m_StepFunction == dmGraphics::VERTEX_STEP_FUNCTION_VERTEX;
             }
         }
         return res;
@@ -3394,7 +3398,7 @@ namespace dmGameSystem
                     if (component->m_Resource->m_Materials[j].m_Material == resource)
                         material_changed = true;
                 }
-                if (material_changed || texture_reloaded)
+                if (material_changed || texture_reloaded || (reloaded_material && component->m_BatchOverrideMaterial == reloaded_material))
                 {
                     // Reloads can replace GPU handles while retaining resource pointers.
                     component->m_ReHash = 1;

@@ -4484,6 +4484,47 @@ TEST_F(ModelInstancingCompatibilityTest, AttributeChangesBetweenDraws)
     }
 }
 
+// The component materials use instance_data per instance, while each override reads it per vertex.
+// Switching passes must update the batch and every cached vertex buffer after component edits.
+TEST_F(ModelInstancingCompatibilityTest, VertexAttributesInMaterialOverride)
+{
+    dmGraphics::HProgram program = dmRender::GetMaterialProgram(m_Materials[0]->m_Material);
+    dmRender::HMaterial overrides[] = { dmRender::NewMaterial(m_RenderContext, program), dmRender::NewMaterial(m_RenderContext, program) };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(overrides); ++i)
+    {
+        dmRender::SetMaterialVertexSpace(overrides[i], dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL);
+    }
+
+    dmGraphics::VertexAttribute::VectorType types[] = { dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4, dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4 };
+    const Vector4 red(1, 0, 0, 1), green(0, 1, 0, 1), blue(0, 0, 1, 1);
+    const Vector4 values[][2] = { { red, green }, { blue, blue }, { green, red } };
+    dmGameObject::PropertyOptions options;
+    DrawAndAssertBatches(1);
+    for (uint32_t pass = 0; pass < DM_ARRAY_SIZE(values); ++pass)
+    {
+        dmRender::TestSetMaterial(m_RenderContext, 0);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(m_Instances); ++i)
+        {
+            ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(m_Instances[i], dmHashString64("model"),
+                                                                                  dmHashString64("instance_data"), options, dmGameObject::PropertyVar(values[pass][i])));
+        }
+
+        DrawSubmittedAndAssertBatches(1);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(overrides); ++i)
+        {
+            dmRender::TestSetMaterial(m_RenderContext, overrides[i]);
+            DrawSubmittedAndAssertBatches(pass == 1 ? 1 : 2);
+            AssertVertexAttributeValues(values[pass], types);
+        }
+    }
+
+    dmRender::TestSetMaterial(m_RenderContext, 0);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(overrides); ++i)
+    {
+        dmRender::DeleteMaterial(m_RenderContext, overrides[i]);
+    }
+}
+
 // Uniform morph weight edits and resets must invalidate cached final batch keys, including between draws.
 TEST_F(ModelInstancingCompatibilityTest, UniformMorphWeightsChangeBetweenDraws)
 {
