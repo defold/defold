@@ -12,6 +12,14 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <stdio.h>
+#include <string.h>
+
+#if defined(__linux__)
+#include <signal.h>
+#include <sys/resource.h>
+#endif
+
 #include "script.h"
 #include "script/sys_ddf.h"
 #include "test_script.h"
@@ -21,14 +29,6 @@
 #include <dlib/log.h>
 #include <dlib/message.h>
 #include <dlib/socket.h>
-
-#include <stdio.h>
-#include <string.h>
-
-#if defined(__linux__)
-    #include <signal.h>
-    #include <sys/resource.h>
-#endif
 
 class ScriptSysTest : public dmScriptTest::ScriptTest
 {
