@@ -1531,6 +1531,14 @@ var Module = {
                 Module.persistentSync();
                 return r;
             };
+            // A close-triggered sync snapshots the local file system before a following rename.
+            // Queue another sync after the rename so the target file rather than the temporary one is persisted.
+            var _rename = FS.rename;
+            FS.rename = function(oldPath, newPath) {
+                var r = _rename(oldPath, newPath);
+                Module.persistentSync();
+                return r;
+            };
         }
         catch (error) {
             Module.persistentStorage = false;
