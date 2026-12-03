@@ -356,63 +356,28 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         return null;
     }
 
-    private static ShaderDesc.Builder getShaderBuilderFromResource(String path) {
-        try {
-            byte[] data = Files.readAllBytes(Paths.get(path));
-            ShaderDesc.Builder shaderBuilder = ShaderDesc.newBuilder();
-            shaderBuilder.mergeFrom(data);
-            return shaderBuilder;
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     // Running standalone:
     // java -classpath $DYNAMO_HOME/share/java/bob-light.jar com.dynamo.bob.pipeline.MaterialBuilder <path-in.material> <path-in.spc> <path-out.materialc> <shader-name> <content-root>
     public static void main(String[] args) throws IOException, CompileExceptionError {
 
         System.setProperty("java.awt.headless", "true");
 
-        String basedir = ".";
-        String pathIn = args[0];
-        // The .spc path is automatically passed in from waf, but it's currently not used since we derive the path from the material
-        // String pathSpc = args[1];
-        String pathOut = args[2];
-        String shaderName = null;
-        File fileIn = new File(pathIn);
-        File fileOut = new File(pathOut);
+        Path materialPath = Paths.get(args[0]);
+        Path shaderPath = Paths.get(args[1]);
+        Path outputPath = Paths.get(args[2]);
+        Path contentRoot = Paths.get(args.length >= 5 ? args[4] : ".").toAbsolutePath();
 
-        if (args.length >= 4) {
-            shaderName = args[3];
-        }
-
-        if (args.length >= 5) {
-            basedir = args[4];
-        }
-
-        try (Reader reader = new BufferedReader(new FileReader(pathIn));
-             OutputStream output = new BufferedOutputStream(new FileOutputStream(pathOut))) {
-
-            MaterialDesc.Builder materialBuilder = MaterialDesc.newBuilder();
+        MaterialDesc.Builder materialBuilder = MaterialDesc.newBuilder();
+        try (Reader reader = Files.newBufferedReader(materialPath)) {
             TextFormat.merge(reader, materialBuilder);
-
-            if (shaderName == null) {
-                shaderName = getShaderName(materialBuilder, ".spc");
-            }
-
-            // Construct the project-relative path based from the input material file
-            Path basedirAbsolutePath = Paths.get(basedir).toAbsolutePath();
-            Path shaderProgramProjectPath = Paths.get(fileIn.getAbsolutePath().replace(fileIn.getName(), shaderName));
-            Path shaderProgramRelativePath = basedirAbsolutePath.relativize(shaderProgramProjectPath);
-            Path shaderProgramBuildPath = Paths.get(fileOut.getAbsolutePath()).getParent().resolve(shaderName);
-            String shaderProgramProjectStr = "/" + shaderProgramRelativePath.toString().replace("\\", "/");
-
-            materialBuilder.setProgram(shaderProgramProjectStr);
-
-            ShaderDesc.Builder shaderBuilder = getShaderBuilderFromResource(shaderProgramBuildPath.toString());
-
-            MaterialDesc materialDesc = finalizeMaterial(materialBuilder, shaderBuilder);
-            materialDesc.writeTo(output);
         }
+
+        String shaderName = args.length >= 4 ? args[3] : getShaderName(materialBuilder, ".spc");
+        Path projectPath = contentRoot.relativize(materialPath.toAbsolutePath().resolveSibling(shaderName));
+        materialBuilder.setProgram("/" + projectPath.toString().replace(File.separatorChar, '/'));
+
+        ShaderDesc.Builder shaderBuilder = ShaderDesc.newBuilder().mergeFrom(Files.readAllBytes(shaderPath));
+        MaterialDesc compiled = finalizeMaterial(materialBuilder, shaderBuilder);
+        Files.write(outputPath, compiled.toByteArray());
     }
 }

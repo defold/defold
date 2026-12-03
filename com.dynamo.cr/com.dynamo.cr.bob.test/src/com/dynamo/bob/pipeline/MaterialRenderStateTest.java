@@ -20,11 +20,47 @@ import com.dynamo.graphics.proto.Graphics;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 import com.dynamo.render.proto.Material.MaterialDesc;
 import com.google.protobuf.ByteString;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 
 import static org.junit.Assert.*;
 
 public class MaterialRenderStateTest {
+    @Rule
+    public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    // The standalone compiler reads the explicit shader input and preserves its last output on a missing input.
+    @Test
+    public void standaloneShaderInput() throws Exception {
+        Path root = temporaryFolder.getRoot().toPath();
+        Path source = temporaryFolder.newFolder("materials").toPath().resolve("test.material");
+        Path shader = temporaryFolder.newFolder("compiled-shaders").toPath().resolve("input.spc");
+        Path output = temporaryFolder.newFolder("output").toPath().resolve("test.materialc");
+        Files.writeString(source, "name: \"test\" vertex_program: \"/v.vp\" fragment_program: \"/f.fp\"");
+        Files.write(shader, ShaderDesc.newBuilder().setReflection(reflection()).build().toByteArray());
+        String[] args = {source.toString(), shader.toString(), output.toString(), "logical.spc", root.toString()};
+
+        MaterialBuilder.main(args);
+        byte[] bytes = Files.readAllBytes(output);
+        MaterialDesc compiled = MaterialDesc.parseFrom(bytes);
+        assertEquals("/materials/logical.spc", compiled.getProgram());
+        assertEquals(1, compiled.getRenderState().getConstantsCount());
+
+        Files.delete(shader);
+        try {
+            MaterialBuilder.main(args);
+            fail("Expected the missing shader input to fail compilation");
+        } catch (NoSuchFileException expected) {
+            assertEquals(shader.toString(), expected.getFile());
+        }
+        assertArrayEquals(bytes, Files.readAllBytes(output));
+    }
+
     private static ShaderDesc.ResourceType type(ShaderDesc.ShaderDataType type) {
         ShaderDesc.ResourceType.Builder builder = ShaderDesc.ResourceType.newBuilder();
         builder.setShaderType(type);
