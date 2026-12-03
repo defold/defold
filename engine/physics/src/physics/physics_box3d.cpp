@@ -13,10 +13,10 @@
 // specific language governing permissions and limitations under the License.
 
 #include <stdlib.h>
+#include <box3d/box3d.h>
 #include <box3d/constants.h>
 #include "physics.h"
 #include "physics_private.h"
-#include "box3d/physics_box3d.h"
 #include <dlib/log.h>
 #include <dlib/array.h>
 #include <dlib/profile.h>
@@ -48,7 +48,7 @@ namespace dmPhysics
         : m_TriggerOverlaps(capacity)
         , m_Step(0)
         , m_CollisionSequence(0)
-        , m_SkipComponentEvents(false)
+        , m_MeshShapeCount(0)
         , m_DrawDebug(false)
         {
         }
@@ -64,7 +64,7 @@ namespace dmPhysics
         dmArray<b3ShapeId>       m_Visitors;
         uint64_t                 m_Step;
         uint64_t                 m_CollisionSequence;
-        bool                     m_SkipComponentEvents;
+        uint32_t                 m_MeshShapeCount;
         bool                     m_DrawDebug;
     };
     enum GeometryType
@@ -78,10 +78,12 @@ namespace dmPhysics
         b3HullData*  m_Hull;
         b3MeshData*  m_Mesh;
         uint32_t     m_Refs;
+        float        m_MeshUnitScale; // Remaining conversion from shared mesh vertices to physics units.
     };
     struct Attachment
     {
         Geometry*   m_Geometry;
+        b3MeshData* m_ScaledMesh; // Owned by this attachment when the instance scale must be baked.
         b3Transform m_Local;
         b3ShapeId   m_Id;
         bool        m_Owned;
@@ -98,7 +100,6 @@ namespace dmPhysics
         uint64_t            m_ForceStep;
         b3Vec3              m_DisabledLinearVelocity;
         b3Vec3              m_DisabledAngularVelocity;
-        bool                m_AwakeOnEnable;
     };
 
     static b3Vec3 Vec(const Vector3& v)
@@ -134,16 +135,6 @@ namespace dmPhysics
     {
         Body* body = GetComponentBody(world, b3Shape_GetBody(id));
         return body == b3Shape_GetUserData(id) ? body : 0;
-    }
-
-    float GetBox3DScale(b3WorldId id)
-    {
-        return ((World3D*)b3World_GetUserData(id))->m_Context->m_Params.m_Scale;
-    }
-
-    void SetBox3DComponentEvents(b3WorldId id, bool enabled)
-    {
-        ((World3D*)b3World_GetUserData(id))->m_SkipComponentEvents = !enabled;
     }
 
     bool IsBox3DBackend()
@@ -339,6 +330,19 @@ namespace dmPhysics
         return geometry;
     }
 
+    static b3MeshData* CreateScaledMesh(b3MeshDef def, b3Vec3 scale)
+    {
+        dmArray<b3Vec3> vertices;
+        vertices.SetCapacity(def.vertexCount);
+        for (int i = 0; i < def.vertexCount; ++i)
+        {
+            vertices.Push(b3Mul(scale, def.vertices[i]));
+        }
+
+        def.vertices = vertices.Begin();
+        return b3CreateMesh(&def, 0, 0);
+    }
+
     HCollisionShape3D NewTriangleMeshShape3D(HContext3D context, const float* vertices, uint32_t count, const uint32_t* indices, uint32_t index_count, CollisionObjectType type)
     {
         if (type != COLLISION_OBJECT_TYPE_STATIC || index_count < 3 || count < 3)
@@ -353,7 +357,29 @@ namespace dmPhysics
         def.indices = (int32_t*)indices;
         def.vertexCount = count;
         def.triangleCount = index_count / 3;
-        b3MeshData* mesh = b3CreateMesh(&def, 0, 0);
+        float unit_scale = context->m_Params.m_Scale;
+        b3MeshData* mesh = 0;
+        if (unit_scale != 1.0f)
+        {
+            b3Vec3 scale = { unit_scale, unit_scale, unit_scale };
+            mesh = CreateScaledMesh(def, scale);
+            if (mesh && mesh->triangleCount == def.triangleCount)
+            {
+                unit_scale = 1.0f;
+            }
+            else if (mesh)
+            {
+                // Box3D drops small triangles during import. They may be large enough on a scaled instance.
+                b3DestroyMesh(mesh);
+                mesh = 0;
+            }
+        }
+
+        if (!mesh)
+        {
+            mesh = b3CreateMesh(&def, 0, 0);
+        }
+
         if (!mesh)
         {
             return 0;
@@ -361,6 +387,7 @@ namespace dmPhysics
 
         Geometry* geometry = NewGeometry(MESH);
         geometry->m_Mesh = mesh;
+        geometry->m_MeshUnitScale = unit_scale;
         return geometry;
     }
 
@@ -478,7 +505,43 @@ namespace dmPhysics
         return id;
     }
 
-    static b3ShapeId CreateShape(Body* body, const Attachment& attachment)
+    static b3ShapeId CreateMeshInstance(Body* body, Attachment& attachment, const b3ShapeDef& def, b3Vec3 scale)
+    {
+        const b3MeshData* mesh = attachment.m_Geometry->m_Mesh;
+        b3MeshData* scaled_mesh = 0;
+        float min_scale = dmMath::Min(scale.x, dmMath::Min(scale.y, scale.z));
+        if (min_scale > 0 && min_scale < B3_MIN_SCALE)
+        {
+            // Use the smallest native scale to preserve triangle area in the baked mesh.
+            b3MeshDef mesh_def = {};
+            mesh_def.vertices = (b3Vec3*)b3GetMeshVertices(mesh);
+            mesh_def.vertexCount = mesh->vertexCount;
+            mesh_def.indices = (int32_t*)b3GetMeshTriangles(mesh);
+            mesh_def.triangleCount = mesh->triangleCount;
+            scaled_mesh = CreateScaledMesh(mesh_def, b3MulSV(1.0f / B3_MIN_SCALE, scale));
+            if (!scaled_mesh)
+            {
+                return b3_nullShapeId;
+            }
+
+            scale = b3MulSV(B3_MIN_SCALE, b3Vec3_one);
+        }
+
+        b3ShapeId id = b3CreateMeshShape(body->m_Id, &def, scaled_mesh ? scaled_mesh : mesh, scale);
+        if (B3_IS_NON_NULL(id))
+        {
+            ++body->m_World->m_MeshShapeCount;
+            attachment.m_ScaledMesh = scaled_mesh;
+        }
+        else if (scaled_mesh)
+        {
+            b3DestroyMesh(scaled_mesh);
+        }
+
+        return id;
+    }
+
+    static b3ShapeId CreateShape(Body* body, Attachment& attachment)
     {
         const CollisionObjectData& data = body->m_Data;
         b3ShapeDef def = b3DefaultShapeDef();
@@ -495,7 +558,6 @@ namespace dmPhysics
         def.updateBodyMass = false;
         const Geometry* geometry = attachment.m_Geometry;
         b3Matrix3 basis = b3MulSM(body->m_World->m_Context->m_Params.m_Scale, body->m_ShapeBasis);
-        b3Vec3 scale = { b3Length(basis.cx), b3Length(basis.cy), b3Length(basis.cz) };
         b3Transform t = attachment.m_Local;
         switch (geometry->m_Type)
         {
@@ -503,7 +565,7 @@ namespace dmPhysics
             case CAPSULE:
             {
                 // Defold scales round primitives uniformly by the smallest axis.
-                float uniform_scale = dmMath::Min(scale.x, dmMath::Min(scale.y, scale.z));
+                float uniform_scale = dmMath::Min(b3Length(basis.cx), dmMath::Min(b3Length(basis.cy), b3Length(basis.cz)));
                 float radius = geometry->m_Size.x * uniform_scale;
                 b3Vec3 center = b3MulSV(uniform_scale, t.p);
                 if (geometry->m_Type == SPHERE)
@@ -530,11 +592,38 @@ namespace dmPhysics
                     return b3_nullShapeId;
                 }
 
-                return b3CreateMeshShape(body->m_Id, &def, geometry->m_Mesh, scale);
+                const b3Matrix3& object_basis = body->m_ShapeBasis;
+                b3Vec3 scale = { b3Length(object_basis.cx), b3Length(object_basis.cy), b3Length(object_basis.cz) };
+                return CreateMeshInstance(body, attachment, def, b3MulSV(geometry->m_MeshUnitScale, scale));
             }
         }
 
         return b3_nullShapeId;
+    }
+
+    static void ReleaseMeshInstance(Body* body, const Attachment& attachment)
+    {
+        if (attachment.m_Geometry->m_Type == MESH)
+        {
+            --body->m_World->m_MeshShapeCount;
+            if (attachment.m_ScaledMesh)
+            {
+                b3DestroyMesh(attachment.m_ScaledMesh);
+            }
+        }
+    }
+
+    static void DestroyBody(Body* body)
+    {
+        b3DestroyBody(body->m_Id);
+        for (uint32_t i = 0; i < body->m_Shapes.Size(); ++i)
+        {
+            const Attachment& attachment = body->m_Shapes[i];
+            ReleaseMeshInstance(body, attachment);
+            DeleteCollisionShape3D(attachment.m_Geometry);
+        }
+
+        delete body;
     }
 
     static void UpdateMass(Body* body)
@@ -571,7 +660,6 @@ namespace dmPhysics
         Body* body = new Body();
         body->m_Data = data;
         body->m_Force = Vector3(0.0f);
-        body->m_AwakeOnEnable = true;
         body->m_World = world;
         b3WorldTransform pose = ReadBodyTransform(body, &body->m_ShapeBasis);
         b3BodyDef def = b3DefaultBodyDef();
@@ -595,13 +683,7 @@ namespace dmPhysics
             attachment.m_Id = CreateShape(body, attachment);
             if (B3_IS_NULL(attachment.m_Id))
             {
-                b3DestroyBody(body->m_Id);
-                for (uint32_t j = 0; j < body->m_Shapes.Size(); ++j)
-                {
-                    DeleteCollisionShape3D(body->m_Shapes[j].m_Geometry);
-                }
-
-                delete body;
+                DestroyBody(body);
                 return 0;
             }
 
@@ -634,19 +716,13 @@ namespace dmPhysics
     {
         Body* body = (Body*)handle;
         OverlapCacheRemove(&world->m_TriggerOverlaps, (uint64_t)body);
-        b3DestroyBody(body->m_Id);
-        for (uint32_t i = 0; i < body->m_Shapes.Size(); ++i)
-        {
-            DeleteCollisionShape3D(body->m_Shapes[i].m_Geometry);
-        }
-
         world->m_Bodies[body->m_Id.index1 - 1] = 0;
         while (!world->m_Bodies.Empty() && !world->m_Bodies.Back())
         {
             world->m_Bodies.Pop();
         }
 
-        delete body;
+        DestroyBody(body);
     }
 
     uint32_t GetCollisionShapes3D(HCollisionObject3D handle, HCollisionShape3D* out, uint32_t capacity)
@@ -729,7 +805,6 @@ namespace dmPhysics
         else
         {
             body->m_DisabledLinearVelocity = native;
-            body->m_AwakeOnEnable |= b3LengthSquared(native) > 0;
         }
     }
 
@@ -743,7 +818,6 @@ namespace dmPhysics
         else
         {
             body->m_DisabledAngularVelocity = Vec(velocity);
-            body->m_AwakeOnEnable |= !body->m_Data.m_LockedRotation && lengthSqr(velocity) > 0;
         }
     }
 
@@ -770,7 +844,7 @@ namespace dmPhysics
                 b3Matrix3 basis;
                 b3WorldTransform pose = ReadBodyTransform(body, &basis);
                 b3Body_SetTransform(id, pose.p, pose.q);
-                if (!SameBasis(basis, body->m_ShapeBasis))
+                if (world->m_Context->m_Params.m_AllowDynamicTransforms && !SameBasis(basis, body->m_ShapeBasis))
                 {
                     body->m_ShapeBasis = basis;
                     RefreshCollisionShape3D(world, body);
@@ -780,16 +854,11 @@ namespace dmPhysics
             b3Body_Enable(id);
             b3Body_SetLinearVelocity(id, body->m_DisabledLinearVelocity);
             b3Body_SetAngularVelocity(id, body->m_DisabledAngularVelocity);
-            if (!body->m_AwakeOnEnable && body->m_Data.m_Type == COLLISION_OBJECT_TYPE_DYNAMIC)
-            {
-                b3Body_SetAwake(id, false);
-            }
         }
         else
         {
             body->m_DisabledLinearVelocity = b3Vec3_zero;
             body->m_DisabledAngularVelocity = b3Vec3_zero;
-            body->m_AwakeOnEnable = true;
             body->m_Force = Vector3(0);
             b3Body_Disable(id);
         }
@@ -800,22 +869,9 @@ namespace dmPhysics
         return !b3Body_IsAwake(((Body*)object)->m_Id);
     }
 
-    void SetBox3DAwake(b3BodyId id, bool awake)
-    {
-        Body* body = (Body*)b3Body_GetUserData(id);
-        if (b3Body_IsEnabled(id))
-        {
-            b3Body_SetAwake(id, awake);
-        }
-        else
-        {
-            body->m_AwakeOnEnable = awake;
-        }
-    }
-
     void Wakeup3D(HCollisionObject3D object)
     {
-        SetBox3DAwake(((Body*)object)->m_Id, true);
+        b3Body_SetAwake(((Body*)object)->m_Id, true);
     }
 
     void SetLockedRotation3D(HCollisionObject3D handle, bool lock)
@@ -913,7 +969,8 @@ namespace dmPhysics
         }
 
         Attachment& attachment = body->m_Shapes[index];
-        Attachment next = attachment;
+        Attachment next = {};
+        next.m_Local = attachment.m_Local;
         next.m_Geometry = replacement;
         next.m_Owned = owned;
         next.m_Id = CreateShape(body, next);
@@ -928,6 +985,7 @@ namespace dmPhysics
         }
 
         b3DestroyShape(attachment.m_Id, false);
+        ReleaseMeshInstance(body, attachment);
         DeleteCollisionShape3D(attachment.m_Geometry);
         attachment = next;
         UpdateMass(body);
@@ -998,11 +1056,13 @@ namespace dmPhysics
         for (uint32_t i = 0; i < body->m_Shapes.Size(); ++i)
         {
             Attachment& attachment = body->m_Shapes[i];
-            b3ShapeId id = CreateShape(body, attachment);
-            if (B3_IS_NON_NULL(id))
+            Attachment next = attachment;
+            next.m_Id = CreateShape(body, next);
+            if (B3_IS_NON_NULL(next.m_Id))
             {
                 b3DestroyShape(attachment.m_Id, false);
-                attachment.m_Id = id;
+                ReleaseMeshInstance(body, attachment);
+                attachment = next;
             }
         }
 
@@ -1138,11 +1198,6 @@ namespace dmPhysics
 
     static void ReportPoint(ComponentEvents& events, Body* a, Body* b, b3Pos positionA, b3Pos positionB, b3Vec3 normal, float separation, float impulse, float approach)
     {
-        if ((separation > 0 && impulse == 0) || impulse < events.m_MinImpulse)
-        {
-            return;
-        }
-
         ReportCollision(events, a, b);
         if (!events.m_Contact || !(a->m_Data.m_EventContact || b->m_Data.m_EventContact))
         {
@@ -1210,9 +1265,29 @@ namespace dmPhysics
             for (int j = 0; j < data.manifoldCount; ++j)
             {
                 const b3Manifold& manifold = data.manifolds[j];
+                if (events.m_MinImpulse > 0)
+                {
+                    float max_impulse = 0;
+                    for (int k = 0; k < manifold.pointCount; ++k)
+                    {
+                        max_impulse = dmMath::Max(max_impulse, manifold.points[k].totalNormalImpulse);
+                    }
+
+                    if (max_impulse < events.m_MinImpulse)
+                    {
+                        continue;
+                    }
+                }
+
                 for (int k = 0; k < manifold.pointCount; ++k)
                 {
                     const b3ManifoldPoint& p = manifold.points[k];
+                    // A speculative contact may have resolved before the final solver substep.
+                    if (p.separation > 0 && p.totalNormalImpulse == 0)
+                    {
+                        continue;
+                    }
+
                     ReportPoint(events, a, b, b3OffsetPos(centerA, p.anchorA), b3OffsetPos(centerB, p.anchorB), manifold.normal, p.separation, p.normalImpulse, -p.normalVelocity);
                 }
             }
@@ -1230,13 +1305,18 @@ namespace dmPhysics
         for (int i = 0; i < manifold.pointCount; ++i)
         {
             const b3LocalManifoldPoint& p = manifold.points[i];
+            if (p.separation > 0)
+            {
+                continue;
+            }
+
             b3Pos mid = b3TransformWorldPoint(frame, p.point);
             b3Vec3 offset = b3MulSV(0.5f * p.separation, normal);
             ReportPoint(events, a, b, b3OffsetPos(mid, b3Neg(offset)), b3OffsetPos(mid, offset), normal, p.separation, 0, 0);
         }
     }
 
-    struct KinematicQuery
+    struct ShapeQuery
     {
         ComponentEvents* m_Events;
         b3ShapeId        m_Shape;
@@ -1294,7 +1374,7 @@ namespace dmPhysics
     // Box3D solves contacts with a dynamic body. Defold also reports contacts between authored kinematic and static objects.
     static bool ReportKinematicContact(b3ShapeId id, void* context)
     {
-        KinematicQuery& query = *(KinematicQuery*)context;
+        ShapeQuery& query = *(ShapeQuery*)context;
         ComponentEvents& events = *query.m_Events;
         Body* body = events.m_Source;
         Body* other = Owner(body->m_World, id);
@@ -1385,15 +1465,104 @@ namespace dmPhysics
         return events.m_Collision || events.m_Contact;
     }
 
+    static void ReportSensorOverlap(ComponentEvents& events, Body* other)
+    {
+        Body* body = events.m_Source;
+        if (events.m_MinImpulse == 0)
+        {
+            ReportCollision(events, body, other);
+        }
+
+        if (body->m_World->m_TriggerOverlaps.m_TriggerOverlapCapacity && (body->m_Data.m_EventTrigger || other->m_Data.m_EventTrigger))
+        {
+            OverlapCacheAddData data;
+            data.m_ObjectA = (uint64_t)body;
+            data.m_ObjectB = (uint64_t)other;
+            data.m_UserDataA = body->m_Data.m_UserData;
+            data.m_UserDataB = other->m_Data.m_UserData;
+            data.m_GroupA = body->m_Data.m_Group;
+            data.m_GroupB = other->m_Data.m_Group;
+            data.m_TriggerEnteredCallback = events.m_Step->m_TriggerEnteredCallback;
+            data.m_TriggerEnteredUserData = events.m_Step->m_TriggerEnteredUserData;
+            OverlapCacheAdd(&body->m_World->m_TriggerOverlaps, data);
+        }
+    }
+
+    static bool ReportSensorMesh(b3ShapeId id, void* context)
+    {
+        if (b3Shape_GetType(id) != b3_meshShape)
+        {
+            return true;
+        }
+
+        ShapeQuery& query = *(ShapeQuery*)context;
+        Body* body = query.m_Events->m_Source;
+        Body* other = Owner(body->m_World, id);
+        if (!other)
+        {
+            return true;
+        }
+
+        b3Mesh mesh = b3Shape_GetMesh(id);
+        b3Transform relative = b3InvMulWorldTransforms(b3Body_GetTransform(body->m_Id), b3Body_GetTransform(other->m_Id));
+        bool overlaps;
+        switch (b3Shape_GetType(query.m_Shape))
+        {
+            case b3_sphereShape:
+            {
+                b3Sphere sphere = b3Shape_GetSphere(query.m_Shape);
+                b3ShapeProxy proxy = { &sphere.center, 1, sphere.radius };
+                overlaps = b3OverlapMesh(&mesh, relative, &proxy);
+                break;
+            }
+            case b3_capsuleShape:
+            {
+                b3Capsule capsule = b3Shape_GetCapsule(query.m_Shape);
+                b3ShapeProxy proxy = { &capsule.center1, 2, capsule.radius };
+                overlaps = b3OverlapMesh(&mesh, relative, &proxy);
+                break;
+            }
+            case b3_hullShape:
+            {
+                const b3HullData* hull = b3Shape_GetHull(query.m_Shape);
+                b3ShapeProxy proxy = { b3GetHullPoints(hull), hull->vertexCount, 0 };
+                overlaps = b3OverlapMesh(&mesh, relative, &proxy);
+                break;
+            }
+            default:
+            {
+                return true;
+            }
+        }
+
+        if (overlaps)
+        {
+            ReportSensorOverlap(*query.m_Events, other);
+        }
+
+        return true;
+    }
+
     static void ReportSensor(ComponentEvents& events, Body* body, b3ShapeId sensor)
     {
+        HWorld3D world = body->m_World;
+        // Box3D's sensor visitor list only contains convex shapes.
+        if (world->m_MeshShapeCount)
+        {
+            b3Filter sensor_filter = b3Shape_GetFilter(sensor);
+            b3QueryFilter filter = b3DefaultQueryFilter();
+            filter.categoryBits = sensor_filter.categoryBits;
+            filter.maskBits = sensor_filter.maskBits;
+            ShapeQuery query = { &events, sensor };
+            b3World_OverlapAABB(world->m_Id, b3Shape_GetAABB(sensor), filter, ReportSensorMesh, &query);
+        }
+
         int capacity = b3Shape_GetSensorCapacity(sensor);
         if (!capacity)
         {
             return;
         }
 
-        HWorld3D world = body->m_World;
         if ((uint32_t)capacity > world->m_Visitors.Capacity())
         {
             world->m_Visitors.SetCapacity(capacity);
@@ -1414,24 +1583,7 @@ namespace dmPhysics
                 continue;
             }
 
-            if (events.m_MinImpulse == 0)
-            {
-                ReportCollision(events, body, other);
-            }
-
-            if (world->m_TriggerOverlaps.m_TriggerOverlapCapacity && (body->m_Data.m_EventTrigger || other->m_Data.m_EventTrigger))
-            {
-                OverlapCacheAddData data;
-                data.m_ObjectA = (uint64_t)body;
-                data.m_ObjectB = (uint64_t)other;
-                data.m_UserDataA = body->m_Data.m_UserData;
-                data.m_UserDataB = other->m_Data.m_UserData;
-                data.m_GroupA = body->m_Data.m_Group;
-                data.m_GroupB = other->m_Data.m_Group;
-                data.m_TriggerEnteredCallback = events.m_Step->m_TriggerEnteredCallback;
-                data.m_TriggerEnteredUserData = events.m_Step->m_TriggerEnteredUserData;
-                OverlapCacheAdd(&world->m_TriggerOverlaps, data);
-            }
+            ReportSensorOverlap(events, other);
         }
     }
 
@@ -1470,7 +1622,7 @@ namespace dmPhysics
                     filter.maskBits = body->m_Data.m_Mask;
                     for (uint32_t j = 0; j < body->m_Shapes.Size(); ++j)
                     {
-                        KinematicQuery query = { &events, body->m_Shapes[j].m_Id };
+                        ShapeQuery query = { &events, body->m_Shapes[j].m_Id };
                         b3World_OverlapAABB(world->m_Id, b3Shape_GetAABB(query.m_Shape), filter, ReportKinematicContact, &query);
                     }
                 }
@@ -1538,7 +1690,7 @@ namespace dmPhysics
                 b3Body_SetTargetTransform(body->m_Id, pose, dt, true);
             }
 
-            if (!SameBasis(basis, body->m_ShapeBasis))
+            if (world->m_Context->m_Params.m_AllowDynamicTransforms && !SameBasis(basis, body->m_ShapeBasis))
             {
                 body->m_ShapeBasis = basis;
                 RefreshCollisionShape3D(world, body);
@@ -1607,7 +1759,6 @@ namespace dmPhysics
             }
 
             ++world->m_Step;
-            if (!world->m_SkipComponentEvents)
             {
                 DM_PROFILE("Box3D.Events");
                 ReportEvents(world, step);

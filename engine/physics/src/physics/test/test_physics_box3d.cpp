@@ -17,7 +17,7 @@
 #include <dlib/array.h>
 #include <dlib/math.h>
 #include "../physics.h"
-#include "../box3d/physics_box3d.h"
+#include <box3d/box3d.h>
 
 using namespace dmPhysics;
 using namespace dmVMath;
@@ -62,10 +62,11 @@ static bool Contact(const ContactPoint& point, void* context)
     return true;
 }
 
-static void Simulate(bool subscribe_floor, bool subscribe_ball, bool component_events)
+static void Simulate(bool subscribe_floor, bool subscribe_ball, float impulse_limit)
 {
     NewContextParams params;
     params.m_Scale = 0.5f;
+    params.m_ContactImpulseLimit = impulse_limit;
     HContext3D context = NewContext3D(params);
     ASSERT_NE((HContext3D)0, context);
     NewWorldParams world_params;
@@ -111,20 +112,26 @@ static void Simulate(bool subscribe_floor, bool subscribe_ball, bool component_e
     step.m_ContactPointUserData = &hits;
     b3WorldId wid = *(b3WorldId*)GetWorldContext3D(world);
     ASSERT_EQ(1, b3World_GetWorkerCount(wid));
-    SetBox3DComponentEvents(wid, component_events);
     int native_hits = 0;
     for (int i = 0; i < 90; ++i)
     {
+        int previous_contacts = hits.m_Contacts;
         StepWorld3D(world, step);
-        native_hits += b3World_GetContactEvents(wid).hitCount;
+        int step_hits = b3World_GetContactEvents(wid).hitCount;
+        if (step_hits)
+        {
+            EXPECT_GT(hits.m_Contacts, previous_contacts);
+        }
+
+        native_hits += step_hits;
     }
 
     ASSERT_NEAR(1.0f, ball.m_Transform.GetTranslation().getY(), 0.035f);
     int expected = subscribe_floor || subscribe_ball ? 1 : 0;
     ASSERT_EQ(expected, native_hits);
-    if (component_events && expected)
+    if (expected)
     {
-        ASSERT_GT(hits.m_Collisions, 1);
+        ASSERT_GT(hits.m_Collisions, impulse_limit == 0 ? 1 : 0);
         // A sphere has one contact point with the floor per reported step.
         ASSERT_EQ(hits.m_Collisions, hits.m_Contacts);
     }
@@ -146,25 +153,25 @@ static void Simulate(bool subscribe_floor, bool subscribe_ball, bool component_e
 // A scaled floor stops the projectile and keeps reporting its active contact.
 TEST(Box3D, ComponentContact)
 {
-    Simulate(false, true, true);
+    Simulate(false, true, 0);
 }
 
 // Two subscribing components produce one collision callback per touching pair and step.
 TEST(Box3D, BothComponentsSubscribe)
 {
-    Simulate(true, true, true);
+    Simulate(true, true, 0);
 }
 
 // Turning both subscriptions off suppresses callbacks while preserving the physical collision.
 TEST(Box3D, UnsubscribedContact)
 {
-    Simulate(false, false, true);
+    Simulate(false, false, 0);
 }
 
-// A native observer still receives the hit after component event delivery is disabled.
-TEST(Box3D, NativeEventsOnly)
+// An impact resolved before the last solver substep still produces component callbacks.
+TEST(Box3D, ImpactAboveImpulseLimit)
 {
-    Simulate(true, true, false);
+    Simulate(false, true, 1.0f);
 }
 
 // Enabling a factory-created body reads its game object's pose and preserves assigned velocities.
@@ -186,7 +193,6 @@ TEST(Box3D, BodyMotionBeforeEnable)
     HCollisionShape3D sphere = NewSphereShape3D(context, 1.0f);
     HCollisionObject3D object = NewCollisionObject3D(world, def, &sphere, 1);
     b3BodyId id = *(b3BodyId*)GetCollisionObjectContext3D(object);
-    SetBox3DAwake(id, false);
 
     const Vector3 position(2.0f, -4.0f, 8.0f);
     const Quat rotation = Quat::rotationY(0.7f);
@@ -213,7 +219,6 @@ TEST(Box3D, BodyMotionBeforeEnable)
     EXPECT_EQ(0.0f, Length(GetLinearVelocity3D(context, object)));
     EXPECT_EQ(0.0f, Length(GetAngularVelocity3D(context, object)));
     actor.m_Transform.SetTranslation(Vector3(5, 6, 7));
-    SetBox3DAwake(id, false);
     SetLinearVelocity3D(context, object, Vector3(3, 0, 0));
     SetEnabled3D(world, object, true);
     EXPECT_NEAR(5.0f, GetWorldPosition3D(context, object).getX(), 0.0001f);
@@ -289,6 +294,7 @@ TEST(Box3D, TransformedHullInstances)
 {
     NewContextParams params;
     params.m_Scale = 0.25f;
+    params.m_AllowDynamicTransforms = true;
     HContext3D context = NewContext3D(params);
     NewWorldParams world_params;
     world_params.m_GetWorldMatrixCallback = ReadMatrix;
@@ -546,6 +552,189 @@ static bool MeshContact(const ContactPoint& point, void* count)
     EXPECT_NEAR(1.75f, point.m_PositionB.getY(), 0.0001f);
     ++*(int*)count;
     return true;
+}
+
+// Changing a kinematic pose always moves the body. Runtime rescaling requires the project setting.
+TEST(Box3D, KinematicScaleSetting)
+{
+    for (int allow = 0; allow <= 1; ++allow)
+    {
+        NewContextParams params;
+        params.m_AllowDynamicTransforms = allow;
+        HContext3D context = NewContext3D(params);
+        NewWorldParams world_params;
+        world_params.m_GetWorldTransformCallback = ReadPose;
+        HWorld3D world = NewWorld3D(context, world_params);
+        Actor actor;
+        actor.m_Transform.SetIdentity();
+        actor.m_Transform.SetScale(Vector3(2));
+        CollisionObjectData def;
+        def.m_Type = COLLISION_OBJECT_TYPE_KINEMATIC;
+        def.m_Mass = 0;
+        def.m_UserData = &actor;
+        HCollisionShape3D sphere = NewSphereShape3D(context, 1);
+        HCollisionObject3D object = NewCollisionObject3D(world, def, &sphere, 1);
+        b3BodyId id = *(b3BodyId*)GetCollisionObjectContext3D(object);
+        StepWorldContext step;
+        step.m_DT = 1.0f / 60.0f;
+        for (int i = 0; i < 2; ++i)
+        {
+            if (i == 1)
+            {
+                SetEnabled3D(world, object, false);
+            }
+
+            float scale = 3.0f + i;
+            actor.m_Transform.SetScale(Vector3(scale));
+            actor.m_Transform.SetTranslation(Vector3(scale, 0, 0));
+            SetEnabled3D(world, object, true);
+            StepWorld3D(world, step);
+            b3ShapeId shape;
+            ASSERT_EQ(1, b3Body_GetShapes(id, &shape, 1));
+            EXPECT_NEAR(allow ? scale : 2.0f, b3Shape_GetSphere(shape).radius, 0.0001f);
+            EXPECT_NEAR(scale, GetWorldPosition3D(context, object).getX(), 0.0001f);
+        }
+
+        DeleteCollisionObject3D(world, object);
+        DeleteCollisionShape3D(sphere);
+        DeleteWorld3D(context, world);
+        DeleteContext3D(context);
+    }
+}
+
+// Differently scaled instances of one off-center triangle stay at their authored positions.
+TEST(Box3D, SmallMeshScale)
+{
+    NewContextParams params;
+    params.m_Scale = 0.01f;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+    const float vertices[] = { 120, 0, -30, 150, 0, 30, 180, 0, -30 };
+    const uint32_t indices[] = { 0, 1, 2 };
+    HCollisionShape3D mesh = NewTriangleMeshShape3D(context, vertices, 3, indices, 3, COLLISION_OBJECT_TYPE_STATIC);
+    const float scales[] = { 0.005f, 0.5f, 1.0f };
+    Actor actors[DM_ARRAY_SIZE(scales)];
+    HCollisionObject3D objects[DM_ARRAY_SIZE(scales)];
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(scales); ++i)
+    {
+        actors[i].m_Transform.SetIdentity();
+        actors[i].m_Transform.SetScale(Vector3(scales[i], 1, 1));
+        def.m_UserData = &actors[i];
+        objects[i] = NewCollisionObject3D(world, def, &mesh, 1);
+        ASSERT_NE((HCollisionObject3D)0, objects[i]);
+    }
+
+    DeleteCollisionShape3D(mesh);
+    RefreshCollisionShape3D(world, objects[0]);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(scales); ++i)
+    {
+        float x = 150.0f * scales[i];
+        RayCastRequest ray;
+        ray.m_From = Point3(x, 10, 0);
+        ray.m_To = Point3(x, -10, 0);
+        dmArray<RayCastResponse> hits;
+        RayCast3D(world, ray, hits);
+        ASSERT_EQ(1U, hits.Size());
+        EXPECT_EQ((void*)&actors[i], hits[0].m_CollisionObjectUserData);
+        DeleteCollisionObject3D(world, objects[i]);
+    }
+
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// A tiny source triangle remains available to a large instance at a small physics scale.
+TEST(Box3D, SmallMeshTriangle)
+{
+    NewContextParams params;
+    params.m_Scale = 0.01f;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+    const float vertices[] = { -0.01f, 0, -0.01f, 0, 0, 0.01f, 0.01f, 0, -0.01f };
+    const uint32_t indices[] = { 0, 1, 2 };
+    HCollisionShape3D mesh = NewTriangleMeshShape3D(context, vertices, 3, indices, 3, COLLISION_OBJECT_TYPE_STATIC);
+    ASSERT_NE((HCollisionShape3D)0, mesh);
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    actor.m_Transform.SetScale(Vector3(100));
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &mesh, 1);
+    RayCastRequest ray;
+    ray.m_From = Point3(0, 1, 0);
+    ray.m_To = Point3(0, -1, 0);
+    dmArray<RayCastResponse> hits;
+    RayCast3D(world, ray, hits);
+    EXPECT_EQ(1U, hits.Size());
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(mesh);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// Mesh visitors enter and exit once per body, even for compound sensors with overlapping shapes.
+TEST(Box3D, MeshTrigger)
+{
+    NewContextParams params;
+    params.m_TriggerOverlapCapacity = 1;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+    const float vertices[] = { -5, 0, -5, 0, 0, 5, 5, 0, -5 };
+    const uint32_t indices[] = { 0, 1, 2 };
+    HCollisionShape3D mesh = NewTriangleMeshShape3D(context, vertices, 3, indices, 3, COLLISION_OBJECT_TYPE_STATIC);
+    Actor floor, trigger;
+    floor.m_Transform.SetIdentity();
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &floor;
+    HCollisionObject3D platform = NewCollisionObject3D(world, def, &mesh, 1);
+    DeleteCollisionShape3D(mesh);
+    HCollisionShape3D shapes[] = { NewSphereShape3D(context, 0.5f), NewCapsuleShape3D(context, 0.5f, 1), NewBoxShape3D(context, Vector3(0.5f)) };
+    def.m_Type = COLLISION_OBJECT_TYPE_TRIGGER;
+    def.m_UserData = &trigger;
+    StepWorldContext step;
+    step.m_DT = 1.0f / 60.0f;
+    step.m_TriggerEnteredCallback = CountEnter;
+    step.m_TriggerExitedCallback = CountExit;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(shapes); ++i)
+    {
+        int entered = 0, exited = 0;
+        step.m_TriggerEnteredUserData = &entered;
+        step.m_TriggerExitedUserData = &exited;
+        trigger.m_Transform.SetIdentity();
+        // Inside the mesh bounds but outside the triangle.
+        trigger.m_Transform.SetTranslation(Vector3(4, 0.2f, 4));
+        HCollisionShape3D pair[] = { shapes[i], shapes[i] };
+        HCollisionObject3D sensor = NewCollisionObject3D(world, def, pair, 2);
+        StepWorld3D(world, step);
+        EXPECT_EQ(0, entered);
+        trigger.m_Transform.SetTranslation(Vector3(0, 0.2f, 0));
+        StepWorld3D(world, step);
+        StepWorld3D(world, step);
+        EXPECT_EQ(1, entered);
+        EXPECT_EQ(0, exited);
+        trigger.m_Transform.SetTranslation(Vector3(4, 0.2f, 4));
+        StepWorld3D(world, step);
+        EXPECT_EQ(1, exited);
+        DeleteCollisionObject3D(world, sensor);
+        DeleteCollisionShape3D(shapes[i]);
+    }
+
+    DeleteCollisionObject3D(world, platform);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
 }
 
 // A kinematic sphere reaches the mesh on a teleport and follows subsequent authored rotations.
