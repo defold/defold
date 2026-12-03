@@ -505,9 +505,9 @@ protected:
     }
 };
 
+// Without a backend, set/add peaks between frame boundaries must survive explicit and frame resets.
 TEST_F(ProfilePeakTest, SetAddAndReset)
 {
-    // No backend is needed, and a peak between frame boundaries must not be lost.
     HProfile frame = ProfileFrameBegin();
     DM_PROPERTY_SET_U32(prop_TestU32, 40);
     DM_PROPERTY_ADD_U32(prop_TestU32, 12);
@@ -527,6 +527,7 @@ TEST_F(ProfilePeakTest, SetAddAndReset)
     ASSERT_EQ(60U, GetPeak("prop_TestU32").m_U32);
 }
 
+// Boolean and numeric peaks must survive lower values without losing 64-bit integer precision.
 TEST_F(ProfilePeakTest, AllTypes)
 {
     DM_PROPERTY_SET_BOOL(prop_TestBOOL, 1);
@@ -557,6 +558,8 @@ TEST_F(ProfilePeakTest, AllTypes)
     ASSERT_EQ(2.75, GetPeak("prop_TestF64").m_F64);
 }
 
+// Peaks must include property defaults, restart from current values for a new reporting period,
+// and return to defaults after profiler reinitialization.
 TEST_F(ProfilePeakTest, DefaultsAndReportingPeriods)
 {
     ASSERT_EQ(-100, GetPeak("prop_PeakNegative").m_S32);
@@ -586,6 +589,8 @@ TEST_F(ProfilePeakTest, DefaultsAndReportingPeriods)
     ASSERT_EQ(-100, GetPeak("prop_PeakNegative").m_S32);
 }
 
+// Runtime properties and counters that persist across frames must report peaks;
+// snapshots must omit groups and respect the caller's buffer capacity.
 TEST_F(ProfilePeakTest, PersistentAndDynamicProperties)
 {
     ProfileIdx dynamic = ProfileRegisterPropertyU32("dynamic_peak", "registered at runtime", 7, PROFILE_PROPERTY_NONE, 0);
@@ -615,6 +620,7 @@ static void AddPropertyOnThread(void*)
         DM_PROPERTY_ADD_U32(prop_FrameCounter, 1);
 }
 
+// Concurrent additions must produce the full accumulated peak without losing increments.
 TEST_F(ProfilePeakTest, ConcurrentUpdates)
 {
     dmThread::Thread threads[4];
@@ -625,6 +631,7 @@ TEST_F(ProfilePeakTest, ConcurrentUpdates)
     ASSERT_EQ(4000U, GetPeak("prop_FrameCounter").m_U32);
 }
 
+// Backend set/add/reset updates must still work with peak tracking enabled or disabled.
 TEST_F(ProfilePeakTest, BackendStillReceivesPropertyUpdates)
 {
     DummyProfilerRegister();
