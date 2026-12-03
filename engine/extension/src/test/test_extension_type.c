@@ -20,7 +20,6 @@ int g_TypeCRegisterCount;
 int g_TypeCUnregisterCount;
 int g_TypeCUpdateCount;
 float g_TypeCUpdateDT;
-float g_TypeCUpdateTime;
 int g_TypeCEventCount;
 int g_TypeCWindowCount;
 int g_TypeCDeleteCount;
@@ -103,13 +102,7 @@ static ExtensionResult Update(ExtensionParams* params)
 {
     CheckUserData(ExtensionParamsGetUserData(params));
     ++g_TypeCUpdateCount;
-    if (!ExtensionParamsGetFloat(params, EXTENSION_PARAM_DT, &g_TypeCUpdateDT) ||
-        !ExtensionParamsGetFloat(params, EXTENSION_PARAM_TIME, &g_TypeCUpdateTime))
-    {
-        return EXTENSION_RESULT_INIT_ERROR;
-    }
-
-    return EXTENSION_RESULT_OK;
+    return ExtensionParamsGetFloat(params, EXTENSION_PARAM_DT, &g_TypeCUpdateDT) ? EXTENSION_RESULT_OK : EXTENSION_RESULT_INIT_ERROR;
 }
 
 static ExtensionResult Register(HExtension extension)

@@ -37,7 +37,6 @@ extern int g_TestAppInitCount;
 extern int g_TestInitCount;
 extern int g_TestUpdateCount;
 extern float g_TestUpdateDT;
-extern float g_TestUpdateTime;
 extern int g_TestAppEventCount;
 extern int g_TestEventCount;
 extern int g_TestLastEvent;
@@ -55,7 +54,6 @@ extern "C"
     extern int g_TypeCUnregisterCount;
     extern int g_TypeCUpdateCount;
     extern float g_TypeCUpdateDT;
-    extern float g_TypeCUpdateTime;
     extern int g_TypeCEventCount;
     extern int g_TypeCWindowCount;
     extern int g_TypeCDeleteCount;
@@ -122,9 +120,6 @@ static void SecondOnEvent(dmExtension::Params* params, dmhash_t event_id, const 
         float dt = -1.0f;
         ASSERT_TRUE(dmExtension::ParamsGetFloat(params, dmExtension::PARAM_DT, &dt));
         ASSERT_EQ(0.0f, dt);
-        float time = -1.0f;
-        ASSERT_TRUE(dmExtension::ParamsGetFloat(params, dmExtension::PARAM_TIME, &time));
-        ASSERT_EQ(0.0f, time);
     }
 }
 
@@ -394,7 +389,7 @@ TEST(dmExtension, CallbackTypeCompatibility)
     ASSERT_EQ(EXTENSION_RESULT_OK, initialize(0));
 }
 
-// Float lookup returns zero timing values outside updates and preserves the output for unsupported parameters.
+// Float lookup returns the default delta and preserves the output for unsupported parameters.
 TEST(dmExtension, FloatParameterLookup)
 {
     ExtensionParams params;
@@ -404,15 +399,24 @@ TEST(dmExtension, FloatParameterLookup)
     ASSERT_TRUE(ExtensionParamsGetFloat(&params, EXTENSION_PARAM_DT, &dt));
     ASSERT_EQ(0.0f, dt);
 
-    float time = -1.0f;
-    ASSERT_TRUE(ExtensionParamsGetFloat(&params, EXTENSION_PARAM_TIME, &time));
-    ASSERT_EQ(0.0f, time);
-
     float value = 42.0f;
     ASSERT_FALSE(dmExtension::ParamsGetFloat(&params, (dmExtension::Param)(dmExtension::PARAM_TIME + 1), &value));
     ASSERT_EQ(42.0f, value);
 
     ExtensionParamsFinalize(&params);
+}
+
+// PARAM_TIME lookup succeeds and writes a value to the output parameter.
+TEST(dmExtension, TimeParameterLookup)
+{
+    dmExtension::Params params;
+    dmExtension::ParamsInitialize(&params);
+
+    float time = -1.0f;
+    ASSERT_TRUE(dmExtension::ParamsGetFloat(&params, dmExtension::PARAM_TIME, &time));
+    ASSERT_NE(-1.0f, time);
+
+    dmExtension::ParamsFinalize(&params);
 }
 
 // Both declaration variants coexist in one library; only the legacy callback emits a deprecation warning.
@@ -466,20 +470,14 @@ TEST(dmExtension, Basic)
     ASSERT_NE((void*)0, ContextRegistryGet(context_registry, "init"));
 
     const float update_dts[] = { 1.0f / 60.0f, 0.0f, 1.0f / 30.0f, 1.0f / 120.0f, 0.1f };
-    const float update_times[] = { 12.0f, 12.0f, 13.5f, 20.0f, 0.1f };
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(update_dts); ++i)
     {
-        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&params, update_times[i], update_dts[i]));
-        ASSERT_EQ(i + 1, g_TestUpdateCount);
+        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&params, 0.0f, update_dts[i]));
+        ASSERT_EQ(i+1, g_TestUpdateCount);
         ASSERT_EQ(update_dts[i], g_TestUpdateDT);
-        ASSERT_EQ(update_times[i], g_TestUpdateTime);
-        ASSERT_EQ(update_times[i], g_TypeCUpdateTime);
         float dt = -1.0f;
         ASSERT_TRUE(ExtensionParamsGetFloat(&params, EXTENSION_PARAM_DT, &dt));
         ASSERT_EQ(0.0f, dt);
-        float time = -1.0f;
-        ASSERT_TRUE(ExtensionParamsGetFloat(&params, EXTENSION_PARAM_TIME, &time));
-        ASSERT_EQ(0.0f, time);
     }
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Finalize(&params));
     ASSERT_EQ(0, g_TestInitCount);

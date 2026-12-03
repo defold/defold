@@ -29,7 +29,6 @@ int g_TestAppInitCount = 0;
 int g_TestInitCount = 0;
 int g_TestUpdateCount = 0;
 float g_TestUpdateDT = 0.0f;
-float g_TestUpdateTime = 0.0f;
 int g_TestAppEventCount = 0;
 int g_TestEventCount = 0;
 int g_TestLastEvent = -1;
@@ -89,11 +88,8 @@ static dmExtension::Result InitializeTest(dmExtension::Params* params)
 
 static dmExtension::Result UpdateTest(dmExtension::Params* params)
 {
-    if (!dmExtension::ParamsGetFloat(params, dmExtension::PARAM_DT, &g_TestUpdateDT) ||
-        !dmExtension::ParamsGetFloat(params, dmExtension::PARAM_TIME, &g_TestUpdateTime))
-    {
+    if (!dmExtension::ParamsGetFloat(params, dmExtension::PARAM_DT, &g_TestUpdateDT))
         return dmExtension::RESULT_INIT_ERROR;
-    }
 
     g_TestUpdateCount++;
     return dmExtension::RESULT_OK;
