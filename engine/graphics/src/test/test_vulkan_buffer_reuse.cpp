@@ -204,7 +204,7 @@ static uint32_t PendingResources(Fixture& fixture)
     return count;
 }
 
-// Device-local storage must retain allocation metadata and never require a CPU mapping.
+// Every backing must carry its allocation size separately from its logical size.
 static void CheckAllocationSizes(Fixture& fixture, DeviceBuffer* buffer)
 {
     VulkanContext* context = (VulkanContext*) fixture.m_Context;
@@ -214,6 +214,13 @@ static void CheckAllocationSizes(Fixture& fixture, DeviceBuffer* buffer)
     vkGetBufferMemoryRequirements(context->m_LogicalDevice.m_Device, allocation.m_Handle.m_Buffer, &requirements);
     Require(allocation.m_AllocationSize == requirements.size, "buffer retains actual allocation size");
     Require(allocation.m_Capacity <= allocation.m_AllocationSize, "usable capacity fits allocation");
+}
+
+static void CheckStagedAllocation(Fixture& fixture, DeviceBuffer* buffer)
+{
+    CheckAllocationSizes(fixture, buffer);
+    VulkanContext* context = (VulkanContext*) fixture.m_Context;
+    const DeviceBufferAllocation& allocation = buffer->m_Allocation;
     VkMemoryPropertyFlags flags = context->m_PhysicalDevice.m_MemoryProperties.memoryTypes[allocation.m_MemoryTypeIndex].propertyFlags;
     Require((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0, "vertex/index destination is device local");
     Require(allocation.m_MappedDataPtr == 0, "vertex/index destination is not CPU mapped");
@@ -251,8 +258,8 @@ static void TestDeleteEmptyBuffers(Fixture& fixture)
 // including writes before BeginFrame; deletion must retire each destination once.
 static void TestReuseAndDeletion(Fixture& fixture)
 {
-    HVertexBuffer vertices = NewVertexBuffer(fixture.m_Context, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
-    HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STREAM_DRAW);
+    HVertexBuffer vertices = NewVertexBuffer(fixture.m_Context, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
+    HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STATIC_DRAW);
     VkBuffer vertex_handle = ((DeviceBuffer*) vertices)->m_Allocation.m_Handle.m_Buffer;
     VkBuffer index_handle = ((DeviceBuffer*) indices)->m_Allocation.m_Handle.m_Buffer;
     VkBuffer retained[32] = {};
@@ -265,8 +272,8 @@ static void TestReuseAndDeletion(Fixture& fixture)
             fixture.Begin();
         }
 
-        SetVertexBufferData(vertices, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
-        SetIndexBufferData(indices, TRIANGLE_INDEX_BYTES, INDICES + (frame % 2) * VERTICES_PER_TRIANGLE, BUFFER_USAGE_STREAM_DRAW);
+        SetVertexBufferData(vertices, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
+        SetIndexBufferData(indices, TRIANGLE_INDEX_BYTES, INDICES + (frame % 2) * VERTICES_PER_TRIANGLE, BUFFER_USAGE_STATIC_DRAW);
         if (!in_frame)
         {
             fixture.Begin();
@@ -274,8 +281,8 @@ static void TestReuseAndDeletion(Fixture& fixture)
 
         Require(((DeviceBuffer*) vertices)->m_Allocation.m_Handle.m_Buffer == vertex_handle, "vertex destination reused");
         Require(((DeviceBuffer*) indices)->m_Allocation.m_Handle.m_Buffer == index_handle, "index destination reused");
-        CheckAllocationSizes(fixture, (DeviceBuffer*) vertices);
-        CheckAllocationSizes(fixture, (DeviceBuffer*) indices);
+        CheckStagedAllocation(fixture, (DeviceBuffer*) vertices);
+        CheckStagedAllocation(fixture, (DeviceBuffer*) indices);
         VkBuffer current[32];
         uint32_t count = CollectStagingBuffers((VulkanContext*) fixture.m_Context, current, DM_ARRAY_SIZE(current));
         if (frame == 10)
@@ -399,17 +406,13 @@ static void TestPartialUpdates(Fixture& fixture)
     fixture.CheckCellColors(9, expected);
     fixture.End();
 
-    // Usage hints share one allocation policy; zero-sized writes still do nothing.
     VkBuffer retained = ((DeviceBuffer*) vertex_buffer)->m_Allocation.m_Handle.m_Buffer;
-    SetVertexBufferData(vertex_buffer, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
-    Require(((DeviceBuffer*) vertex_buffer)->m_Allocation.m_Handle.m_Buffer == retained, "static update reuses destination");
-    SetVertexBufferData(vertex_buffer, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
-    Require(((DeviceBuffer*) vertex_buffer)->m_Allocation.m_Handle.m_Buffer == retained, "dynamic update reuses destination");
-    SetVertexBufferData(vertex_buffer, 0, 0, BUFFER_USAGE_DYNAMIC_DRAW);
+    SetVertexBufferData(vertex_buffer, 0, 0, BUFFER_USAGE_STATIC_DRAW);
     Require(((DeviceBuffer*) vertex_buffer)->m_Base.m_Size == sizeof(TRIANGLES), "zero-size update retains existing behavior");
+    Require(((DeviceBuffer*) vertex_buffer)->m_Allocation.m_Handle.m_Buffer == retained, "zero-size update retains the backing");
     DeleteVertexBuffer(vertex_buffer);
     DeleteIndexBuffer(index_buffer);
-    puts("PASS: partial writes, usage transitions and zero-size update");
+    puts("PASS: partial writes and zero-size update");
 }
 
 // Patching a buffer in pieces before its first draw must reuse one allocation.
@@ -450,7 +453,7 @@ static void TestTransferAndStorageBuffers(Fixture& fixture)
     fixture.DrawCell(0, vertices);
     SetVertexBufferData(vertices, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
     Require(((DeviceBuffer*) vertices)->m_Allocation.m_Handle.m_Buffer == retained, "transfer-enabled destination reused");
-    CheckAllocationSizes(fixture, (DeviceBuffer*) vertices);
+    CheckStagedAllocation(fixture, (DeviceBuffer*) vertices);
     fixture.DrawCell(1, vertices);
     HStorageBuffer storage = NewStorageBuffer(fixture.m_Context, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
     SetStorageBufferData(fixture.m_Context, storage, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
@@ -473,8 +476,8 @@ static void TestPendingUploads(Fixture& fixture)
     HVertexBuffer vertices = NewVertexBuffer(fixture.m_Context, sizeof(data), data, BUFFER_USAGE_STATIC_DRAW);
     memset(data, 0, sizeof(data));
     HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STATIC_DRAW);
-    HVertexBuffer discarded = NewVertexBuffer(fixture.m_Context, TRIANGLE_VERTEX_BYTES, TRIANGLES, BUFFER_USAGE_STREAM_DRAW);
-    SetVertexBufferData(discarded, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_STREAM_DRAW);
+    HVertexBuffer discarded = NewVertexBuffer(fixture.m_Context, TRIANGLE_VERTEX_BYTES, TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
+    SetVertexBufferData(discarded, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
     Require(context->m_PendingBufferUploads.Size() == 3, "growth cancels the old destination upload");
     DeleteVertexBuffer(discarded);
     Require(context->m_PendingBufferUploads.Size() == 2, "deletion cancels only its pending upload");
@@ -507,7 +510,7 @@ static void TestLargePendingUploadsAndBytePatches(Fixture& fixture)
 
     memset(data, 0, buffer_size);
     free(data);
-    HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, 0, BUFFER_USAGE_STREAM_DRAW);
+    HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, 0, BUFFER_USAGE_STATIC_DRAW);
     // Six single-byte patches exercise arbitrary copy offsets and sizes after zero-fill.
     const uint8_t* index_bytes = (const uint8_t*) INDICES;
     for (uint32_t i = 0; i < TRIANGLE_INDEX_BYTES; ++i)
@@ -535,6 +538,118 @@ static void TestLargePendingUploadsAndBytePatches(Fixture& fixture)
 
     DeleteIndexBuffer(indices);
     puts("PASS: staging block growth, caller lifetime, byte patches and zero-fill");
+}
+
+// Across frame-slot reuse, mapped updates must reuse only retired backings, and
+// deletion must retire every active and spare allocation exactly once.
+static void TestMappedReuseAndDeletion(Fixture& fixture)
+{
+    VulkanContext* context = (VulkanContext*) fixture.m_Context;
+    HVertexBuffer vertices = NewVertexBuffer(fixture.m_Context, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
+    HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STREAM_DRAW);
+    Require(vertices && indices, "create mapped vertex and index buffers");
+    DeviceBuffer* buffers[] = { (DeviceBuffer*) vertices, (DeviceBuffer*) indices };
+    VkBuffer retained[DM_ARRAY_SIZE(buffers)][1 + DM_MAX_FRAMES_IN_FLIGHT] = {};
+    for (uint32_t frame = 0; frame < 16; ++frame)
+    {
+        bool in_frame = frame % 2 != 0;
+        if (in_frame)
+        {
+            fixture.Begin();
+        }
+
+        SetVertexBufferData(vertices, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
+        SetIndexBufferData(indices, TRIANGLE_INDEX_BYTES, INDICES + (frame % 2) * VERTICES_PER_TRIANGLE, BUFFER_USAGE_STREAM_DRAW);
+        Require(context->m_PendingBufferUploads.Empty(), "mapped updates skip the pending staging queue");
+        if (!in_frame)
+        {
+            fixture.Begin();
+        }
+
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
+        {
+            DeviceBuffer* buffer = buffers[i];
+            Require(buffer->m_MappedBackings && buffer->m_Allocation.m_MappedDataPtr, "streaming uses coherent mapped storage");
+            CheckAllocationSizes(fixture, buffer);
+            if (frame == 8)
+            {
+                retained[i][0] = buffer->m_Allocation.m_Handle.m_Buffer;
+                for (uint32_t spare = 0; spare < DM_MAX_FRAMES_IN_FLIGHT; ++spare)
+                {
+                    retained[i][spare + 1] = buffer->m_MappedBackings->m_Spares[spare].m_Handle.m_Buffer;
+                }
+            }
+            else if (frame > 8)
+            {
+                bool reused = false;
+                for (uint32_t backing = 0; backing < DM_ARRAY_SIZE(retained[i]); ++backing)
+                {
+                    reused |= retained[i][backing] == buffer->m_Allocation.m_Handle.m_Buffer;
+                }
+
+                Require(reused, "steady mapped uploads reuse a retained backing");
+            }
+        }
+
+        fixture.DrawCell(0, vertices, indices);
+        fixture.DrawCell(1, vertices);
+        if (frame == 15)
+        {
+            const bool expected[] = { false, true };
+            fixture.CheckCellColors(2, expected);
+        }
+
+        fixture.End();
+    }
+
+    uint32_t backings = 2;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
+    {
+        for (uint32_t spare = 0; spare < DM_MAX_FRAMES_IN_FLIGHT; ++spare)
+        {
+            backings += buffers[i]->m_MappedBackings->m_Spares[spare].m_Handle.m_Buffer != VK_NULL_HANDLE;
+        }
+    }
+
+    uint32_t pending = PendingResources(fixture);
+    DeleteVertexBuffer(vertices);
+    DeleteIndexBuffer(indices);
+    Require(PendingResources(fixture) == pending + backings, "deletion retires each mapped backing once");
+    puts("PASS: mapped backing reuse across frames and deletion");
+}
+
+// Full replacements can switch policies before or during a frame while preserving
+// earlier recorded draws and canceling only the replaced destination's queued writes.
+static void TestMappedAndStagedTransitions(Fixture& fixture)
+{
+    VulkanContext* context = (VulkanContext*) fixture.m_Context;
+    const float* offscreen = TRIANGLES + FLOATS_PER_TRIANGLE;
+    HVertexBuffer vertices = NewVertexBuffer(fixture.m_Context, TRIANGLE_VERTEX_BYTES, offscreen, BUFFER_USAGE_STATIC_DRAW);
+    HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, 0, BUFFER_USAGE_STATIC_DRAW);
+    Require(vertices && indices, "create staged vertex and index destinations");
+    Require(context->m_PendingBufferUploads.Size() == 2, "static writes queue before BeginFrame");
+    SetVertexBufferData(vertices, TRIANGLE_VERTEX_BYTES, TRIANGLES, BUFFER_USAGE_STREAM_DRAW);
+    Require(context->m_PendingBufferUploads.Size() == 1, "mapped replacement cancels only its own staged upload");
+    SetIndexBufferData(indices, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_DYNAMIC_DRAW);
+    Require(context->m_PendingBufferUploads.Empty(), "both obsolete staged uploads are canceled");
+
+    fixture.Begin();
+    fixture.DrawCell(0, vertices, indices);
+    SetVertexBufferData(vertices, TRIANGLE_VERTEX_BYTES, offscreen, BUFFER_USAGE_STATIC_DRAW);
+    SetIndexBufferData(indices, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STATIC_DRAW);
+    CheckStagedAllocation(fixture, (DeviceBuffer*) vertices);
+    CheckStagedAllocation(fixture, (DeviceBuffer*) indices);
+    fixture.DrawCell(1, vertices, indices);
+    SetVertexBufferData(vertices, TRIANGLE_VERTEX_BYTES, TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
+    SetIndexBufferData(indices, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STREAM_DRAW);
+    Require(((DeviceBuffer*) vertices)->m_MappedBackings && ((DeviceBuffer*) indices)->m_MappedBackings, "dynamic replacements restore mapped backings");
+    fixture.DrawCell(2, vertices, indices);
+    const bool expected[] = { true, false, true };
+    fixture.CheckCellColors(3, expected);
+    fixture.End();
+    DeleteVertexBuffer(vertices);
+    DeleteIndexBuffer(indices);
+    puts("PASS: staged and mapped usage transitions preserve earlier draws");
 }
 
 extern "C" void dmExportedSymbols();
@@ -593,6 +708,11 @@ int main(int argc, char** argv)
     TestTransferAndStorageBuffers(fixture);
     TestPendingUploads(fixture);
     TestLargePendingUploadsAndBytePatches(fixture);
+    if (((VulkanContext*) fixture.m_Context)->m_PhysicalDevice.m_Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+    {
+        TestMappedReuseAndDeletion(fixture);
+        TestMappedAndStagedTransitions(fixture);
+    }
     fixture.Delete();
     return 0;
 }

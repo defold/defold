@@ -207,6 +207,15 @@ namespace dmGraphics
         buffer->m_Allocation.m_Handle.m_LastUsedFrameSlot = context->m_CurrentFrameInFlight;
     }
 
+    static inline void TouchDrawBuffer(VulkanContext* context, DeviceBuffer* buffer)
+    {
+        TouchResource(context, buffer);
+        if (buffer->m_MappedBackings)
+        {
+            buffer->m_Allocation.m_LastDrawSerial = context->m_FrameSerial;
+        }
+    }
+
     template <typename T>
     static inline void TouchResource(VulkanContext* context, T* resource)
     {
@@ -261,6 +270,20 @@ namespace dmGraphics
         }
 
         context->m_PendingBufferUploads.SetSize(count);
+        if (buffer->m_MappedBackings)
+        {
+            for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
+            {
+                DeviceBufferAllocation* spare = &buffer->m_MappedBackings->m_Spares[i];
+                if (spare->m_Handle.m_Buffer != VK_NULL_HANDLE)
+                {
+                    DestroyDeviceBufferAllocationDeferred(context, spare);
+                }
+            }
+
+            delete buffer->m_MappedBackings;
+            buffer->m_MappedBackings = 0;
+        }
         DestroyDeviceBufferAllocationDeferred(context, &buffer->m_Allocation, pending_upload);
         buffer->m_Destroyed = 1;
     }
@@ -2414,6 +2437,9 @@ namespace dmGraphics
             return false;
         }
 
+        // On the graphics queue this fence also retires draws from earlier submissions.
+        context->m_CompletedFrameSerial = dmMath::Max(context->m_CompletedFrameSerial, context->m_SubmittedFrameSerial[frameInFlight]);
+
         // Every copy referencing this frame slot's staging storage has completed.
         ResetBufferUploadPool(&context->m_BufferUploadPools[frameInFlight]);
         // Acquire next swap chain image
@@ -2515,6 +2541,7 @@ namespace dmGraphics
         context->m_MainRTBegunThisFrame   = 0;
         context->m_CurrentPipeline        = 0;
         context->m_PolygonOffsetChanged   = 1;
+        context->m_FrameSerial++;
 
         // Update current swapchain texture for rendering
         VulkanTexture* tex_sc = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
@@ -2611,6 +2638,10 @@ namespace dmGraphics
 
         res = QueueSubmit(&context->m_LogicalDevice, 1, &submitInfo, currentFrame.m_SubmitFence);
         CHECK_VK_ERROR(res);
+        if (res == VK_SUCCESS)
+        {
+            context->m_SubmittedFrameSerial[frameInFlight] = context->m_FrameSerial;
+        }
 
         // Present the swapchain image
         VkPresentInfoKHR presentInfo = {};
@@ -3235,8 +3266,8 @@ namespace dmGraphics
         context->m_PendingBufferUploads.SetSize(0);
     }
 
-    static bool SetVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
-                                     const void* data, uint32_t offset = 0, bool partial = false)
+    static bool SetStagedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                           const void* data, uint32_t offset = 0, bool partial = false)
     {
         if (size == 0)
         {
@@ -3254,9 +3285,9 @@ namespace dmGraphics
         }
 
         const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
-        if (buffer->m_Allocation.m_Capacity < required_size)
+        if (buffer->m_MappedBackings || buffer->m_Allocation.m_Capacity < required_size)
         {
-            DeviceBuffer replacement(buffer->m_Usage);
+            DeviceBuffer replacement(buffer->m_Usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
                                                  required_size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &replacement,
                                                  0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
@@ -3312,30 +3343,177 @@ namespace dmGraphics
         return true;
     }
 
-    static HVertexBuffer VulkanNewVertexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
+    static VkResult PrepareMappedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size)
     {
-        VulkanContext* context = (VulkanContext*)_context;
-        VkBufferUsageFlags usage_flags = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (buffer_usage & BUFFER_USAGE_TRANSFER)
+        const DeviceBufferAllocation& active = buffer->m_Allocation;
+        if (active.m_MappedDataPtr && active.m_Capacity >= size && active.m_LastDrawSerial <= context->m_CompletedFrameSerial)
         {
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            return VK_SUCCESS;
         }
 
-        DeviceBuffer* buffer = new DeviceBuffer(usage_flags);
-
-        if (!SetVertexIndexBuffer(context, buffer, size, data))
+        MappedBufferBackings* backings = buffer->m_MappedBackings;
+        DeviceBufferAllocation* reusable = 0;
+        DeviceBufferAllocation* empty = 0;
+        if (backings)
         {
-            if (buffer->m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE)
+            for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
+            {
+                DeviceBufferAllocation* spare = &backings->m_Spares[i];
+                if (spare->m_Handle.m_Buffer == VK_NULL_HANDLE)
+                {
+                    empty = spare;
+                }
+                else if (spare->m_Capacity >= size && spare->m_LastDrawSerial <= context->m_CompletedFrameSerial &&
+                         (!reusable || spare->m_Capacity < reusable->m_Capacity))
+                {
+                    reusable = spare;
+                }
+            }
+        }
+
+        DeviceBufferAllocation replacement;
+        if (reusable)
+        {
+            replacement = *reusable;
+        }
+        else
+        {
+            const VkDevice device = context->m_LogicalDevice.m_Device;
+            const VkMemoryPropertyFlags coherent_host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            VkResult result = CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, device, size,
+                                                           coherent_host, buffer->m_Usage, &replacement);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            result = replacement.MapMemory(device);
+            if (result != VK_SUCCESS)
+            {
+                DestroyDeviceBufferAllocation(device, &replacement);
+                return result;
+            }
+        }
+
+        if (backings)
+        {
+            DeviceBufferAllocation* spare = reusable ? reusable : empty;
+            if (!spare)
+            {
+                spare = &backings->m_Spares[backings->m_NextEviction++ % DM_MAX_FRAMES_IN_FLIGHT];
+                DestroyDeviceBufferAllocationDeferred(context, spare);
+            }
+
+            *spare = active;
+        }
+        else
+        {
+            // A full update can change policy. Retire a staged destination only after
+            // the new backing has been allocated and mapped successfully.
+            if (active.m_Handle.m_Buffer != VK_NULL_HANDLE)
             {
                 DestroyDeviceBufferDeferred(context, buffer);
             }
+            buffer->m_MappedBackings = new MappedBufferBackings();
+        }
 
+        buffer->m_Allocation = replacement;
+        buffer->m_Destroyed = 0;
+        return VK_SUCCESS;
+    }
+
+    static VkResult SetMappedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                               const void* data, uint32_t offset, bool partial)
+    {
+        const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
+        const void* previous = buffer->m_Allocation.m_MappedDataPtr;
+        VkResult result = PrepareMappedVertexIndexBuffer(context, buffer, required_size);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
+
+        uint8_t* mapped = (uint8_t*) buffer->m_Allocation.m_MappedDataPtr;
+        if (partial && mapped != previous)
+        {
+            // The previous backing stays mapped in the spare list. Preserve the bytes
+            // outside the patch while recorded draws continue using that backing.
+            memcpy(mapped, previous, required_size);
+        }
+
+        if (data)
+        {
+            memcpy(mapped + offset, data, size);
+        }
+        else
+        {
+            memset(mapped + offset, 0, size);
+        }
+
+        buffer->m_Base.m_Size = required_size;
+        return VK_SUCCESS;
+    }
+
+    static bool SetVertexIndexBufferData(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                         const void* data, BufferUsage usage)
+    {
+        if (size == 0)
+        {
+            return true;
+        }
+
+        // Unified-memory GPUs can draw from coherent memory without another copy.
+        // Discrete GPUs may expose host-visible VRAM through a limited BAR heap.
+        if (context->m_PhysicalDevice.m_Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+            (usage == BUFFER_USAGE_STREAM_DRAW || usage == BUFFER_USAGE_DYNAMIC_DRAW) &&
+            !(buffer->m_Usage & (VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) &&
+            SetMappedVertexIndexBuffer(context, buffer, size, data, 0, false) == VK_SUCCESS)
+        {
+            return true;
+        }
+
+        return SetStagedVertexIndexBuffer(context, buffer, size, data);
+    }
+
+    static void SetVertexIndexBufferSubData(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        if (size == 0)
+        {
+            return;
+        }
+
+        if (buffer->m_MappedBackings)
+        {
+            VkResult result = SetMappedVertexIndexBuffer(context, buffer, size, data, offset, true);
+            CHECK_VK_ERROR(result);
+        }
+        else
+        {
+            SetStagedVertexIndexBuffer(context, buffer, size, data, offset, true);
+        }
+    }
+
+    static DeviceBuffer* NewVertexIndexBuffer(VulkanContext* context, uint32_t size, const void* data,
+                                              BufferUsage buffer_usage, VkBufferUsageFlags usage_flags)
+    {
+        if (buffer_usage & BUFFER_USAGE_TRANSFER)
+        {
+            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        }
+
+        DeviceBuffer* buffer = new DeviceBuffer(usage_flags);
+        if (!SetVertexIndexBufferData(context, buffer, size, data, buffer_usage))
+        {
             delete buffer;
             return 0;
         }
 
-        return (HVertexBuffer) buffer;
+        return buffer;
+    }
+
+    static HVertexBuffer VulkanNewVertexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
+    {
+        return (HVertexBuffer) NewVertexIndexBuffer((VulkanContext*) _context, size, data, buffer_usage, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     }
 
     static void VulkanDeleteVertexBuffer(HVertexBuffer buffer)
@@ -3354,7 +3532,7 @@ namespace dmGraphics
     static void VulkanSetVertexBufferData(HVertexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         DM_PROFILE(__FUNCTION__);
-        SetVertexIndexBuffer(g_VulkanContext, (DeviceBuffer*) buffer, size, data);
+        SetVertexIndexBufferData(g_VulkanContext, (DeviceBuffer*) buffer, size, data, buffer_usage);
     }
 
     static void VulkanSetVertexBufferSubData(HVertexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
@@ -3363,7 +3541,7 @@ namespace dmGraphics
         assert(size > 0);
         DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
         assert(offset + size <= buffer_ptr->m_Base.m_Size);
-        SetVertexIndexBuffer(g_VulkanContext, buffer_ptr, size, data, offset, true);
+        SetVertexIndexBufferSubData(g_VulkanContext, buffer_ptr, offset, size, data);
     }
 
     static uint32_t VulkanGetMaxElementsVertices(HContext context)
@@ -3379,28 +3557,7 @@ namespace dmGraphics
 
     static HIndexBuffer VulkanNewIndexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
-        VulkanContext* context = (VulkanContext*) _context;
-        VkBufferUsageFlags usage_flags = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (buffer_usage & BUFFER_USAGE_TRANSFER)
-        {
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        }
-
-        DeviceBuffer* buffer = new DeviceBuffer(usage_flags);
-
-        if (!SetVertexIndexBuffer(context, buffer, size, data))
-        {
-            if (buffer->m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE)
-            {
-                DestroyDeviceBufferDeferred(context, buffer);
-            }
-
-            delete buffer;
-            return 0;
-        }
-
-        return (HIndexBuffer) buffer;
+        return (HIndexBuffer) NewVertexIndexBuffer((VulkanContext*) _context, size, data, buffer_usage, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
     }
 
     static void VulkanDeleteIndexBuffer(HIndexBuffer buffer)
@@ -3418,7 +3575,7 @@ namespace dmGraphics
     static void VulkanSetIndexBufferData(HIndexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         DM_PROFILE(__FUNCTION__);
-        SetVertexIndexBuffer(g_VulkanContext, (DeviceBuffer*) buffer, size, data);
+        SetVertexIndexBufferData(g_VulkanContext, (DeviceBuffer*) buffer, size, data, buffer_usage);
     }
 
     static void VulkanSetIndexBufferSubData(HIndexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
@@ -3427,7 +3584,7 @@ namespace dmGraphics
         assert(buffer);
         DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
         assert(offset + size <= buffer_ptr->m_Base.m_Size);
-        SetVertexIndexBuffer(g_VulkanContext, buffer_ptr, size, data, offset, true);
+        SetVertexIndexBufferSubData(g_VulkanContext, buffer_ptr, offset, size, data);
     }
 
     static bool VulkanIsIndexBufferFormatSupported(HContext _context, IndexBufferFormat format)
@@ -4128,7 +4285,7 @@ namespace dmGraphics
         {
             if (context->m_CurrentVertexBuffer[i] && context->m_CurrentVertexDeclaration[i])
             {
-                TouchResource(context, context->m_CurrentVertexBuffer[i]);
+                TouchDrawBuffer(context, context->m_CurrentVertexBuffer[i]);
                 vx_declarations[num_vx_buffers]   = context->m_CurrentVertexDeclaration[i];
                 vk_buffers[num_vx_buffers]        = context->m_CurrentVertexBuffer[i]->m_Allocation.m_Handle.m_Buffer;
                 vk_buffer_offsets[num_vx_buffers] = context->m_CurrentVertexBufferOffset[i];
@@ -4234,7 +4391,7 @@ namespace dmGraphics
                 vk_index_type = VK_INDEX_TYPE_UINT32;
             }
 
-            TouchResource(context, indexBuffer);
+            TouchDrawBuffer(context, indexBuffer);
 
             vkCmdBindIndexBuffer(vk_command_buffer, indexBuffer->m_Allocation.m_Handle.m_Buffer, 0, vk_index_type);
         }

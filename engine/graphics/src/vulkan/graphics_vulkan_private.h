@@ -56,6 +56,7 @@ namespace dmGraphics
         , m_AllocationSize(0)
         , m_Capacity(0)
         , m_MemoryTypeIndex(0)
+        , m_LastDrawSerial(0)
         {
             memset(&m_Handle, 0, sizeof(m_Handle));
         }
@@ -76,15 +77,25 @@ namespace dmGraphics
         uint32_t             m_Capacity;
         // Actual selected memory type, including any properties beyond those requested.
         uint32_t             m_MemoryTypeIndex;
+        // A mapped backing can be written again once the last draw has completed.
+        uint64_t             m_LastDrawSerial;
 
         VkResult MapMemory(VkDevice vk_device, uint32_t offset = 0, uint32_t size = 0);
         void     UnmapMemory(VkDevice vk_device);
+    };
+
+    struct MappedBufferBackings
+    {
+        // The active allocation lives on DeviceBuffer. Keep a bounded set of spares.
+        DeviceBufferAllocation m_Spares[DM_MAX_FRAMES_IN_FLIGHT];
+        uint32_t               m_NextEviction;
     };
 
     struct DeviceBuffer
     {
         explicit DeviceBuffer(VkBufferUsageFlags usage)
         : m_Base()
+        , m_MappedBackings(0)
         , m_Usage(usage)
         , m_StorageAccess(0)
         , m_StorageStages(0)
@@ -94,6 +105,7 @@ namespace dmGraphics
 
         Buffer                 m_Base;
         DeviceBufferAllocation m_Allocation;
+        MappedBufferBackings*  m_MappedBackings;
         VkBufferUsageFlags     m_Usage;
         VkAccessFlags          m_StorageAccess;
         VkPipelineStageFlags   m_StorageStages;
@@ -544,6 +556,9 @@ namespace dmGraphics
         PhysicalDevice                     m_PhysicalDevice;
         LogicalDevice                      m_LogicalDevice;
         FrameResource                      m_FrameResources[DM_MAX_FRAMES_IN_FLIGHT];
+        uint64_t                           m_FrameSerial;
+        uint64_t                           m_CompletedFrameSerial;
+        uint64_t                           m_SubmittedFrameSerial[DM_MAX_FRAMES_IN_FLIGHT];
         VkInstance                         m_Instance;
         VkSurfaceKHR                       m_WindowSurface;
         dmArray<TextureSampler>            m_TextureSamplers;
