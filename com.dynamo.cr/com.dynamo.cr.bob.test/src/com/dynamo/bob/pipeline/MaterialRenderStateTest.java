@@ -18,6 +18,7 @@ import com.dynamo.bob.util.MurmurHash;
 import com.dynamo.proto.DdfMath;
 import com.dynamo.graphics.proto.Graphics;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
+import com.dynamo.render.proto.Material.CompiledMaterial;
 import com.dynamo.render.proto.Material.MaterialDesc;
 import com.google.protobuf.ByteString;
 import org.junit.Rule;
@@ -47,8 +48,12 @@ public class MaterialRenderStateTest {
 
         MaterialBuilder.main(args);
         byte[] bytes = Files.readAllBytes(output);
-        MaterialDesc compiled = MaterialDesc.parseFrom(bytes);
+        CompiledMaterial compiled = CompiledMaterial.parseFrom(bytes);
         assertEquals("/materials/logical.spc", compiled.getProgram());
+        assertNull(MaterialDesc.getDescriptor().findFieldByName("program"));
+        assertNull(MaterialDesc.getDescriptor().findFieldByName("render_state"));
+        assertNull(CompiledMaterial.getDescriptor().findFieldByName("vertex_program"));
+        assertNull(CompiledMaterial.getDescriptor().findFieldByName("vertex_constants"));
         assertEquals(1, compiled.getRenderState().getConstantsCount());
 
         Files.delete(shader);
@@ -107,10 +112,6 @@ public class MaterialRenderStateTest {
     }
 
     private static MaterialDesc.Builder material() {
-        MaterialDesc.PbrParameters.Builder pbrParameters = MaterialDesc.PbrParameters.newBuilder();
-        pbrParameters.setHasParameters(true);
-        pbrParameters.setHasIridescence(true);
-
         DdfMath.Vector4.Builder tintValue = DdfMath.Vector4.newBuilder();
         tintValue.setX(0.25f);
         tintValue.setY(0.5f);
@@ -145,99 +146,100 @@ public class MaterialRenderStateTest {
         builder.setName("a");
         builder.setVertexProgram("");
         builder.setFragmentProgram("");
-        builder.setProgram("/a.spc");
         builder.setVertexSpace(MaterialDesc.VertexSpace.VERTEX_SPACE_LOCAL);
-        builder.setPbrParameters(pbrParameters);
         builder.addFragmentConstants(tint);
         builder.addSamplers(sampler);
         builder.addAttributes(attribute);
         return builder;
     }
 
+    private static CompiledMaterial compile(MaterialDesc material, ShaderDesc.ShaderReflection reflection) throws Exception {
+        MaterialDesc.PbrParameters pbr = MaterialDesc.PbrParameters.newBuilder().setHasParameters(true).setHasIridescence(true).build();
+        return MaterialBuilder.buildCompiledMaterial(material, "/test.spc", reflection, false, pbr);
+    }
+
     // Matches the engine's fixed vector without requiring a graphics backend or a shader compiler executable.
     @Test
-    public void canonicalEncodingMatchesEngine() {
-        MaterialDesc compiled = MaterialBuilder.buildRenderState(material().build(), reflection());
+    public void canonicalEncodingMatchesEngine() throws Exception {
+        CompiledMaterial compiled = compile(material().build(), reflection());
         assertTrue(compiled.hasRenderState());
-        assertTrue(compiled.hasRenderHash());
-        assertEquals(0x7ebe2bcd9f493fdaL, compiled.getRenderHash());
+        assertTrue(compiled.getRenderState().hasRenderHash());
+        assertEquals(0x7ebe2bcd9f493fdaL, compiled.getRenderState().getRenderHash());
         assertEquals(1, compiled.getRenderState().getConstantsCount());
         assertEquals(1, compiled.getRenderState().getValuesCount());
         assertEquals(1, compiled.getRenderState().getSamplersCount());
         assertEquals(1, compiled.getRenderState().getAttributesCount());
-        assertEquals(compiled.getRenderHash(), MaterialBuilder.buildRenderState(compiled, reflection()).getRenderHash());
+        assertEquals(compiled.getRenderState().getRenderHash(), compile(material().build(), reflection()).getRenderState().getRenderHash());
     }
 
-    // The shared render library emits the existing graphics layout type without retaining draw-local defaults.
+    // The shared render library emits the existing graphics layout type with packed draw-local defaults.
     @Test
-    public void attributeStateUsesGraphicsLayout() {
+    public void attributeStateUsesGraphicsLayout() throws Exception {
         MaterialDesc.Builder input = material();
         Graphics.VertexAttribute.Builder attribute = input.getAttributesBuilder(0);
         attribute.setBinaryValues(ByteString.copyFrom(new byte[]{1, 2, 3, 4}));
-        MaterialDesc compiled = MaterialBuilder.buildRenderState(input.build(), reflection());
+        CompiledMaterial compiled = compile(input.build(), reflection());
         Graphics.VertexAttribute layout = compiled.getRenderState().getAttributes(0);
-        assertEquals("", layout.getName());
+        assertEquals("instance_data", layout.getName());
         assertEquals(input.getAttributes(0).getNameHash(), layout.getNameHash());
         assertEquals(input.getAttributes(0).getDataType(), layout.getDataType());
         assertEquals(input.getAttributes(0).getVectorType(), layout.getVectorType());
         assertEquals(input.getAttributes(0).getStepFunction(), layout.getStepFunction());
         assertEquals(4, layout.getElementCount());
-        assertFalse(layout.hasBinaryValues());
+        assertEquals(attribute.getBinaryValues(), layout.getBinaryValues());
         assertFalse(layout.hasDoubleValues());
         assertFalse(layout.hasLongValues());
     }
 
     // Names, tags, paths, textures and instance defaults are not persistent shared draw settings.
     @Test
-    public void metadataAndInstanceValuesAreExcluded() {
-        MaterialDesc original = MaterialBuilder.buildRenderState(material().build(), reflection());
+    public void metadataAndInstanceValuesAreExcluded() throws Exception {
+        CompiledMaterial original = compile(material().build(), reflection());
         MaterialDesc.Builder changed = material();
         changed.setName("b");
         changed.addTags("shadow");
-        changed.setProgram("/b.spc");
         MaterialDesc.Sampler.Builder sampler = changed.getSamplersBuilder(0);
         sampler.setTexture("/another.texturec");
         Graphics.VertexAttribute.Builder attribute = changed.getAttributesBuilder(0);
         attribute.setBinaryValues(ByteString.copyFrom(new byte[]{1, 2, 3, 4}));
-        assertEquals(original.getRenderHash(), MaterialBuilder.buildRenderState(changed.build(), reflection()).getRenderHash());
+        assertEquals(original.getRenderState().getRenderHash(), compile(changed.build(), reflection()).getRenderState().getRenderHash());
         MaterialDesc.Constant.Builder constant = changed.getFragmentConstantsBuilder(0);
         DdfMath.Vector4.Builder value = constant.getValueBuilder(0);
         value.setX(0.75f);
-        assertNotEquals(original.getRenderHash(), MaterialBuilder.buildRenderState(changed.build(), reflection()).getRenderHash());
+        assertNotEquals(original.getRenderState().getRenderHash(), compile(changed.build(), reflection()).getRenderState().getRenderHash());
     }
 
     // Optimized-out sampler declarations and their aliases must not change effective material compatibility.
     @Test
-    public void unusedSamplersDoNotAffectRenderHash() {
-        MaterialDesc original = MaterialBuilder.buildRenderState(material().build(), reflection());
+    public void unusedSamplersDoNotAffectRenderHash() throws Exception {
+        CompiledMaterial original = compile(material().build(), reflection());
         MaterialDesc.Builder input = material();
         MaterialDesc.Sampler.Builder unusedSampler = input.getSamplers(0).toBuilder();
         unusedSampler.setName("unused");
-        unusedSampler.addNameIndirections(MurmurHash.hash64("unused_0"));
         input.addSamplers(unusedSampler);
-        MaterialDesc compiled = MaterialBuilder.buildRenderState(input.build(), reflection());
+        CompiledMaterial compiled = compile(input.build(), reflection());
         assertEquals(1, compiled.getRenderState().getSamplersCount());
-        assertEquals(original.getRenderHash(), compiled.getRenderHash());
+        assertEquals(original.getRenderState().getRenderHash(), compiled.getRenderState().getRenderHash());
         unusedSampler = input.getSamplersBuilder(1);
         unusedSampler.setWrapU(MaterialDesc.WrapMode.WRAP_MODE_CLAMP_TO_EDGE);
         unusedSampler.setMaxAnisotropy(16);
-        assertEquals(original.getRenderHash(), MaterialBuilder.buildRenderState(input.build(), reflection()).getRenderHash());
+        assertEquals(original.getRenderState().getRenderHash(), compile(input.build(), reflection()).getRenderState().getRenderHash());
         MaterialDesc.Sampler.Builder sampler = input.getSamplersBuilder(0);
         sampler.setWrapU(MaterialDesc.WrapMode.WRAP_MODE_CLAMP_TO_EDGE);
-        assertNotEquals(original.getRenderHash(), MaterialBuilder.buildRenderState(input.build(), reflection()).getRenderHash());
+        assertNotEquals(original.getRenderState().getRenderHash(), compile(input.build(), reflection()).getRenderState().getRenderHash());
 
         ShaderDesc.ShaderReflection.Builder reflection = reflection().toBuilder();
         reflection.clearTextures();
         ShaderDesc.ShaderReflection noTextures = reflection.build();
-        compiled = MaterialBuilder.buildRenderState(input.build(), noTextures);
+        compiled = compile(input.build(), noTextures);
         assertEquals(0, compiled.getRenderState().getSamplersCount());
         input.clearSamplers();
-        assertEquals(compiled.getRenderHash(), MaterialBuilder.buildRenderState(input.build(), noTextures).getRenderHash());
+        assertEquals(compiled.getRenderState().getRenderHash(), compile(input.build(), noTextures).getRenderState().getRenderHash());
     }
 
     // Engine-owned skinning and morph samplers use fixed draw settings, not authored material sampler state.
     @Test
-    public void internalSamplersDoNotAffectRenderHash() {
+    public void internalSamplersDoNotAffectRenderHash() throws Exception {
         ShaderDesc.ShaderReflection.Builder reflection = reflection().toBuilder();
         MaterialDesc.Builder input = material();
         String[] internalSamplers = {"pose_matrix_cache", "morph_targets"};
@@ -250,28 +252,27 @@ public class MaterialRenderStateTest {
 
             MaterialDesc.Sampler.Builder sampler = input.getSamplers(0).toBuilder();
             sampler.setName(name);
-            sampler.addNameIndirections(MurmurHash.hash64(name + "_0"));
             input.addSamplers(sampler);
         }
-        MaterialDesc original = MaterialBuilder.buildRenderState(material().build(), reflection.build());
-        MaterialDesc compiled = MaterialBuilder.buildRenderState(input.build(), reflection.build());
+        CompiledMaterial original = compile(material().build(), reflection.build());
+        CompiledMaterial compiled = compile(input.build(), reflection.build());
         assertEquals(1, compiled.getRenderState().getSamplersCount());
-        assertEquals(original.getRenderHash(), compiled.getRenderHash());
+        assertEquals(original.getRenderState().getRenderHash(), compiled.getRenderState().getRenderHash());
         for (int i = 1; i < input.getSamplersCount(); ++i) {
             MaterialDesc.Sampler.Builder sampler = input.getSamplersBuilder(i);
             sampler.setWrapU(MaterialDesc.WrapMode.WRAP_MODE_CLAMP_TO_EDGE);
             sampler.setFilterMin(MaterialDesc.FilterModeMin.FILTER_MODE_MIN_NEAREST);
             sampler.setMaxAnisotropy(16);
-            assertEquals(original.getRenderHash(), MaterialBuilder.buildRenderState(input.build(), reflection.build()).getRenderHash());
+            assertEquals(original.getRenderState().getRenderHash(), compile(input.build(), reflection.build()).getRenderState().getRenderHash());
         }
         MaterialDesc.Sampler.Builder sampler = input.getSamplersBuilder(0);
         sampler.setMaxAnisotropy(16);
-        assertNotEquals(original.getRenderHash(), MaterialBuilder.buildRenderState(input.build(), reflection.build()).getRenderHash());
+        assertNotEquals(original.getRenderState().getRenderHash(), compile(input.build(), reflection.build()).getRenderState().getRenderHash());
     }
 
     // Native and fallback variants, including surplus editor aliases, describe the same logical sampler state.
     @Test
-    public void samplerAliasesDoNotAffectRenderHash() {
+    public void samplerAliasesDoNotAffectRenderHash() throws Exception {
         ShaderDesc.ShaderDataType[] samplerTypes = {
             ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D,
             ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D_ARRAY,
@@ -282,25 +283,22 @@ public class MaterialRenderStateTest {
             ShaderDesc.ResourceBinding.Builder texture = reflection.getTexturesBuilder(0);
             texture.setType(type(samplerType));
             MaterialDesc.Builder input = material();
-            MaterialDesc original = MaterialBuilder.buildRenderState(input.build(), reflection.build());
-            MaterialDesc.Sampler.Builder sampler = input.getSamplersBuilder(0);
-            sampler.addNameIndirections(MurmurHash.hash64("tex0_0"));
-            sampler.addNameIndirections(MurmurHash.hash64("tex0_1"));
-            MaterialDesc compiled = MaterialBuilder.buildRenderState(input.build(), reflection.build());
-            assertEquals(1, compiled.getRenderState().getSamplersCount());
-            assertEquals(MurmurHash.hash64("tex0"), compiled.getRenderState().getSamplers(0).getNameHash());
+            input.setMaxPageCount(2);
+            MaterialDesc.PbrParameters pbr = MaterialDesc.PbrParameters.getDefaultInstance();
+            CompiledMaterial original = MaterialBuilder.buildCompiledMaterial(input.build(), "/native.spc", reflection.build(), false, pbr);
+            CompiledMaterial compiled = MaterialBuilder.buildCompiledMaterial(input.build(), "/fallback.spc", reflection.build(), true, pbr);
             assertEquals(original.getRenderState(), compiled.getRenderState());
-            assertEquals(original.getRenderHash(), compiled.getRenderHash());
-            // The descriptor still retains the aliases needed to bind fallback shaders.
-            assertEquals(input.getSamplers(0).getNameIndirectionsList(), compiled.getSamplers(0).getNameIndirectionsList());
+            int expectedAliases = samplerType == ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D ? 0 : 2;
+            assertEquals(expectedAliases, compiled.getSamplerBindings(0).getNameIndirectionsCount());
+            MaterialDesc.Sampler.Builder sampler = input.getSamplersBuilder(0);
             sampler.setMaxAnisotropy(8);
-            assertNotEquals(compiled.getRenderHash(), MaterialBuilder.buildRenderState(input.build(), reflection.build()).getRenderHash());
+            assertNotEquals(compiled.getRenderState().getRenderHash(), MaterialBuilder.buildCompiledMaterial(input.build(), "/fallback.spc", reflection.build(), true, pbr).getRenderState().getRenderHash());
         }
     }
 
     // Bob and the editor share alias generation: only active arrays with a fallback variant get aliases.
     @Test
-    public void fallbackAliasesFollowShaderVariantsAndReflection() {
+    public void fallbackAliasesFollowShaderVariantsAndReflection() throws Exception {
         MaterialDesc.Builder input = material();
         input.setMaxPageCount(2);
         MaterialDesc.Sampler.Builder arraySampler = input.getSamplers(0).toBuilder();
@@ -326,39 +324,30 @@ public class MaterialRenderStateTest {
         shader.setReflection(reflection);
         shader.addShaders(fragmentShader);
 
-        for (MaterialDesc.Sampler.Builder sampler : input.getSamplersBuilderList()) {
-            sampler.addNameIndirections(MurmurHash.hash64("stale"));
-        }
-        MaterialBuilder.applyVariantTextureArray(input, shader.build());
-        assertEquals(0, input.getSamplers(0).getNameIndirectionsCount());
-        assertEquals(2, input.getSamplers(1).getNameIndirectionsCount());
-        assertEquals(MurmurHash.hash64("array_0"), input.getSamplers(1).getNameIndirections(0));
-        assertEquals(MurmurHash.hash64("array_1"), input.getSamplers(1).getNameIndirections(1));
-        assertEquals(0, input.getSamplers(2).getNameIndirectionsCount());
-        MaterialDesc fallback = MaterialBuilder.buildRenderState(input.build(), reflection.build());
-
-        MaterialBuilder.applyVariantTextureArray(input, shader.build());
-        assertEquals(2, input.getSamplers(1).getNameIndirectionsCount());
-        fragmentShader = shader.getShadersBuilder(0);
-        fragmentShader.setVariantTextureArray(false);
-        MaterialBuilder.applyVariantTextureArray(input, shader.build());
-        assertEquals(0, input.getSamplers(1).getNameIndirectionsCount());
-        MaterialDesc nativeArray = MaterialBuilder.buildRenderState(input.build(), reflection.build());
+        MaterialDesc.PbrParameters pbr = MaterialDesc.PbrParameters.getDefaultInstance();
+        CompiledMaterial fallback = MaterialBuilder.buildCompiledMaterial(input.build(), "/test.spc", reflection.build(), MaterialBuilder.hasTextureArrayFallback(shader.build()), pbr);
+        assertEquals(2, fallback.getSamplerBindingsCount());
+        assertEquals(0, fallback.getSamplerBindings(0).getNameIndirectionsCount());
+        assertEquals(java.util.List.of(MurmurHash.hash64("array_0"), MurmurHash.hash64("array_1")),
+                fallback.getSamplerBindings(1).getNameIndirectionsList());
+        shader.getShadersBuilder(0).setVariantTextureArray(false);
+        CompiledMaterial nativeArray = MaterialBuilder.buildCompiledMaterial(input.build(), "/test.spc", reflection.build(), MaterialBuilder.hasTextureArrayFallback(shader.build()), pbr);
+        assertEquals(0, nativeArray.getSamplerBindings(1).getNameIndirectionsCount());
         assertEquals(fallback.getRenderState(), nativeArray.getRenderState());
-        assertEquals(fallback.getRenderHash(), nativeArray.getRenderHash());
+        assertEquals(fallback.getRenderState().getRenderHash(), nativeArray.getRenderState().getRenderHash());
     }
 
     // Omitted constants and explicitly authored zero defaults normalize to the same reflected value array.
     @Test
-    public void defaultsAndStageMerging() {
+    public void defaultsAndStageMerging() throws Exception {
         MaterialDesc.Builder input = material();
         input.clearFragmentConstants();
-        MaterialDesc original = MaterialBuilder.buildRenderState(input.build(), reflection());
+        CompiledMaterial original = compile(input.build(), reflection());
         MaterialDesc.Constant.Builder fragmentConstant = MaterialDesc.Constant.newBuilder();
         fragmentConstant.setName("tint");
         fragmentConstant.setType(MaterialDesc.ConstantType.CONSTANT_TYPE_USER);
         input.addFragmentConstants(fragmentConstant);
-        assertEquals(original.getRenderHash(), MaterialBuilder.buildRenderState(input.build(), reflection()).getRenderHash());
+        assertEquals(original.getRenderState().getRenderHash(), compile(input.build(), reflection()).getRenderState().getRenderHash());
         DdfMath.Vector4.Builder value = DdfMath.Vector4.newBuilder();
         value.setX(1);
         fragmentConstant = input.getFragmentConstantsBuilder(0);
@@ -368,6 +357,6 @@ public class MaterialRenderStateTest {
         vertexConstant.setType(MaterialDesc.ConstantType.CONSTANT_TYPE_USER);
         vertexConstant.addValue(DdfMath.Vector4.getDefaultInstance());
         input.addVertexConstants(vertexConstant);
-        assertEquals(original.getRenderHash(), MaterialBuilder.buildRenderState(input.build(), reflection()).getRenderHash());
+        assertEquals(original.getRenderState().getRenderHash(), compile(input.build(), reflection()).getRenderState().getRenderHash());
     }
 }

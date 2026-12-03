@@ -17,7 +17,7 @@
 #include <ddf/ddf.h>
 #include <render/material_render_state.h>
 
-JNIEXPORT jbyteArray JNICALL BuildMaterialRenderState(JNIEnv* env, jclass cls, jbyteArray material_bytes, jbyteArray reflection_bytes)
+JNIEXPORT jbyteArray JNICALL BuildMaterialRenderState(JNIEnv* env, jclass cls, jbyteArray material_bytes, jbyteArray reflection_bytes, jbyteArray pbr_bytes)
 {
     jbyteArray result = 0;
     DM_JNI_GUARD_SCOPE_BEGIN();
@@ -30,22 +30,26 @@ JNIEXPORT jbyteArray JNICALL BuildMaterialRenderState(JNIEnv* env, jclass cls, j
         jbyte* reflection_data = env->GetByteArrayElements(reflection_bytes, 0);
         dmDDF::Result reflection_result = dmDDF::LoadMessage(reflection_data, env->GetArrayLength(reflection_bytes), &reflection);
         env->ReleaseByteArrayElements(reflection_bytes, reflection_data, JNI_ABORT);
-        if (material_result == dmDDF::RESULT_OK && reflection_result == dmDDF::RESULT_OK)
+        dmRenderDDF::MaterialDesc::PbrParameters* pbr = 0;
+        jbyte* pbr_data = env->GetByteArrayElements(pbr_bytes, 0);
+        dmDDF::Result pbr_result = dmDDF::LoadMessage(pbr_data, env->GetArrayLength(pbr_bytes), &pbr);
+        env->ReleaseByteArrayElements(pbr_bytes, pbr_data, JNI_ABORT);
+        if (pbr_result == dmDDF::RESULT_OK && material_result == dmDDF::RESULT_OK && reflection_result == dmDDF::RESULT_OK)
         {
             dmRender::MaterialRenderState state;
-            dmRender::BuildMaterialRenderState(*material, *reflection, &state);
-            // Serialize a borrowed view without changing ownership of the input DDF.
-            dmRenderDDF::MaterialDesc compiled = *material;
-            dmRenderDDF::MaterialRenderState state_ddf = dmRender::GetMaterialRenderStateDDF(&state);
-            compiled.m_RenderState = &state_ddf;
-            compiled.m_RenderHash = dmRender::HashMaterialRenderState(state);
+            dmRender::BuildMaterialRenderState(*material, *reflection, &state, pbr);
+            dmRenderDDF::MaterialRenderState compiled = dmRender::GetMaterialRenderStateDDF(&state);
             dmArray<uint8_t> bytes;
-            if (dmDDF::SaveMessageToArray(&compiled, dmRenderDDF::MaterialDesc::m_DDFDescriptor, bytes) == dmDDF::RESULT_OK)
+            if (dmDDF::SaveMessageToArray(&compiled, dmRenderDDF::MaterialRenderState::m_DDFDescriptor, bytes) == dmDDF::RESULT_OK)
             {
                 result = env->NewByteArray(bytes.Size());
                 if (result)
                     env->SetByteArrayRegion(result, 0, bytes.Size(), (const jbyte*)bytes.Begin());
             }
+        }
+        if (pbr)
+        {
+            dmDDF::FreeMessage(pbr);
         }
         if (material)
             dmDDF::FreeMessage(material);
@@ -65,7 +69,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* reserved)
     if (!cls)
         return JNI_ERR;
     static const JNINativeMethod methods[] = {
-        { (char*) "BuildMaterialRenderState", (char*) "([B[B)[B", reinterpret_cast<void*>(BuildMaterialRenderState) },
+        { (char*) "BuildMaterialRenderState", (char*) "([B[B[B)[B", reinterpret_cast<void*>(BuildMaterialRenderState) },
     };
     int result = env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0]));
     env->DeleteLocalRef(cls);

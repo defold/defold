@@ -19,7 +19,9 @@ import com.dynamo.bob.CompileExceptionError;
 import com.dynamo.bob.fs.ResourceUtil;
 import com.dynamo.bob.util.MurmurHash;
 import com.dynamo.graphics.proto.Graphics;
+import com.dynamo.render.proto.Material.CompiledMaterial;
 import com.dynamo.render.proto.Material.MaterialDesc;
+import com.dynamo.render.proto.Material.MaterialRenderState;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -96,8 +98,9 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         addAttribute(src, "ele_count_" + elementCount, elementCount, Graphics.VertexAttribute.SemanticType.SEMANTIC_TYPE_NONE);
     }
 
-    private void assertAttribute(Graphics.VertexAttribute attribute, String name, Graphics.VertexAttribute.VectorType vectorType) {
-        assertEquals(name, attribute.getName());
+    private void assertAttribute(CompiledMaterial material, String name, Graphics.VertexAttribute.VectorType vectorType) {
+        Graphics.VertexAttribute attribute = GraphicsUtil.getAttributeByName(material.getRenderState().getAttributesList(), name);
+        assertNotNull(name, attribute);
         assertEquals(vectorType, attribute.getVectorType());
     }
 
@@ -112,18 +115,18 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         for (String name : new String[]{"font-df.material", "label-df.material"}) {
             String path = "/builtins/fonts/" + name;
             String source = new String(getProject().getResource(path).getContent(), StandardCharsets.UTF_8);
-            MaterialDesc material = getMessage(build("/" + name, source), MaterialDesc.class);
-            assertEquals(name, 2, material.getSamplersCount());
+            CompiledMaterial material = getMessage(build("/" + name, source), CompiledMaterial.class);
+            assertEquals(name, 2, material.getSamplerBindingsCount());
 
-            MaterialDesc.Sampler atlas = material.getSamplers(0);
-            assertEquals(name, "texture_sampler", atlas.getName());
-            assertEquals(name, MaterialDesc.FilterModeMin.FILTER_MODE_MIN_LINEAR, atlas.getFilterMin());
-            assertEquals(name, MaterialDesc.FilterModeMag.FILTER_MODE_MAG_LINEAR, atlas.getFilterMag());
+            MaterialRenderState.Sampler atlas = material.getRenderState().getSamplers(material.getSamplerBindings(0).getSamplerIndex());
+            assertEquals(name, MurmurHash.hash64("texture_sampler"), atlas.getNameHash());
+            assertEquals(name, MaterialDesc.FilterModeMin.FILTER_MODE_MIN_LINEAR.getNumber() + 1, atlas.getFilterMin());
+            assertEquals(name, MaterialDesc.FilterModeMag.FILTER_MODE_MAG_LINEAR.getNumber() + 1, atlas.getFilterMag());
 
-            MaterialDesc.Sampler effects = material.getSamplers(1);
-            assertEquals(name, "font_effects", effects.getName());
-            assertEquals(name, MaterialDesc.FilterModeMin.FILTER_MODE_MIN_NEAREST, effects.getFilterMin());
-            assertEquals(name, MaterialDesc.FilterModeMag.FILTER_MODE_MAG_NEAREST, effects.getFilterMag());
+            MaterialRenderState.Sampler effects = material.getRenderState().getSamplers(material.getSamplerBindings(1).getSamplerIndex());
+            assertEquals(name, MurmurHash.hash64("font_effects"), effects.getNameHash());
+            assertEquals(name, MaterialDesc.FilterModeMin.FILTER_MODE_MIN_NEAREST.getNumber() + 1, effects.getFilterMin());
+            assertEquals(name, MaterialDesc.FilterModeMag.FILTER_MODE_MAG_NEAREST.getNumber() + 1, effects.getFilterMag());
         }
     }
 
@@ -158,10 +161,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                 fragment_program: "/test_combined.fp"
                 """;
 
-        MaterialDesc material = getMessage(build("/test_migrate_vx_attributes.material", src), MaterialDesc.class);
-        // We don't use them in runtime, so they should be empty
-        assertEquals("", material.getVertexProgram());
-        assertEquals("", material.getFragmentProgram());
+        CompiledMaterial material = getMessage(build("/test_migrate_vx_attributes.material", src), CompiledMaterial.class);
 
         assertNotNull(material);
         assertTrue(material.hasProgram());
@@ -231,10 +231,23 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
     public void testMigrateVertexAttributes() throws Exception {
         addFile("/test_migrate_vx_attributes.material", "");
 
-        String srcShaderStr = """
-                void main() {}
+        String vertex = """
+                #version 140
+                in float ele_count_1;
+                in vec2 ele_count_2;
+                in vec3 ele_count_3;
+                in vec4 ele_count_4;
+                in mat3 ele_count_9;
+                in mat4 ele_count_16;
+                in mat2 ele_count_4_normal;
+                in mat2 ele_count_4_world;
+                void main() {
+                    gl_Position = ele_count_16 * ele_count_4 + vec4(ele_count_9 * ele_count_3, ele_count_1)
+                                + vec4(ele_count_4_normal * ele_count_2, ele_count_4_world * ele_count_2);
+                }
                 """;
-        Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(new String[]{"/test_migrate_vx_attributes.vp", "/test_migrate_vx_attributes.fp"}, new String[]{srcShaderStr,srcShaderStr}, "/test_migrate_vx_attributes.shbundle");
+        Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(new String[]{"/test_migrate_vx_attributes.vp", "/test_migrate_vx_attributes.fp"},
+                new String[]{vertex, "void main() { gl_FragColor = vec4(1.0); }"}, "/test_migrate_vx_attributes.shbundle");
         assertVertexAndFragmentShaders(shaderDesc);
 
         StringBuilder src = new StringBuilder();
@@ -252,18 +265,18 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         addAttribute(src, "ele_count_4_normal", 4, Graphics.VertexAttribute.SemanticType.SEMANTIC_TYPE_NORMAL_MATRIX);
         addAttribute(src, "ele_count_4_world", 4, Graphics.VertexAttribute.SemanticType.SEMANTIC_TYPE_WORLD_MATRIX);
 
-        MaterialDesc material = getMessage(build("/test_migrate_vx_attributes.material", src.toString()), MaterialDesc.class);
-        assertEquals(8, material.getAttributesCount());
+        CompiledMaterial material = getMessage(build("/test_migrate_vx_attributes.material", src.toString()), CompiledMaterial.class);
+        assertEquals(8, material.getRenderState().getAttributesCount());
 
-        assertAttribute(material.getAttributes(0), "ele_count_1", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_SCALAR);
-        assertAttribute(material.getAttributes(1), "ele_count_2", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_VEC2);
-        assertAttribute(material.getAttributes(2), "ele_count_3", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_VEC3);
-        assertAttribute(material.getAttributes(3), "ele_count_4", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_VEC4);
-        assertAttribute(material.getAttributes(4), "ele_count_9", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_MAT3);
-        assertAttribute(material.getAttributes(5), "ele_count_16", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_MAT4);
+        assertAttribute(material, "ele_count_1", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_SCALAR);
+        assertAttribute(material, "ele_count_2", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_VEC2);
+        assertAttribute(material, "ele_count_3", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_VEC3);
+        assertAttribute(material, "ele_count_4", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_VEC4);
+        assertAttribute(material, "ele_count_9", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_MAT3);
+        assertAttribute(material, "ele_count_16", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_MAT4);
 
-        assertAttribute(material.getAttributes(6), "ele_count_4_normal", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_MAT2);
-        assertAttribute(material.getAttributes(7), "ele_count_4_world", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_MAT2);
+        assertAttribute(material, "ele_count_4_normal", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_MAT2);
+        assertAttribute(material, "ele_count_4_world", Graphics.VertexAttribute.VectorType.VECTOR_TYPE_MAT2);
     }
 
     @Test
@@ -304,13 +317,13 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         getProject().getProjectProperties().putBooleanValue("shader", "output_glsl120", true);
 
         addFile("/test.material", "");
-        MaterialDesc material = getMessage(build("/test.material", materialSrc), MaterialDesc.class);
+        CompiledMaterial material = getMessage(build("/test.material", materialSrc), CompiledMaterial.class);
 
-        assertEquals("texture_sampler", material.getSamplers(0).getName());
+        assertEquals(MurmurHash.hash64("texture_sampler"), material.getRenderState().getSamplers(material.getSamplerBindings(0).getSamplerIndex()).getNameHash());
 
         for (int i = 0; i < material.getMaxPageCount(); i++) {
             long sliceHash = MurmurHash.hash64(ShaderUtil.VariantTextureArrayFallback.samplerNameToSliceSamplerName("texture_sampler", i));
-            assertEquals(sliceHash, material.getSamplers(0).getNameIndirections(i));
+            assertEquals(sliceHash, material.getSamplerBindings(0).getNameIndirections(i));
         }
 
         getProject().getProjectProperties().putBooleanValue("shader", "output_glsl120", false);
@@ -318,10 +331,16 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
 
     @Test
     public void testMigrateTextures() throws Exception {
-        String srcShaderStr = """
-                void main() {}
+        String fragment = """
+                uniform sampler2D tex0_sampler, tex_already_exist_in_samplers, tex0, tex1, tex2;
+                void main() {
+                    vec2 uv = vec2(0.0);
+                    gl_FragColor = texture2D(tex0_sampler, uv) + texture2D(tex_already_exist_in_samplers, uv)
+                                 + texture2D(tex0, uv) + texture2D(tex1, uv) + texture2D(tex2, uv);
+                }
                 """;
-        Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(new String[]{"/test_vp.vp", "/test_fp.fp"}, new String[]{srcShaderStr,srcShaderStr}, "/test.shbundle");
+        Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(new String[]{"/test_vp.vp", "/test_fp.fp"},
+                new String[]{"void main() { gl_Position = vec4(1.0); }", fragment}, "/test.shbundle");
         assertVertexAndFragmentShaders(shaderDesc);
 
         String src = "name: \"test_material\"\n" +
@@ -352,16 +371,13 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                 "}\n";
 
         addFile("/test.material", "");
-        MaterialDesc material = getMessage(build("/test.material", src), MaterialDesc.class);
-        assertEquals(0, material.getTexturesCount());
-        assertEquals(5, material.getSamplersCount());
-
-        List<MaterialDesc.Sampler> samplers = material.getSamplersList();
-        assertEquals("tex0_sampler",                  samplers.get(0).getName());
-        assertEquals("tex_already_exist_in_samplers", samplers.get(1).getName());
-        assertEquals("tex0",                          samplers.get(2).getName());
-        assertEquals("tex1",                          samplers.get(3).getName());
-        assertEquals("tex2",                          samplers.get(4).getName());
+        CompiledMaterial material = getMessage(build("/test.material", src), CompiledMaterial.class);
+        List<String> names = List.of("tex0_sampler", "tex_already_exist_in_samplers", "tex0", "tex1", "tex2");
+        assertEquals(names.size(), material.getSamplerBindingsCount());
+        for (int i = 0; i < names.size(); ++i) {
+            int index = material.getSamplerBindings(i).getSamplerIndex();
+            assertEquals(MurmurHash.hash64(names.get(i)), material.getRenderState().getSamplers(index).getNameHash());
+        }
     }
 
     private String makeMaterial(int[] tintRgb) {
@@ -409,9 +425,9 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         addFile("/green.material", "");
         addFile("/blue.material", "");
 
-        MaterialDesc materialRed = getMessage(build("/red.material", materialRedStr), MaterialDesc.class);
-        MaterialDesc materialGreen = getMessage(build("/green.material", materialGreenStr), MaterialDesc.class);
-        MaterialDesc materialBlue = getMessage(build("/blue.material", materialBlueStr), MaterialDesc.class);
+        CompiledMaterial materialRed = getMessage(build("/red.material", materialRedStr), CompiledMaterial.class);
+        CompiledMaterial materialGreen = getMessage(build("/green.material", materialGreenStr), CompiledMaterial.class);
+        CompiledMaterial materialBlue = getMessage(build("/blue.material", materialBlueStr), CompiledMaterial.class);
 
         assertTrue(materialRed.hasProgram());
         assertEquals(materialRed.getProgram(), materialGreen.getProgram());
@@ -519,11 +535,11 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                 fragment_program: "/test_pbr_parameters.fp"
                 """;
 
-        MaterialDesc material = getMessage(build("/test_pbr_parameters_material.material", src), MaterialDesc.class);
+        CompiledMaterial material = getMessage(build("/test_pbr_parameters_material.material", src), CompiledMaterial.class);
         assertNotNull(material);
         assertTrue(material.hasProgram());
 
-        MaterialDesc.PbrParameters pbrParameters = material.getPbrParameters();
+        MaterialDesc.PbrParameters pbrParameters = material.getRenderState().getPbrParameters();
         assertTrue(pbrParameters.getHasParameters());
         assertTrue(pbrParameters.getHasFixedLayout());
         assertTrue(pbrParameters.getHasMetallicRoughness());

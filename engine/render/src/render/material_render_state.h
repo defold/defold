@@ -34,7 +34,7 @@ namespace dmRender
         MaterialRenderState();
     };
 
-    void BuildMaterialRenderState(const dmRenderDDF::MaterialDesc& material, const dmGraphics::ShaderDesc::ShaderReflection& reflection, MaterialRenderState* state);
+    void BuildMaterialRenderState(const dmRenderDDF::MaterialDesc& material, const dmGraphics::ShaderDesc::ShaderReflection& reflection, MaterialRenderState* state, const dmRenderDDF::MaterialDesc::PbrParameters* pbr = 0);
     void CopyMaterialRenderState(const dmRenderDDF::MaterialRenderState& source, MaterialRenderState* state);
     // Returns a borrowed view, valid while state remains alive and unmodified.
     dmRenderDDF::MaterialRenderState GetMaterialRenderStateDDF(MaterialRenderState* state);

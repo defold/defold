@@ -24,7 +24,22 @@ option java_outer_classname = "Compute";
 
 message ComputeDesc
 {
+    // Keep the existing .compute and .computec sampler wire format.
+    message Sampler
+    {
+        required string name                           = 1; // uniform name
+        required MaterialDesc.WrapMode wrap_u          = 2;
+        required MaterialDesc.WrapMode wrap_v          = 3;
+        required MaterialDesc.FilterModeMin filter_min = 4;
+        required MaterialDesc.FilterModeMag filter_mag = 5;
+        optional float max_anisotropy                  = 6 [default = 1.0];
+        repeated uint64 name_indirections              = 7 [(runtime_only)=true]; // sampler name -> list of shader uniform hashes
+        optional string texture                        = 8 [(resource)=true];
+        optional uint64 name_hash                      = 9 [(runtime_only)=true]; // Internal, for faster lookups
+        optional MaterialDesc.WrapMode wrap_w          = 10;
+    }
+
     required string compute_program          = 1 [(resource)=true];
     repeated MaterialDesc.Constant constants = 2; // This is shared with the material DDF since constants in the engine use the same types
-    repeated MaterialDesc.Sampler samplers   = 3;
+    repeated Sampler samplers                = 3;
 }

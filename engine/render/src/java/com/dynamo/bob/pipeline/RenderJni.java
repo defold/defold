@@ -39,5 +39,5 @@ public class RenderJni {
         }
     }
 
-    public static native byte[] BuildMaterialRenderState(byte[] material, byte[] reflection);
+    public static native byte[] BuildMaterialRenderState(byte[] material, byte[] reflection, byte[] pbrParameters);
 }

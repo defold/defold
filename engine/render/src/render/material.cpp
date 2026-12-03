@@ -554,11 +554,11 @@ namespace dmRender
         return material->m_Program;
     }
 
-    void SetMaterialRenderState(HMaterial material, const dmRenderDDF::MaterialRenderState& state, uint64_t render_hash)
+    void SetMaterialRenderState(HMaterial material, const dmRenderDDF::MaterialRenderState& state)
     {
         CopyMaterialRenderState(state, material->m_RenderState);
         InvalidateMaterial(material);
-        material->m_RenderHash = render_hash;
+        material->m_RenderHash = state.m_RenderHash;
         material->m_RenderHashDirty = 0;
     }
 

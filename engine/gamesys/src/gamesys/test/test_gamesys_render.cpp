@@ -1263,6 +1263,24 @@ TEST_F(MaterialTest, GoGetSetConstants)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// A previous-format material must fail hot reload and leave its current render state usable.
+TEST_F(MaterialTest, ReloadRejectsPreviousCompiledFormat)
+{
+    const char* path = "/material/material_constant_single.materialc";
+    dmGameSystem::MaterialResource* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&resource));
+    dmRender::HMaterial material = resource->m_Material;
+    uint64_t render_hash = dmRender::GetMaterialRenderHash(material);
+
+    // Previous MaterialDesc with name, vertex/fragment programs, program and render_state (field 15).
+    uint8_t legacy[] = { 0x0a, 1, 'm', 0x1a, 0, 0x22, 0, 0x62, 6, '/', 'm', '.', 's', 'p', 'c', 0x7a, 0 };
+    dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(path), legacy, sizeof(legacy));
+    ASSERT_TRUE(result == dmResource::RESULT_DDF_ERROR || result == dmResource::RESULT_FORMAT_ERROR);
+    ASSERT_EQ(material, resource->m_Material);
+    ASSERT_EQ(render_hash, dmRender::GetMaterialRenderHash(resource->m_Material));
+    dmResource::Release(m_Factory, resource);
+}
+
 // A Lua setter can change one constant before a later invalid entry raises an
 // error; the successful mutation must still invalidate the cached material hash.
 TEST_F(MaterialTest, PartiallyFailedConstantUpdateInvalidatesInstancingHash)
@@ -2459,15 +2477,15 @@ static void ReloadMaterialTag(dmResource::HFactory factory, const char* path, co
     void*    bytes = 0;
     uint32_t size = 0;
     ASSERT_EQ(RESOURCE_RESULT_OK, ResourceGetRaw(factory, path, &bytes, &size));
-    dmRenderDDF::MaterialDesc* original = 0;
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage<dmRenderDDF::MaterialDesc>(bytes, size, &original));
+    dmRenderDDF::CompiledMaterial* original = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage<dmRenderDDF::CompiledMaterial>(bytes, size, &original));
     free(bytes);
-    dmRenderDDF::MaterialDesc replacement = *original;
+    dmRenderDDF::CompiledMaterial replacement = *original;
     const char*               tags[] = { tag };
     replacement.m_Tags.m_Data = tags;
     replacement.m_Tags.m_Count = 1;
     dmArray<uint8_t> buffer;
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&replacement, dmRenderDDF::MaterialDesc::m_DDFDescriptor, buffer));
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&replacement, dmRenderDDF::CompiledMaterial::m_DDFDescriptor, buffer));
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(factory, dmHashString64(path), buffer.Begin(), buffer.Size()));
     dmDDF::FreeMessage(original);
 }
@@ -4359,24 +4377,28 @@ TEST_F(ModelTest, MaterialTextureAfterArrayFallback)
     void* bytes;
     uint32_t size;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/builtins/materials/gltf_instanced.materialc", &bytes, &size));
-    dmRenderDDF::MaterialDesc* source;
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage<dmRenderDDF::MaterialDesc>(bytes, size, &source));
+    dmRenderDDF::CompiledMaterial* source;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage<dmRenderDDF::CompiledMaterial>(bytes, size, &source));
     free(bytes);
 
-    dmRenderDDF::MaterialDesc desc = *source;
+    dmRenderDDF::CompiledMaterial desc = *source;
     dmhash_t slices[] = { dmHashString64("PbrMaterial_occlusionTexture"), dmHashString64("PbrMaterial_emissiveTexture") };
-    dmRenderDDF::MaterialDesc::Sampler samplers[2] = {};
-    samplers[0].m_Name = "pages";
+    dmRenderDDF::MaterialRenderState state = *desc.m_RenderState;
+    dmRenderDDF::MaterialRenderState::Sampler samplers[2] = {};
     samplers[0].m_NameHash = dmHashString64("pages");
-    samplers[0].m_NameIndirections.m_Data = slices;
-    samplers[0].m_NameIndirections.m_Count = DM_ARRAY_SIZE(slices);
-    samplers[1].m_Name = "PbrMaterial_normalTexture";
-    samplers[1].m_NameHash = dmHashString64(samplers[1].m_Name);
-    samplers[1].m_Texture = "/model/fox_texture.texturec";
-    desc.m_Samplers.m_Data = samplers;
-    desc.m_Samplers.m_Count = DM_ARRAY_SIZE(samplers);
+    samplers[1].m_NameHash = dmHashString64("PbrMaterial_normalTexture");
+    state.m_Samplers.m_Data = samplers;
+    state.m_Samplers.m_Count = DM_ARRAY_SIZE(samplers);
+    desc.m_RenderState = &state;
+    dmRenderDDF::CompiledMaterial::SamplerBinding bindings[2] = {};
+    bindings[0].m_NameIndirections.m_Data = slices;
+    bindings[0].m_NameIndirections.m_Count = DM_ARRAY_SIZE(slices);
+    bindings[1].m_SamplerIndex = 1;
+    bindings[1].m_Texture = "/model/fox_texture.texturec";
+    desc.m_SamplerBindings.m_Data = bindings;
+    desc.m_SamplerBindings.m_Count = DM_ARRAY_SIZE(bindings);
     dmArray<uint8_t> encoded;
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmRenderDDF::MaterialDesc::m_DDFDescriptor, encoded));
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmRenderDDF::CompiledMaterial::m_DDFDescriptor, encoded));
     dmDDF::FreeMessage(source);
 
     dmGameSystem::MaterialResource* material;
@@ -5928,9 +5950,9 @@ class PbrShaderReloadTest : public ModelTest
 
         void* material_bytes;
         uint32_t material_size;
-        dmRenderDDF::MaterialDesc* material;
+        dmRenderDDF::CompiledMaterial* material;
         ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, material_path, &material_bytes, &material_size));
-        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage<dmRenderDDF::MaterialDesc>(material_bytes, material_size, &material));
+        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage<dmRenderDDF::CompiledMaterial>(material_bytes, material_size, &material));
         free(material_bytes);
         m_ProgramPath = dmHashString64(material->m_Program);
 

@@ -30,11 +30,40 @@
 
 namespace dmGameSystem
 {
-    static inline bool ValidateFormat(dmRenderDDF::MaterialDesc* material_desc)
+    static dmResource::Result LoadMaterial(const char* path, const void* data, uint32_t size, dmRenderDDF::CompiledMaterial** out)
     {
-        if (strlen(material_desc->m_Name) == 0 || !material_desc->m_RenderState)
-            return false;
-        return true;
+        dmRenderDDF::CompiledMaterial* material = 0;
+        if (dmDDF::LoadMessage(data, size, &material) != dmDDF::RESULT_OK)
+        {
+            dmLogError("Failed to load compiled material '%s'. Rebuild the material with this engine version.", path);
+            return dmResource::RESULT_DDF_ERROR;
+        }
+
+        bool valid = material->m_Name[0] && material->m_Program[0] && material->m_RenderState;
+        if (valid)
+        {
+            const dmRenderDDF::MaterialRenderState& state = *material->m_RenderState;
+            for (uint32_t i = 0; i < state.m_Constants.m_Count; ++i)
+            {
+                const dmRenderDDF::MaterialRenderState::Constant& constant = state.m_Constants[i];
+                valid &= constant.m_ValueIndex <= state.m_Values.m_Count && constant.m_ValueCount <= state.m_Values.m_Count - constant.m_ValueIndex;
+            }
+
+            for (uint32_t i = 0; i < material->m_SamplerBindings.m_Count; ++i)
+            {
+                valid &= material->m_SamplerBindings[i].m_SamplerIndex < state.m_Samplers.m_Count;
+            }
+        }
+
+        if (!valid)
+        {
+            dmDDF::FreeMessage(material);
+            dmLogError("Invalid compiled material '%s'. Rebuild the material with this engine version.", path);
+            return dmResource::RESULT_FORMAT_ERROR;
+        }
+
+        *out = material;
+        return dmResource::RESULT_OK;
     }
 
     struct MaterialResources
@@ -73,7 +102,7 @@ namespace dmGameSystem
         ReleaseTextures(factory, resources->m_Textures);
     }
 
-    static dmResource::Result AcquireResources(dmResource::HFactory factory, dmRenderDDF::MaterialDesc* ddf, MaterialResources* resources)
+    static dmResource::Result AcquireResources(dmResource::HFactory factory, dmRenderDDF::CompiledMaterial* ddf, MaterialResources* resources)
     {
         memset(resources->m_Textures, 0, sizeof(resources->m_Textures));
         memset(resources->m_SamplerNames, 0, sizeof(resources->m_SamplerNames));
@@ -89,12 +118,11 @@ namespace dmGameSystem
         // Later, in the render.cpp, we do a mapping between the sampler's location and the texture unit.
         // We assume that the textures[8] are always sorted in the sampler appearance.
         // however, the order of samplers here may be different from the order in the actual material!
-        dmRenderDDF::MaterialDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
+        const dmRenderDDF::CompiledMaterial::SamplerBinding* bindings = ddf->m_SamplerBindings.m_Data;
         uint32_t texture_index = 0;
-        for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; i++)
+        for (uint32_t i = 0; i < ddf->m_SamplerBindings.m_Count; i++)
         {
-            if (dmRender::IsMaterialInternalSampler(sampler[i].m_NameHash))
-                continue;
+            dmhash_t name_hash = ddf->m_RenderState->m_Samplers[bindings[i].m_SamplerIndex].m_NameHash;
             if (texture_index == dmRender::RenderObject::MAX_TEXTURE_COUNT)
             {
                 dmLogError("Material has more than %u ordinary texture samplers.", dmRender::RenderObject::MAX_TEXTURE_COUNT);
@@ -102,8 +130,8 @@ namespace dmGameSystem
                 return dmResource::RESULT_FORMAT_ERROR;
             }
             uint32_t index = texture_index++;
-            resources->m_SamplerNames[index] = sampler[i].m_NameHash;
-            const char* texture_path = sampler[i].m_Texture;
+            resources->m_SamplerNames[index] = name_hash;
+            const char* texture_path = bindings[i].m_Texture;
             if (*texture_path != 0)
             {
                 factory_e = dmResource::Get(factory, texture_path, (void**)&resources->m_Textures[index]);
@@ -119,7 +147,7 @@ namespace dmGameSystem
         return dmResource::RESULT_OK;
     }
 
-    static void SetMaterial(const char* path, MaterialResource* resource, MaterialResources* resources, dmRenderDDF::MaterialDesc* ddf)
+    static void SetMaterial(const char* path, MaterialResource* resource, MaterialResources* resources, dmRenderDDF::CompiledMaterial* ddf)
     {
         ++resource->m_TextureBindingsVersion;
         resource->m_NumTextures = 0;
@@ -144,83 +172,44 @@ namespace dmGameSystem
         dmRender::HMaterial material = resource->m_Material;
         dmRender::SetMaterialTags(material, tag_count, tags);
 
-        dmRender::SetMaterialVertexSpace(material, ddf->m_VertexSpace);
-        dmRenderDDF::MaterialDesc::Constant* fragment_constant = ddf->m_FragmentConstants.m_Data;
-        dmRenderDDF::MaterialDesc::Constant* vertex_constant = ddf->m_VertexConstants.m_Data;
-
-        uint32_t fragment_count = ddf->m_FragmentConstants.m_Count;
-        uint32_t vertex_count = ddf->m_VertexConstants.m_Count;
-
-        // TODO: We should merge the vertex and fragment constants in the source formats.
-
-        // save pre-set fragment constants
-        for (uint32_t i = 0; i < fragment_count; i++)
+        const dmRenderDDF::MaterialRenderState& state = *ddf->m_RenderState;
+        dmRender::SetMaterialVertexSpace(material, state.m_VertexSpace);
+        dmRender::SetMaterialPBRParameters(material, &state.m_PbrParameters);
+        for (uint32_t i = 0; i < state.m_Constants.m_Count; ++i)
         {
-            const char* name = fragment_constant[i].m_Name;
-            // TODO: Hash the name in the pipeline
-            dmhash_t name_hash = dmHashString64(name);
-
-            dmRender::HConstant constant;
-            if (dmRender::GetMaterialProgramConstant(material, name_hash, constant))
+            const dmRenderDDF::MaterialRenderState::Constant& constant = state.m_Constants[i];
+            dmRender::SetMaterialProgramConstantType(material, constant.m_NameHash, constant.m_Type);
+            if (constant.m_ValueCount)
             {
-                dmRender::SetMaterialProgramConstantType(material, name_hash, fragment_constant[i].m_Type);
-                dmRender::SetMaterialProgramConstant(material, name_hash,
-                    (dmVMath::Vector4*) fragment_constant[i].m_Value.m_Data, fragment_constant[i].m_Value.m_Count);
-            }
-            else
-            {
-                dmLogWarning("Material %s has specified a fragment constant named '%s', but it does not exist or isn't used in any of the shaders.", path, name);
-            }
-        }
-        // do the same for vertex constants
-        for (uint32_t i = 0; i < vertex_count; i++)
-        {
-            const char* name = vertex_constant[i].m_Name;
-            // TODO: Hash the name in the pipeline
-            dmhash_t name_hash = dmHashString64(name);
-
-            dmRender::HConstant constant;
-            if (dmRender::GetMaterialProgramConstant(material, name_hash, constant))
-            {
-                dmRender::SetMaterialProgramConstantType(material, name_hash, vertex_constant[i].m_Type);
-                dmRender::SetMaterialProgramConstant(material, name_hash,
-                    (dmVMath::Vector4*) vertex_constant[i].m_Value.m_Data, vertex_constant[i].m_Value.m_Count);
-            }
-            else
-            {
-                dmLogWarning("Material %s has specified a vertex constant named '%s', but it does not exist or isn't used in any of the shaders.", path, name);
+                dmRender::SetMaterialProgramConstant(material, constant.m_NameHash,
+                                                     (dmVMath::Vector4*)&state.m_Values[constant.m_ValueIndex], constant.m_ValueCount);
             }
         }
 
-        // check for unused attributes and let the user know if they are
-        for (int i = 0; i < ddf->m_Attributes.m_Count; ++i)
+        // Native reflection has already initialized the other attribute declarations.
+        dmArray<dmGraphics::VertexAttribute> attributes;
+        attributes.SetCapacity(state.m_Attributes.m_Count);
+        for (uint32_t i = 0; i < state.m_Attributes.m_Count; ++i)
         {
-            if (dmRender::GetMaterialAttributeIndex(material, ddf->m_Attributes[i].m_NameHash) == dmRender::INVALID_MATERIAL_ATTRIBUTE_INDEX)
+            if (state.m_Attributes[i].m_Name[0])
             {
-                dmLogWarning("Material %s has specified a vertex attribute named '%s', but it does not exist or isn't used in any of the shaders.", path, ddf->m_Attributes[i].m_Name);
+                attributes.Push(state.m_Attributes[i]);
             }
         }
-
-        // Set all vertex attributes
-        dmRender::SetMaterialProgramAttributes(material, ddf->m_Attributes.m_Data, ddf->m_Attributes.m_Count);
-
-        // PBR parameters
-        dmRender::SetMaterialPBRParameters(material, &ddf->m_PbrParameters);
-
-        dmRenderDDF::MaterialDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
+        dmRender::SetMaterialProgramAttributes(material, attributes.Begin(), attributes.Size());
 
         uint32_t sampler_unit = 0;
-        for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; i++)
+        for (uint32_t i = 0; i < ddf->m_SamplerBindings.m_Count; i++)
         {
-            dmhash_t base_name_hash             = dmHashString64(sampler[i].m_Name);
-            if (dmRender::IsMaterialInternalSampler(base_name_hash))
-                continue;
-            dmGraphics::TextureWrap uwrap       = dmRender::WrapFromDDF(sampler[i].m_WrapU);
-            dmGraphics::TextureWrap vwrap       = dmRender::WrapFromDDF(sampler[i].m_WrapV);
-            dmGraphics::TextureWrap wwrap       = dmRender::WrapFromDDF(sampler[i].m_WrapW);
-            dmGraphics::TextureFilter minfilter = dmRender::FilterMinFromDDF(sampler[i].m_FilterMin);
-            dmGraphics::TextureFilter magfilter = dmRender::FilterMagFromDDF(sampler[i].m_FilterMag);
-            float anisotropy                    = sampler[i].m_MaxAnisotropy;
+            const dmRenderDDF::CompiledMaterial::SamplerBinding& binding = ddf->m_SamplerBindings[i];
+            const dmRenderDDF::MaterialRenderState::Sampler& sampler = state.m_Samplers[binding.m_SamplerIndex];
+            dmhash_t base_name_hash = sampler.m_NameHash;
+            dmGraphics::TextureWrap uwrap = (dmGraphics::TextureWrap)sampler.m_WrapU;
+            dmGraphics::TextureWrap vwrap = (dmGraphics::TextureWrap)sampler.m_WrapV;
+            dmGraphics::TextureWrap wwrap = (dmGraphics::TextureWrap)sampler.m_WrapW;
+            dmGraphics::TextureFilter minfilter = (dmGraphics::TextureFilter)sampler.m_FilterMin;
+            dmGraphics::TextureFilter magfilter = (dmGraphics::TextureFilter)sampler.m_FilterMag;
+            float anisotropy = sampler.m_MaxAnisotropy;
 
             uint32_t sampler_unit_before = sampler_unit;
             if (dmRender::SetMaterialSampler(material, base_name_hash, sampler_unit, uwrap, vwrap, wwrap, minfilter, magfilter, anisotropy))
@@ -228,9 +217,9 @@ namespace dmGameSystem
                 sampler_unit++;
             }
 
-            for (int j = 0; j < sampler[i].m_NameIndirections.m_Count; ++j)
+            for (int j = 0; j < binding.m_NameIndirections.m_Count; ++j)
             {
-                if (dmRender::SetMaterialSampler(material, sampler[i].m_NameIndirections[j], sampler_unit, uwrap, vwrap, wwrap, minfilter, magfilter, anisotropy))
+                if (dmRender::SetMaterialSampler(material, binding.m_NameIndirections[j], sampler_unit, uwrap, vwrap, wwrap, minfilter, magfilter, anisotropy))
                 {
                     dmRender::SetMaterialSamplerLogicalName(material, sampler_unit, base_name_hash);
                     sampler_unit++;
@@ -239,7 +228,7 @@ namespace dmGameSystem
 
             if (sampler_unit_before == sampler_unit)
             {
-                dmLogWarning("Material %s has specified a sampler named '%s', but it does not exist or isn't used in any of the shaders.", path, sampler[i].m_Name);
+                dmLogWarning("Material %s has specified a sampler named '%s', but it does not exist or isn't used in any of the shaders.", path, dmHashReverseSafe64(base_name_hash));
             }
         }
 
@@ -256,10 +245,10 @@ namespace dmGameSystem
             resource->m_SamplerNames[unit] = resources->m_SamplerNames[i];
             resource->m_NumTextures = dmMath::Max(resource->m_NumTextures, unit + 1);
         }
-        dmRender::SetMaterialRenderState(material, *ddf->m_RenderState, ddf->m_RenderHash);
+        dmRender::SetMaterialRenderState(material, state);
     }
 
-    static dmRender::HMaterial CreateAndInitializeRenderMaterial(dmRender::HRenderContext render_context, const MaterialResources& resources, const dmRenderDDF::MaterialDesc* ddf)
+    static dmRender::HMaterial CreateAndInitializeRenderMaterial(dmRender::HRenderContext render_context, const MaterialResources& resources, const dmRenderDDF::CompiledMaterial* ddf)
     {
         dmRender::HMaterial material = dmRender::NewMaterial(render_context, resources.m_Program);
         if (!material)
@@ -267,18 +256,16 @@ namespace dmGameSystem
 
         uint32_t sampler_count = 0;
         uint32_t user_texture_count = dmRender::GetMaterialUserTextureCount(material);
-        for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; ++i)
+        for (uint32_t i = 0; i < ddf->m_SamplerBindings.m_Count; ++i)
         {
-            const dmRenderDDF::MaterialDesc::Sampler& sampler = ddf->m_Samplers[i];
-            dmhash_t name_hash = dmHashString64(sampler.m_Name);
-            if (dmRender::IsMaterialInternalSampler(name_hash))
-                continue;
+            const dmRenderDDF::CompiledMaterial::SamplerBinding& binding = ddf->m_SamplerBindings[i];
+            dmhash_t name_hash = ddf->m_RenderState->m_Samplers[binding.m_SamplerIndex].m_NameHash;
             uint32_t first_sampler_unit = sampler_count;
             if (dmRender::GetMaterialConstantLocation(material, name_hash) != dmGraphics::INVALID_UNIFORM_LOCATION)
                 ++sampler_count;
-            for (uint32_t j = 0; j < sampler.m_NameIndirections.m_Count; ++j)
+            for (uint32_t j = 0; j < binding.m_NameIndirections.m_Count; ++j)
             {
-                if (dmRender::GetMaterialConstantLocation(material, sampler.m_NameIndirections[j]) != dmGraphics::INVALID_UNIFORM_LOCATION)
+                if (dmRender::GetMaterialConstantLocation(material, binding.m_NameIndirections[j]) != dmGraphics::INVALID_UNIFORM_LOCATION)
                     ++sampler_count;
             }
             // The first active binding addresses the resource's texture array,
@@ -286,7 +273,7 @@ namespace dmGameSystem
             if (sampler_count != first_sampler_unit && first_sampler_unit >= user_texture_count)
             {
                 dmLogError("Material '%s' places texture sampler '%s' in slot %u, but only %u ordinary texture slots are available alongside its internal resources.",
-                    ddf->m_Name, sampler.m_Name, first_sampler_unit, user_texture_count);
+                           ddf->m_Name, dmHashReverseSafe64(name_hash), first_sampler_unit, user_texture_count);
                 dmRender::DeleteMaterial(render_context, material);
                 return 0;
             }
@@ -297,7 +284,7 @@ namespace dmGameSystem
     dmResource::Result ResMaterialCreate(const dmResource::ResourceCreateParams* params)
     {
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
-        dmRenderDDF::MaterialDesc* ddf = (dmRenderDDF::MaterialDesc*)params->m_PreloadData;
+        dmRenderDDF::CompiledMaterial* ddf = (dmRenderDDF::CompiledMaterial*)params->m_PreloadData;
         MaterialResources resources;
         dmResource::Result r = AcquireResources(params->m_Factory, ddf, &resources);
         if (r == dmResource::RESULT_OK)
@@ -348,16 +335,12 @@ namespace dmGameSystem
 
     dmResource::Result ResMaterialRecreate(const dmResource::ResourceRecreateParams* params)
     {
-        dmRenderDDF::MaterialDesc* ddf;
-        dmDDF::Result e = dmDDF::LoadMessage<dmRenderDDF::MaterialDesc>(params->m_Buffer, params->m_BufferSize, &ddf);
-        if (e != dmDDF::RESULT_OK)
+        dmRenderDDF::CompiledMaterial* ddf;
+        const char* path = params->m_Filename ? params->m_Filename : dmHashReverseSafe64(params->m_FilenameHash);
+        dmResource::Result result = LoadMaterial(path, params->m_Buffer, params->m_BufferSize, &ddf);
+        if (result != dmResource::RESULT_OK)
         {
-            return dmResource::RESULT_DDF_ERROR;
-        }
-        if (!ValidateFormat(ddf))
-        {
-            dmDDF::FreeMessage(ddf);
-            return dmResource::RESULT_FORMAT_ERROR;
+            return result;
         }
 
         MaterialResources resources;
@@ -377,7 +360,7 @@ namespace dmGameSystem
 
             ReleaseMaterialFromResource(params->m_Factory, resource, render_context);
             resource->m_Material = material;
-            SetMaterial(params->m_Filename, resource, &resources, ddf);
+            SetMaterial(path, resource, &resources, ddf);
         }
         dmDDF::FreeMessage(ddf);
         return r;
@@ -385,27 +368,22 @@ namespace dmGameSystem
 
     dmResource::Result ResMaterialPreload(const dmResource::ResourcePreloadParams* params)
     {
-        dmRenderDDF::MaterialDesc* ddf;
-        dmDDF::Result e = dmDDF::LoadMessage<dmRenderDDF::MaterialDesc>(params->m_Buffer, params->m_BufferSize, &ddf);
-        if (e != dmDDF::RESULT_OK)
+        dmRenderDDF::CompiledMaterial* ddf;
+        dmResource::Result result = LoadMaterial(params->m_Filename, params->m_Buffer, params->m_BufferSize, &ddf);
+        if (result != dmResource::RESULT_OK)
         {
-            return dmResource::RESULT_DDF_ERROR;
-        }
-        if (!ValidateFormat(ddf))
-        {
-            dmDDF::FreeMessage(ddf);
-            return dmResource::RESULT_FORMAT_ERROR;
+            return result;
         }
 
         dmResource::PreloadHint(params->m_HintInfo, ddf->m_Program);
 
-        dmRenderDDF::MaterialDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
-        for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; i++)
+        const dmRenderDDF::CompiledMaterial::SamplerBinding* bindings = ddf->m_SamplerBindings.m_Data;
+        for (uint32_t i = 0; i < ddf->m_SamplerBindings.m_Count; i++)
         {
-            if (dmRender::IsMaterialInternalSampler(sampler[i].m_NameHash))
-                continue;
-            if (sampler[i].m_Texture && sampler[i].m_Texture[0] != 0)
-                dmResource::PreloadHint(params->m_HintInfo, sampler[i].m_Texture);
+            if (bindings[i].m_Texture && bindings[i].m_Texture[0] != 0)
+            {
+                dmResource::PreloadHint(params->m_HintInfo, bindings[i].m_Texture);
+            }
         }
 
         *params->m_PreloadData = ddf;

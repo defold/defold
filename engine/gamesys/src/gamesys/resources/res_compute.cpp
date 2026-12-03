@@ -68,7 +68,7 @@ namespace dmGameSystem
         // Later, in the render.cpp, we do a mapping between the sampler's location and the texture unit.
         // We assume that the textures[8] are always sorted in the sampler appearance.
         // however, the order of samplers here may be different from the order in the actual material!
-        dmRenderDDF::MaterialDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
+        dmRenderDDF::ComputeDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
         for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; i++)
         {
             resources->m_SamplerNames[i] = sampler[i].m_NameHash;
@@ -116,7 +116,7 @@ namespace dmGameSystem
         //////////////////////////////
         // Set program samplers
         //////////////////////////////
-        dmRenderDDF::MaterialDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
+        dmRenderDDF::ComputeDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
 
         uint32_t sampler_unit = 0;
         for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; i++)
@@ -254,7 +254,7 @@ namespace dmGameSystem
 
         dmResource::PreloadHint(params->m_HintInfo, ddf->m_ComputeProgram);
 
-        dmRenderDDF::MaterialDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
+        dmRenderDDF::ComputeDesc::Sampler* sampler = ddf->m_Samplers.m_Data;
         for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; i++)
         {
             if (sampler[i].m_Texture && sampler[i].m_Texture[0] != 0)

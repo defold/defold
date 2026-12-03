@@ -36,7 +36,6 @@
             [internal.graph.types :as gt]
             [internal.util :as util]
             [util.coll :as coll :refer [pair]]
-            [util.murmur :as murmur]
             [util.num :as num])
   (:import [com.dynamo.bob.pipeline MaterialBuilder]
            [com.dynamo.graphics.proto Graphics$CoordinateSpace Graphics$ShaderDesc$ShaderReflection Graphics$VertexAttribute Graphics$VertexAttribute$DataType Graphics$VertexAttribute$SemanticType Graphics$VertexAttribute$VectorType Graphics$VertexStepFunction]
@@ -83,9 +82,6 @@
 (defn- save-value-attributes [editable-attributes]
   (mapv editable-attribute->attribute editable-attributes))
 
-(defn- build-target-attributes [attribute-infos]
-  (mapv graphics/attribute-info->build-target-attribute attribute-infos))
-
 (g/defnk produce-base-pb-msg [name vertex-program fragment-program vertex-constants fragment-constants ^:raw samplers tags vertex-space max-page-count]
   (protobuf/make-map-without-defaults Material$MaterialDesc
     :name name
@@ -102,31 +98,21 @@
   (protobuf/assign-repeated base-pb-msg
     :attributes (save-value-attributes attributes)))
 
-(defn- build-material [resource build-resource->fused-build-resource user-data]
-  (let [build-resource->fused-build-resource-path (comp resource/proj-path build-resource->fused-build-resource)
-        material-desc-with-fused-build-resource-paths
-        (-> (:material-desc-with-build-resources user-data)
-            (update :program build-resource->fused-build-resource-path))]
+(defn- build-material [resource build-resource->fused-build-resource {:keys [material-desc program-resource shader-reflection texture-array-fallback]}]
+  (let [program-path
+        (resource/proj-path (build-resource->fused-build-resource program-resource))
+
+        compiled-material
+        (MaterialBuilder/compileMaterial
+          (protobuf/map->pb Material$MaterialDesc material-desc)
+          program-path
+          (Graphics$ShaderDesc$ShaderReflection/parseFrom ^ByteString shader-reflection)
+          texture-array-fallback)]
     {:resource resource
-     :content (.toByteArray
-                (MaterialBuilder/buildRenderState
-                  (protobuf/map->pb Material$MaterialDesc material-desc-with-fused-build-resource-paths)
-                  (Graphics$ShaderDesc$ShaderReflection/parseFrom ^ByteString (:shader-reflection user-data))))}))
+     :content (.toByteArray compiled-material)}))
 
 (defn- prop-resource-error [_node-id prop-kw prop-value prop-name resource-ext]
   (validation/prop-error :fatal _node-id prop-kw validation/prop-resource-ext? prop-value resource-ext prop-name))
-
-(defn- build-target-samplers [samplers max-page-count shader-desc]
-  (let [material-builder (doto (Material$MaterialDesc/newBuilder)
-                           (.setMaxPageCount max-page-count)
-                           (.addAllSamplers
-                             (mapv (fn [sampler]
-                                     (protobuf/map->pb Material$MaterialDesc$Sampler
-                                                       (assoc sampler :name-hash (murmur/hash64 (:name sampler)))))
-                                   samplers)))]
-    (when shader-desc
-      (MaterialBuilder/applyVariantTextureArray material-builder shader-desc))
-    (mapv protobuf/pb->map-without-defaults (.getSamplersList material-builder))))
 
 (defn- attribute-info->error-values [{:keys [data-type error name normalize]} node-id label]
   (filterv some?
@@ -137,11 +123,7 @@
                          (localization/message "error.vertex-attribute-normalize-float-data-type"
                                                {"attribute" name})))]))
 
-(defn- build-target-pbr-params [shader-reflection]
-  (when-some [pbr-parameters-proto (MaterialBuilder/makePbrParametersProtoMessage shader-reflection)]
-    (protobuf/pb->map-without-defaults pbr-parameters-proto)))
-
-(g/defnk produce-build-targets [_node-id attribute-infos base-pb-msg fragment-program fragment-shader-source-info max-page-count exclude-gles-sm100 glsl-es-default-precision-float glsl-es-default-precision-int resource vertex-program vertex-shader-source-info]
+(g/defnk produce-build-targets [_node-id attribute-infos save-value fragment-program fragment-shader-source-info max-page-count exclude-gles-sm100 glsl-es-default-precision-float glsl-es-default-precision-int resource vertex-program vertex-shader-source-info]
   (or (g/flatten-errors
         (prop-resource-error _node-id :vertex-program vertex-program vertex-program-message "vp")
         (prop-resource-error _node-id :fragment-program fragment-program fragment-program-message "fp")
@@ -153,22 +135,19 @@
            (mapv (fn [message]
                    (g/->error _node-id :build-targets :fatal nil (string/trim message)))
                  (get-in shader-desc-build-target [:user-data :compile-warning-messages]))]
-          (let [build-target-samplers (build-target-samplers (:samplers base-pb-msg) max-page-count (get-in shader-desc-build-target [:user-data :shader-desc]))
-                build-target-attributes (build-target-attributes attribute-infos)
-                build-target-pbr-params (build-target-pbr-params (:shader-reflection shader-desc-build-target))
-                dep-build-targets [shader-desc-build-target]
-                material-desc-with-build-resources (assoc base-pb-msg
-                                                     :program (:resource shader-desc-build-target)
-                                                     :samplers build-target-samplers
-                                                     :attributes build-target-attributes
-                                                     :pbr-parameters build-target-pbr-params)]
+          (let [shader-desc
+                (get-in shader-desc-build-target [:user-data :shader-desc])
+
+                shader-reflection (:shader-reflection shader-desc-build-target)]
             [(bt/with-content-hash
                {:node-id _node-id
                 :resource (workspace/make-build-resource resource)
                 :build-fn build-material
-                :user-data {:material-desc-with-build-resources material-desc-with-build-resources
-                            :shader-reflection (.toByteString ^Graphics$ShaderDesc$ShaderReflection (:shader-reflection shader-desc-build-target))}
-                :deps dep-build-targets})])))))
+                :user-data {:material-desc save-value
+                            :program-resource (:resource shader-desc-build-target)
+                            :shader-reflection (.toByteString ^Graphics$ShaderDesc$ShaderReflection shader-reflection)
+                            :texture-array-fallback (MaterialBuilder/hasTextureArrayFallback shader-desc)}
+                :deps [shader-desc-build-target]})])))))
 
 (defn- constant->val [constant]
   (case (:type constant)

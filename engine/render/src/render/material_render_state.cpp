@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <string.h>
 #include <dlib/dstrings.h>
+#include <dmsdk/dlib/hashtable.h>
 #include <dmsdk/dlib/math.h>
 #include <dmsdk/graphics/graphics.h>
 
@@ -96,6 +97,7 @@ namespace dmRender
         result.m_Attributes.m_Count = state->m_Attributes.Size();
         result.m_VertexSpace = state->m_VertexSpace;
         result.m_PbrParameters = state->m_PbrParameters;
+        result.m_RenderHash = HashMaterialRenderState(*state);
         return result;
     }
 
@@ -221,7 +223,7 @@ namespace dmRender
         return attribute;
     }
 
-    static void AddReflectedConstants(const dmGraphics::ShaderDesc::ShaderReflection& reflection, uint32_t type_index, const char* prefix, MaterialRenderState* state, uint32_t depth)
+    static void AddReflectedConstants(const dmGraphics::ShaderDesc::ShaderReflection& reflection, uint32_t type_index, const char* prefix, MaterialRenderState* state, dmHashTable64<uint32_t>* plain_uniforms, uint32_t depth)
     {
         // Reflection comes from the shader compiler. Bound recursion for malformed input.
         if (type_index >= reflection.m_Types.m_Count || depth > reflection.m_Types.m_Count)
@@ -235,44 +237,77 @@ namespace dmRender
             name.SetSize(name.Capacity());
             dmSnPrintf(name.Begin(), name.Size(), "%s%s%s", prefix, *prefix ? "." : "", member.m_Name);
             if (member.m_Type.m_UseTypeIndex)
-                AddReflectedConstants(reflection, member.m_Type.m_Type.m_TypeIndex, name.Begin(), state, depth + 1);
+                AddReflectedConstants(reflection, member.m_Type.m_Type.m_TypeIndex, name.Begin(), state, plain_uniforms, depth + 1);
             else if (member.m_Type.m_Type.m_ShaderType == dmGraphics::ShaderDesc::SHADER_TYPE_VEC4 ||
                      member.m_Type.m_Type.m_ShaderType == dmGraphics::ShaderDesc::SHADER_TYPE_MAT4)
             {
                 bool matrix = member.m_Type.m_Type.m_ShaderType == dmGraphics::ShaderDesc::SHADER_TYPE_MAT4;
-                AddMaterialRenderConstant(state, dmHashString64(name.Begin()), matrix ? Desc::CONSTANT_TYPE_USER_MATRIX4 : Desc::CONSTANT_TYPE_USER,
-                    dmMath::Max(1u, member.m_ElementCount) * (matrix ? 4 : 1));
+                Desc::ConstantType constant_type = matrix ? Desc::CONSTANT_TYPE_USER_MATRIX4 : Desc::CONSTANT_TYPE_USER;
+                uint32_t count = dmMath::Max(1u, member.m_ElementCount) * (matrix ? 4 : 1);
+                AddMaterialRenderConstant(state, dmHashString64(name.Begin()), constant_type, count);
+                if (*prefix)
+                {
+                    // OpenGL plain uniforms expose the last component of the reflected name.
+                    dmhash_t plain_name = dmHashString64(member.m_Name);
+                    uint32_t* previous = plain_uniforms->Get(plain_name);
+                    if (previous)
+                    {
+                        *previous = dmMath::Max(*previous, count);
+                    }
+                    else
+                    {
+                        if (plain_uniforms->Full())
+                        {
+                            plain_uniforms->OffsetCapacity(16);
+                        }
+                        plain_uniforms->Put(plain_name, count);
+                    }
+                }
             }
         }
     }
 
-    static void ApplyConstants(MaterialRenderState* state, const Desc::Constant* constants, uint32_t count)
+    static void ApplyConstants(MaterialRenderState* state, const dmHashTable64<uint32_t>& plain_uniforms, const Desc::Constant* constants, uint32_t count)
     {
         for (uint32_t i = 0; i < count; ++i)
         {
             dmhash_t name = dmHashString64(constants[i].m_Name);
+            const uint32_t* plain_count = plain_uniforms.Get(name);
+            if (plain_count)
+            {
+                AddMaterialRenderConstant(state, name, constants[i].m_Type, *plain_count);
+            }
             SetMaterialRenderConstantType(state, name, constants[i].m_Type);
             SetMaterialRenderConstantValues(state, name, constants[i].m_Value.m_Data, constants[i].m_Value.m_Count);
         }
     }
 
-    void BuildMaterialRenderState(const Desc& material, const dmGraphics::ShaderDesc::ShaderReflection& reflection, MaterialRenderState* state)
+    void BuildMaterialRenderState(const Desc& material, const dmGraphics::ShaderDesc::ShaderReflection& reflection, MaterialRenderState* state, const Desc::PbrParameters* pbr)
     {
         state->m_Constants.SetSize(0);
         state->m_Values.SetSize(0);
         state->m_Samplers.SetSize(0);
         state->m_Attributes.SetSize(0);
         state->m_VertexSpace = material.m_VertexSpace;
-        state->m_PbrParameters = material.m_PbrParameters;
+        if (pbr)
+        {
+            state->m_PbrParameters = *pbr;
+        }
+        else
+        {
+            memset(&state->m_PbrParameters, 0, sizeof(state->m_PbrParameters));
+        }
+
+        dmHashTable64<uint32_t> plain_uniforms;
         for (uint32_t i = 0; i < reflection.m_UniformBuffers.m_Count; ++i)
         {
             const dmGraphics::ShaderDesc::ResourceBinding& binding = reflection.m_UniformBuffers[i];
             if (binding.m_Type.m_UseTypeIndex)
-                AddReflectedConstants(reflection, binding.m_Type.m_Type.m_TypeIndex, binding.m_InstanceName ? binding.m_InstanceName : "", state, 0);
+                AddReflectedConstants(reflection, binding.m_Type.m_Type.m_TypeIndex, binding.m_InstanceName ? binding.m_InstanceName : "", state, &plain_uniforms, 0);
         }
         // Matches resource loading: vertex entries override fragment entries.
-        ApplyConstants(state, material.m_FragmentConstants.m_Data, material.m_FragmentConstants.m_Count);
-        ApplyConstants(state, material.m_VertexConstants.m_Data, material.m_VertexConstants.m_Count);
+        ApplyConstants(state, plain_uniforms, material.m_FragmentConstants.m_Data, material.m_FragmentConstants.m_Count);
+        ApplyConstants(state, plain_uniforms, material.m_VertexConstants.m_Data, material.m_VertexConstants.m_Count);
 
         // Record each logical sampler once. Generated array-emulation aliases are
         // backend bindings, not independent material data. Their physical units

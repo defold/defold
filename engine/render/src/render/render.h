@@ -466,7 +466,7 @@ namespace dmRender
     uint64_t                        GetMaterialInstancingHash(HMaterial material);
     // Portable material settings, shared with the compiler. Not a complete draw key.
     uint64_t                        GetMaterialRenderHash(HMaterial material);
-    void                            SetMaterialRenderState(HMaterial material, const dmRenderDDF::MaterialRenderState& state, uint64_t render_hash);
+    void                            SetMaterialRenderState(HMaterial material, const dmRenderDDF::MaterialRenderState& state);
     // Invalidates component batch-key caches, including tag and attribute-only changes.
     // This revision is not part of material compatibility or batch identity.
     uint32_t                        GetMaterialVersion(HMaterial material);

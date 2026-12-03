@@ -1652,7 +1652,7 @@ TEST_F(dmMaterialInstancingHashTest, CompiledStateMutationsConverge)
     desc.m_VertexSpace = dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL;
     dmRender::MaterialRenderState built;
     dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &built);
-    dmRender::SetMaterialRenderState(m_Materials[0], dmRender::GetMaterialRenderStateDDF(&built), dmRender::HashMaterialRenderState(built));
+    dmRender::SetMaterialRenderState(m_Materials[0], dmRender::GetMaterialRenderStateDDF(&built));
     ASSERT_EQ(dmRender::HashMaterialRenderState(built), dmRender::GetMaterialRenderHash(m_Materials[0]));
 
     Vector4 value(1.0f, 0.5f, 0.25f, 1.0f);
@@ -1701,11 +1701,12 @@ TEST_F(dmMaterialInstancingHashTest, CompiledStateMutationsConverge)
     ASSERT_EQ(dmRender::HashMaterialRenderState(built), dmRender::GetMaterialRenderHash(m_Materials[0]));
 
     desc.m_VertexSpace = dmRenderDDF::MaterialDesc::VERTEX_SPACE_WORLD;
-    desc.m_PbrParameters.m_HasParameters = true;
-    desc.m_PbrParameters.m_HasIridescence = true;
+    dmRenderDDF::MaterialDesc::PbrParameters pbr = {};
+    pbr.m_HasParameters = true;
+    pbr.m_HasIridescence = true;
     dmRender::SetMaterialVertexSpace(m_Materials[0], desc.m_VertexSpace);
-    dmRender::SetMaterialPBRParameters(m_Materials[0], &desc.m_PbrParameters);
-    dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &built);
+    dmRender::SetMaterialPBRParameters(m_Materials[0], &pbr);
+    dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &built, &pbr);
     ASSERT_EQ(dmRender::HashMaterialRenderState(built), dmRender::GetMaterialRenderHash(m_Materials[0]));
 
     // Invalidation counters aren't part of compatibility: reverting reuses the original hash.
@@ -1713,7 +1714,7 @@ TEST_F(dmMaterialInstancingHashTest, CompiledStateMutationsConverge)
     value = Vector4(0.0f);
     dmRender::SetMaterialProgramConstant(m_Materials[0], dmHashString64("tint"), &value, 1);
     dmRender::SetMaterialProgramConstantType(m_Materials[0], dmHashString64("tint"), dmRenderDDF::MaterialDesc::CONSTANT_TYPE_USER);
-    dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &built);
+    dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &built, &pbr);
     ASSERT_EQ(dmRender::HashMaterialRenderState(built), dmRender::GetMaterialRenderHash(m_Materials[0]));
 }
 
@@ -1735,8 +1736,6 @@ TEST_F(dmRenderTest, ArraySamplerMutationsConverge)
     dmhash_t aliases[] = { dmHashString64("tex_0"), dmHashString64("tex_1") };
     dmRenderDDF::MaterialDesc::Sampler sampler = {};
     sampler.m_Name = "tex";
-    sampler.m_NameIndirections.m_Data = aliases;
-    sampler.m_NameIndirections.m_Count = DM_ARRAY_SIZE(aliases);
     dmRenderDDF::MaterialDesc desc = {};
     desc.m_VertexSpace = dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL;
     desc.m_Samplers.m_Data = &sampler;
@@ -1781,7 +1780,7 @@ TEST_F(dmRenderTest, ArraySamplerMutationsConverge)
             }
             ASSERT_EQ(1u, materials[i]->m_RenderState->m_Samplers.Size());
             ASSERT_EQ(compiled_hashes[i], dmRender::GetMaterialRenderHash(materials[i]));
-            dmRender::SetMaterialRenderState(materials[i], dmRender::GetMaterialRenderStateDDF(&state), compiled_hashes[i]);
+            dmRender::SetMaterialRenderState(materials[i], dmRender::GetMaterialRenderStateDDF(&state));
             // On fallback backends no physical uniform is named "tex".
             ASSERT_EQ(0u, dmRender::GetMaterialSamplerUnit(materials[i], name));
         }
@@ -1861,8 +1860,7 @@ TEST_F(dmMaterialInstancingHashTest, UnusedSamplersDoNotSplitBatches)
         ASSERT_FALSE(dmRender::SetMaterialSampler(m_Materials[i], dmHashString64(samplers[1].m_Name), 1,
             dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT,
             dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 4.0f));
-        dmRender::SetMaterialRenderState(m_Materials[i], dmRender::GetMaterialRenderStateDDF(&state),
-            dmRender::HashMaterialRenderState(state));
+        dmRender::SetMaterialRenderState(m_Materials[i], dmRender::GetMaterialRenderStateDDF(&state));
     }
     ASSERT_EQ(dmRender::GetMaterialInstancingHash(m_Materials[0]), dmRender::GetMaterialInstancingHash(m_Materials[1]));
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(m_Materials); ++i)
@@ -1884,8 +1882,9 @@ TEST(MaterialRenderState, CanonicalEncoding)
     shader.AddTexture("tex0", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
     dmRenderDDF::MaterialDesc desc = {};
     desc.m_VertexSpace = dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL;
-    desc.m_PbrParameters.m_HasParameters = true;
-    desc.m_PbrParameters.m_HasIridescence = true;
+    dmRenderDDF::MaterialDesc::PbrParameters pbr = {};
+    pbr.m_HasParameters = true;
+    pbr.m_HasIridescence = true;
     Vector4 value(0.25f, 0.5f, 1.0f, -2.0f);
     dmRenderDDF::MaterialDesc::Constant constant = {};
     constant.m_Name = "tint";
@@ -1916,8 +1915,45 @@ TEST(MaterialRenderState, CanonicalEncoding)
     desc.m_Attributes.m_Data = &attribute;
     desc.m_Attributes.m_Count = 1;
     dmRender::MaterialRenderState state;
-    dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &state);
+    dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &state, &pbr);
     ASSERT_EQ(0x7ebe2bcd9f493fdaULL, dmRender::HashMaterialRenderState(state));
+}
+
+// A plain OpenGL uniform keeps its authored default when reflection includes a block instance name.
+TEST(MaterialRenderState, PlainUniformDefault)
+{
+    dmGraphics::ShaderDescBuilder shader;
+    shader.AddTypeMember("tint", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    shader.AddUniformBuffer("data", 0, 0, sizeof(Vector4));
+    shader.Get()->m_Reflection.m_UniformBuffers[0].m_InstanceName = "block";
+
+    Vector4 value(0.5f);
+    dmRenderDDF::MaterialDesc::Constant constant = {};
+    constant.m_Name = "tint";
+    constant.m_Type = dmRenderDDF::MaterialDesc::CONSTANT_TYPE_USER_COLOR;
+    constant.m_Value.m_Data = (dmMath::Vector4*)&value;
+    constant.m_Value.m_Count = 1;
+    dmRenderDDF::MaterialDesc desc = {};
+    desc.m_FragmentConstants.m_Data = &constant;
+    desc.m_FragmentConstants.m_Count = 1;
+
+    dmRender::MaterialRenderState state;
+    dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &state);
+    ASSERT_EQ(2u, state.m_Constants.Size());
+    for (uint32_t i = 0; i < state.m_Constants.Size(); ++i)
+    {
+        const dmRenderDDF::MaterialRenderState::Constant& compiled = state.m_Constants[i];
+        if (compiled.m_NameHash == dmHashString64("tint"))
+        {
+            ASSERT_EQ(constant.m_Type, compiled.m_Type);
+            ASSERT_EQ(0.5f, state.m_Values[compiled.m_ValueIndex].m_X);
+        }
+        else
+        {
+            ASSERT_EQ(dmHashString64("block.tint"), compiled.m_NameHash);
+            ASSERT_EQ(0.0f, state.m_Values[compiled.m_ValueIndex].m_X);
+        }
+    }
 }
 
 // Normalization merges stages, fills array/matrix defaults, and ignores metadata and source ordering.
@@ -1959,7 +1995,7 @@ TEST(MaterialRenderState, Normalization)
     dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &b);
     ASSERT_EQ(dmRender::HashMaterialRenderState(a), dmRender::HashMaterialRenderState(b));
     desc.m_Name = "renamed";
-    desc.m_Program = "/another/path.spc";
+    desc.m_VertexProgram = "/another/path.vp";
     const char* tag = "shadow";
     desc.m_Tags.m_Data = &tag;
     desc.m_Tags.m_Count = 1;
@@ -2104,7 +2140,7 @@ TEST_F(dmMaterialInstancingHashTest, CachedHashesFollowMaterialMutations)
     ASSERT_FALSE(material->m_RenderHashDirty);
     ASSERT_FALSE(material->m_InstancingHashDirty);
 
-    dmRender::SetMaterialRenderState(material, dmRender::GetMaterialRenderStateDDF(m_Materials[1]->m_RenderState), render_hash);
+    dmRender::SetMaterialRenderState(material, dmRender::GetMaterialRenderStateDDF(m_Materials[1]->m_RenderState));
     ASSERT_FALSE(material->m_RenderHashDirty);
     ASSERT_TRUE(material->m_InstancingHashDirty);
     ASSERT_EQ(instancing_hash, dmRender::GetMaterialInstancingHash(material));

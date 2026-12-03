@@ -56,7 +56,7 @@ import com.dynamo.input.proto.Input.InputBinding;
 import com.dynamo.particle.proto.Particle.Emitter;
 import com.dynamo.particle.proto.Particle.Modifier;
 import com.dynamo.particle.proto.Particle.ParticleFX;
-import com.dynamo.render.proto.Material.MaterialDesc;
+import com.dynamo.render.proto.Material.CompiledMaterial;
 import com.dynamo.render.proto.Render.RenderPrototypeDesc;
 import com.dynamo.render.proto.Render.DisplayProfiles;
 import com.dynamo.gamesys.proto.DataProto.Data;
@@ -95,21 +95,18 @@ public class ProtoBuilders {
         return ResourceUtil.minifyPathAndReplaceExt(str, suffix, replacement);
     }
 
-    private static MaterialDesc.Builder getMaterialBuilderFromResource(IResource res) throws IOException {
+    private static CompiledMaterial getCompiledMaterial(IResource res) throws IOException {
         if (res.getPath().isEmpty()) {
             return null;
         }
 
-        IResource materialBuildResource      = res.changeExt(".materialc");
-        MaterialDesc.Builder materialBuilder = MaterialDesc.newBuilder();
-        materialBuilder.mergeFrom(materialBuildResource.getContent());
-        return materialBuilder;
+        return CompiledMaterial.parseFrom(res.changeExt(".materialc").getContent());
     }
 
     // TODO: Should we move this to a build resource?
     static Set<String> materialAtlasCompatabilityCache = new HashSet<String>();
 
-    private static void validateMaterialAtlasCompatability(Project project, IResource resource, String materialProjectPath, MaterialDesc.Builder materialBuilder, String textureSet) throws IOException, CompileExceptionError {
+    private static void validateMaterialAtlasCompatability(Project project, IResource resource, String materialProjectPath, CompiledMaterial material, String textureSet) throws IOException, CompileExceptionError {
         if (materialProjectPath.isEmpty())
         {
             return;
@@ -128,7 +125,7 @@ public class ProtoBuilders {
             textureSetBuilder.mergeFrom(textureSetBuildResource.getContent());
 
             int textureSetPageCount  = textureSetBuilder.getPageCount();
-            int materialMaxPageCount = materialBuilder.getMaxPageCount();
+            int materialMaxPageCount = material.getMaxPageCount();
 
             boolean textureIsPaged = textureSetPageCount != 0;
             boolean materialIsPaged = materialMaxPageCount != 0;
@@ -306,9 +303,9 @@ public class ProtoBuilders {
                 messageBuilder.clearTileSet();
             }
 
-            MaterialDesc.Builder materialBuilder = getMaterialBuilderFromResource(this.project.getResource(messageBuilder.getMaterial()));
+            CompiledMaterial material = getCompiledMaterial(this.project.getResource(messageBuilder.getMaterial()));
 
-            validateMaterialAtlasCompatability(this.project, resource, messageBuilder.getMaterial(), materialBuilder, messageBuilder.getTileSet());
+            validateMaterialAtlasCompatability(this.project, resource, messageBuilder.getMaterial(), material, messageBuilder.getTileSet());
 
             List<SpriteTexture> textures = new ArrayList<>();
             for (SpriteTexture texture : messageBuilder.getTexturesList()) {
@@ -330,8 +327,8 @@ public class ProtoBuilders {
 
             messageBuilder.setMaterial(ResourceUtil.minifyPathAndReplaceExt(messageBuilder.getMaterial(), "material", "materialc"));
 
-            if (materialBuilder != null) {
-                List<VertexAttribute> materialAttributes       = materialBuilder.getAttributesList();
+            if (material != null) {
+                List<VertexAttribute> materialAttributes       = material.getRenderState().getAttributesList();
                 List<VertexAttribute> spriteAttributeOverrides = new ArrayList<VertexAttribute>();
 
                 for (int i=0; i < messageBuilder.getAttributesCount(); i++) {
@@ -400,9 +397,9 @@ public class ProtoBuilders {
                 BuilderUtil.checkResource(this.project, resource, "tile source", emitterBuilder.getTileSource());
                 BuilderUtil.checkResource(this.project, resource, "material", emitterBuilder.getMaterial());
 
-                MaterialDesc.Builder materialBuilder = getMaterialBuilderFromResource(this.project.getResource(emitterBuilder.getMaterial()));
+                CompiledMaterial material = getCompiledMaterial(this.project.getResource(emitterBuilder.getMaterial()));
 
-                validateMaterialAtlasCompatability(this.project, resource, emitterBuilder.getMaterial(), materialBuilder, emitterBuilder.getTileSource());
+                validateMaterialAtlasCompatability(this.project, resource, emitterBuilder.getMaterial(), material, emitterBuilder.getTileSource());
 
                 emitterBuilder.setTileSource(ResourceUtil.minifyPathAndReplaceExt(emitterBuilder.getTileSource(), "tileset", "t.texturesetc"));
                 emitterBuilder.setTileSource(ResourceUtil.minifyPathAndReplaceExt(emitterBuilder.getTileSource(), "tilesource", "t.texturesetc"));
@@ -422,7 +419,7 @@ public class ProtoBuilders {
                     emitterBuilder.addModifiers(mb.build());
                 }
 
-                List<VertexAttribute> materialAttributes        = materialBuilder.getAttributesList();
+                List<VertexAttribute> materialAttributes        = material.getRenderState().getAttributesList();
                 List<VertexAttribute> emitterAttributeOverrides = new ArrayList<VertexAttribute>();
 
                 for (int j=0; j < emitterBuilder.getAttributesCount(); j++) {
