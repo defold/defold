@@ -6159,6 +6159,54 @@ TEST_F(VectorFontTest, AtlasGrowsBetweenFramesToFitVisibleGlyphs)
     ASSERT_EQ(0, memcmp(data->m_Bands.Begin(), dmGraphics::TestGetTextureData(m_GraphicsContext, bands), data->m_Bands.Size() * sizeof(uint32_t)));
 }
 
+// A band header texel must reach the glyph cache and the face vertices unchanged at any
+// position in the largest band atlas (4096 x 256 texels, so 20 bits).
+TEST_F(VectorFontTest, BandHeaderTexelsUseTwentyBits)
+{
+    m_SystemFontMap->m_VectorBitmapEffects = false;
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    m_SystemFontMap->m_SlugOverflowFrame = 0;
+    const float curve[] = { 0, 0, .5f, 1, 1, 0, 0, 0 };
+    FontGlyph   glyph = {};
+    glyph.m_Vector.m_Data = (const uint8_t*)curve;
+    glyph.m_Vector.m_DataSize = sizeof(curve);
+    glyph.m_Vector.m_CurveCount = 1;
+    const uint32_t max_texels = FONT_VECTOR_SLUG_WIDTH * FONT_VECTOR_SLUG_MAX_HEIGHT;
+    uint32_t       frame = 1;
+    // Each deferred reset doubles the atlas height until it reaches the maximum.
+    for (uint32_t i = 0; i < 16 && m_SystemFontMap->m_SlugData->m_MaxTexels < max_texels; ++i)
+    {
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+    }
+
+    FontVectorSlugData* data = m_SystemFontMap->m_SlugData;
+    ASSERT_EQ(max_texels, data->m_MaxTexels);
+    // The last header in row 15 still fits in 16 bits. The first header in row 16 does not.
+    // A header in row 255 sets all of bits 16-19. With the default 8 bands, a header block
+    // is 16 texels, so a header at the end of row 15 stays in that row.
+    const uint32_t texels[] = { 16 * FONT_VECTOR_SLUG_WIDTH - 16, 16 * FONT_VECTOR_SLUG_WIDTH, 255 * FONT_VECTOR_SLUG_WIDTH };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(texels); ++i)
+    {
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        data->m_Bands.SetSize(texels[i]);
+        dmRender::CacheGlyph* cached = dmRender::AddGlyphToCache(m_SystemFontMap, frame, 999, &glyph, 0);
+        ASSERT_NE((dmRender::CacheGlyph*)0, cached);
+        EXPECT_EQ(texels[i], cached->m_VectorCurveTexel);
+
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        data->m_Bands.SetSize(texels[i]);
+        dmRender::FontDefaultVertex vertices[6];
+        ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)texels[i], vertices[v].m_Position[2]);
+        }
+    }
+}
+
 // Inherited offsets scale with vector glyphs and decorations; explicit pixel offsets stay fixed.
 TEST_F(VectorFontTest, RichTextShadowOffsetsScaleWithGlyphsAndDecorations)
 {
