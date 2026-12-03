@@ -29,6 +29,7 @@
             [cljfx.fx.popup :as fx.popup]
             [cljfx.fx.rectangle :as fx.rectangle]
             [cljfx.fx.region :as fx.region]
+            [cljfx.fx.scroll-pane :as fx.scroll-pane]
             [cljfx.fx.stack-pane :as fx.stack-pane]
             [cljfx.fx.svg-path :as fx.svg-path]
             [cljfx.fx.text :as fx.text]
@@ -4187,6 +4188,9 @@
 
               preferred-height (+ signatures-height (if docs 400.0 0.0))
 
+              min-height
+              (if completions-open (* 1.5 (double font-size) 5.0) 0.0)
+
               top
               (cond-> (.getY caret-screen-top)
                 completions-open (min (.getY completion-anchor)))
@@ -4196,9 +4200,8 @@
               space-below (- (.getMaxY screen-bounds) bottom)
 
               above
-              (if completions-open
-                (<= signatures-height space-above)
-                (and (< space-below preferred-height) (< space-below space-above)))
+              (or completions-open
+                  (and (< space-below preferred-height) (< space-below space-above)))
 
               x
               (-> (.getX completion-anchor)
@@ -4209,7 +4212,7 @@
 
               max-height
               (Math/floor (if above (min preferred-height space-above) space-below))]
-          (when (and (pos? max-width) (pos? max-height))
+          (when (and (pos? max-width) (pos? max-height) (<= min-height max-height))
             {:anchor-x x
              :anchor-y (if above (- top max-height) bottom)
              :above above
@@ -4285,10 +4288,19 @@
           {:fx/type fx.v-box/lifecycle
            :children
            (let [children
-                 (cond-> [{:fx/type fx.text-flow/lifecycle
-                           :padding 6
-                           :max-width max-width
-                           :children signature-labels}]
+                 (cond-> [{:fx/type fx.scroll-pane/lifecycle
+                           :style-class "signature-help-scroll-pane"
+                           :fit-to-width true
+                           :hbar-policy :never
+                           :min-height 0.0
+                           :focus-traversable false
+                           :vvalue (if (< 1 (count signatures))
+                                     (/ (double active) (dec (count signatures)))
+                                     0.0)
+                           :content {:fx/type fx.text-flow/lifecycle
+                                     :padding 6
+                                     :max-width max-width
+                                     :children signature-labels}}]
                    doc-content
                    (conj {:fx/type markdown-view/view
                           :content doc-content

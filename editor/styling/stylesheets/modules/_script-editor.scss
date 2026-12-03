@@ -145,15 +145,20 @@
 .signature-help-dim {
   -fx-fill: -df-text-dark;
 }
-#signature-help-card .md-scroll-pane > .scroll-bar,
-#signature-help-card .md-scroll-pane > .corner {
+.signature-help-scroll-pane,
+.signature-help-scroll-pane > .viewport {
+  -fx-background-color: transparent;
+  -fx-padding: 0;
+}
+#signature-help-card .scroll-pane > .scroll-bar,
+#signature-help-card .scroll-pane > .corner {
   -fx-background-color: transparent;
 }
-#signature-help-card .md-scroll-pane > .scroll-bar > .thumb {
+#signature-help-card .scroll-pane > .scroll-bar > .thumb {
   -fx-background-color: -df-component-lighter;
 }
-#signature-help-card .md-scroll-pane > .scroll-bar > .thumb:hover,
-#signature-help-card .md-scroll-pane > .scroll-bar > .thumb:pressed {
+#signature-help-card .scroll-pane > .scroll-bar > .thumb:hover,
+#signature-help-card .scroll-pane > .scroll-bar > .thumb:pressed {
   -fx-background-color: -df-text-dark;
 }
 .signature-help-hint {
