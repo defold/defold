@@ -4214,9 +4214,10 @@
 
               text-width (max 1.0 (- width 12.0))
 
-              line-count
-              (transduce (map #(max 1.0 (Math/ceil (/ (double %) text-width))))
-                         + 0.0 widths)
+              signature-line-counts
+              (mapv #(max 1.0 (Math/ceil (/ (double %) text-width))) widths)
+
+              line-count (reduce + 0.0 signature-line-counts)
 
               preferred-height
               (+ (* line-height (+ 3.0 (double line-count)))
@@ -4250,7 +4251,8 @@
              :above above
              :width width
              :max-width max-width
-             :max-height max-height}))))))
+             :max-height max-height
+             :signature-line-counts signature-line-counts}))))))
 
 (def ^:private prop-signature-help-bottom
   (fx/make-binding-prop
@@ -4271,7 +4273,8 @@
 
 (defn- signature-help-popup-view
   [{:keys [canvas signature-help docs hint project font-name font-size
-           view-node anchor-x anchor-y above width max-width max-height]}]
+           view-node anchor-x anchor-y above width max-width max-height
+           signature-line-counts]}]
   (let [{:keys [signatures]} signature-help
         active (or (:selected signature-help) (:active signature-help))
         {:keys [doc parameter-doc]} (signatures active)
@@ -4334,9 +4337,15 @@
                            :hbar-policy :never
                            :min-height 0.0
                            :focus-traversable false
-                           :vvalue (if (< 1 (count signatures))
-                                     (/ (double active) (dec (count signatures)))
-                                     0.0)
+                           :vvalue (let [lines-before
+                                         (double (reduce + 0.0 (subvec signature-line-counts 0 active)))
+
+                                         other-lines
+                                         (- (double (reduce + 0.0 signature-line-counts))
+                                            (double (signature-line-counts active)))]
+                                     (if (pos? other-lines)
+                                       (/ lines-before other-lines)
+                                       0.0))
                            :content {:fx/type fx.text-flow/lifecycle
                                      :padding 6
                                      :max-width max-width
