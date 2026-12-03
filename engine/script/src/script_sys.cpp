@@ -217,7 +217,6 @@ union SaveLoadBuffer
         }
         uint32_t n_used = CheckTable(L, buffer, table_size, 2);
 
-#if !defined(__EMSCRIPTEN__)
         FILE* file = fopen(tmp_filename, "wb");
         if (!file)
         {
@@ -256,29 +255,6 @@ union SaveLoadBuffer
 
         lua_pushboolean(L, result);
         return 1;
-
-#else // __EMSCRIPTEN__
-
-        FILE* file = fopen(filename, "wb");
-        if (!file)
-        {
-            Sys_FreeTableSerializationBuffer(buffer);
-            return luaL_error(L, "Could not write to the file %s.", filename);
-        }
-
-        bool result = fwrite(buffer, 1, n_used, file) == n_used;
-        result = (fclose(file) == 0) && result;
-        Sys_FreeTableSerializationBuffer(buffer);
-
-        if (!result)
-        {
-            dmSys::Unlink(filename);
-            return luaL_error(L, "Could not write to the file %s.", filename);
-        }
-
-        lua_pushboolean(L, result);
-        return 1;
-#endif
     }
 
 
