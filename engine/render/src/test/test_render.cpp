@@ -488,6 +488,7 @@ TEST_F(dmRenderTest, ZeroSizeInitialRenderCamera)
         dmPlatform::SetWindowSize(m_Window, 0, 0);
         dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
         dmRender::RenderCameraData data = {};
+        data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
         data.m_AutoAspectRatio = true;
         data.m_Fov = M_PI / 4.0f;
         data.m_NearZ = 0.1f;
