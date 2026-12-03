@@ -17,6 +17,7 @@
             [cljfx.ext.list-view :as fx.ext.list-view]
             [cljfx.ext.tree-view :as fx.ext.tree-view]
             [cljfx.fx.button :as fx.button]
+            [cljfx.composite :as fx.composite]
             [cljfx.fx.check-box :as fx.check-box]
             [cljfx.fx.column-constraints :as fx.column-constraints]
             [cljfx.fx.grid-pane :as fx.grid-pane]
@@ -80,11 +81,11 @@
             [util.defonce :as defonce]
             [util.eduction :as e]
             [util.fn :as fn])
-  (:import [com.defold.control ListView]
+  (:import [com.defold.control ListView WrappingScrollPane]
            [com.sun.javafx.font FontResource FontStrike PGFont]
            [com.sun.javafx.geom.transform BaseTransform]
-           [com.sun.javafx.scene NodeHelper]
            [com.sun.javafx.perf PerformanceTracker]
+           [com.sun.javafx.scene NodeHelper]
            [com.sun.javafx.scene.text FontHelper TextLayout TextLayout$CaretGeometry$Single TextLayout$CaretGeometry$Split TextLayout$GeometryCallback]
            [com.sun.javafx.text GlyphLayout GlyphLayoutManager]
            [com.sun.javafx.tk Toolkit]
@@ -4169,8 +4170,20 @@
           :max-width 350.0
           :max-height max-popup-height}]}]}}))
 
+(defn- signature-label-metrics-raw [labels font-name font-size]
+  (let [font (Font/font font-name (double font-size))
+
+        text-bounds
+        (fn [^String text]
+          (.getLayoutBounds (doto (Text. text) (.setFont font))))]
+    {:widths (mapv #(.getWidth ^Bounds (text-bounds %)) labels)
+     :line-height (.getHeight ^Bounds (text-bounds "X"))}))
+
+(def ^:private signature-label-metrics
+  (fn/memoize {:limit 1} signature-label-metrics-raw))
+
 (defn- signature-help-popup-placement
-  [^Canvas canvas ^Rect caret font-size signature-count docs ^Point2D completion-anchor completions-open]
+  [^Canvas canvas ^Rect caret {:keys [widths line-height]} docs ^Point2D completion-anchor completions-open]
   (let [caret-top (.y caret)
         caret-bottom (+ caret-top (.h caret))]
     (when (and (< caret-top (.getHeight canvas)) (pos? caret-bottom))
@@ -4183,13 +4196,34 @@
 
               screen-bounds (.getVisualBounds screen)
 
-              signatures-height
-              (* 1.5 (double font-size) (+ 3.0 (* 2.0 (double signature-count))))
+              line-height (double line-height)
 
-              preferred-height (+ signatures-height (if docs 400.0 0.0))
+              x
+              (-> (.getX completion-anchor)
+                  (min (- (.getMaxX screen-bounds) (min 240.0 (.getWidth screen-bounds))))
+                  (max (.getMinX screen-bounds)))
+
+              max-width (Math/floor (min 600.0 (- (.getMaxX screen-bounds) x)))
+
+              width
+              (-> (double (reduce max 0.0 widths))
+                  (+ 12.0)
+                  Math/ceil
+                  (max (if docs 400.0 0.0))
+                  (min max-width))
+
+              text-width (max 1.0 (- width 12.0))
+
+              line-count
+              (transduce (map #(max 1.0 (Math/ceil (/ (double %) text-width))))
+                         + 0.0 widths)
+
+              preferred-height
+              (+ (* line-height (+ 3.0 (double line-count)))
+                 (if docs 400.0 0.0))
 
               min-height
-              (if completions-open (* 1.5 (double font-size) 5.0) 0.0)
+              (if completions-open (* 4.0 line-height) 0.0)
 
               top
               (cond-> (.getY caret-screen-top)
@@ -4203,19 +4237,18 @@
               (or completions-open
                   (and (< space-below preferred-height) (< space-below space-above)))
 
-              x
-              (-> (.getX completion-anchor)
-                  (min (- (.getMaxX screen-bounds) (min 240.0 (.getWidth screen-bounds))))
-                  (max (.getMinX screen-bounds)))
-
-              max-width (Math/floor (min 600.0 (- (.getMaxX screen-bounds) x)))
-
               max-height
-              (Math/floor (if above (min preferred-height space-above) space-below))]
+              (Math/floor (if above (min preferred-height space-above) space-below))
+
+              width
+              (cond-> width
+                (< max-height preferred-height)
+                (-> (+ 10.0) (min max-width)))]
           (when (and (pos? max-width) (pos? max-height) (<= min-height max-height))
             {:anchor-x x
              :anchor-y (if above (- top max-height) bottom)
              :above above
+             :width width
              :max-width max-width
              :max-height max-height}))))))
 
@@ -4230,9 +4263,15 @@
         (fn unbind-signature-help-bottom [] (b/unbind! layout-y))))
     fx.lifecycle/scalar))
 
+(def ^:private wrapping-scroll-pane
+  (fx.composite/describe
+    WrappingScrollPane
+    :ctor []
+    :props fx.scroll-pane/props))
+
 (defn- signature-help-popup-view
   [{:keys [canvas signature-help docs hint project font-name font-size
-           view-node anchor-x anchor-y above max-width max-height]}]
+           view-node anchor-x anchor-y above width max-width max-height]}]
   (let [{:keys [signatures]} signature-help
         active (or (:selected signature-help) (:active signature-help))
         {:keys [doc parameter-doc]} (signatures active)
@@ -4280,6 +4319,7 @@
          :id "signature-help-card"
          :min-width 0.0
          :min-height 0.0
+         :pref-width width
          :max-width max-width
          :max-height max-height
          :children
@@ -4288,7 +4328,7 @@
           {:fx/type fx.v-box/lifecycle
            :children
            (let [children
-                 (cond-> [{:fx/type fx.scroll-pane/lifecycle
+                 (cond-> [{:fx/type wrapping-scroll-pane
                            :style-class "signature-help-scroll-pane"
                            :fit-to-width true
                            :hbar-policy :never
@@ -4306,7 +4346,7 @@
                           :content doc-content
                           :project project
                           :focus-traversable false
-                          :max-width max-width
+                          :max-width width
                           :min-height 0.0
                           :max-height 400.0}))]
              (cond-> (if above (vec (rseq children)) children)
@@ -4454,19 +4494,21 @@
             cursor
             (data/CursorRange->Cursor (first (get-property view-node :cursor-ranges)))
 
+            font-name (get-property view-node :font-name)
             font-size (get-property view-node :font-size)
             docs (get-property view-node :signature-help-docs)
 
             placement
             (when (and focused signature-help)
-              (let [caret
+              (let [signatures (:signatures signature-help)
+
+                    caret
                     (data/cursor-rect layout lines (data/adjust-cursor lines cursor))]
                 (signature-help-popup-placement
                   canvas
                   caret
-                  font-size
-                  (count (:signatures signature-help))
-                  (and docs (coll/any? (some-fn :doc :parameter-doc) (:signatures signature-help)))
+                  (signature-label-metrics (mapv :label signatures) font-name font-size)
+                  (and docs (coll/any? (some-fn :doc :parameter-doc) signatures))
                   completion-anchor
                   (pos? (long completion-item-count)))))]
         (when (or signature-help signature-help-request)
@@ -4486,7 +4528,7 @@
               :docs docs
               :hint (keymap/display-text (g/node-value view-node :keymap) :code.show-signature-help nil)
               :project (g/node-value view-node :project)
-              :font-name (get-property view-node :font-name)
+              :font-name font-name
               :font-size font-size
               :view-node view-node)))))
 
