@@ -29,6 +29,23 @@ import java.io.IOException;
  */
 public class Main {
     public static void main(String[] args) throws IOException {
+        for (String argument : args) {
+            if ("--".equals(argument)) {
+                break;
+            }
+            if ("--headless".equals(argument)) {
+                if (!"Linux".equals(System.getProperty("os.name"))) {
+                    System.err.println("Headless editor startup is currently supported on Linux only.");
+                    System.exit(1);
+                }
+                // Select the backends before loading any editor namespaces or starting JavaFX.
+                System.setProperty("glass.platform", "headless");
+                System.setProperty("prism.order", "sw");
+                System.setProperty("java.awt.headless", "true");
+                Start.runHeadless(args);
+                return;
+            }
+        }
         Start.main(args);
     }
 }

@@ -432,7 +432,7 @@
                                                     "-Djogl.windows.cpu_affinity_mode=0"
                                                     "-Djogl.texture.notexrect=true"
                                                     "-Dprism.maxvram=1G"
-                                                    "-XX:MaxRAMPercentage=75"
+                                                    ;"-XX:MaxRAMPercentage=75"
                                                     ;"-XX:+UnlockCommercialFeatures"
                                                     ;"-XX:+FlightRecorder"
                                                     "-XX:-OmitStackTraceInFastThrow"

@@ -138,7 +138,8 @@
 (def cli-options
   ;; Path to preference file, mainly used for testing
   [["-prefs" "--preferences PATH" "Path to preferences file"]
-   ["-p" "--port PORT" "Editor server port" :default 0 :parse-fn ^[String] Long/valueOf]])
+   ["-p" "--port PORT" "Editor server port" :default 0 :parse-fn ^[String] Long/valueOf]
+   [nil "--headless" "Start without UI or a display (Linux only)"]])
 
 (defn write-installations-json! [launcher-path resources-path]
   (try
@@ -173,20 +174,22 @@
     (catch Exception e
       (log/warn :message "Failed to write installations.json." :exception e))))
 
-;; Entry point from java EditorApplication is in editor.bootloader/main, which calls this function.
-(defn main [args namespace-loader]
-  (when (system/defold-dev?)
-    (set-sha1-revisions-from-repo!))
-  (let [args (Arrays/asList args)
-        opts (cli/parse-opts args cli-options)
-        cli-options (:options opts)
-        prefs (if-let [prefs-path (:preferences cli-options)]
-                (prefs/global prefs-path)
-                (prefs/global))
-        localization (localization/make-editor prefs error-reporting/report-exception!)
+(defn- main-ui [opts namespace-loader]
+  (let [cli-options (:options opts)
+
+        prefs
+        (if-let [prefs-path (:preferences cli-options)]
+          (prefs/global prefs-path)
+          (prefs/global))
+
+        localization
+        (localization/make-editor prefs error-reporting/report-exception!)
+
         analytics-url (:analytics-url connection-properties)
         analytics-send-interval 300
-        cid (analytics/start! analytics-url localization analytics-send-interval)]
+
+        cid
+        (analytics/start! analytics-url localization analytics-send-interval)]
     (when-not (system/defold-dev?)
       (when-let [launcher-path (system/defold-launcherpath)]
         (when-let [resources-path (system/defold-resourcespath)]
@@ -220,3 +223,24 @@
           ;; editor to quit, maybe losing unsaved work in other open
           ;; projects.
           (System/exit -1))))))
+
+;; Entry point from Java EditorApplication is in editor.bootloader/main,
+;; which calls this function.
+(defn main [args namespace-loader]
+  (when (system/defold-dev?)
+    (set-sha1-revisions-from-repo!))
+  (let [opts (cli/parse-opts (Arrays/asList args) cli-options)]
+    (if-not (get-in opts [:options :headless])
+      (main-ui opts namespace-loader)
+      (do
+        (when-let [errors (coll/not-empty (:errors opts))]
+          (throw (IllegalArgumentException.
+                   ^String (coll/join-to-string \newline errors))))
+        (when (pos? (count (:arguments opts)))
+          (throw (IllegalArgumentException.
+                   "Headless startup does not yet support opening a project.")))
+        ;; Wait for all namespace batches before signaling readiness.
+        @namespace-loader
+        (disable-imageio-cache!)
+        (error-reporting/setup-error-reporting! {})
+        (log/info :message "Headless editor initialized.")))))

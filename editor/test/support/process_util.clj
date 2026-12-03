@@ -29,27 +29,37 @@
 (set! *warn-on-reflection* true)
 
 (defn child-process
-  "Launch a Java helper command (keyword) or a Clojure form in a child."
+  "Launch a Java command or Clojure form in a child JVM.
+
+  Accepts a helper keyword, a Java main class, or a Clojure form."
   [operation options command-or-form arguments]
   (let [java-helper (keyword? command-or-form)
-        options (if java-helper
-                  options
-                  ;; ProcessBuilder's Windows legacy quoting strips embedded
-                  ;; quotes, so pass Clojure forms through the environment.
-                  (assoc-in options [:env "DEFOLD_PROCESS_TEST_FORM"]
-                            (pr-str (list 'do command-or-form '(flush) '(System/exit 0)))))
-        classpath (if java-helper
-                    (eduction
-                      (map (fn [^Class cls]
-                             (io/file (-> cls .getProtectionDomain .getCodeSource .getLocation .toURI))))
-                      [ProcessTestHelper NativeLibrary])
-                    (string/split (System/getProperty "java.class.path")
-                                  (re-pattern (Pattern/quote File/pathSeparator))))
-        main-args (if java-helper
-                    [(.getName ProcessTestHelper) (name command-or-form)]
-                    ["clojure.main" "-e"
-                     "(load-string (System/getenv (name :DEFOLD_PROCESS_TEST_FORM)))"
-                     "-"])]
+        java-main (class? command-or-form)
+
+        options
+        (if (or java-helper java-main)
+          options
+          ;; ProcessBuilder's Windows legacy quoting strips embedded
+          ;; quotes, so pass Clojure forms through the environment.
+          (assoc-in options [:env "DEFOLD_PROCESS_TEST_FORM"]
+                    (pr-str (list 'do command-or-form '(flush) '(System/exit 0)))))
+
+        classpath
+        (if java-helper
+          (eduction
+            (map (fn [^Class cls]
+                   (io/file (-> cls .getProtectionDomain .getCodeSource .getLocation .toURI))))
+            [ProcessTestHelper NativeLibrary])
+          (string/split (System/getProperty "java.class.path")
+                        (re-pattern (Pattern/quote File/pathSeparator))))
+
+        main-args
+        (cond
+          java-helper [(.getName ProcessTestHelper) (name command-or-form)]
+          java-main [(.getName ^Class command-or-form)]
+          :else ["clojure.main" "-e"
+                 "(load-string (System/getenv (name :DEFOLD_PROCESS_TEST_FORM)))"
+                 "-"])]
     (apply operation options
            (.getAbsolutePath (io/file (System/getProperty "java.home") "bin" (if (os/is-win32?) "java.exe" "java")))
            "--enable-native-access=ALL-UNNAMED"

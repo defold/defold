@@ -37,6 +37,7 @@ import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 
 public class Start extends Application {
 
@@ -125,7 +126,7 @@ public class Start extends Application {
      * Sequentially preloading these classes fixes a ConcurrentModificationException
      * originally reported in <a href="https://github.com/defold/defold/issues/10245">#10245</a>
      */
-    private void sequentiallyPreloadNonThreadSafeJavafxClasses() throws ClassNotFoundException {
+    private static void sequentiallyPreloadNonThreadSafeJavafxClasses() throws ClassNotFoundException {
         // The list was compiled using this GitHub search:
         // https://github.com/search?q=repo%3Aopenjdk%2Fjfx+%22new+EventType%22&type=code&p=3
 
@@ -226,6 +227,30 @@ public class Start extends Application {
     public static void main(String[] args) throws IOException {
         initializeLogging();
         Start.launch(args);
+    }
+
+    static void runHeadless(String[] args) throws IOException {
+        initializeLogging();
+        Runtime.getRuntime().addShutdownHook(new Thread(Shutdown::runShutdownActions, "headless-shutdown"));
+        try {
+            ResourceUnpacker.unpackResources();
+
+            // Shared namespaces use JavaFX controls and its event thread, even without windows.
+            CountDownLatch initialized = new CountDownLatch(1);
+            Platform.startup(() -> {
+                Platform.setImplicitExit(false);
+                initialized.countDown();
+            });
+            initialized.await();
+            sequentiallyPreloadNonThreadSafeJavafxClasses();
+
+            EditorApplication app = new EditorApplication(Thread.currentThread().getContextClassLoader());
+            app.waitForClojureNamespaces();
+            app.run(args);
+        } catch (Throwable error) {
+            logger.error("Failed to start the headless editor", error);
+            System.exit(1);
+        }
     }
 
     private static void initializeLogging() throws IOException {
