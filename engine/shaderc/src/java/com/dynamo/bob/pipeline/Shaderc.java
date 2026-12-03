@@ -352,6 +352,8 @@ public class Shaderc {
         public int rootParameterIndex = 0;
         public byte shaderResourceSet = 0;
         public byte shaderResourceBinding = 0;
+        public byte srvDimension = 0;
+        public byte srvReturnType = 0;
     };
     public static class MSLResourceMapping {
         public String name;

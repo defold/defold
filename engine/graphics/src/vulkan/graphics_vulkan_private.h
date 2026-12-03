@@ -161,6 +161,7 @@ namespace dmGraphics
             VkImage     m_Image;
             VkImageView m_ImageView;
             uint8_t     m_LastUsedFrameSlot; // Frame slot used for deferred destruction.
+            uint8_t     m_MipMapCount; // Actual VkImage allocation, not the requested mip count.
         };
 
         Texture           m_Base;
@@ -172,6 +173,9 @@ namespace dmGraphics
         HOpaqueHandle     m_PendingUpload;
         uint16_t          m_TextureSamplerIndex : 10;
         uint16_t          m_Destroyed           : 1;
+        // Set for stencil reads or when the sampled depth format and tiling lack linear filtering.
+        // Later sampler changes must keep nearest filtering and disable anisotropy.
+        uint16_t          m_ForceNearestFiltering : 1;
         uint8_t           m_LayerCount;
 
         const VulkanResourceType GetType();
@@ -241,10 +245,8 @@ namespace dmGraphics
             // For the main RT this aliases context->m_MainRenderPass.
             // For offscreen RTs this is a distinct, RT-owned render pass.
             VkRenderPass  m_RenderPassClear;
-            // Variant with LOAD_OP_CLEAR on all color AND depth/stencil attachments. Used when
-            // VulkanClear clears both color and depth before the pass begins, folding both into
-            // the attachment load ops. For the main RT this also aliases context->m_MainRenderPass
-            // (which already specifies CLEAR for both). VK_NULL_HANDLE when no depth attachment.
+            // Clears depth/stencil and every color attachment present, including on depth-only targets.
+            // For the main RT this aliases context->m_MainRenderPass.
             VkRenderPass  m_RenderPassClearColorDepth;
             VkRenderPass  m_RenderPassLoad;
             VkFramebuffer m_Framebuffer;
@@ -255,6 +257,7 @@ namespace dmGraphics
 
         RenderTarget   m_Base;
         VulkanHandle   m_Handle;
+        HTexture       m_TextureDepthStencil; // Owned attachment. The base exposes the shader-readable aspect.
         AttachmentOp   m_ColorBufferLoadOps[MAX_BUFFER_COLOR_ATTACHMENTS];
         AttachmentOp   m_ColorBufferStoreOps[MAX_BUFFER_COLOR_ATTACHMENTS];
         float          m_ColorAttachmentClearValue[MAX_BUFFER_COLOR_ATTACHMENTS][4];
@@ -269,7 +272,7 @@ namespace dmGraphics
         // are being cleared. Consumed by the next BeginRenderPass which picks the CLEAR
         // variant render pass and uses m_ColorAttachmentClearValue as load-op clear colors.
         uint32_t       m_HasPendingClearColor : 1;
-        // Set alongside m_HasPendingClearColor when depth/stencil is also pending a clear.
+        // Set when all depth/stencil aspects and any color attachments are pending a clear.
         // BeginRenderPass picks m_RenderPassClearColorDepth and uses m_DepthAttachmentClearValue.
         uint32_t       m_HasPendingClearDepth : 1;
         uint32_t       m_ResumePass : 1;
@@ -338,6 +341,7 @@ namespace dmGraphics
     {
         VkDevice        m_Device;
         VkQueue         m_GraphicsQueue;
+        VkQueueFlags    m_GraphicsQueueFlags;
         VkQueue         m_PresentQueue;
         VkCommandPool   m_CommandPool;
         VkCommandPool   m_CommandPoolWorker;
@@ -467,6 +471,7 @@ namespace dmGraphics
             VulkanCommandBuffer::VulkanHandle    m_CommandBuffer;
         };
         VulkanResourceType m_ResourceType;
+        HOpaqueHandle      m_PendingUpload;
     };
 
     struct FenceResourcesToDestroy
@@ -568,6 +573,7 @@ namespace dmGraphics
         TextureUploadPool                  m_TextureUploadPool;
         DescriptorAllocator                m_MainDescriptorAllocators[DM_MAX_FRAMES_IN_FLIGHT];
         uint32_t                           m_DescriptorAllocatorGeneration[DM_MAX_FRAMES_IN_FLIGHT];
+        VkFormat                           m_MainRenderPassFormat;
         VkRenderPass                       m_MainRenderPass;
         VkRenderPass                       m_MainRenderPassLoad; // Compatible with m_MainRenderPass, but uses LOAD_OP_LOAD to preserve contents when the main RT is rebound mid-frame.
         VulkanTexture                      m_MainTextureDepthStencil;
@@ -599,17 +605,22 @@ namespace dmGraphics
         int32_atomic_t                  m_DeleteContextRequested;
         PFN_vkWaitForPresentKHR         m_WaitForPresent;
 
+        // A native backend can request a fixed backing size and manage the visible window size independently.
+        // A zero extent follows the window size.
+        VkExtent2D                      m_FixedSwapChainExtent;
+        VkExtent2D                      m_LastCheckedWindowExtent; // Native size before surface clamping.
         uint32_t                        m_WindowWidth;
         uint32_t                        m_WindowHeight;
         float                           m_PolygonOffsetFactor;
         float                           m_PolygonOffsetUnits;
 #if ANDROID
         void*                           m_AndroidVulkanWindow;
-        uint32_t                        m_AndroidVulkanWindowWidth;
-        uint32_t                        m_AndroidVulkanWindowHeight;
 #endif
         uint32_t                        m_SwapInterval;
         uint32_t                        m_SwapIntervalChanged  : 1;
+        uint32_t                        m_SwapChainNeedsRecheck : 1;
+        uint32_t                        m_SwapChainNeedsRebuild : 1;
+        uint32_t                        m_WindowSurfaceNeedsReplacement : 1;
         uint32_t                        m_FrameBegun           : 1;
         uint32_t                        m_ImageAvailableConsumed : 1;
         uint32_t                        m_CurrentFrameInFlight : 2;
@@ -640,7 +651,9 @@ namespace dmGraphics
     // Implemented in graphics_vulkan.cpp
     VkResult CreateMainFrameBuffers(VulkanContext* context);
     VkResult DestroyMainFrameBuffers(VulkanContext* context);
-    void     SwapChainChanged(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx);
+    // VK_SUCCESS means ready, VK_NOT_READY means deferred; other results report a failure.
+    VkResult EnsureSwapChainReady(VulkanContext* context);
+    VkResult RecreateSwapChainResources(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
 
     // Implemented in graphics_vulkan_device.cpp
     // Create functions
@@ -652,7 +665,7 @@ namespace dmGraphics
     VkResult CreateScratchBuffer(VkPhysicalDevice vk_physical_device, VkDevice vk_device, uint32_t bufferSize, bool clearData, DescriptorAllocator* descriptorAllocator, ScratchBuffer* scratchBufferOut);
     VkResult CreateTexture(VkPhysicalDevice vk_physical_device, VkDevice vk_device, uint32_t imageWidth, uint32_t imageHeight, uint32_t imageDepth, uint32_t imageLayers, uint16_t imageMips, VkSampleCountFlagBits vk_sample_count, VkFormat vk_format, VkImageTiling vk_tiling, VkImageUsageFlags vk_usage, VkMemoryPropertyFlags vk_memory_flags, VkImageAspectFlags vk_aspect, VulkanTexture* textureOut);
     VkResult CreateTextureSampler(VkDevice vk_device, VkFilter vk_min_filter, VkFilter vk_mag_filter, VkSamplerMipmapMode vk_mipmap_mode, VkSamplerAddressMode vk_wrap_u, VkSamplerAddressMode vk_wrap_v, VkSamplerAddressMode vk_wrap_w, float minLod, float maxLod, float max_anisotropy, VkSampler* vk_sampler_out);
-    VkResult CreateRenderPass(VkDevice vk_device, VkSampleCountFlagBits vk_sample_flags, RenderPassAttachment* colorAttachments, uint8_t numColorAttachments, RenderPassAttachment* depthStencilAttachment, RenderPassAttachment* resolveAttachments, VkRenderPass* renderPassOut);
+    VkResult CreateRenderPass(const LogicalDevice* device, VkSampleCountFlagBits vk_sample_flags, RenderPassAttachment* colorAttachments, uint8_t numColorAttachments, RenderPassAttachment* depthStencilAttachment, RenderPassAttachment* resolveAttachments, VkRenderPass* renderPassOut);
     VkResult CreateDeviceBuffer(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut, VkMemoryPropertyFlags preferred_flags = 0, VkMemoryPropertyFlags avoided_flags = 0);
     VkResult CreateDeviceBufferAllocation(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize size, VkMemoryPropertyFlags memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* allocation, VkMemoryPropertyFlags preferred_flags = 0, VkMemoryPropertyFlags avoided_flags = 0);
     VkResult CreateShaderModule(VkDevice vk_device, const void* source, uint32_t sourceSize, VkShaderStageFlagBits stage_flag, ShaderModule* shaderModuleOut);
@@ -693,7 +706,7 @@ namespace dmGraphics
     VkSampleCountFlagBits GetClosestSampleCountFlag(PhysicalDevice* physicalDevice, uint32_t bufferFlagBits, uint8_t sampleCount);
 
     // Misc functions
-    void            TransitionImageLayoutWithCmdBuffer(VkCommandBuffer vk_command_buffer, VulkanTexture* texture, VkImageAspectFlags vk_image_aspect, VkImageLayout vk_to_layout, uint32_t base_mip_level, uint32_t layer_count);
+    void            TransitionImageLayoutWithCmdBuffer(const LogicalDevice* device, VkCommandBuffer vk_command_buffer, VulkanTexture* texture, VkImageAspectFlags vk_image_aspect, VkImageLayout vk_to_layout, uint32_t base_mip_level, uint32_t layer_count);
     VkResult        TransitionImageLayout(LogicalDevice* logical_device, VulkanTexture* texture, VkImageAspectFlags vk_image_aspect, VkImageLayout vk_to_layout, uint32_t baseMipLevel = 0, uint32_t layer_count = 1, VkCommandPool command_pool = VK_NULL_HANDLE);
     VkResult        WriteToDeviceBuffer(VkDevice vk_device, VkDeviceSize size, VkDeviceSize offset, const void* data, DeviceBufferAllocation* allocation);
     void            DestroyPipelineCacheCb(VulkanContext* context, const uint64_t* key, Pipeline* value);
@@ -710,8 +723,13 @@ namespace dmGraphics
     //   dimensions we wanted from Vulkan.
     VkResult UpdateSwapChain(PhysicalDevice* physicalDevice, LogicalDevice* logicalDevice, uint32_t* wantedWidth, uint32_t* wantedHeight, bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain);
     void     DestroySwapChain(VkDevice vk_device, SwapChain* swapChain);
-    void     GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities);
+    VkExtent2D GetSwapChainExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height);
+    bool       SwapChainSurfaceSettingsMatch(const VkSurfaceCapabilitiesKHR& a, const VkSurfaceCapabilitiesKHR& b);
+    VkResult   GetSwapChainSurfaceFormats(VkPhysicalDevice device, VkSurfaceKHR surface, dmArray<VkSurfaceFormatKHR>& formats);
+    VkSurfaceFormatKHR SelectSwapChainSurfaceFormat(const dmArray<VkSurfaceFormatKHR>& formats, const VkSurfaceFormatKHR* current);
+    VkResult   GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
 
+    void DestroyWindowSurface(VulkanContext* context);
     bool InitializeVulkan(HContext context);
     void InitializeVulkanTexture(VulkanTexture* t);
     void VulkanStopAsyncProcessing(VulkanContext* context);
@@ -720,10 +738,10 @@ namespace dmGraphics
     int  OnWindowClose();
     void OnWindowFocus(int focus);
 
-    static inline void SynchronizeDevice(LogicalDevice* logical_device)
+    static inline VkResult SynchronizeDevice(LogicalDevice* logical_device)
     {
         DM_MUTEX_SCOPED_LOCK(logical_device->m_QueueMutex);
-        vkDeviceWaitIdle(logical_device->m_Device);
+        return vkDeviceWaitIdle(logical_device->m_Device);
     }
 
     // Implemented per supported platform
@@ -736,6 +754,18 @@ namespace dmGraphics
     bool         NativeInit(const struct ContextParams& params);
     void         NativeExit();
     void         NativeBeginFrame(HContext context);
+#if defined(ANDROID)
+    void         NativeCancelFrame(VulkanContext* context);
+#else
+    static inline void NativeSyncWindowSize(VulkanContext*)
+    {
+    }
+
+    static inline void NativeCancelFrame(VulkanContext*)
+    {
+    }
+
+#endif
     bool         NativeInitializeContext(HContext context);
 
     void         VulkanCloseWindow(HContext context);

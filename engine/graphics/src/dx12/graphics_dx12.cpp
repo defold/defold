@@ -73,9 +73,9 @@ namespace dmGraphics
     static void BeginRenderPass(DX12Context* context, HRenderTarget render_target);
 
     // Resolve SRV/UAV/sampler tables independently of reflection ordering.
-    static void BuildRootParameterTypes(DX12ShaderProgram* program, const uint8_t* data, uint32_t size)
+    static void BuildRootParameters(DX12ShaderProgram* program, const uint8_t* data, uint32_t size)
     {
-        program->m_RootParameterTypes.SetSize(0);
+        program->m_RootParameters.SetSize(0);
         ID3D12VersionedRootSignatureDeserializer* deserializer = 0;
 
         if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(data, size, DM_IID_PPV_ARGS(&deserializer)))) 
@@ -86,17 +86,20 @@ namespace dmGraphics
         const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc = 0;
         if (SUCCEEDED(deserializer->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_0, &desc)))
         {
-            program->m_RootParameterTypes.EnsureSize(desc->Desc_1_0.NumParameters);
+            program->m_RootParameters.EnsureSize(desc->Desc_1_0.NumParameters);
             for (uint32_t i = 0; i < desc->Desc_1_0.NumParameters; ++i)
             {
                 const D3D12_ROOT_PARAMETER& parameter = desc->Desc_1_0.pParameters[i];
-                uint8_t type = ROOT_CBV;
+                DX12RootParameter& root = program->m_RootParameters[i];
+                root.m_Type = ROOT_CBV;
+                root.m_SingleDescriptor = false;
                 if (parameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE && parameter.DescriptorTable.NumDescriptorRanges)
                 {
-                    const D3D12_DESCRIPTOR_RANGE_TYPE range = parameter.DescriptorTable.pDescriptorRanges[0].RangeType;
-                    type = range == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER ? ROOT_SAMPLER : range == D3D12_DESCRIPTOR_RANGE_TYPE_UAV ? ROOT_TEXTURE_UAV : ROOT_TEXTURE_SRV;
+                    const D3D12_DESCRIPTOR_RANGE& range = parameter.DescriptorTable.pDescriptorRanges[0];
+                    root.m_Type = range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER ? ROOT_SAMPLER : range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV ? ROOT_TEXTURE_UAV : ROOT_TEXTURE_SRV;
+                    root.m_SingleDescriptor = parameter.DescriptorTable.NumDescriptorRanges == 1 && range.NumDescriptors == 1 &&
+                                              (range.OffsetInDescriptorsFromTableStart == 0 || range.OffsetInDescriptorsFromTableStart == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
                 }
-                program->m_RootParameterTypes[i] = type;
             }
         }
         deserializer->Release();
@@ -429,6 +432,59 @@ namespace dmGraphics
         return 1;
     }
 
+    static void InitializeFrameDepthStencil(DX12Context* context, uint32_t frame_index, DXGI_FORMAT depth_format, const TextureCreationParams& params)
+    {
+        DX12FrameResource& frame = context->m_FrameResources[frame_index];
+        if (!frame.m_TextureDepthStencil)
+        {
+            frame.m_TextureDepthStencil = NewTexture((HContext) context, params);
+        }
+
+        DX12Texture* texture = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, frame.m_TextureDepthStencil);
+        texture->m_Base.m_Width  = context->m_BackBufferWidth;
+        texture->m_Base.m_Height = context->m_BackBufferHeight;
+
+        // Create the depth/stencil attachment(s)
+        D3D12_RESOURCE_DESC depth_desc = {};
+        depth_desc.Dimension           = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        depth_desc.Width               = context->m_BackBufferWidth;
+        depth_desc.Height              = context->m_BackBufferHeight;
+        depth_desc.DepthOrArraySize    = 1;
+        depth_desc.MipLevels           = 1;
+        depth_desc.Format              = depth_format;
+        depth_desc.SampleDesc.Count    = context->m_MSAASampleCount;
+        depth_desc.SampleDesc.Quality  = 0;
+        depth_desc.Layout              = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        depth_desc.Flags               = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+        D3D12_CLEAR_VALUE depth_clear    = {};
+        depth_clear.Format               = depth_format;
+        depth_clear.DepthStencil.Depth   = 1.0f;
+        depth_clear.DepthStencil.Stencil = 0;
+
+        CD3DX12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+        HRESULT hr = context->m_Device->CreateCommittedResource(
+            &heap_properties,
+            D3D12_HEAP_FLAG_NONE,
+            &depth_desc,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+            &depth_clear,
+            DM_IID_PPV_ARGS(&texture->m_Resource)
+            );
+        CHECK_HR_ERROR(hr);
+        InitializeTextureResourceStates(context->m_Device, texture, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+
+        // Create depth stencil view
+        CD3DX12_CPU_DESCRIPTOR_HANDLE dsv_handle(context->m_DsvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(), frame_index, context->m_DsvDescriptorSize);
+
+        D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc = {};
+        dsv_desc.Format                        = depth_format;
+        dsv_desc.ViewDimension                 = (context->m_MSAASampleCount > 1) ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
+        dsv_desc.Flags                         = D3D12_DSV_FLAG_NONE;
+
+        context->m_Device->CreateDepthStencilView(texture->m_Resource, &dsv_desc, dsv_handle);
+    }
+
     static void InitializeFrameBuffers(HContext _context, DXGI_FORMAT color_format, DXGI_FORMAT depth_format)
     {
         DX12Context* context = (DX12Context*) _context;
@@ -450,14 +506,11 @@ namespace dmGraphics
         {
             if (!context->m_FrameResources[i].m_TextureColor)
                 context->m_FrameResources[i].m_TextureColor = NewTexture(_context, texture_create_params);
-            if (!context->m_FrameResources[i].m_TextureDepthStencil)
-                context->m_FrameResources[i].m_TextureDepthStencil = NewTexture(_context, texture_create_params);
 
             DX12Texture* texture_color = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_FrameResources[i].m_TextureColor);
-            DX12Texture* texture_depth = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_FrameResources[i].m_TextureDepthStencil);
 
-            texture_color->m_Base.m_Width = texture_depth->m_Base.m_Width = window_width;
-            texture_color->m_Base.m_Height = texture_depth->m_Base.m_Height = window_height;
+            texture_color->m_Base.m_Width  = window_width;
+            texture_color->m_Base.m_Height = window_height;
             HRESULT hr = S_OK;
 
 // TODO: clean up this somehow
@@ -514,44 +567,10 @@ namespace dmGraphics
                 rtv_handle.Offset(1, context->m_RtvDescriptorSize);
             }
 
-            // Create the depth/stencil attachment(s)
-            D3D12_RESOURCE_DESC depth_desc = {};
-            depth_desc.Dimension           = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            depth_desc.Width               = window_width;
-            depth_desc.Height              = window_height;
-            depth_desc.DepthOrArraySize    = 1;
-            depth_desc.MipLevels           = 1;
-            depth_desc.Format              = depth_format;
-            depth_desc.SampleDesc.Count    = context->m_MSAASampleCount;
-            depth_desc.SampleDesc.Quality  = 0;
-            depth_desc.Layout              = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-            depth_desc.Flags               = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-
-            D3D12_CLEAR_VALUE depth_clear    = {};
-            depth_clear.Format               = depth_format;
-            depth_clear.DepthStencil.Depth   = 1.0f;
-            depth_clear.DepthStencil.Stencil = 0;
-
-            hr = context->m_Device->CreateCommittedResource(
-                &CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT),
-                D3D12_HEAP_FLAG_NONE,
-                &depth_desc,
-                D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                &depth_clear,
-                DM_IID_PPV_ARGS(&texture_depth->m_Resource)
-            );
-            CHECK_HR_ERROR(hr);
-            InitializeTextureResourceStates(context->m_Device, texture_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-
-            // Create depth stencil view
-            CD3DX12_CPU_DESCRIPTOR_HANDLE dsv_handle(context->m_DsvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(), i, context->m_DsvDescriptorSize);
-
-            D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc = {};
-            dsv_desc.Format        = depth_format;
-            dsv_desc.ViewDimension = (context->m_MSAASampleCount > 1) ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
-            dsv_desc.Flags         = D3D12_DSV_FLAG_NONE;
-
-            context->m_Device->CreateDepthStencilView(texture_depth->m_Resource, &dsv_desc, dsv_handle);
+            if (depth_format != DXGI_FORMAT_UNKNOWN)
+            {
+                InitializeFrameDepthStencil(context, i, depth_format, texture_create_params);
+            }
 
             // Resize preserves allocator/fence/descriptor pages for each frame slot.
             if (context->m_FrameResources[i].m_CommandAllocator)
@@ -680,13 +699,15 @@ namespace dmGraphics
             context->m_BackBufferWidth = width;
             context->m_BackBufferHeight = height;
         }
-        InitializeFrameBuffers((HContext) context, DX12GetBackBufferFormat(), DXGI_FORMAT_D24_UNORM_S8_UINT);
+
+        DX12RenderTarget* main_rt = GetAssetFromContainer<DX12RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        InitializeFrameBuffers((HContext) context, DX12GetBackBufferFormat(), main_rt->m_DsvFormat);
         context->m_CurrentFrameIndex = context->m_SwapChain->GetCurrentBackBufferIndex();
-        RenderTarget* main = GetAssetFromContainer<RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        RenderTarget* main = &main_rt->m_Base;
         main->m_TextureColor[0] = context->m_FrameResources[context->m_CurrentFrameIndex].m_TextureColor;
         main->m_TextureDepthStencil = context->m_FrameResources[context->m_CurrentFrameIndex].m_TextureDepthStencil;
         main->m_IsBound = 0;
-        ResetRenderTargetScissor(context, (DX12RenderTarget*) main);
+        ResetRenderTargetScissor(context, main_rt);
 
         if (context->m_FrameBegun)
         {
@@ -718,6 +739,11 @@ namespace dmGraphics
 
         context->m_RtvDescriptorSize = context->m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
+        if (context->m_BaseContext.m_DisableDepthStencil)
+        {
+            return;
+        }
+
         // Depth/stencil heap
         D3D12_DESCRIPTOR_HEAP_DESC dsv_heap_desc = {};
         dsv_heap_desc.NumDescriptors             = MAX_FRAMEBUFFERS;
@@ -742,7 +768,7 @@ namespace dmGraphics
         }
 
         DXGI_FORMAT color_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        DXGI_FORMAT depth_format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        DXGI_FORMAT depth_format = context->m_BaseContext.m_DisableDepthStencil ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_D24_UNORM_S8_UINT;
 
         context->m_MSAASampleCount = GetClosestMultiSamplingCount(context->m_Device, color_format, depth_format, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
 
@@ -777,6 +803,8 @@ namespace dmGraphics
         context->m_PipelineState = GetDefaultPipelineState();
 
         CreateTextureSampler(context, TEXTURE_FILTER_LINEAR, TEXTURE_FILTER_LINEAR, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, 1, 1.0f);
+        context->m_FallbackSamplerIndex = CreateTextureSampler(context, TEXTURE_FILTER_NEAREST, TEXTURE_FILTER_NEAREST,
+            TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, 1, 1.0f);
 
         // Populate the shared GraphicsContextLimits.
         // D3D12 doesn't expose all of these as a single struct â€” many of the
@@ -883,12 +911,12 @@ namespace dmGraphics
         {
             DX12Context* context = DX12NativeCreate(params);
             if (!context)
-                return 0;
-
-            if (context)
             {
-                assert(dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED));
+                return 0;
             }
+
+            context->m_BaseContext.m_DisableDepthStencil = params.m_DisableDepthStencil;
+            assert(dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED));
 
             if (!DX12Initialize((HContext) context))
             {
@@ -1217,16 +1245,19 @@ namespace dmGraphics
             view_desc.TextureCube.ResourceMinLODClamp = 0.0f;
         }
 
+        AllocateTextureView(context, pipeline_type, texture->m_Resource, view_desc, texture_index);
+    }
+
+    void DX12ScratchBuffer::AllocateTextureView(DX12Context* context, DX12PipelineType pipeline_type, ID3D12Resource* resource,
+                                                const D3D12_SHADER_RESOURCE_VIEW_DESC& view_desc, uint32_t texture_index)
+    {
         DX12DescriptorPool& pool = m_DescriptorPools[m_CurrentPool];
         for (uint32_t i = 0; i < pool.m_TextureCount; ++i)
         {
             const DX12TextureDescriptor& entry = pool.m_Textures[(pool.m_NextTexture + DX12DescriptorPool::CACHE_SIZE - 1 - i) % DX12DescriptorPool::CACHE_SIZE];
-            if (entry.m_Resource == texture->m_Resource && memcmp(&entry.m_Desc, &view_desc, sizeof(view_desc)) == 0)
+            if (entry.m_Resource == resource && memcmp(&entry.m_Desc, &view_desc, sizeof(view_desc)) == 0)
             {
-                if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-                    SetRootDescriptorTable(context, true, texture_index, entry.m_Handle);
-                else
-                    SetRootDescriptorTable(context, false, texture_index, entry.m_Handle);
+                SetRootDescriptorTable(context, pipeline_type == PIPELINE_TYPE_GRAPHICS, texture_index, entry.m_Handle);
                 return;
             }
         }
@@ -1239,25 +1270,18 @@ namespace dmGraphics
             pool.m_ResourceCursor,
             desc_size);
 
-        context->m_Device->CreateShaderResourceView(texture->m_Resource, &view_desc, view_desc_handle);
+        context->m_Device->CreateShaderResourceView(resource, &view_desc, view_desc_handle);
         pool.m_ResourceCursor++;
 
         CD3DX12_GPU_DESCRIPTOR_HANDLE handle_texture(pool.m_ResourceHeap->GetGPUDescriptorHandleForHeapStart(), desc_offset);
         DX12TextureDescriptor& entry = pool.m_Textures[pool.m_NextTexture];
-        entry.m_Resource = texture->m_Resource;
+        entry.m_Resource = resource;
         entry.m_Desc = view_desc;
         entry.m_Handle = handle_texture;
         pool.m_NextTexture = (pool.m_NextTexture + 1) % DX12DescriptorPool::CACHE_SIZE;
         pool.m_TextureCount = dmMath::Min(pool.m_TextureCount + 1, DX12DescriptorPool::CACHE_SIZE);
 
-        if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-        {
-            SetRootDescriptorTable(context, true, texture_index, handle_texture);
-        }
-        else
-        {
-            SetRootDescriptorTable(context, false, texture_index, handle_texture);
-        }
+        SetRootDescriptorTable(context, pipeline_type == PIPELINE_TYPE_GRAPHICS, texture_index, handle_texture);
     }
 
     bool DX12ScratchBuffer::AllocateImage(DX12Context* context, DX12PipelineType pipeline_type, DX12Texture* texture, uint32_t index)
@@ -1667,7 +1691,7 @@ namespace dmGraphics
         D3D12_CPU_DESCRIPTOR_HANDLE* dsv_handle_ptr = NULL;
         CD3DX12_CPU_DESCRIPTOR_HANDLE dsv_handle(null_cpu_descriptor_handle);
 
-        if (brt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
+        if (brt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID && brt->m_TextureDepthStencil)
         {
             dsv_handle = CD3DX12_CPU_DESCRIPTOR_HANDLE(
                 context->m_DsvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(),
@@ -1677,11 +1701,10 @@ namespace dmGraphics
             dsv_handle_ptr = &dsv_handle;
 
             // Transition backbuffer depth to DEPTH_WRITE if not already (tracked state; first frame it's already DEPTH_WRITE from creation)
-            if (brt->m_TextureDepthStencil)
+            DX12Texture* texture_depth_stencil = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, brt->m_TextureDepthStencil);
+            if (texture_depth_stencil && texture_depth_stencil->m_Resource)
             {
-                DX12Texture* texture_depth_stencil = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, brt->m_TextureDepthStencil);
-                if (texture_depth_stencil && texture_depth_stencil->m_Resource)
-                    TransitionTexture(context->m_CommandList, texture_depth_stencil, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                TransitionTexture(context->m_CommandList, texture_depth_stencil, D3D12_RESOURCE_STATE_DEPTH_WRITE);
             }
         }
         else if (rt->m_DepthStencilDescriptorHeap)
@@ -1713,6 +1736,7 @@ namespace dmGraphics
 
         brt->m_IsBound = 1;
         context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
     }
 
     template <typename T>
@@ -3634,6 +3658,87 @@ namespace dmGraphics
         return true;
     }
 
+    static bool GetNullTextureView(const DX12ResourceBinding& binding, D3D12_SHADER_RESOURCE_VIEW_DESC* view)
+    {
+        // Older programs lack DXC reflection for SRVs. Their combined sampler type alone
+        // cannot distinguish float, integer and multisampled textures.
+        view->ViewDimension = (D3D12_SRV_DIMENSION) binding.m_SrvDimension;
+        switch (view->ViewDimension)
+        {
+            case D3D12_SRV_DIMENSION_TEXTURE2D:
+            {
+                view->Texture2D.MipLevels = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
+            {
+                view->Texture2DArray.MipLevels = 1;
+                view->Texture2DArray.ArraySize = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DMS:
+            {
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY:
+            {
+                view->Texture2DMSArray.ArraySize = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURECUBE:
+            {
+                view->TextureCube.MipLevels = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURECUBEARRAY:
+            {
+                view->TextureCubeArray.MipLevels = 1;
+                view->TextureCubeArray.NumCubes = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE3D:
+            {
+                view->Texture3D.MipLevels = 1;
+                break;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+
+        view->Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        switch (binding.m_SrvReturnType)
+        {
+            case D3D_RETURN_TYPE_UINT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_UINT;
+                break;
+            }
+            case D3D_RETURN_TYPE_SINT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_SINT;
+                break;
+            }
+            case D3D_RETURN_TYPE_SNORM:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_SNORM;
+                break;
+            }
+            case D3D_RETURN_TYPE_UNORM:
+            case D3D_RETURN_TYPE_FLOAT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                break;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static bool CommitUniforms(DX12Context* context, DX12FrameResource& frame_resources, DX12PipelineType pipeline_type)
     {
         DX12ShaderProgram* program = context->m_CurrentProgram;
@@ -3652,21 +3757,44 @@ namespace dmGraphics
             {
                 case BINDING_FAMILY_TEXTURE:
                 {
+                    const DX12RootParameter unknown_root = { ROOT_TEXTURE_SRV, false };
+                    const DX12RootParameter& root = root_index < program->m_RootParameters.Size() ? program->m_RootParameters[root_index] : unknown_root;
                     DX12Texture* texture = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentTextures[program_binding.m_TextureUnit]);
-                    if (!texture || !texture->m_Resource)
+                    if (!texture && !root.m_SingleDescriptor)
                     {
-                        dmLogError("DX12 missing texture binding");
+                        dmLogError("Cannot bind missing DX12 texture '%s' at set %u, binding %u: the fallback requires a single-descriptor table. Skipping draw/dispatch.",
+                                   program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
                         return false;
                     }
-                    const uint8_t root_type = root_index < program->m_RootParameterTypes.Size() ? program->m_RootParameterTypes[root_index] : ROOT_TEXTURE_SRV;
-                    bool is_sampler = root_type == ROOT_SAMPLER;
 
-                    if (is_sampler || program_binding.m_Res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER)
+                    const bool is_sampler = root.m_Type == ROOT_SAMPLER || program_binding.m_Res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER;
+                    if (is_sampler)
                     {
-                        const DX12TextureSampler& sampler = context->m_TextureSamplers[texture->m_TextureSamplerIndex];
-                        frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, sampler, root_index);
+                        const uint32_t sampler_index = texture ? texture->m_TextureSamplerIndex : context->m_FallbackSamplerIndex;
+                        frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, context->m_TextureSamplers[sampler_index], root_index);
+                        break;
                     }
-                    else if (root_type == ROOT_TEXTURE_UAV)
+                    // Null SRVs read zero. Writable images always require an explicit resource.
+                    if (!texture && root.m_Type == ROOT_TEXTURE_SRV)
+                    {
+                        D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
+                        if (!GetNullTextureView(root_binding, &view))
+                        {
+                            dmLogError("Cannot bind missing DX12 texture '%s' at set %u, binding %u: shader has no compatible SRV metadata. Bind a texture or rebuild the shader. Skipping draw/dispatch.",
+                                       program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
+                            return false;
+                        }
+                        frame_resources.m_ScratchBuffer.AllocateTextureView(context, pipeline_type, 0, view, root_index);
+                        break;
+                    }
+                    if (!texture || !texture->m_Resource)
+                    {
+                        dmLogError("Cannot bind DX12 texture '%s' at set %u, binding %u: no texture resource is available. Skipping draw/dispatch.",
+                                   program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
+                        return false;
+                    }
+
+                    if (root.m_Type == ROOT_TEXTURE_UAV)
                     {
                         if (!frame_resources.m_ScratchBuffer.AllocateImage(context, pipeline_type, texture, root_index))
                             return false;
@@ -3886,13 +4014,15 @@ namespace dmGraphics
 
     static void SynchronizeShaderWrites(DX12Context* context)
     {
-        const dmArray<uint8_t>& types = context->m_CurrentProgram->m_RootParameterTypes;
-        for (uint32_t i = 0; i < types.Size(); ++i)
-            if (types[i] == ROOT_TEXTURE_UAV)
+        const dmArray<DX12RootParameter>& parameters = context->m_CurrentProgram->m_RootParameters;
+        for (uint32_t i = 0; i < parameters.Size(); ++i)
+        {
+            if (parameters[i].m_Type == ROOT_TEXTURE_UAV)
             {
                 context->m_CommandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::UAV(NULL));
                 return;
             }
+        }
     }
 
     static void DX12DrawElements(HContext _context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
@@ -4078,12 +4208,16 @@ namespace dmGraphics
             for (int j = 0; j < shaders[i]->m_HlslResourceMapping.m_Count; ++j)
             {
                 uint32_t index = offset + j;
-                program->m_RootSignatureResources[index].m_RootParameterIndex = shaders[i]->m_HlslResourceMapping[j].m_RootParameterIndex;
-                program->m_RootSignatureResources[index].m_NameHash = shaders[i]->m_HlslResourceMapping[j].m_NameHash;
-                program->m_RootSignatureResources[index].m_Binding  = shaders[i]->m_HlslResourceMapping[j].m_Binding;
-                program->m_RootSignatureResources[index].m_Set      = shaders[i]->m_HlslResourceMapping[j].m_Set;
+                const ShaderDesc::HLSLResourceMapping& mapping = shaders[i]->m_HlslResourceMapping[j];
+                DX12ResourceBinding& binding = program->m_RootSignatureResources[index];
+                binding.m_RootParameterIndex = mapping.m_RootParameterIndex;
+                binding.m_NameHash           = mapping.m_NameHash;
+                binding.m_Binding            = mapping.m_Binding;
+                binding.m_Set                = mapping.m_Set;
+                binding.m_SrvDimension       = mapping.m_SrvDimension;
+                binding.m_SrvReturnType      = mapping.m_SrvReturnType;
 
-                if (program->m_RootSignatureResources[index].m_NameHash == HASH_SPIRV_Cross_NumWorkgroups)
+                if (binding.m_NameHash == HASH_SPIRV_Cross_NumWorkgroups)
                 {
                     program->m_NumWorkGroupsResourceIndex = index;
                 }
@@ -4136,13 +4270,13 @@ namespace dmGraphics
             // and so offline-compiled blobs can safely strip embedded root signature data.
             if (ddf->m_HlslRootSignature.m_Count > 0)
             {
-                BuildRootParameterTypes(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
+                BuildRootParameters(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
                 hr = context->m_Device->CreateRootSignature(0, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count, DM_IID_PPV_ARGS(&program->m_RootSignature));
             }
             else
             {
                 // Compatibility fallback for older assets where only embedded root signature data exists in the shader blob.
-                BuildRootParameterTypes(program, (const uint8_t*) program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize);
+                BuildRootParameters(program, (const uint8_t*) program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize);
                 hr = context->m_Device->CreateRootSignature(0, program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize, DM_IID_PPV_ARGS(&program->m_RootSignature));
             }
             if (FAILED(hr))
@@ -4190,7 +4324,7 @@ namespace dmGraphics
             ShaderDesc::Shader* shaders[] = { ddf_vp, ddf_fp };
             CreateRootSignatureResourceBindings(program, shaders, 2);
 
-            BuildRootParameterTypes(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
+            BuildRootParameters(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
             hr = context->m_Device->CreateRootSignature(0, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count, DM_IID_PPV_ARGS(&program->m_RootSignature));
             if (FAILED(hr))
             {
@@ -4652,6 +4786,7 @@ namespace dmGraphics
             if (ctx->m_MainRenderTarget == render_target)
                 ctx->m_MainRenderTarget = 0;
             ctx->m_CurrentRenderTarget = ctx->m_MainRenderTarget;
+            ctx->m_BaseContext.m_OffscreenTargetBound = 0;
             if (ctx->m_FrameBegun && ctx->m_MainRenderTarget)
                 BeginRenderPass(ctx, ctx->m_MainRenderTarget);
         }
@@ -5244,6 +5379,15 @@ namespace dmGraphics
         SetTextureResourceSize(&tex->m_Base, sizeof(DX12Texture));
 
         DX12SetTextureParamsInternal(g_DX12Context, tex, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
+    }
+
+    static bool DX12IsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+    {
+        DX12Context* context = (DX12Context*)_context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        const DX12Texture* tex = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
+               (tex->m_Resource && params.m_MipMap < tex->m_Resource->GetDesc().MipLevels);
     }
 
     static void DX12EnableTexture(HContext _context, uint32_t unit, uint8_t value_index, HTexture texture)
