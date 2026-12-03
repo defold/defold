@@ -34,6 +34,8 @@ namespace dmGameObject
 
     bool   RegisterSubModules(dmResource::HFactory factory, dmScript::HContext script_context, dmLuaDDF::LuaModule* lua_module);
     Result LuaLoad(dmResource::HFactory factory, dmScript::HContext context, dmLuaDDF::LuaModule* module);
+    // Push the action_id and action arguments for on_input.
+    void   PushInputActionArgs(lua_State* L, const InputAction& action);
     int    LuaToPropertyOptions(lua_State* L, int index, LuaToPropertyOptionsResult* result);
     int    CheckGetPropertyResult(lua_State* L, const char* module_name, dmGameObject::PropertyResult result, const PropertyDesc& property_desc, dmhash_t property_id, const dmMessage::URL& target, const dmGameObject::PropertyOptions& property_options, bool index_requested, bool keys_requested);
     int    HandleGoSetResult(lua_State* L, dmGameObject::PropertyResult result, dmhash_t property_id, dmGameObject::HGameObject instance, const dmMessage::URL& target, const dmGameObject::PropertyOptions& property_options);
