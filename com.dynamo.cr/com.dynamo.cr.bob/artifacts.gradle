@@ -51,6 +51,9 @@ toolSources.each { path, source ->
     add(path, new File(dynamoHome, source), requireAllTools || !nonHostTool)
 }
 desktopPlatforms.each { platform ->
+    def luac = platform.endsWith('win32') ? 'luac.exe' : 'luac'
+    add("libexec/${platform}/${luac}", preferLocal("bin/${platform}/${luac}", "${platform}/${luac}"),
+            requireAllTools || platform == settings.hostPlatform)
     ['dlib_shared', 'texc_shared', 'modelc_shared', 'shaderc_shared', 'fontc_shared', 'dxcompiler'].each { library ->
         def name = libraryName(platform, library)
         // Match the existing preference for fresh local compiler libraries.

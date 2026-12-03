@@ -16,10 +16,10 @@ package com.dynamo.bob.util;
 
 import com.dynamo.bob.Bob;
 import com.dynamo.bob.Platform;
+import com.dynamo.bob.archive.EngineVersion;
 import com.dynamo.bob.pipeline.ModelImporterJni;
 import com.dynamo.bob.pipeline.ShadercJni;
 import com.dynamo.bob.pipeline.TexcLibraryJni;
-import org.apache.commons.io.FileUtils;
 
 import java.io.File;
 import java.io.IOException;
@@ -31,6 +31,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarFile;
 
@@ -100,8 +101,33 @@ public class PackedResources {
         }
     }
 
-    private static File resolvePackedResourceTarget(File targetDir, String relativeName) throws IOException {
-        File canonicalTargetDir = targetDir.getCanonicalFile();
+    private static File getLuaToolsFolder() {
+        return new File(Bob.getRootFolder(), "lua-" + EngineVersion.sha1);
+    }
+
+    // Use the Lua compilers and modules shipped with this Bob revision.
+    // Tools supplied externally in DM_BOB_ROOTFOLDER keep their original paths.
+    public static File getToolRoot(String name) {
+        Path path = Path.of(name).normalize();
+        String resource;
+        if (path.startsWith(Path.of("share", LUAJIT_SHARE_DIR))) {
+            resource = "/" + LUAJIT_SHARE_ZIP;
+        } else if (path.getNameCount() == 2 && (path.endsWith("luac") || path.endsWith("luac.exe")
+                || path.endsWith("luajit-64") || path.endsWith("luajit-64.exe"))) {
+            resource = "/libexec/" + path.toString().replace(File.separatorChar, '/');
+        } else {
+            return Bob.getRootFolder();
+        }
+        File folder = getLuaToolsFolder();
+        if (new File(folder, name).exists() || Bob.class.getResource(resource) != null) {
+            return folder;
+        }
+        return Bob.getRootFolder();
+    }
+
+    private static File resolvePackedResourceTarget(String platformPair, String relativeName) throws IOException {
+        File root = getToolRoot(platformPair + "/" + relativeName);
+        File canonicalTargetDir = new File(root, platformPair).getCanonicalFile();
         File targetFile = new File(canonicalTargetDir, relativeName).getCanonicalFile();
         if (!targetFile.toPath().startsWith(canonicalTargetDir.toPath())) {
             throw new IOException(String.format("Packed resource '%s' resolves outside of '%s'", relativeName, canonicalTargetDir.getAbsolutePath()));
@@ -109,22 +135,13 @@ public class PackedResources {
         return targetFile;
     }
 
-    private static File getCompletionMarker(File rootFolder, String platformPair) {
-        return new File(rootFolder, String.format(TOOLS_COMPLETE, platformPair));
-    }
-
-    private static void atomicExtractLuaJITShare(URL luajitZip, File rootFolder) throws IOException {
-        File shareDir = new File(rootFolder, "share");
-        File luajitDir = new File(shareDir, LUAJIT_SHARE_DIR);
-        if (luajitDir.exists()) {
-            FileUtils.deleteDirectory(luajitDir);
-        }
+    private static void atomicExtractLuaJITShare(URL luajitZip) throws IOException {
+        File shareDir = new File(getLuaToolsFolder(), "share");
         Bob.atomicExtractDirectory(luajitZip, shareDir, LUAJIT_SHARE_DIR);
     }
 
     private static void unpackPlatformResources(Platform platform) throws IOException {
         String platformPair = platform.getPair();
-        File rootFolder = Bob.getRootFolder();
         File targetDir = new File(Bob.getRootFolder(), platformPair);
 
         // Ensure the target directory exists
@@ -155,7 +172,7 @@ public class PackedResources {
                             if(name.startsWith(basePath) && !name.contains("dmengine")) {
                                 String relativeName = name.substring(basePath.length());
                                 try {
-                                    File targetFile = resolvePackedResourceTarget(targetDir, relativeName);
+                                    File targetFile = resolvePackedResourceTarget(platformPair, relativeName);
                                     URL resourceUrl = Bob.class.getResource("/" + name);
                                     if (resourceUrl != null) {
                                         Bob.atomicCopy(resourceUrl, targetFile, true);
@@ -166,7 +183,7 @@ public class PackedResources {
                             }
                             else if (name.equals(LUAJIT_SHARE_ZIP)) {
                                 try {
-                                    atomicExtractLuaJITShare(Bob.class.getResource("/" + LUAJIT_SHARE_ZIP), rootFolder);
+                                    atomicExtractLuaJITShare(Bob.class.getResource("/" + LUAJIT_SHARE_ZIP));
                                 } catch (IOException e) {
                                     throw new RuntimeException("Failed to extract packed LuaJIT share archive: " + name, e);
                                 }
@@ -185,7 +202,7 @@ public class PackedResources {
             if (files != null) {
                 for (File file : files) {
                     if (file.isFile()) {
-                        File targetFile = new File(targetDir, file.getName());
+                        File targetFile = resolvePackedResourceTarget(platformPair, file.getName());
                         try {
                             Bob.atomicCopy(file.toURI().toURL(), targetFile, true);
                         } catch (IOException e) {
@@ -199,7 +216,7 @@ public class PackedResources {
             File luajitZip = new File(libDir, "luajit-share.zip");
             if (luajitZip.exists()) {
                 try {
-                    atomicExtractLuaJITShare(luajitZip.toURI().toURL(), rootFolder);
+                    atomicExtractLuaJITShare(luajitZip.toURI().toURL());
                 } catch (IOException e) {
                     throw new RuntimeException("Failed to extract packed LuaJIT share archive: " + luajitZip.getAbsolutePath(), e);
                 }
@@ -215,8 +232,8 @@ public class PackedResources {
             File rootFolder = Bob.getRootFolder();
             String platformPair = platform.getPair();
             File lockFile = new File(rootFolder, TOOLS_LOCK);
-            File completionMarker = getCompletionMarker(rootFolder, platformPair);
-            lockFile.getParentFile().mkdirs();
+            File completionMarker = new File(getLuaToolsFolder(), String.format(TOOLS_COMPLETE, platformPair));
+            Files.createDirectories(completionMarker.toPath().getParent());
 
             try (RandomAccessFile lockAccess = new RandomAccessFile(lockFile, "rw");
                  FileChannel lockChannel = lockAccess.getChannel();

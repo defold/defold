@@ -7,7 +7,7 @@ include(defold)
 project(luajit_external LANGUAGES C CXX)
 
 set(CMAKE_INSTALL_PREFIX "${DEFOLD_SDK_ROOT}/ext" CACHE PATH "External library install prefix" FORCE)
-set(LUAJIT_REVISION 3e223cb8a41cff3b92931acb846af7b67a5d2537)
+set(LUAJIT_REVISION 63c8f1a9b479ba5518cf6a170ff7729178bc3cfd)
 set(LUAJIT_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/${LUAJIT_REVISION}.zip")
 set(LUAJIT_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/defold.patch")
 set(LUAJIT_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/sources/LuaJIT-${LUAJIT_REVISION}")
@@ -20,7 +20,8 @@ find_package(Git REQUIRED)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LUAJIT_ARCHIVE}" "${LUAJIT_PATCH}")
 file(SHA256 "${LUAJIT_ARCHIVE}" archive_hash)
 file(SHA256 "${LUAJIT_PATCH}" patch_hash)
-set(signature "${archive_hash}\n${patch_hash}\n")
+# Invalidate extractions whose patch was skipped inside an enclosing checkout.
+set(signature "2\n${archive_hash}\n${patch_hash}\n")
 set(previous "")
 if(EXISTS "${LUAJIT_SOURCE_DIR}/.defold-source")
   file(READ "${LUAJIT_SOURCE_DIR}/.defold-source" previous)
@@ -28,7 +29,9 @@ endif()
 if(NOT signature STREQUAL previous)
   file(REMOVE_RECURSE "${LUAJIT_SOURCE_DIR}")
   file(ARCHIVE_EXTRACT INPUT "${LUAJIT_ARCHIVE}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/sources" TOUCH)
-  execute_process(COMMAND "${GIT_EXECUTABLE}" apply --no-index --unsafe-paths "${LUAJIT_PATCH}"
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+      "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}/sources"
+      "${GIT_EXECUTABLE}" apply --no-index --unsafe-paths "${LUAJIT_PATCH}"
     WORKING_DIRECTORY "${LUAJIT_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
   file(WRITE "${LUAJIT_SOURCE_DIR}/.defold-source" "${signature}")
 endif()
