@@ -134,7 +134,7 @@
     (when-not @result
       (throw (http-server/error http-server/internal-server-error)))))
 
-(defn router [ui-node localization render-reload-progress! token invoke-bob!]
+(defn command-router [localization token invoke-bob! execute-command! execute-resource-command!]
   {"/bob"
    {"POST" (with-meta
              (bound-fn [request]
@@ -166,7 +166,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :help.open-asset-portal {})
+                 (execute-command! :help.open-asset-portal {})
                  http-server/ok))
              {:openapi {:summary "Open the Asset Portal in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -175,17 +175,13 @@
    "/command/build"
    {"POST" (bound-fn [_request]
              (future/io
-               (let [handler (resolve-command-handler! ui-node :project.build {})]
-                 (resource-sync! ui-node render-reload-progress! handler)
-                 (build-response (execute-handler! handler) @localization))))}
+               (build-response (execute-resource-command! :project.build {}) @localization)))}
 
    "/command/build-html5"
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :project.build-html5 {})]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (build-response (execute-handler! handler) @localization))))
+                 (build-response (execute-resource-command! :project.build-html5 {}) @localization)))
              {:openapi {:summary "Build and launch HTML5 in a web browser."
                         :responses {"default" {:description "Build result"}}}})}
 
@@ -193,9 +189,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :project.clean-build {:skip-confirmation true})]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (build-response (execute-handler! handler) @localization))))
+                 (build-response (execute-resource-command! :project.clean-build {:skip-confirmation true}) @localization)))
              {:openapi {:summary "Clears build caches and rebuilds. Use only if builds fail oddly or miss changes."
                         :responses {"default" {:description "Build result"}}}})}
 
@@ -203,9 +197,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :project.compile {})]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (build-response (execute-handler! handler) @localization))))
+                 (build-response (execute-resource-command! :project.compile {}) @localization)))
              {:openapi {:summary "Compile the project without launching or bundling."
                         :responses {"default" {:description "Build result"}}}})}
 
@@ -213,7 +205,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :debugger.break {})
+                 (execute-command! :debugger.break {})
                  http-server/accepted))
              {:openapi {:summary "Break into the debugger."
                         :responses {"default" {:description "Done"}}}})}
@@ -222,7 +214,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :debugger.continue {})
+                 (execute-command! :debugger.continue {})
                  http-server/ok))
              {:openapi {:summary "Resume execution in the debugger."
                         :responses {"default" {:description "Done"}}}})}
@@ -231,7 +223,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :debugger.detach {})
+                 (execute-command! :debugger.detach {})
                  http-server/ok))
              {:openapi {:summary "Detach the debugger from the running project."
                         :responses {"default" {:description "Done"}}}})}
@@ -240,9 +232,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :debugger.start {})]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (build-response (execute-handler! handler) @localization))))
+                 (build-response (execute-resource-command! :debugger.start {}) @localization)))
              {:openapi {:summary "Start the project with the debugger, or attach the debugger to the running project."
                         :responses {"default" {:description "Build result"}}}})}
 
@@ -250,7 +240,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :debugger.step-into {})
+                 (execute-command! :debugger.step-into {})
                  http-server/ok))
              {:openapi {:summary "Step into the current expression in the debugger."
                         :responses {"default" {:description "Done"}}}})}
@@ -259,7 +249,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :debugger.step-out {})
+                 (execute-command! :debugger.step-out {})
                  http-server/ok))
              {:openapi {:summary "Step out of the current expression in the debugger."
                         :responses {"default" {:description "Done"}}}})}
@@ -268,7 +258,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :debugger.step-over {})
+                 (execute-command! :debugger.step-over {})
                  http-server/ok))
              {:openapi {:summary "Step over the current expression in the debugger."
                         :responses {"default" {:description "Done"}}}})}
@@ -277,7 +267,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :debugger.stop {})
+                 (execute-command! :debugger.stop {})
                  http-server/ok))
              {:openapi {:summary "Stop the debugger and the running project."
                         :responses {"default" {:description "Done"}}}})}
@@ -286,7 +276,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :help.open-documentation {})
+                 (execute-command! :help.open-documentation {})
                  http-server/ok))
              {:openapi {:summary "Open the Defold documentation in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -295,7 +285,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :help.open-donations {})
+                 (execute-command! :help.open-donations {})
                  http-server/ok))
              {:openapi {:summary "Open the Donate to Defold page in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -304,7 +294,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :help.open-logs {})
+                 (execute-command! :help.open-logs {})
                  http-server/ok))
              {:openapi {:summary "Show the directory containing the editor logs."
                         :responses {"default" {:description "Done"}}}})}
@@ -313,7 +303,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :run.open-profiler {})
+                 (execute-command! :run.open-profiler {})
                  http-server/ok))
              {:openapi {:summary "Open the Engine Profiler in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -322,7 +312,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :run.open-resource-profiler {})
+                 (execute-command! :run.open-resource-profiler {})
                  http-server/ok))
              {:openapi {:summary "Open the Engine Resource Profiler in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -331,9 +321,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :project.fetch-libraries {})]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (fetch-libraries-response (execute-handler! handler) @localization))))
+                 (fetch-libraries-response (execute-resource-command! :project.fetch-libraries {}) @localization)))
              {:openapi {:summary "Download the latest version of the project library dependencies."
                         :responses {"default" {:description "Fetch result"}}}})}
 
@@ -341,9 +329,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :run.hot-reload {})]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (build-response (execute-handler! handler) @localization))))
+                 (build-response (execute-resource-command! :run.hot-reload {}) @localization)))
              {:openapi {:summary "Hot-reload all modified files into the running project."
                         :responses {"default" {:description "Build result"}}}})}
 
@@ -351,7 +337,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :help.open-issues {})
+                 (execute-command! :help.open-issues {})
                  http-server/ok))
              {:openapi {:summary "Open the Defold Issue Tracker in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -360,10 +346,8 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :project.rebundle {})]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (execute-handler! handler)
-                   http-server/ok)))
+                 (execute-resource-command! :project.rebundle {})
+                 http-server/ok))
              {:openapi {:summary "Re-bundle the project using the previous Bundle dialog settings."
                         :responses {"default" {:description "Done"}}}})}
 
@@ -371,10 +355,8 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :project.reload-editor-scripts {})]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (execute-handler! handler)
-                   http-server/ok)))
+                 (execute-resource-command! :project.reload-editor-scripts {})
+                 http-server/ok))
              {:openapi {:summary "Reload editor extensions."
                         :responses {"default" {:description "Done"}}}})}
 
@@ -382,7 +364,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :dev.reload-css {})
+                 (execute-command! :dev.reload-css {})
                  http-server/ok))
              {:openapi {:summary "Reload editor stylesheets."
                         :responses {"default" {:description "Done"}}}})}
@@ -391,7 +373,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :help.report-issue {})
+                 (execute-command! :help.report-issue {})
                  http-server/ok))
              {:openapi {:summary "Open the Report Issue page in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -400,7 +382,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :help.report-suggestion {})
+                 (execute-command! :help.report-suggestion {})
                  http-server/ok))
              {:openapi {:summary "Open the Report Suggestion page in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -409,9 +391,7 @@
    {"POST" (with-meta
              (bound-fn [request]
                (future/io
-                 (let [handler (resolve-command-handler! ui-node :project.build (run-request-user-data request))]
-                   (resource-sync! ui-node render-reload-progress! handler)
-                   (build-response (execute-handler! handler) @localization))))
+                 (build-response (execute-resource-command! :project.build (run-request-user-data request)) @localization)))
              {:openapi {:summary "Compile and launch the project."
                         :parameters [{:name "focus"
                                       :in "query"
@@ -424,7 +404,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :window.show-build-errors {})
+                 (execute-command! :window.show-build-errors {})
                  http-server/ok))
              {:openapi {:summary "Show the Build Errors tab."
                         :responses {"default" {:description "Done"}}}})}
@@ -433,7 +413,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :window.show-console {})
+                 (execute-command! :window.show-console {})
                  http-server/ok))
              {:openapi {:summary "Show the Console tab."
                         :responses {"default" {:description "Done"}}}})}
@@ -442,7 +422,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :window.show-curve-editor {})
+                 (execute-command! :window.show-curve-editor {})
                  http-server/ok))
              {:openapi {:summary "Show the Curve Editor tab."
                         :responses {"default" {:description "Done"}}}})}
@@ -451,7 +431,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :help.open-forum {})
+                 (execute-command! :help.open-forum {})
                  http-server/ok))
              {:openapi {:summary "Open the Defold Support Forum in a web browser."
                         :responses {"default" {:description "Done"}}}})}
@@ -460,7 +440,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :window.toggle-bottom-pane {})
+                 (execute-command! :window.toggle-bottom-pane {})
                  http-server/ok))
              {:openapi {:summary "Toggle visibility of the bottom editor pane."
                         :responses {"default" {:description "Done"}}}})}
@@ -469,7 +449,7 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :window.toggle-left-pane {})
+                 (execute-command! :window.toggle-left-pane {})
                  http-server/ok))
              {:openapi {:summary "Toggle visibility of the left editor pane."
                         :responses {"default" {:description "Done"}}}})}
@@ -478,10 +458,20 @@
    {"POST" (with-meta
              (bound-fn [_request]
                (future/io
-                 (execute-command! ui-node :window.toggle-right-pane {})
+                 (execute-command! :window.toggle-right-pane {})
                  http-server/ok))
              {:openapi {:summary "Toggle visibility of the right editor pane."
                         :responses {"default" {:description "Done"}}}})}})
+
+(defn router [ui-node localization render-reload-progress! token invoke-bob!]
+  (command-router
+    localization token invoke-bob!
+    (fn execute-ui-command! [command user-data]
+      (execute-command! ui-node command user-data))
+    (fn execute-ui-resource-command! [command user-data]
+      (let [handler (resolve-command-handler! ui-node command user-data)]
+        (resource-sync! ui-node render-reload-progress! handler)
+        (execute-handler! handler)))))
 
 (comment
 

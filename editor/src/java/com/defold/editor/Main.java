@@ -34,11 +34,12 @@ public class Main {
                 break;
             }
             if ("--headless".equals(argument)) {
-                if (!"Linux".equals(System.getProperty("os.name"))) {
-                    System.err.println("Headless editor startup is currently supported on Linux only.");
+                String osName = System.getProperty("os.name");
+                if (!osName.startsWith("Linux") && !osName.startsWith("Windows")) {
+                    System.err.println("Headless editor startup is currently supported on Linux and Windows only.");
                     System.exit(1);
                 }
-                // Select the backends before loading any editor namespaces or starting JavaFX.
+                System.setProperty("defold.headless", "true");
                 System.setProperty("glass.platform", "headless");
                 System.setProperty("prism.order", "sw");
                 System.setProperty("java.awt.headless", "true");

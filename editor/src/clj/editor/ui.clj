@@ -255,6 +255,8 @@
 
 (defn make-stage
   ^Stage []
+  (when (system/defold-headless?)
+    (throw (UnsupportedOperationException. "Windows and dialogs are unavailable in headless mode.")))
   (let [stage (Stage.)]
     ;; This is used to keep track of focus changes, and must be installed on
     ;; every Stage created by our application so we can detect when it regains
@@ -2910,6 +2912,8 @@
   (if (instance? URI url) url (URI. url)))
 
 (defn open-url [url]
+  (when (system/defold-headless?)
+    (throw (UnsupportedOperationException. "Opening a browser is unavailable in headless mode.")))
   (or
     (when (some-> desktop (.isSupported Desktop$Action/BROWSE))
       (.start (Thread. #(.browse desktop (as-url url))))

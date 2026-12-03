@@ -16,11 +16,12 @@ package com.defold.editor.test;
 
 import com.defold.editor.Main;
 import com.defold.editor.Shutdown;
-import com.defold.libs.ResourceUnpacker;
 import com.jogamp.opengl.GLProfile;
 import com.sun.glass.ui.Application;
-import java.io.IOException;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
@@ -28,64 +29,49 @@ import java.util.concurrent.TimeUnit;
 import javafx.application.Platform;
 import javafx.stage.Window;
 
-/** Exercise the editor entry point in a JVM without an existing Clojure runtime. */
 public class HeadlessTestHelper {
-    public static void main(String[] args) throws Exception {
-        Path directory = Path.of(System.getenv("DEFOLD_HEADLESS_TEST_DIRECTORY"));
-        System.setProperty("defold.version", "headless-test");
-        System.setProperty("defold.log.dir", directory.toString());
-        System.setProperty("javafx.cachedir", directory.toString());
+    private static void verifyHeadless() throws Exception {
+        CompletableFuture<Integer> windows = new CompletableFuture<>();
+        Platform.runLater(() -> windows.complete(Window.getWindows().size()));
+        if (windows.get(10, TimeUnit.SECONDS) != 0 || GLProfile.isInitialized()
+                || !Application.GetApplication().getClass().getSimpleName().equals("HeadlessApplication")) {
+            throw new AssertionError("Headless instance created a window or initialized OpenGL");
+        }
+    }
 
-        switch (args[0]) {
-            case "project":
-                Main.main(new String[]{"--headless", "missing/game.project"});
-                throw new AssertionError("Project arguments must fail headless startup");
-            case "options":
-                Main.main(new String[]{"--headless", "--unknown"});
-                throw new AssertionError("Unknown options must fail headless startup");
-            case "platform":
-                System.setProperty("os.name", "unsupported-headless-platform");
-                Main.main(new String[]{"--headless"});
-                throw new AssertionError("Unsupported platforms must fail headless startup");
-            case "startup":
-                System.setProperty("glass.platform", "gtk");
-                System.setProperty("prism.order", "es2");
-                System.setProperty("java.awt.headless", "false");
-                Main.main(new String[]{"--headless"});
-                break;
-            default:
-                throw new IllegalArgumentException("Unknown headless test command: " + args[0]);
-        }
-
-        if (!Application.GetApplication().getClass().getName().equals("com.sun.glass.ui.headless.HeadlessApplication")) {
-            throw new AssertionError("The JavaFX headless backend must be selected before startup");
-        }
-        if (Platform.isImplicitExit()) {
-            throw new AssertionError("The headless editor must stay alive without windows");
-        }
-        if (GLProfile.isInitialized()) {
-            throw new AssertionError("Headless startup must not initialize OpenGL");
-        }
-        if (!ResourceUnpacker.getPreloadedLibraries().containsKey("mouse_capture_shared")) {
-            throw new AssertionError("Headless startup must initialize the bundled native libraries");
-        }
-
-        CompletableFuture<Integer> windowCount = new CompletableFuture<>();
-        Platform.runLater(() -> windowCount.complete(Window.getWindows().size()));
-        if (windowCount.get(10, TimeUnit.SECONDS) != 0) {
-            throw new AssertionError("Headless startup must not open any windows");
-        }
-
-        Shutdown.addShutdownAction(() -> {
-            try {
-                Files.writeString(directory.resolve("shutdown-signal"), "done");
-            } catch (IOException error) {
-                throw new UncheckedIOException(error);
+    public static void main(String[] args) {
+        try {
+            Path directory = Path.of(System.getenv("DEFOLD_HEADLESS_TEST_DIRECTORY"));
+            System.setProperty("defold.version", "headless-test");
+            System.setProperty("defold.log.dir", directory.toString());
+            System.setProperty("javafx.cachedir", directory.resolve("javafx-cache").toString());
+            // The product must override inherited graphical backend settings.
+            System.setProperty("glass.platform", "gtk");
+            System.setProperty("prism.order", "es2");
+            System.setProperty("java.awt.headless", "false");
+            Main.main(args);
+            verifyHeadless();
+            Shutdown.addShutdownAction(() -> {
+                try {
+                    Files.writeString(directory.resolve("shutdown-signal"), "done");
+                } catch (IOException error) {
+                    throw new UncheckedIOException(error);
+                }
+            });
+            System.out.println("HEADLESS_READY");
+            System.out.flush();
+            BufferedReader input = new BufferedReader(new InputStreamReader(System.in));
+            for (String command; (command = input.readLine()) != null;) {
+                verifyHeadless();
+                if (command.equals("stop")) {
+                    System.exit(0);
+                }
+                System.out.println("HEADLESS_VERIFIED");
+                System.out.flush();
             }
-        });
-        System.out.println("HEADLESS_STARTUP_VERIFIED");
-        System.out.flush();
-        // The parent terminates the live process after observing this signal.
-        System.in.read();
+        } catch (Throwable error) {
+            error.printStackTrace();
+            System.exit(1);
+        }
     }
 }

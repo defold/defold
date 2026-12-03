@@ -878,46 +878,61 @@
             (finally
               (swap! pending-atom update :stream-subscribers disj subscriber))))))))
 
-(defn routes [console-view]
-  (let [console-node (g/node-value console-view :resource-node)]
-    (assert (g/node-instance? ConsoleNode console-node))
-    {"/console"
-     {"GET" (with-meta
-              (bound-fn [_]
-                (g/node-value console-node :request-response))
-              {:openapi
-               {:summary "Read console output"
-                :responses
-                {"200"
-                 {:description "Console lines and regions"
-                  :content
-                  {"application/json"
-                   {:schema
-                    {:type "object"
-                     :required ["lines" "regions"]
-                     :properties
-                     {:lines {:type "array"
-                              :items {:type "string"}}
-                      :regions {:type "array"
-                                :items {:type "object"
-                                        :required ["from" "to" "type"]
-                                        :properties
-                                        {:from {:type "object"
-                                                :required ["row" "col"]
-                                                :properties {:row {:type "integer"}
-                                                             :col {:type "integer"}}}
-                                         :to {:type "object"
+(defn refresh-console! [console-node workspace]
+  (let [{:keys [clear entries]} (dequeue-pending! Integer/MAX_VALUE)]
+    (when (or clear (coll/not-empty entries))
+      (g/let-ec [resource-map (g/node-value workspace :resource-map evaluation-context)
+                 props (append-entries
+                         {:lines (if clear [""] (g/node-value console-node :lines evaluation-context))
+                          :regions (if clear [] (g/node-value console-node :regions evaluation-context))}
+                         entries resource-map (make-resource-suffix-map-delay resource-map) nil)]
+        (g/transact
+          {:undoable false}
+          [(g/set-property console-node :modified-lines (:lines props))
+           (g/set-property console-node :regions (:regions props))])))))
+
+(defn resource-routes [console-node]
+  (assert (g/node-instance? ConsoleNode console-node))
+  {"/console"
+   {"GET" (with-meta
+            (bound-fn [_]
+              (g/node-value console-node :request-response))
+            {:openapi
+             {:summary "Read console output"
+              :responses
+              {"200"
+               {:description "Console lines and regions"
+                :content
+                {"application/json"
+                 {:schema
+                  {:type "object"
+                   :required ["lines" "regions"]
+                   :properties
+                   {:lines {:type "array"
+                            :items {:type "string"}}
+                    :regions {:type "array"
+                              :items {:type "object"
+                                      :required ["from" "to" "type"]
+                                      :properties
+                                      {:from {:type "object"
                                               :required ["row" "col"]
                                               :properties {:row {:type "integer"}
                                                            :col {:type "integer"}}}
-                                         :type {:type "string"
-                                                :description "Region type, e.g. extension-output, extension-error, resource-reference, repeat, eval-expression, eval-result, or eval-error."}}}}}}}}}}}})}
-     "/console/stream"
-     {"GET" (with-meta
-              (bound-fn [_]
-                (stream-console-response))
-              {:openapi
-               {:summary "Stream console output, use with, e.g., `curl -N`"
-                :responses
-                {"200"
-                 {:description "Chunked text stream; stays open indefinitely"}}}})}}))
+                                       :to {:type "object"
+                                            :required ["row" "col"]
+                                            :properties {:row {:type "integer"}
+                                                         :col {:type "integer"}}}
+                                       :type {:type "string"
+                                              :description "Region type, e.g. extension-output, extension-error, resource-reference, repeat, eval-expression, eval-result, or eval-error."}}}}}}}}}}}})}
+   "/console/stream"
+   {"GET" (with-meta
+            (bound-fn [_]
+              (stream-console-response))
+            {:openapi
+             {:summary "Stream console output, use with, e.g., `curl -N`"
+              :responses
+              {"200"
+               {:description "Chunked text stream; stays open indefinitely"}}}})}})
+
+(defn routes [console-view]
+  (resource-routes (g/node-value console-view :resource-node)))

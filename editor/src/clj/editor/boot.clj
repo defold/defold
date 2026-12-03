@@ -139,7 +139,7 @@
   ;; Path to preference file, mainly used for testing
   [["-prefs" "--preferences PATH" "Path to preferences file"]
    ["-p" "--port PORT" "Editor server port" :default 0 :parse-fn ^[String] Long/valueOf]
-   [nil "--headless" "Start without UI or a display (Linux only)"]])
+   [nil "--headless" "Start without UI or a display (Linux and Windows)"]])
 
 (defn write-installations-json! [launcher-path resources-path]
   (try
@@ -174,22 +174,16 @@
     (catch Exception e
       (log/warn :message "Failed to write installations.json." :exception e))))
 
+;; Entry point from java EditorApplication is in editor.bootloader/main, which calls this function.
 (defn- main-ui [opts namespace-loader]
   (let [cli-options (:options opts)
-
-        prefs
-        (if-let [prefs-path (:preferences cli-options)]
-          (prefs/global prefs-path)
-          (prefs/global))
-
-        localization
-        (localization/make-editor prefs error-reporting/report-exception!)
-
+        prefs (if-let [prefs-path (:preferences cli-options)]
+                (prefs/global prefs-path)
+                (prefs/global))
+        localization (localization/make-editor prefs error-reporting/report-exception!)
         analytics-url (:analytics-url connection-properties)
         analytics-send-interval 300
-
-        cid
-        (analytics/start! analytics-url localization analytics-send-interval)]
+        cid (analytics/start! analytics-url localization analytics-send-interval)]
     (when-not (system/defold-dev?)
       (when-let [launcher-path (system/defold-launcherpath)]
         (when-let [resources-path (system/defold-resourcespath)]
@@ -224,8 +218,6 @@
           ;; projects.
           (System/exit -1))))))
 
-;; Entry point from Java EditorApplication is in editor.bootloader/main,
-;; which calls this function.
 (defn main [args namespace-loader]
   (when (system/defold-dev?)
     (set-sha1-revisions-from-repo!))
@@ -234,13 +226,32 @@
       (main-ui opts namespace-loader)
       (do
         (when-let [errors (coll/not-empty (:errors opts))]
-          (throw (IllegalArgumentException.
-                   ^String (coll/join-to-string \newline errors))))
-        (when (pos? (count (:arguments opts)))
-          (throw (IllegalArgumentException.
-                   "Headless startup does not yet support opening a project.")))
-        ;; Wait for all namespace batches before signaling readiness.
-        @namespace-loader
-        (disable-imageio-cache!)
-        (error-reporting/setup-error-reporting! {})
-        (log/info :message "Headless editor initialized.")))))
+          (throw (IllegalArgumentException. ^String (coll/join-to-string \newline errors))))
+        (when-not (= 1 (count (:arguments opts)))
+          (throw (IllegalArgumentException. "Headless mode requires a game.project path.")))
+        (let [project-file
+              (.getAbsoluteFile (io/file (first (:arguments opts))))]
+          (when-not (and (.isFile project-file) (= "game.project" (.getName project-file)))
+            (throw (IllegalArgumentException. "Headless mode requires an existing game.project file.")))
+          @namespace-loader
+          (disable-imageio-cache!)
+          (error-reporting/setup-error-reporting! {})
+          (let [cli-options (:options opts)
+
+                user-prefs
+                (if-let [path (:preferences cli-options)]
+                  (prefs/global path)
+                  (prefs/global))
+
+                project-prefs
+                (prefs/project (.getParentFile project-file) user-prefs)
+
+                localization
+                (localization/make-editor project-prefs error-reporting/report-exception!)
+
+                system-config
+                ((resolve `editor.shared-editor-settings/load-project-system-config)
+                 (.getParentFile project-file) localization)]
+            ((resolve `editor.boot-open-project/initialize-project!) system-config)
+            ((resolve `editor.boot-open-project/open-project!)
+             project-file project-prefs localization cli-options progress/null-render-progress! nil false)))))))

@@ -234,8 +234,7 @@ public class Start extends Application {
         Runtime.getRuntime().addShutdownHook(new Thread(Shutdown::runShutdownActions, "headless-shutdown"));
         try {
             ResourceUnpacker.unpackResources();
-
-            // Shared namespaces use JavaFX controls and its event thread, even without windows.
+            // Shared model namespaces still use JavaFX controls and its event thread.
             CountDownLatch initialized = new CountDownLatch(1);
             Platform.startup(() -> {
                 Platform.setImplicitExit(false);

@@ -37,6 +37,7 @@
             [editor.engine-profiler :as engine-profiler]
             [editor.git :as git]
             [editor.gl.shader :as shader]
+            [editor.headless :as headless]
             [editor.hot-reload :as hot-reload]
             [editor.html-view :as html-view]
             [editor.http-server.prefs :as http-server.prefs]
@@ -525,7 +526,9 @@
           game-project-res (workspace/file-resource workspace "/game.project")
           extensions (extensions/make)
           project (project/open-project! extensions workspace game-project-res render-progress!)]
-      (ui/run-now
-        (icons/initialize! workspace)
-        (load-stage! workspace project prefs localization project-path cli-options updater newly-created?))
+      (if (:headless cli-options)
+        (headless/start! workspace project prefs localization cli-options)
+        (ui/run-now
+          (icons/initialize! workspace)
+          (load-stage! workspace project prefs localization project-path cli-options updater newly-created?)))
       (log/info :message "project loaded"))))

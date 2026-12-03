@@ -1164,14 +1164,15 @@
             nil ; We'll just produce an error signaling that the build was cancelled below.
 
             :cycle-detected
-            (ui/run-later
-              (dialogs/make-info-dialog
-                localization
-                {:title (localization/message "dialog.build-error.title")
-                 :icon :icon/triangle-error
-                 :header (localization/message "dialog.build-error.cycle.header")
-                 :content {:wrap-text true
-                           :text (get-cycle-detected-help-message basis (-> cause-ex-data :endpoint gt/endpoint-node-id))}}))
+            (when-not (system/defold-headless?)
+              (ui/run-later
+                (dialogs/make-info-dialog
+                  localization
+                  {:title (localization/message "dialog.build-error.title")
+                   :icon :icon/triangle-error
+                   :header (localization/message "dialog.build-error.cycle.header")
+                   :content {:wrap-text true
+                             :text (get-cycle-detected-help-message basis (-> cause-ex-data :endpoint gt/endpoint-node-id))}})))
 
             ;; Default case.
             (error-reporting/report-exception! error))

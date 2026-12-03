@@ -147,41 +147,6 @@ build commands continue to produce their final bundles directly.
 
 From `editor/`, run `lein with-profile +performance run` when measuring editor runtime performance. The `performance` profile disables exception decoration, schema checks, and compiled spec assertions, which otherwise affect measurements. Use `lein run` for normal development.
 
-## Headless startup on Linux
-
-Pass `--headless` to the editor executable, or run `lein run --headless` from
-`editor/`. This initializes the editor runtime without a splash screen, project
-selection, windows, dialogs, or OpenGL initialization. JavaFX uses its headless
-Glass backend and software Prism pipeline, and AWT runs headlessly. No X11 or
-Wayland display server is required. The bundled native libraries still require
-their normal system library dependencies.
-
-The editor logs `Headless editor initialized.` when startup completes and stays
-running until terminated, for example with Ctrl+C or SIGTERM. Shutdown callbacks
-run when the process exits. This first version supports startup only: it does not
-open a project or start the editor HTTP server. Project arguments are rejected.
-Windows and macOS headless startup are not supported yet.
-
-For a display-isolated check, install Bubblewrap and run a built Linux editor
-through `scripts/without-display.sh`:
-
-```sh
-scripts/without-display.sh /absolute/path/to/Defold --headless
-```
-
-Keep the executable inside this checkout or `/opt`, which the script mounts
-read-only along with the system runtime directories. The sandbox has private
-`/tmp`, `/run`, home and desktop runtime directories; separate network and process
-namespaces; and no host display sockets, desktop credentials or GPU devices.
-Runtime writes stay inside the sandbox and disappear when it exits. Commands
-must use absolute file paths because their working directory is a private `/tmp`.
-The script fails if it cannot create the sandbox; it does not fall back to
-running on the host.
-
-Use this sandbox or a container without display socket mounts for headless
-validation. Xvfb is useful for GUI regression tests, but supplies a display and
-therefore cannot establish that headless startup works without one.
-
 
 ## Running Tests
 Run all the tests including the integration tests:
@@ -191,6 +156,45 @@ lein test
 ```
 
 If you are using a repl, you can also run the tests by calling `(suite/suite)`.
+
+## Running without a display
+
+Pass `--headless` with an existing project file to start the editor's project
+model and HTTP API without opening any windows or requiring a display (X11 or Wayland on
+Linux, a desktop session on Windows):
+
+```sh
+lein run --headless /path/to/game.project
+```
+
+Use `--port PORT` to select an HTTP port, or omit it to allocate an available
+port. The server listens on `127.0.0.1`. Once the project and editor extensions
+are loaded, the editor logs `Headless editor ready.` and writes the port to
+`<project>/.internal/editor.port` and the bearer token to
+`<project>/.internal/editor.token`. A requested port that is unavailable fails
+startup. Stopping the process normally (SIGTERM on Linux, Ctrl+C in the
+console) removes these discovery files; a forced kill leaves them behind.
+
+The HTTP API supports `/eval`, `/bob`, `/console`, `/console/stream`,
+`/command/compile`, `/command/clean-build`, `/command/fetch-libraries`, and
+`/command/reload-extensions`, together with routes supplied by editor scripts.
+`/openapi.json` describes the available endpoints. `/eval` evaluates Lua in the
+editor extension runtime and supports project inspection, transactions, and
+saving. `/eval` and `/bob` use the existing bearer-token authentication.
+Compile synchronizes external file changes before building. In headless mode,
+clean-build clears the build cache and compiles without launching the game.
+Concurrent POST requests receive HTTP 409 while another project operation is
+running.
+
+Preview, game launch, browser, debugger, and window commands return HTTP 501.
+Lua functions that open editor dialogs, resources, or external applications
+report that the operation is unavailable. JavaFX's headless event thread remains
+available for shared model operations; no editor windows or OpenGL contexts are
+created. This launch mode supports Linux and Windows.
+
+The `editor.headless-test` suite launches real editor processes and exercises
+HTTP evaluation, compile/error recovery, saving and restart, Bob bundling,
+library updates, extension reload, unsupported UI operations, and shutdown.
 
 
 ## Running Benchmarks

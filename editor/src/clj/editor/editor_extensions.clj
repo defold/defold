@@ -1059,6 +1059,10 @@
 
 ;; region public API
 
+(def ^:private headless-ui-function
+  (rt/lua-fn unavailable-in-headless-mode [_ & _args]
+    (throw (LuaError. "UI operations are unavailable in headless mode."))))
+
 (defn reload-needed?
   "Return true if reloading editor scripts would change the runtime"
   [project evaluation-context]
@@ -1140,8 +1144,8 @@
                                   "external_file_attributes" (make-ext-external-file-attributes-fn project-path)
                                   "execute" (make-ext-execute-fn project-path reload-resources!)
                                   "bob" (make-ext-bob-fn invoke-bob!)
-                                  "browse" ext-browse-fn
-                                  "open_external_file" ext-open-external-file-fn
+                                  "browse" (if (system/defold-headless?) headless-ui-function ext-browse-fn)
+                                  "open_external_file" (if (system/defold-headless?) headless-ui-function ext-open-external-file-fn)
                                   "platform" (.getPair (Platform/getHostPlatform))
                                   "prefs" (prefs-functions/env prefs)
                                   "save" (make-ext-save-fn save!)
@@ -1153,9 +1157,15 @@
                                         "remove" (graph/make-ext-remove-fn project)
                                         "reorder" (graph/make-ext-reorder-fn project)
                                         "reset" (graph/make-ext-reset-fn project)}
-                                  "ui" (assoc
-                                         (ui-components/env workspace project project-path localization)
-                                         "open_resource" (make-open-resource-fn workspace open-resource!))
+                                  "ui" (cond-> (assoc
+                                                 (ui-components/env workspace project project-path localization)
+                                                 "open_resource" (make-open-resource-fn workspace open-resource!))
+                                         (system/defold-headless?)
+                                         (assoc "show_dialog" headless-ui-function
+                                                "show_external_file_dialog" headless-ui-function
+                                                "show_external_directory_dialog" headless-ui-function
+                                                "show_resource_dialog" headless-ui-function
+                                                "open_resource" headless-ui-function))
                                   "version" (system/defold-version)
                                   "engine_sha1" (system/defold-engine-sha1)
                                   "editor_sha1" (system/defold-editor-sha1)}
