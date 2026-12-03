@@ -26,6 +26,7 @@ struct dmWindow
     GLFWwindow*                    m_Window;
     GLFWwindow*                    m_AuxWindow;
     WindowPlacement*               m_Placement;
+    bool*                          m_CloseRequestValid;
 
     FWindowResizeCallback          m_ResizeCallback;
     void*                          m_ResizeCallbackUserData;
