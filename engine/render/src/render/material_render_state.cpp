@@ -365,7 +365,7 @@ namespace dmRender
     {
         HashState64 hash;
         dmHashInit64(&hash, false);
-        HashU32(&hash, 1); // Canonical encoding version.
+        HashU32(&hash, 2); // Canonical encoding version.
         HashU32(&hash, state.m_VertexSpace);
         HashU32(&hash, state.m_Constants.Size());
         for (uint32_t i = 0; i < state.m_Constants.Size(); ++i)
@@ -425,6 +425,7 @@ namespace dmRender
         HashU32(&hash, pbr.m_HasSheen);
         HashU32(&hash, pbr.m_HasEmissiveStrength);
         HashU32(&hash, pbr.m_HasIridescence);
+        HashU32(&hash, pbr.m_HasFixedLayout);
         return dmHashFinal64(&hash);
     }
 }

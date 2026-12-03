@@ -124,7 +124,7 @@ public class MaterialRenderStateTest {
         MaterialDesc compiled = MaterialBuilder.buildRenderState(material().build(), reflection());
         assertTrue(compiled.hasRenderState());
         assertTrue(compiled.hasRenderHash());
-        assertEquals(0xdd87aa41f9d42533L, compiled.getRenderHash());
+        assertEquals(0x7ebe2bcd9f493fdaL, compiled.getRenderHash());
         assertEquals(1, compiled.getRenderState().getConstantsCount());
         assertEquals(1, compiled.getRenderState().getValuesCount());
         assertEquals(1, compiled.getRenderState().getSamplersCount());

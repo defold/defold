@@ -1917,7 +1917,7 @@ TEST(MaterialRenderState, CanonicalEncoding)
     desc.m_Attributes.m_Count = 1;
     dmRender::MaterialRenderState state;
     dmRender::BuildMaterialRenderState(desc, shader.Get()->m_Reflection, &state);
-    ASSERT_EQ(0xdd87aa41f9d42533ULL, dmRender::HashMaterialRenderState(state));
+    ASSERT_EQ(0x7ebe2bcd9f493fdaULL, dmRender::HashMaterialRenderState(state));
 }
 
 // Normalization merges stages, fills array/matrix defaults, and ignores metadata and source ordering.
@@ -2055,6 +2055,10 @@ TEST_F(dmMaterialInstancingHashTest, SharedState)
     ASSERT_NE(dmRender::GetMaterialInstancingHash(m_Materials[0]), dmRender::GetMaterialInstancingHash(m_Materials[1]));
     dmRender::SetMaterialPBRParameters(m_Materials[1], &pbr);
     ASSERT_EQ(dmRender::GetMaterialInstancingHash(m_Materials[0]), dmRender::GetMaterialInstancingHash(m_Materials[1]));
+    pbr.m_HasFixedLayout = true;
+    dmRender::SetMaterialPBRParameters(m_Materials[0], &pbr);
+    ASSERT_NE(dmRender::GetMaterialRenderHash(m_Materials[0]), dmRender::GetMaterialRenderHash(m_Materials[1]));
+    ASSERT_NE(dmRender::GetMaterialInstancingHash(m_Materials[0]), dmRender::GetMaterialInstancingHash(m_Materials[1]));
 }
 
 // Hash caches and batch-cache revisions must track mutations independently, including tags and no-op setters.
