@@ -4295,17 +4295,13 @@
                           :focus-traversable false
                           :max-width max-width
                           :min-height 0.0
-                          :max-height 400.0})
-
-                   hint
-                   (conj {:fx/type fx.text-flow/lifecycle
-                          :padding (if above
-                                     {:left 6 :right 6 :top 4}
-                                     {:left 6 :right 6 :bottom 4})
-                          :children [{:fx/type fx.text/lifecycle
-                                      :text (str hint ": Toggle docs")
-                                      :style-class "signature-help-dim"}]}))]
-             (if above (vec (rseq children)) children))}]}]
+                          :max-height 400.0}))]
+             (cond-> (if above (vec (rseq children)) children)
+               hint
+               (conj {:fx/type fx.label/lifecycle
+                      :style-class "signature-help-hint"
+                      :max-width Double/MAX_VALUE
+                      :text (str hint ": Toggle docs")})))}]}]
     {:fx/type fxui/with-popup-window
      :desc {:fx/type ui/ext-value :value canvas}
      :popup

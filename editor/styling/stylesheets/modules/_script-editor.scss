@@ -156,3 +156,10 @@
 #signature-help-card .md-scroll-pane > .scroll-bar > .thumb:pressed {
   -fx-background-color: -df-text-dark;
 }
+.signature-help-hint {
+  -fx-border-color: -df-component-lighter;
+  -fx-border-width: 1px 0 0 0;
+  -fx-padding: 2px 6px;
+  -fx-text-fill: -df-text-dark;
+  -fx-font-size: 11px;
+}
