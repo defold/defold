@@ -2703,47 +2703,80 @@ function testLoaderPersistentSyncRetryBudget() {
     assert.strictEqual(context.Module._syncInProgress, false);
 }
 
-// Renaming an atomic save into place must schedule another storage sync because the close-triggered sync snapshots MEMFS before the rename (#13909).
+// Closing an atomic save temporary must not start a sync whose asynchronous reads race the rename; exactly one queued sync after the rename must persist the target without consuming retries (#13909).
 function testLoaderPersistentSyncAfterRename() {
-    const context = loadLoaderEnvironment();
-    context.console = { info() {}, warn() {} };
-    context.Module.persistentStorage = true;
-    context.DMSYS = { GetUserPersistentDataRoot: () => "/data" };
-    context.IDBFS = {};
-    const target = "/data/save";
-    const temporary = target + ".defoldtmp";
-    const files = new Map([[target, { content: "old" }], [temporary, { content: "new" }]]);
-    const callbacks = [];
-    const snapshots = [];
-    context.FS = {
-        mkdir() {}, mount() {},
-        close() {},
-        rename(oldPath, newPath) {
-            files.set(newPath, files.get(oldPath));
-            files.delete(oldPath);
-        },
-        syncfs(populate, callback) {
-            if (populate) {
-                callback(null);
-                return;
+    for (const inFlight of [false, true]) {
+        const context = loadLoaderEnvironment();
+        context.console = { info() {}, warn() {} };
+        context.Module.persistentStorage = true;
+        context.DMSYS = { GetUserPersistentDataRoot: () => "/data" };
+        context.IDBFS = {};
+        const target = "/data/save";
+        const temporary = target + ".defoldtmp_1a2b_0";
+        const normal = "/data/normal";
+        const files = new Map([[target, { content: "old" }], [normal, { content: "normal" }]]);
+        const syncs = [];
+        context.FS = {
+            mkdir() {}, mount() {},
+            close() {},
+            rename(oldPath, newPath) {
+                files.set(newPath, files.get(oldPath));
+                files.delete(oldPath);
+            },
+            syncfs(populate, callback) {
+                if (populate) {
+                    callback(null);
+                    return;
+                }
+                const sync = {
+                    captured: new Map(files),
+                    finish() {
+                        const missing = [];
+                        const contents = new Map();
+                        for (const path of this.captured.keys()) {
+                            if (files.has(path)) {
+                                contents.set(path, files.get(path).content);
+                            } else {
+                                missing.push(path);
+                            }
+                        }
+                        this.missing = missing;
+                        this.contents = contents;
+                        callback(missing.length ? new Error("missing local entry") : null);
+                    }
+                };
+                syncs.push(sync);
             }
-            snapshots.push(new Map(files));
-            callbacks.push(callback);
-        }
-    };
-    context.Module.preInit[0]();
-    assert.strictEqual(context.Module._syncInitial, true);
+        };
+        context.Module.preInit[0]();
+        assert.strictEqual(context.Module._syncInitial, true);
 
-    context.FS.close({});
-    assert.strictEqual(callbacks.length, 1);
-    context.FS.rename(temporary, target);
-    assert.strictEqual(callbacks.length, 1, "the rename must queue rather than overlap the close-triggered sync");
-    callbacks[0](null);
-    assert.strictEqual(callbacks.length, 2, "the rename must schedule a sync with the renamed state");
-    assert.strictEqual(snapshots[0].get(target).content, "old");
-    assert.strictEqual(snapshots[1].get(target).content, "new");
-    assert.strictEqual(snapshots[1].has(temporary), false);
-    callbacks[1](null);
+        if (inFlight) {
+            context.FS.close({ path: normal });
+            assert.strictEqual(syncs.length, 1, "closing a normal file must still start a sync");
+            assert.strictEqual(syncs[0].captured.has(temporary), false);
+        }
+
+        files.set(temporary, { content: "new" });
+        context.FS.close({ path: temporary });
+        assert.strictEqual(syncs.length, inFlight ? 1 : 0, "closing the save temporary must not start a sync");
+        context.FS.rename(temporary, target);
+        assert.strictEqual(syncs.length, 1, "the rename must start or queue exactly one sync");
+
+        if (inFlight) {
+            assert.strictEqual(context.Module._syncNeeded, true);
+            syncs[0].finish();
+            assert.deepStrictEqual(syncs[0].missing, []);
+            assert.strictEqual(syncs.length, 2, "the in-flight sync must be followed by the post-rename sync");
+        }
+
+        const saveSync = syncs[syncs.length - 1];
+        assert.strictEqual(saveSync.captured.get(target).content, "new");
+        assert.strictEqual(saveSync.captured.has(temporary), false);
+        saveSync.finish();
+        assert.deepStrictEqual(saveSync.missing, []);
+        assert.strictEqual(context.Module._syncTries, 0, "the save must not consume the retry budget");
+    }
 }
 
 // Every engine failure must reject startup once, cancel archive peers, and prevent later readiness events from starting main.
