@@ -18,7 +18,10 @@
 #include <string.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
-#include <dmsdk/graphics/graphics.h>
+#include "../graphics.h"
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+#include "../opengl/graphics_opengl_defines.h"
+#endif
 
 // Compare vertically offset crops, including both edges, with a full read.
 // This catches origin, row order, row pitch and writes beyond the requested size.
@@ -67,6 +70,8 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
 {
     using namespace dmGraphics;
     const uint32_t size = 16;
+    const bool can_read_window = IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK);
+    const ReadPixelsResult window_result = can_read_window ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_UNSUPPORTED;
     bool valid = true;
     DisableState(context, STATE_SCISSOR_TEST);
     SetColorMask(context, true, true, true, true);
@@ -86,6 +91,19 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         params.m_ColorBufferParams[1] = params.m_ColorBufferParams[0];
         params.m_ColorBufferLoadOps[1] = ATTACHMENT_OP_LOAD;
         params.m_ColorBufferStoreOps[1] = ATTACHMENT_OP_STORE;
+        if (kind == 0 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_VULKAN)
+        {
+            // Vulkan packs a COLOR1-only target into slot zero. It still has no readable COLOR0.
+            HRenderTarget color1 = NewRenderTarget(context, BUFFER_TYPE_COLOR1_BIT, params);
+            if (!color1)
+            {
+                return false;
+            }
+
+            valid &= ValidateReadPixelsSource(context, color1, false) == READ_PIXELS_RESULT_UNSUPPORTED;
+            DeleteRenderTarget(context, color1);
+        }
+
         const uint32_t buffers = BUFFER_TYPE_COLOR0_BIT | (kind == 1 ? BUFFER_TYPE_COLOR1_BIT : 0);
         HRenderTarget target = NewRenderTarget(context, buffers, params);
         if (!target) return false;
@@ -94,7 +112,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         // from face zero even when readback interrupts and resumes a render pass.
         for (uint32_t face = 0; face < faces; ++face)
         {
-            RenderTargetBindingParams binding;
+            RenderTargetBindingParams binding = {};
             binding.m_CubeMapFace = (CubeMapFace) face;
             SetRenderTarget(context, target, binding);
             Clear(context, BUFFER_TYPE_COLOR0_BIT, 31 + face * 23, 73, 149, 255, 1.0f, 0);
@@ -108,7 +126,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         }
         for (uint32_t face = 0; face < faces; ++face)
         {
-            RenderTargetBindingParams binding;
+            RenderTargetBindingParams binding = {};
             binding.m_CubeMapFace = (CubeMapFace) face;
             SetRenderTarget(context, target, binding);
             uint8_t pixels[size * size * 4];
@@ -123,6 +141,46 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         }
         uint8_t pixels[size * size * 4];
         memset(pixels, 0xa5, sizeof(pixels));
+        if (kind < 2)
+        {
+            // A clear after reading an unbound target must still draw to the bound target.
+            ReadPixelsParams sample = { 0, 0, 1, 1 };
+            SetRenderTarget(context, 0, RenderTargetBindingParams());
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+            if (kind == 0 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
+            {
+                // Leave an unrelated GL_INVALID_ENUM pending before the valid read.
+                glEnable(0);
+            }
+
+#endif
+            valid &= ReadPixels(context, target, sample, pixels, sizeof(pixels)) == READ_PIXELS_RESULT_OK;
+            valid &= pixels[0] == 11 && pixels[1] == 59 && pixels[2] == 197;
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 23, 67, 137, 255, 1.0f, 0);
+            SetRenderTarget(context, target, RenderTargetBindingParams());
+            valid &= ReadPixels(context, 0, sample, pixels, sizeof(pixels)) == window_result;
+            if (can_read_window)
+            {
+                valid &= pixels[0] == 137 && pixels[1] == 67 && pixels[2] == 23;
+            }
+
+            ReadPixels(context, 0, 0, 1, 1, pixels, sizeof(pixels));
+            valid &= pixels[0] == 11 && pixels[1] == 59 && pixels[2] == 197;
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 51, 81, 91, 255, 1.0f, 0);
+            valid &= ReadPixels(context, 0, sample, pixels, sizeof(pixels)) == window_result;
+            if (can_read_window)
+            {
+                valid &= pixels[0] == 137 && pixels[1] == 67 && pixels[2] == 23;
+            }
+
+            ReadPixels(context, 0, 0, 1, 1, pixels, sizeof(pixels));
+            valid &= pixels[0] == 91 && pixels[1] == 81 && pixels[2] == 51;
+            RenderTargetBindingParams transient = {};
+            transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+            SetRenderTarget(context, target, transient);
+            valid &= ReadPixels(context, target, sample, pixels, sizeof(pixels)) == READ_PIXELS_RESULT_UNSUPPORTED;
+            memset(pixels, 0xa5, sizeof(pixels));
+        }
         // Expected validation errors must not fail the image runner. Common
         // argument validation only needs one target; bounds vary by adapter.
         const LogSeverity log_level = dmLogGetLevel();
@@ -143,6 +201,10 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         for (uint32_t i = 0; i < sizeof(pixels); ++i) valid &= pixels[i] == 0xa5;
         SetRenderTarget(context, restore_target, RenderTargetBindingParams());
         DeleteRenderTarget(context, target);
+        ReadPixelsParams sample = { 0, 0, 1, 1 };
+        valid &= ReadPixels(context, target, sample, pixels, sizeof(pixels)) == READ_PIXELS_RESULT_INVALID_ARGUMENT;
+        valid &= ReadPixels(context, ~(HRenderTarget)0, sample, pixels, sizeof(pixels)) == READ_PIXELS_RESULT_INVALID_ARGUMENT;
+        valid &= pixels[0] == 0xa5;
         if (!valid)
         {
             dmLogError("ReadPixels target checks failed for kind %u (2D=0, MSAA=1, cube=2)", kind);

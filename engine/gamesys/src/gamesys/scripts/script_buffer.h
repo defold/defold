@@ -19,7 +19,7 @@
 
 namespace dmGameSystem
 {
-    void ScriptBufferRegister(const struct ScriptLibContext& context);
+    void              ScriptBufferRegister(lua_State* L, dmResource::HFactory factory);
     dmBuffer::HBuffer UnpackLuaBuffer(dmScript::LuaHBuffer* lua_buffer);
 
     // For debugging

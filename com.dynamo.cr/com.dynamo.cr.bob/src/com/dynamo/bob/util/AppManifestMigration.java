@@ -158,6 +158,11 @@ public final class AppManifestMigration {
         addWindowsLibraryNames(names, "render_font_default", "font_render");
         addWindowsLibraryNames(names, "mbedtls", "dmbedtls");
         addWindowsLibraryNames(names, "mbedtls_noasan", "dmbedtls_noasan");
+        // These libraries were introduced after the Windows prefix migration.
+        for (String library : List.of("screenshot", "screenshot_script", "screenshot_service")) {
+            names.put(library, library);
+            names.put(library + ".lib", library);
+        }
         WINDOWS_LIBRARY_NAMES = Collections.unmodifiableMap(names);
     }
 

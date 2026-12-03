@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "record_private.h"
+#include <script/recorder_events.h>
 #include <dmsdk/engine/engine_event.hpp>
 #include "record_window.h"
 #include <dmsdk/extension/extension.hpp>
@@ -21,19 +22,20 @@
 #include <math.h>
 #include <string.h>
 
-/*# Video recording
+/*# Game window capture
  *
- * Record the game window to an MP4 file. One recording may run at a time,
- * shared with the engine's HTTP recording service.
+ * Record the game window to an MP4 or capture a rendered frame as a PNG or RGBA buffer.
+ * Lua and the engine HTTP service share one video recording and one screenshot
+ * request. A screenshot can be taken while video recording is active.
  *
- * Recording is supported by desktop debug engines. The module is omitted from
- * release, headless, mobile and web builds, and when recording is excluded through
- * an app manifest. Unsupported desktop operating systems or capture environments
- * return an error from [ref:recorder.start].
- * Application audio support depends on the platform; audio is disabled by default.
+ * Desktop debug engines support video recording and screenshots. Each feature
+ * can be independently excluded in the app manifest. Check [ref:recorder.start] or
+ * [ref:recorder.screenshot] for the availability of each function.
+ * Capture functions return an error if the current environment is unsupported.
+ * Application audio support depends on the platform and is disabled by default.
  *
  * @document
- * @name Video recording
+ * @name Game window capture
  * @namespace recorder
  * @language Lua
  */
@@ -45,7 +47,9 @@ namespace dmRecord
      * @name recorder.EVENT
      * @member recorder.EVENT_STARTED Recording has started.
      * @member recorder.EVENT_STOPPED Recording has stopped and the MP4 is ready to read.
-     * @member recorder.EVENT_ERROR Recording failed; result.error contains the reason.
+     * @member recorder.EVENT_ERROR Capture failed; result.error contains the reason.
+     * @member recorder.EVENT_SCREENSHOT_READY The screenshot file or pixel buffer is ready.
+     * @member recorder.EVENT_SCREENSHOT_SAVED Alias for [ref:recorder.EVENT_SCREENSHOT_READY].
      */
 
     /*# recording options
@@ -67,12 +71,47 @@ namespace dmRecord
      * @member error? [type:string] Failure reason, present for [ref:recorder.EVENT_ERROR].
      */
 
-    enum RecordEvent
-    {
-        EVENT_STARTED = 1,
-        EVENT_STOPPED = 2,
-        EVENT_ERROR = 3
-    };
+    /*# screenshot options
+     * @struct
+     * @name recorder.screenshot_options
+     * @member path? [type:string] Writable PNG path in an existing directory. Omit to receive a Lua-owned RGBA8 buffer.
+     * @member render_target? [type:render_target] 2D render target with a stored RGBA8 or BGRA8 COLOR0 attachment. Omit to capture the window.
+     * @member after_frames? [type:integer] Number of rendered frames to skip before capture, from 0 to 600. Defaults to 0.
+     */
+
+    /*# screenshot event result
+     * @struct
+     * @name recorder.screenshot_result
+     * @member path? [type:string] PNG output path, when supplied to [ref:recorder.screenshot].
+     * @member buffer? [type:buffer_data] Pixel buffer for a successful in-memory capture. Its `data` stream has four UINT8 components in RGBA order, tightly packed with the top row first.
+     * @member type? [type:image.TYPE] [ref:image.TYPE_RGBA] for a successful in-memory capture.
+     * @member width [type:integer] Captured width in pixels, or 0 if unavailable.
+     * @member height [type:integer] Captured height in pixels, or 0 if unavailable.
+     * @member error? [type:string] Failure reason for [ref:recorder.EVENT_ERROR].
+     */
+
+    /*# capture the game window or a render target
+     * Queues a capture after drawing and before presenting the frame. One screenshot
+     * may be pending across Lua and HTTP. Video recording can run concurrently.
+     * Completion runs in engine update when the PNG or pixel buffer is ready, or capture fails.
+     * Deleting the calling script suppresses the callback. The caller owns the file or buffer.
+     * @name recorder.screenshot
+     * @param options [type:recorder.screenshot_options] screenshot options
+     * @param callback [type:fun(self:script_instance, event:recorder.EVENT, result:recorder.screenshot_result)] Called with [ref:recorder.EVENT_SCREENSHOT_READY] or [ref:recorder.EVENT_ERROR].
+     * @return accepted [type:boolean|nil] true if accepted, otherwise nil
+     * @return error [type:string|nil] reason if rejected
+     * @examples
+     * ```lua
+     * local ok, err = recorder.screenshot({path = sys.get_save_file("game", "frame.png")}, function(self, event, result)
+     *     print(result.error or result.path)
+     * end)
+     * if not ok then print(err) end
+     * ```
+     */
+
+    using dmRecorder::EVENT_ERROR;
+    using dmRecorder::EVENT_STARTED;
+    using dmRecorder::EVENT_STOPPED;
 
     static void*                      g_Window;
     static bool                       g_Initialized;
@@ -264,7 +303,7 @@ namespace dmRecord
         return 1;
     }
 
-    static void Invoke(dmScript::LuaCallbackInfo* callback, RecordEvent event, const Status* status)
+    static void Invoke(dmScript::LuaCallbackInfo* callback, dmRecorder::Event event, const Status* status)
     {
         lua_State* L = dmScript::GetCallbackLuaContext(callback);
         DM_LUA_STACK_CHECK(L, 0);

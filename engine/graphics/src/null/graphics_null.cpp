@@ -1841,10 +1841,16 @@ namespace dmGraphics
         ((NullContext*) context)->m_Textures[unit] = 0;
     }
 
-    static void NullReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static ReadPixelsResult NullReadPixels(HContext context, HRenderTarget source_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
     {
-        assert (buffer_size >= width * height * 4);
-        memset(buffer, 0, width * height * 4);
+        if (source_target != CURRENT_RENDER_TARGET_HANDLE)
+        {
+            return READ_PIXELS_RESULT_UNSUPPORTED;
+        }
+
+        assert(buffer_size >= params.m_Width * params.m_Height * 4);
+        memset(buffer, 0, params.m_Width * params.m_Height * 4);
+        return READ_PIXELS_RESULT_OK;
     }
 
     static void NullEnableState(HContext context, State state)

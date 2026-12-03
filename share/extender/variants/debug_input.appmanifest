@@ -8,13 +8,13 @@ platforms:
 
     osx:
         context:
-            symbols: ["EngineRecord"]
+            symbols: ["EngineRecord", "ScriptScreenshot", "EngineScreenshot"]
             frameworks: ["CoreMedia"]
             linkFlags: ["-Wl,-weak_framework,ScreenCaptureKit"]
     win32:
         context:
-            symbols: ["EngineRecord"]
+            symbols: ["EngineRecord", "ScriptScreenshot", "EngineScreenshot"]
             libs: ["dxgi", "dwmapi", "mfuuid"]
     linux:
         context:
-            symbols: ["EngineRecord"]
+            symbols: ["EngineRecord", "ScriptScreenshot", "EngineScreenshot"]

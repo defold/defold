@@ -29,6 +29,7 @@
 #include <dlib/image.h>
 
 #include <dmsdk/dlib/atomic.h>
+#include <dmsdk/dlib/endian.h>
 #include <dmsdk/dlib/static_assert.h>
 
 DM_PROPERTY_GROUP(rmtp_Graphics, "Graphics", 0);
@@ -3390,7 +3391,18 @@ namespace dmGraphics
             return 0;
         }
 
-        return g_functions.m_NewRenderTarget(context, buffer_type_flags, normalized_params);
+        HRenderTarget target = g_functions.m_NewRenderTarget(context, buffer_type_flags, normalized_params);
+        if (target)
+        {
+            GraphicsContext* gc = (GraphicsContext*)context;
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
+            RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, target);
+            // Some adapters pack color handles, so slot zero alone cannot identify COLOR0.
+            rt->m_StoreColor0 = (buffer_type_flags & BUFFER_TYPE_COLOR0_BIT) && normalized_params.m_ColorBufferStoreOps[0] != ATTACHMENT_OP_DONT_CARE;
+            rt->m_TransientColor0 = 0;
+        }
+
+        return target;
     }
 
     void DeleteRenderTarget(HContext context, HRenderTarget render_target)
@@ -3406,11 +3418,21 @@ namespace dmGraphics
             return;
         }
 
-        if (params.m_CubeMapFace != CUBEMAP_FACE_POSITIVE_X &&
-            (!render_target || GetRenderTargetTextureType(context, render_target) != TEXTURE_TYPE_CUBE_MAP))
+        if (render_target || params.m_CubeMapFace != CUBEMAP_FACE_POSITIVE_X)
         {
-            dmLogError("A cubemap face can only be selected on a cubemap render target.");
-            return;
+            GraphicsContext* gc = (GraphicsContext*)context;
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
+            RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, render_target);
+            if (params.m_CubeMapFace != CUBEMAP_FACE_POSITIVE_X && (!rt || rt->m_TextureType != TEXTURE_TYPE_CUBE_MAP))
+            {
+                dmLogError("A cubemap face can only be selected on a cubemap render target.");
+                return;
+            }
+
+            if (rt)
+            {
+                rt->m_TransientColor0 = (params.m_TransientBufferTypes & BUFFER_TYPE_COLOR0_BIT) != 0;
+            }
         }
 
         RenderTargetBindingParams binding = params;
@@ -3493,28 +3515,116 @@ namespace dmGraphics
         return g_functions.m_GetMaxTextureSize(context);
     }
 
-    void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static bool ValidateReadPixels(HContext context, const ReadPixelsParams& params, const void* buffer, uint32_t buffer_size)
     {
-        // Validate before any adapter can submit work or modify the destination.
-        if (!buffer || !width || !height || x < 0 || y < 0 ||
-            uint64_t(width) * height > buffer_size / 4)
+        if (!context || !buffer || !params.m_Width || !params.m_Height || params.m_X < 0 || params.m_Y < 0 ||
+            uint64_t(params.m_Width) * params.m_Height > buffer_size / 4)
         {
-            dmLogError("ReadPixels: invalid destination or region");
-            return;
+            dmLogError("Invalid ReadPixels destination or region.");
+            return false;
         }
 
-        g_functions.m_ReadPixels(context, x, y, width, height, buffer, buffer_size);
+        return true;
+    }
+
+    ReadPixelsResult ValidateReadPixelsSource(HContext context, HRenderTarget render_target, bool check_transient)
+    {
+        if (!context)
+        {
+            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+        }
+
+        if (!render_target)
+        {
+            return IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK) ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_UNSUPPORTED;
+        }
+
+        if (render_target > MAX_ASSET_HANDLE_VALUE || GetAssetType(render_target) != ASSET_TYPE_RENDER_TARGET)
+        {
+            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+        }
+
+        GraphicsContext* gc = (GraphicsContext*)context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
+        const RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, render_target);
+        if (!rt)
+        {
+            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+        }
+
+        TextureFormat format = rt->m_ColorTextureParams[0].m_Format;
+        if (!rt->m_StoreColor0 || !rt->m_TextureColor[0] || (check_transient && rt->m_TransientColor0) ||
+            (format != TEXTURE_FORMAT_RGBA && format != TEXTURE_FORMAT_BGRA8U))
+        {
+            return READ_PIXELS_RESULT_UNSUPPORTED;
+        }
+
+        return READ_PIXELS_RESULT_OK;
+    }
+
+    ReadPixelsResult ReadPixels(HContext context, HRenderTarget render_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
+    {
+        if (!ValidateReadPixels(context, params, buffer, buffer_size))
+        {
+            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+        }
+
+        ReadPixelsResult result = ValidateReadPixelsSource(context, render_target, true);
+        if (result != READ_PIXELS_RESULT_OK)
+        {
+            return result;
+        }
+
+        return g_functions.m_ReadPixels(context, render_target, params, buffer, buffer_size);
+    }
+
+    void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    {
+        ReadPixelsParams params = { x, y, width, height };
+        if (ValidateReadPixels(context, params, buffer, buffer_size))
+        {
+            g_functions.m_ReadPixels(context, CURRENT_RENDER_TARGET_HANDLE, params, buffer, buffer_size);
+        }
+    }
+
+    // These backends invert the viewport for offscreen rendering.
+    bool IsRenderTargetReadbackFlipped()
+    {
+        AdapterFamily family = GetInstalledAdapterFamily();
+        return family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_VULKAN ||
+               family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_DIRECTX;
+    }
+
+    void FlipPixelsVertically(void* buffer, uint32_t width, uint32_t height)
+    {
+        uint8_t* pixels = (uint8_t*)buffer;
+        size_t row_size = (size_t)width * 4;
+        for (uint32_t y = 0; y < height / 2; ++y)
+        {
+            uint8_t* top = pixels + y * row_size;
+            uint8_t* bottom = pixels + (height - 1 - y) * row_size;
+            for (size_t x = 0; x < row_size; ++x)
+            {
+                uint8_t value = top[x];
+                top[x] = bottom[x];
+                bottom[x] = value;
+            }
+        }
     }
 
     void SwizzleRGBAToBGRA(void* buffer, uint32_t pixel_count)
     {
         uint8_t* pixels = (uint8_t*) buffer;
+        const uint32_t red_blue_mask = EndianToHost32(0xff00ff00u);
         for (uint32_t i = 0; i < pixel_count; ++i)
         {
-            uint8_t red = pixels[0];
-            pixels[0] = pixels[2];
-            pixels[2] = red;
-            pixels += 4;
+            // Whole-pixel loads allow vectorization even when the buffer is unaligned.
+            uint32_t pixel;
+            memcpy(&pixel, pixels, sizeof(pixel));
+            uint32_t red_blue = pixel & red_blue_mask;
+            pixel = (pixel & ~red_blue_mask) | (red_blue << 16) | (red_blue >> 16);
+            memcpy(pixels, &pixel, sizeof(pixel));
+            pixels += sizeof(pixel);
         }
     }
 

@@ -6094,54 +6094,76 @@ static void LogFrameBufferError(GLenum status)
         binding.m_TextureIdIndex = 0;
     }
 
-    static void OpenGLReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static ReadPixelsResult OpenGLReadPixels(HContext _context, HRenderTarget source_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLRenderTarget* rt = context->m_CurrentRenderTarget ?
-            GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget) : 0;
+        const HRenderTarget target = source_target == CURRENT_RENDER_TARGET_HANDLE ? context->m_CurrentRenderTarget : source_target;
+        OpenGLRenderTarget* rt = target ?
+                                 GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, target) : 0;
         const uint32_t target_width = rt ? rt->m_Base.m_ColorTextureParams[0].m_Width : dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
         const uint32_t target_height = rt ? rt->m_Base.m_ColorTextureParams[0].m_Height : dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
         if ((rt && !(rt->m_BufferTypeFlags & BUFFER_TYPE_COLOR0_BIT)) ||
-            uint64_t(x) + width > target_width || uint64_t(y) + height > target_height)
+            uint64_t(params.m_X) + params.m_Width > target_width || uint64_t(params.m_Y) + params.m_Height > target_height)
         {
             dmLogError("OpenGLReadPixels: region is outside the color attachment");
-            return;
+            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
         }
 
-        const bool select_read_buffer = rt && context->m_IsGles3Version && PFN_glReadBuffer;
-        GLint previous_read_buffer = 0;
-        if (select_read_buffer)
-            glGetIntegerv(GL_READ_BUFFER, &previous_read_buffer);
-        if (rt && rt->m_Base.m_SampleCount > 1)
+        // Only errors from setting up and reading this framebuffer belong to this call.
+        OpenGLClearGLError();
+        const bool separate = context->m_IsGles3Version && PFN_glReadBuffer;
+        const GLenum read_target = separate ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER;
+        const bool multisampled = rt && rt->m_Base.m_SampleCount > 1;
+        const bool bind_source = source_target != CURRENT_RENDER_TARGET_HANDLE || multisampled;
+        GLint previous_read = 0;
+        if (bind_source)
         {
-            ResolveMultisampleRenderTarget(context, rt);
-            glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_ResolveId));
+            glGetIntegerv(separate ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &previous_read);
+            if (multisampled && target == context->m_CurrentRenderTarget)
+            {
+                GLint previous_draw = 0;
+                GLint previous_msaa_attachment = 0;
+                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
+                glGetIntegerv(GL_READ_BUFFER, &previous_msaa_attachment);
+                ResolveMultisampleRenderTarget(context, rt);
+                PFN_glReadBuffer(previous_msaa_attachment);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw);
+            }
+
+            GLuint framebuffer = rt ? GetGLHandle(context, multisampled ? rt->m_ResolveId : rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId();
+            glBindFramebuffer(read_target, framebuffer);
         }
-        if (select_read_buffer)
+
+        GLint previous_attachment = 0;
+        if (separate && rt)
+        {
+            glGetIntegerv(GL_READ_BUFFER, &previous_attachment);
             PFN_glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
 
         // RGBA/UNSIGNED_BYTE is also supported on OpenGL ES, unlike BGRA.
-        glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
-        CHECK_GL_ERROR;
-        if (rt && rt->m_Base.m_SampleCount > 1)
-            glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
-        if (select_read_buffer)
-            PFN_glReadBuffer(previous_read_buffer);
-        SwizzleRGBAToBGRA(buffer, width * height);
-        unsigned int *pixels = (unsigned int*)buffer;
-        // flip vertically
-        for (uint32_t yi = 0; yi < (height / 2); ++yi)
+        glReadPixels(params.m_X, params.m_Y, params.m_Width, params.m_Height, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
+        const GLenum error = glGetError();
+        if (separate && rt)
         {
-            for (uint32_t xi = 0; xi < width; ++xi)
-            {
-                unsigned int offset1 = xi + (yi * width);
-                unsigned int offset2 = xi + ((height - 1 - yi) * width);
-                unsigned int pixel1 = pixels[offset1];
-                unsigned int pixel2 = pixels[offset2];
-                pixels[offset1] = pixel2;
-                pixels[offset2] = pixel1;
-            }
+            PFN_glReadBuffer(previous_attachment);
         }
+
+        if (bind_source)
+        {
+            glBindFramebuffer(read_target, previous_read);
+        }
+        if (error != GL_NO_ERROR)
+        {
+            LogGLError(error, __FUNCTION__, __LINE__);
+            return READ_PIXELS_RESULT_ERROR;
+        }
+
+        SwizzleRGBAToBGRA(buffer, params.m_Width * params.m_Height);
+        FlipPixelsVertically(buffer, params.m_Width, params.m_Height);
+
+        return READ_PIXELS_RESULT_OK;
     }
 
     static void OpenGLEnableState(HContext _context, State state)

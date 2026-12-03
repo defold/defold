@@ -3,8 +3,8 @@ platforms:
     common:
         context:
             defines: ["DM_RELEASE"]
-            excludeLibs: ["platform_service", "debugger", "record", "record_script", "record_service", "openh264"]
-            excludeSymbols: ["EnginePlatform", "LuaDebugger", "ScriptRecord", "EngineRecord"]
+            excludeLibs: ["platform_service", "debugger", "record", "record_script", "record_service", "openh264", "screenshot", "screenshot_script", "screenshot_service"]
+            excludeSymbols: ["EnginePlatform", "LuaDebugger", "ScriptRecord", "EngineRecord", "ScreenshotCapture", "ScriptScreenshot", "EngineScreenshot"]
 
     osx:
         context:

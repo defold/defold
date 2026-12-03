@@ -94,6 +94,9 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   record
   record_script
   record_service
+  screenshot
+  screenshot_script
+  screenshot_service
   render
   resource
   rig
