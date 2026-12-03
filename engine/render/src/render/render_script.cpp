@@ -3649,6 +3649,9 @@ bail:
     static void RefreshRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t previous_resource, uint64_t resource,
                                               const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count)
     {
+        // Reload currently updates renderer bindings directly on the game thread.
+        // This is only safe inline, where that thread owns both game and rendering.
+        // Threaded reloads must route these updates to the render owner first.
         assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_GAME));
         assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_RENDER));
         if (type == RENDER_RESOURCE_TYPE_MATERIAL && (uint64_t)context->m_Material == previous_resource)

@@ -1202,6 +1202,8 @@ static bool InitGraphicsServiceTestEngine(dmEngine::HEngine engine)
     return dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
 }
 
+// Set while the compatibility test runs a frame so the test extension's PreRender
+// and PostRender hooks can check that Lua resource setters take effect immediately.
 static lua_State* g_ResourceCompatibilityLua = 0;
 
 static bool RunResourceCompatibilityScript(lua_State* L, const char* script)

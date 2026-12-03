@@ -609,6 +609,23 @@ namespace dmGameSystem
         }
     }
 
+    static void ReleaseComponentRenderResourceCallback(void* context, void* resource)
+    {
+        dmResource::Release((dmResource::HFactory)context, resource);
+    }
+
+    dmRender::RenderFrameResult RetainComponentRenderResource(dmResource::HFactory factory, dmRender::HRenderFrameStorage frame, void* resource)
+    {
+        dmResource::IncRef(factory, resource);
+        dmRender::RenderFrameResult result = dmRender::AddRenderFrameReference(frame, resource, ReleaseComponentRenderResourceCallback, factory);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            dmResource::Release(factory, resource);
+        }
+
+        return result;
+    }
+
     dmRender::RenderFrameResult GetComponentRenderResult(HComponentRenderContext context)
     {
         return GetComponentRenderStateResult(context->m_StateContext);

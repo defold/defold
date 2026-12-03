@@ -1189,7 +1189,7 @@ namespace
 
         dmRender::HRenderFrameQueue queue = dmGameSystem::GetComponentRenderQueue(fixture->m_Render);
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::BeginRenderFrameCapture(queue, ticket));
-        dmGameSystem::BeginRender(fixture->m_Context, (float)frame_index + 1, 0.125f);
+        dmGameSystem::BeginRender(fixture->m_Context, (float)frame_index + 1, 0.125f, false);
         ASSERT_TRUE(dmGameSystem::CaptureComponentRenderData(fixture->m_Render, collection, ticket->m_Frame));
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(ticket->m_Frame,
                                                                              dmRender::GetRenderFrameInfo(fixture->m_RenderContext)));
@@ -1497,7 +1497,7 @@ TEST(ComponentRender, FactoryMutationWithoutGraphicsService)
     dmGameObject::HCollection collection = NewCollection(&fixture, "factory_mutation_without_service");
     ASSERT_NE((dmGameObject::HCollection)0, collection);
     ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
     ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
     ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, dmResource::BeginResourceMutation(fixture.m_Factory));
     dmGameSystem::EndComponentRenderFrame(fixture.m_Render);
@@ -1905,7 +1905,7 @@ TEST(ComponentRender, RetainedItemsFollowPublishedSnapshots)
             const uint32_t first_draw = CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_DRAW);
             dmRender::RenderFrameTicket ticket;
             ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::BeginRenderFrameCapture(queue, &ticket));
-            dmGameSystem::BeginRender(fixture.m_Context, (float)frame_index, 0.125f);
+            dmGameSystem::BeginRender(fixture.m_Context, (float)frame_index, 0.125f, false);
             if (frame_index != 5)
             {
                 ASSERT_TRUE(dmGameSystem::CaptureComponentRenderData(fixture.m_Render, collection, ticket.m_Frame));
@@ -2028,7 +2028,7 @@ TEST(ComponentRender, RecordedViewsPrepareMixedSnapshotItems)
             dmRender::HRenderFrameQueue queue = dmGameSystem::GetComponentRenderQueue(fixture.m_Render);
             dmRender::RenderFrameTicket ticket;
             ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::BeginRenderFrameCapture(queue, &ticket));
-            dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+            dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
             ASSERT_TRUE(dmGameSystem::CaptureComponentRenderData(fixture.m_Render, collection, ticket.m_Frame));
             ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(ticket.m_Frame,
                                                                                  dmRender::GetRenderFrameInfo(fixture.m_RenderContext)));
@@ -2130,7 +2130,7 @@ TEST(ComponentRender, ComponentInputsAreConsumedBeforePassCommands)
         // Only record timing here; the consumer prepares renderer state before
         // populating items from this snapshot.
         ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
         ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
         ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
         ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_DRAW));
@@ -2143,7 +2143,7 @@ TEST(ComponentRender, ComponentInputsAreConsumedBeforePassCommands)
             dmGraphics::BeginFrame(fixture.m_Graphics);
         }
         ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
-        dmGameSystem::BeginRender(fixture.m_Context, 99.0f, 0.5f);
+        dmGameSystem::BeginRender(fixture.m_Context, 99.0f, 0.5f, false);
         if (modes[i] == dmRender::EXECUTION_MODE_THREADED)
         {
             ASSERT_EQ(0u, dmGraphics::TestGetBeginFrameCount(fixture.m_Graphics));
@@ -2210,7 +2210,7 @@ TEST(ComponentRender, FrameBindingsSpanAllPasses)
                 GetWorld(collection)->m_Value = captured_value;
                 dmRender::RenderFrameTicket ticket;
                 ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::BeginRenderFrameCapture(queue, &ticket));
-                dmGameSystem::BeginRender(fixture.m_Context, (float)frame_index, 0.125f);
+                dmGameSystem::BeginRender(fixture.m_Context, (float)frame_index, 0.125f, false);
                 ASSERT_TRUE(dmGameSystem::CaptureComponentRenderData(fixture.m_Render, collection, ticket.m_Frame));
                 ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(ticket.m_Frame,
                                                                                      dmRender::GetRenderFrameInfo(fixture.m_RenderContext)));
@@ -2284,7 +2284,7 @@ TEST(ComponentRender, ProducerFrameBoundariesLeaveReadingFrameUntouched)
     const uint32_t initial_text_frame = fixture.m_RenderContext->m_TextContext.m_Frame;
 
     ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
     ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
     ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
     RequestPump(&executor, true);
@@ -2304,7 +2304,7 @@ TEST(ComponentRender, ProducerFrameBoundariesLeaveReadingFrameUntouched)
     ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
     dmGameSystem::EndRender(fixture.m_Context);
     ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    dmGameSystem::BeginRender(fixture.m_Context, 2.0f, 0.25f);
+    dmGameSystem::BeginRender(fixture.m_Context, 2.0f, 0.25f, false);
     fixture.m_Types[0].m_FailCapture = true;
     ASSERT_FALSE(dmGameSystem::Render(fixture.m_Context, collection));
     ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
@@ -2470,7 +2470,7 @@ TEST(ComponentRender, LateDrawSurvivesGameWorldDeletion)
     ASSERT_NE((dmGameObject::HCollection)0, collection);
 
     ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
     ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
     ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
     RequestPump(&executor, true);
@@ -2531,7 +2531,7 @@ TEST(ComponentRender, FailedPreparationStillReplaysPassesAndEnds)
         const uint32_t initial_text_frame = fixture.m_RenderContext->m_TextContext.m_Frame;
 
         ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
         ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
         if (modes[mode] == dmRender::EXECUTION_MODE_INLINE)
         {
@@ -2711,7 +2711,7 @@ TEST(ComponentRender, DefaultPassWithoutComponents)
     dmRender::RenderListEntry* previous_entry = dmRender::RenderListAlloc(render, 1);
     dmRender::RenderListSubmit(render, previous_entry, previous_entry + 1);
     ASSERT_TRUE(dmGameSystem::BeginFrame(context));
-    dmGameSystem::BeginRender(context, 3.25f, 0.125f);
+    dmGameSystem::BeginRender(context, 3.25f, 0.125f, false);
     ASSERT_EQ(1u, render->m_TransientRenderList.Size());
     // Legacy light components submit before pass execution. Applying the packet's
     // timing must not call BeginFrame again and clear those submissions.
@@ -2758,7 +2758,7 @@ TEST(ComponentRender, DefaultPassWithoutComponents)
 
     // A recording failure also needs the legacy cleanup, despite no consumption.
     ASSERT_TRUE(dmGameSystem::BeginFrame(context));
-    dmGameSystem::BeginRender(context, 4.0f, 0.125f);
+    dmGameSystem::BeginRender(context, 4.0f, 0.125f, false);
     ASSERT_EQ(0u, render->m_LightBufferSubmitted[0]);
     dmRender::FailRenderFrame(dmGameSystem::GetComponentRenderFrame(context->m_ComponentRenderContext), dmRender::RENDER_FRAME_INVALID_ARGUMENT);
     ASSERT_FALSE(dmGameSystem::SubmitRender(context, 0, 0.125f, 0));

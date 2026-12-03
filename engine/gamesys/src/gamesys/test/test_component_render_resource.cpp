@@ -21,7 +21,7 @@
 #include <render/render_frame_queue.h>
 #include <testmain/testmain.h>
 
-#include "gamesys/component_render_resource.h"
+#include "gamesys/component_render.h"
 
 using namespace dmRender;
 using namespace dmGameSystem;

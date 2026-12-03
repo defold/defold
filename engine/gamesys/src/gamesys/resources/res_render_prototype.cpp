@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "res_render_prototype.h"
-#include "../component_render_resource.h"
+#include "../component_render.h"
 #include <render/render_frame.h>
 #include "res_render_target.h"
 #include "res_compute.h"

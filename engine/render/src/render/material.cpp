@@ -383,6 +383,8 @@ namespace dmRender
 
         HRenderContext context = material->m_RenderContext;
         DestroyMaterialData(material);
+        // Reconstruct in the same storage so recorded commands and components keep
+        // a valid material handle. Placement new requires the <new> header.
         material->~Material();
         new (material) Material;
         InitializeMaterial(material, context, program);

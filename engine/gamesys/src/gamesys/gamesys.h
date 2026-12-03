@@ -390,12 +390,15 @@ namespace dmGameSystem
      * before PreRender and component capture, following a successful BeginFrame.
      * With captured inputs, the frame currently being rendered is left unchanged.
      * Legacy inline rendering also updates the renderer's time and clears submitted lights.
+     * When present_inline is true, keep captured-resource changes blocked until
+     * PresentFrame submits the graphics work. This call does not present the frame.
      * @param context Game-system instance with a renderer
      * @param time Accumulated simulation time
      * @param dt Simulation delta time
-     * @param present_inline The game owner will present this frame. Guard resource changes until PresentFrame returns.
+     * @param present_inline True if the game owner will call PresentFrame; false if
+     *                       the render executor presents or no presentation is needed
      */
-    void BeginRender(HContext context, float time, float dt, bool present_inline = false);
+    void BeginRender(HContext context, float time, float dt, bool present_inline);
 
     /**
      * Capture component inputs after final transforms and PreRender, before PostUpdate
