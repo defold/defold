@@ -772,8 +772,6 @@
     (.fillRect gc 0 0 (.. gc getCanvas getWidth) (.. gc getCanvas getHeight))
     (.setFontSmoothingType gc FontSmoothingType/GRAY) ; FontSmoothingType/LCD is very slow.
 
-    ;; Draw the highlighted row, if any, across the full width of the code
-    ;; area so it stays visible while scrolling horizontally.
     (when (and (integer? highlighted-row)
                (<= 0 ^long highlighted-row)
                (< ^long highlighted-row source-line-count))
