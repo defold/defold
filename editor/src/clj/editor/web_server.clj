@@ -24,8 +24,7 @@
   (:import [java.lang ProcessHandle]
            [java.nio.charset StandardCharsets]
            [java.security MessageDigest SecureRandom]
-           [java.util Base64]
-           [org.apache.commons.io FilenameUtils]))
+           [java.util Base64]))
 
 (set! *warn-on-reflection* true)
 
@@ -48,13 +47,17 @@
   (coll/into-> (reitit/routes router) {}
     (keep
       (fn [[path method->handler]]
-        (let [method->operation (coll/into-> method->handler {}
-                                  (keep (fn [[method handler]]
-                                          (when-let [operation (:openapi (meta handler))]
-                                            (coll/pair (util/lower-case* method) operation)))))]
+        (let [method->operation
+              (coll/into-> method->handler {}
+                (keep (fn [[method handler]]
+                        (when-let [operation (:openapi (meta handler))]
+                          (coll/pair (util/lower-case* method) operation)))))]
           (when-not (coll/empty? method->operation)
-            ;; Convert reitit rest-parameter syntax `{*param}` to OpenAPI `{param}`.
-            (coll/pair (string/replace path #"\{\*([^}]+)\}" "{$1}") method->operation)))))))
+            ;; Convert Reitit rest parameters (`{*param}`) to OpenAPI path
+            ;; parameters (`{param}`).
+            (coll/pair
+              (string/replace path #"\{\*([^}]+)\}" "{$1}")
+              method->operation)))))))
 
 (defn- openapi-response [request]
   (http-server/json-response
@@ -76,14 +79,16 @@
 
 (defn- index-response [project]
   (lsp.async/with-auto-evaluation-context evaluation-context
-    (let [project-path (-> project
-                           (g/node-value :workspace evaluation-context)
-                           (g/node-value :root evaluation-context))
-          project-title-html (html-escape
-                               (or (-> project
-                                       (g/maybe-node-value :settings evaluation-context)
-                                       (get ["project" "title"]))
-                                   (FilenameUtils/getName project-path)))]
+    (let [project-path
+          (-> project
+              (g/node-value :workspace evaluation-context)
+              (g/node-value :root evaluation-context))
+
+          project-title-html
+          (-> project
+              (g/node-value :settings evaluation-context)
+              (get ["project" "title"])
+              html-escape)]
       (http-server/response
         200
         {"content-type" "text/html; charset=utf-8"}
@@ -109,7 +114,7 @@
        :engine_sha1 (system/defold-engine-sha1)
        :pid (.pid (ProcessHandle/current))
        :project_title (-> project
-                          (g/maybe-node-value :settings evaluation-context)
+                          (g/node-value :settings evaluation-context)
                           (get ["project" "title"]))})))
 
 (defn built-in-routes [project]
@@ -119,7 +124,7 @@
             (bound-fn [_]
               (info-response project))
             {:openapi
-             {:summary "Get editor and project information"
+             {:summary "Editor, engine, and project info"
               :responses
               {"200"
                {:description "Editor version, process id and project details"
@@ -151,6 +156,8 @@
   nil)
 
 (comment
+
+  (require 'dev 'editor.process)
 
   ;; If you are adding built-in OpenAPI routes, this is a handy validator tool
   ;; to run against a running server:
