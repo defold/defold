@@ -2144,6 +2144,9 @@ TEST_F(DX12Test, SamplerModesAndFormatCapabilities)
 TEST_F(DX12Test, ReadPixelsTargetContract)
 {
     HRenderTarget target = CreateTestRenderTarget(16, 16, BUFFER_TYPE_COLOR0_BIT, 1);
+    // Use this color target as the default framebuffer for the headless WARP fixture.
+    m_Context->m_MainRenderTarget = target;
+    SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_BACKBUFFER_READBACK);
     SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
     ASSERT_TRUE(CheckReadPixelsTargets(GetContext(), target, 0, 0));
     DeleteRenderTarget(GetContext(), target);
