@@ -1,0 +1,269 @@
+"""Exercise the registered Lua and HTTP APIs against a controlled rendered frame."""
+
+import argparse
+from contextlib import contextmanager
+from hashlib import sha256
+from http.client import HTTPConnection
+from io import BytesIO
+import json
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+from time import monotonic
+
+from PIL import Image
+
+
+class Host:
+    def __init__(self, port):
+        self.port = port
+        self.instance = self.request("GET", "/screenshot/capabilities")["instance_id"]
+
+    def request(self, method, path, expected=200, body=None, instance=None, content_type=None):
+        headers = {}
+        if instance is not None:
+            headers["X-Screenshot-Instance"] = instance
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            connection.request(method, path, body, headers)
+            response = connection.getresponse()
+            data = response.read()
+            allowed = expected if isinstance(expected, tuple) else (expected,)
+            assert response.status in allowed, (method, path, response.status, data)
+            if content_type is not None:
+                assert response.getheader("Content-Type") == content_type
+            if response.getheader("Content-Type") == "application/json":
+                return json.loads(data)
+            return data
+        finally:
+            connection.close()
+
+    def capture(self, delay=0, expected=202, **options):
+        return self.request("POST", "/screenshot/capture", expected, json.dumps({"after_frames": delay, **options}), self.instance)
+
+    def frame(self):
+        self.request("GET", "/test/frame")
+
+    def wait(self, path, pending):
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            result = self.request("GET", path, instance=self.instance)
+            value = result["state"] if isinstance(result, dict) else result
+            if value != pending:
+                return result
+        raise AssertionError(f"Timed out waiting for {path}")
+
+
+@contextmanager
+def running(executable, fixture, directory):
+    with subprocess.Popen([executable, fixture], cwd=directory, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            for line in process.stdout:
+                if line.startswith("SCREENSHOT_PORT="):
+                    host = Host(int(line.split("=")[1]))
+                    break
+            else:
+                raise AssertionError(f"Test host exited before registration ({process.wait()})")
+            yield host
+            host.request("GET", "/test/quit")
+            assert process.wait(timeout=5) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
+# Verifies frame scheduling, callback ownership, file lifetime and color conversion through both public APIs.
+def test_capture(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        paths = json.loads(host.request("GET", "/test/paths"))
+        assert set(paths) == {"/screenshot/capabilities", "/screenshot/capture", "/screenshot/status/{id}", "/screenshot/files/{id}"}
+        assert set(paths["/screenshot/files/{id}"]["get"]["responses"]["200"]["content"]) == {"image/png", "application/octet-stream"}
+        assert host.request("GET", "/screenshot/capabilities")["formats"] == ["png", "rgba8"]
+        host.request("POST", "/screenshot/capture", 400)
+        host.request("POST", "/screenshot/capture", 410, instance="old")
+        for body in ['{"path":"host.png"}', '{"after_frames":601}', '{"after_frames":-1}',
+                     '{"after_frames":0,"after_frames":0}', '{"after_frames":"1"}', '[]', '{']:
+            host.request("POST", "/screenshot/capture", 400, body, host.instance)
+
+        for options in ({"format": "raw"}, {"format": 1}, {"render_target": ""}, {"render_target": 7}):
+            host.capture(expected=400, **options)
+        host.capture(expected=404, render_target="/missing.render_targetc")
+
+        receipt = host.capture(1)
+        status_url = receipt["status_url"]
+        assert receipt["state"] == "pending" and receipt["instance_id"] == host.instance
+        assert host.capture(expected=409)["error"]["code"] == "screenshot_pending"
+        assert b"pending" in host.request("GET", "/test/lua-start")
+        host.frame()
+        assert host.request("GET", status_url)["state"] == "pending"
+        host.frame()
+        done = host.wait(status_url, "pending")
+        assert done["state"] == "complete" and (done["width"], done["height"]) == (5, 3)
+        url = done["file"]["url"]
+        data = host.request("GET", url)
+        assert done["file"]["size"] == len(data) and done["file"]["sha256"] == sha256(data).hexdigest()
+        with Image.open(BytesIO(data)) as image:
+            assert image.format == "PNG" and image.mode == "RGBA" and image.size == (5, 3)
+            for y in range(3):
+                for x in range(5):
+                    assert image.getpixel((x, y)) == (10 + x, 20 + y, 44, 183)
+        host.request("DELETE", url, 410, instance="old")
+        host.request("DELETE", url, 204, instance=host.instance)
+        host.request("GET", url, 410)
+        host.request("GET", status_url, 410)
+
+        assert host.request("GET", "/test/lua-start") == b"accepted"
+        host.capture(expected=409)
+        host.frame()
+        assert host.request("GET", "/test/lua-state") == b"pending"
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"complete"
+        assert (directory / "lua.png").read_bytes() == data
+
+        assert host.request("GET", "/test/lua-bad-path") == b"accepted"
+        host.frame()
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"failed"
+        host.request("GET", "/test/unsupported")
+        host.capture(expected=501)
+        assert not host.request("GET", "/screenshot/capabilities")["supported"]
+        host.request("GET", "/test/ready")
+
+        assert host.request("GET", "/test/lua-start") == b"accepted"
+        host.request("GET", "/test/lua-invalid")
+        host.frame()
+        host.frame()
+        # A newly accepted request proves the previous capture completed and its callback was dispatched or suppressed.
+        deadline = monotonic() + 5
+        while True:
+            receipt = host.capture(expected=(202, 409))
+            if "capture_id" in receipt:
+                break
+            assert monotonic() < deadline
+        assert host.request("GET", "/test/lua-state") == b"pending"
+        host.request("GET", "/test/ready")
+        host.request("GET", "/test/read-failure")
+        host.frame()
+        failed = host.wait(receipt["status_url"], "pending")
+        assert failed["state"] == "failed" and failed["error"]
+        host.request("GET", f'/screenshot/files/{receipt["capture_id"]}', 409)
+        host.request("GET", "/test/ready")
+        retained = host.capture()
+        host.frame()
+        assert host.wait(retained["status_url"], "pending")["state"] == "complete"
+        host.capture(600)
+        old_instance = host.instance
+    assert sorted(p.name for p in directory.iterdir()) == ["lua.png"]
+    with running(executable, fixture, directory) as host:
+        assert old_instance != host.instance
+        host.request("POST", "/screenshot/capture", 410, instance=old_instance)
+        (directory / "lua.png").unlink()
+        assert host.request("GET", "/test/lua-start") == b"accepted"
+        host.frame()
+        host.request("GET", "/test/hold-encoder")
+    assert (directory / "lua.png").read_bytes() == data
+
+
+# Verifies raw pixels, Lua buffer lifetime, resource lookup, resize and deletion during a delayed capture.
+def test_render_target(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        target = "/scene.render_targetc"
+        for invalid in ("/test/no-color", "/test/float-color"):
+            host.request("GET", invalid)
+            host.capture(600, expected=501, render_target=target)
+            assert b"does not support" in host.request("GET", "/test/lua-target")
+        host.request("GET", "/test/ready")
+        delayed = host.capture(1, render_target=target)
+        host.frame()
+        host.request("GET", "/test/float-color")
+        host.frame()
+        assert host.wait(delayed["status_url"], "pending")["state"] == "failed"
+        host.request("GET", "/test/ready")
+        host.request("GET", "/test/unsupported")
+        host.capture(expected=501)
+        host.capture(format="rgba8", expected=501)
+
+        png = host.capture(render_target=target)
+        host.frame()
+        done = host.wait(png["status_url"], "pending")
+        assert done["format"] == "png" and (done["width"], done["height"]) == (3, 2)
+        data = host.request("GET", done["file"]["url"], content_type="image/png")
+        expected = bytes(c for y in range(2) for x in range(3) for c in (10 + x, 20 + y, 91, 183))
+        with Image.open(BytesIO(data)) as image:
+            assert image.tobytes() == expected
+        host.request("DELETE", done["file"]["url"], 204, instance=host.instance)
+
+        raw = host.capture(render_target=target, format="rgba8")
+        host.frame()
+        done = host.wait(raw["status_url"], "pending")
+        assert done["format"] == "rgba8" and (done["width"], done["height"]) == (3, 2)
+        url = done["file"]["url"]
+        assert host.request("GET", url, content_type="application/octet-stream") == expected
+        assert done["file"]["size"] == len(expected) and done["file"]["sha256"] == sha256(expected).hexdigest()
+        assert list(directory.iterdir()) == []
+
+        assert host.request("GET", "/test/lua-target") == b"accepted"
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"complete"
+        assert host.request("GET", "/test/lua-bytes") == expected
+
+        resized = host.capture(1, render_target=target, format="rgba8")
+        host.frame()
+        host.request("GET", "/test/resize")
+        host.frame()
+        resized = host.wait(resized["status_url"], "pending")
+        assert (resized["width"], resized["height"], resized["file"]["size"]) == (7, 2, 56)
+        assert host.request("GET", url) == expected
+        host.request("DELETE", url, 204, instance=host.instance)
+        host.request("GET", url, 410)
+
+        # A slow download keeps its bytes after DELETE drops the receipt.
+        host.request("GET", "/test/large-target")
+        large = host.capture(render_target=target, format="rgba8")
+        host.frame()
+        file = host.wait(large["status_url"], "pending")["file"]
+        connection = HTTPConnection("127.0.0.1", host.port, timeout=15)
+        try:
+            connection.connect()
+            connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+            connection.request("GET", file["url"])
+            response = connection.getresponse()
+            assert response.status == 200
+            first = response.read(4)
+            host.request("DELETE", file["url"], 204, instance=host.instance)
+            host.request("GET", file["url"], 410)
+            data = first + response.read()
+            assert len(data) == file["size"] == 2048 * 1024 * 4
+            assert sha256(data).hexdigest() == file["sha256"]
+        finally:
+            connection.close()
+
+        assert host.request("GET", "/test/lua-target") == b"accepted"
+        host.request("GET", "/test/delete-target")
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"failed"
+        host.capture(expected=404, render_target=target)
+        assert host.request("GET", "/test/lua-bytes") == expected
+
+        host.request("GET", "/test/ready")
+        assert host.request("GET", "/test/lua-raw") == b"accepted"
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"complete"
+        window = bytes(c for y in range(3) for x in range(5) for c in (10+x, 20+y, 44, 183))
+        assert host.request("GET", "/test/lua-bytes") == window
+    assert list(directory.iterdir()) == []
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("host", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory:
+        test_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_render_target(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    print("Screenshot Lua and HTTP tests passed.")

@@ -5347,20 +5347,34 @@ namespace dmGraphics
         g_DX12Context->m_CurrentTextures[unit] = 0x0;
     }
 
-    static void DX12ReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static ReadPixelsResult DX12ReadPixels(HContext _context, HRenderTarget source_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
     {
         DX12Context* context = (DX12Context*) _context;
-        DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
+        const HRenderTarget target = source_target == CURRENT_RENDER_TARGET_HANDLE ? context->m_CurrentRenderTarget : (source_target ? source_target : context->m_MainRenderTarget);
+        DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, target);
         if (!rt || !rt->m_Base.m_TextureColor[0])
-            return;
+        {
+            return READ_PIXELS_RESULT_UNSUPPORTED;
+        }
 
         DX12Texture* color = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColor[0]);
+        if (!color || !color->m_Resource)
+        {
+            return READ_PIXELS_RESULT_ERROR;
+        }
+
         const DXGI_FORMAT format = color->m_ResourceDesc.Format;
         const bool is_rgba = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         const bool is_bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        if ((!is_rgba && !is_bgra) ||
-            (uint64_t) x + width > color->m_ResourceDesc.Width || (uint64_t) y + height > color->m_ResourceDesc.Height)
-            return;
+        if (!is_rgba && !is_bgra)
+        {
+            return READ_PIXELS_RESULT_UNSUPPORTED;
+        }
+
+        if ((uint64_t) params.m_X + params.m_Width > color->m_ResourceDesc.Width || (uint64_t) params.m_Y + params.m_Height > color->m_ResourceDesc.Height)
+        {
+            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+        }
 
         // Suspend the active pass while its color attachment is copied.
         const bool restore_render_pass = context->m_FrameBegun && EndRenderPass(context);
@@ -5388,24 +5402,32 @@ namespace dmGraphics
         {
             OUTPUT_HRESULT(hr);
             if (one_time_cmd_list.m_CommandList)
+            {
                 DestroyOneTimeCommandList(&one_time_cmd_list);
+            }
+
             if (restore_render_pass)
+            {
                 BeginRenderPass(context, context->m_CurrentRenderTarget);
-            return;
+            }
+
+            return READ_PIXELS_RESULT_ERROR;
         }
 
         const D3D12_RESOURCE_STATES previous_state = color->m_ResourceStates[subresource];
         TransitionTexture(cmd_list, color, D3D12_RESOURCE_STATE_COPY_SOURCE, subresource, 1);
         CD3DX12_TEXTURE_COPY_LOCATION source(color->m_Resource, subresource), destination(readback, footprint);
         // Match ReadPixels' bottom-left region coordinates and top-to-bottom BGRA output.
-        const UINT top = color->m_ResourceDesc.Height - y - height;
-        D3D12_BOX box = { (UINT) x, top, 0, (UINT) x + width, top + height, 1 };
+        const UINT top = color->m_ResourceDesc.Height - params.m_Y - params.m_Height;
+        D3D12_BOX box = { (UINT) params.m_X, top, 0, (UINT) params.m_X + params.m_Width, top + params.m_Height, 1 };
         cmd_list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
         TransitionTexture(cmd_list, color, previous_state, subresource, 1);
 
         // Readback must finish before the CPU maps the copied pixels.
         if (context->m_FrameBegun)
+        {
             FlushDX12Commands(context);
+        }
         else
         {
             cmd_list->Close();
@@ -5421,23 +5443,30 @@ namespace dmGraphics
         CHECK_HR_ERROR(hr);
         if (SUCCEEDED(hr))
         {
-            for (uint32_t row = 0; row < height; ++row)
-                for (uint32_t col = 0; col < width; ++col)
+            for (uint32_t row = 0; row < params.m_Height; ++row)
+            {
+                for (uint32_t col = 0; col < params.m_Width; ++col)
                 {
                     const uint8_t* src = mapped_data + footprint.Offset + row * footprint.Footprint.RowPitch + col * 4;
-                    uint8_t* dst = (uint8_t*) buffer + (row * width + col) * 4;
+                    uint8_t* dst = (uint8_t*) buffer + (row * params.m_Width + col) * 4;
                     dst[0] = src[is_rgba ? 2 : 0];
                     dst[1] = src[1];
                     dst[2] = src[is_rgba ? 0 : 2];
                     dst[3] = src[3];
                 }
+            }
+
             D3D12_RANGE written_range = { 0, 0 };
             readback->Unmap(0, &written_range);
         }
 
         readback->Release();
         if (restore_render_pass)
+        {
             BeginRenderPass(context, context->m_CurrentRenderTarget);
+        }
+
+        return SUCCEEDED(hr) ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_ERROR;
     }
 
     static void DX12SetViewport(HContext _context, int32_t x, int32_t y, int32_t width, int32_t height)

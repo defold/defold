@@ -3443,6 +3443,28 @@ TEST(Graphics, SwizzleRGBAToBGRA)
     ASSERT_EQ(0, memcmp(expected, pixels, sizeof(expected)));
 }
 
+// An unaligned odd-length readback swaps red and blue and preserves alpha and both guard bytes.
+TEST(Graphics, SwizzleRGBAToBGRAMultipleBlocks)
+{
+    const uint32_t count = 35;
+    uint8_t bytes[2 + count * 4];
+    for (uint32_t i = 0; i < sizeof(bytes); ++i)
+    {
+        bytes[i] = (uint8_t)i;
+    }
+
+    dmGraphics::SwizzleRGBAToBGRA(bytes + 1, count);
+    ASSERT_EQ(0, bytes[0]);
+    for (uint32_t i = 1; i < sizeof(bytes) - 1; i += 4)
+    {
+        ASSERT_EQ(i + 2, bytes[i]);
+        ASSERT_EQ(i + 1, bytes[i + 1]);
+        ASSERT_EQ(i, bytes[i + 2]);
+        ASSERT_EQ(i + 3, bytes[i + 3]);
+    }
+    ASSERT_EQ(sizeof(bytes) - 1, bytes[sizeof(bytes) - 1]);
+}
+
 TEST_F(dmGraphicsTest, TestTextureFormatBPP)
 {
     ASSERT_EQ(64u, dmGraphics::GetTextureFormatBitsPerPixel(dmGraphics::TEXTURE_FORMAT_RGBA16F));

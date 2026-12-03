@@ -536,6 +536,17 @@ namespace dmGraphics
     uint32_t      GetBufferTypeIndex(BufferType buffer_type);
     BufferType    GetBufferTypeFromIndex(uint32_t index);
     const char*   GetBufferTypeLiteral(BufferType buffer_type);
+
+    // Swap R and B in-place in tightly packed RGBA8 or BGRA8 pixels.
+    void SwizzleRGBAToBGRA(void* buffer, uint32_t pixel_count);
+    // Reverse the rows of tightly packed four-byte pixels in place.
+    void FlipPixelsVertically(void* buffer, uint32_t width, uint32_t height);
+    // Whether offscreen rendering inverts the image rows on the installed adapter.
+    bool IsRenderTargetReadbackFlipped();
+
+    // A delayed capture can check the source before the frame's transient attachments are known.
+    ReadPixelsResult ValidateReadPixelsSource(HContext context, HRenderTarget target, bool check_transient);
+
     bool          IsContextFeatureSupported(HContext context, ContextFeature feature);
 
     bool          IsTextureFormatSupportedForType(HContext context, TextureType type, TextureFormat format);

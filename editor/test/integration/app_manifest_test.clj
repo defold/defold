@@ -1785,6 +1785,26 @@
         (is (false? (:dirty save-data)))
         (is (= content (resource-node/save-data-content save-data)))))))
 
+;; Verifies independent screenshot and video exclusions in a saved app manifest.
+(deftest independent-screenshot-exclusion-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")]
+      (g/set-property! node :exclude-screenshots true)
+      (is (true? (g/node-value node :exclude-screenshots)))
+      (is (false? (g/node-value node :exclude-record)))
+      (let [saved
+            (yaml/load (resource-node/save-data-content (g/node-value node :save-data)) keyword)]
+        (doseq [platform app-manifest/desktop]
+          (is (= ["screenshot" "screenshot_script" "screenshot_service"]
+                 (get-in saved [:platforms platform :context :excludeLibs])))
+          (is (= ["ScreenshotCapture" "ScriptScreenshot" "EngineScreenshot"]
+                 (get-in saved [:platforms platform :context :excludeSymbols])))))
+      (g/set-property! node :exclude-record true)
+      (g/set-property! node :exclude-screenshots false)
+      (is (true? (g/node-value node :exclude-record)))
+      (is (false? (g/node-value node :exclude-screenshots))))))
+
 (deftest modification-test
   (test-util/with-loaded-project
     (let [manifest (test-util/resource-node project "/app_manifest/default.appmanifest")

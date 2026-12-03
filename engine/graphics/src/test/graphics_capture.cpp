@@ -1007,7 +1007,7 @@ static bool WriteCaptureImage(const char* filename, const uint8_t* pixels)
 
     // Metal, Vulkan, WebGPU and DX12 follow the production offscreen orientation.
     // Normalize rows only when exporting the image, preserving rasterizer winding.
-    bool flip_y = GetInstalledAdapterFamily() != ADAPTER_FAMILY_OPENGL;
+    bool flip_y = IsRenderTargetReadbackFlipped();
     for (uint32_t y = 0; y < CAPTURE_SIZE; ++y)
     {
         const uint8_t* source = pixels + (flip_y ? CAPTURE_SIZE - 1 - y : y) * CAPTURE_SIZE * 4;
@@ -1097,6 +1097,38 @@ static bool CheckMultisampledDepthAttachment(HContext context, HRenderTarget res
 }
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+// Reading an unbound storage image must preserve both its pixels and its GENERAL layout.
+static bool CheckStorageImageReadback(HContext context, HRenderTarget restore_target)
+{
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 4;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 4;
+    params.m_ColorBufferCreationParams[0].m_UsageHintBits |= TEXTURE_USAGE_FLAG_STORAGE;
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    if (!target)
+    {
+        return false;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 29, 61, 89, 255, 1.0f, 0);
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    VulkanContext* vk = (VulkanContext*)context;
+    HTexture color = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(vk->m_BaseContext.m_AssetHandleContainer, color);
+    TransitionImageLayoutWithCmdBuffer(&vk->m_LogicalDevice, vk->m_MainCommandBuffers[vk->m_CurrentFrameInFlight],
+                                       texture, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
+    ReadPixelsParams region = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    bool valid = ReadPixels(context, target, region, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_OK &&
+                 texture->m_ImageLayout[0] == VK_IMAGE_LAYOUT_GENERAL &&
+                 pixel[0] == 89 && pixel[1] == 61 && pixel[2] == 29 && pixel[3] == 255;
+    DeleteRenderTarget(context, target);
+    return valid;
+}
+
 // Sample the cleared and then written depth of a resized attachment. On packed formats, stencil gates the first draw.
 static bool CheckCaptureDepthSampling(HContext context, const CaptureResources& resources, bool stencil)
 {
@@ -1633,6 +1665,7 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
         if (family == ADAPTER_FAMILY_VULKAN)
         {
+            valid &= CheckStorageImageReadback(context, resources.m_Target);
             valid &= CheckCaptureDepthSampling(context, resources, false);
             if (SupportsSampledPackedDepthStencil(context, 128))
             {

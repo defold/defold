@@ -1,0 +1,360 @@
+// Copyright 2020-2026 The Defold Foundation
+// Copyright 2014-2020 King
+// Copyright 2009-2014 Ragnar Svensson, Christian Murray
+// Licensed under the Defold License version 1.0 (the "License"); you may not use
+// this file except in compliance with the License.
+//
+// You may obtain a copy of the License, together with FAQs at
+// https://www.defold.com/license
+//
+// Unless required by applicable law or agreed to in writing, software distributed
+// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+
+#include <dlib/buffer.h>
+#include <dlib/configfile.h>
+#include <dlib/context_registry.h>
+#include <dlib/socket.h>
+#include <dlib/mutex.h>
+#include <dlib/thread.h>
+#include <dlib/webserver.h>
+#include <dmsdk/engine/engine_event.hpp>
+#include <extension/extension.h>
+#include <extension/extension.hpp>
+#include "screenshot_test_graphics.h"
+#include <script/script.h>
+#include <resource/resource.h>
+#include <gamesys/resources/res_render_target.h>
+#include <gamesys/scripts/script_buffer.h>
+#include <screenshot/screenshot_service.h>
+
+#include <stdio.h>
+#include <string.h>
+
+extern "C" void ResourceProviderFile();
+extern "C" void ScreenshotCapture();
+extern "C" void ScriptScreenshot();
+extern "C" void EngineScreenshot();
+
+static dmExtension::Params g_Params;
+static dmWebServer::HServer g_Server;
+static lua_State* g_L;
+static bool g_Quit;
+static bool g_Valid = true;
+static int g_InstanceContext;
+
+// Only the capture worker uses these thread functions in the test host.
+// Holding the gate makes its PNG depend on shutdown joining the worker.
+namespace dmScreenshotTestThread
+{
+    static dmMutex::HMutex       g_Gate;
+    static dmThread::ThreadStart g_Start;
+
+    static void RunHeldWorker(void* job)
+    {
+        dmMutex::Lock(g_Gate);
+        dmMutex::Unlock(g_Gate);
+        g_Start(job);
+    }
+
+    dmThread::Thread New(dmThread::ThreadStart start, uint32_t stack_size, void* job, const char* name)
+    {
+        if (g_Gate)
+        {
+            g_Start = start;
+            start = RunHeldWorker;
+        }
+
+        return dmThread::New(start, stack_size, job, name);
+    }
+
+    void Join(dmThread::Thread thread)
+    {
+        if (g_Gate)
+        {
+            dmMutex::Unlock(g_Gate);
+        }
+
+        dmThread::Join(thread);
+        if (g_Gate)
+        {
+            dmMutex::Delete(g_Gate);
+            g_Gate = 0;
+        }
+    }
+
+#if defined(_WIN32)
+    void Detach(dmThread::Thread thread)
+    {
+        dmThread::Detach(thread);
+    }
+
+#endif
+}
+
+static void LuaCheck(dmWebServer::Request* request, const char* function)
+{
+    lua_getglobal(g_L, function);
+    if (lua_pcall(g_L, 0, 1, 0))
+    {
+        dmWebServer::SetStatusCode(request, 500);
+    }
+
+    size_t size;
+    const char* value = lua_tolstring(g_L, -1, &size);
+    dmWebServer::Send(request, value, (uint32_t)size);
+    lua_pop(g_L, 1);
+}
+
+static void TestHandler(void*, dmWebServer::Request* request)
+{
+    const char* path = request->m_Resource;
+    if (!strcmp(path, "/test/frame"))
+    {
+        dmExtension::PostRender(&g_Params);
+    }
+    else if (!strcmp(path, "/test/unsupported"))
+    {
+        dmScreenshotTest::SetReadback(false, false);
+    }
+    else if (!strcmp(path, "/test/read-failure"))
+    {
+        dmScreenshotTest::SetReadback(true, true);
+    }
+    else if (!strcmp(path, "/test/ready"))
+    {
+        g_Valid = true;
+        dmScreenshotTest::SetReadback(true, false);
+        dmScreenshotTest::SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA);
+    }
+    else if (!strcmp(path, "/test/no-color"))
+    {
+        dmScreenshotTest::SetTargetColor(false, dmGraphics::TEXTURE_FORMAT_RGBA);
+    }
+    else if (!strcmp(path, "/test/float-color"))
+    {
+        dmScreenshotTest::SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA16F);
+    }
+    else if (!strcmp(path, "/test/lua-start"))
+    {
+        LuaCheck(request, "start_capture");
+    }
+    else if (!strcmp(path, "/test/lua-raw"))
+    {
+        LuaCheck(request, "start_raw");
+    }
+    else if (!strcmp(path, "/test/lua-target"))
+    {
+        LuaCheck(request, "start_target");
+    }
+    else if (!strcmp(path, "/test/lua-bytes"))
+    {
+        LuaCheck(request, "capture_bytes");
+    }
+    else if (!strcmp(path, "/test/resize"))
+    {
+        dmScreenshotTest::ResizeTarget(7, 2);
+    }
+    else if (!strcmp(path, "/test/large-target"))
+    {
+        dmScreenshotTest::ResizeTarget(2048, 1024);
+    }
+    else if (!strcmp(path, "/test/delete-target"))
+    {
+        dmScreenshotTest::DeleteTarget();
+    }
+    else if (!strcmp(path, "/test/lua-state"))
+    {
+        LuaCheck(request, "capture_state");
+    }
+    else if (!strcmp(path, "/test/lua-invalid"))
+    {
+        g_Valid = false;
+    }
+    else if (!strcmp(path, "/test/lua-bad-path"))
+    {
+        LuaCheck(request, "start_bad_path");
+    }
+    else if (!strcmp(path, "/test/paths"))
+    {
+        dmArray<char> paths;
+        dmWebServer::GetOpenAPIPaths(g_Server, &paths);
+        dmWebServer::Send(request, paths.Begin(), paths.Size() - 1);
+    }
+    else if (!strcmp(path, "/test/quit"))
+    {
+        g_Quit = true;
+    }
+    else if (!strcmp(path, "/test/hold-encoder"))
+    {
+        dmScreenshotTestThread::g_Gate = dmMutex::New();
+        dmMutex::Lock(dmScreenshotTestThread::g_Gate);
+    }
+    else
+    {
+        dmWebServer::SetStatusCode(request, 404);
+    }
+}
+
+static int GetInstanceContext(lua_State* L)
+{
+    lua_pushinteger(L, g_InstanceContext);
+    return 1;
+}
+
+static int GetInstanceId(lua_State* L)
+{
+    lua_pushinteger(L, 1);
+    return 1;
+}
+
+static int IsInstanceValid(lua_State* L)
+{
+    lua_pushboolean(L, g_Valid);
+    return 1;
+}
+
+static dmResource::Result CreateTarget(const ResourceCreateParams* params)
+{
+    dmGameSystem::RenderTargetResource* resource = new dmGameSystem::RenderTargetResource();
+    resource->m_RenderTarget = dmScreenshotTest::GetTarget();
+    ResourceDescriptorSetResource(params->m_Resource, resource);
+    return dmResource::RESULT_OK;
+}
+
+static dmResource::Result DestroyTarget(const ResourceDestroyParams* params)
+{
+    delete (dmGameSystem::RenderTargetResource*)ResourceDescriptorGetResource(params->m_Resource);
+    return dmResource::RESULT_OK;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 2)
+    {
+        return 1;
+    }
+
+    if (!dmScreenshotTest::OpenGraphics())
+    {
+        return 2;
+    }
+
+    ResourceProviderFile();
+    dmResource::NewFactoryParams factory_params;
+    dmResource::HFactory factory = dmResource::NewFactory(&factory_params, ".");
+    void* target_resource;
+    char data = 0;
+    if (!factory || dmResource::RegisterType(factory, "render_targetc", 0, 0, CreateTarget, 0, DestroyTarget, 0) != dmResource::RESULT_OK ||
+        ResourceCreateResource(factory, "/scene.render_targetc", &data, sizeof(data), &target_resource) != RESOURCE_RESULT_OK)
+    {
+        return 2;
+    }
+
+    dmBuffer::NewContext();
+    dmConfigFile::HConfig config;
+    dmConfigFile::LoadFromBuffer("", 0, 0, 0, &config);
+    dmScript::ContextParams script_params = {};
+    script_params.m_ConfigFile = config;
+    dmScript::HContext script = dmScript::NewContext(script_params);
+    dmScript::Initialize(script);
+    g_L = dmScript::GetLuaState(script);
+    dmGameSystem::ScriptBufferRegister(g_L, factory);
+    lua_pushnumber(g_L, dmScreenshotTest::GetTarget());
+    lua_setglobal(g_L, "target");
+    const luaL_Reg methods[] = { { 0, 0 } };
+    const luaL_Reg meta[] = {
+        { dmScript::META_GET_INSTANCE_CONTEXT_TABLE_REF, GetInstanceContext },
+        { dmScript::META_GET_UNIQUE_SCRIPT_ID, GetInstanceId },
+        { dmScript::META_TABLE_IS_VALID, IsInstanceValid },
+        { 0, 0 }
+    };
+    dmScript::RegisterUserType(g_L, "ScreenshotTestScript", methods, meta);
+    lua_newtable(g_L);
+    g_InstanceContext = dmScript::Ref(g_L, LUA_REGISTRYINDEX);
+    lua_newuserdata(g_L, 1);
+    luaL_getmetatable(g_L, "ScreenshotTestScript");
+    lua_setmetatable(g_L, -2);
+    lua_pushvalue(g_L, -1);
+    lua_setglobal(g_L, "expected_self");
+    dmScript::SetInstance(g_L);
+    lua_newtable(g_L);
+    lua_pushboolean(g_L, 1);
+    lua_setfield(g_L, -2, "marker");
+    lua_setglobal(g_L, "recorder");
+
+    dmSocket::Initialize();
+    dmWebServer::NewParams server_params;
+    server_params.m_Port = 0;
+    if (dmWebServer::New(&server_params, &g_Server) != dmWebServer::RESULT_OK || !dmScreenshot::RegisterService(g_Server, "."))
+    {
+        return 3;
+    }
+
+    dmWebServer::HandlerParams handler = {};
+    handler.m_Handler = TestHandler;
+    dmWebServer::AddHandler(g_Server, "/test", &handler);
+
+    ScreenshotCapture();
+    ScriptScreenshot();
+    EngineScreenshot();
+    dmExtension::AppParams app_params;
+    ExtensionAppParamsInitialize(&app_params);
+    ExtensionParamsInitialize(&g_Params);
+    HContextRegistry registry = ContextRegistryCreate();
+    ContextRegistrySet(registry, WEBSERVER_CONTEXT_NAME, g_Server);
+    ContextRegistrySet(registry, RESOURCE_FACTORY_CONTEXT_NAME, factory);
+    ExtensionAppParamsSetContextRegistry(&app_params, registry);
+    ExtensionParamsSetContextRegistry(&g_Params, registry);
+    g_Params.m_L = g_L;
+    if (dmExtension::AppInitialize(&app_params) != dmExtension::RESULT_OK || dmExtension::Initialize(&g_Params) != dmExtension::RESULT_OK)
+    {
+        return 4;
+    }
+
+    if (luaL_dofile(g_L, argv[1]))
+    {
+        fprintf(stderr, "%s\n", lua_tostring(g_L, -1));
+        return 5;
+    }
+
+    dmSocket::Address address;
+    uint16_t port;
+    dmWebServer::GetName(g_Server, &address, &port);
+    printf("SCREENSHOT_PORT=%u\n", port);
+    fflush(stdout);
+    while (!g_Quit)
+    {
+        dmWebServer::Update(g_Server);
+        dmExtension::Update(&g_Params, 0.0f, 0.0f);
+    }
+
+    dmExtension::PostRender(&g_Params);
+    dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
+    dmExtension::BroadcastEvent(registry, dmEngine::EVENT_STATE, &event, sizeof(event));
+    if (dmScreenshotTestThread::g_Gate)
+    {
+        fprintf(stderr, "Shutdown returned before joining the screenshot worker.\n");
+        return 6;
+    }
+
+    dmExtension::Finalize(&g_Params);
+    dmExtension::AppFinalize(&app_params);
+    ExtensionParamsFinalize(&g_Params);
+    ExtensionAppParamsFinalize(&app_params);
+    ContextRegistryDestroy(registry);
+    dmWebServer::Delete(g_Server);
+    dmSocket::Finalize();
+    lua_pushnil(g_L);
+    dmScript::SetInstance(g_L);
+    dmScript::Unref(g_L, LUA_REGISTRYINDEX, g_InstanceContext);
+    dmScript::Finalize(script);
+    dmScript::DeleteContext(script);
+    dmConfigFile::Delete(config);
+    dmBuffer::DeleteContext();
+    ResourceRelease(factory, target_resource);
+    dmResource::DeleteFactory(factory);
+    dmScreenshotTest::CloseGraphics();
+    return 0;
+}

@@ -420,6 +420,13 @@
       []
       cat)))
 
+(def screenshot-setting
+  (make-check-box-setting
+    (coll/into-> [(exclude-libs-toggles desktop ["screenshot" "screenshot_script" "screenshot_service"])
+                  (generic-contains-toggles desktop :excludeSymbols ["ScreenshotCapture" "ScriptScreenshot" "EngineScreenshot"])]
+      []
+      cat)))
+
 (def profiler-setting
   (let [none-toggles (concat
                        (libs-toggles all-platforms ["profile_null", "profilerext_null"])
@@ -1359,6 +1366,12 @@
             (dynamic edit-type (g/constantly {:type g/Bool}))
             (value (setting-property-getter record-setting))
             (set (setting-property-setter record-setting)))
+  (property exclude-screenshots g/Any
+            (dynamic label (properties/label-dynamic :appmanifest :exclude-screenshots))
+            (dynamic tooltip (properties/tooltip-dynamic :appmanifest :exclude-screenshots))
+            (dynamic edit-type (g/constantly {:type g/Bool}))
+            (value (setting-property-getter screenshot-setting))
+            (set (setting-property-setter screenshot-setting)))
   (property profiler g/Any
             (dynamic label (properties/label-dynamic :appmanifest :profiler))
             (dynamic tooltip (properties/tooltip-dynamic :appmanifest :profiler))

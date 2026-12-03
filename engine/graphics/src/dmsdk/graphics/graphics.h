@@ -1270,6 +1270,54 @@ namespace dmGraphics
      */
     const char* GetSupportedExtension(HContext context, uint32_t index);
 
+    /*# pixel readback result
+     * @enum
+     * @name ReadPixelsResult
+     * @member READ_PIXELS_RESULT_OK The pixels were read successfully.
+     * @member READ_PIXELS_RESULT_INVALID_ARGUMENT Invalid render target, region or destination.
+     * @member READ_PIXELS_RESULT_UNSUPPORTED The selected source cannot be read in this format.
+     * @member READ_PIXELS_RESULT_ERROR The graphics adapter failed to read the pixels.
+     */
+    enum ReadPixelsResult
+    {
+        READ_PIXELS_RESULT_OK               = 0,
+        READ_PIXELS_RESULT_INVALID_ARGUMENT = -1,
+        READ_PIXELS_RESULT_UNSUPPORTED      = -2,
+        READ_PIXELS_RESULT_ERROR            = -3,
+    };
+
+    /*# pixel readback region
+     * @struct
+     * @name ReadPixelsParams
+     * @member m_X [type:int32_t] left edge
+     * @member m_Y [type:int32_t] bottom edge
+     * @member m_Width [type:uint32_t] region width in pixels
+     * @member m_Height [type:uint32_t] region height in pixels
+     */
+    struct ReadPixelsParams
+    {
+        int32_t  m_X;
+        int32_t  m_Y;
+        uint32_t m_Width;
+        uint32_t m_Height;
+    };
+
+    /*# read pixels from a render target
+     * Reads the first color attachment, or the window when render_target is zero.
+     * An explicit offscreen source must have a stored RGBA8/BGRA8 first color attachment.
+     * A transient or discarded attachment returns READ_PIXELS_RESULT_UNSUPPORTED.
+     * Uses the same region, byte layout and timing as reading the currently bound target.
+     * Subsequent draws continue on the previously bound target.
+     * @name ReadPixels
+     * @param context [type:dmGraphics::HContext] graphics context
+     * @param render_target [type:dmGraphics::HRenderTarget] source target, or zero for the window
+     * @param params [type:dmGraphics::ReadPixelsParams] region to read
+     * @param buffer [type:void*] destination for top-down, tightly packed BGRA8 pixels
+     * @param buffer_size [type:uint32_t] destination size in bytes
+     * @return result [type:dmGraphics::ReadPixelsResult] readback result
+     */
+    ReadPixelsResult ReadPixels(HContext context, HRenderTarget render_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size);
+
     /*#
      * Read the current render target's first color attachment (or the backbuffer).
      * Call between BeginFrame and Flip, after drawing the pixels to read. The call

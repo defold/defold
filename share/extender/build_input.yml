@@ -1,7 +1,7 @@
 context:
     includes: ['{{dynamo_home}}/include', '{{dynamo_home}}/sdk/include', '{{dynamo_home}}/ext/include']
-    # Register first so recording runs last in the post-render callback list.
-    symbols: [  "ScriptRecord",
+    # Register capture callbacks first so they run after post-render drawing.
+    symbols: [  "ScriptRecord", "ScreenshotCapture",
                 "AudioDecoderVorbis",
                 "AudioDecoderWav",
                 "ComponentTypeAnim",
@@ -57,6 +57,9 @@ context:
                 "record", "record.lib", "librecord.lib",
                 "record_script", "record_script.lib", "librecord_script.lib",
                 "record_service", "record_service.lib", "librecord_service.lib",
+                "screenshot", "screenshot.lib", "libscreenshot.lib",
+                "screenshot_script", "screenshot_script.lib", "libscreenshot_script.lib",
+                "screenshot_service", "screenshot_service.lib", "libscreenshot_service.lib",
                 "gameobject", "gameobject.lib", "libgameobject.lib",
                 "datastore", "datastore.lib", "libdatastore.lib",
                 "datastore_null", "datastore_null.lib", "libdatastore_null.lib",
@@ -139,7 +142,7 @@ context:
                 "MoltenVK",
                 "opus", "libopus.lib",
                 "vpx", "vpx.lib"]
-    allowedSymbols: ["EnginePlatform", "LuaDebugger", "EngineRecord", "ScriptRecord", "DefaultSoundDevice", "NullSoundDevice", "AudioDecoderWav", "CrashExt", "AudioDecoderVorbis", "AudioDecoderOpus", "GraphicsAdapterWebGPU",
+    allowedSymbols: ["EnginePlatform", "LuaDebugger", "EngineRecord", "ScriptRecord", "ScreenshotCapture", "EngineScreenshot", "ScriptScreenshot", "DefaultSoundDevice", "NullSoundDevice", "AudioDecoderWav", "CrashExt", "AudioDecoderVorbis", "AudioDecoderOpus", "GraphicsAdapterWebGPU",
                     "ProfilerExt", "ProfilerBasic", "ProfilerJS", "ProfilerRemotery", "GraphicsAdapterOpenGL", "GraphicsAdapterOpenGLES", "GraphicsAdapterVulkan", "GraphicsAdapterMetal", "GraphicsAdapterNull",
                     "LiveUpdateExt", "ScriptBox2DExt", "ScriptBullet3DExt", "ScriptBox3DExt", "ScriptImageExt", "ScriptModelExt", "ScriptTypesExt",
                     "ScriptFont", "ResourceTypeFont", "ResourceTypeTTF",
@@ -271,7 +274,7 @@ platforms:
         SYSROOT:                "{{env.PLATFORMSDK_DIR}}/MacOSX{{env.MACOS_VERSION}}.sdk"
     context:
         frameworks:     ["Foundation", "AppKit", "Cocoa", "Metal", "IOSurface", "IOKit", "GameController", "Carbon", "CoreVideo", "QuartzCore", "AVFoundation", "CFNetwork", "Security"]
-        engineLibs:     ["debugger", "engine", "engine_service", "platform_service", "zip", "profile", "profilerext", "profiler_remotery", "record_script", "record", "record_service", "gameobject", "datastore", "ddf", "font", "font_richtext", "font_render", "resource", "gamesys", "font_gen", "gamesys_gui", "gamesys_particle", "gamesys_model", "gamesys_rig", "script_box2d_defold", "script_bullet3d", "graphics_metal", "graphics_transcoder_basisu", "basis_transcoder", "physics", "BulletDynamics", "BulletCollision", "platform", "LinearMath", "box2d_defold", "render", "script", "luajit-5.1", "extension", "hid", "input", "particle", "rig", "dlib", "lz4", "image", "gui", "crashext", "sound", "liveupdate", "decoder_wav", "decoder_ogg_nosimd"]
+        engineLibs:     ["debugger", "engine", "engine_service", "platform_service", "zip", "profile", "profilerext", "profiler_remotery", "record_script", "record", "record_service", "screenshot_script", "screenshot_service", "screenshot", "gameobject", "datastore", "ddf", "font", "font_richtext", "font_render", "resource", "gamesys", "font_gen", "gamesys_gui", "gamesys_particle", "gamesys_model", "gamesys_rig", "script_box2d_defold", "script_bullet3d", "graphics_metal", "graphics_transcoder_basisu", "basis_transcoder", "physics", "BulletDynamics", "BulletCollision", "platform", "LinearMath", "box2d_defold", "render", "script", "luajit-5.1", "extension", "hid", "input", "particle", "rig", "dlib", "lz4", "image", "gui", "crashext", "sound", "liveupdate", "decoder_wav", "decoder_ogg_nosimd"]
         libPaths:       ["{{env.SYSROOT}}/usr/lib/swift", "{{env.PLATFORMSDK_DIR}}/XcodeDefault{{env.XCODE_VERSION}}.xctoolchain/usr/lib/swift-{{env.SWIFT_VERSION}}/macosx", "{{env.PLATFORMSDK_DIR}}/XcodeDefault{{env.XCODE_VERSION}}.xctoolchain/usr/lib/swift/macosx", "{{env.PLATFORMSDK_DIR}}/XcodeDefault{{env.XCODE_VERSION}}.xctoolchain/usr/lib/clang/{{env.XCODE_CLANG_VERSION}}/lib/darwin"]
         defines:        ["DM_PLATFORM_MACOS", "DM_PLATFORM_OSX", "GL_DO_NOT_WARN_IF_MULTI_GL_VERSION_HEADERS_INCLUDED", "DM_HAVE_PLATFORM_COMPUTE_SUPPORT"]
         systemIncludes: ["{{env.SYSROOT}}/usr/include/c++/v1"]
@@ -361,7 +364,7 @@ platforms:
         systemIncludes:    ["{{env.SYSROOT}}/usr/include/c++/v1"]
         dynamicLibs: []
         symbols:    ["LuaDebugger", "ProfilerRemotery"]
-        excludeSymbols: ["ScriptRecord"]
+        excludeSymbols: ["ScriptRecord", "ScreenshotCapture"]
         osMinVersion:   "{{env.IOS_VERSION_MIN}}"
         swiftFlags:     ["-swift-version", "{{swiftVersion}}", "-sdk", "{{env.SYSROOT}}"]
         swiftVersion:   "5"
@@ -455,7 +458,7 @@ platforms:
         libs:       []
         dynamicLibs: ["OpenSLES","m","log","c","EGL","GLESv1_CM","GLESv2"]
         symbols:    ["LuaDebugger", "GraphicsAdapterOpenGLES", "GraphicsAdapterVulkan", "ProfilerRemotery", "ScriptComputeExt"]
-        excludeSymbols: ["ScriptRecord"]
+        excludeSymbols: ["ScriptRecord", "ScreenshotCapture"]
 
     exePrefix: 'lib'
     exeExt: '.so'
@@ -544,7 +547,7 @@ platforms:
         emscriptenLinkFlags: ["INITIAL_MEMORY={{initialMemory}}", "DISABLE_EXCEPTION_CATCHING=1", "ALLOW_UNIMPLEMENTED_SYSCALLS=0", "IMPORTED_MEMORY=1", "EXPORTED_FUNCTIONS=_JSWriteDump,_main,_dmExportedSymbols,_malloc,_free", "EXPORTED_RUNTIME_METHODS=[\"ccall\",\"callMain\",\"UTF8ToString\",\"HEAPU8\",\"stringToNewUTF8\"]", "ERROR_ON_UNDEFINED_SYMBOLS=1", "MAX_WEBGL_VERSION=2", "STACK_SIZE={{stackSize}}", "MIN_FIREFOX_VERSION={{minFirefoxVersion}}", "MIN_SAFARI_VERSION={{minSafariVersion}}", "MIN_CHROME_VERSION={{minChromeVersion}}"]
         libs:       ["idbfs.js"]
         symbols:    ["GraphicsAdapterOpenGL", "ProfilerJS"]
-        excludeSymbols: ["ScriptRecord"]
+        excludeSymbols: ["ScriptRecord", "ScreenshotCapture"]
     exePrefix:      ''
     exeExt:         '.js'
     shlibRe:        'lib(.+)\.so'
@@ -610,7 +613,7 @@ platforms:
     context:
         defines:        ["DM_HAVE_PLATFORM_COMPUTE_SUPPORT", "DM_HAVE_OPENGL_COMPUTE_SUPPORT"]
         systemIncludes: ["{{env.CLANG_HOME}}/include", "{{env.MSVC_DIR}}/include", "{{env.MSVC_DIR}}/atlmfc/include", "{{env.SDK_DIR}}/Include/{{env.SDK_VERSION}}/ucrt", "{{env.SDK_DIR}}/Include/{{env.SDK_VERSION}}/winrt", "{{env.SDK_DIR}}/Include/{{env.SDK_VERSION}}/um", "{{env.SDK_DIR}}/Include/{{env.SDK_VERSION}}/shared"]
-        engineLibs:     ["debugger", "engine", "engine_service", "platform_service", "dmbedtls", "zip", "profile", "profilerext", "profiler_remotery", "record_script", "record", "record_service", "gameobject", "datastore", "ddf", "font", "font_richtext", "font_render", "resource", "gamesys", "font_gen", "gamesys_gui", "gamesys_particle", "gamesys_model", "gamesys_rig", "script_box2d_defold", "script_bullet3d", "graphics_dx12", "graphics_transcoder_basisu", "basis_transcoder", "physics", "libBulletDynamics", "libBulletCollision", "platform", "libLinearMath", "libbox2d_defold", "render", "script", "libluajit-5.1", "extension", "hid", "input", "particle", "rig", "dlib", "liblz4", "image", "libglfw3", "gui", "crashext", "liveupdate", "sound", "decoder_wav", "decoder_ogg_nosimd"]
+        engineLibs:     ["debugger", "engine", "engine_service", "platform_service", "dmbedtls", "zip", "profile", "profilerext", "profiler_remotery", "record_script", "record", "record_service", "screenshot_script", "screenshot_service", "screenshot", "gameobject", "datastore", "ddf", "font", "font_richtext", "font_render", "resource", "gamesys", "font_gen", "gamesys_gui", "gamesys_particle", "gamesys_model", "gamesys_rig", "script_box2d_defold", "script_bullet3d", "graphics_dx12", "graphics_transcoder_basisu", "basis_transcoder", "physics", "libBulletDynamics", "libBulletCollision", "platform", "libLinearMath", "libbox2d_defold", "render", "script", "libluajit-5.1", "extension", "hid", "input", "particle", "rig", "dlib", "liblz4", "image", "libglfw3", "gui", "crashext", "liveupdate", "sound", "decoder_wav", "decoder_ogg_nosimd"]
         libs:           ["OpenGL32", "d3d12.lib", "dxgi.lib", "d3dcompiler.lib", "delayimp", "User32", "shell32", "winmm", "Xinput9_1_0", "dinput8", "dxguid", "WS2_32", "iphlpapi", "DbgHelp", "AdvAPI32", "bcrypt", "Psapi", "Gdi32", "ole32"]
         symbols:        ["LuaDebugger", "GraphicsAdapterDX12", "ProfilerRemotery", "ScriptComputeExt"]
 
@@ -643,7 +646,7 @@ platforms:
 
   linux:
     context:
-        engineLibs:     ["debugger", "engine", "engine_service", "platform_service", "dmbedtls", "zip", "profile", "profilerext", "profiler_remotery", "record_script", "record", "record_service", "openh264", "gameobject", "datastore", "ddf", "font", "font_richtext", "font_render", "resource", "gamesys", "font_gen", "gamesys_gui", "gamesys_particle", "gamesys_model", "gamesys_rig", "script_box2d_defold", "script_bullet3d", "graphics_vulkan", "graphics_transcoder_basisu", "basis_transcoder", "physics", "BulletDynamics", "BulletCollision", "platform_vulkan", "LinearMath", "box2d_defold", "render", "script", "luajit-5.1", "extension", "hid", "input", "particle", "rig", "dlib", "lz4", "image", "glfw3", "gui", "crashext", "liveupdate", "sound", "decoder_wav", "decoder_ogg_nosimd"]
+        engineLibs:     ["debugger", "engine", "engine_service", "platform_service", "dmbedtls", "zip", "profile", "profilerext", "profiler_remotery", "record_script", "record", "record_service", "screenshot_script", "screenshot_service", "screenshot", "openh264", "gameobject", "datastore", "ddf", "font", "font_richtext", "font_render", "resource", "gamesys", "font_gen", "gamesys_gui", "gamesys_particle", "gamesys_model", "gamesys_rig", "script_box2d_defold", "script_bullet3d", "graphics_vulkan", "graphics_transcoder_basisu", "basis_transcoder", "physics", "BulletDynamics", "BulletCollision", "platform_vulkan", "LinearMath", "box2d_defold", "render", "script", "luajit-5.1", "extension", "hid", "input", "particle", "rig", "dlib", "lz4", "image", "glfw3", "gui", "crashext", "liveupdate", "sound", "decoder_wav", "decoder_ogg_nosimd"]
         defines:        ["DM_PLATFORM_LINUX", "__STDC_LIMIT_MACROS", "DM_HAVE_PLATFORM_COMPUTE_SUPPORT", "DM_HAVE_OPENGL_COMPUTE_SUPPORT"]
         flags:          ["-g", "-O2", "-D__STDC_LIMIT_MACROS", "-Wall", "-Werror=format", "-fno-exceptions", "-fPIC", "-fvisibility=hidden"]
         linkFlags:      ["-g", "-O2", "-fuse-ld=lld", "-Wl,--gc-sections"]
