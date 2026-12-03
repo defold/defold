@@ -14,10 +14,10 @@
 
 (ns editor.code.view
   (:require [cljfx.api :as fx]
+            [cljfx.composite :as fx.composite]
             [cljfx.ext.list-view :as fx.ext.list-view]
             [cljfx.ext.tree-view :as fx.ext.tree-view]
             [cljfx.fx.button :as fx.button]
-            [cljfx.composite :as fx.composite]
             [cljfx.fx.check-box :as fx.check-box]
             [cljfx.fx.column-constraints :as fx.column-constraints]
             [cljfx.fx.grid-pane :as fx.grid-pane]
@@ -4365,7 +4365,7 @@
       :anchor-y anchor-y
       :on-created (fn on-signature-help-window-created [^PopupWindow window]
                     (let [^ChangeListener on-canvas-visible-changed
-                          (fn [_ _ visible]
+                          (fn on-canvas-visible-changed [_ _ visible]
                             (when-not visible
                               (hide-signature-help! view-node)
                               (ui/advance-graph-user-data-component! view-node :signature-help-popup nil)))]
