@@ -185,6 +185,112 @@ TEST_F(WindowPlacementTest, GLFWWindowHandle)
     ASSERT_EQ(m_Window, (HWindow)glfwGetWindowUserPointer(glfw_window));
 }
 
+static void SendGLFWCloseEvent(HWindow window)
+{
+    GLFWwindow* native = dmPlatform::GetGLFWWindow(window);
+    GLFWwindowclosefun callback = glfwSetWindowCloseCallback(native, 0);
+    ASSERT_TRUE(callback);
+    glfwSetWindowCloseCallback(native, callback);
+    // GLFW sets the close flag before delivering the native event.
+    glfwSetWindowShouldClose(native, GLFW_TRUE);
+    callback(native);
+}
+
+struct GLFWCloseResponse
+{
+    int m_Calls;
+    int m_Accept;
+};
+
+static int RespondToClose(void* data)
+{
+    GLFWCloseResponse* response = (GLFWCloseResponse*) data;
+    ++response->m_Calls;
+    return response->m_Accept;
+}
+
+// Native close events wait for polling, honor a veto or acceptance, and close by default.
+TEST_F(WindowPlacementTest, GLFWCloseRequest)
+{
+    GLFWCloseResponse response = {};
+    m_Params.m_CloseCallback = RespondToClose;
+    m_Params.m_CloseCallbackUserData = &response;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    SendGLFWCloseEvent(m_Window);
+    EXPECT_EQ(0, response.m_Calls);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(1, response.m_Calls);
+    ASSERT_TRUE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+    EXPECT_FALSE(glfwWindowShouldClose(m_Window->m_Window));
+
+    dmPlatform::RequestClose(m_Window);
+    EXPECT_EQ(2, response.m_Calls);
+    response.m_Accept = 1;
+    SendGLFWCloseEvent(m_Window);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(3, response.m_Calls);
+    ASSERT_FALSE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+
+    m_Params.m_CloseCallback = 0;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    SendGLFWCloseEvent(m_Window);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_FALSE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+}
+
+struct GLFWCloseAction
+{
+    HWindow*                  m_Window;
+    const WindowCreateParams* m_Reopen;
+    WindowResult              m_Result;
+};
+
+static int ReopenOrDeleteOnClose(void* data)
+{
+    GLFWCloseAction* action = (GLFWCloseAction*) data;
+    if (action->m_Reopen)
+    {
+        dmPlatform::CloseWindow(*action->m_Window);
+        action->m_Result = dmPlatform::OpenWindow(*action->m_Window, *action->m_Reopen);
+    }
+    else
+    {
+        dmPlatform::DeleteWindow(*action->m_Window);
+        *action->m_Window = 0;
+    }
+
+    return 1;
+}
+
+// A queued or in-flight close can only destroy the original window, even while another window polls.
+TEST_F(WindowPlacementTest, GLFWCloseCanReopenOrDelete)
+{
+    GLFWCloseAction action = { &m_Window, &m_Params, WINDOW_RESULT_WINDOW_OPEN_ERROR };
+    m_Params.m_CloseCallback = ReopenOrDeleteOnClose;
+    m_Params.m_CloseCallbackUserData = &action;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    SendGLFWCloseEvent(m_Window);
+    dmPlatform::CloseWindow(m_Window);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(WINDOW_RESULT_WINDOW_OPEN_ERROR, action.m_Result);
+
+    SendGLFWCloseEvent(m_Window);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_EQ(WINDOW_RESULT_OK, action.m_Result);
+    ASSERT_TRUE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+
+    action.m_Reopen = 0;
+    HWindow other = dmPlatform::NewWindow();
+    ASSERT_TRUE(other);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(other, m_Params));
+    SendGLFWCloseEvent(m_Window);
+    dmPlatform::PollEvents(other);
+    EXPECT_FALSE(m_Window);
+    EXPECT_EQ(other, (HWindow) glfwGetWindowUserPointer(other->m_Window));
+    dmPlatform::DeleteWindow(other);
+}
+
 // Native IDs are stable while the window exists and unavailable before opening or after closing it.
 TEST_F(WindowPlacementTest, NativeWindowIdentity)
 {
