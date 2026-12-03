@@ -336,6 +336,7 @@
      :native-text native-text
      :native-markup native-markup
      :use-rich-text use-rich-text
+     :has-animated-effects (.-hasAnimatedEffects layout)
      :line-break line-break?
      :layout-width (if (zero? (double (:arc-angle font-map 0.0))) max-width (double (.-layoutWidth layout)))
      :text-tracking text-tracking
@@ -689,6 +690,7 @@
        :max-ascent (* (double (or (:max-ascent font-map) 0)) font-scale)
        :max-descent (* (double (or (:max-descent font-map) 0)) font-scale)
        :line-count 0
+       :has-animated-effects false
        :font-size font-size
        :style (:style font-map "default")
        :text (or text "")
@@ -751,6 +753,14 @@
     (.mul result translation)
     result))
 
+(defn make-text-animation-updatable [node-id name text-layout]
+  (when (:has-animated-effects text-layout)
+    {:node-id node-id
+     :name name
+     :initial-state {:t 0.0}
+     :update-fn (fn step-text-animation [{:keys [^double t] :as state} {:keys [dt]}]
+                  (assoc state :t (+ t (double dt))))}))
+
 (defn- make-native-entry-state
   [font-map entry use-gpu-effects]
   (let [text-layout (:text-layout entry)
@@ -779,6 +789,7 @@
         text (or (:native-text text-layout)
                  (filter-native-preview-plain-text renderer-spec (:text text-layout)))
         markup (:native-markup text-layout)
+        animation-time (double (:animation-time entry 0.0))
         transform (float-array (geom/as-array (entry-transform entry)))
         properties (FontRenderer$Properties.)]
     (set! (.-lineBreak properties) ^boolean line-break)
@@ -806,15 +817,17 @@
     {:properties properties
      :text text
      :markup markup
+     :animation-time animation-time
      :use-rich-text use-rich-text
      :transform transform
      :atlas-key [(:style text-layout) font-size use-rich-text line-break width tracking text markup]
      :state-key [use-gpu-effects (:style text-layout) font-size use-rich-text line-break width height leading tracking align vertical-align
                  face-color outline-color shadow-color shadow-alpha sdf-scale text markup
-                 (:arc-radius entry 0.0) (:arc-angle entry 0.0)]}))
+                 (:arc-radius entry 0.0) (:arc-angle entry 0.0) animation-time]}))
 
 (defn- apply-native-entry-state!
   [^FontRenderer native-renderer native-entry-state]
+  (.setAnimationTime native-renderer (double (:animation-time native-entry-state)))
   (.setProperties native-renderer ^FontRenderer$Properties (:properties native-entry-state))
   (if-let [markup (:markup native-entry-state)]
     (.setMarkup native-renderer ^String markup)
@@ -1116,6 +1129,9 @@
 
 (defn- scalable-font? [font]
   (scalable-font-path? (resource/proj-path font)))
+
+(defn- bitmap-font-path? [font-path]
+  (= "fnt" (resource/filename->type-ext font-path)))
 
 (defn- bitmap-font? [font]
   (= "fnt" (some-> font resource/type-ext)))
@@ -2020,21 +2036,39 @@
         vector-font-mode :vector-font-mode
         runtime :runtime))))
 
-(defn sanitize-font [_read-opts _owner-resource {:keys [characters extra-characters font] :as font-desc}]
+(defonce ^:private default-font-desc-pb-field-values (protobuf/optional-field-defaults Font$FontDesc))
+
+(defn sanitize-font [_read-opts _owner-resource font-desc]
   {:pre [(map? font-desc)]} ; Font$FontDesc in map format.
   ;; In a previous file format, we would always include all printable ASCII
   ;; characters in the font, and the user could specify :extra-characters to
   ;; include in addition to the ASCII characters.
   ;; Now, we instead explicitly list the :characters to include, but default to
   ;; the printable ASCII characters.
-  (let [scalable (scalable-font-path? font)
+  (let [{:keys [characters
+                extra-characters
+                font
+                outline-alpha
+                outline-width
+                shadow-alpha
+                shadow-blur
+                shadow-x
+                shadow-y]
+         :or {outline-alpha (:outline-alpha default-font-desc-pb-field-values)
+              outline-width (:outline-width default-font-desc-pb-field-values)
+              shadow-alpha (:shadow-alpha default-font-desc-pb-field-values)
+              shadow-blur (:shadow-blur default-font-desc-pb-field-values)
+              shadow-x (:shadow-x default-font-desc-pb-field-values)
+              shadow-y (:shadow-x default-font-desc-pb-field-values)}} font-desc
+        scalable (scalable-font-path? font)
         mode (if (and (= :type-distance-field (:output-format font-desc))
                       (= :vector-font-mode-bitmap (:vector-font-mode font-desc :vector-font-mode-bitmap)))
                :vector-font-mode-sdf
-               (:vector-font-mode font-desc (protobuf/default Font$FontDesc :vector-font-mode)))
-        legacy-bitmap (and font
-                           (= "fnt" (resource/filename->type-ext font))
-                           (zero? (count characters)))
+               (:vector-font-mode font-desc (:vector-font-mode default-font-desc-pb-field-values)))
+        vector (and scalable (= :vector-font-mode-vector mode))
+        bitmap (bitmap-font-path? font)
+        legacy-bitmap (and bitmap (zero? (count characters)))
+        effects (font-effects-enabled? outline-alpha outline-width shadow-alpha shadow-blur shadow-x shadow-y)
 
         explicit-characters
         (if (pos? (count characters))
@@ -2059,6 +2093,8 @@
 
     (-> font-desc
         (dissoc :extra-characters :output-format)
+        (cond-> (or bitmap (and vector (not effects)))
+          (dissoc :size))
         (cond-> (or (not scalable) (not= :vector-font-mode-bitmap mode))
           (dissoc :render-mode))
         (cond-> (and scalable (not= mode (protobuf/default Font$FontDesc :vector-font-mode)))

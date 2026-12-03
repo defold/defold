@@ -106,7 +106,7 @@ PAD
 
 ### The manifest file `.dmanifest`
 
-The base archive and Live Update archives use the manifest to resolve resource paths. It records content hashes and compatibility metadata, including supported engine versions. An entry can also list the path hashes of resources that need to be downloaded with it.
+The base archive and Live Update archives use the manifest to resolve resource paths. It records the content hash of each resource. An entry can also list the path hashes of resources that need to be downloaded with it.
 
 See the [Live Update overview](LIVEUPDATE.md) for how resources are mounted and loaded.
 

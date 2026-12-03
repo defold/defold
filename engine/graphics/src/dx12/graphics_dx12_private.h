@@ -62,6 +62,12 @@ namespace dmGraphics
         ROOT_CBV
     };
 
+    struct DX12RootParameter
+    {
+        uint8_t m_Type;
+        bool    m_SingleDescriptor;
+    };
+
     struct DX12Context;
 
     struct DX12Texture
@@ -145,14 +151,15 @@ namespace dmGraphics
         uint32_t m_RootParameterIndex;
         uint8_t  m_Binding;
         uint8_t  m_Set;
+        uint8_t  m_SrvDimension;
+        uint8_t  m_SrvReturnType;
     };
 
     struct DX12ShaderProgram
     {
         Program                      m_BaseProgram;
         dmArray<DX12ResourceBinding> m_RootSignatureResources;
-        // Indexed by root parameter: selects SRV/UAV/sampler binding and detects shader writes.
-        dmArray<uint8_t>             m_RootParameterTypes;
+        dmArray<DX12RootParameter>   m_RootParameters;
         uint8_t*                     m_UniformData;
         ID3D12RootSignature*         m_RootSignature;
         DX12ShaderModule*            m_VertexModule;
@@ -230,6 +237,7 @@ namespace dmGraphics
         void* AllocateConstantBuffer(DX12Context* context, DX12PipelineType pipeline_type, uint32_t buffer_index, uint32_t non_aligned_byte_size);
         void  AllocateSampler(DX12Context* context, DX12PipelineType pipeline_type, const DX12TextureSampler& sampler, uint32_t sampler_index);
         bool  AllocateImage(DX12Context* context, DX12PipelineType pipeline_type, DX12Texture* texture, uint32_t index);
+        void  AllocateTextureView(DX12Context* context, DX12PipelineType pipeline_type, ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC& view_desc, uint32_t texture_index);
         void  AllocateTexture2D(DX12Context* context, DX12PipelineType pipeline_type, DX12Texture* texture, uint32_t texture_index);
         void  AllocateStorageBuffer(DX12Context* context, DX12PipelineType pipeline_type, DX12StorageBuffer* buffer, bool read_only, uint32_t buffer_index);
         void  Reset(DX12Context* context);
@@ -349,6 +357,7 @@ namespace dmGraphics
         float                              m_PolygonOffsetUnits;
 
         dmArray<DX12TextureSampler>        m_TextureSamplers;
+        uint32_t                           m_FallbackSamplerIndex;
 
         HRenderTarget                      m_MainRenderTarget;
         VertexDeclaration                  m_MainVertexDeclaration[MAX_VERTEX_BUFFERS];

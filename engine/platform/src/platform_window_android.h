@@ -26,6 +26,7 @@ namespace dmPlatform
 {
     int32_t        AndroidVerifySurface(HWindow window);
     void           AndroidBeginFrame(HWindow window);
+    void           AndroidEndFrame(HWindow window);
     EGLContext     GetAndroidEGLContext();
     EGLSurface     GetAndroidEGLSurface();
     JavaVM*        GetAndroidJavaVM();

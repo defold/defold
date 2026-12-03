@@ -214,6 +214,39 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // DX12 fallbacks need the SRV type from the compiled shader even when GLSL reflection
+    // groups integer or multisampled textures under the same general sampler type.
+    @Test
+    public void testSM6TextureViewMetadata() throws Exception {
+        String source = """
+                #version 450
+                #extension GL_EXT_samplerless_texture_functions : require
+                layout(binding=0) uniform usampler2D band;
+                layout(binding=1) uniform utexture2DArray layers;
+                layout(binding=2) uniform sampler2DMS depth;
+                layout(location=0) out vec4 color;
+                void main() {
+                    color = vec4(texelFetch(band, ivec2(0), 0)) +
+                            vec4(texelFetch(layers, ivec3(0), 0)) + texelFetch(depth, ivec2(0), 0);
+                }
+                """;
+        ShaderDesc shader = compileShaderWithCompiler(getProject().getShaderCompiler(Platform.X86_64Win32),
+            "dx12", "sm6-texture-view-metadata", source);
+        Map<Long, ShaderDesc.HLSLResourceMapping> mappings = new HashMap<>();
+        for (ShaderDesc.HLSLResourceMapping mapping : ShaderDesc.parseFrom(shader.toByteArray()).getShaders(0).getHlslResourceMappingList()) {
+            mappings.put(mapping.getNameHash(), mapping);
+        }
+        ShaderDesc.HLSLResourceMapping band = mappings.get(MurmurHash.hash64("band"));
+        ShaderDesc.HLSLResourceMapping layers = mappings.get(MurmurHash.hash64("layers"));
+        ShaderDesc.HLSLResourceMapping depth = mappings.get(MurmurHash.hash64("depth"));
+        assertEquals(4, band.getSrvDimension());   // D3D_SRV_DIMENSION_TEXTURE2D
+        assertEquals(5, layers.getSrvDimension()); // D3D_SRV_DIMENSION_TEXTURE2DARRAY
+        assertEquals(6, depth.getSrvDimension());  // D3D_SRV_DIMENSION_TEXTURE2DMS
+        assertEquals(4, band.getSrvReturnType());  // D3D_RETURN_TYPE_UINT
+        assertEquals(4, layers.getSrvReturnType());
+        assertEquals(5, depth.getSrvReturnType()); // D3D_RETURN_TYPE_FLOAT
+    }
+
     // Xbox's shared language selection uses SM6; the bolt-on supplies its final platform compiler.
     @Test
     public void testSM6XboxLanguageSelection() throws Exception {
@@ -251,6 +284,9 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         Platform platform = Platform.getHostPlatform();
         if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS) {
             return ShaderDesc.Language.LANGUAGE_MSL_22;
+        }
+        if (platform == Platform.X86_64Win32) {
+            return ShaderDesc.Language.LANGUAGE_HLSL_60;
         }
         return getPlatformGLSLLanguage();
     }
@@ -794,9 +830,9 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         Object[][] platformLanguages = new Object[][] {
             { Platform.X86_64MacOS,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
             { Platform.Arm64MacOS,     new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
-            { Platform.X86_64Win32,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 } },
-            { Platform.X86_64Linux,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 } },
-            { Platform.Arm64Linux,     new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
+            { Platform.X86_64Win32,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_HLSL_60 } },
+            { Platform.X86_64Linux,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330, ShaderDesc.Language.LANGUAGE_SPIRV } },
+            { Platform.Arm64Linux,     new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
             { Platform.Arm64Ios,       new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
             { Platform.Arm64IosSim,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
             { Platform.Armv7Android,   new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
@@ -873,6 +909,126 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             ShaderDesc.Language.LANGUAGE_MSL_22);
     }
 
+    // Compute shaders need SPIR-V on both Linux targets and desktop GLSL only on x86-64.
+    @Test
+    public void testLinuxDefaultComputeShaderLanguages() throws Exception {
+        String source = "layout(local_size_x = 1) in;\nvoid main() {}";
+        for (Platform platform : List.of(Platform.X86_64Linux, Platform.Arm64Linux)) {
+            getProject().setOption("platform", platform.getPair());
+            getProject().setOption("architectures", platform.getPair());
+            String path = "/compute_" + platform.getPair();
+            ShaderDesc shader = addAndBuildShaderDesc(path + ".cp", source, path + ".shbundle");
+            if (platform == Platform.X86_64Linux) {
+                checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV, ShaderDesc.Language.LANGUAGE_GLSL_SM430);
+            } else {
+                checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV);
+            }
+        }
+    }
+
+    // A single-adapter Linux manifest should only compile shaders its engine can use.
+    @Test
+    public void testLinuxManifestShaderLanguages() throws Exception {
+        for (Platform platform : List.of(Platform.X86_64Linux, Platform.Arm64Linux)) {
+            boolean arm = platform == Platform.Arm64Linux;
+            String vulkan = Project.getShaderAdaptersOption(platform, List.of(platformSettings(
+                "excludeSymbols", List.of(arm ? "GraphicsAdapterOpenGLES" : "GraphicsAdapterOpenGL"))));
+            checkOnlyExpectedLanguages(
+                compileShaderForPlatform(platform, vulkan, "manifest_vulkan_" + platform.getPair()),
+                ShaderDesc.Language.LANGUAGE_SPIRV);
+
+            String gl = Project.getShaderAdaptersOption(platform, List.of(platformSettings(
+                "excludeSymbols", List.of("GraphicsAdapterVulkan"))));
+            checkOnlyExpectedLanguages(
+                compileShaderForPlatform(platform, gl, "manifest_gl_" + platform.getPair()),
+                arm ? new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 }
+                    : new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 });
+        }
+    }
+
+    // Linux symbol exclusions must match the registered adapter, including in shared platform settings.
+    @Test
+    public void testLinuxOpenGLSymbolExclusionsPreserveOtherAdapterShaders() throws Exception {
+        for (Platform platform : List.of(Platform.X86_64Linux, Platform.Arm64Linux)) {
+            boolean arm = platform == Platform.Arm64Linux;
+            getProject().setOption("platform", platform.getPair());
+            getProject().setOption("architectures", platform.getPair());
+            getProject().getProjectProperties().putStringValue("native_extension", "app_manifest", "linux.appmanifest");
+            for (String section : List.of("linux", platform.getPair())) {
+                for (String symbol : List.of("GraphicsAdapterOpenGL", "GraphicsAdapterOpenGLES")) {
+                    addFile("/linux.appmanifest", "platforms:\n  " + section + ":\n    context:\n"
+                            + "      excludeSymbols: [" + symbol + "]\n");
+                    getProject().configurePreBuildProjectOptions();
+                    String adapters = getProject().option(ShaderCompilers.SHADER_ADAPTERS_OPTION, null);
+                    boolean excludesFallback = symbol.equals(arm ? "GraphicsAdapterOpenGLES" : "GraphicsAdapterOpenGL");
+                    assertEquals(excludesFallback ? "vulkan" : arm ? "vulkan,opengles" : "vulkan,opengl", adapters);
+                    ShaderDesc shader = compileShaderForPlatform(platform, adapters,
+                            "manifest_" + platform.getPair() + "_" + section + "_" + symbol);
+                    if (excludesFallback) {
+                        checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV);
+                    } else if (arm) {
+                        checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV,
+                                ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100);
+                    } else {
+                        checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV,
+                                ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+                    }
+                }
+            }
+        }
+    }
+
+    // The Linux symbol distinction must preserve the legacy OpenGL alias on mobile and web.
+    @Test
+    public void testMobileAndWebOpenGLSymbolAlias() throws Exception {
+        for (Platform platform : List.of(Platform.Arm64Ios, Platform.Armv7Android, Platform.Arm64Android,
+                Platform.WasmWeb, Platform.WasmPthreadWeb)) {
+            assertEquals(platform == Platform.Armv7Android || platform == Platform.Arm64Android ? "vulkan" : "", Project.getShaderAdaptersOption(platform,
+                    List.of(platformSettings("excludeSymbols", List.of("GraphicsAdapterOpenGL")))));
+        }
+    }
+
+    // Windows defaults to DX12, but manifests can replace it or add fallback adapters.
+    @Test
+    public void testWindowsShaderAdapters() throws Exception {
+        assertEquals("dx12", Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of()));
+        String adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
+            platformSettings("symbols", List.of("GraphicsAdapterOpenGL"))));
+        checkOnlyExpectedLanguages(
+            compileShaderForPlatform(Platform.X86_64Win32, adapters, "windows_dx12_opengl"),
+            ShaderDesc.Language.LANGUAGE_HLSL_60, ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+        adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
+            platformSettings("libs", List.of("graphics"), "excludeLibs", List.of("graphics_dx12"))));
+        assertEquals("opengl", adapters);
+        checkOnlyExpectedLanguages(
+            compileShaderForPlatform(Platform.X86_64Win32, adapters, "windows_opengl"),
+            ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+    }
+
+    // Legacy Windows Vulkan-only choices stay Vulkan-only; unrelated Linux exclusions retain the defaults.
+    @Test
+    public void testLegacyWindowsVulkanAndLinuxGraphicsExclusion() throws Exception {
+        String adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
+                platformSettings("libs", List.of("libgraphics_vulkan.lib"),
+                                 "excludeLibs", List.of("libgraphics.lib"))));
+        assertEquals("vulkan", adapters);
+        checkOnlyExpectedLanguages(compileShaderForPlatform(Platform.X86_64Win32, adapters, "legacy_vulkan"),
+                ShaderDesc.Language.LANGUAGE_SPIRV);
+        adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
+                platformSettings("libs", List.of("graphics_vulkan", "graphics_dx12"),
+                                 "excludeLibs", List.of("graphics"))));
+        assertEquals("dx12,vulkan", adapters);
+        adapters = Project.getShaderAdaptersOption(Platform.Arm64Linux, List.of(
+                platformSettings("excludeLibs", List.of("graphics"))));
+        assertEquals("vulkan,opengles", adapters);
+        checkOnlyExpectedLanguages(compileShaderForPlatform(Platform.Arm64Linux, adapters, "linux_defaults"),
+                ShaderDesc.Language.LANGUAGE_SPIRV, ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100);
+        for (Platform platform : List.of(Platform.Arm64Ios, Platform.WasmWeb)) {
+            assertEquals("", Project.getShaderAdaptersOption(platform, List.of(
+                    platformSettings("excludeLibs", List.of("graphics")))));
+        }
+    }
+
     @Test
     public void testManifestShaderLanguages() throws Exception {
         String shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64MacOS, List.of(
@@ -893,7 +1049,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
             platformSettings(
                 "symbols", List.of("GraphicsAdapterVulkan"),
-                "excludeSymbols", List.of("GraphicsAdapterOpenGL"))));
+                "excludeSymbols", List.of("GraphicsAdapterDX12"))));
         checkOnlyExpectedLanguages(
             compileShaderForPlatform(Platform.X86_64Win32, shaderAdapters, "manifest_win32_vulkan"),
             ShaderDesc.Language.LANGUAGE_SPIRV);
@@ -999,12 +1155,17 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             ShaderDesc.Language.LANGUAGE_MSL_22);
     }
 
+    // Debug SPIR-V output adds a language without replacing the default Windows DX12 shaders.
     @Test
     public void testShaderLanguageOverrides() throws Exception {
+        checkOnlyExpectedLanguages(
+            buildShaderForPlatform(Platform.X86_64Win32.getPair(), Platform.X86_64Win32.getPair(), "default_windows"),
+            ShaderDesc.Language.LANGUAGE_HLSL_60);
+
         getProject().setOption("debug-output-spirv", "true");
         checkOnlyExpectedLanguages(
-            buildShaderForPlatform(Platform.X86_64Linux.getPair(), Platform.X86_64Linux.getPair(), "debug_spirv_linux"),
-            ShaderDesc.Language.LANGUAGE_GLSL_SM330,
+            buildShaderForPlatform(Platform.X86_64Win32.getPair(), Platform.X86_64Win32.getPair(), "debug_spirv_windows"),
+            ShaderDesc.Language.LANGUAGE_HLSL_60,
             ShaderDesc.Language.LANGUAGE_SPIRV);
     }
 
@@ -1396,6 +1557,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
     @Test
     public void testCompute() throws Exception {
+        getProject().getProjectProperties().putBooleanValue("shader", "output_glsl", true);
         String source_no_version =
             "layout (local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n" +
             "void main() {}";

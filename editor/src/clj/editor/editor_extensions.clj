@@ -729,7 +729,8 @@
                                                                     :redefined "Any"
                                                                     :type-check "Any"
                                                                     :unused "Any"}
-                                                  :disable ["trailing-space" "unused-local"]}
+                                                  :disable ["trailing-space"]
+                                                  :unusedLocalExclude ["self"]}
                                     :workspace {:checkThirdParty "Disable" :library [lua-annotations-path]}
                                     :window {:progressBar true :statusBar false}}
                               :files {:exclude
@@ -815,27 +816,39 @@
 
 ;; region reload
 
+(def ^:private bundle-editor-script-name "bundle.editor_script")
+
 (def commands-coercer
   (coerce/vector-of commands/command-coercer))
 
 (defn- command-handlers [project state evaluation-context]
   (let [{:keys [rt]} state]
-    (into []
-          (mapcat
-            (fn [[path lua-ret]]
-              (error-handling/try-with-extension-exceptions
-                :rt rt
-                :label (str "Reloading commands in " path)
-                :catch nil
-                (eduction
-                  (keep (fn [command]
-                          (error-handling/try-with-extension-exceptions
-                            :rt rt
-                            :label (str (:label command) " in " path)
-                            :catch nil
-                            (commands/command->dynamic-handler command path project state))))
-                  (rt/->clj rt commands-coercer lua-ret)))))
-          (execute-all-top-level-functions state :get_commands {} evaluation-context))))
+    (->> (execute-all-top-level-functions state :get_commands {} evaluation-context)
+         (e/keep
+           (fn [[path lua-ret]]
+             (error-handling/try-with-extension-exceptions
+               :rt rt
+               :label (str "Reloading commands in " path)
+               :catch nil
+               (coll/pair path (rt/->clj rt commands-coercer lua-ret)))))
+         (coll/sort-by
+           key
+           (util/comparator-chain
+            ;; Built-in first
+             (util/comparator-on #(not= bundle-editor-script-name %))
+             util/natural-order
+             compare))
+         (e/mapcat
+           (fn [[path commands]]
+             (e/keep
+               (fn [command]
+                 (error-handling/try-with-extension-exceptions
+                   :rt rt
+                   :label (str (:label command) " in " path)
+                   :catch nil
+                   (commands/command->dynamic-handler command path project state)))
+               commands)))
+         vec)))
 
 (defn- reload-commands! [command-handlers]
   (handler/register! ::commands :handlers command-handlers))
@@ -968,7 +981,7 @@
                          :on_target_terminated coerce/function}))
 
 (defn- read-bundle-editor-script []
-  (rt/read (io/resource "bundle.editor_script") "bundle.editor_script"))
+  (rt/read (io/resource bundle-editor-script-name) bundle-editor-script-name))
 
 (def ^:private bundle-editor-script-prototype
   ;; reloadable in dev
