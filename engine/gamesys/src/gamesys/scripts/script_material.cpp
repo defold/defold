@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <graphics/graphics_ddf.h>
+#include <dmsdk/dlib/math.h>
 
 #include <extension/extension.hpp>
 #include <render/material_ddf.h>
@@ -876,7 +877,6 @@ namespace dmGameSystem
         }
 
         bool bindings_changed = material_res->m_Textures[unit] != texture_res || material_res->m_SamplerNames[unit] != name_hash;
-        uint32_t previous_texture_count = material_res->m_NumTextures;
         material_res->m_TextureResourcePaths[unit] = texture_path;
         material_res->m_SamplerNames[unit]         = name_hash;
 
@@ -890,19 +890,8 @@ namespace dmGameSystem
             material_res->m_Textures[unit] = texture_res;
         }
 
-        // Recalculate number of textures (similar to res_material.cpp) by checking which samplers exist
-        material_res->m_NumTextures = 0;
-        for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
-        {
-            uint32_t unit = dmRender::GetMaterialSamplerUnit(material_res->m_Material, material_res->m_SamplerNames[i]);
-            if (unit == dmRender::INVALID_SAMPLER_UNIT)
-            {
-                continue;
-            }
-            material_res->m_NumTextures++;
-        }
-
-        if (bindings_changed || previous_texture_count != material_res->m_NumTextures)
+        material_res->m_NumTextures = dmMath::Max(material_res->m_NumTextures, unit + 1);
+        if (bindings_changed)
         {
             ++material_res->m_TextureBindingsVersion;
         }

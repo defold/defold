@@ -21,6 +21,7 @@
 #include <dlib/dstrings.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
+#include <dmsdk/dlib/math.h>
 
 #include <render/render.h>
 #include <render/material_ddf.h>
@@ -253,7 +254,7 @@ namespace dmGameSystem
             resource->m_Textures[unit] = resources->m_Textures[i];
             resource->m_TextureResourcePaths[unit] = resources->m_TextureResourcePaths[i];
             resource->m_SamplerNames[unit] = resources->m_SamplerNames[i];
-            resource->m_NumTextures++;
+            resource->m_NumTextures = dmMath::Max(resource->m_NumTextures, unit + 1);
         }
         dmRender::SetMaterialRenderState(material, *ddf->m_RenderState, ddf->m_RenderHash);
     }

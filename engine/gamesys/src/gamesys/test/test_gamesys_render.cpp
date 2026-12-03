@@ -4353,6 +4353,45 @@ TEST_F(ModelInstancingCompatibilityTest, InternalMorphTextureUsesReservedSlot)
         ASSERT_EQ((dmGraphics::HTexture)0, ro.m_Textures[i]);
 }
 
+// Material loading and Lua texture edits must retain defaults after a multi-slot fallback sampler.
+TEST_F(ModelTest, MaterialTextureAfterArrayFallback)
+{
+    void* bytes;
+    uint32_t size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/builtins/materials/gltf_instanced.materialc", &bytes, &size));
+    dmRenderDDF::MaterialDesc* source;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage<dmRenderDDF::MaterialDesc>(bytes, size, &source));
+    free(bytes);
+
+    dmRenderDDF::MaterialDesc desc = *source;
+    dmhash_t slices[] = { dmHashString64("PbrMaterial_occlusionTexture"), dmHashString64("PbrMaterial_emissiveTexture") };
+    dmRenderDDF::MaterialDesc::Sampler samplers[2] = {};
+    samplers[0].m_Name = "pages";
+    samplers[0].m_NameHash = dmHashString64("pages");
+    samplers[0].m_NameIndirections.m_Data = slices;
+    samplers[0].m_NameIndirections.m_Count = DM_ARRAY_SIZE(slices);
+    samplers[1].m_Name = "PbrMaterial_normalTexture";
+    samplers[1].m_NameHash = dmHashString64(samplers[1].m_Name);
+    samplers[1].m_Texture = "/model/fox_texture.texturec";
+    desc.m_Samplers.m_Data = samplers;
+    desc.m_Samplers.m_Count = DM_ARRAY_SIZE(samplers);
+    dmArray<uint8_t> encoded;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmRenderDDF::MaterialDesc::m_DDFDescriptor, encoded));
+    dmDDF::FreeMessage(source);
+
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, "/fallback.materialc", encoded.Begin(), encoded.Size(), (void**)&material));
+    ASSERT_EQ(2u, dmRender::GetMaterialSamplerUnit(material->m_Material, samplers[1].m_NameHash));
+    ASSERT_EQ(3u, material->m_NumTextures);
+    ASSERT_TRUE(RunString(m_Scriptlibcontext.m_LuaState,
+                          "local path = '/fallback.materialc'\n"
+                          "local texture = '/model/fox_texture.texturec'\n"
+                          "assert(material.get_textures(path)[3].path == hash(texture))\n"
+                          "material.set_textures(path, {PbrMaterial_normalTexture = texture})\n"
+                          "assert(material.get_textures(path)[3].path == hash(texture))\n"));
+    dmResource::Release(m_Factory, material);
+}
+
 // A render-script override can replace per-instance morph weights with uniforms.
 // Keep each model's weights and the override's instance layout in separate draws.
 TEST_F(ModelInstancingCompatibilityTest, UniformMorphMaterialOverride)

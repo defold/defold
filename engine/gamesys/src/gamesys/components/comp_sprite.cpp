@@ -393,17 +393,17 @@ namespace dmGameSystem
     {
         SpriteResourceOverrides* overrides = component->m_Overrides;
 
-        // Create a new array
-        uint32_t num_textures = material->m_NumTextures;
+        // Sprite texture sets are indexed by logical sampler, including on array-fallback backends.
         dmArray<SpriteTexture> textures;
-        textures.SetCapacity(num_textures);
-        textures.SetSize(num_textures);
-        memset(textures.Begin(), 0, sizeof(SpriteTexture) * num_textures);
-
-        for (uint32_t i = 0; i < num_textures; ++i)
+        textures.SetCapacity(material->m_NumTextures);
+        for (uint32_t i = 0; i < material->m_NumTextures; ++i)
         {
-            textures[i].m_SamplerNameHash = material->m_SamplerNames[i];
-            textures[i].m_TextureSet = 0;
+            if (material->m_SamplerNames[i])
+            {
+                SpriteTexture texture = {};
+                texture.m_SamplerNameHash = material->m_SamplerNames[i];
+                textures.Push(texture);
+            }
         }
 
         // For each kept sampler, copy the texture set
@@ -412,7 +412,7 @@ namespace dmGameSystem
         {
             // Copy the texture set to the new array
             const dmhash_t sampler_name_hash = overrides->m_Textures[i].m_SamplerNameHash;
-            for (uint32_t j = 0; j < num_textures; ++j)
+            for (uint32_t j = 0; j < textures.Size(); ++j)
             {
                 if (sampler_name_hash == textures[j].m_SamplerNameHash)
                 {
