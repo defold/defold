@@ -54,7 +54,7 @@
            [javafx.scene Node Parent Scene]
            [javafx.scene.canvas Canvas GraphicsContext]
            [javafx.scene.control Button Tab TextField]
-           [javafx.scene.input Clipboard KeyEvent MouseEvent ScrollEvent]
+           [javafx.scene.input Clipboard KeyEvent MouseButton MouseEvent ScrollEvent]
            [javafx.scene.layout GridPane Pane]
            [javafx.scene.paint Color]
            [javafx.scene.text Font FontSmoothingType TextAlignment]))
@@ -554,6 +554,25 @@
       (g/connect console-node :regions view-node :regions)))
   view-node)
 
+(defn- toggle-highlighted-row [highlighted-row clicked-row]
+  (when (not= clicked-row highlighted-row)
+    clicked-row))
+
+(defn- handle-mouse-pressed! [view-node ^MouseEvent event]
+  (view/handle-mouse-pressed! view-node event)
+  (when (and (= MouseButton/PRIMARY (.getButton event))
+             (= 1 (.getClickCount event)))
+    (let [^LayoutInfo layout (view/get-property view-node :layout)
+          lines (view/get-property view-node :lines)
+          x (.getX event)
+          y (.getY event)]
+      (when-not (data/in-gutter? layout x)
+        (let [clicked-row (data/y->row layout y)]
+          (when (and (<= 0 clicked-row)
+                     (< clicked-row (count lines)))
+            (let [highlighted-row (view/get-property view-node :highlighted-row)]
+              (view/set-properties! view-node :navigation {:highlighted-row (toggle-highlighted-row highlighted-row clicked-row)}))))))))
+
 (defn- handle-mouse-moved! [view-node ^MouseEvent event]
   (.consume event)
   (view/set-properties!
@@ -705,6 +724,7 @@
                                was-scrolled-to-bottom? (assoc :scroll-y (data/scroll-to-bottom prev-layout (count (:lines props))))
                                clear (assoc :cursor-ranges [data/document-start-cursor-range])
                                clear (assoc :invalidated-row 0)
+                               clear (assoc :highlighted-row nil)
                                clear (data/frame-cursor prev-layout)))]
           (g/transact {:undoable false} tx-data)))))
   (view/repaint-view! view-node elapsed-time {:cursor-visible false :editable false}))
@@ -747,7 +767,8 @@
        ["editor.gutter.eval.result" (Color/valueOf "#52575C")]
        ["editor.selection.background" selection-background-color]
        ["editor.selection.background.inactive" (.interpolate selection-background-color background-color 0.25)]
-       ["editor.selection.occurrence.outline" (Color/valueOf "#A2B0BE")]])))
+       ["editor.selection.occurrence.outline" (Color/valueOf "#A2B0BE")]
+       ["editor.highlighted.row" (Color/valueOf "rgba(255, 255, 255, 0.07)")]])))
 
 (defn- openable-resource? [value]
   (and (resource/openable-resource? value)
@@ -819,7 +840,7 @@
       (.setFocusTraversable true)
       (.addEventFilter KeyEvent/KEY_PRESSED (ui/event-handler event (view/handle-key-pressed! view-node prefs event false)))
       (.addEventHandler MouseEvent/MOUSE_MOVED (ui/event-handler event (handle-mouse-moved! view-node event)))
-      (.addEventHandler MouseEvent/MOUSE_PRESSED (ui/event-handler event (view/handle-mouse-pressed! view-node event)))
+      (.addEventHandler MouseEvent/MOUSE_PRESSED (ui/event-handler event (handle-mouse-pressed! view-node event)))
       (.addEventHandler MouseEvent/MOUSE_DRAGGED (ui/event-handler event (handle-mouse-moved! view-node event)))
       (.addEventHandler MouseEvent/MOUSE_RELEASED (ui/event-handler event (view/handle-mouse-released! view-node event)))
       (.addEventHandler MouseEvent/MOUSE_EXITED (ui/event-handler event (view/handle-mouse-exited! view-node event)))
