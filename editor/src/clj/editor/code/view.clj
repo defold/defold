@@ -3946,9 +3946,6 @@
 (handler/defhandler :code.escape :code-view-tools
   (run [find-bar replace-bar view-node]
     (cond
-      (in-tab-trigger? view-node)
-      (exit-tab-trigger! view-node)
-
       (hover-visible? view-node)
       (hide-hover! view-node)
 
@@ -3958,6 +3955,9 @@
       (or (get-property view-node :signature-help)
           (g/user-data view-node :signature-help-request))
       (hide-signature-help! view-node)
+
+      (in-tab-trigger? view-node)
+      (exit-tab-trigger! view-node)
 
       (bar-ui-visible?)
       (do (set-bar-ui-type! :hidden)
@@ -4168,7 +4168,7 @@
           :max-height max-popup-height}]}]}}))
 
 (defn- signature-help-popup-placement
-  [^Canvas canvas ^Rect caret font-size signature-count docs completions-top]
+  [^Canvas canvas ^Rect caret font-size signature-count docs ^Point2D completion-anchor completions-open]
   (let [caret-top (.y caret)
         caret-bottom (+ caret-top (.h caret))]
     (when (and (< caret-top (.getHeight canvas)) (pos? caret-bottom))
@@ -4188,19 +4188,19 @@
 
               top
               (cond-> (.getY caret-screen-top)
-                completions-top (min (double completions-top)))
+                completions-open (min (.getY completion-anchor)))
 
               bottom (+ (.getY caret-screen-top) (.h caret))
               space-above (- top (.getMinY screen-bounds))
               space-below (- (.getMaxY screen-bounds) bottom)
 
               above
-              (if completions-top
+              (if completions-open
                 (<= signatures-height space-above)
                 (and (< space-below preferred-height) (< space-below space-above)))
 
               x
-              (-> caret-screen-x
+              (-> (.getX completion-anchor)
                   (min (- (.getMaxX screen-bounds) (min 240.0 (.getWidth screen-bounds))))
                   (max (.getMinX screen-bounds)))
 
@@ -4415,19 +4415,19 @@
 
             {:keys [^Canvas canvas layout lines]} canvas-repaint-info
 
-            completions-top
-            (when (and completions-showing signature-help)
-              (let [item-count
-                    (count (g/node-value view-node :completions-combined))]
-                (when (pos? item-count)
-                  (let [[^Point2D anchor]
-                        (completion-popup-anchor
-                          canvas layout lines
-                          (g/node-value view-node :visible-completion-ranges)
-                          item-count
-                          (if (g/node-value view-node :completions-shortcut-text) 15 0)
-                          (mapv #(.getVisualBounds ^Screen %) (Screen/getScreens)))]
-                    (.getY anchor)))))
+            completion-item-count
+            (if (and completions-showing signature-help)
+              (count (g/node-value view-node :completions-combined))
+              0)
+
+            [^Point2D completion-anchor]
+            (when signature-help
+              (completion-popup-anchor
+                canvas layout lines
+                (g/node-value view-node :visible-completion-ranges)
+                completion-item-count
+                (if (g/node-value view-node :completions-shortcut-text) 15 0)
+                (mapv #(.getVisualBounds ^Screen %) (Screen/getScreens))))
 
             focused
             (when (or signature-help signature-help-request)
@@ -4449,7 +4449,8 @@
                   font-size
                   (count (:signatures signature-help))
                   (and docs (coll/any? (some-fn :doc :parameter-doc) (:signatures signature-help)))
-                  completions-top)))]
+                  completion-anchor
+                  (pos? (long completion-item-count)))))]
         (when (or signature-help signature-help-request)
           (cond
             (not focused)

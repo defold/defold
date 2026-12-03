@@ -137,11 +137,22 @@
 
 /* Signature help */
 .signature-help-text {
-  -fx-fill: -df-text;
+  -fx-fill: -df-text-selected;
 }
 .signature-help-parameter {
   -fx-fill: -df-defold-blue;
 }
 .signature-help-dim {
   -fx-fill: -df-text-dark;
+}
+#signature-help-card .md-scroll-pane > .scroll-bar,
+#signature-help-card .md-scroll-pane > .corner {
+  -fx-background-color: transparent;
+}
+#signature-help-card .md-scroll-pane > .scroll-bar > .thumb {
+  -fx-background-color: -df-component-lighter;
+}
+#signature-help-card .md-scroll-pane > .scroll-bar > .thumb:hover,
+#signature-help-card .md-scroll-pane > .scroll-bar > .thumb:pressed {
+  -fx-background-color: -df-text-dark;
 }
