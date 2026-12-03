@@ -426,7 +426,6 @@ namespace dmPlatform
             window->m_Params = params;
             window->m_Samples = params.m_Samples;
             InitWindowPlacement(window, params);
-            NSScreen* screen = [NSScreen screens].firstObject;
             WindowCreateParams defaults;
             WindowCreateParamsInitialize(&defaults);
             NSRect rect = NSMakeRect(0, 0, params.m_Width ? params.m_Width : defaults.m_Width, params.m_Height ? params.m_Height : defaults.m_Height);
@@ -446,11 +445,12 @@ namespace dmPlatform
             native.contentView = window->m_View;
             [native makeFirstResponder:window->m_View];
             [native center];
+            bool restored_title_frame = false;
             if (!window->m_Placement && native.title.length)
             {
                 if (params.m_Fullscreen)
                 {
-                    [native setFrameUsingName:native.title];
+                    restored_title_frame = [native setFrameUsingName:native.title];
                 }
                 else
                 {
@@ -468,10 +468,11 @@ namespace dmPlatform
                 return WINDOW_RESULT_WINDOW_OPEN_ERROR;
             }
 
-            RestoreWindowPlacement(window);
-            if (params.m_Fullscreen && screen)
+            const bool restored_frame = RestoreWindowPlacement(window) || restored_title_frame;
+            if (params.m_Fullscreen)
             {
-                SetBorderlessFullscreen(window, true, screen);
+                NSScreen* screen = restored_frame ? native.screen : nil;
+                SetBorderlessFullscreen(window, true, screen ?: [NSScreen screens].firstObject);
             }
 
             UpdateWindowMetrics(window, false);

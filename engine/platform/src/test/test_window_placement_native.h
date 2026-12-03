@@ -26,6 +26,9 @@ namespace dmWindowTest
 #if defined(_WIN32) || defined(__MACH__)
     void        SendFocusEvent(HWindow window, bool focused);
 #endif
+#if defined(__MACH__)
+    void        ExitFullscreenOnDisplay(HWindow window, int display);
+#endif
     int         MonitorCount();
     void        WorkArea(int index, int* x, int* y, int* width, int* height);
 }

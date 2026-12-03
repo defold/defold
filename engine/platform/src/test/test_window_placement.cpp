@@ -1109,6 +1109,35 @@ TEST_F(WindowPlacementTest, CocoaShowPreservesHiddenReplacement)
     DestroyWindow();
     EXPECT_FALSE(dmSys::Exists(m_Path));
 }
+
+// A fullscreen launch must fill the display holding the saved player frame and restore that frame on Control-Command-F.
+TEST_F(WindowPlacementTest, CocoaFullscreenOnRestoredDisplay)
+{
+    if (dmWindowTest::MonitorCount() < 2)
+    {
+        SKIP();
+    }
+
+    m_Params.m_FocusOnShow = true;
+    OpenAndShow();
+    int x, y, width, height;
+    dmWindowTest::WorkArea(1, &x, &y, &width, &height);
+    dmPlatform::SetWindowSize(m_Window, 321, 215);
+    SetPosition(x + (width - 321) / 2, y + (height - 215) / 2);
+    DestroyWindow();
+
+    dmWindowState::State saved;
+    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    m_Params.m_Fullscreen = true;
+    Recreate();
+    dmWindowTest::ExitFullscreenOnDisplay(m_Window, 1);
+    dmWindowTest::Position(m_Window, &x, &y);
+    dmWindowTest::ClientSize(m_Window, &width, &height);
+    EXPECT_EQ(saved.m_Rect.m_X, x);
+    EXPECT_EQ(saved.m_Rect.m_Y, y);
+    EXPECT_EQ(saved.m_Rect.m_Width, width);
+    EXPECT_EQ(saved.m_Rect.m_Height, height);
+}
 #endif
 
 // Verifies a fullscreen reboot never overwrites the last normal rectangle.

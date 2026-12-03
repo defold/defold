@@ -329,6 +329,8 @@ TEST_F(CocoaWindowTest, HiddenFocusMinimizeQuitAndReopen)
         [native performClose:nil];
         ASSERT_EQ(0u, dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
         ASSERT_EQ(dmPlatform::NATIVE_WINDOW_TYPE_NONE, dmPlatform::GetNativeWindowId(window).m_Type);
+        // A fullscreen launch without a saved frame starts on the primary display.
+        params.m_Title = "";
         params.m_Fullscreen = true;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         native = dmPlatform::GetOSXNSWindow(window);
@@ -535,6 +537,18 @@ static bool SendFullscreenShortcut(NSWindow* window)
     return [NSApp.mainMenu performKeyEquivalent:event];
 }
 
+void dmWindowTest::ExitFullscreenOnDisplay(HWindow window, int display)
+{
+    @autoreleasepool
+    {
+        NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        NSScreen* screen = [NSScreen screens][display];
+        EXPECT_TRUE(NSEqualRects(native.frame, screen.frame));
+        ASSERT_TRUE(SendFullscreenShortcut(native));
+        EXPECT_TRUE(native.styleMask & NSWindowStyleMaskTitled);
+    }
+}
+
 // Control-Command-F must toggle a borderless launch on its current screen and restore the exact player-selected frame.
 TEST_F(CocoaWindowTest, BorderlessFullscreenShortcutRestoresWindowedFrame)
 {
@@ -582,7 +596,7 @@ TEST_F(CocoaWindowTest, BorderlessFullscreenShortcutRestoresWindowedFrame)
     }
 }
 
-// The first exit from borderless fullscreen must honor a previously saved AppKit window frame.
+// Fullscreen must fill the display of the frame restored by AppKit and return to that frame on exit.
 TEST_F(CocoaWindowTest, BorderlessFullscreenRestoresSavedPlacement)
 {
     @autoreleasepool
@@ -595,11 +609,13 @@ TEST_F(CocoaWindowTest, BorderlessFullscreenRestoresSavedPlacement)
         frame.origin.x += 17;
         frame.size.width -= 41;
         [native setFrame:frame display:NO];
+        NSScreen* screen = native.screen;
         [native saveFrameUsingName:name];
         dmPlatform::CloseWindow(window);
         params.m_Fullscreen = true;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         native = dmPlatform::GetOSXNSWindow(window);
+        EXPECT_TRUE(NSEqualRects(native.frame, screen.frame));
         [native toggleFullScreen:nil];
         EXPECT_TRUE(NSEqualRects(native.frame, frame));
         [NSWindow removeFrameUsingName:name];
