@@ -378,7 +378,10 @@ defold_target_link_libraries(script_box2d_defold "${TARGET_PLATFORM}" SCOPE PUBL
 set_target_properties(script_box2d_defold PROPERTIES DEFOLD_SDK_HEADERS_TARGET gamesys_sdk_headers)
 
 # ========= script_box3d =========
-defold_add_library(script_box3d STATIC "${GS_SRC_DIR}/scripts/box3d/script_box3d.cpp")
+defold_add_library(script_box3d STATIC
+    "${GS_SRC_DIR}/scripts/box3d/script_box3d.cpp"
+    "${GS_SRC_DIR}/scripts/box3d/script_box3d_body.cpp"
+    "${GS_SRC_DIR}/scripts/box3d/script_box3d_world.cpp")
 target_include_directories(script_box3d PRIVATE "${GS_SRC_DIR}" "${GS_SRC_ROOT}")
 defold_get_box3d_library(SCRIPT_BOX3D_LIB)
 defold_target_link_libraries(script_box3d "${TARGET_PLATFORM}" SCOPE PUBLIC ${SCRIPT_BOX2D_DEPENDENCIES} ${SCRIPT_BOX3D_LIB})

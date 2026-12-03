@@ -29,8 +29,6 @@ Collision objects report collisions and contact points each physics step while i
 active contact. Triggers report one entry and exit per pair of objects, including
 objects with multiple shapes. Native extensions can read the borrowed world ID
 during the existing post-step broadcast.
-`b3d.world.set_component_events(world, false)` disables component event delivery
-for that collection while preserving its native event buffers.
 
 Selecting Box3D in the app manifest links `box3d_nosimd` on `wasm-web` and
 `wasm_pthread-web`. Selecting Box2D V3 alongside it also links `box2d_nosimd`,

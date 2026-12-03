@@ -1,12 +1,112 @@
+local dynamic_co = "/dynamic#co"
+local linear = vmath.vector3(8, 0, 0)
+local angular = vmath.vector3(0, 0, 2)
+local controller, proxy_world, proxy_body
+
+-- Check disabled and enabled bodies after their collision components receive each message.
+local function check_body_api(self, message_id)
+    if message_id == hash("check_disabled") then
+        assert(select("#", b3d.get_body(dynamic_co)) == 1)
+        -- Extra Lua arguments must never select a second return value.
+        assert(select("#", b3d.get_body(dynamic_co, true)) == 1)
+        local body = b3d.get_body(dynamic_co)
+        local world = b3d.get_world()
+        assert(b3d.body.is_valid(body) and b3d.world.is_valid(world))
+        assert(b3d.body.is_awake(body) == false)
+        assert(not pcall(b3d.body.is_valid, world))
+        assert(not pcall(b3d.world.is_valid, body))
+        assert(b3d.get_gameobject_id(body) == hash("/dynamic"))
+        assert(not pcall(b3d.get_gameobject_id, world))
+        local version = b3d.get_version()
+        assert(version.version == string.format("%d.%d.%d", version.major, version.middle, version.minor))
+
+        b3d.body.set_linear_velocity(body, linear)
+        b3d.body.set_angular_velocity(body, angular)
+        assert(vmath.length(b3d.body.get_linear_velocity(body)) == 0)
+        assert(vmath.length(b3d.body.get_angular_velocity(body)) == 0)
+
+        go.set(dynamic_co, "linear_velocity", linear)
+        go.set(dynamic_co, "angular_velocity", angular)
+        b3d.body.set_awake(body, false)
+        msg.post(dynamic_co, "enable")
+        msg.post("#script", "check_enabled")
+    elseif message_id == hash("check_enabled") then
+        local body = b3d.get_body(dynamic_co)
+        assert(b3d.body.is_awake(body))
+        assert(vmath.length(b3d.body.get_linear_velocity(body) - linear) < 0.0001)
+        assert(vmath.length(b3d.body.get_angular_velocity(body) - angular) < 0.0001)
+        b3d.body.set_linear_velocity(body, -linear)
+        b3d.body.set_angular_velocity(body, -angular)
+        assert(vmath.length(go.get(dynamic_co, "linear_velocity") + linear) < 0.0001)
+        assert(vmath.length(go.get(dynamic_co, "angular_velocity") + angular) < 0.0001)
+        b3d.body.set_awake(body, false)
+        assert(b3d.body.is_awake(body) == false)
+        b3d.body.set_awake(body, true)
+        assert(b3d.body.is_awake(body))
+        self.deleted_body = body
+        go.delete("/dynamic")
+    elseif message_id == hash("proxy_loaded") then
+        msg.post("#proxy", "enable")
+    elseif message_id == hash("proxy_ready") then
+        assert(b3d.world.is_valid(proxy_world) and b3d.body.is_valid(proxy_body))
+        if self.old_world then
+            -- Reusing the world slot must not revive handles from the unloaded collection.
+            assert(b3d.world.is_valid(self.old_world) == false, "reloading revived the old world")
+            assert(b3d.body.is_valid(self.old_body) == false, "reloading revived the old body")
+            self.world_checked = true
+        else
+            self.old_world, self.old_body = proxy_world, proxy_body
+            msg.post("#proxy", "unload")
+        end
+    elseif message_id == hash("proxy_unloaded") then
+        self.reload_proxy = true
+    end
+end
+
+function init(self)
+    if go.get_id() == hash("/probe") then
+        self.in_proxy = true
+        proxy_world, proxy_body = b3d.get_world(), b3d.get_body("#co")
+        msg.post(controller, "proxy_ready")
+        return
+    end
+    controller = msg.url()
+    msg.post("#proxy", "load")
+    msg.post(dynamic_co, "disable")
+    msg.post("#script", "check_disabled")
+end
+
+function on_message(self, message_id)
+    local ok, err = pcall(check_body_api, self, message_id)
+    if not ok then
+        io.stderr:write(err, "\n")
+        sys.exit(1)
+    end
+end
+
 -- Setting a parented kinematic body's transform must preserve the game object's local pose.
 local function check_transform(self)
+    -- The engine deletes the proxy collection at the end of the frame.
+    if self.reload_proxy and not go.exists("box3d_proxy:/probe") then
+        assert(b3d.world.is_valid(self.old_world) == false, "destroyed world is still valid")
+        assert(b3d.body.is_valid(self.old_body) == false, "destroyed body is still valid")
+        self.reload_proxy = false
+        msg.post("#proxy", "load")
+    end
     local body = b3d.get_body("#co")
     if self.teleported then
         local position, rotation = b3d.body.get_transform(body)
         assert(vmath.length(position - vmath.vector3(12, 0, 0)) < 0.0001,
             "kinematic body did not return to its game object's world position")
         assert(math.abs(rotation.x) > 0.99999, "kinematic body did not return to its game object's world rotation")
-        return true
+        if self.deleted_body and not go.exists("/dynamic") then
+            assert(b3d.body.is_valid(self.deleted_body) == false)
+            assert(not pcall(b3d.body.is_awake, self.deleted_body))
+            assert(not pcall(b3d.get_gameobject_id, self.deleted_body))
+            assert(not pcall(b3d.body.get_linear_velocity, self.deleted_body))
+            return self.world_checked
+        end
+        return
     end
 
     local target = vmath.vector3(20, 0, 0)
@@ -21,6 +121,7 @@ local function check_transform(self)
 end
 
 function fixed_update(self, dt)
+    if self.in_proxy then return end
     local ok, done = pcall(check_transform, self)
     if not ok then
         io.stderr:write(done, "\n")
