@@ -17,7 +17,7 @@ package com.dynamo.bob.pipeline;
 import com.dynamo.bob.CompileExceptionError;
 import com.dynamo.bob.util.MurmurHash;
 import com.dynamo.graphics.proto.Graphics.VertexAttribute;
-import com.dynamo.render.proto.Material.MaterialDesc;
+import com.dynamo.render.proto.Compute.ComputeDesc;
 import com.google.protobuf.ByteString;
 
 import java.nio.ByteBuffer;
@@ -256,8 +256,8 @@ public class GraphicsUtil {
         return attributeBuilder.build();
     }
 
-    public static MaterialDesc.Sampler buildSampler(MaterialDesc.Sampler samplerIn) throws CompileExceptionError {
-        MaterialDesc.Sampler.Builder samplerBuilder = MaterialDesc.Sampler.newBuilder(samplerIn);
+    public static ComputeDesc.Sampler buildSampler(ComputeDesc.Sampler samplerIn) throws CompileExceptionError {
+        ComputeDesc.Sampler.Builder samplerBuilder = ComputeDesc.Sampler.newBuilder(samplerIn);
         samplerBuilder.setNameHash(MurmurHash.hash64(samplerBuilder.getName()));
 
         String texture = samplerIn.getTexture();

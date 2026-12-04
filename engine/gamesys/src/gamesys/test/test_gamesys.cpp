@@ -1347,8 +1347,8 @@ TEST_F(MaterialComponentTest, ReloadInvalidMaterial)
     char path[1024];
     dmTestUtil::MakeHostPathf(path, sizeof(path), "build/src/gamesys/test/%s%s", GetContentFolder(), path_material);
 
-    dmRenderDDF::MaterialDesc* ddf = 0;
-    dmDDF::Result res = dmDDF::LoadMessageFromFile(path, dmRenderDDF::MaterialDesc::m_DDFDescriptor, (void**) &ddf);
+    dmRenderDDF::CompiledMaterial* ddf = 0;
+    dmDDF::Result res = dmDDF::LoadMessageFromFile(path, dmRenderDDF::CompiledMaterial::m_DDFDescriptor, (void**) &ddf);
     ASSERT_EQ(dmDDF::RESULT_OK, res);
 
     const char* program = ddf->m_Program;

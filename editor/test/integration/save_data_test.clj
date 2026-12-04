@@ -616,6 +616,10 @@
    {:default
     {"textures" :deprecated}} ; Migration tested in integration.save-data-test/silent-migrations-test.
 
+   'dmRenderDDF.ComputeDesc.Sampler
+   {:default
+    {"texture" :unimplemented}} ; Default texture resources not supported yet.
+
    'dmRenderDDF.MaterialDesc.Sampler
    {:default
     {"texture" :unimplemented}} ; Default texture resources not supported yet.

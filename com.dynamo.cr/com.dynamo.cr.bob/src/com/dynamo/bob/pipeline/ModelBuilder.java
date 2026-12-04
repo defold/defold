@@ -33,7 +33,7 @@ import com.dynamo.gamesys.proto.ModelProto.ModelDesc;
 import com.dynamo.gamesys.proto.ModelProto.Texture;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 import com.dynamo.graphics.proto.Graphics.VertexAttribute;
-import com.dynamo.render.proto.Material.MaterialDesc;
+import com.dynamo.render.proto.Material.CompiledMaterial;
 import com.dynamo.rig.proto.Rig;
 import com.dynamo.rig.proto.Rig.MeshSet;
 
@@ -115,7 +115,7 @@ public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
             geometry.addAll(meshSet.getRawModelsList());
         }
         for (Material material : materials) {
-            MaterialDesc compiledMaterial = MaterialDesc.parseFrom(project.getResource(material.getMaterial()).changeExt(".materialc").getContent());
+            CompiledMaterial compiledMaterial = CompiledMaterial.parseFrom(project.getResource(material.getMaterial()).changeExt(".materialc").getContent());
             ShaderDesc shader = ShaderDesc.parseFrom(project.getResource(compiledMaterial.getProgram()).output().getContent());
             List<String> skinAttributes = new ArrayList<>();
             for (ShaderDesc.ResourceBinding input : shader.getReflection().getInputsList()) {
@@ -263,11 +263,10 @@ public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
 
                 materialBuilder.addAllTextures(texturesList);
 
-                IResource materialBuildResource            = materialSourceResource.changeExt(".materialc");
-                MaterialDesc.Builder materialSourceBuilder = MaterialDesc.newBuilder();
-                materialSourceBuilder.mergeFrom(materialBuildResource.getContent());
+                IResource materialBuildResource = materialSourceResource.changeExt(".materialc");
+                CompiledMaterial compiledMaterial = CompiledMaterial.parseFrom(materialBuildResource.getContent());
 
-                List<VertexAttribute> materialAttributes      = materialSourceBuilder.getAttributesList();
+                List<VertexAttribute> materialAttributes      = compiledMaterial.getRenderState().getAttributesList();
                 List<VertexAttribute> modelAttributeOverrides = new ArrayList<VertexAttribute>();
 
                 for (int i=0; i < material.getAttributesCount(); i++) {
