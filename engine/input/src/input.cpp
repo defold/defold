@@ -1031,10 +1031,8 @@ namespace dmInput
                         Action* action = binding->m_Actions.Get(trigger.m_ActionId);
                         if (action != 0x0)
                         {
-                            for (uint32_t i = 0; i < text_packet->m_Size; ++i) {
-                                action->m_Text[i] = text_packet->m_Text[i];
-                            }
-                            action->m_Count = text_packet->m_Size;
+                            action->m_Count = dmMath::Min(text_packet->m_Size, dmHID::MAX_CHAR_COUNT - 1);
+                            memcpy(action->m_Text, text_packet->m_Text, action->m_Count);
                             action->m_HasText = action->m_Count > 0;
                             if (action->m_HasText)
                             {
@@ -1057,10 +1055,8 @@ namespace dmInput
                         Action* action = binding->m_Actions.Get(trigger.m_ActionId);
                         if (action != 0x0)
                         {
-                            for (uint32_t i = 0; i < marked_packet->m_Size; ++i) {
-                                action->m_Text[i] = marked_packet->m_Text[i];
-                            }
-                            action->m_Count = marked_packet->m_Size;
+                            action->m_Count = dmMath::Min(marked_packet->m_Size, dmHID::MAX_CHAR_COUNT - 1);
+                            memcpy(action->m_Text, marked_packet->m_Text, action->m_Count);
                             action->m_HasText = marked_packet->m_HasText || action->m_Count > 0;
                             if (action->m_HasText)
                             {

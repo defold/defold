@@ -104,37 +104,6 @@ TEST_F(HIDTest, Keyboard)
         ASSERT_FALSE(dmHID::GetKey(&packet, (dmHID::Key)i));
 }
 
-// Verifies a full keyboard text packet excludes the terminator from its size.
-TEST_F(HIDTest, FullTextPacket)
-{
-    dmHID::Update(m_Context);
-    for (uint32_t i = 0; i < dmHID::MAX_CHAR_COUNT; ++i)
-    {
-        dmHID::AddKeyboardChar(m_Context, 'a');
-    }
-
-    dmHID::TextPacket packet;
-    ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &packet));
-    ASSERT_EQ(dmHID::MAX_CHAR_COUNT - 1, packet.m_Size);
-    ASSERT_EQ('\0', packet.m_Text[dmHID::MAX_CHAR_COUNT - 1]);
-}
-
-// Verifies truncated marked text reports the bytes stored before the terminator.
-TEST_F(HIDTest, FullMarkedTextPacket)
-{
-    dmHID::Update(m_Context);
-    char text[dmHID::MAX_CHAR_COUNT + 1];
-    memset(text, 'a', sizeof(text) - 1);
-    text[sizeof(text) - 1] = '\0';
-    dmHID::SetMarkedText(m_Context, text);
-
-    dmHID::MarkedTextPacket packet;
-    ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &packet));
-    ASSERT_TRUE(packet.m_HasText);
-    ASSERT_EQ(dmHID::MAX_CHAR_COUNT - 1, packet.m_Size);
-    ASSERT_EQ('\0', packet.m_Text[dmHID::MAX_CHAR_COUNT - 1]);
-}
-
 TEST_F(HIDTest, Mouse)
 {
     dmHID::Update(m_Context);

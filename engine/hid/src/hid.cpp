@@ -17,7 +17,6 @@
 
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
-#include <dlib/math.h>
 #include <dlib/utf8.h>
 
 #include <platform/window.hpp>
@@ -191,8 +190,7 @@ namespace dmHID
             uint32_t n = dmUtf8::ToUtf8((uint16_t) chr, buf);
             buf[n] = '\0';
             TextPacket* p = &context->m_TextPacket;
-            size_t length = dmStrlCat(p->m_Text, buf, sizeof(p->m_Text));
-            p->m_Size = dmMath::Min(length, sizeof(p->m_Text) - 1);
+            p->m_Size = dmStrlCat(p->m_Text, buf, sizeof(p->m_Text));
         }
     }
 
@@ -218,8 +216,7 @@ namespace dmHID
         if (context) {
             MarkedTextPacket* p = &context->m_MarkedTextPacket;
             p->m_HasText = 1;
-            size_t length = dmStrlCpy(p->m_Text, text, sizeof(p->m_Text));
-            p->m_Size = dmMath::Min(length, sizeof(p->m_Text) - 1);
+            p->m_Size = dmStrlCpy(p->m_Text, text, sizeof(p->m_Text));
         }
     }
 
