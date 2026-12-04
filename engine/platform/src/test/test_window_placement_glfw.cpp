@@ -239,6 +239,30 @@ TEST_F(WindowPlacementTest, GLFWCloseRequest)
     EXPECT_FALSE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
 }
 
+static void RecordCurrentContext(void* data)
+{
+    *(GLFWwindow**)data = glfwGetCurrentContext();
+}
+
+// GLFW clears a destroyed current context. Graphics must see both contexts alive when it handles a native close.
+TEST_F(WindowPlacementTest, GraphicsClosePrecedesContextDestruction)
+{
+    m_Params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+    for (int use_aux_context = 0; use_aux_context < 2; ++use_aux_context)
+    {
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+        GLFWwindow* expected = use_aux_context ? m_Window->m_AuxWindow : m_Window->m_Window;
+        ASSERT_TRUE(expected);
+        glfwMakeContextCurrent(expected);
+        GLFWwindow* observed = 0;
+        dmPlatform::SetWindowGraphicsCloseCallback(m_Window, { RecordCurrentContext, &observed });
+        SendGLFWCloseEvent(m_Window);
+        dmPlatform::PollEvents(m_Window);
+        EXPECT_EQ(expected, observed);
+        ASSERT_FALSE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+    }
+}
+
 struct GLFWCloseAction
 {
     HWindow*                  m_Window;

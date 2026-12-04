@@ -90,7 +90,7 @@ namespace dmPlatform
         return WINDOW_RESULT_OK;
     }
 
-#if defined(DM_PLATFORM_MACOS)
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
     void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback)
     {
         window->m_GraphicsClose = callback;
