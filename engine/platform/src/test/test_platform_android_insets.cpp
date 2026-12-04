@@ -16,9 +16,13 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 
+#include "window.h"
+
 extern "C"
 {
-#include <android_window_backend.h>
+#include "android/android_jni.h"
+#include "android/android_util.h"
+#include "android/window_backend.h"
 }
 
 static int g_NativeWindow;
@@ -28,6 +32,53 @@ static int g_WindowHeight;
 static int g_WindowQueries;
 static int g_ResizeCount;
 static int g_QueueDuringCallback;
+
+static void DispatchWindowCommand(android_app* app, int8_t cmd)
+{
+    android_app_pre_exec_cmd(app, cmd);
+    dmNativeAndroidDispatchCommand(app, cmd);
+    android_app_post_exec_cmd(app, cmd);
+}
+
+// The first adapter can open after INIT_WINDOW, and replacing the activity surface preserves the open graphics window.
+TEST(AndroidWindow, FirstAdapterOpensAfterInitWindow)
+{
+    android_app app = {};
+    pthread_mutex_init(&app.mutex, 0);
+    pthread_cond_init(&app.cond, 0);
+    android_app* previous_app = g_AndroidApp;
+    g_AndroidApp = &app;
+
+    EXPECT_FALSE(dmNativeAndroidWindowOpened());
+    app.pendingWindow = (ANativeWindow*)&g_NativeWindow;
+    DispatchWindowCommand(&app, APP_CMD_INIT_WINDOW);
+    EXPECT_TRUE(dmNativeAndroidWindowOpened());
+
+    // This executable runs without the Activity services used by dmNativeOSInit and dmNativeOSTerminate.
+    dmNativeInitialized = 1;
+    HWindow window = WindowNew();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    EXPECT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
+
+    app.pendingWindow = 0;
+    DispatchWindowCommand(&app, APP_CMD_TERM_WINDOW);
+    EXPECT_FALSE(dmNativeAndroidWindowOpened());
+    EXPECT_TRUE(WindowGetStateParam(window, WINDOW_STATE_OPENED));
+    app.pendingWindow = (ANativeWindow*)&g_NativeWindow;
+    DispatchWindowCommand(&app, APP_CMD_INIT_WINDOW);
+    EXPECT_TRUE(dmNativeAndroidWindowOpened());
+    EXPECT_EQ(WINDOW_RESULT_WINDOW_ALREADY_OPENED, WindowOpen(window, &params));
+    WindowClose(window);
+    EXPECT_TRUE(dmNativeAndroidWindowOpened());
+
+    dmNativeInitialized = 0;
+    WindowDelete(window);
+    g_AndroidApp = previous_app;
+    pthread_cond_destroy(&app.cond);
+    pthread_mutex_destroy(&app.mutex);
+}
 
 // Wrap only the native surface access so both native platform backends can run without an Activity.
 extern "C" ANativeWindow* __wrap_dmNativeAcquireAndroidWindow(void)
