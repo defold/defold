@@ -132,9 +132,10 @@ namespace dmGameObject
             lua_setfield(L, action_table, "gamepad_unknown");
         }
 
+        const char* text = action.m_GamepadConnected && action.m_HasGamepadPacket ? action.m_GamepadName : action.m_Text;
         if (action.m_GamepadConnected)
         {
-            lua_pushlstring(L, action.m_Text, action.m_Count);
+            lua_pushlstring(L, text, action.m_Count);
             lua_setfield(L, action_table, "gamepad_name");
 
             const dmHID::GamepadGuid& guid = action.m_GamepadGuid;
@@ -340,7 +341,7 @@ namespace dmGameObject
 
         if (action.m_HasText)
         {
-            lua_pushlstring(L, action.m_Text, action.m_Count);
+            lua_pushlstring(L, text, action.m_Count);
             lua_setfield(L, action_table, "text");
         }
     }
