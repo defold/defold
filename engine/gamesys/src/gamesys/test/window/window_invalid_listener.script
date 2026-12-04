@@ -1,4 +1,5 @@
-local resize_count = 0
+local first_count = 0
+local second_count = 0
 local error = 0
 
 local function test_eq(a, b)
@@ -9,15 +10,24 @@ local function test_eq(a, b)
     assert(a == b)
 end
 
-function window_callback(self, event, data)
+local function test_resize_event(event, data)
     test_eq(event, window.WINDOW_EVENT_RESIZED)
     test_eq(data.width, 321)
     test_eq(data.height, 234)
-    resize_count = resize_count + 1
+end
+
+function first_window_callback(self, event, data)
+    test_resize_event(event, data)
+    first_count = first_count + 1
+end
+
+function second_window_callback(self, event, data)
+    test_resize_event(event, data)
+    second_count = second_count + 1
 end
 
 function init(self)
-    window.set_listener(window_callback)
+    window.set_listener(first_window_callback)
 
     local ok = pcall(window.set_listener, 1)
     test_eq(ok, false)
@@ -28,5 +38,16 @@ function update(self, dt)
 end
 
 function on_input(self, action_id, action)
-    test_eq(resize_count, 1)
+    if action.value == 1 then
+        test_eq(first_count, 1)
+        test_eq(second_count, 0)
+        window.set_listener(nil)
+    elseif action.value == 2 then
+        test_eq(first_count, 1)
+        test_eq(second_count, 0)
+        window.set_listener(second_window_callback)
+    else
+        test_eq(first_count, 1)
+        test_eq(second_count, 1)
+    end
 end

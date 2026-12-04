@@ -1713,7 +1713,7 @@ TEST_F(WindowTest, Events)
 }
 
 // Verifies that a non-function window.set_listener argument is rejected without destroying the
-// current callback, and that the original listener still receives subsequent window events.
+// current callback, that nil clears the listener, and that a function replaces it.
 // Guards against the use-after-free regression caused by destroying the callback before validation.
 TEST_F(WindowTest, InvalidSetListenerKeepsExistingCallback)
 {
@@ -1736,11 +1736,28 @@ TEST_F(WindowTest, InvalidSetListenerKeepsExistingCallback)
 
     dmGameObject::AcquireInputFocus(m_Collection, go);
 
-    dmGameSystem::OnWindowResized(321, 234);
-
     dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("test_action");
+
+    dmGameSystem::OnWindowResized(321, 234);
+
     input_action.m_Value = 1.0f;
+    dmGameObject::DispatchInput(m_Collection, &input_action, 1);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmGameSystem::OnWindowResized(321, 234);
+
+    input_action.m_Value = 2.0f;
+    dmGameObject::DispatchInput(m_Collection, &input_action, 1);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmGameSystem::OnWindowResized(321, 234);
+
+    input_action.m_Value = 0.0f;
     dmGameObject::DispatchInput(m_Collection, &input_action, 1);
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
