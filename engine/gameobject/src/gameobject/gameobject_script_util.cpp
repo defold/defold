@@ -17,7 +17,6 @@
 #include "gameobject_props.h"
 #include <stdint.h>
 #include <ddf/ddf.h>
-#include <dlib/static_assert.h>
 #include <resource/resource.h>
 #include <dmsdk/gameobject/res_lua.h>
 #include "../proto/gameobject/lua_ddf.h"
@@ -84,6 +83,51 @@ namespace dmGameObject
         return dmGameObject::RESULT_OK;
     }
 
+    static void PushInputSource(lua_State* L, dmHID::InputSource source)
+    {
+        switch (source)
+        {
+            case dmHID::INPUT_SOURCE_KEYBOARD:
+            {
+                static const dmhash_t keyboard = dmHashString64("keyboard");
+                dmScript::PushHash(L, keyboard);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_TEXT:
+            {
+                static const dmhash_t text = dmHashString64("text");
+                dmScript::PushHash(L, text);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_MOUSE:
+            {
+                static const dmhash_t mouse = dmHashString64("mouse");
+                dmScript::PushHash(L, mouse);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_TOUCH:
+            {
+                static const dmhash_t touch = dmHashString64("touch");
+                dmScript::PushHash(L, touch);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_GAMEPAD:
+            {
+                static const dmhash_t gamepad = dmHashString64("gamepad");
+                dmScript::PushHash(L, gamepad);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_ACCELEROMETER:
+            {
+                static const dmhash_t accelerometer = dmHashString64("accelerometer");
+                dmScript::PushHash(L, accelerometer);
+                return;
+            }
+        }
+
+        lua_pushnil(L);
+    }
+
     void PushInputActionArgs(lua_State* L, const InputAction& action)
     {
         DM_LUA_STACK_CHECK(L, 2);
@@ -102,23 +146,8 @@ namespace dmGameObject
 
         int action_table = lua_gettop(L);
 
-        // Indexed by dmHID::InputSource.
-        static const dmhash_t source_hashes[] = {
-            dmHashString64("keyboard"),
-            dmHashString64("text"),
-            dmHashString64("mouse"),
-            dmHashString64("touch"),
-            dmHashString64("gamepad"),
-            dmHashString64("accelerometer"),
-        };
-        DM_STATIC_ASSERT(DM_ARRAY_SIZE(source_hashes) == dmHID::INPUT_SOURCE_ACCELEROMETER + 1, Invalid_Input_Source_Count);
-        const bool valid_source = action.m_Source < DM_ARRAY_SIZE(source_hashes);
-        assert(valid_source);
-        if (valid_source)
-        {
-            dmScript::PushHash(L, source_hashes[action.m_Source]);
-            lua_setfield(L, action_table, "source");
-        }
+        PushInputSource(L, (dmHID::InputSource)action.m_Source);
+        lua_setfield(L, action_table, "source");
 
         if (action.m_IsGamepad)
         {
@@ -132,9 +161,10 @@ namespace dmGameObject
             lua_setfield(L, action_table, "gamepad_unknown");
         }
 
+        const char* text = action.m_GamepadConnected && action.m_HasGamepadPacket ? action.m_GamepadName : action.m_Text;
         if (action.m_GamepadConnected)
         {
-            lua_pushlstring(L, action.m_Text, action.m_Count);
+            lua_pushlstring(L, text, action.m_Count);
             lua_setfield(L, action_table, "gamepad_name");
 
             const dmHID::GamepadGuid& guid = action.m_GamepadGuid;
@@ -340,7 +370,7 @@ namespace dmGameObject
 
         if (action.m_HasText)
         {
-            lua_pushlstring(L, action.m_Text, action.m_Count);
+            lua_pushlstring(L, text, action.m_Count);
             lua_setfield(L, action_table, "text");
         }
     }

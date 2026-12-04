@@ -3694,6 +3694,10 @@ namespace dmGameObject
         if (source.m_HasGamepadPacket)
         {
             action->m_GamepadPacket = source.m_GamepadPacket;
+            if (source.m_GamepadConnected)
+            {
+                memcpy(action->m_GamepadName, source.m_GamepadName, source.m_Count + 1);
+            }
         }
         else if (source.m_HasText)
         {
@@ -3703,6 +3707,7 @@ namespace dmGameObject
         {
             memcpy(action->m_Touch, source.m_Touch, source.m_Count * sizeof(dmHID::Touch));
         }
+
         if (source.m_GamepadConnected)
         {
             action->m_GamepadGuid = source.m_GamepadGuid;

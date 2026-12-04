@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "test_gamesys_private.h"
+#include <input/input.h>
 extern "C" {
 #include <lua/lualib.h>
 }
@@ -2865,7 +2866,7 @@ TEST_P(DrawCountTest, DrawCount)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-// Both script types should receive the device GUID on connection, including for unmapped gamepads.
+// Both script types must receive connection metadata, including when a real binding also requests raw input.
 TEST_F(GamepadConnectedTest, TestGamepadConnectedInputEvent)
 {
     dmGameSystem::ScriptLibContext scriptlibcontext;
@@ -2927,6 +2928,32 @@ TEST_F(GamepadConnectedTest, TestGamepadConnectedInputEvent)
     raw.m_GamepadPacket.m_Hat[0] = 2;
 
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, actions, DM_ARRAY_SIZE(actions)));
+
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_CONNECTED, "gamepad_combined" },
+        { dmInputDDF::GAMEPAD_RAW, "gamepad_combined" },
+    };
+    dmInputDDF::InputBinding input_binding = {};
+    input_binding.m_GamepadTrigger.m_Data = triggers;
+    input_binding.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_InputContext);
+    dmInput::SetBinding(binding, &input_binding);
+
+    dmHID::HGamepad gamepad = dmHID::GetGamepad(m_HidContext, 0);
+    dmHID::SetGamepadConnectivity(m_HidContext, 0, true);
+    dmHID::SetGamepadAxis(gamepad, 0, 0.75f);
+    dmHID::SetGamepadButton(gamepad, last_button, true);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, m_InputContext));
+
+    dmHID::SetGamepadAxis(gamepad, 0, -0.5f);
+    dmHID::SetGamepadButton(gamepad, last_button, false);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, m_InputContext));
+    dmInput::DeleteBinding(binding);
+
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
@@ -2938,7 +2965,7 @@ TEST_F(GamepadConnectedTest, TestGamepadConnectedInputEvent)
     {
         dmScript::PushHash(L, dmHashString64(components[i]));
         lua_gettable(L, -2);
-        ASSERT_EQ((int)DM_ARRAY_SIZE(actions), lua_tointeger(L, -1));
+        ASSERT_EQ((int)DM_ARRAY_SIZE(actions) + 2, lua_tointeger(L, -1));
         lua_pop(L, 1);
     }
 
