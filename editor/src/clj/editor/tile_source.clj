@@ -484,16 +484,15 @@
     (g/connect collision-group-node :collision-group-node self :collision-group-nodes)))
 
 (g/defnk produce-tile-source-outline [_node-id child-outlines]
-  (let [{coll-outlines true anim-outlines false} (group-by #(g/node-instance? CollisionGroupNode (:node-id %)) child-outlines)]
+  (let [{coll-outlines true anim-outlines false :or {coll-outlines [] anim-outlines []}}
+        (group-by #(g/node-instance? CollisionGroupNode (:node-id %)) child-outlines)]
     {:node-id _node-id
      :node-outline-key "Tile Source"
      :label (localization/message "outline.tile-source")
      :icon tile-source-icon
-     :children (localization/annotate-as-sorted
-                 (fn [localization-state _]
-                   (into (localization/natural-sort-by-label localization-state coll-outlines)
-                         (localization/natural-sort-by-label localization-state anim-outlines)))
-                 (-> coll-outlines (or []) (into anim-outlines)))
+     :children (localization/concat-sort-groups
+                 (localization/annotate-as-sorted localization/natural-sort-by coll-outlines)
+                 (localization/annotate-as-sorted localization/natural-sort-by anim-outlines))
      :child-reqs [{:node-type TileAnimationNode
                    :tx-attach-fn attach-animation-node}
                   {:node-type CollisionGroupNode

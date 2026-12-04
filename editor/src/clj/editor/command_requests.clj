@@ -30,7 +30,8 @@
             [editor.web-server :as web-server]
             [util.coll :as coll]
             [util.http-server :as http-server])
-  (:import [com.dynamo.bob.util Library$Result]))
+  (:import [com.dynamo.bob.util Library$Result]
+           [java.util.concurrent CompletableFuture CompletionException]))
 
 (set! *warn-on-reflection* true)
 
@@ -114,7 +115,13 @@
       handler)))
 
 (defn- execute-handler! [handler]
-  (future/unwrap @(fx/on-fx-thread (ui/execute-handler-ctx handler))))
+  (let [result @(fx/on-fx-thread (ui/execute-handler-ctx handler))]
+    (if-not (instance? CompletableFuture result)
+      result
+      (try
+        (.join ^CompletableFuture result)
+        (catch CompletionException e
+          (throw (.getCause e)))))))
 
 (defn- execute-command! [ui-node command user-data]
   (execute-handler! (resolve-command-handler! ui-node command user-data)))

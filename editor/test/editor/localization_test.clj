@@ -47,6 +47,35 @@
      (bundle locale->content)
      #(throw %))))
 
+;; Projected values keep the sort rules and boundaries of nested groups.
+(deftest sort-annotated-groups-by-projection
+  (let [localization @(make)
+
+        first-group
+        (localization/annotate-as-sorted
+          localization/natural-sort-by
+          [{:label "Zulu"} {:label "Bravo"}])
+
+        unsorted-group [{:label "Quebec"} {:label "Charlie"}]
+
+        last-group
+        (localization/annotate-as-sorted
+          localization/natural-sort-by
+          [{:label "Mike"} {:label "Alpha"}])
+
+        annotated-items
+        (localization/concat-sort-groups
+          first-group
+          (localization/concat-sort-groups unsorted-group last-group))
+
+        projected-items
+        (mapv #(hash-map :name (:label %)) annotated-items)]
+    (is (= ["Bravo" "Zulu" "Quebec" "Charlie" "Alpha" "Mike"]
+           (mapv :name
+                 (localization/sort-if-annotated-by localization :name annotated-items projected-items))))
+    (is (= ["Bravo" "Zulu" "Quebec" "Charlie" "Alpha" "Mike"]
+           (mapv :label (localization/sort-if-annotated localization annotated-items))))))
+
 (deftest pattern-test
   (testing "message pattern"
     (let [localization (make {"en" "hello = Hello, {name}!
