@@ -477,6 +477,12 @@ static void TestPendingUploads(Fixture& fixture)
     memset(data, 0, sizeof(data));
     HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STATIC_DRAW);
     HVertexBuffer discarded = NewVertexBuffer(fixture.m_Context, TRIANGLE_VERTEX_BYTES, TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
+    // Rewrite the vertex slice after another buffer has queued a copy, then patch
+    // both buffers. The eventual draw must see the latest contents of each slice.
+    SetVertexBufferData(vertices, sizeof(data), 0, BUFFER_USAGE_STATIC_DRAW);
+    SetVertexBufferSubData(vertices, 0, TRIANGLE_VERTEX_BYTES, TRIANGLES);
+    SetIndexBufferSubData(indices, 0, TRIANGLE_INDEX_BYTES, 0);
+    SetIndexBufferSubData(indices, sizeof(uint16_t), 2 * sizeof(uint16_t), INDICES + 1);
     Require(((DeviceBuffer*) vertices)->m_HasPendingUpload, "queued buffer tracks pending copies");
     HVertexBuffer empty = NewVertexBuffer(fixture.m_Context, 0, 0, BUFFER_USAGE_STATIC_DRAW);
     Require(!((DeviceBuffer*) empty)->m_HasPendingUpload, "empty buffer has no pending copies to cancel");
@@ -543,6 +549,42 @@ static void TestLargePendingUploadsAndBytePatches(Fixture& fixture)
 
     DeleteIndexBuffer(indices);
     puts("PASS: staging block growth, caller lifetime, byte patches and zero-fill");
+}
+
+// Pre-frame patches exceeding either batch limit must reach the GPU in order without a swapchain acquire.
+static void TestPendingUploadLimits(Fixture& fixture)
+{
+    VulkanContext* context = (VulkanContext*) fixture.m_Context;
+    const uint32_t block_size = 4 * 1024 * 1024;
+    HVertexBuffer vertices = NewVertexBuffer(fixture.m_Context, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
+    HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, 0, BUFFER_USAGE_STATIC_DRAW);
+    HVertexBuffer large = NewVertexBuffer(fixture.m_Context, block_size, 0, BUFFER_USAGE_STATIC_DRAW);
+    fixture.Begin();
+    fixture.End();
+
+    for (uint32_t i = 0; i <= PENDING_BUFFER_UPLOAD_BYTE_LIMIT / block_size; ++i)
+    {
+        SetVertexBufferSubData(large, 0, block_size, 0);
+    }
+
+    Require(context->m_PendingBufferUploadBytes == block_size, "byte limit submits earlier copies without acquiring");
+    // Its last pending copy is canceled; the submitted copies still need a live destination.
+    DeleteVertexBuffer(large);
+
+    for (uint32_t i = 0; i < PENDING_BUFFER_UPLOAD_COPY_LIMIT; ++i)
+    {
+        SetIndexBufferSubData(indices, sizeof(uint16_t), sizeof(uint16_t), INDICES + 1);
+    }
+
+    SetIndexBufferSubData(indices, 2 * sizeof(uint16_t), sizeof(uint16_t), INDICES + 2);
+    Require(context->m_PendingBufferUploads.Size() == 1, "copy limit submits earlier patches without acquiring");
+    fixture.Begin();
+    fixture.DrawCell(0, vertices, indices);
+    const bool expected[] = { true };
+    fixture.CheckCellColors(1, expected);
+    fixture.End();
+    DeleteVertexBuffer(vertices);
+    DeleteIndexBuffer(indices);
 }
 
 // A one-time batch of static meshes must release excess staging after the frame slot goes idle.
@@ -750,6 +792,7 @@ int main(int argc, char** argv)
     TestPendingUploads(fixture);
     TestLargePendingUploadsAndBytePatches(fixture);
     TestStagingAfterLoadSpike(fixture);
+    TestPendingUploadLimits(fixture);
     if (((VulkanContext*) fixture.m_Context)->m_PhysicalDevice.m_Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
     {
         TestMappedReuseAndDeletion(fixture);

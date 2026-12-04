@@ -39,6 +39,8 @@ namespace dmGraphics
     const uint64_t                    TEXTURE_UPLOAD_IDLE_BUDGET               = 16 * 1024 * 1024;
     const uint64_t                    BUFFER_UPLOAD_IDLE_BUDGET                = 16 * 1024 * 1024;
     const uint64_t                    BUFFER_UPLOAD_FRAME_CACHE_LIMIT          = 64 * 1024 * 1024;
+    const uint64_t                    PENDING_BUFFER_UPLOAD_BYTE_LIMIT         = 64 * 1024 * 1024;
+    const uint32_t                    PENDING_BUFFER_UPLOAD_COPY_LIMIT         = 1024;
 
     enum VulkanResourceType
     {
@@ -98,6 +100,7 @@ namespace dmGraphics
         explicit DeviceBuffer(VkBufferUsageFlags usage)
         : m_Base()
         , m_MappedBackings(0)
+        , m_PendingFullUpload(0)
         , m_Usage(usage)
         , m_StorageAccess(0)
         , m_StorageStages(0)
@@ -109,6 +112,8 @@ namespace dmGraphics
         Buffer                 m_Base;
         DeviceBufferAllocation m_Allocation;
         MappedBufferBackings*  m_MappedBackings;
+        // Mapped staging slice for the latest unsubmitted full write, if any.
+        uint8_t*               m_PendingFullUpload;
         VkBufferUsageFlags     m_Usage;
         VkAccessFlags          m_StorageAccess;
         VkPipelineStageFlags   m_StorageStages;
@@ -586,9 +591,10 @@ namespace dmGraphics
         BufferUploadPool                   m_BufferUploadPools[DM_MAX_FRAMES_IN_FLIGHT];
         BufferUploadPool                   m_SynchronousBufferUploadPool;
         // Pre-frame writes use retired staging storage without waiting for the next frame.
-        // BeginFrame exchanges this pool with its fenced pool before recording the copies.
+        // A full batch can use the next frame slot's fence without acquiring an image.
         BufferUploadPool                   m_PendingBufferUploadPool;
         dmArray<PendingBufferUpload>       m_PendingBufferUploads;
+        uint64_t                           m_PendingBufferUploadBytes; // Includes slices canceled since the last pool reset.
         TextureUploadPool                  m_TextureUploadPool;
         DescriptorAllocator                m_MainDescriptorAllocators[DM_MAX_FRAMES_IN_FLIGHT];
         uint32_t                           m_DescriptorAllocatorGeneration[DM_MAX_FRAMES_IN_FLIGHT];

@@ -730,6 +730,10 @@ namespace dmGraphics
         VkFenceCreateInfo fence_info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
         VkFence fence = VK_NULL_HANDLE;
         res = vkCreateFence(vk_device, &fence_info, NULL, &fence);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         VkSubmitInfo submit_info = {};
         submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -739,6 +743,7 @@ namespace dmGraphics
         res = QueueSubmit(logical_device, 1, &submit_info, fence);
         if (res != VK_SUCCESS)
         {
+            vkDestroyFence(vk_device, fence, 0);
             return res;
         }
 

@@ -398,6 +398,7 @@ static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEnt
 static PFN_vkCreateSwapchainKHR g_CreateSwapchainEntryPoint = (PFN_vkCreateSwapchainKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateSwapchainKHR");
 static PFN_vkCreateImage g_CreateImageEntryPoint = (PFN_vkCreateImage) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImage");
 static PFN_vkCreateBuffer g_CreateBufferEntryPoint = (PFN_vkCreateBuffer) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateBuffer");
+static PFN_vkCreateFence g_CreateFenceEntryPoint = (PFN_vkCreateFence) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateFence");
 static PFN_vkCreateImageView g_CreateImageViewEntryPoint = (PFN_vkCreateImageView) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImageView");
 static PFN_vkCreateFramebuffer g_CreateFramebufferEntryPoint = (PFN_vkCreateFramebuffer) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateFramebuffer");
 
@@ -427,6 +428,12 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, 
                                                                const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain)
 {
     return g_CreateSwapchainEntryPoint(device, create_info, allocator, swapchain);
+}
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateFence(VkDevice device, const VkFenceCreateInfo* info,
+                                                        const VkAllocationCallbacks* allocator, VkFence* fence)
+{
+    return g_CreateFenceEntryPoint(device, info, allocator, fence);
 }
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
@@ -460,6 +467,7 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(VkDevice device, c
 #define vkCreateSwapchainKHR g_CreateSwapchainEntryPoint
 #define vkCreateImage g_CreateImageEntryPoint
 #define vkCreateBuffer g_CreateBufferEntryPoint
+#define vkCreateFence g_CreateFenceEntryPoint
 #define vkCreateImageView g_CreateImageViewEntryPoint
 #define vkCreateFramebuffer g_CreateFramebufferEntryPoint
 #endif
@@ -879,6 +887,38 @@ TEST_F(VulkanWindowResizeTest, FailedBufferGrowthPreservesStaging)
     DeleteVertexBuffer((HVertexBuffer) buffer);
 }
 
+static VkResult VKAPI_CALL FailFenceCreation(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence*)
+{
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+// A failed pre-frame submission must leave the slot fence signaled and the queued copies available for retry.
+TEST_F(VulkanWindowResizeTest, FailedPendingUploadBatchCanRetry)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    HVertexBuffer buffer = NewVertexBuffer(m_Context, 16, 0, BUFFER_USAGE_STATIC_DRAW);
+    DrawFrame();
+    for (uint32_t i = 0; i < PENDING_BUFFER_UPLOAD_COPY_LIMIT; ++i)
+    {
+        SetVertexBufferSubData(buffer, 0, sizeof(i), &i);
+    }
+
+    FrameResource& slot = context->m_FrameResources[context->m_CurrentFrameInFlight];
+    VkFence original = slot.m_SubmitFence;
+    context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+    PFN_vkCreateFence create_fence = vkCreateFence;
+    vkCreateFence = FailFenceCreation;
+    SetVertexBufferSubData(buffer, 4, 4, 0);
+    vkCreateFence = create_fence;
+    ASSERT_EQ(original, slot.m_SubmitFence);
+    ASSERT_EQ(VK_SUCCESS, vkGetFenceStatus(context->m_LogicalDevice.m_Device, original));
+    ASSERT_EQ(PENDING_BUFFER_UPLOAD_COPY_LIMIT, context->m_PendingBufferUploads.Size());
+    SetVertexBufferSubData(buffer, 4, 4, 0);
+    ASSERT_EQ(1u, context->m_PendingBufferUploads.Size());
+    DrawFrame();
+    DeleteVertexBuffer(buffer);
+}
+
 // Failed acquisition at zero extent must skip rendering and preserve queued uploads until the swapchain recovers.
 TEST_F(VulkanWindowResizeTest, OutOfDateAcquireAtZeroExtentSkipsRenderingAndRecovers)
 {
@@ -897,6 +937,14 @@ TEST_F(VulkanWindowResizeTest, OutOfDateAcquireAtZeroExtentSkipsRenderingAndReco
     {
         BeginFrame(m_Context);
         ASSERT_FALSE(context->m_FrameBegun);
+        // The game can keep streaming geometry while acquisition is stalled.
+        for (uint32_t write = 0; write < 64; ++write)
+        {
+            SetVertexBufferData(buffer, 16, 0, BUFFER_USAGE_STATIC_DRAW);
+            SetVertexBufferSubData(buffer, 4, sizeof(write), &write);
+        }
+
+        EXPECT_EQ(16u, context->m_PendingBufferUploadBytes);
         EXPECT_TRUE(context->m_SwapChainNeedsRecheck);
         EXPECT_TRUE(context->m_SwapChainNeedsRebuild);
         EXPECT_EQ(0u, g_SwapchainCreations);
