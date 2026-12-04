@@ -1,8 +1,11 @@
 import contextlib
 import io
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 import check_android_elf
 
@@ -18,6 +21,33 @@ ALIGNED_HEADERS = '''
 
 
 class AndroidElfTests(unittest.TestCase):
+    # Inspect the packaged bytes for both 64-bit ABIs, including libraries in AAB feature modules.
+    def test_packaged_libraries(self):
+        for suffix, prefix in [('.apk', ''), ('.aab', 'feature/')]:
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / ('game' + suffix)
+                members = [prefix + 'lib/arm64-v8a/libgame.so', prefix + 'lib/x86_64/libextension.so']
+                with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as package:
+                    package.writestr(members[0], b'good')
+                    package.writestr(members[1], b'bad')
+                    package.writestr(prefix + 'lib/armeabi-v7a/libgame.so', b'32-bit')
+                    package.writestr(prefix + 'assets/libgame.so', b'asset')
+                with mock.patch.object(check_android_elf, 'check_elf',
+                                       side_effect=lambda _, file: [] if file.read_bytes() == b'good' else ['unaligned']):
+                    self.assertEqual([(f'{path}!/{members[0]}', []), (f'{path}!/{members[1]}', ['unaligned'])],
+                                     list(check_android_elf.check_artifact('llvm-readelf', path)))
+
+    # A missing 64-bit ABI or a damaged package must fail the artifact check.
+    def test_empty_or_invalid_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'game.apk'
+            with zipfile.ZipFile(path, 'w') as package:
+                package.writestr('lib/armeabi-v7a/libgame.so', b'32-bit')
+            self.assertEqual([(path, ['No 64-bit Android libraries found'])],
+                             list(check_android_elf.check_artifact('llvm-readelf', path)))
+            path.write_bytes(b'broken')
+            self.assertTrue(list(check_android_elf.check_artifact('llvm-readelf', path))[0][1])
+
     # Accept a RELRO segment whose start is unaligned but whose end is 16 KB aligned.
     def test_aligned_headers(self):
         self.assertEqual([], check_android_elf.check_program_headers(ALIGNED_HEADERS))

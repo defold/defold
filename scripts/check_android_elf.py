@@ -1,8 +1,12 @@
-"""Check 16 KB PT_LOAD and GNU_RELRO alignment in linked Android ELF files."""
+"""Check 16 KB PT_LOAD and GNU_RELRO alignment in Android ELF files, APKs and AABs."""
 
 import argparse
+from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
 
 
 PAGE_SIZE = 16384
@@ -43,27 +47,59 @@ def check_program_headers(output):
     return errors
 
 
+def check_elf(readelf, path):
+    try:
+        result = subprocess.run([readelf, '--program-headers', '--wide', str(path)],
+                                check=True, capture_output=True, text=True)
+        return check_program_headers(result.stdout)
+    except subprocess.CalledProcessError as error:
+        return ['readelf failed: ' + error.stderr.strip()]
+    except OSError as error:
+        return [str(error)]
+
+
+def check_artifact(readelf, path):
+    suffix = Path(path).suffix.lower()
+    if suffix not in ('.apk', '.aab'):
+        yield path, check_elf(readelf, path)
+        return
+
+    # APKs store libraries at the root. Each AAB module has its own lib directory.
+    found = False
+    try:
+        with zipfile.ZipFile(path) as archive, tempfile.TemporaryDirectory() as directory:
+            library = Path(directory) / 'library.so'
+            for entry in archive.infolist():
+                parts = entry.filename.split('/')
+                if suffix == '.aab':
+                    parts = parts[1:]
+                if (len(parts) != 3 or parts[0] != 'lib' or
+                        parts[1] not in ('arm64-v8a', 'x86_64') or not parts[2].endswith('.so')):
+                    continue
+                found = True
+                with archive.open(entry) as src, library.open('wb') as dst:
+                    shutil.copyfileobj(src, dst)
+                yield f'{path}!/{entry.filename}', check_elf(readelf, library)
+        if not found:
+            yield path, ['No 64-bit Android libraries found']
+    except (OSError, zipfile.BadZipFile) as error:
+        yield path, [str(error)]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--readelf', required=True, help='Path to the NDK llvm-readelf')
-    parser.add_argument('files', nargs='+', help='64-bit Android shared libraries or executables')
+    parser.add_argument('files', nargs='+', help='64-bit Android ELF files or packages containing 64-bit libraries')
     args = parser.parse_args(argv)
     failed = False
     for path in args.files:
-        try:
-            result = subprocess.run([args.readelf, '--program-headers', '--wide', path],
-                                    check=True, capture_output=True, text=True)
-            errors = check_program_headers(result.stdout)
-        except subprocess.CalledProcessError as error:
-            errors = ['readelf failed: ' + error.stderr.strip()]
-        except OSError as error:
-            errors = [str(error)]
-        if errors:
-            failed = True
-            for error in errors:
-                print('%s: %s' % (path, error), file=sys.stderr)
-        else:
-            print('%s: 16 KB ELF alignment OK' % path)
+        for name, errors in check_artifact(args.readelf, path):
+            if errors:
+                failed = True
+                for error in errors:
+                    print('%s: %s' % (name, error), file=sys.stderr)
+            else:
+                print('%s: 16 KB ELF alignment OK' % name)
     if failed:
         print('Rebuild with -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384.',
               file=sys.stderr)

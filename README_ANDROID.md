@@ -167,7 +167,18 @@ Check references to `ANDROID_BUILD_TOOLS_VERSION`, `ANDROID_SDK_PLATFORM` and `A
 
 ### Update Extender
 
-Update the matching Android image in Extender so native extensions build with the same SDK, Build Tools and NDK as the engine. See the [Android image definition](https://github.com/defold/extender/blob/dev/server/docker/Dockerfile.android.ndk25_sdk36-env).
+Use the same NDK, compile platform and Build Tools for the Extender worker. Set all three Android entries in [platform.sdks.json](share/platform.sdks.json) to its versioned route. The route must exist on each build server before distributing an engine SDK that selects it. See the [Android image definition](https://github.com/defold/extender/blob/dev/server/docker/Dockerfile.android.sdk-env).
+
+### Verify the Android packages
+
+Bundle a stock game and a game with native extensions as both APK and AAB. Check the ELF segments of the 64-bit libraries inside each package, including libraries supplied by extensions. Use the NDK's `llvm-readelf` and the SDK Build Tools' `zipalign`.
+
+```sh
+python3 scripts/check_android_elf.py --readelf "$READELF" Game.apk Game.aab
+zipalign -c -P 16 4 Game.apk
+```
+
+Install the game on an API 21 device and a 16 KB device. For the AAB, generate device-specific APKs with bundletool and check alignment in the split containing the native libraries.
 
 ### Reinstall and rebuild
 
