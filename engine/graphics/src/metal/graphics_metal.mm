@@ -4751,6 +4751,8 @@ namespace dmGraphics
                 dmLogError("Metal does not support storage usage for depth/stencil render-target attachments.");
                 return FailMetalRenderTargetCreation(_context, rt, ds_params.m_Width, ds_params.m_Height);
             }
+            // TODO: For sampled MSAA depth, attach a single-sample resolve texture and select
+            // a supported depthResolveFilter on the render pass depth attachment.
             if (rt->m_Base.m_SampleCount > 1 && (ds_create_params.m_UsageHintBits & (TEXTURE_USAGE_FLAG_SAMPLE | TEXTURE_USAGE_FLAG_INPUT)))
             {
                 dmLogError("Metal does not support shader-readable multisampled depth/stencil render-target attachments because the backend has no depth resolve path.");

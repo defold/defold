@@ -2612,8 +2612,6 @@ form.title.liveupdate.liveupdate.publickey = マニフェスト公開鍵を選�
 form.label.liveupdate.liveupdate.privatekey = 秘密鍵
 form.help.liveupdate.liveupdate.privatekey = 非推奨です。マニフェストの秘密鍵は使用されなくなっており、この設定を行うとプロジェクトで致命的なエラーが発生します。以前は、Live Updateマニフェストに署名するために、検証用公開鍵と対になるPKCS \#8 DERエンコード形式のRSA秘密鍵を指定するものでした。秘密鍵は機密として厳重に管理する必要があります。
 form.title.liveupdate.liveupdate.privatekey = マニフェストの秘密鍵を選択
-form.label.liveupdate.liveupdate.supported-versions = サポートされているエンジンのバージョン
-form.help.liveupdate.liveupdate.supported-versions = このライブアップデート・マニフェストをマウント可能な、追加のエンジンバージョン文字列です。カンマ区切りのリストとして入力してください。ビルド時のエンジンバージョンは常に含まれます。実行中のエンジンがいずれにも一致しない場合、マウントは `ENGINE_VERSION_MISMATCH` エラーで失敗します。
 
 form.label.material = マテリアル
 form.label.material.programs = プログラム

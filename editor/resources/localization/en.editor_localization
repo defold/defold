@@ -304,6 +304,7 @@ dialog.quit-defold.title = Quit Defold?
 dialog.quit-defold.header = Unsaved changes exist, are you sure you want to quit?
 dialog.quit-defold.button.cancel = Cancel and Keep Working
 dialog.quit-defold.button.quit = Quit Without Saving
+dialog.quit-defold.button.save-and-quit = Save and Quit
 
 # Project directory unavailable dialog
 
@@ -2745,8 +2746,6 @@ form.title.liveupdate.liveupdate.publickey = Select Manifest Public Key
 form.label.liveupdate.liveupdate.privatekey = Private Key
 form.help.liveupdate.liveupdate.privatekey = Deprecated. Manifest private keys are no longer used and this setting causes a fatal project error. It formerly selected the PKCS #8 DER-encoded RSA private key paired with the public verification key to sign a Live Update manifest. Private keys must be kept secret.
 form.title.liveupdate.liveupdate.privatekey = Select Manifest Private Key
-form.label.liveupdate.liveupdate.supported-versions = Supported Engine Versions
-form.help.liveupdate.liveupdate.supported-versions = Additional engine version strings that may mount this Live Update manifest. Enter them as a comma-separated list. The build engine version is always included. Mounting fails with `ENGINE_VERSION_MISMATCH` when the running engine matches none of them.
 
 form.label.material = Material
 form.label.material.programs = Programs

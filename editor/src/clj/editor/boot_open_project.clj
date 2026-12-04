@@ -66,6 +66,7 @@
             [editor.workspace :as workspace]
             [service.log :as log]
             [service.smoke-log :as slog]
+            [util.coll :as coll]
             [util.debug-util :as du]
             [util.http-server :as http-server])
   (:import [java.io File]
@@ -344,45 +345,71 @@
 
       (ui/user-data! scene ::ui/refresh-requested? true)
 
-      (ui/on-closing! stage (fn [_]
-                              (let [dirty-save-data (project/dirty-save-data project)
-                                    auto-save-on-quit? (prefs/get prefs [:workflow :save-on-app-focus-lost])]
-                                (if (and auto-save-on-quit? (seq dirty-save-data))
+      (ui/on-closing!
+        stage
+        (fn on-close-request [_]
+          (let [quit-action
+                (cond
+                  (ui/ui-disabled?)
+                  :cancel
+
+                  (coll/empty? (project/dirty-save-data project))
+                  :quit
+
+                  ;; Auto-save is enabled: save changes and then close without
+                  ;; prompting.
+                  (prefs/get prefs [:workflow :save-on-app-focus-lost])
+                  :save-and-quit
+
+                  :else
+                  (dialogs/make-confirmation-dialog
+                    localization
+                    {:title (localization/message "dialog.quit-defold.title")
+                     :icon :icon/circle-question
+                     :size :large
+                     :header (localization/message "dialog.quit-defold.header")
+                     :buttons [{:text (localization/message "dialog.quit-defold.button.cancel")
+                                :cancel-button true
+                                :result :cancel}
+                               {:text (localization/message "dialog.quit-defold.button.quit")
+                                :variant :danger
+                                :result :quit}
+                               {:text (localization/message "dialog.quit-defold.button.save-and-quit")
+                                :default-button true
+                                :result :save-and-quit}]}))]
+            (case quit-action
+              :save-and-quit
+              (do
+                (ui/disable-ui!)
+                (letfn [(save! [retry-allowed]
+                          (app-view/async-save!
+                            app-view
+                            changes-view
+                            project
+                            prefs
+                            project/dirty-save-data
+                            (fn save-completed! [successful _render-reload-progress! _render-save-progress!]
+                              (let [remaining-changes
+                                    (when successful
+                                      (coll/not-empty (project/dirty-save-data project)))]
+                                ;; A save already in progress may have taken its
+                                ;; snapshot before the latest edits.
+                                (if (and retry-allowed remaining-changes)
+                                  (save! false)
                                   (do
-                                    ;; Auto-save is enabled: save changes and then close without prompting.
-                                    (let [render-reload-progress! (app-view/make-render-task-progress :resource-sync)
-                                          render-save-progress! (app-view/make-render-task-progress :save-all)]
-                                      (ui/disable-ui!)
-                                      (disk/async-save!
-                                        render-reload-progress!
-                                        render-save-progress!
-                                        project/dirty-save-data
-                                        project
-                                        changes-view
-                                        (fn [successful?]
-                                          (if successful?
-                                            (do
-                                              (app-view/store-window-dimensions! stage prefs)
-                                              (ui/close! stage))
-                                            (ui/enable-ui!)))))
-                                    false)
-                                  (let [result (or (empty? dirty-save-data)
-                                                   (dialogs/make-confirmation-dialog
-                                                     localization
-                                                     {:title (localization/message "dialog.quit-defold.title")
-                                                      :icon :icon/circle-question
-                                                      :size :large
-                                                      :header (localization/message "dialog.quit-defold.header")
-                                                      :buttons [{:text (localization/message "dialog.quit-defold.button.cancel")
-                                                                 :default-button true
-                                                                 :cancel-button true
-                                                                 :result false}
-                                                                {:text (localization/message "dialog.quit-defold.button.quit")
-                                                                 :variant :danger
-                                                                 :result true}]}))]
-                                    (when result
-                                      (app-view/store-window-dimensions! stage prefs))
-                                    result)))))
+                                    (ui/enable-ui!)
+                                    (when (and successful (not remaining-changes))
+                                      (app-view/store-window-dimensions! stage prefs)
+                                      (ui/close! stage))))))))]
+                  (save! true))
+                false)
+
+              :quit
+              (do
+                (app-view/store-window-dimensions! stage prefs)
+                true)
+
+              false))))
 
       (ui/on-closed! stage (fn [_]
                              (dispose-console!)
