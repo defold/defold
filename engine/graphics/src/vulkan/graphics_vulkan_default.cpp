@@ -91,30 +91,10 @@ namespace dmGraphics
 
     void NativeBeginFrame(HContext _context)
     {
-        VulkanContext* context = (VulkanContext*) _context;
 #if ANDROID
+        VulkanContext* context = (VulkanContext*) _context;
         AndroidVulkanBeginFrame(context);
 #endif
-        uint32_t window_width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-        uint32_t window_height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-
-#if ANDROID
-        if (AndroidVulkanHandleWindowSurfaceChange(context, window_width, window_height))
-        {
-            return;
-        }
-#endif
-
-        if (window_width != context->m_WindowWidth || window_height != context->m_WindowHeight)
-        {
-            context->m_WindowWidth  = (uint32_t) window_width;
-            context->m_WindowHeight = (uint32_t) window_height;
-
-            SwapChainChanged(context, &context->m_WindowWidth, &context->m_WindowHeight, 0, 0);
-#if ANDROID
-            SyncAndroidVulkanWindowSize(context);
-#endif
-        }
     }
 
 #if defined(DM_PLATFORM_WINDOWS)
@@ -143,15 +123,13 @@ namespace dmGraphics
         context->m_WindowHeight        = context->m_SwapChain->m_ImageExtent.height;
         context->m_CurrentRenderTarget = context->m_MainRenderTarget;
 
+        NativeSyncWindowSize(context);
 #if defined(DM_PLATFORM_WINDOWS)
         if (context->m_SwapChain->m_WaitForPresent)
         {
             dmPlatform::SetWindowGraphicsCloseCallback(context->m_BaseContext.m_Window, { WaitForWin32PresentBeforeClose, context });
         }
 
-#endif
-#if ANDROID
-        AndroidVulkanInitializeContext(context);
 #endif
 
         return true;
@@ -179,15 +157,7 @@ namespace dmGraphics
 
             VulkanDestroyResources(_context);
 
-            if (context->m_WindowSurface != VK_NULL_HANDLE)
-            {
-#if ANDROID
-                DestroyAndroidWindowSurface(context->m_Instance, context->m_WindowSurface);
-#else
-                vkDestroySurfaceKHR(context->m_Instance, context->m_WindowSurface, 0);
-#endif
-                context->m_WindowSurface = VK_NULL_HANDLE;
-            }
+            DestroyWindowSurface(context);
 
             DestroyInstance(&context->m_Instance);
 
@@ -207,13 +177,8 @@ namespace dmGraphics
         {
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, width, height);
 
-            context->m_WindowWidth  = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-            context->m_WindowHeight = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-
-            SwapChainChanged(context, &context->m_WindowWidth, &context->m_WindowHeight, 0, 0);
-#if ANDROID
-            SyncAndroidVulkanWindowSize(context);
-#endif
+            context->m_SwapChainNeedsRecheck = 1;
+            EnsureSwapChainReady(context);
         }
     }
 

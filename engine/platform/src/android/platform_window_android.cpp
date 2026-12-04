@@ -102,6 +102,11 @@ namespace dmPlatform
         dmNativeAndroidBeginFrame();
     }
 
+    void AndroidEndFrame(HWindow window)
+    {
+        dmNativeAndroidEndFrame();
+    }
+
     EGLContext GetAndroidEGLContext()
     {
         return dmNativeGetAndroidEGLContext();

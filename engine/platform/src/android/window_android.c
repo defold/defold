@@ -137,7 +137,7 @@ void dmNativeOSIconifyWindow( void )
 void dmNativeOSSwapBuffers( void )
 {
     dmNativeAndroidPlatformSwapBuffers();
-    spinlock_unlock(&dmNativeWinAndroid.m_RenderLock);
+    dmNativeAndroidEndFrame();
 }
 
 void dmNativeOSSwapInterval( int interval )
@@ -148,6 +148,11 @@ void dmNativeOSSwapInterval( int interval )
 void dmNativeAndroidBeginFrame()
 {
     spinlock_lock(&dmNativeWinAndroid.m_RenderLock);
+}
+
+void dmNativeAndroidEndFrame(void)
+{
+    spinlock_unlock(&dmNativeWinAndroid.m_RenderLock);
 }
 
 void dmNativeAndroidFlushEvents()

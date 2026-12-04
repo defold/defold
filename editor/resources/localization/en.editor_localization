@@ -304,6 +304,7 @@ dialog.quit-defold.title = Quit Defold?
 dialog.quit-defold.header = Unsaved changes exist, are you sure you want to quit?
 dialog.quit-defold.button.cancel = Cancel and Keep Working
 dialog.quit-defold.button.quit = Quit Without Saving
+dialog.quit-defold.button.save-and-quit = Save and Quit
 
 # Project directory unavailable dialog
 

@@ -486,6 +486,7 @@ namespace dmGraphics
             VulkanCommandBuffer::VulkanHandle    m_CommandBuffer;
         };
         VulkanResourceType m_ResourceType;
+        HOpaqueHandle      m_PendingUpload;
     };
 
     struct FenceResourcesToDestroy
@@ -602,6 +603,7 @@ namespace dmGraphics
         TextureUploadPool               m_TextureUploadPool;
         DescriptorAllocator             m_MainDescriptorAllocators[DM_MAX_FRAMES_IN_FLIGHT];
         uint32_t                        m_DescriptorAllocatorGeneration[DM_MAX_FRAMES_IN_FLIGHT];
+        VkFormat                        m_MainRenderPassFormat;
         VkRenderPass                    m_MainRenderPass;
         VkRenderPass                    m_MainRenderPassLoad; // Compatible with m_MainRenderPass, but uses LOAD_OP_LOAD to preserve contents when the main RT is rebound mid-frame.
         VulkanTexture                   m_MainTextureDepthStencil;
@@ -633,17 +635,22 @@ namespace dmGraphics
         int32_atomic_t                  m_DeleteContextRequested;
         SwapChainPresentSync            m_PresentSync;
 
+        // A native backend can request a fixed backing size and manage the visible window size independently.
+        // A zero extent follows the window size.
+        VkExtent2D                      m_FixedSwapChainExtent;
+        VkExtent2D                      m_LastCheckedWindowExtent; // Native size before surface clamping.
         uint32_t                        m_WindowWidth;
         uint32_t                        m_WindowHeight;
         float                           m_PolygonOffsetFactor;
         float                           m_PolygonOffsetUnits;
 #if ANDROID
         void*                           m_AndroidVulkanWindow;
-        uint32_t                        m_AndroidVulkanWindowWidth;
-        uint32_t                        m_AndroidVulkanWindowHeight;
 #endif
         uint32_t                        m_SwapInterval;
         uint32_t                        m_SwapIntervalChanged  : 1;
+        uint32_t                        m_SwapChainNeedsRecheck : 1;
+        uint32_t                        m_SwapChainNeedsRebuild : 1;
+        uint32_t                        m_WindowSurfaceNeedsReplacement : 1;
         uint32_t                        m_SwapChainUnmapped    : 1;
         uint32_t                        m_FrameBegun           : 1;
         uint32_t                        m_ImageAvailableConsumed : 1;
@@ -675,7 +682,9 @@ namespace dmGraphics
     // Implemented in graphics_vulkan.cpp
     VkResult CreateMainFrameBuffers(VulkanContext* context);
     VkResult DestroyMainFrameBuffers(VulkanContext* context);
-    void     SwapChainChanged(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx);
+    // VK_SUCCESS means ready, VK_NOT_READY means deferred; other results report a failure.
+    VkResult EnsureSwapChainReady(VulkanContext* context);
+    VkResult RecreateSwapChainResources(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
 
     // Implemented in graphics_vulkan_device.cpp
     // Create functions
@@ -741,8 +750,13 @@ namespace dmGraphics
     //   dimensions we wanted from Vulkan.
     VkResult UpdateSwapChain(PhysicalDevice* physicalDevice, LogicalDevice* logicalDevice, uint32_t* wantedWidth, uint32_t* wantedHeight, bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain, SwapChainPresentSync present_sync = PRESENT_SYNC_SEMAPHORE);
     void     DestroySwapChain(VkDevice vk_device, SwapChain* swapChain);
-    void     GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities);
+    VkExtent2D GetSwapChainExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height);
+    bool       SwapChainSurfaceSettingsMatch(const VkSurfaceCapabilitiesKHR& a, const VkSurfaceCapabilitiesKHR& b);
+    VkResult   GetSwapChainSurfaceFormats(VkPhysicalDevice device, VkSurfaceKHR surface, dmArray<VkSurfaceFormatKHR>& formats);
+    VkSurfaceFormatKHR SelectSwapChainSurfaceFormat(const dmArray<VkSurfaceFormatKHR>& formats, const VkSurfaceFormatKHR* current);
+    VkResult   GetSwapChainCapabilities(VkPhysicalDevice vk_device, const VkSurfaceKHR surface, SwapChainCapabilities& capabilities, const VkSurfaceCapabilitiesKHR* surface_capabilities = 0);
 
+    void DestroyWindowSurface(VulkanContext* context);
     bool InitializeVulkan(HContext context);
     void InitializeVulkanTexture(VulkanTexture* t);
     void VulkanStopAsyncProcessing(VulkanContext* context);
@@ -751,10 +765,10 @@ namespace dmGraphics
     int  OnWindowClose();
     void OnWindowFocus(int focus);
 
-    static inline void SynchronizeDevice(LogicalDevice* logical_device)
+    static inline VkResult SynchronizeDevice(LogicalDevice* logical_device)
     {
         DM_MUTEX_SCOPED_LOCK(logical_device->m_QueueMutex);
-        vkDeviceWaitIdle(logical_device->m_Device);
+        return vkDeviceWaitIdle(logical_device->m_Device);
     }
 
     // Implemented per supported platform
@@ -776,6 +790,18 @@ namespace dmGraphics
     bool         NativeInit(const struct ContextParams& params);
     void         NativeExit();
     void         NativeBeginFrame(HContext context);
+#if defined(ANDROID)
+    void         NativeCancelFrame(VulkanContext* context);
+#else
+    static inline void NativeSyncWindowSize(VulkanContext*)
+    {
+    }
+
+    static inline void NativeCancelFrame(VulkanContext*)
+    {
+    }
+
+#endif
     bool         NativeInitializeContext(HContext context);
 
     void         VulkanCloseWindow(HContext context);
