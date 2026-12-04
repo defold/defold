@@ -1658,23 +1658,33 @@
       (workspace/clear-build-cache! workspace)
       (build-handler project workspace prefs web-server build-errors-view main-stage tool-tab-pane true true))))
 
-(defn- start-new-log-pipe!
+(defn start-new-log-pipe!
   ^PipedOutputStream []
   (let [in (PipedInputStream.)]
     (console/pipe-log-stream-to-console! in)
     (PipedOutputStream. in)))
 
-(defn invoke-bob! [app-view project changes-view build-errors-view prefs options commands]
+(defn add-build-server-options [options prefs project evaluation-context]
+  (cond-> options
+    (not (contains? options "build-server"))
+    (assoc "build-server" (native-extensions/get-build-server-url prefs project evaluation-context))
+
+    (not (contains? options "build-server-header"))
+    (assoc "build-server-header" (native-extensions/get-build-server-headers prefs))))
+
+(defn run-bob-task! [run!]
   (if-not (compare-and-set! bob-task-in-progress-atom false true)
     {:error (g/error-fatal (localization/message "error.bob.project-operation-in-progress"))}
     (try
-      (let [evaluation-context (g/make-evaluation-context)
-            options (cond-> options
-                      (not (contains? options "build-server"))
-                      (assoc "build-server" (native-extensions/get-build-server-url prefs project evaluation-context))
+      (run!)
+      (finally
+        (reset! bob-task-in-progress-atom false)))))
 
-                      (not (contains? options "build-server-header"))
-                      (assoc "build-server-header" (native-extensions/get-build-server-headers prefs)))
+(defn invoke-bob! [app-view project changes-view build-errors-view prefs options commands]
+  (run-bob-task!
+    (fn run-bob! []
+      (let [evaluation-context (g/make-evaluation-context)
+            options (add-build-server-options options prefs project evaluation-context)
             main-scene (g/node-value app-view :scene evaluation-context)
             tool-tab-pane (g/node-value app-view :tool-tab-pane evaluation-context)
             render-build-error! (make-render-build-error main-scene tool-tab-pane build-errors-view)
@@ -1689,9 +1699,7 @@
                                              out build-task-cancelled? commands options project changes-view))]
         (when-let [error (:error build-results)]
           (ui/run-now (render-build-error! error)))
-        build-results)
-      (finally
-        (reset! bob-task-in-progress-atom false)))))
+        build-results))))
 
 (defn- build-html5! [app-view project prefs web-server build-errors-view changes-view bob-commands]
   (future/io

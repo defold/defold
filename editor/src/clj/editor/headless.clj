@@ -22,10 +22,8 @@
             [editor.disk :as disk]
             [editor.editor-extensions :as extensions]
             [editor.editor-extensions.server :as ext.server]
-            [editor.engine.native-extensions :as native-extensions]
             [editor.future :as future]
             [editor.library :as library]
-            [editor.localization :as localization]
             [editor.progress :as progress]
             [editor.ui :as ui]
             [editor.web-server :as web-server]
@@ -35,7 +33,6 @@
             [util.fn :as fn]
             [util.http-server :as http-server])
   (:import [com.defold.editor Shutdown]
-           [java.io PipedInputStream PipedOutputStream]
            [java.util.concurrent Semaphore]
            [org.luaj.vm2 LuaError]))
 
@@ -44,7 +41,6 @@
 (defn start! [workspace project prefs localization cli-options]
   (let [token (web-server/make-token)
         operation-permit (Semaphore. 1)
-        bob-task-in-progress-atom (atom false)
 
         console-node
         (first (g/tx-nodes-added (g/transact (g/make-node console/ConsoleNode))))
@@ -99,27 +95,16 @@
                 result))
 
             (invoke-bob! [options commands]
-              (if-not (compare-and-set! bob-task-in-progress-atom false true)
-                {:error (g/error-fatal (localization/message "error.bob.project-operation-in-progress"))}
-                (try
+              (app-view/run-bob-task!
+                (fn run-bob! []
                   @(reload-resources!)
                   (let [options
                         (g/with-auto-evaluation-context evaluation-context
-                          (cond-> options
-                            (not (contains? options "build-server"))
-                            (assoc "build-server" (native-extensions/get-build-server-url prefs project evaluation-context))
-
-                            (not (contains? options "build-server-header"))
-                            (assoc "build-server-header" (native-extensions/get-build-server-headers prefs))))
-
-                        input (PipedInputStream.)]
-                    (console/pipe-log-stream-to-console! input)
-                    (with-open [output (PipedOutputStream. input)]
+                          (app-view/add-build-server-options options prefs project evaluation-context))]
+                    (with-open [output (app-view/start-new-log-pipe!)]
                       (disk/bob-build!
                         progress/null-render-progress! progress/null-render-progress! progress/null-render-progress!
-                        output fn/constantly-false commands options project nil)))
-                  (finally
-                    (reset! bob-task-in-progress-atom false)))))
+                        output fn/constantly-false commands options project nil))))))
 
             (reload-extensions! [kind]
               (ui/run-now
