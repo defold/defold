@@ -2911,6 +2911,9 @@
 
 (defn open-url [url]
   (or
+    (when (system/defold-headless?)
+      (log/warn :message "Opening URLs is unavailable in headless mode." :url (str url))
+      false)
     (when (some-> desktop (.isSupported Desktop$Action/BROWSE))
       (.start (Thread. #(.browse desktop (as-url url))))
       true)

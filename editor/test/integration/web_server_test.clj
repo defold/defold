@@ -342,6 +342,26 @@
               (is (= [{:message "Bob failed" :severity "error"}]
                      (:issues response))))))))))
 
+;; Verifies that a disabled command responds with 409 while a missing handler
+;; still responds with 403, so clients can tell a busy editor from an
+;; unavailable command.
+(deftest command-unavailable-status-test
+  (with-clean-system
+    (with-redefs [handler/state-atom (atom handler/empty-state)]
+      (handler/defhandler :project.compile :global
+        (enabled? [] false)
+        (run [] nil))
+      (let [root (doto (Region.)
+                   (ui/context! :global {} nil))]
+        (with-open [server (http-server/start!
+                             (web-server/make-dynamic-handler
+                               (command-requests/router root test-util/localization progress/null-render-progress! "test-token" (fn [_ _]))))]
+          (let [request! (fn request! [path]
+                           @(http/request (str (http-server/local-url server) path) :method "POST" :as :string))]
+            (is (= {:status 409 :body "Command is unavailable while another operation is in progress.\n"}
+                   (select-keys (request! "/command/compile") [:status :body])))
+            (is (= 403 (:status (request! "/command/build"))))))))))
+
 (when (gl/supported?)
   ;; Verifies the preview endpoint renders a PNG at the requested dimensions.
   (deftest web-server-preview-test

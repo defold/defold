@@ -41,6 +41,7 @@
             [editor.localization :as localization]
             [editor.os :as os]
             [editor.progress :as progress]
+            [editor.system :as system]
             [editor.ui :as ui]
             [editor.util :as util]
             [service.log :as log]
@@ -250,13 +251,15 @@
                   * :text prop will be localized (can be a MessagePattern in
                     addition to string)"
   [localization props]
-  (fxui/show-dialog-and-await-result!
-    :event-handler (fn [state event]
-                     (assoc state ::fxui/result (:result event)))
-    :description (-> props
-                     (assoc :fx/type confirmation-dialog
-                            :localization localization)
-                     (update :content coerce-dialog-content localization))))
+  (if (system/defold-headless?)
+    (:result (coll/first-where :cancel-button (:buttons props)))
+    (fxui/show-dialog-and-await-result!
+      :event-handler (fn [state event]
+                       (assoc state ::fxui/result (:result event)))
+      :description (-> props
+                       (assoc :fx/type confirmation-dialog
+                              :localization localization)
+                       (update :content coerce-dialog-content localization)))))
 
 (def ^String indented-bullet
   ;; "  * " (NO-BREAK SPACE, NO-BREAK SPACE, BULLET, NO-BREAK SPACE)

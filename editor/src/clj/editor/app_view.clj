@@ -1164,15 +1164,14 @@
             nil ; We'll just produce an error signaling that the build was cancelled below.
 
             :cycle-detected
-            (when-not (system/defold-headless?)
-              (ui/run-later
-                (dialogs/make-info-dialog
-                  localization
-                  {:title (localization/message "dialog.build-error.title")
-                   :icon :icon/triangle-error
-                   :header (localization/message "dialog.build-error.cycle.header")
-                   :content {:wrap-text true
-                             :text (get-cycle-detected-help-message basis (-> cause-ex-data :endpoint gt/endpoint-node-id))}})))
+            (ui/run-later
+              (dialogs/make-info-dialog
+                localization
+                {:title (localization/message "dialog.build-error.title")
+                 :icon :icon/triangle-error
+                 :header (localization/message "dialog.build-error.cycle.header")
+                 :content {:wrap-text true
+                           :text (get-cycle-detected-help-message basis (-> cause-ex-data :endpoint gt/endpoint-node-id))}}))
 
             ;; Default case.
             (error-reporting/report-exception! error))
@@ -1658,70 +1657,40 @@
       (workspace/clear-build-cache! workspace)
       (build-handler project workspace prefs web-server build-errors-view main-stage tool-tab-pane true true))))
 
-(defn start-new-log-pipe!
+(defn- start-new-log-pipe!
   ^PipedOutputStream []
   (let [in (PipedInputStream.)]
     (console/pipe-log-stream-to-console! in)
     (PipedOutputStream. in)))
 
-(defn add-build-server-options [options prefs project evaluation-context]
-  (cond-> options
-    (not (contains? options "build-server"))
-    (assoc "build-server" (native-extensions/get-build-server-url prefs project evaluation-context))
-
-    (not (contains? options "build-server-header"))
-    (assoc "build-server-header" (native-extensions/get-build-server-headers prefs))))
-
-(defn run-bob-task! [run!]
+(defn invoke-bob! [app-view project changes-view build-errors-view prefs options commands]
   (if-not (compare-and-set! bob-task-in-progress-atom false true)
     {:error (g/error-fatal (localization/message "error.bob.project-operation-in-progress"))}
     (try
-      (run!)
-      (finally
-        (reset! bob-task-in-progress-atom false)))))
-
-(defn invoke-bob! [app-view project changes-view build-errors-view prefs options commands]
-  (run-bob-task!
-    (fn run-bob! []
       (let [evaluation-context (g/make-evaluation-context)
+            options (cond-> options
+                      (not (contains? options "build-server"))
+                      (assoc "build-server" (native-extensions/get-build-server-url prefs project evaluation-context))
 
-            options
-            (add-build-server-options options prefs project evaluation-context)
-
+                      (not (contains? options "build-server-header"))
+                      (assoc "build-server-header" (native-extensions/get-build-server-headers prefs)))
             main-scene (g/node-value app-view :scene evaluation-context)
-
-            tool-tab-pane
-            (g/node-value app-view :tool-tab-pane evaluation-context)
-
-            render-build-error!
-            (make-render-build-error main-scene tool-tab-pane build-errors-view)
-
+            tool-tab-pane (g/node-value app-view :tool-tab-pane evaluation-context)
+            render-build-error! (make-render-build-error main-scene tool-tab-pane build-errors-view)
             render-reload-progress! (make-render-task-progress :resource-sync)
             render-save-progress! (make-render-task-progress :save-all)
-
-            [render-build-progress! build-task-cancelled?]
-            (begin-task-progress! :build)
-
-            _
-            (ui/run-now
-              (g/update-cache-from-evaluation-context! evaluation-context)
-              (build-errors-view/clear-build-errors build-errors-view))
-
-            build-results
-            (with-open [out (start-new-log-pipe!)]
-              (disk/bob-build!
-                render-reload-progress!
-                render-save-progress!
-                render-build-progress!
-                out
-                build-task-cancelled?
-                commands
-                options
-                project
-                changes-view))]
+            [render-build-progress! build-task-cancelled?] (begin-task-progress! :build)
+            _ (ui/run-now
+                (g/update-cache-from-evaluation-context! evaluation-context)
+                (build-errors-view/clear-build-errors build-errors-view))
+            build-results (with-open [out (start-new-log-pipe!)]
+                            (disk/bob-build! render-reload-progress! render-save-progress! render-build-progress!
+                                             out build-task-cancelled? commands options project changes-view))]
         (when-let [error (:error build-results)]
           (ui/run-now (render-build-error! error)))
-        build-results))))
+        build-results)
+      (finally
+        (reset! bob-task-in-progress-atom false)))))
 
 (defn- build-html5! [app-view project prefs web-server build-errors-view changes-view bob-commands]
   (future/io

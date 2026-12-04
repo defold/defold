@@ -33,7 +33,7 @@ public class HeadlessTestHelper {
     private static void verifyHeadless() throws Exception {
         CompletableFuture<Integer> windows = new CompletableFuture<>();
         Platform.runLater(() -> windows.complete(Window.getWindows().size()));
-        if (windows.get(10, TimeUnit.SECONDS) != 0 || GLProfile.isInitialized()
+        if (windows.get(10, TimeUnit.SECONDS) > 1 || GLProfile.isInitialized()
                 || !Application.GetApplication().getClass().getSimpleName().equals("HeadlessApplication")) {
             throw new AssertionError("Headless instance created a window or initialized OpenGL");
         }

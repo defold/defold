@@ -16,6 +16,7 @@
   "Expose some GL functions and constants with Clojure-ish flavor"
   (:refer-clojure :exclude [repeat])
   (:require [editor.gl.types :as gl.types]
+            [editor.system :as system]
             [service.log :as log]
             [util.coll :as coll :refer [pair]]
             [util.num :as num])
@@ -182,7 +183,8 @@
 (defn offscreen-drawable
   ^GLOffscreenAutoDrawable [w h]
   ;; Startup reports unsupported hardware and lets users disable scene rendering.
-  (when (supported?)
+  (when (and (not (system/defold-headless?))
+             (supported?))
     (unchecked-offscreen-drawable w h)))
 
 (defn gl-gen-buffers

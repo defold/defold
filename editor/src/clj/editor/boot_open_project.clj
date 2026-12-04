@@ -37,7 +37,6 @@
             [editor.engine-profiler :as engine-profiler]
             [editor.git :as git]
             [editor.gl.shader :as shader]
-            [editor.headless :as headless]
             [editor.hot-reload :as hot-reload]
             [editor.html-view :as html-view]
             [editor.http-server.prefs :as http-server.prefs]
@@ -179,6 +178,19 @@
     MouseEvent/MOUSE_PRESSED
     MouseEvent/MOUSE_RELEASED})
 
+(defn- restrict-headless-routes [routes]
+  (coll/pair-map-by
+    key
+    (fn restrict-route [[path methods]]
+      (if (contains? #{"/bob" "/command/compile" "/command/clean-build" "/command/fetch-libraries" "/command/reload-extensions"} path)
+        methods
+        (update-vals
+          methods
+          (constantly
+            (fn unavailable-in-headless-mode [_request]
+              (http-server/response 501 "This operation is unavailable in headless mode.\n"))))))
+    routes))
+
 (defn- load-stage! [workspace project prefs localization project-path cli-options updater newly-created?]
   (let [^StackPane root (ui/load-fxml "editor.fxml")
         stage (ui/make-stage)
@@ -248,30 +260,35 @@
                                   (console/routes console-view)
                                   (hot-reload/routes workspace)
                                   (bob/routes project)
-                                  (scene/routes project app-view)
-                                  (command-requests/router
-                                    root
-                                    localization
-                                    (app-view/make-render-task-progress :resource-sync)
-                                    token
-                                    (fn invoke-bob! [options commands]
-                                      (app-view/invoke-bob! app-view project changes-view build-errors-view prefs options commands)))
+                                  (cond-> (merge
+                                            (scene/routes project app-view)
+                                            (command-requests/router
+                                              root
+                                              localization
+                                              (app-view/make-render-task-progress :resource-sync)
+                                              token
+                                              (fn invoke-bob! [options commands]
+                                                (app-view/invoke-bob! app-view project changes-view build-errors-view prefs options commands))))
+                                    (system/defold-headless?)
+                                    restrict-headless-routes)
                                   (doc/routes)
                                   (http-server.prefs/routes prefs)]))
           server-port (:port cli-options)
-          web-server (try
-                       (http-server/start! server-handler :port server-port)
-                       (catch Exception e
-                         (let [server (http-server/start! server-handler)]
-                           (notifications/show!
-                             (workspace/notifications workspace)
-                             {:type :warning
-                              :message (localization/message
-                                         "notification.web-server.port-fallback.warning"
-                                         {"requested" server-port
-                                          "reason" (.getMessage e)
-                                          "fallback" (http-server/port server)})})
-                           server)))
+          web-server (if (system/defold-headless?)
+                       (http-server/start! server-handler :host "127.0.0.1" :port server-port)
+                       (try
+                         (http-server/start! server-handler :port server-port)
+                         (catch Exception e
+                           (let [server (http-server/start! server-handler)]
+                             (notifications/show!
+                               (workspace/notifications workspace)
+                               {:type :warning
+                                :message (localization/message
+                                           "notification.web-server.port-fallback.warning"
+                                           {"requested" server-port
+                                            "reason" (.getMessage e)
+                                            "fallback" (http-server/port server)})})
+                             server))))
           port-file-content (str (http-server/port web-server))
           port-file (doto (io/file project-path ".internal" "editor.port")
                       (io/make-parents)
@@ -526,9 +543,7 @@
           game-project-res (workspace/file-resource workspace "/game.project")
           extensions (extensions/make)
           project (project/open-project! extensions workspace game-project-res render-progress!)]
-      (if (:headless cli-options)
-        (headless/start! workspace project prefs localization cli-options)
-        (ui/run-now
-          (icons/initialize! workspace)
-          (load-stage! workspace project prefs localization project-path cli-options updater newly-created?)))
+      (ui/run-now
+        (icons/initialize! workspace)
+        (load-stage! workspace project prefs localization project-path cli-options updater newly-created?))
       (log/info :message "project loaded"))))
