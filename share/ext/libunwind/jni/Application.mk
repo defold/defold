@@ -35,4 +35,4 @@
 
 APP_ABI := arm64-v8a #armeabi-v7a
 APP_CXXFLAGS := -std=c++11 -frtti -D__STDC_LIMIT_MACROS -D_THREAD_SAFE
-APP_PLATFORM := android-19
+APP_PLATFORM := android-21

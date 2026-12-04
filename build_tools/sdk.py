@@ -62,8 +62,8 @@ ANDROID_NDK_REVISION = '30.0.16248370'
 ANDROID_SDK_PLATFORM = '37.2'
 ANDROID_PACKAGE = f'android-{ANDROID_SDK_PLATFORM}'
 ANDROID_BUILD_TOOLS_VERSION = '37.0.0'
-ANDROID_NDK_API_VERSION='19' # Android 4.4
-ANDROID_64_NDK_API_VERSION='21' # Android 5.0
+ANDROID_NDK_API_VERSION = '21' # Android 5.0
+ANDROID_64_NDK_API_VERSION = '21' # Android 5.0
 
 ## **********************************************************************************************
 # Win32
