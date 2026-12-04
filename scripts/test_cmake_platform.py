@@ -917,6 +917,25 @@ endif()
         toolchain.write_text('set(TEST_NDK_TOOLCHAIN "${CMAKE_CURRENT_LIST_FILE}")\n')
         return toolchain
 
+    # The CI preflight must find the pinned NDK in either SDK layout when CMake runs with -P.
+    def test_android_ndk_lookup_in_script_mode(self):
+        modules = Path(__file__).resolve().parent / 'cmake'
+        for layout in ('sdk/ext/SDKs/android-ndk-r30', 'android-sdk/ndk/30.0.0'):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                self.write_android_ndk_project(root)
+                self.write_android_ndk_pin(root, 30)
+                toolchain = self.write_android_toolchain(root / layout)
+                script = root / 'check-ndk.cmake'
+                script.write_text('include(functions)\ninclude(sdk)\nmessage("${TEST_NDK_TOOLCHAIN}")\n')
+                result = subprocess.run([
+                    'cmake', f'-DCMAKE_MODULE_PATH={modules.as_posix()}', f'-DDEFOLD_HOME={root.as_posix()}',
+                    f'-DDEFOLD_SDK_ROOT={(root / "sdk").as_posix()}', '-DTARGET_PLATFORM=arm64-android',
+                    '-P', str(script)], env=dict(os.environ, ANDROID_SDK_ROOT=str(root / 'android-sdk')),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                self.assertEqual(0, result.returncode, result.stdout)
+                self.assertIn(toolchain.as_posix(), result.stdout)
+
     # A pin change must stop an incremental build before it can reuse the previous compiler, including for old caches.
     def test_android_ndk_pin_change_requires_fresh_configure(self):
         for legacy_cache in (False, True):

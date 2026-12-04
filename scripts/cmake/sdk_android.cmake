@@ -35,10 +35,17 @@ if(_ANDROID_EXPLICIT_TOOLCHAIN)
     list(APPEND _ANDROID_TOOLCHAINS "${_ANDROID_EXPLICIT_TOOLCHAIN}")
 endif()
 
+# Only generated builds need to reconfigure when the pinned NDK is installed.
+# The SDK preflight runs this lookup in CMake script mode.
+get_property(_android_cmake_role GLOBAL PROPERTY CMAKE_ROLE)
+if(_android_cmake_role STREQUAL "PROJECT")
+    set(_ndk_glob_options CONFIGURE_DEPENDS)
+endif()
+
 # Packaged NDK under DEFOLD_SDK_ROOT
 if(NOT _ANDROID_TOOLCHAINS AND DEFINED DEFOLD_SDK_ROOT)
     set(_SDKS_DIR "${DEFOLD_SDK_ROOT}/ext/SDKs")
-    file(GLOB _pinned_toolchain CONFIGURE_DEPENDS
+    file(GLOB _pinned_toolchain ${_ndk_glob_options}
         "${_SDKS_DIR}/android-ndk-r${SDK_VERSION_ANDROID_NDK}/build/cmake/android.toolchain.cmake")
     if(_pinned_toolchain)
         list(APPEND _ANDROID_TOOLCHAINS "${_pinned_toolchain}")
@@ -68,7 +75,7 @@ function(_defold_android_sdk_add_toolchains SDK_PATH)
     if(NOT SDK_PATH)
         return()
     endif()
-    file(GLOB _pinned_toolchain CONFIGURE_DEPENDS
+    file(GLOB _pinned_toolchain ${_ndk_glob_options}
         "${SDK_PATH}/ndk/${SDK_VERSION_ANDROID_NDK_REVISION}/build/cmake/android.toolchain.cmake")
     if(_pinned_toolchain)
         set(_ANDROID_TOOLCHAINS "${_pinned_toolchain}" PARENT_SCOPE)
