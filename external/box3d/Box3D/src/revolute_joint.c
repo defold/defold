@@ -5,9 +5,9 @@
 #include "joint.h"
 #include "math_internal.h"
 #include "physics_world.h"
+#include "recording.h"
 #include "solver.h"
 #include "solver_set.h"
-#include "recording.h"
 
 // needed for dll export
 #include "box3d/box3d.h"
@@ -73,7 +73,9 @@ float b3RevoluteJoint_GetUpperLimit( b3JointId jointId )
 
 void b3RevoluteJoint_SetLimits( b3JointId jointId, float lowerLimitRadians, float upperLimitRadians )
 {
-	B3_ASSERT( b3IsValidFloat( lowerLimitRadians ) && b3IsValidFloat( upperLimitRadians ) );
+	B3_CHECK_INPUT( b3IsValidFloat( lowerLimitRadians ) );
+	B3_CHECK_INPUT( b3IsValidFloat( upperLimitRadians ) );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, RevoluteJointSetLimits, jointId, lowerLimitRadians, upperLimitRadians );
 
@@ -126,7 +128,8 @@ bool b3RevoluteJoint_IsSpringEnabled( b3JointId jointId )
 
 void b3RevoluteJoint_SetTargetAngle( b3JointId jointId, float targetRadians )
 {
-	B3_ASSERT( b3IsValidFloat( targetRadians ) && -B3_PI <= targetRadians && targetRadians <= B3_PI );
+	B3_CHECK_INPUT( b3IsValidFloat( targetRadians ) && -B3_PI <= targetRadians && targetRadians <= B3_PI );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, RevoluteJointSetTargetAngle, jointId, targetRadians );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_revoluteJoint );
@@ -141,7 +144,8 @@ float b3RevoluteJoint_GetTargetAngle( b3JointId jointId )
 
 void b3RevoluteJoint_SetSpringHertz( b3JointId jointId, float hertz )
 {
-	B3_ASSERT( b3IsValidFloat( hertz ) && hertz >= 0.0f );
+	B3_CHECK_INPUT( b3IsValidFloat( hertz ) && hertz >= 0.0f );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, RevoluteJointSetSpringHertz, jointId, hertz );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_revoluteJoint );
@@ -156,7 +160,8 @@ float b3RevoluteJoint_GetSpringHertz( b3JointId jointId )
 
 void b3RevoluteJoint_SetSpringDampingRatio( b3JointId jointId, float dampingRatio )
 {
-	B3_ASSERT( b3IsValidFloat( dampingRatio ) && dampingRatio >= 0.0f );
+	B3_CHECK_INPUT( b3IsValidFloat( dampingRatio ) && dampingRatio >= 0.0f );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, RevoluteJointSetSpringDampingRatio, jointId, dampingRatio );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_revoluteJoint );
@@ -167,6 +172,22 @@ float b3RevoluteJoint_GetSpringDampingRatio( b3JointId jointId )
 {
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_revoluteJoint );
 	return base->revoluteJoint.dampingRatio;
+}
+
+void b3RevoluteJoint_SetMaxSpringTorque( b3JointId jointId, float torque )
+{
+	B3_CHECK_INPUT( b3IsValidFloat( torque ) && torque >= 0.0f );
+
+	b3World* world = b3GetWorld( jointId.world0 );
+	B3_REC( world, RevoluteJointSetMaxSpringTorque, jointId, torque );
+	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_revoluteJoint );
+	base->revoluteJoint.maxSpringTorque = torque;
+}
+
+float b3RevoluteJoint_GetMaxSpringTorque( b3JointId jointId )
+{
+	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_revoluteJoint );
+	return base->revoluteJoint.maxSpringTorque;
 }
 
 void b3RevoluteJoint_EnableMotor( b3JointId jointId, bool enableMotor )
@@ -189,7 +210,8 @@ bool b3RevoluteJoint_IsMotorEnabled( b3JointId jointId )
 
 void b3RevoluteJoint_SetMotorSpeed( b3JointId jointId, float motorSpeed )
 {
-	B3_ASSERT( b3IsValidFloat( motorSpeed ) );
+	B3_CHECK_INPUT( b3IsValidFloat( motorSpeed ) );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, RevoluteJointSetMotorSpeed, jointId, motorSpeed );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_revoluteJoint );
@@ -204,7 +226,8 @@ float b3RevoluteJoint_GetMotorSpeed( b3JointId jointId )
 
 void b3RevoluteJoint_SetMaxMotorTorque( b3JointId jointId, float maxForce )
 {
-	B3_ASSERT( b3IsValidFloat( maxForce ) && maxForce >= 0.0f );
+	B3_CHECK_INPUT( b3IsValidFloat( maxForce ) && maxForce >= 0.0f );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, RevoluteJointSetMaxMotorTorque, jointId, maxForce );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_revoluteJoint );
@@ -232,29 +255,14 @@ b3Vec3 b3GetRevoluteJointForce( b3World* world, b3JointSim* base )
 
 b3Vec3 b3GetRevoluteJointTorque( b3World* world, b3JointSim* base )
 {
-	b3WorldTransform transformA = b3GetBodyTransform( world, base->bodyIdA );
 	b3RevoluteJoint* joint = &base->revoluteJoint;
-	b3Vec3 axis = b3RotateVector( base->localFrameA.q, b3Vec3_axisZ );
-	axis = b3RotateVector( transformA.q, axis );
-
-	b3Quat relQ = b3InvMulQuat( joint->frameA.q, joint->frameB.q );
-
-	// These are needed for warm starting
-	joint->perpAxisX = b3MulSV(
-		0.5f, b3RotateVector( joint->frameA.q, b3Add( b3MulSV( relQ.s, b3Vec3_axisX ), b3Cross( relQ.v, b3Vec3_axisX ) ) ) );
-	joint->perpAxisY = b3MulSV(
-		0.5f, b3RotateVector( joint->frameA.q, b3Add( b3MulSV( relQ.s, b3Vec3_axisY ), b3Cross( relQ.v, b3Vec3_axisY ) ) ) );
 
 	float axialImpulse = joint->springImpulse + joint->motorImpulse + joint->lowerImpulse - joint->upperImpulse;
 	b3Vec3 angularImpulse =
 		b3Add( b3MulSV( joint->perpImpulse.x, joint->perpAxisX ), b3MulSV( joint->perpImpulse.y, joint->perpAxisY ) );
 	angularImpulse = b3MulAdd( angularImpulse, axialImpulse, joint->rotationAxisZ );
 
-	// todo add pivot torque
-	b3Vec3 impulse = b3MulAdd( angularImpulse,
-							   joint->springImpulse + joint->motorImpulse + joint->lowerImpulse - joint->upperImpulse, axis );
-	b3Vec3 torque = b3MulSV( world->inv_h, impulse );
-	return torque;
+	return b3MulSV( world->inv_h, angularImpulse );
 }
 
 void b3PrepareRevoluteJoint( b3JointSim* base, b3StepContext* context )
@@ -263,18 +271,18 @@ void b3PrepareRevoluteJoint( b3JointSim* base, b3StepContext* context )
 
 	b3World* world = context->world;
 
-	b3Body* bodyA = b3Array_Get( world->bodies, base->bodyIdA  );
-	b3Body* bodyB = b3Array_Get( world->bodies, base->bodyIdB  );
+	b3Body* bodyA = b3Array_Get( world->bodies, base->bodyIdA );
+	b3Body* bodyB = b3Array_Get( world->bodies, base->bodyIdB );
 
 	B3_ASSERT( bodyA->setIndex == b3_awakeSet || bodyB->setIndex == b3_awakeSet );
-	b3SolverSet* setA = b3Array_Get( world->solverSets, bodyA->setIndex  );
-	b3SolverSet* setB = b3Array_Get( world->solverSets, bodyB->setIndex  );
+	b3SolverSet* setA = b3GetFixedSolverSet( world, bodyA->setIndex );
+	b3SolverSet* setB = b3GetFixedSolverSet( world, bodyB->setIndex );
 
 	int localIndexA = bodyA->localIndex;
 	int localIndexB = bodyB->localIndex;
 
-	b3BodySim* bodySimA = b3Array_Get( setA->bodySims, localIndexA  );
-	b3BodySim* bodySimB = b3Array_Get( setB->bodySims, localIndexB  );
+	b3BodySim* bodySimA = b3Array_Get( setA->bodySims, localIndexA );
+	b3BodySim* bodySimB = b3Array_Get( setB->bodySims, localIndexB );
 
 	base->invMassA = bodySimA->invMass;
 	base->invMassB = bodySimB->invMass;
@@ -308,14 +316,20 @@ void b3PrepareRevoluteJoint( b3JointSim* base, b3StepContext* context )
 		joint->rotationAxisZ = rotationAxisZ;
 	}
 
-	b3Quat relQ = b3InvMulQuat( joint->frameA.q, joint->frameB.q );
+	b3Quat quatB = joint->frameB.q;
+	if ( b3DotQuat( joint->frameA.q, quatB ) < 0.0f )
+	{
+		quatB = b3NegateQuat( quatB );
+	}
+
+	b3Quat relQ = b3InvMulQuat( joint->frameA.q, quatB );
 
 	{
 		// These are needed for warm starting
-		joint->perpAxisX = b3MulSV(
-			0.5f, b3RotateVector( joint->frameA.q, b3Add( b3MulSV( relQ.s, b3Vec3_axisX ), b3Cross( relQ.v, b3Vec3_axisX ) ) ) );
-		joint->perpAxisY = b3MulSV(
-			0.5f, b3RotateVector( joint->frameA.q, b3Add( b3MulSV( relQ.s, b3Vec3_axisY ), b3Cross( relQ.v, b3Vec3_axisY ) ) ) );
+		joint->perpAxisX = b3MulSV( 0.5f, b3RotateVector( joint->frameA.q, b3Add( b3MulSV( relQ.s, b3Vec3_axisX ),
+																				  b3Cross( relQ.v, b3Vec3_axisX ) ) ) );
+		joint->perpAxisY = b3MulSV( 0.5f, b3RotateVector( joint->frameA.q, b3Add( b3MulSV( relQ.s, b3Vec3_axisY ),
+																				  b3Cross( relQ.v, b3Vec3_axisY ) ) ) );
 	}
 
 	joint->springSoftness = b3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
@@ -323,6 +337,14 @@ void b3PrepareRevoluteJoint( b3JointSim* base, b3StepContext* context )
 	if ( context->enableWarmStarting == false )
 	{
 		joint->linearImpulse = b3Vec3_zero;
+		joint->perpImpulse = (b3Vec2){ 0.0f, 0.0f };
+		joint->motorImpulse = 0.0f;
+		joint->springImpulse = 0.0f;
+		joint->lowerImpulse = 0.0f;
+		joint->upperImpulse = 0.0f;
+	}
+	else if ( base->fixedRotation )
+	{
 		joint->perpImpulse = (b3Vec2){ 0.0f, 0.0f };
 		joint->motorImpulse = 0.0f;
 		joint->springImpulse = 0.0f;
@@ -411,106 +433,120 @@ void b3SolveRevoluteJoint( b3JointSim* base, b3StepContext* context, bool useBia
 
 	b3Quat relQ = b3InvMulQuat( quatA, quatB );
 
-	// Solve spring
-	if ( joint->enableSpring && fixedRotation == false )
+	if ( fixedRotation == false && ( joint->enableSpring || joint->enableMotor || joint->enableLimit ) )
 	{
-		// Get the substep relative rotation
-		float targetAngle = joint->targetAngle;
-		float angle = b3GetTwistAngle( relQ );
-		float c = angle - targetAngle;
-
-		float bias = joint->springSoftness.biasRate * c;
-		float massScale = joint->springSoftness.massScale;
-		float impulseScale = joint->springSoftness.impulseScale;
-		float cdot = b3Dot( b3Sub( wB, wA ), joint->rotationAxisZ );
-
-		float deltaImpulse = -massScale * joint->axialMass * ( cdot + bias ) - impulseScale * joint->springImpulse;
-		joint->springImpulse += deltaImpulse;
-
-		wA = b3MulSub( wA, deltaImpulse, b3MulMV( iA, joint->rotationAxisZ ) );
-		wB = b3MulAdd( wB, deltaImpulse, b3MulMV( iB, joint->rotationAxisZ ) );
-	}
-
-	if ( joint->enableMotor && fixedRotation == false )
-	{
-		float cdot = b3Dot( b3Sub( wB, wA ), joint->rotationAxisZ ) - joint->motorSpeed;
-
-		float deltaImpulse = -joint->axialMass * cdot;
-		float newImpulse = joint->motorImpulse + deltaImpulse;
-		float maxImpulse = joint->maxMotorTorque * context->h;
-		newImpulse = b3ClampFloat( newImpulse, -maxImpulse, maxImpulse );
-		deltaImpulse = newImpulse - joint->motorImpulse;
-		joint->motorImpulse = newImpulse;
-
-		wA = b3MulSub( wA, deltaImpulse, b3MulMV( iA, joint->rotationAxisZ ) );
-		wB = b3MulAdd( wB, deltaImpulse, b3MulMV( iB, joint->rotationAxisZ ) );
-	}
-
-	if ( joint->enableLimit && fixedRotation == false )
-	{
-		float angle = b3GetTwistAngle( relQ );
-
-		// todo does an updated twist axis help?
-
 		b3Vec3 axis = joint->rotationAxisZ;
+		b3Vec3 gA = b3MulMV( iA, axis );
+		b3Vec3 gB = b3MulMV( iB, axis );
+		float k = b3Dot( axis, b3Add( gA, gB ) );
+		float axialCdot = b3Dot( b3Sub( wB, wA ), axis );
+		float axialImpulse = 0.0f;
 
-		// Lower limit
+		// Solve spring
+		if ( joint->enableSpring )
 		{
-			float c = angle - joint->lowerAngle;
-			float bias = 0.0f;
-			float massScale = 1.0f;
-			float impulseScale = 0.0f;
-			if ( c > 0.0f )
-			{
-				// speculation
-				bias = c * context->inv_h;
-			}
-			else if ( useBias )
-			{
-				bias = base->constraintSoftness.biasRate * c;
-				massScale = base->constraintSoftness.massScale;
-				impulseScale = base->constraintSoftness.impulseScale;
-			}
+			// Get the substep relative rotation
+			float targetAngle = joint->targetAngle;
+			float angle = b3GetTwistAngle( relQ );
+			float c = b3UnwindAngle( angle - targetAngle );
 
-			float cdot = b3Dot( b3Sub( wB, wA ), axis );
-			float oldImpulse = joint->lowerImpulse;
-			float deltaImpulse = -massScale * joint->axialMass * ( cdot + bias ) - impulseScale * oldImpulse;
-			joint->lowerImpulse = b3MaxFloat( oldImpulse + deltaImpulse, 0.0f );
-			deltaImpulse = joint->lowerImpulse - oldImpulse;
+			float bias = joint->springSoftness.biasRate * c;
+			float massScale = joint->springSoftness.massScale;
+			float impulseScale = joint->springSoftness.impulseScale;
 
-			wA = b3MulSub( wA, deltaImpulse, b3MulMV( iA, axis ) );
-			wB = b3MulAdd( wB, deltaImpulse, b3MulMV( iB, axis ) );
+			float maxImpulse = context->h * joint->maxSpringTorque;
+			float oldImpulse = joint->springImpulse;
+			float deltaImpulse = -massScale * joint->axialMass * ( axialCdot + bias ) - impulseScale * oldImpulse;
+			float newImpulse = oldImpulse + deltaImpulse;
+			if ( newImpulse < -maxImpulse || maxImpulse < newImpulse )
+			{
+				newImpulse = b3ClampFloat( newImpulse, -maxImpulse, maxImpulse );
+				deltaImpulse = newImpulse - oldImpulse;
+			}
+			joint->springImpulse = newImpulse;
+
+			axialCdot += k * deltaImpulse;
+			axialImpulse += deltaImpulse;
 		}
 
-		// Upper limit
+		if ( joint->enableMotor )
 		{
-			float c = joint->upperAngle - angle;
-			float bias = 0.0f;
-			float massScale = 1.0f;
-			float impulseScale = 0.0f;
-			if ( c > 0.0f )
-			{
-				// speculation
-				bias = c * context->inv_h;
-			}
-			else if ( useBias )
-			{
-				bias = base->constraintSoftness.biasRate * c;
-				massScale = base->constraintSoftness.massScale;
-				impulseScale = base->constraintSoftness.impulseScale;
-			}
+			float cdot = axialCdot - joint->motorSpeed;
+			float oldImpulse = joint->motorImpulse;
+			float maxImpulse = joint->maxMotorTorque * context->h;
+			float deltaImpulse =
+				b3ClampFloat( -joint->axialMass * cdot, -maxImpulse - oldImpulse, maxImpulse - oldImpulse );
+			joint->motorImpulse = oldImpulse + deltaImpulse;
 
-			// sign flipped on Cdot
-			float cdot = b3Dot( b3Sub( wA, wB ), axis );
-			float oldImpulse = joint->upperImpulse;
-			float deltaImpulse = -massScale * joint->axialMass * ( cdot + bias ) - impulseScale * oldImpulse;
-			joint->upperImpulse = b3MaxFloat( oldImpulse + deltaImpulse, 0.0f );
-			deltaImpulse = joint->upperImpulse - oldImpulse;
-
-			// sign flipped on applied impulse
-			wA = b3MulAdd( wA, deltaImpulse, b3MulMV( iA, axis ) );
-			wB = b3MulSub( wB, deltaImpulse, b3MulMV( iB, axis ) );
+			axialCdot += k * deltaImpulse;
+			axialImpulse += deltaImpulse;
 		}
+
+		if ( joint->enableLimit )
+		{
+			float angle = b3GetTwistAngle( relQ );
+
+			// todo does an updated twist axis help?
+
+			// Lower limit
+			{
+				float c = angle - joint->lowerAngle;
+				float bias = 0.0f;
+				float massScale = 1.0f;
+				float impulseScale = 0.0f;
+				if ( c > 0.0f )
+				{
+					// speculation
+					bias = c * context->inv_h;
+				}
+				else if ( useBias )
+				{
+					bias = base->constraintSoftness.biasRate * c;
+					massScale = base->constraintSoftness.massScale;
+					impulseScale = base->constraintSoftness.impulseScale;
+				}
+
+				float oldImpulse = joint->lowerImpulse;
+				float deltaImpulse = b3MaxFloat(
+					-massScale * joint->axialMass * ( axialCdot + bias ) - impulseScale * oldImpulse, -oldImpulse );
+				joint->lowerImpulse = oldImpulse + deltaImpulse;
+
+				axialCdot += k * deltaImpulse;
+				axialImpulse += deltaImpulse;
+			}
+
+			// Upper limit
+			{
+				float c = joint->upperAngle - angle;
+				float bias = 0.0f;
+				float massScale = 1.0f;
+				float impulseScale = 0.0f;
+				if ( c > 0.0f )
+				{
+					// speculation
+					bias = c * context->inv_h;
+				}
+				else if ( useBias )
+				{
+					bias = base->constraintSoftness.biasRate * c;
+					massScale = base->constraintSoftness.massScale;
+					impulseScale = base->constraintSoftness.impulseScale;
+				}
+
+				// sign flipped on Cdot
+				float cdot = -axialCdot;
+				float oldImpulse = joint->upperImpulse;
+				float deltaImpulse = b3MaxFloat(
+					-massScale * joint->axialMass * ( cdot + bias ) - impulseScale * oldImpulse, -oldImpulse );
+				joint->upperImpulse = oldImpulse + deltaImpulse;
+
+				// sign flipped on applied impulse
+				axialImpulse -= deltaImpulse;
+			}
+		}
+
+		wA = b3MulSub( wA, axialImpulse, gA );
+		wB = b3MulAdd( wB, axialImpulse, gB );
 	}
 
 	// Collinearity constraint
@@ -529,10 +565,10 @@ void b3SolveRevoluteJoint( b3JointSim* base, b3StepContext* context, bool useBia
 		}
 
 		// Collinearity constraint as 2-by-2
-		b3Vec3 perpAxisX =
-			b3MulSV( 0.5f, b3RotateVector( quatA, b3Add( b3MulSV( relQ.s, b3Vec3_axisX ), b3Cross( relQ.v, b3Vec3_axisX ) ) ) );
-		b3Vec3 perpAxisY =
-			b3MulSV( 0.5f, b3RotateVector( quatA, b3Add( b3MulSV( relQ.s, b3Vec3_axisY ), b3Cross( relQ.v, b3Vec3_axisY ) ) ) );
+		b3Vec3 perpAxisX = b3MulSV(
+			0.5f, b3RotateVector( quatA, b3Add( b3MulSV( relQ.s, b3Vec3_axisX ), b3Cross( relQ.v, b3Vec3_axisX ) ) ) );
+		b3Vec3 perpAxisY = b3MulSV(
+			0.5f, b3RotateVector( quatA, b3Add( b3MulSV( relQ.s, b3Vec3_axisY ), b3Cross( relQ.v, b3Vec3_axisY ) ) ) );
 		joint->perpAxisX = perpAxisX;
 		joint->perpAxisY = perpAxisY;
 
@@ -546,8 +582,8 @@ void b3SolveRevoluteJoint( b3JointSim* base, b3StepContext* context, bool useBia
 		b3Vec3 wRel = b3Sub( wB, wA );
 		b3Vec2 cdot = { b3Dot( wRel, perpAxisX ), b3Dot( wRel, perpAxisY ) };
 		b3Vec2 oldImpulse = joint->perpImpulse;
-		b3Vec2 sol = b3Solve2( k, b3Add2( cdot, bias ) );
-		b3Vec2 deltaImpulse = b3Sub2( b3MulSV2( -massScale, sol ), b3MulSV2( impulseScale, oldImpulse ) );
+		b3Vec2 solution = b3Solve2( k, b3Add2( cdot, bias ) );
+		b3Vec2 deltaImpulse = b3Sub2( b3MulSV2( -massScale, solution ), b3MulSV2( impulseScale, oldImpulse ) );
 		joint->perpImpulse = b3Add2( joint->perpImpulse, deltaImpulse );
 
 		b3Vec3 angularImpulse = b3Add( b3MulSV( deltaImpulse.x, perpAxisX ), b3MulSV( deltaImpulse.y, perpAxisY ) );
@@ -577,17 +613,7 @@ void b3SolveRevoluteJoint( b3JointSim* base, b3StepContext* context, bool useBia
 			impulseScale = base->constraintSoftness.impulseScale;
 		}
 
-		//// K = [(1/m1 + 1/m2) * eye(2) - skew(r1) * invI1 * skew(r1) - skew(r2) * invI2 * skew(r2)]
-		b3Matrix3 sA = b3Skew( rA );
-		b3Matrix3 sB = b3Skew( rB );
-		b3Matrix3 kA = b3MulMM( sA, b3MulMM( base->invIA, sA ) );
-		b3Matrix3 kB = b3MulMM( sB, b3MulMM( base->invIB, sB ) );
-		b3Matrix3 k = b3NegateMat3( b3AddMM( kA, kB ) );
-		k.cx.x += mA + mB;
-		k.cy.y += mA + mB;
-		k.cz.z += mA + mB;
-
-		b3Vec3 b = b3Solve3( k, b3Add( cdot, bias ) );
+		b3Vec3 b = b3SolvePointConstraint( mA, mB, base->invIA, base->invIB, rA, rB, b3Add( cdot, bias ) );
 
 		b3Vec3 impulse = b3Sub( b3MulSV( -massScale, b ), b3MulSV( impulseScale, joint->linearImpulse ) );
 		joint->linearImpulse = b3Add( joint->linearImpulse, impulse );
@@ -611,22 +637,29 @@ void b3SolveRevoluteJoint( b3JointSim* base, b3StepContext* context, bool useBia
 	}
 }
 
-void b3DrawRevoluteJoint( b3DebugDraw* draw, b3JointSim* base, b3WorldTransform transformA, b3WorldTransform transformB, float scale )
+void b3DrawRevoluteJoint( b3DebugDraw* draw, b3JointSim* base, b3WorldTransform transformA, b3WorldTransform transformB,
+						  float scale )
 {
 	b3WorldTransform frameA = b3MulWorldTransforms( transformA, base->localFrameA );
 
 	float length1 = 0.1f * scale;
-	draw->DrawSegmentFcn( frameA.p, b3OffsetPos( frameA.p, b3MulSV( length1, b3RotateVector( frameA.q, b3Vec3_axisX ) ) ), b3_colorRed,
-						  draw->context );
-	draw->DrawSegmentFcn( frameA.p, b3OffsetPos( frameA.p, b3MulSV( length1, b3RotateVector( frameA.q, b3Vec3_axisY ) ) ), b3_colorGreen,
-						  draw->context );
-	draw->DrawSegmentFcn( frameA.p, b3OffsetPos( frameA.p, b3MulSV( length1, b3RotateVector( frameA.q, b3Vec3_axisZ ) ) ), b3_colorBlue,
-						  draw->context );
+	draw->DrawSegmentFcn( frameA.p,
+						  b3OffsetPos( frameA.p, b3MulSV( length1, b3RotateVector( frameA.q, b3Vec3_axisX ) ) ),
+						  b3_colorRed, draw->context );
+	draw->DrawSegmentFcn( frameA.p,
+						  b3OffsetPos( frameA.p, b3MulSV( length1, b3RotateVector( frameA.q, b3Vec3_axisY ) ) ),
+						  b3_colorGreen, draw->context );
+	draw->DrawSegmentFcn( frameA.p,
+						  b3OffsetPos( frameA.p, b3MulSV( length1, b3RotateVector( frameA.q, b3Vec3_axisZ ) ) ),
+						  b3_colorBlue, draw->context );
 
 	b3WorldTransform frameB = b3MulWorldTransforms( transformB, base->localFrameB );
 
 	b3RevoluteJoint* joint = &base->revoluteJoint;
-	enum { kSliceCount = 16 };
+	enum
+	{
+		kSliceCount = 16
+	};
 
 	// Twist limit
 	if ( joint->enableLimit )
@@ -662,8 +695,8 @@ void b3DrawRevoluteJoint( b3DebugDraw* draw, b3JointSim* base, b3WorldTransform 
 			{
 				draw->DrawSegmentFcn( b3TransformWorldPoint( frameA, vertex2 ), frameA.p, b3_colorCyan, draw->context );
 			}
-			draw->DrawSegmentFcn( b3TransformWorldPoint( frameA, vertex1 ), b3TransformWorldPoint( frameA, vertex2 ), b3_colorCyan,
-								  draw->context );
+			draw->DrawSegmentFcn( b3TransformWorldPoint( frameA, vertex1 ), b3TransformWorldPoint( frameA, vertex2 ),
+								  b3_colorCyan, draw->context );
 		}
 
 		float twistAngle = b3GetTwistAngle( relQ );

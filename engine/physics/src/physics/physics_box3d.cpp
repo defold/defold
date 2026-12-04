@@ -669,7 +669,7 @@ namespace dmPhysics
         def.rotation = pose.q;
         def.linearDamping = data.m_LinearDamping;
         def.angularDamping = data.m_AngularDamping;
-        def.motionLocks.angularX = def.motionLocks.angularY = def.motionLocks.angularZ = data.m_LockedRotation;
+        def.fixedRotation = data.m_LockedRotation;
         def.isBullet = data.m_Bullet;
         def.isEnabled = data.m_Enabled;
         body->m_Id = b3CreateBody(world->m_Id, &def);
@@ -876,10 +876,7 @@ namespace dmPhysics
 
     void SetLockedRotation3D(HCollisionObject3D handle, bool lock)
     {
-        b3BodyId id = ((Body*)handle)->m_Id;
-        b3MotionLocks locks = b3Body_GetMotionLocks(id);
-        locks.angularX = locks.angularY = locks.angularZ = lock;
-        b3Body_SetMotionLocks(id, locks);
+        b3Body_SetFixedRotation(((Body*)handle)->m_Id, lock);
     }
 
     float GetLinearDamping3D(HCollisionObject3D handle)
@@ -1327,12 +1324,11 @@ namespace dmPhysics
         ComponentEvents* m_Events;
         Body*            m_MeshBody;
         b3ShapeId        m_Convex;
-        b3Mesh           m_Mesh;
         b3Transform      m_MeshToConvex;
         b3WorldTransform m_Frame;
     };
 
-    static bool ReportTriangle(b3Vec3 a, b3Vec3 b, b3Vec3 c, int index, void* context)
+    static bool ReportTriangle(b3Vec3 a, b3Vec3 b, b3Vec3 c, int, void* context)
     {
         MeshQuery& query = *(MeshQuery*)context;
         b3Vec3 triangle[] = { b3TransformPoint(query.m_MeshToConvex, a), b3TransformPoint(query.m_MeshToConvex, b), b3TransformPoint(query.m_MeshToConvex, c) };
@@ -1357,8 +1353,7 @@ namespace dmPhysics
             case b3_hullShape:
             {
                 b3SATCache cache = {};
-                int flags = b3GetMeshFlags(query.m_Mesh.data)[index];
-                b3CollideTriangleAndHull(&manifold, B3_MAX_MANIFOLD_POINTS, triangle[0], triangle[1], triangle[2], flags, b3Shape_GetHull(query.m_Convex), &cache, false);
+                b3CollideTriangleAndHull(&manifold, B3_MAX_MANIFOLD_POINTS, triangle[0], triangle[1], triangle[2], b3Shape_GetHull(query.m_Convex), &cache, false);
                 break;
             }
             default:
@@ -1411,9 +1406,10 @@ namespace dmPhysics
         b3WorldTransform xfB = b3Body_GetTransform(b.m_Body->m_Id);
         if (a.m_Type == b3_meshShape)
         {
-            MeshQuery mesh = { &events, a.m_Body, b.m_Id, b3Shape_GetMesh(a.m_Id), b3InvMulWorldTransforms(xfB, xfA), xfB };
+            MeshQuery mesh_query = { &events, a.m_Body, b.m_Id, b3InvMulWorldTransforms(xfB, xfA), xfB };
+            b3Mesh mesh = b3Shape_GetMesh(a.m_Id);
             b3AABB bounds = b3AABB_Transform(b3InvMulWorldTransforms(xfA, b3WorldTransform_identity), b3Shape_GetAABB(b.m_Id));
-            b3QueryMesh(&mesh.m_Mesh, bounds, ReportTriangle, &mesh);
+            b3QueryMesh(&mesh, bounds, ReportTriangle, &mesh_query);
         }
         else
         {

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "physics_world.h"
+
 #include "box3d/constants.h"
 #include "box3d/math_functions.h"
 #include "box3d/types.h"
@@ -11,64 +13,45 @@ typedef struct b3World b3World;
 
 enum b3BodyFlags
 {
-	// This body has fixed translation along the x-axis
-	b3_lockLinearX = 0x00000001,
+	b3_fixedRotation = 0x00000001,
 
-	// This body has fixed translation along the y-axis
-	b3_lockLinearY = 0x00000002,
-
-	// This body has fixed translation along the z-axis
-	b3_lockLinearZ = 0x00000004,
-
-	// This body has fixed rotation around the x-axis
-	b3_lockAngularX = 0x00000008,
-
-	// This body has fixed rotation around the y-axis
-	b3_lockAngularY = 0x00000010,
-
-	// This body has fixed rotation around the z-axis
-	b3_lockAngularZ = 0x00000020,
-
-	// This flag is used for debug draw
-	b3_isFast = 0x00000040,
+	// This flag is used for debug draw and contact recycling. Only lives on b3BodySim.
+	b3_isFast = 0x00000002,
 
 	// This dynamic body does a final CCD pass against all body types, but not other bullets
-	b3_isBullet = 0x00000080,
+	b3_isBullet = 0x00000004,
 
 	// This body was speed capped in the current time step
-	b3_isSpeedCapped = 0x00000100,
+	b3_isSpeedCapped = 0x00000008,
 
-	// This body had a time of impact event in the current time step
-	b3_hadTimeOfImpact = 0x00000200,
+	// This body had a time of impact event in the current time step (body sim only)
+	b3_hadTimeOfImpact = 0x00000010,
 
 	// This body has no limit on angular velocity
-	b3_allowFastRotation = 0x00000400,
+	b3_allowFastRotation = 0x00000020,
 
-	// This body need's to have its AABB increased
-	b3_enlargeBounds = 0x00000800,
+	// This bullet body needs to have its AABB increased. Needed because bullets don't follow
+	// the standard broad-phase update.
+	b3_enlargeBulletBounds = 0x00000040,
 
 	// This body is dynamic so the solver should write to it.
 	// This prevents writing to kinematic bodies that causes a multithreaded sharing
 	// cache coherence problem even when the values are not changing.
 	// Used for b3BodyState flags.
-	b3_dynamicFlag = 0x00001000,
+	b3_dynamicFlag = 0x00000080,
 
-	b3_enableSleep = 0x00002000,
+	b3_enableSleep = 0x00000100,
 
-	b3_bodyEnableContactRecycling = 0x00004000,
+	b3_enableContactRecycling = 0x00000200,
 
 	// The user deferred mass computation via the updateBodyMass shape option and mass
 	// data still hasn't been set.
-	b3_dirtyMass = 0x00008000,
+	b3_dirtyMass = 0x00000400,
 
-	// All lock flags
-	b3_allLocks = b3_lockLinearX | b3_lockLinearY | b3_lockLinearZ | b3_lockAngularX | b3_lockAngularY | b3_lockAngularZ,
-
-	// If all these flags are set then the body has fixed rotation
-	b3_fixedRotation = b3_lockAngularX | b3_lockAngularY | b3_lockAngularZ,
+	b3_enableGyroscopicTorque = 0x00000800,
 
 	// These flags are transient per time step. These may be different across b3Body, b3BodySim, and b3BodyState.
-	b3_bodyTransientFlags = b3_isFast | b3_isSpeedCapped | b3_hadTimeOfImpact,
+	b3_bodyTransientFlags = b3_isSpeedCapped | b3_hadTimeOfImpact,
 };
 
 // Body organizational details that are not used in the solver.
@@ -108,10 +91,8 @@ typedef struct b3Body
 	float sleepThreshold;
 	float sleepTime;
 	float sleepVelocity;
+	float safetyFactor;
 	float mass;
-
-	// local space inertia
-	b3Matrix3 inertia;
 
 	// this is used to adjust the fellAsleep flag in the body move array
 	int bodyMoveIndex;
@@ -155,28 +136,30 @@ typedef struct b3Body
 // according to substep progress. Contacts have reduced stability when anchors are rotated during substeps, especially for
 // round shapes.
 //
-// 56 bytes
-// todo_erin measure perf padding to 64 bytes
+// 64 bytes
 typedef struct b3BodyState
 {
-	b3Vec3 linearVelocity;	// 12
+	b3Vec3 linearVelocity; // 12
+	float padding1;
+
 	b3Vec3 angularVelocity; // 12
+	float padding2;
 
 	// Using delta position reduces round-off error far from the origin
 	b3Vec3 deltaPosition; // 12
 
-	// Using delta rotation because I cannot access the full rotation on static bodies in
-	// the solver and must use zero delta rotation for static bodies (c,s) = (1,0)
-	b3Quat deltaRotation; // 16
-
 	// b3BodyFlags
 	// Important flags: locking, dynamic
 	uint32_t flags; // 4
+
+	// Using delta rotation because I cannot access the full rotation on static bodies in
+	// the solver and must use zero delta rotation for static bodies (c,s) = (1,0)
+	b3Quat deltaRotation; // 16
 } b3BodyState;
 
 // Identity body state, notice the deltaRotation is identity
 static const b3BodyState b3_identityBodyState = {
-	{ 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { { 0.0f, 0.0f, 0.0f }, 1.0f }, 0,
+	{ 0.0f, 0.0f, 0.0f }, 0.0f, { 0.0f, 0.0f, 0.0f }, 0.0f, { 0.0f, 0.0f, 0.0f }, 0, { { 0.0f, 0.0f, 0.0f }, 1.0f },
 };
 
 // Body simulation data used for integration of position and velocity
@@ -188,6 +171,12 @@ typedef struct b3BodySim
 
 	// center of mass position in world space
 	b3Pos center;
+
+	// b3BodyFlags
+	uint32_t flags;
+
+	float minExtent;
+	b3Vec3 maxExtent;
 
 	// previous rotation and COM for TOI
 	b3Quat rotation0;
@@ -201,22 +190,20 @@ typedef struct b3BodySim
 
 	float invMass;
 
+	// Local space inertia
+	b3Matrix3 inertia;
+
 	// Rotational inertia about the center of mass. The world space inverse inertia tensor
 	// must be updated whenever the body rotation is modified.
 	b3Matrix3 invInertiaLocal;
 	b3Matrix3 invInertiaWorld;
 
-	float minExtent;
-	b3Vec3 maxExtent;
 	float linearDamping;
 	float angularDamping;
 	float gravityScale;
 
 	// Index of b3Body
 	int bodyId;
-
-	// b3BodyFlags
-	uint32_t flags;
 } b3BodySim;
 
 // Get a validated body from a world using an id.
@@ -240,6 +227,38 @@ bool b3WakeBodyWithLock( b3World* world, b3Body* body );
 
 void b3UpdateBodyMassData( b3World* world, b3Body* body );
 void b3SyncBodyFlags( b3World* world, b3Body* body );
+void b3RefreshBodyContactIndices( b3World* world, b3Body* body );
+
+// Encode the body sim index for storage in the contact.
+static inline int b3EncodeBodySimIndex( const b3Body* body )
+{
+	if ( body->setIndex == b3_awakeSet )
+	{
+		return body->localIndex;
+	}
+
+	if ( body->setIndex == b3_staticSet )
+	{
+		return -( body->localIndex + 2 );
+	}
+
+	return B3_NULL_INDEX;
+}
+
+static inline bool b3IsStaticSimIndex( int encodedBodySimIndex )
+{
+	return encodedBodySimIndex < B3_NULL_INDEX;
+}
+
+static inline int b3DecodeAwakeIndex( int encodedBodySimIndex )
+{
+	return encodedBodySimIndex >= 0 ? encodedBodySimIndex : B3_NULL_INDEX;
+}
+
+static inline int b3SleepBodySimIndex( int encodedBodySimIndex )
+{
+	return encodedBodySimIndex >= 0 ? B3_NULL_INDEX : encodedBodySimIndex;
+}
 
 // Make a sweep relative to a base position to keep TOI in float precision far from the origin.
 static inline b3Sweep b3MakeRelativeSweep( const b3BodySim* bodySim, b3Pos base )

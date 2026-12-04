@@ -5,7 +5,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
-#include "recording_replay.h"
+#include "replay.h"
 
 #include "body.h"
 #include "physics_world.h"
@@ -363,18 +363,6 @@ b3MassData b3RecR_MASSDATA( b3RecReader* rdr )
 	return md;
 }
 
-b3MotionLocks b3RecR_LOCKS( b3RecReader* rdr )
-{
-	b3MotionLocks locks;
-	locks.linearX = b3RecR_BOOL( rdr );
-	locks.linearY = b3RecR_BOOL( rdr );
-	locks.linearZ = b3RecR_BOOL( rdr );
-	locks.angularX = b3RecR_BOOL( rdr );
-	locks.angularY = b3RecR_BOOL( rdr );
-	locks.angularZ = b3RecR_BOOL( rdr );
-	return locks;
-}
-
 // Rotating set of static string buffers, valid until the next 4 STR reads.
 const char* b3RecR_STR( b3RecReader* rdr )
 {
@@ -428,9 +416,10 @@ b3BodyDef b3RecR_BODYDEF( b3RecReader* rdr )
 	def.angularDamping = b3RecR_F32( rdr );
 	def.gravityScale = b3RecR_F32( rdr );
 	def.sleepThreshold = b3RecR_F32( rdr );
+	def.safetyFactor = b3RecR_F32( rdr );
 	def.name = b3RecR_STR( rdr );
 	(void)b3RecR_U64( rdr ); // userData placeholder
-	def.motionLocks = b3RecR_LOCKS( rdr );
+	def.fixedRotation = b3RecR_BOOL( rdr );
 	def.enableSleep = b3RecR_BOOL( rdr );
 	def.isAwake = b3RecR_BOOL( rdr );
 	def.isBullet = b3RecR_BOOL( rdr );
@@ -517,6 +506,17 @@ b3ParallelJointDef b3RecR_PARALLELJOINTDEF( b3RecReader* rdr )
 	return def;
 }
 
+b3MotionLockJointDef b3RecR_MOTIONLOCKJOINTDEF( b3RecReader* rdr )
+{
+	b3MotionLockJointDef def = b3DefaultMotionLockJointDef();
+	b3RecR_JointBase( rdr, &def.base );
+	def.lockLinearX = b3RecR_BOOL( rdr );
+	def.lockLinearY = b3RecR_BOOL( rdr );
+	def.lockLinearZ = b3RecR_BOOL( rdr );
+	def.lockAngularXY = b3RecR_BOOL( rdr );
+	return def;
+}
+
 b3DistanceJointDef b3RecR_DISTANCEJOINTDEF( b3RecReader* rdr )
 {
 	b3DistanceJointDef def = b3DefaultDistanceJointDef();
@@ -585,6 +585,7 @@ b3RevoluteJointDef b3RecR_REVOLUTEJOINTDEF( b3RecReader* rdr )
 	def.enableSpring = b3RecR_BOOL( rdr );
 	def.hertz = b3RecR_F32( rdr );
 	def.dampingRatio = b3RecR_F32( rdr );
+	def.maxSpringTorque = b3RecR_F32( rdr );
 	def.enableLimit = b3RecR_BOOL( rdr );
 	def.lowerAngle = b3RecR_F32( rdr );
 	def.upperAngle = b3RecR_F32( rdr );
@@ -645,6 +646,57 @@ b3WheelJointDef b3RecR_WHEELJOINTDEF( b3RecReader* rdr )
 	def.enableSteeringLimit = b3RecR_BOOL( rdr );
 	def.lowerSteeringLimit = b3RecR_F32( rdr );
 	def.upperSteeringLimit = b3RecR_F32( rdr );
+	return def;
+}
+
+b3MoverJointDef b3RecR_MOVERJOINTDEF( b3RecReader* rdr )
+{
+	b3MoverJointDef def = b3DefaultMoverJointDef();
+	b3RecR_JointBase( rdr, &def.base );
+	def.linearVelocity = b3RecR_VEC3( rdr );
+	def.maxForce = b3RecR_F32( rdr );
+	return def;
+}
+
+b3PogoJointDef b3RecR_POGOJOINTDEF( b3RecReader* rdr )
+{
+	b3PogoJointDef def = b3DefaultPogoJointDef();
+	b3RecR_JointBase( rdr, &def.base );
+	def.normal = b3RecR_VEC3( rdr );
+	def.hertz = b3RecR_F32( rdr );
+	def.dampingRatio = b3RecR_F32( rdr );
+	def.restLength = b3RecR_F32( rdr );
+	def.maxTensionForce = b3RecR_F32( rdr );
+	def.maxCompressionForce = b3RecR_F32( rdr );
+	def.impulse = b3RecR_F32( rdr );
+	def.velocity = b3RecR_F32( rdr );
+	return def;
+}
+
+b3TireJointDef b3RecR_TIREJOINTDEF( b3RecReader* rdr )
+{
+	b3TireJointDef def = b3DefaultTireJointDef();
+	b3RecR_JointBase( rdr, &def.base );
+	def.normal = b3RecR_VEC3( rdr );
+	def.radius = b3RecR_F32( rdr );
+	def.halfWidth = b3RecR_F32( rdr );
+	def.maxSuspensionLength = b3RecR_F32( rdr );
+	def.restLength = b3RecR_F32( rdr );
+	def.suspensionHertz = b3RecR_F32( rdr );
+	def.suspensionDampingRatio = b3RecR_F32( rdr );
+	def.bumpDampingRatio = b3RecR_F32( rdr );
+	def.maxSuspensionForce = b3RecR_F32( rdr );
+	def.bumpStopHertz = b3RecR_F32( rdr );
+	def.bumpStopDampingRatio = b3RecR_F32( rdr );
+	def.lateralFriction = b3RecR_F32( rdr );
+	def.rollingFriction = b3RecR_F32( rdr );
+	def.rollingResistance = b3RecR_F32( rdr );
+	def.brakeForce = b3RecR_F32( rdr );
+	def.tireForceHeight = b3RecR_F32( rdr );
+	def.suspensionImpulse = b3RecR_F32( rdr );
+	def.stopImpulse = b3RecR_F32( rdr );
+	def.lateralImpulse = b3RecR_F32( rdr );
+	def.rollingImpulse = b3RecR_F32( rdr );
 	return def;
 }
 
@@ -709,37 +761,13 @@ static void b3RecCheckJointId( b3RecReader* rdr, b3JointId got, b3JointId rec )
 	b3RecCheckId( rdr, "joint", got.index1, got.generation, rec.index1, rec.generation );
 }
 
-// Registry slot reconstruction. Returns the live pointer for the given slot, building it
-// on first use. The hull case is handled inline at the call site since it doesn't cache.
-
-static void* b3RecGetLiveMesh( b3RegistrySlot* slot )
+b3RegistrySlot* b3RecGetSlot( b3RecReader* rdr, uint32_t id, b3GeometryKind kind )
 {
-	// Mesh is a self-contained blob used by reference, with no pointer fixup. Hand back the pristine
-	// bytes directly: they already outlive the world and are freed at teardown, so a copy would just
-	// double the memory. Compound can't do this, see b3RecGetLiveCompound.
-	return slot->bytes;
-}
-
-static void* b3RecGetLiveHeightField( b3RegistrySlot* slot )
-{
-	// Self-contained blob used by reference, like b3RecGetLiveMesh. The bytes already are a
-	// valid b3HeightFieldData with no pointer fixup, so hand them back directly.
-	return slot->bytes;
-}
-
-static void* b3RecGetLiveCompound( b3RegistrySlot* slot )
-{
-	if ( slot->live != NULL )
+	if ( rdr == NULL || id >= (uint32_t)rdr->slotCount || rdr->slots[id].kind != kind )
 	{
-		return slot->live;
+		return NULL;
 	}
-	// The copy is unavoidable here: b3ConvertBytesToCompound rewrites its input in place, while the
-	// pristine bytes must survive for keyframe registry seeding (b3RecSeedKeyframeRegistry). So we
-	// keep both the serialized bytes and a separate converted live object.
-	slot->live = b3Alloc( (size_t)slot->byteCount );
-	memcpy( slot->live, slot->bytes, (size_t)slot->byteCount );
-	b3ConvertBytesToCompound( (uint8_t*)slot->live, slot->byteCount );
-	return slot->live;
+	return rdr->slots + id;
 }
 
 // Dispatch functions, one per op
@@ -816,6 +844,23 @@ static void b3RecDispatch_WorldRebuildStaticTree( const b3RecArgs_WorldRebuildSt
 static void b3RecDispatch_WorldEnableSpeculative( const b3RecArgs_WorldEnableSpeculative* a, b3RecReader* rdr )
 {
 	b3World_EnableSpeculative( rdr->replayWorldId, a->flag );
+}
+
+static void b3RecDispatch_WorldSetRestitutionIterations( const b3RecArgs_WorldSetRestitutionIterations* a, b3RecReader* rdr )
+{
+	b3World_SetRestitutionIterations( rdr->replayWorldId, a->iterations );
+}
+
+static void b3RecDispatch_WorldEnableRestitutionPropagation( const b3RecArgs_WorldEnableRestitutionPropagation* a,
+															 b3RecReader* rdr )
+{
+	b3World_EnableRestitutionPropagation( rdr->replayWorldId, a->flag );
+}
+
+static void b3RecDispatch_WorldSetIsotropicInertiaTolerance( const b3RecArgs_WorldSetIsotropicInertiaTolerance* a,
+															 b3RecReader* rdr )
+{
+	b3World_SetIsotropicInertiaTolerance( rdr->replayWorldId, a->tolerance );
 }
 
 static void b3RecDispatch_CreateBody( const b3RecArgs_CreateBody* a, b3RecReader* rdr )
@@ -939,6 +984,11 @@ static void b3RecDispatch_BodySetSleepThreshold( const b3RecArgs_BodySetSleepThr
 	b3Body_SetSleepThreshold( b3RecMakeBodyId( rdr, a->body ), a->threshold );
 }
 
+static void b3RecDispatch_BodySetSafetyFactor( const b3RecArgs_BodySetSafetyFactor* a, b3RecReader* rdr )
+{
+	b3Body_SetSafetyFactor( b3RecMakeBodyId( rdr, a->body ), a->value );
+}
+
 static void b3RecDispatch_BodyDisable( const b3RecArgs_BodyDisable* a, b3RecReader* rdr )
 {
 	b3Body_Disable( b3RecMakeBodyId( rdr, a->body ) );
@@ -949,9 +999,9 @@ static void b3RecDispatch_BodyEnable( const b3RecArgs_BodyEnable* a, b3RecReader
 	b3Body_Enable( b3RecMakeBodyId( rdr, a->body ) );
 }
 
-static void b3RecDispatch_BodySetMotionLocks( const b3RecArgs_BodySetMotionLocks* a, b3RecReader* rdr )
+static void b3RecDispatch_BodySetFixedRotation( const b3RecArgs_BodySetFixedRotation* a, b3RecReader* rdr )
 {
-	b3Body_SetMotionLocks( b3RecMakeBodyId( rdr, a->body ), a->locks );
+	b3Body_SetFixedRotation( b3RecMakeBodyId( rdr, a->body ), a->flag );
 }
 
 static void b3RecDispatch_BodySetBullet( const b3RecArgs_BodySetBullet* a, b3RecReader* rdr )
@@ -998,13 +1048,13 @@ static void b3RecDispatch_CreateHullShape( const b3RecArgs_CreateHullShape* a, b
 		return;
 	}
 	uint32_t id = a->geometryId;
-	if ( id >= (uint32_t)rdr->slotCount )
+	b3RegistrySlot* slot = b3RecGetSlot( rdr, id, b3_geometryHull );
+	if ( slot == NULL )
 	{
-		printf( "b3ReplayFile: hull geometryId %u out of range\n", id );
+		printf( "b3ReplayFile: hull geometryId %u is invalid\n", id );
 		rdr->ok = false;
 		return;
 	}
-	b3RegistrySlot* slot = rdr->slots + id;
 	b3BodyId bodyId = b3RecMakeBodyId( rdr, a->body );
 	// Hull is cloned by b3CreateHullShape into the world DB; no caching needed.
 	b3ShapeId gotId = b3CreateHullShape( bodyId, &a->def, (const b3HullData*)slot->bytes );
@@ -1019,14 +1069,14 @@ static void b3RecDispatch_CreateMeshShape( const b3RecArgs_CreateMeshShape* a, b
 		return;
 	}
 	uint32_t id = a->geometryId;
-	if ( id >= (uint32_t)rdr->slotCount )
+	b3RegistrySlot* slot = b3RecGetSlot( rdr, id, b3_geometryMesh );
+	if ( slot == NULL )
 	{
-		printf( "b3ReplayFile: mesh geometryId %u out of range\n", id );
+		printf( "b3ReplayFile: mesh geometryId %u is invalid\n", id );
 		rdr->ok = false;
 		return;
 	}
-	b3RegistrySlot* slot = rdr->slots + id;
-	const b3MeshData* mesh = b3RecGetLiveMesh( slot );
+	const b3MeshData* mesh = (const b3MeshData*)slot->bytes;
 	b3BodyId bodyId = b3RecMakeBodyId( rdr, a->body );
 	b3ShapeId gotId = b3CreateMeshShape( bodyId, &a->def, mesh, a->scale );
 	b3RecCheckShapeId( rdr, gotId, recId );
@@ -1040,20 +1090,14 @@ static void b3RecDispatch_CreateHeightFieldShape( const b3RecArgs_CreateHeightFi
 		return;
 	}
 	uint32_t id = a->geometryId;
-	if ( id >= (uint32_t)rdr->slotCount )
+	b3RegistrySlot* slot = b3RecGetSlot( rdr, id, b3_geometryHeightField );
+	if ( slot == NULL )
 	{
-		printf( "b3ReplayFile: heightfield geometryId %u out of range\n", id );
+		printf( "b3ReplayFile: heightfield geometryId %u is invalid\n", id );
 		rdr->ok = false;
 		return;
 	}
-	b3RegistrySlot* slot = rdr->slots + id;
-	const b3HeightFieldData* hf = (const b3HeightFieldData*)b3RecGetLiveHeightField( slot );
-	if ( hf == NULL )
-	{
-		printf( "b3ReplayFile: heightfield geometry %u is corrupt\n", id );
-		rdr->ok = false;
-		return;
-	}
+	const b3HeightFieldData* hf = (const b3HeightFieldData*)slot->bytes;
 	b3BodyId bodyId = b3RecMakeBodyId( rdr, a->body );
 	b3ShapeId gotId = b3CreateHeightFieldShape( bodyId, &a->def, hf );
 	b3RecCheckShapeId( rdr, gotId, recId );
@@ -1067,14 +1111,14 @@ static void b3RecDispatch_CreateCompoundShape( const b3RecArgs_CreateCompoundSha
 		return;
 	}
 	uint32_t id = a->geometryId;
-	if ( id >= (uint32_t)rdr->slotCount )
+	b3RegistrySlot* slot = b3RecGetSlot( rdr, id, b3_geometryCompound );
+	if ( slot == NULL )
 	{
-		printf( "b3ReplayFile: compound geometryId %u out of range\n", id );
+		printf( "b3ReplayFile: compound geometryId %u is invalid\n", id );
 		rdr->ok = false;
 		return;
 	}
-	b3RegistrySlot* slot = rdr->slots + id;
-	const b3CompoundData* compound = (const b3CompoundData*)b3RecGetLiveCompound( slot );
+	const b3CompoundData* compound = (const b3CompoundData*)slot->bytes;
 	b3BodyId bodyId = b3RecMakeBodyId( rdr, a->body );
 	// b3CreateCompoundShape takes a non-const def pointer; cast away const for the scratch def
 	b3ShapeDef shapeDef = a->def;
@@ -1155,13 +1199,13 @@ static void b3RecDispatch_ShapeSetCapsule( const b3RecArgs_ShapeSetCapsule* a, b
 static void b3RecDispatch_ShapeSetHull( const b3RecArgs_ShapeSetHull* a, b3RecReader* rdr )
 {
 	uint32_t id = a->geometryId;
-	if ( id >= (uint32_t)rdr->slotCount )
+	b3RegistrySlot* slot = b3RecGetSlot( rdr, id, b3_geometryHull );
+	if ( slot == NULL )
 	{
-		printf( "b3ReplayFile: hull geometryId %u out of range\n", id );
+		printf( "b3ReplayFile: hull geometryId %u is invalid\n", id );
 		rdr->ok = false;
 		return;
 	}
-	b3RegistrySlot* slot = rdr->slots + id;
 	b3ShapeId shapeId = b3RecMakeShapeId( rdr, a->shape );
 	b3Shape_SetHull( shapeId, (const b3HullData*)slot->bytes );
 }
@@ -1169,15 +1213,15 @@ static void b3RecDispatch_ShapeSetHull( const b3RecArgs_ShapeSetHull* a, b3RecRe
 static void b3RecDispatch_ShapeSetMesh( const b3RecArgs_ShapeSetMesh* a, b3RecReader* rdr )
 {
 	uint32_t id = a->geometryId;
-	if ( id >= (uint32_t)rdr->slotCount )
+	b3RegistrySlot* slot = b3RecGetSlot( rdr, id, b3_geometryMesh );
+	if ( slot == NULL )
 	{
-		printf( "b3ReplayFile: mesh geometryId %u out of range\n", id );
+		printf( "b3ReplayFile: mesh geometryId %u is invalid\n", id );
 		rdr->ok = false;
 		return;
 	}
-	b3RegistrySlot* slot = rdr->slots + id;
 	b3ShapeId shapeId = b3RecMakeShapeId( rdr, a->shape );
-	const b3MeshData* mesh = b3RecGetLiveMesh( slot );
+	const b3MeshData* mesh = (const b3MeshData*)slot->bytes;
 	b3Shape_SetMesh( shapeId, mesh, a->scale );
 }
 
@@ -1195,6 +1239,27 @@ static void b3RecDispatch_CreateParallelJoint( const b3RecArgs_CreateParallelJoi
 	def.base.bodyIdA = b3RecMakeBodyId( rdr, def.base.bodyIdA );
 	def.base.bodyIdB = b3RecMakeBodyId( rdr, def.base.bodyIdB );
 	b3RecCheckJointId( rdr, b3CreateParallelJoint( rdr->replayWorldId, &def ), recId );
+}
+
+static void b3RecDispatch_CreateMotionLockJoint( const b3RecArgs_CreateMotionLockJoint* a, b3RecReader* rdr )
+{
+	b3JointId recId = b3RecR_JOINTID( rdr );
+	b3MotionLockJointDef def = a->def;
+	def.base.bodyIdA = b3RecMakeBodyId( rdr, def.base.bodyIdA );
+	def.base.bodyIdB = b3RecMakeBodyId( rdr, def.base.bodyIdB );
+	b3RecCheckJointId( rdr, b3CreateMotionLockJoint( rdr->replayWorldId, &def ), recId );
+}
+
+static void b3RecDispatch_MotionLockJointEnableLinearLock( const b3RecArgs_MotionLockJointEnableLinearLock* a,
+															 b3RecReader* rdr )
+{
+	b3MotionLockJoint_EnableLinearLock( b3RecMakeJointId( rdr, a->joint ), a->axis, a->flag );
+}
+
+static void b3RecDispatch_MotionLockJointEnableAngularLock( const b3RecArgs_MotionLockJointEnableAngularLock* a,
+															   b3RecReader* rdr )
+{
+	b3MotionLockJoint_EnableAngularLock( b3RecMakeJointId( rdr, a->joint ), a->flag );
 }
 
 static void b3RecDispatch_CreateDistanceJoint( const b3RecArgs_CreateDistanceJoint* a, b3RecReader* rdr )
@@ -1267,6 +1332,33 @@ static void b3RecDispatch_CreateWheelJoint( const b3RecArgs_CreateWheelJoint* a,
 	def.base.bodyIdA = b3RecMakeBodyId( rdr, def.base.bodyIdA );
 	def.base.bodyIdB = b3RecMakeBodyId( rdr, def.base.bodyIdB );
 	b3RecCheckJointId( rdr, b3CreateWheelJoint( rdr->replayWorldId, &def ), recId );
+}
+
+static void b3RecDispatch_CreateMoverJoint( const b3RecArgs_CreateMoverJoint* a, b3RecReader* rdr )
+{
+	b3JointId recId = b3RecR_JOINTID( rdr );
+	b3MoverJointDef def = a->def;
+	def.base.bodyIdA = b3RecMakeBodyId( rdr, def.base.bodyIdA );
+	def.base.bodyIdB = b3RecMakeBodyId( rdr, def.base.bodyIdB );
+	b3RecCheckJointId( rdr, b3CreateMoverJoint( rdr->replayWorldId, &def ), recId );
+}
+
+static void b3RecDispatch_CreatePogoJoint( const b3RecArgs_CreatePogoJoint* a, b3RecReader* rdr )
+{
+	b3JointId recId = b3RecR_JOINTID( rdr );
+	b3PogoJointDef def = a->def;
+	def.base.bodyIdA = b3RecMakeBodyId( rdr, def.base.bodyIdA );
+	def.base.bodyIdB = b3RecMakeBodyId( rdr, def.base.bodyIdB );
+	b3RecCheckJointId( rdr, b3CreatePogoJoint( rdr->replayWorldId, &def ), recId );
+}
+
+static void b3RecDispatch_CreateTireJoint( const b3RecArgs_CreateTireJoint* a, b3RecReader* rdr )
+{
+	b3JointId recId = b3RecR_JOINTID( rdr );
+	b3TireJointDef def = a->def;
+	def.base.bodyIdA = b3RecMakeBodyId( rdr, def.base.bodyIdA );
+	def.base.bodyIdB = b3RecMakeBodyId( rdr, def.base.bodyIdB );
+	b3RecCheckJointId( rdr, b3CreateTireJoint( rdr->replayWorldId, &def ), recId );
 }
 
 static void b3RecDispatch_DestroyJoint( const b3RecArgs_DestroyJoint* a, b3RecReader* rdr )
@@ -1521,6 +1613,12 @@ static void b3RecDispatch_RevoluteJointSetMaxMotorTorque( const b3RecArgs_Revolu
 	b3RevoluteJoint_SetMaxMotorTorque( b3RecMakeJointId( rdr, a->joint ), a->torque );
 }
 
+static void b3RecDispatch_RevoluteJointSetMaxSpringTorque( const b3RecArgs_RevoluteJointSetMaxSpringTorque* a,
+														   b3RecReader* rdr )
+{
+	b3RevoluteJoint_SetMaxSpringTorque( b3RecMakeJointId( rdr, a->joint ), a->torque );
+}
+
 static void b3RecDispatch_SphericalJointEnableConeLimit( const b3RecArgs_SphericalJointEnableConeLimit* a, b3RecReader* rdr )
 {
 	b3SphericalJoint_EnableConeLimit( b3RecMakeJointId( rdr, a->joint ), a->enableLimit );
@@ -1673,6 +1771,63 @@ static void b3RecDispatch_WheelJointSetTargetSteeringAngle( const b3RecArgs_Whee
 															b3RecReader* rdr )
 {
 	b3WheelJoint_SetTargetSteeringAngle( b3RecMakeJointId( rdr, a->joint ), a->radians );
+}
+
+static void b3RecDispatch_MoverJointSetLinearVelocity(
+	const b3RecArgs_MoverJointSetLinearVelocity* a, b3RecReader* rdr )
+{
+	b3MoverJoint_SetLinearVelocity( b3RecMakeJointId( rdr, a->joint ), a->velocity );
+}
+
+static void b3RecDispatch_MoverJointSetMaxVelocityForce(
+	const b3RecArgs_MoverJointSetMaxVelocityForce* a, b3RecReader* rdr )
+{
+	b3MoverJoint_SetMaxVelocityForce( b3RecMakeJointId( rdr, a->joint ), a->maxForce );
+}
+
+static void b3RecDispatch_PogoJointSetRestLength( const b3RecArgs_PogoJointSetRestLength* a,
+												  b3RecReader* rdr )
+{
+	b3PogoJoint_SetRestLength( b3RecMakeJointId( rdr, a->joint ), a->length );
+}
+
+static void b3RecDispatch_PogoJointSetSpringHertz( const b3RecArgs_PogoJointSetSpringHertz* a,
+												   b3RecReader* rdr )
+{
+	b3PogoJoint_SetSpringHertz( b3RecMakeJointId( rdr, a->joint ), a->hertz );
+}
+
+static void b3RecDispatch_PogoJointSetSpringDampingRatio(
+	const b3RecArgs_PogoJointSetSpringDampingRatio* a, b3RecReader* rdr )
+{
+	b3PogoJoint_SetSpringDampingRatio( b3RecMakeJointId( rdr, a->joint ), a->dampingRatio );
+}
+
+static void b3RecDispatch_PogoJointSetMaxTensionForce(
+	const b3RecArgs_PogoJointSetMaxTensionForce* a, b3RecReader* rdr )
+{
+	b3PogoJoint_SetMaxTensionForce( b3RecMakeJointId( rdr, a->joint ), a->force );
+}
+
+static void b3RecDispatch_PogoJointSetMaxCompressionForce(
+	const b3RecArgs_PogoJointSetMaxCompressionForce* a, b3RecReader* rdr )
+{
+	b3PogoJoint_SetMaxCompressionForce( b3RecMakeJointId( rdr, a->joint ), a->force );
+}
+
+static void b3RecDispatch_PogoJointSetNormal( const b3RecArgs_PogoJointSetNormal* a, b3RecReader* rdr )
+{
+	b3PogoJoint_SetNormal( b3RecMakeJointId( rdr, a->joint ), a->normal );
+}
+
+static void b3RecDispatch_TireJointSetContact( const b3RecArgs_TireJointSetContact* a, b3RecReader* rdr )
+{
+	b3TireJoint_SetContact( b3RecMakeJointId( rdr, a->joint ), a->localPoint, a->normal );
+}
+
+static void b3RecDispatch_TireJointSetBrakeForce( const b3RecArgs_TireJointSetBrakeForce* a, b3RecReader* rdr )
+{
+	b3TireJoint_SetBrakeForce( b3RecMakeJointId( rdr, a->joint ), a->force );
 }
 
 static void b3RecDispatch_StateHash( const b3RecArgs_StateHash* a, b3RecReader* rdr )
@@ -1875,7 +2030,7 @@ static void b3RecComputeQueryBounds( b3RecDrawQuery* q )
 	// Sweep each point across the translation. A non-cast query has zero translation, so both ends
 	// coincide and the duplicates fold away.
 	b3Pos end = b3OffsetPos( q->origin, q->translation );
-	b3Vec3 world[2 * B3_MAX_SHAPE_CAST_POINTS];
+	b3Vec3 world[2 * B3_MAX_SHAPE_CAST_POINTS] = { 0 };
 	int n = 0;
 	for ( int i = 0; i < count; ++i )
 	{
@@ -2402,6 +2557,24 @@ static void b3RecLoadTags( b3RecReader* rdr, const uint8_t* rp, const uint8_t* d
 	rdr->tagMap = map;
 }
 
+// Free slots loaded by b3RecLoadSlots.
+static void b3RecFreeSlots( b3RegistrySlot* slots, int slotCount )
+{
+	if ( slots == NULL )
+	{
+		return;
+	}
+	for ( int i = 0; i < slotCount; ++i )
+	{
+		b3RegistrySlot* slot = slots + i;
+		if ( slot->bytes != NULL )
+		{
+			b3Free( slot->bytes, (size_t)slot->byteCount );
+		}
+	}
+	b3Free( slots, (size_t)slotCount * sizeof( b3RegistrySlot ) );
+}
+
 // Load the trailing registry block and fill rdr->slots/slotCount, then the optional tag table.
 // Returns true on success. On failure sets rdr->ok = false and returns false.
 static bool b3RecLoadSlots( b3RecReader* rdr, const void* data, int size, uint64_t registryOffset, uint64_t registryByteCount )
@@ -2455,78 +2628,49 @@ static bool b3RecLoadSlots( b3RecReader* rdr, const void* data, int size, uint64
 		if ( rp + 5 > dataEnd )
 		{
 			printf( "b3ReplayFile: registry truncated at entry %u\n", i );
-			for ( uint32_t j = 0; j < i; ++j )
-			{
-				if ( slots[j].bytes != NULL )
-				{
-					b3Free( slots[j].bytes, (size_t)slots[j].byteCount );
-				}
-			}
-			b3Free( slots, (size_t)count * sizeof( b3RegistrySlot ) );
+			b3RecFreeSlots( slots, (int)count );
 			return false;
 		}
 		uint8_t kind = rp[0];
 		uint32_t byteCount = (uint32_t)rp[1] | ( (uint32_t)rp[2] << 8 ) | ( (uint32_t)rp[3] << 16 ) | ( (uint32_t)rp[4] << 24 );
 		rp += 5;
-		if ( rp + byteCount > dataEnd )
+		const char* error = NULL;
+		if ( byteCount == 0 || byteCount > INT32_MAX )
 		{
-			printf( "b3ReplayFile: registry entry %u bytes out of bounds\n", i );
-			for ( uint32_t j = 0; j < i; ++j )
+			error = "has an invalid byte count";
+		}
+		else if ( (size_t)byteCount > (size_t)( dataEnd - rp ) )
+		{
+			error = "bytes out of bounds";
+		}
+		else
+		{
+			uint8_t* bytes = (uint8_t*)b3Alloc( (size_t)byteCount );
+			memcpy( bytes, rp, (size_t)byteCount );
+			slots[i].kind = (b3GeometryKind)kind;
+			slots[i].byteCount = (int)byteCount;
+			slots[i].bytes = bytes;
+
+			// Validate the compound.
+			// todo validate other types?
+			if ( kind == b3_geometryCompound && b3ValidateCompound( bytes, (int)byteCount ) == NULL )
 			{
-				if ( slots[j].bytes != NULL )
-				{
-					b3Free( slots[j].bytes, (size_t)slots[j].byteCount );
-				}
+				error = "is not a valid compound";
 			}
-			b3Free( slots, (size_t)count * sizeof( b3RegistrySlot ) );
+		}
+		if ( error != NULL )
+		{
+			printf( "b3ReplayFile: registry entry %u %s\n", i, error );
+			b3RecFreeSlots( slots, (int)count );
 			return false;
 		}
-		uint8_t* bytes = (uint8_t*)b3Alloc( byteCount > 0 ? (size_t)byteCount : 1u );
-		if ( byteCount > 0 )
-		{
-			memcpy( bytes, rp, (size_t)byteCount );
-		}
 		rp += byteCount;
-		slots[i].kind = (b3GeometryKind)kind;
-		slots[i].byteCount = (int)byteCount;
-		slots[i].bytes = bytes;
-		slots[i].live = NULL;
 	}
 
 	rdr->slots = slots;
 	rdr->slotCount = (int)count;
 	b3RecLoadTags( rdr, rp, dataEnd );
 	return true;
-}
-
-// Free slots loaded by b3RecLoadSlots.
-static void b3RecFreeSlots( b3RegistrySlot* slots, int slotCount )
-{
-	if ( slots == NULL )
-	{
-		return;
-	}
-	for ( int i = 0; i < slotCount; ++i )
-	{
-		b3RegistrySlot* slot = slots + i;
-		if ( slot->live != NULL )
-		{
-			switch ( slot->kind )
-			{
-				// Mesh and height field have no separate live object; they borrow the bytes freed below.
-				case b3_geometryCompound:
-					b3Free( slot->live, (size_t)slot->byteCount );
-					break;
-				default:
-					break;
-			}
-		}
-		if ( slot->bytes != NULL )
-		{
-			b3Free( slot->bytes, slot->byteCount > 0 ? (size_t)slot->byteCount : 1u );
-		}
-	}
-	b3Free( slots, (size_t)slotCount * sizeof( b3RegistrySlot ) );
 }
 
 // Walk the op stream once without dispatching: count Step ops and grab the first step's tuning.
@@ -2596,15 +2740,8 @@ static void b3RecSeedKeyframeRegistry( b3RecPlayer* player )
 	for ( int i = 0; i < player->rdr.slotCount; ++i )
 	{
 		b3RegistrySlot* slot = player->rdr.slots + i;
-		// Copy so the registry can take ownership.
-		int n = slot->byteCount > 0 ? slot->byteCount : 1;
-		uint8_t* copy = (uint8_t*)b3Alloc( (size_t)n );
-		if ( slot->byteCount > 0 )
-		{
-			memcpy( copy, slot->bytes, (size_t)slot->byteCount );
-		}
 		uint64_t h = b3Hash64NonZero( slot->bytes, slot->byteCount );
-		uint32_t id = b3AppendGeometry( reg, slot->kind, h, copy, slot->byteCount );
+		uint32_t id = b3AppendGeometry( reg, slot->kind, h, slot->bytes, slot->byteCount );
 		// Seeding in order without dedup keeps id == slot index.
 		B3_ASSERT( id == (uint32_t)i );
 		(void)id;
@@ -2893,7 +3030,7 @@ void b3DestroyPlayer( b3RecPlayer* player )
 		b3DestroyWorld( player->rdr.replayWorldId );
 	}
 
-	// Free live geometry after destroying the world (slot->live may be used by the world).
+	// Free shape data.
 	b3RecFreeSlots( player->rdr.slots, player->rdr.slotCount );
 
 	// Free reader scratch.

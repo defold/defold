@@ -3,6 +3,7 @@
 
 #include "solver.h"
 
+#include "aabb.h"
 #include "arena_allocator.h"
 #include "bitset.h"
 #include "body.h"
@@ -23,8 +24,6 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
-
-_Static_assert( B3_RESTITUTION_ITERATIONS >= 1, "must be 1 or more" );
 
 // these are useful for solver testing
 #define ITERATIONS 1
@@ -56,19 +55,12 @@ static void b3Pause( void )
 }
 #endif
 
-typedef struct b3WorkerContext
-{
-	b3StepContext* context;
-	int workerIndex;
-	void* userTask;
-} b3WorkerContext;
-
 // Integrate velocities, apply damping, and gyroscopic torque
 static void b3IntegrateVelocitiesTask( b3SolverBlock block, b3StepContext* context )
 {
 	b3TracyCZoneNC( integrate_velocity, "IntVel", b3_colorDeepPink, true );
 
-	B3_VALIDATE( block.startIndex + block.count <= context->world->solverSets.data[b3_awakeSet].bodyStates.count );
+	B3_VALIDATE( block.startIndex + block.count <= b3GetSolverSet( context->world, b3_awakeSet )->bodyStates.count );
 
 	b3BodyState* states = context->states;
 	b3BodySim* sims = context->sims;
@@ -107,25 +99,25 @@ static void b3IntegrateVelocitiesTask( b3SolverBlock block, b3StepContext* conte
 		// I * (w2 - w1) + h * cross(w2, I * w2) = 0
 		// This is all done in local coordinates where the Jacobian is easier to compute.
 		// This improves the simulation of long skinny bodies.
+		// If the principal inertia values of I are roughly equal (isotropic) then
+		// cross(w2, I * w2) ~= 0, so this can be skipped.
+		if ( sim->flags & b3_enableGyroscopicTorque )
 		{
 			// Get current rotation.
 			b3Quat q0 = sim->transform.q;
 			b3Quat q = b3MulQuat( state->deltaRotation, q0 );
-
-			// todo wasteful computation
-			b3Matrix3 inertiaLocal = b3InvertMatrix( sim->invInertiaLocal );
 
 			// Compute local angular velocity
 			b3Vec3 omega1 = b3InvRotateVector( q, w );
 			b3Vec3 omega2 = omega1;
 
 			// Symmetric inertia tensor: 6 unique entries (column-major)
-			float i00 = inertiaLocal.cx.x;
-			float i01 = inertiaLocal.cy.x;
-			float i02 = inertiaLocal.cz.x;
-			float i11 = inertiaLocal.cy.y;
-			float i12 = inertiaLocal.cz.y;
-			float i22 = inertiaLocal.cz.z;
+			float i00 = sim->inertia.cx.x;
+			float i01 = sim->inertia.cy.x;
+			float i02 = sim->inertia.cz.x;
+			float i11 = sim->inertia.cy.y;
+			float i12 = sim->inertia.cz.y;
+			float i22 = sim->inertia.cz.z;
 
 			for ( int gyroIteration = 0; gyroIteration < B3_GYROSCOPIC_ITERATIONS; ++gyroIteration )
 			{
@@ -175,7 +167,7 @@ static void b3IntegratePositionsTask( b3SolverBlock block, b3StepContext* contex
 {
 	b3TracyCZoneNC( integrate_positions, "IntPos", b3_colorDarkSeaGreen, true );
 
-	B3_VALIDATE( block.startIndex + block.count <= context->world->solverSets.data[b3_awakeSet].bodyStates.count );
+	B3_VALIDATE( block.startIndex + block.count <= b3GetSolverSet( context->world, b3_awakeSet )->bodyStates.count );
 
 	b3BodyState* states = context->states;
 	float h = context->h;
@@ -190,14 +182,6 @@ static void b3IntegratePositionsTask( b3SolverBlock block, b3StepContext* contex
 
 		b3Vec3 v = state->linearVelocity;
 		b3Vec3 w = state->angularVelocity;
-
-		// Motion locks - these can be viewed as a constraint that come last
-		v.x = ( state->flags & b3_lockLinearX ) ? 0.0f : v.x;
-		v.y = ( state->flags & b3_lockLinearY ) ? 0.0f : v.y;
-		v.z = ( state->flags & b3_lockLinearZ ) ? 0.0f : v.z;
-		w.x = ( state->flags & b3_lockAngularX ) ? 0.0f : w.x;
-		w.y = ( state->flags & b3_lockAngularY ) ? 0.0f : w.y;
-		w.z = ( state->flags & b3_lockAngularZ ) ? 0.0f : w.z;
 
 		// Clamp to max linear speed
 		if ( b3Dot( v, v ) > maxLinearSpeedSquared )
@@ -328,8 +312,6 @@ typedef struct b3ContinuousContext
 	float sensorFractions[B2_MAX_CONTINUOUS_SENSOR_HITS];
 	int sensorCount;
 
-	int visitCount;
-
 	int distanceIterations;
 	int pushBackIterations;
 	int rootIterations;
@@ -342,7 +324,6 @@ static bool b3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 
 	int shapeId = (int)userData;
 	b3ContinuousContext* continuousContext = context;
-	continuousContext->visitCount += 1;
 
 	b3Shape* fastShape = continuousContext->fastShape;
 	b3BodySim* fastBodySim = continuousContext->fastBodySim;
@@ -384,7 +365,7 @@ static bool b3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	B3_ASSERT( body->type == b3_staticBody || ( fastBodySim->flags & b3_isBullet ) );
 
 	// Skip bullets
-	if ( bodySim->flags & b3_isBullet )
+	if ( body->flags & b3_isBullet )
 	{
 		return true;
 	}
@@ -412,8 +393,6 @@ static bool b3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 			}
 		}
 	}
-
-	uint64_t ticks = b3GetTicks();
 
 	// todo does having a sweep on shapeA help with bullets?
 	b3Sweep sweepA = b3MakeRelativeSweep( bodySim, continuousContext->base );
@@ -452,7 +431,6 @@ static bool b3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 
 		if ( didHit )
 		{
-			fastBodySim->flags |= b3_hadTimeOfImpact;
 			continuousContext->fraction = output.fraction;
 			continuousContext->distanceIterations = b3MaxInt( continuousContext->distanceIterations, output.distanceIterations );
 			continuousContext->pushBackIterations = b3MaxInt( continuousContext->pushBackIterations, output.pushBackIterations );
@@ -460,28 +438,47 @@ static bool b3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 		}
 	}
 
-	float ms = b3GetMilliseconds( ticks );
-	if ( ms > 1000.0f * b3GetStallThreshold() )
-	{
-		const char* nameFast = b3FindNameWithDefault( &world->names, fastBody->nameId, "NULL" );
-		const char* name = b3FindNameWithDefault( &world->names, body->nameId, "NULL" );
-		b3Log( "CCD stall: duration %.1f ms for %s versus %s", ms, nameFast, name );
-	}
-
 	// Continue query
 	return true;
 }
 
+static bool b3IsShapeFast( const b3Shape* shape, b3Vec3 centroid1, b3Vec3 centroid2, float rotationChord, float safetyFactor )
+{
+	float radius;
+	switch ( shape->type )
+	{
+		case b3_sphereShape:
+			radius = shape->sphere.radius;
+			break;
+
+		case b3_capsuleShape:
+			radius = 0.5f * b3Distance( shape->capsule.center1, shape->capsule.center2 ) + shape->capsule.radius;
+			break;
+
+		case b3_hullShape:
+		{
+			b3Vec3 farthestPoint = b3FarthestPointOnAABB( shape->hull->aabb, shape->localCentroid );
+			radius = b3Distance( farthestPoint, shape->localCentroid );
+		}
+		break;
+
+		default:
+			return true;
+	}
+
+	float minExtent = b3ComputeShapeMinExtent( shape, shape->localCentroid );
+	float maxMotion = b3Distance( centroid1, centroid2 ) + rotationChord * radius;
+	return maxMotion > safetyFactor * minExtent;
+}
+
 // Continuous collision of dynamic versus static
-static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* taskContext )
+static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* taskContext, float dt )
 {
 	b3TracyCZoneNC( ccd, "CCD", b3_colorDarkGoldenRod, true );
 
-	uint64_t ticks = b3GetTicks();
-
-	b3SolverSet* awakeSet = b3Array_Get( world->solverSets, b3_awakeSet );
+	b3SolverSet* awakeSet = b3GetSolverSet( world, b3_awakeSet );
 	b3BodySim* fastBodySim = b3Array_Get( awakeSet->bodySims, bodySimIndex );
-	B3_ASSERT( fastBodySim->flags & b3_isFast );
+	B3_VALIDATE( fastBodySim->flags & b3_isFast );
 
 	// Re-center the sweep on the fast body so the TOI and the swept query stay in float precision
 	b3Pos base = fastBodySim->center0;
@@ -509,6 +506,8 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 	context.fraction = 1.0f;
 
 	bool isBullet = ( fastBodySim->flags & b3_isBullet ) != 0;
+	float safetyFactor = fastBody->safetyFactor;
+	float rotationChord = 2.0f * b3Length( b3InvMulQuat( sweep.q1, sweep.q2 ).v );
 
 	int shapeId = fastBody->headShapeId;
 	while ( shapeId != B3_NULL_INDEX )
@@ -539,6 +538,15 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 			continue;
 		}
 
+		if ( isBullet == false )
+		{
+			bool isShapeFast = b3IsShapeFast( fastShape, context.centroid1, context.centroid2, rotationChord, safetyFactor );
+			if ( isShapeFast == false )
+			{
+				continue;
+			}
+		}
+
 		b3AABB sweptBox = b3AABB_Union( box1, box2 );
 		b3DynamicTree_Query( staticTree, sweptBox, B3_DEFAULT_MASK_BITS, false, b3ContinuousQueryCallback, &context );
 
@@ -566,6 +574,14 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 		fastBodySim->center = center;
 		fastBodySim->rotation0 = q;
 		fastBodySim->center0 = center;
+		fastBodySim->flags |= b3_hadTimeOfImpact;
+
+		// Timeloss means there is a lost gravity contribution. Other forces and torques are ignored for now.
+		b3BodyState* fastBodyState = b3Array_Get( awakeSet->bodyStates, bodySimIndex );
+		b3Vec3 v = fastBodyState->linearVelocity;
+		float timeLoss = ( 1.0f - context.fraction ) * dt;
+		b3Vec3 dv = b3MulSV( -timeLoss * fastBodySim->gravityScale, world->gravity );
+		fastBodyState->linearVelocity = b3Add( v, dv );
 
 		// The move event was written before CCD, so correct it with the impact pose
 		b3BodyMoveEvent* event = b3Array_Get( world->bodyMoveEvents, bodySimIndex );
@@ -583,14 +599,21 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 			b3AABB aabb = b3ComputeFatShapeAABB( shape, transform, speculativeScalar );
 			shape->aabb = aabb;
 
-			if ( b3AABB_Contains( shape->fatAABB, aabb ) == false )
+			b3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
+			if ( b3AABB_Contains( *shapeFatAABB, aabb ) == false )
 			{
-				float marginScalar = shape->aabbMargin;
-				b3Vec3 aabbMargin = { marginScalar, marginScalar, marginScalar };
-				shape->fatAABB = (b3AABB){ b3Sub( aabb.lowerBound, aabbMargin ), b3Add( aabb.upperBound, aabbMargin ) };
+				*shapeFatAABB = b3AABB_Inflate( aabb, shape->aabbMargin );
 
-				shape->flags |= b3_enlargedAABB;
-				fastBodySim->flags |= b3_enlargeBounds;
+				// Regular bodies mark the hierarchy as moved using atomic operations.
+				// Bullets are handled separately at a later stage.
+				if ( isBullet == false )
+				{
+					b3BroadPhase_MarkProxyMoved( &world->broadPhase, shape->proxyKey, *shapeFatAABB );
+				}
+				else
+				{
+					fastBodySim->flags |= b3_enlargeBulletBounds;
+				}
 			}
 
 			shapeId = shape->nextShapeId;
@@ -612,17 +635,19 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 
 			// shape->aabb is still valid from above
 
-			if ( b3AABB_Contains( shape->fatAABB, shape->aabb ) == false )
+			b3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
+			if ( b3AABB_Contains( *shapeFatAABB, shape->aabb ) == false )
 			{
-				float marginScalar = shape->aabbMargin;
-				b3Vec3 aabbMargin = { marginScalar, marginScalar, marginScalar };
-				shape->fatAABB = (b3AABB){
-					.lowerBound = b3Sub( shape->aabb.lowerBound, aabbMargin ),
-					.upperBound = b3Add( shape->aabb.upperBound, aabbMargin ),
-				};
+				*shapeFatAABB = b3AABB_Inflate( shape->aabb, shape->aabbMargin );
 
-				shape->flags |= b3_enlargedAABB;
-				fastBodySim->flags |= b3_enlargeBounds;
+				if ( isBullet == false )
+				{
+					b3BroadPhase_MarkProxyMoved( &world->broadPhase, shape->proxyKey, *shapeFatAABB );
+				}
+				else
+				{
+					fastBodySim->flags |= b3_enlargeBulletBounds;
+				}
 			}
 
 			shapeId = shape->nextShapeId;
@@ -642,17 +667,6 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 	taskContext->distanceIterations = b3MaxInt( taskContext->distanceIterations, context.distanceIterations );
 	taskContext->pushBackIterations = b3MaxInt( taskContext->pushBackIterations, context.pushBackIterations );
 	taskContext->rootIterations = b3MaxInt( taskContext->rootIterations, context.rootIterations );
-
-	float ms = b3GetMilliseconds( ticks );
-	if ( ms > 1000.0f * b3GetStallThreshold() )
-	{
-		const char* nameFast = b3FindNameWithDefault( &world->names, fastBody->nameId, "NULL" );
-		b3Vec3 c1 = sweep.c1;
-		b3Vec3 c2 = sweep.c2;
-		int vc = context.visitCount;
-		b3Log( "CCD stall: duration %.1f ms and visit count %d for %s: c1 = (%g, %g, %g), c2 = (%g, %g, %g)", ms, vc, nameFast,
-			   c1.x, c1.y, c1.z, c2.x, c2.y, c2.z );
-	}
 
 	b3TracyCZoneEnd( ccd );
 }
@@ -680,7 +694,6 @@ static void b3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 	b3BodyMoveEvent* moveEvents = world->bodyMoveEvents.data;
 
 	b3TaskContext* taskContext = world->taskContexts.data + workerIndex;
-	b3BitSet* enlargedSimBitSet = &taskContext->enlargedSimBitSet;
 	b3BitSet* awakeIslandBitSet = &taskContext->awakeIslandBitSet;
 
 	const float speculativeScalar = B3_SPECULATIVE_DISTANCE;
@@ -745,10 +758,13 @@ static void b3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 		// or b3Body_SetMassData.
 		B3_ASSERT( ( body->flags & b3_dirtyMass ) == 0 );
 
+		// Clear the transient flags (fast, speed capped, had TOI). These flags are conditionally set
+		// as part of the code below.
 		body->flags &= ~b3_bodyTransientFlags;
-		body->flags |= ( sim->flags & ( b3_isSpeedCapped | b3_hadTimeOfImpact ) );
-		body->flags |= ( state->flags & ( b3_isSpeedCapped | b3_hadTimeOfImpact ) );
-		sim->flags &= ~b3_bodyTransientFlags;
+		sim->flags &= ~( b3_isFast | b3_bodyTransientFlags );
+
+		// The body state flag knows about speed capping (used for debug draw).
+		body->flags |= ( state->flags & b3_isSpeedCapped );
 		state->flags &= ~b3_bodyTransientFlags;
 
 		if ( enableSleep == false || ( body->flags & b3_enableSleep ) == 0 || sleepVelocity > body->sleepThreshold )
@@ -756,11 +772,11 @@ static void b3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 			// Body is not sleepy
 			body->sleepTime = 0.0f;
 
-			const float safetyFactor = 0.5f;
+			float safetyFactor = body->safetyFactor;
 			float maxMotion = b3MaxFloat( maxDeltaPosition, maxVelocity * timeStep );
 			if ( body->type == b3_dynamicBody && enableContinuous && maxMotion > safetyFactor * sim->minExtent )
 			{
-				// This flag is only retained for debug draw
+				// This flag is used for debug draw and contact recycling.
 				sim->flags |= b3_isFast;
 
 				// Store in fast array for the continuous collision stage
@@ -772,7 +788,7 @@ static void b3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 				}
 				else
 				{
-					b3SolveContinuous( world, simIndex, taskContext );
+					b3SolveContinuous( world, simIndex, taskContext, timeStep );
 				}
 			}
 			else
@@ -817,42 +833,30 @@ static void b3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 		}
 
 		// Update shapes AABBs
-		b3WorldTransform transform = sim->transform;
-		bool isFast = ( sim->flags & b3_isFast ) != 0;
-		int shapeId = body->headShapeId;
-		while ( shapeId != B3_NULL_INDEX )
+		// For fast non-bullet bodies the AABB has already been updated in b3SolveContinuous
+		// For fast bullet bodies the AABB will be updated at a later stage
+		if ( ( sim->flags & b3_isFast ) == 0 )
 		{
-			b3Shape* shape = b3Array_Get( world->shapes, shapeId );
-
-			if ( isFast )
+			b3WorldTransform transform = sim->transform;
+			int shapeId = body->headShapeId;
+			while ( shapeId != B3_NULL_INDEX )
 			{
-				// For fast non-bullet bodies the AABB has already been updated in b3SolveContinuous
-				// For fast bullet bodies the AABB will be updated at a later stage
+				b3Shape* shape = b3Array_Get( world->shapes, shapeId );
 
-				// Add to enlarged shapes regardless of AABB changes.
-				// Bit-set to keep the move array sorted
-				b3SetBit( enlargedSimBitSet, simIndex );
-			}
-			else
-			{
 				b3AABB aabb = b3ComputeFatShapeAABB( shape, transform, speculativeScalar );
 				shape->aabb = aabb;
 
-				B3_ASSERT( ( shape->flags & b3_enlargedAABB ) == 0 );
-
-				if ( b3AABB_Contains( shape->fatAABB, aabb ) == false )
+				b3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
+				if ( b3AABB_Contains( *shapeFatAABB, aabb ) == false )
 				{
-					float marginScalar = shape->aabbMargin;
-					b3Vec3 aabbMargin = { marginScalar, marginScalar, marginScalar };
-					shape->fatAABB = (b3AABB){ b3Sub( aabb.lowerBound, aabbMargin ), b3Add( aabb.upperBound, aabbMargin ) };
-					shape->flags |= b3_enlargedAABB;
+					*shapeFatAABB = b3AABB_Inflate( aabb, shape->aabbMargin );
 
-					// Bit-set to keep the move array sorted
-					b3SetBit( enlargedSimBitSet, simIndex );
+					// Mark the hierarchy as moved using atomic operations.
+					b3BroadPhase_MarkProxyMoved( &world->broadPhase, shape->proxyKey, *shapeFatAABB );
 				}
-			}
 
-			shapeId = shape->nextShapeId;
+				shapeId = shape->nextShapeId;
+			}
 		}
 	}
 
@@ -978,7 +982,7 @@ static void b3ExecuteBlock( b3SolverStage* stage, b3StepContext* context, b3Solv
 			break;
 
 		case b3_stagePrepareContacts:
-			b3PrepareContacts_Mesh( block, context );
+			b3PrepareContacts_MeshWide( block, context );
 			break;
 
 		case b3_stageIntegrateVelocities:
@@ -996,7 +1000,7 @@ static void b3ExecuteBlock( b3SolverStage* stage, b3StepContext* context, b3Solv
 			}
 			else
 			{
-				b3WarmStartContacts_Mesh( block, context );
+				b3WarmStartContacts_MeshWide( block, context );
 			}
 			break;
 
@@ -1008,13 +1012,11 @@ static void b3ExecuteBlock( b3SolverStage* stage, b3StepContext* context, b3Solv
 			}
 			else if ( blockType == b3_graphWideContactBlock )
 			{
-				bool useBias = true;
-				b3SolveContacts_Convex( block, context, useBias );
+				b3PushContacts_Convex( block, context );
 			}
 			else
 			{
-				bool useBias = true;
-				b3SolveContacts_Mesh( block, context, useBias );
+				b3PushContacts_MeshWide( block, context );
 			}
 			break;
 
@@ -1030,13 +1032,11 @@ static void b3ExecuteBlock( b3SolverStage* stage, b3StepContext* context, b3Solv
 			}
 			else if ( blockType == b3_graphWideContactBlock )
 			{
-				bool useBias = false;
-				b3SolveContacts_Convex( block, context, useBias );
+				b3SolveContacts_Convex( block, context );
 			}
 			else
 			{
-				bool useBias = false;
-				b3SolveContacts_Mesh( block, context, useBias );
+				b3SolveContacts_MeshWide( block, context );
 			}
 			break;
 
@@ -1047,7 +1047,7 @@ static void b3ExecuteBlock( b3SolverStage* stage, b3StepContext* context, b3Solv
 			}
 			else if ( blockType == b3_graphContactBlock )
 			{
-				b3ApplyRestitution_Mesh( block, context );
+				b3ApplyRestitution_MeshWide( block, context );
 			}
 			break;
 
@@ -1056,7 +1056,7 @@ static void b3ExecuteBlock( b3SolverStage* stage, b3StepContext* context, b3Solv
 			break;
 
 		case b3_stageStoreImpulses:
-			b3StoreImpulses_Mesh( block, context, workerIndex );
+			b3StoreImpulses_MeshWide( block, context, workerIndex );
 			break;
 	}
 }
@@ -1085,7 +1085,12 @@ static void b3ExecuteStage( b3SolverStage* stage, b3StepContext* context, int pr
 	int startIndex = GetWorkerStartIndex( workerIndex, blockCount, context->workerCount );
 	if ( startIndex == B3_NULL_INDEX )
 	{
-		return;
+		if ( workerIndex != context->orchestratorIndex )
+		{
+			return;
+		}
+
+		startIndex = 0;
 	}
 
 	B3_ASSERT( 0 <= startIndex && startIndex < blockCount );
@@ -1113,7 +1118,7 @@ static void b3ExecuteStage( b3SolverStage* stage, b3StepContext* context, int pr
 	(void)b3AtomicFetchAddInt( &stage->completionCount, completedCount );
 }
 
-// Execute a stage on worker 0 (main thread).
+// Execute a stage on the orchestrator, whichever solver task claimed that role.
 static void b3ExecuteMainStage( b3SolverStage* stage, b3StepContext* context, uint32_t syncBits )
 {
 	int blockCount = stage->blockCount;
@@ -1122,7 +1127,7 @@ static void b3ExecuteMainStage( b3SolverStage* stage, b3StepContext* context, ui
 		return;
 	}
 
-	const int workerIndex = 0;
+	int workerIndex = context->orchestratorIndex;
 
 	if ( blockCount == 1 )
 	{
@@ -1158,19 +1163,11 @@ static void b3SolverTask( void* taskContext )
 	b3SolverStage* stages = context->stages;
 	b3Profile* profile = &context->world->profile;
 
-	if ( workerIndex == 0 )
+	if ( b3AtomicCompareExchangeInt( &context->orchestratorClaimed, 0, 1 ) )
 	{
-		// The orchestrator slot is a race. The calling thread of b3World_Step also enters here
-		// as worker 0, so progress is guaranteed even if the user's task system schedules tasks
-		// out of order, has fewer threads than workerCount, or runs the task synchronously
-		// inside enqueueTaskFcn. Whoever wins the CAS becomes the orchestrator; the loser
-		// returns and lets the spinner-only path handle workers >0.
-		if ( b3AtomicCompareExchangeInt( &context->mainClaimed, 0, 1 ) == false )
-		{
-			return;
-		}
+		context->orchestratorIndex = workerIndex;
 
-		// Main thread synchronizes the workers and does work itself.
+		// The orchestrator synchronizes the workers and does work itself.
 		//
 		// This needs to be a task for the main thread because the user's task system may execute
 		// the tasks serially and this is the first task. This single task is able to fully
@@ -1190,7 +1187,6 @@ static void b3SolverTask( void* taskContext )
 		b3_stageSolve,
 		b3_stageIntegratePositions,
 		b3_stageRelax,
-		b3_stageRestitution,
 		b3_stageStoreImpulses
 		*/
 
@@ -1267,7 +1263,7 @@ static void b3SolverTask( void* taskContext )
 			{
 				// Overflow constraints have lower priority. Typically these are dynamic-vs-dynamic.
 				b3SolveJoints_Overflow( context, useBias );
-				b3SolveContacts_Overflow( context, useBias );
+				b3PushContacts_Overflow( context );
 
 				for ( int colorIndex = 0; colorIndex < activeColorCount; ++colorIndex )
 				{
@@ -1295,7 +1291,7 @@ static void b3SolverTask( void* taskContext )
 			for ( int j = 0; j < RELAX_ITERATIONS; ++j )
 			{
 				b3SolveJoints_Overflow( context, useBias );
-				b3SolveContacts_Overflow( context, useBias );
+				b3SolveContacts_Overflow( context );
 
 				for ( int colorIndex = 0; colorIndex < activeColorCount; ++colorIndex )
 				{
@@ -1314,24 +1310,28 @@ static void b3SolverTask( void* taskContext )
 		// integrate velocities / warm start / solve / integrate positions / relax
 		stageIndex += 1 + activeColorCount + ITERATIONS * activeColorCount + 1 + RELAX_ITERATIONS * activeColorCount;
 
-		// Restitution
-		for ( int iteration = 0; iteration < B3_RESTITUTION_ITERATIONS; ++iteration )
+		int restitutionIterations = context->world->restitutionIterations;
+		if ( restitutionIterations > 0 && b3AtomicLoadInt( &context->anyRestitution ) != 0 )
 		{
-			b3ApplyRestitution_Overflow( context );
-
-			int iterStageIndex = stageIndex;
-			for ( int colorIndex = 0; colorIndex < activeColorCount; ++colorIndex )
+			for ( int j = 0; j < restitutionIterations; ++j )
 			{
-				syncBits = ( graphSyncIndex << 16 ) | iterStageIndex;
-				B3_ASSERT( stages[iterStageIndex].type == b3_stageRestitution );
-				b3ExecuteMainStage( stages + iterStageIndex, context, syncBits );
-				iterStageIndex += 1;
+				b3ApplyRestitution_Overflow( context );
+
+				int iterationStageIndex = stageIndex;
+				for ( int colorIndex = 0; colorIndex < activeColorCount; ++colorIndex )
+				{
+					syncBits = ( graphSyncIndex << 16 ) | iterationStageIndex;
+					B3_ASSERT( stages[iterationStageIndex].type == b3_stageRestitution );
+					b3ExecuteMainStage( stages + iterationStageIndex, context, syncBits );
+					iterationStageIndex += 1;
+				}
+				graphSyncIndex += 1;
 			}
-			graphSyncIndex += 1;
-			stageIndex += activeColorCount;
+
+			profile->restitution += b3GetMillisecondsAndReset( &ticks );
 		}
 
-		profile->applyRestitution += b3GetMillisecondsAndReset( &ticks );
+		stageIndex += activeColorCount;
 
 		// Store impulses
 		b3StoreImpulses_Overflow( context );
@@ -1422,31 +1422,28 @@ static void b3BulletBodyTask( int startIndex, int endIndex, int workerIndex, voi
 	for ( int i = startIndex; i < endIndex; ++i )
 	{
 		int simIndex = stepContext->bulletBodies[i];
-		b3SolveContinuous( stepContext->world, simIndex, taskContext );
+		b3SolveContinuous( stepContext->world, simIndex, taskContext, stepContext->dt );
 	}
 
 	b3TracyCZoneEnd( bullet_body_task );
 }
 
-#if B3_SIMD_WIDTH == 4
-#define B3_SIMD_SHIFT 2
-#else
-#define B3_SIMD_SHIFT 0
-#endif
-
 // Solve with graph coloring
-void b3Solve( b3World* world, b3StepContext* stepContext )
+bool b3BeginSolve( b3World* world, b3StepContext* stepContext )
 {
+	int simdShift = world->simdWidth == 8 ? 3 : 2;
+
 	// Only count steps that advance the simulation
 	world->stepIndex += 1;
 
-	b3SolverSet* awakeSet = b3Array_Get( world->solverSets, b3_awakeSet );
+	b3SolverSet* awakeSet = b3GetSolverSet( world, b3_awakeSet );
 	int awakeBodyCount = awakeSet->bodySims.count;
 	if ( awakeBodyCount == 0 )
 	{
-		b3ValidateNoEnlarged( &world->broadPhase );
-		return;
+		return false;
 	}
+
+	stepContext->awakeBodyCount = awakeBodyCount;
 
 	// Solve constraints using graph coloring
 	{
@@ -1455,12 +1452,13 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 
 		// Prepare buffers for continuous collision (fast bodies)
 		b3AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
-		stepContext->bulletBodies = (int*)b3StackAlloc( &world->stack, awakeBodyCount * sizeof( int ), "bullet bodies" );
+		stepContext->bulletBodies = b3StackAlloc( &world->stack, awakeBodyCount * sizeof( int ), "bullet bodies" );
 
 		b3ConstraintGraph* graph = &world->constraintGraph;
 		b3GraphColor* colors = graph->colors;
 
 		stepContext->sims = awakeSet->bodySims.data;
+		stepContext->staticSims = b3GetSolverSet( world, b3_staticSet )->bodySims.data;
 		stepContext->states = awakeSet->bodyStates.data;
 
 		// count contacts, joints, and colors
@@ -1492,28 +1490,28 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 		// The blocks are a mix of convex contact, mesh contact, and joint blocks
 		int activeColorIndices[B3_GRAPH_COLOR_COUNT];
 		int colorWideContactCounts[B3_GRAPH_COLOR_COUNT];
-		int colorContactCounts[B3_GRAPH_COLOR_COUNT];
-		// int colorManifoldCounts[B3_GRAPH_COLOR_COUNT];
+		int colorMeshContactCounts[B3_GRAPH_COLOR_COUNT];
+		int colorMeshGroupCounts[B3_GRAPH_COLOR_COUNT];
 		int colorJointCounts[B3_GRAPH_COLOR_COUNT];
 		b3BlockDim graphWideContactDims[B3_GRAPH_COLOR_COUNT];
-		b3BlockDim graphContactDims[B3_GRAPH_COLOR_COUNT];
+		b3BlockDim graphMeshContactDims[B3_GRAPH_COLOR_COUNT];
 		b3BlockDim graphJointDims[B3_GRAPH_COLOR_COUNT];
 		int graphBlockCount = 0;
 
 		// c is the active color index
 		int wideContactCount = 0;
-		int contactCount = 0;
-		int manifoldCount = 0;
+		int meshContactCount = 0;
+		int meshGroupCount = 0;
 		int jointCount = 0;
 		int c = 0;
 		for ( int i = 0; i < B3_GRAPH_COLOR_COUNT - 1; ++i )
 		{
 			b3GraphColor* color = colors + i;
 			int colorConvexContactCount = color->convexContacts.count;
-			int colorContactCount = color->contacts.count;
+			int colorMeshContactCount = color->contacts.count;
 			int colorJointCount = color->jointSims.count;
 
-			if ( colorConvexContactCount + colorContactCount + colorJointCount == 0 )
+			if ( colorConvexContactCount + colorMeshContactCount + colorJointCount == 0 )
 			{
 				continue;
 			}
@@ -1521,29 +1519,25 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 			activeColorIndices[c] = i;
 
 			// Ceiling for wide constraint count
-			int colorWideConstraintCount =
-				colorConvexContactCount > 0 ? ( ( colorConvexContactCount - 1 ) >> B3_SIMD_SHIFT ) + 1 : 0;
+			int colorWideConstraintCount = colorConvexContactCount > 0 ? ( ( colorConvexContactCount - 1 ) >> simdShift ) + 1 : 0;
 			wideContactCount += colorWideConstraintCount;
 			colorWideContactCounts[c] = colorWideConstraintCount;
 
-			colorContactCounts[c] = colorContactCount;
-			contactCount += colorContactCount;
+			colorMeshContactCounts[c] = colorMeshContactCount;
+			meshContactCount += colorMeshContactCount;
 
-			// Compute manifold starts and accumulate manifold count
-			for ( int j = 0; j < colorContactCount; ++j )
-			{
-				color->contacts.data[j].manifoldStart = manifoldCount;
-				manifoldCount += color->contacts.data[j].manifoldCount;
-			}
+			int colorMeshGroupCount = colorMeshContactCount > 0 ? ( ( colorMeshContactCount - 1 ) >> simdShift ) + 1 : 0;
+			colorMeshGroupCounts[c] = colorMeshGroupCount;
+			meshGroupCount += colorMeshGroupCount;
 
 			colorJointCounts[c] = colorJointCount;
 			jointCount += colorJointCount;
 
 			// Solver block dimensions
 			graphWideContactDims[c] = b3ComputeBlockCount( colorWideConstraintCount, minContactsPerBlock, maxBlockCount );
-			graphContactDims[c] = b3ComputeBlockCount( colorContactCount, minContactsPerBlock, maxBlockCount );
+			graphMeshContactDims[c] = b3ComputeBlockCount( colorMeshGroupCount, minContactsPerBlock, maxBlockCount );
 			graphJointDims[c] = b3ComputeBlockCount( colorJointCount, minJointsPerBlock, maxBlockCount );
-			graphBlockCount += graphWideContactDims[c].count + graphContactDims[c].count + graphJointDims[c].count;
+			graphBlockCount += graphWideContactDims[c].count + graphMeshContactDims[c].count + graphJointDims[c].count;
 
 			c += 1;
 		}
@@ -1553,16 +1547,94 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 		// partitioned into uniformly sized blocks. Color info is consulted inside the task via
 		// a small span array, so blocks do not need to honor color boundaries here.
 		b3BlockDim convexPrepareDim = b3ComputeBlockCount( wideContactCount, minContactsPerBlock, maxBlockCount );
-		b3BlockDim meshPrepareDim = b3ComputeBlockCount( contactCount, minContactsPerBlock, maxBlockCount );
+		b3BlockDim meshPrepareDim = b3ComputeBlockCount( meshGroupCount, minContactsPerBlock, maxBlockCount );
 		b3BlockDim jointPrepareDim = b3ComputeBlockCount( jointCount, minJointsPerBlock, maxBlockCount );
 
-		int wideContactByteCount = b3GetWideContactConstraintByteCount();
-		b3ContactConstraintWide* wideConstraints =
-			(b3ContactConstraintWide*)b3StackAlloc( &world->stack, wideContactCount * wideContactByteCount, "wide contacts" );
-		b3ContactConstraint* contactConstraints =
-			(b3ContactConstraint*)b3StackAlloc( &world->stack, contactCount * sizeof( b3ContactConstraint ), "contacts" );
-		b3ManifoldConstraint* manifoldConstraints = (b3ManifoldConstraint*)b3StackAlloc(
-			&world->stack, manifoldCount * sizeof( b3ManifoldConstraint ), "manifold constraints" );
+		int wideContactByteCount = b3GetWideContactConstraintByteCount( world->simdWidth );
+		void* wideConstraints = b3StackAlloc( &world->stack, wideContactCount * wideContactByteCount, "wide contacts" );
+
+		int* meshLaneOrder = b3StackAlloc( &world->stack, meshContactCount * sizeof( int ), "mesh lane order" );
+		int* meshManifoldStarts = b3StackAlloc( &world->stack, ( meshGroupCount + 1 ) * sizeof( int ), "mesh manifold starts" );
+
+		// Sort mesh contacts by manifold count so that contacts with more manifolds are solved
+		// together keeping the SIMD lanes fuller and less ragged.
+		int meshSlotCount = 0;
+		{
+			int maxManifoldCount = 0;
+			for ( int i = 0; i < activeColorCount; ++i )
+			{
+				b3GraphColor* color = colors + activeColorIndices[i];
+				const b3ContactSpec* specs = color->contacts.data;
+				int colorContactCount = colorMeshContactCounts[i];
+				for ( int j = 0; j < colorContactCount; ++j )
+				{
+					maxManifoldCount = b3MaxInt( maxManifoldCount, specs[j].manifoldCount );
+				}
+			}
+
+			int* bucketStarts = b3StackAlloc( &world->stack, ( maxManifoldCount + 1 ) * sizeof( int ), "mesh buckets" );
+
+			int orderBase = 0;
+			int groupBase = 0;
+			for ( int i = 0; i < activeColorCount; ++i )
+			{
+				b3GraphColor* color = colors + activeColorIndices[i];
+				int colorContactCount = colorMeshContactCounts[i];
+				if ( colorContactCount == 0 )
+				{
+					continue;
+				}
+
+				const b3ContactSpec* specs = color->contacts.data;
+				int* order = meshLaneOrder + orderBase;
+
+				for ( int k = 0; k <= maxManifoldCount; ++k )
+				{
+					bucketStarts[k] = 0;
+				}
+
+				for ( int j = 0; j < colorContactCount; ++j )
+				{
+					bucketStarts[specs[j].manifoldCount] += 1;
+				}
+
+				int start = 0;
+				for ( int k = maxManifoldCount; k >= 0; --k )
+				{
+					int count = bucketStarts[k];
+					bucketStarts[k] = start;
+					start += count;
+				}
+
+				for ( int j = 0; j < colorContactCount; ++j )
+				{
+					order[bucketStarts[specs[j].manifoldCount]++] = j;
+				}
+
+				int colorMeshGroupCount = colorMeshGroupCounts[i];
+				for ( int g = 0; g < colorMeshGroupCount; ++g )
+				{
+					int slotCount = specs[order[g << simdShift]].manifoldCount;
+					meshManifoldStarts[groupBase + g] = meshSlotCount;
+					meshSlotCount += slotCount;
+				}
+
+				orderBase += colorContactCount;
+				groupBase += colorMeshGroupCount;
+			}
+
+			B3_ASSERT( orderBase == meshContactCount );
+			B3_ASSERT( groupBase == meshGroupCount );
+			meshManifoldStarts[meshGroupCount] = meshSlotCount;
+
+			b3StackFree( &world->stack, bucketStarts );
+		}
+
+		int wideMeshConstraintByteCount = b3GetWideMeshConstraintByteCount( world->simdWidth );
+		int wideMeshManifoldByteCount = b3GetWideMeshManifoldByteCount( world->simdWidth );
+		void* wideMeshConstraints =
+			b3StackAlloc( &world->stack, meshGroupCount * wideMeshConstraintByteCount + meshSlotCount * wideMeshManifoldByteCount,
+						  "wide mesh constraints" );
 
 		b3GraphColor* overflow = colors + B3_OVERFLOW_INDEX;
 		int overflowCount = overflow->contacts.count;
@@ -1573,23 +1645,23 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 			overflowManifoldCount += overflow->contacts.data[i].manifoldCount;
 		}
 
-		overflow->contactConstraints = (b3ContactConstraint*)b3StackAlloc(
-			&world->stack, overflowCount * sizeof( b3ContactConstraint ), "overflow contacts" );
-		overflow->manifoldConstraints = (b3ManifoldConstraint*)b3StackAlloc(
-			&world->stack, overflowManifoldCount * sizeof( b3ManifoldConstraint ), "overflow manifolds" );
+		overflow->contactConstraints =
+			b3StackAlloc( &world->stack, overflowCount * sizeof( b3ContactConstraint ), "overflow contacts" );
+		overflow->manifoldConstraints =
+			b3StackAlloc( &world->stack, overflowManifoldCount * sizeof( b3ManifoldConstraint ), "overflow manifolds" );
 
 		// Build the span table for the flat prepare/store parallel-for while I slice the
 		// wide constraint buffer across colors. One entry per active color plus a sentinel
 		// at wideContactCount.
-		b3WidePrepareSpan widePrepareSpans[B3_GRAPH_COLOR_COUNT + 1];
-		b3ContactPrepareSpan contactPrepareSpans[B3_GRAPH_COLOR_COUNT + 1];
-		b3JointPrepareSpan jointPrepareSpans[B3_GRAPH_COLOR_COUNT + 1];
+		b3WidePrepareSpan* widePrepareSpans = stepContext->widePrepareSpans;
+		b3MeshPrepareSpan* meshPrepareSpans = stepContext->meshPrepareSpans;
+		b3JointPrepareSpan* jointPrepareSpans = stepContext->jointPrepareSpans;
 
 		// Distribute transient constraints to each graph color and prepare spans
-		// todo it might be simpler for solver blocks to index into the global arrays
 		{
 			int wideBase = 0;
 			int contactBase = 0;
+			int meshGroupBase = 0;
 			int jointBase = 0;
 			for ( int i = 0; i < activeColorCount; ++i )
 			{
@@ -1608,37 +1680,33 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 				}
 				else
 				{
-					color->wideConstraints =
-						(b3ContactConstraintWide*)( (uint8_t*)wideConstraints + wideBase * wideContactByteCount );
+					color->wideConstraints = ( (uint8_t*)wideConstraints + wideBase * wideContactByteCount );
 
-					int colorContactCountW = ( ( colorConvexContactCount - 1 ) >> B3_SIMD_SHIFT ) + 1;
+					int colorContactCountW = ( ( colorConvexContactCount - 1 ) >> simdShift ) + 1;
 					color->wideConstraintCount = colorContactCountW;
-
-					// Zero remainder lanes in the tail wide slot so prepare workers don't need to
-					// initialize them.
-					if ( ( colorConvexContactCount & ( B3_SIMD_WIDTH - 1 ) ) != 0 )
-					{
-						memset( (uint8_t*)color->wideConstraints + ( colorContactCountW - 1 ) * wideContactByteCount, 0,
-								wideContactByteCount );
-					}
-
 					wideBase += colorContactCountW;
 				}
 
 				int colorContactCount = color->contacts.count;
-				contactPrepareSpans[i].start = contactBase;
-				contactPrepareSpans[i].count = colorContactCount;
-				contactPrepareSpans[i].contacts = color->contacts.data;
+				meshPrepareSpans[i].start = meshGroupBase;
+				meshPrepareSpans[i].count = colorContactCount;
+				meshPrepareSpans[i].contacts = color->contacts.data;
+				meshPrepareSpans[i].order = meshLaneOrder + contactBase;
 
 				if ( colorContactCount == 0 )
 				{
-					color->contactConstraints = NULL;
-					color->contactConstraintCount = 0;
+					color->wideMeshConstraints = NULL;
+					color->wideMeshManifoldStarts = NULL;
+					color->wideMeshConstraintCount = 0;
 				}
 				else
 				{
-					color->contactConstraints = contactConstraints + contactBase;
-					color->contactConstraintCount = colorContactCount;
+					int colorMeshGroupCount = colorMeshGroupCounts[i];
+					color->wideMeshConstraints = (uint8_t*)wideMeshConstraints + meshGroupBase * wideMeshConstraintByteCount +
+												 meshManifoldStarts[meshGroupBase] * wideMeshManifoldByteCount;
+					color->wideMeshManifoldStarts = meshManifoldStarts + meshGroupBase;
+					color->wideMeshConstraintCount = colorMeshGroupCount;
+					meshGroupBase += colorMeshGroupCount;
 					contactBase += colorContactCount;
 				}
 
@@ -1654,25 +1722,18 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 			widePrepareSpans[activeColorCount].contacts = NULL;
 			B3_ASSERT( wideBase == wideContactCount );
 
-			contactPrepareSpans[activeColorCount].start = contactCount;
-			contactPrepareSpans[activeColorCount].count = 0;
-			contactPrepareSpans[activeColorCount].contacts = NULL;
-			B3_ASSERT( contactBase == contactCount );
+			meshPrepareSpans[activeColorCount].start = meshGroupCount;
+			meshPrepareSpans[activeColorCount].count = 0;
+			meshPrepareSpans[activeColorCount].contacts = NULL;
+			meshPrepareSpans[activeColorCount].order = NULL;
+			B3_ASSERT( contactBase == meshContactCount );
+			B3_ASSERT( meshGroupBase == meshGroupCount );
 
 			jointPrepareSpans[activeColorCount].start = jointCount;
 			jointPrepareSpans[activeColorCount].count = 0;
 			jointPrepareSpans[activeColorCount].joints = NULL;
 			B3_ASSERT( jointBase == jointCount );
 		}
-
-		//// Special span for overflow to allow for function re-use
-		b3ContactPrepareSpan overflowSpans[2] = { 0 };
-		overflowSpans[0].start = 0;
-		overflowSpans[0].count = overflow->contacts.count;
-		overflowSpans[0].contacts = overflow->contacts.data;
-		overflowSpans[1].start = overflow->contacts.count;
-		overflowSpans[1].count = 0;
-		overflowSpans[1].contacts = NULL;
 
 		int stageCount = 0;
 
@@ -1693,44 +1754,19 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 		// b3_stageRelax
 		stageCount += RELAX_ITERATIONS * activeColorCount;
 		// b3_stageRestitution
-		stageCount += B3_RESTITUTION_ITERATIONS * activeColorCount;
+		stageCount += activeColorCount;
 		// b3_stageStoreWideImpulses
 		stageCount += 1;
 		// b3_stageStoreImpulses
 		stageCount += 1;
 
-		b3SolverStage* stages = (b3SolverStage*)b3StackAlloc( &world->stack, stageCount * sizeof( b3SolverStage ), "stages" );
-		b3SyncBlock* bodyBlocks =
-			(b3SyncBlock*)b3StackAlloc( &world->stack, bodyDim.count * sizeof( b3SyncBlock ), "body blocks" );
+		b3SolverStage* stages = b3StackAlloc( &world->stack, stageCount * sizeof( b3SolverStage ), "stages" );
+		b3SyncBlock* bodyBlocks = b3StackAlloc( &world->stack, bodyDim.count * sizeof( b3SyncBlock ), "body blocks" );
 		b3SyncBlock* convexBlocks =
-			(b3SyncBlock*)b3StackAlloc( &world->stack, convexPrepareDim.count * sizeof( b3SyncBlock ), "convex blocks" );
-		b3SyncBlock* meshBlocks =
-			(b3SyncBlock*)b3StackAlloc( &world->stack, meshPrepareDim.count * sizeof( b3SyncBlock ), "mesh blocks" );
-		b3SyncBlock* jointBlocks =
-			(b3SyncBlock*)b3StackAlloc( &world->stack, jointPrepareDim.count * sizeof( b3SyncBlock ), "joint blocks" );
-		b3SyncBlock* graphBlocks =
-			(b3SyncBlock*)b3StackAlloc( &world->stack, graphBlockCount * sizeof( b3SyncBlock ), "graph blocks" );
-
-		// Split an awake island. This modifies:
-		// - stack allocator
-		// - world island array and solver set
-		// - island indices on bodies, contacts, and joints
-		// I'm squeezing this task in here because it may be expensive and this is a safe place to put it.
-		// Note: cannot split islands in parallel with FinalizeBodies
-		void* splitIslandTask = NULL;
-		if ( world->splitIslandId != B3_NULL_INDEX )
-		{
-			if ( world->taskCount < B3_MAX_TASKS )
-			{
-				splitIslandTask = world->enqueueTaskFcn( &b3SplitIslandTask, world, world->userTaskContext, "split" );
-				world->taskCount += 1;
-				world->activeTaskCount += splitIslandTask == NULL ? 0 : 1;
-			}
-			else
-			{
-				b3SplitIslandTask( world );
-			}
-		}
+			b3StackAlloc( &world->stack, convexPrepareDim.count * sizeof( b3SyncBlock ), "convex blocks" );
+		b3SyncBlock* meshBlocks = b3StackAlloc( &world->stack, meshPrepareDim.count * sizeof( b3SyncBlock ), "mesh blocks" );
+		b3SyncBlock* jointBlocks = b3StackAlloc( &world->stack, jointPrepareDim.count * sizeof( b3SyncBlock ), "joint blocks" );
+		b3SyncBlock* graphBlocks = b3StackAlloc( &world->stack, graphBlockCount * sizeof( b3SyncBlock ), "graph blocks" );
 
 		// Prepare body blocks
 		b3InitBlocks( bodyBlocks, bodyDim, awakeBodyCount, b3_bodyBlock, UINT8_MAX );
@@ -1738,7 +1774,7 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 		// Prepare blocks as a single flat parallel-for over the whole constraint range.
 		// The task walks spans to decode flat slot indices back to per-color arrays.
 		b3InitBlocks( convexBlocks, convexPrepareDim, wideContactCount, b3_wideContactBlock, UINT8_MAX );
-		b3InitBlocks( meshBlocks, meshPrepareDim, contactCount, b3_contactBlock, UINT8_MAX );
+		b3InitBlocks( meshBlocks, meshPrepareDim, meshGroupCount, b3_contactBlock, UINT8_MAX );
 		b3InitBlocks( jointBlocks, jointPrepareDim, jointCount, b3_jointBlock, UINT8_MAX );
 
 		// Prepare graph work blocks. Each color gets joint blocks followed by contact blocks.
@@ -1757,10 +1793,10 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 						  colorIndex );
 			baseGraphBlock += graphWideContactDims[i].count;
 
-			b3InitBlocks( baseGraphBlock, graphContactDims[i], colorContactCounts[i], b3_graphContactBlock, colorIndex );
-			baseGraphBlock += graphContactDims[i].count;
+			b3InitBlocks( baseGraphBlock, graphMeshContactDims[i], colorMeshGroupCounts[i], b3_graphContactBlock, colorIndex );
+			baseGraphBlock += graphMeshContactDims[i].count;
 
-			graphBlockCounts[i] = graphJointDims[i].count + graphWideContactDims[i].count + graphContactDims[i].count;
+			graphBlockCounts[i] = graphJointDims[i].count + graphWideContactDims[i].count + graphMeshContactDims[i].count;
 		}
 
 		B3_ASSERT( (ptrdiff_t)( baseGraphBlock - graphBlocks ) == graphBlockCount );
@@ -1777,38 +1813,38 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 		stage = b3InitStage( stage, b3_stageIntegratePositions, bodyBlocks, bodyDim.count, UINT8_MAX );
 		stage = b3InitColorStages( stage, b3_stageRelax, RELAX_ITERATIONS, activeColorCount, graphColorBlocks, graphBlockCounts,
 								   activeColorIndices );
-		// Note: joint blocks mixed in, could have joint limit restitution
-		stage = b3InitColorStages( stage, b3_stageRestitution, B3_RESTITUTION_ITERATIONS, activeColorCount, graphColorBlocks,
-								   graphBlockCounts, activeColorIndices );
+		stage = b3InitColorStages( stage, b3_stageRestitution, 1, activeColorCount, graphColorBlocks, graphBlockCounts,
+								   activeColorIndices );
 		stage = b3InitStage( stage, b3_stageStoreWideImpulses, convexBlocks, convexPrepareDim.count, UINT8_MAX );
 		stage = b3InitStage( stage, b3_stageStoreImpulses, meshBlocks, meshPrepareDim.count, UINT8_MAX );
 
 		B3_ASSERT( (int)( stage - stages ) == stageCount );
 
 		B3_ASSERT( workerCount <= B3_MAX_WORKERS );
-		b3WorkerContext workerContext[B3_MAX_WORKERS];
 
 		stepContext->graph = graph;
 		stepContext->activeColorCount = activeColorCount;
 		stepContext->workerCount = workerCount;
 		stepContext->stageCount = stageCount;
 		stepContext->stages = stages;
+		stepContext->bodyBlocks = bodyBlocks;
+		stepContext->convexBlocks = convexBlocks;
+		stepContext->meshBlocks = meshBlocks;
+		stepContext->jointBlocks = jointBlocks;
+		stepContext->graphBlocks = graphBlocks;
 		stepContext->wideConstraints = wideConstraints;
-		stepContext->widePrepareSpans = widePrepareSpans;
 		stepContext->wideContactCount = wideContactCount;
-		stepContext->manifoldConstraints = manifoldConstraints;
-		stepContext->contactConstraints = contactConstraints;
-		stepContext->contactPrepareSpans = contactPrepareSpans;
-		stepContext->overflowSpans = overflowSpans;
-		stepContext->jointPrepareSpans = jointPrepareSpans;
+		stepContext->wideMeshConstraints = wideMeshConstraints;
+		stepContext->wideMeshManifoldStarts = meshManifoldStarts;
+		stepContext->meshLaneOrder = meshLaneOrder;
+		stepContext->orchestratorIndex = B3_NULL_INDEX;
 		b3AtomicStoreU32( &stepContext->atomicSyncBits, 0 );
-		b3AtomicStoreInt( &stepContext->mainClaimed, 0 );
+		b3AtomicStoreInt( &stepContext->orchestratorClaimed, 0 );
 
 		world->profile.solverSetup = b3GetMillisecondsAndReset( &setupTicks );
 		b3TracyCZoneEnd( solver_setup );
 
-		b3TracyCZoneNC( solve_constraints, "Solve Constraints", b3_colorIndigo, true );
-		uint64_t constraintTicks = b3GetTicks();
+		stepContext->constraintTicks = b3GetTicks();
 
 		int jointIdCapacity = b3GetIdCapacity( &world->jointIdPool );
 		int contactIdCapacity = b3GetIdCapacity( &world->contactIdPool );
@@ -1818,90 +1854,90 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 			b3SetBitCountAndClear( &taskContext->jointStateBitSet, jointIdCapacity );
 			b3SetBitCountAndClear( &taskContext->hitEventBitSet, contactIdCapacity );
 			taskContext->hasHitEvents = false;
-
-			workerContext[i].context = stepContext;
-			workerContext[i].workerIndex = i;
-
-			if ( world->taskCount < B3_MAX_TASKS )
-			{
-				char buffer[16];
-				snprintf( buffer, sizeof( buffer ), "solve[%d]", i );
-				workerContext[i].userTask =
-					world->enqueueTaskFcn( &b3SolverTask, workerContext + i, world->userTaskContext, buffer );
-				world->taskCount += 1;
-				world->activeTaskCount += workerContext[i].userTask == NULL ? 0 : 1;
-			}
-			else
-			{
-				workerContext[i].userTask = NULL;
-				b3SolverTask( workerContext + i );
-			}
 		}
 
-		// The calling thread of b3World_Step also enters b3SolverTask as worker 0 and races for the
-		// orchestrator slot via the CAS inside. This guarantees progress even when the user's task
-		// system can't run the queued worker 0 promptly: it might schedule out of order, have fewer
-		// threads than workerCount, or invert priority by parking the calling thread in finishTaskFcn.
-		// Whoever wins the CAS becomes the orchestrator; the loser returns and lets the spinner-only
-		// path handle workers >0.
-		b3WorkerContext callerContext = { stepContext, 0, NULL };
-		b3SolverTask( &callerContext );
+		// Split an awake island. This modifies:
+		// - stack allocator
+		// - world island array and solver set
+		// - island indices on bodies, contacts, and joints
+		// I'm squeezing this task in here because it may be expensive and this is a safe place to put it.
+		// Note: cannot split islands in parallel with FinalizeBodies
+		if ( world->splitIslandId != B3_NULL_INDEX )
+		{
+			b3AddTask( stepContext, b3_taskIslandSplit, &b3SplitIslandTask, world );
+		}
 
-		// Finish constraint solve
 		for ( int i = 0; i < workerCount; ++i )
 		{
-			if ( workerContext[i].userTask != NULL )
-			{
-				world->finishTaskFcn( workerContext[i].userTask, world->userTaskContext );
-				world->activeTaskCount -= 1;
-			}
+			b3WorkerContext* workerContext = stepContext->workerContexts + i;
+			workerContext->context = stepContext;
+			workerContext->workerIndex = i;
+
+			b3AddTask( stepContext, b3_taskSolver, &b3SolverTask, workerContext );
 		}
-
-		// Finish island split
-		if ( splitIslandTask != NULL )
-		{
-			world->finishTaskFcn( splitIslandTask, world->userTaskContext );
-			world->activeTaskCount -= 1;
-		}
-		world->splitIslandId = B3_NULL_INDEX;
-
-		world->profile.constraints = b3GetMillisecondsAndReset( &constraintTicks );
-		b3TracyCZoneEnd( solve_constraints );
-
-		b3TracyCZoneNC( update_transforms, "Update Transforms", b3_colorMediumSeaGreen, true );
-		uint64_t transformTicks = b3GetTicks();
-
-		// Prepare contact, enlarged body, and island bit sets used in body finalization.
-		int awakeIslandCount = awakeSet->islandSims.count;
-		for ( int i = 0; i < world->workerCount; ++i )
-		{
-			b3TaskContext* taskContext = world->taskContexts.data + i;
-			b3Array_Clear( taskContext->sensorHits );
-			b3SetBitCountAndClear( &taskContext->enlargedSimBitSet, awakeBodyCount );
-			b3SetBitCountAndClear( &taskContext->awakeIslandBitSet, awakeIslandCount );
-			taskContext->splitIslandId = B3_NULL_INDEX;
-			taskContext->splitSleepTime = 0.0f;
-		}
-
-		// Finalize bodies. Must happen after the constraint solver and after island splitting.
-		b3ParallelFor( world, &b3FinalizeBodiesTask, awakeBodyCount, 16, stepContext, "ccd" );
-
-		// Free in reverse order
-		b3StackFree( &world->stack, graphBlocks );
-		b3StackFree( &world->stack, jointBlocks );
-		b3StackFree( &world->stack, meshBlocks );
-		b3StackFree( &world->stack, convexBlocks );
-		b3StackFree( &world->stack, bodyBlocks );
-		b3StackFree( &world->stack, stages );
-		b3StackFree( &world->stack, overflow->manifoldConstraints );
-		b3StackFree( &world->stack, overflow->contactConstraints );
-		b3StackFree( &world->stack, manifoldConstraints );
-		b3StackFree( &world->stack, contactConstraints );
-		b3StackFree( &world->stack, wideConstraints );
-
-		world->profile.transforms = b3GetMilliseconds( transformTicks );
-		b3TracyCZoneEnd( update_transforms );
 	}
+
+	return true;
+}
+
+void b3BeginFinalize( b3World* world, b3StepContext* stepContext )
+{
+	world->splitIslandId = B3_NULL_INDEX;
+	world->profile.constraints = b3GetMilliseconds( stepContext->constraintTicks );
+
+	stepContext->transformTicks = b3GetTicks();
+
+	b3SolverSet* awakeSet = b3GetSolverSet( world, b3_awakeSet );
+	int awakeBodyCount = stepContext->awakeBodyCount;
+	B3_ASSERT( awakeBodyCount == awakeSet->bodySims.count );
+
+	// Prepare the island bit set used in body finalization.
+	int awakeIslandCount = awakeSet->islandSims.count;
+	for ( int i = 0; i < world->workerCount; ++i )
+	{
+		b3TaskContext* taskContext = world->taskContexts.data + i;
+		b3Array_Clear( taskContext->sensorHits );
+		b3SetBitCountAndClear( &taskContext->awakeIslandBitSet, awakeIslandCount );
+		taskContext->splitIslandId = B3_NULL_INDEX;
+		taskContext->splitSleepTime = 0.0f;
+	}
+
+	b3ValidateNoMoved( &world->broadPhase );
+
+	// Finalize bodies. Must happen after the constraint solver and after island splitting.
+	b3StageParallelFor( world, b3_taskFinalize, &b3FinalizeBodiesTask, awakeBodyCount, 8, stepContext );
+}
+
+void b3BeginBullets( b3World* world, b3StepContext* stepContext )
+{
+	// Free in reverse order
+	b3GraphColor* overflow = world->constraintGraph.colors + B3_OVERFLOW_INDEX;
+
+	b3StackFree( &world->stack, stepContext->graphBlocks );
+	b3StackFree( &world->stack, stepContext->jointBlocks );
+	b3StackFree( &world->stack, stepContext->meshBlocks );
+	b3StackFree( &world->stack, stepContext->convexBlocks );
+	b3StackFree( &world->stack, stepContext->bodyBlocks );
+	b3StackFree( &world->stack, stepContext->stages );
+	b3StackFree( &world->stack, overflow->manifoldConstraints );
+	b3StackFree( &world->stack, overflow->contactConstraints );
+	b3StackFree( &world->stack, stepContext->wideMeshConstraints );
+	b3StackFree( &world->stack, stepContext->wideMeshManifoldStarts );
+	b3StackFree( &world->stack, stepContext->meshLaneOrder );
+	b3StackFree( &world->stack, stepContext->wideConstraints );
+
+	stepContext->graphBlocks = NULL;
+	stepContext->jointBlocks = NULL;
+	stepContext->meshBlocks = NULL;
+	stepContext->convexBlocks = NULL;
+	stepContext->bodyBlocks = NULL;
+	stepContext->stages = NULL;
+	stepContext->wideMeshConstraints = NULL;
+	stepContext->wideMeshManifoldStarts = NULL;
+	stepContext->meshLaneOrder = NULL;
+	stepContext->wideConstraints = NULL;
+
+	world->profile.transforms = b3GetMilliseconds( stepContext->transformTicks );
 
 	// Report joint events
 	{
@@ -2019,9 +2055,10 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 					bool found = false;
 					int triangleIndex = 0;
 					int manifoldCount = contact->manifoldCount;
+					b3Manifold* manifolds = contact->manifolds;
 					for ( int i = 0; i < manifoldCount; ++i )
 					{
-						b3Manifold* manifold = contact->manifolds + i;
+						b3Manifold* manifold = manifolds + i;
 						int pointCount = manifold->pointCount;
 						for ( int p = 0; p < pointCount; ++p )
 						{
@@ -2074,90 +2111,8 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 		b3TracyCZoneNC( refit_bvh, "Refit BVH", b3_colorFireBrick, true );
 		uint64_t refitTicks = b3GetTicks();
 
-		// Finish the user tree task that was queued earlier in the time step. This must be complete before touching the
-		// broad-phase.
-		if ( world->userTreeTask != NULL )
-		{
-			world->finishTaskFcn( world->userTreeTask, world->userTaskContext );
-			world->userTreeTask = NULL;
-			world->activeTaskCount -= 1;
-		}
-
-		b3ValidateNoEnlarged( &world->broadPhase );
-
-		// Gather bits for all sim bodies that have enlarged AABBs
-		b3BitSet* enlargedBodyBitSet = &world->taskContexts.data[0].enlargedSimBitSet;
-		for ( int i = 1; i < world->workerCount; ++i )
-		{
-			b3InPlaceUnion( enlargedBodyBitSet, &world->taskContexts.data[i].enlargedSimBitSet );
-		}
-
-		// Enlarge broad-phase proxies and build move array
-		// Apply shape AABB changes to broad-phase. This also create the move array which must be
-		// in deterministic order. I'm tracking sim bodies because the number of shape ids can be huge.
-		// This has to happen before bullets are processed.
-		{
-			b3BroadPhase* broadPhase = &world->broadPhase;
-			uint32_t wordCount = enlargedBodyBitSet->blockCount;
-			uint64_t* bits = enlargedBodyBitSet->bits;
-
-			// Fast array access is important here
-			b3Body* bodyArray = world->bodies.data;
-			b3BodySim* bodySimArray = awakeSet->bodySims.data;
-			b3Shape* shapeArray = world->shapes.data;
-
-			for ( uint32_t k = 0; k < wordCount; ++k )
-			{
-				uint64_t word = bits[k];
-				while ( word != 0 )
-				{
-					uint32_t ctz = b3CTZ64( word );
-					uint32_t bodySimIndex = 64 * k + ctz;
-
-					b3BodySim* bodySim = bodySimArray + bodySimIndex;
-
-					b3Body* body = bodyArray + bodySim->bodyId;
-
-					int shapeId = body->headShapeId;
-					if ( ( bodySim->flags & ( b3_isBullet | b3_isFast ) ) == ( b3_isBullet | b3_isFast ) )
-					{
-						// Fast bullet bodies don't have their final AABB yet
-						while ( shapeId != B3_NULL_INDEX )
-						{
-							b3Shape* shape = shapeArray + shapeId;
-
-							// Shape is fast. It's aabb will be enlarged in continuous collision.
-							// Update the move array here for determinism because bullets are processed
-							// below in non-deterministic order.
-							b3BufferMove( broadPhase, shape->proxyKey );
-
-							shapeId = shape->nextShapeId;
-						}
-					}
-					else
-					{
-						while ( shapeId != B3_NULL_INDEX )
-						{
-							b3Shape* shape = shapeArray + shapeId;
-
-							// The AABB may not have been enlarged, despite the body being flagged as enlarged.
-							// For example, a body with multiple shapes may have not have all shapes enlarged.
-							// A fast body may have been flagged as enlarged despite having no shapes enlarged.
-							if ( shape->flags & b3_enlargedAABB )
-							{
-								b3BroadPhase_EnlargeProxy( broadPhase, shape->proxyKey, shape->fatAABB );
-								shape->flags &= ~b3_enlargedAABB;
-							}
-
-							shapeId = shape->nextShapeId;
-						}
-					}
-
-					// Clear the smallest set bit
-					word = word & ( word - 1 );
-				}
-			}
-		}
+		b3DynamicTree_Refit( world->broadPhase.trees + b3_kinematicBody );
+		b3DynamicTree_Refit( world->broadPhase.trees + b3_dynamicBody );
 
 		b3ValidateBroadPhase( &world->broadPhase );
 
@@ -2168,13 +2123,23 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 	int bulletBodyCount = b3AtomicLoadInt( &stepContext->bulletBodyCount );
 	if ( bulletBodyCount > 0 )
 	{
-		b3TracyCZoneNC( bullets, "Bullets", b3_colorDarkGoldenRod, true );
-		uint64_t bulletTicks = b3GetTicks();
+		stepContext->bulletTicks = b3GetTicks();
 
 		// Fast bullet bodies
 		// Note: a bullet body may be moving slow
 		int minRange = 8;
-		b3ParallelFor( world, &b3BulletBodyTask, bulletBodyCount, minRange, stepContext, "bullets" );
+		b3StageParallelFor( world, b3_taskContinuous, &b3BulletBodyTask, bulletBodyCount, minRange, stepContext );
+	}
+}
+
+void b3EndBullets( b3World* world, b3StepContext* stepContext )
+{
+	b3SolverSet* awakeSet = b3GetSolverSet( world, b3_awakeSet );
+
+	int bulletBodyCount = b3AtomicLoadInt( &stepContext->bulletBodyCount );
+	if ( bulletBodyCount > 0 )
+	{
+		b3TracyCZoneNC( bullets, "Bullet Proxies", b3_colorDarkGoldenRod, true );
 
 		// Serially enlarge broad-phase proxies for bullet shapes
 		b3BroadPhase* broadPhase = &world->broadPhase;
@@ -2192,13 +2157,13 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 		for ( int i = 0; i < bulletBodyCount; ++i )
 		{
 			b3BodySim* bulletBodySim = bodySimArray + bulletBodySimIndices[i];
-			if ( ( bulletBodySim->flags & b3_enlargeBounds ) == 0 )
+			if ( ( bulletBodySim->flags & b3_enlargeBulletBounds ) == 0 )
 			{
 				continue;
 			}
 
 			// Clear flag
-			bulletBodySim->flags &= ~b3_enlargeBounds;
+			bulletBodySim->flags &= ~b3_enlargeBulletBounds;
 
 			int bodyId = bulletBodySim->bodyId;
 			B3_ASSERT( 0 <= bodyId && bodyId < world->bodies.count );
@@ -2208,29 +2173,24 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 			while ( shapeId != B3_NULL_INDEX )
 			{
 				b3Shape* shape = shapeArray + shapeId;
-				if ( ( shape->flags & b3_enlargedAABB ) == 0 )
-				{
-					shapeId = shape->nextShapeId;
-					continue;
-				}
-
-				// clear flag
-				shape->flags &= ~b3_enlargedAABB;
 
 				int proxyKey = shape->proxyKey;
 				int proxyId = B3_PROXY_ID( proxyKey );
-				B3_ASSERT( B3_PROXY_TYPE( proxyKey ) == b3_dynamicBody );
+				B3_VALIDATE( B3_PROXY_TYPE( proxyKey ) == b3_dynamicBody );
 
-				// all fast bullet shapes should already be in the move buffer
-				B3_ASSERT( b3GetBit( &broadPhase->movedProxies[b3_dynamicBody], proxyId ) );
+				b3AABB treeAABB = b3DynamicTree_GetAABB( dynamicTree, proxyId );
+				b3AABB shapeFatAABB = world->fatAABBs.data[shapeId];
 
-				b3DynamicTree_EnlargeProxy( dynamicTree, proxyId, shape->fatAABB );
+				if ( b3AABB_Contains( treeAABB, shapeFatAABB ) == false )
+				{
+					b3DynamicTree_EnlargeProxy( dynamicTree, proxyId, shapeFatAABB );
+				}
 
 				shapeId = shape->nextShapeId;
 			}
 		}
 
-		world->profile.bullets = b3GetMilliseconds( bulletTicks );
+		world->profile.bullets = b3GetMilliseconds( stepContext->bulletTicks );
 		b3TracyCZoneEnd( bullets );
 	}
 

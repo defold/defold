@@ -7,7 +7,9 @@
 
 #include "algorithm.h"
 #include "math_internal.h"
+#include "qsort.h"
 #include "shape.h"
+#include "simd.h"
 
 #include "box3d/collision.h"
 #include "box3d/constants.h"
@@ -153,6 +155,8 @@ typedef struct b3HullBuilder
 	int finalVertexCount;
 	int finalHalfEdgeCount;
 	int finalFaceCount;
+
+	bool failed;
 } b3HullBuilder;
 
 static inline void b3QHList_Init( b3QHListNode* head )
@@ -397,7 +401,8 @@ static void b3FindFarthestPointsAlongCardinalAxes( int* index1Out, int* index2Ou
 	}
 }
 
-static int b3FindFarthestPointFromLine( int index1, int index2, float tolerance, int vertexCount, const b3Vec3* vertexBase )
+static int b3FindFarthestPointFromLine( int index1, int index2, float tolerance, int vertexCount,
+										const b3Vec3* vertexBase )
 {
 	b3Vec3 a = vertexBase[index1];
 	b3Vec3 b = vertexBase[index2];
@@ -525,7 +530,7 @@ static void b3LinkFaces( b3QHFace* face1, int index1, b3QHFace* face2, int index
 	edge2->twin = edge1;
 }
 
-static void b3NewellPlane( b3QHFace* face )
+static bool b3NewellPlane( b3QHFace* face )
 {
 	int count = 0;
 	b3Vec3 centroid = b3Vec3_zero;
@@ -555,20 +560,22 @@ static void b3NewellPlane( b3QHFace* face )
 	}
 	while ( edge != face->edge );
 
-	B3_ASSERT( count > 0 );
+	float length = b3Length( normal );
+	if ( count < 3 || ( length > 0.0f ) == false )
+	{
+		return false;
+	}
+
 	centroid = b3MulSV( 1.0f / (float)count, centroid );
 	centroid = b3Add( centroid, origin );
-
-	float length = b3Length( normal );
-	B3_VALIDATE( length > 0.0f );
 	normal = b3MulSV( 1.0f / length, normal );
 
 	face->centroid = centroid;
 	face->plane = b3MakePlaneFromNormalAndPoint( normal, centroid );
 	face->area = 0.5f * length;
+	return true;
 }
 
-#if B3_DEBUG
 static bool b3CheckConsistency( const b3QHFace* face )
 {
 	if ( face->mark == B3_MARK_DELETE )
@@ -626,7 +633,6 @@ static bool b3CheckConsistency( const b3QHFace* face )
 
 	return true;
 }
-#endif
 
 static void b3HullBuilder_ComputeTolerance( b3HullBuilder* b, int pointCount, const b3Vec3* points )
 {
@@ -763,7 +769,8 @@ static void b3HullBuilder_RecacheConflicts( b3QHFace* face, float minOutside )
 	b3QHVertex* maxVertex = NULL;
 	float maxDistance = minOutside;
 
-	for ( b3QHListNode* node = face->conflictListHead.link.next; node != &face->conflictListHead.link; node = node->next )
+	for ( b3QHListNode* node = face->conflictListHead.link.next; node != &face->conflictListHead.link;
+		  node = node->next )
 	{
 		b3QHVertex* vertex = (b3QHVertex*)node;
 		float distance = b3PlaneSeparation( face->plane, vertex->position );
@@ -783,7 +790,8 @@ static b3QHVertex* b3HullBuilder_NextConflictVertex( const b3HullBuilder* b )
 	b3QHVertex* maxVertex = NULL;
 	float maxDistance = b->minOutside;
 
-	for ( const b3QHListNode* faceNode = b->faceList.link.next; faceNode != &b->faceList.link; faceNode = faceNode->next )
+	for ( const b3QHListNode* faceNode = b->faceList.link.next; faceNode != &b->faceList.link;
+		  faceNode = faceNode->next )
 	{
 		const b3QHFace* face = (const b3QHFace*)faceNode;
 		if ( face->maxConflict != NULL && face->maxConflictDistance > maxDistance )
@@ -816,7 +824,8 @@ static void b3HullBuilder_DrainConflictList( b3HullBuilder* b, b3QHFace* face )
 // `entryEdge` is the half-edge in `face` whose twin lies in the just-deleted parent face, or
 // NULL for the seed. The frame skips `entryEdge` on recursive entries (it would be ignored
 // anyway since the parent's mark is now DELETE, but skipping saves one iteration).
-static void b3HullBuilder_EnterHorizonFace( b3HullBuilder* b, b3QHFace* face, b3QHHalfEdge* entryEdge, b3HorizonFrame* frameOut )
+static void b3HullBuilder_EnterHorizonFace( b3HullBuilder* b, b3QHFace* face, b3QHHalfEdge* entryEdge,
+											b3HorizonFrame* frameOut )
 {
 	face->mark = B3_MARK_DELETE;
 	b3HullBuilder_DrainConflictList( b, face );
@@ -939,6 +948,12 @@ static void b3HullBuilder_ConnectEdges( b3HullBuilder* b, b3QHHalfEdge* prev, b3
 			twin = deadEdge2->twin;
 			B3_ASSERT( twin->face->mark != B3_MARK_DELETE );
 
+			if ( twin->face == prev->face )
+			{
+				b->failed = true;
+				return;
+			}
+
 			b3QHFace* opposingFace = prev->twin->face;
 			opposingFace->mark = B3_MARK_DELETE;
 			B3_ASSERT( b->mergedFacesCount < b->mergedFacesCapacity );
@@ -983,7 +998,12 @@ static void b3HullBuilder_ConnectEdges( b3HullBuilder* b, b3QHHalfEdge* prev, b3
 		}
 
 		// Twin->face changed shape; recompute its plane and refresh its cached max conflict.
-		b3NewellPlane( twin->face );
+		if ( b3NewellPlane( twin->face ) == false )
+		{
+			b->failed = true;
+			return;
+		}
+
 		b3HullBuilder_RecacheConflicts( twin->face, b->minOutside );
 	}
 	else
@@ -1051,6 +1071,12 @@ static void b3HullBuilder_ConnectFaces( b3HullBuilder* b, b3QHHalfEdge* edge )
 
 		edgePrev = edgePrev->prev;
 		twinNext = twinNext->next;
+
+		if ( edgePrev == edge )
+		{
+			b->failed = true;
+			return;
+		}
 	}
 	B3_ASSERT( edgePrev->face != twinNext->face );
 
@@ -1061,6 +1087,12 @@ static void b3HullBuilder_ConnectFaces( b3HullBuilder* b, b3QHHalfEdge* edge )
 
 		edgeNext = edgeNext->next;
 		twinPrev = twinPrev->prev;
+
+		if ( edgeNext == edge )
+		{
+			b->failed = true;
+			return;
+		}
 	}
 	B3_ASSERT( edgeNext->face != twinPrev->face );
 
@@ -1081,10 +1113,25 @@ static void b3HullBuilder_ConnectFaces( b3HullBuilder* b, b3QHHalfEdge* edge )
 	b3HullBuilder_DestroyEdges( b, edgePrev->next, edgeNext );
 	b3HullBuilder_DestroyEdges( b, twinPrev->next, twinNext );
 
-	b3HullBuilder_ConnectEdges( b, edgePrev, twinNext );
-	b3HullBuilder_ConnectEdges( b, twinPrev, edgeNext );
+	if ( twinNext == twinPrev && edgePrev->twin->face == twinNext->twin->face )
+	{
+		b->failed = true;
+		return;
+	}
 
-	b3NewellPlane( face );
+	b3HullBuilder_ConnectEdges( b, edgePrev, twinNext );
+	if ( b->failed )
+	{
+		return;
+	}
+
+	b3HullBuilder_ConnectEdges( b, twinPrev, edgeNext );
+	if ( b->failed || b3NewellPlane( face ) == false )
+	{
+		b->failed = true;
+		return;
+	}
+
 	// Existing conflicts now have stale distances under the new plane; AbsorbFaces will then
 	// add more incrementally and update the cache as it goes.
 	b3HullBuilder_RecacheConflicts( face, b->minOutside );
@@ -1106,7 +1153,7 @@ static bool b3HullBuilder_MergeConcave( b3HullBuilder* b, b3QHFace* face )
 		if ( b3IsEdgeConcave( edge, b->minRadius ) || b3IsEdgeConcave( twin, b->minRadius ) )
 		{
 			b3HullBuilder_ConnectFaces( b, edge );
-			return true;
+			return b->failed == false;
 		}
 
 		edge = edge->next;
@@ -1127,7 +1174,7 @@ static bool b3HullBuilder_MergeCoplanar( b3HullBuilder* b, b3QHFace* face )
 		if ( !b3IsEdgeConvex( edge, b->minRadius ) || !b3IsEdgeConvex( twin, b->minRadius ) )
 		{
 			b3HullBuilder_ConnectFaces( b, edge );
-			return true;
+			return b->failed == false;
 		}
 
 		edge = edge->next;
@@ -1166,6 +1213,10 @@ static void b3HullBuilder_MergeFaces( b3HullBuilder* b )
 
 			B3_ASSERT( bestEdge != NULL );
 			b3HullBuilder_ConnectFaces( b, bestEdge );
+			if ( b->failed )
+			{
+				return;
+			}
 		}
 	}
 
@@ -1177,6 +1228,11 @@ static void b3HullBuilder_MergeFaces( b3HullBuilder* b )
 			while ( b3HullBuilder_MergeConcave( b, face ) )
 			{
 			}
+
+			if ( b->failed )
+			{
+				return;
+			}
 		}
 	}
 
@@ -1187,6 +1243,11 @@ static void b3HullBuilder_MergeFaces( b3HullBuilder* b )
 		{
 			while ( b3HullBuilder_MergeCoplanar( b, face ) )
 			{
+			}
+
+			if ( b->failed )
+			{
+				return;
 			}
 		}
 	}
@@ -1292,6 +1353,11 @@ static void b3HullBuilder_AddVertexToHull( b3HullBuilder* b, b3QHVertex* vertex 
 	B3_ASSERT( b->coneCount >= 3 );
 
 	b3HullBuilder_MergeFaces( b );
+	if ( b->failed )
+	{
+		return;
+	}
+
 	b3HullBuilder_ResolveVertices( b );
 	b3HullBuilder_ResolveFaces( b );
 }
@@ -1344,19 +1410,19 @@ static void b3HullBuilder_CleanHull( b3HullBuilder* b, b3Vec3 origin )
 	b->finalFaceCount = faceCount;
 }
 
-#if B3_DEBUG
 static bool b3HullBuilder_IsConsistent( const b3HullBuilder* b )
 {
 	int v = b->finalVertexCount;
 	int e = b->finalHalfEdgeCount / 2;
 	int f = b->finalFaceCount;
 
-	if ( v - e + f != 2 )
+	if ( v - e + f != 2 || f < 4 )
 	{
 		return false;
 	}
 
-	for ( const b3QHListNode* faceNode = b->faceList.link.next; faceNode != &b->faceList.link; faceNode = faceNode->next )
+	for ( const b3QHListNode* faceNode = b->faceList.link.next; faceNode != &b->faceList.link;
+		  faceNode = faceNode->next )
 	{
 		const b3QHFace* face = (const b3QHFace*)faceNode;
 		if ( face->edge->face != face )
@@ -1415,19 +1481,50 @@ static bool b3HullBuilder_IsConsistent( const b3HullBuilder* b )
 
 	return true;
 }
-#endif
 
-static bool b3HullBuilder_HasHull( const b3HullBuilder* b )
+// Determine if this hull is too thin to be usable as a collision shape.
+static bool b3HullBuilder_IsThin( const b3HullBuilder* b )
 {
-	int v = b->finalVertexCount;
-	int e = b->finalHalfEdgeCount / 2;
-	int f = b->finalFaceCount;
-	return v - e + f == 2 && f >= 4;
+	b3QHVertex* first = (b3QHVertex*)b->vertexList.link.next;
+	b3Vec3 lower = first->position;
+	b3Vec3 upper = first->position;
+	for ( b3QHListNode* node = b->vertexList.link.next; node != &b->vertexList.link; node = node->next )
+	{
+		b3QHVertex* vertex = (b3QHVertex*)node;
+		lower = b3Min( lower, vertex->position );
+		upper = b3Max( upper, vertex->position );
+	}
+
+	b3Vec3 extent = b3Sub( upper, lower );
+	float maxExtent = b3MaxFloat( extent.x, b3MaxFloat( extent.y, extent.z ) );
+	float minWidth = b3MaxFloat( 0.001f * maxExtent, B3_LINEAR_SLOP );
+
+	for ( b3QHListNode* faceNode = b->faceList.link.next; faceNode != &b->faceList.link; faceNode = faceNode->next )
+	{
+		b3QHFace* face = (b3QHFace*)faceNode;
+		float width = 0.0f;
+		for ( b3QHListNode* node = b->vertexList.link.next; node != &b->vertexList.link; node = node->next )
+		{
+			b3QHVertex* vertex = (b3QHVertex*)node;
+			width = b3MaxFloat( width, -b3PlaneSeparation( face->plane, vertex->position ) );
+			if ( width >= minWidth )
+			{
+				break;
+			}
+		}
+
+		if ( width < minWidth )
+		{
+			return true;
+		}
+	}
+
+	return false;
 }
 
-// Build the entire hull. Returns true iff the result satisfies Euler's identity.
-static bool b3HullBuilder_Construct( b3HullBuilder* b, const b3Vec3* points, int pointCount, int maxVertexCount, b3Vec3 origin,
-									 b3Vec3* shiftedPoints )
+// Returns false if hull creation failed.
+static bool b3HullBuilder_Construct( b3HullBuilder* b, const b3Vec3* points, int pointCount, int maxVertexCount,
+									 b3Vec3 origin, b3Vec3* shiftedPoints )
 {
 	if ( pointCount < 4 )
 	{
@@ -1452,17 +1549,22 @@ static bool b3HullBuilder_Construct( b3HullBuilder* b, const b3Vec3* points, int
 	while ( vertex && budget > 0 )
 	{
 		b3HullBuilder_AddVertexToHull( b, vertex );
+		if ( b->failed )
+		{
+			return false;
+		}
+
 		vertex = b3HullBuilder_NextConflictVertex( b );
 		budget -= 1;
 	}
 
+	if ( b3HullBuilder_IsThin( b ) )
+	{
+		return false;
+	}
+
 	b3HullBuilder_CleanHull( b, origin );
-
-#if B3_DEBUG
-	B3_ASSERT( b3HullBuilder_IsConsistent( b ) );
-#endif
-
-	return b3HullBuilder_HasHull( b );
+	return b3HullBuilder_IsConsistent( b );
 }
 
 typedef struct b3HullWorkSizes
@@ -1627,25 +1729,67 @@ static float* b3GetHullSoaNormalsWrite( b3HullData* hull )
 	return (float*)( (intptr_t)hull + hull->soaNormalOffset );
 }
 
+static void b3UpdateHullEdgeCosines( b3HullData* hull )
+{
+	const b3HullHalfEdge* edges = b3GetHullEdges( hull );
+	const b3Plane* planes = b3GetHullPlanes( hull );
+	float* cosines = (float*)( (intptr_t)hull + hull->edgeCosineOffset );
+	int count = hull->edgeCount / 2;
+
+	for ( int i = 0; i < count; ++i )
+	{
+		cosines[i] = b3Dot( planes[edges[2 * i].face].normal, planes[edges[2 * i + 1].face].normal );
+	}
+}
+
 int b3FindHullSupportVertex( const b3HullData* hull, b3Vec3 direction )
 {
 	int bestIndex = B3_NULL_INDEX;
 	float bestDot = -FLT_MAX;
 
 	int vertexCount = hull->vertexCount;
-	const b3Vec3* points = b3GetHullPoints( hull );
+	const float* vx = b3GetHullSoaVertices( hull );
 
-	for ( int index = 0; index < vertexCount; ++index )
+	int soaVertexCount = b3GetHullSoaStride( vertexCount );
+	const float* vy = vx + soaVertexCount;
+	const float* vz = vy + soaVertexCount;
+
+	b3FloatW4 dx = b3SplatW4( direction.x );
+	b3FloatW4 dy = b3SplatW4( direction.y );
+	b3FloatW4 dz = b3SplatW4( direction.z );
+	b3FloatW4 four = b3SplatW4( 4.0f );
+	b3FloatW4 index = b3SetW4( 0.0f, 1.0f, 2.0f, 3.0f );
+	b3FloatW4 bestDotW = b3SplatW4( -FLT_MAX );
+	b3FloatW4 bestIndexW = b3SplatW4( -1.0f );
+
+	// Keep this at 4 wide to avoid regressing 4 wide platforms.
+	int loopCount = ( vertexCount + 3 ) & ~3;
+	for ( int i = 0; i < loopCount; i += 4 )
 	{
-		float dot = b3Dot( direction, points[index] );
-		if ( dot > bestDot )
+		b3FloatW4 dot = b3AddW4( b3AddW4( b3MulW4( dx, b3LoadW4( vx + i ) ), b3MulW4( dy, b3LoadW4( vy + i ) ) ),
+								 b3MulW4( dz, b3LoadW4( vz + i ) ) );
+		b3FloatW4 mask = b3GreaterThanW4( dot, bestDotW );
+		bestDotW = b3BlendW4( bestDotW, dot, mask );
+		bestIndexW = b3BlendW4( bestIndexW, index, mask );
+		index = b3AddW4( index, four );
+	}
+
+	_Alignas( 16 ) float dots[4];
+	_Alignas( 16 ) float indices[4];
+	b3StoreW4( dots, bestDotW );
+	b3StoreW4( indices, bestIndexW );
+
+	for ( int lane = 0; lane < 4; ++lane )
+	{
+		int laneIndex = (int)indices[lane];
+		if ( laneIndex >= 0 && ( dots[lane] > bestDot || ( dots[lane] == bestDot && laneIndex < bestIndex ) ) )
 		{
-			bestIndex = index;
-			bestDot = dot;
+			bestIndex = laneIndex;
+			bestDot = dots[lane];
 		}
 	}
-	B3_ASSERT( bestIndex >= 0 );
 
+	B3_ASSERT( 0 <= bestIndex && bestIndex < vertexCount );
 	return bestIndex;
 }
 
@@ -1892,6 +2036,51 @@ b3HullData* b3CreateRock( float radius )
 	return b3CreateHull( points, pointCount, pointCount );
 }
 
+// PEEL's BasicRandom. This is just for testing.
+static uint32_t b3NextComplexHullRandom( uint32_t* state )
+{
+	*state = *state * 2147001325u + 715136305u;
+	return *state;
+}
+
+static float b3ComplexHullRandomFloat( uint32_t* state )
+{
+	return (float)( b3NextComplexHullRandom( state ) & 0xffff ) / 65535.0f - 0.5f;
+}
+
+static b3Vec3 b3ComplexHullRandomDirection( uint32_t* state )
+{
+	b3Vec3 point;
+	float lengthSquared;
+	do
+	{
+		point.x = b3ComplexHullRandomFloat( state );
+		point.y = b3ComplexHullRandomFloat( state );
+		point.z = b3ComplexHullRandomFloat( state );
+		lengthSquared = b3Dot( point, point );
+	}
+	while ( lengthSquared > 0.25f );
+
+	return b3Normalize( point );
+}
+
+b3HullData* b3CreateComplexHull( float radius )
+{
+	enum
+	{
+		pointCount = 32
+	};
+
+	b3Vec3 points[pointCount];
+	uint32_t state = 42;
+	for ( int i = 0; i < pointCount; ++i )
+	{
+		points[i] = b3MulSV( radius, b3ComplexHullRandomDirection( &state ) );
+	}
+
+	return b3CreateHull( points, pointCount, pointCount );
+}
+
 static void b3UpdateHullBounds( b3HullData* hull )
 {
 	const b3Vec3* points = b3GetHullPoints( hull );
@@ -2107,7 +2296,8 @@ b3HullData* b3CreateHull( const b3Vec3* points, int pointCount, int maxVertexCou
 	int faceCount = 0;
 	int edgeCount = 0;
 
-	for ( b3QHListNode* faceNode = builder.faceList.link.next; faceNode != &builder.faceList.link; faceNode = faceNode->next )
+	for ( b3QHListNode* faceNode = builder.faceList.link.next; faceNode != &builder.faceList.link;
+		  faceNode = faceNode->next )
 	{
 		B3_ASSERT( faceCount < B3_HULL_MAX_COUNT );
 
@@ -2132,8 +2322,8 @@ b3HullData* b3CreateHull( const b3Vec3* points, int pointCount, int maxVertexCou
 		while ( edge != face->edge );
 	}
 
-	int soaVertexCount = ( vertexCount + 3 ) & ~3;
-	int soaNormalCount = ( faceCount + 3 ) & ~3;
+	int soaVertexCount = b3GetHullSoaStride( vertexCount );
+	int soaNormalCount = b3GetHullSoaStride( faceCount );
 
 	// Allocate the hull. Arrays hang off the end.
 	size_t byteCount = b3AlignUp8( sizeof( b3HullData ) );
@@ -2151,6 +2341,8 @@ b3HullData* b3CreateHull( const b3Vec3* points, int pointCount, int maxVertexCou
 	byteCount += b3AlignUp8( 3 * soaVertexCount * (int)sizeof( float ) );
 	int soaNormalOffset = (int)byteCount;
 	byteCount += b3AlignUp8( 3 * soaNormalCount * (int)sizeof( float ) );
+	int edgeCosineOffset = (int)byteCount;
+	byteCount += b3AlignUp8( ( edgeCount / 2 ) * (int)sizeof( float ) );
 
 	b3HullData* hull = b3Alloc( byteCount );
 	memset( hull, 0, byteCount );
@@ -2163,6 +2355,7 @@ b3HullData* b3CreateHull( const b3Vec3* points, int pointCount, int maxVertexCou
 	hull->faceOffset = faceOffset;
 	hull->soaVertexOffset = soaVertexOffset;
 	hull->soaNormalOffset = soaNormalOffset;
+	hull->edgeCosineOffset = edgeCosineOffset;
 
 	hull->vertexCount = vertexCount;
 	hull->edgeCount = edgeCount;
@@ -2244,6 +2437,8 @@ b3HullData* b3CreateHull( const b3Vec3* points, int pointCount, int maxVertexCou
 	// All builder pointers are dead from here on.
 	b3Free( work, sizes.totalBytes );
 
+	b3UpdateHullEdgeCosines( hull );
+
 	b3UpdateHullBounds( hull );
 	bool success = b3UpdateHullBulkProperties( hull );
 	if ( success == false )
@@ -2299,8 +2494,8 @@ bool b3CompareHullData( const b3HullData* hull1, const b3HullData* hull2 )
 
 // Hull identity covers every byte, so the structs carry explicit padding. These lock
 // the layout, re-audit padding if a size changes.
-_Static_assert( sizeof( b3HullData ) == 144, "unexpected hull data size" );
-_Static_assert( sizeof( b3BoxHull ) == 640, "unexpected box hull size" );
+_Static_assert( sizeof( b3HullData ) == 152, "unexpected hull data size" );
+_Static_assert( sizeof( b3BoxHull ) == 696, "unexpected box hull size" );
 
 // Implement b3HullMap.
 #define NAME b3HullMap
@@ -2401,7 +2596,7 @@ b3HullData* b3CloneAndTransformHull( const b3HullData* original, b3Transform tra
 	b3Matrix3 matrix = b3MakeMatrixFromQuat( transform.q );
 	b3Vec3* points = b3GetHullPointsWrite( hull );
 
-	int soaVertexCount = ( vertexCount + 3 ) & ~3;
+	int soaVertexCount = b3GetHullSoaStride( vertexCount );
 	float* vx = b3GetHullSoaVerticesWrite( hull );
 	float* vy = vx + soaVertexCount;
 	float* vz = vy + soaVertexCount;
@@ -2423,7 +2618,7 @@ b3HullData* b3CloneAndTransformHull( const b3HullData* original, b3Transform tra
 	}
 
 	b3Plane* planes = b3GetHullPlanesWrite( hull );
-	int soaNormalCount = ( faceCount + 3 ) & ~3;
+	int soaNormalCount = b3GetHullSoaStride( faceCount );
 	float* nx = b3GetHullSoaNormalsWrite( hull );
 	float* ny = nx + soaNormalCount;
 	float* nz = ny + soaNormalCount;
@@ -2485,6 +2680,8 @@ b3HullData* b3CloneAndTransformHull( const b3HullData* original, b3Transform tra
 		nz[i] = 0.0f;
 	}
 
+	b3UpdateHullEdgeCosines( hull );
+
 	b3UpdateHullBounds( hull );
 	bool success = b3UpdateHullBulkProperties( hull );
 	if ( success == false )
@@ -2504,6 +2701,11 @@ b3HullData* b3CloneAndTransformHull( const b3HullData* original, b3Transform tra
 
 void b3DestroyHull( b3HullData* hull )
 {
+	if ( hull == NULL )
+	{
+		return;
+	}
+
 	b3Free( hull, hull->byteCount );
 }
 
@@ -2739,6 +2941,7 @@ static const b3BoxHull s_boxHull = {
 			.faceOffset = offsetof( b3BoxHull, boxFaces ),
 			.soaVertexOffset = offsetof( b3BoxHull, vx ),
 			.soaNormalOffset = offsetof( b3BoxHull, nx ),
+			.edgeCosineOffset = offsetof( b3BoxHull, edgeCosines ),
 		},
 	.boxVertices =
 		{
@@ -2944,4 +3147,259 @@ b3BoxHull b3MakeScaledBoxHull( b3Vec3 halfWidths, b3Transform transform, b3Vec3 
 	b3Transform xf = transform;
 	b3ScaleBox( &h, &xf, postScale, 4.0f * B3_LINEAR_SLOP );
 	return b3MakeTransformedBoxHull( h.x, h.y, h.z, xf );
+}
+
+// 2D hull (Andrew's monotone chain)
+
+// cross(b - a, c - a)
+static inline float b3Cross2D( b3Vec2 a, b3Vec2 b, b3Vec2 c )
+{
+	return ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x );
+}
+
+// Iteratively remove the vertices contributing the least area.
+int b3SimplifyHull2D( b3Point2D* hull, int count1, int target )
+{
+	B3_ASSERT( target >= 3 );
+
+	if ( count1 <= 3 )
+	{
+		return count1;
+	}
+
+	float linearSlop = B3_LINEAR_SLOP;
+	float areaTol = 0.25f * linearSlop * linearSlop;
+	int count2 = count1;
+
+	for ( ;; )
+	{
+		float minArea = FLT_MAX;
+		int minIndex = 0;
+
+		for ( int i = 0; i < count2; i++ )
+		{
+			int prev = ( i + count2 - 1 ) % count2;
+			int next = ( i + 1 ) % count2;
+			float area = b3Cross2D( hull[prev].p, hull[i].p, hull[next].p );
+			B3_VALIDATE( area >= -FLT_EPSILON );
+
+			if ( area + areaTol < minArea )
+			{
+				minArea = area;
+				minIndex = i;
+			}
+		}
+
+		if ( count2 <= 3 || ( minArea > areaTol && count2 <= target ) )
+		{
+			break;
+		}
+
+		count2 -= 1;
+		if ( minIndex < count2 )
+		{
+			memmove( hull + minIndex, hull + ( minIndex + 1 ), ( count2 - minIndex ) * sizeof( b3Point2D ) );
+		}
+	}
+
+	return count2;
+}
+
+// Comparator for sorting points for the 2D hull.
+static inline bool b3IsPoint2DLess( const b3Point2D* a, const b3Point2D* b )
+{
+	if ( a->p.x != b->p.x )
+	{
+		return a->p.x < b->p.x;
+	}
+
+	if ( a->p.y != b->p.y )
+	{
+		return a->p.y < b->p.y;
+	}
+
+	return a->originalIndex < b->originalIndex;
+}
+
+// Welds points that have been sorted O(n) time
+static int b3Weld2D( b3Point2D* pts, int count1 )
+{
+	if ( count1 <= 1 )
+	{
+		return count1;
+	}
+
+	float linearSlop = 0.25f * B3_LINEAR_SLOP;
+	float tolSqr = linearSlop * linearSlop;
+
+	int count2 = 1;
+	int baseIndex = 0;
+	for ( int i = 1; i < count1; i++ )
+	{
+		float distanceSqr = b3DistanceSquared2( pts[i].p, pts[baseIndex].p );
+		if ( distanceSqr < tolSqr )
+		{
+			if ( pts[i].originalIndex < pts[baseIndex].originalIndex )
+			{
+				pts[baseIndex] = pts[i];
+			}
+		}
+		else
+		{
+			pts[count2] = pts[i];
+			baseIndex = count2;
+			count2 += 1;
+		}
+	}
+
+	return count2;
+}
+
+// Only merge points that line up exactly.
+static int b3MergeExact2D( b3Point2D* pts, int count1 )
+{
+	float separationTol = B3_LINEAR_SLOP;
+
+	int count2 = 0;
+	for ( int i = 0; i < count1; i++ )
+	{
+		b3Point2D point = pts[i];
+		if ( count2 > 0 && pts[count2 - 1].p.x == point.p.x && pts[count2 - 1].p.y == point.p.y )
+		{
+			if ( point.separation < pts[count2 - 1].separation - separationTol )
+			{
+				pts[count2 - 1] = point;
+			}
+		}
+		else
+		{
+			pts[count2] = point;
+			count2 += 1;
+		}
+	}
+
+	return count2;
+}
+
+// Andrew's monotone chain convex hull algorithm
+// hull must have space for 2 * count1 points
+int b3Hull2D( b3Point2D* pts, int count, b3Point2D* hull, int flags )
+{
+	if ( count <= 0 )
+	{
+		return 0;
+	}
+
+#define LESS( i, j ) b3IsPoint2DLess( pts + (int)( i ), pts + (int)( j ) )
+#define SWAP( i, j )                                                                                                   \
+	do                                                                                                                 \
+	{                                                                                                                  \
+		b3Point2D swapPoint = pts[(int)( i )];                                                                         \
+		pts[(int)( i )] = pts[(int)( j )];                                                                             \
+		pts[(int)( j )] = swapPoint;                                                                                   \
+	}                                                                                                                  \
+	while ( 0 )
+
+	QSORT( count, LESS, SWAP );
+
+#undef LESS
+#undef SWAP
+
+	int count1;
+	if ( flags & b3_hull2DExactMerge )
+	{
+		count1 = b3MergeExact2D( pts, count );
+	}
+	else
+	{
+		count1 = b3Weld2D( pts, count );
+	}
+
+	bool keepCollinear = ( flags & b3_hull2DKeepCollinear ) != 0;
+
+	int count2 = 0;
+	if ( count1 <= 2 )
+	{
+		for ( int i = 0; i < count1; i++ )
+		{
+			hull[i] = pts[i];
+		}
+
+		count2 = count1;
+	}
+	else
+	{
+		for ( int i = 0; i < count1; i++ )
+		{
+			while ( count2 >= 2 )
+			{
+				float area = b3Cross2D( hull[count2 - 2].p, hull[count2 - 1].p, pts[i].p );
+				if ( area > 0.0f || ( keepCollinear && area == 0.0f ) )
+				{
+					break;
+				}
+
+				count2 -= 1;
+			}
+
+			B3_VALIDATE( count2 < 2 * count1 );
+			hull[count2] = pts[i];
+			count2 += 1;
+		}
+
+		int lowerCount = count2 + 1;
+		int lowerIndex = count2 - 2;
+
+		for ( int i = count1 - 2; i >= 0; i-- )
+		{
+			if ( lowerIndex >= 0 && hull[lowerIndex].p.x == pts[i].p.x && hull[lowerIndex].p.y == pts[i].p.y )
+			{
+				lowerIndex -= 1;
+				if ( i > 0 )
+				{
+					continue;
+				}
+			}
+
+			while ( count2 >= lowerCount )
+			{
+				float area = b3Cross2D( hull[count2 - 2].p, hull[count2 - 1].p, pts[i].p );
+				if ( area > 0.0f || ( keepCollinear && area == 0.0f ) )
+				{
+					break;
+				}
+
+				count2 -= 1;
+			}
+
+			B3_VALIDATE( count2 < 2 * count1 );
+			hull[count2] = pts[i];
+			count2 += 1;
+		}
+
+		B3_VALIDATE( hull[0].originalIndex == hull[count2 - 1].originalIndex );
+		count2 -= 1;
+	}
+
+	B3_VALIDATE( count2 <= count1 );
+
+	if ( flags & b3_hull2DIndexOrder )
+	{
+#define LESS( i, j ) ( hull[(int)( i )].originalIndex < hull[(int)( j )].originalIndex )
+#define SWAP( i, j )                                                                                                   \
+	do                                                                                                                 \
+	{                                                                                                                  \
+		b3Point2D swapPoint = hull[(int)( i )];                                                                        \
+		hull[(int)( i )] = hull[(int)( j )];                                                                           \
+		hull[(int)( j )] = swapPoint;                                                                                  \
+	}                                                                                                                  \
+	while ( 0 )
+
+		QSORT( count2, LESS, SWAP );
+
+#undef LESS
+#undef SWAP
+	}
+
+	return count2;
 }

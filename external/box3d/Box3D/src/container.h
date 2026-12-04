@@ -124,8 +124,11 @@
 			( a ).data = b3GrowAlloc( ( a ).data, oldSize, newSize );                                  \
 			( a ).capacity = newCapacity;                                                                                        \
 		}                                                                                                                        \
-		memcpy( ( a ).data + ( a ).count, ( src ), _n * sizeof( *( a ).data ) );                                                 \
-		( a ).count += _n;                                                                                                       \
+		if ( _n > 0 )                                                                                                            \
+		{                                                                                                                        \
+			memcpy( ( a ).data + ( a ).count, ( src ), _n * sizeof( *( a ).data ) );                                             \
+			( a ).count += _n;                                                                                                   \
+		}                                                                                                                        \
 	}                                                                                                                            \
 	while ( 0 )
 
@@ -182,3 +185,4 @@ B3_INLINE int b3RemoveHelper( void* data, int* count, int index, int elementSize
 #define b3Array_ByteCount( a ) ( ( a ).capacity * (int)sizeof( *( a ).data ) )
 
 b3DeclareArrayNative( int );
+b3DeclareArrayNative( uint64_t );

@@ -13,7 +13,8 @@
 
 void b3WeldJoint_SetLinearHertz( b3JointId jointId, float hertz )
 {
-	B3_ASSERT( b3IsValidFloat( hertz ) && hertz >= 0.0f );
+	B3_CHECK_INPUT( b3IsValidFloat( hertz ) && hertz >= 0.0f );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, WeldJointSetLinearHertz, jointId, hertz );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_weldJoint );
@@ -28,7 +29,8 @@ float b3WeldJoint_GetLinearHertz( b3JointId jointId )
 
 void b3WeldJoint_SetLinearDampingRatio( b3JointId jointId, float dampingRatio )
 {
-	B3_ASSERT( b3IsValidFloat( dampingRatio ) && dampingRatio >= 0.0f );
+	B3_CHECK_INPUT( b3IsValidFloat( dampingRatio ) && dampingRatio >= 0.0f );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, WeldJointSetLinearDampingRatio, jointId, dampingRatio );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_weldJoint );
@@ -43,7 +45,8 @@ float b3WeldJoint_GetLinearDampingRatio( b3JointId jointId )
 
 void b3WeldJoint_SetAngularHertz( b3JointId jointId, float hertz )
 {
-	B3_ASSERT( b3IsValidFloat( hertz ) && hertz >= 0.0f );
+	B3_CHECK_INPUT( b3IsValidFloat( hertz ) && hertz >= 0.0f );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, WeldJointSetAngularHertz, jointId, hertz );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_weldJoint );
@@ -58,7 +61,8 @@ float b3WeldJoint_GetAngularHertz( b3JointId jointId )
 
 void b3WeldJoint_SetAngularDampingRatio( b3JointId jointId, float dampingRatio )
 {
-	B3_ASSERT( b3IsValidFloat( dampingRatio ) && dampingRatio >= 0.0f );
+	B3_CHECK_INPUT( b3IsValidFloat( dampingRatio ) && dampingRatio >= 0.0f );
+
 	b3World* world = b3GetWorld( jointId.world0 );
 	B3_REC( world, WeldJointSetAngularDampingRatio, jointId, dampingRatio );
 	b3JointSim* base = b3GetJointSimCheckType( jointId, b3_weldJoint );
@@ -91,9 +95,9 @@ void b3PrepareWeldJoint( b3JointSim* base, b3StepContext* context )
 	b3Body* bodyA = b3Array_Get( world->bodies, base->bodyIdA  );
 	b3Body* bodyB = b3Array_Get( world->bodies, base->bodyIdB  );
 
-	B3_ASSERT( bodyB->setIndex == b3_awakeSet );
-	b3SolverSet* setA = b3Array_Get( world->solverSets, bodyA->setIndex  );
-	b3SolverSet* setB = b3Array_Get( world->solverSets, bodyB->setIndex  );
+	B3_ASSERT( bodyA->setIndex == b3_awakeSet || bodyB->setIndex == b3_awakeSet );
+	b3SolverSet* setA = b3GetFixedSolverSet( world, bodyA->setIndex );
+	b3SolverSet* setB = b3GetFixedSolverSet( world, bodyB->setIndex );
 
 	int localIndexA = bodyA->localIndex;
 	int localIndexB = bodyB->localIndex;
@@ -143,6 +147,10 @@ void b3PrepareWeldJoint( b3JointSim* base, b3StepContext* context )
 	if ( context->enableWarmStarting == false )
 	{
 		joint->linearImpulse = b3Vec3_zero;
+		joint->angularImpulse = b3Vec3_zero;
+	}
+	else if ( base->fixedRotation )
+	{
 		joint->angularImpulse = b3Vec3_zero;
 	}
 }
@@ -269,17 +277,7 @@ void b3SolveWeldJoint( b3JointSim* base, b3StepContext* context, bool useBias )
 			impulseScale = joint->linearSpring.impulseScale;
 		}
 
-		//// K = [(1/m1 + 1/m2) * eye(2) - skew(r1) * invI1 * skew(r1) - skew(r2) * invI2 * skew(r2)]
-		b3Matrix3 sA = b3Skew( rA );
-		b3Matrix3 sB = b3Skew( rB );
-		b3Matrix3 kA = b3MulMM( sA, b3MulMM( base->invIA, sA ) );
-		b3Matrix3 kB = b3MulMM( sB, b3MulMM( base->invIB, sB ) );
-		b3Matrix3 k = b3NegateMat3( b3AddMM( kA, kB ) );
-		k.cx.x += mA + mB;
-		k.cy.y += mA + mB;
-		k.cz.z += mA + mB;
-
-		b3Vec3 b = b3Solve3( k, b3Add( cdot, bias ) );
+		b3Vec3 b = b3SolvePointConstraint( mA, mB, base->invIA, base->invIB, rA, rB, b3Add( cdot, bias ) );
 
 		b3Vec3 impulse = b3MulSub( b3MulSV( -massScale, b ), impulseScale, joint->linearImpulse );
 		joint->linearImpulse = b3Add( joint->linearImpulse, impulse );

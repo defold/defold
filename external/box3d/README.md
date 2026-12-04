@@ -1,7 +1,7 @@
 # Box3D
 
 The include and src directories and MIT license in Box3D come from
-[Erin Catto’s Box3D at 47d7f7cc](https://github.com/erincatto/box3d/tree/47d7f7cc7e091142c08d11dc7d2e493c5d34f536).
+[Erin Catto’s Box3D at c49bcc63](https://github.com/erincatto/box3d/tree/c49bcc63b0a4adabab43042cdcafd6cf9d5cedf3).
 
 In the project's app manifest, select **Box3D** under **Physics 3D**. Assign the
 manifest to **Native Extension → App Manifest** in `game.project` and set

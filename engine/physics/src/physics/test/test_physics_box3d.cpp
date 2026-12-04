@@ -230,6 +230,28 @@ TEST(Box3D, BodyMotionBeforeEnable)
     DeleteContext3D(context);
 }
 
+// An authored rotation lock blocks angular velocity on every axis and can be released at runtime.
+TEST(Box3D, AuthoredRotationLock)
+{
+    HContext3D context = NewContext3D(NewContextParams());
+    HWorld3D world = NewWorld3D(context, NewWorldParams());
+    HCollisionShape3D sphere = NewSphereShape3D(context, 1.0f);
+    CollisionObjectData def;
+    def.m_LockedRotation = true;
+    HCollisionObject3D body = NewCollisionObject3D(world, def, &sphere, 1);
+    const Vector3 angular(1, 2, 3);
+    SetAngularVelocity3D(context, body, angular);
+    EXPECT_EQ(0.0f, Length(GetAngularVelocity3D(context, body)));
+    SetLockedRotation3D(body, false);
+    SetAngularVelocity3D(context, body, angular);
+    EXPECT_EQ(0.0f, Length(GetAngularVelocity3D(context, body) - angular));
+
+    DeleteCollisionObject3D(world, body);
+    DeleteCollisionShape3D(sphere);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
 // One configured helper participates in addition to the caller on a threaded platform.
 TEST(Box3D, BackgroundWorkerCount)
 {
@@ -737,7 +759,7 @@ TEST(Box3D, MeshTrigger)
     DeleteContext3D(context);
 }
 
-// A kinematic sphere reaches the mesh on a teleport and follows subsequent authored rotations.
+// Kinematic spheres and hulls report contacts against a transformed triangle mesh.
 TEST(Box3D, KinematicMeshContact)
 {
     NewContextParams params;
@@ -802,8 +824,20 @@ TEST(Box3D, KinematicMeshContact)
     EXPECT_EQ(1, hits.m_Collisions);
 
     DeleteCollisionObject3D(world, object);
-    DeleteCollisionObject3D(world, platform);
     DeleteCollisionShape3D(sphere);
+
+    actor.m_Transform.SetRotation(Quat::identity());
+    HCollisionShape3D box = NewBoxShape3D(context, Vector3(0.5f));
+    object = NewCollisionObject3D(world, def, &box, 1);
+    step.m_ContactPointCallback = Contact;
+    step.m_ContactPointUserData = &hits;
+    StepWorld3D(world, step);
+    EXPECT_GT(hits.m_Contacts, 0);
+    EXPECT_EQ(2, hits.m_Collisions);
+
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(box);
+    DeleteCollisionObject3D(world, platform);
     DeleteCollisionShape3D(mesh);
     DeleteWorld3D(context, world);
     DeleteContext3D(context);

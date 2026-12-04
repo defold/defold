@@ -14,7 +14,7 @@
 
 void b3DestroySolverSet( b3World* world, int setIndex )
 {
-	b3SolverSet* set = b3Array_Get( world->solverSets, setIndex );
+	b3SolverSet* set = b3GetSolverSet( world, setIndex );
 
 	b3Array_Destroy( set->bodySims );
 	b3Array_Destroy( set->bodyStates );
@@ -36,9 +36,9 @@ void b3DestroySolverSet( b3World* world, int setIndex )
 void b3WakeSolverSet( b3World* world, int setIndex )
 {
 	B3_ASSERT( setIndex >= b3_firstSleepingSet );
-	b3SolverSet* set = b3Array_Get( world->solverSets, setIndex );
-	b3SolverSet* awakeSet = b3Array_Get( world->solverSets, b3_awakeSet );
-	b3SolverSet* disabledSet = b3Array_Get( world->solverSets, b3_disabledSet );
+	b3SolverSet* set = b3GetSolverSet( world, setIndex );
+	b3SolverSet* awakeSet = b3GetSolverSet( world, b3_awakeSet );
+	b3SolverSet* disabledSet = b3GetSolverSet( world, b3_disabledSet );
 
 	b3Body* bodies = world->bodies.data;
 
@@ -62,7 +62,8 @@ void b3WakeSolverSet( b3World* world, int setIndex )
 		*state = b3_identityBodyState;
 		state->flags = body->flags;
 
-		// move non-touching contacts from disabled set to awake set
+		// Move non-touching contacts from disabled set to awake set.
+		int encodedBodySimIndex = body->localIndex;
 		int contactKey = body->headContactKey;
 		while ( contactKey != B3_NULL_INDEX )
 		{
@@ -75,6 +76,21 @@ void b3WakeSolverSet( b3World* world, int setIndex )
 			if ( contact->setIndex != b3_disabledSet )
 			{
 				B3_ASSERT( contact->setIndex == b3_awakeSet || contact->setIndex == setIndex );
+
+				// If this contact is awake but not touching I need to fixup the body sim index here.
+				if ( contact->setIndex == b3_awakeSet )
+				{
+					B3_ASSERT( contact->colorIndex == B3_NULL_INDEX );
+					if ( edgeIndex == 0 )
+					{
+						contact->encodedBodySimA = encodedBodySimIndex;
+					}
+					else
+					{
+						contact->encodedBodySimB = encodedBodySimIndex;
+					}
+				}
+
 				continue;
 			}
 
@@ -88,6 +104,15 @@ void b3WakeSolverSet( b3World* world, int setIndex )
 			contact->setIndex = b3_awakeSet;
 			contact->localIndex = awakeSet->contactIndices.count;
 			b3Array_Push( awakeSet->contactIndices, contactId );
+
+			if ( edgeIndex == 0 )
+			{
+				contact->encodedBodySimA = encodedBodySimIndex;
+			}
+			else
+			{
+				contact->encodedBodySimB = encodedBodySimIndex;
+			}
 
 			int movedLocalIndex = b3Array_RemoveSwap( disabledSet->contactIndices, localIndex );
 			if ( movedLocalIndex != B3_NULL_INDEX )
@@ -168,19 +193,18 @@ void b3TrySleepIsland( b3World* world, int islandId )
 	// - remove old island
 	// - fix island
 	int sleepSetId = b3AllocId( &world->solverSetIdPool );
-	if ( sleepSetId == world->solverSets.count )
+	if ( sleepSetId == b3GetSolverSetCount( world ) )
 	{
 		b3SolverSet set = { 0 };
 		set.setIndex = B3_NULL_INDEX;
-		b3Array_Push( world->solverSets, set );
+		b3Array_Push( world->sleepingSets, set );
 	}
 
-	b3SolverSet* sleepSet = b3Array_Get( world->solverSets, sleepSetId );
+	b3SolverSet* sleepSet = b3GetSolverSet( world, sleepSetId );
 	*sleepSet = (b3SolverSet){ 0 };
 
-	// grab awake set after creating the sleep set because the solver set array may have been resized
-	b3SolverSet* awakeSet = b3Array_Get( world->solverSets, b3_awakeSet );
-	b3SolverSet* disabledSet = b3Array_Get( world->solverSets, b3_disabledSet );
+	b3SolverSet* awakeSet = b3GetFixedSolverSet( world, b3_awakeSet );
+	b3SolverSet* disabledSet = b3GetFixedSolverSet( world, b3_disabledSet );
 	B3_ASSERT( 0 <= island->localIndex && island->localIndex < awakeSet->islandSims.count );
 
 	sleepSet->setIndex = sleepSetId;
@@ -203,10 +227,15 @@ void b3TrySleepIsland( b3World* world, int islandId )
 			// It could happen the body is forced asleep before it ever moves.
 			if ( body->bodyMoveIndex != B3_NULL_INDEX )
 			{
-				b3BodyMoveEvent* moveEvent = b3Array_Get( world->bodyMoveEvents, body->bodyMoveIndex );
-				B3_ASSERT( moveEvent->bodyId.index1 - 1 == bodyId );
-				B3_ASSERT( moveEvent->bodyId.generation == body->generation );
-				moveEvent->fellAsleep = true;
+				// The move index can be stale on a snapshot restore.
+				if ( body->bodyMoveIndex < world->bodyMoveEvents.count )
+				{
+					b3BodyMoveEvent* moveEvent = world->bodyMoveEvents.data + body->bodyMoveIndex;
+					if ( moveEvent->bodyId.index1 - 1 == bodyId && moveEvent->bodyId.generation == body->generation )
+					{
+						moveEvent->fellAsleep = true;
+					}
+				}
 				body->bodyMoveIndex = B3_NULL_INDEX;
 			}
 
@@ -227,6 +256,11 @@ void b3TrySleepIsland( b3World* world, int islandId )
 				b3Body* movedBody = b3Array_Get( world->bodies, movedId );
 				B3_ASSERT( movedBody->localIndex == movedIndex );
 				movedBody->localIndex = awakeBodyIndex;
+
+				if ( movedBody->islandId != islandId )
+				{
+					b3RefreshBodyContactIndices( world, movedBody );
+				}
 			}
 
 			// destroy state, no need to clone
@@ -245,20 +279,24 @@ void b3TrySleepIsland( b3World* world, int islandId )
 
 				b3Contact* contact = b3Array_Get( world->contacts, contactId );
 
-				B3_ASSERT( contact->setIndex == b3_awakeSet || contact->setIndex == b3_disabledSet );
-				contactKey = contact->edges[edgeIndex].nextKey;
+				B3_ASSERT( contact->setIndex == b3_awakeSet );
 
-				if ( contact->setIndex == b3_disabledSet )
-				{
-					// already moved to disabled set by another body in the island
-					continue;
-				}
+				contactKey = contact->edges[edgeIndex].nextKey;
 
 				if ( contact->colorIndex != B3_NULL_INDEX )
 				{
 					// contact is touching and will be moved separately
 					B3_ASSERT( ( contact->flags & b3_contactTouchingFlag ) != 0 );
 					continue;
+				}
+
+				if ( edgeIndex == 0 )
+				{
+					contact->encodedBodySimA = B3_NULL_INDEX;
+				}
+				else
+				{
+					contact->encodedBodySimB = B3_NULL_INDEX;
 				}
 
 				// the other body may still be awake, it still may go to sleep and then it will be responsible
@@ -352,6 +390,8 @@ void b3TrySleepIsland( b3World* world, int islandId )
 			contact->setIndex = sleepSetId;
 			contact->colorIndex = B3_NULL_INDEX;
 			contact->localIndex = sleepContactIndex;
+			contact->encodedBodySimA = b3SleepBodySimIndex( contact->encodedBodySimA );
+			contact->encodedBodySimB = b3SleepBodySimIndex( contact->encodedBodySimB );
 		}
 	}
 
@@ -440,8 +480,8 @@ void b3MergeSolverSets( b3World* world, int setId1, int setId2 )
 {
 	B3_ASSERT( setId1 >= b3_firstSleepingSet );
 	B3_ASSERT( setId2 >= b3_firstSleepingSet );
-	b3SolverSet* set1 = b3Array_Get( world->solverSets, setId1 );
-	b3SolverSet* set2 = b3Array_Get( world->solverSets, setId2 );
+	b3SolverSet* set1 = b3GetSolverSet( world, setId1 );
+	b3SolverSet* set2 = b3GetSolverSet( world, setId2 );
 
 	// Move the fewest number of bodies
 	if ( set1->bodySims.count < set2->bodySims.count )
@@ -530,6 +570,8 @@ void b3MergeSolverSets( b3World* world, int setId1, int setId2 )
 
 void b3TransferBody( b3World* world, b3SolverSet* targetSet, b3SolverSet* sourceSet, b3Body* body )
 {
+	B3_ASSERT( body->headContactKey == B3_NULL_INDEX );
+
 	if ( targetSet == sourceSet )
 	{
 		return;
@@ -543,7 +585,8 @@ void b3TransferBody( b3World* world, b3SolverSet* targetSet, b3SolverSet* source
 	memcpy( targetSim, sourceSim, sizeof( b3BodySim ) );
 
 	// Clear transient body flags
-	targetSim->flags &= ~( b3_isFast | b3_isSpeedCapped | b3_hadTimeOfImpact );
+	body->flags &= ~b3_bodyTransientFlags;
+	targetSim->flags &= ~(b3_isFast | b3_bodyTransientFlags);
 
 	// Remove body sim from solver set that owns it
 	int movedIndex = b3Array_RemoveSwap( sourceSet->bodySims, sourceIndex );
@@ -555,6 +598,7 @@ void b3TransferBody( b3World* world, b3SolverSet* targetSet, b3SolverSet* source
 		b3Body* movedBody = b3Array_Get( world->bodies, movedId );
 		B3_ASSERT( movedBody->localIndex == movedIndex );
 		movedBody->localIndex = sourceIndex;
+		b3RefreshBodyContactIndices( world, movedBody );
 	}
 
 	if ( sourceSet->setIndex == b3_awakeSet )
