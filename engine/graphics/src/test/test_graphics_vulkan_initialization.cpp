@@ -25,6 +25,19 @@ static PFN_vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2;
 
 namespace dmGraphics
 {
+    static uint32_t g_NativeFrameBegins;
+    static uint32_t g_NativeFrameCancels;
+
+    static void TestNativeBeginFrame(HContext)
+    {
+        ++g_NativeFrameBegins;
+    }
+
+    static void TestNativeCancelFrame(VulkanContext*)
+    {
+        ++g_NativeFrameCancels;
+    }
+
     bool     TestNativeInit(const ContextParams& params);
     bool     TestLoadVulkanLibrary();
     bool     TestNativeInitializeContext(HContext context);
@@ -36,12 +49,20 @@ namespace dmGraphics
 
 // Exercise the real context lifetime and teardown using deterministic failures,
 // without a system Vulkan loader, native window, or GPU.
+// Exercise Android's window-size publication against the same null window used by the desktop fixture.
+#define NativeSyncWindowSize TestAndroidSyncWindowSize
+#include "../vulkan/android/graphics_vulkan_android.h"
+#define NativeBeginFrame TestNativeBeginFrame
+#define NativeCancelFrame TestNativeCancelFrame
 #define NativeInit TestNativeInit
 #define LoadVulkanLibrary TestLoadVulkanLibrary
 #define NativeInitializeContext TestNativeInitializeContext
 #define LoadVulkanFunctions TestLoadVulkanFunctions
 #define CreateInstance TestCreateInstance
 #include "../vulkan/graphics_vulkan.cpp"
+#undef NativeSyncWindowSize
+#undef NativeBeginFrame
+#undef NativeCancelFrame
 #undef NativeInit
 #undef LoadVulkanLibrary
 #undef NativeInitializeContext
@@ -57,6 +78,7 @@ static bool g_HasSurfaceExtensions;
 static bool g_ExpectPortabilityEnumeration;
 static const uint32_t NO_INITIALIZATION_FAILURE = UINT32_MAX;
 static uint32_t g_FailureStage;
+static uint32_t g_ResourceCreationAttempts;
 static VkAttachmentDescription g_DepthStencilAttachments[4];
 static uint32_t g_CapturedRenderPassCount;
 
@@ -140,9 +162,10 @@ static VkResult VKAPI_CALL GetSwapchainImages(VkDevice, VkSwapchainKHR, uint32_t
     return VK_SUCCESS;
 }
 
-static VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView* view)
+template <typename CreateInfo, typename Handle>
+static VkResult VKAPI_CALL CreateDeviceResource(VkDevice, const CreateInfo*, const VkAllocationCallbacks*, Handle* handle)
 {
-    *view = NewHandle<VkImageView>();
+    *handle = NewHandle<Handle>();
     return VK_SUCCESS;
 }
 
@@ -155,15 +178,40 @@ static VkResult VKAPI_CALL CaptureRenderPass(VkDevice, const VkRenderPassCreateI
     return VK_SUCCESS;
 }
 
-static VkResult VKAPI_CALL CreateFramebuffer(VkDevice, const VkFramebufferCreateInfo*, const VkAllocationCallbacks*, VkFramebuffer* framebuffer)
+template <typename CreateInfo, typename Handle>
+static VkResult VKAPI_CALL FailCreateDeviceResource(VkDevice, const CreateInfo*, const VkAllocationCallbacks*, Handle* handle)
 {
-    *framebuffer = NewHandle<VkFramebuffer>();
-    return VK_SUCCESS;
+    *handle = (Handle) (uintptr_t) -1;
+    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 }
 
-static VkResult VKAPI_CALL FailCreateSemaphore(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore*)
+template <typename CreateInfo, typename Handle>
+static VkResult VKAPI_CALL FailSecondCreateDeviceResource(VkDevice device, const CreateInfo* info, const VkAllocationCallbacks* allocator, Handle* handle)
 {
-    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (++g_ResourceCreationAttempts == 2)
+    {
+        return FailCreateDeviceResource(device, info, allocator, handle);
+    }
+
+    return CreateDeviceResource(device, info, allocator, handle);
+}
+
+static void VKAPI_CALL GetImageMemoryRequirements(VkDevice, VkImage, VkMemoryRequirements* requirements)
+{
+    requirements->size = 64;
+    requirements->alignment = 1;
+    requirements->memoryTypeBits = 1;
+}
+
+static void VKAPI_CALL GetMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* properties)
+{
+    properties->memoryTypeCount = 1;
+    properties->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+}
+
+static VkResult VKAPI_CALL BindImageMemory(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize)
+{
+    return VK_SUCCESS;
 }
 
 namespace dmPlatform
@@ -220,6 +268,8 @@ namespace dmGraphics
     {
         if (g_FailureStage == 0)
         {
+            // A failed platform factory may overwrite the output with an invalid handle.
+            *surface = (VkSurfaceKHR) (uintptr_t) 63;
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
@@ -267,11 +317,12 @@ namespace dmGraphics
         InitializeVulkanTexture(&context->m_ResolveTexture);
         context->m_SwapChain = new SwapChain(context->m_WindowSurface, VK_SAMPLE_COUNT_1_BIT,
                                              capabilities, queues, &context->m_ResolveTexture, 0);
-        if (g_FailureStage == 3)
+        if (g_FailureStage == 3 || g_FailureStage == 4)
         {
             memset(&capabilities.m_SurfaceCapabilities, 0, sizeof(capabilities.m_SurfaceCapabilities));
             capabilities.m_SurfaceCapabilities.currentExtent.width = 640;
             capabilities.m_SurfaceCapabilities.currentExtent.height = 480;
+            capabilities.m_SurfaceCapabilities.maxImageExtent = capabilities.m_SurfaceCapabilities.currentExtent;
             capabilities.m_SurfaceCapabilities.minImageCount = 1;
             capabilities.m_SurfaceCapabilities.supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
             // Poison unused capacity so cleanup cannot accidentally rely on zeroed allocator memory.
@@ -288,6 +339,11 @@ namespace dmGraphics
             uint32_t width = 640, height = 480;
             VkResult result = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice,
                                               &width, &height, true, capabilities, context->m_SwapChain);
+            if (g_FailureStage == 4 && result == VK_SUCCESS)
+            {
+                DestroyMainFrameBuffers(context);
+                result = CreateMainFrameBuffers(context);
+            }
             EXPECT_EQ(VK_ERROR_OUT_OF_DEVICE_MEMORY, result);
             return false;
         }
@@ -311,6 +367,11 @@ namespace dmGraphics
 class VulkanInitializationTest : public jc_test_base_class
 {
     public:
+    static void CountResize(void* user_data, uint32_t, uint32_t)
+    {
+        ++*(uint32_t*) user_data;
+    }
+
     void SetUp()
     {
         memset(g_LiveHandles, 0, sizeof(g_LiveHandles));
@@ -321,6 +382,7 @@ class VulkanInitializationTest : public jc_test_base_class
         g_HasSurfaceExtensions = true;
         g_ExpectPortabilityEnumeration = false;
         g_FailureStage = 0;
+        g_ResourceCreationAttempts = 0;
         vkDestroyInstance = DestroyInstance;
         vkDestroySurfaceKHR = DestroySurface;
         vkDestroyDevice = DestroyDevice;
@@ -338,12 +400,15 @@ class VulkanInitializationTest : public jc_test_base_class
         vkFreeMemory = DestroyDeviceResource<VkDeviceMemory>;
         vkCreateSwapchainKHR = CreateSwapchain;
         vkGetSwapchainImagesKHR = GetSwapchainImages;
-        vkCreateImageView = CreateImageView;
-        vkCreateSemaphore = FailCreateSemaphore;
+        vkCreateImageView = CreateDeviceResource<VkImageViewCreateInfo, VkImageView>;
+        vkCreateSemaphore = CreateDeviceResource<VkSemaphoreCreateInfo, VkSemaphore>;
         m_Params = dmGraphics::ContextParams();
         m_Params.m_Window = dmPlatform::NewWindow();
         WindowCreateParams window_params;
         WindowCreateParamsInitialize(&window_params);
+        m_ResizeCallbacks = 0;
+        window_params.m_ResizeCallback = CountResize;
+        window_params.m_ResizeCallbackUserData = &m_ResizeCallbacks;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Params.m_Window, window_params));
     }
 
@@ -360,7 +425,101 @@ class VulkanInitializationTest : public jc_test_base_class
     }
 
     dmGraphics::ContextParams m_Params;
+    uint32_t                  m_ResizeCallbacks;
 };
+
+static uint32_t g_RenderPassCreations;
+static bool g_FailLoadPass;
+
+static VkResult VKAPI_CALL CreateFormatChangeRenderPass(VkDevice, const VkRenderPassCreateInfo* info,
+                                                        const VkAllocationCallbacks*, VkRenderPass* pass)
+{
+    ++g_RenderPassCreations;
+    EXPECT_EQ(VK_FORMAT_R8G8B8A8_UNORM, info->pAttachments[0].format);
+    if (g_FailLoadPass && info->pAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
+    {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    *pass = NewHandle<VkRenderPass>();
+    return VK_SUCCESS;
+}
+
+// A failed format change must keep both old main render passes usable and retry their replacement as a pair.
+TEST_F(VulkanInitializationTest, RetriesMainRenderPassFormatChange)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    const VkSurfaceFormatKHR format = { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    SwapChainCapabilities capabilities;
+    capabilities.m_SurfaceFormats.SetCapacity(1);
+    capabilities.m_SurfaceFormats.Push(format);
+    QueueFamily queues = {};
+    SwapChain swapchain(VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT, capabilities, queues, &context.m_ResolveTexture, 0);
+    context.m_SwapChain = &swapchain;
+    context.m_BaseContext.m_DisableDepthStencil = 1;
+    context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    const VkRenderPass clear_pass = context.m_MainRenderPass = NewHandle<VkRenderPass>();
+    const VkRenderPass load_pass = context.m_MainRenderPassLoad = NewHandle<VkRenderPass>();
+    context.m_MainRenderPassFormat = VK_FORMAT_B8G8R8A8_UNORM;
+
+    g_RenderPassCreations = 0;
+    g_FailLoadPass = true;
+    vkCreateRenderPass = CreateFormatChangeRenderPass;
+    EXPECT_EQ(VK_ERROR_OUT_OF_DEVICE_MEMORY, UpdateMainRenderPasses(&context));
+    EXPECT_EQ(clear_pass, context.m_MainRenderPass);
+    EXPECT_EQ(load_pass, context.m_MainRenderPassLoad);
+    EXPECT_EQ(VK_FORMAT_B8G8R8A8_UNORM, context.m_MainRenderPassFormat);
+
+    g_FailLoadPass = false;
+    EXPECT_EQ(VK_SUCCESS, UpdateMainRenderPasses(&context));
+    EXPECT_EQ(format.format, context.m_MainRenderPassFormat);
+    EXPECT_FALSE(g_LiveHandles[(uintptr_t) clear_pass]);
+    EXPECT_FALSE(g_LiveHandles[(uintptr_t) load_pass]);
+    EXPECT_EQ(VK_SUCCESS, UpdateMainRenderPasses(&context));
+    EXPECT_EQ(4u, g_RenderPassCreations);
+
+    ReleaseHandle(context.m_MainRenderPass);
+    ReleaseHandle(context.m_MainRenderPassLoad);
+    ReleaseHandle(context.m_LogicalDevice.m_Device);
+}
+
+static VkResult VKAPI_CALL CreateFormatChangePipeline(VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo*,
+                                                      const VkAllocationCallbacks*, VkPipeline* pipeline)
+{
+    *pipeline = NewHandle<VkPipeline>();
+    return VK_SUCCESS;
+}
+
+// The backbuffer keeps one target ID across format changes; draws must use a pipeline compatible with its current format.
+TEST_F(VulkanInitializationTest, BackbufferPipelinesUseRenderPassFormat)
+{
+    using namespace dmGraphics;
+    VulkanRenderTarget target(DM_RENDERTARGET_BACKBUFFER_ID);
+    VulkanProgram program;
+    PipelineCache cache;
+    cache.SetCapacity(4, 4);
+    VertexDeclaration::Stream stream = {};
+    stream.m_Size = 1;
+    stream.m_Type = TYPE_FLOAT;
+    VertexDeclaration decl = {};
+    decl.m_StreamCount = 1;
+    decl.m_Streams = &stream;
+    VertexDeclaration* declaration = &decl;
+    const PipelineState state = GetDefaultPipelineState();
+    vkCreateGraphicsPipelines = CreateFormatChangePipeline;
+
+    const VkFormat formats[] = { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM };
+    VkPipeline pipelines[DM_ARRAY_SIZE(formats)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(formats); ++i)
+    {
+        pipelines[i] = *GetOrCreatePipeline(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT, formats[i], state, cache,
+                                            &program, &target, &declaration, 1);
+    }
+    EXPECT_NE(pipelines[0], pipelines[1]);
+    EXPECT_EQ(pipelines[0], pipelines[2]);
+    ReleaseHandle(pipelines[0]);
+    ReleaseHandle(pipelines[1]);
+}
 
 // A replacement swapchain can gain or lose backbuffer readback through either its usage flags or its pixel format.
 TEST(VulkanSwapChainTest, BackbufferReadbackSupport)
@@ -400,6 +559,91 @@ TEST_F(VulkanInitializationTest, SupportProbeUsesSurfaceExtensions)
 #endif
     EXPECT_FALSE(dmGraphics::VulkanIsSupported());
     EXPECT_EQ(1u, g_DestroyedInstances);
+}
+
+// Repeated zero-extent frames must release the Android render lock, and an active frame must never acquire it twice.
+TEST_F(VulkanInitializationTest, NativeFrameLifetime)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    ResourcesToDestroyList resources[DM_MAX_FRAMES_IN_FLIGHT];
+    for (uint32_t i = 0; i < context.m_NumFramesInFlight; ++i)
+    {
+        context.m_MainResourcesToDestroy[i] = &resources[i];
+    }
+
+    g_NativeFrameBegins = 0;
+    g_NativeFrameCancels = 0;
+    context.m_FixedSwapChainExtent.width = 1;
+    context.m_FixedSwapChainExtent.height = 0;
+    for (uint32_t attempt = 1; attempt <= 2; ++attempt)
+    {
+        VulkanBeginFrame((HContext) & context);
+        ASSERT_FALSE(context.m_FrameBegun);
+        ASSERT_EQ(attempt, g_NativeFrameBegins);
+        ASSERT_EQ(attempt, g_NativeFrameCancels);
+        VulkanFlip((HContext) & context);
+        ASSERT_EQ(attempt, g_NativeFrameCancels);
+    }
+
+    context.m_FrameBegun = 1;
+    VulkanBeginFrame((HContext) & context);
+    ASSERT_TRUE(context.m_FrameBegun);
+    ASSERT_EQ(2u, g_NativeFrameBegins);
+    ASSERT_EQ(2u, g_NativeFrameCancels);
+}
+
+static VkResult VKAPI_CALL GetClampedSurfaceCapabilities(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR* capabilities)
+{
+    *capabilities = {};
+    capabilities->currentExtent = { UINT32_MAX, UINT32_MAX };
+    capabilities->maxImageExtent = { 320, 240 };
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL GetSurfaceFormats(VkPhysicalDevice, VkSurfaceKHR, uint32_t* count, VkSurfaceFormatKHR* formats)
+{
+    *count = 1;
+    if (formats)
+    {
+        formats[0] = { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    }
+
+    return VK_SUCCESS;
+}
+
+// A larger native window that clamps to the existing swapchain must publish the effective size even when no rebuild occurs.
+TEST_F(VulkanInitializationTest, ClampedWindowReportsMatchingSwapChainExtent)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR = GetClampedSurfaceCapabilities;
+    vkGetPhysicalDeviceSurfaceFormatsKHR = GetSurfaceFormats;
+    SwapChainCapabilities& cached = context.m_SwapChainCapabilities;
+    GetClampedSurfaceCapabilities(VK_NULL_HANDLE, VK_NULL_HANDLE, &cached.m_SurfaceCapabilities);
+    cached.m_SurfaceFormats.SetCapacity(1);
+    VkSurfaceFormatKHR format = { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    cached.m_SurfaceFormats.Push(format);
+    QueueFamily queues = {};
+    SwapChain swapchain(VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT, cached, queues, 0, 0);
+    swapchain.m_ImageExtent = cached.m_SurfaceCapabilities.maxImageExtent;
+    context.m_SwapChain = &swapchain;
+
+    // The second call also covers an Android event that republishes the same native size after the successful check.
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmPlatform::SetWindowSize(m_Params.m_Window, 640, 480);
+        m_ResizeCallbacks = 0;
+        ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
+        ASSERT_EQ(320u, dmPlatform::GetWindowWidth(m_Params.m_Window));
+        ASSERT_EQ(240u, dmPlatform::GetWindowHeight(m_Params.m_Window));
+        ASSERT_EQ(1u, m_ResizeCallbacks);
+        ASSERT_EQ(640u, context.m_LastCheckedWindowExtent.width);
+        ASSERT_EQ(480u, context.m_LastCheckedWindowExtent.height);
+    }
+
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
+    ASSERT_EQ(1u, m_ResizeCallbacks);
 }
 
 // A failed surface must release the instance and clear the global context for another attempt.
@@ -451,10 +695,65 @@ TEST_F(VulkanInitializationTest, CloseAfterNativeWindow)
 TEST_F(VulkanInitializationTest, SwapChainSemaphoreFailure)
 {
     g_FailureStage = 3;
+    vkCreateSemaphore = FailSecondCreateDeviceResource<VkSemaphoreCreateInfo, VkSemaphore>;
     ASSERT_EQ((dmGraphics::HContext) 0, dmGraphics::VulkanNewContext(m_Params));
+    ASSERT_EQ(2u, g_ResourceCreationAttempts);
     ASSERT_EQ(1, g_DestroyedInstances);
     ASSERT_EQ(1, g_DestroyedSurfaces);
     ASSERT_EQ(1, g_DestroyedDevices);
+}
+
+// A failed second swapchain image view must release the first view and its semaphore exactly once.
+TEST_F(VulkanInitializationTest, SwapChainImageViewFailure)
+{
+    g_FailureStage = 3;
+    vkCreateImageView = FailSecondCreateDeviceResource<VkImageViewCreateInfo, VkImageView>;
+    ASSERT_EQ((dmGraphics::HContext) 0, dmGraphics::VulkanNewContext(m_Params));
+    ASSERT_EQ(2u, g_ResourceCreationAttempts);
+}
+
+// A failed second main framebuffer must release the first framebuffer and discard the failed output.
+TEST_F(VulkanInitializationTest, SwapChainFramebufferFailure)
+{
+    g_FailureStage = 4;
+    vkCreateFramebuffer = FailSecondCreateDeviceResource<VkFramebufferCreateInfo, VkFramebuffer>;
+    ASSERT_EQ((dmGraphics::HContext) 0, dmGraphics::VulkanNewContext(m_Params));
+    ASSERT_EQ(2u, g_ResourceCreationAttempts);
+}
+
+static void CheckTextureCreationFailure(VkDevice device, dmGraphics::VulkanTexture* texture)
+{
+    using namespace dmGraphics;
+    ASSERT_EQ(VK_ERROR_OUT_OF_DEVICE_MEMORY, CreateTexture(VK_NULL_HANDLE, device, 8, 8, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+                                                           VK_FORMAT_D32_SFLOAT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, texture));
+    ASSERT_EQ(VK_NULL_HANDLE, texture->m_Handle.m_Image);
+    ASSERT_EQ(VK_NULL_HANDLE, texture->m_Handle.m_ImageView);
+    ASSERT_EQ(VK_NULL_HANDLE, texture->m_DeviceBuffer.m_Allocation.m_Handle.m_Memory);
+}
+
+// Image, memory, and view creation failures must discard only the handles created by that attempt.
+TEST_F(VulkanInitializationTest, TextureCreationFailuresReleaseOnlyCreatedResources)
+{
+    using namespace dmGraphics;
+    VkDevice device = NewHandle<VkDevice>();
+    vkGetImageMemoryRequirements = GetImageMemoryRequirements;
+    vkGetPhysicalDeviceMemoryProperties = GetMemoryProperties;
+    vkBindImageMemory = BindImageMemory;
+    VulkanTexture texture;
+    InitializeVulkanTexture(&texture);
+
+    vkCreateImage = FailCreateDeviceResource<VkImageCreateInfo, VkImage>;
+    CheckTextureCreationFailure(device, &texture);
+
+    vkCreateImage = CreateDeviceResource<VkImageCreateInfo, VkImage>;
+    vkAllocateMemory = FailCreateDeviceResource<VkMemoryAllocateInfo, VkDeviceMemory>;
+    CheckTextureCreationFailure(device, &texture);
+
+    vkAllocateMemory = CreateDeviceResource<VkMemoryAllocateInfo, VkDeviceMemory>;
+    vkCreateImageView = FailCreateDeviceResource<VkImageViewCreateInfo, VkImageView>;
+    CheckTextureCreationFailure(device, &texture);
+    ReleaseHandle(device);
 }
 
 // A device whose command-pool setup failed has no queue mutex and must still be releasable.
@@ -619,7 +918,7 @@ TEST_F(VulkanInitializationTest, OffscreenDepthStencilLoadOps)
     using namespace dmGraphics;
     g_CapturedRenderPassCount = 0;
     vkCreateRenderPass = CaptureRenderPass;
-    vkCreateFramebuffer = CreateFramebuffer;
+    vkCreateFramebuffer = CreateDeviceResource<VkFramebufferCreateInfo, VkFramebuffer>;
     VulkanContext context(m_Params, VK_NULL_HANDLE);
     context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
     VulkanTexture color;
@@ -690,12 +989,13 @@ TEST_F(VulkanInitializationTest, ClearWithoutColorAttachments)
     g_BegunDepthPass = VK_NULL_HANDLE;
     g_ExplicitClearAspects = 0;
     vkCreateRenderPass = CaptureRenderPass;
-    vkCreateFramebuffer = CreateFramebuffer;
+    vkCreateFramebuffer = CreateDeviceResource<VkFramebufferCreateInfo, VkFramebuffer>;
     vkCmdBeginRenderPass = BeginDepthPass;
     vkCmdEndRenderPass = EndDepthPass;
     vkCmdClearAttachments = ClearDepthAttachments;
 
     VulkanContext context(m_Params, VK_NULL_HANDLE);
+    context.m_FrameBegun = 1;
     context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
     context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
     VulkanTexture depth;
@@ -774,6 +1074,7 @@ TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
     vkCmdDispatch = DispatchAfterClear;
 
     VulkanContext context(m_Params, VK_NULL_HANDLE);
+    context.m_FrameBegun = 1;
     context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
     context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
     VulkanTexture depth;
