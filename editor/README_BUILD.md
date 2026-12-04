@@ -159,43 +159,20 @@ If you are using a repl, you can also run the tests by calling `(suite/suite)`.
 
 ## Running without a display
 
-Pass `--headless` with an existing project file to start the editor's project
-model and HTTP API without opening any windows or requiring a display (X11 or Wayland on
-Linux, a desktop session on Windows):
+To run the editor without any windows, pass `--headless` and a project:
 
 ```sh
 lein run --headless /path/to/game.project
 ```
 
-Use `--port PORT` to select an HTTP port, or omit it to allocate an available
-port. The server listens on `127.0.0.1`. Once the project and editor extensions
-are loaded, the editor logs `Headless editor ready.` and writes the port to
-`<project>/.internal/editor.port` and the bearer token to
-`<project>/.internal/editor.token`. A requested port that is unavailable fails
-startup. Stopping the process normally (SIGTERM on Linux, Ctrl+C in the
-console) removes these discovery files; a forced kill leaves them behind.
+This works on Linux and Windows, and doesn't need a display. The editor loads
+the project and serves its HTTP API on `127.0.0.1`. Use `--port PORT` to pick
+the port, or leave it out to get a free one. Once the editor is ready, it logs
+`Headless editor ready.` and writes the port and auth token to
+`.internal/editor.port` and `.internal/editor.token` in the project.
 
-The HTTP API supports `/eval`, `/bob`, `/console`, `/console/stream`,
-`/command/compile`, `/command/clean-build`, `/command/fetch-libraries`, and
-`/command/reload-extensions`, together with routes supplied by editor scripts.
-`/openapi.json` describes the available endpoints. `/eval` evaluates Lua in the
-editor extension runtime and supports project inspection, transactions, and
-saving. `/eval` and `/bob` use the existing bearer-token authentication.
-Compile synchronizes external file changes before building. In headless mode,
-clean-build clears the build cache and compiles without launching the game.
-Concurrent POST requests receive HTTP 409 while another project operation is
-running.
-
-Preview, game launch, browser, debugger, and window commands return HTTP 501.
-Lua functions that open editor dialogs, resources, or external applications
-report that the operation is unavailable. JavaFX's headless event thread remains
-available for shared model operations; no editor windows or OpenGL contexts are
-created. This launch mode supports Linux and Windows.
-
-The `editor.headless-test` suite launches real editor processes and exercises
-HTTP evaluation, compile/error recovery, saving and restart, Bob bundling,
-library updates, extension reload, unsupported UI operations, and shutdown.
-
+See `/openapi.json` for the available endpoints. Anything that needs the UI,
+like preview, launching the game or opening dialogs, returns an error instead.
 
 ## Running Benchmarks
 Run the benchmarks:

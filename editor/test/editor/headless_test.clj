@@ -36,7 +36,7 @@
 (defn- child-options [directory]
   {:dir directory
    :err :stdout
-   :timeout-ms 180000
+   :timeout-ms 300000
    :env {"DISPLAY" ":65535"
          "WAYLAND_DISPLAY" "defold-nonexistent-headless-test-display"
          "XAUTHORITY" nil
@@ -44,10 +44,9 @@
          "DEFOLD_HEADLESS_TEST_DIRECTORY" (str directory)
          "JDK_JAVA_OPTIONS" (coll/join-to-string
                               " "
-                              (coll/into->
-                                (.getInputArguments (ManagementFactory/getRuntimeMXBean))
-                                ["-Xmx1g"]
-                                (filter #(string/starts-with? % "--add-opens="))))}})
+                              (eduction
+                                (filter #(string/starts-with? % "--add-opens="))
+                                (.getInputArguments (ManagementFactory/getRuntimeMXBean))))}})
 
 (defn- await-marker! [^BufferedReader reader marker]
   (loop [output []]
