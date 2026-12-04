@@ -274,21 +274,24 @@
                                   (doc/routes)
                                   (http-server.prefs/routes prefs)]))
           server-port (:port cli-options)
-          web-server (if (system/defold-headless?)
-                       (http-server/start! server-handler :host "127.0.0.1" :port server-port)
-                       (try
-                         (http-server/start! server-handler :port server-port)
-                         (catch Exception e
-                           (let [server (http-server/start! server-handler)]
-                             (notifications/show!
-                               (workspace/notifications workspace)
-                               {:type :warning
-                                :message (localization/message
-                                           "notification.web-server.port-fallback.warning"
-                                           {"requested" server-port
-                                            "reason" (.getMessage e)
-                                            "fallback" (http-server/port server)})})
-                             server))))
+
+          web-server
+          (if (system/defold-headless?)
+            (http-server/start! server-handler :host "127.0.0.1" :port server-port)
+            (try
+              (http-server/start! server-handler :port server-port)
+              (catch Exception e
+                (let [server (http-server/start! server-handler)]
+                  (notifications/show!
+                    (workspace/notifications workspace)
+                    {:type :warning
+                     :message (localization/message
+                                "notification.web-server.port-fallback.warning"
+                                {"requested" server-port
+                                 "reason" (.getMessage e)
+                                 "fallback" (http-server/port server)})})
+                  server))))
+
           port-file-content (str (http-server/port web-server))
           port-file (doto (io/file project-path ".internal" "editor.port")
                       (io/make-parents)

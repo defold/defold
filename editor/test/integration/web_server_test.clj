@@ -347,20 +347,26 @@
 ;; unavailable command.
 (deftest command-unavailable-status-test
   (with-clean-system
-    (with-redefs [handler/state-atom (atom handler/empty-state)]
-      (handler/defhandler :project.compile :global
-        (enabled? [] false)
-        (run [] nil))
-      (let [root (doto (Region.)
-                   (ui/context! :global {} nil))]
+    (handler/register-handler! ::command-unavailable-status-test
+                               :project.compile
+                               ::command-unavailable-status-test
+                               {:enabled? (g/fnk [] false)
+                                :run (g/fnk [] nil)})
+    (try
+      (let [root
+            (doto (Region.)
+              (ui/context! ::command-unavailable-status-test {} nil))]
         (with-open [server (http-server/start!
                              (web-server/make-dynamic-handler
                                (command-requests/router root test-util/localization progress/null-render-progress! "test-token" (fn [_ _]))))]
-          (let [request! (fn request! [path]
-                           @(http/request (str (http-server/local-url server) path) :method "POST" :as :string))]
+          (let [request!
+                (fn request! [path]
+                  @(http/request (str (http-server/local-url server) path) :method "POST" :as :string))]
             (is (= {:status 409 :body "Command is unavailable while another operation is in progress.\n"}
                    (select-keys (request! "/command/compile") [:status :body])))
-            (is (= 403 (:status (request! "/command/build"))))))))))
+            (is (= 403 (:status (request! "/command/build")))))))
+      (finally
+        (handler/unregister! ::command-unavailable-status-test)))))
 
 (when (gl/supported?)
   ;; Verifies the preview endpoint renders a PNG at the requested dimensions.
