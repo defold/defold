@@ -397,6 +397,7 @@ static PFN_vkQueuePresentKHR g_QueuePresentEntryPoint = (PFN_vkQueuePresentKHR) 
 static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEntryPoint = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
 static PFN_vkCreateSwapchainKHR g_CreateSwapchainEntryPoint = (PFN_vkCreateSwapchainKHR) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateSwapchainKHR");
 static PFN_vkCreateImage g_CreateImageEntryPoint = (PFN_vkCreateImage) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImage");
+static PFN_vkCreateBuffer g_CreateBufferEntryPoint = (PFN_vkCreateBuffer) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateBuffer");
 static PFN_vkCreateImageView g_CreateImageViewEntryPoint = (PFN_vkCreateImageView) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImageView");
 static PFN_vkCreateFramebuffer g_CreateFramebufferEntryPoint = (PFN_vkCreateFramebuffer) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateFramebuffer");
 
@@ -428,6 +429,12 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, 
     return g_CreateSwapchainEntryPoint(device, create_info, allocator, swapchain);
 }
 
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(VkDevice device, const VkBufferCreateInfo* info,
+                                                         const VkAllocationCallbacks* allocator, VkBuffer* buffer)
+{
+    return g_CreateBufferEntryPoint(device, info, allocator, buffer);
+}
+
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice device, const VkImageCreateInfo* create_info,
                                                         const VkAllocationCallbacks* allocator, VkImage* image)
 {
@@ -452,6 +459,7 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(VkDevice device, c
 #define vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilitiesEntryPoint
 #define vkCreateSwapchainKHR g_CreateSwapchainEntryPoint
 #define vkCreateImage g_CreateImageEntryPoint
+#define vkCreateBuffer g_CreateBufferEntryPoint
 #define vkCreateImageView g_CreateImageViewEntryPoint
 #define vkCreateFramebuffer g_CreateFramebufferEntryPoint
 #endif
@@ -465,6 +473,7 @@ static PFN_vkQueuePresentKHR g_QueuePresent;
 static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR g_GetSurfaceCapabilities;
 static PFN_vkCreateSwapchainKHR g_CreateSwapchain;
 static PFN_vkCreateImage g_CreateImage;
+static PFN_vkCreateBuffer g_CreateBuffer;
 static PFN_vkCreateImageView g_CreateImageView;
 static PFN_vkCreateFramebuffer g_CreateFramebuffer;
 static uint32_t g_SwapchainCreations;
@@ -831,6 +840,43 @@ TEST_F(VulkanWindowResizeTest, DeferredFramesRespectTextureUploadFence)
     EXPECT_EQ((FenceResourcesToDestroy*)0, context->m_FenceResourcesToDestroy.Get(upload));
     EXPECT_EQ(0u, context->m_MainResourcesToDestroy[context->m_CurrentFrameInFlight]->Size());
     EXPECT_EQ(0u, g_Acquisitions);
+}
+
+static VkResult VKAPI_CALL FailVertexBufferCreation(VkDevice device, const VkBufferCreateInfo* info,
+                                                    const VkAllocationCallbacks* allocator, VkBuffer* buffer)
+{
+    if (info->usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+    {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+
+    return g_CreateBuffer(device, info, allocator, buffer);
+}
+
+// Failed destination growth must preserve both the queued upload and its staging space for a retry.
+TEST_F(VulkanWindowResizeTest, FailedBufferGrowthPreservesStaging)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    DeviceBuffer* buffer = (DeviceBuffer*) NewVertexBuffer(m_Context, 16, 0, BUFFER_USAGE_STATIC_DRAW);
+    ASSERT_NE((DeviceBuffer*) 0, buffer);
+    BufferUploadPool& pool = context->m_PendingBufferUploadPool;
+    ASSERT_EQ(1u, pool.m_Blocks.Size());
+    const uint32_t cursor = pool.m_Blocks[0].m_Cursor;
+    const VkBuffer original = buffer->m_Allocation.m_Handle.m_Buffer;
+    context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+    g_CreateBuffer = vkCreateBuffer;
+    vkCreateBuffer = FailVertexBufferCreation;
+    SetVertexBufferData((HVertexBuffer) buffer, 32, 0, BUFFER_USAGE_STATIC_DRAW);
+    vkCreateBuffer = g_CreateBuffer;
+
+    ASSERT_EQ(original, buffer->m_Allocation.m_Handle.m_Buffer);
+    ASSERT_EQ(16u, buffer->m_Base.m_Size);
+    ASSERT_EQ(1u, context->m_PendingBufferUploads.Size());
+    ASSERT_EQ(cursor, pool.m_Blocks[0].m_Cursor);
+    SetVertexBufferData((HVertexBuffer) buffer, 32, 0, BUFFER_USAGE_STATIC_DRAW);
+    ASSERT_EQ(32u, buffer->m_Base.m_Size);
+    DrawFrame();
+    DeleteVertexBuffer((HVertexBuffer) buffer);
 }
 
 // Failed acquisition at zero extent must skip rendering and preserve queued uploads until the swapchain recovers.

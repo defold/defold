@@ -3279,6 +3279,21 @@ namespace dmGraphics
             return true;
         }
 
+        const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
+        DeviceBufferAllocation replacement;
+        if (buffer->m_MappedBackings || buffer->m_Allocation.m_Capacity < required_size)
+        {
+            VkResult result = CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
+                                                           required_size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                                           buffer->m_Usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &replacement,
+                                                           0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                return false;
+            }
+        }
+
         BufferUploadPool* pool = context->m_FrameBegun
             ? &context->m_BufferUploadPools[context->m_CurrentFrameInFlight]
             : &context->m_PendingBufferUploadPool;
@@ -3286,28 +3301,18 @@ namespace dmGraphics
         DeviceBufferAllocation* staging = AllocateBufferUpload(context, pool, size, &staging_offset);
         if (!staging)
         {
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement);
             return false;
         }
 
-        const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
-        if (buffer->m_MappedBackings || buffer->m_Allocation.m_Capacity < required_size)
+        if (replacement.m_Handle.m_Buffer != VK_NULL_HANDLE)
         {
-            DeviceBuffer replacement(buffer->m_Usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-            VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                                                 required_size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &replacement,
-                                                 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-            CHECK_VK_ERROR(result);
-            if (result != VK_SUCCESS)
-            {
-                return false;
-            }
-
             if (buffer->m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE)
             {
                 DestroyDeviceBufferDeferred(context, buffer);
             }
 
-            buffer->m_Allocation = replacement.m_Allocation;
+            buffer->m_Allocation = replacement;
             buffer->m_Destroyed = 0;
         }
 
