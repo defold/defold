@@ -231,6 +231,7 @@ namespace dmPlatform
         }
 
         w->m_Open = false;
+        w->m_RequestingClose = false;
         w->m_WillCloseCallback.Run();
         UpdateWindowPlacement(w, true);
         DeleteWindowPlacement(w);
@@ -585,10 +586,23 @@ namespace dmPlatform
 
     void RequestClose(HWindow w)
     {
-        if (w->m_Open)
+        if (!w->m_Open || w->m_DeletePending || w->m_RequestingClose)
         {
-            TriggerCloseCallback(w);
+            return;
         }
+
+        // The callback can close, reopen, or delete its window. Only close the original one.
+        const uint32_t generation = w->m_OpenGeneration;
+        ++w->m_DispatchDepth;
+        w->m_RequestingClose = true;
+        const bool accepted = TriggerCloseCallback(w) != 0;
+        w->m_RequestingClose = false;
+        if (accepted && !w->m_DeletePending && w->m_OpenGeneration == generation)
+        {
+            CloseWindow(w);
+        }
+
+        LinuxEndWindowDispatch(w);
     }
 
     void SetLinuxClipboard(HWindow w, const char* text, unsigned length)

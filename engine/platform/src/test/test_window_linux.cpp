@@ -2723,6 +2723,62 @@ TEST(LinuxWindow, WaylandDeleteDuringShow)
     }
 }
 
+struct LinuxCloseAction
+{
+    HWindow                   m_Window;
+    const WindowCreateParams* m_Reopen;
+    unsigned                  m_Calls;
+};
+
+static int ReopenOrDeleteOnClose(void* data)
+{
+    LinuxCloseAction* action = (LinuxCloseAction*)data;
+    if (++action->m_Calls != 1)
+    {
+        return 0;
+    }
+
+    dmPlatform::RequestClose(action->m_Window);
+    if (action->m_Reopen)
+    {
+        WindowClose(action->m_Window);
+        EXPECT_EQ(WINDOW_RESULT_OK, WindowOpen(action->m_Window, action->m_Reopen));
+    }
+    else
+    {
+        WindowDelete(action->m_Window);
+        action->m_Window = 0;
+    }
+
+    return 1;
+}
+
+// A close callback can request close again, reopen its handle, or delete it before returning its vote.
+TEST(LinuxWindow, CloseRequestCanReopenOrDelete)
+{
+    WindowCreateParams replacement = Params();
+    replacement.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    replacement.m_Hidden = 1;
+    LinuxCloseAction action = { WindowNew(), &replacement, 0 };
+    ASSERT_TRUE(action.m_Window);
+    WindowCreateParams params = replacement;
+    params.m_CloseCallback = ReopenOrDeleteOnClose;
+    params.m_CloseCallbackUserData = &action;
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(action.m_Window, &params));
+    dmPlatform::RequestClose(action.m_Window);
+    EXPECT_EQ(1u, action.m_Calls);
+    ASSERT_TRUE(WindowGetStateParam(action.m_Window, WINDOW_STATE_OPENED));
+
+    dmPlatform::RequestClose(action.m_Window);
+    EXPECT_FALSE(WindowGetStateParam(action.m_Window, WINDOW_STATE_OPENED));
+    action.m_Reopen = 0;
+    action.m_Calls = 0;
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(action.m_Window, &params));
+    dmPlatform::RequestClose(action.m_Window);
+    EXPECT_EQ(1u, action.m_Calls);
+    EXPECT_FALSE(action.m_Window);
+}
+
 struct WaylandOpenClose
 {
     HWindow  m_Window;
