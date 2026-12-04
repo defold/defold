@@ -841,7 +841,7 @@ TEST_F(VulkanWindowResizeTest, OutOfDateAcquireAtZeroExtentSkipsRenderingAndReco
     const uint32_t frame_slot = context->m_CurrentFrameInFlight;
     VkFence submit_fence = context->m_FrameResources[frame_slot].m_SubmitFence;
     VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
-    HVertexBuffer buffer = NewVertexBuffer(m_Context, 16, 0, BUFFER_USAGE_DYNAMIC_DRAW);
+    HVertexBuffer buffer = NewVertexBuffer(m_Context, 16, 0, BUFFER_USAGE_STATIC_DRAW);
     ASSERT_NE((HVertexBuffer)0, buffer);
     ASSERT_EQ(1u, context->m_PendingBufferUploads.Size());
 
