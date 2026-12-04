@@ -45,6 +45,7 @@
             [editor.localization :as localization]
             [editor.resource :as resource]
             [editor.resource-dialog :as resource-dialog]
+            [editor.system :as system]
             [editor.ui :as ui]
             [editor.workspace :as workspace]
             [internal.util :as iutil]
@@ -1307,6 +1308,15 @@
 
 ;; endregion
 
+(def ^:private unavailable-in-headless-mode-lua-fn
+  (rt/lua-fn unavailable-in-headless-mode [_ & _args]
+    (throw (LuaError. "UI operations are unavailable in headless mode."))))
+
+(defn desktop-only [lua-fn]
+  (if (system/defold-headless?)
+    unavailable-in-headless-mode-lua-fn
+    lua-fn))
+
 (defn env [workspace project project-path localization]
   (into {}
         cat
@@ -1348,10 +1358,10 @@
          (eduction
            (map (fn [[script-doc lua-fn]]
                   [(:name script-doc) lua-fn]))
-           [[ui-docs/show-dialog-doc (make-lua-show-dialog-fn workspace localization)]
+           [[ui-docs/show-dialog-doc (desktop-only (make-lua-show-dialog-fn workspace localization))]
             [ui-docs/function-component-doc function-component-lua-fn]
-            [ui-docs/show-external-file-dialog-doc (make-show-external-file-dialog-lua-fn project-path localization)]
-            [ui-docs/show-external-directory-dialog-doc (make-show-external-directory-dialog-lua-fn project-path localization)]
-            [ui-docs/show-resource-dialog-doc (make-show-resource-dialog-lua-fn workspace project)]
+            [ui-docs/show-external-file-dialog-doc (desktop-only (make-show-external-file-dialog-lua-fn project-path localization))]
+            [ui-docs/show-external-directory-dialog-doc (desktop-only (make-show-external-directory-dialog-lua-fn project-path localization))]
+            [ui-docs/show-resource-dialog-doc (desktop-only (make-show-resource-dialog-lua-fn workspace project))]
             [ui-docs/use-state-doc use-state-hook-lua-fn]
             [ui-docs/use-memo-doc use-memo-hook-lua-fn]])]))
