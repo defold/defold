@@ -14,6 +14,20 @@ elseif(ANDROID_NDK)
 elseif(CMAKE_ANDROID_NDK)
     set(_ANDROID_EXPLICIT_TOOLCHAIN "${CMAKE_ANDROID_NDK}/build/cmake/android.toolchain.cmake")
 endif()
+
+# Both CMAKE_TOOLCHAIN_FILE and ANDROID_NDK survive a configure, even when Defold chose them.
+set(_previous_auto_toolchain "${DEFOLD_ANDROID_AUTO_TOOLCHAIN}")
+# Older caches did not record who selected the NDK. Only these layouts could have been
+# discovered, and Defold never wrote CMAKE_ANDROID_NDK to the cache.
+if(NOT DEFINED CACHE{DEFOLD_ANDROID_AUTO_TOOLCHAIN} AND DEFINED CACHE{CMAKE_PROJECT_NAME}
+        AND ANDROID_NDK AND "$CACHE{CMAKE_ANDROID_NDK}" STREQUAL ""
+        AND CMAKE_TOOLCHAIN_FILE MATCHES "/(ext/SDKs/android-ndk-[^/]+|ndk/[^/]+|ndk-bundle)/(build/cmake/)?android[.]toolchain[.]cmake$")
+    set(_legacy_toolchain "${CMAKE_TOOLCHAIN_FILE}")
+    set(_previous_auto_toolchain "${_legacy_toolchain}")
+endif()
+if(_ANDROID_EXPLICIT_TOOLCHAIN STREQUAL _previous_auto_toolchain)
+    unset(_ANDROID_EXPLICIT_TOOLCHAIN)
+endif()
 if(_ANDROID_EXPLICIT_TOOLCHAIN)
     if(NOT EXISTS "${_ANDROID_EXPLICIT_TOOLCHAIN}")
         message(FATAL_ERROR "sdk_android: Android toolchain not found: ${_ANDROID_EXPLICIT_TOOLCHAIN}")
@@ -24,8 +38,9 @@ endif()
 # Packaged NDK under DEFOLD_SDK_ROOT
 if(NOT _ANDROID_TOOLCHAINS AND DEFINED DEFOLD_SDK_ROOT)
     set(_SDKS_DIR "${DEFOLD_SDK_ROOT}/ext/SDKs")
-    set(_pinned_toolchain "${_SDKS_DIR}/android-ndk-r${SDK_VERSION_ANDROID_NDK}/build/cmake/android.toolchain.cmake")
-    if(EXISTS "${_pinned_toolchain}")
+    file(GLOB _pinned_toolchain CONFIGURE_DEPENDS
+        "${_SDKS_DIR}/android-ndk-r${SDK_VERSION_ANDROID_NDK}/build/cmake/android.toolchain.cmake")
+    if(_pinned_toolchain)
         list(APPEND _ANDROID_TOOLCHAINS "${_pinned_toolchain}")
     elseif(EXISTS "${_SDKS_DIR}")
         set(_NDK_TOOLCHAIN_CANDIDATES
@@ -50,11 +65,12 @@ endif()
 
 # Helper: add toolchains from an Android SDK path
 function(_defold_android_sdk_add_toolchains SDK_PATH)
-    if(NOT EXISTS "${SDK_PATH}")
+    if(NOT SDK_PATH)
         return()
     endif()
-    set(_pinned_toolchain "${SDK_PATH}/ndk/${SDK_VERSION_ANDROID_NDK_REVISION}/build/cmake/android.toolchain.cmake")
-    if(EXISTS "${_pinned_toolchain}")
+    file(GLOB _pinned_toolchain CONFIGURE_DEPENDS
+        "${SDK_PATH}/ndk/${SDK_VERSION_ANDROID_NDK_REVISION}/build/cmake/android.toolchain.cmake")
+    if(_pinned_toolchain)
         set(_ANDROID_TOOLCHAINS "${_pinned_toolchain}" PARENT_SCOPE)
         return()
     endif()
@@ -102,9 +118,28 @@ if(_ANDROID_TOOLCHAINS)
     list(SORT _ANDROID_TOOLCHAINS COMPARE NATURAL)
     list(REVERSE _ANDROID_TOOLCHAINS)
     list(GET _ANDROID_TOOLCHAINS 0 _ANDROID_TOOLCHAIN_FILE)
+elseif(_legacy_toolchain AND EXISTS "${_legacy_toolchain}")
+    # A standalone NDK supplied to an older build can be outside every discovery location.
+    set(_ANDROID_TOOLCHAIN_FILE "${_legacy_toolchain}")
 endif()
 
 if(EXISTS "${_ANDROID_TOOLCHAIN_FILE}")
+    # CMake also caches the compiler and ABI when project() enables the languages.
+    if(_previous_auto_toolchain AND NOT _ANDROID_TOOLCHAIN_FILE STREQUAL _previous_auto_toolchain)
+        message(FATAL_ERROR
+            "The Android NDK toolchain for this build directory changed from\n"
+            "  ${_previous_auto_toolchain}\nto\n  ${_ANDROID_TOOLCHAIN_FILE}\n"
+            "Rerun the original CMake configure command with --fresh, including any explicit NDK options.")
+    endif()
+    if(NOT DEFINED CACHE{DEFOLD_ANDROID_AUTO_TOOLCHAIN} AND NOT _legacy_toolchain)
+        set(_auto_toolchain "")
+        if(NOT _ANDROID_EXPLICIT_TOOLCHAIN)
+            set(_auto_toolchain "${_ANDROID_TOOLCHAIN_FILE}")
+        endif()
+        set(DEFOLD_ANDROID_AUTO_TOOLCHAIN "${_auto_toolchain}" CACHE INTERNAL
+            "Android NDK toolchain selected by Defold (empty for explicit overrides)")
+    endif()
+
     get_filename_component(_toolchain_dir "${_ANDROID_TOOLCHAIN_FILE}" DIRECTORY)
     # Typical path: <ndk_root>/build/cmake/android.toolchain.cmake
     # NDK root is either parent (android.toolchain.cmake in root) or grandparent (build/cmake/...)
