@@ -210,6 +210,8 @@ namespace dmGraphics
     static inline void TouchDrawBuffer(VulkanContext* context, DeviceBuffer* buffer)
     {
         TouchResource(context, buffer);
+        // CPU writes go directly into mapped backings. Track the last draw so a backing
+        // can be reused once its frame fence signals.
         if (buffer->m_MappedBackings)
         {
             buffer->m_Allocation.m_LastDrawSerial = context->m_FrameSerial;
@@ -2840,7 +2842,7 @@ namespace dmGraphics
         if (bufferOut->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE)
         {
             res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, bufferOut);
+                size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, bufferOut, 0, 0);
             CHECK_VK_ERROR(res);
         }
 
@@ -2963,7 +2965,7 @@ namespace dmGraphics
         ubo->m_BaseUniformBuffer.m_BoundBinding = UNUSED_BINDING_OR_SET;
 
         VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-            size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &ubo->m_DeviceBuffer);
+            size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &ubo->m_DeviceBuffer, 0, 0);
         CHECK_VK_ERROR(res);
 
         return (HUniformBuffer) ubo;
@@ -3032,7 +3034,7 @@ namespace dmGraphics
         // Storage buffers can be written and repeatedly read by shaders without CPU
         // involvement. Keep them in device-local memory, regardless of CPU usage hints.
         VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buffer);
+                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buffer, 0, 0);
         CHECK_VK_ERROR(result);
         if (result != VK_SUCCESS)
         {
@@ -3075,7 +3077,7 @@ namespace dmGraphics
         // before retiring it so allocation failure leaves the existing buffer intact.
         DeviceBuffer replacement(buffer->m_Usage);
         VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &replacement);
+                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &replacement, 0, 0);
         CHECK_VK_ERROR(result);
         if (result != VK_SUCCESS)
         {
@@ -3492,7 +3494,7 @@ namespace dmGraphics
             const VkDevice device = context->m_LogicalDevice.m_Device;
             const VkMemoryPropertyFlags coherent_host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             VkResult result = CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, device, size,
-                                                           coherent_host, buffer->m_Usage, &replacement);
+                                                           coherent_host, buffer->m_Usage, &replacement, 0, 0);
             if (result != VK_SUCCESS)
             {
                 return result;
@@ -7217,7 +7219,7 @@ namespace dmGraphics
         // Create a temporary stage buffer that we can map to
         DeviceBuffer stage_buffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device, buffer_size,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer);
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer, 0, 0);
         CHECK_VK_ERROR(res);
 
         // Record the copy after pending draws, then submit and wait before

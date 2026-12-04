@@ -879,7 +879,7 @@ bail:
         // Note: While scratch buffer creates and initializes the device buffer for
         //       backing, it does not reset it or tear it down.
         VkResult res = CreateDeviceBuffer(vk_physical_device, vk_device, bufferSize,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &scratchBufferOut->m_DeviceBuffer);
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &scratchBufferOut->m_DeviceBuffer, 0, 0);
         if (res != VK_SUCCESS)
         {
             return res;

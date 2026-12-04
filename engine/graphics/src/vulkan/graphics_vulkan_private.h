@@ -554,112 +554,104 @@ namespace dmGraphics
     {
         VulkanContext(const ContextParams& params, const VkInstance vk_instance);
 
+        // Backend contexts expose GraphicsContext as their first member.
         GraphicsContext                    m_BaseContext;
-        FWindowResizeCallback              m_WindowResizeCallback;
-        HTexture                           m_TextureUnits[DM_MAX_TEXTURE_UNITS];
-        PipelineCache                      m_PipelineCache;
-        VkPipelineCache                    m_VkPipelineCache;
-        PipelineState                      m_PipelineState;
-        SwapChain*                         m_SwapChain;
-        SwapChainCapabilities              m_SwapChainCapabilities;
+
+        StorageBufferBinding               m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         PhysicalDevice                     m_PhysicalDevice;
-        LogicalDevice                      m_LogicalDevice;
-        FrameResource                      m_FrameResources[DM_MAX_FRAMES_IN_FLIGHT];
-        uint64_t                           m_FrameSerial;
-        uint64_t                           m_CompletedFrameSerial;
-        uint64_t                           m_SubmittedFrameSerial[DM_MAX_FRAMES_IN_FLIGHT];
-        VkInstance                         m_Instance;
-        VkSurfaceKHR                       m_WindowSurface;
-        dmArray<TextureSampler>            m_TextureSamplers;
-        uint32_t*                          m_DynamicOffsetBuffer;
-        uint16_t                           m_DynamicOffsetBufferSize;
-
-        VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT m_FragmentShaderInterlockFeatures;
-
-        // Async process resources
-        HJobContext                        m_JobContext;
-        SetTextureAsyncState               m_SetTextureAsyncState;
-
-        // Per-fence resources
-        dmOpaqueHandleContainer<FenceResourcesToDestroy> m_FenceResourcesToDestroy;
-
-        // Main device rendering constructs
-        dmArray<VkFramebuffer>             m_MainFrameBuffers; // One per swap chain image
-        VkCommandBuffer                    m_MainCommandBuffers[DM_MAX_FRAMES_IN_FLIGHT];
-        ResourcesToDestroyList*            m_MainResourcesToDestroy[DM_MAX_FRAMES_IN_FLIGHT];
+        VulkanUniformBuffer*               m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         ScratchBuffer                      m_MainScratchBuffers[DM_MAX_FRAMES_IN_FLIGHT];
+        HTexture                           m_TextureUnits[DM_MAX_TEXTURE_UNITS];
+        VulkanTexture                      m_MainTextureDepthStencil;
+        VulkanTexture                      m_ResolveTexture;
+        DescriptorAllocator                m_MainDescriptorAllocators[DM_MAX_FRAMES_IN_FLIGHT];
+        SwapChainCapabilities              m_SwapChainCapabilities;
+        VertexDeclaration                  m_MainVertexDeclaration[MAX_VERTEX_BUFFERS];
         BufferUploadPool                   m_BufferUploadPools[DM_MAX_FRAMES_IN_FLIGHT];
+        dmArray<VertexDeclaration::Stream> m_MainVertexDeclarationStreams[MAX_VERTEX_BUFFERS];
+        SetTextureAsyncState               m_SetTextureAsyncState;
+        LogicalDevice                      m_LogicalDevice;
+        PipelineCache                      m_PipelineCache;
+        FrameResource                      m_FrameResources[DM_MAX_FRAMES_IN_FLIGHT];
+        TextureUploadPool                  m_TextureUploadPool;
+        dmArray<TextureSampler>            m_TextureSamplers;
+        VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT m_FragmentShaderInterlockFeatures;
+        dmArray<VkFramebuffer>             m_MainFrameBuffers; // One per swap chain image
         BufferUploadPool                   m_SynchronousBufferUploadPool;
         // Pre-frame writes use retired staging storage without waiting for the next frame.
         // A full batch can use the next frame slot's fence without acquiring an image.
         BufferUploadPool                   m_PendingBufferUploadPool;
         dmArray<PendingBufferUpload>       m_PendingBufferUploads;
-        uint64_t                           m_PendingBufferUploadBytes; // Includes slices canceled since the last pool reset.
-        TextureUploadPool                  m_TextureUploadPool;
-        DescriptorAllocator                m_MainDescriptorAllocators[DM_MAX_FRAMES_IN_FLIGHT];
+        uint64_t                           m_SubmittedFrameSerial[DM_MAX_FRAMES_IN_FLIGHT];
+        dmOpaqueHandleContainer<FenceResourcesToDestroy> m_FenceResourcesToDestroy;
+        VkCommandBuffer                    m_MainCommandBuffers[DM_MAX_FRAMES_IN_FLIGHT];
+        ResourcesToDestroyList*            m_MainResourcesToDestroy[DM_MAX_FRAMES_IN_FLIGHT];
+        DeviceBuffer*                      m_CurrentVertexBuffer[MAX_VERTEX_BUFFERS];
+        // Original handles identify bindings; current declarations are shader-filtered copies.
+        HVertexDeclaration                 m_EnabledVertexDeclarations[MAX_VERTEX_BUFFERS];
+        VertexDeclaration*                 m_CurrentVertexDeclaration[MAX_VERTEX_BUFFERS];
+        PipelineState                      m_PipelineState;
         uint32_t                           m_DescriptorAllocatorGeneration[DM_MAX_FRAMES_IN_FLIGHT];
-        VkFormat                           m_MainRenderPassFormat;
+        uint32_t                           m_CurrentVertexBufferOffset[MAX_VERTEX_BUFFERS];
+
+        FWindowResizeCallback              m_WindowResizeCallback;
+        VkPipelineCache                    m_VkPipelineCache;
+        SwapChain*                         m_SwapChain;
+        uint64_t                           m_FrameSerial;
+        uint64_t                           m_CompletedFrameSerial;
+        VkInstance                         m_Instance;
+        VkSurfaceKHR                       m_WindowSurface;
+        uint32_t*                          m_DynamicOffsetBuffer;
+        HJobContext                        m_JobContext;
+        uint64_t                           m_PendingBufferUploadBytes; // Includes slices canceled since the last pool reset.
         VkRenderPass                       m_MainRenderPass;
         VkRenderPass                       m_MainRenderPassLoad; // Compatible with m_MainRenderPass, but uses LOAD_OP_LOAD to preserve contents when the main RT is rebound mid-frame.
-        VulkanTexture                      m_MainTextureDepthStencil;
         HRenderTarget                      m_MainRenderTarget;
         Viewport                           m_MainViewport;
-        VertexDeclaration                  m_MainVertexDeclaration[MAX_VERTEX_BUFFERS];
-        dmArray<VertexDeclaration::Stream> m_MainVertexDeclarationStreams[MAX_VERTEX_BUFFERS];
-
-        // Rendering state
-        HRenderTarget                   m_CurrentRenderTarget;
-        DeviceBuffer*                   m_CurrentVertexBuffer[MAX_VERTEX_BUFFERS];
-        // Original handles identify bindings; current declarations are shader-filtered copies.
-        HVertexDeclaration              m_EnabledVertexDeclarations[MAX_VERTEX_BUFFERS];
-        VertexDeclaration*              m_CurrentVertexDeclaration[MAX_VERTEX_BUFFERS];
-        uint32_t                        m_CurrentVertexBufferOffset[MAX_VERTEX_BUFFERS];
-        StorageBufferBinding            m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
-        VulkanUniformBuffer*            m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
-        VulkanProgram*                  m_CurrentProgram;
-        Pipeline*                       m_CurrentPipeline;
-        HTexture                        m_CurrentSwapchainTexture;
-
-        // Misc state
-        VulkanTexture*                  m_DefaultTexture2D;
-        VulkanTexture*                  m_DefaultTexture2DArray;
-        VulkanTexture*                  m_DefaultTextureCubeMap;
-        VulkanTexture*                  m_DefaultTexture2D32UI;
-        VulkanTexture*                  m_DefaultStorageImage2D;
-        VulkanTexture                   m_ResolveTexture;
-        int32_atomic_t                  m_DeleteContextRequested;
-        PFN_vkWaitForPresentKHR         m_WaitForPresent;
-
+        HRenderTarget                      m_CurrentRenderTarget;
+        VulkanProgram*                     m_CurrentProgram;
+        Pipeline*                          m_CurrentPipeline;
+        HTexture                           m_CurrentSwapchainTexture;
+        VulkanTexture*                     m_DefaultTexture2D;
+        VulkanTexture*                     m_DefaultTexture2DArray;
+        VulkanTexture*                     m_DefaultTextureCubeMap;
+        VulkanTexture*                     m_DefaultTexture2D32UI;
+        VulkanTexture*                     m_DefaultStorageImage2D;
+        PFN_vkWaitForPresentKHR            m_WaitForPresent;
         // A native backend can request a fixed backing size and manage the visible window size independently.
         // A zero extent follows the window size.
-        VkExtent2D                      m_FixedSwapChainExtent;
-        VkExtent2D                      m_LastCheckedWindowExtent; // Native size before surface clamping.
-        uint32_t                        m_WindowWidth;
-        uint32_t                        m_WindowHeight;
-        float                           m_PolygonOffsetFactor;
-        float                           m_PolygonOffsetUnits;
+        VkExtent2D                         m_FixedSwapChainExtent;
+        VkExtent2D                         m_LastCheckedWindowExtent; // Native size before surface clamping.
 #if ANDROID
-        void*                           m_AndroidVulkanWindow;
+        void*                              m_AndroidVulkanWindow;
 #endif
-        uint32_t                        m_SwapInterval;
-        uint32_t                        m_SwapIntervalChanged  : 1;
-        uint32_t                        m_SwapChainNeedsRecheck : 1;
-        uint32_t                        m_SwapChainNeedsRebuild : 1;
-        uint32_t                        m_WindowSurfaceNeedsReplacement : 1;
-        uint32_t                        m_FrameBegun           : 1;
-        uint32_t                        m_ImageAvailableConsumed : 1;
-        uint32_t                        m_CurrentFrameInFlight : 2;
-        uint32_t                        m_NumFramesInFlight    : 2;
-        uint32_t                        m_MainRTBegunThisFrame : 1;
-        uint32_t                        m_RenderTargetBound    : 1;
-        uint32_t                        m_ViewportChanged      : 1;
-        uint32_t                        m_CullFaceChanged      : 1;
-        uint32_t                        m_PolygonOffsetChanged : 1;
-        uint32_t                        m_UseValidationLayers  : 1;
-        uint32_t                        m_ASTCSupport          : 1;
+
+        VkFormat                           m_MainRenderPassFormat;
+        int32_atomic_t                     m_DeleteContextRequested;
+        uint32_t                           m_WindowWidth;
+        uint32_t                           m_WindowHeight;
+        float                              m_PolygonOffsetFactor;
+        float                              m_PolygonOffsetUnits;
+        uint32_t                           m_SwapInterval;
+        uint32_t                           m_SwapIntervalChanged  : 1;
+        uint32_t                           m_SwapChainNeedsRecheck : 1;
+        uint32_t                           m_SwapChainNeedsRebuild : 1;
+        uint32_t                           m_WindowSurfaceNeedsReplacement : 1;
+        uint32_t                           m_FrameBegun           : 1;
+        uint32_t                           m_ImageAvailableConsumed : 1;
+        uint32_t                           m_CurrentFrameInFlight : 2;
+        uint32_t                           m_NumFramesInFlight    : 2;
+        uint32_t                           m_MainRTBegunThisFrame : 1;
+        uint32_t                           m_RenderTargetBound    : 1;
+        uint32_t                           m_ViewportChanged      : 1;
+        uint32_t                           m_CullFaceChanged      : 1;
+        uint32_t                           m_PolygonOffsetChanged : 1;
+        uint32_t                           m_UseValidationLayers  : 1;
+        uint32_t                           m_ASTCSupport          : 1;
         // See OpenGL backend: separate flag for ASTC array textures
-        uint32_t                        m_ASTCArrayTextureSupport : 1;
-        uint32_t                        m_AsyncProcessingSupport : 1;
+        uint32_t                           m_ASTCArrayTextureSupport : 1;
+        uint32_t                           m_AsyncProcessingSupport : 1;
+        uint16_t                           m_DynamicOffsetBufferSize;
     };
 
     // Implemented in graphics_vulkan_context.cpp
@@ -691,8 +683,8 @@ namespace dmGraphics
     VkResult CreateTexture(VkPhysicalDevice vk_physical_device, VkDevice vk_device, uint32_t imageWidth, uint32_t imageHeight, uint32_t imageDepth, uint32_t imageLayers, uint16_t imageMips, VkSampleCountFlagBits vk_sample_count, VkFormat vk_format, VkImageTiling vk_tiling, VkImageUsageFlags vk_usage, VkMemoryPropertyFlags vk_memory_flags, VkImageAspectFlags vk_aspect, VulkanTexture* textureOut);
     VkResult CreateTextureSampler(VkDevice vk_device, VkFilter vk_min_filter, VkFilter vk_mag_filter, VkSamplerMipmapMode vk_mipmap_mode, VkSamplerAddressMode vk_wrap_u, VkSamplerAddressMode vk_wrap_v, VkSamplerAddressMode vk_wrap_w, float minLod, float maxLod, float max_anisotropy, VkSampler* vk_sampler_out);
     VkResult CreateRenderPass(const LogicalDevice* device, VkSampleCountFlagBits vk_sample_flags, RenderPassAttachment* colorAttachments, uint8_t numColorAttachments, RenderPassAttachment* depthStencilAttachment, RenderPassAttachment* resolveAttachments, VkRenderPass* renderPassOut);
-    VkResult CreateDeviceBuffer(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut, VkMemoryPropertyFlags preferred_flags = 0, VkMemoryPropertyFlags avoided_flags = 0);
-    VkResult CreateDeviceBufferAllocation(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize size, VkMemoryPropertyFlags memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* allocation, VkMemoryPropertyFlags preferred_flags = 0, VkMemoryPropertyFlags avoided_flags = 0);
+    VkResult CreateDeviceBuffer(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut, VkMemoryPropertyFlags preferred_flags, VkMemoryPropertyFlags avoided_flags);
+    VkResult CreateDeviceBufferAllocation(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize size, VkMemoryPropertyFlags memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* allocation, VkMemoryPropertyFlags preferred_flags, VkMemoryPropertyFlags avoided_flags);
     VkResult CreateShaderModule(VkDevice vk_device, const void* source, uint32_t sourceSize, VkShaderStageFlagBits stage_flag, ShaderModule* shaderModuleOut);
     VkResult CreateGraphicsPipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, VkRect2D vk_scissor, VkSampleCountFlagBits vk_sample_count, const PipelineState pipelineState, VulkanProgram* program, VertexDeclaration** vertexDeclarations, uint32_t vertexDeclarationCount, VulkanRenderTarget* render_target, Pipeline* pipelineOut);
     VkResult CreateComputePipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, VulkanProgram* program, Pipeline* pipelineOut);

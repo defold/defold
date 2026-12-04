@@ -189,7 +189,7 @@ struct VulkanStorageBufferSubDataTest : ITest
         dmGraphics::VulkanContext* context = (dmGraphics::VulkanContext*) engine->m_GraphicsContext;
         VkResult result = dmGraphics::CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device,
                                                                    context->m_LogicalDevice.m_Device, BUFFER_SIZE, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT, &m_Readback);
+                                                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT, &m_Readback, 0, 0);
         if (result != VK_SUCCESS)
         {
             dmLogError("Failed to create SSBO readback buffer: %d", result);
