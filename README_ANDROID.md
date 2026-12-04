@@ -120,6 +120,14 @@ The [Android platform backend](engine/platform/src/native/android/) handles the 
 
 [android_init.c](engine/platform/src/native/android/android_init.c) handles the app commands and sets the iconified state. It checks the EGL surface for OpenGL and the native window for a backend that manages its own surface. The engine polls events as part of its input update.
 
+### Editor discovery on Android 17
+
+Defold compiles against Android 37.2. New games target API 37 and require API 21. An explicit `android.target_sdk_version` in `game.project` takes precedence.
+
+On Android 17 and later, a debug game targeting API 37 or higher asks for local network access at startup. Grant it so the editor can discover the game and hot reload over Wi-Fi. After a denial, the game can still run and you can grant the permission in the device's app settings.
+
+Projects with a custom Android manifest can copy the two `debug-local-network` sections from the [built-in manifest](engine/engine/content/builtins/manifests/android/AndroidManifest.xml). Release games that use the LAN for their own features should declare and request `android.permission.ACCESS_LOCAL_NETWORK` when the player uses that feature. See [Android's local network permission guide](https://developer.android.com/privacy-and-security/local-network-permission).
+
 ### Pulling APKs from a device
 
 Use `adb shell pm list packages` to find the package name, then list its installed APKs. For example:

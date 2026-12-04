@@ -950,6 +950,8 @@ public class AndroidBundler implements IBundler {
         // We copy and resize the default icon in builtins if no other icons are set.
         // This means that the app will always have icons from now on.
         properties.put("has-icons?", true);
+        boolean debugEngine = Bob.VARIANT_DEBUG.equals(project.option("variant", Bob.VARIANT_RELEASE));
+        properties.put("debug-local-network", debugEngine && projectProperties.getIntValue("android", "target_sdk_version", 0) >= 37);
         if(projectProperties.getBooleanValue("display", "dynamic_orientation", false) == false) {
             Integer displayWidth = projectProperties.getIntValue("display", "width", 960);
             Integer displayHeight = projectProperties.getIntValue("display", "height", 640);
@@ -968,8 +970,7 @@ public class AndroidBundler implements IBundler {
         if (projectProperties.isDefault("android", "debuggable")) {
             Map<String, Object> propGroup = propertiesMap.get("android");
             if (propGroup != null && propGroup.containsKey("debuggable")) {
-                boolean debuggable = project.option("variant", Bob.VARIANT_RELEASE).equals(Bob.VARIANT_DEBUG);
-                propGroup.put("debuggable", Boolean.toString(debuggable));
+                propGroup.put("debuggable", Boolean.toString(debugEngine));
             }
         }
     }
