@@ -1269,9 +1269,10 @@ class Configuration(object):
             archive = f'{PACKAGES_ANDROID_SDK}-{host}-{sdk.ANDROID_PACKAGE}-{sdk.ANDROID_BUILD_TOOLS_VERSION}.tar.gz'
             # The install directory is shared across SDK revisions. Mark only complete extractions.
             installed = join(sdk_root, f'.{archive}.installed')
-            download_sdk(self, f'{self.package_path}/{archive}', sdk_root, force_extract=not os.path.isfile(installed))
-            with open(installed, 'a'):
-                pass
+            if not os.path.isfile(installed):
+                download_sdk(self, f'{self.package_path}/{archive}', sdk_root, force_extract=True)
+                with open(installed, 'a'):
+                    pass
 
         build_private.install_sdk(self, target_platform)
 
