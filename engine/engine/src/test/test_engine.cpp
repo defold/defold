@@ -1072,6 +1072,19 @@ static void PreRunCountedTextInput(dmEngine::HEngine engine, void* context)
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(collection, action, 1));
 }
 
+static void PreRunFullKeyboardText(dmEngine::HEngine engine, void*)
+{
+    char text[dmHID::MAX_CHAR_COUNT];
+    memset(text, 'A', sizeof(text));
+    text[sizeof(text) - 2] = 'B';
+    text[sizeof(text) - 1] = 'C';
+    SetExpectedInputText(engine, text, sizeof(text) - 1);
+    for (uint32_t i = 0; i < sizeof(text); ++i)
+    {
+        dmHID::AddKeyboardChar(engine->m_HidContext, text[i]);
+    }
+}
+
 static int LaunchTextInput(FPreRun pre_run, void* context = 0)
 {
     char project_path[256];
@@ -1112,6 +1125,12 @@ TEST_F(EngineTest, TextInputActionUsesByteCount)
     action.m_Text[sizeof(action.m_Text) - 1] = 'Z';
     action.m_Count = sizeof(action.m_Text);
     EXPECT_EQ(0, LaunchTextInput(PreRunCountedTextInput, &action));
+}
+
+// Both script types must receive exactly the stored text bytes when keyboard input fills the HID buffer.
+TEST_F(EngineTest, TextInputActionFromFullHidBuffer)
+{
+    ASSERT_EQ(0, LaunchTextInput(PreRunFullKeyboardText));
 }
 
 #if defined(__EMSCRIPTEN__)
