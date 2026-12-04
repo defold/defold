@@ -134,3 +134,37 @@
 #proposals .list-cell:filled:selected {
     -fx-text-fill: -df-script-intellisense;
 }
+
+/* Signature help */
+.signature-help-text {
+  -fx-fill: -df-text-selected;
+}
+.signature-help-parameter {
+  -fx-fill: -df-defold-blue-lighter;
+}
+.signature-help-dim {
+  -fx-fill: -df-text-dark;
+}
+.signature-help-scroll-pane,
+.signature-help-scroll-pane > .viewport {
+  -fx-background-color: transparent;
+  -fx-padding: 0;
+}
+#signature-help-card .scroll-pane > .scroll-bar,
+#signature-help-card .scroll-pane > .corner {
+  -fx-background-color: transparent;
+}
+#signature-help-card .scroll-pane > .scroll-bar > .thumb {
+  -fx-background-color: -df-component-lighter;
+}
+#signature-help-card .scroll-pane > .scroll-bar > .thumb:hover,
+#signature-help-card .scroll-pane > .scroll-bar > .thumb:pressed {
+  -fx-background-color: -df-text-dark;
+}
+.signature-help-hint {
+  -fx-border-color: -df-component-lighter;
+  -fx-border-width: 1px 0 0 0;
+  -fx-padding: 2px 6px;
+  -fx-text-fill: -df-text-dark;
+  -fx-font-size: 11px;
+}

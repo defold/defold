@@ -340,6 +340,7 @@
                  :pick-on-bounds false
                  :children [{:fx/type fx.button/lifecycle
                              :style-class "md-code-block-button"
+                             :focus-traversable false
                              :graphic copy-icon
                              :text "Copy"
                              :on-action (fn [_]

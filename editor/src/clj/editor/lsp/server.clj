@@ -40,7 +40,8 @@
            [java.nio.channels Channels Pipe]
            [java.util Map]
            [java.util.concurrent TimeUnit]
-           [java.util.function BiFunction]))
+           [java.util.function BiFunction]
+           [java.util.regex Pattern]))
 
 (set! *warn-on-reflection* true)
 
@@ -188,6 +189,7 @@
 (s/def ::resolve boolean?) ;; if completion item can be resolved to add e.g. documentation
 (s/def ::trigger-characters (s/coll-of string? :kind set?))
 (s/def ::completion (s/keys :req-un [::resolve ::trigger-characters]))
+(s/def ::signature-help (s/keys :req-un [::trigger-characters]))
 (s/def ::document-symbol boolean?)
 (s/def ::hover boolean?)
 (s/def ::rename boolean?)
@@ -202,7 +204,7 @@
                                        ::rename
                                        ::formatting
                                        ::range-formatting]
-                              :opt-un [::completion]))
+                              :opt-un [::completion ::signature-help]))
 
 (defn- lsp-position->editor-cursor [{:keys [line character]}]
   (data/->Cursor line character))
@@ -256,6 +258,7 @@
                                                       referencesProvider
                                                       documentSymbolProvider
                                                       completionProvider
+                                                      signatureHelpProvider
                                                       hoverProvider
                                                       renameProvider
                                                       documentFormattingProvider
@@ -301,7 +304,9 @@
                                (map? documentRangeFormattingProvider))}
     completionProvider
     (assoc :completion {:resolve (boolean (:resolveProvider completionProvider))
-                        :trigger-characters (set (:triggerCharacters completionProvider))})))
+                        :trigger-characters (set (:triggerCharacters completionProvider))})
+    signatureHelpProvider
+    (assoc :signature-help {:trigger-characters (set (:triggerCharacters signatureHelpProvider))})))
 
 (defn- lua-language-server-plugin-path []
   (str (path/of (system/defold-unpack-path)
@@ -447,7 +452,12 @@
                                                 :prepareSupport true
                                                 :honorsChangeAnnotations false}
                                        :formatting {:dynamicRegistration false}
-                                       :rangeFormatting {:dynamicRegistration false}}
+                                       :rangeFormatting {:dynamicRegistration false}
+                                       :signatureHelp {:dynamicRegistration false
+                                                       :signatureInformation {:documentationFormat ["markdown" "plaintext"]
+                                                                              :parameterInformation {:labelOffsetSupport true}
+                                                                              :activeParameterSupport true}
+                                                       :contextSupport false}}
                         :completion {:dynamicRegistration false
                                      :completionItem {:snippetSupport true
                                                       :commitCharactersSupport true
@@ -846,6 +856,51 @@
                                :changed 2
                                :deleted 3)})
                     resource+change-types)}))
+
+(defn signature-help [resource cursor]
+  (raw-request
+    (lsp.jsonrpc/notification
+      "textDocument/signatureHelp"
+      {:textDocument {:uri (resource-uri resource)}
+       :position (editor-cursor->lsp-position cursor)})
+    (bound-fn signature-help-result->editor [result _]
+      (when-let [signatures (coll/not-empty (:signatures result))]
+        (let [active-signature (:activeSignature result)
+
+              markup-content
+              #(if (string? %) (->MarkupContent :plaintext %) (markup-content:lsp->editor %))]
+          {:active (if (and active-signature (< -1 active-signature (count signatures)))
+                     active-signature
+                     0)
+           :signatures
+           (mapv
+             (fn [{:keys [label parameters activeParameter documentation]}]
+               (let [index (or activeParameter (:activeParameter result) 0)
+                     parameter (get parameters index)
+
+                     ranges
+                     (first
+                       (reduce
+                         (fn [[ranges from] {parameter-label :label}]
+                           (if-not (string? parameter-label)
+                             [(conj ranges parameter-label) (second parameter-label)]
+                             (let [matcher
+                                   (re-matcher
+                                     (re-pattern (str "(?<!\\w)" (Pattern/quote parameter-label) "(?!\\w)"))
+                                     label)]
+                               (if (.find matcher (int from))
+                                 [(conj ranges [(.start matcher) (.end matcher)]) (.end matcher)]
+                                 [(conj ranges nil) from]))))
+                         [[] (inc (or (string/index-of label "(") -1))]
+                         parameters))
+
+                     [start end] (get ranges index)]
+                 {:label label
+                  :start start
+                  :end end
+                  :doc (some-> documentation markup-content)
+                  :parameter-doc (some-> (:documentation parameter) markup-content)}))
+             signatures)})))))
 
 (defn- hover-response->region [range content]
   (assoc range
