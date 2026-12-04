@@ -32,6 +32,7 @@ namespace dmPlatform
 {
     static struct PlatformContext
     {
+        HWindow                     m_GamepadCallbackWindow;
         FWindowGamepadEventCallback m_GamepadEventCallback;
         void*                      m_GamepadEventCallbackUserData;
         uint32_t                    m_WindowCount;
@@ -259,6 +260,7 @@ namespace dmPlatform
 
     void DeleteWindow(HWindow window)
     {
+        SetGamepadEventCallback(window, 0, 0);
         CloseWindow(window);
         delete window;
         if (--g_GLFW3Context.m_WindowCount == 0)
@@ -1003,8 +1005,14 @@ namespace dmPlatform
 
     void SetGamepadEventCallback(HWindow window, FWindowGamepadEventCallback cb, void* user_data)
     {
+        if (!cb && g_GLFW3Context.m_GamepadCallbackWindow != window)
+        {
+            return;
+        }
+
+        g_GLFW3Context.m_GamepadCallbackWindow        = cb ? window : 0;
         g_GLFW3Context.m_GamepadEventCallback         = cb;
-        g_GLFW3Context.m_GamepadEventCallbackUserData = user_data;
+        g_GLFW3Context.m_GamepadEventCallbackUserData = cb ? user_data : 0;
     }
 
     int32_t TriggerCloseCallback(HWindow window)

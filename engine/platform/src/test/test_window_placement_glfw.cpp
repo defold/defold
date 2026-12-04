@@ -186,6 +186,63 @@ TEST_F(WindowPlacementTest, GLFWWindowHandle)
     ASSERT_EQ(m_Window, (HWindow)glfwGetWindowUserPointer(glfw_window));
 }
 
+static void SendGLFWGamepadEvent(int event)
+{
+    GLFWjoystickfun callback = glfwSetJoystickCallback(0);
+    if (callback)
+    {
+        glfwSetJoystickCallback(callback);
+        callback(GLFW_JOYSTICK_1, event);
+    }
+}
+
+static void CountGamepadEvent(void* data, int, WindowGamepadEvent)
+{
+    ++*(int*)data;
+}
+
+// Opening another window keeps the listener active. Deleting its owner stops further events.
+TEST_F(WindowPlacementTest, GamepadListenerEndsWithItsWindow)
+{
+    int events = 0;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    dmPlatform::SetGamepadEventCallback(m_Window, CountGamepadEvent, &events);
+    HWindow other = dmPlatform::NewWindow();
+    ASSERT_TRUE(other);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(other, m_Params));
+    SendGLFWGamepadEvent(GLFW_CONNECTED);
+    EXPECT_EQ(1, events);
+
+    dmPlatform::DeleteWindow(m_Window);
+    m_Window = other;
+    SendGLFWGamepadEvent(GLFW_DISCONNECTED);
+    EXPECT_EQ(1, events);
+}
+
+// Replacing the listener transfers ownership. Only the current owner can unregister it.
+TEST_F(WindowPlacementTest, ReplacingGamepadListenerTransfersOwnership)
+{
+    int previous_events = 0;
+    int current_events = 0;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    HWindow previous = dmPlatform::NewWindow();
+    ASSERT_TRUE(previous);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(previous, m_Params));
+    dmPlatform::SetGamepadEventCallback(previous, CountGamepadEvent, &previous_events);
+    dmPlatform::SetGamepadEventCallback(m_Window, CountGamepadEvent, &current_events);
+
+    dmPlatform::SetGamepadEventCallback(previous, 0, 0);
+    SendGLFWGamepadEvent(GLFW_CONNECTED);
+    EXPECT_EQ(1, current_events);
+    dmPlatform::DeleteWindow(previous);
+    SendGLFWGamepadEvent(GLFW_DISCONNECTED);
+    EXPECT_EQ(2, current_events);
+    dmPlatform::SetGamepadEventCallback(m_Window, 0, 0);
+    SendGLFWGamepadEvent(GLFW_CONNECTED);
+    EXPECT_EQ(2, current_events);
+    EXPECT_EQ(0, previous_events);
+}
+
 static void SendGLFWCloseEvent(HWindow window)
 {
     GLFWwindow* native = dmPlatform::GetGLFWWindow(window);
