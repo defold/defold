@@ -100,6 +100,7 @@ namespace dmGraphics
         , m_StorageAccess(0)
         , m_StorageStages(0)
         , m_Destroyed(0)
+        , m_HasPendingUpload(0)
         {
         }
 
@@ -110,6 +111,7 @@ namespace dmGraphics
         VkAccessFlags          m_StorageAccess;
         VkPipelineStageFlags   m_StorageStages;
         uint32_t               m_Destroyed : 1;
+        uint32_t               m_HasPendingUpload : 1;
 
         const VulkanResourceType GetType();
     };

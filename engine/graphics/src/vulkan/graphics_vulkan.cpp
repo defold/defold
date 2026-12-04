@@ -259,17 +259,21 @@ namespace dmGraphics
 
         // Pending copies have not been submitted and must not retain a deleted or
         // replaced destination. Keep other buffers' uploads in their original order.
-        uint32_t count = 0;
-        for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+        if (buffer->m_HasPendingUpload)
         {
-            const PendingBufferUpload& upload = context->m_PendingBufferUploads[i];
-            if (upload.m_Buffer != buffer)
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
             {
-                context->m_PendingBufferUploads[count++] = upload;
+                const PendingBufferUpload& upload = context->m_PendingBufferUploads[i];
+                if (upload.m_Buffer != buffer)
+                {
+                    context->m_PendingBufferUploads[count++] = upload;
+                }
             }
+            context->m_PendingBufferUploads.SetSize(count);
+            buffer->m_HasPendingUpload = 0;
         }
 
-        context->m_PendingBufferUploads.SetSize(count);
         if (buffer->m_MappedBackings)
         {
             for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
@@ -3261,6 +3265,7 @@ namespace dmGraphics
         for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
         {
             RecordVertexIndexUpload(context, context->m_PendingBufferUploads[i]);
+            context->m_PendingBufferUploads[i].m_Buffer->m_HasPendingUpload = 0;
         }
 
         context->m_PendingBufferUploads.SetSize(0);
@@ -3338,6 +3343,7 @@ namespace dmGraphics
             }
 
             context->m_PendingBufferUploads.Push(upload);
+            buffer->m_HasPendingUpload = 1;
         }
 
         return true;

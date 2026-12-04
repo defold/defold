@@ -477,12 +477,17 @@ static void TestPendingUploads(Fixture& fixture)
     memset(data, 0, sizeof(data));
     HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STATIC_DRAW);
     HVertexBuffer discarded = NewVertexBuffer(fixture.m_Context, TRIANGLE_VERTEX_BYTES, TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
+    Require(((DeviceBuffer*) vertices)->m_HasPendingUpload, "queued buffer tracks pending copies");
+    HVertexBuffer empty = NewVertexBuffer(fixture.m_Context, 0, 0, BUFFER_USAGE_STATIC_DRAW);
+    Require(!((DeviceBuffer*) empty)->m_HasPendingUpload, "empty buffer has no pending copies to cancel");
+    DeleteVertexBuffer(empty);
     SetVertexBufferData(discarded, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_STATIC_DRAW);
     Require(context->m_PendingBufferUploads.Size() == 3, "growth cancels the old destination upload");
     DeleteVertexBuffer(discarded);
     Require(context->m_PendingBufferUploads.Size() == 2, "deletion cancels only its pending upload");
     fixture.Begin();
     Require(context->m_PendingBufferUploads.Empty(), "BeginFrame records queued copies");
+    Require(!((DeviceBuffer*) vertices)->m_HasPendingUpload && !((DeviceBuffer*) indices)->m_HasPendingUpload, "recording clears pending state");
     fixture.DrawCell(0, vertices, indices);
     const bool expected[] = { true };
     fixture.CheckCellColors(1, expected);
