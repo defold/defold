@@ -62,7 +62,7 @@ def luaJitShareZip = new File(bobDir, 'tmp/luajit-share.zip')
 add('lib/builtins.zip', builtinsZip, true)
 add('lib/luajit-share.zip', luaJitShareZip, true)
 add('lib/classes.dex', engineArtifact('share/java/classes.dex', 'arm64-android/classes.dex'), useArchive)
-['lib/report_template.html', 'lib/time_report_template.html', 'lib/x86_64-linux/libc++.so'].each { path ->
+['lib/report_template.html', 'lib/time_report_template.html'].each { path ->
     add(path, new File(bobDir, path))
 }
 

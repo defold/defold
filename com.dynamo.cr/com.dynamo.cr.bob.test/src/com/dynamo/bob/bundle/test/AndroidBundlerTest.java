@@ -45,12 +45,13 @@ public class AndroidBundlerTest {
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
-    // Every supported host must get its executable from bundletool without a second copy in Bob.
+    // Bob ships each host's AAPT2 in bundletool and omits the old Linux AAPT2 runtime.
     @Test
     public void testAapt2IsPackagedOnlyInBundletool() throws IOException {
         for (String path : List.of("arm64-macos/aapt2", "x86_64-macos/aapt2", "x86_64-linux/aapt2", "x86_64-win32/aapt2.exe")) {
             assertNull(path, Bob.class.getResource("/libexec/" + path));
         }
+        assertNull(Bob.class.getResource("/lib/x86_64-linux/libc++.so"));
         try (ZipFile jar = new ZipFile(Bob.getLibExecPath("bundletool-all.jar"))) {
             for (String path : List.of("macos/aapt2", "linux/aapt2", "windows/aapt2.exe")) {
                 assertNotNull(path, jar.getEntry(path));
