@@ -545,6 +545,42 @@ static void TestLargePendingUploadsAndBytePatches(Fixture& fixture)
     puts("PASS: staging block growth, caller lifetime, byte patches and zero-fill");
 }
 
+// A one-time batch of static meshes must release excess staging after the frame slot goes idle.
+static void TestStagingAfterLoadSpike(Fixture& fixture)
+{
+    VulkanContext* context = (VulkanContext*) fixture.m_Context;
+    const uint32_t slot = context->m_CurrentFrameInFlight;
+    HVertexBuffer buffers[6];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
+    {
+        buffers[i] = NewVertexBuffer(fixture.m_Context, 4 * 1024 * 1024, 0, BUFFER_USAGE_STATIC_DRAW);
+        Require(buffers[i] != 0, "create static mesh");
+    }
+
+    fixture.Begin();
+    fixture.End();
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
+    {
+        DeleteVertexBuffer(buffers[i]);
+    }
+
+    // Reuse the slot once to retire the uploads and once to retire its empty frame.
+    for (uint32_t i = 0; i < 2u * context->m_NumFramesInFlight; ++i)
+    {
+        fixture.Begin();
+        fixture.End();
+    }
+
+    const BufferUploadPool& pool = context->m_BufferUploadPools[slot];
+    uint64_t retained = 0;
+    for (uint32_t i = 0; i < pool.m_Blocks.Size(); ++i)
+    {
+        retained += pool.m_Blocks[i].m_Allocation.m_AllocationSize;
+    }
+
+    Require(retained <= BUFFER_UPLOAD_IDLE_BUDGET, "retired slot releases excess staging after a load spike");
+}
+
 // Across frame-slot reuse, mapped updates must reuse only retired backings, and
 // deletion must retire every active and spare allocation exactly once.
 static void TestMappedReuseAndDeletion(Fixture& fixture)
@@ -713,6 +749,7 @@ int main(int argc, char** argv)
     TestTransferAndStorageBuffers(fixture);
     TestPendingUploads(fixture);
     TestLargePendingUploadsAndBytePatches(fixture);
+    TestStagingAfterLoadSpike(fixture);
     if (((VulkanContext*) fixture.m_Context)->m_PhysicalDevice.m_Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
     {
         TestMappedReuseAndDeletion(fixture);

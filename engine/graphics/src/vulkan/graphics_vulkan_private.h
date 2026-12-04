@@ -37,6 +37,8 @@ namespace dmGraphics
     const static uint8_t              MAX_FENCE_RESOURCES_TO_DESTROY_PER_ENTRY = 2; // Increase if necessary (or make fully dynamic)
     static const VkPipelineStageFlags STORAGE_BUFFER_GRAPHICS_STAGES           = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     const uint64_t                    TEXTURE_UPLOAD_IDLE_BUDGET               = 16 * 1024 * 1024;
+    const uint64_t                    BUFFER_UPLOAD_IDLE_BUDGET                = 16 * 1024 * 1024;
+    const uint64_t                    BUFFER_UPLOAD_FRAME_CACHE_LIMIT          = 64 * 1024 * 1024;
 
     enum VulkanResourceType
     {

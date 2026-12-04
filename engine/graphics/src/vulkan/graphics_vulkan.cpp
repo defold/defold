@@ -2406,12 +2406,35 @@ namespace dmGraphics
         NativeExit();
     }
 
-    static void ResetBufferUploadPool(BufferUploadPool* pool)
+    static void ResetBufferUploadPool(VkDevice device, BufferUploadPool* pool, uint64_t cache_limit)
     {
+        uint64_t used = 0;
         for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
         {
-            pool->m_Blocks[i].m_Cursor = 0;
+            used += pool->m_Blocks[i].m_Cursor;
         }
+
+        // Allow room for geometric block growth when streaming every frame. A quiet
+        // frame slot shrinks to the idle budget the next time its fence is retired.
+        const uint64_t budget = dmMath::Clamp(2 * used, BUFFER_UPLOAD_IDLE_BUDGET, cache_limit);
+        uint64_t retained = 0;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            BufferUploadBlock& block = pool->m_Blocks[i];
+            if (retained + block.m_Allocation.m_AllocationSize > budget)
+            {
+                DestroyDeviceBufferAllocation(device, &block.m_Allocation);
+            }
+            else
+            {
+                retained += block.m_Allocation.m_AllocationSize;
+                block.m_Cursor = 0;
+                pool->m_Blocks[count++] = block;
+            }
+        }
+
+        pool->m_Blocks.SetSize(count);
     }
 
     static void FlushPendingBufferUploads(VulkanContext* context);
@@ -2445,7 +2468,7 @@ namespace dmGraphics
         context->m_CompletedFrameSerial = dmMath::Max(context->m_CompletedFrameSerial, context->m_SubmittedFrameSerial[frameInFlight]);
 
         // Every copy referencing this frame slot's staging storage has completed.
-        ResetBufferUploadPool(&context->m_BufferUploadPools[frameInFlight]);
+        ResetBufferUploadPool(vk_device, &context->m_BufferUploadPools[frameInFlight], BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
         // Acquire next swap chain image
         VkResult res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
         if (res == VK_ERROR_OUT_OF_DATE_KHR)
@@ -2578,7 +2601,7 @@ namespace dmGraphics
         }
         else
         {
-            ResetBufferUploadPool(&context->m_PendingBufferUploadPool);
+            ResetBufferUploadPool(vk_device, &context->m_PendingBufferUploadPool, BUFFER_UPLOAD_IDLE_BUDGET);
         }
 
         FlushPendingBufferUploads(context);
@@ -3108,7 +3131,7 @@ namespace dmGraphics
         if (!block)
         {
             // Grow only unused storage: previous slices may already be referenced by
-            // recorded copies. Retain the high-water capacity for subsequent frames.
+            // recorded copies. Excess blocks can be released when the pool retires.
             uint32_t capacity = dmMath::Max(size, minimum_block_size);
             VkDevice device = context->m_LogicalDevice.m_Device;
             if (unused)
@@ -3178,8 +3201,7 @@ namespace dmGraphics
         BufferUploadPool* pool = context->m_FrameBegun
             ? &context->m_BufferUploadPools[context->m_CurrentFrameInFlight]
             : &context->m_SynchronousBufferUploadPool;
-        // Pools own these buffers until shutdown; frame fences (or the synchronous
-        // submission below) protect their contents instead of deferred destruction.
+        // Frame fences or the synchronous submission below protect each staging slice.
         uint32_t staging_offset;
         DeviceBufferAllocation* staging = AllocateBufferUpload(context, pool, size, &staging_offset);
         if (!staging)
@@ -3215,7 +3237,7 @@ namespace dmGraphics
             CHECK_VK_ERROR(result);
             vkDestroyFence(context->m_LogicalDevice.m_Device, fence, 0);
             vkFreeCommandBuffers(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPool, 1, &command_buffer);
-            ResetBufferUploadPool(pool);
+            ResetBufferUploadPool(context->m_LogicalDevice.m_Device, pool, BUFFER_UPLOAD_IDLE_BUDGET);
         }
     }
 
