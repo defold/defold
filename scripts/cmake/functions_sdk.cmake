@@ -34,6 +34,8 @@ function(defold_set_from_sdk_py)
         message(FATAL_ERROR "defold_set_from_sdk_py: Not found: ${_SDK_PY}")
     endif()
 
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_SDK_PY}")
+
     # Extract the assignment line for the requested constant.
     # Handles values with or without quotes, ignores any trailing comments.
     file(STRINGS "${_SDK_PY}" _line REGEX "^[ \t]*${DSDK_SOURCE}[ \t]*=")

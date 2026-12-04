@@ -18,7 +18,7 @@ For the easiest build setup, you can install [Android Studio](https://developer.
 Once installed, you need to also install the NDK.
 Open "Settings" -> "Languages & Frameworks" -> "Android SDK". From the "SDK Tools" tab choose "NDK (Side by side)".
 
-For a local installation, the build prefers the configured Build Tools version and the pinned NDK revision, followed by the newest installed NDK matching its major version. If either is unavailable, it looks for another installed version. The compile platform and native minimum API levels are defined in [sdk.py](build_tools/sdk.py).
+For a local installation, the build prefers the configured Build Tools version and the pinned NDK revision, followed by the newest installed NDK matching its major version. If either is unavailable, it looks for another installed version. The compile platform and the shared native minimum, `ANDROID_NDK_API_VERSION`, are defined in [sdk.py](build_tools/sdk.py). Defold includes this minimum in the SDK used to build native extensions.
 
 #### Version specific builds
 
