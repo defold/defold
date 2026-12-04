@@ -59,7 +59,11 @@ typedef void (*FWindowIconifyCallback)(void* user_data, uint32_t iconified);
 
 /*# window close callback
  * Called when the window is requested to close.
- * Return non-zero to allow close, or zero to cancel close.
+ * On desktop, returning non-zero or leaving the callback unset allows the native window
+ * to close immediately. Return zero to keep it open.
+ * An application with live graphics should record the request and return zero. Stop
+ * submitting graphics work, let pending uploads finish, and close graphics while the
+ * upload worker can still release its auxiliary context. Then call WindowClose().
  * @typedef
  * @name FWindowCloseCallback
  */

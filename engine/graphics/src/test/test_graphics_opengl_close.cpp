@@ -30,6 +30,24 @@ static int WaitForUpload(HJobContext, HJob, void*, void* data)
     return 0;
 }
 
+struct CloseRequest
+{
+    dmMutex::HMutex m_UploadGate;
+    bool            m_Accept;
+};
+
+static int OnCloseRequest(void* data)
+{
+    CloseRequest* request = (CloseRequest*)data;
+    if (request->m_Accept)
+    {
+        // Keep the uploads queued until the application accepts the close.
+        dmMutex::Unlock(request->m_UploadGate);
+    }
+
+    return request->m_Accept;
+}
+
 struct UploadCompletion
 {
     HTexture                m_Texture;
@@ -64,11 +82,14 @@ static void CloseWithPendingTextures(bool update_jobs)
 {
     HWindow window = dmPlatform::NewWindow();
     ASSERT_TRUE(window != 0);
+    CloseRequest request = {};
     WindowCreateParams params;
     WindowCreateParamsInitialize(&params);
     params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
     params.m_Hidden = 1;
     params.m_FocusOnShow = 0;
+    params.m_CloseCallback = OnCloseRequest;
+    params.m_CloseCallbackUserData = &request;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
 
     JobSystemCreateParams jobs = {};
@@ -99,33 +120,38 @@ static void CloseWithPendingTextures(bool update_jobs)
     UploadCompletion first = {};
     UploadCompletion second = {};
     int unrelated_completions = 0;
-    dmMutex::HMutex gate = dmMutex::New();
+    request.m_UploadGate = dmMutex::New();
+    dmMutex::Lock(request.m_UploadGate);
+    Job wait = {};
+    wait.m_Process = WaitForUpload;
+    wait.m_Data = request.m_UploadGate;
+    ASSERT_EQ(JOBSYSTEM_RESULT_OK, JobSystemPushJob(worker, JobSystemCreateJob(worker, &wait)));
+    SetTextureAsync(context, first_texture, upload, CountUpload, &first);
+    if (async_uploads)
     {
-        DM_MUTEX_SCOPED_LOCK(gate);
-        Job wait = {};
-        wait.m_Process = WaitForUpload;
-        wait.m_Data = gate;
-        ASSERT_EQ(JOBSYSTEM_RESULT_OK, JobSystemPushJob(worker, JobSystemCreateJob(worker, &wait)));
-        SetTextureAsync(context, first_texture, upload, CountUpload, &first);
-        if (async_uploads)
-        {
-            Job unrelated = wait;
-            unrelated.m_Callback = CountJobCompletion;
-            unrelated.m_Context = &unrelated_completions;
-            ASSERT_EQ(JOBSYSTEM_RESULT_OK, JobSystemPushJob(worker, JobSystemCreateJob(worker, &unrelated)));
-        }
-
-        SetTextureAsync(context, second_texture, upload, CountSecondUpload, &second);
-        DeleteTexture(context, first_texture);
-        DeleteTexture(context, second_texture);
-        if (async_uploads)
-        {
-            EXPECT_TRUE(IsAssetHandleValid(context, first_texture));
-            EXPECT_TRUE(IsAssetHandleValid(context, second_texture));
-        }
+        Job unrelated = wait;
+        unrelated.m_Callback = CountJobCompletion;
+        unrelated.m_Context = &unrelated_completions;
+        ASSERT_EQ(JOBSYSTEM_RESULT_OK, JobSystemPushJob(worker, JobSystemCreateJob(worker, &unrelated)));
     }
 
-    dmPlatform::CloseWindow(window);
+    SetTextureAsync(context, second_texture, upload, CountSecondUpload, &second);
+    DeleteTexture(context, first_texture);
+    DeleteTexture(context, second_texture);
+    dmPlatform::RequestClose(window);
+    EXPECT_TRUE(dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
+    EXPECT_GT(GetNumSupportedExtensions(context), 0u);
+    if (async_uploads)
+    {
+        EXPECT_TRUE(gl->m_AuxContext != 0);
+        EXPECT_TRUE(IsAssetHandleValid(context, first_texture));
+        EXPECT_TRUE(IsAssetHandleValid(context, second_texture));
+    }
+
+    request.m_Accept = true;
+    dmPlatform::RequestClose(window);
+    EXPECT_FALSE(dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
+    EXPECT_TRUE(gl->m_AuxContext == 0);
     EXPECT_EQ(0u, GetNumSupportedExtensions(context));
     EXPECT_FALSE(IsAssetHandleValid(context, first_texture));
     EXPECT_FALSE(IsAssetHandleValid(context, second_texture));
@@ -155,7 +181,7 @@ static void CloseWithPendingTextures(bool update_jobs)
         EXPECT_TRUE(second.m_Callback == CountSecondUpload);
     }
 
-    dmMutex::Delete(gate);
+    dmMutex::Delete(request.m_UploadGate);
     dmPlatform::DeleteWindow(window);
 }
 
