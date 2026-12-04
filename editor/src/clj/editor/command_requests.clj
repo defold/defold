@@ -116,7 +116,7 @@
 (defn- execute-handler! [handler]
   (future/unwrap @(fx/on-fx-thread (ui/execute-handler-ctx handler))))
 
-(defn- execute-command! [ui-node command user-data]
+(defn- execute-ui-command! [ui-node command user-data]
   (execute-handler! (resolve-command-handler! ui-node command user-data)))
 
 (defn- resource-sync! [ui-node render-reload-progress! handler]
@@ -466,8 +466,7 @@
 (defn router [ui-node localization render-reload-progress! token invoke-bob!]
   (command-router
     localization token invoke-bob!
-    (fn execute-ui-command! [command user-data]
-      (execute-command! ui-node command user-data))
+    (partial execute-ui-command! ui-node)
     (fn execute-ui-resource-command! [command user-data]
       (let [handler (resolve-command-handler! ui-node command user-data)]
         (resource-sync! ui-node render-reload-progress! handler)

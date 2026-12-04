@@ -197,14 +197,14 @@
             guarded-handler
             (with-meta
               (fn handle-headless-request! [request]
-                (if (= "POST" (:method request))
+                (if (not= "POST" (:method request))
+                  (handler request)
                   (if-not (.tryAcquire operation-permit)
                     (http-server/response 409 "Another project operation is in progress.\n")
                     (future/io
                       (try
                         @(future/wrap (handler request))
-                        (finally (.release operation-permit)))))
-                  (handler request)))
+                        (finally (.release operation-permit)))))))
               (meta handler))
 
             server
