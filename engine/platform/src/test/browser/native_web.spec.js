@@ -148,6 +148,107 @@ test("rendering, resize and input survive window recreation", async ({ page }) =
     expect((await state(page)).closes).toBe(1);
 });
 
+// Synchronous buffer mutations must notify native code even when zero-size pulses restore the original dimensions.
+test("canvas mutations invalidate frames before the browser microtask", async ({ page }) => {
+    await openWindow(page);
+    let previous = await state(page);
+    for (const mutation of ["zero", "restore", "pulse", "attribute", "same-value"]) {
+        const current = await page.evaluate(mutation => {
+            const canvas = Module.canvas;
+            if (mutation === "zero") {
+                canvas.width = 0;
+                canvas.height = 0;
+            } else if (mutation === "restore") {
+                canvas.width = 640;
+                canvas.height = 480;
+            } else if (mutation === "pulse") {
+                canvas.width = 0;
+                canvas.height = 0;
+                canvas.width = 640;
+                canvas.height = 480;
+            } else if (mutation === "attribute") {
+                canvas.setAttribute("width", "0");
+                canvas.setAttribute("width", "640");
+            } else {
+                canvas.width = canvas.width;
+                Module._TestSetWindowSize(canvas.width, canvas.height);
+            }
+            Module._TestFrame();
+            Module._TestSnapshot();
+            return Module.testState;
+        }, mutation);
+        const sizeChanged = mutation === "zero" || mutation === "restore";
+        expect(current).toMatchObject({ resizes: previous.resizes + (sizeChanged ? 1 : 0),
+            resizeGeneration: previous.resizeGeneration + 1,
+            width: mutation === "zero" ? 0 : 640, height: mutation === "zero" ? 0 : 480 });
+        await page.evaluate(() => Module._TestFrame());
+        expect((await state(page)).resizes).toBe(current.resizes);
+        previous = current;
+    }
+    expect(await page.evaluate(() => Module._TestRender())).toBe(1);
+    await page.evaluate(() => Module._TestClose());
+});
+
+// Microtask-delivered resize records must survive until polling, while CSS-only changes do not invalidate the buffer.
+test("canvas mutation notifications are consumed once", async ({ page }) => {
+    await openWindow(page);
+    const initial = await state(page);
+    await page.evaluate(() => { Module.canvas.width = Module.canvas.width; });
+    await page.evaluate(() => Module._TestFrame());
+    expect(await state(page)).toMatchObject({ resizes: initial.resizes, resizeGeneration: initial.resizeGeneration + 1 });
+    await page.evaluate(() => {
+        Module.canvas.style.width = "300px";
+        Module.canvas.setAttribute("data-test", "unchanged-buffer");
+    });
+    await page.evaluate(() => Module._TestFrame());
+    expect(await state(page)).toMatchObject({ resizes: initial.resizes, resizeGeneration: initial.resizeGeneration + 1 });
+    await page.evaluate(() => Module._TestClose());
+});
+
+// A restoration listener that writes the reported size back must not trigger another public resize on every poll.
+test("canvas resize listener does not repeat events for same-size writes", async ({ page }) => {
+    await openWindow(page);
+    const initial = await state(page);
+    await page.evaluate(() => {
+        Module.canvas.width = 0;
+        Module.canvas.height = 0;
+        Module._TestFrame();
+    });
+    const zero = await state(page);
+    expect(zero).toMatchObject({ width: 0, height: 0, resizes: initial.resizes + 1 });
+    await page.evaluate(() => {
+        Module.rewriteCanvasOnResize = true;
+        Module.canvas.width = 640;
+        Module.canvas.height = 480;
+        for (let frame = 0; frame < 8; ++frame) Module._TestFrame();
+    });
+    const restored = await state(page);
+    expect(restored).toMatchObject({ width: 640, height: 480, resizes: zero.resizes + 1 });
+    expect(restored.resizeGeneration).toBeGreaterThan(zero.resizeGeneration);
+    await page.evaluate(() => Module._TestFrame());
+    expect(await state(page)).toMatchObject({ resizes: restored.resizes, resizeGeneration: restored.resizeGeneration });
+    expect(await page.evaluate(() => Module._TestRender())).toBe(1);
+    await page.evaluate(() => Module._TestClose());
+});
+
+// Explicit requests use the same callback boundary, including zero dimensions, restoration, and repeated sizes.
+test("explicit canvas size requests report each dimension change once", async ({ page }) => {
+    await openWindow(page);
+    let previous = await state(page);
+    for (const [width, height] of [[0, 0], [640, 0], [0, 480], [640, 480], [640, 480]]) {
+        await page.evaluate(([width, height]) => Module._TestSetWindowSize(width, height), [width, height]);
+        const current = await state(page);
+        const sizeChanged = previous.width !== width || previous.height !== height;
+        expect(current).toMatchObject({ width, height, resizes: previous.resizes + (sizeChanged ? 1 : 0),
+            resizeGeneration: previous.resizeGeneration + (sizeChanged ? 1 : 0) });
+        await page.evaluate(() => Module._TestFrame());
+        expect(await state(page)).toMatchObject({ resizes: current.resizes, resizeGeneration: current.resizeGeneration });
+        previous = current;
+    }
+    expect(await page.evaluate(() => Module._TestRender())).toBe(1);
+    await page.evaluate(() => Module._TestClose());
+});
+
 // A canvas bound to WebGPU must be replaced before WebGL fallback, preserving layout, focus, input, and rendering.
 test("WebGPU canvas can fall back to WebGL", async ({ page }) => {
     expect(await page.evaluate(() => Module._TestOpenWebGPU())).toBe(0);
