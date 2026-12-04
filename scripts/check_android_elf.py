@@ -15,6 +15,8 @@ PAGE_SIZE = 16384
 def check_program_headers(output):
     errors = []
     load_count = 0
+    writable_loads = []
+    relro_segments = []
     for line in output.splitlines():
         fields = line.split()
         if not fields or fields[0] not in ('LOAD', 'GNU_RELRO'):
@@ -30,6 +32,8 @@ def check_program_headers(output):
 
         if fields[0] == 'LOAD':
             load_count += 1
+            if memory_size and 'W' in ''.join(fields[6:-1]):
+                writable_loads.append((address, address + memory_size))
             if alignment < PAGE_SIZE or alignment & (alignment - 1):
                 errors.append('PT_LOAD alignment 0x%x must be a power of two >= 0x4000: %s'
                               % (alignment, line.strip()))
@@ -37,10 +41,20 @@ def check_program_headers(output):
                 errors.append('PT_LOAD virtual address and file offset differ modulo 0x4000: '
                               + line.strip())
         else:
-            end = address + memory_size
-            if end % PAGE_SIZE:
-                errors.append('GNU_RELRO end 0x%x (VirtAddr + MemSiz) is not 16 KB aligned: %s'
-                              % (end, line.strip()))
+            relro_segments.append((address, address + memory_size, line.strip()))
+
+    for start, end, header in relro_segments:
+        if end % PAGE_SIZE == 0:
+            continue
+        # Rounding RELRO up is safe if it ends with its LOAD and no writable data shares the tail.
+        page_end = end + PAGE_SIZE - end % PAGE_SIZE
+        ends_with_load = any(load_start <= start and load_end == end
+                             for load_start, load_end in writable_loads)
+        writable_tail = any(load_start < page_end and end < load_end
+                            for load_start, load_end in writable_loads)
+        if not ends_with_load or writable_tail:
+            errors.append('GNU_RELRO end 0x%x must be 16 KB aligned or end its PT_LOAD '
+                          'with no writable data in the rest of the page: %s' % (end, header))
 
     if not load_count:
         errors.append('No PT_LOAD program headers found')
@@ -101,7 +115,7 @@ def main(argv=None):
             else:
                 print('%s: 16 KB ELF alignment OK' % name)
     if failed:
-        print('Rebuild with -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384.',
+        print('See https://developer.android.com/guide/practices/page-sizes#elf-alignment',
               file=sys.stderr)
     return int(failed)
 
