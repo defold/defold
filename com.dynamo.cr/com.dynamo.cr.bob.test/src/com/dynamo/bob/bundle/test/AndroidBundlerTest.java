@@ -22,6 +22,8 @@ import com.dynamo.bob.bundle.AndroidBundler;
 import com.dynamo.bob.bundle.BundleHelper;
 import com.dynamo.bob.fs.DefaultFileSystem;
 import com.dynamo.bob.pipeline.ShaderCompilers;
+import com.dynamo.bob.tools.AndroidTools;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -30,14 +32,49 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.zip.ZipFile;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class AndroidBundlerTest {
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    // Every supported host must get its executable from bundletool without a second copy in Bob.
+    @Test
+    public void testAapt2IsPackagedOnlyInBundletool() throws IOException {
+        for (String path : List.of("arm64-macos/aapt2", "x86_64-macos/aapt2", "x86_64-linux/aapt2", "x86_64-win32/aapt2.exe")) {
+            assertNull(path, Bob.class.getResource("/libexec/" + path));
+        }
+        try (ZipFile jar = new ZipFile(Bob.getLibExecPath("bundletool-all.jar"))) {
+            for (String path : List.of("macos/aapt2", "linux/aapt2", "windows/aapt2.exe")) {
+                assertNotNull(path, jar.getEntry(path));
+            }
+        }
+    }
+
+    // Upstream bundletool has shipped an AAPT2 too old to read the resource table in Bob's android.jar.
+    @Test
+    public void testBundletoolAapt2LinksAndroidPlatform() throws IOException {
+        Assume.assumeTrue(List.of(Platform.Arm64MacOS, Platform.X86_64MacOS, Platform.X86_64Linux, Platform.X86_64Win32)
+                .contains(Platform.getHostPlatform()));
+        File manifest = temporaryFolder.newFile("AndroidManifest.xml");
+        Files.writeString(manifest.toPath(),
+                "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"com.defold.test\">"
+                + "<application android:label=\"test\"/></manifest>");
+        File apk = new File(temporaryFolder.getRoot(), "resources.apk");
+        AndroidTools.init();
+        AndroidTools.aapt2(List.of("link", "--proto-format", "-I", Bob.getPath("lib/android.jar"),
+                "--manifest", manifest.getAbsolutePath(), "-o", apk.getAbsolutePath()));
+        try (ZipFile resources = new ZipFile(apk)) {
+            assertNotNull(resources.getEntry("AndroidManifest.xml"));
+        }
+    }
 
     private void checkLocalNetworkManifest(String variant, String settings, int expectedTarget, boolean requestPermission) throws Exception {
         File root = temporaryFolder.newFolder();
