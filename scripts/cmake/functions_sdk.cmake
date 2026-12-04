@@ -44,7 +44,7 @@ function(defold_set_from_sdk_py)
     # Remove prefix '<CONST> = ' and optional quotes; strip inline comments.
     # Example matches:
     #   VERSION_IPHONEOS_MIN="11.0"    -> 11.0
-    #   ANDROID_TARGET_API_LEVEL = 35  -> 35
+    #   ANDROID_SDK_PLATFORM = 35  -> 35
     string(REGEX REPLACE "^[ \t]*${DSDK_SOURCE}[ \t]*=[ \t]*['\"]?([^'\"#]+).*" "\\1" _value "${_line}")
     string(STRIP "${_value}" _value)
 

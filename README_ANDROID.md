@@ -18,7 +18,7 @@ For the easiest build setup, you can install [Android Studio](https://developer.
 Once installed, you need to also install the NDK.
 Open "Settings" -> "Languages & Frameworks" -> "Android SDK". From the "SDK Tools" tab choose "NDK (Side by side)".
 
-For a local installation, the build prefers the configured Build Tools version and the newest installed NDK matching the configured major version. If either is unavailable, it looks for another installed version. The target and minimum API levels are defined in [sdk.py](build_tools/sdk.py).
+For a local installation, the build prefers the configured Build Tools version and the pinned NDK revision, followed by the newest installed NDK matching its major version. If either is unavailable, it looks for another installed version. The compile platform and native minimum API levels are defined in [sdk.py](build_tools/sdk.py).
 
 #### Version specific builds
 
@@ -147,7 +147,7 @@ Bob uses `aapt2` to compile and package Android resources. When updating Build T
 
 Creating a new android package is straight forward:
 
-    APILEVEL=36
+    APILEVEL=37.2
     mkdir -p sdkpack_android
     cd sdkpack_android
     mkdir -p share/java
@@ -159,11 +159,11 @@ Creating a new android package is straight forward:
 
 ### Update build script
 
-Update `ANDROID_TARGET_API_LEVEL` in `build_tools/sdk.py`. The common package
+Update `ANDROID_SDK_PLATFORM` in `build_tools/sdk.py`. The common package
 list in `scripts/build.py` uses `sdk.ANDROID_PACKAGE` to select the matching
 archive automatically.
 
-Check references to `ANDROID_BUILD_TOOLS_VERSION`, `ANDROID_TARGET_API_LEVEL` and `ANDROID_PLATFORM` in the build scripts and CI workflows when changing SDK versions.
+Check references to `ANDROID_BUILD_TOOLS_VERSION`, `ANDROID_SDK_PLATFORM` and `ANDROID_PLATFORM` in the build scripts and CI workflows when changing SDK versions.
 
 ### Update Extender
 

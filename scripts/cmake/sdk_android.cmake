@@ -24,7 +24,10 @@ endif()
 # Packaged NDK under DEFOLD_SDK_ROOT
 if(NOT _ANDROID_TOOLCHAINS AND DEFINED DEFOLD_SDK_ROOT)
     set(_SDKS_DIR "${DEFOLD_SDK_ROOT}/ext/SDKs")
-    if(EXISTS "${_SDKS_DIR}")
+    set(_pinned_toolchain "${_SDKS_DIR}/android-ndk-r${SDK_VERSION_ANDROID_NDK}/build/cmake/android.toolchain.cmake")
+    if(EXISTS "${_pinned_toolchain}")
+        list(APPEND _ANDROID_TOOLCHAINS "${_pinned_toolchain}")
+    elseif(EXISTS "${_SDKS_DIR}")
         set(_NDK_TOOLCHAIN_CANDIDATES
             "${_SDKS_DIR}/android-ndk-*/build/cmake/android.toolchain.cmake"
             "${_SDKS_DIR}/android-ndk-*/android.toolchain.cmake"
@@ -48,6 +51,11 @@ endif()
 # Helper: add toolchains from an Android SDK path
 function(_defold_android_sdk_add_toolchains SDK_PATH)
     if(NOT EXISTS "${SDK_PATH}")
+        return()
+    endif()
+    set(_pinned_toolchain "${SDK_PATH}/ndk/${SDK_VERSION_ANDROID_NDK_REVISION}/build/cmake/android.toolchain.cmake")
+    if(EXISTS "${_pinned_toolchain}")
+        set(_ANDROID_TOOLCHAINS "${_pinned_toolchain}" PARENT_SCOPE)
         return()
     endif()
     file(GLOB _ndk_roots
@@ -126,21 +134,20 @@ endif()
 
 set(_ANDROID_JAR_CANDIDATES)
 if(DEFINED DEFOLD_SDK_ROOT)
-    list(APPEND _ANDROID_JAR_CANDIDATES "${DEFOLD_SDK_ROOT}/ext/share/java/android.jar")
-
-    if(DEFINED SDK_VERSION_ANDROID_TARGET_API_LEVEL)
-        file(GLOB _PACKAGED_ANDROID_JARS
-            "${DEFOLD_SDK_ROOT}/ext/SDKs/android-sdk-*/platforms/android-${SDK_VERSION_ANDROID_TARGET_API_LEVEL}/android.jar")
-        list(APPEND _ANDROID_JAR_CANDIDATES ${_PACKAGED_ANDROID_JARS})
-    endif()
+    file(GLOB _PACKAGED_ANDROID_JARS
+        "${DEFOLD_SDK_ROOT}/ext/SDKs/android-sdk-*/platforms/android-${SDK_VERSION_ANDROID_PLATFORM}/android.jar")
+    list(APPEND _ANDROID_JAR_CANDIDATES
+        "${DEFOLD_SDK_ROOT}/ext/SDKs/android-sdk/platforms/android-${SDK_VERSION_ANDROID_PLATFORM}/android.jar"
+        "${DEFOLD_SDK_ROOT}/ext/share/java/android.jar"
+        ${_PACKAGED_ANDROID_JARS})
 endif()
 
 function(_defold_android_sdk_add_jar SDK_PATH)
-    if(NOT EXISTS "${SDK_PATH}" OR NOT DEFINED SDK_VERSION_ANDROID_TARGET_API_LEVEL)
+    if(NOT EXISTS "${SDK_PATH}" OR NOT DEFINED SDK_VERSION_ANDROID_PLATFORM)
         return()
     endif()
 
-    set(_jar "${SDK_PATH}/platforms/android-${SDK_VERSION_ANDROID_TARGET_API_LEVEL}/android.jar")
+    set(_jar "${SDK_PATH}/platforms/android-${SDK_VERSION_ANDROID_PLATFORM}/android.jar")
     if(EXISTS "${_jar}")
         list(APPEND _ANDROID_JAR_CANDIDATES "${_jar}")
     endif()
@@ -174,7 +181,7 @@ foreach(_jar IN LISTS _ANDROID_JAR_CANDIDATES)
 endforeach()
 
 if(NOT DEFOLD_ANDROID_JAR)
-    message(FATAL_ERROR "sdk_android: Failed to find android.jar for Android API ${SDK_VERSION_ANDROID_TARGET_API_LEVEL}")
+    message(FATAL_ERROR "sdk_android: Failed to find android.jar for Android API ${SDK_VERSION_ANDROID_PLATFORM}")
 endif()
 
 defold_log("DEFOLD_ANDROID_JAR: ${DEFOLD_ANDROID_JAR}")
@@ -185,6 +192,14 @@ function(_defold_android_sdk_add_d8 SDK_PATH)
         return()
     endif()
 
+    find_program(_pinned_d8 NAMES d8 d8.bat d8.cmd d8.exe
+        PATHS "${SDK_PATH}/build-tools/${SDK_VERSION_ANDROID_BUILD_TOOLS}"
+        NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE)
+    if(_pinned_d8)
+        list(APPEND _ANDROID_PINNED_D8 "${_pinned_d8}")
+        set(_ANDROID_PINNED_D8 "${_ANDROID_PINNED_D8}" PARENT_SCOPE)
+        return()
+    endif()
     file(GLOB _d8_tools
         "${SDK_PATH}/build-tools/*/d8"
         "${SDK_PATH}/build-tools/*/d8.bat"
@@ -198,6 +213,9 @@ function(_defold_android_sdk_add_d8 SDK_PATH)
     set(_ANDROID_D8_CANDIDATES "${_ANDROID_D8_CANDIDATES}" PARENT_SCOPE)
 endfunction()
 
+if(DEFINED DEFOLD_SDK_ROOT)
+    _defold_android_sdk_add_d8("${DEFOLD_SDK_ROOT}/ext/SDKs/android-sdk")
+endif()
 if(DEFINED ENV{ANDROID_SDK_ROOT})
     _defold_android_sdk_add_d8("$ENV{ANDROID_SDK_ROOT}")
 endif()
@@ -218,7 +236,9 @@ elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
     endif()
 endif()
 
-if(_ANDROID_D8_CANDIDATES)
+if(_ANDROID_PINNED_D8)
+    list(GET _ANDROID_PINNED_D8 0 DEFOLD_ANDROID_D8)
+elseif(_ANDROID_D8_CANDIDATES)
     list(SORT _ANDROID_D8_CANDIDATES COMPARE NATURAL)
     list(REVERSE _ANDROID_D8_CANDIDATES)
     list(GET _ANDROID_D8_CANDIDATES 0 DEFOLD_ANDROID_D8)

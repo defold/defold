@@ -56,10 +56,12 @@ VERSION_LINUX_CLANG="20.1.8"
 ## **********************************************************************************************
 # Android
 
-ANDROID_NDK_VERSION='25b'
-ANDROID_TARGET_API_LEVEL = 36
-ANDROID_PACKAGE = "android-%s" % ANDROID_TARGET_API_LEVEL
-ANDROID_BUILD_TOOLS_VERSION = '36.1.0'
+ANDROID_NDK_VERSION = '30'
+ANDROID_NDK_REVISION = '30.0.16248370'
+# SDK Manager platform, including the minor release. The app target is an integer in meta.properties.
+ANDROID_SDK_PLATFORM = '37.2'
+ANDROID_PACKAGE = f'android-{ANDROID_SDK_PLATFORM}'
+ANDROID_BUILD_TOOLS_VERSION = '37.0.0'
 ANDROID_NDK_API_VERSION='19' # Android 4.4
 ANDROID_64_NDK_API_VERSION='21' # Android 5.0
 
@@ -235,7 +237,7 @@ def get_android_build_tools_path(root):
 
 def get_android_jar_path(root):
     sdkfolder = get_android_sdk_path(root)
-    path = os.path.join(sdkfolder, 'platforms', 'android-%s' % ANDROID_TARGET_API_LEVEL, 'android.jar')
+    path = os.path.join(sdkfolder, 'platforms', ANDROID_PACKAGE, 'android.jar')
     if not os.path.exists(path):
         raise SDKException(f"Path {path} not found")
     return path
@@ -269,7 +271,11 @@ def get_android_local_ndk_path(platform, verbose=False):
     if not os.path.exists(ndk_root):
         raise SDKException(f"  Failed to find {ndk_root}")
 
-    preferred_major = _get_version_major_prefix(ANDROID_NDK_VERSION)
+    pinned = os.path.join(ndk_root, ANDROID_NDK_REVISION)
+    if os.path.isdir(pinned):
+        return pinned
+
+    preferred_major = _get_version_major_prefix(ANDROID_NDK_VERSION) + '.'
     ndk_versions = [x for x in os.listdir(ndk_root)]
 
     preferred_versions = [x for x in ndk_versions if x.startswith(preferred_major)]
