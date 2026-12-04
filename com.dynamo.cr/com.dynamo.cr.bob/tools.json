@@ -31,7 +31,6 @@
     "libexec/x86_64-linux/apkc": "ext/bin/x86_64-linux/apkc",
     "libexec/x86_64-linux/glslang": "ext/bin/x86_64-linux/glslang",
     "libexec/x86_64-linux/gltf_validator": "ext/bin/x86_64-linux/gltf_validator",
-    "libexec/x86_64-linux/libc++.so.1": "ext/bin/x86_64-linux/libc++.so.1",
     "libexec/x86_64-linux/libogg.so": "ext/lib/x86_64-linux/libogg.so",
     "libexec/x86_64-linux/liboggz.so": "ext/lib/x86_64-linux/liboggz.so",
     "libexec/x86_64-linux/lipo": "ext/bin/x86_64-linux/lipo",

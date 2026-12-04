@@ -179,6 +179,8 @@ PACKAGES_IOS_SIMULATOR=[]
 PACKAGES_IOS_64=[
     "moltenvk-1474891"]
 
+ANDROID_BOB_TOOLS = [f"aapt2-{sdk.ANDROID_BUILD_TOOLS_VERSION}", "strip_android-21.0.0"]
+
 PACKAGES_MACOS_X86_64=[
     "dxc-1.9.2609",
     "spirv-cross-vulkan-sdk-1.4.363.0",
@@ -191,10 +193,9 @@ PACKAGES_MACOS_X86_64=[
     "tint-20261113.214538",
     "astcenc-30aabb3",
     "gltf-validator-2.0.0-dev.3.10",
-    "aapt2-36.1.0",
+    *ANDROID_BOB_TOOLS,
     "codesign_allocate",
     "strip",
-    "strip_android-14.0.6",
     "zipalign"]
 
 PACKAGES_MACOS_ARM64=[
@@ -209,10 +210,9 @@ PACKAGES_MACOS_ARM64=[
     "tint-20261113.214538",
     "astcenc-30aabb3",
     "gltf-validator-2.0.0-dev.3.10",
-    "aapt2-36.1.0",
+    *ANDROID_BOB_TOOLS,
     "codesign_allocate",
     "strip",
-    "strip_android-14.0.6",
     "zipalign"]
 
 PACKAGES_WIN32_64=[
@@ -229,8 +229,7 @@ PACKAGES_WIN32_64=[
     "astcenc-30aabb3",
     "directx-headers-1.611.0",
     "gltf-validator-2.0.0-dev.3.10",
-    "aapt2-36.1.0",
-    "strip_android-14.0.6",
+    *ANDROID_BOB_TOOLS,
     "zipalign"]
 
 PACKAGES_LINUX_X86_64=[
@@ -245,9 +244,8 @@ PACKAGES_LINUX_X86_64=[
     "sassc-5472db213ec223a67482df2226622be372921847",
     "astcenc-30aabb3",
     "gltf-validator-2.0.0-dev.3.10",
-    "aapt2-36.1.0",
+    *ANDROID_BOB_TOOLS,
     "apkc-0.1.0",
-    "strip_android-14.0.6",
     "zipalign"]
 
 PACKAGES_LINUX_ARM64=[

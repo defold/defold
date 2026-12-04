@@ -141,7 +141,7 @@ For the distinction between minimum and target API levels, see Android’s [uses
 
 ### AAPT2 binaries
 
-Bob uses `aapt2` to compile and package Android resources. When updating Build Tools, update the corresponding `aapt2` archives in [packages](packages/) and their entries in [scripts/build.py](scripts/build.py). Bob's [tools.json](com.dynamo.cr/com.dynamo.cr.bob/tools.json) maps the installed host binaries into the JAR.
+Bob uses `aapt2` to compile and package Android resources. After packaging the full SDKs, run [package_android_aapt2.sh](scripts/package/package_android_aapt2.sh) for `darwin`, `linux`, and `windows`, and copy the resulting host archives to [packages](packages/). Bob's [tools.json](com.dynamo.cr/com.dynamo.cr.bob/tools.json) maps the installed host binaries into the JAR.
 
 ### Creating the android tar ball
 
