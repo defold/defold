@@ -203,7 +203,7 @@
                     (http-server/response 409 "Another project operation is in progress.\n")
                     (future/io
                       (try
-                        @(future/wrap (handler request))
+                        (future/unwrap (handler request))
                         (finally (.release operation-permit)))))))
               (meta handler))
 
