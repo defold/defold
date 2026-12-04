@@ -886,7 +886,10 @@
                  props (append-entries
                          {:lines (if clear [""] (g/node-value console-node :lines evaluation-context))
                           :regions (if clear [] (g/node-value console-node :regions evaluation-context))}
-                         entries resource-map (make-resource-suffix-map-delay resource-map) fn/constantly-nil)]
+                         entries
+                         resource-map
+                         (make-resource-suffix-map-delay resource-map)
+                         fn/constantly-nil)]
         (g/transact
           {:undoable false}
           [(g/set-property console-node :modified-lines (:lines props))

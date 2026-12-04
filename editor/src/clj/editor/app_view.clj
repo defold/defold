@@ -1684,19 +1684,41 @@
   (run-bob-task!
     (fn run-bob! []
       (let [evaluation-context (g/make-evaluation-context)
-            options (add-build-server-options options prefs project evaluation-context)
+
+            options
+            (add-build-server-options options prefs project evaluation-context)
+
             main-scene (g/node-value app-view :scene evaluation-context)
-            tool-tab-pane (g/node-value app-view :tool-tab-pane evaluation-context)
-            render-build-error! (make-render-build-error main-scene tool-tab-pane build-errors-view)
+
+            tool-tab-pane
+            (g/node-value app-view :tool-tab-pane evaluation-context)
+
+            render-build-error!
+            (make-render-build-error main-scene tool-tab-pane build-errors-view)
+
             render-reload-progress! (make-render-task-progress :resource-sync)
             render-save-progress! (make-render-task-progress :save-all)
-            [render-build-progress! build-task-cancelled?] (begin-task-progress! :build)
-            _ (ui/run-now
-                (g/update-cache-from-evaluation-context! evaluation-context)
-                (build-errors-view/clear-build-errors build-errors-view))
-            build-results (with-open [out (start-new-log-pipe!)]
-                            (disk/bob-build! render-reload-progress! render-save-progress! render-build-progress!
-                                             out build-task-cancelled? commands options project changes-view))]
+
+            [render-build-progress! build-task-cancelled?]
+            (begin-task-progress! :build)
+
+            _
+            (ui/run-now
+              (g/update-cache-from-evaluation-context! evaluation-context)
+              (build-errors-view/clear-build-errors build-errors-view))
+
+            build-results
+            (with-open [out (start-new-log-pipe!)]
+              (disk/bob-build!
+                render-reload-progress!
+                render-save-progress!
+                render-build-progress!
+                out
+                build-task-cancelled?
+                commands
+                options
+                project
+                changes-view))]
         (when-let [error (:error build-results)]
           (ui/run-now (render-build-error! error)))
         build-results))))
