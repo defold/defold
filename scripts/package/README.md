@@ -19,17 +19,19 @@ or by specifying the `DM_PACKAGES_URL` environment variable.
 As a result, all packages should be unpacked under the path `$DYNAMO_HOME/ext/SDKs`:
 
 	./tmp/dynamo_home/ext/SDKs
-	├── android-ndk-r25b
+	├── android-ndk-r30
 	└── android-sdk
 
 ## Android
 
 ### Prerequisites
 
-To package the SDK, you need to run it on Linux/macOS/Windows.
-The NDK can be packaged on any host for any host.
+The SDK packager uses Command-line Tools 24.0 and Java 25. On macOS it selects the
+native Intel or Apple silicon tools. The NDK packager uses bsdtar (on Linux,
+install `libarchive-tools`) to preserve case-sensitive names and symlinks.
 
-The [Package Android SDKs workflow](../../.github/workflows/pack-android-sdks.yml) shows the host setup. On Apple silicon it runs the SDK tools with x64 Java 11 under Rosetta.
+The [Package Android SDKs workflow](../../.github/workflows/pack-android-sdks.yml)
+produces the full SDK and NDK archives for all three build hosts.
 
 ### Packaging
 
@@ -44,22 +46,22 @@ Run the script (on any host):
 and it will output the package in:
 
 ```
-	local_sdks/android-ndk-r25b-darwin.tar.gz
-	local_sdks/android-ndk-r25b-linux.tar.gz
-	local_sdks/android-ndk-r25b-windows.tar.gz
+	local_sdks/android-ndk-r30-darwin.tar.gz
+	local_sdks/android-ndk-r30-linux.tar.gz
+	local_sdks/android-ndk-r30-windows.tar.gz
 ```
 
 #### Android SDK
 
-*Since this step is running an actual installer, it is required to be run on the respective host platform.*
+SDK Manager defaults to the current host. Pass `darwin`, `linux`, or `win` to package another host with its `REPO_OS_OVERRIDE` setting.
 
-Run the script from the repository root on each host:
+Run the script from the repository root:
 
 ```sh
 ./scripts/package/package_android_sdk.sh
 ```
 
-The script downloads the command-line tools, installs the selected platform and build tools, and writes `local_sdks/android-sdk-<host>-android-<api>-<build-tools>.tar.gz`. The archive uses `darwin`, `linux`, or `win` for the host. For example, the Windows archive for API 36 and Build Tools 36.1.0 is `android-sdk-win-android-36-36.1.0.tar.gz`.
+The script downloads the command-line tools, installs the selected platform and build tools, and writes `local_sdks/android-sdk-<host>-android-<api>-<build-tools>.tar.gz`. The archive uses `darwin`, `linux`, or `win` for the host. For example, the Windows archive for platform 37.2 and Build Tools 37.0.0 is `android-sdk-win-android-37.2-37.0.0.tar.gz`.
 
 #### Android strip tool
 
