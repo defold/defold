@@ -1057,7 +1057,33 @@ static void PreRunTextInput(dmEngine::HEngine engine, void* context)
     dmHID::AddKeyboardChar(engine->m_HidContext, 'A');
 }
 
+static void SetExpectedInputText(dmEngine::HEngine engine, const char* text, size_t size)
+{
+    lua_State* L = dmScript::GetLuaState(engine->m_ScriptContext);
+    lua_pushlstring(L, text, size);
+    lua_setglobal(L, "expected_input_text");
+}
 
+static void PreRunCountedTextInput(dmEngine::HEngine engine, void* context)
+{
+    dmGameObject::InputAction* action = (dmGameObject::InputAction*)context;
+    SetExpectedInputText(engine, action->m_Text, action->m_Count);
+    dmGameObject::HCollection collection = dmGameObject::ResCollectionGetCollection(engine->m_MainCollectionResource);
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(collection, action, 1));
+}
+
+static int LaunchTextInput(FPreRun pre_run, void* context = 0)
+{
+    char project_path[256];
+    const char* argv[] = {
+        "test_engine",
+        "--config=bootstrap.main_collection=/text_input/text_input.collectionc",
+        "--config=input.game_binding=/text_input/text_input.input_bindingc",
+        "--config=dmengine.unload_builtins=0",
+        MAKE_PATH(project_path, "/game.projectc")
+    };
+    return Launch(DM_ARRAY_SIZE(argv), (char**)argv, pre_run, 0, context);
+}
 
 /*
  * TODO:
@@ -1066,9 +1092,26 @@ static void PreRunTextInput(dmEngine::HEngine engine, void* context)
 
 TEST_F(EngineTest, TextInputActionFromHid)
 {
-    char project_path[256];
-    const char* argv[] = {"test_engine", "--config=bootstrap.main_collection=/text_input/text_input.collectionc", "--config=input.game_binding=/text_input/text_input.input_bindingc", "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc")};
-    ASSERT_EQ(0, Launch(DM_ARRAY_SIZE(argv), (char**)argv, PreRunTextInput, 0, 0));
+    ASSERT_EQ(0, LaunchTextInput(PreRunTextInput));
+}
+
+// Both script types must preserve an embedded NUL and every byte of a full, unterminated native action.
+TEST_F(EngineTest, TextInputActionUsesByteCount)
+{
+    dmGameObject::InputAction action;
+    action.m_ActionId = dmHashString64("text");
+    action.m_Source = dmHID::INPUT_SOURCE_TEXT;
+    action.m_HasText = 1;
+
+    const char embedded_nul[] = { 'A', '\0', 'B' };
+    memcpy(action.m_Text, embedded_nul, sizeof(embedded_nul));
+    action.m_Count = sizeof(embedded_nul);
+    EXPECT_EQ(0, LaunchTextInput(PreRunCountedTextInput, &action));
+
+    memset(action.m_Text, 'A', sizeof(action.m_Text));
+    action.m_Text[sizeof(action.m_Text) - 1] = 'Z';
+    action.m_Count = sizeof(action.m_Text);
+    EXPECT_EQ(0, LaunchTextInput(PreRunCountedTextInput, &action));
 }
 
 #if defined(__EMSCRIPTEN__)

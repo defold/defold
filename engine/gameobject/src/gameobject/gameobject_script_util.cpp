@@ -83,6 +83,298 @@ namespace dmGameObject
         return dmGameObject::RESULT_OK;
     }
 
+    static void PushInputSource(lua_State* L, dmHID::InputSource source)
+    {
+        switch (source)
+        {
+            case dmHID::INPUT_SOURCE_KEYBOARD:
+            {
+                static const dmhash_t keyboard = dmHashString64("keyboard");
+                dmScript::PushHash(L, keyboard);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_TEXT:
+            {
+                static const dmhash_t text = dmHashString64("text");
+                dmScript::PushHash(L, text);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_MOUSE:
+            {
+                static const dmhash_t mouse = dmHashString64("mouse");
+                dmScript::PushHash(L, mouse);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_TOUCH:
+            {
+                static const dmhash_t touch = dmHashString64("touch");
+                dmScript::PushHash(L, touch);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_GAMEPAD:
+            {
+                static const dmhash_t gamepad = dmHashString64("gamepad");
+                dmScript::PushHash(L, gamepad);
+                return;
+            }
+            case dmHID::INPUT_SOURCE_ACCELEROMETER:
+            {
+                static const dmhash_t accelerometer = dmHashString64("accelerometer");
+                dmScript::PushHash(L, accelerometer);
+                return;
+            }
+        }
+
+        lua_pushnil(L);
+    }
+
+    void PushInputActionArgs(lua_State* L, const InputAction& action)
+    {
+        DM_LUA_STACK_CHECK(L, 2);
+
+        // 0 is reserved for pointer movement and accelerometer samples
+        if (action.m_ActionId != 0)
+        {
+            dmScript::PushHash(L, action.m_ActionId);
+        }
+        else
+        {
+            lua_pushnil(L);
+        }
+
+        lua_createtable(L, 0, 16);
+
+        int action_table = lua_gettop(L);
+
+        PushInputSource(L, (dmHID::InputSource)action.m_Source);
+        lua_setfield(L, action_table, "source");
+
+        if (action.m_IsGamepad)
+        {
+            lua_pushnumber(L, action.m_GamepadIndex);
+            lua_setfield(L, action_table, "gamepad");
+
+            lua_pushinteger(L, action.m_UserID);
+            lua_setfield(L, action_table, "userid");
+
+            lua_pushboolean(L, action.m_GamepadUnknown);
+            lua_setfield(L, action_table, "gamepad_unknown");
+        }
+
+        const char* text = action.m_GamepadConnected && action.m_HasGamepadPacket ? action.m_GamepadName : action.m_Text;
+        if (action.m_GamepadConnected)
+        {
+            lua_pushlstring(L, text, action.m_Count);
+            lua_setfield(L, action_table, "gamepad_name");
+
+            const dmHID::GamepadGuid& guid = action.m_GamepadGuid;
+            char guid_string[dmHID::MAX_GAMEPAD_GUID_LENGTH + 1];
+            dmHID::FormatGamepadGuid(&guid, guid_string);
+            lua_pushstring(L, guid_string);
+            lua_setfield(L, action_table, "gamepad_guid");
+
+            lua_createtable(L, 0, 5);
+            lua_pushinteger(L, guid.m_Bus);
+            lua_setfield(L, -2, "bus");
+            lua_pushinteger(L, guid.m_CRC16);
+            lua_setfield(L, -2, "crc");
+            lua_pushinteger(L, guid.m_Vendor);
+            lua_setfield(L, -2, "vendor");
+            lua_pushinteger(L, guid.m_Product);
+            lua_setfield(L, -2, "product");
+            lua_pushinteger(L, guid.m_Version);
+            lua_setfield(L, -2, "version");
+            lua_setfield(L, action_table, "gamepad_guid_info");
+        }
+
+        if (action.m_HasGamepadPacket)
+        {
+            dmHID::GamepadPacket gamepadPacket = action.m_GamepadPacket;
+            lua_pushliteral(L, "gamepad_axis");
+            lua_createtable(L, dmHID::MAX_GAMEPAD_AXIS_COUNT, 0);
+            for (int i = 0; i < dmHID::MAX_GAMEPAD_AXIS_COUNT; ++i)
+            {
+                lua_pushinteger(L, (lua_Integer) (i + 1));
+                lua_pushnumber(L, gamepadPacket.m_Axis[i]);
+                lua_settable(L, -3);
+            }
+
+            lua_settable(L, -3);
+
+            lua_pushliteral(L, "gamepad_buttons");
+            lua_createtable(L, dmHID::MAX_GAMEPAD_BUTTON_COUNT, 0);
+            for (int i = 0; i < dmHID::MAX_GAMEPAD_BUTTON_COUNT; ++i)
+            {
+                lua_pushinteger(L, (lua_Integer) (i + 1));
+                lua_pushnumber(L, dmHID::GetGamepadButton(&gamepadPacket, i));
+                lua_settable(L, -3);
+            }
+
+            lua_settable(L, -3);
+
+            lua_pushliteral(L, "gamepad_hats");
+            lua_createtable(L, dmHID::MAX_GAMEPAD_HAT_COUNT, 0);
+            for (int i = 0; i < dmHID::MAX_GAMEPAD_HAT_COUNT; ++i)
+            {
+                lua_pushinteger(L, (lua_Integer) (i + 1));
+                uint8_t hat_value;
+                if (dmHID::GetGamepadHat(&gamepadPacket, i, &hat_value))
+                {
+                    lua_pushnumber(L, hat_value);
+                }
+                else
+                {
+                    lua_pushnumber(L, 0);
+                }
+
+                lua_settable(L, -3);
+            }
+
+            lua_settable(L, -3);
+        }
+
+        if (action.m_ActionId != 0 && !action.m_HasText)
+        {
+            lua_pushliteral(L, "value");
+            lua_pushnumber(L, action.m_Value);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "pressed");
+            lua_pushboolean(L, action.m_Pressed);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "released");
+            lua_pushboolean(L, action.m_Released);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "repeated");
+            lua_pushboolean(L, action.m_Repeated);
+            lua_settable(L, action_table);
+        }
+
+        if (action.m_PositionSet)
+        {
+            lua_pushliteral(L, "x");
+            lua_pushnumber(L, action.m_X);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "y");
+            lua_pushnumber(L, action.m_Y);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "dx");
+            lua_pushnumber(L, action.m_DX);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "dy");
+            lua_pushnumber(L, action.m_DY);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "screen_x");
+            lua_pushnumber(L, action.m_ScreenX);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "screen_y");
+            lua_pushnumber(L, action.m_ScreenY);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "screen_dx");
+            lua_pushnumber(L, action.m_ScreenDX);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "screen_dy");
+            lua_pushnumber(L, action.m_ScreenDY);
+            lua_settable(L, action_table);
+        }
+
+        if (action.m_AccelerationSet)
+        {
+            lua_pushliteral(L, "acc_x");
+            lua_pushnumber(L, action.m_AccX);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "acc_y");
+            lua_pushnumber(L, action.m_AccY);
+            lua_settable(L, action_table);
+
+            lua_pushliteral(L, "acc_z");
+            lua_pushnumber(L, action.m_AccZ);
+            lua_settable(L, action_table);
+        }
+
+        if (action.m_Count > 0 && !action.m_HasText && !action.m_GamepadConnected)
+        {
+            int tc = action.m_Count;
+            lua_pushliteral(L, "touch");
+            lua_createtable(L, tc, 0);
+            for (int i = 0; i < tc; ++i)
+            {
+                const dmHID::Touch& t = action.m_Touch[i];
+
+                lua_pushinteger(L, (lua_Integer) (i + 1));
+                lua_createtable(L, 0, 6);
+
+                lua_pushliteral(L, "id");
+                lua_pushinteger(L, (lua_Integer) t.m_Id);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "tap_count");
+                lua_pushinteger(L, (lua_Integer) t.m_TapCount);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "pressed");
+                lua_pushboolean(L, t.m_Phase == dmHID::PHASE_BEGAN);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "released");
+                lua_pushboolean(L, t.m_Phase == dmHID::PHASE_ENDED || t.m_Phase == dmHID::PHASE_CANCELLED);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "x");
+                lua_pushinteger(L, (lua_Integer) t.m_X);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "y");
+                lua_pushinteger(L, (lua_Integer) t.m_Y);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "screen_x");
+                lua_pushnumber(L, (lua_Integer) t.m_ScreenX);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "screen_y");
+                lua_pushnumber(L, (lua_Integer) t.m_ScreenY);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "dx");
+                lua_pushinteger(L, (lua_Integer) t.m_DX);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "dy");
+                lua_pushinteger(L, (lua_Integer) t.m_DY);
+                lua_settable(L, -3);
+
+                lua_pushliteral(L, "screen_dx");
+                lua_pushnumber(L, (lua_Integer) t.m_ScreenDX);
+                lua_rawset(L, -3);
+
+                lua_pushliteral(L, "screen_dy");
+                lua_pushnumber(L, (lua_Integer) t.m_ScreenDY);
+                lua_rawset(L, -3);
+
+                lua_settable(L, -3);
+            }
+
+            lua_settable(L, -3);
+        }
+
+        if (action.m_HasText)
+        {
+            lua_pushlstring(L, text, action.m_Count);
+            lua_setfield(L, action_table, "text");
+        }
+    }
+
     static int ParsePropertyOptionKey(lua_State* L, int index, PropertyOptions* options, bool* did_parse)
     {
         lua_getfield(L, index, "key");
