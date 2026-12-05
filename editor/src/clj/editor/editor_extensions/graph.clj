@@ -310,7 +310,7 @@
         node (g/node-by-id @basis-ref node-id)
         node-type (g/node-type node)]
     (when-not (and (in/shell-node? node)
-                   (or (#{:disk-sha256 :source-value} prop-kw)
+                   (or (= :source-value+disk-sha256 prop-kw)
                        (and (or (= :type prop-kw)
                                 (uses-default-properties-output? node-type))
                             (not (g/has-property? node-type prop-kw)))))
@@ -450,13 +450,13 @@
           (not (g/shell-node? node))
           (vector? (g/node-value node-id :lines evaluation-context))
 
-          (g/raw-property-value* basis node :source-value)
-          true
-
           :else
-          (try
-            (not (text-util/binary? resource))
-            (catch IOException _ false)))))))
+          (if-let [read-result (g/raw-property-value* basis node :source-value+disk-sha256)]
+            (and (map-entry? read-result)
+                 (some? (key read-result)))
+            (try
+              (not (text-util/binary? resource))
+              (catch IOException _ false))))))))
 
 (register-property-getter!
   :editor.resource/ResourceNode
@@ -613,7 +613,7 @@
 
       ;; A partial disk read still leaves a shell. Expose disk state only after
       ;; full materialization, even if its property definition is visible.
-      (#{:disk-sha256 :source-value} prop-kw)
+      (= :source-value+disk-sha256 prop-kw)
       nil
 
       (and (= :type prop-kw)

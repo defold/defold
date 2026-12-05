@@ -392,6 +392,23 @@
         ;; no nodes added or removed
         (is (= (graph-nodes project) initial-graph-nodes))))))
 
+;; A cached read error must report the updated proj-path after the file moves.
+(deftest moving-shell-with-read-error-test
+  (test-util/with-temp-project-content
+    {"/before.atlas" "invalid {"}
+    (let [node-id (test-util/resource-node project "/before.atlas")
+          source (test-util/file workspace "/before.atlas")
+          target (test-util/file workspace "/after.atlas")]
+      (log/without-logging
+        (is (g/error-value? (g/node-value node-id :disk-sha256))) ; Caches the read-error.
+        (is (g/shell-node? (g/node-by-id node-id)))
+        (fs/move-file! source target)
+        (workspace/resource-sync! workspace [[source target]])
+        (let [moved-node-id (test-util/resource-node project "/after.atlas")
+              read-error (g/node-value moved-node-id :source-value)]
+          (is (= "/after.atlas" (resource/proj-path (get-in read-error [:user-data :resource]))))
+          (is (g/shell-node? (g/node-by-id moved-node-id))))))))
+
 (defn- atlas-image-resources [atlas-id]
   (g/node-value atlas-id :image-resources))
 

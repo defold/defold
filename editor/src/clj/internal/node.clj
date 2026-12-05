@@ -593,9 +593,11 @@
         :tx-data-context-atom (atom @(:tx-data-context-atom evaluation-context))))))
 
 (defn live-run-evaluation-context [evaluation-context]
-  (-> evaluation-context
-      (dissoc :dry-run :tracer :live-run-evaluation-state)
-      (coll/merge (:live-run-evaluation-state evaluation-context))))
+  (if-not (:dry-run evaluation-context)
+    evaluation-context
+    (-> evaluation-context
+        (dissoc :dry-run :tracer :live-run-evaluation-state)
+        (coll/merge (:live-run-evaluation-state evaluation-context)))))
 
 (defn custom-evaluation-context
   [{:keys [basis cache] :as options}]
@@ -1857,8 +1859,16 @@
           non-materializing
           arguments
           (fn argument-form [argument for-shell-node]
-            (let [argument-annotations (get annotations argument)]
-              (fnk-argument-form description label for-shell-node argument argument-annotations node-sym node-id-sym evaluation-context-sym))))]
+            (let [argument-annotations (get annotations argument)
+
+                  value-form
+                  (fnk-argument-form description label for-shell-node argument argument-annotations node-sym node-id-sym evaluation-context-sym)]
+              (if-not (:lazy argument-annotations)
+                value-form
+                ;; A dry run skips the producer but traces its dependencies.
+                `(let [value# (delay ~value-form)]
+                   (when (:dry-run ~evaluation-context-sym) @value#)
+                   value#)))))]
     (list `let
           [arguments-sym argument-map-form]
           forms)))

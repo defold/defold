@@ -25,6 +25,8 @@
             [editor.resource-node :as resource-node]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
+            [service.log :as log]
+            [support.test-support :refer [with-clean-system]]
             [util.coll :as coll]
             [util.fn :as fn]
             [util.thread-util :as thread-util])
@@ -198,6 +200,116 @@
   (inherits resource-node/ResourceNode)
   (property value g/Any)
   (output save-value g/Any (g/fnk [value] value)))
+
+;; Searching shells caches source-value and disk-sha256 without loading nodes or
+;; discovering dependencies. Later searches and materialization reuse the read.
+;; Failed reads are cached on the shell and excluded from search results.
+(deftest search-caches-shell-reads-test
+  (doseq [editable [false true]]
+    (testing (str "editable: " editable)
+      (let [project-path
+            (test-util/make-temp-project-copy! "test/resources/empty_project")]
+        (with-open [_ (test-util/make-directory-deleter project-path)]
+          (when-not editable
+            (test-util/set-non-editable-directories! project-path ["/resources"]))
+          (with-clean-system
+            (let [workspace (test-util/setup-workspace! project-path)
+                  reads (atom {})
+                  load-calls (atom [])
+                  dependency-calls (atom [])
+                  prerequisite-calls (atom [])
+                  search-errors (atom [])
+
+                  contents
+                  {"/resources/valid.searchcache" {:value "needle"}
+                   "/resources/empty.searchcache" {}
+                   "/resources/nil.searchcache" nil
+                   "/resources/blocked.searchcache" {:prerequisites ["/missing.searchcache"]}
+                   "/resources/broken.searchcache" {:read-error true}}]
+              (g/transact
+                (workspace/register-resource-type workspace
+                  :ext "searchcache"
+                  :editable editable
+                  :node-type PluginSearchResource
+                  :textual? true
+                  :auto-connect-save-data? false
+                  :read-fn
+                  (fn read-search-resource [_read-opts resource input]
+                    (swap! reads update (resource/proj-path resource) (fnil inc 0))
+                    (let [source-value (edn/read-string (slurp input))]
+                      (if-not (:read-error source-value)
+                        source-value
+                        (throw (ex-info "Failed to read search resource." {})))))
+                  :write-fn pr-str
+                  :search-fn resource-node/default-ddf-resource-search-fn
+                  :dependencies-fn
+                  (fn dependencies [_read-opts resource _source-value]
+                    (swap! dependency-calls conj (resource/proj-path resource))
+                    [])
+                  :prerequisites-fn
+                  (fn prerequisites [_read-opts resource source-value]
+                    (swap! prerequisite-calls conj (resource/proj-path resource))
+                    (:prerequisites source-value))
+                  :load-fn
+                  (fn load-search-resource [_load-opts {:keys [node-id resource source-value]}]
+                    (swap! load-calls conj (resource/proj-path resource))
+                    (g/set-property node-id :value source-value))))
+              (doseq [[proj-path source-value] contents]
+                (test-util/write-file-resource! workspace proj-path source-value))
+              (workspace/resource-sync! workspace)
+              (let [project (test-util/setup-project! workspace)]
+                (is (= {} @reads))
+                (dotimes [_ 2]
+                  (let [search-data
+                        (log/without-logging
+                          @(project-search/make-search-data-future
+                             (fn report-error! [error]
+                               (swap! search-errors conj error))
+                             project
+                             (fn search-resource? [resource]
+                               (= "searchcache" (resource/type-ext resource)))))]
+                    ;; Wait for search to commit its evaluation context.
+                    (test-util/await-queued-ui-actions!)
+                    (is (= (dissoc contents "/resources/broken.searchcache" "/resources/nil.searchcache")
+                           (coll/into-> search-data {}
+                             (map (fn [{:keys [resource search-value]}]
+                                    (coll/pair (resource/proj-path resource) search-value))))))
+                    (doseq [[proj-path source-value] contents]
+                      (let [node-id (test-util/resource-node project proj-path)
+                            node (g/node-by-id (g/now) node-id)]
+                        (is (g/shell-node? node))
+                        (is (not (resource-node/loaded? node-id)))
+                        (is (= 1 (@reads proj-path)))
+                        (if (:read-error source-value)
+                          (is (g/error-value? (:source-value+disk-sha256 node)))
+                          (is (= [source-value (resource/resource->sha256-hex (resource-node/resource node-id))]
+                                 (:source-value+disk-sha256 node))))))
+                    (is (= [] @load-calls))
+                    (is (= [] @dependency-calls))
+                    (is (= [] @prerequisite-calls))
+                    (is (= [] @search-errors))))
+                (let [node-id
+                      (test-util/resource-node project "/resources/valid.searchcache")
+
+                      resource (resource-node/resource node-id)]
+                  (is (= {:value "needle"} (g/node-value node-id :save-value)))
+                  (is (= 1 (@reads "/resources/valid.searchcache")))
+                  (is (= ["/resources/valid.searchcache"] @load-calls))
+                  (when editable
+                    (g/set-property! node-id :value {:value "unsaved"})
+                    (g/with-auto-evaluation-context evaluation-context
+                      (is (= {:value "unsaved"}
+                             (project-search/search-value node-id resource evaluation-context))))))
+                (let [node-id
+                      (test-util/resource-node project "/resources/blocked.searchcache")
+
+                      resource (resource-node/resource node-id)]
+                  (is (g/error-value? (g/node-value node-id :save-value)))
+                  (g/with-auto-evaluation-context evaluation-context
+                    (is (= (contents "/resources/blocked.searchcache")
+                           (project-search/search-value node-id resource evaluation-context))))
+                  (is (= 1 (@reads "/resources/blocked.searchcache")))
+                  (is (= ["/resources/valid.searchcache"] @load-calls)))))))))))
 
 ;; A plugin matcher receives its registered reader's value. A bad value in one
 ;; file must leave matches from other files and the completion signal intact.

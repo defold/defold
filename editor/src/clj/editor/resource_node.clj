@@ -77,29 +77,37 @@
 (g/defnk produce-save-data [_node-id resource save-value source-value]
   (make-save-data _node-id resource save-value (dirty-save-value? save-value source-value)))
 
-(defn merge-source-values [node-id+source-value-pairs]
-  (g/non-undoable
-    (coll/into-> node-id+source-value-pairs :eduction
-      (mapcat
-        (fn [[node-id source-value]]
-          (g/set-property node-id :source-value source-value))))))
+(defn cached-disk-sha256 [basis node-id]
+  ;; Reload needs the old digest even if the file has changed.
+  (let [read-result
+        (g/raw-property-value basis node-id :source-value+disk-sha256)]
+    (when (map-entry? read-result)
+      (val read-result))))
 
-(defn set-disk-sha256 [node-id disk-sha256]
-  {:pre [(g/node-id? node-id)
-         (or (nil? disk-sha256) (digest/sha256-hex? disk-sha256))]}
-  (g/non-undoable
-    (g/set-property node-id :disk-sha256 disk-sha256)))
+(g/defnk produce-source-value+disk-sha256
+  [^:unsafe _evaluation-context _node-id ^:unsafe _this resource ^:try source-value+disk-sha256]
+  (or source-value+disk-sha256
+      (when (g/shell-node? _this)
+        ;; Only an unread shell consults the workspace. Its read is recorded in
+        ;; this evaluation context and file changes replace it on resource-sync.
+        (let [workspace (resource/workspace resource)
 
-(defn merge-disk-sha256s [disk-sha256s-by-node-id]
-  {:pre [(coll/every? (fn [[_node-id disk-sha256]]
-                        (or (nil? disk-sha256)
-                            (digest/sha256-hex? disk-sha256)))
-                      disk-sha256s-by-node-id)]}
-  (g/non-undoable
-    (coll/into-> disk-sha256s-by-node-id :eduction
-      (mapcat
-        (fn [[node-id disk-sha256]]
-          (g/set-property node-id :disk-sha256 disk-sha256))))))
+              {:keys [editable->type-ext->resource-type] :as read-opts}
+              (workspace/evaluation-context-read-opts! workspace _evaluation-context :tx-cache/reuse)
+
+              resource-type
+              (resource/lookup-resource-type resource editable->type-ext->resource-type)
+
+              read-source
+              (fn read-source []
+                (resource-io/read-source-value+disk-sha256 read-opts _node-id resource resource-type))]
+          (if (:active-materialization _evaluation-context)
+            ;; The loader installs the property in its transaction. Until then
+            ;; the load info and both path outputs must share this disk read.
+            (g/tx-cached-value! _evaluation-context [::shell-read _node-id] (read-source) :tx-cache/reuse)
+            (when-let [read-result (read-source)]
+              (g/initialize-shell-properties! _node-id {:source-value+disk-sha256 read-result} _evaluation-context)
+              read-result))))))
 
 (g/defnk produce-lines [_node-id resource save-value]
   (if (nil? save-value)
@@ -113,6 +121,30 @@
 (g/defnk produce-sha256 [save-data disk-sha256]
   (save-data-sha256 save-data disk-sha256))
 
+(defn- make-proj-paths-fnk [resource-type-fn-key resource-proj-paths-fn]
+  (g/fnk [^:unsafe _evaluation-context _node-id ^:lazy non-materializing-save-value resource]
+    ;; Share read options within the evaluation. The cache tracks the resource
+    ;; and its source. Hash references in .go and .collection files can stay
+    ;; stale when only the referenced file is added or removed.
+    (let [workspace (resource/workspace resource)
+
+          {:keys [editable->type-ext->resource-type] :as read-opts}
+          (workspace/evaluation-context-read-opts! workspace _evaluation-context :tx-cache/reuse)
+
+          resource-type
+          (resource/lookup-resource-type resource editable->type-ext->resource-type)]
+      (when (resource-type-fn-key resource-type)
+        (let [source-value @non-materializing-save-value]
+          (if (g/error-value? source-value)
+            source-value
+            (resource-proj-paths-fn read-opts _node-id resource resource-type source-value)))))))
+
+(def ^:private produce-dependency-proj-paths
+  (make-proj-paths-fnk :dependencies-fn resource-io/dependency-proj-paths))
+
+(def ^:private produce-prerequisite-proj-paths
+  (make-proj-paths-fnk :prerequisites-fn resource-io/prerequisite-proj-paths))
+
 (g/defnode ResourceNode
   (inherits core/Scope)
   (inherits outline/OutlineNode)
@@ -121,16 +153,35 @@
   (property loaded g/Bool :non-materializing :unjammable (default false)
             (dynamic visible (g/constantly false)))
 
+  ;; Disk state is updated non-undoably when reading, loading or saving.
+  ;; Nil until read, then an ErrorValue or a pair with independently optional
+  ;; components.
+  (property source-value+disk-sha256 g/Any :non-materializing :unjammable
+            (dynamic visible (g/constantly false))
+            (value produce-source-value+disk-sha256))
+
   ;; Shells retain successful reads in their original representation. Loading
   ;; reuses that value, and dirty checking compares it with :save-value.
-  ;; Disk state is updated non-undoably when reading, loading or saving.
-  (property disk-sha256 g/Str :non-materializing :unjammable
-            (dynamic visible (g/constantly false)))
-
-  (property source-value g/Any :non-materializing :unjammable
-            (dynamic visible (g/constantly false))
-            (value (g/fnk [_node-id resource ^:try source-value]
-                     (resource-io/guarded-source-value _node-id resource source-value))))
+  (output source-value g/Any :non-materializing :unjammable
+          (g/fnk [_node-id resource ^:try source-value+disk-sha256]
+            (resource-io/guarded-source-value
+              _node-id resource
+              (if (map-entry? source-value+disk-sha256)
+                (key source-value+disk-sha256)
+                source-value+disk-sha256))))
+  (output disk-sha256 g/Str :non-materializing :unjammable
+          (g/fnk [^:try source-value+disk-sha256]
+            (if (map-entry? source-value+disk-sha256)
+              (val source-value+disk-sha256)
+              source-value+disk-sha256)))
+  (output non-materializing-save-value g/Any :non-materializing
+          (g/fnk [^:unsafe _this ^:try save-value ^:try source-value]
+            (if (or (nil? save-value)
+                    (g/shell-node? _this))
+              source-value
+              save-value)))
+  (output dependency-proj-paths g/Any :cached :non-materializing produce-dependency-proj-paths)
+  (output prerequisite-proj-paths g/Any :cached :non-materializing produce-prerequisite-proj-paths)
 
   (output save-data g/Any :cached produce-save-data)
   (output save-value g/Any (g/constantly nil))
@@ -276,33 +327,38 @@
    (some->> (owner-resource-node-id basis node-id)
             (resource basis))))
 
-(defn- referenced-proj-paths [dependency-purview node-id resource {:keys [editable->type-ext->resource-type] :as read-opts} evaluation-context]
-  (let [{:keys [read-fn dependencies-fn prerequisites-fn] :as resource-type}
-        (resource/lookup-resource-type resource editable->type-ext->resource-type)]
-    (when (or (and read-fn prerequisites-fn)
-              (and (= :all-dependencies dependency-purview) dependencies-fn))
-      (let [save-value
-            (resource-io/with-error-translation resource node-id nil
-              (if-some [save-value (resource-io/evaluate-or-read-save-value! read-opts node-id resource evaluation-context)]
-                save-value
-                (g/node-value node-id :source-value evaluation-context)))]
-        (when-not (g/error? save-value)
-          (let [{:keys [dependency-proj-paths prerequisite-proj-paths]}
-                (resource-io/resource-load-dependencies dependency-purview read-opts node-id resource resource-type save-value)]
-            (e/concat prerequisite-proj-paths dependency-proj-paths)))))))
+(defn referenced-proj-paths [dependency-purview node-id resource evaluation-context]
+  (let [evaluation-context
+        (g/live-run-evaluation-context evaluation-context)
+
+        prerequisites
+        (resource-io/with-error-translation resource node-id :prerequisite-proj-paths
+          (g/node-value node-id :prerequisite-proj-paths evaluation-context))
+
+        dependencies
+        (when (= :all-dependencies dependency-purview)
+          (resource-io/with-error-translation resource node-id :dependency-proj-paths
+            (g/node-value node-id :dependency-proj-paths evaluation-context)))]
+    (when-not (or (g/error? prerequisites) (g/error? dependencies))
+      (e/concat dependencies prerequisites))))
 
 (defn materialize-resource-referencers!
   "Materializes direct and transitive referencers of the supplied resources.
 
-  :only-prerequisites follows prerequisites-fn.
-  :all-dependencies follows both prerequisites-fn and dependencies-fn."
+  :only-prerequisites follows :prerequisite-proj-paths.
+  :all-dependencies follows both :prerequisite-proj-paths and
+  :dependency-proj-paths."
   [dependency-purview project resources {:keys [basis-ref] :as evaluation-context}]
   {:pre [(#{:only-prerequisites :all-dependencies} dependency-purview)]}
   (when-not (coll/empty? resources)
     (let [basis @basis-ref
           workspace (resource/workspace (first resources))
-          {:keys [proj-path->resource] :as read-opts} (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
-          proj-path->resource-node-id (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)
+
+          {:keys [proj-path->resource]}
+          (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
+
+          proj-path->resource-node-id
+          (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)
 
           proj-path->referencing-resource-node-ids
           (coll/reduce-kv-> proj-path->resource-node-id {}
@@ -312,7 +368,7 @@
                         (not (resource/loaded? resource)))
                   proj-path->referencing-resource-node-ids
                   (let [referenced-proj-paths
-                        (referenced-proj-paths dependency-purview resource-node-id resource read-opts evaluation-context)]
+                        (referenced-proj-paths dependency-purview resource-node-id resource evaluation-context)]
                     (coll/reduce-> referenced-proj-paths proj-path->referencing-resource-node-ids
                       (fn [proj-path->referencing-resource-node-ids referenced-proj-path]
                         (update proj-path->referencing-resource-node-ids referenced-proj-path coll/conj-vector resource-node-id))))))))

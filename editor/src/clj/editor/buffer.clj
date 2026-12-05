@@ -121,11 +121,14 @@
                   :format-version BufferBuilder/FORMAT_VERSION
                   :digest-ignored/node-id _node-id}})])
 
-(g/defnk produce-streams [_node-id _this resource save-value ^:raw source-value]
+(g/defnk produce-streams [_node-id ^:unsafe _this resource save-value ^:raw source-value+disk-sha256]
   ;; Before materialization, we may already have the lines in the source-value.
   ;; After materialization, save-value supplies the current lines, including
   ;; unsaved edits.
-  (let [lines (if (g/shell-node? _this) source-value save-value)
+  (let [lines
+        (if (g/shell-node? _this)
+          (some-> source-value+disk-sha256 key)
+          save-value)
 
         streams
         (resource-io/with-error-translation resource _node-id :streams

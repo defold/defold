@@ -32,7 +32,6 @@
             [editor.ui :as ui]
             [editor.workspace :as workspace]
             [internal.invalidate-counters :as ic]
-            [internal.util :as util]
             [util.coll :as coll :refer [pair]]
             [util.digest :as digest]
             [util.text-util :as text-util]))
@@ -136,34 +135,28 @@
          (vector? written-disk-sha256s)
          (= (count written-save-datas) (count written-disk-sha256s))
          (or (nil? snapshot-invalidate-counters) (ic/counters? snapshot-invalidate-counters))]}
-  (into {:snapshot-invalidate-counters snapshot-invalidate-counters
-         :written-save-datas written-save-datas}
-        (zipmap
-          [:written-file-resource-status-map-entries
-           :written-source-values-by-node-id
-           :written-disk-sha256s-by-node-id]
-          (util/into-multiple
-            [[] {} {}]
-            [(map save-data-status-map-entry)
-             (map (coll/pair-fn :node-id :save-value))
-             (map-indexed (fn [index {:keys [node-id]}]
-                            (let [disk-sha256 (written-disk-sha256s index)]
-                              (pair node-id disk-sha256))))]
-            written-save-datas))))
+  {:snapshot-invalidate-counters snapshot-invalidate-counters
+   :written-save-datas written-save-datas
+   :written-file-resource-status-map-entries (mapv save-data-status-map-entry written-save-datas)
+   :written-disk-states-by-node-id
+   (coll/into-> written-save-datas {}
+     (map-indexed (fn [index {:keys [node-id save-value]}]
+                    (pair node-id (pair save-value (written-disk-sha256s index))))))})
 
 (defn process-post-save-actions! [workspace post-save-actions]
   ;; Capture edits made during the save before updating disk baselines, which
   ;; also invalidate save-data through their ordinary graph dependencies.
   (let [endpoint-invalidated-since-snapshot? (g/endpoint-invalidated-pred (:snapshot-invalidate-counters post-save-actions))
         cache-before-disk-state-update (g/cache)
-        written-source-values-by-node-id (:written-source-values-by-node-id post-save-actions)
+        written-disk-states-by-node-id (:written-disk-states-by-node-id post-save-actions)
 
         {:keys [basis outputs-modified]}
         (g/transact
           {:undoable false}
           [(g/update-property workspace :resource-snapshot resource-watch/update-snapshot-status (:written-file-resource-status-map-entries post-save-actions))
-           (resource-node/merge-disk-sha256s (:written-disk-sha256s-by-node-id post-save-actions))
-           (resource-node/merge-source-values written-source-values-by-node-id)])
+           (coll/into-> written-disk-states-by-node-id :eduction
+             (mapcat (fn [[node-id read-result]]
+                       (g/set-property node-id :source-value+disk-sha256 read-result))))])
 
         ;; Disk baselines also invalidate property metadata used by referencing
         ;; resources. Their save-values are unchanged, as are the save-data of
@@ -176,7 +169,7 @@
                         node-id (g/endpoint-node-id endpoint)]
                     (when (and (case label
                                  :save-value true
-                                 :save-data (not (contains? written-source-values-by-node-id node-id))
+                                 :save-data (not (contains? written-disk-states-by-node-id node-id))
                                  false)
                                (project/cache-retain? basis endpoint))
                       (find cache-before-disk-state-update endpoint))))))]

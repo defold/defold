@@ -1744,8 +1744,7 @@
           migrated-resource-node-ids
           (project/load-nodes!
             project nil node-load-infos nil progress/null-render-progress! nil
-            {:full-invalidation true
-             :undoable false})
+            {:full-invalidation true})
 
           _ (project/cache-loaded-save-data! node-load-infos project migrated-resource-node-ids)
 

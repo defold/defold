@@ -172,22 +172,22 @@
                     search-fn (:search-fn (resource/resource-type resource))
                     file (io/file project-path (subs proj-path 1))]
                 (g/reset-undo! :undo/global)
-                (testing "Failed reads leave the shell available for another attempt"
+                (testing "Discarding an evaluation context discards its failed read"
                   (io/delete-file file)
-                  (g/with-auto-evaluation-context evaluation-context
-                    (is (g/error-value? (project-search/search-value node-id resource evaluation-context))))
-                  (let [node (g/node-by-id (g/now) node-id)]
-                    (is (instance? ShellNode node))
-                    (is (not (contains? node :source-value)))
-                    (is (not (contains? node :disk-sha256)))))
+                  (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
+                    (let [read-error
+                          (project-search/search-value node-id resource evaluation-context)]
+                      (is (g/error-value? read-error))
+                      (is (= read-error (g/raw-property-value @(:basis-ref evaluation-context) node-id :source-value+disk-sha256)))))
+                  (is (instance? ShellNode (g/node-by-id node-id)))
+                  (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))))
                 (test-util/write-file-resource! workspace proj-path lines)
                 (let [search-value (g/with-auto-evaluation-context evaluation-context
                                      (project-search/search-value node-id resource evaluation-context))
                       node (g/node-by-id (g/now) node-id)]
                   (is (= lines search-value))
                   (is (instance? ShellNode node))
-                  (is (= lines (:source-value node)))
-                  (is (= disk-sha256 (:disk-sha256 node)))
+                  (is (= [lines disk-sha256] (:source-value+disk-sha256 node)))
                   ;; Removing the file exposes redundant disk reads.
                   (io/delete-file file)
                   (g/with-auto-evaluation-context evaluation-context
@@ -234,8 +234,7 @@
           initial-basis (g/now)
           edit (g/set-property node-id :lines ["[1]"])]
       (let [{:keys [basis]} (g/transact {:dry-run true} edit)]
-        (is (= ["[]"] (g/raw-property-value basis node-id :source-value)))
-        (is (= disk-sha256 (g/raw-property-value basis node-id :disk-sha256)))
+        (is (= [["[]"] disk-sha256] (g/raw-property-value basis node-id :source-value+disk-sha256)))
         (is (= ["[1]"] (g/raw-property-value basis node-id :lines)))
         (is (g/shell-node? (g/node-by-id node-id))))
       (is (thrown-with-msg? ExceptionInfo #"Abort first edit"
@@ -243,14 +242,14 @@
                               [edit
                                (g/callback (fn abort-edit [] (throw (ex-info "Abort first edit" {}))))])))
       (is (g/shell-node? (g/node-by-id node-id)))
-      (is (nil? (g/node-value node-id :source-value)))
+      (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))
       (g/transact edit)
       (is (= ["[]"] (g/node-value node-id :source-value)))
       (is (= disk-sha256 (g/node-value node-id :disk-sha256)))
       (is (= ["[1]"] (:save-value (g/node-value node-id :save-data))))
       (is (true? (g/node-value node-id :dirty)))
       (is (g/shell-node? (g/node-by-id initial-basis node-id)))
-      (is (nil? (g/raw-property-value initial-basis node-id :source-value))))))
+      (is (nil? (g/raw-property-value initial-basis node-id :source-value+disk-sha256))))))
 
 ;; Equal hashes for different lines must still produce a dirty edit. Saving
 ;; advances the disk baseline independently of undoing and redoing that edit.
@@ -291,6 +290,7 @@
       (is (= [{:resource (resource-node/resource text-node) :search-value ["text"]}] search-data))
       (is (g/shell-node? (g/node-by-id text-node)))
       (is (g/shell-node? (g/node-by-id binary-node)))
+      (is (= [nil nil] (g/raw-property-value (g/now) binary-node :source-value+disk-sha256)))
       (is (= ["text"] (g/node-value text-node :save-value)))
       (is (nil? (g/node-value binary-node :save-value)))
       (is (nil? (g/node-value binary-node :source-value)))
@@ -310,24 +310,18 @@
           initial-sha256 (digest/string->sha256-hex "initial")
           saved-sha256 (digest/string->sha256-hex "saved")]
       (g/transact {:undoable false}
-        (resource-node/set-disk-sha256 node-id initial-sha256))
+        (g/set-property node-id :source-value+disk-sha256 (coll/pair nil initial-sha256)))
       (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
         (is (= initial-sha256 (g/node-value node-id :sha256)))
         (is (contains? (g/cache) (g/endpoint node-id :sha256)))
         (is (= initial-sha256 (g/node-value node-id :sha256 evaluation-context)))
+        ;; False is a valid source-value, distinct from nil, and must survive
+        ;; the node becoming defective.
         (g/transact {:undoable false}
-          (resource-node/set-disk-sha256 node-id saved-sha256))
+          (g/set-property node-id :source-value+disk-sha256 (coll/pair false saved-sha256)))
         (is (not (contains? (g/cache) (g/endpoint node-id :sha256))))
         (is (= saved-sha256 (g/node-value node-id :sha256)))
         (is (= initial-sha256 (g/node-value node-id :sha256 evaluation-context)))
-        (g/transact
-          [(g/set-property node-id :loaded true)
-           ;; False is a valid source-value, distinct from an uninitialized nil
-           ;; baseline, and must survive undo and the node becoming defective.
-           (resource-node/merge-source-values [[node-id false]])])
-        (g/undo! :undo/global)
-        (is (false? (g/node-value node-id :loaded)))
-        (is (= saved-sha256 (g/node-value node-id :sha256)))
         (is (false? (g/node-value node-id :source-value))))
 
       (g/transact {:undoable false}
@@ -336,9 +330,9 @@
       (is (= saved-sha256 (g/node-value node-id :disk-sha256)))
 
       (let [read-error (resource-io/invalid-content-error node-id :source-value :fatal resource (ex-info "Invalid content" {}))]
-        (g/transact
-          (resource-node/merge-source-values [[node-id read-error]]))
-        (is (= read-error (g/node-value node-id :source-value))))
+        (g/transact {:undoable false}
+          (g/set-property node-id :source-value+disk-sha256 read-error))
+        (is (= read-error (g/node-value node-id :source-value) (g/node-value node-id :disk-sha256))))
 
       (g/transact {:undoable false}
         (g/set-property node-id :resource (workspace/resolve-workspace-resource workspace "/missing.json")))

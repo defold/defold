@@ -193,8 +193,9 @@
 
   Restores the original graph caches and transaction-data atom. Retains real
   materializations and discards tracing-only writes. Removes the tracer from
-  either a tracing or a live evaluation-context and preserves other evaluation
-  options. The returned evaluation-context shares graph state with its caller."
+  a tracing evaluation-context and preserves other evaluation options. The
+  returned evaluation-context shares graph state with its caller. An already
+  live evaluation-context is returned unchanged."
   [evaluation-context]
   (in/live-run-evaluation-context evaluation-context))
 
@@ -817,6 +818,10 @@
   even when some of its arguments are errors. Note that adding ^:try metadata on
   an :array input will not supply an ErrorValue to the fnk; instead, it will
   provide an array where some items might be ErrorValues.
+
+  A ^:lazy output producer argument supplies a delay. Dereference it inside
+  the producer when its value is needed and handle any ErrorValue it returns.
+  The dependency still invalidates the output and is traversed during a dry run.
 
   Values produced on an output with the :cached flag will be cached in
   memory until the node is affected by some change in inputs or

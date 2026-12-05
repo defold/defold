@@ -257,6 +257,29 @@
 (g/defnode GameProjectNode
   (inherits resource-node/ResourceNode)
 
+  (input game-properties-resources g/Any)
+  (output prerequisite-proj-paths g/Any :cached :non-materializing
+          (g/fnk [^:unsafe _evaluation-context _node-id game-properties-resources resource]
+            ;; Shells skip input arguments. Follow the same declared connection
+            ;; so changes to the registered .properties resources invalidate us.
+            (let [game-properties-resources
+                  (or game-properties-resources
+                      (let [project
+                            (g/node-feeding-into @(:basis-ref _evaluation-context) _node-id :game-properties-resources)]
+                        (g/node-value project :game-properties-resources _evaluation-context)))
+
+                  ;; Deleted nodes keep their connections. Resource sync
+                  ;; invalidates them, so a membership check at evaluation
+                  ;; time also handles removals from library archives.
+                  workspace (resource/workspace resource)
+
+                  {:keys [existing-proj-path-fn]}
+                  (workspace/evaluation-context-read-opts! workspace _evaluation-context :tx-cache/reuse)]
+              (coll/not-empty
+                (coll/into-> game-properties-resources []
+                  (map resource/proj-path)
+                  (keep existing-proj-path-fn))))))
+
   (input display-profiles-data g/Any)
   (output display-profiles-data g/Any (gu/passthrough display-profiles-data))
 
@@ -377,13 +400,17 @@
   ;; Make sure the game.project node is properly connected before executing any
   ;; load-fns, since establishing these connections will invalidate any
   ;; dependent outputs in the cache.
-  (when (= "/game.project" (resource/proj-path resource)) ; There might be other `.project` files. We only want `/game.project` here.
-    (e/concat
-      (g/connect self :display-profiles-data project :display-profiles)
-      (g/connect self :texture-profiles-data project :texture-profiles)
-      (g/connect self :use-font-layout project :use-font-layout)
-      (g/connect self :use-rich-text project :use-rich-text)
-      (g/connect self :settings-map project :settings))))
+  (e/concat
+    ;; Every .project file consumes settings metadata.
+    (g/connect project :game-properties-resources self :game-properties-resources)
+    ;; There might be other `.project` files. We only want `/game.project` here.
+    (when (= "/game.project" (resource/proj-path resource))
+      (e/concat
+        (g/connect self :display-profiles-data project :display-profiles)
+        (g/connect self :texture-profiles-data project :texture-profiles)
+        (g/connect self :use-font-layout project :use-font-layout)
+        (g/connect self :use-rich-text project :use-rich-text)
+        (g/connect self :settings-map project :settings)))))
 
 (defn- load-game-project [{:keys [workspace] :as load-opts} {:keys [owner-resource source-value] self :node-id}]
   (let [resource-setting-connections (reduce-kv (fn [m k v] (assoc m k [self v])) {} resource-setting-connections-template)]
@@ -423,9 +450,11 @@
     :node-type GameProjectNode
     :connect-fn connect-game-project
     :load-fn load-game-project
+    ;; Settings evaluation incorporates project and extension
+    ;; metadata from the globally connected .properties files.
     :prerequisites-fn (fn [read-opts _owner-resource _source-value]
-                        ;; Settings evaluation incorporates project and extension
-                        ;; metadata from the globally connected .properties files.
+                        ;; Graph-free batch reads discover .properties files
+                        ;; before their project connections are available.
                         (coll/into-> (:proj-path->resource read-opts) []
                           (keep (fn [[proj-path resource]]
                                   (when (= "properties" (resource/type-ext resource))

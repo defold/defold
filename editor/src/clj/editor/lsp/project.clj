@@ -76,8 +76,6 @@
   (if (coll/empty? owner-root-ids)
     []
     (let [{:keys [basis-ref]} evaluation-context
-          workspace (defold-project/workspace project evaluation-context)
-          read-opts (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
           replacement-start (- character (count url-content))]
       (->> (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)
            (e/mapcat (fn [[_ node-id]]
@@ -98,8 +96,7 @@
                        (let [source-id (g/node-value go-instance-id :source-id evaluation-context)
                              url (g/node-value go-instance-id :url evaluation-context)
                              save-value (when source-id
-                                          (let [resource (resource-node/resource @basis-ref source-id)]
-                                            (resource-io/evaluate-or-read-save-value! read-opts source-id resource evaluation-context)))]
+                                          (resource-io/evaluate-or-read-save-value! source-id evaluation-context))]
                          (e/cons
                            url
                            (e/map #(str url "#" (:id %))

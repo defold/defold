@@ -426,7 +426,9 @@
                   resource-type (resource/resource-type resource)
                   dependencies-fn (or (:dependencies-fn resource-type) (fallback-dependencies-fn resource-type))
                   read-opts (workspace/make-read-opts basis workspace :include-editor-dependencies false)
-                  source-value (:source-value (project/read-node-load-info read-opts node-id resource))]
+
+                  {:keys [source-value]}
+                  (project/read-node-load-info read-opts node-id resource)]
               (is (some? dependencies-fn) (format "%s has no dependencies-fn" resource-path))
               (is (= (sort (non-broken-dependencies resource-path))
                      (sort (dependencies-fn

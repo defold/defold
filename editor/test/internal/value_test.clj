@@ -100,6 +100,36 @@
 
 (use-fixtures :each with-function-counts)
 
+(g/defnode LazyArgumentNode
+  (inherits CacheTestNode)
+  (property enabled g/Bool (default false))
+  (output selected-value g/Str :cached
+          (g/fnk [enabled ^:lazy uncached-value]
+            (when enabled @uncached-value))))
+
+;; A conditional output can skip an expensive argument. Edits still invalidate
+;; it, and a dry run still traces the argument without producing it.
+(deftest lazy-output-argument-test
+  (ts/with-clean-system
+    (let [node (g/make-node! LazyArgumentNode :scalar "first")
+          traced-labels (atom #{})]
+      (g/with-auto-evaluation-context evaluation-context
+        (let [dry-evaluation-context
+              (g/dry-run-evaluation-context evaluation-context
+                                            (fn trace-label [_state _node-id _output-type label]
+                                              (swap! traced-labels conj label)))]
+          (g/node-value node :selected-value dry-evaluation-context)
+          (is (contains? @traced-labels :uncached-value))
+          (is (zero? (get-tally node 'produce-simple-value)))))
+      (expect-no-call-when node 'produce-simple-value
+                           (is (nil? (g/node-value node :selected-value))))
+      (g/set-property! node :enabled true)
+      (expect-call-when node 'produce-simple-value
+                        (is (= "first" (g/node-value node :selected-value))))
+      (g/set-property! node :scalar "second")
+      (expect-call-when node 'produce-simple-value
+                        (is (= "second" (g/node-value node :selected-value)))))))
+
 ;; Context conversion isolates direct writes and restores the original atoms,
 ;; including when temporary caching is disabled or tracing is nested.
 (deftest dry-run-evaluation-context-isolates-state-test
@@ -134,6 +164,7 @@
 
 ;; Tracing accepts an optional tracer without copying an already isolated
 ;; context again. Returning to live evaluation must stop trace callbacks.
+;; A live context keeps the tracer its caller installed.
 (deftest evaluation-context-conversion-manages-tracers-test
   (ts/with-clean-system
     (let [node (g/make-node! CacheTestNode :scalar "live value")
@@ -158,11 +189,12 @@
           (is (nil? (g/node-value node :uncached-value retraced-context)))
           (is (pos? @inherited-traces))
           (let [trace-counts [@traces @inherited-traces]]
-            (doseq [context [live-run-evaluation-context
-                             (g/live-run-evaluation-context evaluation-context)]]
-              (is (not (contains? context :tracer)))
-              (is (= "live value" (g/node-value node :uncached-value context))))
-            (is (= trace-counts [@traces @inherited-traces]))))))))
+            (is (not (contains? live-run-evaluation-context :tracer)))
+            (is (= "live value" (g/node-value node :uncached-value live-run-evaluation-context)))
+            (is (= trace-counts [@traces @inherited-traces]))
+            (is (identical? evaluation-context (g/live-run-evaluation-context evaluation-context)))
+            (is (= "live value" (g/node-value node :uncached-value evaluation-context)))
+            (is (< (second trace-counts) @inherited-traces))))))))
 
 ;; Raw mode changes would expose shared caches to placeholders or let live
 ;; evaluation consume them. Require conversion before evaluating any output.

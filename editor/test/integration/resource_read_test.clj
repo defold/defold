@@ -27,7 +27,6 @@
             [editor.resource :as resource]
             [editor.resource-io :as resource-io]
             [editor.resource-node :as resource-node]
-            [editor.ui :as ui]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [service.log :as log]
@@ -53,7 +52,8 @@
         (g/with-evaluation-context [second-evaluation-context (g/make-evaluation-context)]
           (g/materialize-node! node-id first-evaluation-context)
           (g/materialize-node! node-id (g/dry-run-evaluation-context second-evaluation-context))
-          (let [source-value (g/raw-property-value @(:basis-ref first-evaluation-context) node-id :source-value)]
+          (let [source-value
+                (g/node-value node-id :source-value first-evaluation-context)]
             (doseq [evaluation-context [first-evaluation-context second-evaluation-context]]
               (is (identical? source-value (g/node-value node-id :save-value evaluation-context)))
               (is (= (resource-node/make-save-data node-id (resource-node/resource @(:basis-ref evaluation-context) node-id) source-value false)
@@ -88,7 +88,7 @@
             (g/materialize-node! parent-node-id (cond-> consumer dry-run g/dry-run-evaluation-context))
             (g/update-system-from-evaluation-context! consumer)
             (doseq [node-id resource-node-ids]
-              (let [source-value (g/raw-property-value (g/now) node-id :source-value)]
+              (let [source-value (g/node-value node-id :source-value)]
                 (is (identical? source-value (get (g/cache) (g/endpoint node-id :save-value))))
                 (is (= (resource-node/make-save-data node-id (resource-node/resource (g/now) node-id) source-value false)
                        (get (g/cache) (g/endpoint node-id :save-data))))))))))))
@@ -130,7 +130,8 @@
                       (is (resource-node/loaded? node-id)))
                     (doseq [node-id (pop node-ids)]
                       (is (not (g/connected? (g/now) node-id :save-data project :save-data))))
-                    (let [source-value (g/raw-property-value (g/now) parent-node-id :source-value)]
+                    (let [source-value
+                          (g/node-value parent-node-id :source-value)]
                       (is (identical? source-value (get (g/cache) (g/endpoint parent-node-id :save-value))))
                       (is (= (resource-node/make-save-data parent-node-id (resource-node/resource parent-node-id) source-value false)
                              (get (g/cache) (g/endpoint parent-node-id :save-data)))))))
@@ -343,9 +344,14 @@
                           node-load-infos (read-node-load-infos-without-graph-queries read-opts resources)]
                     [[ext _ data-path] node-load-info] (mapv pair cases node-load-infos)]
               (testing (str directory "/test." ext)
-                (let [components (get-in (:source-value node-load-info) data-path)
-                      dependencies (set (:dependency-proj-paths node-load-info))]
-                  (is (nil? (:read-error node-load-info)))
+                (let [components
+                      (get-in (:source-value node-load-info) data-path)
+
+                      dependencies
+                      (set (:dependency-proj-paths node-load-info))]
+                  (is (= nil
+                         (:read-error node-load-info)
+                         (:dependency-error node-load-info)))
                   (is (= :type-box (get-in components [0 :data :nodes 0 :type])))
                   (is (= 2.0 (get-in components [1 :data :data "intensity"])))
                   (is (contains? dependencies (str "/" directory "/nested.gui_script")))
@@ -389,7 +395,9 @@
             (is (= (count proj-paths) (count node-load-infos)))
             (doseq [[proj-path node-load-info] (mapv pair proj-paths node-load-infos)]
               (testing proj-path
-                (is (nil? (:read-error node-load-info)))
+                (is (= nil
+                       (:read-error node-load-info)
+                       (:dependency-error node-load-info)))
                 (is (:source-value node-load-info))
                 (is (string? (:disk-sha256 node-load-info)))))))))))
 
@@ -404,6 +412,7 @@
           (g/transact
             (data/register-data-resource-type workspace
               :ext "graphfree"
+              :stateless? false
               :node-type resource-node/ResourceNode
               :template "/extension.graphfree"
               :dependencies-fn (fn [read-opts owner-resource source-value]
@@ -535,8 +544,21 @@
                   (is (not (resource-node/loaded? node-id)))))
               (is (= 11 (g/node-value (node-ids-by-proj-path "/a-consumer.prereq") :result))))))))))
 
+;; When a file disappears before resource-sync, both outputs return the
+;; file-not-found error and the shell records the failed attempt.
+(deftest missing-file-shell-read-test
+  (test-util/with-temp-project-content
+    {"/missing.atlas" {}}
+    (let [node-id (test-util/resource-node project "/missing.atlas")]
+      (io/delete-file (test-util/file workspace "/missing.atlas"))
+      (let [error (g/node-value node-id :source-value)]
+        (is (resource-io/file-not-found-error? error))
+        (is (= error (g/node-value node-id :disk-sha256)))
+        (is (= error (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))
+        (is (g/shell-node? (g/node-by-id node-id)))))))
+
 ;; A changed consumer reads its prerequisite at the destination of a move in
-;; the same sync. A loaded prerequisite can reuse its earlier load.
+;; the same resource-sync. A loaded prerequisite can reuse its earlier load.
 (deftest reload-with-renamed-prerequisite-test
   (doseq [previously-loaded [false true]]
     (call-with-prerequisite-project
@@ -608,19 +630,19 @@
   (call-with-prerequisite-project
     {"/value.prereq" {:value 42}}
     fn/constantly-nil
-    (fn check-save-value [project workspace _load-fn-calls]
+    (fn check-save-value [project _workspace _load-fn-calls]
       (g/with-auto-evaluation-context evaluation-context
         (let [{:keys [basis-ref]} evaluation-context
-              node-id (project/get-resource-node project "/value.prereq" evaluation-context)
-              resource (resource-node/resource @basis-ref node-id)
-              read-opts (workspace/make-read-opts @basis-ref workspace)]
-          (is (= {:value 42} (resource-io/evaluate-or-read-save-value! read-opts node-id resource evaluation-context)))
+
+              node-id
+              (project/get-resource-node project "/value.prereq" evaluation-context)]
+          (is (= {:value 42} (resource-io/evaluate-or-read-save-value! node-id evaluation-context)))
           (is (= {:value 42}
-                 (resource-io/evaluate-or-read-save-value! read-opts node-id resource (g/dry-run-evaluation-context evaluation-context))))
+                 (resource-io/evaluate-or-read-save-value! node-id (g/dry-run-evaluation-context evaluation-context))))
           (is (instance? ShellNode (g/node-by-id @basis-ref node-id)))
           (is (= 42 (g/node-value node-id :result evaluation-context)))
           (is (= {:value 42} (g/node-value node-id :source-value evaluation-context)))
-          (is (nil? (resource-io/evaluate-or-read-save-value! read-opts node-id resource evaluation-context))))))))
+          (is (nil? (resource-io/evaluate-or-read-save-value! node-id evaluation-context))))))))
 
 ;; Both dependency purviews follow prerequisite chains. The :all-dependencies
 ;; purview also reaches referencers across a dependency-only link.
@@ -658,6 +680,117 @@
   (property value g/Any)
   (output save-value g/Any (g/fnk [value] value)))
 
+(g/defnode ResourceWithPathOutputs
+  (inherits CachedReadResource)
+  (output dependency-proj-paths g/Any :cached :non-materializing
+          (g/fnk [non-materializing-save-value] (:dependencies non-materializing-save-value)))
+  (output prerequisite-proj-paths g/Any :cached :non-materializing
+          (g/fnk [non-materializing-save-value] (:prerequisites non-materializing-save-value))))
+
+;; Nodes can define their own path outputs without registering callbacks. A
+;; cold materialization uses those outputs and shares the read with the loader.
+(deftest custom-resource-path-outputs-test
+  (let [project-path
+        (test-util/make-temp-project-copy! "test/resources/empty_project")]
+    (with-open [_ (test-util/make-directory-deleter project-path)]
+      (with-clean-system
+        (let [workspace (test-util/setup-workspace! project-path)
+              dependencies ["/dependency.custompaths"]
+              prerequisites ["/prerequisite.custompaths"]
+
+              references
+              {:dependencies dependencies :prerequisites prerequisites}
+
+              reads (atom [])
+              loads (atom [])]
+          (g/transact
+            (workspace/register-resource-type workspace
+              :ext "custompaths"
+              :node-type ResourceWithPathOutputs
+              :read-fn (fn read-paths [_read-opts resource input]
+                         (swap! reads conj (resource/proj-path resource))
+                         (edn/read-string (slurp input)))
+              :write-fn pr-str
+              :load-fn (fn load-paths [_load-opts {:keys [node-id resource source-value]}]
+                         (swap! loads conj (resource/proj-path resource))
+                         (g/set-property node-id :value source-value))))
+          (doseq [[proj-path value] {"/cold.custompaths" references
+                                     "/prerequisite.custompaths" {}
+                                     "/dependency.custompaths" {}}]
+            (test-util/write-file-resource! workspace proj-path value))
+          (workspace/resource-sync! workspace)
+          (let [project (test-util/setup-project! workspace)
+                node-id (test-util/resource-node project "/cold.custompaths")
+                resource (resource-node/resource node-id)]
+            (g/materialize-node! node-id)
+            (is (= ["/cold.custompaths" "/prerequisite.custompaths"] @reads))
+            (is (= ["/prerequisite.custompaths" "/cold.custompaths"] @loads))
+            (is (g/shell-node? (g/node-by-id (test-util/resource-node project "/dependency.custompaths"))))
+            (g/with-auto-evaluation-context evaluation-context
+              (is (= prerequisites (vec (resource-node/referenced-proj-paths :only-prerequisites node-id resource evaluation-context))))
+              (is (= (into dependencies prerequisites)
+                     (vec (resource-node/referenced-proj-paths :all-dependencies node-id resource evaluation-context)))))))))))
+
+;; Unrelated file changes preserve both path caches. Editing the source
+;; discovers its new references using the current workspace snapshot.
+(deftest cached-dependency-and-prerequisite-paths-test
+  (let [project-path
+        (test-util/make-temp-project-copy! "test/resources/empty_project")]
+    (with-open [_ (test-util/make-directory-deleter project-path)]
+      (with-clean-system
+        (let [workspace (test-util/setup-workspace! project-path)
+              calls (atom [])
+
+              paths-fn
+              (fn paths-fn [label]
+                (fn find-existing-paths [{:keys [existing-proj-path-fn]} _resource paths]
+                  (swap! calls conj label)
+                  (coll/into-> paths [] (keep existing-proj-path-fn))))]
+          (g/transact
+            (workspace/register-resource-type workspace
+              :ext "pathcache"
+              :node-type CachedReadResource
+              :read-fn (fn read-paths [_read-opts _resource input]
+                         (edn/read-string (slurp input)))
+              :write-fn pr-str
+              :dependencies-fn (paths-fn :dependencies)
+              :prerequisites-fn (paths-fn :prerequisites)
+              :load-fn (fn load-paths [_load-opts {:keys [node-id source-value]}]
+                         (g/set-property node-id :value source-value))))
+          (test-util/write-file-resource! workspace "/refs.pathcache" ["/optional.txt"])
+          (workspace/resource-sync! workspace)
+          (let [project (test-util/setup-project! workspace)
+                node-id (test-util/resource-node project "/refs.pathcache")]
+            (dotimes [_ 2]
+              (is (nil? (g/node-value node-id :prerequisite-proj-paths))))
+            (is (= [:prerequisites] @calls))
+            (dotimes [_ 2]
+              (is (nil? (g/node-value node-id :dependency-proj-paths))))
+            (is (= [:prerequisites :dependencies] @calls))
+            (is (g/shell-node? (g/node-by-id node-id)))
+
+            (test-util/write-file-resource! workspace "/unrelated.txt" "")
+            (workspace/resource-sync! workspace)
+            (is (nil? (g/node-value node-id :dependency-proj-paths)))
+            (is (nil? (g/node-value node-id :prerequisite-proj-paths)))
+            (is (= [:prerequisites :dependencies] @calls))
+            (is (g/shell-node? (g/node-by-id node-id)))
+
+            (io/delete-file (test-util/file workspace "/unrelated.txt"))
+            (workspace/resource-sync! workspace)
+            (is (nil? (g/node-value node-id :dependency-proj-paths)))
+            (is (nil? (g/node-value node-id :prerequisite-proj-paths)))
+            (is (= [:prerequisites :dependencies] @calls))
+
+            (let [calls-before-load @calls]
+              (g/materialize-node! node-id)
+              (is (= calls-before-load @calls)))
+            (test-util/write-file-resource! workspace "/new-target.txt" "")
+            (workspace/resource-sync! workspace)
+            (g/set-property! node-id :value ["/new-target.txt"])
+            (is (= ["/new-target.txt"] (g/node-value node-id :dependency-proj-paths)))
+            (is (= ["/new-target.txt"] (g/node-value node-id :prerequisite-proj-paths)))))))))
+
 ;; Bulk reads reuse cached source-value and disk-sha256 for requested shells and
 ;; recursive prerequisites, but replacement node IDs must read changed files.
 (deftest bulk-reads-reuse-cached-shell-reads-test
@@ -668,7 +801,7 @@
               reads (atom {})
               contents {"/requested.bulkcache" {:prerequisites ["/prerequisite.bulkcache"]}
                         "/prerequisite.bulkcache" {}
-                        "/unread.bulkcache" {:value "unread"}
+                        "/unread.bulkcache" false
                         "/changed.bulkcache" {:value "before"}}]
           (g/transact
             (workspace/register-resource-type workspace
@@ -704,17 +837,19 @@
                        node-load-infos (project/read-nodes @basis-ref node-id+resource-pairs
                                          :old-node-ids-by-proj-path nodes-by-resource-path)]
               (is (= (dissoc contents "/changed.bulkcache")
-                     (into {}
-                           (map (fn [{:keys [resource source-value]}]
-                                  (pair (resource/proj-path resource) source-value)))
-                           node-load-infos)))
-              (doseq [{:keys [node-id resource disk-sha256 read-error]} node-load-infos]
-                (is (nil? read-error))
+                     (coll/into-> node-load-infos {}
+                       (map (fn [{:keys [resource source-value]}]
+                              (pair (resource/proj-path resource) source-value))))))
+              (doseq [{:keys [node-id resource disk-sha256] :as node-load-info} node-load-infos]
+                (is (not (contains? node-load-info :read-error)))
+                (is (not (contains? node-load-info :dependency-error)))
                 (is (instance? ShellNode (g/node-by-id (g/now) node-id)))
                 (is (= (resource/resource->sha256-hex resource) disk-sha256))
                 (is (= 1 (@reads (resource/proj-path resource)))))
-              (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {})
-              (doseq [{:keys [node-id source-value]} node-load-infos]
+              (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)
+              (doseq [{:keys [node-id source-value disk-sha256]} node-load-infos]
+                (is (= (pair source-value disk-sha256)
+                       (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))
                 (is (= source-value (g/node-value node-id :save-value)))))
             (let [node-id (test-util/resource-node project "/changed.bulkcache")]
               (is (instance? ShellNode (g/node-by-id (g/now) node-id)))
@@ -725,116 +860,78 @@
                 (is (= {:value "after"} (g/node-value replacement-node-id :save-value)))
                 (is (= 2 (@reads "/changed.bulkcache")))))))))))
 
-;; Searching shells caches source-value and disk-sha256 without loading nodes or
-;; discovering dependencies. Later searches and materialization reuse the read;
-;; failed reads leave shells unchanged and are excluded from search results.
-(deftest search-caches-shell-reads-test
+;; Reading either disk output initializes the shell's disk state.
+;; Materialization reuses the result even for a nil source value or read error.
+(deftest shell-disk-state-outputs-test
   (doseq [editable [false true]]
     (testing (str "editable: " editable)
-      (let [project-path (test-util/make-temp-project-copy! "test/resources/empty_project")]
+      (let [project-path
+            (test-util/make-temp-project-copy! "test/resources/empty_project")]
         (with-open [_ (test-util/make-directory-deleter project-path)]
           (when-not editable
             (test-util/set-non-editable-directories! project-path ["/resources"]))
           (with-clean-system
             (let [workspace (test-util/setup-workspace! project-path)
                   reads (atom {})
-                  load-calls (atom [])
-                  dependency-calls (atom [])
-                  prerequisite-calls (atom [])
-                  search-errors (atom [])
-                  contents {"/resources/valid.searchcache" {:value "needle"}
-                            "/resources/empty.searchcache" {}
-                            "/resources/blocked.searchcache" {:prerequisites ["/missing.searchcache"]}
-                            "/resources/broken.searchcache" {:read-error true}}]
+                  valid-proj-path "/resources/valid.diskstate"
+                  nil-proj-path "/resources/nil.diskstate"
+                  broken-proj-path "/resources/broken.diskstate"]
               (g/transact
                 (workspace/register-resource-type workspace
-                  :ext "searchcache"
+                  :ext "diskstate"
                   :editable editable
                   :node-type CachedReadResource
-                  :textual? true
                   :auto-connect-save-data? false
-                  :read-fn
-                  (fn read-search-resource [_read-opts resource input]
-                    (swap! reads update (resource/proj-path resource) (fnil inc 0))
-                    (let [source-value (edn/read-string (slurp input))]
-                      (if-not (:read-error source-value)
-                        source-value
-                        (throw (ex-info "Failed to read search resource." {})))))
+                  :read-fn (fn read-disk-state [_read-opts resource input]
+                             (swap! reads update (resource/proj-path resource) (fnil inc 0))
+                             (edn/read-string (slurp input)))
                   :write-fn pr-str
-                  :search-fn resource-node/default-ddf-resource-search-fn
-                  :dependencies-fn
-                  (fn dependencies [_read-opts resource _source-value]
-                    (swap! dependency-calls conj (resource/proj-path resource))
-                    [])
-                  :prerequisites-fn
-                  (fn prerequisites [_read-opts resource source-value]
-                    (swap! prerequisite-calls conj (resource/proj-path resource))
-                    (:prerequisites source-value))
-                  :load-fn
-                  (fn load-search-resource [_load-opts {:keys [node-id resource source-value]}]
-                    (swap! load-calls conj (resource/proj-path resource))
-                    (g/set-property node-id :value source-value))))
-              (doseq [[proj-path source-value] contents]
-                (test-util/write-file-resource! workspace proj-path source-value))
+                  :load-fn (fn load-disk-state [_load-opts {:keys [node-id source-value] :as node-load-info}]
+                             (is (contains? node-load-info :source-value))
+                             (g/set-property node-id :value source-value))))
+              (test-util/write-file-resource! workspace valid-proj-path {:value "needle"})
+              (test-util/write-file-resource! workspace nil-proj-path nil)
+              (test-util/write-file-resource! workspace broken-proj-path "{")
               (workspace/resource-sync! workspace)
               (let [project (test-util/setup-project! workspace)]
                 (is (= {} @reads))
-                (dotimes [search-index 2]
-                  (let [search-data
-                        @(project-search/make-search-data-future
-                           (fn report-error! [error]
-                             (swap! search-errors conj error))
-                           project
-                           (fn search-resource? [resource]
-                             (= "searchcache" (resource/type-ext resource))))]
-                    ;; Wait for search to commit its evaluation context.
-                    (ui/run-now nil)
-                    (is (= (dissoc contents "/resources/broken.searchcache")
-                           (into {}
-                                 (map (fn [{:keys [resource search-value]}]
-                                        (pair (resource/proj-path resource)
-                                              search-value)))
-                                 search-data)))
-                    (doseq [[proj-path source-value] contents]
-                      (let [node-id (test-util/resource-node project proj-path)
-                            node (g/node-by-id (g/now) node-id)]
-                        (is (instance? ShellNode node))
-                        (is (not (resource-node/loaded? node-id)))
-                        (if (:read-error source-value)
-                          (do
-                            (is (= (inc search-index) (@reads proj-path)))
-                            (is (not (contains? node :source-value)))
-                            (is (not (contains? node :disk-sha256))))
-                          (do
-                            (is (= 1 (@reads proj-path)))
-                            (is (= source-value (:source-value node)))
-                            (is (= (resource/resource->sha256-hex
-                                     (resource-node/resource node-id))
-                                   (:disk-sha256 node)))))))
-                    (is (= [] @load-calls))
-                    (is (= [] @dependency-calls))
-                    (is (= [] @prerequisite-calls))
-                    (is (= [] @search-errors))))
-                (let [node-id (test-util/resource-node project "/resources/valid.searchcache")
-                      resource (resource-node/resource node-id)]
+                (let [node-id (test-util/resource-node project valid-proj-path)]
+                  (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))
+                  (is (= (resource/resource->sha256-hex (resource-node/resource node-id))
+                         (g/node-value node-id :disk-sha256)))
+                  (is (= {:value "needle"} (g/node-value node-id :source-value)))
+                  (is (g/shell-node? (g/node-by-id node-id)))
                   (is (= {:value "needle"} (g/node-value node-id :save-value)))
-                  (is (= 1 (@reads "/resources/valid.searchcache")))
-                  (is (= ["/resources/valid.searchcache"] @load-calls))
-                  (is (= (when editable {:value "needle"})
-                         (g/node-value node-id :source-value)))
-                  (when editable
-                    (g/set-property! node-id :value {:value "unsaved"})
-                    (g/with-auto-evaluation-context evaluation-context
-                      (is (= {:value "unsaved"}
-                             (project-search/search-value node-id resource evaluation-context))))))
-                (let [node-id (test-util/resource-node project "/resources/blocked.searchcache")
-                      resource (resource-node/resource node-id)]
-                  (is (g/error-value? (g/node-value node-id :save-value)))
-                  (g/with-auto-evaluation-context evaluation-context
-                    (is (= (contents "/resources/blocked.searchcache")
-                           (project-search/search-value node-id resource evaluation-context))))
-                  (is (= 1 (@reads "/resources/blocked.searchcache")))
-                  (is (= ["/resources/valid.searchcache"] @load-calls)))))))))))
+                  (is (= (when editable {:value "needle"}) (g/node-value node-id :source-value)))
+                  (is (= 1 (@reads valid-proj-path))))
+                (testing "A reader returning nil still has a reusable disk digest"
+                  (let [node-id (test-util/resource-node project nil-proj-path)]
+                    (is (nil? (g/node-value node-id :source-value)))
+                    (is (= 1 (@reads nil-proj-path)))
+                    (is (g/shell-node? (g/node-by-id node-id)))
+                    (g/materialize-node! node-id)
+                    (is (nil? (g/node-value node-id :source-value)))
+                    (is (= (resource/resource->sha256-hex (resource-node/resource node-id))
+                           (g/node-value node-id :disk-sha256)))
+                    (is (= 1 (@reads nil-proj-path)))))
+                (testing "A cached read failure is reused until resource-sync picks up a repair"
+                  (let [node-id
+                        (test-util/resource-node project broken-proj-path)
+
+                        read-error
+                        (log/without-logging (g/node-value node-id :disk-sha256))]
+                    (is (g/error-value? read-error))
+                    (is (= read-error (g/node-value node-id :source-value)))
+                    (g/materialize-node! node-id)
+                    (is (= read-error (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))
+                    (is (= 1 (@reads broken-proj-path)))
+                    (test-util/write-file-resource! workspace broken-proj-path {:value "repaired"})
+                    (workspace/resource-sync! workspace)
+                    (let [repaired-node-id
+                          (test-util/resource-node project broken-proj-path)]
+                      (is (not= node-id repaired-node-id))
+                      (is (= {:value "repaired"} (g/node-value repaired-node-id :save-value)))
+                      (is (= 2 (@reads broken-proj-path))))))))))))))
 
 (g/defnode FailingLoadResource
   (inherits CachedReadResource)
@@ -845,8 +942,8 @@
                      (throw (ex-info "Failed while applying load steps." {})))))))
 
 ;; A failing load setter must leave a defective NodeImpl without partial
-;; properties, child nodes, connections or undo data. Failed non-editable
-;; resources retain source-value for fallback search. Successful loads clear it.
+;; properties, child nodes or connections. Failed non-editable resources retain
+;; source-value for fallback search. Successful loads clear it.
 ;; Both bulk and individual loads reuse the ShellNode's cached read.
 (deftest applying-load-steps-failure-test
   (doseq [bulk [false true]]
@@ -901,10 +998,8 @@
                       (is (instance? NodeImpl (g/node-by-id basis node-id)))
                       (is (g/defective? basis node-id))
                       (is (resource-node/loaded? basis node-id))
-                      (is (= source-value
-                             (g/raw-property-value basis node-id :source-value)))
-                      (is (= disk-sha256
-                             (g/raw-property-value basis node-id :disk-sha256)))
+                      (is (= [source-value disk-sha256]
+                             (g/raw-property-value basis node-id :source-value+disk-sha256)))
                       (is (nil? (g/raw-property-value basis node-id :value)))
                       (is (nil? (g/raw-property-value
                                   basis node-id :fail-loading)))
@@ -920,7 +1015,6 @@
                 (is (= disk-sha256 (g/node-value node-id :disk-sha256)))
                 (is (= 1 @reads))
                 (is (zero? @load-calls))
-                (g/reset-undo! :undo/global)
                 (log/without-logging
                   (if bulk
                     (let [node-load-infos
@@ -928,7 +1022,7 @@
                             :force-read true)]
                       (project/load-nodes! project nil node-load-infos nil
                                            progress/null-render-progress!
-                                           nil {}))
+                                           nil nil))
                     (g/with-auto-evaluation-context evaluation-context
                       (g/materialize-node! node-id evaluation-context)
                       (check-failed-load @(:basis-ref evaluation-context))
@@ -945,14 +1039,7 @@
                 (g/with-auto-evaluation-context evaluation-context
                   (is (= source-value
                          (project-search/search-value node-id resource evaluation-context))))
-                (is (= 1 @reads))
-                (when bulk
-                  (g/undo! :undo/global)
-                  (is (nil? (g/raw-property-value (g/now) node-id :value)))
-                  (is (nil? (g/node-by-id (g/now) @partial-child)))
-                  (g/redo! :undo/global)
-                  (check-failed-load (g/now))
-                  (is (= 1 @load-calls)))))))))))
+                (is (= 1 @reads))))))))))
 
 ;; Scans retain successful reads, including empty collections, on shells for
 ;; later scans and materialization. Reloads must discard stale data.
@@ -1004,23 +1091,23 @@
               (let [project (test-util/setup-project! workspace)
                     target-resource (test-util/resource workspace "/resources/target.readcache")]
                 (is (= {} @reads))
-                (dotimes [scan 2]
-                  (g/with-auto-evaluation-context evaluation-context
-                    (resource-node/materialize-resource-referencers! :only-prerequisites project [target-resource] evaluation-context))
+                (dotimes [_ 2]
+                  (log/without-logging
+                    (g/with-auto-evaluation-context evaluation-context
+                      (resource-node/materialize-resource-referencers! :only-prerequisites project [target-resource] evaluation-context)))
                   (is (= #{"/resources/target.readcache" "/resources/referencer.readcache"}
                          (into #{} (coll/keys @load-infos))))
                   (doseq [[proj-path source-value] contents]
                     (testing proj-path
                       (let [node-id (test-util/resource-node project proj-path)
                             node (g/node-by-id (g/now) node-id)]
-                        (is (= (if (:read-error source-value) (inc scan) 1) (@reads proj-path)))
+                        (is (= 1 (@reads proj-path)))
                         (when-not (contains? @load-infos proj-path)
                           (is (not (resource-node/loaded? node-id)))
-                          (is (= (not (:read-error source-value)) (contains? node :source-value)))
-                          (when-not (:read-error source-value)
-                            (is (= source-value (:source-value node)))
-                            (is (= (resource/resource->sha256-hex (resource-node/resource node-id))
-                                   (:disk-sha256 node)))))))))
+                          (if (:read-error source-value)
+                            (is (g/error-value? (:source-value+disk-sha256 node)))
+                            (is (= [source-value (resource/resource->sha256-hex (resource-node/resource node-id))]
+                                   (:source-value+disk-sha256 node)))))))))
                 (testing "Timestamp changes preserve the shell and its cached read"
                   (let [node-id (test-util/resource-node project "/resources/unrelated.readcache")]
                     (test-support/touch-until-new-mtime (io/as-file (resource-node/resource node-id)))
@@ -1099,7 +1186,8 @@
               read-opts (workspace/make-read-opts basis workspace)
               resource (resource-node/resource basis broken)
               node-load-info (project/read-node-load-info read-opts broken resource)]
-          (is (g/error-value? (:read-error node-load-info)))
+          (is (g/error-value? (:dependency-error node-load-info)))
+          (is (nil? (:read-error node-load-info)))
           (is (= {:fail true} (:source-value node-load-info)))
           (is (= (resource/resource->sha256-hex resource) (:disk-sha256 node-load-info)))
           (is (not (contains? node-load-info :prerequisite-proj-paths))))
@@ -1214,14 +1302,15 @@
 
                  node-load-infos (project/read-nodes @basis-ref new-node-id+resource-pairs :old-node-ids-by-proj-path old-node-ids-by-proj-path)
                  node-load-infos-by-proj-path (coll/pair-map-by (comp resource/proj-path :resource) node-load-infos)]
-        (doseq [[proj-path node-load-info] node-load-infos-by-proj-path]
+        (doseq [[proj-path {:keys [resource read-error dependency-error source-value disk-sha256]}] node-load-infos-by-proj-path]
+          (is (nil? read-error))
           (if (= "/independent.prereq" proj-path)
-            (is (nil? (:read-error node-load-info)))
+            (is (nil? dependency-error))
             (do
-              (is (g/error-value? (:read-error node-load-info)))
-              (is (= (edn/read-string (slurp (:resource node-load-info))) (:source-value node-load-info)))
-              (is (= (resource/resource->sha256-hex (:resource node-load-info)) (:disk-sha256 node-load-info))))))
-        (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {})
+              (is (g/error-value? dependency-error))
+              (is (= (edn/read-string (slurp resource)) source-value))
+              (is (= (resource/resource->sha256-hex resource) disk-sha256)))))
+        (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)
         (is (= ["/independent.prereq"] @load-fn-calls))
         (is (= 42 (g/node-value (old-node-ids-by-proj-path "/independent.prereq") :result)))
         (let [basis (g/now)
@@ -1231,7 +1320,7 @@
               ;; The broken prerequisite is now loaded, so it is outside this batch.
               node-load-infos (project/read-nodes basis new-node-id+resource-pairs :old-node-ids-by-proj-path old-node-ids-by-proj-path)]
           (is (= 1 (count node-load-infos)))
-          (is (g/error-value? (:read-error (first node-load-infos)))))))))
+          (is (g/error-value? (:dependency-error (first node-load-infos)))))))))
 
 ;; Prerequisites can be editor-only dependencies and must precede consumers in
 ;; bulk load operations.
@@ -1257,11 +1346,11 @@
                  order (coll/into-> node-load-infos {}
                          (map-indexed (fn [index info]
                                         (pair (resource/proj-path (:resource info)) index))))]
-        (is (coll/every? #(nil? (:read-error %)) node-load-infos))
+        (is (coll/every? #(nil? (:dependency-error %)) node-load-infos))
         (is (= 4 (count node-load-infos)))
         (is (< (order "/d.prereq") (order "/b.prereq") (order "/a.prereq")))
         (is (< (order "/d.prereq") (order "/c.prereq") (order "/a.prereq")))
-        (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {})
+        (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)
         (is (= 4 (count @load-fn-calls)))))))
 
 ;; Missing paths must block both materialization and bulk reload paths and
@@ -1281,7 +1370,7 @@
                   root-resource (resource-node/resource basis root)
                   new-node-id+resource-pairs [(pair root root-resource)]
                   node-load-infos (project/read-nodes basis new-node-id+resource-pairs :old-node-ids-by-proj-path old-node-ids-by-proj-path)]
-              (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {})))
+              (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)))
           (let [error (g/node-value root :result)]
             (is (g/error-value? error))
             (is (coll/any? #(and (= :file-not-found (get-in % [:user-data :type]))
@@ -1376,7 +1465,7 @@
                         resources)
 
                   node-load-infos (project/read-nodes basis new-node-id+resource-pairs :old-node-ids-by-proj-path old-node-ids-by-proj-path)]
-              (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {})))
+              (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)))
           (is (= 5 (g/node-value dependent :result)))
           (is (= ["/prerequisite.prereq" "/dependent.prereq"] @load-fn-calls)))))))
 
@@ -1403,7 +1492,7 @@
                      old-node-ids-by-proj-path (g/node-value project :nodes-by-resource-path evaluation-context)
                      new-node-id+resource-pairs [(pair root root-resource)]
                      node-load-infos (project/read-nodes @basis-ref new-node-id+resource-pairs :old-node-ids-by-proj-path old-node-ids-by-proj-path)]
-            (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {})))
+            (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)))
         (is (g/error-value? (g/node-value (test-util/resource-node project "/root.prereq") :result)))
         (is (= [] @load-fn-calls))
         (test-util/write-file-resource! workspace "/b.prereq" {:value 42})

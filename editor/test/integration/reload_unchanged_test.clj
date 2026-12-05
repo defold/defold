@@ -131,7 +131,7 @@
                     old-nodes-by-path (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)
                     resource-change-plan (resource-update/resource-change-plan
                                            old-nodes-by-path
-                                           #(g/raw-property-value @basis-ref % :disk-sha256)
+                                           #(resource-node/cached-disk-sha256 @basis-ref %)
                                            changes)]
                 (swap! resource-change-plans-atom conj resource-change-plan)))))
 

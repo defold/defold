@@ -63,7 +63,7 @@
   (:import [clojure.lang ArityException ExceptionInfo]
            [com.dynamo.bob ClassLoaderScanner]
            [com.dynamo.bob.archive.packages PackageProviders]
-           [java.io File FileNotFoundException]
+           [java.io File]
            [java.util.concurrent.atomic AtomicLong]
            [org.apache.commons.io FilenameUtils]))
 
@@ -155,8 +155,13 @@
               ;; Failed loads retain source-value for fallback search.
               (and (resource/stateful? resource)
                    (not (resource/editable? resource)))
-              (conj (g/non-undoable
-                      (g/set-property node-id :source-value nil)))))
+              (into (g/update-property
+                      node-id
+                      :source-value+disk-sha256
+                      (fn release-source-value [read-result]
+                        (if (map-entry? read-result)
+                          (pair nil (val read-result))
+                          read-result))))))
           (catch Exception exception
             (load-error-tx-data exception))
           (catch Throwable throwable
@@ -201,22 +206,32 @@
 (defn resource-load-dependencies
   "Given a source-value or a save-value, returns a map that may contain a vector
   of :dependency-proj-paths alongside a vector of :prerequisite-proj-paths, or a
-  :read-error ErrorValue."
+  :dependency-error ErrorValue."
   [read-opts node-id resource resource-type source-value]
-  (resource-io/resource-load-dependencies :all-dependencies read-opts node-id resource resource-type source-value))
+  (resource-io/resource-load-dependencies read-opts node-id resource resource-type source-value))
 
-(defn- make-node-load-info [read-opts node-id resource resource-type read-result]
-  (let [node-load-info {:node-id node-id
-                        :owner-resource resource
-                        :resource resource
-                        :resource-type resource-type}]
+(defn- make-node-load-info [read-opts node-id resource resource-type read-result shell-evaluation-context]
+  (let [node-load-info
+        {:node-id node-id
+         :owner-resource resource
+         :resource resource
+         :resource-type resource-type}]
     (if (g/error-value? read-result)
       (assoc node-load-info :read-error read-result)
       (let [[source-value disk-sha256] read-result
-            resource-load-dependencies (resource-load-dependencies read-opts node-id resource resource-type source-value)]
-        (cond-> (coll/merge node-load-info resource-load-dependencies)
+
+            dependency-info
+            (if-not shell-evaluation-context
+              (resource-load-dependencies read-opts node-id resource resource-type source-value)
+              (resource-io/dependency-results->dependency-info
+                (g/node-value node-id :dependency-proj-paths shell-evaluation-context)
+                (g/node-value node-id :prerequisite-proj-paths shell-evaluation-context)))]
+        (cond-> (coll/merge node-load-info dependency-info)
           read-result (assoc :source-value source-value
                              :disk-sha256 disk-sha256))))))
+
+(defn- node-load-error [{:keys [read-error dependency-error]}]
+  (or read-error dependency-error))
 
 (defn read-node-load-info
   "Reads from disk and returns a node-load-info map. The map contains the
@@ -241,19 +256,23 @@
     The resource-type of the supplied resource.
 
   :read-error (optional)
-    If the resource does not exist, or reading or prerequisite discovery fails,
-    this will be an ErrorValue with details about what went wrong. A successful
-    read retains its :source-value and :disk-sha256 even if prerequisites
-    prevent loading, but the dependency fields below will be omitted.
+    If the resource does not exist or reading fails, this will be an ErrorValue
+    with details about what went wrong.
 
   :source-value (optional)
-    When the resource-type specifies a :read-fn, this will be its return value
-    after we successfully call it. Binary files with unknown extensions have
-    no textual source value.
+    Present after a successful read, even when the reader returns nil.
+    Binary files with unknown extensions have no textual source value.
 
   :disk-sha256 (optional)
-    When the resource-type specifies a :read-fn, this will be a hex string hash
-    of the bytes consumed during the read operation.
+    Present alongside :source-value after a successful read. The hex SHA-256
+    digest of the bytes consumed during the read operation, or nil if no digest
+    was computed. Embedded resources get their source value from their owner
+    and omit this key.
+
+  :dependency-error (optional)
+    An ErrorValue when dependency discovery or prerequisite validation failed.
+    The successful disk read remains available for search and reload, but the
+    dependency fields below will be omitted.
 
   :dependency-proj-paths (optional)
     When the resource-type specifies a :dependencies-fn, this will be a vector
@@ -268,9 +287,7 @@
     Prerequisite resource nodes are guaranteed to be loaded before our node."
   [read-opts node-id resource]
   {:pre [(g/node-id? node-id)]}
-  (let [resource-metrics (:resource-metrics read-opts)
-
-        {:keys [read-fn] :as resource-type}
+  (let [resource-type
         (resource/lookup-resource-type resource (:editable->type-ext->resource-type read-opts))
 
         ;; Seeing as how we're operating on a list of resources that we got from
@@ -280,41 +297,27 @@
         ;; is pointing to exists. Although unlikely, it is also possible the
         ;; resource was deleted in the time that passed since we got the list.
         read-result
-        (if read-fn
-          (try
-            (du/measuring resource-metrics (resource/proj-path resource) :read-source-value
-              (resource-io/read-source-value+sha256-hex read-opts resource resource-type))
-            (catch FileNotFoundException _
-              (make-file-not-found-error node-id resource))
-            (catch Exception exception
-              (log/warn :msg (format "Unable to read resource '%s'" (resource/proj-path resource)) :exception exception)
-              (resource-io/resource-load-error node-id resource exception))
-            (catch Throwable throwable
-              (let [proj-path (resource/proj-path resource)]
-                (throw (ex-info (format "Error when reading resource '%s'" proj-path)
-                                {:node-type (resource-type->node-type resource-type)
-                                 :proj-path proj-path}
-                                throwable)))))
-
-          ;; Since we won't read the file at this time, we can't rely on the
-          ;; FileNotFoundException being thrown by the read attempt. Instead, we
-          ;; explicitly check that the file exists, which will follow symlinks.
-          (when (and (resource/stateful-resource-type? resource-type)
-                     (resource/symlink? resource)
-                     (not (resource/exists? resource)))
-            (make-file-not-found-error node-id resource)))]
-    (make-node-load-info read-opts node-id resource resource-type read-result)))
+        (try
+          (resource-io/read-source-value+disk-sha256 read-opts node-id resource resource-type)
+          (catch Throwable throwable
+            (let [proj-path (resource/proj-path resource)]
+              (throw (ex-info (format "Error when reading resource '%s'" proj-path)
+                              {:node-type (resource-type->node-type resource-type)
+                               :proj-path proj-path}
+                              throwable)))))]
+    (make-node-load-info read-opts node-id resource resource-type read-result nil)))
 
 (defn- read-node-load-info-with-cached-read [basis read-opts node-id resource]
   (let [node (g/node-by-id basis node-id)
-        source-value (when (in/shell-node? node)
-                       (:source-value node))]
-    (if (nil? source-value)
+
+        read-result
+        (when (in/shell-node? node)
+          (:source-value+disk-sha256 node))]
+    (if-not read-result
       (read-node-load-info read-opts node-id resource)
-      (let [{:keys [editable->type-ext->resource-type]} read-opts
-            resource-type (resource/lookup-resource-type resource editable->type-ext->resource-type)
-            read-result (pair source-value (:disk-sha256 node))]
-        (make-node-load-info read-opts node-id resource resource-type read-result)))))
+      (let [resource-type
+            (resource/lookup-resource-type resource (:editable->type-ext->resource-type read-opts))]
+        (make-node-load-info read-opts node-id resource resource-type read-result nil)))))
 
 (defn resource-node-load-order
   "Visits each reachable node once, placing dependencies before their dependents
@@ -341,13 +344,12 @@
                (conj order node-id))
         order))))
 
-(defn ^{:dynamic (system/defold-dev?)} node-load-info-tx-data [{:keys [node-id read-error resource-type] :as node-load-info} load-opts]
+(defn ^{:dynamic (system/defold-dev?)} node-load-info-tx-data [{:keys [node-id resource-type] :as node-load-info} load-opts]
   ;; At this point, the node-id refers to a created node in the graph.
   (let [load-tx-data
-        (if-not read-error
-          (load-resource-node load-opts node-load-info)
-          (let [node-type (resource-type->node-type resource-type)]
-            (g/mark-defective node-id node-type read-error)))]
+        (if-let [error (node-load-error node-load-info)]
+          (g/mark-defective node-id (resource-type->node-type resource-type) error)
+          (load-resource-node load-opts node-load-info))]
 
     (e/concat
       (g/materialize-shell node-id)
@@ -504,22 +506,21 @@
     (read-node-load-infos-impl read-node-load-info-fn node-id+resource-pairs progress-size render-progress!)))
 
 (defn node-load-info->disk-state-tx-data
-  "Initializes a resource node's disk state non-undoably before loading it."
-  [{:keys [disk-sha256 node-id read-error resource source-value] :as _node-load-info}]
-  (when (resource/stateful? resource)
-    (g/non-undoable
-      (e/concat
-        (g/materialize-shell node-id)
-        (when (resource/file-resource? resource)
-          (g/set-property node-id :disk-sha256 disk-sha256))
-        ;; Editable resources retain source-value for dirty checking.
-        ;; Non-editable resources release it after successful loading.
-        ;; Failed loads retain it for search when save-value is an error.
-        (when-some [disk-value (if (some? source-value) source-value read-error)]
-          (e/concat
-            (g/set-property node-id :source-value disk-value)
-            (when (g/error-value? disk-value)
-              (g/mark-defective node-id (resource-node-type resource) disk-value))))))))
+  "Initializes a resource node's disk state before loading it."
+  [{:keys [node-id resource-type read-error source-value disk-sha256] :as node-load-info}]
+  (when (resource/stateful-resource-type? resource-type)
+    (e/concat
+      (g/materialize-shell node-id)
+      ;; Editable resources retain source-value for dirty checking.
+      ;; Non-editable resources release it after successful loading.
+      ;; Failed loads retain it for search when save-value is an error.
+      (when-let [read-result
+                 (or read-error
+                     (when (contains? node-load-info :source-value)
+                       (pair source-value disk-sha256)))]
+        (g/set-property node-id :source-value+disk-sha256 read-result))
+      (when read-error
+        (g/mark-defective node-id (resource-type->node-type resource-type) read-error)))))
 
 (defn log-cache-info! [cache message]
   ;; Disabled during tests to minimize log spam.
@@ -538,10 +539,12 @@
         (and (not (excluded-resource-node-id? node-id))
              (g/connected? basis node-id :save-data project :save-data))))
     (mapcat
-      (fn [{:keys [node-id read-error resource source-value]}]
-        (let [save-data-endpoint+cached-value
+      (fn [{:keys [node-id resource source-value] :as node-load-info}]
+        (let [error (node-load-error node-load-info)
+
+              save-data-endpoint+cached-value
               (pair (g/endpoint node-id :save-data)
-                    (or read-error
+                    (or error
                         (resource-node/make-save-data node-id resource source-value false)))
 
               is-save-value-output-cached
@@ -552,7 +555,7 @@
           (cond-> [save-data-endpoint+cached-value]
             is-save-value-output-cached
             (conj (pair (g/endpoint node-id :save-value)
-                        (or read-error source-value)))))))))
+                        (or error source-value)))))))))
 
 (defn cache-loaded-save-data! [node-load-infos project excluded-resource-node-id?]
   (g/cache-output-values!
@@ -679,12 +682,12 @@
   (let [resource (val node-id+resource-pair)]
     (resource/proj-path resource)))
 
-(defn- node-load-info-read-error [{:keys [node-id resource prerequisite-proj-paths] :as node-load-info} exception causes]
+(defn- node-load-info-dependency-error [{:keys [node-id resource prerequisite-proj-paths] :as node-load-info} exception causes]
   (let [causes (into [] (distinct) causes)]
     (-> node-load-info
         ;; Preserve source-value and disk-sha256 from the successful read.
         (dissoc :dependency-proj-paths :prerequisite-proj-paths)
-        (assoc :read-error
+        (assoc :dependency-error
           (cond-> (resource-io/invalid-content-error node-id nil :fatal resource exception)
             (coll/not-empty causes) (assoc :causes causes)
             ;; Reload metadata must survive failed loading, even for cycles.
@@ -705,7 +708,7 @@
       (let [proj-path (resource/proj-path missing-resource)
             exception (ex-info (str "Unable to load prerequisite '" proj-path "'.")
                                {:ex-type :prerequisite-failed :prerequisite-proj-path proj-path})]
-        (node-load-info-read-error node-load-info exception [(make-file-not-found-error node-id missing-resource)])))))
+        (node-load-info-dependency-error node-load-info exception [(make-file-not-found-error node-id missing-resource)])))))
 
 (defn- validate-and-sort-load-prerequisites [node-load-infos basis old-node-ids-by-proj-path old-node-id->new-resource]
   ;; Bulk reloads do not claim materialization promises. Validate their read
@@ -730,7 +733,9 @@
                     (when-let [node (g/node-by-id basis node-id)]
                       (when (resource-node/node-loaded? basis node)
                         (when-let [errors (coll/not-empty (gt/get-property node basis :_output-jammers))]
-                          (pair proj-path {:read-error (g/error-aggregate (into [] (distinct) (coll/vals errors)))}))))))))]
+                          (let [causes
+                                (coll/into-> (coll/vals errors) [] (distinct))]
+                            (pair proj-path {:dependency-error (g/error-aggregate causes)})))))))))]
     (loop [pending (mapv (comp vector resource/proj-path :resource) (rseq (vec node-load-infos)))
            checked failed-loaded-prerequisites
            load-order []]
@@ -743,13 +748,16 @@
             (contains? checked proj-path)
             (recur (pop pending) checked load-order)
 
-            (:read-error info)
+            (node-load-error info)
             (recur (pop pending) (assoc checked proj-path info) (conj load-order proj-path))
 
             :else
             (let [prerequisites (:prerequisite-proj-paths info)
                   cycle-start (coll/first-where (set path) prerequisites)
-                  failed-prerequisite (coll/first-where #(:read-error (checked %)) prerequisites)
+
+                  failed-prerequisite
+                  (coll/first-where (comp node-load-error checked) prerequisites)
+
                   unread (into [] (comp (filter #(contains? proj-path->info %))
                                         (remove #(contains? checked %))) prerequisites)]
               (cond
@@ -757,13 +765,13 @@
                 (let [cycle (conj (into [] (drop-while #(not= cycle-start %)) path) cycle-start)
                       exception (ex-info (str "Circular resource prerequisites: " (coll/join-to-string " -> " cycle))
                                          {:ex-type :prerequisite-cycle :cycle-proj-paths cycle})]
-                  (recur (pop pending) (assoc checked proj-path (node-load-info-read-error info exception nil))
+                  (recur (pop pending) (assoc checked proj-path (node-load-info-dependency-error info exception nil))
                          (conj load-order proj-path)))
 
                 failed-prerequisite
                 (let [exception (ex-info (str "Unable to load prerequisite '" failed-prerequisite "'.")
                                          {:ex-type :prerequisite-failed :prerequisite-proj-path failed-prerequisite})]
-                  (recur (pop pending) (assoc checked proj-path (node-load-info-read-error info exception [(:read-error (checked failed-prerequisite))]))
+                  (recur (pop pending) (assoc checked proj-path (node-load-info-dependency-error info exception [(node-load-error (checked failed-prerequisite))]))
                          (conj load-order proj-path)))
 
                 (coll/empty? unread)
@@ -1047,9 +1055,12 @@
 
 (declare workspace)
 
-(defn load-nodes! [project prelude-tx-data node-load-infos postlude-tx-data render-progress! resource-metrics transact-opts]
+(defn load-nodes!
+  "Loads the batch in a single non-undoable transaction."
+  [project prelude-tx-data node-load-infos postlude-tx-data render-progress! resource-metrics transact-opts]
   (let [{:keys [basis] :as tx-result}
-        (g/transact transact-opts
+        (g/transact
+          (assoc transact-opts :undoable false)
           (e/concat
             prelude-tx-data
             (e/mapcat node-load-info->disk-state-tx-data node-load-infos)
@@ -1166,13 +1177,20 @@
           node-ids
           resources)))
 
-(defn- read-materialization-node-load-info [basis node-id resource read-opts proj-path->resource-node-id]
-  (let [workspace (resource/workspace resource)
+(defn- read-materialization-node-load-info [evaluation-context node-id resource read-opts proj-path->resource-node-id]
+  (let [basis @(:basis-ref evaluation-context)
+        workspace (resource/workspace resource)
+
+        resource-type
+        (resource/lookup-resource-type resource (:editable->type-ext->resource-type read-opts))
+
+        read-result
+        (g/node-value node-id :source-value+disk-sha256 evaluation-context)
 
         node-load-info
         (check-missing-load-prerequisites
           basis
-          (read-node-load-info-with-cached-read basis read-opts node-id resource)
+          (make-node-load-info read-opts node-id resource resource-type read-result evaluation-context)
           (fn [proj-path]
             (some->> (proj-path->resource-node-id proj-path)
                      (resource-node/resource basis))))]
@@ -1197,11 +1215,11 @@
 
         node-load-info
         (g/tx-cached-value! evaluation-context [::node-load-infos node-id]
-          (read-materialization-node-load-info @basis-ref node-id resource read-opts proj-path->resource-node-id)
+          (read-materialization-node-load-info evaluation-context node-id resource read-opts proj-path->resource-node-id)
           :tx-cache/reuse)
 
         node-load-info
-        (if (:read-error node-load-info)
+        (if (node-load-error node-load-info)
           node-load-info
           (try
             (let [prerequisite-node-ids
@@ -1223,7 +1241,7 @@
                                        (coll/join-to-string " -> " (e/map node-proj-path cycle-node-ids)))
                                   (str "Unable to load prerequisite '" (node-proj-path prerequisite-node-id) "'."))
                         exception (ex-info message (ex-data exception) exception)]
-                    (node-load-info-read-error node-load-info exception (coll/vals errors))))))))]
+                    (node-load-info-dependency-error node-load-info exception (coll/vals errors))))))))]
     {:tx-data
      (e/concat
        (node-load-info->disk-state-tx-data node-load-info)
@@ -1538,6 +1556,27 @@
                       (du/measuring resource-metrics (resource/proj-path resource) :collect-overridden-properties
                         (g/collect-overridden-properties old-node-id evaluation-context))]
                   (update collected resource coll/merge properties))))))]
+    ;; Significant resource changes can replace or delete nodes referenced
+    ;; by existing undo entries, so clear undo before the first mutation.
+    ;; Doing this up front also prevents a failed reload from leaving stale
+    ;; undo entries. All transactions from this point on will be
+    ;; non-undoable. Find out if we have any significant changes, but take
+    ;; care to exclude non-change information such as the list of :kept
+    ;; resources from this check.
+    (when (coll/any? coll/not-empty (coll/vals (dissoc plan :invalidate-outputs :kept)))
+      (g/reset-undo! :undo/global))
+
+    ;; A loader in this batch can evaluate a changed resource's outputs.
+    (when-let [node-ids (coll/not-empty (:invalidate-outputs plan))]
+      ;; Invalidate all outputs of changed stateless nodes
+      (du/measuring process-metrics :invalidate-outputs
+        (du/if-metrics
+          (let [basis (g/now)]
+            (doseq [node-id node-ids]
+              (du/measuring resource-metrics (resource/proj-path (resource-node/resource basis node-id)) :invalidate-outputs
+                (g/transact transact-opts (g/invalidate node-id)))))
+          (g/transact transact-opts (e/map g/invalidate node-ids)))))
+
     (g/with-evaluation-context [old-evaluation-context (g/make-evaluation-context)]
       (let [old-basis @(:basis-ref old-evaluation-context)
             old-node-ids-by-proj-path (g/tx-cached-node-value! project :nodes-by-resource-path old-evaluation-context :tx-cache/reuse)
@@ -1598,16 +1637,6 @@
             (coll/into-> (coll/keys loaded-predecessors-by-proj-path) #{}
               (map new-node-ids-by-proj-path))]
 
-        ;; Significant resource changes can replace or delete nodes referenced
-        ;; by existing undo entries, so clear undo before the first mutation.
-        ;; Doing this up front also prevents a failed reload from leaving stale
-        ;; undo entries. All transactions from this point on will be
-        ;; non-undoable. Find out if we have any significant changes, but take
-        ;; care to exclude non-change information such as the list of :kept
-        ;; resources from this check.
-        (when (coll/any? coll/not-empty (vals (dissoc plan :invalidate-outputs :kept)))
-          (g/reset-undo! :undo/global))
-
         (let [prelude-tx-data
               (e/concat
                 ;; Create the new nodes in the graph.
@@ -1667,12 +1696,6 @@
                   (resource/proj-path target-resource)
                   old-proj-path))
 
-              read-opts
-              (workspace/make-read-opts
-                old-basis workspace
-                :include-editor-dependencies true
-                :resource-metrics resource-metrics)
-
               old-node-id->dependency-proj-paths
               (fn/memoize
                 (fn old-node-id->dependency-proj-paths [old-node-id]
@@ -1680,11 +1703,10 @@
                              (resource-node/loaded? old-basis old-node-id))
                     (let [resource (g/valid-node-value old-node-id :resource old-evaluation-context)]
                       (du/measuring resource-metrics (resource/proj-path resource) :find-old-reload-dependencies
-                        (when-some [dependencies-fn (:dependencies-fn (resource/resource-type resource))]
-                          (let [save-value (resource-io/evaluate-or-read-save-value! read-opts old-node-id resource old-evaluation-context)]
-                            (when-not (g/error? save-value)
-                              (mapv dependency-proj-path-after-move
-                                    (dependencies-fn read-opts resource save-value))))))))))
+                        (let [dependencies
+                              (g/node-value old-node-id :dependency-proj-paths old-evaluation-context)]
+                          (when-not (g/error? dependencies)
+                            (mapv dependency-proj-path-after-move dependencies))))))))
 
               node-load-infos
               (let [render-progress!
@@ -1735,20 +1757,6 @@
                 (let [resource (resource-node/resource basis node-id)
                       flaw (make-file-not-found-error node-id resource)]
                   (g/mark-defective node-id flaw))))))
-
-        ;; Invalidate all outputs of changed stateless nodes
-        (du/measuring process-metrics :invalidate-outputs
-          (let [basis (g/now)]
-            (du/if-metrics
-              (doseq [node-id (:invalidate-outputs plan)]
-                (du/measuring resource-metrics (resource/proj-path (resource-node/resource basis node-id)) :invalidate-outputs
-                  (g/invalidate-outputs! (mapv #(g/endpoint node-id %)
-                                               (g/output-labels (g/node-type* basis node-id))))))
-              (g/invalidate-outputs!
-                (coll/into-> (:invalidate-outputs plan) []
-                  (mapcat (fn [node-id]
-                            (mapv #(g/endpoint node-id %)
-                                  (g/output-labels (g/node-type* basis node-id))))))))))
 
         ;; restore overridden properties.
         (du/measuring process-metrics :restore-overridden-properties
@@ -1900,7 +1908,7 @@
   (reload-plugins! project (set/union (set (:added changes)) (set (:changed changes))))
   (g/let-ec [{:keys [basis-ref]} evaluation-context
              old-nodes-by-path (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)
-             old-node->old-disk-sha256 #(g/raw-property-value @basis-ref % :disk-sha256)
+             old-node->old-disk-sha256 #(resource-node/cached-disk-sha256 @basis-ref %)
 
              resource-change-plan
              (du/metrics-time "Generate resource change plan"
@@ -1984,6 +1992,9 @@
   (input dependencies g/Any)
   (input breakpoints Breakpoints :array :substitute gu/array-subst-remove-errors)
   (input proj-path+meta-info-pairs g/Any :array :substitute gu/array-subst-remove-errors)
+  (input game-properties-resources resource/Resource :array)
+
+  (output game-properties-resources g/Any (gu/passthrough game-properties-resources))
 
   (output selected-outline-entries g/Any :cached
           (g/fnk [all-selected-node-outlines]
@@ -2079,7 +2090,10 @@
                  proj-path+meta-info-pairs))
 
              :game-project-proj-path->additional-meta-info
-             (coll/pair-map-by #(str (FilenameUtils/removeExtension (key %)) ".project") val proj-path+meta-info-pairs)})))
+             (coll/pair-map-by
+               #(str (FilenameUtils/removeExtension (key %)) ".project")
+               val
+               proj-path+meta-info-pairs)})))
 
 (defn find-resources [project query]
   (let [resource-path-to-node (g/node-value project :nodes-by-resource-path)
@@ -2232,15 +2246,29 @@
 (defn cache-retain?
   ([endpoint]
    (case (g/endpoint-label endpoint)
-     (:repaint-info :right-split-desc :scene-view-ids :tick-info) true
-     (:build-targets) (project-resource-node? (g/now) (g/endpoint-node-id endpoint))
-     (:save-data :save-value) (project-file-resource-node? (g/now) (g/endpoint-node-id endpoint))
+     (:repaint-info :right-split-desc :scene-view-ids :tick-info)
+     true
+
+     (:build-targets :dependency-proj-paths :prerequisite-proj-paths)
+     (project-resource-node? (g/now) (g/endpoint-node-id endpoint))
+
+     (:save-data :save-value)
+     (project-file-resource-node? (g/now) (g/endpoint-node-id endpoint))
+
+     ;; else
      false))
   ([basis endpoint]
    (case (g/endpoint-label endpoint)
-     (:repaint-info :right-split-desc :scene-view-ids :tick-info) true
-     (:build-targets) (project-resource-node? basis (g/endpoint-node-id endpoint))
-     (:save-data :save-value) (project-file-resource-node? basis (g/endpoint-node-id endpoint))
+     (:repaint-info :right-split-desc :scene-view-ids :tick-info)
+     true
+
+     (:build-targets :dependency-proj-paths :prerequisite-proj-paths)
+     (project-resource-node? basis (g/endpoint-node-id endpoint))
+
+     (:save-data :save-value)
+     (project-file-resource-node? basis (g/endpoint-node-id endpoint))
+
+     ;; else
      false)))
 
 (defn- cached-build-target-output? [node-id label evaluation-context]

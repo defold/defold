@@ -33,9 +33,11 @@
             [editor.properties :as properties]
             [editor.protobuf :as protobuf]
             [editor.resource :as resource]
+            [editor.resource-node :as resource-node]
             [editor.scene :as scene]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
+            [service.log :as log]
             [support.gl-support :as gl-support]
             [util.coll :as coll])
   (:import [ch.qos.logback.classic Logger]
@@ -628,6 +630,29 @@
             (is (s/includes? (test-util/localization (g/error-message error))
                              "gradient radius must be greater than zero")))
           (is (g/error-fatal? (g/node-value font-node :build-targets))))))))
+
+;; Bitmap fonts can supply their digest before loading. A successful load
+;; releases the decoded metadata, while an invalid page is a shared read error.
+(deftest bitmap-font-shell-disk-state-test
+  (test-util/with-temp-project-content
+    {"/valid.fnt" "info face=Example size=16 padding=0,0,0,0 spacing=0,0\npage id=0 file=\"texture.png\"\n"
+     "/invalid.fnt" "info face=Example size=16 padding=0,0,0,0 spacing=0,0\n"}
+    (let [node-id (test-util/resource-node project "/valid.fnt")
+          digest (g/node-value node-id :disk-sha256)]
+      (is (= (resource/resource->sha256-hex (resource-node/resource node-id)) digest))
+      (is (= {:font-source-size 16 :texture-file-name "texture.png"} (g/node-value node-id :source-value)))
+      (is (g/shell-node? (g/node-by-id node-id)))
+      (is (= 16 (g/node-value node-id :font-source-size)))
+      (is (not (g/shell-node? (g/node-by-id node-id))))
+      (testing "We don't have the unneeded source-value, only the disk-sha256."
+        (is (= (coll/pair nil digest)
+               (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))))
+    (log/without-logging
+      (let [node-id (test-util/resource-node project "/invalid.fnt")
+            error (g/node-value node-id :disk-sha256)]
+        (is (g/error-value? error))
+        (is (= error (g/node-value node-id :source-value)))
+        (is (g/shell-node? (g/node-by-id node-id)))))))
 
 (deftest bmfont-uses-glyph-bank-native-rich-text-preview
   (test-util/with-loaded-project "test/resources/reload_unchanged_project"

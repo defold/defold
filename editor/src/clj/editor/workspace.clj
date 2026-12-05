@@ -334,7 +334,8 @@ ordinary paths."
     :stateless?         whether or not the node stores any state that needs to
                         be reloaded if the resource is modified externally. When
                         true, we can simply invalidate its outputs without
-                        replacing the node in the graph. Defaults to true if
+                        replacing the node in the graph. Stateless types must
+                        omit both :read-fn and :write-fn. Defaults to true if
                         there is no :load-fn.
     :allow-unloaded-use Allow references to .defunload:ed resources of this type
                         from loaded resources. Basically, this is a declaration
@@ -386,6 +387,11 @@ ordinary paths."
                                              (let [ext (string/lower-case ext)]
                                                (pair ext (assoc resource-type :ext ext :build-ext (or build-ext (str ext "c")))))))
                                       ext))]
+    (when (:stateless? resource-type)
+      (doseq [callback [:read-fn :write-fn]
+              :when (some? (resource-type callback))]
+        (throw (ex-info (format "Stateless resource type %s cannot declare %s." (pr-str ext) callback)
+                        {:ext ext :callback callback}))))
     (g/non-undoable
       (g/update-property workspace :resource-types editable-resource-type-map-update-fn resource-types-by-ext)
       (g/update-property workspace :resource-types-non-editable non-editable-resource-type-map-update-fn resource-types-by-ext))))
@@ -559,13 +565,17 @@ ordinary paths."
 
 (defn make-read-opts
   "Captures workspace data for readers, sanitizers and dependency discovery.
+
   The resource-type maps, resource map and lookup functions use this snapshot
   without querying the graph. :template-resource-fn takes a resource-type and
   a boolean indicating whether to consider user templates."
   [basis workspace & {:as additional-kw-opts}]
   {:pre [(coll/every? keyword? (coll/keys additional-kw-opts))]}
   (let [project-directory (project-directory basis workspace)
-        editable-proj-path? (g/raw-property-value basis workspace :editable-proj-path?)
+
+        editable-proj-path?
+        (g/raw-property-value basis workspace :editable-proj-path?)
+
         proj-path->resource (g/raw-property-value basis workspace :resource-map)
 
         existing-proj-path-fn

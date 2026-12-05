@@ -37,14 +37,9 @@
 
   Shells read and cache their source. Loaded resources use the current save
   value, falling back to the retained source on a save error."
-  [node-id resource {:keys [basis-ref] :as evaluation-context}]
-  (let [workspace (resource/workspace resource)
-
-        read-opts
-        (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
-
-        save-value
-        (resource-io/evaluate-or-read-save-value! read-opts node-id resource evaluation-context)]
+  [node-id _resource {:keys [basis-ref] :as evaluation-context}]
+  (let [save-value
+        (resource-io/evaluate-or-read-save-value! node-id evaluation-context)]
     (if (and (g/error-value? save-value)
              (not (g/shell-node? (g/node-by-id @basis-ref node-id))))
       (g/node-value node-id :source-value evaluation-context)

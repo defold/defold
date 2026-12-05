@@ -68,6 +68,23 @@
         (test-util/set-code-editor-source! script-node "require \"\"\"\"")
         (test-util/set-code-editor-source! script-node "require \"a.b.c\"\"")))))
 
+;; Looking up a Lua module's prerequisites leaves its shell unread. Dependencies
+;; stay cached across unrelated file changes and follow edits to require calls.
+(deftest cached-script-dependency-proj-paths-test
+  (test-util/with-temp-project-content
+    {"/script.lua" "require 'other'"}
+    (let [script (test-util/resource-node project "/script.lua")]
+      (is (nil? (g/node-value script :prerequisite-proj-paths)))
+      (is (nil? (g/raw-property-value (g/now) script :source-value+disk-sha256)))
+      (let [script-dependencies (g/node-value script :dependency-proj-paths)]
+        (is (= ["/other.lua"] script-dependencies))
+        (test-util/write-file-resource! workspace "/unrelated.txt" "")
+        (workspace/resource-sync! workspace)
+        (is (identical? script-dependencies (g/node-value script :dependency-proj-paths)))
+        (is (g/shell-node? (g/node-by-id script))))
+      (test-util/set-code-editor-source! script "require 'replacement'")
+      (is (= ["/replacement.lua"] (g/node-value script :dependency-proj-paths))))))
+
 (defn- lines [& args] (str (str/join "\n" args) "\n"))
 
 (deftest inexact-require-casing-produces-build-error

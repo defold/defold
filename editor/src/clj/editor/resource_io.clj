@@ -17,7 +17,6 @@
             [dynamo.graph :as g]
             [editor.localization :as localization]
             [editor.resource :as resource]
-            [internal.node :as in]
             [service.log :as log]
             [util.coll :as coll]
             [util.debug-util :as du]
@@ -79,92 +78,100 @@
        (invalid-content-error ~node-id ~label :fatal ~resource e#))))
 
 (defn guarded-source-value [node-id resource source-value]
-  (if (resource/exists? resource)
+  (if (or (resource/exists? resource)
+          (and (file-not-found-error? source-value)
+               (= resource (get-in source-value [:user-data :resource]))))
     source-value
     (file-not-found-error node-id :source-value :fatal resource)))
 
-(defn read-source-value+sha256-hex
+(defn read-source-value+disk-sha256
   "Returns the registered reader's source value and disk digest.
 
-  Returns nil for binary placeholders and resources without a reader."
-  [read-opts resource resource-type]
-  (when-let [read-fn (:read-fn resource-type)]
-    (when (or (not (resource/placeholder-resource-type? resource-type))
-              (not (text-util/binary? resource)))
-      (resource/read-source-value+sha256-hex resource #(read-fn read-opts resource %)))))
+  Returns a pair on success, an ErrorValue on failure, or nil when the resource
+  has no reader. Both values are nil for binary placeholders."
+  [read-opts node-id resource resource-type]
+  (if-let [read-fn (:read-fn resource-type)]
+    (try
+      (du/measuring (:resource-metrics read-opts) (resource/proj-path resource) :read-source-value
+        (if (and (resource/placeholder-resource-type? resource-type)
+                 (text-util/binary? resource))
+          (coll/pair nil nil)
+          (let [[source-value _disk-sha256 :as read-result]
+                (resource/read-source-value+sha256-hex resource #(read-fn read-opts resource %))]
+            (if (g/error-value? source-value)
+              source-value
+              read-result))))
+      (catch FileNotFoundException _
+        (file-not-found-error node-id nil :fatal resource))
+      (catch Exception exception
+        (log/warn :msg (format "Unable to read resource '%s'" (resource/proj-path resource)) :exception exception)
+        (resource-load-error node-id resource exception)))
+    ;; Since we won't read the file at this time, we can't rely on the
+    ;; FileNotFoundException being thrown by the read attempt. Instead, we
+    ;; explicitly check that the file exists, which will follow symlinks.
+    (when (and (resource/stateful-resource-type? resource-type)
+               (resource/symlink? resource)
+               (not (resource/exists? resource)))
+      (file-not-found-error node-id nil :fatal resource))))
+
+(defn dependency-proj-paths [read-opts node-id resource resource-type source-value]
+  (when (or (some? source-value)
+            (nil? (:read-fn resource-type)))
+    (when-let [dependencies-fn (:dependencies-fn resource-type)]
+      (try
+        (du/measuring (:resource-metrics read-opts) (resource/proj-path resource) :find-new-reload-dependencies
+          (coll/not-empty (vec (dependencies-fn read-opts resource source-value))))
+        (catch ArityException exception
+          (log/warn :msg (format "Unable to determine dependencies for resource '%s'" (resource/proj-path resource))
+                    :exception exception)
+          (resource-load-error node-id resource exception))
+        (catch Exception exception
+          (log/warn :msg (format "Unable to determine dependencies for resource '%s', assuming none." (resource/proj-path resource))
+                    :exception exception)
+          nil)))))
+
+(defn prerequisite-proj-paths [read-opts node-id resource resource-type source-value]
+  (when (some? source-value)
+    (when-let [prerequisites-fn (:prerequisites-fn resource-type)]
+      (try
+        (du/measuring (:resource-metrics read-opts) (resource/proj-path resource) :find-new-reload-dependencies
+          (coll/not-empty (vec (prerequisites-fn read-opts resource source-value))))
+        (catch Exception exception
+          (resource-load-error node-id resource exception))))))
+
+(defn dependency-results->dependency-info [dependencies prerequisites]
+  (cond
+    (g/error-value? dependencies)
+    {:dependency-error dependencies}
+
+    (g/error-value? prerequisites)
+    {:dependency-error prerequisites}
+
+    :else
+    (cond-> {}
+      dependencies (assoc :dependency-proj-paths dependencies)
+      prerequisites (assoc :prerequisite-proj-paths prerequisites))))
 
 (defn resource-load-dependencies
   "Finds the resources referenced by a source-value or save-value.
 
-  Returns :prerequisite-proj-paths and, when dependency-purview is
-  :all-dependencies, :dependency-proj-paths. Load errors are in :read-error."
-  [dependency-purview read-opts node-id resource resource-type source-value]
-  (let [resource-metrics (:resource-metrics read-opts)
-
-        dependency-proj-paths
-        (when (and (= :all-dependencies dependency-purview)
-                   (or (some? source-value)
-                       (nil? (:read-fn resource-type))))
-          (when-let [dependencies-fn (:dependencies-fn resource-type)]
-            (try
-              (du/measuring resource-metrics (resource/proj-path resource) :find-new-reload-dependencies
-                (coll/not-empty (vec (dependencies-fn read-opts resource source-value))))
-              (catch ArityException exception
-                (log/warn :msg (format "Unable to determine dependencies for resource '%s'"
-                                       (resource/proj-path resource))
-                          :exception exception)
-                (resource-load-error node-id resource exception))
-              (catch Exception exception
-                (log/warn :msg (format "Unable to determine dependencies for resource '%s', assuming none."
-                                       (resource/proj-path resource))
-                          :exception exception)
-                nil))))
-
-        prerequisite-result
-        (when (some? source-value)
-          (when-let [prerequisites-fn (:prerequisites-fn resource-type)]
-            (try
-              (du/measuring resource-metrics (resource/proj-path resource) :find-new-reload-dependencies
-                (coll/not-empty (vec (prerequisites-fn read-opts resource source-value))))
-              (catch Exception exception
-                (resource-load-error node-id resource exception)))))]
-    (cond
-      (g/error-value? dependency-proj-paths)
-      {:read-error dependency-proj-paths}
-
-      (g/error-value? prerequisite-result)
-      {:read-error prerequisite-result}
-
-      :else
-      (cond-> {}
-        dependency-proj-paths (assoc :dependency-proj-paths dependency-proj-paths)
-        prerequisite-result (assoc :prerequisite-proj-paths prerequisite-result)))))
-
-(defn read-source-value!
-  "Returns an unmaterialized resource node's cached source-value, or reads it
-  and initializes source-value and disk-sha256 on the ShellNode. Read failures
-  return an ErrorValue without caching it."
-  [read-opts node-id resource evaluation-context]
-  {:pre [(g/node-id? node-id)
-         (resource/resource? resource)]}
-  (with-error-translation resource node-id :source-value
-    (let [{:keys [basis-ref]} evaluation-context
-          source-value (g/raw-property-value @basis-ref node-id :source-value)]
-      (if-some [cached-value (guarded-source-value node-id resource source-value)]
-        cached-value
-        (let [resource-type
-              (resource/lookup-resource-type resource (:editable->type-ext->resource-type read-opts))]
-          (when-let [[source-value disk-sha256] (read-source-value+sha256-hex read-opts resource resource-type)]
-            (g/initialize-shell-properties! node-id {:source-value source-value :disk-sha256 disk-sha256} evaluation-context)
-            source-value))))))
+  Returns :prerequisite-proj-paths and :dependency-proj-paths when present.
+  Discovery failures are returned in :dependency-error."
+  [read-opts node-id resource resource-type source-value]
+  (dependency-results->dependency-info
+    (dependency-proj-paths read-opts node-id resource resource-type source-value)
+    (prerequisite-proj-paths read-opts node-id resource resource-type source-value)))
 
 (defn evaluate-or-read-save-value!
   "Returns the node's current save-value if it is materialized, or reads its
   source-value without materializing it."
-  [read-opts node-id resource {:keys [basis-ref] :as evaluation-context}]
-  (if (in/shell-node? (g/node-by-id @basis-ref node-id))
-    (read-source-value! read-opts node-id resource evaluation-context)
-    (g/node-value node-id :save-value evaluation-context)))
+  [node-id {:keys [basis-ref] :as evaluation-context}]
+  (if-not (g/shell-node? (g/node-by-id @basis-ref node-id))
+    (g/node-value node-id :save-value evaluation-context)
+    ;; A dry run traces graph dependencies and can return nil for an uncached
+    ;; output. Callers need the decoded file contents here, so read the shell
+    ;; with the live caches and record its disk state for later materialization.
+    (g/node-value node-id :source-value (g/live-run-evaluation-context evaluation-context))))
 
 (defn with-translated-error-thrown!
   "Takes a value returned from the with-error-translation macro and throws a

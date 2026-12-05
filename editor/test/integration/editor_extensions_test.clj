@@ -45,7 +45,6 @@
             [editor.progress :as progress]
             [editor.properties :as properties]
             [editor.resource :as resource]
-            [editor.resource-io :as resource-io]
             [editor.resource-node :as resource-node]
             [editor.resource-types :as resource-types]
             [editor.scene :as scene]
@@ -1553,7 +1552,7 @@ editor.tx.reset(\"/test/invalid.go\", \"text\") => Cannot edit defective resourc
         (is (= [false "Created resources are invalid: /invalid.collection"]
                (rt/->clj rt @(rt/invoke-suspending-1 rt create-invalid-collection))))
         (let [node-id (project/get-resource-node project "/invalid.collection")]
-          (is (= "invalid" (:name (g/raw-property-value (g/now) node-id :source-value))))
+          (is (= "invalid" (:name (g/node-value node-id :source-value))))
           (is (resource-node/loaded? node-id))
           (is (g/defective? node-id))
           (is (= "Unresolved child id 'missing' referenced by parent 'parent'."
@@ -2422,16 +2421,9 @@ pixel y high: Pixel coordinate out of bounds: 1, 33
                                        editor.can_reset(node, 'attribute_0_custom')}"))]
       (is (= [0.75 1 false] (rt/->clj rt @(rt/invoke-suspending-1 rt edit-attribute)))))))
 
-(g/defnode ScriptVisibleDiskStateResourceNode
-  (inherits resource-node/ResourceNode)
-  (property disk-sha256 g/Str :non-materializing :unjammable
-            (dynamic visible (g/constantly true)))
-  (property source-value g/Str :non-materializing :unjammable
-            (dynamic visible (g/constantly true))
-            (value (g/fnk [source-value] source-value))))
-
-;; Even normally script-visible disk state is unavailable on resource shells,
-;; including partially read shells. It becomes accessible after materialization.
+;; Disk state is unavailable on resource shells, including partially read
+;; shells. A script property query must leave a shell unread and the backing
+;; property hidden at every stage of loading.
 (deftest resource-shell-disk-state-access-test
   (let [project-path (test-util/make-temp-project-copy! "test/resources/empty_project")]
     (with-open [_project-directory-deleter (test-util/make-directory-deleter project-path)]
@@ -2439,17 +2431,19 @@ pixel y high: Pixel coordinate out of bounds: 1, 33
         (let [workspace (test-util/setup-workspace! project-path)]
           (g/transact
             (workspace/register-resource-type workspace
-              :ext "script-visible-disk-state"
-              :node-type ScriptVisibleDiskStateResourceNode
+              :ext "disk-state"
+              :node-type resource-node/ResourceNode
               :read-fn (fn read-disk-state [_read-opts _resource readable] (slurp readable))
               :load-fn (fn load-disk-state [_load-opts _node-load-info] [])))
-          (test-util/write-file-resource! workspace "/test.script-visible-disk-state" "disk content")
+          (test-util/write-file-resource! workspace "/test.disk-state" "disk content")
           (workspace/resource-sync! workspace)
           (let [project (test-util/setup-project! workspace)]
             (test-util/setup-app-view! project)
             (reload-editor-scripts! project)
             (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
-              (let [node-id (project/get-resource-node project "/test.script-visible-disk-state" evaluation-context)
+              (let [node-id
+                    (project/get-resource-node project "/test.disk-state" evaluation-context)
+
                     rt (:rt (extensions/ext-state project evaluation-context))
                     {:keys [basis-ref]} evaluation-context
 
@@ -2465,11 +2459,9 @@ pixel y high: Pixel coordinate out of bounds: 1, 33
                   (testing (if partially-read "Partially initialized shell" "Unread shell")
                     (when partially-read
                       (is (= "disk content"
-                             (resource-io/read-source-value! (workspace/make-read-opts @basis-ref workspace)
-                                                             node-id (g/node-value node-id :resource evaluation-context)
-                                                             evaluation-context)))
-                      (is (string? (g/raw-property-value @basis-ref node-id :disk-sha256))))
-                    (doseq [property ["disk_sha256" "source_value"]]
+                             (g/node-value node-id :source-value evaluation-context)))
+                      (is (string? (resource-node/cached-disk-sha256 @basis-ref node-id))))
+                    (doseq [property ["disk_sha256" "source_value" "source_value+disk_sha256"]]
                       (is (instance? ShellNode (g/node-by-id @basis-ref node-id)))
                       (is (= [false false false]
                              (rt/->clj rt
@@ -2477,17 +2469,15 @@ pixel y high: Pixel coordinate out of bounds: 1, 33
                                                               query-capabilities (rt/wrap-userdata node-id) (rt/->lua property)))))
                       (is (thrown-with-msg? LuaError #"has no .* property"
                                             (rt/invoke-immediate-1 rt {:evaluation-context evaluation-context}
-                                                                   (rt/bind rt (rt/read (format "return editor.get('/test.script-visible-disk-state', '%s')" property))))))
+                                                                   (rt/bind rt (rt/read (format "return editor.get('/test.disk-state', '%s')" property))))))
                       (is (instance? ShellNode (g/node-by-id @basis-ref node-id))))
                     (is (= ["path"] (graph/ext-readable-properties node-id project evaluation-context)))
                     (is (instance? ShellNode (g/node-by-id @basis-ref node-id)))))
                 (g/materialize-node! node-id evaluation-context)
                 (is (not (instance? ShellNode (g/node-by-id @basis-ref node-id))))
-                (is (= ["disk_sha256" "path" "source_value"]
-                       (graph/ext-readable-properties node-id project evaluation-context)))
-                (is (= "disk content" ((graph/ext-value-getter node-id "source_value" project evaluation-context))))
-                (is (= (g/raw-property-value @basis-ref node-id :disk-sha256)
-                       ((graph/ext-value-getter node-id "disk_sha256" project evaluation-context))))))))))))
+                (is (= ["path"] (graph/ext-readable-properties node-id project evaluation-context)))
+                (doseq [property ["disk_sha256" "source_value" "source_value+disk_sha256"]]
+                  (is (nil? (graph/ext-value-getter node-id property project evaluation-context))))))))))))
 
 ;; Attachment reads must materialize shells before inspecting raw child arcs,
 ;; including filtered lists, GUI containers, and alternative nodes.

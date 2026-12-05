@@ -18,6 +18,7 @@
             [dynamo.graph :as g]
             [editor.defold-project :as project]
             [editor.fs :as fs]
+            [editor.resource-node :as resource-node]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [internal.graph.types :as gt]
@@ -142,3 +143,41 @@
           (is (= "Side-scroller" (title settings)))
           (is (no-error? gpn-settings-map))
           (ensure-game-project-connections! project gpn))))))
+
+;; Project prerequisites follow .properties registrations, including files with
+;; malformed metadata, without reading those files or evicting unrelated paths.
+(deftest game-project-prerequisite-paths-test
+  (test-util/with-temp-project-content
+    {"/other.project" "[project]\ntitle = Other"
+     "/broken.properties" "[sample]\nwrong.extra.more = 1"}
+    (let [game-project (test-util/resource-node project "/game.project")
+          other-project (test-util/resource-node project "/other.project")
+          broken (test-util/resource-node project "/broken.properties")
+          paths (g/node-value game-project :prerequisite-proj-paths)]
+      (is (= ["/broken.properties"] paths (g/node-value other-project :prerequisite-proj-paths)))
+      (doseq [node-id [game-project other-project broken]]
+        (is (g/shell-node? (g/node-by-id node-id)))
+        (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))))
+
+      (test-util/write-file-resource! workspace "/unrelated.txt" "")
+      (workspace/resource-sync! workspace)
+      (is (identical? paths (g/node-value game-project :prerequisite-proj-paths)))
+
+      (g/node-value game-project :source-value)
+      (g/materialize-node! game-project)
+      (is (resource-node/loaded? (g/now) broken))
+      (is (g/error-value? (g/node-value broken :proj-path+meta-info)))
+      (is (= paths (g/node-value game-project :prerequisite-proj-paths)))
+
+      (test-util/write-file-resource! workspace "/added.properties" "")
+      (workspace/resource-sync! workspace)
+      (doseq [node-id [game-project other-project]]
+        (is (= #{"/broken.properties" "/added.properties"} (set (g/node-value node-id :prerequisite-proj-paths)))))
+      (test-util/move-file! workspace "/added.properties" "/renamed.properties")
+      (io/delete-file (test-util/file workspace "/broken.properties"))
+      (workspace/resource-sync! workspace)
+      (doseq [node-id [game-project other-project]]
+        (is (= ["/renamed.properties"] (g/node-value node-id :prerequisite-proj-paths))))
+      (test-util/move-file! workspace "/renamed.properties" "/renamed.txt")
+      (is (nil? (g/node-value game-project :prerequisite-proj-paths)))
+      (is (g/shell-node? (g/node-by-id other-project))))))

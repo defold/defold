@@ -111,8 +111,7 @@
                 (doseq [proj-path ["/unloaded.sync" "/added.sync"]]
                   (let [node-id (project/get-resource-node project proj-path)]
                     (is (not (resource-node/loaded? node-id)))
-                    (is (nil? (g/node-value node-id :source-value)))
-                    (is (nil? (g/node-value node-id :disk-sha256)))
+                    (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))
                     (is (= "updated" (g/node-value node-id :value)))
                     (is (resource-node/loaded? node-id))))))))))))
 
@@ -147,25 +146,6 @@
           (workspace/resource-sync! workspace)
           (let [consumer (project/get-resource-node project "/consumer.reference")]
             (is (= "source value" (g/node-value consumer :value-input)))))))))
-
-;; Replacing read options picks up resource types registered since the first
-;; lookup in the transaction and makes them available to subsequent readers.
-(deftest read-opts-tx-cache-policy-test
-  (with-clean-system
-    (let [workspace (test-util/setup-workspace! "test/resources/empty_project")
-          resource-node-type (fn resource-node-type [evaluation-context tx-cache-policy]
-                               (get-in (workspace/evaluation-context-read-opts! workspace evaluation-context tx-cache-policy)
-                                       [:editable->type-ext->resource-type true "registered" :node-type]))]
-      (g/transact
-        [(g/callback-ec
-           (fn before-registration [evaluation-context]
-             (is (nil? (resource-node-type evaluation-context :tx-cache/reuse)))))
-         (workspace/register-resource-type workspace :ext "registered" :node-type BNode)
-         (g/callback-ec
-           (fn after-registration [evaluation-context]
-             (is (nil? (resource-node-type evaluation-context :tx-cache/reuse)))
-             (is (= BNode (resource-node-type evaluation-context :tx-cache/replace)))
-             (is (= BNode (resource-node-type evaluation-context :tx-cache/reuse)))))]))))
 
 ;; get-resource-node must find a node added after a lookup for the same
 ;; resource missed earlier in the transaction.
@@ -298,7 +278,8 @@
               (is (identical? owner-resource resource))
               (swap! load-fn-call-count inc)
               (swap! seen-load-opts conj load-opts)
-              (is (string? (:disk-sha256 node-load-info)))
+              (is (= {:b "/b.type_b"} source-value))
+              (is (= (resource/resource->sha256-hex resource) (:disk-sha256 node-load-info)))
               (is (= [(:b source-value)] (:dependency-proj-paths node-load-info)))
               (is (= [(:b source-value)] (:prerequisite-proj-paths node-load-info)))
               (let [source-resource (workspace/resolve-resource owner-resource (:b source-value))]
@@ -317,6 +298,7 @@
               (swap! load-fn-call-count inc)
               (swap! seen-load-opts conj load-opts)
               (is (not (contains? node-load-info :source-value)))
+              (is (not (contains? node-load-info :disk-sha256)))
               (let [data (read-string (slurp resource))]
                 (g/set-property self :value (:value data))))
 
@@ -342,7 +324,8 @@
                                                  :label "Type B"}])))
         (workspace/resource-sync! workspace)
         (let [project (test-util/setup-project! workspace)
-              a1 (project/get-resource-node project "/a1.type_a")]
+              a1 (project/get-resource-node project "/a1.type_a")
+              b (project/get-resource-node project "/b.type_b")]
           (is (zero? @load-fn-call-count))
           (is (coll/empty? @seen-read-opts))
           (g/with-auto-evaluation-context evaluation-context
@@ -351,6 +334,7 @@
             (is (not (resource-node/loaded? @(:basis-ref evaluation-context) (project/get-resource-node project "/a2.type_a" evaluation-context))))
             (is (= "t" (g/node-value (project/get-resource-node project "/a2.type_a" evaluation-context) :value-piece evaluation-context))))
           (is (= 3 @load-fn-call-count))
+          (is (nil? (g/raw-property-value (g/now) b :source-value+disk-sha256)))
           (is (= 2 (count @seen-read-opts)))
           (is (= #{"/a1.type_a" "/a2.type_a"}
                  (into #{} (map resource/proj-path) @sanitized-owner-resources)))
@@ -452,7 +436,7 @@
                               (log/without-logging
                                 (let [resource (resource-node/resource node-id)
                                       node-load-infos (project/read-nodes (g/now) [(pair node-id resource)] :force-read true)]
-                                  (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {:undoable false}))))
+                                  (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil))))
 
                           error-value (log/without-logging (g/node-value node-id :build-targets))]
                       {:defective (g/defective? node-id)
@@ -557,17 +541,40 @@
         (let [project (log/without-logging (test-util/setup-project! workspace))
               node-id (project/get-resource-node project "/b.type_b")
               resource (resource-node/resource node-id)
-              node-load-infos (log/without-logging
-                                (project/read-nodes (g/now) [(pair node-id resource)] :force-read true))]
-          (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {:undoable false})
+
+              [node-load-info :as node-load-infos]
+              (log/without-logging
+                (project/read-nodes (g/now) [(pair node-id resource)] :force-read true))]
+          (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)
           (project/cache-loaded-save-data! node-load-infos project #{})
           (let [read-error (:save-data (g/node-value node-id :_output-jammers))]
             (is (g/defective? node-id))
             (is (g/error-value? read-error))
+            (is (= read-error (:read-error node-load-info)))
+            (is (not (contains? node-load-info :dependency-error)))
+            (is (not (contains? node-load-info :source-value)))
+            (is (not (contains? node-load-info :disk-sha256)))
             (doseq [label [:save-data :save-value]]
               (testing (name label)
                 (is (identical? read-error
                                 (get (g/cache) (g/endpoint node-id label))))))))))))
+
+;; A binary placeholder has neither a source value nor a digest. Bulk loading
+;; must still record its successful read on the node.
+(deftest binary-placeholder-load-info
+  (test-util/with-temp-project-content {"/binary.unknown" (byte-array 2048)}
+    (let [node-id (project/get-resource-node project "/binary.unknown")
+          resource (resource-node/resource node-id)
+
+          [node-load-info :as node-load-infos]
+          (project/read-nodes (g/now) [(pair node-id resource)] :force-read true)]
+      (is (nil? (get node-load-info :source-value ::missing)))
+      (is (nil? (get node-load-info :disk-sha256 ::missing)))
+      (is (not (contains? node-load-info :read-error)))
+      (is (not (contains? node-load-info :dependency-error)))
+      (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))
+      (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)
+      (is (= (pair nil nil) (g/raw-property-value (g/now) node-id :source-value+disk-sha256))))))
 
 (deftest embedded-load-owner-resource
   (doseq [editability [:editable :non-editable]]
@@ -595,7 +602,8 @@
                     :load-fn (fn [load-opts {:keys [owner-resource resource source-value] :as node-load-info}]
                                (swap! loaded conj [load-opts node-load-info])
                                (is (resource/memory-resource? resource))
-                               (is (= source-value (:data resource)))
+                               (is (= (:data resource) source-value))
+                               (is (not (contains? node-load-info :disk-sha256)))
                                (is (= "/nested/target.type_b"
                                       (resource/proj-path (workspace/resolve-resource owner-resource (:path source-value)))))
                                nil)))
@@ -625,9 +633,11 @@
           (let [workspace (workspace/make-workspace (.getAbsolutePath (io/file "test/resources/load_project")) {} {} test-util/localization)
                 loaded (atom [])
                 dependencies-fn (fn [_read-opts _resource source-value] [(:b source-value)])
-                load-fn (fn [_load-opts {:keys [node-id resource source-value]}]
-                          (swap! loaded conj (resource/proj-path resource))
-                          (g/set-property node-id :value (or (:value source-value) "a")))]
+
+                load-fn
+                (fn load-resource [_load-opts {:keys [node-id resource source-value]}]
+                  (swap! loaded conj (resource/proj-path resource))
+                  (g/set-property node-id :value (or (:value source-value) "a")))]
             (g/transact
               [(placeholder-resource/register-resource-types workspace)
                (workspace/register-resource-type workspace
@@ -655,7 +665,7 @@
               (is (= [] (g/node-value project :save-data evaluation-context)))
               (is (= [] (g/node-value project :dirty-save-data evaluation-context)))
               (is (coll/empty? @loaded))
-              (is (nil? (g/node-value a1 :source-value evaluation-context)))
+              (is (nil? (g/raw-property-value @(:basis-ref evaluation-context) a1 :source-value+disk-sha256)))
               (is (= "a" (g/node-value a1 :value evaluation-context)))
               (is (= (if follow-prerequisites #{"/b.type_b" "/a1.type_a"} #{"/a1.type_a"})
                      (into #{} (map (comp resource/proj-path :resource))
@@ -664,7 +674,7 @@
               (is (= follow-prerequisites (resource-node/loaded? @(:basis-ref evaluation-context) b)))
               (is (not (resource-node/loaded? @(:basis-ref evaluation-context) a2)))
               (is (not (resource-node/loaded? (g/now) a1)))
-              (is (nil? (g/node-value a1 :source-value)))
+              (is (nil? (g/raw-property-value (g/now) a1 :source-value+disk-sha256)))
               (is (= {:b "/b.type_b"} (g/node-value a1 :source-value evaluation-context)))
               (is (= [] (g/node-value project :save-data)))
               (g/materialize-node! (if follow-prerequisites b a1) competing-evaluation-context)
@@ -702,18 +712,15 @@
           (let [{:keys [basis]}
                 (g/transact {:dry-run true}
                   (g/set-property node-id :value "edited"))]
-            (is (= source-value (g/raw-property-value basis node-id :source-value)))
-            (is (= disk-sha256 (g/raw-property-value basis node-id :disk-sha256)))
+            (is (= (pair source-value disk-sha256) (g/raw-property-value basis node-id :source-value+disk-sha256)))
             (is (not (resource-node/loaded? node-id)))
-            (is (nil? (g/node-value node-id :source-value)))
-            (is (nil? (g/node-value node-id :disk-sha256)))
+            (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))
             (is (nil? (g/user-data node-id :source-value)))
             (is (zero? (g/undo-stack-count :undo/global))))
 
           (g/set-property! node-id :value "edited")
           (is (true? (g/node-value node-id :dirty)))
-          (is (nil? (g/raw-property-value initial-basis node-id :source-value)))
-          (is (nil? (g/raw-property-value initial-basis node-id :disk-sha256)))
+          (is (nil? (g/raw-property-value initial-basis node-id :source-value+disk-sha256)))
           (is (nil? (g/user-data node-id :source-value)))
 
           (g/undo! :undo/global)
@@ -724,6 +731,7 @@
 
 ;; Verifies that a batch's disk state is initialized before any resource load
 ;; operation invokes setters, without materializing other nodes.
+;; The batch load also preserves undo history.
 (deftest loading-initializes-disk-state-before-setters
   (with-clean-system
     (test-util/with-ui-run-later-rebound
@@ -754,8 +762,12 @@
                         (workspace/find-resource workspace proj-path)))
                     ["/a1.type_a" "/a2.type_a"])
 
-              node-load-infos (project/read-nodes (g/now) node-id+resource-pairs :force-read true)]
-          (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {:undoable false})
+              node-load-infos
+              (project/read-nodes (g/now) node-id+resource-pairs :force-read true)
+
+              undo-stack-count (g/undo-stack-count :undo/global)]
+          (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)
+          (is (= undo-stack-count (g/undo-stack-count :undo/global)))
           (doseq [[node-id _resource] node-id+resource-pairs]
             (is (false? (g/node-value node-id :dirty))))
           (is (not (resource-node/loaded? (project/get-resource-node project "/b.type_b")))))))))
@@ -787,10 +799,15 @@
                   (g/with-auto-evaluation-context evaluation-context
                     (g/materialize-node! node-id evaluation-context)
                     (is (g/error-value? (g/node-value node-id :source-value evaluation-context)))
-                    (is (nil? (g/node-value node-id :source-value))))
+                    (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))))
                   (let [node-load-infos (project/read-nodes (g/now) [(pair node-id resource)] :force-read true)]
-                    (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil {:undoable false}))))
+                    (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil))))
               (is (resource-node/loaded? node-id))
-              (is (g/error-value? (g/node-value node-id :source-value)))
-              (is (g/error-value? (g/node-value node-id :save-data)))
-              (is (nil? (g/node-value node-id :disk-sha256))))))))))
+              (let [read-error
+                    (g/raw-property-value (g/now) node-id :source-value+disk-sha256)]
+                (is (g/error-value? read-error))
+                (is (= read-error
+                       (g/node-value node-id :source-value)
+                       (g/node-value node-id :disk-sha256)))
+                (is (= (assoc read-error :_label :save-data)
+                       (g/node-value node-id :save-data)))))))))))

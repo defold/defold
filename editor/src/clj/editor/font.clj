@@ -62,11 +62,13 @@
            [editor.gl.shader ShaderLifecycle]
            [editor.gl.vertex2 VertexBuffer]
            [editor.types AABB Region]
-           [java.io InputStream]
+           [java.io InputStream Reader]
            [java.nio ByteBuffer]
+           [java.nio.charset StandardCharsets]
            [java.nio.file Paths]
            [javax.vecmath Matrix4d Point3d Vector3d Vector4d]
-           [org.apache.commons.io FilenameUtils]))
+           [org.apache.commons.io FilenameUtils]
+           [org.apache.commons.io.input ReaderInputStream]))
 
 (set! *warn-on-reflection* true)
 
@@ -1458,27 +1460,27 @@
             (when texture-resource
               {(resource/proj-path texture-resource) texture-resource}))))
 
-(defn- read-bm-font
-  ^BMFont [^InputStream input-stream]
-  (doto (BMFont.)
-    (.parse input-stream)))
+(defn- read-bitmap-font-source [_read-opts _owner-resource readable]
+  (with-open [^InputStream input-stream (if (instance? Reader readable)
+                                          (ReaderInputStream. ^Reader readable StandardCharsets/UTF_8)
+                                          (io/input-stream readable))]
+    (let [bm-font (doto (BMFont.) (.parse input-stream))]
+      {:font-source-size (Math/round (.-size bm-font))
+       ;; this weird dance stolen from Fontc.java
+       :texture-file-name (-> bm-font
+                              (.page)
+                              (.get 0)
+                              (FilenameUtils/normalize)
+                              (Paths/get (into-array String []))
+                              (.getFileName)
+                              (.toString))})))
 
-(defn load-bitmap-font-source [{:keys [resolve-resource-fn]} {:keys [owner-resource resource] self :node-id}]
-  (let [[^BMFont bm-font disk-sha256] (resource/read-source-value+sha256-hex resource read-bm-font)]
-    (let [;; this weird dance stolen from Fontc.java
-          texture-file-name (-> bm-font
-                                (.page)
-                                (.get 0)
-                                (FilenameUtils/normalize)
-                                (Paths/get (into-array String []))
-                                (.getFileName)
-                                (.toString))
-          texture-resource (resolve-resource-fn owner-resource texture-file-name)]
-      (concat
-        (g/set-property self :font-source-size (Math/round (.-size bm-font)))
-        (g/set-property self :texture texture-resource)
-        (when disk-sha256
-          (resource-node/set-disk-sha256 self disk-sha256))))))
+(defn load-bitmap-font-source [{:keys [resolve-resource-fn]} {:keys [disk-sha256 node-id owner-resource source-value]}]
+  (let [{:keys [font-source-size texture-file-name]} source-value
+        texture-resource (resolve-resource-fn owner-resource texture-file-name)]
+    [(g/set-property node-id :font-source-size font-source-size)
+     (g/set-property node-id :texture texture-resource)
+     (g/set-property node-id :source-value+disk-sha256 (coll/pair nil disk-sha256))]))
 
 (g/defnode TrueTypeFontSourceNode
   (inherits resource-node/ResourceNode)
@@ -2176,6 +2178,7 @@
        :ext "fnt"
        :label font-label
        :node-type BitmapFontSourceNode
+       :read-fn read-bitmap-font-source
        :load-fn load-bitmap-font-source
        :icon font-icon
        :view-types [:default])

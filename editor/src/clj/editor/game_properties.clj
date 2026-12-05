@@ -41,7 +41,10 @@
                 (g/->error _node-id :meta-info :fatal resource (.getMessage e) (ex-data e)))))))
 
 (defn- connect-fn [project self _resource]
-  (g/connect self :proj-path+meta-info project :proj-path+meta-info-pairs))
+  ;; Prerequisite discovery needs these paths before metadata can be evaluated.
+  ;; We need a separate connection from the non-materializing resource output.
+  [(g/connect self :resource project :game-properties-resources)
+   (g/connect self :proj-path+meta-info project :proj-path+meta-info-pairs)])
 
 (defn register-resource-types [workspace]
   (r/register-code-resource-type

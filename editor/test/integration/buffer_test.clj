@@ -74,7 +74,7 @@
           (is (= #{"weight"} (g/node-value node-id :stream-ids evaluation-context)))
           (is (= expected (get-in (g/node-value node-id :build-targets evaluation-context) [0 :user-data :streams])))
           (is (identical? basis @(:basis-ref evaluation-context)))
-          (is (nil? (g/raw-property-value basis node-id :source-value)))))
+          (is (nil? (g/raw-property-value basis node-id :source-value+disk-sha256)))))
       (is (g/shell-node? (g/node-by-id node-id)))
       (resource-loading/load-resources! project ["/packed.buffer"] [(g/endpoint node-id :lines)]
                                         progress/null-render-progress! fn/constantly-false
@@ -139,7 +139,7 @@
       (is (not (contains? @traced-buffer-labels :lines)))
       (test-util/build-node! mesh-node-id nil)
       (is (g/shell-node? (g/node-by-id buffer-node-id)))
-      (is (nil? (g/node-value buffer-node-id :source-value)))
+      (is (nil? (g/raw-property-value (g/now) buffer-node-id :source-value+disk-sha256)))
       (is (= (vec (expected-buffer -1.5))
              (vec (test-util/node-build-output buffer-node-id)))))))
 
@@ -159,7 +159,7 @@
         (is (= 1 (:vertex-count user-data)))
         (is (= [[1 2 3] [-1.5]] (mapv (comp vec :data) (:array-streams user-data)))))
       (is (g/shell-node? (g/node-by-id buffer-node-id)))
-      (is (nil? (g/node-value buffer-node-id :source-value))))))
+      (is (nil? (g/raw-property-value (g/now) buffer-node-id :source-value+disk-sha256))))))
 
 ;; Truncated JSON and missing files produce distinct, equivalent errors before
 ;; and after materialization.

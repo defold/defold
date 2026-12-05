@@ -145,9 +145,16 @@
   ;; ZipResource to another - e.g. if you replace a library dependency with another
   ;; one that has the same file - thus, we must update the :resource field of the
   ;; node. Just like a redirect.
-  (let [non-moved-changed (remove (comp (some-fn move-source-paths move-target-paths) resource/proj-path) changed)
-        {loadable-changed true stateless-changed false} (group-by resource/stateful? non-moved-changed)
-        {stateless-swapped true stateless-changed false} (group-by resource-swapped? stateless-changed)]
+  (let [non-moved-changed
+        (coll/into-> changed []
+          (remove (comp (some-fn move-source-paths move-target-paths)
+                        resource/proj-path)))
+
+        [loadable-changed stateless-changed]
+        (coll/separate-by resource/stateful? non-moved-changed)
+
+        [stateless-swapped stateless-changed]
+        (coll/separate-by resource-swapped? stateless-changed)]
     (merge-resource-change-plans
       (replace-resources-plan plan-info loadable-changed false)
       {:invalidate-outputs (mapv resource->old-node stateless-changed)
@@ -155,24 +162,30 @@
 
 (defmulti resource-moved-case-plan (fn [case _ _] case))
 
-(defn- moved-node-needs-reload? [{:keys [basis old-node->old-disk-sha256 resource->old-node]} [source target]]
-  (let [node-id (resource->old-node source)]
-    (if-let [disk-sha256 (old-node->old-disk-sha256 node-id)]
-      (not (disk-contents-match? disk-sha256 target))
-      ;; An unread shell will read from its new path on demand. A node with
-      ;; cached contents and no digest must obtain those contents again.
-      (let [node (g/node-by-id basis node-id)]
-        (or (some? (g/raw-property-value* basis node :source-value))
-            (and (not (g/shell-node? node))
-                 (resource/stateful? target)))))))
+(defn- moved-node-needs-reload?
+  [{:keys [basis old-node->old-disk-sha256 resource->old-node verify-moved-contents]} [source-resource target-resource]]
+  (when (resource/stateful? target-resource)
+    ;; A failed read belongs to the old path, so always retry it after a move.
+    ;; When verifying contents, keep the node if the target matches its digest.
+    ;; An unread shell will read from its new path on demand. A node with
+    ;; cached contents and no digest must obtain those contents again.
+    (let [node-id (resource->old-node source-resource)
+          node (g/node-by-id basis node-id)
+
+          read-result
+          (g/raw-property-value* basis node :source-value+disk-sha256)]
+      (or (g/error-value? read-result)
+          (and verify-moved-contents
+               (if-let [disk-sha256 (old-node->old-disk-sha256 node-id)]
+                 (not (disk-contents-match? disk-sha256 target-resource))
+                 (or (some? read-result)
+                     (not (g/shell-node? node)))))))))
 
 (defmethod resource-moved-case-plan [:removed :added]
-  [_ move-pairs {:keys [resource->old-node verify-moved-contents] :as plan-info}]
+  [_ move-pairs {:keys [resource->old-node] :as plan-info}]
   (let [[replacements redirects]
-        (if-not verify-moved-contents
-          [nil move-pairs]
-          (coll/separate-by (partial moved-node-needs-reload? plan-info)
-                            move-pairs))
+        (coll/separate-by (partial moved-node-needs-reload? plan-info)
+                          move-pairs)
 
         ;; A missing-file node at the target can have consumers of its own.
         ;; Transfer those along with any consumers of a replaced source.
@@ -188,7 +201,9 @@
 
 (defmethod resource-moved-case-plan [:removed :changed] [_ move-pairs {:keys [resource->old-node]}]
   ;; We don't have to do the resource->changed-resource translation because move target always comes from new snapshot.
-  (let [{loadable-targets-changed true stateless-targets-changed false} (group-by resource/stateful? (map second move-pairs))
+  (let [[loadable-targets-changed stateless-targets-changed]
+        (coll/separate-by resource/stateful?
+                          (mapv second move-pairs))
 
         ;; Both the removed source and any replaced target transfer to the
         ;; destination. A stateless target keeps its own node.
@@ -197,37 +212,53 @@
           (mapv (fn [[source target]] [target (resource->old-node source)]) move-pairs)
           (map (fn [target] [target (resource->old-node target)])))]
     (assoc (transfer-nodes-plan transfers)
-      :new (vec loadable-targets-changed)
+      :new loadable-targets-changed
       :invalidate-outputs (mapv resource->old-node stateless-targets-changed))))
 
 (defmethod resource-moved-case-plan [:changed :added] [_ move-pairs {:keys [resource->old-node resource-swapped? resource->changed-resource]}]
   ;; Just like in resource-changed-plan, we must handle the case of the actual resource value being updated
   ;; for stateless resources. I.e. redirect instead of invalidate-outputs.
-  (let [{loadable-sources-changed true stateless-sources-changed false} (group-by resource/stateful? (map (comp resource->changed-resource first) move-pairs))
-        new (concat loadable-sources-changed (map second move-pairs))
+  (let [[loadable-sources-changed stateless-sources-changed]
+        (coll/separate-by resource/stateful?
+                          (mapv (comp resource->changed-resource first)
+                                move-pairs))
+
+        new (into loadable-sources-changed (map second) move-pairs)
         transfer-overrides (into (mapv (fn [source] [source (resource->old-node source)]) loadable-sources-changed)
                                  (keep (fn [[_ target]] (when-let [old-target-node (resource->old-node target)] [target old-target-node])))
                                  move-pairs)
 
-        {stateless-swapped true stateless-changed false} (group-by resource-swapped? stateless-sources-changed)]
+        [stateless-swapped stateless-changed]
+        (coll/separate-by resource-swapped? stateless-sources-changed)]
     (assoc (transfer-nodes-plan transfer-overrides)
-      :new (vec new)
+      :new new
       :invalidate-outputs (mapv resource->old-node stateless-changed)
-      :redirect (mapv (juxt resource->old-node identity) stateless-swapped))))
+      :redirect (mapv (juxt resource->old-node identity)
+                      stateless-swapped))))
 
 (defmethod resource-moved-case-plan [:changed :changed] [_ move-pairs {:keys [resource->old-node resource-swapped? resource->changed-resource]}]
   ;; Just like in resource-changed-plan, we must handle the case of the actual resource value being updated
   ;; for stateless resources. I.e. redirect instead of invalidate-outputs.
-  (let [{loadable-sources-changed true stateless-sources-changed false} (group-by resource/stateful? (map (comp resource->changed-resource first) move-pairs))
-        {loadable-targets-changed true stateless-targets-changed false} (group-by resource/stateful? (map (comp resource->changed-resource second) move-pairs))
-        new (concat loadable-sources-changed loadable-targets-changed)
-        transfer-overrides (into (mapv (fn [source] [source (resource->old-node source)]) loadable-sources-changed)
-                                 (mapv (fn [target] [target (resource->old-node target)]) loadable-targets-changed))
+  (let [[loadable-sources-changed stateless-sources-changed]
+        (coll/separate-by resource/stateful?
+                          (mapv (comp resource->changed-resource first)
+                                move-pairs))
 
-        stateless-changed (concat stateless-sources-changed stateless-targets-changed)
-        {stateless-swapped true stateless-changed false} (group-by resource-swapped? stateless-changed)]
+        [loadable-targets-changed stateless-targets-changed]
+        (coll/separate-by resource/stateful?
+                          (mapv (comp resource->changed-resource second)
+                                move-pairs))
+
+        new (into loadable-sources-changed loadable-targets-changed)
+        transfer-overrides (mapv (juxt identity resource->old-node)
+                                 new)
+
+        [stateless-swapped stateless-changed]
+        (coll/separate-by resource-swapped?
+                          (into stateless-sources-changed
+                                stateless-targets-changed))]
     (assoc (transfer-nodes-plan transfer-overrides)
-      :new (vec new)
+      :new new
       :invalidate-outputs (mapv resource->old-node stateless-changed)
       :redirect (mapv (juxt resource->old-node identity) stateless-swapped))))
 
@@ -306,6 +337,7 @@
         move-source-paths (into #{} (map resource/proj-path) move-sources)
         move-target-paths (into #{} (map resource/proj-path) move-targets)
         resource->old-node (comp old-nodes-by-path resource/proj-path)
+
         old-resource-by-old-node (into {}
                                        (map (fn [[_ old-node]]
                                               (let [old-resource (resource-node/resource basis old-node)]
