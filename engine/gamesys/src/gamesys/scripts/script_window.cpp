@@ -184,24 +184,30 @@ static void RunCallback(CallbackInfo* cbinfo)
  */
 static int SetListener(lua_State* L)
 {
-    luaL_checkany(L, 1);
+    DM_LUA_STACK_CHECK(L, 0);
 
     WindowInfo* window_info = &g_Window;
 
-    if (lua_isnil(L, 1))
+    int type = lua_type(L, 1);
+    if (type == LUA_TNONE || type == LUA_TNIL || type == LUA_TFUNCTION)
     {
-        if (window_info->m_Callback)
+        if (window_info->m_Callback != 0x0)
+        {
             dmScript::DestroyCallback(window_info->m_Callback);
-        window_info->m_Callback = 0;
-        return 0;
+            window_info->m_Callback = 0;
+        }
+    }
+    else
+    {
+        return DM_LUA_ERROR("argument 1 to window.set_listener() must be either nil or function");
     }
 
-    if (window_info->m_Callback)
-        dmScript::DestroyCallback(window_info->m_Callback);
-    window_info->m_Callback = dmScript::CreateCallback(L, 1);
-
-    if (!dmScript::IsCallbackValid(window_info->m_Callback))
-        return luaL_error(L, "Failed to create callback");
+    if (type == LUA_TFUNCTION)
+    {
+        window_info->m_Callback = dmScript::CreateCallback(L, 1);
+        if (!dmScript::IsCallbackValid(window_info->m_Callback))
+            return luaL_error(L, "Failed to create callback");
+    }
 
     return 0;
 }
