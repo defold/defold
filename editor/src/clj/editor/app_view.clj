@@ -3083,7 +3083,7 @@
         (open-resource! app-view prefs localization project resource {:selected-view-type view-type
                                                                       :use-custom-editor false})))))
 
-(defn- async-save!
+(defn async-save!
   ([app-view changes-view project prefs save-data-fn]
    (async-save! app-view changes-view project prefs save-data-fn nil))
   ([app-view changes-view project prefs save-data-fn callback!]
@@ -3096,11 +3096,11 @@
          render-save-progress! (make-render-task-progress :save-all)
          save! (fn save! []
                  (disk/async-save! render-reload-progress! render-save-progress! save-data-fn project changes-view
-                                   (fn [successful?]
-                                     (when successful?
+                                   (fn [successful]
+                                     (when successful
                                        (ui/user-data! (g/node-value app-view :scene) ::ui/refresh-requested? true))
                                      (when callback!
-                                       (callback! successful? render-reload-progress! render-save-progress!)))))]
+                                       (callback! successful render-reload-progress! render-save-progress!)))))]
      (if-not (prefs/get prefs [:code :format-on-save])
        (save!)
        (do
@@ -3621,16 +3621,22 @@
                          (doseq [line (string/split-lines string)]
                            (console/append-console-entry! console-type (str prefix line)))))
     :save! (fn save! []
-             (let [f (future/make)
-                   render-reload-progress! (make-render-task-progress :resource-sync)
-                   render-save-progress! (make-render-task-progress :save-all)]
-               (disk/async-save! render-reload-progress! render-save-progress! project/dirty-save-data project changes-view
-                                 (fn [successful?]
-                                   (if successful?
-                                     (do (ui/user-data! (g/node-value app-view :scene) ::ui/refresh-requested? true)
-                                         (future/complete! f nil))
-                                     (future/fail! f (Exception. "Save failed")))))
-               f))
+             (let [save-future (future/make)]
+               (ui/run-later
+                 (try
+                   (async-save!
+                     app-view
+                     changes-view
+                     project
+                     prefs
+                     project/dirty-save-data
+                     (fn save-completed! [successful _render-reload-progress! _render-save-progress!]
+                       (if successful
+                         (future/complete! save-future nil)
+                         (future/fail! save-future (Exception. "Save failed")))))
+                   (catch Throwable error
+                     (future/fail! save-future error))))
+               save-future))
     :open-resource! (fn ext-open-resource! [resource opts]
                       (let [f (future/make)]
                         (ui/run-later
