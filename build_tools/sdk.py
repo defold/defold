@@ -56,12 +56,13 @@ VERSION_LINUX_CLANG="20.1.8"
 ## **********************************************************************************************
 # Android
 
-ANDROID_NDK_VERSION='25b'
-ANDROID_TARGET_API_LEVEL = 36
-ANDROID_PACKAGE = "android-%s" % ANDROID_TARGET_API_LEVEL
-ANDROID_BUILD_TOOLS_VERSION = '36.1.0'
-ANDROID_NDK_API_VERSION='19' # Android 4.4
-ANDROID_64_NDK_API_VERSION='21' # Android 5.0
+ANDROID_NDK_VERSION = '30'
+ANDROID_NDK_REVISION = '30.0.16248370'
+# SDK Manager platform, including the minor release. The app target is an integer in meta.properties.
+ANDROID_SDK_PLATFORM = '37.2'
+ANDROID_PACKAGE = f'android-{ANDROID_SDK_PLATFORM}'
+ANDROID_BUILD_TOOLS_VERSION = '37.0.0'
+ANDROID_NDK_API_VERSION = '21' # Android 5.0
 
 ## **********************************************************************************************
 # Win32
@@ -235,7 +236,7 @@ def get_android_build_tools_path(root):
 
 def get_android_jar_path(root):
     sdkfolder = get_android_sdk_path(root)
-    path = os.path.join(sdkfolder, 'platforms', 'android-%s' % ANDROID_TARGET_API_LEVEL, 'android.jar')
+    path = os.path.join(sdkfolder, 'platforms', ANDROID_PACKAGE, 'android.jar')
     if not os.path.exists(path):
         raise SDKException(f"Path {path} not found")
     return path
@@ -269,7 +270,11 @@ def get_android_local_ndk_path(platform, verbose=False):
     if not os.path.exists(ndk_root):
         raise SDKException(f"  Failed to find {ndk_root}")
 
-    preferred_major = _get_version_major_prefix(ANDROID_NDK_VERSION)
+    pinned = os.path.join(ndk_root, ANDROID_NDK_REVISION)
+    if os.path.isdir(pinned):
+        return pinned
+
+    preferred_major = _get_version_major_prefix(ANDROID_NDK_VERSION) + '.'
     ndk_versions = [x for x in os.listdir(ndk_root)]
 
     preferred_versions = [x for x in ndk_versions if x.startswith(preferred_major)]
@@ -329,12 +334,6 @@ def get_android_bintools_path(ndk, platform):
     elif sys.platform == 'win32':
         ndk_os = 'windows'
     return f'{ndk}/toolchains/llvm/prebuilt/{ndk_os}-x86_64/bin'
-
-def get_android_api_version(platform):
-    if platform in ('arm64-android', 'x86_64-android'):
-        return ANDROID_64_NDK_API_VERSION
-    else:
-        return ANDROID_NDK_API_VERSION
 
 def get_android_clang_name(platform, api_version):
     if platform == 'arm64-android':
@@ -1050,7 +1049,7 @@ def _get_defold_sdk_info(sdkfolder, host_platform, platform):
         info['build_tools'] = get_android_build_tools_path(sdkfolder)
         info['jar']         = get_android_jar_path(sdkfolder)
         info['bintools']    = get_android_bintools_path(info['ndk'], platform)
-        info['api']         = get_android_api_version(platform)
+        info['api']         = ANDROID_NDK_API_VERSION
         info['clangname']   = get_android_clang_name(platform, info['api'])
 
     elif platform in ('wasm-web', 'wasm_pthread-web'):
@@ -1102,7 +1101,7 @@ def _get_local_sdk_info(platform, verbose=False):
         info['jar']         = get_android_local_jar_path(verbose)
         info['build_tools'] = get_android_local_build_tools_path(platform)
         info['bintools']    = get_android_bintools_path(info['ndk'], platform)
-        info['api']         = get_android_api_version(platform)
+        info['api']         = ANDROID_NDK_API_VERSION
         info['clangname']   = get_android_clang_name(platform, info['api'])
 
     elif platform in ('wasm-web', 'wasm_pthread-web'):

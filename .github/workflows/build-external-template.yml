@@ -52,8 +52,7 @@ on:
         required: false
       android_abi_version:
         type: number
-        default: 21
-        description: 'Minimum android ABI version'
+        description: 'Override the native Android API level from build_tools/sdk.py'
         required: false
       push_changes:
         type: boolean
@@ -106,18 +105,23 @@ jobs:
         with:
           arch: x64
 
-      - name: Setup NDK (r25b)
+      - name: Set up Android NDK r30
         if: "${{ matrix.platforms.target == 'android' }}"
         uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         id: setup-ndk
         with:
-          ndk-version: r25b
+          ndk-version: r30
           add-to-path: false
 
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.13
+
+      - name: Read the native Android API level
+        if: matrix.platforms.target == 'android'
+        id: android-sdk
+        run: python3 build_tools/set_sdk_vars.py ANDROID_NDK_API_VERSION >> "$GITHUB_OUTPUT"
 
       - name: Install Java
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -147,6 +151,7 @@ jobs:
           BUILD_PACKAGE_NAME: ${{ inputs.package_name }}
           BUILD_PLATFORM_NAME: ${{ matrix.platforms.name }}
           BUILD_PLATFORM_TARGET: ${{ matrix.platforms.target }}
+          ANDROID_NDK_API_VERSION: ${{ inputs.android_abi_version || steps.android-sdk.outputs.ANDROID_NDK_API_VERSION }}
           PRE_BUILD_COMMAND: ${{ inputs.pre_build_command }}
           BUILD_COMMAND: ${{ inputs.build_command }}
         run: |
@@ -180,15 +185,15 @@ jobs:
             export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 
             if [[ "$BUILD_PLATFORM_NAME" == "arm64-android" ]]; then
-              export CC="aarch64-linux-android${{ inputs.android_abi_version }}-clang"
-              export CXX="aarch64-linux-android${{ inputs.android_abi_version }}-clang++"
+              android_target=aarch64-linux-android
             elif [[ "$BUILD_PLATFORM_NAME" == "x86_64-android" ]]; then
-              export CC="x86_64-linux-android${{ inputs.android_abi_version }}-clang"
-              export CXX="x86_64-linux-android${{ inputs.android_abi_version }}-clang++"
+              android_target=x86_64-linux-android
             else
-              export CC="armv7a-linux-androideabi${{ inputs.android_abi_version }}-clang"
-              export CXX="armv7a-linux-androideabi${{ inputs.android_abi_version }}-clang++"
+              android_target=armv7a-linux-androideabi
             fi
+
+            export CC="${android_target}${ANDROID_NDK_API_VERSION}-clang"
+            export CXX="${CC}++"
 
             echo "=== Using NDK at: $ANDROID_NDK_ROOT ==="
             $CC --version

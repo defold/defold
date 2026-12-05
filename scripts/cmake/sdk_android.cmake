@@ -14,6 +14,20 @@ elseif(ANDROID_NDK)
 elseif(CMAKE_ANDROID_NDK)
     set(_ANDROID_EXPLICIT_TOOLCHAIN "${CMAKE_ANDROID_NDK}/build/cmake/android.toolchain.cmake")
 endif()
+
+# Both CMAKE_TOOLCHAIN_FILE and ANDROID_NDK survive a configure, even when Defold chose them.
+set(_previous_auto_toolchain "${DEFOLD_ANDROID_AUTO_TOOLCHAIN}")
+# Older caches did not record who selected the NDK. Only these layouts could have been
+# discovered, and Defold never wrote CMAKE_ANDROID_NDK to the cache.
+if(NOT DEFINED CACHE{DEFOLD_ANDROID_AUTO_TOOLCHAIN} AND DEFINED CACHE{CMAKE_PROJECT_NAME}
+        AND ANDROID_NDK AND "$CACHE{CMAKE_ANDROID_NDK}" STREQUAL ""
+        AND CMAKE_TOOLCHAIN_FILE MATCHES "/(ext/SDKs/android-ndk-[^/]+|ndk/[^/]+|ndk-bundle)/(build/cmake/)?android[.]toolchain[.]cmake$")
+    set(_legacy_toolchain "${CMAKE_TOOLCHAIN_FILE}")
+    set(_previous_auto_toolchain "${_legacy_toolchain}")
+endif()
+if(_ANDROID_EXPLICIT_TOOLCHAIN STREQUAL _previous_auto_toolchain)
+    unset(_ANDROID_EXPLICIT_TOOLCHAIN)
+endif()
 if(_ANDROID_EXPLICIT_TOOLCHAIN)
     if(NOT EXISTS "${_ANDROID_EXPLICIT_TOOLCHAIN}")
         message(FATAL_ERROR "sdk_android: Android toolchain not found: ${_ANDROID_EXPLICIT_TOOLCHAIN}")
@@ -21,10 +35,21 @@ if(_ANDROID_EXPLICIT_TOOLCHAIN)
     list(APPEND _ANDROID_TOOLCHAINS "${_ANDROID_EXPLICIT_TOOLCHAIN}")
 endif()
 
+# Only generated builds need to reconfigure when the pinned NDK is installed.
+# The SDK preflight runs this lookup in CMake script mode.
+get_property(_android_cmake_role GLOBAL PROPERTY CMAKE_ROLE)
+if(_android_cmake_role STREQUAL "PROJECT")
+    set(_ndk_glob_options CONFIGURE_DEPENDS)
+endif()
+
 # Packaged NDK under DEFOLD_SDK_ROOT
 if(NOT _ANDROID_TOOLCHAINS AND DEFINED DEFOLD_SDK_ROOT)
     set(_SDKS_DIR "${DEFOLD_SDK_ROOT}/ext/SDKs")
-    if(EXISTS "${_SDKS_DIR}")
+    file(GLOB _pinned_toolchain ${_ndk_glob_options}
+        "${_SDKS_DIR}/android-ndk-r${SDK_VERSION_ANDROID_NDK}/build/cmake/android.toolchain.cmake")
+    if(_pinned_toolchain)
+        list(APPEND _ANDROID_TOOLCHAINS "${_pinned_toolchain}")
+    elseif(EXISTS "${_SDKS_DIR}")
         set(_NDK_TOOLCHAIN_CANDIDATES
             "${_SDKS_DIR}/android-ndk-*/build/cmake/android.toolchain.cmake"
             "${_SDKS_DIR}/android-ndk-*/android.toolchain.cmake"
@@ -47,7 +72,13 @@ endif()
 
 # Helper: add toolchains from an Android SDK path
 function(_defold_android_sdk_add_toolchains SDK_PATH)
-    if(NOT EXISTS "${SDK_PATH}")
+    if(NOT SDK_PATH)
+        return()
+    endif()
+    file(GLOB _pinned_toolchain ${_ndk_glob_options}
+        "${SDK_PATH}/ndk/${SDK_VERSION_ANDROID_NDK_REVISION}/build/cmake/android.toolchain.cmake")
+    if(_pinned_toolchain)
+        set(_ANDROID_TOOLCHAINS "${_pinned_toolchain}" PARENT_SCOPE)
         return()
     endif()
     file(GLOB _ndk_roots
@@ -94,9 +125,28 @@ if(_ANDROID_TOOLCHAINS)
     list(SORT _ANDROID_TOOLCHAINS COMPARE NATURAL)
     list(REVERSE _ANDROID_TOOLCHAINS)
     list(GET _ANDROID_TOOLCHAINS 0 _ANDROID_TOOLCHAIN_FILE)
+elseif(_legacy_toolchain AND EXISTS "${_legacy_toolchain}")
+    # A standalone NDK supplied to an older build can be outside every discovery location.
+    set(_ANDROID_TOOLCHAIN_FILE "${_legacy_toolchain}")
 endif()
 
 if(EXISTS "${_ANDROID_TOOLCHAIN_FILE}")
+    # CMake also caches the compiler and ABI when project() enables the languages.
+    if(_previous_auto_toolchain AND NOT _ANDROID_TOOLCHAIN_FILE STREQUAL _previous_auto_toolchain)
+        message(FATAL_ERROR
+            "The Android NDK toolchain for this build directory changed from\n"
+            "  ${_previous_auto_toolchain}\nto\n  ${_ANDROID_TOOLCHAIN_FILE}\n"
+            "Rerun the original CMake configure command with --fresh, including any explicit NDK options.")
+    endif()
+    if(NOT DEFINED CACHE{DEFOLD_ANDROID_AUTO_TOOLCHAIN} AND NOT _legacy_toolchain)
+        set(_auto_toolchain "")
+        if(NOT _ANDROID_EXPLICIT_TOOLCHAIN)
+            set(_auto_toolchain "${_ANDROID_TOOLCHAIN_FILE}")
+        endif()
+        set(DEFOLD_ANDROID_AUTO_TOOLCHAIN "${_auto_toolchain}" CACHE INTERNAL
+            "Android NDK toolchain selected by Defold (empty for explicit overrides)")
+    endif()
+
     get_filename_component(_toolchain_dir "${_ANDROID_TOOLCHAIN_FILE}" DIRECTORY)
     # Typical path: <ndk_root>/build/cmake/android.toolchain.cmake
     # NDK root is either parent (android.toolchain.cmake in root) or grandparent (build/cmake/...)
@@ -126,21 +176,20 @@ endif()
 
 set(_ANDROID_JAR_CANDIDATES)
 if(DEFINED DEFOLD_SDK_ROOT)
-    list(APPEND _ANDROID_JAR_CANDIDATES "${DEFOLD_SDK_ROOT}/ext/share/java/android.jar")
-
-    if(DEFINED SDK_VERSION_ANDROID_TARGET_API_LEVEL)
-        file(GLOB _PACKAGED_ANDROID_JARS
-            "${DEFOLD_SDK_ROOT}/ext/SDKs/android-sdk-*/platforms/android-${SDK_VERSION_ANDROID_TARGET_API_LEVEL}/android.jar")
-        list(APPEND _ANDROID_JAR_CANDIDATES ${_PACKAGED_ANDROID_JARS})
-    endif()
+    file(GLOB _PACKAGED_ANDROID_JARS
+        "${DEFOLD_SDK_ROOT}/ext/SDKs/android-sdk-*/platforms/android-${SDK_VERSION_ANDROID_PLATFORM}/android.jar")
+    list(APPEND _ANDROID_JAR_CANDIDATES
+        "${DEFOLD_SDK_ROOT}/ext/SDKs/android-sdk/platforms/android-${SDK_VERSION_ANDROID_PLATFORM}/android.jar"
+        "${DEFOLD_SDK_ROOT}/ext/share/java/android.jar"
+        ${_PACKAGED_ANDROID_JARS})
 endif()
 
 function(_defold_android_sdk_add_jar SDK_PATH)
-    if(NOT EXISTS "${SDK_PATH}" OR NOT DEFINED SDK_VERSION_ANDROID_TARGET_API_LEVEL)
+    if(NOT EXISTS "${SDK_PATH}" OR NOT DEFINED SDK_VERSION_ANDROID_PLATFORM)
         return()
     endif()
 
-    set(_jar "${SDK_PATH}/platforms/android-${SDK_VERSION_ANDROID_TARGET_API_LEVEL}/android.jar")
+    set(_jar "${SDK_PATH}/platforms/android-${SDK_VERSION_ANDROID_PLATFORM}/android.jar")
     if(EXISTS "${_jar}")
         list(APPEND _ANDROID_JAR_CANDIDATES "${_jar}")
     endif()
@@ -174,7 +223,7 @@ foreach(_jar IN LISTS _ANDROID_JAR_CANDIDATES)
 endforeach()
 
 if(NOT DEFOLD_ANDROID_JAR)
-    message(FATAL_ERROR "sdk_android: Failed to find android.jar for Android API ${SDK_VERSION_ANDROID_TARGET_API_LEVEL}")
+    message(FATAL_ERROR "sdk_android: Failed to find android.jar for Android API ${SDK_VERSION_ANDROID_PLATFORM}")
 endif()
 
 defold_log("DEFOLD_ANDROID_JAR: ${DEFOLD_ANDROID_JAR}")
@@ -185,6 +234,14 @@ function(_defold_android_sdk_add_d8 SDK_PATH)
         return()
     endif()
 
+    find_program(_pinned_d8 NAMES d8 d8.bat d8.cmd d8.exe
+        PATHS "${SDK_PATH}/build-tools/${SDK_VERSION_ANDROID_BUILD_TOOLS}"
+        NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH NO_CACHE)
+    if(_pinned_d8)
+        list(APPEND _ANDROID_PINNED_D8 "${_pinned_d8}")
+        set(_ANDROID_PINNED_D8 "${_ANDROID_PINNED_D8}" PARENT_SCOPE)
+        return()
+    endif()
     file(GLOB _d8_tools
         "${SDK_PATH}/build-tools/*/d8"
         "${SDK_PATH}/build-tools/*/d8.bat"
@@ -198,6 +255,9 @@ function(_defold_android_sdk_add_d8 SDK_PATH)
     set(_ANDROID_D8_CANDIDATES "${_ANDROID_D8_CANDIDATES}" PARENT_SCOPE)
 endfunction()
 
+if(DEFINED DEFOLD_SDK_ROOT)
+    _defold_android_sdk_add_d8("${DEFOLD_SDK_ROOT}/ext/SDKs/android-sdk")
+endif()
 if(DEFINED ENV{ANDROID_SDK_ROOT})
     _defold_android_sdk_add_d8("$ENV{ANDROID_SDK_ROOT}")
 endif()
@@ -218,7 +278,9 @@ elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
     endif()
 endif()
 
-if(_ANDROID_D8_CANDIDATES)
+if(_ANDROID_PINNED_D8)
+    list(GET _ANDROID_PINNED_D8 0 DEFOLD_ANDROID_D8)
+elseif(_ANDROID_D8_CANDIDATES)
     list(SORT _ANDROID_D8_CANDIDATES COMPARE NATURAL)
     list(REVERSE _ANDROID_D8_CANDIDATES)
     list(GET _ANDROID_D8_CANDIDATES 0 DEFOLD_ANDROID_D8)
@@ -232,23 +294,17 @@ endif()
 set(DEFOLD_ANDROID_D8 "${DEFOLD_ANDROID_D8}" CACHE FILEPATH "Android d8 executable" FORCE)
 defold_log("DEFOLD_ANDROID_D8: ${DEFOLD_ANDROID_D8}")
 
+set(ANDROID_NATIVE_API_LEVEL ${SDK_VERSION_ANDROID_API_LEVEL} CACHE STRING "Android API Level" FORCE)
 if(TARGET_PLATFORM MATCHES "arm64-android")
-    # For arm64-android, ensure Clang uses aarch64-linux-android21 target triple
     set(ANDROID_ABI "arm64-v8a" CACHE STRING "Android ABI" FORCE)
-    set(ANDROID_NATIVE_API_LEVEL ${SDK_VERSION_ANDROID_ARM64_API_LEVEL} CACHE STRING "Android API Level" FORCE)
     set(ANDROID_TOOLCHAIN "aarch64-linux-android${ANDROID_NATIVE_API_LEVEL}-clang" CACHE STRING "Android Toolchain" FORCE)
 
 elseif(TARGET_PLATFORM MATCHES "x86_64-android")
-    # For x86_64-android, ensure Clang uses x86_64-linux-android21 target triple.
-    # Uses the same api level as arm64, and the ABI folder name is simply "x86_64".
     set(ANDROID_ABI "x86_64" CACHE STRING "Android ABI" FORCE)
-    set(ANDROID_NATIVE_API_LEVEL ${SDK_VERSION_ANDROID_ARM64_API_LEVEL} CACHE STRING "Android API Level" FORCE)
     set(ANDROID_TOOLCHAIN "x86_64-linux-android${ANDROID_NATIVE_API_LEVEL}-clang" CACHE STRING "Android Toolchain" FORCE)
 
 else()
-    # For armv7-android, ensure Clang uses armv7-linux-android21 target triple
     set(ANDROID_ABI "armeabi-v7a" CACHE STRING "Android ABI" FORCE)
-    set(ANDROID_NATIVE_API_LEVEL ${SDK_VERSION_ANDROID_ARMV7_API_LEVEL} CACHE STRING "Android API Level" FORCE)
     # Use the canonical Clang triplet for 32-bit ARM
     set(ANDROID_TOOLCHAIN "armv7a-linux-androideabi${ANDROID_NATIVE_API_LEVEL}-clang" CACHE STRING "Android Toolchain" FORCE)
     # Match the Waf build. The Android CMake toolchain defaults armeabi-v7a to Thumb mode,

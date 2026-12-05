@@ -60,8 +60,6 @@ env:
   # Use the same SDK on every platform. Bumping this version also creates a new
   # cache for the installed SDK, including its runtime packs.
   DOTNET_SDK_VERSION: 9.0.121
-  # Shared by the Android SDK setup and the emulator the x86_64-android tests run on
-  ANDROID_API_LEVEL: "36"
   DM_BOB_JAR: ${{ github.workspace }}/com.dynamo.cr/com.dynamo.cr.bob/dist/bob.jar
   OPTION_CODESIGN: ${{ !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event.client_payload.skip_sign != true && github.event.client_payload.skip_sign != 'true' && '--codesign' || '' }}
   # A contrib build has no S3 credentials: it hands its output to the jobs downstream as
@@ -344,11 +342,9 @@ jobs:
           package-manager-cache: false
       - name: "Set up Android SDK"
         if: matrix.android
+        id: android-sdk
         uses: ./.github/actions/setup-android
         with:
-          android-ndk: "25.2.9519653"
-          android-api-level: "${{ env.ANDROID_API_LEVEL }}"
-          android-build-tools: "36.1.0"
           emulator: ${{ matrix.emulator == true }}
           # A contrib build must not write caches - see the cache steps above.
           cache: ${{ !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch' }}
@@ -444,21 +440,17 @@ jobs:
         if: matrix.emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: "${{ env.ANDROID_API_LEVEL }}"
-          target: google_apis # it's mandatory to use 'google_apis' instead of google play build because the seond one requires "USB debug authorization"
+          api-level: "${{ steps.android-sdk.outputs.android-api-level }}"
+          target: google_apis_ps16k
           arch: x86_64
+          ram-size: 4096M
           force-avd-creation: false
           disable-animations: true
-          emulator-options: "-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-save -camera-back none -camera-front none"
-          # The unit tests run during the engine build, so the emulator has
-          # to stay up for the whole build. ANDROID_SERIAL points both the ABI check in
-          # build_android.py and the adb test harness at it. Without a device those would
-          # quietly fall back to --skip-tests, so bail out instead of building for nothing.
+          emulator-options: "-no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot-save -camera-back none -camera-front none"
+          # The emulator runner gives each command the serial of its own AVD.
           script: |-
-            ANDROID_SERIAL=$(adb devices | awk '$2=="device"{print $1; exit}')
-            if [ -z "$ANDROID_SERIAL" ]; then echo 'No Android device attached, refusing to skip the tests silently'; exit 1; fi
-            export ANDROID_SERIAL
-            echo "Running ${{ matrix.platform }} tests on $ANDROID_SERIAL"
+            test "$(adb -s "$ANDROID_SERIAL" shell getconf PAGE_SIZE | tr -d '\r')" = 16384
+            python build_tools/build_android.py can-run-tests --platform x86_64-android --device "$ANDROID_SERIAL"
             ci/ci.sh engine --skip-install-ext --platform=${{ matrix.platform }} ${{ env.OPTION_ARCHIVE }} --sdk-artifacts-dir=tmp/sdk-artifacts --skip-builtins --skip-docs
       - name: "Enable Windows JVM crash reports"
         if: runner.os == 'Windows'

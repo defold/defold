@@ -4,90 +4,33 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-linux:
-    runs-on: ubuntu-22.04
+  package:
+    strategy:
+      matrix:
+        include:
+          - { host: linux, runner: ubuntu-22.04 }
+          - { host: darwin, runner: macos-15 }
+          - { host: windows, runner: windows-2025-vs2026 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
-    - name: Checkout repo
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-    - name: Build
-      run: |
-        ./scripts/package/package_android_sdk.sh linux
-        eval "$(python ./build_tools/set_sdk_vars.py ANDROID_TARGET_API_LEVEL ANDROID_BUILD_TOOLS_VERSION)"
-        echo "ANDROID_TARGET_API_LEVEL=$ANDROID_TARGET_API_LEVEL" >> $GITHUB_ENV
-        echo "ANDROID_BUILD_TOOLS_VERSION=$ANDROID_BUILD_TOOLS_VERSION" >> $GITHUB_ENV
-
-    - name: Archive results
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: android-sdk-linux-android-${{ env.ANDROID_TARGET_API_LEVEL }}-${{ env.ANDROID_BUILD_TOOLS_VERSION }}
-        path: |
-          ${{ github.workspace }}/local_sdks/android-sdk-linux-android-${{ env.ANDROID_TARGET_API_LEVEL }}-${{ env.ANDROID_BUILD_TOOLS_VERSION }}.tar.gz
-
-  build-macos:
-    runs-on: macOS-14
-    steps:
-    - name: Checkout repo
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-    - name: Install Rosetta if running on Apple Silicon
-      run: |
-        # Detect architecture
-        ARCH=$(uname -m)
-        if [ "$ARCH" = "arm64" ]; then
-          echo "Running on Apple Silicon (arm64), installing Rosetta..."
-          
-          # Install Rosetta 2
-          softwareupdate --install-rosetta --agree-to-license
-          
-          echo "ROSETTA_INSTALLED=true" >> $GITHUB_ENV
-        else
-          echo "Running on Intel, no need to install Rosetta."
-        fi
-
-    - name: Install x86 Java JDK if running on Apple Silicon
-      if: env.ROSETTA_INSTALLED == 'true'
-      uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-      with:
-        java-version: '11'
-        distribution: 'temurin'
-        architecture: 'x64'
-
-    - name: Build
-      run: |
-        ./scripts/package/package_android_sdk.sh darwin
-        eval $(python ./build_tools/set_sdk_vars.py  ANDROID_TARGET_API_LEVEL ANDROID_BUILD_TOOLS_VERSION)
-        echo "ANDROID_TARGET_API_LEVEL=$ANDROID_TARGET_API_LEVEL" >> $GITHUB_ENV
-        echo "ANDROID_BUILD_TOOLS_VERSION=$ANDROID_BUILD_TOOLS_VERSION" >> $GITHUB_ENV
-
-    - name: Archive results
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: android-sdk-darwin-android-${{ env.ANDROID_TARGET_API_LEVEL }}-${{ env.ANDROID_BUILD_TOOLS_VERSION }}
-        path: |
-          ${{ github.workspace }}/local_sdks/android-sdk-darwin-android-${{ env.ANDROID_TARGET_API_LEVEL }}-${{ env.ANDROID_BUILD_TOOLS_VERSION }}.tar.gz
-
-  build-windows:
-    runs-on: windows-2025-vs2026
-    steps:
-    - name: Checkout repo
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-    - name: Install wget (for downloading dependencies)
-      run: |
-        choco install wget -y
-
-    - name: Build
-      shell: bash
-      run: |
-        ./scripts/package/package_android_sdk.sh win
-        eval "$(python ./build_tools/set_sdk_vars.py ANDROID_TARGET_API_LEVEL ANDROID_BUILD_TOOLS_VERSION)"
-        echo "ANDROID_TARGET_API_LEVEL=$ANDROID_TARGET_API_LEVEL" >> $GITHUB_ENV
-        echo "ANDROID_BUILD_TOOLS_VERSION=$ANDROID_BUILD_TOOLS_VERSION" >> $GITHUB_ENV
-
-    - name: Archive results
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: android-sdk-windows-android-${{ env.ANDROID_TARGET_API_LEVEL }}-${{ env.ANDROID_BUILD_TOOLS_VERSION }}
-        path: |
-          ${{ github.workspace }}/local_sdks/android-sdk-win-android-${{ env.ANDROID_TARGET_API_LEVEL }}-${{ env.ANDROID_BUILD_TOOLS_VERSION }}.tar.gz
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          java-version: '25'
+          distribution: temurin
+      - name: Install bsdtar
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y libarchive-tools
+      - name: Package host toolchains
+        run: |
+          ./scripts/package/package_android_sdk.sh ${{ matrix.host }}
+          ./scripts/package/package_android_ndk.sh ${{ matrix.host }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-toolchains-${{ matrix.host }}
+          path: local_sdks/android-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0

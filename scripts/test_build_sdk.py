@@ -1045,6 +1045,25 @@ message("DEFOLD_SDK_CHECK\\tProtoc\\t${_protoc_ver}\\t${_DEFOLD_PROTOC_REAL}")
 
 
 class PlatformSdkPackagingTests(unittest.TestCase):
+    # A new native minimum must reach every extension compiler when the engine SDK is generated.
+    def test_android_extension_compilers_use_the_engine_api_level(self):
+        import yaml
+
+        extender = Path(__file__).resolve().parents[1] / 'share' / 'extender'
+        api = '23'
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(build.sdk, 'ANDROID_NDK_API_VERSION', api):
+            output = Path(directory) / 'build.yml'
+            merge = runpy.run_path(str(extender / 'scripts' / 'merge_extender_config.py'))['merge']
+            merge(output, [extender / 'build_input.yml'], [])
+            platforms = yaml.safe_load(output.read_text())['platforms']
+
+        self.assertEqual(api, platforms['android']['env']['ANDROID_NDK_API_VERSION'])
+        self.assertEqual(api, platforms['android']['env']['NDK_VERSION'])
+        for platform in ('armv7-android', 'arm64-android', 'x86_64-android'):
+            with self.subTest(platform=platform):
+                compiler = build.sdk.get_android_clang_name(platform, api) + '++'
+                self.assertEqual('{{env.ANDROID_NDK_BIN_PATH}}/' + compiler, platforms[platform]['env']['NDK_CXX'])
+
     # Packaging drops build-time libraries from both roots without losing runtime or DDF dependencies.
     def test_sdk_excludes_build_time_libraries_and_preserves_runtime_tools(self):
         cases = (
