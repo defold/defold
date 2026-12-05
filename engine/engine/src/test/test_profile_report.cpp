@@ -40,7 +40,7 @@ protected:
     void SetUp()
     {
         m_Engine = 0;
-        dmTestUtil::MakeHostPath(m_ReportPath, sizeof(m_ReportPath), "build/src/test/instance_11229_profile.txt");
+        dmTestUtil::MakeHostPath(m_ReportPath, sizeof(m_ReportPath), "build/src/test/instance_11229_profile.csv");
         dmTestUtil::MakeHostPath(m_LogPath, sizeof(m_LogPath), "build/src/test/instance_11229_log.txt");
         remove(m_ReportPath);
         remove(m_LogPath);
@@ -78,7 +78,7 @@ protected:
             argv[argc - 2] = project_path;
             --argc;
         }
-        return dmEngine::Init(m_Engine, argc, (char**)argv);
+        return dmEngine::Init(m_Engine, argc, (char**)argv, true);
     }
 
     void Stop()
@@ -95,14 +95,13 @@ protected:
         size_t size = fread(buffer, 1, sizeof(buffer) - 1, file);
         buffer[size] = 0;
         fclose(file);
-        ASSERT_NE((char*)0, strstr(buffer, "Profile property peaks:"));
+        const char* header = "property,peak,description\n";
+        ASSERT_EQ(0, strncmp(buffer, header, strlen(header)));
         char row[128];
-        dmSnPrintf(row, sizeof(row), "%-32s %20u  # report test", "ReportCount", peak);
+        dmSnPrintf(row, sizeof(row), "\nReportCount,%u,# report test\n", peak);
         ASSERT_NE((char*)0, strstr(buffer, row));
-        dmSnPrintf(row, sizeof(row), "%-32s %20s  large integer", "ReportU64", "9223372036854775815");
-        ASSERT_NE((char*)0, strstr(buffer, row));
-        dmSnPrintf(row, sizeof(row), "%-32s %20s  negative default", "ReportNegative", "-10");
-        ASSERT_NE((char*)0, strstr(buffer, row));
+        ASSERT_NE((char*)0, strstr(buffer, "\nReportU64,9223372036854775815,large integer\n"));
+        ASSERT_NE((char*)0, strstr(buffer, "\nReportNegative,-10,negative default\n"));
     }
 
     void CheckNoPeakLog()
@@ -113,7 +112,7 @@ protected:
         size_t size = fread(buffer, 1, sizeof(buffer) - 1, file);
         buffer[size] = 0;
         fclose(file);
-        ASSERT_EQ((char*)0, strstr(buffer, "Profile property peaks:"));
+        ASSERT_EQ((char*)0, strstr(buffer, "property,peak,description"));
         ASSERT_EQ((char*)0, strstr(buffer, "ReportCount"));
         ASSERT_EQ((char*)0, strstr(buffer, "ReportU64"));
         ASSERT_EQ((char*)0, strstr(buffer, "ReportNegative"));
@@ -134,7 +133,7 @@ protected:
     }
 };
 
-// Enabled runs must write peaks only to the file without carrying peaks across reboot.
+// Enabled runs must write CSV peaks only to the file without carrying peaks across reboot.
 TEST_F(ProfileReportTest, ShutdownAndReboot)
 {
     // Reboot creates a new engine without reinitializing the shared profiler.

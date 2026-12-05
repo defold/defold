@@ -56,9 +56,11 @@ the property defaults after loading its configuration, including after
 `sys.reboot()`.
 
 When an enabled game engine instance is deleted, it writes the property names,
-peaks, and descriptions to `profile.txt`. Peak values are not printed to the
+peaks, and descriptions to `profile.csv`. Peak values are not printed to the
 console or log. The file is overwritten on each shutdown. Multiple editor instances use
-`instance_<index>_profile.txt`, matching the log filename convention.
+`instance_<index>_profile.csv`, matching the log filename convention.
+The CSV starts with the header `property,peak,description`, followed by one row
+per property.
 
 The engine tries these locations in order:
 

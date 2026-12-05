@@ -525,10 +525,12 @@ namespace dmEngine
 #if !defined(DM_RELEASE)
     static FILE* OpenProfileReport(HEngine engine, char* path, uint32_t path_size)
     {
-        char file_name[64] = "profile.txt";
+        char file_name[64] = "profile.csv";
         int instance_index = dmConfigFile::GetInt(engine->m_Config, "project.instance_index", 0);
         if (instance_index > 0)
-            dmSnPrintf(file_name, sizeof(file_name), "instance_%d_profile.txt", instance_index);
+        {
+            dmSnPrintf(file_name, sizeof(file_name), "instance_%d_profile.csv", instance_index);
+        }
 
         // Use the same locations and fallback order as log.txt.
         const char* log_dir = dmConfigFile::GetString(engine->m_Config, "project.log_dir", 0);
@@ -576,8 +578,7 @@ namespace dmEngine
             return;
         }
 
-        const char* header = "Property                                         Peak  Description";
-        fprintf(file, "Profile property peaks:\n%s\n", header);
+        fprintf(file, "property,peak,description\n");
 
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -599,7 +600,7 @@ namespace dmEngine
             if (strncmp(name, "rmtp_", 5) == 0)
                 name += 5;
             const char* desc = peak->m_Desc ? peak->m_Desc : "";
-            fprintf(file, "%-32s %20s  %s\n", name, value, desc);
+            fprintf(file, "%s,%s,%s\n", name, value, desc);
         }
 
         bool failed = ferror(file) != 0;
