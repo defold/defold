@@ -386,6 +386,74 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    private static ShaderCompilePipeline.ShaderModuleDesc makeShaderModule(ShaderDesc.ShaderType type, String resourcePath, String source) {
+        ShaderCompilePipeline.ShaderModuleDesc module = new ShaderCompilePipeline.ShaderModuleDesc();
+        module.type = type;
+        module.resourcePath = resourcePath;
+        module.source = source;
+        return module;
+    }
+
+    private static List<String> getReflectedTextureNames(ShaderDesc.ShaderReflection reflection) {
+        List<String> names = new ArrayList<>();
+        for (ShaderDesc.ResourceBinding binding : reflection.getTexturesList()) {
+            names.add(binding.getName());
+        }
+        return names;
+    }
+
+    // Verifies that Bob and editor builds merge the program reflection in a fixed stage order, vertex before fragment,
+    // on every build and whatever order the modules are passed in. Guards against collecting the stages from a HashMap,
+    // which made the .spc reflection order differ between runs of the same project.
+    @Test
+    public void testMergedReflectionStageOrder() throws Exception {
+        String vs_src =
+            "#version 140\n" +
+            "in vec4 position;\n" +
+            "uniform sampler2D vertex_texture;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    gl_Position = position + textureLod(vertex_texture, vec2(0.0), 0.0);\n" +
+            "}\n";
+        String fs_src =
+            "#version 140\n" +
+            "out vec4 color_out;\n" +
+            "uniform sampler2D fragment_texture;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    color_out = texture(fragment_texture, vec2(0.0));\n" +
+            "}\n";
+        List<String> expectedTextures = Arrays.asList("vertex_texture", "fragment_texture");
+
+        IShaderCompiler compiler = getProject().getShaderCompiler(Platform.getHostPlatform());
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.shaderAdapters = "vulkan";
+
+        ShaderDesc.ShaderReflection firstReflection = null;
+        for (int i = 0; i < 4; ++i) {
+            ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
+            modules.add(makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, "/stage_order.fp", fs_src));
+            modules.add(makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, "/stage_order.vp", vs_src));
+            ShaderDesc.ShaderReflection reflection = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
+                compiler.compile(modules, "/stage_order.spc", compileOptions)).shaderDesc.getReflection();
+            assertEquals(expectedTextures, getReflectedTextureNames(reflection));
+            if (firstReflection == null) {
+                firstReflection = reflection;
+            }
+            assertEquals(firstReflection, reflection);
+
+            ShaderCompilePipeline.ShaderModuleDesc[] editorModules = {
+                makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, "/stage_order.fp", fs_src),
+                makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, "/stage_order.vp", vs_src)
+            };
+            ShaderProgramBuilder.ShaderDescBuildResult editorResult = ShaderProgramBuilderEditor.makeShaderDescWithVariants(
+                "/stage_order.spc", editorModules, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 }, 0,
+                Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
+            assertNotNull(Arrays.toString(editorResult.buildWarnings), editorResult.shaderDesc);
+            assertEquals(expectedTextures, getReflectedTextureNames(editorResult.shaderDesc.getReflection()));
+        }
+    }
+
     private ShaderDesc compileShaderWithCompiler(IShaderCompiler shaderCompiler, String shaderAdapters, String outputResource) throws Exception {
         return compileShaderWithCompiler(shaderCompiler, shaderAdapters, outputResource, fp);
     }
@@ -808,6 +876,56 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         // The non-constructed sampler shouldn't have any reference to a texture
         assertFalse(r.getTextures(10).hasSamplerTextureIndex());
+    }
+
+    // Verifies that split samplers in a vertex and fragment program reference their own texture in the merged reflection.
+    // Guards against fragment sampler indices that ignored the vertex textures before them, which paired tex0 with pose_matrix_cache.
+    @Test
+    public void testSplitSamplerIndicesAcrossStages() throws Exception {
+        String vs_src =
+            "#version 140\n" +
+            "in vec4 position;\n" +
+            "out vec2 var_texcoord0;\n" +
+            "uniform sampler2D pose_matrix_cache;\n" +
+            "uniform sampler2D effects;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    var_texcoord0 = position.xy;\n" +
+            "    gl_Position = position + textureLod(pose_matrix_cache, vec2(0.0), 0.0) + textureLod(effects, vec2(0.0), 0.0);\n" +
+            "}\n";
+        String fs_src =
+            "#version 140\n" +
+            "in vec2 var_texcoord0;\n" +
+            "out vec4 color_out;\n" +
+            "uniform sampler2D effects;\n" +
+            "uniform sampler2D tex0;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    color_out = texture(tex0, var_texcoord0) + texture(effects, var_texcoord0);\n" +
+            "}\n";
+
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.forceSplitSamplers = true;
+        ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
+            new String[] {"/split_sampler_stages.vp", "/split_sampler_stages.fp"}, compileOptions);
+        ShaderDesc shaderDesc = addAndBuildShaderDescs(modules, new String[] {vs_src, fs_src}, "/split_sampler_stages.shbundle");
+
+        ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
+        debugPrintShaderReflection("Split samplers across stages", r);
+
+        Set<String> resolvedSamplers = new HashSet<>();
+        for (ShaderDesc.ResourceBinding binding : r.getTexturesList()) {
+            if (!binding.hasSamplerTextureIndex()) {
+                continue;
+            }
+            int textureIndex = binding.getSamplerTextureIndex();
+            assertTrue(binding.getName(), textureIndex < r.getTexturesCount());
+            ShaderDesc.ResourceBinding texture = r.getTextures(textureIndex);
+            assertEquals(texture.getName() + "_separated", binding.getName());
+            resolvedSamplers.add(binding.getName());
+        }
+
+        assertEquals(new HashSet<>(Arrays.asList("pose_matrix_cache_separated", "effects_separated", "tex0_separated")), resolvedSamplers);
     }
 
     @Test
