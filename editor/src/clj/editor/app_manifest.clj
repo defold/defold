@@ -316,6 +316,7 @@
   the id used when no choice is enabled
 
   Optional keys to assoc onto the result:
+    :select-choices   function of the manifest and choice (nil when reading)
     :read-choices     [id toggles] pairs used instead of :choices when reading
     :cleanup-toggles  toggles disabled before any value is written"
   [& id+toggles-then-none]
@@ -329,6 +330,11 @@
      :choices choices
      :none none}))
 
+(defn- setting-choices [manifest setting value]
+  (if-let [select-choices (:select-choices setting)]
+    (select-choices manifest value)
+    (:choices setting)))
+
 (defn get-setting-value [manifest setting]
   (case (:setting setting)
     :check-box
@@ -337,7 +343,9 @@
          properties/unify-values)
 
     :choice
-    (let [choices (or (:read-choices setting) (:choices setting))
+    (let [choices
+          (or (:read-choices setting) (setting-choices manifest setting nil))
+
           none (:none setting)
           first-fit-choice (some (fn [[_id toggles :as choice]]
                                    (when (properties/unify-values (mapv #(get-toggle-value manifest %) toggles))
@@ -367,8 +375,12 @@
 (defn set-setting-value [manifest setting value]
   (case (:setting setting)
     :check-box (reduce #(set-toggle-value %1 %2 value) manifest (:toggles setting))
-    :choice (let [manifest (reduce #(set-toggle-value %1 %2 false) manifest (:cleanup-toggles setting))
-                  {:keys [choices none]} setting
+    :choice (let [choices (setting-choices manifest setting value)
+
+                  manifest
+                  (reduce #(set-toggle-value %1 %2 false) manifest (:cleanup-toggles setting))
+
+                  none (:none setting)
                   enabled-toggles (if (= none value)
                                     nil
                                     (some (fn [[id toggles]]
@@ -539,6 +551,26 @@
      (boolean-toggle :arm64-android :jetifier false)
      (boolean-toggle :x86_64-android :jetifier false)]))
 
+(defn- web-physics-lib-toggle [manifest choice platform lib]
+  (let [scalar-lib (str lib "_nosimd")
+        variants [lib scalar-lib]
+
+        simd-flag
+        (assoc (contains-toggle platform :linkFlags "-msimd128")
+          :read-platforms [:common :web platform])
+
+        scalar-default
+        (not (get-toggle-value manifest simd-flag))
+
+        use-scalar
+        (or (get-toggle-value manifest (contains-toggle platform :libs scalar-lib))
+            (and (= :box3d (:3d choice))
+                 scalar-default
+                 ;; A stock V3 preset writes "box2d" even without a SIMD flag.
+                 (or (not (get-toggle-value manifest (contains-toggle platform :libs lib)))
+                     (not (get-toggle-value manifest (contains-toggle platform :libs "box3d" ["box3d" "box3d_nosimd"]))))))]
+    (contains-toggle platform :libs (if use-scalar scalar-lib lib) variants)))
+
 (def physics-setting
   ;; by default, legacy 2d and 3d are included in `physics` lib
   (let [;; must be used when excluding anything
@@ -556,41 +588,92 @@
         ;; must be used when excluding 2d completely:
         exclude-all-2d (generic-contains-toggles all-platforms :excludeSymbols ["ScriptBox2DExt"])
 
-        ;; must be used when excluding all physics:
-        exclude-all (libs-toggles all-platforms ["physics_null"])
+        null-physics (libs-toggles all-platforms ["physics_null"])
 
         ;; can only be used when using exclude-default:
         include-legacy-2d (libs-toggles all-platforms ["physics_2d_defold"])
-        include-2d-v3 (libs-toggles all-platforms ["physics_2d" "box2d" "script_box2d"])
-        include-3d (libs-toggles all-platforms ["physics_3d"])]
-    ;; The current signatures come first so writes include the Bullet script
-    ;; exclusions. The duplicate legacy signatures keep old manifests readable.
-    (make-choice-setting
-      {:2d :none :3d false}
-      (concat exclude-all exclude-default exclude-3d exclude-legacy-2d exclude-all-2d)
 
-      {:2d :none :3d false}
-      (concat exclude-all exclude-default exclude-3d-legacy exclude-legacy-2d exclude-all-2d)
+        include-bullet (libs-toggles all-platforms ["physics_3d"])
 
-      {:2d :legacy :3d false}
-      (concat exclude-default exclude-3d include-legacy-2d)
+        stock-setting
+        (fn stock-setting [include-2d-v3]
+          ;; List the current signatures first to write the Bullet script
+          ;; exclusions. Keep the legacy signatures for reading old manifests.
+          (make-choice-setting
+            {:2d :none :3d :none}
+            (concat null-physics exclude-default exclude-3d exclude-legacy-2d exclude-all-2d)
 
-      {:2d :legacy :3d false}
-      (concat exclude-default exclude-3d-legacy include-legacy-2d)
+            {:2d :none :3d :none}
+            (concat null-physics exclude-default exclude-3d-legacy exclude-legacy-2d exclude-all-2d)
 
-      {:2d :v3 :3d false}
-      (concat exclude-default exclude-3d exclude-legacy-2d include-2d-v3)
+            {:2d :legacy :3d :none}
+            (concat exclude-default exclude-3d include-legacy-2d)
 
-      {:2d :v3 :3d false}
-      (concat exclude-default exclude-3d-legacy exclude-legacy-2d include-2d-v3)
+            {:2d :legacy :3d :none}
+            (concat exclude-default exclude-3d-legacy include-legacy-2d)
 
-      {:2d :none :3d true}
-      (concat exclude-default exclude-legacy-2d exclude-all-2d include-3d)
+            {:2d :v3 :3d :none}
+            (concat exclude-default exclude-3d exclude-legacy-2d include-2d-v3)
 
-      {:2d :v3 :3d true}
-      (concat exclude-default exclude-legacy-2d include-2d-v3 include-3d)
+            {:2d :v3 :3d :none}
+            (concat exclude-default exclude-3d-legacy include-legacy-2d include-2d-v3)
 
-      {:2d :legacy :3d true})))
+            {:2d :none :3d :bullet}
+            (concat exclude-default exclude-legacy-2d exclude-all-2d include-bullet)
+
+            {:2d :v3 :3d :bullet}
+            (concat exclude-default exclude-legacy-2d include-2d-v3 include-bullet)
+
+            {:2d :legacy :3d :bullet}))
+
+        stock-v3-toggles
+        (vec (libs-toggles all-platforms ["physics_2d" "box2d" "script_box2d"]))
+
+        stock (stock-setting stock-v3-toggles)
+
+        box3d-backend
+        (libs-toggles all-platforms ["physics_3d_box3d" "script_box3d"])
+
+        native-platforms (eduction (remove web) all-platforms)]
+    (assoc stock :select-choices
+           (fn select-physics-choices [manifest choice]
+             (if-not (or (= :box3d (:3d choice))
+                         (coll/any? #(get-toggle-value manifest %) box3d-backend))
+               (let [scalar-platforms
+                     (coll/into-> web #{}
+                       (filter (fn [platform]
+                                 (and (get-toggle-value manifest (contains-toggle platform :libs "box2d_nosimd"))
+                                      (get-toggle-value manifest (contains-toggle platform :libs "physics_2d"))))))]
+                 (if (coll/empty? scalar-platforms)
+                   (:choices stock)
+                   (:choices
+                     (stock-setting
+                       (mapv (fn [{:keys [platform value] :as toggle}]
+                               (if (and (= "box2d" value) (contains? scalar-platforms platform))
+                                 (web-physics-lib-toggle manifest choice platform value)
+                                 toggle))
+                             stock-v3-toggles)))))
+               (let [include-2d-v3
+                     (coll/into-> [(libs-toggles all-platforms ["physics_2d"])
+                                   (libs-toggles native-platforms ["box2d"])
+                                   (mapv #(web-physics-lib-toggle manifest choice % "box2d") web)
+                                   (libs-toggles all-platforms ["script_box2d"])]
+                       [] cat)
+
+                     include-box3d
+                     (coll/into-> [box3d-backend
+                                   (libs-toggles native-platforms ["box3d"])
+                                   (mapv #(web-physics-lib-toggle manifest choice % "box3d") web)
+                                   (generic-contains-toggles all-platforms :symbols ["ScriptBox3DExt"])]
+                       [] cat)]
+                 ;; The 2D libraries contain 3D stubs, so link Box3D first.
+                 (into [[{:2d :none :3d :box3d}
+                         (coll/into-> [exclude-default exclude-3d exclude-legacy-2d exclude-all-2d include-box3d null-physics] [] cat)]
+                        [{:2d :legacy :3d :box3d}
+                         (coll/into-> [exclude-default exclude-3d include-box3d include-legacy-2d] [] cat)]
+                        [{:2d :v3 :3d :box3d}
+                         (coll/into-> [exclude-default exclude-3d exclude-legacy-2d include-box3d include-2d-v3] [] cat)]]
+                       (:choices (stock-setting include-2d-v3)))))))))
 
 (def image-setting
   (make-check-box-setting
@@ -1237,7 +1320,20 @@
   (property physics-3d g/Any
             (dynamic label (properties/label-dynamic :appmanifest :physics-3d))
             (dynamic tooltip (properties/tooltip-dynamic :appmanifest :physics-3d))
-            (dynamic edit-type (g/constantly {:type g/Bool}))
+            (dynamic edit-type (g/constantly {:type :choicebox
+                                              :options [[:bullet "Bullet"]
+                                                        [:box3d "Box3D"]
+                                                        [:none "None"]]}))
+            (dynamic ext-edit-type
+                     (g/constantly
+                       {:type g/Bool
+                        :to-type (fn physics-3d-enabled [backend]
+                                   (some-> backend (not= :none)))
+                        :set-fn (fn set-physics-3d-enabled [_evaluation-context node-id backend enabled]
+                                  (g/set-property node-id :physics-3d
+                                    (if enabled
+                                      (if (= :box3d backend) :box3d :bullet)
+                                      :none)))}))
             (value (g/fnk [manifest] (:3d (get-setting-value manifest physics-setting))))
             (set (setting-property-updater physics-setting assoc :3d)))
   (property rig+model g/Any
