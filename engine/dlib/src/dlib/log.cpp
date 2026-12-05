@@ -115,9 +115,6 @@ static const int g_MaxListeners = 32;
 static FLogListener g_Listeners[g_MaxListeners];
 static int32_atomic_t g_ListenersCount;
 static int32_atomic_t g_PendingLogCount;
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-static bool g_DispatchingListeners;
-#endif
 
 static inline bool IsServerInitialized()
 {
@@ -361,9 +358,6 @@ static void DoLogSynchronized(LogSeverity severity, const char* domain, const ch
 {
     DM_SPINLOCK_SCOPED_LOCK(g_ListenerLock); // Make sure no listeners are added or removed during the scope
 
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-    g_DispatchingListeners = true;
-#endif
     int count = dmAtomicGet32(&dmLog::g_ListenersCount);
     for (int i = count - 1; i >= 0 ; --i)
     {
@@ -371,9 +365,6 @@ static void DoLogSynchronized(LogSeverity severity, const char* domain, const ch
     }
 
     ProfileLogText("%s", output);
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-    g_DispatchingListeners = false;
-#endif
 }
 
 static void dmLogDispatch(dmMessage::Message *message, void* user_ptr)
@@ -619,13 +610,6 @@ uint32_t GetPendingLogCount()
 
 void dmLogRegisterListener(FLogListener listener)
 {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-    if (dmLog::g_DispatchingListeners)
-    {
-        return;
-    }
-
-#endif
     DM_SPINLOCK_SCOPED_LOCK(dmLog::g_ListenerLock);
     if (dmAtomicGet32(&dmLog::g_ListenersCount) >= dmLog::g_MaxListeners) {
         dmLogWarning("Max dmLog listeners reached (%d)", dmLog::g_MaxListeners);
@@ -636,13 +620,6 @@ void dmLogRegisterListener(FLogListener listener)
 
 void dmLogUnregisterListener(FLogListener listener)
 {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-    if (dmLog::g_DispatchingListeners)
-    {
-        return;
-    }
-
-#endif
     DM_SPINLOCK_SCOPED_LOCK(dmLog::g_ListenerLock);
     for (int i = 0; i < dmAtomicGet32(&dmLog::g_ListenersCount); ++i)
     {
@@ -689,13 +666,6 @@ namespace dmLog {
 
 void LogInternal(LogSeverity severity, const char* domain, const char* format, ...)
 {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-    if (dmLog::g_DispatchingListeners)
-    {
-        return;
-    }
-
-#endif
     if (severity < dmLog::g_LogLevel)
     {
         return;

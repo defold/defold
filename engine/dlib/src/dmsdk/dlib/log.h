@@ -274,7 +274,7 @@ void dmLogFinalize();
  * Registers a log listener.
  * This listener receive logs even in release bundle.
  *
- * @note Log calls made inside a listener callback are ignored. Register and unregister listeners outside callbacks.
+ * @note Any calls to dmLogInfo et al from within the calllback will be ignored
  *
  * @name dmLogRegisterListener
  * @param listener [type:FLogListener]
