@@ -22,6 +22,7 @@
 #include "../dlib/hash.h"
 #include "../dlib/log.h"
 #include "../dlib/mutex.h"
+#include "../dlib/spinlock.h"
 #include "../dlib/time.h"
 
 // Scoped locks skip argument evaluation on single-threaded Emscripten builds.
@@ -43,6 +44,54 @@ TEST(MutexMacros, EvaluateArguments)
     ASSERT_EQ(2, evaluations);
 #endif
 }
+
+// Scoped spinlocks skip argument evaluation on single-threaded Emscripten builds.
+TEST(SpinlockMacros, EvaluateArgument)
+{
+    dmSpinlock::Spinlock spinlock;
+    dmSpinlock::Create(&spinlock);
+    int evaluations = 0;
+    {
+        DM_SPINLOCK_SCOPED_LOCK((++evaluations, spinlock));
+    }
+    dmSpinlock::Destroy(&spinlock);
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    ASSERT_EQ(0, evaluations);
+#else
+    ASSERT_EQ(1, evaluations);
+#endif
+}
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+static int g_LogListenerCalls;
+
+static void LogFromListener(LogSeverity, const char*, const char*)
+{
+    ++g_LogListenerCalls;
+    dmLogUnregisterListener(LogFromListener);
+    if (g_LogListenerCalls == 1)
+    {
+        dmLogInfo("Recursive log");
+    }
+}
+
+// Without a spinlock, callbacks still cannot re-enter logging or modify the listener list.
+TEST(Log, ListenerReentry)
+{
+    const LogParams params = { 0 };
+    dmLogInitialize(&params);
+    dmLogRegisterListener(LogFromListener);
+    g_LogListenerCalls = 0;
+    dmLogInfo("First log");
+    const int first = g_LogListenerCalls;
+    dmLogInfo("Second log");
+    dmLogUnregisterListener(LogFromListener);
+    dmLogFinalize();
+    ASSERT_EQ(1, first);
+    ASSERT_EQ(2, g_LogListenerCalls);
+}
+#endif
 
 class dlib : public jc_test_base_class
 {
