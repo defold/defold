@@ -12,6 +12,14 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <stdio.h>
+#include <string.h>
+
+#if defined(__linux__)
+#include <signal.h>
+#include <sys/resource.h>
+#endif
+
 #include "script.h"
 #include "script/sys_ddf.h"
 #include "test_script.h"
@@ -49,6 +57,52 @@ TEST_F(ScriptSysTest, TestSys)
 
     ASSERT_EQ(top, lua_gettop(L));
 }
+
+#if defined(__linux__)
+// Verifies that a partially written save does not truncate or replace an existing file,
+// guarding the temp-file-and-rename write used by sys.save on all platforms (#13909).
+TEST_F(ScriptSysTest, SaveWriteFailurePreservesExistingFile)
+{
+    const char* filename = "save_write_failure.save";
+    const char* original_contents = "existing-save-data";
+    remove(filename);
+
+    FILE* file = fopen(filename, "wb");
+    ASSERT_TRUE(file != 0);
+    ASSERT_EQ(strlen(original_contents), fwrite(original_contents, 1, strlen(original_contents), file));
+    ASSERT_EQ(0, fclose(file));
+
+    void (*previous_handler)(int) = signal(SIGXFSZ, SIG_IGN);
+    ASSERT_TRUE(previous_handler != SIG_ERR);
+
+    struct rlimit previous_limit;
+    ASSERT_EQ(0, getrlimit(RLIMIT_FSIZE, &previous_limit));
+    struct rlimit write_limit = previous_limit;
+    write_limit.rlim_cur = 4096;
+    ASSERT_EQ(0, setrlimit(RLIMIT_FSIZE, &write_limit));
+
+    bool result = RunString(L,
+                            "local data = {}\n"
+                            "for i = 1, 1024 do data[i] = string.rep('x', 32) end\n"
+                            "local ok = pcall(function() sys.save('save_write_failure.save', data) end)\n"
+                            "assert(not ok, 'expected sys.save to fail')\n");
+
+    int restore_result = setrlimit(RLIMIT_FSIZE, &previous_limit);
+    signal(SIGXFSZ, previous_handler);
+    ASSERT_EQ(0, restore_result);
+    ASSERT_TRUE(result);
+
+    file = fopen(filename, "rb");
+    ASSERT_TRUE(file != 0);
+    char contents[64] = {};
+    size_t bytes_read = fread(contents, 1, sizeof(contents) - 1, file);
+    ASSERT_EQ(0, fclose(file));
+    ASSERT_EQ(strlen(original_contents), bytes_read);
+    ASSERT_STREQ(original_contents, contents);
+
+    remove(filename);
+}
+#endif
 
 static void CheckRebootArguments(dmMessage::Message* message, void* user_data)
 {
