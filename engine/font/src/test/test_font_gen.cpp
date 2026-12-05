@@ -160,7 +160,7 @@ static void UnrelatedCallback(HJobContext, HJob, JobSystemStatus, void* context,
     ++((TestContext*)context)->m_UnrelatedCallbacks;
 }
 
-#if defined(DM_HAS_NATIVE_THREADS)
+#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
 static void UpdateBatchFromThread(void* data)
 {
     CallerBatch* batch = (CallerBatch*)data;
@@ -447,7 +447,7 @@ TEST_P(FontGenTest, CallerReceivesGenerationFailure)
 // Completion belongs to the requesting resource thread even when it does not own the shared job context.
 TEST_P(FontGenTest, CallerCanCompleteOnAnotherThread)
 {
-#if defined(DM_HAS_NATIVE_THREADS)
+#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
     TestContext context = {};
     context.m_AcceptGlyph = true;
     FontGenParams params = MakeParams(&context);

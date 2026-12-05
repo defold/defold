@@ -857,7 +857,7 @@ TEST(Box2DThreading, ContextDeletesWorldsAndWorkers)
     ASSERT_EQ(initial_bytes, b2GetByteCount());
 }
 
-#if defined(_WIN32) && defined(DM_HAS_NATIVE_THREADS)
+#if defined(_WIN32) && defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
 // Recreating worlds must release Windows worker handles, including when context deletion owns cleanup.
 TEST(Box2DThreading, WorkerHandlesReleased)
 {
@@ -885,7 +885,7 @@ TEST(Box2DThreading, WorkerHandlesReleased)
 }
 #endif
 
-#if defined(DM_HAS_NATIVE_THREADS) && (defined(_WIN32) || defined(__linux__) || defined(__APPLE__))
+#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__) && (defined(_WIN32) || defined(__linux__) || defined(__APPLE__))
 struct WorkerGate
 {
     dmMutex::HMutex                         m_Mutex;

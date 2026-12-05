@@ -57,7 +57,7 @@
 #include <emscripten/emscripten.h>
 #endif
 
-#if !defined(DM_HAS_NATIVE_THREADS) && defined(DM_SANITIZE_ADDRESS)
+#if (!defined(DM_HAS_THREADS) || defined(DM_USE_SINGLE_THREAD) || defined(__EMSCRIPTEN__)) && defined(DM_SANITIZE_ADDRESS)
 #include <sanitizer/allocator_interface.h>
 #endif
 
@@ -1042,7 +1042,7 @@ TEST_F(EngineTest, DatastoreUpdateStagesWithWorkers)
     TestDatastoreUpdateStages(true, false);
 }
 
-#if defined(DM_HAS_NATIVE_THREADS)
+#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
 // A blocked resource worker must not delay scheduled queries or component updates.
 // Completion signals, rather than elapsed time, prove the queues are independent.
 TEST_F(EngineTest, DatastorePreUpdateWhileStreamingBlocked)
@@ -1242,7 +1242,7 @@ static dmExtension::Result RegisterGameSystemStartupTest(dmExtension::HExtension
 
 DM_DECLARE_EXTENSION(GameSystemStartupTestExt, RegisterGameSystemStartupTest, 0);
 
-#if defined(DM_HAS_NATIVE_THREADS)
+#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
 // Carries factory hooks to a loader worker; joining the worker makes its result visible.
 struct FactoryGraphicsHookProbe
 {
@@ -1316,7 +1316,7 @@ TEST_F(EngineTest, GraphicsServiceBeforeRendererSetup)
     ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(service, task));
     value = 51;
     ASSERT_EQ(0u, probe.m_Completed);
-#if defined(DM_HAS_NATIVE_THREADS)
+#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
     // Loader hooks on a worker must not execute graphics or deliver game callbacks.
     FactoryGraphicsHookProbe worker;
     worker.m_Factory = factory;
@@ -1652,7 +1652,7 @@ TEST_F(EngineTest, Project)
     ASSERT_GT(frame_count, 5u);
 }
 
-#if !defined(DM_HAS_NATIVE_THREADS) && defined(DM_SANITIZE_ADDRESS)
+#if (!defined(DM_HAS_THREADS) || defined(DM_USE_SINGLE_THREAD) || defined(__EMSCRIPTEN__)) && defined(DM_SANITIZE_ADDRESS)
 // Single-threaded builds must release the engine job context during shutdown,
 // preventing the per-engine leak detected by the WASM ASAN CI run.
 TEST_F(EngineTest, SingleThreadedJobContextReleasedOnShutdown)
