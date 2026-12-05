@@ -35,8 +35,10 @@
 #include <render/render_execution.h>
 #include <render/render_frame_queue.h>
 #include <render/render_frame.h>
+#include <render/render_graphics_service.h>
 #include <render/render_private.h>
 #include <resource/resource.h>
+#include <resource_private.h>
 #include <script/script.h>
 #include <test/test_graphics_util.h>
 #include <testmain/testmain.h>
@@ -687,14 +689,15 @@ namespace
         return type;
     }
 
-    static void NewComponentRenderFixture(ComponentRenderFixture* fixture, dmRender::ExecutionMode mode, uint32_t type_count, bool register_render = true, bool with_graphics = false)
+    static void NewComponentRenderFixture(ComponentRenderFixture* fixture, dmRender::ExecutionMode mode, uint32_t type_count,
+                                          bool register_render = true, bool with_graphics = false,
+                                          dmRender::RenderFramePreparation preparation = dmRender::RENDER_FRAME_PREPARATION_CONSUMER)
     {
         memset(fixture, 0, sizeof(*fixture));
         dmRender::ExecutionSelection selection;
         fixture->m_Execution = dmRender::NewRenderExecution(mode, true, &selection);
         assert(fixture->m_Execution && selection.m_ExecutionMode == mode);
 
-        fixture->m_Probe.m_Execution = fixture->m_Execution;
         fixture->m_Probe.m_Mutex = dmMutex::New();
         fixture->m_Probe.m_Changed = dmConditionVariable::New();
 
@@ -720,6 +723,8 @@ namespace
             graphics_params.m_Window = fixture->m_Window;
             fixture->m_Graphics = dmGraphics::NewContext(graphics_params);
         }
+
+        fixture->m_Probe.m_Execution = fixture->m_Execution;
         dmScript::ContextParams script_params = {};
         script_params.m_GraphicsContext = fixture->m_Graphics;
         fixture->m_Script = dmScript::NewContext(script_params);
@@ -742,7 +747,7 @@ namespace
         context_params.m_Register = fixture->m_Register;
         context_params.m_RenderContext = fixture->m_RenderContext;
         const dmRender::RenderFrameLimits limits = { 4096, 16, 16 };
-        fixture->m_Context = dmGameSystem::NewContext(context_params, fixture->m_Execution, limits, dmRender::RENDER_FRAME_PREPARATION_CONSUMER);
+        fixture->m_Context = dmGameSystem::NewContext(context_params, fixture->m_Execution, limits, preparation);
         assert(fixture->m_Context);
         fixture->m_Render = fixture->m_Context->m_ComponentRenderContext;
         fixture->m_TypeCount = type_count;
@@ -837,8 +842,10 @@ namespace
         {
             dmRender::DeleteRenderContext(fixture->m_RenderContext, 0);
         }
+
         dmGameSystem::DeleteContext(fixture->m_Context);
         dmRender::DeleteRenderExecution(fixture->m_Execution);
+
         dmConditionVariable::Delete(fixture->m_Probe.m_Changed);
         dmMutex::Delete(fixture->m_Probe.m_Mutex);
         if (fixture->m_Graphics)
@@ -856,6 +863,56 @@ namespace
     {
         return dmGameSystem::BeginFrame(context) && dmGameSystem::Render(context, collection)
                && dmGameSystem::SubmitRender(context, 0, 0.0f, 0);
+    }
+
+    static int32_t ExecuteGraphicsTask(dmGraphics::HContext graphics, void*, uint32_t)
+    {
+        EXPECT_NE((dmGraphics::HContext)0, graphics);
+        return 0;
+    }
+
+    struct WorkerRecreation
+    {
+        ComponentRenderFixture* m_Fixture;
+        dmResource::Result      m_Result;
+        uint32_t                m_Value;
+        bool                    m_Entered;
+        bool                    m_Released;
+        bool                    m_Finished;
+    };
+
+    static dmResource::Result CreateWorkerResource(const dmResource::ResourceCreateParams* params)
+    {
+        WorkerRecreation* worker = (WorkerRecreation*)params->m_Context;
+        dmResource::SetResource(params->m_Resource, &worker->m_Value);
+        return dmResource::RESULT_OK;
+    }
+
+    static dmResource::Result RecreateWorkerResource(const dmResource::ResourceRecreateParams* params)
+    {
+        WorkerRecreation* worker = (WorkerRecreation*)params->m_Context;
+        Probe& probe = worker->m_Fixture->m_Probe;
+        DM_MUTEX_SCOPED_LOCK(probe.m_Mutex);
+        worker->m_Entered = true;
+        dmConditionVariable::Broadcast(probe.m_Changed);
+        while (!worker->m_Released)
+        {
+            dmConditionVariable::Wait(probe.m_Changed, probe.m_Mutex);
+        }
+
+        worker->m_Value = *(const uint32_t*)params->m_Message;
+        return dmResource::RESULT_OK;
+    }
+
+    static void SetResourceFromWorker(void* data)
+    {
+        WorkerRecreation* worker = (WorkerRecreation*)data;
+        uint32_t replacement = worker->m_Value + 1;
+        worker->m_Result = dmResource::SetResource(worker->m_Fixture->m_Factory, dmHashString64("/test.workerc"), &replacement);
+        Probe& probe = worker->m_Fixture->m_Probe;
+        DM_MUTEX_SCOPED_LOCK(probe.m_Mutex);
+        worker->m_Finished = true;
+        dmConditionVariable::Broadcast(probe.m_Changed);
     }
 
     // Intercept the generic owner seam to inject a creation failure while keeping the
@@ -1132,7 +1189,7 @@ namespace
 
         dmRender::HRenderFrameQueue queue = dmGameSystem::GetComponentRenderQueue(fixture->m_Render);
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::BeginRenderFrameCapture(queue, ticket));
-        dmGameSystem::BeginRender(fixture->m_Context, (float)frame_index + 1, 0.125f);
+        dmGameSystem::BeginRender(fixture->m_Context, (float)frame_index + 1, 0.125f, false);
         ASSERT_TRUE(dmGameSystem::CaptureComponentRenderData(fixture->m_Render, collection, ticket->m_Frame));
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(ticket->m_Frame,
                                                                              dmRender::GetRenderFrameInfo(fixture->m_RenderContext)));
@@ -1223,6 +1280,284 @@ TEST(ComponentRender, ModeIndependentFramePipeline)
         }
         DeleteComponentRenderFixture(&fixture);
     }
+}
+
+// Only wholly legacy inline rendering bypasses synchronous mutation barriers; captured
+// components, consumer preparation and threaded execution retain protection independently.
+TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
+{
+    const dmRender::ExecutionMode modes[] = { dmRender::EXECUTION_MODE_INLINE, dmRender::EXECUTION_MODE_THREADED };
+    const dmRender::RenderFramePreparation preparations[] = { dmRender::RENDER_FRAME_PREPARATION_LEGACY, dmRender::RENDER_FRAME_PREPARATION_CONSUMER };
+    const uint32_t mode_count = HasThreads() ? 2 : 1;
+    for (uint32_t mode = 0; mode < mode_count; ++mode)
+    {
+        for (uint32_t preparation = 0; preparation < 2; ++preparation)
+        {
+            for (uint32_t capture = 0; capture < 2; ++capture)
+            {
+                ComponentRenderFixture fixture;
+                NewComponentRenderFixture(&fixture, modes[mode], 1, capture != 0, false, preparations[preparation]);
+                AutomaticExecutor executor;
+                if (modes[mode] == dmRender::EXECUTION_MODE_THREADED && capture)
+                {
+                    StartAutomaticExecutor(&executor, &fixture);
+                }
+
+                const bool guarded = modes[mode] == dmRender::EXECUTION_MODE_THREADED ||
+                                     preparations[preparation] == dmRender::RENDER_FRAME_PREPARATION_CONSUMER || capture != 0;
+                ASSERT_EQ(guarded, dmGameSystem::RequiresComponentRenderResourceBarrier(fixture.m_Render));
+
+                fixture.m_Context->m_GraphicsFramePending = true;
+                ASSERT_EQ(guarded ? dmResource::RESULT_NOT_SUPPORTED : dmResource::RESULT_OK,
+                          dmGameSystem::BeginResourceMutation(fixture.m_Context));
+                if (!guarded)
+                {
+                    dmGameSystem::EndResourceMutation(fixture.m_Context);
+                }
+
+                fixture.m_Context->m_GraphicsFramePending = false;
+                ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+                dmGameSystem::EndResourceMutation(fixture.m_Context);
+                DeleteComponentRenderFixture(&fixture);
+            }
+        }
+    }
+}
+
+// Registering a captured component must keep a populated frame protected even before
+// the rest of the renderer moves from legacy to consumer-owned list preparation.
+TEST(ComponentRender, LegacyPreparationStillProtectsCapturedInputs)
+{
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, true, false, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+    dmGameObject::HCollection collection = NewCollection(&fixture, "legacy_captured_mutation");
+    ASSERT_NE((dmGameObject::HCollection)0, collection);
+    ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+    ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
+    ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+    ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.0f, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
+    ASSERT_EQ(10u, GetEvent(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME, 0).m_Value);
+    DeleteCollection(&fixture, collection);
+    DeleteComponentRenderFixture(&fixture);
+}
+
+// A legacy factory permits worker recreation. While the worker is active, it rejects
+// capture registration. After registration succeeds, recreation requires the game owner.
+TEST(ComponentRender, WorkerResourceRecreationWithLegacyGameFactory)
+{
+    if (!dmThread::PlatformHasThreadSupport())
+    {
+        SKIP();
+    }
+
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 0, false, true, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+    WorkerRecreation worker = {};
+    worker.m_Fixture = &fixture;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(fixture.m_Factory, "workerc", &worker, 0,
+            CreateWorkerResource, 0, DestroyUnusedResource, RecreateWorkerResource));
+    uint32_t initial_value = 0;
+    void* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(fixture.m_Factory, "/test.workerc", &initial_value, sizeof(initial_value), &resource));
+
+    dmGameObject::ComponentType game_type = MakeGameType(&fixture, 0, "captured_cpu");
+    dmGameSystem::ComponentRenderType render_type = MakeRenderType(&fixture.m_Probe);
+    dmThread::Thread thread = dmThread::New(SetResourceFromWorker, 0x20000, &worker, "WorkerRecreate");
+    {
+        DM_MUTEX_SCOPED_LOCK(fixture.m_Probe.m_Mutex);
+        while (!worker.m_Entered && !worker.m_Finished)
+        {
+            dmConditionVariable::Wait(fixture.m_Probe.m_Changed, fixture.m_Probe.m_Mutex);
+        }
+    }
+
+    dmGameObject::Result registration = dmGameSystem::RegisterComponentType(fixture.m_Context, game_type, &render_type);
+    {
+        DM_MUTEX_SCOPED_LOCK(fixture.m_Probe.m_Mutex);
+        worker.m_Released = true;
+        dmConditionVariable::Broadcast(fixture.m_Probe.m_Changed);
+    }
+    dmThread::Join(thread);
+    ASSERT_EQ(dmGameObject::RESULT_INVALID_OPERATION, registration);
+    EXPECT_EQ(dmResource::RESULT_OK, worker.m_Result);
+    EXPECT_EQ(1u, worker.m_Value);
+
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameSystem::RegisterComponentType(fixture.m_Context, game_type, &render_type));
+    thread = dmThread::New(SetResourceFromWorker, 0x20000, &worker, "CapturedRecreate");
+    dmThread::Join(thread);
+    EXPECT_EQ(dmResource::RESULT_NOT_SUPPORTED, worker.m_Result);
+    EXPECT_EQ(1u, worker.m_Value);
+
+    dmResource::Release(fixture.m_Factory, resource);
+    DeleteComponentRenderFixture(&fixture);
+}
+
+// Verify nested resource changes preserve the pre-simulation reservation and only the
+// outermost completion reopens capture/publication, in both execution modes.
+TEST(ComponentRender, ResourceMutationPreservesReservationAndNestedScope)
+{
+    const dmRender::ExecutionMode modes[] = { dmRender::EXECUTION_MODE_INLINE, dmRender::EXECUTION_MODE_THREADED };
+    const uint32_t mode_count = HasThreads() ? 2 : 1;
+    for (uint32_t i = 0; i < mode_count; ++i)
+    {
+        ComponentRenderFixture fixture;
+        NewComponentRenderFixture(&fixture, modes[i], 1);
+        AutomaticExecutor executor;
+        StartAutomaticExecutor(&executor, &fixture);
+        dmGameObject::HCollection collection = NewCollection(&fixture, "resource_mutation_reservation");
+        ASSERT_NE((dmGameObject::HCollection)0, collection);
+        ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+        dmRender::HRenderFrameStorage reserved = dmGameSystem::GetComponentRenderFrame(fixture.m_Render);
+        dmRender::HRenderFrameQueue queue = dmGameSystem::GetComponentRenderQueue(fixture.m_Render);
+        const dmRender::RenderFrameQueueStatus before = dmRender::GetRenderFrameQueueStatus(queue);
+
+        ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+        ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+        ASSERT_TRUE(dmRender::GetRenderFrameQueueStatus(queue).m_MutationPending);
+        dmRender::RenderFrameTicket rejected;
+        ASSERT_EQ(dmRender::RENDER_FRAME_WOULD_BLOCK, dmRender::AcquireRenderFrame(queue, &rejected));
+
+        dmGameSystem::EndResourceMutation(fixture.m_Context);
+        ASSERT_TRUE(dmRender::GetRenderFrameQueueStatus(queue).m_MutationPending);
+        ASSERT_EQ(dmRender::RENDER_FRAME_WOULD_BLOCK, dmRender::AcquireRenderFrame(queue, &rejected));
+        dmGameSystem::EndResourceMutation(fixture.m_Context);
+
+        const dmRender::RenderFrameQueueStatus after = dmRender::GetRenderFrameQueueStatus(queue);
+        ASSERT_FALSE(after.m_MutationPending);
+        ASSERT_EQ(before.m_FrameIds[0], after.m_FrameIds[0]);
+        ASSERT_EQ(dmRender::RENDER_FRAME_BUILDING, after.m_States[0]);
+        ASSERT_EQ((uint64_t)0, after.m_Cancelled);
+        ASSERT_EQ(reserved, dmGameSystem::GetComponentRenderFrame(fixture.m_Render));
+        ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
+        ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.0f, 0));
+        ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
+
+        DeleteCollection(&fixture, collection);
+        ASSERT_TRUE(dmGameSystem::Finalize(fixture.m_Context));
+        fixture.m_Render = 0;
+        ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
+        ASSERT_EQ(10u, GetEvent(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME, 0).m_Value);
+        ASSERT_FALSE(fixture.m_Probe.m_WrongOwner);
+        DeleteComponentRenderFixture(&fixture);
+    }
+}
+
+// Verify the factory-facing bridge rejects replacement after component capture without
+// cancelling the packet or leaving admission paused; its original inputs still consume.
+TEST(ComponentRender, ResourceMutationRejectsCapturedInputs)
+{
+    const dmRender::ExecutionMode modes[] = { dmRender::EXECUTION_MODE_INLINE, dmRender::EXECUTION_MODE_THREADED };
+    const uint32_t mode_count = HasThreads() ? 2 : 1;
+    for (uint32_t i = 0; i < mode_count; ++i)
+    {
+        ComponentRenderFixture fixture;
+        NewComponentRenderFixture(&fixture, modes[i], 1);
+        fixture.m_Types[0].m_ObserveRetirement = true;
+        AutomaticExecutor executor;
+        StartAutomaticExecutor(&executor, &fixture);
+        dmGameObject::HCollection collection = NewCollection(&fixture, "resource_mutation_captured");
+        ASSERT_NE((dmGameObject::HCollection)0, collection);
+        ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+        ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
+        dmRender::HRenderFrameQueue queue = dmGameSystem::GetComponentRenderQueue(fixture.m_Render);
+        const dmRender::RenderFrameQueueStatus before = dmRender::GetRenderFrameQueueStatus(queue);
+
+        ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+        const dmRender::RenderFrameQueueStatus after = dmRender::GetRenderFrameQueueStatus(queue);
+        ASSERT_FALSE(after.m_MutationPending);
+        ASSERT_EQ(before.m_FrameIds[0], after.m_FrameIds[0]);
+        ASSERT_EQ(dmRender::RENDER_FRAME_BUILDING, after.m_States[0]);
+        ASSERT_EQ((uint64_t)0, after.m_Cancelled);
+        ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_FRAME_RELEASE));
+
+        GetWorld(collection)->m_Value = 999;
+        ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.0f, 0));
+        ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
+        DeleteCollection(&fixture, collection);
+        ASSERT_TRUE(dmGameSystem::Finalize(fixture.m_Context));
+        fixture.m_Render = 0;
+        ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_FRAME_RELEASE));
+        ASSERT_EQ(10u, GetEvent(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME, 0).m_Value);
+        ASSERT_FALSE(fixture.m_Probe.m_WrongOwner);
+        DeleteComponentRenderFixture(&fixture);
+    }
+}
+
+// Standalone renderers can have no graphics service. Their execution context still
+// guards factory mutations during capture and remains usable after finalization.
+TEST(ComponentRender, FactoryMutationWithoutGraphicsService)
+{
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, true, true);
+    ASSERT_EQ((dmRender::HGraphicsService)0, dmRender::GetGraphicsService(fixture.m_RenderContext));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::BeginResourceMutation(fixture.m_Factory));
+    dmResource::EndResourceMutation(fixture.m_Factory);
+
+    dmGameObject::HCollection collection = NewCollection(&fixture, "factory_mutation_without_service");
+    ASSERT_NE((dmGameObject::HCollection)0, collection);
+    ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
+    ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
+    ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, dmResource::BeginResourceMutation(fixture.m_Factory));
+    dmGameSystem::EndComponentRenderFrame(fixture.m_Render);
+
+    DeleteCollection(&fixture, collection);
+    ASSERT_TRUE(dmGameSystem::Finalize(fixture.m_Context));
+    fixture.m_Render = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::BeginResourceMutation(fixture.m_Factory));
+    dmResource::EndResourceMutation(fixture.m_Factory);
+
+    dmRender::FinalizeRenderer(fixture.m_RenderContext, fixture.m_Script);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::BeginResourceMutation(fixture.m_Factory));
+    dmResource::EndResourceMutation(fixture.m_Factory);
+    DeleteComponentRenderFixture(&fixture);
+}
+
+// Verify shutdown cannot delete state while a resource-replacement scope owns it,
+// including nested scopes; completed teardown leaves the factory bridge as a no-op.
+TEST(ComponentRender, ResourceMutationScopePreventsShutdown)
+{
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1);
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+    ASSERT_FALSE(dmGameSystem::Finalize(fixture.m_Context));
+    ASSERT_EQ(fixture.m_Render, fixture.m_Context->m_ComponentRenderContext);
+    ASSERT_TRUE(dmRender::GetRenderFrameQueueStatus(dmGameSystem::GetComponentRenderQueue(fixture.m_Render)).m_MutationPending);
+
+    dmGameSystem::EndResourceMutation(fixture.m_Context);
+    ASSERT_EQ(dmRender::RENDER_FRAME_INVALID_STATE, dmGameSystem::ShutdownComponentRenderContext(fixture.m_Render));
+    dmGameSystem::EndResourceMutation(fixture.m_Context);
+    ASSERT_TRUE(dmGameSystem::Finalize(fixture.m_Context));
+    fixture.m_Render = 0;
+
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+    dmGameSystem::EndResourceMutation(fixture.m_Context);
+    DeleteComponentRenderFixture(&fixture);
+}
+
+// Verify inline CPU retirement cannot authorize a replacement before graphics submission.
+TEST(ComponentRender, ResourceMutationWaitsForInlineGraphicsSubmission)
+{
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, true, true);
+    dmGameObject::HCollection collection = NewCollection(&fixture, "inline_resource_submission");
+    ASSERT_NE((dmGameObject::HCollection)0, collection);
+    ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, true);
+    ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
+    dmGraphics::BeginFrame(fixture.m_Graphics);
+    ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
+
+    ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+    dmGameSystem::PresentFrame(fixture.m_Context);
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+    dmGameSystem::EndResourceMutation(fixture.m_Context);
+
+    DeleteCollection(&fixture, collection);
+    DeleteComponentRenderFixture(&fixture);
 }
 
 // Verify component capture remains unpublished until explicit submission, preserving the captured values in either mode.
@@ -1570,7 +1905,7 @@ TEST(ComponentRender, RetainedItemsFollowPublishedSnapshots)
             const uint32_t first_draw = CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_DRAW);
             dmRender::RenderFrameTicket ticket;
             ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::BeginRenderFrameCapture(queue, &ticket));
-            dmGameSystem::BeginRender(fixture.m_Context, (float)frame_index, 0.125f);
+            dmGameSystem::BeginRender(fixture.m_Context, (float)frame_index, 0.125f, false);
             if (frame_index != 5)
             {
                 ASSERT_TRUE(dmGameSystem::CaptureComponentRenderData(fixture.m_Render, collection, ticket.m_Frame));
@@ -1693,7 +2028,7 @@ TEST(ComponentRender, RecordedViewsPrepareMixedSnapshotItems)
             dmRender::HRenderFrameQueue queue = dmGameSystem::GetComponentRenderQueue(fixture.m_Render);
             dmRender::RenderFrameTicket ticket;
             ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::BeginRenderFrameCapture(queue, &ticket));
-            dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+            dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
             ASSERT_TRUE(dmGameSystem::CaptureComponentRenderData(fixture.m_Render, collection, ticket.m_Frame));
             ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(ticket.m_Frame,
                                                                                  dmRender::GetRenderFrameInfo(fixture.m_RenderContext)));
@@ -1795,7 +2130,7 @@ TEST(ComponentRender, ComponentInputsAreConsumedBeforePassCommands)
         // Only record timing here; the consumer prepares renderer state before
         // populating items from this snapshot.
         ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
         ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
         ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
         ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_DRAW));
@@ -1808,7 +2143,7 @@ TEST(ComponentRender, ComponentInputsAreConsumedBeforePassCommands)
             dmGraphics::BeginFrame(fixture.m_Graphics);
         }
         ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
-        dmGameSystem::BeginRender(fixture.m_Context, 99.0f, 0.5f);
+        dmGameSystem::BeginRender(fixture.m_Context, 99.0f, 0.5f, false);
         if (modes[i] == dmRender::EXECUTION_MODE_THREADED)
         {
             ASSERT_EQ(0u, dmGraphics::TestGetBeginFrameCount(fixture.m_Graphics));
@@ -1817,7 +2152,11 @@ TEST(ComponentRender, ComponentInputsAreConsumedBeforePassCommands)
         }
 
         ASSERT_EQ(1u, dmGraphics::TestGetBeginFrameCount(fixture.m_Graphics));
-        dmGraphics::Flip(fixture.m_Graphics);
+        if (modes[i] == dmRender::EXECUTION_MODE_INLINE)
+        {
+            dmGraphics::Flip(fixture.m_Graphics);
+        }
+
         ASSERT_EQ(1u, dmGraphics::TestGetFlipCount(fixture.m_Graphics));
         ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
         ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_DRAW));
@@ -1871,7 +2210,7 @@ TEST(ComponentRender, FrameBindingsSpanAllPasses)
                 GetWorld(collection)->m_Value = captured_value;
                 dmRender::RenderFrameTicket ticket;
                 ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::BeginRenderFrameCapture(queue, &ticket));
-                dmGameSystem::BeginRender(fixture.m_Context, (float)frame_index, 0.125f);
+                dmGameSystem::BeginRender(fixture.m_Context, (float)frame_index, 0.125f, false);
                 ASSERT_TRUE(dmGameSystem::CaptureComponentRenderData(fixture.m_Render, collection, ticket.m_Frame));
                 ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(ticket.m_Frame,
                                                                                      dmRender::GetRenderFrameInfo(fixture.m_RenderContext)));
@@ -1925,7 +2264,8 @@ TEST(ComponentRender, FrameBindingsSpanAllPasses)
     }
 }
 
-// Verify recording and cancelling the next frame cannot reset timing or clean up a frame still being drawn.
+// Verify recording/cancelling the next frame cannot disturb a reader, and graphics
+// submission finishes before its queue acknowledgement permits CPU retirement.
 TEST(ComponentRender, ProducerFrameBoundariesLeaveReadingFrameUntouched)
 {
     if (!HasThreads())
@@ -1944,7 +2284,7 @@ TEST(ComponentRender, ProducerFrameBoundariesLeaveReadingFrameUntouched)
     const uint32_t initial_text_frame = fixture.m_RenderContext->m_TextContext.m_Frame;
 
     ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
     ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
     ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
     RequestPump(&executor, true);
@@ -1955,13 +2295,16 @@ TEST(ComponentRender, ProducerFrameBoundariesLeaveReadingFrameUntouched)
     }
 
     dmMutex::Unlock(fixture.m_Probe.m_Mutex);
+    ASSERT_EQ(1u, dmGraphics::TestGetBeginFrameCount(fixture.m_Graphics));
+    ASSERT_EQ(0u, dmGraphics::TestGetFlipCount(fixture.m_Graphics));
+    ASSERT_EQ(dmRender::RENDER_FRAME_READING, dmRender::GetRenderFrameQueueStatus(queue).m_States[0]);
 
     // The renderer is paused inside the first draw. The game finishes its first
     // update, then starts and cancels the next packet without touching that draw.
     ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
     dmGameSystem::EndRender(fixture.m_Context);
     ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    dmGameSystem::BeginRender(fixture.m_Context, 2.0f, 0.25f);
+    dmGameSystem::BeginRender(fixture.m_Context, 2.0f, 0.25f, false);
     fixture.m_Types[0].m_FailCapture = true;
     ASSERT_FALSE(dmGameSystem::Render(fixture.m_Context, collection));
     ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
@@ -1985,6 +2328,8 @@ TEST(ComponentRender, ProducerFrameBoundariesLeaveReadingFrameUntouched)
     ASSERT_EQ(initial_text_frame, fixture.m_Probe.m_TextFrameAtEnd);
     ASSERT_EQ(initial_text_frame + 1, fixture.m_RenderContext->m_TextContext.m_Frame);
     ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_END_FRAME));
+    ASSERT_EQ(dmRender::RENDER_FRAME_RETIRED, dmRender::GetRenderFrameQueueStatus(queue).m_States[0]);
+    ASSERT_EQ(1u, dmGraphics::TestGetFlipCount(fixture.m_Graphics));
     ASSERT_EQ(1u, dmRender::RetireRenderFrames(queue));
 
     DeleteCollection(&fixture, collection);
@@ -2125,7 +2470,7 @@ TEST(ComponentRender, LateDrawSurvivesGameWorldDeletion)
     ASSERT_NE((dmGameObject::HCollection)0, collection);
 
     ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
     ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
     ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
     RequestPump(&executor, true);
@@ -2186,7 +2531,7 @@ TEST(ComponentRender, FailedPreparationStillReplaysPassesAndEnds)
         const uint32_t initial_text_frame = fixture.m_RenderContext->m_TextContext.m_Frame;
 
         ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f);
+        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
         ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
         if (modes[mode] == dmRender::EXECUTION_MODE_INLINE)
         {
@@ -2229,7 +2574,71 @@ TEST(ComponentRender, FailedPreparationStillReplaysPassesAndEnds)
     }
 }
 
-// Verify legacy preparation preserves light submissions and keeps cleanup after PostUpdate, even for skipped or cancelled frames.
+// Verify failed gamesys creation leaves the renderer's service alive for cleanup,
+// including graphics work after Lua teardown and without a component bridge.
+TEST(ComponentRender, OwnedGraphicsServiceSurvivesFailedGameSystemCreation)
+{
+    dmGraphics::InstallAdapter();
+    WindowCreateParams window_params;
+    WindowCreateParamsInitialize(&window_params);
+    window_params.m_Width = 20;
+    window_params.m_Height = 10;
+    HWindow window = dmPlatform::NewWindow();
+    dmPlatform::OpenWindow(window, window_params);
+
+    dmGraphics::ContextParams graphics_params;
+    graphics_params.m_Width = window_params.m_Width;
+    graphics_params.m_Height = window_params.m_Height;
+    graphics_params.m_Window = window;
+    dmGraphics::HContext graphics = dmGraphics::NewContext(graphics_params);
+    ASSERT_NE((dmGraphics::HContext)0, graphics);
+
+    dmRender::RenderContextParams render_params;
+    render_params.m_MaxInstances = 8;
+    render_params.m_MaxCharacters = 8;
+    render_params.m_MaxBatches = 1;
+    dmRender::HRenderContext render = dmRender::NewRenderContext(graphics, render_params, dmRender::EXECUTION_MODE_INLINE, false);
+    ASSERT_NE((dmRender::HRenderContext)0, render);
+    dmRender::HGraphicsService service = dmRender::GetGraphicsService(render);
+
+    dmScript::ContextParams script_params = {};
+    script_params.m_GraphicsContext = graphics;
+    dmScript::HContext script = dmScript::NewContext(script_params);
+    dmScript::Initialize(script);
+    render_params.m_ScriptContext = script;
+    dmRender::InitializeRenderer(render, render_params);
+    ASSERT_TRUE(dmRender::IsRendererInitialized(render));
+
+    dmGameSystem::ContextParams params = {};
+    params.m_RenderContext = render;
+    // Force limit calculation to fail without attempting a huge allocation.
+    render->m_Recording.m_RenderScriptContext.m_CommandBufferSize = UINT32_MAX;
+    ASSERT_EQ((dmGameSystem::HContext)0, dmGameSystem::NewContext(params));
+    render->m_Recording.m_RenderScriptContext.m_CommandBufferSize = render_params.m_CommandBufferSize;
+
+    dmRender::GraphicsTask task = {};
+    task.m_Execute = ExecuteGraphicsTask;
+    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(service, task));
+    dmRender::FinalizeRenderer(render, script);
+    ASSERT_FALSE(dmRender::IsRendererInitialized(render));
+    ASSERT_EQ((uint64_t)1, dmRender::GetGraphicsServiceStatus(service).m_Completed);
+    ASSERT_FALSE(dmRender::GetGraphicsServiceStatus(service).m_Stopping);
+
+    dmScript::Finalize(script);
+    dmScript::DeleteContext(script);
+    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(service, task));
+    dmRender::DrainGraphicsService(render);
+    ASSERT_EQ((uint64_t)2, dmRender::GetGraphicsServiceStatus(service).m_Completed);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DeleteRenderContext(render, 0));
+    dmGraphics::CloseWindow(graphics);
+    dmGraphics::DeleteContext(graphics);
+    dmPlatform::CloseWindow(window);
+    dmPlatform::DeleteWindow(window);
+}
+
+// Verify legacy preparation preserves light submissions and keeps cleanup after PostUpdate,
+// even for skipped/cancelled frames, with the renderer owning the graphics service.
+// Gamesys must add factory mutation barriers without replacing the loading progress hook.
 TEST(ComponentRender, DefaultPassWithoutComponents)
 {
     dmGraphics::InstallAdapter();
@@ -2247,18 +2656,21 @@ TEST(ComponentRender, DefaultPassWithoutComponents)
     dmGraphics::HContext graphics = dmGraphics::NewContext(graphics_params);
     ASSERT_NE((dmGraphics::HContext)0, graphics);
 
+    dmRender::RenderContextParams render_params;
+    render_params.m_MaxInstances = 8;
+    render_params.m_MaxCharacters = 8;
+    render_params.m_MaxBatches = 1;
+    dmRender::HRenderContext render = dmRender::NewRenderContext(graphics, render_params, dmRender::EXECUTION_MODE_INLINE, false);
+    ASSERT_NE((dmRender::HRenderContext)0, render);
+    dmRender::HGraphicsService service = dmRender::GetGraphicsService(render);
+
     dmScript::ContextParams script_params = {};
     script_params.m_GraphicsContext = graphics;
     dmScript::HContext script = dmScript::NewContext(script_params);
     dmScript::Initialize(script);
 
-    dmRender::RenderContextParams render_params;
     render_params.m_ScriptContext = script;
-    render_params.m_MaxInstances = 8;
-    render_params.m_MaxCharacters = 8;
-    render_params.m_MaxBatches = 1;
-    dmRender::HRenderContext render = dmRender::NewRenderContext(graphics, render_params);
-    ASSERT_NE((dmRender::HRenderContext)0, render);
+    dmRender::InitializeRenderer(render, render_params);
     dmRender::SetLightBufferCount(render, 1);
     dmRender::LightPrototypeParams light_params;
     dmRender::HLightPrototype light_prototype = dmRender::NewLightPrototype(render, light_params);
@@ -2281,6 +2693,17 @@ TEST(ComponentRender, DefaultPassWithoutComponents)
     ASSERT_EQ(0u, dmGameObject::GetNumComponentTypes(component_register));
     dmRender::HRenderFrameQueue queue = dmGameSystem::GetComponentRenderQueue(context->m_ComponentRenderContext);
     ASSERT_NE((dmRender::HRenderFrameQueue)0, queue);
+
+    // Loading services graphics work even before the first frame.
+    dmRender::GraphicsTask task = {};
+    task.m_Execute = ExecuteGraphicsTask;
+    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(service, task));
+    ASSERT_EQ((uint64_t)0, dmRender::GetGraphicsServiceStatus(service).m_Completed);
+    dmResource::RunFactoryService(factory);
+    ASSERT_EQ((uint64_t)1, dmRender::GetGraphicsServiceStatus(service).m_Completed);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::BeginResourceMutation(factory));
+    dmResource::EndResourceMutation(factory);
+
     const uint32_t initial_text_frame = render->m_TextContext.m_Frame;
     dmGameObject::HCollection collection = dmGameObject::NewCollection("legacy_frame_boundaries", factory, component_register, 8, 0);
     ASSERT_NE((dmGameObject::HCollection)0, collection);
@@ -2288,7 +2711,7 @@ TEST(ComponentRender, DefaultPassWithoutComponents)
     dmRender::RenderListEntry* previous_entry = dmRender::RenderListAlloc(render, 1);
     dmRender::RenderListSubmit(render, previous_entry, previous_entry + 1);
     ASSERT_TRUE(dmGameSystem::BeginFrame(context));
-    dmGameSystem::BeginRender(context, 3.25f, 0.125f);
+    dmGameSystem::BeginRender(context, 3.25f, 0.125f, false);
     ASSERT_EQ(1u, render->m_TransientRenderList.Size());
     // Legacy light components submit before pass execution. Applying the packet's
     // timing must not call BeginFrame again and clear those submissions.
@@ -2335,7 +2758,7 @@ TEST(ComponentRender, DefaultPassWithoutComponents)
 
     // A recording failure also needs the legacy cleanup, despite no consumption.
     ASSERT_TRUE(dmGameSystem::BeginFrame(context));
-    dmGameSystem::BeginRender(context, 4.0f, 0.125f);
+    dmGameSystem::BeginRender(context, 4.0f, 0.125f, false);
     ASSERT_EQ(0u, render->m_LightBufferSubmitted[0]);
     dmRender::FailRenderFrame(dmGameSystem::GetComponentRenderFrame(context->m_ComponentRenderContext), dmRender::RENDER_FRAME_INVALID_ARGUMENT);
     ASSERT_FALSE(dmGameSystem::SubmitRender(context, 0, 0.125f, 0));
@@ -2351,6 +2774,14 @@ TEST(ComponentRender, DefaultPassWithoutComponents)
     dmRender::DeleteLightInstance(render, light);
     dmRender::DeleteLightPrototype(render, light_prototype);
     dmRender::FinalizeRenderer(render, script);
+    ASSERT_FALSE(dmRender::IsRendererInitialized(render));
+    // Factory callbacks still work after the component bridge and drawing state
+    // are finalized. Both contexts remain allocated through factory teardown.
+    ASSERT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(service, task));
+    dmResource::RunFactoryService(factory);
+    ASSERT_EQ((uint64_t)2, dmRender::GetGraphicsServiceStatus(service).m_Completed);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::BeginResourceMutation(factory));
+    dmResource::EndResourceMutation(factory);
     dmScript::Finalize(script);
     dmScript::DeleteContext(script);
     dmResource::DeleteFactory(factory);

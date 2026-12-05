@@ -2189,7 +2189,7 @@ bail:
                     if (engine->m_EngineService)
                         dmEngineService::BeginFrame(engine->m_EngineService);
 
-                    dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt);
+                    dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt, true);
 
                     // Call pre render functions for extensions, if available.
                     // We do it here before we render rest of the frame
@@ -2263,7 +2263,7 @@ bail:
                     dmExtension::PostRender(ext_params);
                 }
 
-                dmGraphics::Flip(engine->m_GraphicsContext);
+                dmGameSystem::PresentFrame(engine->m_GameSystem);
 
                 if (engine->m_EngineService && frame_rendered)
                     dmEngineService::EndFrame(engine->m_EngineService);
