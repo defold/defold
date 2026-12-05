@@ -59,8 +59,27 @@ When an enabled game engine instance is deleted, it writes the property names,
 peaks, and descriptions to `profile.csv`. Peak values are not printed to the
 console or log. The file is overwritten on each shutdown. Multiple editor instances use
 `instance_<index>_profile.csv`, matching the log filename convention.
-The CSV starts with the header `property,peak,description`, followed by one row
-per property.
+The CSV starts with the header
+`property,peak,configured_limit,limit_setting,description`, followed by one row
+per property. Known configuration limits use the loaded project settings,
+including defaults written to `game.projectc` by the build and command-line
+overrides. Both limit columns are empty for properties without a known
+configuration limit, or if the setting is missing or invalid.
+
+For example:
+
+```csv
+property,peak,configured_limit,limit_setting,description
+Sprite,73,128,sprite.max_count,# components
+SpriteVertexCount,438,,,# vertices
+```
+
+Configured limits are references, not necessarily caps on the reported peaks.
+For example, `Sprite` aggregates enabled sprites across collections, while
+`sprite.max_count` applies per collection. A collection's allocated capacity can
+also be lower than the configured limit. Counters governed by scene resources or
+multiple different settings, such as `GuiNodes` and `ParticlesAlive`, have empty
+limit columns.
 
 The engine tries these locations in order:
 
@@ -77,10 +96,13 @@ the platform's virtual filesystem and require an orderly shutdown to report.
 
 Collection lives in `dlib/profile`, independently of the on-screen or remote
 profiler backend. `ProfileGetPropertyPeaks()` copies a consistent, typed snapshot
-under the existing profiler lock. Formatting and file output happen after
-the lock is released. Properties do not currently carry `game.project` limit
-metadata, so this report contains measured peaks without limit comparisons.
+under the existing profiler lock. `profiler_report.cpp` handles formatting, file
+output, and mapping known registered property names to their configuration
+settings after the lock is released. It is shared by the regular and null
+profiler extensions. The engine calls `dmProfiler::WritePropertyPeakReport()`
+on shutdown before deleting the configuration, excluding release engines and
+the built-in connection app.
 
 Tests: `test_profile` covers collection and backend dispatch;
-`test_profile_report` covers engine shutdown, file output without peak logging, reboot, and debug
-mode suppression with null graphics.
+`test_profile_report` covers engine shutdown, file output without peak logging,
+reboot, configured limits and overrides, and debug mode suppression with null graphics.
