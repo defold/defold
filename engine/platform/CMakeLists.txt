@@ -13,16 +13,34 @@ set(PLATFORM_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/include")
 set(PLATFORM_DEPENDENCIES dlib)
 
 file(MAKE_DIRECTORY "${PLATFORM_GENERATED_INCLUDE_DIR}/platform")
-file(GLOB _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/platform_*.h")
+set(_DEFOLD_PLATFORM_HEADERS
+    "${PLAT_SRC_DIR}/platform_app.h"
+    "${PLAT_SRC_DIR}/service/platform_service.h"
+    "${PLAT_SRC_DIR}/service/platform_service_openapi.h"
+    "${PLAT_SRC_DIR}/platform_window_android.h"
+    "${PLAT_SRC_DIR}/platform_window_constants.h"
+    "${PLAT_SRC_DIR}/platform_window_ios.h"
+    "${PLAT_SRC_DIR}/platform_window_linux.h"
+    "${PLAT_SRC_DIR}/platform_window_opengl.h"
+    "${PLAT_SRC_DIR}/platform_window_osx.h"
+    "${PLAT_SRC_DIR}/platform_window_vulkan.h"
+    "${PLAT_SRC_DIR}/platform_window_win32.h"
+    "${PLAT_SRC_DIR}/window.h"
+    "${PLAT_SRC_DIR}/window.hpp")
+if(NOT TARGET_PLATFORM_OS MATCHES "^(macos|win32)$")
+    list(APPEND _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/window_placement.h")
+endif()
+if(TARGET_PLATFORM_OS MATCHES "^(linux|win32)$")
+    list(APPEND _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/platform_window_glfw3.h" "${PLAT_SRC_DIR}/platform_window_glfw3_private.h")
+endif()
 foreach(_platform_header IN LISTS _DEFOLD_PLATFORM_HEADERS)
     get_filename_component(_platform_header_name "${_platform_header}" NAME)
     configure_file("${_platform_header}" "${PLATFORM_GENERATED_INCLUDE_DIR}/platform/${_platform_header_name}" COPYONLY)
 endforeach()
-configure_file("${PLAT_SRC_DIR}/window.h" "${PLATFORM_GENERATED_INCLUDE_DIR}/platform/window.h" COPYONLY)
-configure_file("${PLAT_SRC_DIR}/window.hpp" "${PLATFORM_GENERATED_INCLUDE_DIR}/platform/window.hpp" COPYONLY)
 
 # Select platform sources (centralized)
 set(PLATFORM_USE_GLFW3 OFF)
+set(PLATFORM_USE_COCOA OFF)
 if(DEFOLD_PLATFORM_WINDOW_SOURCES)
     set(_platform_private_extra_sources)
     if(DEFOLD_PLATFORM_WINDOW_JOYSTICK_GUID_STUB)
@@ -54,31 +72,39 @@ elseif(DEFOLD_IS_PRIVATE_VENDOR)
             "${PLAT_SRC_DIR}/window.cpp"
             "${PLAT_SRC_DIR}/${TARGET_PLATFORM_OS}/platform_window_native.cpp")
     endif()
-else()
-    defold_get_glfw_version(_GLFW_VERSION "${TARGET_PLATFORM}")
-    if (_GLFW_VERSION EQUAL 3)
-        set(PLATFORM_USE_GLFW3 ON)
-        set(_platform_sources
-            "${PLAT_SRC_DIR}/window.cpp"
-            "${PLAT_SRC_DIR}/window_state.cpp"
-            "${PLAT_SRC_DIR}/platform_window_glfw3_state.cpp"
-            "${PLAT_SRC_DIR}/platform_window_glfw3.cpp")
-        if (TARGET_PLATFORM MATCHES "arm64-macos|x86_64-macos")
-            list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_glfw3_osx.mm")
-        elseif (TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
-            list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_glfw3_linux.cpp")
-        elseif (TARGET_PLATFORM MATCHES "arm64-win32|x86_64-win32")
-            list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_glfw3_win32.cpp")
-        endif()
+elseif(TARGET_PLATFORM_OS STREQUAL "macos")
+    set(PLATFORM_USE_COCOA ON)
+    set(_platform_sources
+        "${PLAT_SRC_DIR}/window.cpp"
+        "${PLAT_SRC_DIR}/window_state.cpp"
+        "${PLAT_SRC_DIR}/window_placement.cpp"
+        "${PLAT_SRC_DIR}/window_desktop_constants.cpp"
+        "${PLAT_SRC_DIR}/macos/window_macos.mm"
+        "${PLAT_SRC_DIR}/macos/window_placement.mm"
+        "${PLAT_SRC_DIR}/macos/window_input.mm"
+        "${PLAT_SRC_DIR}/macos/window_joystick.mm"
+        "${PLAT_SRC_DIR}/macos/window_opengl.mm"
+        "${PLAT_SRC_DIR}/window_egl.cpp")
+elseif(TARGET_PLATFORM_OS MATCHES "^(linux|win32)$")
+    set(PLATFORM_USE_GLFW3 ON)
+    set(_platform_sources
+        "${PLAT_SRC_DIR}/window.cpp"
+        "${PLAT_SRC_DIR}/window_state.cpp"
+        "${PLAT_SRC_DIR}/platform_window_glfw3_state.cpp"
+        "${PLAT_SRC_DIR}/platform_window_glfw3.cpp")
+    if(TARGET_PLATFORM_OS STREQUAL "win32")
+        list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_glfw3_win32.cpp")
     else()
-        set(_platform_sources
-            "${PLAT_SRC_DIR}/window.cpp"
-            "${PLAT_SRC_DIR}/platform_window_native.cpp")
-        if (TARGET_PLATFORM MATCHES "arm64-ios|arm64_sim-ios")
-            list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_ios.mm" "${PLAT_SRC_DIR}/platform_app_ios.mm")
-        elseif (TARGET_PLATFORM MATCHES "armv7-android|arm64-android|x86_64-android")
-            list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_android.cpp" "${PLAT_SRC_DIR}/platform_app_android.cpp")
-        endif()
+        list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_glfw3_linux.cpp")
+    endif()
+else()
+    set(_platform_sources
+        "${PLAT_SRC_DIR}/window.cpp"
+        "${PLAT_SRC_DIR}/platform_window_native.cpp")
+    if (TARGET_PLATFORM MATCHES "arm64-ios|arm64_sim-ios")
+        list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_ios.mm" "${PLAT_SRC_DIR}/platform_app_ios.mm")
+    elseif (TARGET_PLATFORM MATCHES "armv7-android|arm64-android|x86_64-android")
+        list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_android.cpp" "${PLAT_SRC_DIR}/platform_app_android.cpp")
     endif()
 endif()
 
@@ -86,7 +112,7 @@ endif()
 set(PLATFORM_NATIVE_DIR "${PLAT_SRC_DIR}/native")
 set(PLATFORM_NATIVE_SOURCES)
 set(PLATFORM_NATIVE_VULKAN_SOURCES)
-if(NOT PLATFORM_USE_GLFW3 AND NOT DEFOLD_IS_PRIVATE_VENDOR AND NOT DEFOLD_PLATFORM_WINDOW_SOURCES)
+if(NOT PLATFORM_USE_GLFW3 AND NOT PLATFORM_USE_COCOA AND NOT DEFOLD_IS_PRIVATE_VENDOR AND NOT DEFOLD_PLATFORM_WINDOW_SOURCES)
     if(TARGET_PLATFORM_OS STREQUAL "web")
         set(PLATFORM_NATIVE_SOURCES "${PLATFORM_NATIVE_DIR}/web/web.c" "${PLATFORM_NATIVE_DIR}/native_touch.c")
     else()
@@ -126,9 +152,9 @@ endfunction()
 # Debug HTTP service. The final engine chooses platform/platform_vulkan/platform_null;
 # linking a concrete backend here would pull a native window into headless engines.
 defold_add_library(platform_service STATIC
-  "${PLAT_SRC_DIR}/platform_service.cpp"
-  "${PLAT_SRC_DIR}/platform_service_extension.cpp")
-target_include_directories(platform_service PUBLIC "${PLAT_SRC_DIR}" "${PLATFORM_GENERATED_INCLUDE_DIR}")
+  "${PLAT_SRC_DIR}/service/platform_service.cpp"
+  "${PLAT_SRC_DIR}/service/platform_service_extension.cpp")
+target_include_directories(platform_service PRIVATE "${PLAT_SRC_DIR}" "${PLATFORM_GENERATED_INCLUDE_DIR}")
 target_compile_definitions(platform_service PRIVATE DLIB_LOG_DOMAIN="PLATFORM")
 defold_target_link_libraries(platform_service "${TARGET_PLATFORM}" SCOPE PUBLIC dlib)
 
@@ -147,7 +173,9 @@ target_include_directories(platform PUBLIC "${PLAT_SRC_DIR}" "${PLATFORM_GENERAT
 target_compile_definitions(platform PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
 defold_target_link_libraries(platform "${TARGET_PLATFORM}" SCOPE PUBLIC ${PLATFORM_DEPENDENCIES})
 
-if (PLATFORM_USE_GLFW3)
+if(PLATFORM_USE_COCOA)
+    target_link_libraries(platform PUBLIC ${DEFOLD_COCOA_WINDOW_FRAMEWORKS})
+elseif(PLATFORM_USE_GLFW3)
     target_compile_definitions(platform PUBLIC DM_INPUT_USE_GLFW3)
 elseif(PLATFORM_NATIVE_SOURCES)
     platform_configure_native(platform)
@@ -162,11 +190,13 @@ target_compile_definitions(platform_null PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
 defold_target_link_libraries(platform_null "${TARGET_PLATFORM}" SCOPE PUBLIC ${PLATFORM_DEPENDENCIES})
 
 # platform_vulkan includes either desktop surface support or the Android backend without GLES.
-if (PLATFORM_USE_GLFW3 OR TARGET_PLATFORM_OS STREQUAL "android")
+if (PLATFORM_USE_COCOA OR PLATFORM_USE_GLFW3 OR TARGET_PLATFORM_OS STREQUAL "android")
     set(_platform_vulkan_sources ${_platform_sources})
-    if(PLATFORM_USE_GLFW3)
+    if(PLATFORM_USE_COCOA)
+        list(APPEND _platform_vulkan_sources "${PLAT_SRC_DIR}/macos/window_vulkan.mm")
+    elseif(PLATFORM_USE_GLFW3)
         list(APPEND _platform_vulkan_sources "${PLAT_SRC_DIR}/platform_window_glfw3_vulkan.cpp")
-    else()
+    elseif(TARGET_PLATFORM_OS STREQUAL "android")
         list(APPEND _platform_vulkan_sources ${PLATFORM_NATIVE_VULKAN_SOURCES})
     endif()
     list(REMOVE_DUPLICATES _platform_vulkan_sources)
@@ -174,7 +204,10 @@ if (PLATFORM_USE_GLFW3 OR TARGET_PLATFORM_OS STREQUAL "android")
     target_include_directories(platform_vulkan PUBLIC "${PLAT_SRC_DIR}" "${PLATFORM_GENERATED_INCLUDE_DIR}")
     target_compile_definitions(platform_vulkan PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
     defold_target_link_libraries(platform_vulkan "${TARGET_PLATFORM}" SCOPE PUBLIC ${PLATFORM_DEPENDENCIES})
-    if(TARGET_PLATFORM_OS STREQUAL "android")
+    if(PLATFORM_USE_COCOA)
+        defold_get_macos_vulkan_libraries(vulkan_libraries)
+        target_link_libraries(platform_vulkan PUBLIC ${DEFOLD_COCOA_WINDOW_FRAMEWORKS} ${vulkan_libraries})
+    elseif(TARGET_PLATFORM_OS STREQUAL "android")
         target_compile_definitions(platform_vulkan PRIVATE DM_PLATFORM_NO_OPENGL)
         platform_configure_native(platform_vulkan)
     endif()
@@ -195,41 +228,35 @@ if (TARGET platform_vulkan)
             RUNTIME DESTINATION bin/${TARGET_PLATFORM})
 endif()
 
-# Install public platform headers (platform_*.h) into include/platform
-if(_DEFOLD_PLATFORM_HEADERS)
-    install(FILES ${_DEFOLD_PLATFORM_HEADERS} DESTINATION include/platform)
-endif()
+install(FILES ${_DEFOLD_PLATFORM_HEADERS} DESTINATION include/platform)
+
+set(_DEFOLD_PLATFORM_DMSDK_HEADERS
+    "${PLAT_SRC_DIR}/dmsdk/platform/window.h"
+    "${PLAT_SRC_DIR}/dmsdk/platform/window.hpp")
 
 defold_add_sdk_headers_target(platform_public_sdk_headers
     DESTINATION include/platform
-    SOURCE_ROOT "${PLAT_SRC_DIR}"
-    FILES
-        ${_DEFOLD_PLATFORM_HEADERS}
-        "${PLAT_SRC_DIR}/window.h"
-        "${PLAT_SRC_DIR}/window.hpp"
+    FILES ${_DEFOLD_PLATFORM_HEADERS}
     DEPENDS platform)
 defold_add_sdk_headers_target(platform_dmsdk_sdk_headers
     DESTINATION sdk/include/dmsdk
     SOURCE_ROOT "${PLAT_SRC_DIR}/dmsdk"
-    FILES "${PLAT_SRC_DIR}/dmsdk/platform/window.h"
+    FILES ${_DEFOLD_PLATFORM_DMSDK_HEADERS}
     DEPENDS platform)
 add_custom_target(platform_sdk_headers
     DEPENDS platform_public_sdk_headers platform_dmsdk_sdk_headers)
 set_target_properties(platform PROPERTIES DEFOLD_SDK_HEADERS_TARGET platform_sdk_headers)
+if(TARGET platform_vulkan)
+    set_target_properties(platform_vulkan PROPERTIES DEFOLD_SDK_HEADERS_TARGET platform_sdk_headers)
+endif()
 
-install(FILES
-    "${PLAT_SRC_DIR}/window.h"
-    "${PLAT_SRC_DIR}/window.hpp"
-    DESTINATION include/platform)
-
-install(FILES
-    "${PLAT_SRC_DIR}/dmsdk/platform/window.h"
+install(FILES ${_DEFOLD_PLATFORM_DMSDK_HEADERS}
     DESTINATION sdk/include/dmsdk/platform)
 
 if(TARGET_PLATFORM_OS STREQUAL "android")
     set(PLATFORM_ANDROID_CLASSES "${CMAKE_CURRENT_BINARY_DIR}/java")
     set(PLATFORM_ANDROID_JAR "${DEFOLD_SDK_ROOT}/share/java/platform_android.jar")
-    file(GLOB_RECURSE PLATFORM_ANDROID_JAVA CONFIGURE_DEPENDS "${PLAT_SRC_DIR}/java/*.java")
+    set(PLATFORM_ANDROID_JAVA "${PLAT_SRC_DIR}/java/com/dynamo/android/DefoldActivity.java")
     add_custom_command(OUTPUT "${PLATFORM_ANDROID_JAR}"
         COMMAND "${CMAKE_COMMAND}" -E rm -rf "${PLATFORM_ANDROID_CLASSES}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${PLATFORM_ANDROID_CLASSES}" "${DEFOLD_SDK_ROOT}/share/java"

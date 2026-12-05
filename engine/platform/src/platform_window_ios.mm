@@ -28,6 +28,13 @@
 
 namespace dmPlatform
 {
+    const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
+    {
+        static const char* extensions[] = { "VK_KHR_surface", "VK_MVK_ios_surface" };
+        *count = DM_ARRAY_SIZE(extensions);
+        return extensions;
+    }
+
     id GetiOSUIWindow()
     {
         return dmNativeGetiOSUIWindow();
