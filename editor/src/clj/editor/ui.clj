@@ -23,8 +23,8 @@
             [cljfx.fx.label :as fx.label]
             [cljfx.fx.region :as fx.region]
             [cljfx.fx.separator :as fx.separator]
-            [cljfx.fx.tooltip :as fx.tooltip]
             [cljfx.fx.toggle-button :as fx.toggle-button]
+            [cljfx.fx.tooltip :as fx.tooltip]
             [cljfx.fx.v-box :as fx.v-box]
             [cljfx.lifecycle :as fx.lifecycle]
             [clojure.java.io :as io]
@@ -2938,6 +2938,9 @@
 
 (defn open-url [url]
   (or
+    (when (system/defold-headless?)
+      (log/warn :message "Opening URLs is unavailable in headless mode." :url (str url))
+      false)
     (when (some-> desktop (.isSupported Desktop$Action/BROWSE))
       (.start (Thread. #(.browse desktop (as-url url))))
       true)
