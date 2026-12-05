@@ -305,7 +305,7 @@ namespace dmRender
 
         if (text_context->m_TextEntries.Full())
         {
-            dmLogWarning("Out of text-render entries: %u", text_context->m_TextEntries.Capacity());
+            dmLogWarning("Out of text-render entries: %u (graphics.max_characters / 8). Increase graphics.max_characters in game.project.", text_context->m_TextEntries.Capacity());
             return;
         }
 
