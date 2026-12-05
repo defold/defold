@@ -516,6 +516,9 @@ namespace dmEngine
 
     HEngine New(dmEngineService::HEngineService engine_service)
     {
+#if !defined(DM_RELEASE)
+        ProfileSetPeakTrackingEnabled(false);
+#endif
         return new Engine(engine_service);
     }
 
@@ -720,6 +723,9 @@ namespace dmEngine
 
         if (engine->m_Config)
         {
+#if !defined(DM_RELEASE)
+            dmProfiler::WritePropertyPeakReport(engine->m_Config);
+#endif
             dmConfigFile::Delete(engine->m_Config);
         }
 
@@ -1162,6 +1168,11 @@ namespace dmEngine
             engine->m_ConnectionAppMode = true;
 #endif
         }
+
+#if !defined(DM_RELEASE)
+        ProfileSetPeakTrackingEnabled(dLib::IsDebugMode() && !engine->m_ConnectionAppMode &&
+                                      dmConfigFile::GetInt(engine->m_Config, "profiler.track_peak_counters", 0) != 0);
+#endif
 
         PublishEngineState(engine);
 
