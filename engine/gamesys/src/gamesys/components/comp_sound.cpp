@@ -22,6 +22,7 @@
 #include <dlib/hash.h>
 #include <dlib/object_pool.h>
 #include <dlib/profile.h>
+#include <dmsdk/gameobject/script.h>
 #include <sound/sound.h>
 
 #include <gamesys/gamesys_ddf.h>
@@ -363,6 +364,7 @@ namespace dmGameSystem
 
         if (params.m_Message->m_Descriptor == (uintptr_t)dmGameSystemDDF::PlaySound::m_DDFDescriptor)
         {
+            uintptr_t callback = params.m_Message->m_UserData2;
             if (world->m_EntryIndices.Remaining() > 0)
             {
                 dmGameSystemDDF::PlaySound* play_sound = (dmGameSystemDDF::PlaySound*)params.m_Message->m_Data;
@@ -420,28 +422,34 @@ namespace dmGameSystem
                     }
 
                     entry.m_Listener = params.m_Message->m_Sender;
-                    uintptr_t callback = params.m_Message->m_UserData2;
                     if (callback == UINTPTR_MAX)
                     {
                         // UINTPTR_MAX used as default for `sound.play()` in `script_sound.cpp`
                         // to make distinguish between function call and `play_sound` message
                         // if it's a function call without callback (UINTPTR_MAX) then event
                         // shouldn't be dispatched
-                        callback = callback == UINTPTR_MAX ? 0x0 : callback;
+                        callback = 0;
                         entry.m_ShouldDispatchEvents = 0;
                     }
                     entry.m_LuaCallback = callback;
+                    return dmGameObject::UPDATE_RESULT_OK;
                 }
-                else
+
+                // Free the sound index slot if we can't create a sound-instance.
+                world->m_EntryIndices.Push(index);
+                if (result != dmSound::RESULT_DEVICE_NOT_FOUND)
                 {
-                    // Free the sound index slot if we can't create a sound-instance.
-                    world->m_EntryIndices.Push(index);
                     LogMessageError(params.m_Message, "A sound could not be played, error: %d.", result);
                 }
             }
             else
             {
                 LogMessageError(params.m_Message, "A sound could not be played since all sounds instances are used (%d). Increase the project setting 'sound.max_sound_instances'", world->m_EntryIndices.Capacity());
+            }
+
+            if (callback && callback != UINTPTR_MAX)
+            {
+                dmGameObject::PostScriptUnrefMessage(&params.m_Message->m_Receiver, &params.m_Message->m_Sender, (int)callback);
             }
         }
         else if (params.m_Message->m_Descriptor == (uintptr_t)dmGameSystemDDF::StopSound::m_DDFDescriptor)

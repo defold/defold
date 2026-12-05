@@ -403,6 +403,16 @@ namespace dmSound
         return RESULT_OK;
     }
 
+    static void AllocateGroupMixBuffers(SoundGroup* group, uint32_t frame_count)
+    {
+        uint32_t size = frame_count * sizeof(float);
+        for (uint32_t c = 0; c < SOUND_MAX_MIX_CHANNELS; ++c)
+        {
+            group->m_MixBuffer[c] = (float*)AllocBuffer(size);
+            memset(group->m_MixBuffer[c], 0, size);
+        }
+    }
+
     static int GetOrCreateGroup(const char* group_name)
     {
         dmhash_t group_hash = dmHashString64(group_name);
@@ -423,11 +433,9 @@ namespace dmSound
         group->m_Gain.Reset(GainToScale(group->m_GainParameter));
         group->m_IsMuted = false;
 
-        for(uint32_t c=0; c<SOUND_MAX_MIX_CHANNELS; ++c)
+        if (sound->m_DeviceFrameCount)
         {
-            size_t mix_buffer_size = sound->m_DeviceFrameCount * sizeof(float);
-            group->m_MixBuffer[c] = (float*)AllocBuffer((uint32_t)mix_buffer_size);
-            memset(group->m_MixBuffer[c], 0, mix_buffer_size);
+            AllocateGroupMixBuffers(group, sound->m_DeviceFrameCount);
         }
         sound->m_GroupMap.Put(group_hash, index);
         return index;
@@ -435,12 +443,13 @@ namespace dmSound
 
     Result Initialize(dmConfigFile::HConfig config, const InitializeParams* params)
     {
-        dmAtomicStore32(&g_DeviceResetRequested, 0);
-        Result r = PlatformInitialize(config, params);
-        if (r != RESULT_OK) {
-            return r;
+        SoundSystem* sound = g_SoundSystem;
+        if (sound && sound->m_DeviceType)
+        {
+            return RESULT_OK;
         }
 
+        dmAtomicStore32(&g_DeviceResetRequested, 0);
         float    master_gain = params->m_MasterGain;
         uint32_t max_sound_data = params->m_MaxSoundData;
         uint32_t max_sources = params->m_MaxSources;
@@ -458,36 +467,61 @@ namespace dmSound
             use_linear_gain = dmConfigFile::GetInt(config, "sound.use_linear_gain", (int32_t) use_linear_gain) != 0;
         }
 
-        HDevice device = 0;
-        OpenDeviceParams device_params;
+        // Resources and group settings remain usable while the output device is unavailable.
+        if (!sound)
+        {
+            Result result = PlatformInitialize(config, params);
+            if (result != RESULT_OK)
+            {
+                return result;
+            }
+
+            g_SoundSystem = new SoundSystem();
+            sound = g_SoundSystem;
+            sound->m_HasWindowFocus = true; // Assume we startup with the window focused
+            sound->m_UseLinearGain = use_linear_gain;
+            sound->m_SoundData.SetCapacity(max_sound_data);
+            sound->m_SoundData.SetSize(max_sound_data);
+            sound->m_SoundDataPool.SetCapacity(max_sound_data);
+            for (uint32_t i = 0; i < max_sound_data; ++i)
+            {
+                sound->m_SoundData[i].m_Index = 0xffff;
+            }
+
+            sound->m_GroupMap.SetCapacity(MAX_GROUPS * 2 + 1, MAX_GROUPS);
+            int master_index = GetOrCreateGroup("master");
+            SoundGroup* master = &sound->m_Groups[master_index];
+            master->m_GainParameter = master_gain;
+            master->m_Gain.Reset(GainToScale(master_gain));
+            DM_PROPERTY_SET_U32(rmtp_SoundDataCount, 0);
+            DM_PROPERTY_SET_U32(rmtp_SoundDataSize, 0);
+        }
 
         bool use_thread = params->m_UseThread;
+        if (use_thread && !sound->m_Mutex)
+        {
+            sound->m_Mutex = dmMutex::New();
+        }
 
         // Configure number of buffers lower if we are running on a thread (we can guarantee more frequent and more reliable updates)
         // TODO: m_BufferCount configurable?
         const uint16_t num_outbuffers = use_thread ? SOUND_OUTBUFFER_COUNT : SOUND_OUTBUFFER_COUNT_NO_THREADS;
         assert(num_outbuffers <= SOUND_OUTBUFFER_MAX_COUNT);
 
+        HDevice device = 0;
+        OpenDeviceParams device_params;
         device_params.m_BufferCount = num_outbuffers;
         device_params.m_FrameCount = sample_frame_count; // May be 0
         DeviceType* device_type;
-        DeviceInfo device_info = {0};
-        r = OpenDevice(params->m_OutputDevice, &device_params, &device_type, &device);
-        if (r != RESULT_OK) {
-            dmLogError("Failed to open device '%s'", params->m_OutputDevice);
-            device_info.m_MixRate = 44100;
-            device_type = 0;
-        }
-        else
+        Result r = OpenDevice(params->m_OutputDevice, &device_params, &device_type, &device);
+        if (r != RESULT_OK)
         {
-            device_type->m_DeviceInfo(device, &device_info);
+            dmLogError("Failed to open sound device '%s': %s", params->m_OutputDevice, ResultToString(r));
+            return r;
         }
 
-        g_SoundSystem = new SoundSystem();
-        SoundSystem* sound = g_SoundSystem;
-        sound->m_IsDeviceStarted = false;
-        sound->m_IsAudioInterrupted = false;
-        sound->m_HasWindowFocus = true; // Assume we startup with the window focused
+        DeviceInfo device_info = { 0 };
+        device_type->m_DeviceInfo(device, &device_info);
         sound->m_DeviceType = device_type;
         sound->m_Device = device;
         sound->m_DeviceParams = device_params; // Stash frame and buffer count for potential device reset
@@ -496,7 +530,6 @@ namespace dmSound
         dmSoundCodec::NewCodecContextParams codec_params;
         codec_params.m_MaxDecoders = params->m_MaxInstances;
         sound->m_CodecContext = dmSoundCodec::New(&codec_params);
-        sound->m_UseLinearGain = use_linear_gain;
 
         // The device wanted to provide the count (e.g. Wasapi)
         if (device_info.m_FrameCount)
@@ -538,13 +571,6 @@ namespace dmSound
             instance->m_FrameCount = 0;
             instance->m_Speed = 1.0f;
         }
-        sound->m_SoundData.SetCapacity(max_sound_data);
-        sound->m_SoundData.SetSize(max_sound_data);
-        sound->m_SoundDataPool.SetCapacity(max_sound_data);
-        for (uint32_t i = 0; i < max_sound_data; ++i)
-        {
-            sound->m_SoundData[i].m_Index = 0xffff;
-        }
 
         for (uint32_t i = 0; i < SOUND_MAX_DECODE_CHANNELS; ++i)
         {
@@ -555,8 +581,6 @@ namespace dmSound
         sound->m_DecoderTempOutputCapacity = 0;
 
         DM_PROPERTY_SET_U32(rmtp_InstanceCount, 0);
-        DM_PROPERTY_SET_U32(rmtp_SoundDataCount, 0);
-        DM_PROPERTY_SET_U32(rmtp_SoundDataSize, 0);
         DM_PROPERTY_SET_U32(rmtp_ScratchBufferSize, 0);
         DM_PROPERTY_SET_U32(rmtp_InstanceBufferSize, max_instances * initial_instance_frame_capacity * sizeof(float) * SOUND_MAX_DECODE_CHANNELS);
 
@@ -569,39 +593,27 @@ namespace dmSound
         }
         sound->m_NextOutBuffer = 0;
 
-        sound->m_GroupMap.SetCapacity(MAX_GROUPS * 2 + 1, MAX_GROUPS);
-        for (uint32_t i = 0; i < MAX_GROUPS; ++i) {
-            memset(&sound->m_Groups[i], 0, sizeof(SoundGroup));
+        for (uint32_t i = 0; i < sound->m_GroupMap.Size(); ++i)
+        {
+            AllocateGroupMixBuffers(&sound->m_Groups[i], sound->m_DeviceFrameCount);
         }
-
-        int master_index = GetOrCreateGroup("master");
-        SoundGroup* master = &sound->m_Groups[master_index];
-        master->m_GainParameter = master_gain;
-        master->m_Gain.Reset(GainToScale(master->m_GainParameter));
-        master->m_IsMuted = false;
 
         dmAtomicStore32(&sound->m_IsRunning, 1);
         dmAtomicStore32(&sound->m_IsPaused, 0);
         dmAtomicStore32(&sound->m_Status, (int)RESULT_NOTHING_TO_PLAY);
 
-        if (r == RESULT_OK)
-        {
-            dmLogInfo("Installed sound device '%s' (mixer %u channels, %u Hz, %s, %u frames/buffer), DSP %s (%u lanes), %s thread.",
-                      device_type->m_Name, (uint32_t)SOUND_MAX_MIX_CHANNELS, sound->m_MixRate,
-                      sound->m_UseFloatOutput ? "32-bit float" : "16-bit PCM", sound->m_DeviceFrameCount,
-                      SimdGetVersionName(sound->m_DSP.m_Version), sound->m_DSP.m_Impl.m_Lanes,
-                      use_thread ? "worker" : "main");
-        }
+        dmLogInfo("Installed sound device '%s' (mixer %u channels, %u Hz, %s, %u frames/buffer), DSP %s (%u lanes), %s thread.",
+                  device_type->m_Name, (uint32_t)SOUND_MAX_MIX_CHANNELS, sound->m_MixRate,
+                  sound->m_UseFloatOutput ? "32-bit float" : "16-bit PCM", sound->m_DeviceFrameCount,
+                  SimdGetVersionName(sound->m_DSP.m_Version), sound->m_DSP.m_Impl.m_Lanes,
+                  use_thread ? "worker" : "main");
 
-        sound->m_Thread = 0;
-        sound->m_Mutex = 0;
         if (use_thread)
         {
-            sound->m_Mutex = dmMutex::New();
             sound->m_Thread = dmThread::New((dmThread::ThreadStart)SoundThread, 0x80000, sound, "sound");
         }
 
-        return r;
+        return RESULT_OK;
     }
 
     Result Finalize()
@@ -614,6 +626,10 @@ namespace dmSound
         if (sound->m_Thread)
         {
             dmThread::Join(sound->m_Thread);
+        }
+
+        if (sound->m_Mutex)
+        {
             dmMutex::Delete(sound->m_Mutex);
         }
 
@@ -623,7 +639,10 @@ namespace dmSound
 
         if (sound)
         {
-            dmSoundCodec::Delete(sound->m_CodecContext);
+            if (sound->m_CodecContext)
+            {
+                dmSoundCodec::Delete(sound->m_CodecContext);
+            }
 
             for (uint32_t i = 0; i < sound->m_Instances.Size(); ++i)
             {
@@ -969,6 +988,11 @@ namespace dmSound
     Result NewSoundInstance(HSoundData sound_data, HSoundInstance* sound_instance)
     {
         SoundSystem* ss = g_SoundSystem;
+        if (!ss->m_DeviceType)
+        {
+            *sound_instance = 0;
+            return RESULT_DEVICE_NOT_FOUND;
+        }
 
         dmSoundCodec::HDecoder decoder;
 
@@ -2392,7 +2416,7 @@ namespace dmSound
     {
         DM_PROFILE("Sound");
         SoundSystem* sound = g_SoundSystem;
-        if (!sound)
+        if (!sound || !sound->m_DeviceType)
         {
             return RESULT_OK;
         }

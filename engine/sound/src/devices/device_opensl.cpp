@@ -323,12 +323,6 @@ namespace dmDeviceOpenSL
         opensl->m_Ready.SetSize(params->m_BufferCount);
         opensl->m_Playing.SetSize(params->m_BufferCount);
 
-        for (uint32_t i = 0; i < params->m_BufferCount; ++i) {
-            uint32_t n = frame_count * sizeof(uint16_t) * 2;
-            Buffer b(malloc(n), frame_count);
-            opensl->m_Free.Push(b);
-        }
-
         opensl->m_SL = sl;
         opensl->m_Engine = engine;
         opensl->m_OutputMix = output_mix;
@@ -343,7 +337,16 @@ namespace dmDeviceOpenSL
 
         res = (*buffer_queue)->RegisterCallback(buffer_queue, BufferQueueCallback, opensl);
         if (CheckAndPrintError(res))
+        {
             goto cleanup_device;
+        }
+
+        for (uint32_t i = 0; i < params->m_BufferCount; ++i)
+        {
+            uint32_t n = frame_count * sizeof(uint16_t) * 2;
+            Buffer b(malloc(n), frame_count);
+            opensl->m_Free.Push(b);
+        }
 
         *device = opensl;
 
