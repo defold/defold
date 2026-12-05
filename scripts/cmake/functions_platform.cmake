@@ -1,5 +1,6 @@
 defold_log("functions_platform.cmake:")
 
+set(DEFOLD_LINUX_WINDOW_LIBRARIES dl pthread)
 set(DEFOLD_WIN32_WINDOW_LIBRARIES user32 gdi32 opengl32 imm32 dinput8 dxguid shell32)
 set(DEFOLD_COCOA_WINDOW_FRAMEWORKS "-framework AppKit" "-framework CoreGraphics" "-framework IOKit" "-framework OpenGL" "-framework QuartzCore")
 # The macOS window backend and graphics adapter must use the same Vulkan implementation.
@@ -66,6 +67,8 @@ function(defold_target_link_platform target platform)
             if(_plat_lib STREQUAL "platform_vulkan")
                 defold_target_link_libraries(${target} "${platform}" SCOPE ${DPL_SCOPE} dlib)
             endif()
+        elseif(platform MATCHES "-linux$" AND _plat_lib MATCHES "^platform(_vulkan)?$")
+            target_link_libraries(${target} ${DPL_SCOPE} ${DEFOLD_LINUX_WINDOW_LIBRARIES})
         elseif(_plat_lib STREQUAL "platform")
             defold_target_link_libraries_web(${target} "${platform}" SCOPE ${DPL_SCOPE} library_platform.js)
         endif()

@@ -30,18 +30,15 @@ set(_DEFOLD_PLATFORM_HEADERS
 if(NOT TARGET_PLATFORM_OS MATCHES "^(macos|win32)$")
     list(APPEND _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/window_placement.h")
 endif()
-if(TARGET_PLATFORM_OS STREQUAL "linux")
-    list(APPEND _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/platform_window_glfw3.h" "${PLAT_SRC_DIR}/platform_window_glfw3_private.h")
-endif()
 foreach(_platform_header IN LISTS _DEFOLD_PLATFORM_HEADERS)
     get_filename_component(_platform_header_name "${_platform_header}" NAME)
     configure_file("${_platform_header}" "${PLATFORM_GENERATED_INCLUDE_DIR}/platform/${_platform_header_name}" COPYONLY)
 endforeach()
 
 # Select platform sources (centralized)
-set(PLATFORM_USE_GLFW3 OFF)
 set(PLATFORM_USE_COCOA OFF)
 set(PLATFORM_USE_WIN32 OFF)
+set(PLATFORM_USE_LINUX OFF)
 if(DEFOLD_PLATFORM_WINDOW_SOURCES)
     set(_platform_private_extra_sources)
     if(DEFOLD_PLATFORM_WINDOW_JOYSTICK_GUID_STUB)
@@ -103,13 +100,26 @@ elseif(TARGET_PLATFORM_OS STREQUAL "win32")
         "${PLAT_SRC_DIR}/win32/window_opengl.cpp"
         "${PLAT_SRC_DIR}/window_egl.cpp")
 elseif(TARGET_PLATFORM_OS STREQUAL "linux")
-    set(PLATFORM_USE_GLFW3 ON)
+    set(PLATFORM_USE_LINUX ON)
+    include("${PLAT_SRC_DIR}/linux/wayland_protocols.cmake")
     set(_platform_sources
         "${PLAT_SRC_DIR}/window.cpp"
         "${PLAT_SRC_DIR}/window_state.cpp"
-        "${PLAT_SRC_DIR}/platform_window_glfw3_state.cpp"
-        "${PLAT_SRC_DIR}/platform_window_glfw3.cpp")
-    list(APPEND _platform_sources "${PLAT_SRC_DIR}/platform_window_glfw3_linux.cpp")
+        "${PLAT_SRC_DIR}/window_placement.cpp"
+        "${PLAT_SRC_DIR}/window_desktop_constants.cpp"
+        "${PLAT_SRC_DIR}/linux/window_linux.cpp"
+        "${PLAT_SRC_DIR}/linux/window_input.cpp"
+        "${PLAT_SRC_DIR}/linux/window_joystick.cpp"
+        "${PLAT_SRC_DIR}/linux/window_x11.cpp"
+        "${PLAT_SRC_DIR}/linux/window_x11_keys.cpp"
+        "${PLAT_SRC_DIR}/linux/wayland_client.cpp"
+        "${PLAT_SRC_DIR}/linux/window_wayland.cpp"
+        "${PLAT_SRC_DIR}/linux/window_wayland_frame.cpp"
+        "${PLAT_SRC_DIR}/linux/window_wayland_input.cpp"
+        "${PLAT_SRC_DIR}/linux/window_wayland_session.cpp"
+        "${PLAT_SRC_DIR}/linux/window_placement.cpp"
+        "${PLAT_SRC_DIR}/linux/window_opengl.cpp"
+        $<TARGET_OBJECTS:platform_wayland_protocols>)
 else()
     set(_platform_sources
         "${PLAT_SRC_DIR}/window.cpp"
@@ -125,7 +135,7 @@ endif()
 set(PLATFORM_NATIVE_DIR "${PLAT_SRC_DIR}/native")
 set(PLATFORM_NATIVE_SOURCES)
 set(PLATFORM_NATIVE_VULKAN_SOURCES)
-if(NOT PLATFORM_USE_GLFW3 AND NOT PLATFORM_USE_COCOA AND NOT PLATFORM_USE_WIN32 AND NOT DEFOLD_IS_PRIVATE_VENDOR AND NOT DEFOLD_PLATFORM_WINDOW_SOURCES)
+if(NOT PLATFORM_USE_COCOA AND NOT PLATFORM_USE_WIN32 AND NOT PLATFORM_USE_LINUX AND NOT DEFOLD_IS_PRIVATE_VENDOR AND NOT DEFOLD_PLATFORM_WINDOW_SOURCES)
     if(TARGET_PLATFORM_OS STREQUAL "web")
         set(PLATFORM_NATIVE_SOURCES "${PLATFORM_NATIVE_DIR}/web/web.c" "${PLATFORM_NATIVE_DIR}/native_touch.c")
     else()
@@ -186,12 +196,13 @@ target_include_directories(platform PUBLIC "${PLAT_SRC_DIR}" "${PLATFORM_GENERAT
 target_compile_definitions(platform PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
 defold_target_link_libraries(platform "${TARGET_PLATFORM}" SCOPE PUBLIC ${PLATFORM_DEPENDENCIES})
 
-if(PLATFORM_USE_COCOA)
+if (PLATFORM_USE_LINUX)
+    target_include_directories(platform BEFORE PRIVATE "${_wayland_generated}")
+    target_link_libraries(platform PUBLIC ${DEFOLD_LINUX_WINDOW_LIBRARIES})
+elseif(PLATFORM_USE_COCOA)
     target_link_libraries(platform PUBLIC ${DEFOLD_COCOA_WINDOW_FRAMEWORKS})
 elseif(PLATFORM_USE_WIN32)
     target_link_libraries(platform PUBLIC ${DEFOLD_WIN32_WINDOW_LIBRARIES})
-elseif(PLATFORM_USE_GLFW3)
-    target_compile_definitions(platform PUBLIC DM_INPUT_USE_GLFW3)
 elseif(PLATFORM_NATIVE_SOURCES)
     platform_configure_native(platform)
 endif()
@@ -205,14 +216,14 @@ target_compile_definitions(platform_null PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
 defold_target_link_libraries(platform_null "${TARGET_PLATFORM}" SCOPE PUBLIC ${PLATFORM_DEPENDENCIES})
 
 # platform_vulkan includes either desktop surface support or the Android backend without GLES.
-if (PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32 OR PLATFORM_USE_GLFW3 OR TARGET_PLATFORM_OS STREQUAL "android")
+if (PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32 OR PLATFORM_USE_LINUX OR TARGET_PLATFORM_OS STREQUAL "android")
     set(_platform_vulkan_sources ${_platform_sources})
     if(PLATFORM_USE_COCOA)
         list(APPEND _platform_vulkan_sources "${PLAT_SRC_DIR}/macos/window_vulkan.mm")
     elseif(PLATFORM_USE_WIN32)
         list(APPEND _platform_vulkan_sources "${PLAT_SRC_DIR}/win32/window_vulkan.cpp")
-    elseif(PLATFORM_USE_GLFW3)
-        list(APPEND _platform_vulkan_sources "${PLAT_SRC_DIR}/platform_window_glfw3_vulkan.cpp")
+    elseif(PLATFORM_USE_LINUX)
+        list(APPEND _platform_vulkan_sources "${PLAT_SRC_DIR}/linux/window_vulkan.cpp")
     elseif(TARGET_PLATFORM_OS STREQUAL "android")
         list(APPEND _platform_vulkan_sources ${PLATFORM_NATIVE_VULKAN_SOURCES})
     endif()
@@ -221,7 +232,10 @@ if (PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32 OR PLATFORM_USE_GLFW3 OR TARGET_PLA
     target_include_directories(platform_vulkan PUBLIC "${PLAT_SRC_DIR}" "${PLATFORM_GENERATED_INCLUDE_DIR}")
     target_compile_definitions(platform_vulkan PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
     defold_target_link_libraries(platform_vulkan "${TARGET_PLATFORM}" SCOPE PUBLIC ${PLATFORM_DEPENDENCIES})
-    if(PLATFORM_USE_COCOA)
+    if(PLATFORM_USE_LINUX)
+        target_include_directories(platform_vulkan BEFORE PRIVATE "${_wayland_generated}")
+        target_link_libraries(platform_vulkan PUBLIC ${DEFOLD_LINUX_WINDOW_LIBRARIES})
+    elseif(PLATFORM_USE_COCOA)
         defold_get_macos_vulkan_libraries(vulkan_libraries)
         target_link_libraries(platform_vulkan PUBLIC ${DEFOLD_COCOA_WINDOW_FRAMEWORKS} ${vulkan_libraries})
     elseif(PLATFORM_USE_WIN32)
