@@ -175,7 +175,9 @@ namespace dmResource
     {
         HFactory m_Factory;
         HJobContext m_Jobs;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
         dmMutex::HMutex m_Mutex;
+#endif
 #if defined(DM_HAS_THREADS)
         dmConditionVariable::HConditionVariable m_Changed;
         dmThread::TlsKey m_CallerKey;
@@ -792,7 +794,9 @@ namespace dmResource
         for (uint32_t work = 0; work < LOAD_WORK_COUNT; ++work)
             context->m_Queues[work].m_Work = (LoadWork)work;
         context->m_Pins.m_Work = LOAD_WORK_COUNT;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
         context->m_Mutex = dmMutex::New();
+#endif
 #if defined(DM_HAS_THREADS)
         context->m_Changed = dmConditionVariable::New();
         context->m_CallerKey = dmThread::AllocTls();
@@ -1841,7 +1845,9 @@ namespace dmResource
         dmConditionVariable::Delete(context->m_Changed);
         dmThread::FreeTls(context->m_CallerKey);
 #endif
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
         dmMutex::Delete(context->m_Mutex);
+#endif
         delete context;
     }
 } // namespace dmResource
