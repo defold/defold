@@ -154,7 +154,7 @@ static void FinishSchedule(HDataStoreContext store, uint32_t num_jobs)
     ASSERT_EQ(DATASTORE_RESULT_OK, DataStoreSchedulerEnd(store));
 }
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
 struct SchedulerWorkerGate
 {
     dmMutex::HMutex                         m_Mutex;
@@ -189,7 +189,7 @@ static void BlockScheduledRows(HDataStoreQuery, uint32_t, uint32_t, void* contex
 // A released external reservation must be retried before waiting for worker progress.
 TEST(DataScheduler, SyncProcessesJobsWhileWorkerIsOccupied)
 {
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     DataStoreId       ids[3];
     HDataStoreContext store = CreateScheduledStore(ids);
     DataStoreQueryDesc desc = {};
@@ -260,7 +260,7 @@ TEST(DataScheduler, SyncProcessesJobsWhileWorkerIsOccupied)
 // filtering only by that function cannot prevent a caller/worker gate deadlock.
 TEST(DataScheduler, SyncOnlyProcessesItsOwnJobs)
 {
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     for (uint32_t completed = 0; completed < 2; ++completed)
     {
         for (uint32_t other_store_job = 0; other_store_job < 2; ++other_store_job)

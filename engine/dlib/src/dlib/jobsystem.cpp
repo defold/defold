@@ -16,7 +16,7 @@
 #include <stdio.h> // printf
 #include <new>
 
-#include <dlib/thread.h> // We want the defines DM_HAS_THREADS
+#include <dlib/thread.h> // We want the defines DM_HAS_NATIVE_THREADS
 
 #include <dmsdk/dlib/dstrings.h>
 #include <dmsdk/dlib/math.h>
@@ -27,7 +27,7 @@
 #include <dmsdk/dlib/time.h>
 #include <dmsdk/dlib/object_pool.h>
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     #include <dmsdk/dlib/condition_variable.h>
 #endif
 
@@ -68,7 +68,7 @@ struct JobThreadContext
     uint32_t                m_Generation;
 
     dmMutex::HMutex         m_Mutex;        // On unsupported platforms, this is a null pointer
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     dmConditionVariable::HConditionVariable m_WakeupCond;
     dmConditionVariable::HConditionVariable m_ProgressCond;
     bool                                    m_WaitingForProgress;
@@ -78,7 +78,7 @@ struct JobThreadContext
 
 struct JobContext
 {
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     dmArray<dmThread::Thread> m_Threads;
     dmThread::TlsKey          m_UpdateThreadKey;
 #endif
@@ -299,7 +299,7 @@ JobSystemResult JobSystemPushJob(HJobContext context, HJob hjob)
     if (status == JOBSYSTEM_STATUS_CANCELED)
         return JOBSYSTEM_RESULT_CANCELED;
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     if (ctx->m_WakeupCond)
     {
         dmConditionVariable::Signal(ctx->m_WakeupCond);
@@ -407,7 +407,7 @@ static JobSystemStatus PutWork(JobThreadContext* ctx, HJob job)
         ctx->m_Work.OffsetCapacity(16);
     ctx->m_Work.Push(job);
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     if (ctx->m_WaitingForProgress)
     {
         dmConditionVariable::Signal(ctx->m_ProgressCond);
@@ -454,7 +454,7 @@ static void PutDone(JobThreadContext* ctx, HJob hjob, JobSystemStatus status, in
         ctx->m_Done.Push(hjob);
     }
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     if (ctx->m_WaitingForProgress)
     {
         dmConditionVariable::Signal(ctx->m_ProgressCond);
@@ -554,7 +554,7 @@ static HJob SelectAndPopJob(JobThreadContext* ctx, uint64_t time, FJobFilter fil
 
 void JobSystemProcessOne(HJobContext context, bool wait, FJobFilter filter, void* filter_context)
 {
-#if !defined(DM_HAS_THREADS)
+#if !defined(DM_HAS_NATIVE_THREADS)
     (void)wait;
 #endif
     JobThreadContext* ctx = &context->m_ThreadContext;
@@ -565,7 +565,7 @@ void JobSystemProcessOne(HJobContext context, bool wait, FJobFilter filter, void
         hjob = SelectAndPopJob(ctx, 0, filter, filter_context, &item);
         if (hjob == INVALID_JOB)
         {
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
             if (wait && context->m_UseThreads && ctx->m_Done.Empty())
             {
                 ctx->m_WaitingForProgress = true;
@@ -603,7 +603,7 @@ static void UpdateSingleThread(JobThreadContext* ctx, uint64_t max_time)
     }
 }
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
 static void JobThread(void* _ctx)
 {
     JobThreadContext* ctx = (JobThreadContext*)_ctx;
@@ -680,7 +680,7 @@ HJobContext JobSystemCreate(const JobSystemCreateParams* create_params)
         return 0;
 
     JobContext* context = new JobContext();
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     context->m_UpdateThreadKey = dmThread::AllocTls();
     dmThread::SetTlsValue(context->m_UpdateThreadKey, context);
 #endif
@@ -689,7 +689,7 @@ HJobContext JobSystemCreate(const JobSystemCreateParams* create_params)
     context->m_ThreadContext.m_Context = context;
     context->m_ThreadContext.m_Generation = 1;
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     uint32_t thread_count = create_params->m_ThreadCount;
     context->m_ThreadContext.m_WaitingForProgress = false;
     context->m_UseThreads = thread_count > 0;
@@ -736,7 +736,7 @@ void JobSystemDestroy(HJobContext context)
 
     CancelAllJobs(context);
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     if (context->m_UseThreads)
     {
         {
@@ -757,7 +757,7 @@ void JobSystemDestroy(HJobContext context)
         dmMutex::Delete(context->m_ThreadContext.m_Mutex);
     }
     dmThread::FreeTls(context->m_UpdateThreadKey);
-#endif // DM_HAS_THREADS
+#endif // DM_HAS_NATIVE_THREADS
 
     delete context;
 }
@@ -765,7 +765,7 @@ void JobSystemDestroy(HJobContext context)
 
 uint32_t JobSystemGetWorkerCount(HJobContext context)
 {
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     return context->m_Threads.Size();
 #else
     return 0;
@@ -775,7 +775,7 @@ uint32_t JobSystemGetWorkerCount(HJobContext context)
 void JobSystemUpdate(HJobContext context, uint64_t time_limit)
 {
     DM_PROFILE("JobThreadUpdate");
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     // Completion callbacks belong to the thread that owns this context.
     if (dmThread::GetTlsValue(context->m_UpdateThreadKey) != context)
     {

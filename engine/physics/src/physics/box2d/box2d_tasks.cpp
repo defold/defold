@@ -16,7 +16,7 @@
 
 #include "box2d_physics.h"
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
 #include <box2d/constants.h>
 #include <dlib/atomic.h>
 #include <dlib/condition_variable.h>

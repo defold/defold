@@ -17,6 +17,17 @@
 
 #include <stdint.h>
 
+/*# thread synchronization support
+ *
+ * Defined when the target provides thread synchronization.
+ *
+ * @macro
+ * @name DM_HAS_THREADS
+ */
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#define DM_HAS_THREADS
+#endif
+
 /*# Thread API documentation
  *
  * Thread functions.

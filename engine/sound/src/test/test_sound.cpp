@@ -27,7 +27,7 @@
 #include <dlib/message.h>
 #include <dlib/mutex.h>
 #include <dlib/time.h>
-#include <dlib/thread.h> // DM_HAS_THREADS
+#include <dlib/thread.h> // DM_HAS_NATIVE_THREADS
 #include "../sound.h"
 #include "../sound_private.h"
 #include "../sound_codec.h"
@@ -643,7 +643,7 @@ struct LoopbackDevice
 
     LoopbackDevice()
     {
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
         m_Mutex = dmMutex::New();
 #else
         m_Mutex = 0;

@@ -19,7 +19,7 @@
 #include "dlib/time.h"
 
 #include <dlib/jobsystem.h>
-#include <dlib/thread.h> // We want the defines DM_HAS_THREADS
+#include <dlib/thread.h> // We want the defines DM_HAS_NATIVE_THREADS
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
@@ -95,7 +95,7 @@ static int32_t ProcessCounted(HJobContext context, HJob job, void* user_context,
     return 1;
 }
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
 static void UpdateFromOtherThread(void* data)
 {
     JobSystemUpdate((HJobContext)data, 1000000);
@@ -105,7 +105,7 @@ static void UpdateFromOtherThread(void* data)
 // Completion dispatch belongs to the context's owner, even when another system updates it.
 TEST_P(dmJobSystemTest, UpdateKeepsCallbackOwner)
 {
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     int32_atomic_t processed = 0;
     uint8_t callback_result = 0;
     PushJob(ProcessCounted, CallbackSimple, (void*)&processed, &callback_result);
@@ -1102,7 +1102,7 @@ TEST_P(dmJobSystemTest, CancelFinishedParentWithFinishedChildBeforeUpdate)
 
 const TestParams test_setups[] = {
     TestParams(0), // single threaded test
-#if defined(DM_HAS_THREADS)
+#if defined(DM_HAS_NATIVE_THREADS)
     TestParams(4),
 #endif
 };

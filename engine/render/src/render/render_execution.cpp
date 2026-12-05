@@ -54,7 +54,7 @@ namespace dmRender
         capabilities.m_BuildEnabled = false;
 #endif
         // Do not change dlib's worker-pool policy as a side effect of render execution.
-#if !defined(DM_USE_SINGLE_THREAD) && (defined(DM_HAS_THREADS) || defined(__EMSCRIPTEN_PTHREADS__))
+#if !defined(DM_USE_SINGLE_THREAD) && defined(DM_HAS_THREADS)
         capabilities.m_ThreadsSupported = true;
 #else
         capabilities.m_ThreadsSupported = false;

@@ -25,7 +25,7 @@
 #include "../dlib/spinlock.h"
 #include "../dlib/time.h"
 
-// Scoped locks skip argument evaluation on single-threaded Emscripten builds.
+// Scoped locks skip argument evaluation on builds without thread support.
 TEST(MutexMacros, EvaluateArguments)
 {
     dmMutex::HMutex mutex = dmMutex::New();
@@ -38,14 +38,14 @@ TEST(MutexMacros, EvaluateArguments)
     }
     dmMutex::Delete(mutex);
 
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_HAS_THREADS)
     ASSERT_EQ(0, evaluations);
 #else
     ASSERT_EQ(2, evaluations);
 #endif
 }
 
-// Scoped spinlocks skip argument evaluation on single-threaded Emscripten builds.
+// Scoped spinlocks skip argument evaluation on builds without thread support.
 TEST(SpinlockMacros, EvaluateArgument)
 {
     dmSpinlock::Spinlock spinlock;
@@ -56,7 +56,7 @@ TEST(SpinlockMacros, EvaluateArgument)
     }
     dmSpinlock::Destroy(&spinlock);
 
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_HAS_THREADS)
     ASSERT_EQ(0, evaluations);
 #else
     ASSERT_EQ(1, evaluations);

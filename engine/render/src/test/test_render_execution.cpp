@@ -91,7 +91,7 @@ TEST(RenderExecution, BuildCapabilities)
 #else
     ASSERT_FALSE(unavailable.m_BuildEnabled);
 #endif
-#if !defined(DM_USE_SINGLE_THREAD) && (defined(DM_HAS_THREADS) || defined(__EMSCRIPTEN_PTHREADS__))
+#if !defined(DM_USE_SINGLE_THREAD) && defined(DM_HAS_THREADS)
     ASSERT_TRUE(unavailable.m_ThreadsSupported);
 #else
     ASSERT_FALSE(unavailable.m_ThreadsSupported);

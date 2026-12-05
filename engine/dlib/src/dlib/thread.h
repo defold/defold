@@ -17,14 +17,9 @@
 
 #include <dmsdk/dlib/thread.h>
 
-#if !defined(__EMSCRIPTEN__)
-    #define DM_HAS_THREADS
-#endif
-
-#if defined(DM_USE_SINGLE_THREAD)
-    #if defined(DM_HAS_THREADS)
-        #undef DM_HAS_THREADS
-    #endif
+// Keep the native worker-pool policy separate from synchronization support.
+#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
+#define DM_HAS_NATIVE_THREADS
 #endif
 
 namespace dmThread
@@ -36,7 +31,7 @@ namespace dmThread
      */
     static inline bool PlatformHasThreadSupport()
     {
-    #if defined(DM_HAS_THREADS)
+    #if defined(DM_HAS_NATIVE_THREADS)
         return true;
     #else
         return false;
