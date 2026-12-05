@@ -21,7 +21,28 @@
 #include "../dlib/endian.hpp"
 #include "../dlib/hash.h"
 #include "../dlib/log.h"
+#include "../dlib/mutex.h"
 #include "../dlib/time.h"
+
+// Scoped locks skip argument evaluation on single-threaded Emscripten builds.
+TEST(MutexMacros, EvaluateArguments)
+{
+    dmMutex::HMutex mutex = dmMutex::New();
+    int evaluations = 0;
+    {
+        DM_MUTEX_SCOPED_LOCK((++evaluations, mutex));
+    }
+    {
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK((++evaluations, mutex));
+    }
+    dmMutex::Delete(mutex);
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    ASSERT_EQ(0, evaluations);
+#else
+    ASSERT_EQ(2, evaluations);
+#endif
+}
 
 class dlib : public jc_test_base_class
 {
