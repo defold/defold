@@ -77,6 +77,7 @@ namespace dmPhysics
     {
         dmArray<b3Vec3> m_Points; // Authored vertices for a cook at instance scale.
         b3Vec3          m_Origin; // In game units, relative to the attachment.
+        b3HullData*     m_IdentityHull; // Owned copy of the first off-origin identity attachment.
     };
     struct Geometry
     {
@@ -690,7 +691,11 @@ namespace dmPhysics
         if (geometry->m_Type == HULL || geometry->m_Type == BOX)
         {
             b3DestroyHull(geometry->m_Hull);
-            delete geometry->m_Source;
+            if (geometry->m_Source)
+            {
+                b3DestroyHull(geometry->m_Source->m_IdentityHull);
+                delete geometry->m_Source;
+            }
         }
         else if (geometry->m_Type == MESH)
         {
@@ -743,6 +748,13 @@ namespace dmPhysics
         return b3LengthSquared(d.cx) <= 1e-12f* dmMath::Max(1.0f, b3LengthSquared(a.cx))
                && b3LengthSquared(d.cy) <= 1e-12f* dmMath::Max(1.0f, b3LengthSquared(a.cy))
                && b3LengthSquared(d.cz) <= 1e-12f* dmMath::Max(1.0f, b3LengthSquared(a.cz));
+    }
+
+    static bool IsIdentityHullTransform(const b3Matrix3& basis, b3Transform local)
+    {
+        return EqualVector(local.p, b3Vec3_zero) && EqualVector(local.q.v, b3Vec3_zero) &&
+               EqualVector(basis.cx, b3Mat3_identity.cx) && EqualVector(basis.cy, b3Mat3_identity.cy) &&
+               EqualVector(basis.cz, b3Mat3_identity.cz);
     }
 
     static b3Vec3 TransformHullPoint(const Body* body, const b3Matrix3& rotation, b3Vec3 translation, b3Vec3 point)
@@ -918,7 +930,13 @@ namespace dmPhysics
             case BOX:
             case HULL:
             {
-                const HullSource* source = geometry->m_Source;
+                HullSource* source = geometry->m_Source;
+                const bool share_identity = source && !EqualVector(source->m_Origin, b3Vec3_zero) && IsIdentityHullTransform(body->m_ShapeBasis, t);
+                if (share_identity && source->m_IdentityHull)
+                {
+                    return b3CreateHullShape(body->m_Id, &def, source->m_IdentityHull);
+                }
+
                 const b3Matrix3 rotation = b3MakeMatrixFromQuat(t.q);
                 b3Matrix3 hull_basis = b3MulMM(body->m_ShapeBasis, rotation);
                 if (geometry->m_Type == BOX)
@@ -939,6 +957,11 @@ namespace dmPhysics
                 if (B3_IS_NULL(id))
                 {
                     id = CreateHullAtInstanceScale(body, def, *geometry, t);
+                }
+
+                if (share_identity && B3_IS_NON_NULL(id))
+                {
+                    source->m_IdentityHull = b3CloneHull(b3Shape_GetHull(id));
                 }
 
                 return id;

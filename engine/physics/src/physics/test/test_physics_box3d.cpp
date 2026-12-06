@@ -17,6 +17,7 @@
 #include <dlib/transform.h>
 #include <dlib/array.h>
 #include <dlib/math.h>
+#include <dlib/memory.h>
 #include "../physics.h"
 #include <box3d/box3d.h>
 
@@ -322,7 +323,7 @@ TEST(Box3D, TransformedHullInstances)
     NewWorldParams world_params;
     world_params.m_GetWorldMatrixCallback = ReadMatrix;
     HWorld3D world = NewWorld3D(context, world_params);
-    const float vertices[] = { 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3 };
+    const float vertices[] = { 2, 0, 0, 3, 0, 0, 2, 2, 0, 2, 0, 3 };
     HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, 4);
     CollisionObjectData def;
     def.m_Type = COLLISION_OBJECT_TYPE_KINEMATIC;
@@ -580,6 +581,63 @@ TEST(Box3D, DenseHullResource)
     }
 
     DeleteContext3D(context);
+}
+
+static uint32_t g_HullAllocations;
+
+static void* CountHullAllocation(size_t size, int alignment)
+{
+    ++g_HullAllocations;
+    void* memory = 0;
+    dmMemory::AlignedMalloc(&memory, alignment, size);
+    return memory;
+}
+
+static void FreeHullAllocation(void* memory, size_t)
+{
+    dmMemory::AlignedFree(memory);
+}
+
+static void CheckOffOriginIdentityHull(float width)
+{
+    NewContextParams params;
+    params.m_Scale = 0.1f;
+    HContext3D context = NewContext3D(params);
+    HWorld3D world = NewWorld3D(context, NewWorldParams());
+    const float vertices[] = { 2, 0, 0, 2 + width, 0, 0, 2, 1, 0, 2, 0, 1 };
+    HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, 4);
+    ASSERT_NE((HCollisionShape3D)0, hull);
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    HCollisionObject3D first = NewCollisionObject3D(world, def, &hull, 1);
+    ASSERT_NE((HCollisionObject3D)0, first);
+    HCollisionObject3D second = NewCollisionObject3D(world, def, &hull, 1);
+    ASSERT_NE((HCollisionObject3D)0, second);
+    DeleteCollisionObject3D(world, second);
+
+    // Both native body slots are warm and the first body keeps the hull in the world's database.
+    Vector3 translation(-0.0f, 0, 0);
+    Quat rotation(0, 0, 0, -1);
+    const uint32_t before = g_HullAllocations;
+    second = NewCollisionObject3D(world, def, &hull, &translation, &rotation, 1);
+    EXPECT_EQ(before, g_HullAllocations);
+    ASSERT_NE((HCollisionObject3D)0, second);
+    CheckHullVertices(second, Matrix4::identity(), vertices, 4, params.m_Scale);
+    DeleteCollisionObject3D(world, second);
+    DeleteCollisionObject3D(world, first);
+    DeleteCollisionShape3D(hull);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// Spawning an identity instance of an off-origin hull must reuse the shape without a temporary native allocation.
+TEST(Box3D, OffOriginIdentityHull)
+{
+    b3SetAllocator(CountHullAllocation, FreeHullAllocation);
+    CheckOffOriginIdentityHull(2.0f);
+    CheckOffOriginIdentityHull(16384.0f);
+    b3SetAllocator(0, 0);
 }
 
 // A long, thin hull can be created at its final scale or resized to it on a live body.
