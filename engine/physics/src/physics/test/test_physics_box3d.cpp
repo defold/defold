@@ -443,6 +443,34 @@ TEST(Box3D, RoundShapesUseUniformScale)
     DeleteContext3D(context);
 }
 
+// Replacing one shape in a symmetric compound preserves its center of mass and response to force.
+TEST(Box3D, ReplaceCompoundShapeMass)
+{
+    HContext3D context = NewContext3D(NewContextParams());
+    HWorld3D world = NewWorld3D(context, NewWorldParams());
+    HCollisionShape3D shapes[] = { NewSphereShape3D(context, 1), NewSphereShape3D(context, 1) };
+    Vector3 offsets[] = { Vector3(-2, 0, 0), Vector3(2, 0, 0) };
+    CollisionObjectData def;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, shapes, offsets, 0, 2);
+    b3BodyId id = *(b3BodyId*)GetCollisionObjectContext3D(object);
+    HCollisionShape3D replacement = NewSphereShape3D(context, 1);
+    ReplaceShape3D(context, shapes[0], replacement);
+    EXPECT_NEAR(0.0f, b3Body_GetLocalCenter(id).x, 0.0001f);
+    EXPECT_NEAR(def.m_Mass, GetMass3D(object), 0.0001f);
+    ApplyForce3D(context, object, Vector3(0, 60, 0), Point3(0, 0, 0));
+    StepWorldContext step;
+    step.m_DT = 1.0f / 60.0f;
+    StepWorld3D(world, step);
+    EXPECT_NEAR(0.0f, Length(GetAngularVelocity3D(context, object)), 0.0001f);
+
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(replacement);
+    DeleteCollisionShape3D(shapes[0]);
+    DeleteCollisionShape3D(shapes[1]);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
 // Small signed instance scales keep the authored hull dimensions on each axis.
 TEST(Box3D, SmallHullScale)
 {

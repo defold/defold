@@ -541,10 +541,16 @@ namespace dmPhysics
         return id;
     }
 
-    static b3ShapeId CreateShape(Body* body, Attachment& attachment)
+    static b3ShapeId CreateShape(Body* body, Attachment& attachment, b3ShapeId previous)
     {
         const CollisionObjectData& data = body->m_Data;
         b3ShapeDef def = b3DefaultShapeDef();
+        if (B3_IS_NON_NULL(previous))
+        {
+            // UpdateMass has already normalized this density to the component's mass.
+            def.density = b3Shape_GetDensity(previous);
+        }
+
         def.userData = body;
         def.baseMaterial.friction = data.m_Friction;
         def.baseMaterial.restitution = data.m_Restitution;
@@ -680,7 +686,7 @@ namespace dmPhysics
             attachment.m_Geometry = (Geometry*)shapes[i];
             attachment.m_Local.p = translations ? Vec(translations[i]) : b3Vec3_zero;
             attachment.m_Local.q = rotations ? Rot(rotations[i]) : b3Quat_identity;
-            attachment.m_Id = CreateShape(body, attachment);
+            attachment.m_Id = CreateShape(body, attachment, b3_nullShapeId);
             if (B3_IS_NULL(attachment.m_Id))
             {
                 DestroyBody(body);
@@ -970,7 +976,7 @@ namespace dmPhysics
         next.m_Local = attachment.m_Local;
         next.m_Geometry = replacement;
         next.m_Owned = owned;
-        next.m_Id = CreateShape(body, next);
+        next.m_Id = CreateShape(body, next, attachment.m_Id);
         if (B3_IS_NULL(next.m_Id))
         {
             return false;
@@ -1054,7 +1060,7 @@ namespace dmPhysics
         {
             Attachment& attachment = body->m_Shapes[i];
             Attachment next = attachment;
-            next.m_Id = CreateShape(body, next);
+            next.m_Id = CreateShape(body, next, attachment.m_Id);
             if (B3_IS_NON_NULL(next.m_Id))
             {
                 b3DestroyShape(attachment.m_Id, false);
