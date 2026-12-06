@@ -144,18 +144,16 @@
           (is (no-error? gpn-settings-map))
           (ensure-game-project-connections! project gpn))))))
 
-;; Project prerequisites include non-defective .properties files without
+;; /game.project discovers non-defective .properties prerequisites without
 ;; reading their metadata. A deleted file can stay connected after sync.
 (deftest game-project-prerequisite-paths-test
   (test-util/with-temp-project-content
-    {"/other.project" "[project]\ntitle = Other"
-     "/broken.properties" "[sample]\nwrong.extra.more = 1"}
+    {"/broken.properties" "[sample]\nwrong.extra.more = 1"}
     (let [game-project (test-util/resource-node project "/game.project")
-          other-project (test-util/resource-node project "/other.project")
           broken (test-util/resource-node project "/broken.properties")
           paths (g/node-value game-project :prerequisite-proj-paths)]
-      (is (= ["/broken.properties"] paths (g/node-value other-project :prerequisite-proj-paths)))
-      (doseq [node-id [game-project other-project broken]]
+      (is (= ["/broken.properties"] paths))
+      (doseq [node-id [game-project broken]]
         (is (g/shell-node? (g/node-by-id node-id)))
         (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))))
 
@@ -171,25 +169,48 @@
 
       (test-util/write-file-resource! workspace "/added.properties" "")
       (workspace/resource-sync! workspace)
-      (doseq [node-id [game-project other-project]]
-        (is (= #{"/broken.properties" "/added.properties"} (set (g/node-value node-id :prerequisite-proj-paths)))))
+      (is (= #{"/broken.properties" "/added.properties"}
+             (set (g/node-value game-project :prerequisite-proj-paths))))
       (test-util/move-file! workspace "/added.properties" "/renamed.properties")
       (io/delete-file (test-util/file workspace "/broken.properties"))
       (workspace/resource-sync! workspace)
       (is (g/defective? broken))
-      (doseq [node-id [game-project other-project]]
-        (is (= ["/renamed.properties"] (g/node-value node-id :prerequisite-proj-paths))))
+      (is (= ["/renamed.properties"] (g/node-value game-project :prerequisite-proj-paths)))
       (test-util/move-file! workspace "/renamed.properties" "/renamed.txt")
-      (doseq [node-id [game-project other-project]]
-        (is (nil? (g/node-value node-id :prerequisite-proj-paths))))
+      (is (nil? (g/node-value game-project :prerequisite-proj-paths)))
 
       (test-util/write-file-resource! workspace "/broken.properties" "")
       (workspace/resource-sync! workspace)
-      (doseq [node-id [game-project other-project]]
-        (is (= ["/broken.properties"] (g/node-value node-id :prerequisite-proj-paths))))
+      (is (= ["/broken.properties"] (g/node-value game-project :prerequisite-proj-paths)))
 
       (testing "A defective .properties file can still exist on disk."
         (g/mark-defective! (test-util/resource-node project "/broken.properties") (g/error-fatal "Read failed"))
-        (doseq [node-id [game-project other-project]]
-          (is (nil? (g/node-value node-id :prerequisite-proj-paths)))))
-      (is (g/shell-node? (g/node-by-id other-project))))))
+        (is (nil? (g/node-value game-project :prerequisite-proj-paths)))))))
+
+;; Only /game.project preloads .properties in shell and batch loading.
+;; Other .project files can still read their settings metadata on demand.
+(deftest root-game-project-prerequisites-test
+  (test-util/with-temp-project-content
+    {"/other.project" "[project]\ntitle = Other"
+     "/nested/game.project" "[project]\ntitle = Nested"
+     "/nested/game.properties" "[sample]\nlimit.type = integer\nlimit.default = 42"}
+    (let [read-opts
+          (workspace/make-read-opts (g/now) workspace :include-editor-dependencies true)]
+      (doseq [[proj-path expected] [["/game.project" ["/nested/game.properties"]]
+                                    ["/other.project" nil]
+                                    ["/nested/game.project" nil]]]
+        (testing proj-path
+          (let [node-id (test-util/resource-node project proj-path)
+                resource (resource-node/resource node-id)
+
+                node-load-info
+                (project/read-node-load-info read-opts node-id resource)]
+            (is (= expected (g/node-value node-id :prerequisite-proj-paths)))
+            (is (= expected (:prerequisite-proj-paths node-load-info)))))))
+    (let [nested-project
+          (test-util/resource-node project "/nested/game.project")
+
+          properties (test-util/resource-node project "/nested/game.properties")]
+      (g/materialize-node! nested-project)
+      (is (not (resource-node/loaded? properties)))
+      (is (= 42 (test-util/get-setting nested-project ["sample" "limit"]))))))

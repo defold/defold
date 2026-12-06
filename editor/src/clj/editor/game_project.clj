@@ -380,21 +380,21 @@
 
 ;;; loading node
 
+(defn- root-game-project? [resource]
+  (= "/game.project" (resource/proj-path resource)))
+
 (defn- connect-game-project [project self resource]
   ;; Make sure the game.project node is properly connected before executing any
   ;; load-fns, since establishing these connections will invalidate any
   ;; dependent outputs in the cache.
-  (e/concat
-    ;; Every .project file consumes settings metadata.
-    (g/connect project :game-properties-resources self :game-properties-resources)
-    ;; There might be other `.project` files. We only want `/game.project` here.
-    (when (= "/game.project" (resource/proj-path resource))
-      (e/concat
-        (g/connect self :display-profiles-data project :display-profiles)
-        (g/connect self :texture-profiles-data project :texture-profiles)
-        (g/connect self :use-font-layout project :use-font-layout)
-        (g/connect self :use-rich-text project :use-rich-text)
-        (g/connect self :settings-map project :settings)))))
+  (when (root-game-project? resource)
+    (e/concat
+      (g/connect project :game-properties-resources self :game-properties-resources)
+      (g/connect self :display-profiles-data project :display-profiles)
+      (g/connect self :texture-profiles-data project :texture-profiles)
+      (g/connect self :use-font-layout project :use-font-layout)
+      (g/connect self :use-rich-text project :use-rich-text)
+      (g/connect self :settings-map project :settings))))
 
 (defn- load-game-project [{:keys [workspace] :as load-opts} {:keys [owner-resource source-value] self :node-id}]
   (let [resource-setting-connections (reduce-kv (fn [m k v] (assoc m k [self v])) {} resource-setting-connections-template)]
@@ -434,15 +434,14 @@
     :node-type GameProjectNode
     :connect-fn connect-game-project
     :load-fn load-game-project
-    ;; Settings evaluation incorporates project and extension
-    ;; metadata from the globally connected .properties files.
-    :prerequisites-fn (fn [read-opts _owner-resource _source-value]
-                        ;; Graph-free batch reads discover .properties files
-                        ;; before their project connections are available.
-                        (coll/into-> (:proj-path->resource read-opts) []
-                          (keep (fn [[proj-path resource]]
-                                  (when (= "properties" (resource/type-ext resource))
-                                    proj-path)))))
+    ;; Batch reads discover /game.project's .properties prerequisites from
+    ;; the workspace before project connections are available.
+    :prerequisites-fn (fn game-project-prerequisites [read-opts owner-resource _source-value]
+                        (when (root-game-project? owner-resource)
+                          (coll/into-> (:proj-path->resource read-opts) []
+                            (keep (fn [[proj-path resource]]
+                                    (when (= "properties" (resource/type-ext resource))
+                                      proj-path))))))
     :meta-settings (:settings gpcore/basic-meta-info)
     :icon game-project-icon
     :icon-class :property

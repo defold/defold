@@ -42,7 +42,7 @@
                 (g/->error _node-id :meta-info :fatal resource (.getMessage e) (ex-data e)))))))
 
 (defn- connect-fn [project self _resource]
-  ;; A .project file needs the implicitly referenced .properties paths to
+  ;; /game.project needs the implicitly referenced .properties paths to
   ;; determine load order. Reading :proj-path+meta-info would materialize each
   ;; node and omit its proj-path if parsing failed. Instead, we establish a
   ;; connection to a separate non-materializing output that supplies the
