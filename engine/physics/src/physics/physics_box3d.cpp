@@ -1102,16 +1102,12 @@ namespace dmPhysics
         const RayCastRequest*     m_Request;
         dmArray<RayCastResponse>* m_Results;
         float                     m_Scale;
+        b3Pos                     m_Origin;
+        b3Vec3                    m_Translation;
     };
-    static float RayHit(b3ShapeId id, b3Pos point, b3Vec3 normal, float fraction, uint64_t material, int triangle, int child, void* ctx)
-    {
-        RayQuery* q = (RayQuery*)ctx;
-        Body* body = Owner(q->m_World, id);
-        if (!body || fraction <= 0.0f || fraction >= 1.0f || body->m_Data.m_Type == COLLISION_OBJECT_TYPE_TRIGGER || body->m_Data.m_UserData == q->m_Request->m_IgnoredUserData)
-        {
-            return -1.0f;
-        }
 
+    static void StoreRayHit(RayQuery* q, Body* body, b3Pos point, b3Vec3 normal, float fraction)
+    {
         RayCastResponse r;
         r.m_Hit = true;
         r.m_Position = Point3(Vector(point) / q->m_Scale);
@@ -1128,13 +1124,153 @@ namespace dmPhysics
         {
             if (results.Full())
             {
-                results.OffsetCapacity(8);
+                results.SetCapacity(dmMath::Max(8U, 2U * results.Capacity()));
             }
 
             results.Push(r);
         }
+    }
 
-        return q->m_Request->m_ReturnAllResults ? 1.0f : fraction;
+    struct MeshRayQuery
+    {
+        RayQuery* m_Ray;
+        Body*     m_Body;
+        b3Vec3    m_LocalOrigin;
+        b3Vec3    m_LocalTranslation;
+        int       m_ClosestTriangle;
+    };
+
+    // Box3D disables floating-point contraction. Round the products separately so
+    // shared edges and endpoints agree with the native mesh ray cast.
+    static b3Vec3 MeshRayCross(b3Vec3 a, b3Vec3 b)
+    {
+        b3Vec3 positive = { a.y * b.z, a.z * b.x, a.x * b.y };
+        b3Vec3 negative = { a.z * b.y, a.x * b.z, a.y * b.x };
+        return b3Sub(positive, negative);
+    }
+
+    static float MeshRayDot(b3Vec3 a, b3Vec3 b)
+    {
+        b3Vec3 terms = b3Mul(a, b);
+        return terms.x + terms.y + terms.z;
+    }
+
+    static void RayCastMeshTriangle(const MeshRayQuery& mesh, b3Vec3 a, b3Vec3 b, b3Vec3 c)
+    {
+        b3Vec3 ab = b3Sub(b, a);
+        b3Vec3 ac = b3Sub(c, a);
+        b3Vec3 face_normal = MeshRayCross(ab, ac);
+        float denominator = MeshRayDot(face_normal, mesh.m_LocalTranslation);
+        if (denominator >= 0.0f)
+        {
+            return;
+        }
+
+        float fraction = MeshRayDot(face_normal, b3Sub(a, mesh.m_LocalOrigin)) / denominator;
+        if (fraction <= 0.0f || fraction >= 1.0f)
+        {
+            return;
+        }
+
+        // Match Box3D's edge test. Adjacent triangles use the same midpoint on their shared edge.
+        const b3Vec3 vertices[] = { a, b, c, a };
+        for (int i = 0; i < 3; ++i)
+        {
+            b3Vec3 edge = b3Sub(vertices[i + 1], vertices[i]);
+            b3Vec3 midpoint = b3MulSV(0.5f, b3Add(vertices[i], vertices[i + 1]));
+            if (MeshRayDot(MeshRayCross(edge, b3Sub(midpoint, mesh.m_LocalOrigin)), mesh.m_LocalTranslation) < 0.0f)
+            {
+                return;
+            }
+        }
+
+        b3Pos point = b3OffsetPos(mesh.m_Ray->m_Origin, b3MulSV(fraction, mesh.m_Ray->m_Translation));
+        b3Vec3 normal = b3Body_GetWorldVector(mesh.m_Body->m_Id, b3Normalize(face_normal));
+        StoreRayHit(mesh.m_Ray, mesh.m_Body, point, normal, fraction);
+    }
+
+    static bool ClipMeshRayAxis(float origin, float delta, float lo, float hi, double& entry, double& exit)
+    {
+        if (delta == 0.0f)
+        {
+            return lo <= origin && origin <= hi;
+        }
+
+        double t1 = ((double)lo - origin) / delta;
+        double t2 = ((double)hi - origin) / delta;
+        entry = dmMath::Max(entry, dmMath::Min(t1, t2));
+        exit = dmMath::Min(exit, dmMath::Max(t1, t2));
+        return entry <= exit;
+    }
+
+    static void RayCastMeshNode(const b3Mesh& mesh, const b3MeshNode* node, const MeshRayQuery& query)
+    {
+        b3Vec3 a = b3Mul(mesh.scale, node->lowerBound);
+        b3Vec3 b = b3Mul(mesh.scale, node->upperBound);
+        b3AABB bounds = { b3Min(a, b), b3Max(a, b) };
+        bounds = b3AABB_Inflate(bounds, B3_LINEAR_SLOP);
+        const b3Vec3& origin = query.m_LocalOrigin;
+        const b3Vec3& delta = query.m_LocalTranslation;
+        double entry = 0.0, exit = 1.0;
+        if (!ClipMeshRayAxis(origin.x, delta.x, bounds.lowerBound.x, bounds.upperBound.x, entry, exit) ||
+            !ClipMeshRayAxis(origin.y, delta.y, bounds.lowerBound.y, bounds.upperBound.y, entry, exit) ||
+            !ClipMeshRayAxis(origin.z, delta.z, bounds.lowerBound.z, bounds.upperBound.z, entry, exit))
+        {
+            return;
+        }
+
+        // Box3D stores internal nodes in preorder and uses axis 3 for triangle leaves.
+        if (node->data.asLeaf.type != 3)
+        {
+            RayCastMeshNode(mesh, node + 1, query);
+            RayCastMeshNode(mesh, node + node->data.asNode.childOffset, query);
+            return;
+        }
+
+        const b3MeshTriangle* triangles = b3GetMeshTriangles(mesh.data);
+        const b3Vec3* vertices = b3GetMeshVertices(mesh.data);
+        bool ccw = mesh.scale.x * mesh.scale.y * mesh.scale.z > 0;
+        for (uint32_t i = 0; i < node->data.asLeaf.triangleCount; ++i)
+        {
+            int index = node->triangleOffset + i;
+            if (index != query.m_ClosestTriangle)
+            {
+                const b3MeshTriangle& triangle = triangles[index];
+                b3Vec3 v1 = b3Mul(mesh.scale, vertices[triangle.index1]);
+                b3Vec3 v2 = b3Mul(mesh.scale, vertices[triangle.index2]);
+                b3Vec3 v3 = b3Mul(mesh.scale, vertices[triangle.index3]);
+                RayCastMeshTriangle(query, v1, ccw ? v2 : v3, ccw ? v3 : v2);
+            }
+        }
+    }
+
+    static float RayHit(b3ShapeId id, b3Pos point, b3Vec3 normal, float fraction, uint64_t material, int triangle, int child, void* ctx)
+    {
+        RayQuery* q = (RayQuery*)ctx;
+        Body* body = Owner(q->m_World, id);
+        if (!body || fraction <= 0.0f || fraction >= 1.0f || body->m_Data.m_Type == COLLISION_OBJECT_TYPE_TRIGGER || body->m_Data.m_UserData == q->m_Request->m_IgnoredUserData)
+        {
+            return -1.0f;
+        }
+
+        StoreRayHit(q, body, point, normal, fraction);
+        if (!q->m_Request->m_ReturnAllResults)
+        {
+            return fraction;
+        }
+
+        // The native world cast reports only the closest triangle in each mesh.
+        if (b3Shape_GetType(id) == b3_meshShape)
+        {
+            b3Mesh mesh = b3Shape_GetMesh(id);
+            if (mesh.data->triangleCount > 1)
+            {
+                MeshRayQuery query = { q, body, b3Body_GetLocalPoint(body->m_Id, q->m_Origin), b3Body_GetLocalVector(body->m_Id, q->m_Translation), triangle };
+                RayCastMeshNode(mesh, b3GetMeshNodes(mesh.data), query);
+            }
+        }
+
+        return 1.0f;
     }
 
     static int CompareRayHits(const void* lhs, const void* rhs)
@@ -1147,13 +1283,13 @@ namespace dmPhysics
     void RayCast3D(HWorld3D world, const RayCastRequest& request, dmArray<RayCastResponse>& results)
     {
         results.SetSize(0);
-        RayQuery q = { world, &request, &results, world->m_Context->m_Params.m_Scale };
+        float scale = world->m_Context->m_Params.m_Scale;
+        RayQuery q = { world, &request, &results, scale, Vec(Vector3(request.m_From) * scale), Vec((request.m_To - request.m_From) * scale) };
         b3QueryFilter f = b3DefaultQueryFilter();
         f.maskBits = request.m_Mask;
-        b3Vec3 dir = Vec((request.m_To - request.m_From) * q.m_Scale);
-        if (b3LengthSquared(dir) > 0)
+        if (b3LengthSquared(q.m_Translation) > 0)
         {
-            b3World_CastRay(world->m_Id, Vec(Vector3(request.m_From) * q.m_Scale), dir, f, RayHit, &q);
+            b3World_CastRay(world->m_Id, q.m_Origin, q.m_Translation, f, RayHit, &q);
         }
 
         if (results.Size() > 1)

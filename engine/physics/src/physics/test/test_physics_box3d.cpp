@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <string.h>
 #include <jc_test/jc_test.h>
 #include <dlib/transform.h>
 #include <dlib/array.h>
@@ -694,6 +695,145 @@ TEST(Box3D, SmallMeshScale)
         DeleteCollisionObject3D(world, objects[i]);
     }
 
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// All-hits rays report each front-facing triangle of the same mesh in distance order.
+TEST(Box3D, RayCastAllMeshTriangles)
+{
+    NewContextParams params;
+    params.m_Scale = 0.25f;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+    const float vertices[] = { -1, 0, -1, 0, 0, 1, 1, 0, -1,
+                               -1, 1, -1, 0, 1, 1, 1, 1, -1,
+                               -1, 2, -1, 0, 2, 1, 1, 2, -1, 2, 0, 1 };
+    const uint32_t indices[] = { 0, 1, 2, 3, 5, 4, 6, 7, 8, 2, 1, 9 };
+    HCollisionShape3D mesh = NewTriangleMeshShape3D(context, vertices, DM_ARRAY_SIZE(vertices) / 3, indices, DM_ARRAY_SIZE(indices), COLLISION_OBJECT_TYPE_STATIC);
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    actor.m_Transform.SetTranslation(Vector3(10, 4, 0));
+    actor.m_Transform.SetRotation(Quat(0, 0, 1, 0));
+    actor.m_Transform.SetScale(Vector3(2, 3, 1));
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &mesh, 1);
+    RayCastRequest ray;
+    ray.m_From = Point3(10, -5, 0);
+    ray.m_To = Point3(10, 7, 0);
+    ray.m_ReturnAllResults = false;
+    dmArray<RayCastResponse> hits;
+    RayCast3D(world, ray, hits);
+    ASSERT_EQ(1U, hits.Size());
+    EXPECT_NEAR(0.25f, hits[0].m_Fraction, 0.0001f);
+
+    ray.m_ReturnAllResults = true;
+    RayCast3D(world, ray, hits);
+    ASSERT_EQ(2U, hits.Size());
+    EXPECT_NEAR(0.25f, hits[0].m_Fraction, 0.0001f);
+    EXPECT_NEAR(0.75f, hits[1].m_Fraction, 0.0001f);
+    EXPECT_NEAR(4.0f, hits[1].m_Position.getY(), 0.0001f);
+    EXPECT_NEAR(-1.0f, hits[1].m_Normal.getY(), 0.0001f);
+    EXPECT_EQ((void*)&actor, hits[1].m_CollisionObjectUserData);
+    EXPECT_EQ(def.m_Group, hits[1].m_CollisionObjectGroup);
+
+    ray.m_To = hits[1].m_Position;
+    RayCast3D(world, ray, hits);
+    EXPECT_EQ(1U, hits.Size());
+
+    // At x = 9 the ray hits the shared edge of two coplanar triangles.
+    ray.m_From = Point3(9, -5, 0);
+    ray.m_To = Point3(9, 7, 0);
+    RayCast3D(world, ray, hits);
+    ASSERT_EQ(3U, hits.Size());
+    EXPECT_NEAR(0.75f, hits[1].m_Fraction, 0.0001f);
+    EXPECT_NEAR(0.75f, hits[2].m_Fraction, 0.0001f);
+
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(mesh);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// A thin triangle returns the same face normal as the closest hit and as an additional mesh hit.
+TEST(Box3D, ThinMeshTriangleRayNormal)
+{
+    HContext3D context = NewContext3D(NewContextParams());
+    HWorld3D world = NewWorld3D(context, NewWorldParams());
+    // The thin triangle lies on x = z. A second triangle at x = 9 can be hit first.
+    const float vertices[] = { 0, 0, 0, 10.1f, 10, 10.1f, 20.2f, 19.9999f, 20.2f,
+                               9, 6, 6, 9, 10, 6, 9, 6, 10 };
+    const uint32_t indices[] = { 0, 1, 2, 3, 4, 5 };
+    HCollisionShape3D mesh = NewTriangleMeshShape3D(context, vertices, 6, indices, 6, COLLISION_OBJECT_TYPE_STATIC);
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &mesh, 1);
+    RayCastRequest ray;
+    ray.m_From = Point3(8, 7.499975f, 7.575f);
+    ray.m_To = Point3(5, 7.499975f, 7.575f);
+    dmArray<RayCastResponse> hits;
+    RayCast3D(world, ray, hits);
+    ASSERT_EQ(1U, hits.Size());
+    Vector3 normal = hits[0].m_Normal;
+
+    ray.m_From.setX(10);
+    ray.m_ReturnAllResults = true;
+    RayCast3D(world, ray, hits);
+    ASSERT_EQ(2U, hits.Size());
+    EXPECT_NEAR(0.0f, Length(hits[1].m_Normal - normal), 0.00001f);
+
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(mesh);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// A diagonal ray collects all crossed leaves of a mesh BVH and skips off-ray triangles.
+TEST(Box3D, DiagonalRayAcrossMesh)
+{
+    HContext3D context = NewContext3D(NewContextParams());
+    HWorld3D world = NewWorld3D(context, NewWorldParams());
+    const uint32_t count = 32;
+    float vertices[9 * count];
+    uint32_t indices[3 * count];
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        float y = (float)i;
+        float x = i % 2 == 0 ? y : y + 6.0f;
+        float triangle[] = { x - 1, y, -1, x, y, 1, x + 1, y, -1 };
+        memcpy(vertices + 9 * i, triangle, sizeof(triangle));
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(indices); ++i)
+    {
+        indices[i] = i;
+    }
+
+    HCollisionShape3D mesh = NewTriangleMeshShape3D(context, vertices, 3 * count, indices, 3 * count, COLLISION_OBJECT_TYPE_STATIC);
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &mesh, 1);
+    RayCastRequest ray;
+    ray.m_ReturnAllResults = true;
+    ray.m_From = Point3(count, count, 0);
+    ray.m_To = Point3(-1, -1, 0);
+    dmArray<RayCastResponse> hits;
+    RayCast3D(world, ray, hits);
+    ASSERT_EQ(count / 2, hits.Size());
+    for (uint32_t i = 0; i < hits.Size(); ++i)
+    {
+        EXPECT_NEAR((float)(count - 2 * (i + 1)), hits[i].m_Position.getY(), 0.0001f);
+    }
+
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(mesh);
     DeleteWorld3D(context, world);
     DeleteContext3D(context);
 }
