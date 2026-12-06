@@ -373,14 +373,13 @@ class ResourceLoaderTest : public jc_test_params_class<int>
         ASSERT_TRUE(m_JobCallbackThreadCorrect);
     }
 
-    // Synchronous thread probes require a host that can start a worker before the caller yields.
     static dmResource::Result Create(const dmResource::ResourceCreateParams* params)
     {
         ResourceLoaderTest* self = (ResourceLoaderTest*)params->m_Context;
         uint32_t* decoded = (uint32_t*)params->m_PreloadData;
         if (decoded[0] == self->m_CheckedThreadNode)
             self->m_CreationThreadCorrect = self->m_CreationThreadCorrect && dmThread::GetCurrentThread() == self->m_ExpectedThread;
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
         if (self->m_CheckLocks)
         {
             LockProbe probe = { dmResource::GetLoadMutex(params->m_Factory), false };
@@ -497,7 +496,7 @@ class ResourceLoaderTest : public jc_test_params_class<int>
         ResourceLoaderTest* self = (ResourceLoaderTest*)params->m_Context;
         const uint32_t* data = (const uint32_t*)(params->m_Message ? params->m_Message : params->m_Buffer);
         LoadedNode* resource = (LoadedNode*)ResourceDescriptorGetResource(params->m_Resource);
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
         if (self->m_CheckLocks)
         {
             LockProbe probe = { dmResource::GetLoadMutex(params->m_Factory), false };
@@ -611,7 +610,7 @@ class ResourceLoaderTest : public jc_test_params_class<int>
         // Finishing PostCreate must not permit replacement during notifications.
         for (uint32_t mode = 0; mode < 3; ++mode)
             ASSERT_EQ(dmResource::RESULT_PENDING, self->Replace(id, 0, 0, mode));
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
         dmThread::Thread thread = dmThread::New(RecreateNotificationTarget, 0x20000, notification, "ReloadNotify");
         dmThread::Join(thread);
         ASSERT_EQ(dmResource::RESULT_PENDING, notification->m_Recreated);
@@ -875,7 +874,7 @@ class ResourceLoaderTest : public jc_test_params_class<int>
     static dmResource::Result Destroy(const dmResource::ResourceDestroyParams* params)
     {
         ResourceLoaderTest* self = (ResourceLoaderTest*)params->m_Context;
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
         if (self->m_CheckLocks)
         {
             LockProbe probe = { dmResource::GetLoadMutex(params->m_Factory), false };
@@ -983,7 +982,7 @@ TEST_P(ResourceLoaderTest, SharedInFlightResource)
 // Concurrent synchronous callers share one load and wake reliably with cooperative or threaded job contexts.
 TEST_P(ResourceLoaderTest, ConcurrentSynchronousGet)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     uint32_t dependency = 1;
     Add(0, &dependency, 1);
     Add(1, 0, 0);
@@ -1381,7 +1380,7 @@ TEST_P(ResourceLoaderTest, RetrySharedPreloadFailure)
 // An old parent's cleanup must not wait for a fresh dependency attempt owned by another requesting thread.
 TEST_P(ResourceLoaderTest, RetryDuringFailedParentCreate)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     uint32_t child = 1;
     Add(0, &child, 1);
     Add(child, 0, 0);
@@ -1566,7 +1565,7 @@ TEST_P(ResourceLoaderTest, DeletePreloaderFromReloadNotification)
 // Cached requests acquire and release descriptor references while recreation replaces their resource pointer.
 TEST_P(ResourceLoaderTest, RecreateWithConcurrentResidentRequests)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     Add(0, 0, 0);
     ASSERT_EQ(dmResource::RESULT_OK, Complete(Request(0)));
     m_ReplacePointer = true;
@@ -1757,7 +1756,7 @@ TEST_P(ResourceLoaderTest, FailedRecreateKeepsNewDependencyFailure)
 // Concurrent lookups keep the resident resource and its ancestors usable while a failed recreation is still in its callback.
 TEST_P(ResourceLoaderTest, FailedRecreateKeepsConcurrentLookups)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     Add(0, 0, 0);
     Add(1, 0, 0);
     uint32_t child = 0;
@@ -2072,7 +2071,7 @@ TEST_P(ResourceLoaderTest, FailedRecreatePreservesDependencies)
 // Recreate releases table locks and yields scheduler ownership while a foreign caller creates its dependency.
 TEST_P(ResourceLoaderTest, RecreateWithForeignAffinity)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     Add(0, 0, 0);
     Add(1, 0, 0);
     ASSERT_EQ(dmResource::RESULT_OK, Complete(Request(0)));
@@ -2100,7 +2099,7 @@ TEST_P(ResourceLoaderTest, RecreateWithForeignAffinity)
 // Recreation cannot replace an object still used by PostCreate, even during a nested Get on a foreign owner.
 TEST_P(ResourceLoaderTest, RecreateDuringSuspendedPostCreate)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     EnablePostCreate();
     m_PostLoadsSibling = true;
     m_SignalPost = true;
@@ -2153,7 +2152,7 @@ TEST_P(ResourceLoaderTest, RecreateFromActivePostCreate)
 // A PostCreate that joins a foreign recreation caller must receive pending without waiting for itself.
 TEST_P(ResourceLoaderTest, RecreateFromJoinedPostCreate)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     ResourceTypeSetPostCreateFn(dmResource::FindResourceType(m_Factory, "node"), (FResourcePostCreate)PostCreateWithJoinedRecreate);
     m_ReplacePointer = true;
     Add(0, 0, 0);
@@ -2173,7 +2172,7 @@ TEST_P(ResourceLoaderTest, RecreateFromJoinedPostCreate)
 // A suspended Recreate owns its original object until publication and cannot be replaced by the dependency owner.
 TEST_P(ResourceLoaderTest, RecreateDuringSuspendedRecreate)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     m_ReplacePointer = true;
     Add(0, 0, 0);
     Add(2, 0, 0);
@@ -2207,7 +2206,7 @@ TEST_P(ResourceLoaderTest, RecreateDuringSuspendedRecreate)
 // PostCreate remains queued while a foreign Recreate is suspended, then resumes against the published replacement.
 TEST_P(ResourceLoaderTest, PostCreateDuringSuspendedRecreate)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     EnablePostCreate();
     m_HeldPost = 0;
     m_ReplacePointer = true;
@@ -2572,7 +2571,7 @@ TEST_P(ResourceLoaderTest, CreationCallbacksWithoutResourceLock)
 // A ready leaf can be created while a different branch is still inside dependency discovery.
 TEST_P(ResourceLoaderTest, LeafProgressBeforeDiscoveryFinishes)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     if (GetParam() != 4)
         return;
     uint32_t dependencies[] = { 1, 2 };
@@ -2600,7 +2599,7 @@ TEST_P(ResourceLoaderTest, LeafProgressBeforeDiscoveryFinishes)
 // A background synchronous Get cannot steal an unrelated request's creator or shared job callbacks.
 TEST_P(ResourceLoaderTest, SynchronousCallerKeepsUnrelatedWorkOnOwner)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     if (!m_Jobs)
         return;
     m_CheckedThreadNode = 0;
@@ -2633,7 +2632,7 @@ TEST_P(ResourceLoaderTest, SynchronousCallerKeepsUnrelatedWorkOnOwner)
 // The asynchronous shared queue also leaves a different thread's resource creation to that caller.
 TEST_P(ResourceLoaderTest, AsynchronousCallerKeepsUnrelatedWorkOnOwner)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     Add(0, 0, 0);
     Add(1, 0, 0);
     dmResource::HPreloader request = Request(0);
@@ -2656,7 +2655,7 @@ TEST_P(ResourceLoaderTest, AsynchronousCallerKeepsUnrelatedWorkOnOwner)
 // A nested Get yields creation ownership so another request's thread can create its shared dependency.
 TEST_P(ResourceLoaderTest, NestedGetWithForeignAffinity)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     m_Hints = false;
     m_CheckedThreadNode = 0;
     m_SignalCreate = 1;
@@ -2734,7 +2733,7 @@ TEST_P(ResourceLoaderTest, SynchronousPostCreateLeavesSharedCallbacksToOwner)
 // The first resource Get can start on a background thread without taking ownership of shared callbacks.
 TEST_P(ResourceLoaderTest, FirstSynchronousCallerPreservesPoolCallbackOwner)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     if (!m_Jobs)
         return;
     EnablePostCreate();
@@ -2790,7 +2789,7 @@ TEST_P(ResourceLoaderTest, NestedGetLeavesSharedCallbacksToOwner)
 // Completion cleanup for an unrelated failed creator remains on that resource's requesting thread.
 TEST_P(ResourceLoaderTest, FailedCompletionStaysOnOwner)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     m_CheckedThreadNode = 0;
     m_HintOnly = 0;
     uint32_t missing = 1;
@@ -2929,7 +2928,7 @@ TEST_P(ResourceLoaderTest, NestedGetSharedPendingPost)
 // Nested Get can finish a dependency owned by another caller while that dependency's shared child still awaits PostCreate.
 TEST_P(ResourceLoaderTest, NestedGetWithForeignPendingPost)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     EnablePostCreate();
     m_Hints = false;
     m_HeldPost = 2;
@@ -3195,7 +3194,7 @@ TEST_P(ResourceLoaderTest, OversizedDependencyChainProgress)
 // An unrelated caller can finish its own branch while a different request fills the staging budget.
 TEST_P(ResourceLoaderTest, SynchronousProgressUnderStagingPressure)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     if (!m_Jobs)
         return;
     AddSized(0, 0, 0, 5 * 1024 * 1024);

@@ -701,15 +701,9 @@ namespace dmEngine
             DataStoreDestroy(engine->m_DataStore);
         }
 
-        // TODO: Job-system shutdown on threaded platforms was disabled because it hung.
-        // Resolve the hang and graphics teardown ordering before enabling it.
-        // if (engine->m_JobThreadContext)
-        // {
-        //     JobSystemDestroy(engine->m_JobThreadContext);
-        // }
-#if !defined(DM_USE_JOB_THREADS)
-        // Inline jobs have no workers to join. Keep the job context alive
-        // through graphics and extension shutdown, then release its queues.
+        // TODO: Job-system shutdown on native threaded builds was disabled because it hung.
+        // Keep the shared job context alive through graphics and extension shutdown.
+#if defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)
         JobSystemDestroy(engine->m_JobThreadContext);
 #endif
 
@@ -1600,7 +1594,7 @@ namespace dmEngine
 
         dmSound::InitializeParams sound_params;
         sound_params.m_OutputDevice = "default";
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_HAS_THREADS)
         sound_params.m_UseThread = false;
 #else
         sound_params.m_UseThread = dmConfigFile::GetInt(engine->m_Config, "sound.use_thread", 1) != 0;
@@ -2093,7 +2087,7 @@ bail:
                     ProfileFrameEnd(profile);
                     return;
                 }
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
                 uint64_t jobthread_max_time_us = 0;
 #else
                 // Dictates max time the job thread may take.

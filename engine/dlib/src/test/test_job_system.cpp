@@ -95,26 +95,27 @@ static int32_t ProcessCounted(HJobContext context, HJob job, void* user_context,
     return 1;
 }
 
-#if defined(__EMSCRIPTEN__)
-// A Web context requested with workers runs its queued job on update and can shut down before the browser yields.
-TEST(dmJobSystem, WebRunsRequestedWorkersInline)
+// Threaded builds create the requested workers. Single-threaded builds process the job on update.
+TEST(dmJobSystem, RequestedWorkerCount)
 {
-    JobSystemCreateParams params = { "web", 1 };
+    JobSystemCreateParams params = { "count", 2 };
     HJobContext context = JobSystemCreate(&params);
     ASSERT_NE((HJobContext)0, context);
+#if defined(DM_HAS_THREADS)
+    EXPECT_EQ((uint32_t)params.m_ThreadCount, JobSystemGetWorkerCount(context));
+#else
     EXPECT_EQ(0u, JobSystemGetWorkerCount(context));
-
     int32_atomic_t processed = 0;
-    Job job = { ProcessCounted, 0, (void*)&processed };
+    Job job = { ProcessCounted, 0, (void*)&processed, 0 };
     EXPECT_EQ(JOBSYSTEM_RESULT_OK, JobSystemPushJob(context, JobSystemCreateJob(context, &job)));
     EXPECT_EQ(0, dmAtomicGet32(&processed));
     JobSystemUpdate(context, 0);
     EXPECT_EQ(1, dmAtomicGet32(&processed));
+#endif
     JobSystemDestroy(context);
 }
-#endif
 
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
 static void UpdateFromOtherThread(void* data)
 {
     JobSystemUpdate((HJobContext)data, 1000000);
@@ -124,7 +125,7 @@ static void UpdateFromOtherThread(void* data)
 // Completion dispatch belongs to the context's owner, even when another system updates it.
 TEST_P(dmJobSystemTest, UpdateKeepsCallbackOwner)
 {
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     int32_atomic_t processed = 0;
     uint8_t callback_result = 0;
     PushJob(ProcessCounted, CallbackSimple, (void*)&processed, &callback_result);
@@ -1121,7 +1122,7 @@ TEST_P(dmJobSystemTest, CancelFinishedParentWithFinishedChildBeforeUpdate)
 
 const TestParams test_setups[] = {
     TestParams(0), // single threaded test
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
     TestParams(4),
 #endif
 };

@@ -17,14 +17,15 @@
 
 #include <stdint.h>
 
-/*# thread synchronization support
+/*# thread support
  *
- * Defined when the target provides thread synchronization.
+ * Defined when the build supports threads. Define DM_DISABLE_THREADS
+ * for the whole test build to exercise the single-threaded code paths.
  *
  * @macro
  * @name DM_HAS_THREADS
  */
-#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_DISABLE_THREADS) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
 #define DM_HAS_THREADS
 #endif
 

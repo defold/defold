@@ -57,7 +57,7 @@
 #include <emscripten/emscripten.h>
 #endif
 
-#if !defined(DM_USE_JOB_THREADS) && defined(DM_SANITIZE_ADDRESS)
+#if (defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)) && defined(DM_SANITIZE_ADDRESS)
 #include <sanitizer/allocator_interface.h>
 #endif
 
@@ -1042,7 +1042,7 @@ TEST_F(EngineTest, DatastoreUpdateStagesWithWorkers)
     TestDatastoreUpdateStages(true, false);
 }
 
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
 // A blocked resource worker must not delay scheduled queries or component updates.
 // Completion signals, rather than elapsed time, prove the queues are independent.
 TEST_F(EngineTest, DatastorePreUpdateWhileStreamingBlocked)
@@ -1652,10 +1652,9 @@ TEST_F(EngineTest, Project)
     ASSERT_GT(frame_count, 5u);
 }
 
-#if !defined(DM_USE_JOB_THREADS) && defined(DM_SANITIZE_ADDRESS)
-// Builds without job workers must release the engine job context during shutdown,
-// preventing the per-engine leak detected by the WASM ASAN CI run.
-TEST_F(EngineTest, SingleThreadedJobContextReleasedOnShutdown)
+#if (defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)) && defined(DM_SANITIZE_ADDRESS)
+// Shutdown must release the shared job context on each engine restart.
+TEST_F(EngineTest, JobContextReleasedOnShutdown)
 {
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);

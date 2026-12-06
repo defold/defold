@@ -18,6 +18,7 @@
 #include <map>
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+#include "../dlib/dlib.h"
 #include "../dlib/endian.hpp"
 #include "../dlib/hash.h"
 #include "../dlib/log.h"
@@ -25,6 +26,14 @@
 #include "../dlib/spinlock.h"
 #include "../dlib/thread.h"
 #include "../dlib/time.h"
+
+// Runtime feature queries must agree with the thread capability used to create workers.
+TEST(dlib, ThreadFeature)
+{
+    ASSERT_EQ(dmThread::PlatformHasThreadSupport(), dLib::FeaturesSupported(DM_FEATURE_BIT_THREADS));
+    ASSERT_EQ(dmThread::PlatformHasThreadSupport() && dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP),
+              dLib::FeaturesSupported(DM_FEATURE_BIT_THREADS | DM_FEATURE_BIT_SOCKET_SERVER_TCP));
+}
 
 // Scoped locks skip argument evaluation on builds without thread support.
 TEST(MutexMacros, EvaluateArguments)

@@ -1462,7 +1462,7 @@ static void ResourceReloadedHttpCallback(const dmResource::ResourceReloadedParam
 
 static dmThread::Thread SendReload(ReloadedContext* context)
 {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_HAS_THREADS)
     SendReloadThread(context);
     return 0;
 #else
@@ -2078,7 +2078,7 @@ TEST_F(ResourceTest, PartialReadTest)
     dmSys::Unlink(path);
 }
 
-#if defined(DM_USE_JOB_THREADS)
+#if defined(DM_HAS_THREADS)
 
 static const uint8_t STREAM_LOCK_TEST_DATA[] = { 1, 2, 3, 4 };
 
