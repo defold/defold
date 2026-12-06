@@ -45,8 +45,7 @@ namespace dmLiveUpdate
         DM_LUA_STACK_CHECK(L, 1);
 
         dmResourceMounts::HContext mounts = dmResource::GetMountsContext(g_LUScriptCtx.m_Factory);
-        dmMutex::HMutex mutex = dmResourceMounts::GetMutex(mounts);
-        DM_MUTEX_SCOPED_LOCK(mutex);
+        DM_MUTEX_SCOPED_LOCK(dmResourceMounts::GetMutex(mounts));
 
         uint32_t count = dmResourceMounts::GetNumMounts(mounts);
 
