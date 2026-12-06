@@ -50,8 +50,14 @@ namespace dmRender
     {
         // Some types need an asset handle of 64-bit, and some needs a pointer
         // so this struct needs to handle both for 32-bit systems
-        uint64_t           m_Resource;
-        RenderResourceType m_Type;
+        uint64_t                         m_Resource;
+        const dmGraphics::HRenderTarget* m_RenderTarget;
+        RenderResourceType               m_Type;
+
+        uint64_t GetHandle() const
+        {
+            return m_RenderTarget ? *m_RenderTarget : m_Resource;
+        }
     };
 
     static const uint32_t MAX_PREDICATE_COUNT = 64;
@@ -68,6 +74,9 @@ namespace dmRender
         // Synchronous updates record and replay through the same frame-owned path.
         HRenderFrameStorage           m_ScratchFrame;
         HRenderFrameStorage           m_RecordingFrame;
+        FRenderScriptResourceCapture  m_CaptureResources;
+        void*                         m_ResourceCaptureContext;
+        void*                         m_ResourceOwner;
         uint32_t                      m_CommandCapacity;
         uint32_t                      m_CommandTable;
         HRenderCamera                 m_SelectedRenderCamera;

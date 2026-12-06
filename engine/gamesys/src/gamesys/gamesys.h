@@ -42,6 +42,16 @@ namespace dmGameSystem
     typedef Context* HContext;
     struct ComponentRenderType;
 
+    /**
+     * Begin a synchronous resource change. Captured rendering waits for accepted frames
+     * to finish, but rejects changes after capture has already started in this frame.
+     * Legacy inline setters still take effect immediately. Call EndResourceMutation after success.
+     */
+    dmResource::Result BeginResourceMutation(HContext context);
+
+    /** Finish a synchronous resource change and allow frame capture again. */
+    void EndResourceMutation(HContext context);
+
     /// Config key to use for tweaking maximum number of collision objects
     extern const char* PHYSICS_MAX_COLLISION_OBJECTS_KEY;
     /// Config key to use for tweaking maximum number of collisions reported
@@ -235,10 +245,10 @@ namespace dmGameSystem
 
     struct RenderScriptPrototype
     {
-        dmArray<void*>                  m_RenderResources;
-        dmhash_t                        m_NameHash;
-        dmRender::HRenderScriptInstance m_Instance;
-        dmRender::HRenderScript         m_Script;
+        dmArray<void*>                       m_RenderResources;
+        dmhash_t                             m_NameHash;
+        dmRender::HRenderScriptInstance      m_Instance;
+        dmRender::HRenderScript              m_Script;
     };
 
     struct SpriteContext
@@ -380,11 +390,15 @@ namespace dmGameSystem
      * before PreRender and component capture, following a successful BeginFrame.
      * With captured inputs, the frame currently being rendered is left unchanged.
      * Legacy inline rendering also updates the renderer's time and clears submitted lights.
+     * When present_inline is true, keep captured-resource changes blocked until
+     * PresentFrame submits the graphics work. This call does not present the frame.
      * @param context Game-system instance with a renderer
      * @param time Accumulated simulation time
      * @param dt Simulation delta time
+     * @param present_inline True if the game owner will call PresentFrame; false if
+     *                       the render executor presents or no presentation is needed
      */
-    void BeginRender(HContext context, float time, float dt);
+    void BeginRender(HContext context, float time, float dt, bool present_inline);
 
     /**
      * Capture component inputs after final transforms and PreRender, before PostUpdate
@@ -428,6 +442,9 @@ namespace dmGameSystem
      * @param context Game-system instance with a renderer
      */
     void EndRender(HContext context);
+
+    /** Present the inline graphics frame after PostRender and allow resource changes again. */
+    void PresentFrame(HContext context);
 
     /**
      * Finish the frame after drawing, including frames where drawing was skipped. Performs

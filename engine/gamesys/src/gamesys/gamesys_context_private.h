@@ -17,6 +17,7 @@
 
 #include "gamesys.h"
 #include "component_render_state_private.h"
+#include <dlib/mutex.h>
 
 namespace dmGameSystem
 {
@@ -25,14 +26,18 @@ namespace dmGameSystem
     // closes renderer lifetimes earlier, while those services are still available.
     struct Context
     {
-        ContextParams            m_Params;
-        SpriteContext            m_SpriteContext;
-        ModelContext             m_ModelContext;
-        FactoryContext           m_FactoryContext;
-        CollectionFactoryContext m_CollectionFactoryContext;
-        LabelContext             m_LabelContext;
-        CollectionProxyContext   m_CollectionProxyContext;
-        HComponentRenderContext  m_ComponentRenderContext;
+        ContextParams              m_Params;
+        SpriteContext              m_SpriteContext;
+        ModelContext               m_ModelContext;
+        FactoryContext             m_FactoryContext;
+        CollectionFactoryContext   m_CollectionFactoryContext;
+        LabelContext               m_LabelContext;
+        CollectionProxyContext     m_CollectionProxyContext;
+        HComponentRenderContext    m_ComponentRenderContext;
+        // Check worker reloads under the same lock used to register captured components.
+        dmMutex::HMutex            m_MutationMutex;
+        uint32_t                   m_WorkerMutations;
+        uint8_t                    m_GraphicsFramePending : 1;
     };
 
     // Create an internal context with an explicit execution context, frame budget
