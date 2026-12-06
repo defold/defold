@@ -918,17 +918,15 @@
 
 ;; Switching 3D backends preserves the 2D choice and its Lua API.
 (deftest physics-setting-test
-  (let [setting app-manifest/physics-setting
-
-        box3d-manifest
-        (app-manifest/set-setting-value {} setting {:2d :v3 :3d :box3d})]
+  (let [box3d-manifest
+        (app-manifest/set-physics-selection {} {:2d :v3 :3d :box3d})]
     (doseq [physics-2d [:none :legacy :v3]
             physics-3d [:none :bullet :box3d]]
       (let [selection {:2d physics-2d :3d physics-3d}
 
             manifest
-            (app-manifest/set-setting-value box3d-manifest setting selection)]
-        (is (= selection (app-manifest/get-setting-value manifest setting)))
+            (app-manifest/set-physics-selection box3d-manifest selection)]
+        (is (= selection (app-manifest/get-physics-selection manifest)))
         (doseq [platform app-manifest/all-platforms]
           (let [context (get-in manifest [:platforms platform :context])
                 windows (contains? app-manifest/windows platform)
@@ -969,15 +967,15 @@
                   (assoc-in (conj context-path :linkFlags) ["-msimd128"]))
 
               without-2d
-              (app-manifest/update-setting-value manifest setting assoc :2d :none)
+              (app-manifest/set-physics-selection manifest (assoc selection :2d :none))
 
               with-bullet
-              (app-manifest/update-setting-value manifest setting assoc :3d :bullet)]
-          (is (= selection (app-manifest/get-setting-value manifest setting)))
-          (is (= {:2d :none :3d :box3d} (app-manifest/get-setting-value without-2d setting)))
+              (app-manifest/set-physics-selection manifest (assoc selection :3d :bullet))]
+          (is (= selection (app-manifest/get-physics-selection manifest)))
+          (is (= {:2d :none :3d :box3d} (app-manifest/get-physics-selection without-2d)))
           (is (= ["physics_3d_box3d" "script_box3d" "box3d" "physics_null"] (get-in without-2d libs-path)))
           (is (= ["-msimd128"] (get-in without-2d (conj context-path :linkFlags))))
-          (is (= {:2d :v3 :3d :bullet} (app-manifest/get-setting-value with-bullet setting)))
+          (is (= {:2d :v3 :3d :bullet} (app-manifest/get-physics-selection with-bullet)))
           (is (= #{"physics_3d" "physics_2d" "box2d" "script_box2d"} (set (get-in with-bullet libs-path)))))))))
 
 ;; Disabling Bullet preserves user-supplied web libraries in stock manifests.
@@ -987,15 +985,30 @@
           (test-util/resource-node project "/app_manifest/default.appmanifest")
 
           manifest
-          {:platforms {:wasm-web {:context {:libs ["custom" "box2d_nosimd"]}}}}]
+          {:platforms {:wasm-web {:context {:libs ["custom" "physics_2d" "box2d_nosimd" "script_box2d"]}}}}]
       (g/set-property! node :manifest manifest)
       (g/set-property! node :physics-3d :none)
+      (g/set-property! node :physics-2d :v3)
+      (g/set-property! node :physics-2d :legacy)
       (let [saved
             (yaml/load (slurp (data/lines-reader (g/node-value node :modified-lines))) keyword)
 
             context (get-in saved [:platforms :wasm-web :context])]
         (is (= ["custom" "box2d_nosimd" "physics_2d_defold"] (:libs context)))
         (is (not (contains? context :symbols)))))))
+
+;; Selecting Box3D preserves Box2D V3 in older 2D-only manifests.
+(deftest legacy-physics-manifest-box3d-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/physics_2d_box2dv3.appmanifest")
+
+          original (yaml/load (slurp (g/node-value node :resource)) keyword)]
+      (g/set-property! node :manifest original)
+      (is (= :v3 (g/node-value node :physics-2d)))
+      (g/set-property! node :physics-3d :box3d)
+      (is (= :box3d (g/node-value node :physics-3d)))
+      (is (= :v3 (g/node-value node :physics-2d))))))
 
 ;; The two physics controls must save the same web runtimes in either order.
 (deftest box3d-web-selection-order-test
@@ -1005,16 +1018,22 @@
       (doseq [choices [[[:physics-2d :v3] [:physics-3d :box3d]]
                        [[:physics-3d :box3d] [:physics-2d :v3]]]
 
-              [initial box2d box3d]
-              [[{} "box2d_nosimd" "box3d_nosimd"]
-               [{:platforms {:web {:context {:linkFlags ["-msimd128"]}}}} "box2d" "box3d"]]]
+              [initial simd-platforms]
+              [[{} #{}]
+               [{:platforms {:web {:context {:linkFlags ["-msimd128"] :excludeLibs ["custom"]}}}}
+                app-manifest/web]
+               [{:platforms {:wasm-web {:context {:linkFlags ["-msimd128"]}}}} #{:wasm-web}]]]
         (g/set-property! node :manifest initial)
         (doseq [[property selection] choices]
           (g/set-property! node property selection))
         (let [saved
               (yaml/load (slurp (data/lines-reader (g/node-value node :modified-lines))) keyword)]
-          (doseq [platform app-manifest/web]
-            (is (= ["physics_3d_box3d" "script_box3d" box3d "physics_2d" box2d "script_box2d"]
+          (is (= (get-in initial [:platforms :web]) (get-in saved [:platforms :web])))
+          (doseq [platform app-manifest/web
+                  :let [suffix
+                        (if (contains? simd-platforms platform) "" "_nosimd")]]
+            (is (= ["physics_3d_box3d" "script_box3d" (str "box3d" suffix)
+                    "physics_2d" (str "box2d" suffix) "script_box2d"]
                    (get-in saved [:platforms platform :context :libs])))))))))
 
 ;; Switching 3D backends preserves scalar Box2D V3 on both web targets.
