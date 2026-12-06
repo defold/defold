@@ -648,22 +648,22 @@ namespace dmPhysics
                && b3LengthSquared(d.cz) <= 1e-12f* dmMath::Max(1.0f, b3LengthSquared(a.cz));
     }
 
-    static b3ShapeId CreateBakedHullShape(b3BodyId body, const b3ShapeDef& def, const b3Vec3* vertices, uint32_t count, b3Matrix3 basis, b3Vec3 offset)
+    static b3Vec3 TransformHullPoint(const Body* body, const b3Matrix3& rotation, b3Vec3 translation, b3Vec3 point)
     {
-        b3Vec3 local_points[B3_MAX_HULL_VERTICES];
-        b3Vec3* points = local_points;
-        dmArray<b3Vec3> extra;
-        if (count > DM_ARRAY_SIZE(local_points))
-        {
-            extra.SetCapacity(count);
-            points = extra.Begin();
-        }
+        // A small attachment offset can survive a shear even when it is below float precision at the hull origin.
+        const double x = (double)rotation.cx.x * point.x + (double)rotation.cy.x * point.y + (double)rotation.cz.x * point.z + translation.x;
+        const double y = (double)rotation.cx.y * point.x + (double)rotation.cy.y * point.y + (double)rotation.cz.y * point.z + translation.y;
+        const double z = (double)rotation.cx.z * point.x + (double)rotation.cy.z * point.y + (double)rotation.cz.z * point.z + translation.z;
+        const b3Matrix3& basis = body->m_ShapeBasis;
+        const double scale = body->m_World->m_Context->m_Params.m_Scale;
+        b3Vec3 result = { (float)((basis.cx.x * x + basis.cy.x * y + basis.cz.x * z) * scale),
+                          (float)((basis.cx.y * x + basis.cy.y * y + basis.cz.y * z) * scale),
+                          (float)((basis.cx.z * x + basis.cy.z * y + basis.cz.z * z) * scale) };
+        return result;
+    }
 
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            points[i] = b3Add(offset, b3MulMV(basis, vertices[i]));
-        }
-
+    static b3ShapeId CreateBakedHullShape(b3BodyId body, const b3ShapeDef& def, const b3Vec3* points, uint32_t count)
+    {
         b3HullData* hull = b3CreateHull(points, count, count);
         if (!hull)
         {
@@ -673,6 +673,27 @@ namespace dmPhysics
         b3ShapeId id = b3CreateHullShape(body, &def, hull);
         b3DestroyHull(hull);
         return id;
+    }
+
+    static b3ShapeId CreateHullAtInstanceScale(Body* body, const b3ShapeDef& def, const Geometry& geometry, b3Transform local)
+    {
+        const uint32_t count = geometry.m_HullPointCount;
+        b3Vec3 local_points[B3_MAX_HULL_VERTICES];
+        b3Vec3* points = local_points;
+        dmArray<b3Vec3> extra;
+        if (count > DM_ARRAY_SIZE(local_points))
+        {
+            extra.SetCapacity(count);
+            points = extra.Begin();
+        }
+
+        const b3Matrix3 rotation = b3MakeMatrixFromQuat(local.q);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            points[i] = TransformHullPoint(body, rotation, local.p, geometry.m_HullPoints[i]);
+        }
+
+        return CreateBakedHullShape(body->m_Id, def, points, count);
     }
 
     static b3ShapeId CreateHullInstance(b3BodyId body, const b3ShapeDef& def, const b3HullData* hull, b3Matrix3 basis, b3Vec3 offset)
@@ -705,7 +726,14 @@ namespace dmPhysics
         }
 
         // Bake shear and scales that Box3D would clamp into the hull vertices.
-        return CreateBakedHullShape(body, def, b3GetHullPoints(hull), hull->vertexCount, basis, offset);
+        const b3Vec3* vertices = b3GetHullPoints(hull);
+        b3Vec3 points[B3_MAX_HULL_VERTICES];
+        for (int i = 0; i < hull->vertexCount; ++i)
+        {
+            points[i] = b3Add(offset, b3MulMV(basis, vertices[i]));
+        }
+
+        return CreateBakedHullShape(body, def, points, hull->vertexCount);
     }
 
     static b3ShapeId CreateMeshInstance(Body* body, Attachment& attachment, const b3ShapeDef& def, b3Vec3 scale)
@@ -791,21 +819,26 @@ namespace dmPhysics
             case BOX:
             case HULL:
             {
-                b3Matrix3 hull_basis = b3MulMM(body->m_ShapeBasis, b3MakeMatrixFromQuat(t.q));
+                const b3Matrix3 rotation = b3MakeMatrixFromQuat(t.q);
+                b3Matrix3 hull_basis = b3MulMM(body->m_ShapeBasis, rotation);
+                b3Vec3 offset;
                 if (geometry->m_Type == HULL)
                 {
-                    // Combine the attachment and hull origins in game units before scaling the offset.
-                    t.p = b3TransformPoint(t, geometry->m_HullOrigin);
+                    offset = TransformHullPoint(body, rotation, t.p, geometry->m_HullOrigin);
                     hull_basis.cx = b3MulSV(geometry->m_HullScale.x, hull_basis.cx);
                     hull_basis.cy = b3MulSV(geometry->m_HullScale.y, hull_basis.cy);
                     hull_basis.cz = b3MulSV(geometry->m_HullScale.z, hull_basis.cz);
                 }
+                else
+                {
+                    offset = b3MulMV(basis, t.p);
+                }
 
-                return CreateHullInstance(body->m_Id, def, geometry->m_Hull, hull_basis, b3MulMV(basis, t.p));
+                return CreateHullInstance(body->m_Id, def, geometry->m_Hull, hull_basis, offset);
             }
             case HULL_POINTS:
             {
-                return CreateBakedHullShape(body->m_Id, def, geometry->m_HullPoints, geometry->m_HullPointCount, b3MulMM(basis, b3MakeMatrixFromQuat(t.q)), b3MulMV(basis, t.p));
+                return CreateHullAtInstanceScale(body, def, *geometry, t);
             }
             case MESH:
             {

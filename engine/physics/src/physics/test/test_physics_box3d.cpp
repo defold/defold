@@ -755,6 +755,35 @@ TEST(Box3D, ShearedHullAtThicknessLimit)
     CheckHullCreationAndResize(vertices, 8, 1.0f, Vector3(0), initial, resized, Point3(62.5f, 0, 0.25f), Point3(62.5f, 0, -0.25f));
 }
 
+// A sheared body must preserve an attachment offset smaller than one float step at the hull origin.
+TEST(Box3D, ShearedHullAttachmentOffset)
+{
+    const float origin = 524288.0f;
+    const float offset = 1.0f / 64.0f;
+    const float vertices[] = { origin, origin, -0.5f, origin, origin, 0.5f, origin + 1, origin + 1, -0.5f, origin + 1, origin + 1, 0.5f,
+                               origin + 1, origin, -0.5f, origin + 1, origin, 0.5f, origin + 2, origin + 1, -0.5f, origin + 2, origin + 1, 0.5f };
+    const Matrix4 shear(Vector4(2, 0, 0, 0), Vector4(-2, 1, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, -(origin + 0.5f), 0, 1));
+    const HullResizePose initial = { shear, 1 - 2 * (1 + offset) / 8 };
+    const HullResizePose resized = { Matrix4::scale(Vector3(2, 1, 1)) * shear, 1 - 4 * (1 + offset) / 8 };
+    CheckHullCreationAndResize(vertices, 8, 1.0f, Vector3(offset, 0, 0), initial, resized, Point3(8, 0, 0), Point3(0, 0, 0));
+}
+
+// The instance-scale retry must preserve the edge of a translated thin prism on creation and live resize.
+TEST(Box3D, OffOriginHullAtInstanceScale)
+{
+    const float left = 16384.0f;
+    const float half_width = 1.0f / 512.0f;
+    const float half_length = 400 * half_width;
+    const float outer = half_length + half_width;
+    const float inner = half_length - half_width;
+    const float vertices[] = { left - outer, -inner, -0.5f, left - outer, -inner, 0.5f, left - inner, -outer, -0.5f, left - inner, -outer, 0.5f,
+                               left + inner, outer, -0.5f, left + inner, outer, 0.5f, left + outer, inner, -0.5f, left + outer, inner, 0.5f };
+    // At Y = 0 the ray enters at X = 2 * half_width times the instance scale.
+    const HullResizePose initial = { Matrix4::scale(Vector3(128)), 0.75f };
+    const HullResizePose resized = { Matrix4::scale(Vector3(256)), 0.5f };
+    CheckHullCreationAndResize(vertices, 8, 0.01f, Vector3(-left, 0, 0), initial, resized, Point3(2, 0, 0), Point3(0, 0, 0));
+}
+
 // A point just off an oblique plane can give the hull full thickness after a nonuniform instance transform.
 TEST(Box3D, NearlyCoplanarHull)
 {
