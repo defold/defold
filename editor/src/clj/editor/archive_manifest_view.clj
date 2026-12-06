@@ -120,7 +120,10 @@
     (let [source (g/node-value node :resource evaluation-context)
           resource-type (resource/resource-type source @basis-ref)]
       (when-let [dependencies-fn (:dependencies-fn resource-type)]
-        (let [value (g/node-value node :save-value evaluation-context)
+        ;; The preview's read options exclude editor-only dependencies.
+        (let [value
+              (g/node-value node :non-materializing-save-value evaluation-context)
+
               dependencies (dependencies-fn read-opts source value)]
           (if (not= "collection" (resource/type-ext source))
             dependencies

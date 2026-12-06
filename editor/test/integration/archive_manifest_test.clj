@@ -1830,6 +1830,27 @@
               (is (= #{"/includes/readme.txt"}
                      (set (.resources ^PackageResolver$Package (get (.packages ^PackageResolver$Plan plan) "includes"))))))))))))
 
+;; A bitmap font's texture contributes to the compiled font even after loading
+;; the .fnt has released its decoded metadata.
+(deftest preview-bitmap-font-texture-input
+  (test-util/with-scratch-project "test/resources/reload_unchanged_project"
+    (let [manifest-path "/packages.archivemanifest"]
+      (test-util/make-resource!
+        workspace
+        manifest-path
+        {:packages [{:name "fonts"
+                     :rules [{:name "Font" :path "/non-editable/bitmap-font[.]font"}]}]})
+      (workspace/resource-sync! workspace)
+      (g/materialize-node!
+        (project/get-resource-node project "/non-editable/bitmap-font.fnt"))
+      (with-manifest-view! project app-view manifest-path
+        (fn check-texture-input [{:keys [state]}]
+          (let [^PackageResolver$Plan plan
+                (get-in @state [:result :compiled :plan])
+
+                outputs (get (.sourceOutputs plan) "/non-editable/white.png")]
+            (is (contains? (set outputs) "/non-editable/bitmap-font.fontc"))))))))
+
 ;; Nested GUI templates contribute to their owner's outputs, but dependencies
 ;; used only to render editor previews must not pull GUIs into font packages.
 (deftest preview-matches-bob-gui-inputs

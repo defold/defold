@@ -1439,6 +1439,11 @@
                                (conj dep-build-targets glyph-bank-build-target))))]
         [build-target])))
 
+(defn- bitmap-font-source-dependencies
+  [{:keys [resolve-proj-path-fn]} owner-resource {:keys [texture-file-name]}]
+  (when texture-file-name
+    [(resolve-proj-path-fn owner-resource texture-file-name)]))
+
 (g/defnode BitmapFontSourceNode
   (inherits resource-node/ResourceNode)
 
@@ -1455,6 +1460,14 @@
                                             [:size :texture-size]))))
   (input texture-resource resource/Resource)
   (input texture-size g/Any) ; we pipe in size to provoke errors, for instance if the texture node is defective / non-existant
+  (output non-materializing-save-value g/Any :non-materializing
+          (g/fnk [font-source-size ^:try source-value texture-resource]
+            ;; Loading releases the parsed page name. Its connected texture
+            ;; supplies the current project path for dependency discovery.
+            (or source-value
+                (when texture-resource
+                  {:font-source-size font-source-size
+                   :texture-file-name (resource/proj-path texture-resource)}))))
   (output font-resource-map g/Any
           (g/fnk [texture-resource texture-size]
             (when texture-resource
@@ -2179,6 +2192,7 @@
        :label font-label
        :node-type BitmapFontSourceNode
        :read-fn read-bitmap-font-source
+       :dependencies-fn bitmap-font-source-dependencies
        :load-fn load-bitmap-font-source
        :icon font-icon
        :view-types [:default])
