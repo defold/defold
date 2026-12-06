@@ -12,8 +12,8 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_FONT_VIEWER_MACOS_H
-#define DM_FONT_VIEWER_MACOS_H
+#ifndef DM_FONT_VIEWER_INPUT_H
+#define DM_FONT_VIEWER_INPUT_H
 
 #include <stdint.h>
 
@@ -22,7 +22,7 @@
 typedef void (*FontViewerKeyboardCharCallback)(void* user_data, int codepoint);
 typedef void (*FontViewerKeyboardMarkedTextCallback)(void* user_data, char* text);
 
-struct FontViewerMacOSInput
+struct FontViewerInput
 {
     int32_t m_MouseX;
     int32_t m_MouseY;
@@ -41,13 +41,13 @@ struct FontViewerMacOSInput
     bool    m_SelectAllDown;
 };
 
-void FontViewerMacOSInstallInput(HWindow                              window,
+void FontViewerInstallInput(HWindow                              window,
                                  FontViewerKeyboardCharCallback       char_callback,
                                  FontViewerKeyboardMarkedTextCallback marked_text_callback,
                                  void*                                user_data);
-void FontViewerMacOSPollInput(HWindow window, uint32_t layout_width, uint32_t layout_height, FontViewerMacOSInput* input);
-void FontViewerMacOSSetClipboard(HWindow window, const char* text, uint32_t text_length);
-void FontViewerMacOSSetLinkCursor(HWindow window, bool link_cursor);
-void FontViewerMacOSDestroyLinkCursor(HWindow window);
+void FontViewerPollInput(HWindow window, uint32_t layout_width, uint32_t layout_height, FontViewerInput* input);
+void FontViewerSetClipboard(HWindow window, const char* text, uint32_t text_length);
+void FontViewerSetLinkCursor(HWindow window, bool link_cursor);
+void FontViewerDestroyLinkCursor(HWindow window);
 
-#endif // DM_FONT_VIEWER_MACOS_H
+#endif // DM_FONT_VIEWER_INPUT_H

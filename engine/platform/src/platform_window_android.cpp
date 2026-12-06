@@ -32,6 +32,13 @@ extern "C" {
 
 namespace dmPlatform
 {
+    const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
+    {
+        static const char* extensions[] = { "VK_KHR_surface", "VK_KHR_android_surface" };
+        *count = DM_ARRAY_SIZE(extensions);
+        return extensions;
+    }
+
     void SetAndroidJoystickLayoutLegacy(uint32_t joystick_index, bool legacy)
     {
         dmNativeAndroidSetJoystickLayoutLegacy(joystick_index, legacy);

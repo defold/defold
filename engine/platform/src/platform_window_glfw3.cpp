@@ -30,13 +30,15 @@
 
 namespace dmPlatform
 {
-    // Gamepad callbacks are shared across all windows, so we need a
-    // shared struct to store 'global' data
     static struct PlatformContext
     {
+        HWindow                     m_GamepadCallbackWindow;
         FWindowGamepadEventCallback m_GamepadEventCallback;
         void*                      m_GamepadEventCallbackUserData;
+        uint32_t                    m_WindowCount;
     } g_GLFW3Context;
+
+    static dmArray<HWindow> g_PendingCloseRequests;
 
     static void UpdateWindowSize(HWindow window)
     {
@@ -73,14 +75,56 @@ namespace dmPlatform
         }
     }
 
+    static void CancelCloseRequest(HWindow window)
+    {
+        if (window->m_CloseRequestValid)
+        {
+            *window->m_CloseRequestValid = false;
+            window->m_CloseRequestValid = 0;
+        }
+
+        for (uint32_t i = 0; i < g_PendingCloseRequests.Size(); ++i)
+        {
+            if (g_PendingCloseRequests[i] == window)
+            {
+                g_PendingCloseRequests[i] = 0;
+            }
+        }
+    }
+
+    void RequestClose(HWindow window)
+    {
+        if (!window->m_Window || window->m_CloseRequestValid)
+        {
+            return;
+        }
+
+        CancelCloseRequest(window);
+        // Closing or deleting the original window invalidates this request, even if its handle is reused.
+        bool valid = true;
+        window->m_CloseRequestValid = &valid;
+        glfwSetWindowShouldClose(window->m_Window, GLFW_FALSE);
+        UpdateWindowPlacement(window, true);
+        const bool accepted = valid && TriggerCloseCallback(window);
+        if (valid)
+        {
+            window->m_CloseRequestValid = 0;
+            if (accepted)
+            {
+                CloseWindow(window);
+            }
+        }
+    }
+
     static void OnWindowClose(GLFWwindow* glfw_window)
     {
-        HWindow window = (HWindow) glfwGetWindowUserPointer(glfw_window);
-        UpdateWindowPlacement(window, true);
-        if (window->m_CloseCallback != 0x0)
+        // GLFW forbids destroying a window from inside its native event callback.
+        if (g_PendingCloseRequests.Full())
         {
-            window->m_CloseCallback(window->m_CloseCallbackUserData);
+            g_PendingCloseRequests.OffsetCapacity(4);
         }
+
+        g_PendingCloseRequests.Push((HWindow) glfwGetWindowUserPointer(glfw_window));
     }
 
     static void OnWindowPosition(GLFWwindow* glfw_window, int, int)
@@ -169,7 +213,7 @@ namespace dmPlatform
         }
     }
 
-    HWindow NewWindow()
+    bool InitGLFW()
     {
         glfwSetErrorCallback(OnError);
 
@@ -185,32 +229,45 @@ namespace dmPlatform
             if (glfwInit() == GL_FALSE)
             {
                 dmLogError("Could not initialize glfw.");
-                return 0;
+                return false;
             }
         }
     #else
         if (glfwInit() == GL_FALSE)
         {
             dmLogError("Could not initialize glfw.");
-            return 0;
+            return false;
         }
     #endif
+
+        return true;
+    }
+
+    HWindow NewWindow()
+    {
+        if (!InitGLFW())
+        {
+            return 0;
+        }
 
         dmWindow* wnd = new dmWindow;
         memset(wnd, 0, sizeof(dmWindow));
         glfwSetMonitorCallback(OnMonitor);
 
-        // Reset context
-        memset(&g_GLFW3Context, 0, sizeof(PlatformContext));
-
+        ++g_GLFW3Context.m_WindowCount;
         return wnd;
     }
 
     void DeleteWindow(HWindow window)
     {
-        DeleteWindowPlacement(window);
+        SetGamepadEventCallback(window, 0, 0);
+        CloseWindow(window);
         delete window;
-        glfwTerminate();
+        if (--g_GLFW3Context.m_WindowCount == 0)
+        {
+            glfwTerminate();
+            memset(&g_GLFW3Context, 0, sizeof(PlatformContext));
+        }
     }
 
     GLFWwindow* GetGLFWWindow(HWindow window)
@@ -479,12 +536,19 @@ namespace dmPlatform
         return (uintptr_t) glfwGetProcAddress(proc_name);
     }
 
+    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback)
+    {
+        window->m_GraphicsClose = callback;
+    }
+
     void CloseWindow(HWindow window)
     {
+        CancelCloseRequest(window);
         UpdateWindowPlacement(window, true);
         DeleteWindowPlacement(window);
         if (window->m_Window)
         {
+            window->m_GraphicsClose.Run();
             UninstallWindowCloseHandlerNative(window);
             glfwDestroyWindow(window->m_Window);
         }
@@ -503,6 +567,15 @@ namespace dmPlatform
     {
         glfwPollEvents();
         UpdateWindowPlacement(window, false);
+        for (uint32_t i = 0; i < g_PendingCloseRequests.Size(); ++i)
+        {
+            if (g_PendingCloseRequests[i])
+            {
+                RequestClose(g_PendingCloseRequests[i]);
+            }
+        }
+
+        g_PendingCloseRequests.SetSize(0);
     }
 
     void ShowWindow(HWindow window)
@@ -932,8 +1005,14 @@ namespace dmPlatform
 
     void SetGamepadEventCallback(HWindow window, FWindowGamepadEventCallback cb, void* user_data)
     {
+        if (!cb && g_GLFW3Context.m_GamepadCallbackWindow != window)
+        {
+            return;
+        }
+
+        g_GLFW3Context.m_GamepadCallbackWindow        = cb ? window : 0;
         g_GLFW3Context.m_GamepadEventCallback         = cb;
-        g_GLFW3Context.m_GamepadEventCallbackUserData = user_data;
+        g_GLFW3Context.m_GamepadEventCallbackUserData = cb ? user_data : 0;
     }
 
     int32_t TriggerCloseCallback(HWindow window)
