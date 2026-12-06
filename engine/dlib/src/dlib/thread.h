@@ -17,16 +17,21 @@
 
 #include <dmsdk/dlib/thread.h>
 
+// Web jobs run inline because starting a worker can require the browser event loop to run first.
+#if defined(DM_HAS_THREADS) && !defined(__EMSCRIPTEN__)
+#define DM_USE_JOB_THREADS
+#endif
+
 namespace dmThread
 {
-    /*# check for threading support
+    /*# check for engine worker thread support
      *
      * @name dmThread::PlatformHasThreadSupport
-     * @return true if platform has support for threads
+     * @return true if the engine uses background workers on this platform
      */
     static inline bool PlatformHasThreadSupport()
     {
-    #if defined(DM_HAS_THREADS)
+    #if defined(DM_USE_JOB_THREADS)
         return true;
     #else
         return false;

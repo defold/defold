@@ -101,7 +101,7 @@ enum JobSystemResult
  * @struct
  * @name JobSystemCreateParams
  * @member m_ThreadNamePrefix [type:const char*] thread name prefix for worker threads
- * @member m_ThreadCount [type:uint8_t] number of worker threads (set to 0 to spawn no threads)
+ * @member m_ThreadCount [type:uint8_t] requested number of worker threads. Web builds run jobs inline regardless of this value.
  */
 struct JobSystemCreateParams
 {

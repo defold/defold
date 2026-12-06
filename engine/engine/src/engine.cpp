@@ -707,8 +707,8 @@ namespace dmEngine
         // {
         //     JobSystemDestroy(engine->m_JobThreadContext);
         // }
-#if !defined(DM_HAS_THREADS)
-        // Single-threaded builds have no workers to join. Keep the job context alive
+#if !defined(DM_USE_JOB_THREADS)
+        // Inline jobs have no workers to join. Keep the job context alive
         // through graphics and extension shutdown, then release its queues.
         JobSystemDestroy(engine->m_JobThreadContext);
 #endif
@@ -2093,7 +2093,7 @@ bail:
                     ProfileFrameEnd(profile);
                     return;
                 }
-#if defined(DM_HAS_THREADS)
+#if defined(DM_USE_JOB_THREADS)
                 uint64_t jobthread_max_time_us = 0;
 #else
                 // Dictates max time the job thread may take.

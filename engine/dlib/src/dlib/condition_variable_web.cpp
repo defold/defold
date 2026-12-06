@@ -19,6 +19,7 @@
 #include <assert.h>
 #include "condition_variable.h"
 #include "mutex.h"
+#include "thread.h"
 
 #include <pthread.h>
 

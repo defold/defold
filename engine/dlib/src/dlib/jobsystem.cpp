@@ -690,7 +690,7 @@ HJobContext JobSystemCreate(const JobSystemCreateParams* create_params)
     context->m_ThreadContext.m_Generation = 1;
 
 #if defined(DM_HAS_THREADS)
-    uint32_t thread_count = create_params->m_ThreadCount;
+    uint32_t thread_count = dmThread::PlatformHasThreadSupport() ? create_params->m_ThreadCount : 0;
     context->m_ThreadContext.m_WaitingForProgress = false;
     context->m_UseThreads = thread_count > 0;
     if (context->m_UseThreads)

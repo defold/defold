@@ -23,6 +23,7 @@
 #include "../dlib/log.h"
 #include "../dlib/mutex.h"
 #include "../dlib/spinlock.h"
+#include "../dlib/thread.h"
 #include "../dlib/time.h"
 
 // Scoped locks skip argument evaluation on builds without thread support.

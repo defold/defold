@@ -2409,7 +2409,7 @@ static void TestTextureAsyncCallback(dmGraphics::HTexture texture, void* user_da
     *value = 1;
 }
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_USE_JOB_THREADS)
 
 class dmGraphicsJobQueueTest : public dmGraphicsTestT<true, 0>
 {
@@ -2743,7 +2743,7 @@ TEST_F(dmGraphicsTest, TestTextureAsyncDelete)
 
     m_NullContext->m_UseAsyncTextureLoad = tmp_async_load;
 }
-#endif // DM_HAS_THREADS
+#endif // DM_USE_JOB_THREADS
 
 TEST_F(dmGraphicsSynchronousTest, TestTextureAsyncCallbackWithoutAsyncSupport)
 {

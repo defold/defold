@@ -2078,7 +2078,7 @@ TEST_F(ResourceTest, PartialReadTest)
     dmSys::Unlink(path);
 }
 
-#if defined(DM_HAS_THREADS)
+#if defined(DM_USE_JOB_THREADS)
 
 static const uint8_t STREAM_LOCK_TEST_DATA[] = { 1, 2, 3, 4 };
 
