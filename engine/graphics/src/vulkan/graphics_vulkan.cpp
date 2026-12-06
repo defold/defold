@@ -207,12 +207,15 @@ namespace dmGraphics
         buffer->m_Allocation.m_Handle.m_LastUsedFrameSlot = context->m_CurrentFrameInFlight;
     }
 
-    // A recorded draw keeps this allocation busy until its frame fence signals.
-    // CPU writes before the draw can all use the same allocation.
     static inline void TouchDrawBuffer(VulkanContext* context, DeviceBuffer* buffer)
     {
         TouchResource(context, buffer);
-        buffer->m_Allocation.m_Handle.m_LastUsedSerial = context->m_FrameSerial;
+        // CPU writes go directly into mapped backings. Track the last draw so a backing
+        // can be reused once its frame fence signals.
+        if (buffer->m_MappedBackings)
+        {
+            buffer->m_Allocation.m_LastDrawSerial = context->m_FrameSerial;
+        }
     }
 
     template <typename T>
@@ -255,18 +258,38 @@ namespace dmGraphics
         {
             return;
         }
-        if (buffer->m_Pool)
+
+        // Pending copies have not been submitted and must not retain a deleted or
+        // replaced destination. Keep other buffers' uploads in their original order.
+        if (buffer->m_HasPendingUpload)
+        {
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+            {
+                const PendingBufferUpload& upload = context->m_PendingBufferUploads[i];
+                if (upload.m_Buffer != buffer)
+                {
+                    context->m_PendingBufferUploads[count++] = upload;
+                }
+            }
+            context->m_PendingBufferUploads.SetSize(count);
+            buffer->m_HasPendingUpload = 0;
+            buffer->m_PendingFullUpload = 0;
+        }
+
+        if (buffer->m_MappedBackings)
         {
             for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
             {
-                DeviceBufferAllocation* backing = &buffer->m_Pool->m_Backing[i];
-                if (backing->m_Handle.m_Buffer != VK_NULL_HANDLE)
+                DeviceBufferAllocation* spare = &buffer->m_MappedBackings->m_Spares[i];
+                if (spare->m_Handle.m_Buffer != VK_NULL_HANDLE)
                 {
-                    DestroyDeviceBufferAllocationDeferred(context, backing);
+                    DestroyDeviceBufferAllocationDeferred(context, spare);
                 }
             }
-            delete buffer->m_Pool;
-            buffer->m_Pool = 0;
+
+            delete buffer->m_MappedBackings;
+            buffer->m_MappedBackings = 0;
         }
         DestroyDeviceBufferAllocationDeferred(context, &buffer->m_Allocation, pending_upload);
         buffer->m_Destroyed = 1;
@@ -2386,13 +2409,38 @@ namespace dmGraphics
         NativeExit();
     }
 
-    static void ResetStorageBufferUploadPool(StorageBufferUploadPool* pool)
+    static void ResetBufferUploadPool(VkDevice device, BufferUploadPool* pool, uint64_t cache_limit)
     {
+        uint64_t used = 0;
         for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
         {
-            pool->m_Blocks[i].m_Cursor = 0;
+            used += pool->m_Blocks[i].m_Cursor;
         }
+
+        // Allow room for geometric block growth when streaming every frame. A quiet
+        // frame slot shrinks to the idle budget the next time its fence is retired.
+        const uint64_t budget = dmMath::Clamp(2 * used, BUFFER_UPLOAD_IDLE_BUDGET, cache_limit);
+        uint64_t retained = 0;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            BufferUploadBlock& block = pool->m_Blocks[i];
+            if (retained + block.m_Allocation.m_AllocationSize > budget)
+            {
+                DestroyDeviceBufferAllocation(device, &block.m_Allocation);
+            }
+            else
+            {
+                retained += block.m_Allocation.m_AllocationSize;
+                block.m_Cursor = 0;
+                pool->m_Blocks[count++] = block;
+            }
+        }
+
+        pool->m_Blocks.SetSize(count);
     }
+
+    static VkResult FlushPendingBufferUploads(VulkanContext* context);
 
     static void MarkSwapChainSuboptimal(VulkanContext* context)
     {
@@ -2418,13 +2466,12 @@ namespace dmGraphics
         {
             return false;
         }
-        // The graphics queue is ordered: completion of this submission also
-        // retires earlier frame serials, regardless of which slot they used.
+
+        // On the graphics queue this fence also retires draws from earlier submissions.
         context->m_CompletedFrameSerial = dmMath::Max(context->m_CompletedFrameSerial, context->m_SubmittedFrameSerial[frameInFlight]);
 
         // Every copy referencing this frame slot's staging storage has completed.
-        ResetStorageBufferUploadPool(&context->m_StorageBufferUploadPools[frameInFlight]);
-
+        ResetBufferUploadPool(vk_device, &context->m_BufferUploadPools[frameInFlight], BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
         // Acquire next swap chain image
         VkResult res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
         if (res == VK_ERROR_OUT_OF_DATE_KHR)
@@ -2481,9 +2528,12 @@ namespace dmGraphics
             for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
             {
                 ResourcesToDestroyList* resources = context->m_MainResourcesToDestroy[i];
-                if (resources->Size() > 0 && vkGetFenceStatus(vk_device, context->m_FrameResources[i].m_SubmitFence) == VK_SUCCESS)
+                BufferUploadPool* pool = &context->m_BufferUploadPools[i];
+                if ((!resources->Empty() || !pool->m_Blocks.Empty()) &&
+                    vkGetFenceStatus(vk_device, context->m_FrameResources[i].m_SubmitFence) == VK_SUCCESS)
                 {
                     FlushResourcesToDestroy(context, resources);
+                    ResetBufferUploadPool(vk_device, pool, BUFFER_UPLOAD_IDLE_BUDGET);
                 }
             }
 
@@ -2549,6 +2599,7 @@ namespace dmGraphics
         tex_sc->m_LayerCount            = 1;
         tex_sc->m_UsageFlags            = VK_IMAGE_USAGE_SAMPLED_BIT; // same as GetVulkanUsageFromHints(TEXTURE_USAGE_FLAG_SAMPLE)
         dmAtomicStore32(&tex_sc->m_Base.m_DataState, 0);
+        FlushPendingBufferUploads(context);
     }
 
 
@@ -2791,7 +2842,7 @@ namespace dmGraphics
         if (bufferOut->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE)
         {
             res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, bufferOut);
+                size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, bufferOut, 0, 0);
             CHECK_VK_ERROR(res);
         }
 
@@ -2904,131 +2955,6 @@ namespace dmGraphics
         return cached_pipeline;
     }
 
-    // Give a dynamic vertex or index buffer a mapped allocation that the CPU can safely write.
-    // The caller writes the new data after this function sets the buffer's logical size.
-    static void PrepareDynamicDeviceBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size)
-    {
-        if (!buffer->m_Pool)
-        {
-            buffer->m_Pool = new DeviceBufferPool();
-        }
-
-        // Replace the active allocation if it is missing, too small, or still in use by the GPU.
-        bool needs_backing = buffer->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE ||
-                             buffer->m_Allocation.m_Handle.m_LastUsedSerial > context->m_CompletedFrameSerial ||
-                             buffer->m_Allocation.m_Capacity < size;
-        if (needs_backing)
-        {
-            DeviceBufferPool* pool = buffer->m_Pool;
-
-            // Each spare is a VkBuffer and its bound memory previously used by this same logical buffer.
-            // Reuse the smallest one that fits the write and that the GPU has finished using.
-            uint32_t selected = DM_MAX_FRAMES_IN_FLIGHT;
-            for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
-            {
-                const DeviceBufferAllocation& candidate = pool->m_Backing[i];
-                if (candidate.m_Handle.m_Buffer != VK_NULL_HANDLE && candidate.m_Capacity >= size &&
-                    candidate.m_Handle.m_LastUsedSerial <= context->m_CompletedFrameSerial &&
-                    (selected == DM_MAX_FRAMES_IN_FLIGHT || candidate.m_Capacity < pool->m_Backing[selected].m_Capacity))
-                {
-                    selected = i;
-                }
-            }
-
-            const DeviceBufferAllocation previous = buffer->m_Allocation;
-            if (selected != DM_MAX_FRAMES_IN_FLIGHT)
-            {
-                // Exchange the active backing with the selected spare. The old allocation
-                // stays mapped, so partial updates can copy its untouched bytes below.
-                buffer->m_Allocation = pool->m_Backing[selected];
-                pool->m_Backing[selected] = previous;
-            }
-            else
-            {
-                // No cached allocation can serve this write. Cache the previous allocation and create a new one.
-                // If the cache is full, defer destruction of the evicted buffer so earlier draws can finish.
-                if (previous.m_Handle.m_Buffer != VK_NULL_HANDLE)
-                {
-                    uint32_t slot = 0;
-                    while (slot < DM_MAX_FRAMES_IN_FLIGHT && pool->m_Backing[slot].m_Handle.m_Buffer != VK_NULL_HANDLE)
-                    {
-                        ++slot;
-                    }
-                    if (slot == DM_MAX_FRAMES_IN_FLIGHT)
-                    {
-                        slot = pool->m_NextEviction % DM_MAX_FRAMES_IN_FLIGHT;
-                        ++pool->m_NextEviction;
-                        DestroyDeviceBufferAllocationDeferred(context, &pool->m_Backing[slot]);
-                    }
-                    pool->m_Backing[slot] = previous;
-                }
-                buffer->m_Allocation = DeviceBufferAllocation();
-                VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                                                  size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, buffer);
-                CHECK_VK_ERROR(res);
-            }
-        }
-
-        VkResult res = buffer->m_Allocation.MapMemory(context->m_LogicalDevice.m_Device, 0, buffer->m_Allocation.m_Capacity);
-        CHECK_VK_ERROR(res);
-        buffer->m_Base.m_Size = size;
-    }
-
-    static void SetDynamicDeviceBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size, const void* data, uint32_t offset, bool partial)
-    {
-        if (size == 0)
-        {
-            return;
-        }
-        void* previous_data = buffer->m_Allocation.m_MappedDataPtr;
-        uint32_t previous_size = buffer->m_Base.m_Size;
-        uint32_t required_size = partial ? previous_size : size;
-        PrepareDynamicDeviceBuffer(context, buffer, required_size);
-        if (partial && previous_data != buffer->m_Allocation.m_MappedDataPtr)
-        {
-            // Preserve untouched bytes when a partial update follows a draw.
-            // The old backing remains mapped in the cache until after this copy.
-            memcpy(buffer->m_Allocation.m_MappedDataPtr, previous_data, previous_size);
-        }
-
-        void* destination = (uint8_t*) buffer->m_Allocation.m_MappedDataPtr + offset;
-        if (data)
-        {
-            memcpy(destination, data, size);
-        }
-        else
-        {
-            memset(destination, 0, size);
-        }
-    }
-
-    static bool IsDynamicVertexOrIndexBuffer(DeviceBuffer* buffer, BufferUsage usage)
-    {
-        // Transfer/storage buffers may be GPU-written. Keep their existing path;
-        // the mapped copy-on-write path is for CPU-authored vertex/index data.
-        return (usage == BUFFER_USAGE_STREAM_DRAW || usage == BUFFER_USAGE_DYNAMIC_DRAW) &&
-               !(buffer->m_Usage & (VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT));
-    }
-
-    static void SetDeviceBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size, uint32_t offset, const void* data)
-    {
-        if (size == 0)
-        {
-            return;
-        }
-
-        if (offset == 0 && !buffer->m_Destroyed && buffer->m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE)
-        {
-            // Full updates replace the logical contents of the buffer. Vulkan command buffers keep
-            // references to VkBuffer storage, so do not overwrite storage that recorded draws may use.
-            // Dynamic vertex/index buffers use the fence-retired cache above.
-            // Keep replacement semantics for other buffer kinds and usages.
-            DestroyDeviceBufferDeferred(context, buffer);
-        }
-
-        DeviceBufferUploadHelper(context, data, size, offset, buffer);
-    }
-
     static HUniformBuffer VulkanNewUniformBuffer(HContext _context, UniformBufferLayout layout, uint32_t size)
     {
         VulkanContext* context      = (VulkanContext*) _context;
@@ -3039,7 +2965,7 @@ namespace dmGraphics
         ubo->m_BaseUniformBuffer.m_BoundBinding = UNUSED_BINDING_OR_SET;
 
         VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-            size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &ubo->m_DeviceBuffer);
+            size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &ubo->m_DeviceBuffer, 0, 0);
         CHECK_VK_ERROR(res);
 
         return (HUniformBuffer) ubo;
@@ -3108,7 +3034,7 @@ namespace dmGraphics
         // Storage buffers can be written and repeatedly read by shaders without CPU
         // involvement. Keep them in device-local memory, regardless of CPU usage hints.
         VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buffer);
+                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buffer, 0, 0);
         CHECK_VK_ERROR(result);
         if (result != VK_SUCCESS)
         {
@@ -3151,7 +3077,7 @@ namespace dmGraphics
         // before retiring it so allocation failure leaves the existing buffer intact.
         DeviceBuffer replacement(buffer->m_Usage);
         VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &replacement);
+                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &replacement, 0, 0);
         CHECK_VK_ERROR(result);
         if (result != VK_SUCCESS)
         {
@@ -3173,20 +3099,20 @@ namespace dmGraphics
     {
         return CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device, size,
                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT, allocation);
+                                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT, allocation, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     }
 
     // Reserve a range in a mapped staging buffer. The caller writes at the returned offset,
-    // then copies that range into the destination storage buffer. Each upload advances
+    // then copies that range into the destination buffer. Each upload advances
     // the cursor so earlier copies keep their source bytes until the pool can be reused.
-    static DeviceBufferAllocation* AllocateStorageBufferUpload(VulkanContext* context, StorageBufferUploadPool* pool, uint32_t size, uint32_t* offset)
+    static DeviceBufferAllocation* AllocateBufferUpload(VulkanContext* context, BufferUploadPool* pool, uint32_t size, uint32_t* offset)
     {
         const uint32_t minimum_block_size = 256 * 1024;
-        StorageBufferUploadBlock* block = 0;
-        StorageBufferUploadBlock* unused = 0;
+        BufferUploadBlock* block = 0;
+        BufferUploadBlock* unused = 0;
         for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
         {
-            StorageBufferUploadBlock* candidate = &pool->m_Blocks[i];
+            BufferUploadBlock* candidate = &pool->m_Blocks[i];
             if (size <= candidate->m_Allocation.m_Capacity - candidate->m_Cursor)
             {
                 block = candidate;
@@ -3200,7 +3126,7 @@ namespace dmGraphics
         if (!block)
         {
             // Grow only unused storage: previous slices may already be referenced by
-            // recorded copies. Retain the high-water capacity for subsequent frames.
+            // recorded copies. Excess blocks can be released when the pool retires.
             uint32_t capacity = dmMath::Max(size, minimum_block_size);
             VkDevice device = context->m_LogicalDevice.m_Device;
             if (unused)
@@ -3220,16 +3146,28 @@ namespace dmGraphics
                 {
                     pool->m_Blocks.OffsetCapacity(4);
                 }
-                StorageBufferUploadBlock new_block = {};
+
+                BufferUploadBlock new_block = {};
                 pool->m_Blocks.Push(new_block);
                 block = &pool->m_Blocks.Back();
             }
             VkResult result = CreateUploadStagingBuffer(context, capacity, &block->m_Allocation);
             CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                return 0;
+            }
+
             result = block->m_Allocation.MapMemory(device);
             CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                DestroyDeviceBufferAllocation(device, &block->m_Allocation);
+                return 0;
+            }
         }
-        // The public storage-buffer API requires four-byte-aligned sizes and offsets.
+
+        // vkCmdCopyBuffer also supports byte-sized vertex/index patches, unlike vkCmdUpdateBuffer.
         *offset = block->m_Cursor;
         block->m_Cursor += size;
         return &block->m_Allocation;
@@ -3255,13 +3193,17 @@ namespace dmGraphics
             return;
         }
 
-        StorageBufferUploadPool* pool = context->m_FrameBegun
-            ? &context->m_StorageBufferUploadPools[context->m_CurrentFrameInFlight]
-            : &context->m_SynchronousStorageBufferUploadPool;
-        // Pools own these buffers until shutdown; frame fences (or the synchronous
-        // submission below) protect their contents instead of deferred destruction.
+        BufferUploadPool* pool = context->m_FrameBegun
+            ? &context->m_BufferUploadPools[context->m_CurrentFrameInFlight]
+            : &context->m_SynchronousBufferUploadPool;
+        // Frame fences or the synchronous submission below protect each staging slice.
         uint32_t staging_offset;
-        DeviceBufferAllocation* staging = AllocateStorageBufferUpload(context, pool, size, &staging_offset);
+        DeviceBufferAllocation* staging = AllocateBufferUpload(context, pool, size, &staging_offset);
+        if (!staging)
+        {
+            return;
+        }
+
         void* destination = (uint8_t*) staging->m_MappedDataPtr + staging_offset;
         if (data)
         {
@@ -3290,7 +3232,7 @@ namespace dmGraphics
             CHECK_VK_ERROR(result);
             vkDestroyFence(context->m_LogicalDevice.m_Device, fence, 0);
             vkFreeCommandBuffers(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPool, 1, &command_buffer);
-            ResetStorageBufferUploadPool(pool);
+            ResetBufferUploadPool(context->m_LogicalDevice.m_Device, pool, BUFFER_UPLOAD_IDLE_BUDGET);
         }
     }
 
@@ -3307,31 +3249,384 @@ namespace dmGraphics
         context->m_CurrentStorageBuffers[set][binding].m_BufferOffset = 0;
     }
 
-    static HVertexBuffer VulkanNewVertexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
+    static void RecordVertexIndexUpload(VkCommandBuffer command_buffer, const PendingBufferUpload& upload)
     {
-        VulkanContext* context = (VulkanContext*)_context;
-        VkBufferUsageFlags usage_flags = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        DeviceBuffer* buffer = upload.m_Buffer;
+        VkAccessFlags reads = buffer->m_Usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+            ? VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT : VK_ACCESS_INDEX_READ_BIT;
+        VkBufferMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = reads | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = buffer->m_Allocation.m_Handle.m_Buffer;
+        barrier.offset = upload.m_Region.dstOffset;
+        barrier.size = upload.m_Region.size;
+        // Order the copy after earlier draws and updates, including previous frames.
+        // GPU-ordered writes preserve old draws without replacing or reading back storage.
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 1, &barrier, 0, 0);
+        vkCmdCopyBuffer(command_buffer, upload.m_Source, barrier.buffer, 1, &upload.m_Region);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = reads;
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                             0, 0, 0, 1, &barrier, 0, 0);
+    }
+
+    static VkResult FlushPendingBufferUploads(VulkanContext* context)
+    {
+        VkDevice device = context->m_LogicalDevice.m_Device;
+        if (context->m_PendingBufferUploads.Empty())
+        {
+            ResetBufferUploadPool(device, &context->m_PendingBufferUploadPool, BUFFER_UPLOAD_IDLE_BUDGET);
+            context->m_PendingBufferUploadBytes = 0;
+            return VK_SUCCESS;
+        }
+
+        const uint32_t slot = context->m_CurrentFrameInFlight;
+        VkCommandBuffer cmd = context->m_MainCommandBuffers[slot];
+        FrameResource& frame = context->m_FrameResources[slot];
+        BufferUploadPool& frame_pool = context->m_BufferUploadPools[slot];
+        if (!context->m_FrameBegun)
+        {
+            // A full pre-frame batch only needs the graphics queue. The slot's last
+            // submission must retire before we can use its command buffer again.
+            VkResult result = vkWaitForFences(device, 1, &frame.m_SubmitFence, VK_TRUE, UINT64_MAX);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            VkCommandBufferBeginInfo begin = {};
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            result = vkBeginCommandBuffer(cmd, &begin);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+        }
+
+        for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+        {
+            RecordVertexIndexUpload(cmd, context->m_PendingBufferUploads[i]);
+        }
+
+        if (!context->m_FrameBegun)
+        {
+            VkFence fence;
+            VkResult result = SubmitCommandBuffer(&context->m_LogicalDevice, cmd, &fence);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            // Publish the new fence only after submission succeeds. On failure the
+            // old fence stays signaled and all pending source slices can be retried.
+            vkDestroyFence(device, frame.m_SubmitFence, 0);
+            frame.m_SubmitFence = fence;
+            ResetBufferUploadPool(device, &frame_pool, BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
+        }
+
+        for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+        {
+            DeviceBuffer* buffer = context->m_PendingBufferUploads[i].m_Buffer;
+            TouchResource(context, buffer);
+            buffer->m_HasPendingUpload = 0;
+            buffer->m_PendingFullUpload = 0;
+        }
+
+        frame_pool.m_Blocks.Swap(context->m_PendingBufferUploadPool.m_Blocks);
+        context->m_PendingBufferUploads.SetSize(0);
+        context->m_PendingBufferUploadBytes = 0;
+        return VK_SUCCESS;
+    }
+
+    static void WriteBufferUpload(void* destination, const void* data, uint32_t size)
+    {
+        if (data)
+        {
+            memcpy(destination, data, size);
+        }
+        else
+        {
+            memset(destination, 0, size);
+        }
+    }
+
+    static bool SetStagedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                           const void* data, uint32_t offset = 0, bool partial = false)
+    {
+        if (size == 0)
+        {
+            return true;
+        }
+
+        const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
+        if (buffer->m_PendingFullUpload && required_size <= buffer->m_Base.m_Size)
+        {
+            // No draw can observe intermediate values before the copy is recorded.
+            WriteBufferUpload(buffer->m_PendingFullUpload + offset, data, size);
+            buffer->m_Base.m_Size = required_size;
+            return true;
+        }
+
+        if (!context->m_FrameBegun && context->m_PendingBufferUploadBytes &&
+            (context->m_PendingBufferUploadBytes + size > PENDING_BUFFER_UPLOAD_BYTE_LIMIT ||
+             context->m_PendingBufferUploads.Size() >= PENDING_BUFFER_UPLOAD_COPY_LIMIT))
+        {
+            VkResult result = FlushPendingBufferUploads(context);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                return false;
+            }
+        }
+
+        DeviceBufferAllocation replacement;
+        if (buffer->m_MappedBackings || buffer->m_Allocation.m_Capacity < required_size)
+        {
+            VkResult result = CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
+                                                           required_size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                                           buffer->m_Usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &replacement,
+                                                           0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                return false;
+            }
+        }
+
+        BufferUploadPool* pool = context->m_FrameBegun
+            ? &context->m_BufferUploadPools[context->m_CurrentFrameInFlight]
+            : &context->m_PendingBufferUploadPool;
+        uint32_t staging_offset;
+        DeviceBufferAllocation* staging = AllocateBufferUpload(context, pool, size, &staging_offset);
+        if (!staging)
+        {
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement);
+            return false;
+        }
+
+        if (replacement.m_Handle.m_Buffer != VK_NULL_HANDLE)
+        {
+            if (buffer->m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE)
+            {
+                DestroyDeviceBufferDeferred(context, buffer);
+            }
+
+            buffer->m_Allocation = replacement;
+            buffer->m_Destroyed = 0;
+        }
+
+        buffer->m_Base.m_Size = required_size;
+
+        uint8_t* destination = (uint8_t*) staging->m_MappedDataPtr + staging_offset;
+        WriteBufferUpload(destination, data, size);
+
+        PendingBufferUpload upload;
+        upload.m_Buffer = buffer;
+        upload.m_Source = staging->m_Handle.m_Buffer;
+        upload.m_Region.srcOffset = staging_offset;
+        upload.m_Region.dstOffset = offset;
+        upload.m_Region.size = size;
+        if (context->m_FrameBegun)
+        {
+            SuspendRenderPass(context);
+            RecordVertexIndexUpload(context->m_MainCommandBuffers[context->m_CurrentFrameInFlight], upload);
+            TouchResource(context, buffer);
+        }
+        else
+        {
+            if (context->m_PendingBufferUploads.Full())
+            {
+                context->m_PendingBufferUploads.OffsetCapacity(16);
+            }
+
+            context->m_PendingBufferUploads.Push(upload);
+            context->m_PendingBufferUploadBytes += size;
+            buffer->m_HasPendingUpload = 1;
+            if (!partial)
+            {
+                buffer->m_PendingFullUpload = destination;
+            }
+        }
+
+        return true;
+    }
+
+    static VkResult PrepareMappedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size)
+    {
+        const DeviceBufferAllocation& active = buffer->m_Allocation;
+        if (active.m_MappedDataPtr && active.m_Capacity >= size && active.m_LastDrawSerial <= context->m_CompletedFrameSerial)
+        {
+            return VK_SUCCESS;
+        }
+
+        MappedBufferBackings* backings = buffer->m_MappedBackings;
+        DeviceBufferAllocation* reusable = 0;
+        DeviceBufferAllocation* empty = 0;
+        if (backings)
+        {
+            for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
+            {
+                DeviceBufferAllocation* spare = &backings->m_Spares[i];
+                if (spare->m_Handle.m_Buffer == VK_NULL_HANDLE)
+                {
+                    empty = spare;
+                }
+                else if (spare->m_Capacity >= size && spare->m_LastDrawSerial <= context->m_CompletedFrameSerial &&
+                         (!reusable || spare->m_Capacity < reusable->m_Capacity))
+                {
+                    reusable = spare;
+                }
+            }
+        }
+
+        DeviceBufferAllocation replacement;
+        if (reusable)
+        {
+            replacement = *reusable;
+        }
+        else
+        {
+            const VkDevice device = context->m_LogicalDevice.m_Device;
+            const VkMemoryPropertyFlags coherent_host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            VkResult result = CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, device, size,
+                                                           coherent_host, buffer->m_Usage, &replacement, 0, 0);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            result = replacement.MapMemory(device);
+            if (result != VK_SUCCESS)
+            {
+                DestroyDeviceBufferAllocation(device, &replacement);
+                return result;
+            }
+        }
+
+        if (backings)
+        {
+            DeviceBufferAllocation* spare = reusable ? reusable : empty;
+            if (!spare)
+            {
+                spare = &backings->m_Spares[backings->m_NextEviction++ % DM_MAX_FRAMES_IN_FLIGHT];
+                DestroyDeviceBufferAllocationDeferred(context, spare);
+            }
+
+            *spare = active;
+        }
+        else
+        {
+            // A full update can change policy. Retire a staged destination only after
+            // the new backing has been allocated and mapped successfully.
+            if (active.m_Handle.m_Buffer != VK_NULL_HANDLE)
+            {
+                DestroyDeviceBufferDeferred(context, buffer);
+            }
+            buffer->m_MappedBackings = new MappedBufferBackings();
+        }
+
+        buffer->m_Allocation = replacement;
+        buffer->m_Destroyed = 0;
+        return VK_SUCCESS;
+    }
+
+    static VkResult SetMappedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                               const void* data, uint32_t offset, bool partial)
+    {
+        const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
+        const void* previous = buffer->m_Allocation.m_MappedDataPtr;
+        VkResult result = PrepareMappedVertexIndexBuffer(context, buffer, required_size);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
+
+        uint8_t* mapped = (uint8_t*) buffer->m_Allocation.m_MappedDataPtr;
+        if (partial && mapped != previous)
+        {
+            // The previous backing stays mapped in the spare list. Preserve the bytes
+            // outside the patch while recorded draws continue using that backing.
+            memcpy(mapped, previous, required_size);
+        }
+
+        if (data)
+        {
+            memcpy(mapped + offset, data, size);
+        }
+        else
+        {
+            memset(mapped + offset, 0, size);
+        }
+
+        buffer->m_Base.m_Size = required_size;
+        return VK_SUCCESS;
+    }
+
+    static bool SetVertexIndexBufferData(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                         const void* data, BufferUsage usage)
+    {
+        if (size == 0)
+        {
+            return true;
+        }
+
+        // Unified-memory GPUs can draw from coherent memory without another copy.
+        // Discrete GPUs may expose host-visible VRAM through a limited BAR heap.
+        if (context->m_PhysicalDevice.m_Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+            (usage == BUFFER_USAGE_STREAM_DRAW || usage == BUFFER_USAGE_DYNAMIC_DRAW) &&
+            !(buffer->m_Usage & (VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) &&
+            SetMappedVertexIndexBuffer(context, buffer, size, data, 0, false) == VK_SUCCESS)
+        {
+            return true;
+        }
+
+        return SetStagedVertexIndexBuffer(context, buffer, size, data);
+    }
+
+    static void SetVertexIndexBufferSubData(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        if (size == 0)
+        {
+            return;
+        }
+
+        if (buffer->m_MappedBackings)
+        {
+            VkResult result = SetMappedVertexIndexBuffer(context, buffer, size, data, offset, true);
+            CHECK_VK_ERROR(result);
+        }
+        else
+        {
+            SetStagedVertexIndexBuffer(context, buffer, size, data, offset, true);
+        }
+    }
+
+    static DeviceBuffer* NewVertexIndexBuffer(VulkanContext* context, uint32_t size, const void* data,
+                                              BufferUsage buffer_usage, VkBufferUsageFlags usage_flags)
+    {
         if (buffer_usage & BUFFER_USAGE_TRANSFER)
         {
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         }
 
         DeviceBuffer* buffer = new DeviceBuffer(usage_flags);
-
-        if (size > 0)
+        if (!SetVertexIndexBufferData(context, buffer, size, data, buffer_usage))
         {
-            if (IsDynamicVertexOrIndexBuffer(buffer, buffer_usage))
-            {
-                SetDynamicDeviceBuffer(context, buffer, size, data, 0, false);
-            }
-            else
-            {
-                DeviceBufferUploadHelper(context, data, size, 0, buffer);
-            }
+            delete buffer;
+            return 0;
         }
 
-        return (HVertexBuffer) buffer;
+        return buffer;
+    }
+
+    static HVertexBuffer VulkanNewVertexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
+    {
+        return (HVertexBuffer) NewVertexIndexBuffer((VulkanContext*) _context, size, data, buffer_usage, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     }
 
     static void VulkanDeleteVertexBuffer(HVertexBuffer buffer)
@@ -3350,15 +3645,7 @@ namespace dmGraphics
     static void VulkanSetVertexBufferData(HVertexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         DM_PROFILE(__FUNCTION__);
-        DeviceBuffer* device_buffer = (DeviceBuffer*) buffer;
-        if (IsDynamicVertexOrIndexBuffer(device_buffer, buffer_usage))
-        {
-            SetDynamicDeviceBuffer(g_VulkanContext, device_buffer, size, data, 0, false);
-        }
-        else
-        {
-            SetDeviceBuffer(g_VulkanContext, device_buffer, size, 0, data);
-        }
+        SetVertexIndexBufferData(g_VulkanContext, (DeviceBuffer*) buffer, size, data, buffer_usage);
     }
 
     static void VulkanSetVertexBufferSubData(HVertexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
@@ -3367,14 +3654,7 @@ namespace dmGraphics
         assert(size > 0);
         DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
         assert(offset + size <= buffer_ptr->m_Base.m_Size);
-        if (buffer_ptr->m_Pool)
-        {
-            SetDynamicDeviceBuffer(g_VulkanContext, buffer_ptr, size, data, offset, true);
-        }
-        else
-        {
-            DeviceBufferUploadHelper(g_VulkanContext, data, size, offset, buffer_ptr);
-        }
+        SetVertexIndexBufferSubData(g_VulkanContext, buffer_ptr, offset, size, data);
     }
 
     static uint32_t VulkanGetMaxElementsVertices(HContext context)
@@ -3390,29 +3670,7 @@ namespace dmGraphics
 
     static HIndexBuffer VulkanNewIndexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
-        VulkanContext* context = (VulkanContext*) _context;
-        VkBufferUsageFlags usage_flags = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        if (buffer_usage & BUFFER_USAGE_TRANSFER)
-        {
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        }
-
-        DeviceBuffer* buffer = new DeviceBuffer(usage_flags);
-
-        if (size > 0)
-        {
-            if (IsDynamicVertexOrIndexBuffer(buffer, buffer_usage))
-            {
-                SetDynamicDeviceBuffer(context, buffer, size, data, 0, false);
-            }
-            else
-            {
-                DeviceBufferUploadHelper(context, data, size, 0, buffer);
-            }
-        }
-
-        return (HIndexBuffer) buffer;
+        return (HIndexBuffer) NewVertexIndexBuffer((VulkanContext*) _context, size, data, buffer_usage, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
     }
 
     static void VulkanDeleteIndexBuffer(HIndexBuffer buffer)
@@ -3430,15 +3688,7 @@ namespace dmGraphics
     static void VulkanSetIndexBufferData(HIndexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         DM_PROFILE(__FUNCTION__);
-        DeviceBuffer* device_buffer = (DeviceBuffer*) buffer;
-        if (IsDynamicVertexOrIndexBuffer(device_buffer, buffer_usage))
-        {
-            SetDynamicDeviceBuffer(g_VulkanContext, device_buffer, size, data, 0, false);
-        }
-        else
-        {
-            SetDeviceBuffer(g_VulkanContext, device_buffer, size, 0, data);
-        }
+        SetVertexIndexBufferData(g_VulkanContext, (DeviceBuffer*) buffer, size, data, buffer_usage);
     }
 
     static void VulkanSetIndexBufferSubData(HIndexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
@@ -3447,14 +3697,7 @@ namespace dmGraphics
         assert(buffer);
         DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
         assert(offset + size <= buffer_ptr->m_Base.m_Size);
-        if (buffer_ptr->m_Pool)
-        {
-            SetDynamicDeviceBuffer(g_VulkanContext, buffer_ptr, size, data, offset, true);
-        }
-        else
-        {
-            DeviceBufferUploadHelper(g_VulkanContext, data, size, offset, buffer_ptr);
-        }
+        SetVertexIndexBufferSubData(g_VulkanContext, buffer_ptr, offset, size, data);
     }
 
     static bool VulkanIsIndexBufferFormatSupported(HContext _context, IndexBufferFormat format)
@@ -6384,7 +6627,7 @@ namespace dmGraphics
         delete[] temp_data;
     }
 
-    static void DestroyStorageBufferUploadPool(VkDevice device, StorageBufferUploadPool* pool)
+    static void DestroyBufferUploadPool(VkDevice device, BufferUploadPool* pool)
     {
         for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
         {
@@ -6450,11 +6693,21 @@ namespace dmGraphics
         for (uint8_t i = 0; i < DM_ARRAY_SIZE(context->m_MainScratchBuffers); i++)
         {
             DestroyDeviceBufferAllocation(vk_device, &context->m_MainScratchBuffers[i].m_DeviceBuffer.m_Allocation);
-            DestroyStorageBufferUploadPool(vk_device, &context->m_StorageBufferUploadPools[i]);
+            DestroyBufferUploadPool(vk_device, &context->m_BufferUploadPools[i]);
         }
-        DestroyStorageBufferUploadPool(vk_device, &context->m_SynchronousStorageBufferUploadPool);
 
-        for (uint8_t i=0; i < DM_ARRAY_SIZE(context->m_MainDescriptorAllocators); i++)
+        DestroyBufferUploadPool(vk_device, &context->m_SynchronousBufferUploadPool);
+        for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+        {
+            DeviceBuffer* buffer = context->m_PendingBufferUploads[i].m_Buffer;
+            buffer->m_HasPendingUpload = 0;
+            buffer->m_PendingFullUpload = 0;
+        }
+        context->m_PendingBufferUploads.SetSize(0);
+        context->m_PendingBufferUploadBytes = 0;
+        DestroyBufferUploadPool(vk_device, &context->m_PendingBufferUploadPool);
+
+        for (uint8_t i = 0; i < DM_ARRAY_SIZE(context->m_MainDescriptorAllocators); i++)
         {
             DestroyDescriptorAllocator(vk_device, &context->m_MainDescriptorAllocators[i]);
         }
@@ -6966,7 +7219,7 @@ namespace dmGraphics
         // Create a temporary stage buffer that we can map to
         DeviceBuffer stage_buffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device, buffer_size,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer);
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer, 0, 0);
         CHECK_VK_ERROR(res);
 
         // Record the copy after pending draws, then submit and wait before
