@@ -26,7 +26,7 @@ namespace dmThread
      */
     static inline bool PlatformHasThreadSupport()
     {
-    #if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
+    #if defined(DM_HAS_THREADS)
         return true;
     #else
         return false;

@@ -51,7 +51,7 @@ TEST(GraphicsUtil, PackRGBAClampsComponents)
     ASSERT_EQ(255u, rgba[3]);
 }
 
-#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
+#if defined(DM_HAS_THREADS)
 struct RetirementCompletion
 {
     dmArray<uint32_t*>                      m_Submitted;
@@ -2353,7 +2353,7 @@ TEST_F(dmGraphicsTest, TextureInfoInvalidHandle)
     }
 }
 
-#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
+#if defined(DM_HAS_THREADS)
 struct TextureInfoWriter
 {
     dmGraphics::Texture* m_Texture;
@@ -2409,7 +2409,7 @@ static void TestTextureAsyncCallback(dmGraphics::HTexture texture, void* user_da
     *value = 1;
 }
 
-#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
+#if defined(DM_HAS_THREADS)
 
 class dmGraphicsJobQueueTest : public dmGraphicsTestT<true, 0>
 {
@@ -2743,7 +2743,7 @@ TEST_F(dmGraphicsTest, TestTextureAsyncDelete)
 
     m_NullContext->m_UseAsyncTextureLoad = tmp_async_load;
 }
-#endif
+#endif // DM_HAS_THREADS
 
 TEST_F(dmGraphicsSynchronousTest, TestTextureAsyncCallbackWithoutAsyncSupport)
 {

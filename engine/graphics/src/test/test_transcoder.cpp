@@ -116,7 +116,7 @@ static uint32_t GetPayloadPixelCount()
     return rgba_size / 4;
 }
 
-#if defined(DM_HAS_THREADS) && !defined(DM_USE_SINGLE_THREAD) && !defined(__EMSCRIPTEN__)
+#if defined(DM_HAS_THREADS)
 struct FirstTranscode
 {
     std::atomic<bool>* m_Finished;
