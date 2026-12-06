@@ -1,8 +1,8 @@
-diff -ruwN --exclude=.git repo_a/Makefile repo_b/Makefile
---- repo_a/Makefile	2026-04-29 14:37:00
-+++ repo_b/Makefile	2026-04-29 14:37:00
-@@ -94,7 +94,7 @@
- FILE_A= libluajit.a
+diff --git a/Makefile b/Makefile
+index 2e97ed6aa41b8ca20b62e60cee923806e6a2c2dd..7894936ab4d1bd6e31cebf1d07d615c09ab1707c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -95,7 +95,7 @@ FILE_A= libluajit.a
  FILE_SO= libluajit.so
  FILE_MAN= luajit.1
  FILE_PC= luajit.pc
@@ -11,21 +11,45 @@ diff -ruwN --exclude=.git repo_a/Makefile repo_b/Makefile
  FILES_JITLIB= bc.lua bcsave.lua dump.lua p.lua v.lua zone.lua \
  	      dis_x86.lua dis_x64.lua dis_arm.lua dis_arm64.lua \
  	      dis_arm64be.lua dis_ppc.lua dis_mips.lua dis_mipsel.lua \
-diff -ruwN --exclude=.git repo_a/src/luajit_rolling.h repo_b/src/luajit_rolling.h
---- repo_a/src/luajit_rolling.h	2026-04-29 14:37:00
-+++ repo_b/src/luajit_rolling.h	2026-04-29 14:37:00
-@@ -32,7 +32,7 @@
+diff --git a/src/lj_alloc.c b/src/lj_alloc.c
+index 7dfbed8cd3fc595eef952f8981766030aa0722be..eb660f22fdaf4dc45431ef8e813da59345fb4a11 100644
+--- a/src/lj_alloc.c
++++ b/src/lj_alloc.c
+@@ -36,7 +36,7 @@
+ #ifndef LUAJIT_USE_SYSMALLOC
  
- #define LUAJIT_VERSION		"LuaJIT 2.1.ROLLING"
- #define LUAJIT_VERSION_NUM	20199  /* Deprecated. */
--#define LUAJIT_VERSION_SYM	luaJIT_version_2_1_ROLLING
-+#define LUAJIT_VERSION_SYM	dm_luaJIT_version_2_1_ROLLING
- #define LUAJIT_COPYRIGHT	"Copyright (C) 2005-2025 Mike Pall"
- #define LUAJIT_URL		"https://luajit.org/"
+ #define MAX_SIZE_T		(~(size_t)0)
+-#define MALLOC_ALIGNMENT	((size_t)8U)
++#define MALLOC_ALIGNMENT	((size_t)16U)
  
-diff -ruwN --exclude=.git repo_a/src/lua.h repo_b/src/lua.h
---- repo_a/src/lua.h	2026-04-29 14:37:00
-+++ repo_b/src/lua.h	2026-04-29 14:37:00
+ #define DEFAULT_GRANULARITY	((size_t)128U * (size_t)1024U)
+ #define DEFAULT_TRIM_THRESHOLD	((size_t)2U * (size_t)1024U * (size_t)1024U)
+diff --git a/src/lj_obj.h b/src/lj_obj.h
+index 30991a7e9bf796e9706130162b0ec0ffbaf9e01a..64a9ab66c2188fed61bb9d309dcab16574d96dcb 100644
+--- a/src/lj_obj.h
++++ b/src/lj_obj.h
+@@ -320,7 +320,7 @@ typedef struct GCstr {
+ /* -- Userdata object ----------------------------------------------------- */
+ 
+ /* Userdata object. Payload follows. */
+-typedef struct GCudata {
++typedef struct LJ_ALIGN(16) GCudata {
+   GCHeader;
+   uint8_t udtype;	/* Userdata type. */
+   uint8_t unused2;
+@@ -330,6 +330,8 @@ typedef struct GCudata {
+   uint32_t align1;	/* To force 8 byte alignment of the payload. */
+ } GCudata;
+ 
++LJ_STATIC_ASSERT((sizeof(GCudata) % 16) == 0);
++
+ /* Userdata types. */
+ enum {
+   UDTYPE_USERDATA,	/* Regular userdata. */
+diff --git a/src/lua.h b/src/lua.h
+index 6d1634d1ce39bd818d8693ee2f320b3ced12ff26..6f3c24d4cb1e08063985972c75a3f8474ae5a7cd 100644
+--- a/src/lua.h
++++ b/src/lua.h
 @@ -14,6 +14,7 @@
  
  
@@ -34,9 +58,11 @@ diff -ruwN --exclude=.git repo_a/src/lua.h repo_b/src/lua.h
  
  
  #define LUA_VERSION	"Lua 5.1"
-diff -ruwN --exclude=.git repo_a/src/lua_rename.h repo_b/src/lua_rename.h
---- repo_a/src/lua_rename.h	1970-01-01 01:00:00
-+++ repo_b/src/lua_rename.h	2026-04-29 14:37:00
+diff --git a/src/lua_rename.h b/src/lua_rename.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..295beb0912daec8a35517afc961729cfb310823f
+--- /dev/null
++++ b/src/lua_rename.h
 @@ -0,0 +1,166 @@
 +#ifndef DM_LUA_RENAME_H
 +#define DM_LUA_RENAME_H
@@ -204,3 +230,16 @@ diff -ruwN --exclude=.git repo_a/src/lua_rename.h repo_b/src/lua_rename.h
 +#define luaJIT_setmode DM_LUA_RENAME(luaJIT_setmode)
 +
 +#endif
+diff --git a/src/luajit_rolling.h b/src/luajit_rolling.h
+index f0b64f2a9cbd24b3a4e5e07eb42fbe56fee6979b..a5dd1e822ac3887fd068ab58599add1a7b538c6b 100644
+--- a/src/luajit_rolling.h
++++ b/src/luajit_rolling.h
+@@ -32,7 +32,7 @@
+ 
+ #define LUAJIT_VERSION		"LuaJIT 2.1.ROLLING"
+ #define LUAJIT_VERSION_NUM	20199  /* Deprecated. */
+-#define LUAJIT_VERSION_SYM	luaJIT_version_2_1_ROLLING
++#define LUAJIT_VERSION_SYM	dm_luaJIT_version_2_1_ROLLING
+ #define LUAJIT_COPYRIGHT	"Copyright (C) 2005-2026 Mike Pall"
+ #define LUAJIT_URL		"https://luajit.org/"
+ 

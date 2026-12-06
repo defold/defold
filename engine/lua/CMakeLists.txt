@@ -17,7 +17,7 @@ if(TARGET_PLATFORM MATCHES "arm64-ios|arm64_sim-ios")
   list(APPEND LUA_DEFINES LUA_NO_SYSTEM)
 endif()
 
-set(LUA_LIB_SOURCES
+set(LUA_CORE_SOURCES
   "${LUA_CORE_DIR}/lapi.c"
   "${LUA_CORE_DIR}/lcode.c"
   "${LUA_CORE_DIR}/ldebug.c"
@@ -37,7 +37,9 @@ set(LUA_LIB_SOURCES
   "${LUA_CORE_DIR}/lundump.c"
   "${LUA_CORE_DIR}/lvm.c"
   "${LUA_CORE_DIR}/lzio.c"
-  "${LUA_CORE_DIR}/lauxlib.c"
+  "${LUA_CORE_DIR}/lauxlib.c")
+set(LUA_LIB_SOURCES
+  ${LUA_CORE_SOURCES}
   "${LUA_CORE_DIR}/lbaselib.c"
   "${LUA_CORE_DIR}/ldblib.c"
   "${LUA_CORE_DIR}/liolib.c"
@@ -68,14 +70,37 @@ if(TARGET_PLATFORM MATCHES "^(x86_64-linux|arm64-linux|x86_64-win32|x86_64-macos
   target_compile_definitions(lua_bin PRIVATE ${LUA_DEFINES})
   target_link_libraries(lua_bin PRIVATE lua)
 
-  defold_add_executable(luac "${LUA_CORE_DIR}/luac.c" "${LUA_CORE_DIR}/print.c" ${LUA_ASAN_SOURCE})
+  # Compile only the Lua core required by the standalone compiler, with its own size settings.
+  defold_add_executable(luac "${LUA_CORE_DIR}/luac.c" "${LUA_CORE_DIR}/print.c" ${LUA_CORE_SOURCES})
   target_include_directories(luac PRIVATE "${LUA_CORE_DIR}" "${LUA_SRC_DIR}")
   target_compile_definitions(luac PRIVATE ${LUA_DEFINES})
-  target_link_libraries(luac PRIVATE lua)
+  defold_target_skip_sanitizer(luac)
+  set_target_properties(luac PROPERTIES DEFOLD_NO_DEBUG_INFO ON
+    MSVC_DEBUG_INFORMATION_FORMAT "" MSVC_RUNTIME_CHECKS "")
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT LUA_COMPILER_IPO_SUPPORTED LANGUAGES C)
+  if(LUA_COMPILER_IPO_SUPPORTED)
+    set_property(TARGET luac PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+  endif()
+  # Apply these options after the configuration's optimization flags from defold_sdk.
+  add_library(luac_size_options INTERFACE)
+  target_link_libraries(luac PRIVATE luac_size_options)
+  if(MSVC)
+    target_compile_options(luac_size_options INTERFACE /O1 /Gy /Gw)
+    target_link_options(luac PRIVATE /DEBUG:NONE /OPT:REF /OPT:ICF /INCREMENTAL:NO)
+  else()
+    target_compile_options(luac_size_options INTERFACE -Oz -ffunction-sections -fdata-sections)
+    target_link_options(luac PRIVATE -Oz)
+    if(TARGET_PLATFORM MATCHES "macos$")
+      target_link_options(luac PRIVATE "LINKER:-dead_strip_dylibs,-no_exported_symbols,-S,-x")
+    else()
+      target_link_options(luac PRIVATE "LINKER:--strip-all")
+    endif()
+  endif()
 
   if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
     target_link_libraries(lua_bin PRIVATE dl)
-    target_link_libraries(luac PRIVATE dl)
+    target_link_libraries(luac PRIVATE m)
   endif()
 endif()
 

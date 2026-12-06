@@ -9,6 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#endif
+
 #define luac_c
 #define LUA_CORE
 
@@ -188,6 +192,14 @@ int main(int argc, char* argv[])
  lua_State* L;
  struct Smain s;
  int i=doargs(argc,argv);
+#if defined(_WIN32)
+    /* The engine parses buffers. Read past Ctrl-Z when validating a source file. */
+    if (!dumping)
+    {
+        _set_fmode(_O_BINARY);
+    }
+
+#endif
  argc-=i; argv+=i;
  if (argc<=0) usage("no input files given");
  L=lua_open();

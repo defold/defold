@@ -1,8 +1,9 @@
 # LuaJIT
 
 LuaJIT is built from the bundled upstream revision
-`3e223cb8a41cff3b92931acb846af7b67a5d2537`, with `defold.patch` renaming its
-public Lua symbols to avoid conflicts with other libraries.
+`63c8f1a9b479ba5518cf6a170ff7729178bc3cfd`, with `defold.patch` renaming its
+public Lua symbols to avoid conflicts with other libraries and preserving
+Defold's 16-byte userdata and allocator alignment.
 
 Build and install it through the regular Defold platform setup:
 
@@ -48,6 +49,15 @@ needed by the generators. The runtime still uses the Android SDK and its platfor
 flags.
 See the [upstream cross-compilation requirements](https://luajit.org/install.html#cross).
 
-To update, change the revision in `version.sh` and `CMakeLists.txt`, bundle
-the corresponding upstream archive, and regenerate `defold.patch` with
-`make-patch.sh`. LuaJIT is installed directly and no package tarballs are built.
+To update LuaJIT, change the revision in `version.sh` and `CMakeLists.txt` and
+bundle the corresponding upstream archive. In a clean LuaJIT checkout at that
+revision, apply the existing Defold patch and stage any adjustments needed for
+the new upstream code. Run these commands from the Defold repository root:
+
+```sh
+git -C "$LUAJIT_CHECKOUT" apply --index "$PWD/external/luajit/defold.patch"
+external/luajit/make-patch.sh "$LUAJIT_CHECKOUT"
+```
+
+The script writes `external/luajit/defold.patch` from the staged tree, including
+new files such as `src/lua_rename.h`.
