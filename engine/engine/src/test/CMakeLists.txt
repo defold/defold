@@ -209,10 +209,11 @@ defold_add_to_run_tests(run_test_engine_test_content RUN_GROUP bob_test_content 
 
 if(DEFOLD_WITH_BOX3D AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
   set(_box3d_content "${ENGINE_TEST_RUNTIME_ROOT}/build/default")
+  # Exercise the same clamped scale in the simulation and the Lua body API.
   set(_box3d_transform_command "$<TARGET_FILE:dmengine_headless>"
     "--config=resource.uri=${_box3d_content}"
     --config=bootstrap.main_collection=/physics/box3d_body_transform.collectionc
-    --config=physics.type=3D --config=physics.scale=0.25 --config=physics.use_fixed_timestep=1
+    --config=physics.type=3D --config=physics.scale=0.005 --config=physics.use_fixed_timestep=1
     "${_box3d_content}/game.projectc")
   add_custom_target(run_test_box3d_body_transform COMMAND ${_box3d_transform_command}
     DEPENDS dmengine_headless engine_test_content VERBATIM)

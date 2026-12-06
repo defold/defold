@@ -14,6 +14,7 @@
 
 #include <box3d/box3d.h>
 #include <dlib/configfile.h>
+#include <dlib/math.h>
 #include <extension/extension.hpp>
 #include <gameobject/script.h>
 #include <script/script.h>
@@ -181,7 +182,7 @@ namespace dmGameSystem
         lua_pop(L, 1);
         luaL_register(L, "b3d", MODULE);
         float scale = params->m_ConfigFile ? dmConfigFile::GetFloat(params->m_ConfigFile, "physics.scale", 1.0f) : 1.0f;
-        ScriptBox3DInitializeBody(L, scale);
+        ScriptBox3DInitializeBody(L, dmMath::Clamp(scale, dmPhysics::MIN_SCALE, dmPhysics::MAX_SCALE));
         ScriptBox3DInitializeWorld(L);
         lua_pop(L, 1);
         return dmExtension::RESULT_OK;
