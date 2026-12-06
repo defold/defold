@@ -1542,18 +1542,25 @@
 (defn- desc-input-substitute [description input-label not-found]
   (get-in description [:input input-label :options :substitute] not-found))
 
-(defn- pull-input-source-value [node arc {:keys [basis-ref] :as evaluation-context}]
+(defn- pull-input-source-value [{:keys [basis-ref] :as evaluation-context} arc]
+  (let [source-node (ig/node-by-id-at @basis-ref (gt/source-id arc))]
+    (gt/produce-value source-node (gt/source-label arc) evaluation-context)))
+
+(defn- pull-shell-input-source-value [{:keys [basis-ref] :as evaluation-context} arc]
   (let [source-node (ig/node-by-id-at @basis-ref (gt/source-id arc))
         source-label (gt/source-label arc)]
-    (when-not (and (shell-node? node)
-                   (output-will-materialize? source-node source-label))
+    (when-not (output-will-materialize? source-node source-label)
       (gt/produce-value source-node source-label evaluation-context))))
 
+(defn- input-source-value-fn [target-node]
+  (if (shell-node? target-node)
+    pull-shell-input-source-value
+    pull-input-source-value))
+
 (defn pull-first-input-value
-  [node input-label evaluation-context]
-  (let [{:keys [basis-ref]} evaluation-context]
-    (when-let [arc (first (ig/arcs-by-target @basis-ref (gt/node-id node) input-label))]
-      (pull-input-source-value node arc evaluation-context))))
+  [node input-label {:keys [basis-ref] :as evaluation-context}]
+  (when-let [arc (first (ig/arcs-by-target @basis-ref (gt/node-id node) input-label))]
+    ((input-source-value-fn node) evaluation-context arc)))
 
 (defn pull-first-input-with-substitute
   [sub node input-label evaluation-context]
@@ -1565,10 +1572,9 @@
   `(pull-first-input-value ~node-sym ~input-label ~evaluation-context-sym))
 
 (defn pull-input-values
-  [node input-label evaluation-context]
-  (let [{:keys [basis-ref]} evaluation-context]
-    (mapv #(pull-input-source-value node % evaluation-context)
-          (ig/arcs-by-target @basis-ref (gt/node-id node) input-label))))
+  [node input-label {:keys [basis-ref] :as evaluation-context}]
+  (mapv (partial (input-source-value-fn node) evaluation-context)
+        (ig/arcs-by-target @basis-ref (gt/node-id node) input-label)))
 
 (defn pull-input-values-with-substitute
   [sub node input-label evaluation-context]
