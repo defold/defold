@@ -32,7 +32,9 @@ import com.dynamo.bob.Task;
 import com.dynamo.graphics.proto.Graphics;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 import com.dynamo.graphics.proto.Graphics.VertexAttribute;
+import com.dynamo.render.proto.Material.CompiledMaterial;
 import com.dynamo.render.proto.Material.MaterialDesc;
+import com.dynamo.render.proto.Material.MaterialRenderState;
 import com.dynamo.bob.BuilderParams;
 import com.dynamo.bob.CompileExceptionError;
 import com.dynamo.bob.ProtoBuilder;
@@ -41,7 +43,7 @@ import com.dynamo.bob.ProtoParams;
 // For tests
 import com.google.protobuf.TextFormat;
 
-@ProtoParams(srcClass = MaterialDesc.class, messageClass = MaterialDesc.class)
+@ProtoParams(srcClass = MaterialDesc.class, messageClass = CompiledMaterial.class)
 @BuilderParams(name = "Material", inExts = {".material"}, outExt = ".materialc")
 public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
 
@@ -114,13 +116,6 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         }
     }
 
-    private static void buildSamplers(MaterialDesc.Builder materialBuilder) throws CompileExceptionError {
-        for (int i=0; i < materialBuilder.getSamplersCount(); i++) {
-            MaterialDesc.Sampler sampler = materialBuilder.getSamplers(i);
-            materialBuilder.setSamplers(i, GraphicsUtil.buildSampler(sampler));
-        }
-    }
-
     public static String getShaderName(String vertexProgram, String fragmentProgram, int maxPageCount, String ext) {
         long shaderProgramHash = MurmurHash.hash64(vertexProgram + fragmentProgram + maxPageCount);
         return String.format("shader_%d%s", shaderProgramHash, ext);
@@ -163,25 +158,8 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         return materialTaskBuilder.build();
     }
 
-    private static void applyVariantTextureArray(MaterialDesc.Builder materialBuilder, ShaderDesc.Builder shaderBuilder) {
-        for (ShaderDesc.Shader shader : shaderBuilder.getShadersList()) {
-            if (shader.getVariantTextureArray()) {
-                for (ShaderDesc.ResourceBinding resourceBinding : shaderBuilder.getReflection().getTexturesList()) {
-                    if (resourceBinding.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D_ARRAY ||
-                            resourceBinding.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D_ARRAY) {
-
-                        MaterialDesc.Sampler.Builder samplerBuilder = getSamplerBuilder(materialBuilder.getSamplersBuilderList(), resourceBinding.getName());
-
-                        if (samplerBuilder != null) {
-                            for (int i = 0; i < materialBuilder.getMaxPageCount(); i++) {
-                                samplerBuilder.addNameIndirections(MurmurHash.hash64(VariantTextureArrayFallback.samplerNameToSliceSamplerName(resourceBinding.getName(), i)));
-                            }
-                        }
-                    }
-                }
-                break;
-            }
-        }
+    public static boolean hasTextureArrayFallback(ShaderDesc shader) {
+        return shader.getShadersList().stream().anyMatch(ShaderDesc.Shader::getVariantTextureArray);
     }
 
     private static void addPbrParameter(MaterialDesc.PbrParameters.Builder pbrParametersBuilder, PbrParameterType type) {
@@ -282,24 +260,71 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         return parameters.getHasParameters() ? parameters.setHasFixedLayout(hasFixedLayout).build() : null;
     }
 
-    private static void buildPbrParameters(MaterialDesc.Builder materialBuilder, ShaderDesc.Builder shaderBuilder) {
-        MaterialDesc.PbrParameters builtPbrParameters = makePbrParametersProtoMessage(shaderBuilder.getReflection());
-        if (builtPbrParameters != null) {
-            materialBuilder.setPbrParameters(builtPbrParameters);
-        }
+    // Bob and the editor pass the authored material and the resolved program path through the same compiler.
+    public static CompiledMaterial compileMaterial(MaterialDesc source, String program, ShaderDesc.ShaderReflection reflection,
+                                                    boolean textureArrayFallback) throws CompileExceptionError {
+        MaterialDesc.Builder material = source.toBuilder();
+        migrateTexturesToSamplers(material);
+        buildVertexAttributes(material);
+        MaterialDesc.PbrParameters pbr = makePbrParametersProtoMessage(reflection);
+        return buildCompiledMaterial(material.build(), program, reflection, textureArrayFallback,
+                pbr == null ? MaterialDesc.PbrParameters.getDefaultInstance() : pbr);
     }
 
-    // Auxiliary data is constructed here for the materialBuilder.
-    // It is used for both the stand-alone invocation and during project building.
-    private static MaterialDesc finalizeMaterial(MaterialDesc.Builder materialBuilder, ShaderDesc.Builder shaderBuilder) throws CompileExceptionError {
-        migrateTexturesToSamplers(materialBuilder);
-        buildVertexAttributes(materialBuilder);
-        buildSamplers(materialBuilder);
-        if (shaderBuilder != null) {
-            applyVariantTextureArray(materialBuilder, shaderBuilder);
-            buildPbrParameters(materialBuilder, shaderBuilder);
+    static CompiledMaterial buildCompiledMaterial(MaterialDesc material, String program, ShaderDesc.ShaderReflection reflection,
+                                                  boolean textureArrayFallback, MaterialDesc.PbrParameters pbr) throws CompileExceptionError {
+        byte[] bytes = RenderJni.BuildMaterialRenderState(material.toByteArray(), reflection.toByteArray(), pbr.toByteArray());
+        if (bytes == null) {
+            throw new CompileExceptionError("Unable to compile material render state");
         }
-        return materialBuilder.build();
+        MaterialRenderState.Builder state;
+        try {
+            state = MaterialRenderState.newBuilder().mergeFrom(bytes);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw new IllegalStateException("Invalid native material render state", e);
+        }
+
+        HashMap<Long, VertexAttribute> attributes = new HashMap<>();
+        for (VertexAttribute attribute : material.getAttributesList()) {
+            attributes.put(attribute.getNameHash(), attribute);
+        }
+        for (VertexAttribute.Builder layout : state.getAttributesBuilderList()) {
+            VertexAttribute attribute = attributes.get(layout.getNameHash());
+            if (attribute != null) {
+                layout.setName(attribute.getName()).setBinaryValues(attribute.getBinaryValues());
+            }
+        }
+
+        CompiledMaterial.Builder compiled = CompiledMaterial.newBuilder()
+                .setName(material.getName()).addAllTags(material.getTagsList())
+                .setProgram(program).setMaxPageCount(material.getMaxPageCount()).setRenderState(state);
+        HashMap<Long, Integer> samplerIndices = new HashMap<>();
+        for (int i = 0; i < state.getSamplersCount(); ++i) {
+            samplerIndices.put(state.getSamplers(i).getNameHash(), i);
+        }
+        HashMap<Long, ShaderDesc.ShaderDataType> textureTypes = new HashMap<>();
+        for (ShaderDesc.ResourceBinding texture : reflection.getTexturesList()) {
+            textureTypes.put(texture.getNameHash(), texture.getType().getShaderType());
+        }
+        for (MaterialDesc.Sampler sampler : material.getSamplersList()) {
+            long nameHash = MurmurHash.hash64(sampler.getName());
+            Integer index = samplerIndices.get(nameHash);
+            if (index == null) {
+                continue;
+            }
+            CompiledMaterial.SamplerBinding.Builder binding = compiled.addSamplerBindingsBuilder().setSamplerIndex(index);
+            if (!sampler.getTexture().isEmpty()) {
+                binding.setTexture(ProtoBuilders.replaceTextureName(sampler.getTexture()));
+            }
+            ShaderDesc.ShaderDataType type = textureTypes.get(nameHash);
+            if (textureArrayFallback && (type == ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D_ARRAY ||
+                    type == ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D_ARRAY)) {
+                for (int page = 0; page < material.getMaxPageCount(); ++page) {
+                    binding.addNameIndirections(MurmurHash.hash64(VariantTextureArrayFallback.samplerNameToSliceSamplerName(sampler.getName(), page)));
+                }
+            }
+        }
+        return compiled.build();
     }
 
     @Override
@@ -312,39 +337,11 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         BuilderUtil.checkResource(this.project, res, "vertex program", materialBuilder.getVertexProgram());
         BuilderUtil.checkResource(this.project, res, "fragment program", materialBuilder.getFragmentProgram());
 
-        getShaderProgram(materialBuilder);
         IResource shaderResource = getShaderProgram(materialBuilder);
-
-        materialBuilder.setProgram(ResourceUtil.minifyPathAndChangeExt(shaderResource.getPath(), ".spc"));
-        materialBuilder.setVertexProgram("");
-        materialBuilder.setFragmentProgram("");
-
-        ShaderDesc.Builder shaderBuilder = ShaderDesc.newBuilder();
-        shaderBuilder.mergeFrom(resShader.getContent());
-
-        MaterialDesc materialDesc = finalizeMaterial(materialBuilder, shaderBuilder);
-
-        task.output(0).setContent(materialDesc.toByteArray());
-    }
-
-    private static MaterialDesc.Sampler.Builder getSamplerBuilder(List<MaterialDesc.Sampler.Builder> samplerBuilders, String samplerName) {
-        for (MaterialDesc.Sampler.Builder builder : samplerBuilders) {
-            if (builder.getName().equals(samplerName)) {
-                return builder;
-            }
-        }
-        return null;
-    }
-
-    private static ShaderDesc.Builder getShaderBuilderFromResource(String path) {
-        try {
-            byte[] data = Files.readAllBytes(Paths.get(path));
-            ShaderDesc.Builder shaderBuilder = ShaderDesc.newBuilder();
-            shaderBuilder.mergeFrom(data);
-            return shaderBuilder;
-        } catch (Exception e) {
-            return null;
-        }
+        String program = ResourceUtil.minifyPathAndChangeExt(shaderResource.getPath(), ".spc");
+        ShaderDesc shader = ShaderDesc.parseFrom(resShader.getContent());
+        CompiledMaterial material = compileMaterial(materialBuilder.build(), program, shader.getReflection(), hasTextureArrayFallback(shader));
+        task.output(0).setContent(material.toByteArray());
     }
 
     // Running standalone:
@@ -353,46 +350,21 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
 
         System.setProperty("java.awt.headless", "true");
 
-        String basedir = ".";
-        String pathIn = args[0];
-        // The .spc path is automatically passed in from waf, but it's currently not used since we derive the path from the material
-        // String pathSpc = args[1];
-        String pathOut = args[2];
-        String shaderName = null;
-        File fileIn = new File(pathIn);
-        File fileOut = new File(pathOut);
+        Path materialPath = Paths.get(args[0]);
+        Path shaderPath = Paths.get(args[1]);
+        Path outputPath = Paths.get(args[2]);
+        Path contentRoot = Paths.get(args.length >= 5 ? args[4] : ".").toAbsolutePath();
 
-        if (args.length >= 4) {
-            shaderName = args[3];
-        }
-
-        if (args.length >= 5) {
-            basedir = args[4];
-        }
-
-        try (Reader reader = new BufferedReader(new FileReader(pathIn));
-             OutputStream output = new BufferedOutputStream(new FileOutputStream(pathOut))) {
-
-            MaterialDesc.Builder materialBuilder = MaterialDesc.newBuilder();
+        MaterialDesc.Builder materialBuilder = MaterialDesc.newBuilder();
+        try (Reader reader = Files.newBufferedReader(materialPath)) {
             TextFormat.merge(reader, materialBuilder);
-
-            if (shaderName == null) {
-                shaderName = getShaderName(materialBuilder, ".spc");
-            }
-
-            // Construct the project-relative path based from the input material file
-            Path basedirAbsolutePath = Paths.get(basedir).toAbsolutePath();
-            Path shaderProgramProjectPath = Paths.get(fileIn.getAbsolutePath().replace(fileIn.getName(), shaderName));
-            Path shaderProgramRelativePath = basedirAbsolutePath.relativize(shaderProgramProjectPath);
-            Path shaderProgramBuildPath = Paths.get(fileOut.getAbsolutePath()).getParent().resolve(shaderName);
-            String shaderProgramProjectStr = "/" + shaderProgramRelativePath.toString().replace("\\", "/");
-
-            materialBuilder.setProgram(shaderProgramProjectStr);
-
-            ShaderDesc.Builder shaderBuilder = getShaderBuilderFromResource(shaderProgramBuildPath.toString());
-
-            MaterialDesc materialDesc = finalizeMaterial(materialBuilder, shaderBuilder);
-            materialDesc.writeTo(output);
         }
+
+        String shaderName = args.length >= 4 ? args[3] : getShaderName(materialBuilder, ".spc");
+        Path projectPath = contentRoot.relativize(materialPath.toAbsolutePath().resolveSibling(shaderName));
+        String program = "/" + projectPath.toString().replace(File.separatorChar, '/');
+        ShaderDesc shader = ShaderDesc.parseFrom(Files.readAllBytes(shaderPath));
+        CompiledMaterial compiled = compileMaterial(materialBuilder.build(), program, shader.getReflection(), hasTextureArrayFallback(shader));
+        Files.write(outputPath, compiled.toByteArray());
     }
 }

@@ -119,7 +119,7 @@ public class ComputeBuilderTest extends AbstractProtoBuilderTest {
         assertEquals(2, compute.getSamplersCount());
         assertEquals(constantTypes.length, compute.getConstantsCount());
 
-        List<MaterialDesc.Sampler> samplers = compute.getSamplersList();
+        List<ComputeDesc.Sampler> samplers = compute.getSamplersList();
         List<MaterialDesc.Constant> constants = compute.getConstantsList();
 
         assertEquals("texture_in", samplers.get(0).getName());
