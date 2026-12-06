@@ -25,6 +25,7 @@
 
 struct dmWindow
 {
+    dmPlatform::WindowGraphicsCloseCallback m_GraphicsClose;
     WindowCreateParams m_CreateParams;
     uint32_t           m_WindowWidth;
     uint32_t           m_WindowHeight;
@@ -70,6 +71,7 @@ namespace dmPlatform
 
     void DeleteWindow(HWindow window)
     {
+        window->m_GraphicsClose.Run();
         delete window;
     }
 
@@ -88,12 +90,32 @@ namespace dmPlatform
         return WINDOW_RESULT_OK;
     }
 
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback)
+    {
+        window->m_GraphicsClose = callback;
+    }
+
+#endif
+
     void CloseWindow(HWindow window)
     {
+        window->m_GraphicsClose.Run();
         window->m_WindowOpened = 0;
         window->m_WindowWidth  = 0;
         window->m_WindowHeight = 0;
     }
+
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+    void RequestClose(HWindow window)
+    {
+        if (window->m_WindowOpened)
+        {
+            TriggerCloseCallback(window);
+        }
+    }
+
+#endif
 
     uint32_t GetWindowWidth(HWindow window)
     {

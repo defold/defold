@@ -402,7 +402,7 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|x86_64-linux|x86_64-win32
   defold_add_executable(fontviewer EXCLUDE_FROM_ALL
     "${FONT_TEST_ROOT}/fontviewer/fontviewer.cpp"
     "${FONT_TEST_ROOT}/fontviewer/fontviewer_nuklear.cpp"
-    "${FONT_TEST_ROOT}/fontviewer/fontviewer_macos.cpp"
+    "${FONT_TEST_ROOT}/fontviewer/fontviewer_input.cpp"
     "${FONTVIEWER_GENERATED_DIR}/__exported_symbols_fontviewer.cpp"
     "${FONTVIEWER_ENGLISH_FONT_CPP}"
     "${FONTVIEWER_ARABIC_FONT_CPP}"
@@ -431,7 +431,11 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|x86_64-linux|x86_64-win32
   defold_target_link_platform(fontviewer "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_socket(fontviewer "${TARGET_PLATFORM}" PRIVATE)
   if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos)$")
-    target_link_libraries(fontviewer PRIVATE "-framework IOKit")
+    target_sources(fontviewer PRIVATE "${FONT_TEST_ROOT}/fontviewer/fontviewer_cocoa.mm")
+  elseif(TARGET_PLATFORM STREQUAL "x86_64-win32")
+    target_sources(fontviewer PRIVATE "${FONT_TEST_ROOT}/fontviewer/fontviewer_win32.cpp")
+  else()
+    target_sources(fontviewer PRIVATE "${FONT_TEST_ROOT}/fontviewer/fontviewer_linux.cpp")
   endif()
   if(TARGET_PLATFORM MATCHES "x86_64-linux")
     find_package(Threads REQUIRED)

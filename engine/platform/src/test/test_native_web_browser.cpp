@@ -110,6 +110,11 @@ extern "C"
         g_Window = 0;
     }
 
+    EMSCRIPTEN_KEEPALIVE void TestSetSize(uint32_t width, uint32_t height)
+    {
+        dmPlatform::SetWindowSize(g_Window, width, height);
+    }
+
     EMSCRIPTEN_KEEPALIVE void TestFrame()
     {
         dmPlatform::PollEvents(g_Window);
@@ -143,10 +148,15 @@ extern "C"
            g_Window ? dmPlatform::GetWindowWidth(g_Window) : 0,
            g_Window ? dmPlatform::GetWindowHeight(g_Window) : 0,
            g_Window ? dmPlatform::GetDisplayScaleFactor(g_Window) : 0.0f,
-           g_Window ? dmPlatform::GetKey(g_Window, 'A') : 0,
+           g_Window ? dmPlatform::GetKey(g_Window, dmPlatform::PLATFORM_KEY_A) : 0,
            g_Window ? dmPlatform::GetMouseButton(g_Window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT) : 0,
            x, y, g_Window ? dmPlatform::GetDeviceState(g_Window, WINDOW_DEVICE_STATE_CURSOR_LOCK) : 0,
            g_ResizeCount, g_FocusCount, g_CloseCount, g_CharCount, g_LastChar, g_Focused);
+        EM_ASM({
+            Module['testState'].semicolon = $0;
+            Module['testState'].space = $1;
+        }, g_Window ? dmPlatform::GetKey(g_Window, dmPlatform::PLATFORM_KEY_SEMICOLON) : 0,
+           g_Window ? dmPlatform::GetKey(g_Window, dmPlatform::PLATFORM_KEY_SPACE) : 0);
     }
 
     EMSCRIPTEN_KEEPALIVE void TestFullscreen()

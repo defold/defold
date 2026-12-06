@@ -15,8 +15,90 @@
 #ifndef DM_PLATFORM_WINDOW_CONSTANTS_H
 #define DM_PLATFORM_WINDOW_CONSTANTS_H
 
+#ifdef __cplusplus
 namespace dmPlatform
 {
+#endif
+    // Printable keys use ASCII codes on all window backends. Letters use uppercase codes.
+    enum PrintableKey
+    {
+        PLATFORM_KEY_SPACE     = ' ',
+        PLATFORM_KEY_EXCLAIM   = '!',
+        PLATFORM_KEY_QUOTEDBL  = '"',
+        PLATFORM_KEY_HASH      = '#',
+        PLATFORM_KEY_DOLLAR    = '$',
+        PLATFORM_KEY_PERCENT   = '%',
+        PLATFORM_KEY_AMPERSAND = '&',
+        PLATFORM_KEY_QUOTE     = '\'',
+        PLATFORM_KEY_LPAREN    = '(',
+        PLATFORM_KEY_RPAREN    = ')',
+        PLATFORM_KEY_ASTERISK  = '*',
+        PLATFORM_KEY_PLUS      = '+',
+        PLATFORM_KEY_COMMA     = ',',
+        PLATFORM_KEY_MINUS     = '-',
+        PLATFORM_KEY_PERIOD    = '.',
+        PLATFORM_KEY_SLASH     = '/',
+
+        PLATFORM_KEY_0 = '0',
+        PLATFORM_KEY_1 = '1',
+        PLATFORM_KEY_2 = '2',
+        PLATFORM_KEY_3 = '3',
+        PLATFORM_KEY_4 = '4',
+        PLATFORM_KEY_5 = '5',
+        PLATFORM_KEY_6 = '6',
+        PLATFORM_KEY_7 = '7',
+        PLATFORM_KEY_8 = '8',
+        PLATFORM_KEY_9 = '9',
+
+        PLATFORM_KEY_COLON     = ':',
+        PLATFORM_KEY_SEMICOLON = ';',
+        PLATFORM_KEY_LESS      = '<',
+        PLATFORM_KEY_EQUALS    = '=',
+        PLATFORM_KEY_GREATER   = '>',
+        PLATFORM_KEY_QUESTION  = '?',
+        PLATFORM_KEY_AT        = '@',
+
+        PLATFORM_KEY_A = 'A',
+        PLATFORM_KEY_B = 'B',
+        PLATFORM_KEY_C = 'C',
+        PLATFORM_KEY_D = 'D',
+        PLATFORM_KEY_E = 'E',
+        PLATFORM_KEY_F = 'F',
+        PLATFORM_KEY_G = 'G',
+        PLATFORM_KEY_H = 'H',
+        PLATFORM_KEY_I = 'I',
+        PLATFORM_KEY_J = 'J',
+        PLATFORM_KEY_K = 'K',
+        PLATFORM_KEY_L = 'L',
+        PLATFORM_KEY_M = 'M',
+        PLATFORM_KEY_N = 'N',
+        PLATFORM_KEY_O = 'O',
+        PLATFORM_KEY_P = 'P',
+        PLATFORM_KEY_Q = 'Q',
+        PLATFORM_KEY_R = 'R',
+        PLATFORM_KEY_S = 'S',
+        PLATFORM_KEY_T = 'T',
+        PLATFORM_KEY_U = 'U',
+        PLATFORM_KEY_V = 'V',
+        PLATFORM_KEY_W = 'W',
+        PLATFORM_KEY_X = 'X',
+        PLATFORM_KEY_Y = 'Y',
+        PLATFORM_KEY_Z = 'Z',
+
+        PLATFORM_KEY_LBRACKET   = '[',
+        PLATFORM_KEY_BACKSLASH  = '\\',
+        PLATFORM_KEY_RBRACKET   = ']',
+        PLATFORM_KEY_CARET      = '^',
+        PLATFORM_KEY_UNDERSCORE = '_',
+        PLATFORM_KEY_BACKQUOTE  = '`',
+
+        PLATFORM_KEY_LBRACE = '{',
+        PLATFORM_KEY_PIPE   = '|',
+        PLATFORM_KEY_RBRACE = '}',
+        PLATFORM_KEY_TILDE  = '~',
+    };
+
+#ifdef __cplusplus
     extern const int PLATFORM_KEY_START;
     extern const int PLATFORM_JOYSTICK_LAST;
     extern const int PLATFORM_KEY_ESC;
@@ -105,5 +187,6 @@ namespace dmPlatform
     extern const int PLATFORM_JOYSTICK_15;
     extern const int PLATFORM_JOYSTICK_16;
 }
+#endif
 
 #endif // DM_PLATFORM_WINDOW_CONSTANTS_H
