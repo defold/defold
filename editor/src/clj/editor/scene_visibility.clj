@@ -16,6 +16,7 @@
   (:require [clojure.set :as set]
             [dynamo.graph :as g]
             [editor.handler :as handler]
+            [editor.outline :as outline]
             [editor.prefs :as prefs]
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
@@ -75,8 +76,6 @@
                (conj (scene-outline-name-paths child-outline-name-path child-scene)
                      child-outline-name-path)))))))))
 
-(def ^:private outline-selection-entry->outline-name-path (comp not-empty vec next :node-outline-key-path))
-
 ;; Applied to scene resources that have no stored visibility settings yet.
 (def default-settings
   {:filters-enabled true
@@ -102,7 +101,7 @@
 
   (input active-resource-node+type g/Any)
   (input active-scene g/Any :substitute nil)
-  (input outline-selection g/Any :substitute nil)
+  (input selected-outline-entries g/Any :substitute nil)
   (input scene-hide-history-datas SceneHideHistoryData :array :cascade-delete)
 
   (output active-scene-resource-node g/NodeID (g/fnk [active-resource-node+type]
@@ -135,8 +134,11 @@
 
   (output outline-name-paths OutlineNamePaths :cached (g/fnk [active-scene] (scene-outline-name-paths active-scene)))
 
-  (output selected-outline-name-paths OutlineNamePaths :cached (g/fnk [outline-selection]
-                                                                 (set (into [] (keep outline-selection-entry->outline-name-path) outline-selection))))
+  (output selected-outline-name-paths OutlineNamePaths :cached
+          (g/fnk [selected-outline-entries]
+            (coll/into-> selected-outline-entries #{}
+              (map #(subvec (outline/entry-node-outline-key-path %) 1))
+              (remove coll/empty?))))
 
   (output unselected-outline-name-paths OutlineNamePaths :cached (g/fnk [selected-outline-name-paths outline-name-paths]
                                                                    (set/difference outline-name-paths selected-outline-name-paths)))

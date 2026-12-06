@@ -61,6 +61,7 @@
   (:import [clojure.lang MultiFn]
            [com.defold.control ButtonWithCappedMinWidth ListCell ResizableImageView]
            [java.util Collection]
+           [java.util.concurrent CompletionException]
            [javafx.animation Animation KeyFrame KeyValue SequentialTransition Timeline TranslateTransition]
            [javafx.application Platform]
            [javafx.beans Observable]
@@ -81,6 +82,34 @@
            [javafx.util Callback Duration]))
 
 (set! *warn-on-reflection* true)
+
+(def ext-with-instances
+  "Owns a map of dynamic :inputs and supplies their instances to :desc.
+
+  The instances map is injected under :key (default :instances), including nil
+  values. Inputs advance before :desc and are deleted after it. A nil :desc
+  unmounts the child without unmounting the inputs."
+  (let [inputs-lifecycle (fx.lifecycle/map-of fx.lifecycle/dynamic)]
+    (reify fx.lifecycle/Lifecycle
+      (create [_ {:keys [inputs desc key] :or {key :instances}} opts]
+        (let [inputs (fx.lifecycle/create inputs-lifecycle inputs opts)]
+          (with-meta
+            {:inputs inputs
+             :child (fx.lifecycle/create fx.lifecycle/dynamic
+                                         (some-> desc (assoc key (fx.component/instance inputs)))
+                                         opts)}
+            ui/child-instance-meta)))
+      (advance [_ {:keys [child] :as component} {:keys [inputs desc key] :or {key :instances}} opts]
+        (let [inputs
+              (fx.lifecycle/advance inputs-lifecycle (:inputs component) inputs opts)]
+          (assoc component
+            :inputs inputs
+            :child (fx.lifecycle/advance fx.lifecycle/dynamic child
+                                         (some-> desc (assoc key (fx.component/instance inputs)))
+                                         opts))))
+      (delete [_ {:keys [inputs child]} opts]
+        (fx.lifecycle/delete fx.lifecycle/dynamic child opts)
+        (fx.lifecycle/delete inputs-lifecycle inputs opts)))))
 
 (defn event->window
   ^Window [^Event event]
@@ -272,6 +301,9 @@
                                        (- content-height viewport-height)))))))))
        fx.lifecycle/dynamic)}))
 
+(def ext-with-extra-props
+  (fx/make-ext-with-props {}))
+
 (def ext-with-anchor-pane-props
   (fx/make-ext-with-props fx.anchor-pane/props))
 
@@ -296,6 +328,21 @@
             {:ensure-visible child-desc}
             {})
    :desc scroll-pane-desc})
+
+(def ext-set-opts
+  "Merges `:opts` into the cljfx options used by the wrapped `:desc`."
+  (reify fx.lifecycle/Lifecycle
+    (create [_ {:keys [desc] child-opts :opts} opts]
+      (with-meta
+        {:child (fx.lifecycle/create fx.lifecycle/dynamic desc (merge opts child-opts))
+         :opts child-opts}
+        ui/child-instance-meta))
+    (advance [_ {:keys [child] :as component} {:keys [desc] child-opts :opts} opts]
+      (assoc component
+        :child (fx.lifecycle/advance fx.lifecycle/dynamic child desc (merge opts child-opts))
+        :opts child-opts))
+    (delete [_ {:keys [child] child-opts :opts} opts]
+      (fx.lifecycle/delete fx.lifecycle/dynamic child (merge opts child-opts)))))
 
 (def ext-map-event-handler
   "Extension lifecycle that injects a map-event handler into wrapped desc
@@ -472,31 +519,38 @@
     (mount-renderer-and-await-result! state-atom renderer)))
 
 (defn show-stateless-dialog-and-await-result!
-  "Creates a dialog, shows it and blocks the current thread until the dialog
-  delivers a result, then returns it
+  "Shows a dialog and blocks the current thread until it delivers a result.
 
   Args:
     desc-fn    required, 1-argument fn that receives a `result-fn` and returns
                an fx description of a dialog stage.
 
   The dialog completes by calling `result-fn` with the result value, which
-  closes the stage and makes this fn return that value."
+  closes the stage and makes this fn return that value.
+
+  If rendering fails, this fn closes the dialog and throws the exception."
   [desc-fn]
   (let [event-loop-key (Object.)
-        result-promise (promise)
-        result-fn (fn deliver-result! [x] (deliver result-promise x))
+        result-future (future/make)
+        result-fn (fn deliver-result! [x] (future/complete! result-future x))
         desc (desc-fn result-fn)
-        component (fx/create-component desc)]
+        opts {:fx.opt/error-handler #(future/fail! result-future %)}
+        component (fx/create-component desc opts)]
     (future/io
-      (error-reporting/catch-all!
-        (let [result @result-promise]
+      (try
+        (.join result-future)
+        (finally
           (fx/run-later
             (error-reporting/catch-all!
               (try
-                (fx/delete-component component)
+                (fx/delete-component component opts)
                 (finally
-                  (Platform/exitNestedEventLoop event-loop-key result))))))))
-    (Platform/enterNestedEventLoop event-loop-key)))
+                  (Platform/exitNestedEventLoop event-loop-key nil))))))))
+    (Platform/enterNestedEventLoop event-loop-key)
+    (try
+      (.join result-future)
+      (catch CompletionException e
+        (throw (.getCause e))))))
 
 (defn stage
   "Generic `:stage` that mirrors behavior of `editor.ui/make-stage`"
