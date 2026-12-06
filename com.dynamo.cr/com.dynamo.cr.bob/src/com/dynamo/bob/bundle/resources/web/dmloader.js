@@ -98,8 +98,7 @@ var CUSTOM_PARAMETERS = {
         var innerWidth = window.innerWidth;
         var innerHeight = window.innerHeight - buttonHeight;
         var dpi = Module["getPixelRatio"]({{display.high_dpi}});
-        var fullscreen = !!(document.fullscreenElement || document.fullScreen || document.mozFullScreen ||
-                            document.webkitIsFullScreen || document.msIsFullScreen);
+        var fullscreen = EngineLoader.isGameFullscreen(game_canvas);
         if (innerWidth <= 0 || innerHeight <= 0) {
             return;
         }
@@ -616,6 +615,18 @@ var EngineLoader = {
         } finally {
             script.onload = script.onerror = null;
         }
+    },
+
+    isGameFullscreen: function(canvas) {
+        if (typeof DefoldPlatform !== "undefined" && DefoldPlatform.isGameFullscreen) {
+            return DefoldPlatform.isGameFullscreen(canvas);
+        }
+
+        // The first resize can run before the engine script loads.
+        var element = document.fullscreenElement || document.webkitFullscreenElement ||
+                      document.mozFullScreenElement || document.msFullscreenElement;
+        if (!element) return false;
+        return element === Module.fullScreenContainer || element.contains(canvas);
     },
 
     setupResizeCallback: function() {
@@ -1326,8 +1337,7 @@ var Module = {
     hasWebGLSupport: function() {
         var webgl_support = false;
         try {
-            // create canvas to simply check is rendering context supported
-            // real render context created by glfw
+            // Probe a separate canvas before the engine creates its render context.
             var canvas = document.createElement("canvas");
             var gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
             if (gl && gl instanceof WebGLRenderingContext) {

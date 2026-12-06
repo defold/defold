@@ -112,7 +112,7 @@ extern uint32_t      DEBUG_SPC_SIZE;
 // On Android we need to notify the activity which input method to use
 // before the keyboard is brought up. This choice is stored as a
 // game.project config and used in dmEngine::Init(), passed along to
-// the GLFW Android implementation.
+// the Android platform backend.
 #include <platform/platform_window_android.h>
 #endif
 
@@ -1255,16 +1255,6 @@ namespace dmEngine
         int32_t use_accelerometer = dmConfigFile::GetInt(engine->m_Config, "input.use_accelerometer", 0);
         new_hid_params.m_IgnoreAcceleration = use_accelerometer ? 0 : 1;
 
-#if defined(__EMSCRIPTEN__)
-        // DEF-2450 Reverse scroll direction for firefox browser
-        dmSys::SystemInfo info;
-        dmSys::GetSystemInfo(&info);
-        if (info.m_UserAgent != 0x0)
-        {
-            const char* str_firefox = "firefox";
-            new_hid_params.m_FlipScrollDirection = (strcasestr(info.m_UserAgent, str_firefox) != NULL) ? 1 : 0;
-        }
-#endif
         engine->m_HidContext = dmHID::NewContext(new_hid_params);
 
         engine->m_HttpCache = 0;
