@@ -71,26 +71,29 @@ namespace dmPhysics
     };
     enum GeometryType
     {
-        BOX, SPHERE, CAPSULE, HULL, HULL_POINTS, MESH
+        BOX, SPHERE, CAPSULE, HULL, MESH
+    };
+    struct HullSource
+    {
+        dmArray<b3Vec3> m_Points; // Authored vertices for a cook at instance scale.
+        b3Vec3          m_Origin; // In game units, relative to the attachment.
     };
     struct Geometry
     {
         GeometryType m_Type;
+        uint32_t     m_Refs;
         union
         {
-            b3Vec3   m_Size;
-            b3Vec3   m_HullScale; // Converts shared hull vertices to physics units.
-            uint32_t m_HullPointCount;
-            float    m_MeshUnitScale; // Remaining conversion from shared mesh vertices to physics units.
+            b3Vec3 m_Size;
+            b3Vec3 m_HullScale; // Converts shared hull vertices to physics units.
+            float  m_MeshUnitScale; // Remaining conversion from shared mesh vertices to physics units.
         };
         union
         {
             b3HullData* m_Hull;
-            b3Vec3*     m_HullPoints;
             b3MeshData* m_Mesh;
         };
-        b3Vec3   m_HullOrigin; // In game units, relative to the attachment.
-        uint32_t m_Refs;
+        HullSource* m_Source;
     };
     struct Attachment
     {
@@ -118,6 +121,11 @@ namespace dmPhysics
     {
         b3Vec3 r = { v.getX(), v.getY(), v.getZ() };
         return r;
+    }
+
+    static bool EqualVector(b3Vec3 a, b3Vec3 b)
+    {
+        return a.x == b.x && a.y == b.y && a.z == b.z;
     }
 
     static Vector3 Vector(b3Vec3 v)
@@ -544,7 +552,7 @@ namespace dmPhysics
         // Keep zero on axes that span it, and subtract the nearest bound on off-origin axes before scaling.
         const b3Vec3 hull_origin = b3ClosestPointToAABB(b3Vec3_zero, bounds);
         const float physics_scale = context->m_Params.m_Scale;
-        const bool use_source = physics_scale == 1.0f && hull_origin.x == 0.0f && hull_origin.y == 0.0f && hull_origin.z == 0.0f;
+        const bool use_source = physics_scale == 1.0f && EqualVector(hull_origin, b3Vec3_zero);
         dmArray<b3Vec3> scaled;
         b3HullData* hull = use_source ? b3CreateHull(source, count, count) :
                            CreateLocalHull(source, count, hull_origin, physics_scale, physics_scale, physics_scale, scaled);
@@ -555,6 +563,9 @@ namespace dmPhysics
             return 0;
         }
 
+        // Box3D cooks relative to the first input vertex. Preserve the authored order for an instance-scale retry.
+        const bool shared_source = use_source && hull && (uint32_t)hull->vertexCount == count &&
+                                   memcmp(source, b3GetHullPoints(hull), count * sizeof(*source)) == 0;
         b3Vec3 hull_scale = b3Vec3_one;
         if (!hull)
         {
@@ -591,20 +602,19 @@ namespace dmPhysics
             return 0;
         }
 
-        if (hull)
+        Geometry* geometry = NewGeometry(HULL);
+        geometry->m_Hull = hull;
+        geometry->m_HullScale = hull_scale;
+        if (!shared_source)
         {
-            Geometry* geometry = NewGeometry(HULL);
-            geometry->m_Hull = hull;
-            geometry->m_HullScale = hull_scale;
-            geometry->m_HullOrigin = hull_origin;
-            return geometry;
+            // Scaling can round away an edge which is valid at instance scale. The caller owns the source array.
+            scaled.EnsureSize(count);
+            memcpy(scaled.Begin(), source, count * sizeof(*source));
+            geometry->m_Source = new HullSource();
+            geometry->m_Source->m_Origin = hull_origin;
+            geometry->m_Source->m_Points.Swap(scaled);
         }
 
-        // A thin hull can become valid at instance scale. Keep the original points in game units.
-        Geometry* geometry = NewGeometry(HULL_POINTS);
-        geometry->m_HullPointCount = count;
-        geometry->m_HullPoints = new b3Vec3[count];
-        memcpy(geometry->m_HullPoints, vertices, count * sizeof(b3Vec3));
         return geometry;
     }
 
@@ -680,10 +690,7 @@ namespace dmPhysics
         if (geometry->m_Type == HULL || geometry->m_Type == BOX)
         {
             b3DestroyHull(geometry->m_Hull);
-        }
-        else if (geometry->m_Type == HULL_POINTS)
-        {
-            delete[] geometry->m_HullPoints;
+            delete geometry->m_Source;
         }
         else if (geometry->m_Type == MESH)
         {
@@ -767,7 +774,9 @@ namespace dmPhysics
 
     static b3ShapeId CreateHullAtInstanceScale(Body* body, const b3ShapeDef& def, const Geometry& geometry, b3Transform local)
     {
-        const uint32_t count = geometry.m_HullPointCount;
+        const uint32_t count = geometry.m_Source ? geometry.m_Source->m_Points.Size() : (uint32_t)geometry.m_Hull->vertexCount;
+        const b3Vec3* source = geometry.m_Source ? geometry.m_Source->m_Points.Begin() : b3GetHullPoints(geometry.m_Hull);
+
         b3Vec3 local_points[B3_MAX_HULL_VERTICES];
         b3Vec3* points = local_points;
         dmArray<b3Vec3> extra;
@@ -780,7 +789,7 @@ namespace dmPhysics
         const b3Matrix3 rotation = b3MakeMatrixFromQuat(local.q);
         for (uint32_t i = 0; i < count; ++i)
         {
-            points[i] = TransformHullPoint(body, rotation, local.p, geometry.m_HullPoints[i]);
+            points[i] = TransformHullPoint(body, rotation, local.p, source[i]);
         }
 
         return CreateBakedHullShape(body->m_Id, def, points, count);
@@ -909,26 +918,30 @@ namespace dmPhysics
             case BOX:
             case HULL:
             {
+                const HullSource* source = geometry->m_Source;
                 const b3Matrix3 rotation = b3MakeMatrixFromQuat(t.q);
                 b3Matrix3 hull_basis = b3MulMM(body->m_ShapeBasis, rotation);
-                b3Vec3 offset;
-                if (geometry->m_Type == HULL)
+                if (geometry->m_Type == BOX)
                 {
-                    offset = TransformHullPoint(body, rotation, t.p, geometry->m_HullOrigin);
+                    return CreateHullInstance(body->m_Id, def, geometry->m_Hull, hull_basis, b3MulMV(basis, t.p));
+                }
+
+                b3ShapeId id = b3_nullShapeId;
+                if (geometry->m_Hull)
+                {
+                    b3Vec3 offset = TransformHullPoint(body, rotation, t.p, source ? source->m_Origin : b3Vec3_zero);
                     hull_basis.cx = b3MulSV(geometry->m_HullScale.x, hull_basis.cx);
                     hull_basis.cy = b3MulSV(geometry->m_HullScale.y, hull_basis.cy);
                     hull_basis.cz = b3MulSV(geometry->m_HullScale.z, hull_basis.cz);
-                }
-                else
-                {
-                    offset = b3MulMV(basis, t.p);
+                    id = CreateHullInstance(body->m_Id, def, geometry->m_Hull, hull_basis, offset);
                 }
 
-                return CreateHullInstance(body->m_Id, def, geometry->m_Hull, hull_basis, offset);
-            }
-            case HULL_POINTS:
-            {
-                return CreateHullAtInstanceScale(body, def, *geometry, t);
+                if (B3_IS_NULL(id))
+                {
+                    id = CreateHullAtInstanceScale(body, def, *geometry, t);
+                }
+
+                return id;
             }
             case MESH:
             {

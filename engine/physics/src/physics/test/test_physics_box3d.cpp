@@ -742,7 +742,11 @@ static void CheckHullCreationAndResize(const float* vertices, uint32_t count, fl
     params.m_Scale = physics_scale;
     params.m_AllowDynamicTransforms = true;
     HContext3D context = NewContext3D(params);
-    HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, count);
+    dmArray<float> source;
+    source.EnsureSize(3 * count);
+    memcpy(source.Begin(), vertices, source.Size() * sizeof(float));
+    HCollisionShape3D hull = NewConvexHullShape3D(context, source.Begin(), count);
+    memset(source.Begin(), 0, source.Size() * sizeof(float));
     EXPECT_NE((HCollisionShape3D)0, hull);
     if (!hull)
     {
@@ -788,6 +792,36 @@ static void CheckHullCreationAndResize(const float* vertices, uint32_t count, fl
     DeleteContext3D(context);
 }
 
+static void CheckScaledHullAtThicknessLimit(float z, float physics_scale, float xy_scale, float z_scale)
+{
+    const float vertices[] = { -25, -1, -z, -25, -1, z, -25, 1, -z, -25, 1, z,
+                               25, -1, -z, 25, -1, z, 25, 1, -z, 25, 1, z };
+    const HullResizePose initial = { Matrix4::scale(Vector3(xy_scale, xy_scale, 2 * z_scale)), 0.25f };
+    const HullResizePose resized = { Matrix4::scale(Vector3(xy_scale, xy_scale, z_scale)), 0.375f };
+    const float ray_height = 4 * z * z_scale;
+    CheckHullCreationAndResize(vertices, 8, physics_scale, Vector3(0), initial, resized, Point3(0, 0, ray_height), Point3(0, 0, -ray_height));
+}
+
+// Fractional physics and instance scales must preserve a thin hull on creation and live resize.
+TEST(Box3D, ScaledHullAtThicknessLimit)
+{
+    // The first case needs the authored vertices. The second succeeds only with the shared hull.
+    CheckScaledHullAtThicknessLimit(0.006f, 0.1f, 1.5f, 6.25f);
+    CheckScaledHullAtThicknessLimit(0.025f, 0.01f, 10.0f, 10.0f);
+}
+
+// Rounding the source vertices to physics units before a shear must not widen a thin prism beyond its thickness limit.
+TEST(Box3D, ShearedHullAtFractionalPhysicsScale)
+{
+    const float z = 0.025f;
+    const float vertices[] = { -1, -1, -z, -1, -1, z, 1, 1, -z, 1, 1, z,
+                               24, -1, -z, 24, -1, z, 26, 1, -z, 26, 1, z };
+    const Matrix4 shear(Vector4(3, 0, 0, 0), Vector4(-3, 3.0f / 32.0f, 0, 0), Vector4(0, 0, 1.5f, 0), Vector4(0, 0, 0, 1));
+    const HullResizePose initial = { Matrix4::scale(Vector3(1, 1, 2)) * shear, 0.25f };
+    const HullResizePose resized = { shear, 0.375f };
+    CheckHullCreationAndResize(vertices, 8, 0.1f, Vector3(0), initial, resized, Point3(37.5f, 0, 0.15f), Point3(37.5f, 0, -0.15f));
+}
+
 // A sheared prism exactly at Box3D's minimum thickness must create and resize to its authored bounds.
 TEST(Box3D, ShearedHullAtThicknessLimit)
 {
@@ -799,6 +833,17 @@ TEST(Box3D, ShearedHullAtThicknessLimit)
     const HullResizePose initial = { Matrix4::scale(Vector3(1, 1, 2)) * shear, 0.25f };
     const HullResizePose resized = { shear, 0.375f };
     CheckHullCreationAndResize(vertices, 8, 1.0f, Vector3(0), initial, resized, Point3(62.5f, 0, 0.25f), Point3(62.5f, 0, -0.25f));
+}
+
+// Box3D can cook this sheared tetrahedron at its thickness limit only with the authored vertex order.
+TEST(Box3D, HullRetryPreservesVertexOrder)
+{
+    const float vertices[] = { 0, 3, -1, 1, 1, 2, -1, 4, 0, 4, -4, -1 };
+    const float z_scale = 0.0030000869f;
+    const Matrix4 shear(Vector4(1, 0, 0, 0), Vector4(1, 1, 0, 0), Vector4(0, 0, z_scale, 0), Vector4(0, 0, 0, 1));
+    const HullResizePose initial = { Matrix4::scale(Vector3(1, 1, 2)) * shear, 1.0f / 3.0f };
+    const HullResizePose resized = { shear, 5.0f / 12.0f };
+    CheckHullCreationAndResize(vertices, 4, 1.0f, Vector3(0), initial, resized, Point3(2, 1, 12 * z_scale), Point3(2, 1, -12 * z_scale));
 }
 
 // A sheared body must preserve an attachment offset smaller than one float step at the hull origin.
