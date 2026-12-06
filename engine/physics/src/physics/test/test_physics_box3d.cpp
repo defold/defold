@@ -444,6 +444,398 @@ TEST(Box3D, RoundShapesUseUniformScale)
     DeleteContext3D(context);
 }
 
+// A small source hull and its full-size equivalent occupy the same space after instance scaling.
+TEST(Box3D, SmallSourceHull)
+{
+    NewContextParams params;
+    params.m_Scale = 0.01f;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+    const float vertices[] = { -0.1f, 0, 0, 0.1f, 0, 0, 0, 0.04f, 0, 0, 0, 0.08f };
+    float full_size[DM_ARRAY_SIZE(vertices)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(vertices); ++i)
+    {
+        full_size[i] = vertices[i] * 100.0f;
+    }
+
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+    for (int i = 0; i < 2; ++i)
+    {
+        const float* points = i == 0 ? vertices : full_size;
+        actor.m_Transform.SetScale(Vector3(i == 0 ? 100.0f : 1.0f));
+        HCollisionShape3D hull = NewConvexHullShape3D(context, points, 4);
+        ASSERT_NE((HCollisionShape3D)0, hull);
+        HCollisionObject3D object = NewCollisionObject3D(world, def, &hull, 1);
+        ASSERT_NE((HCollisionObject3D)0, object);
+        CheckHullVertices(object, Matrix4::identity(), full_size, 4, params.m_Scale);
+        DeleteCollisionObject3D(world, object);
+        DeleteCollisionShape3D(hull);
+    }
+
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// Flat hulls must fail at resource load, including planes with nonzero extents on every axis.
+TEST(Box3D, CoplanarHull)
+{
+    const float offset = 524291.0f;
+    const float e = 1.0f / (1U << 18);
+    const struct
+    {
+        float    m_Scale;
+        uint32_t m_Count;
+        float    m_Vertices[18];
+    } cases[] = {
+        { 1.0f, 4, { 2, 0, 0, 2, 1, 0, 2, 0, 1, 2, 1, 1 } },
+        { 1.0f, 4, { 0, 0, -2, 1, 0, -2, 0, 1, -2, 1, 1, -2 } },
+        { 0.01f, 6, { 1, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 2, 0, 2, 1, 0, 3 } },
+        { 0.01f, 6, { 1, 1, 0, 1, 1, 0, 2, 2, 0, 3, 3, 0, 2, 2, 2, 1, 1, 3 } },
+        { 0.01f, 6, { 1, 2, 3, 1, 2, 3, 2, 2, 5, 3, 2, 7, 2, 4, -1, -1, -1, 8 } },
+        // All four corners lie on x = offset + y + z. Scaling by 0.3f rounds them off that plane.
+        { 0.3f, 4, { offset, 0, 0, offset + 2, 2, 0, offset + 4, 0, 4, offset + 6, 2, 4 } },
+        // The last corner is the sum of the two edges. Its plane distance needs the product rounding residues.
+        { 1.0f, 4, { 0, 0, 0, 1 + e, 1 - e, 1, 1 + e, -1, 1 - e, 2 + 2 * e, -e, 2 - e } },
+    };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(cases); ++i)
+    {
+        NewContextParams params;
+        params.m_Scale = cases[i].m_Scale;
+        HContext3D context = NewContext3D(params);
+        HCollisionShape3D hull = NewConvexHullShape3D(context, cases[i].m_Vertices, cases[i].m_Count);
+        EXPECT_EQ((HCollisionShape3D)0, hull);
+        if (hull)
+        {
+            DeleteCollisionShape3D(hull);
+        }
+
+        DeleteContext3D(context);
+    }
+}
+
+static float HullRayFraction(HWorld3D world, const Point3& from, const Point3& to)
+{
+    RayCastRequest ray;
+    ray.m_From = from;
+    ray.m_To = to;
+    dmArray<RayCastResponse> hits;
+    RayCast3D(world, ray, hits);
+    EXPECT_LE(hits.Size(), 1U);
+    return hits.Empty() ? -1.0f : hits[0].m_Fraction;
+}
+
+static float VerticalHullRayFraction(HWorld3D world, float x, float half_length)
+{
+    return HullRayFraction(world, Point3(x, 0, half_length), Point3(x, 0, -half_length));
+}
+
+// A long, thin hull can be created at its final scale or resized to it on a live body.
+TEST(Box3D, LongThinHullResize)
+{
+    NewContextParams params;
+    params.m_Scale = 0.01f;
+    params.m_AllowDynamicTransforms = true;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+    const float vertices[] = { -50, -0.01f, -0.5f, 50, -0.01f, -0.5f, -50, 0.01f, -0.5f, 50, 0.01f, -0.5f,
+                               -50, -0.01f, 0.5f, 50, -0.01f, 0.5f, -50, 0.01f, 0.5f, 50, 0.01f, 0.5f };
+    HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, 8);
+    ASSERT_NE((HCollisionShape3D)0, hull);
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    actor.m_Transform.SetScale(Vector3(1, 100, 100));
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_KINEMATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &hull, 1);
+    ASSERT_NE((HCollisionObject3D)0, object);
+
+    EXPECT_EQ(-1.0f, VerticalHullRayFraction(world, 2500, 100));
+    actor.m_Transform.SetScale(Vector3(100));
+    StepWorldContext step;
+    step.m_DT = 1.0f / 60.0f;
+    StepWorld3D(world, step);
+    EXPECT_NEAR(0.25f, VerticalHullRayFraction(world, 2500, 100), 0.0001f);
+
+    DeleteCollisionObject3D(world, object);
+    object = NewCollisionObject3D(world, def, &hull, 1);
+    ASSERT_NE((HCollisionObject3D)0, object);
+    // Rounding the Y divisor down would put this instance below Box3D's minimum scale.
+    actor.m_Transform.SetScale(Vector3(100, 60, 50));
+    StepWorld3D(world, step);
+    EXPECT_NEAR(0.375f, VerticalHullRayFraction(world, 2500, 100), 0.0001f);
+
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(hull);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// At unit extents the diagonal prism is just thick enough for Box3D to cook.
+TEST(Box3D, DiagonalThinHullResize)
+{
+    NewContextParams params;
+    params.m_Scale = 0.01f;
+    params.m_AllowDynamicTransforms = true;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+
+    const float outer = 0.55f + 0.0025f;
+    const float inner = 0.55f - 0.0025f;
+    const float vertices[] = { -outer, -inner, -0.5f, -inner, -outer, -0.5f, inner, outer, -0.5f, outer, inner, -0.5f,
+                               -outer, -inner, 0.5f, -inner, -outer, 0.5f, inner, outer, 0.5f, outer, inner, 0.5f };
+    HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, 8);
+    ASSERT_NE((HCollisionShape3D)0, hull);
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    actor.m_Transform.SetScale(Vector3(10));
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_KINEMATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &hull, 1);
+    EXPECT_NE((HCollisionObject3D)0, object);
+    if (object)
+    {
+        EXPECT_NEAR(0.4875f, VerticalHullRayFraction(world, 0, 200), 0.0001f);
+        DeleteCollisionObject3D(world, object);
+    }
+
+    actor.m_Transform.SetScale(Vector3(200));
+    object = NewCollisionObject3D(world, def, &hull, 1);
+    ASSERT_NE((HCollisionObject3D)0, object);
+    EXPECT_NEAR(0.25f, VerticalHullRayFraction(world, 0, 200), 0.0001f);
+
+    actor.m_Transform.SetScale(Vector3(10));
+    StepWorldContext step;
+    step.m_DT = 1.0f / 60.0f;
+    StepWorld3D(world, step);
+    EXPECT_NEAR(0.4875f, VerticalHullRayFraction(world, 0, 200), 0.0001f);
+    CheckHullVertices(object, dmTransform::ToMatrix4(actor.m_Transform), vertices, 8, params.m_Scale);
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(hull);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+static void CheckOffOriginHullResize(HContext3D context, HWorld3D world, float left, float width, float scale, Quat rotation)
+{
+    const float right = left + width;
+    const float vertices[] = { left, -0.5f, -0.5f, left, -0.5f, 0.5f, left, 0.5f, -0.5f, left, 0.5f, 0.5f,
+                               right, -0.5f, -0.5f, right, -0.5f, 0.5f, right, 0.5f, -0.5f, right, 0.5f, 0.5f };
+    HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, 8);
+    ASSERT_NE((HCollisionShape3D)0, hull);
+
+    Vector3 offset = rotate(rotation, Vector3(-left, 0, 0));
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    actor.m_Transform.SetScale(Vector3(scale));
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_KINEMATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &hull, &offset, &rotation, 1);
+    ASSERT_NE((HCollisionObject3D)0, object);
+
+    const float edge = rotate(rotation, Vector3(width * scale, 0, 0)).getX();
+    EXPECT_NEAR(0.25f, VerticalHullRayFraction(world, 0.97f * edge, scale), 0.0001f);
+    EXPECT_EQ(-1.0f, VerticalHullRayFraction(world, 1.05f * edge, scale));
+    actor.m_Transform.SetScale(Vector3(2 * scale));
+    StepWorldContext step;
+    step.m_DT = 1.0f / 60.0f;
+    StepWorld3D(world, step);
+    EXPECT_NEAR(0.25f, VerticalHullRayFraction(world, 0.97f * edge * 2, 2 * scale), 0.0001f);
+    EXPECT_EQ(-1.0f, VerticalHullRayFraction(world, 1.05f * edge * 2, 2 * scale));
+
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(hull);
+}
+
+// The outer edge stays in place on creation and resize, including when the attachment rotates its local origin.
+TEST(Box3D, OffOriginHullResize)
+{
+    NewContextParams params;
+    params.m_Scale = 0.01f;
+    params.m_AllowDynamicTransforms = true;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+
+    CheckOffOriginHullResize(context, world, 16384.0f, 5.0f / 512.0f, 100.0f, Quat::identity());
+    CheckOffOriginHullResize(context, world, 999999.5f, 0.4375f, 32.0f, Quat(0, 0, 1, 0));
+    // This one is thick enough for the first cook in physics units.
+    CheckOffOriginHullResize(context, world, 500000.125f, 0.53125f, 100.0f, Quat::identity());
+
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+struct HullResizePose
+{
+    Matrix4 m_WorldMatrix;
+    float   m_HitFraction;
+};
+
+static void CheckHullCreationAndResize(const float* vertices, uint32_t count, float physics_scale, Vector3 offset,
+                                       const HullResizePose& initial, const HullResizePose& resized, const Point3& ray_from, const Point3& ray_to)
+{
+    NewContextParams params;
+    params.m_Scale = physics_scale;
+    params.m_AllowDynamicTransforms = true;
+    HContext3D context = NewContext3D(params);
+    HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, count);
+    EXPECT_NE((HCollisionShape3D)0, hull);
+    if (!hull)
+    {
+        DeleteContext3D(context);
+        return;
+    }
+
+    NewWorldParams world_params;
+    world_params.m_GetWorldMatrixCallback = ReadMatrix;
+    HWorld3D world = NewWorld3D(context, world_params);
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_KINEMATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+
+    actor.m_WorldMatrix = resized.m_WorldMatrix;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &hull, &offset, 0, 1);
+    EXPECT_NE((HCollisionObject3D)0, object);
+    if (object)
+    {
+        EXPECT_NEAR(resized.m_HitFraction, HullRayFraction(world, ray_from, ray_to), 0.0001f);
+        DeleteCollisionObject3D(world, object);
+    }
+
+    actor.m_WorldMatrix = initial.m_WorldMatrix;
+    object = NewCollisionObject3D(world, def, &hull, &offset, 0, 1);
+    EXPECT_NE((HCollisionObject3D)0, object);
+    if (object)
+    {
+        EXPECT_NEAR(initial.m_HitFraction, HullRayFraction(world, ray_from, ray_to), 0.0001f);
+        actor.m_WorldMatrix = resized.m_WorldMatrix;
+        StepWorldContext step;
+        step.m_DT = 1.0f / 60.0f;
+        StepWorld3D(world, step);
+        EXPECT_NEAR(resized.m_HitFraction, HullRayFraction(world, ray_from, ray_to), 0.0001f);
+        DeleteCollisionObject3D(world, object);
+    }
+
+    DeleteCollisionShape3D(hull);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// A sheared prism exactly at Box3D's minimum thickness must create and resize to its authored bounds.
+TEST(Box3D, ShearedHullAtThicknessLimit)
+{
+    const float z = 1.0f / 512.0f;
+    const float vertices[] = { -4, -4, -z, -4, -4, z, 3, 3, -z, 3, 3, z,
+                               121, -4, -z, 121, -4, z, 128, 3, -z, 128, 3, z };
+    // Subtracting Y from X gives a width of 125 and a minimum thickness of 0.125.
+    const Matrix4 shear(Vector4(1, 0, 0, 0), Vector4(-1, 1, 0, 0), Vector4(0, 0, 32, 0), Vector4(0, 0, 0, 1));
+    const HullResizePose initial = { Matrix4::scale(Vector3(1, 1, 2)) * shear, 0.25f };
+    const HullResizePose resized = { shear, 0.375f };
+    CheckHullCreationAndResize(vertices, 8, 1.0f, Vector3(0), initial, resized, Point3(62.5f, 0, 0.25f), Point3(62.5f, 0, -0.25f));
+}
+
+// A point just off an oblique plane can give the hull full thickness after a nonuniform instance transform.
+TEST(Box3D, NearlyCoplanarHull)
+{
+    HContext3D context = NewContext3D(NewContextParams());
+    NewWorldParams world_params;
+    world_params.m_GetWorldMatrixCallback = ReadMatrix;
+    HWorld3D world = NewWorld3D(context, world_params);
+    // Powers of two make the transformed tetrahedron exact in physics units.
+    const float span = (float)(1U << 30);
+    const float thickness = 1.0f / (1U << 28);
+    const float vertices[] = { span, span, span, 2 * span, span, span, span, 2 * span, 2 * span, 0, 0, thickness };
+    HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, 4);
+    ASSERT_NE((HCollisionShape3D)0, hull);
+
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    actor.m_WorldMatrix = Matrix4(Vector4(1 / span, 0, 0, 0), Vector4(0, 1 / span, -1 / thickness, 0),
+                                  Vector4(0, 0, 1 / thickness, 0), Vector4(0, 0, 0, 1));
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_STATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &hull, 1);
+    ASSERT_NE((HCollisionObject3D)0, object);
+    const float expected[] = { 1, 1, 0, 2, 1, 0, 1, 2, 0, 0, 0, 1 };
+    CheckHullVertices(object, Matrix4::identity(), expected, 4, 1.0f);
+
+    DeleteCollisionObject3D(world, object);
+    DeleteCollisionShape3D(hull);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
+// A thin oblique hull is built at instance scale and follows live scale changes after the resource is released.
+TEST(Box3D, ThinHullAtInstanceScale)
+{
+    NewContextParams params;
+    params.m_Scale = 0.01f;
+    params.m_AllowDynamicTransforms = true;
+    HContext3D context = NewContext3D(params);
+    NewWorldParams world_params;
+    world_params.m_GetWorldTransformCallback = ReadPose;
+    HWorld3D world = NewWorld3D(context, world_params);
+
+    // The last point gives the hull thickness and is beyond the native limit on output vertices.
+    const float corners[] = { -2, -2, 0, 2, 2, 0, 0, 0, 1, 0.006f, -0.006f, 0 };
+    const uint32_t count = B3_MAX_HULL_VERTICES + 1;
+    float vertices[3 * count] = {};
+    memcpy(vertices, corners, 9 * sizeof(float));
+    memcpy(vertices + 3 * (count - 1), corners + 9, 3 * sizeof(float));
+    HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, count);
+    ASSERT_NE((HCollisionShape3D)0, hull);
+    memset(vertices, 0, sizeof(vertices));
+
+    Actor actor;
+    actor.m_Transform.SetIdentity();
+    CollisionObjectData def;
+    def.m_Type = COLLISION_OBJECT_TYPE_KINEMATIC;
+    def.m_Mass = 0;
+    def.m_UserData = &actor;
+    EXPECT_EQ((HCollisionObject3D)0, NewCollisionObject3D(world, def, &hull, 1));
+
+    actor.m_Transform.SetScale(Vector3(100, 100, 150));
+    Vector3 translation(1, 2, 3);
+    Quat rotation(0, 0, 1, 0);
+    HCollisionObject3D object = NewCollisionObject3D(world, def, &hull, &translation, &rotation, 1);
+    ASSERT_NE((HCollisionObject3D)0, object);
+    DeleteCollisionShape3D(hull);
+    Matrix4 local(rotation, translation);
+    CheckHullVertices(object, dmTransform::ToMatrix4(actor.m_Transform) * local, corners, 4, params.m_Scale);
+    actor.m_Transform.SetScale(Vector3(150, 150, 100));
+    StepWorldContext step;
+    step.m_DT = 1.0f / 60.0f;
+    StepWorld3D(world, step);
+    CheckHullVertices(object, dmTransform::ToMatrix4(actor.m_Transform) * local, corners, 4, params.m_Scale);
+
+    DeleteCollisionObject3D(world, object);
+    DeleteWorld3D(context, world);
+    DeleteContext3D(context);
+}
+
 // Replacing one shape in a symmetric compound preserves its center of mass and response to force.
 TEST(Box3D, ReplaceCompoundShapeMass)
 {

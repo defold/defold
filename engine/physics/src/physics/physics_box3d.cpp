@@ -12,7 +12,9 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <box3d/box3d.h>
 #include <box3d/constants.h>
 #include "physics.h"
@@ -69,16 +71,26 @@ namespace dmPhysics
     };
     enum GeometryType
     {
-        BOX, SPHERE, CAPSULE, HULL, MESH
+        BOX, SPHERE, CAPSULE, HULL, HULL_POINTS, MESH
     };
     struct Geometry
     {
         GeometryType m_Type;
-        b3Vec3       m_Size;
-        b3HullData*  m_Hull;
-        b3MeshData*  m_Mesh;
-        uint32_t     m_Refs;
-        float        m_MeshUnitScale; // Remaining conversion from shared mesh vertices to physics units.
+        union
+        {
+            b3Vec3   m_Size;
+            b3Vec3   m_HullScale; // Converts shared hull vertices to physics units.
+            uint32_t m_HullPointCount;
+            float    m_MeshUnitScale; // Remaining conversion from shared mesh vertices to physics units.
+        };
+        union
+        {
+            b3HullData* m_Hull;
+            b3Vec3*     m_HullPoints;
+            b3MeshData* m_Mesh;
+        };
+        b3Vec3   m_HullOrigin; // In game units, relative to the attachment.
+        uint32_t m_Refs;
     };
     struct Attachment
     {
@@ -298,35 +310,211 @@ namespace dmPhysics
         return geometry;
     }
 
+    // Sum non-overlapping terms and keep the low bits lost to rounding on each addition.
+    static void AddHullTerm(double* terms, uint32_t& count, double value)
+    {
+        uint32_t next = 0;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            double part = terms[i];
+            double sum = value + part;
+            double residue = fabs(value) >= fabs(part) ? part - (sum - value) : value - (sum - part);
+            if (residue != 0.0)
+            {
+                terms[next++] = residue;
+            }
+
+            value = sum;
+        }
+
+        if (value != 0.0)
+        {
+            terms[next++] = value;
+        }
+
+        count = next;
+    }
+
+    struct HullNormalComponent
+    {
+        double   m_Terms[6];
+        uint32_t m_Count;
+    };
+
+    static void SetHullTriangleArea(HullNormalComponent& area, double ax, double ay, double bx, double by, double cx, double cy)
+    {
+        // The six products of source floats are exact in double precision.
+        area.m_Count = 0;
+        AddHullTerm(area.m_Terms, area.m_Count, ax * by);
+        AddHullTerm(area.m_Terms, area.m_Count, -ay * bx);
+        AddHullTerm(area.m_Terms, area.m_Count, bx * cy);
+        AddHullTerm(area.m_Terms, area.m_Count, -by * cx);
+        AddHullTerm(area.m_Terms, area.m_Count, cx * ay);
+        AddHullTerm(area.m_Terms, area.m_Count, -cy * ax);
+    }
+
+    static void AddHullDotProduct(double* terms, uint32_t& count, const HullNormalComponent normal[3], b3Vec3 point)
+    {
+        const double coordinates[] = { point.x, point.y, point.z };
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            for (uint32_t j = 0; j < normal[axis].m_Count; ++j)
+            {
+                double part = normal[axis].m_Terms[j];
+                double product = coordinates[axis] * part;
+                AddHullTerm(terms, count, product);
+                AddHullTerm(terms, count, fma(coordinates[axis], part, -product));
+            }
+        }
+    }
+
+    static bool HasHullVolume(const b3Vec3* points, uint32_t count)
+    {
+        const b3Vec3& a = points[0];
+        uint32_t b_index = 1;
+        // The source bounds have positive extent on every axis.
+        while (b_index < count - 1 && points[b_index].x == a.x)
+        {
+            ++b_index;
+        }
+
+        // A and B differ in X, so a point lies on their line if both projected areas vanish.
+        const b3Vec3& b = points[b_index];
+        HullNormalComponent normal[3];
+        uint32_t c_index = 1;
+        for (; c_index < count; ++c_index)
+        {
+            const b3Vec3& c = points[c_index];
+            SetHullTriangleArea(normal[2], a.x, a.y, b.x, b.y, c.x, c.y);
+            SetHullTriangleArea(normal[1], a.z, a.x, b.z, b.x, c.z, c.x);
+            if (normal[2].m_Count || normal[1].m_Count)
+            {
+                break;
+            }
+        }
+
+        if (c_index == count)
+        {
+            return false;
+        }
+
+        const b3Vec3& c = points[c_index];
+        SetHullTriangleArea(normal[0], a.y, a.z, b.y, b.z, c.y, c.z);
+        // Points on the plane satisfy dot(normal, point) + offset == 0. Each dot product adds at most
+        // six products and their rounding residues per axis.
+        double offset[3 * 6 * 2];
+        uint32_t offset_count = 0;
+        AddHullDotProduct(offset, offset_count, normal, b3Neg(a));
+        for (uint32_t i = c_index + 1; i < count; ++i)
+        {
+            double distance[2 * DM_ARRAY_SIZE(offset)];
+            uint32_t size = offset_count;
+            memcpy(distance, offset, size * sizeof(double));
+            AddHullDotProduct(distance, size, normal, points[i]);
+            if (size)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    static double HullNormalizationDivisor(double extent)
+    {
+        int exponent;
+        double fraction = frexp(extent, &exponent);
+        return fraction == 0.5 ? extent : ldexp(1.0, exponent);
+    }
+
+    static b3HullData* CreateLocalHull(const b3Vec3* source, uint32_t count, b3Vec3 origin, double scale_x, double scale_y, double scale_z, dmArray<b3Vec3>& points)
+    {
+        points.EnsureSize(count);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const b3Vec3& p = source[i];
+            b3Vec3 local = { (float)(((double)p.x - origin.x) * scale_x),
+                             (float)(((double)p.y - origin.y) * scale_y),
+                             (float)(((double)p.z - origin.z) * scale_z) };
+            points[i] = local;
+        }
+
+        return b3CreateHull(points.Begin(), count, count);
+    }
+
     HCollisionShape3D NewConvexHullShape3D(HContext3D context, const float* vertices, uint32_t count)
     {
+        const b3Vec3* source = (const b3Vec3*)vertices;
         if (count < 4)
         {
             return 0;
         }
 
-        // Store the shared hull in physics units so unscaled instances can reuse it directly.
-        const b3Vec3* points = (const b3Vec3*)vertices;
-        dmArray<b3Vec3> scaled;
-        if (context->m_Params.m_Scale != 1.0f)
-        {
-            scaled.SetCapacity(count);
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                scaled.Push(b3MulSV(context->m_Params.m_Scale, points[i]));
-            }
-
-            points = scaled.Begin();
-        }
-
-        b3HullData* hull = b3CreateHull(points, count, count);
-        if (!hull)
+        const b3AABB bounds = b3MakeAABB(source, count, 0.0f);
+        if (bounds.lowerBound.x == bounds.upperBound.x || bounds.lowerBound.y == bounds.upperBound.y || bounds.lowerBound.z == bounds.upperBound.z)
         {
             return 0;
         }
 
-        Geometry* geometry = NewGeometry(HULL);
-        geometry->m_Hull = hull;
+        // Keep zero on axes that span it, and subtract the nearest bound on off-origin axes before scaling.
+        const b3Vec3 hull_origin = b3ClosestPointToAABB(b3Vec3_zero, bounds);
+        const float physics_scale = context->m_Params.m_Scale;
+        const bool use_source = physics_scale == 1.0f && hull_origin.x == 0.0f && hull_origin.y == 0.0f && hull_origin.z == 0.0f;
+        dmArray<b3Vec3> scaled;
+        b3HullData* hull = use_source ? b3CreateHull(source, count, count) :
+                           CreateLocalHull(source, count, hull_origin, physics_scale, physics_scale, physics_scale, scaled);
+        // A native hull built directly from the authored points has already passed Box3D's volume check.
+        if ((!hull || !use_source) && !HasHullVolume(source, count))
+        {
+            b3DestroyHull(hull);
+            return 0;
+        }
+
+        b3Vec3 hull_scale = b3Vec3_one;
+        if (!hull)
+        {
+            const double extent_x = (double)bounds.upperBound.x - bounds.lowerBound.x;
+            const double extent_y = (double)bounds.upperBound.y - bounds.lowerBound.y;
+            const double extent_z = (double)bounds.upperBound.z - bounds.lowerBound.z;
+            const double divisor_x = HullNormalizationDivisor(extent_x);
+            const double divisor_y = HullNormalizationDivisor(extent_y);
+            const double divisor_z = HullNormalizationDivisor(extent_z);
+            hull_scale.x = (float)(physics_scale * divisor_x);
+            hull_scale.y = (float)(physics_scale * divisor_y);
+            hull_scale.z = (float)(physics_scale * divisor_z);
+            if (b3IsValidVec3(hull_scale))
+            {
+                // Power-of-two divisors preserve vertex precision when the hull is sheared at instance scale.
+                hull = CreateLocalHull(source, count, hull_origin, 1.0 / divisor_x, 1.0 / divisor_y, 1.0 / divisor_z, scaled);
+                if (!hull && (extent_x != divisor_x || extent_y != divisor_y || extent_z != divisor_z))
+                {
+                    // A thin prism can pass at unit extents. Keep its topology and restore the instance divisors.
+                    hull = CreateLocalHull(source, count, hull_origin, 1.0 / extent_x, 1.0 / extent_y, 1.0 / extent_z, scaled);
+                    b3Vec3 scale = { (float)(extent_x / divisor_x), (float)(extent_y / divisor_y), (float)(extent_z / divisor_z) };
+                    if (hull && (scale.x != 1.0f || scale.y != 1.0f || scale.z != 1.0f))
+                    {
+                        b3HullData* scaled_hull = b3CloneAndTransformHull(hull, b3Transform_identity, scale);
+                        b3DestroyHull(hull);
+                        hull = scaled_hull;
+                    }
+                }
+            }
+        }
+
+        if (hull)
+        {
+            Geometry* geometry = NewGeometry(HULL);
+            geometry->m_Hull = hull;
+            geometry->m_HullScale = hull_scale;
+            geometry->m_HullOrigin = hull_origin;
+            return geometry;
+        }
+
+        // A thin hull can become valid at instance scale. Keep the original points in game units.
+        Geometry* geometry = NewGeometry(HULL_POINTS);
+        geometry->m_HullPointCount = count;
+        geometry->m_HullPoints = new b3Vec3[count];
+        memcpy(geometry->m_HullPoints, vertices, count * sizeof(b3Vec3));
         return geometry;
     }
 
@@ -399,12 +587,15 @@ namespace dmPhysics
             return;
         }
 
-        if (geometry->m_Hull)
+        if (geometry->m_Type == HULL || geometry->m_Type == BOX)
         {
             b3DestroyHull(geometry->m_Hull);
         }
-
-        if (geometry->m_Mesh)
+        else if (geometry->m_Type == HULL_POINTS)
+        {
+            delete[] geometry->m_HullPoints;
+        }
+        else if (geometry->m_Type == MESH)
         {
             b3DestroyMesh(geometry->m_Mesh);
         }
@@ -457,6 +648,33 @@ namespace dmPhysics
                && b3LengthSquared(d.cz) <= 1e-12f* dmMath::Max(1.0f, b3LengthSquared(a.cz));
     }
 
+    static b3ShapeId CreateBakedHullShape(b3BodyId body, const b3ShapeDef& def, const b3Vec3* vertices, uint32_t count, b3Matrix3 basis, b3Vec3 offset)
+    {
+        b3Vec3 local_points[B3_MAX_HULL_VERTICES];
+        b3Vec3* points = local_points;
+        dmArray<b3Vec3> extra;
+        if (count > DM_ARRAY_SIZE(local_points))
+        {
+            extra.SetCapacity(count);
+            points = extra.Begin();
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            points[i] = b3Add(offset, b3MulMV(basis, vertices[i]));
+        }
+
+        b3HullData* hull = b3CreateHull(points, count, count);
+        if (!hull)
+        {
+            return b3_nullShapeId;
+        }
+
+        b3ShapeId id = b3CreateHullShape(body, &def, hull);
+        b3DestroyHull(hull);
+        return id;
+    }
+
     static b3ShapeId CreateHullInstance(b3BodyId body, const b3ShapeDef& def, const b3HullData* hull, b3Matrix3 basis, b3Vec3 offset)
     {
         if (SameBasis(basis, b3Mat3_identity) && b3LengthSquared(offset) == 0)
@@ -487,22 +705,7 @@ namespace dmPhysics
         }
 
         // Bake shear and scales that Box3D would clamp into the hull vertices.
-        b3Vec3 points[B3_MAX_HULL_VERTICES];
-        const b3Vec3* vertices = b3GetHullPoints(hull);
-        for (int i = 0; i < hull->vertexCount; ++i)
-        {
-            points[i] = b3Add(offset, b3MulMV(basis, vertices[i]));
-        }
-
-        b3HullData* transformed = b3CreateHull(points, hull->vertexCount, hull->vertexCount);
-        if (!transformed)
-        {
-            return b3_nullShapeId;
-        }
-
-        b3ShapeId id = b3CreateHullShape(body, &def, transformed);
-        b3DestroyHull(transformed);
-        return id;
+        return CreateBakedHullShape(body, def, b3GetHullPoints(hull), hull->vertexCount, basis, offset);
     }
 
     static b3ShapeId CreateMeshInstance(Body* body, Attachment& attachment, const b3ShapeDef& def, b3Vec3 scale)
@@ -588,7 +791,21 @@ namespace dmPhysics
             case BOX:
             case HULL:
             {
-                return CreateHullInstance(body->m_Id, def, geometry->m_Hull, b3MulMM(body->m_ShapeBasis, b3MakeMatrixFromQuat(t.q)), b3MulMV(basis, t.p));
+                b3Matrix3 hull_basis = b3MulMM(body->m_ShapeBasis, b3MakeMatrixFromQuat(t.q));
+                if (geometry->m_Type == HULL)
+                {
+                    // Combine the attachment and hull origins in game units before scaling the offset.
+                    t.p = b3TransformPoint(t, geometry->m_HullOrigin);
+                    hull_basis.cx = b3MulSV(geometry->m_HullScale.x, hull_basis.cx);
+                    hull_basis.cy = b3MulSV(geometry->m_HullScale.y, hull_basis.cy);
+                    hull_basis.cz = b3MulSV(geometry->m_HullScale.z, hull_basis.cz);
+                }
+
+                return CreateHullInstance(body->m_Id, def, geometry->m_Hull, hull_basis, b3MulMV(basis, t.p));
+            }
+            case HULL_POINTS:
+            {
+                return CreateBakedHullShape(body->m_Id, def, geometry->m_HullPoints, geometry->m_HullPointCount, b3MulMM(basis, b3MakeMatrixFromQuat(t.q)), b3MulMV(basis, t.p));
             }
             case MESH:
             {
