@@ -105,6 +105,7 @@ set(ENGINE_TEST_CONTENT_SETTINGS
   "datastore.ini"
   "debugger.ini"
   "issue-12703.ini"
+  "physics/box3d_body_transform.ini"
   "render_script.ini"
   "script_modules.ini"
   "camera_acquire_input_focus.ini"
@@ -206,6 +207,20 @@ defold_add_to_run_tests(run_test_engine_test_content RUN_GROUP bob_test_content 
   COMMAND ${_test_content_batch_command}
   DEPENDS engine_test_content)
 
+if(DEFOLD_WITH_BOX3D AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
+  set(_box3d_content "${ENGINE_TEST_RUNTIME_ROOT}/build/default")
+  # Exercise the same clamped scale in the simulation and the Lua body API.
+  set(_box3d_transform_command "$<TARGET_FILE:dmengine_headless>"
+    "--config=resource.uri=${_box3d_content}"
+    --config=bootstrap.main_collection=/physics/box3d_body_transform.collectionc
+    --config=physics.type=3D --config=physics.scale=0.005 --config=physics.use_fixed_timestep=1
+    "${_box3d_content}/game.projectc")
+  add_custom_target(run_test_box3d_body_transform COMMAND ${_box3d_transform_command}
+    DEPENDS dmengine_headless engine_test_content VERBATIM)
+  defold_add_to_run_tests(run_test_box3d_body_transform SEQUENTIAL_NAME box3d_body_transform
+    COMMAND ${_box3d_transform_command} DEPENDS dmengine_headless engine_test_content)
+endif()
+
 if(TARGET_PLATFORM STREQUAL HOST_PLATFORM)
   foreach(_engine_variant IN ITEMS dmengine dmengine_release)
     set(_script_modules_command
@@ -248,10 +263,19 @@ if(TARGET debugger AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     DEPENDS dmengine_release dmengine_headless)
 
   # Exercise custom GUI and native physics userdata as well as the headless APIs.
-  set(ENGINE_DAP_EXPORTS_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_dap_debuggee_instances.cpp")
-  defold_create_exported_symbols_file("${ENGINE_DAP_EXPORTS_CPP}" "${ENGINE_HEADLESS_SYMBOLS};ScriptBox2DExt;ScriptBullet3DExt;DAPGuiNode")
-  engine_add_binary(dap_debuggee_instances ${ENGINE_MAIN_SOURCES} "${ENGINE_DAP_EXPORTS_CPP}" "${CMAKE_CURRENT_LIST_DIR}/debugger/test_debugger_gui.cpp")
-  engine_configure_executable(dap_debuggee_instances headless engine engine_service null "${ENGINE_PROFILE_LIBS}" "${ENGINE_PROFILE_SYMBOLS}")
+  block()
+    if(DEFOLD_WITH_BOX3D)
+      # The inspection fixture creates and inspects Bullet shapes and constraints.
+      set(DEFOLD_WITH_BOX3D OFF)
+      list(REMOVE_ITEM ENGINE_HEADLESS_SYMBOLS ScriptBox3DExt)
+      defold_get_gamesys_libraries(ENGINE_GAMESYS_LIBS)
+      defold_get_physics_libraries(ENGINE_PHYSICS_LIBS)
+    endif()
+    set(ENGINE_DAP_EXPORTS_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_dap_debuggee_instances.cpp")
+    defold_create_exported_symbols_file("${ENGINE_DAP_EXPORTS_CPP}" "${ENGINE_HEADLESS_SYMBOLS};ScriptBox2DExt;ScriptBullet3DExt;DAPGuiNode")
+    engine_add_binary(dap_debuggee_instances ${ENGINE_MAIN_SOURCES} "${ENGINE_DAP_EXPORTS_CPP}" "${CMAKE_CURRENT_LIST_DIR}/debugger/test_debugger_gui.cpp")
+    engine_configure_executable(dap_debuggee_instances headless engine engine_service null "${ENGINE_PROFILE_LIBS}" "${ENGINE_PROFILE_SYMBOLS}")
+  endblock()
   set_target_properties(dap_debuggee_instances PROPERTIES EXCLUDE_FROM_ALL TRUE)
   set(ENGINE_DAP_TEST_COMMAND
     "${Python3_EXECUTABLE}" "${DEFOLD_HOME}/engine/debugger/src/test/test_dap.py"
