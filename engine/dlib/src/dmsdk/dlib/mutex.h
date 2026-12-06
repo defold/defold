@@ -15,8 +15,6 @@
 #ifndef DMSDK_MUTEX_H
 #define DMSDK_MUTEX_H
 
-#include <dmsdk/dlib/thread.h>
-
 namespace dmMutex
 {
     /*# Mutex API documentation
@@ -133,7 +131,7 @@ namespace dmMutex
 /*# macro for scope lifetime Mutex locking
  *
  * Will lock a Mutex and automatically unlock it at the end of the scope.
- * Builds without thread support omit the lock and skip evaluation of the argument.
+ * Web builds without pthreads omit the lock and skip evaluation of the argument.
  *
  * @macro
  * @name DM_MUTEX_SCOPED_LOCK
@@ -145,7 +143,7 @@ namespace dmMutex
  *
  * If mutex is not null, Will lock the mutex and automatically unlock it at the end of the scope.
  * Since using threads is optional, we want to make it easy to switch on/off the mutex behavior
- * Builds without thread support omit the lock and skip evaluation of the argument.
+ * Web builds without pthreads omit the lock and skip evaluation of the argument.
  *
  * @macro
  * @name DM_MUTEX_OPTIONAL_SCOPED_LOCK
@@ -156,7 +154,7 @@ namespace dmMutex
 #define SCOPED_LOCK_PASTE(x, y) x##y
 #define SCOPED_LOCK_PASTE2(x, y) SCOPED_LOCK_PASTE(x, y)
 
-#if !defined(DM_HAS_THREADS)
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
 #define DM_MUTEX_SCOPED_LOCK(mutex)
 #define DM_MUTEX_OPTIONAL_SCOPED_LOCK(mutex)
 #else

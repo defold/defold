@@ -27,6 +27,11 @@
 #include "../dlib/thread.h"
 #include "../dlib/time.h"
 
+#if defined(__EMSCRIPTEN__) && defined(DM_HAS_THREADS)
+#include <dmsdk/dlib/jobsystem.h>
+#include <emscripten/threading.h>
+#endif
+
 // Runtime feature queries must agree with the thread capability used to create workers.
 TEST(dlib, ThreadFeature)
 {
@@ -35,7 +40,23 @@ TEST(dlib, ThreadFeature)
               dLib::FeaturesSupported(DM_FEATURE_BIT_THREADS | DM_FEATURE_BIT_SOCKET_SERVER_TCP));
 }
 
-// Scoped locks skip argument evaluation on builds without thread support.
+#if defined(__EMSCRIPTEN__) && defined(DM_HAS_THREADS)
+// Failed engine startup must be able to join its workers before returning to the browser event loop.
+TEST(dlib, WebStartupWorkerShutdown)
+{
+    ASSERT_TRUE(emscripten_is_main_runtime_thread());
+    JobSystemCreateParams shared_params = { "DefoldJob", 1 };
+    JobSystemCreateParams datastore_params = { "Datastore", 2 };
+    HJobContext shared = JobSystemCreate(&shared_params);
+    HJobContext datastore = JobSystemCreate(&datastore_params);
+    ASSERT_EQ(1u, JobSystemGetWorkerCount(shared));
+    ASSERT_EQ(2u, JobSystemGetWorkerCount(datastore));
+    JobSystemDestroy(datastore);
+    JobSystemDestroy(shared);
+}
+#endif
+
+// Only Web builds without pthreads may skip evaluating a scoped mutex argument.
 TEST(MutexMacros, EvaluateArguments)
 {
     dmMutex::HMutex mutex = dmMutex::New();
@@ -48,14 +69,14 @@ TEST(MutexMacros, EvaluateArguments)
     }
     dmMutex::Delete(mutex);
 
-#if !defined(DM_HAS_THREADS)
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
     ASSERT_EQ(0, evaluations);
 #else
     ASSERT_EQ(2, evaluations);
 #endif
 }
 
-// Scoped spinlocks skip argument evaluation on builds without thread support.
+// Only Web builds without pthreads may skip evaluating a scoped spinlock argument.
 TEST(SpinlockMacros, EvaluateArgument)
 {
     dmSpinlock::Spinlock spinlock;
@@ -66,7 +87,7 @@ TEST(SpinlockMacros, EvaluateArgument)
     }
     dmSpinlock::Destroy(&spinlock);
 
-#if !defined(DM_HAS_THREADS)
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
     ASSERT_EQ(0, evaluations);
 #else
     ASSERT_EQ(1, evaluations);

@@ -19,8 +19,9 @@
 
 /*# thread support
  *
- * Defined when the build supports threads. Define DM_DISABLE_THREADS
- * for the whole test build to exercise the single-threaded code paths.
+ * Defined when optional engine workers are enabled. Define DM_DISABLE_THREADS for the
+ * whole test build to exercise single-threaded code paths. Synchronization
+ * remains active on platforms where other services can still create threads.
  *
  * @macro
  * @name DM_HAS_THREADS

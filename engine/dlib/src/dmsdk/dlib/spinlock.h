@@ -26,7 +26,6 @@
  */
 
 #include <dmsdk/dlib/atomic.h>
-#include <dmsdk/dlib/thread.h>
 
 namespace dmSpinlock
 {
@@ -88,7 +87,7 @@ namespace dmSpinlock
     /*# macro for using a spinlock during a scope
      *
      * Will lock a Spinlock and automatically unlock it at the end of the scope.
-     * Builds without thread support omit the lock and skip evaluation of the argument.
+     * Web builds without pthreads omit the lock and skip evaluation of the argument.
      *
      * @macro
      * @name DM_SPINLOCK_SCOPED_LOCK
@@ -114,7 +113,7 @@ namespace dmSpinlock
 
 #define SCOPED_SPINLOCK_PASTE(x, y) x ## y
 #define SCOPED_SPINLOCK_PASTE2(x, y) SCOPED_SPINLOCK_PASTE(x, y)
-#if !defined(DM_HAS_THREADS)
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
 #define DM_SPINLOCK_SCOPED_LOCK(spinlock)
 #else
 #define DM_SPINLOCK_SCOPED_LOCK(spinlock) dmSpinlock::ScopedLock SCOPED_SPINLOCK_PASTE2(lock, __LINE__)(spinlock);
