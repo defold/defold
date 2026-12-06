@@ -536,6 +536,52 @@ static float VerticalHullRayFraction(HWorld3D world, float x, float half_length)
     return HullRayFraction(world, Point3(x, 0, half_length), Point3(x, 0, -half_length));
 }
 
+// A dense prism that exceeds Box3D's edge limit must fail before a collision resource can be replaced.
+TEST(Box3D, DenseHullResource)
+{
+    NewContextParams params;
+    params.m_Scale = 0.01f;
+    HContext3D context = NewContext3D(params);
+    const int sides[] = { 40, 48 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sides); ++i)
+    {
+        float vertices[2 * 48 * 3];
+        for (int j = 0; j < sides[i]; ++j)
+        {
+            float angle = 2.0f * B3_PI * j / sides[i];
+            for (int k = 0; k < 2; ++k)
+            {
+                float* point = vertices + 3 * (k * sides[i] + j);
+                point[0] = 100.0f * cosf(angle);
+                point[1] = 100.0f * sinf(angle);
+                point[2] = k ? 100.0f : -100.0f;
+            }
+        }
+
+        for (int thin = 0; thin < 2; ++thin)
+        {
+            if (thin)
+            {
+                // A thin prism around Z = X cannot be checked by scaling its X, Y and Z extents alone.
+                for (int j = 0; j < 2 * sides[i]; ++j)
+                {
+                    float* p = vertices + 3 * j;
+                    p[2] = p[0] + (j < sides[i] ? -1.0f : 1.0f) / 1024.0f;
+                }
+            }
+
+            HCollisionShape3D hull = NewConvexHullShape3D(context, vertices, 2 * sides[i]);
+            EXPECT_EQ(sides[i] == 40, hull != 0);
+            if (hull)
+            {
+                DeleteCollisionShape3D(hull);
+            }
+        }
+    }
+
+    DeleteContext3D(context);
+}
+
 // A long, thin hull can be created at its final scale or resized to it on a live body.
 TEST(Box3D, LongThinHullResize)
 {

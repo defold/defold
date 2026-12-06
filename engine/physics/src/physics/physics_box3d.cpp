@@ -368,6 +368,29 @@ namespace dmPhysics
         }
     }
 
+    struct HullPlane
+    {
+        HullNormalComponent m_Normal[3];
+        // One dot product adds at most six products and their rounding residues per axis.
+        double              m_Offset[3 * 6 * 2];
+        uint32_t            m_OffsetCount;
+    };
+
+    static void SetHullPlaneOffset(HullPlane& plane, b3Vec3 point)
+    {
+        plane.m_OffsetCount = 0;
+        AddHullDotProduct(plane.m_Offset, plane.m_OffsetCount, plane.m_Normal, b3Neg(point));
+    }
+
+    static double HullPlaneDistance(const HullPlane& plane, b3Vec3 point)
+    {
+        double distance[2 * DM_ARRAY_SIZE(plane.m_Offset)];
+        uint32_t size = plane.m_OffsetCount;
+        memcpy(distance, plane.m_Offset, size * sizeof(double));
+        AddHullDotProduct(distance, size, plane.m_Normal, point);
+        return size ? distance[size - 1] : 0.0;
+    }
+
     static bool HasHullVolume(const b3Vec3* points, uint32_t count)
     {
         const b3Vec3& a = points[0];
@@ -380,14 +403,14 @@ namespace dmPhysics
 
         // A and B differ in X, so a point lies on their line if both projected areas vanish.
         const b3Vec3& b = points[b_index];
-        HullNormalComponent normal[3];
+        HullPlane plane;
         uint32_t c_index = 1;
         for (; c_index < count; ++c_index)
         {
             const b3Vec3& c = points[c_index];
-            SetHullTriangleArea(normal[2], a.x, a.y, b.x, b.y, c.x, c.y);
-            SetHullTriangleArea(normal[1], a.z, a.x, b.z, b.x, c.z, c.x);
-            if (normal[2].m_Count || normal[1].m_Count)
+            SetHullTriangleArea(plane.m_Normal[2], a.x, a.y, b.x, b.y, c.x, c.y);
+            SetHullTriangleArea(plane.m_Normal[1], a.z, a.x, b.z, b.x, c.z, c.x);
+            if (plane.m_Normal[2].m_Count || plane.m_Normal[1].m_Count)
             {
                 break;
             }
@@ -399,25 +422,87 @@ namespace dmPhysics
         }
 
         const b3Vec3& c = points[c_index];
-        SetHullTriangleArea(normal[0], a.y, a.z, b.y, b.z, c.y, c.z);
-        // Points on the plane satisfy dot(normal, point) + offset == 0. Each dot product adds at most
-        // six products and their rounding residues per axis.
-        double offset[3 * 6 * 2];
-        uint32_t offset_count = 0;
-        AddHullDotProduct(offset, offset_count, normal, b3Neg(a));
+        SetHullTriangleArea(plane.m_Normal[0], a.y, a.z, b.y, b.z, c.y, c.z);
+        SetHullPlaneOffset(plane, a);
         for (uint32_t i = c_index + 1; i < count; ++i)
         {
-            double distance[2 * DM_ARRAY_SIZE(offset)];
-            uint32_t size = offset_count;
-            memcpy(distance, offset, size * sizeof(double));
-            AddHullDotProduct(distance, size, normal, points[i]);
-            if (size)
+            if (HullPlaneDistance(plane, points[i]) != 0.0)
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    static bool FitsHullLimits(const b3Vec3* points, uint32_t count, dmArray<b3Vec3>& normalized)
+    {
+        // A convex polyhedron with V vertices has at most 3V - 6 edges and 2V - 4 faces.
+        if (count <= B3_MAX_HULL_VERTICES && count <= (B3_MAX_HULL_EDGES + 6) / 3 && count <= (B3_MAX_HULL_FACES + 4) / 2)
+        {
+            return true;
+        }
+
+        // Box3D reports the same failure for thin and over-budget hulls. X, signed XY area from AB,
+        // and signed volume from ABC give affine coordinates. Taking an extreme point on each axis
+        // makes a full-sized tetrahedron without changing the hull's topology.
+        uint32_t low = 0;
+        uint32_t high = 0;
+        for (uint32_t i = 1; i < count; ++i)
+        {
+            if (points[i].x < points[low].x)
+            {
+                low = i;
+            }
+
+            if (points[i].x > points[high].x)
+            {
+                high = i;
+            }
+        }
+
+        const b3Vec3 a = points[low], b = points[high];
+        const double width = (double)b.x - a.x;
+        dmArray<double> distances;
+        distances.SetCapacity(count);
+        uint32_t farthest = 0;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            HullNormalComponent area;
+            SetHullTriangleArea(area, a.x, a.y, b.x, b.y, points[i].x, points[i].y);
+            distances.Push(area.m_Count ? area.m_Terms[area.m_Count - 1] : 0.0);
+            if (fabs(distances[i]) > fabs(distances[farthest]))
+            {
+                farthest = i;
+            }
+        }
+
+        const double area = fabs(distances[farthest]);
+        const b3Vec3 c = points[farthest];
+        HullPlane plane;
+        SetHullTriangleArea(plane.m_Normal[0], a.y, a.z, b.y, b.z, c.y, c.z);
+        SetHullTriangleArea(plane.m_Normal[1], a.z, a.x, b.z, b.x, c.z, c.x);
+        SetHullTriangleArea(plane.m_Normal[2], a.x, a.y, b.x, b.y, c.x, c.y);
+        SetHullPlaneOffset(plane, a);
+        normalized.EnsureSize(count);
+        double height = 0.0;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            normalized[i].x = (float)(((double)points[i].x - a.x) / width);
+            normalized[i].y = (float)(distances[i] / area);
+            distances[i] = HullPlaneDistance(plane, points[i]);
+            height = dmMath::Max(height, fabs(distances[i]));
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            normalized[i].z = (float)(distances[i] / height);
+        }
+
+        b3HullData* hull = b3CreateHull(normalized.Begin(), count, count);
+        bool fits = hull != 0;
+        b3DestroyHull(hull);
+        return fits;
     }
 
     static double HullNormalizationDivisor(double extent)
@@ -499,6 +584,11 @@ namespace dmPhysics
                     }
                 }
             }
+        }
+
+        if (!hull && !FitsHullLimits(source, count, scaled))
+        {
+            return 0;
         }
 
         if (hull)
