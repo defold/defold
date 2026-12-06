@@ -1069,7 +1069,8 @@ class PlatformSdkPackagingTests(unittest.TestCase):
               'libspirv-cross-msl.lib', 'absl_cord.lib', 'absl_cordz_info.lib', 'dxcompiler.lib', 'dxcompiler.dll',
               'dlib_noasan.lib', 'graphics_null_noasan.lib', 'dlib_shared.dll', 'dlib_shared.lib',
               'libogg.dll', 'liboggz.dll', 'ogg.lib', 'oggz.lib', 'libspirv-cross-c.lib', 'libspirv-cross-reflect.lib',
-              'jni.lib', 'launcherutil.lib', 'testmain.lib', 'test_script.lib', 'libtremolo.lib', 'utf8_range.lib', 'utf8_validity.lib'),
+              'jni.lib', 'launcherutil.lib', 'testmain.lib', 'test_script.lib', 'libtremolo.lib', 'utf8_range.lib', 'utf8_validity.lib',
+              'libglfw3.lib', 'glfw3.lib'),
              ('engine.lib', 'basis_transcoder.lib', 'model_ddf.lib', 'dlib.lib', 'graphics_null.lib',
               'decoder_ogg.lib', 'decoder_ogg_nosimd.lib', 'libopus.lib')),
         )
@@ -1085,7 +1086,7 @@ class PlatformSdkPackagingTests(unittest.TestCase):
                 if platform == 'x86_64-linux':
                     required.add('share/java/bob-light.jar')
                 excluded = set()
-                if platform.endswith("-macos"):
+                if platform.endswith("-macos") or platform == "x86_64-win32":
                     excluded.update({"ext/include/glfw/glfw3.h", "ext/include/glfw/glfw3native.h",
                                      "sdk/include/platform/platform_window_glfw3.h", "sdk/include/platform/platform_window_glfw3_private.h"})
                 for libdir in ('lib', 'ext/lib'):

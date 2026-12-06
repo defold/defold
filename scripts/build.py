@@ -222,7 +222,6 @@ PACKAGES_WIN32_64=[
     "spirv-tools-2026.4",
     "vulkan-v1.4.307",
     "lipo-4c7c275",
-    "glfw-3.4",
     "tint-20261113.214538",
     "astcenc-30aabb3",
     "directx-headers-1.611.0",
@@ -1404,7 +1403,7 @@ class Configuration(object):
             defold_home = os.path.normpath(os.path.join(self.dynamo_home, '..', '..'))
 
             def is_header(path):
-                if platform not in ('x86_64-linux', 'arm64-linux', 'x86_64-win32') and path in ('platform_window_glfw3.h', 'platform_window_glfw3_private.h'):
+                if platform not in ('x86_64-linux', 'arm64-linux') and path in ('platform_window_glfw3.h', 'platform_window_glfw3_private.h'):
                     return False
                 return path.endswith(('.h', '.hpp'))
 
@@ -1474,7 +1473,7 @@ class Configuration(object):
                 basename = os.path.basename(path)
                 root, _ = os.path.splitext(basename)
                 lib_name = root[3:] if root.startswith('lib') else root
-                if lib_name == 'glfw3' and platform not in ('x86_64-linux', 'arm64-linux', 'x86_64-win32'):
+                if lib_name == 'glfw3' and platform not in ('x86_64-linux', 'arm64-linux'):
                     return False
                 if lib_name.endswith(('_noasan', '_shared')):
                     return False
@@ -1551,7 +1550,7 @@ class Configuration(object):
                 paths = _findfiles(protodir, ('.h','.hpp', '.hxx', '.idl'))
                 self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)
 
-            if platform in ('x86_64-linux', 'arm64-linux', 'x86_64-win32'):
+            if platform in ('x86_64-linux', 'arm64-linux'):
                 self._add_files_to_zip(zip, [
                     os.path.join(self.dynamo_home, 'ext/include/glfw/glfw3.h'),
                     os.path.join(self.dynamo_home, 'ext/include/glfw/glfw3native.h')
