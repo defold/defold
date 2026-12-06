@@ -40,16 +40,18 @@
 
 (g/defnode ShellReadCacheNode
   (inherits ShellTestNode)
-  (property initial-dependency g/Int :non-materializing)
+  ;; The stored value matches the dependency while its source output is blocked.
+  (property forwarded-value g/Int :non-materializing
+            (value (g/fnk [dependency forwarded-value] (or dependency forwarded-value))))
   (property setter-value g/Str :non-materializing
             (set (fn set-value [_evaluation-context self _old-value _new-value]
                    (g/set-property self :value 5))))
-  (output cached-identity g/Str :cached :non-materializing (g/fnk [identity] identity))
-  (output forwarded-value g/Int :non-materializing
-          (g/fnk [_this dependency initial-dependency]
-            (if (g/shell-node? _this)
-              initial-dependency
-              dependency))))
+  (output cached-identity g/Str :cached :non-materializing
+          (g/fnk [identity] identity))
+  (output stored-forwarded-value g/Int :non-materializing
+          (g/fnk [^:raw forwarded-value] forwarded-value))
+  (output forwarded-value g/Int :cached :non-materializing
+          (g/fnk [forwarded-value] forwarded-value)))
 
 (g/defnode ShellFlagTestNode
   (property non-materializing-value g/Int :non-materializing)
@@ -86,23 +88,25 @@
 (g/defnode ShellArgumentNode
   (property observations g/Any :non-materializing)
   (property initial-value g/Int :non-materializing)
-  (property value g/Int (default 7))
+  (input fallback-value g/Int)
+  (property value g/Int (default 7)
+            (value (g/fnk [fallback-value value] (or value fallback-value))))
   (property current-value g/Int :non-materializing
             (value (g/fnk [_this ^:raw initial-value ^:raw value]
                      (if (g/shell-node? _this) initial-value value))))
-  (output initial-value g/Int (g/fnk [initial-value] initial-value))
+  (output initial-value g/Int
+          (g/fnk [initial-value] initial-value))
   (output value g/Int :non-materializing
           (g/fnk [_this current-value value]
             (if (g/shell-node? _this) current-value value)))
   (input values g/Int :array)
   (output values g/Any :cached :non-materializing
-          (g/fnk [_node-id _this current-value initial-value observations ^:raw value values]
+          (g/fnk [_node-id _this current-value initial-value observations ^:raw value ^:try values]
             (swap! observations conj [_node-id (g/shell-node? _this) initial-value value values])
-            [current-value])))
+            [current-value (count values)])))
 
-;; A shell skips materializing outputs, raw properties, and connected array
-;; inputs, including during tracing. The cache survives materialization, while
-;; regular nodes and overrides still observe edits through those dependencies.
+;; Shell evaluation preserves each array slot, including blocked inputs.
+;; The count stays cached across materialization. Edits invalidate the consumer.
 (deftest non-materializing-output-arguments-test
   (with-clean-system
     (let [[node-id source-id] (g/take-node-ids 2)
@@ -110,31 +114,71 @@
       (g/transact
         [(g/add-node (g/construct-shell ShellArgumentNode {:_node-id node-id :observations observations}
                        (fn materialize-argument-node [_self _evaluation-context] {:tx-data []})))
-         (g/add-node (g/construct ShellTestNode :_node-id source-id :value 9))
-         (g/connect source-id :value node-id :values)])
+         (g/add-node (g/construct-shell ShellFlagTestNode {:_node-id source-id :non-materializing-value 5}
+                       (fn materialize-source [_self _evaluation-context] {:tx-data []})))
+         (g/connect source-id :unjammable-value node-id :fallback-value)])
       (g/with-auto-evaluation-context evaluation-context
         (g/initialize-shell-properties! node-id {:initial-value 7} evaluation-context)
+        (let [basis @(:basis-ref evaluation-context)
+              value (g/endpoint node-id :value)
+              initial-value (g/endpoint node-id :initial-value)]
+          ;; The property getter reads the fallback after materialization.
+          (is (= [] (g/required-shell-node-ids basis [value])))
+          (is (= [node-id source-id] (g/required-shell-node-ids basis [value initial-value])))
+          (is (= [node-id source-id] (g/required-shell-node-ids basis [initial-value value]))))
+        (is (= [7 0] (g/node-value node-id :values evaluation-context))))
+      (is (= [[node-id true nil nil []]] @observations))
+      (g/transact [(g/connect source-id :non-materializing-output node-id :values)
+                   (g/connect source-id :unjammable-value node-id :values)])
+      (g/with-auto-evaluation-context evaluation-context
         (let [basis @(:basis-ref evaluation-context)]
           (is (= 7 (g/node-value node-id :value evaluation-context)))
+          (is (= [] (g/required-shell-node-ids basis [(g/endpoint node-id :values)])))
           (is (nil? (g/node-value node-id :values (g/dry-run-evaluation-context evaluation-context))))
-          (is (identical? basis @(:basis-ref evaluation-context)))
-          (is (= [] (g/required-shell-node-ids basis [(g/endpoint node-id :values)]))))
+          (let [cached (g/node-value node-id :values evaluation-context)]
+            (is (= [7 2] cached))
+            (is (identical? basis @(:basis-ref evaluation-context)))
+            (g/materialize-node! source-id evaluation-context)
+            (is (identical? cached (g/node-value node-id :values evaluation-context))))))
+      (g/set-property! source-id :non-materializing-value 6)
+      (g/with-auto-evaluation-context evaluation-context
         (let [cached (g/node-value node-id :values evaluation-context)]
-          (is (= [7] cached))
+          (is (= [7 2] cached))
           (is (g/shell-node? (g/node-by-id @(:basis-ref evaluation-context) node-id)))
           (g/materialize-node! node-id evaluation-context)
           (is (identical? cached (g/node-value node-id :values evaluation-context)))))
-      (is (= [[node-id true nil nil nil]] @observations))
       (g/transact (g/set-property node-id :value 8))
-      (is (= [8] (g/node-value node-id :values)))
+      (is (= [8 2] (g/node-value node-id :values)))
       (g/transact (g/override node-id))
       (let [[override-node-id] (g/overrides node-id)]
         (g/transact (g/set-property override-node-id :value 10))
-        (is (= [10] (g/node-value override-node-id :values)))
-        (is (= [[node-id true nil nil nil]
-                [node-id false 7 8 [9]]
-                [override-node-id false 7 10 [9]]]
+        (is (= [10 2] (g/node-value override-node-id :values)))
+        (is (= [[node-id true nil nil []]
+                [node-id true nil nil [5 nil]]
+                [node-id true nil nil [6 2]]
+                [node-id false 7 8 [6 2]]
+                [override-node-id false 7 10 [6 2]]]
                @observations))))))
+
+;; Loading the receiver preserves its cache and leaves its source a shell.
+;; Recomputing through the materialized receiver must give the same value.
+(deftest materializing-shell-with-cached-input-test
+  (with-clean-system
+    (let [[source receiver] (g/take-node-ids 2)
+          materialize (fn materialize [_self _evaluation-context] {:tx-data []})]
+      (g/transact [(g/add-node (g/construct-shell ShellFlagTestNode {:_node-id source} materialize))
+                   (g/add-node (g/construct-shell ShellReadCacheNode {:_node-id receiver :forwarded-value 2} materialize))
+                   (g/connect source :unjammable-value receiver :dependency)])
+      (is (= 2 (g/node-value receiver :forwarded-value)))
+      (g/materialize-node! receiver)
+      (is (= 2 (g/node-value receiver :forwarded-value)))
+      (is (g/shell-node? (g/node-by-id source)))
+      (g/invalidate-outputs! [(g/endpoint receiver :forwarded-value)])
+      (is (= 2 (g/node-value receiver :forwarded-value)))
+      (is (not (g/shell-node? (g/node-by-id source))))
+      (g/set-property! source :unjammable-value 3)
+      (is (= 3 (g/node-value receiver :forwarded-value)))
+      (is (= 2 (g/node-value receiver :stored-forwarded-value))))))
 
 (g/defnode ShellDependencyGroup
   (property caption g/Str (default "group")
@@ -145,47 +189,68 @@
   (output values g/Int (g/fnk [values] (reduce + 0 values)))
   (output summary g/Any :cached (g/fnk [caption source-identity values] [caption source-identity values])))
 
-;; Discovery skips inputs of a non-materializing shell output, even when
-;; connected, but follows them if another requested output needs that shell
-;; materialized. Cached outputs still participate in dependency discovery.
+;; Discovery skips a blocked input, then follows its dependencies when another
+;; path requires the source or receiver. The requested endpoint order and
+;; downstream caches must not hide a required dependency.
 (deftest required-shell-node-ids-test
   (with-clean-system
-    (let [[leaf other relay root] (g/take-node-ids 4)
+    (let [[dependency leaf other relay root] (g/take-node-ids 5)
+
           load-value (fn load-value [self _evaluation-context]
                        {:tx-data (g/set-property self :value 7)})
-          endpoint (g/endpoint root :summary)]
+
+          endpoint (g/endpoint root :summary)
+          summary ["group" "other" 28]]
       (g/transact
-        [(g/add-node (g/construct-shell ShellTestNode {:_node-id leaf} load-value))
-         (g/add-node (g/construct-shell ShellReadCacheNode {:_node-id other :identity "other" :initial-dependency 7} load-value))
+        [(g/add-node (g/construct-shell ShellTestNode {:_node-id dependency} load-value))
+         (g/add-node (g/construct-shell ShellTestNode {:_node-id leaf} load-value))
+         (g/add-node (g/construct-shell ShellReadCacheNode {:_node-id other :identity "other"} load-value))
          (g/add-node (g/construct ShellDependencyGroup {:_node-id relay}))
          (g/add-node (g/construct ShellDependencyGroup {:_node-id root}))
-         (g/connect leaf :value other :dependency)
+         (g/connect dependency :value leaf :dependency)
          (g/connect other :forwarded-value relay :values)
          (g/connect leaf :result relay :values)
          (g/connect relay :values root :values)
          (g/connect other :value root :unused)
          (g/connect other :cached-identity root :source-identity)])
-      (g/cache-output-values! [[endpoint ["cached" 0]]])
+      (is (nil? (g/node-value other :forwarded-value)))
+      (g/transact [(g/set-property other :forwarded-value 14)
+                   (g/connect leaf :result other :dependency)])
+      (g/cache-output-values! [[endpoint summary]])
       (g/with-auto-evaluation-context evaluation-context
-        (let [basis @(:basis-ref evaluation-context)
+        (let [{:keys [basis-ref]} evaluation-context
+              basis @basis-ref
               forwarded-value (g/endpoint other :forwarded-value)
-              value (g/endpoint other :value)]
+              value (g/endpoint other :value)
+              leaf-value (g/endpoint leaf :value)]
+          (is (= [] (g/required-shell-node-ids basis [(g/endpoint other :stored-forwarded-value)])))
+          (is (= 14 (g/node-value other :stored-forwarded-value evaluation-context)))
           (is (= [] (g/required-shell-node-ids basis [forwarded-value])))
-          (is (= [other leaf] (g/required-shell-node-ids basis [forwarded-value value])))
-          (is (= [other leaf] (g/required-shell-node-ids basis [value forwarded-value])))
-          (is (= 7 (g/node-value other :forwarded-value evaluation-context)))
-          (is (identical? basis @(:basis-ref evaluation-context)))
-          (is (= [leaf] (g/required-shell-node-ids basis [endpoint]))))
-        (is (= ["cached" 0] (g/node-value root :summary evaluation-context))))
+          (is (= [other leaf dependency] (g/required-shell-node-ids basis [forwarded-value value])))
+          (is (= [other leaf dependency] (g/required-shell-node-ids basis [value forwarded-value])))
+          (is (= [leaf dependency] (g/required-shell-node-ids basis [forwarded-value leaf-value])))
+          (is (= [leaf dependency] (g/required-shell-node-ids basis [leaf-value forwarded-value])))
+          (is (identical? basis @basis-ref))
+          (is (= [leaf dependency] (g/required-shell-node-ids basis [endpoint]))))
+        (is (identical? summary (g/node-value root :summary evaluation-context))))
       (g/invalidate-outputs! [endpoint])
       (g/with-auto-evaluation-context evaluation-context
-        (let [basis @(:basis-ref evaluation-context)]
-          (is (= [leaf] (g/required-shell-node-ids basis [endpoint])))
+        (let [{:keys [basis-ref]} evaluation-context
+              basis @basis-ref]
+          (is (= [leaf dependency] (g/required-shell-node-ids basis [endpoint])))
           (is (= [other] (g/required-shell-node-ids basis [(g/endpoint root :_declared-properties)])))
-          (is (identical? basis @(:basis-ref evaluation-context)))
-          (is (= ["group" "other" 14] (g/node-value root :summary evaluation-context)))
-          (is (in/shell-node? (g/node-by-id @(:basis-ref evaluation-context) other)))
-          (is (= [] (g/required-shell-node-ids @(:basis-ref evaluation-context) [endpoint]))))))))
+          (is (= 14 (g/node-value other :forwarded-value evaluation-context)))
+          (is (identical? basis @basis-ref))
+          ;; The first slot forwards 14 while the leaf is a shell. Pulling the
+          ;; second slot materializes the leaf and yields the same 14.
+          (is (= summary (g/node-value root :summary evaluation-context)))
+          (is (not (g/shell-node? (g/node-by-id @basis-ref leaf))))
+          (is (= 14
+                 (g/node-value leaf :result evaluation-context)
+                 (g/node-value other :forwarded-value evaluation-context)))
+          (is (= summary (g/node-value root :summary evaluation-context)))
+          (is (in/shell-node? (g/node-by-id @basis-ref other)))
+          (is (= [] (g/required-shell-node-ids @basis-ref [endpoint]))))))))
 
 ;; Overlapping snapshots must share materializations until the last evaluation
 ;; closes, after which the system must release both copies of the replay data.

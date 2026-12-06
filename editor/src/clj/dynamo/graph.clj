@@ -829,13 +829,17 @@
   disposal.
 
   On a shell, a :non-materializing output or property getter receives its
-  intrinsic arguments and the values of other :non-materializing outputs or
-  properties. All other dependencies, including single and array inputs, are
-  passed as nil without being evaluated. Use (shell-node? _this) to select
-  the shell implementation. It must produce the same value or error as the
-  materialized implementation for the same logical state. Materialization
-  alone does not invalidate the cached result. All declared dependencies
-  still participate in normal invalidation.
+  intrinsic arguments, inputs, and other :non-materializing outputs and
+  properties. A connected input receives nil if its source is a shell and
+  the source output is materializing. An array input preserves a slot for each
+  connection, including these nil values. Unconnected single and array inputs
+  yield nil and an empty vector, respectively. Materializing outputs and
+  properties on the shell itself are passed as nil. Use (shell-node? _this)
+  to select the shell implementation. It must produce the same value or error
+  as the materialized implementation for the same logical state, even when a
+  connected input is unavailable on the shell. Materialization alone does not
+  invalidate the cached result. All declared dependencies still participate
+  in normal invalidation.
 
   Example (from [[editors.atlas]]):
 
@@ -1738,7 +1742,19 @@
   evaluating nodes or consulting cached output values."
   [basis endpoints]
   (let [required-node-ids (LinkedHashSet.)
-        deferred-labels-by-node-id (volatile! {})]
+        deferred-labels-by-node-id (volatile! {})
+
+        shell-input-source-endpoint
+        (fn shell-input-source-endpoint [arc]
+          (let [source-id (gt/source-id arc)
+                source-label (gt/source-label arc)]
+            (if (or (.contains required-node-ids source-id)
+                    (not (in/output-will-materialize? (node-by-id basis source-id) source-label)))
+              (gt/source-endpoint arc)
+              ;; Another path may require the source later in this traversal.
+              (do
+                (vswap! deferred-labels-by-node-id update source-id coll/conj-vector source-label)
+                nil))))]
     (pre-traverse
       basis
       (vec endpoints)
@@ -1751,13 +1767,13 @@
                 (.contains required-node-ids node-id))
             (immediate-predecessor-endpoints basis node-id label)
 
-            ;; On a shell, a non-materializing output reads only intrinsics and
-            ;; non-materializing outputs and properties on that shell. All other
-            ;; arguments, including connected inputs, are nil.
+            ;; Follow the inputs this output can read while the node is a shell.
             (not (in/materializing-output? (gt/node-type node) label))
-            (do
+            (let [output (get (declared-outputs (gt/node-type node)) label)]
               (vswap! deferred-labels-by-node-id update node-id coll/conj-vector label)
-              nil)
+              (coll/into-> (:shell-input-labels output) []
+                (mapcat #(inputs basis node-id %))
+                (keep shell-input-source-endpoint)))
 
             ;; This is the first output that requires this shell to materialize.
             ;; After materialization, previously deferred outputs on this node

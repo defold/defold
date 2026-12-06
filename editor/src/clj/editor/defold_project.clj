@@ -1992,9 +1992,13 @@
   (input dependencies g/Any)
   (input breakpoints Breakpoints :array :substitute gu/array-subst-remove-errors)
   (input proj-path+meta-info-pairs g/Any :array :substitute gu/array-subst-remove-errors)
-  (input game-properties-resources resource/Resource :array)
+  (input game-properties-node-id+type+resources g/Any :array :substitute gu/array-subst-remove-errors)
 
-  (output game-properties-resources g/Any (gu/passthrough game-properties-resources))
+  (output game-properties-resources g/Any
+          (g/fnk [game-properties-node-id+type+resources]
+            (mapv (fn [[_node-id _node-type resource]]
+                    resource)
+                  game-properties-node-id+type+resources)))
 
   (output selected-outline-entries g/Any :cached
           (g/fnk [all-selected-node-outlines]

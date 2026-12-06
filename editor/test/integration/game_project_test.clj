@@ -144,8 +144,8 @@
           (is (no-error? gpn-settings-map))
           (ensure-game-project-connections! project gpn))))))
 
-;; Project prerequisites follow .properties registrations, including files with
-;; malformed metadata, without reading those files or evicting unrelated paths.
+;; Project prerequisites include non-defective .properties files without
+;; reading their metadata. A deleted file can stay connected after sync.
 (deftest game-project-prerequisite-paths-test
   (test-util/with-temp-project-content
     {"/other.project" "[project]\ntitle = Other"
@@ -176,8 +176,20 @@
       (test-util/move-file! workspace "/added.properties" "/renamed.properties")
       (io/delete-file (test-util/file workspace "/broken.properties"))
       (workspace/resource-sync! workspace)
+      (is (g/defective? broken))
       (doseq [node-id [game-project other-project]]
         (is (= ["/renamed.properties"] (g/node-value node-id :prerequisite-proj-paths))))
       (test-util/move-file! workspace "/renamed.properties" "/renamed.txt")
-      (is (nil? (g/node-value game-project :prerequisite-proj-paths)))
+      (doseq [node-id [game-project other-project]]
+        (is (nil? (g/node-value node-id :prerequisite-proj-paths))))
+
+      (test-util/write-file-resource! workspace "/broken.properties" "")
+      (workspace/resource-sync! workspace)
+      (doseq [node-id [game-project other-project]]
+        (is (= ["/broken.properties"] (g/node-value node-id :prerequisite-proj-paths))))
+
+      (testing "A defective .properties file can still exist on disk."
+        (g/mark-defective! (test-util/resource-node project "/broken.properties") (g/error-fatal "Read failed"))
+        (doseq [node-id [game-project other-project]]
+          (is (nil? (g/node-value node-id :prerequisite-proj-paths)))))
       (is (g/shell-node? (g/node-by-id other-project))))))

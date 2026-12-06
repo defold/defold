@@ -518,6 +518,10 @@
   [node]
   (instance? ShellNode node))
 
+(defn output-will-materialize? [node output-label]
+  (and (shell-node? node)
+       (materializing-output? (gt/node-type node) output-label)))
+
 ;;; ----------------------------------------
 ;;; Evaluating outputs
 
@@ -1440,6 +1444,8 @@
     tree
     (:property tree)))
 
+(declare attach-shell-input-labels)
+
 (defn process-node-type-forms
   [fully-qualified-node-type-symbol forms]
   (-> (maybe-inject-intrinsics forms)
@@ -1453,6 +1459,7 @@
       apply-property-getter-dependencies-to-outputs
       attach-declared-properties-output
       attach-input-dependencies
+      attach-shell-input-labels
       attach-property-behaviors
       attach-output-behaviors
       attach-input-behaviors
@@ -1535,12 +1542,18 @@
 (defn- desc-input-substitute [description input-label not-found]
   (get-in description [:input input-label :options :substitute] not-found))
 
+(defn- pull-input-source-value [node arc {:keys [basis-ref] :as evaluation-context}]
+  (let [source-node (ig/node-by-id-at @basis-ref (gt/source-id arc))
+        source-label (gt/source-label arc)]
+    (when-not (and (shell-node? node)
+                   (output-will-materialize? source-node source-label))
+      (gt/produce-value source-node source-label evaluation-context))))
+
 (defn pull-first-input-value
   [node input-label evaluation-context]
   (let [{:keys [basis-ref]} evaluation-context]
     (when-let [arc (first (ig/arcs-by-target @basis-ref (gt/node-id node) input-label))]
-      (let [upstream-node (ig/node-by-id-at @basis-ref (gt/source-id arc))]
-        (gt/produce-value upstream-node (gt/source-label arc) evaluation-context)))))
+      (pull-input-source-value node arc evaluation-context))))
 
 (defn pull-first-input-with-substitute
   [sub node input-label evaluation-context]
@@ -1554,9 +1567,7 @@
 (defn pull-input-values
   [node input-label evaluation-context]
   (let [{:keys [basis-ref]} evaluation-context]
-    (mapv (fn [arc]
-            (let [upstream-node (ig/node-by-id-at @basis-ref (gt/source-id arc))]
-              (gt/produce-value upstream-node (gt/source-label arc) evaluation-context)))
+    (mapv #(pull-input-source-value node % evaluation-context)
           (ig/arcs-by-target @basis-ref (gt/node-id node) input-label))))
 
 (defn pull-input-values-with-substitute
@@ -1705,6 +1716,41 @@
     :else
     (assert false (str "A production function for " (:name description) " " output " needs an argument this node can't supply. There is no input, output, or property called " (pr-str argument)))))
 
+(defn- shell-reads-argument? [description argument-declaration argument]
+  (or (= :input argument-declaration)
+      (has-flag? :non-materializing (get-in description [argument-declaration argument]))))
+
+(defn- shell-argument-dependencies [description [declaration label]]
+  (let [{:keys [arguments annotations]}
+        (case declaration
+          :output (get-in description [:output label])
+          :property (get-in description [:property label :value])
+          :input nil)]
+    (coll/into-> arguments []
+      (remove (conj synthesized-arguments :_node-id))
+      ;; A raw property read never pulls an input, even if its getter would.
+      (remove #(get-in annotations [% :raw]))
+      (keep (fn [argument]
+              (let [argument-declaration
+                    (fnk-argument-declaration description label argument nil)]
+                (when (shell-reads-argument? description argument-declaration argument)
+                  (pair argument-declaration argument))))))))
+
+(defn- attach-shell-input-labels [description]
+  (coll/reduce-kv-> (:output description) description
+    (fn [description label output]
+      (if-not (has-flag? :non-materializing output)
+        description
+        (let [dependencies
+              (ig/pre-traverse description [[:output label]] shell-argument-dependencies)
+
+              input-labels
+              (coll/into-> dependencies #{}
+                (keep (fn [[argument-declaration label]]
+                        (when (= :input argument-declaration)
+                          label))))]
+          (assoc-in description [:output label :shell-input-labels] input-labels))))))
+
 (defn- fnk-input-argument-form [description argument argument-annotations node-sym node-id-sym evaluation-context-sym]
   (let [array-input (desc-has-multivalued-input? description argument)
         substitute (desc-input-substitute description argument ::no-sub) ; nil is a valid substitute literal
@@ -1741,7 +1787,7 @@
     (let [declaration
           (fnk-argument-declaration description output argument argument-annotations)]
       (when (or (not for-shell-node)
-                (has-flag? :non-materializing (get-in description [declaration argument])))
+                (shell-reads-argument? description declaration argument))
         (case declaration
           :input
           (fnk-input-argument-form description argument argument-annotations node-sym node-id-sym evaluation-context-sym)

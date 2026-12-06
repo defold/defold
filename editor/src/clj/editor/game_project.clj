@@ -259,26 +259,10 @@
 
   (input game-properties-resources g/Any)
   (output prerequisite-proj-paths g/Any :cached :non-materializing
-          (g/fnk [^:unsafe _evaluation-context _node-id game-properties-resources resource]
-            ;; Shells skip input arguments. Follow the same declared connection
-            ;; so changes to the registered .properties resources invalidate us.
-            (let [game-properties-resources
-                  (or game-properties-resources
-                      (let [project
-                            (g/node-feeding-into @(:basis-ref _evaluation-context) _node-id :game-properties-resources)]
-                        (g/node-value project :game-properties-resources _evaluation-context)))
-
-                  ;; Deleted nodes keep their connections. Resource sync
-                  ;; invalidates them, so a membership check at evaluation
-                  ;; time also handles removals from library archives.
-                  workspace (resource/workspace resource)
-
-                  {:keys [existing-proj-path-fn]}
-                  (workspace/evaluation-context-read-opts! workspace _evaluation-context :tx-cache/reuse)]
-              (coll/not-empty
-                (coll/into-> game-properties-resources []
-                  (map resource/proj-path)
-                  (keep existing-proj-path-fn))))))
+          (g/fnk [game-properties-resources]
+            (->> game-properties-resources
+                 (mapv resource/proj-path)
+                 (coll/not-empty))))
 
   (input display-profiles-data g/Any)
   (output display-profiles-data g/Any (gu/passthrough display-profiles-data))

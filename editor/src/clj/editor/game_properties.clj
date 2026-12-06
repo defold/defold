@@ -28,7 +28,8 @@
   (inherits r/CodeEditorResourceNode)
   (output proj-path+meta-info g/Any :cached
           (g/fnk [^:unsafe _evaluation-context _node-id resource lines]
-            ;; Safe because the evaluation context is only used to resolve stable proj-paths for resource defaults.
+            ;; Safe because the evaluation context is only used to resolve
+            ;; stable proj-paths for resource defaults.
             (try
               (with-open [rdr (BufferedReader. (data/lines-reader lines))]
                 (coll/pair (resource/proj-path resource)
@@ -41,9 +42,12 @@
                 (g/->error _node-id :meta-info :fatal resource (.getMessage e) (ex-data e)))))))
 
 (defn- connect-fn [project self _resource]
-  ;; Prerequisite discovery needs these paths before metadata can be evaluated.
-  ;; We need a separate connection from the non-materializing resource output.
-  [(g/connect self :resource project :game-properties-resources)
+  ;; A .project file needs the implicitly referenced .properties paths to
+  ;; determine load order. Reading :proj-path+meta-info would materialize each
+  ;; node and omit its proj-path if parsing failed. Instead, we establish a
+  ;; connection to a separate non-materializing output that supplies the
+  ;; resource and lets the project filter out defective nodes.
+  [(g/connect self :valid-node-id+type+resource project :game-properties-node-id+type+resources)
    (g/connect self :proj-path+meta-info project :proj-path+meta-info-pairs)])
 
 (defn register-resource-types [workspace]
