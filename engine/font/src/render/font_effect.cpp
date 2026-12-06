@@ -162,6 +162,11 @@ void FontUploadEffects(FontEffectCache* cache)
     cache->m_Dirty = false;
 }
 
+void FontInvalidateEffectTexture(FontEffectCache* cache)
+{
+    cache->m_Dirty = true;
+}
+
 dmGraphics::HTexture FontGetEffectTexture(FontEffectCache* cache)
 {
     return cache->m_Texture;

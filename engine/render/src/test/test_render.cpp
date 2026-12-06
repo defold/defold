@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <graphics/graphics_test.hpp>
+#include <graphics/null/graphics_null_private.h>
 #include <stddef.h>
 #include <stdint.h>
 #define JC_TEST_IMPLEMENTATION
@@ -6687,6 +6688,67 @@ TEST_F(dmRenderTest, GradientRecordsDoNotSplitFontBatch)
     TextLayoutRelease(layouts[0]);
     TextLayoutRelease(layouts[1]);
     dmRender::DeleteMaterial(m_Context, fallback_material);
+    dmRender::DeleteMaterial(m_Context, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
+static void DrawTextLayoutOnce(dmRender::HRenderContext context, dmRender::HFontMap font_map, dmRender::HMaterial material, HTextLayout layout)
+{
+    dmRender::DrawTextParams params;
+    params.m_TextLayout = layout;
+    params.m_FaceColor = Vector4(1.0f);
+    params.m_WorldTransform = Matrix4::identity();
+    dmRender::RenderListBegin(context);
+    dmRender::DrawText(context, font_map, material, 0, params);
+    dmRender::FlushTexts(context, dmRender::RENDER_ORDER_AFTER_WORLD, true);
+    dmRender::RenderListEnd(context);
+    dmRender::DrawRenderList(context, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT);
+    dmRender::ClearRenderObjects(context);
+}
+
+// A context loss empties the effect texture, while the cache keeps its records and would not upload
+// unchanged effects again. Verifies that invalidating the font map cache, as the font restore does,
+// uploads the records with the next text batch. Guards against gradient text drawn from an empty
+// effect texture after a context restore.
+TEST_F(dmRenderTest, FontEffectTextureUploadedAfterContextRestore)
+{
+    dmGraphics::NullContext*      null_context = (dmGraphics::NullContext*)m_GraphicsContext;
+    dmGraphics::ShaderDescBuilder shaders;
+    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    shaders.AddTexture("font_effects", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, shaders.Get(), 0, 0);
+    dmRender::HMaterial  material = dmRender::NewMaterial(m_Context, program);
+    ASSERT_TRUE(dmRender::SetMaterialSampler(material, dmHashString64("font_effects"), 1, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 1.0f));
+
+    const char*        source = "<gradient hz=0.5 left=#ff0000 right=#0000ff>A</gradient>";
+    HMarkup            markup = 0;
+    HTextLayout        layout = 0;
+    TextLayoutSettings settings = {};
+    settings.m_Size = 16.0f;
+    settings.m_Leading = 1.0f;
+    ASSERT_EQ(MARKUP_RESULT_OK, MarkupCreate(source, strlen(source), &markup, 0));
+    ASSERT_EQ(TEXT_RESULT_OK, TextLayoutCreateMarkup(dmRender::GetFontCollection(m_SystemFontMap), markup, &settings, &layout));
+    MarkupDestroy(markup);
+    TextLayoutUpdate(layout, 0.0f);
+
+    DrawTextLayoutOnce(m_Context, m_SystemFontMap, material, layout);
+    ASSERT_NE((FontEffectCache*)0, m_SystemFontMap->m_EffectCache);
+    dmGraphics::HTexture     effect_texture = FontGetEffectTexture(m_SystemFontMap->m_EffectCache);
+    dmGraphics::NullTexture* null_texture = dmGraphics::GetAssetFromContainer<dmGraphics::NullTexture>(null_context->m_BaseContext.m_AssetHandleContainer, effect_texture);
+    ASSERT_EQ(null_context->m_GpuGeneration, null_texture->m_GpuGeneration);
+
+    dmGraphics::InvalidateGraphicsHandles(m_GraphicsContext);
+    dmGraphics::RecreateGraphicsHandles(m_GraphicsContext);
+    ASSERT_NE(null_context->m_GpuGeneration, null_texture->m_GpuGeneration);
+    dmRender::InvalidateFontMapCache(m_SystemFontMap);
+
+    DrawTextLayoutOnce(m_Context, m_SystemFontMap, material, layout);
+    ASSERT_EQ(effect_texture, FontGetEffectTexture(m_SystemFontMap->m_EffectCache));
+    ASSERT_EQ(null_context->m_GpuGeneration, null_texture->m_GpuGeneration);
+
+    TextLayoutRelease(layout);
     dmRender::DeleteMaterial(m_Context, material);
     dmGraphics::DeleteProgram(m_GraphicsContext, program);
 }
