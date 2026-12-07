@@ -14,16 +14,20 @@
 
 (ns editor.scene-test
   (:require [clojure.test :refer :all]
+            [dynamo.graph :as g]
             [editor.camera :as camera]
             [editor.camera-editor :as camera-editor]
+            [editor.defold-project :as project]
             [editor.geom :as geom]
             [editor.gl.pass :as pass]
             [editor.math :as math]
             [editor.outline :as outline]
             [editor.pose :as pose]
             [editor.scene :as scene]
+            [support.test-support :refer [with-clean-system]]
             [util.coll :refer [pair]])
-  (:import [javax.vecmath Vector3d]))
+  (:import [com.jogamp.opengl GLAutoDrawable]
+           [javax.vecmath Vector3d]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -296,6 +300,32 @@
          {:node-id :second-tied :render-key [false 0.0 1]}]]
     (is (= [:first-unkeyed :second-unkeyed :back :first-tied :second-tied]
            (mapv :node-id (scene/render-sort renderables))))))
+
+;; Checks that a visible scene survives LRU pressure and releases its retained
+;; world data when the view is suspended or deleted.
+(deftest retain-visible-world-space-scene-test
+  ;; The with-clean-system lint hook evaluates its configuration as a test form.
+  #_{:clj-kondo/ignore [:missing-test-assertion]}
+  (with-clean-system {:cache-size 1 :cache-retain? project/cache-retain?}
+    (let [view (g/make-node! scene/SceneView)
+          other-view (g/make-node! scene/SceneView)
+          endpoint (g/endpoint view :world-space-scene)
+          drawable (reify GLAutoDrawable)]
+      (g/node-value view :world-space-scene)
+      (g/set-property! view :drawable drawable)
+      (is (not (contains? (g/cache) endpoint)))
+      (let [world (g/node-value view :world-space-scene)]
+        (g/node-value other-view :world-space-scene)
+        (is (identical? world (get (g/cache) endpoint))))
+      (g/set-property! view :drawable nil)
+      (is (not (contains? (g/cache) endpoint)))
+      (g/node-value view :world-space-scene)
+      (g/node-value other-view :world-space-scene)
+      (is (not (contains? (g/cache) endpoint)))
+      (g/set-property! view :drawable drawable)
+      (g/node-value view :world-space-scene)
+      (g/delete-node! view)
+      (is (not (contains? (g/cache) endpoint))))))
 
 ;; Checks that rotating a cached scene reverses depth order while preserving
 ;; world transforms, indexed topmost draws, and the selected outline priority.

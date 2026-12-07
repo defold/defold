@@ -1345,7 +1345,11 @@
   (property viewport Region (default (g/constantly (types/->Region 0 0 0 0))))
   (property active-updatable-ids g/Any)
   (property play-mode g/Keyword)
-  (property drawable GLAutoDrawable)
+  (property drawable GLAutoDrawable
+            ;; Retain world data while this view has a drawable. Re-evaluate the
+            ;; retention decision when the tab is suspended or resumed.
+            (set (fn [_evaluation-context self _old-drawable _new-drawable]
+                   (g/invalidate-output self :world-space-scene))))
   (property camera-inset-drawable GLAutoDrawable)
   (property picking-drawable GLAutoDrawable)
   (property async-copy-state g/Any)
