@@ -73,9 +73,9 @@ namespace dmGraphics
     static void BeginRenderPass(DX12Context* context, HRenderTarget render_target);
 
     // Resolve SRV/UAV/sampler tables independently of reflection ordering.
-    static void BuildRootParameterTypes(DX12ShaderProgram* program, const uint8_t* data, uint32_t size)
+    static void BuildRootParameters(DX12ShaderProgram* program, const uint8_t* data, uint32_t size)
     {
-        program->m_RootParameterTypes.SetSize(0);
+        program->m_RootParameters.SetSize(0);
         ID3D12VersionedRootSignatureDeserializer* deserializer = 0;
 
         if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(data, size, DM_IID_PPV_ARGS(&deserializer)))) 
@@ -86,17 +86,20 @@ namespace dmGraphics
         const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc = 0;
         if (SUCCEEDED(deserializer->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_0, &desc)))
         {
-            program->m_RootParameterTypes.EnsureSize(desc->Desc_1_0.NumParameters);
+            program->m_RootParameters.EnsureSize(desc->Desc_1_0.NumParameters);
             for (uint32_t i = 0; i < desc->Desc_1_0.NumParameters; ++i)
             {
                 const D3D12_ROOT_PARAMETER& parameter = desc->Desc_1_0.pParameters[i];
-                uint8_t type = ROOT_CBV;
+                DX12RootParameter& root = program->m_RootParameters[i];
+                root.m_Type = ROOT_CBV;
+                root.m_SingleDescriptor = false;
                 if (parameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE && parameter.DescriptorTable.NumDescriptorRanges)
                 {
-                    const D3D12_DESCRIPTOR_RANGE_TYPE range = parameter.DescriptorTable.pDescriptorRanges[0].RangeType;
-                    type = range == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER ? ROOT_SAMPLER : range == D3D12_DESCRIPTOR_RANGE_TYPE_UAV ? ROOT_TEXTURE_UAV : ROOT_TEXTURE_SRV;
+                    const D3D12_DESCRIPTOR_RANGE& range = parameter.DescriptorTable.pDescriptorRanges[0];
+                    root.m_Type = range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER ? ROOT_SAMPLER : range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV ? ROOT_TEXTURE_UAV : ROOT_TEXTURE_SRV;
+                    root.m_SingleDescriptor = parameter.DescriptorTable.NumDescriptorRanges == 1 && range.NumDescriptors == 1 &&
+                                              (range.OffsetInDescriptorsFromTableStart == 0 || range.OffsetInDescriptorsFromTableStart == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND);
                 }
-                program->m_RootParameterTypes[i] = type;
             }
         }
         deserializer->Release();
@@ -177,31 +180,45 @@ namespace dmGraphics
                 return format;
         }
     }
-    static DXGI_FORMAT GetDXGIRenderTargetFormatFromTextureFormat(TextureFormat format)
+
+    static TextureFormat GetTextureStorageFormat(TextureFormat format, bool color_attachment)
     {
         switch (format)
         {
+            case TEXTURE_FORMAT_RGB:
+            {
+                return TEXTURE_FORMAT_RGBA;
+            }
+            case TEXTURE_FORMAT_RGB16F:
+            {
+                return TEXTURE_FORMAT_RGBA16F;
+            }
             case TEXTURE_FORMAT_LUMINANCE:
             case TEXTURE_FORMAT_LUMINANCE_ALPHA:
-            case TEXTURE_FORMAT_RGB:
-            case TEXTURE_FORMAT_RGBA:
-                return DXGI_FORMAT_R8G8B8A8_UNORM;
-
+            {
+                return color_attachment ? TEXTURE_FORMAT_RGBA : format;
+            }
             case TEXTURE_FORMAT_R16F:
             case TEXTURE_FORMAT_RG16F:
-            case TEXTURE_FORMAT_RGB16F:
-            case TEXTURE_FORMAT_RGBA16F:
-                return DXGI_FORMAT_R16G16B16A16_FLOAT;
-
+            {
+                return color_attachment ? TEXTURE_FORMAT_RGBA16F : format;
+            }
             case TEXTURE_FORMAT_R32F:
             case TEXTURE_FORMAT_RG32F:
             case TEXTURE_FORMAT_RGB32F:
-            case TEXTURE_FORMAT_RGBA32F:
-                return DXGI_FORMAT_R32G32B32A32_FLOAT;
-
+            {
+                return color_attachment ? TEXTURE_FORMAT_RGBA32F : format;
+            }
             default:
-                return GetDXGIFormatFromTextureFormat(format);
+            {
+                return format;
+            }
         }
+    }
+
+    static DXGI_FORMAT GetDXGIRenderTargetFormatFromTextureFormat(TextureFormat format)
+    {
+        return GetDXGIFormatFromTextureFormat(GetTextureStorageFormat(format, true));
     }
 
     void SetupSupportedTextureFormats(DX12Context* context)
@@ -415,6 +432,59 @@ namespace dmGraphics
         return 1;
     }
 
+    static void InitializeFrameDepthStencil(DX12Context* context, uint32_t frame_index, DXGI_FORMAT depth_format, const TextureCreationParams& params)
+    {
+        DX12FrameResource& frame = context->m_FrameResources[frame_index];
+        if (!frame.m_TextureDepthStencil)
+        {
+            frame.m_TextureDepthStencil = NewTexture((HContext) context, params);
+        }
+
+        DX12Texture* texture = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, frame.m_TextureDepthStencil);
+        texture->m_Base.m_Width  = context->m_BackBufferWidth;
+        texture->m_Base.m_Height = context->m_BackBufferHeight;
+
+        // Create the depth/stencil attachment(s)
+        D3D12_RESOURCE_DESC depth_desc = {};
+        depth_desc.Dimension           = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        depth_desc.Width               = context->m_BackBufferWidth;
+        depth_desc.Height              = context->m_BackBufferHeight;
+        depth_desc.DepthOrArraySize    = 1;
+        depth_desc.MipLevels           = 1;
+        depth_desc.Format              = depth_format;
+        depth_desc.SampleDesc.Count    = context->m_MSAASampleCount;
+        depth_desc.SampleDesc.Quality  = 0;
+        depth_desc.Layout              = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        depth_desc.Flags               = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+        D3D12_CLEAR_VALUE depth_clear    = {};
+        depth_clear.Format               = depth_format;
+        depth_clear.DepthStencil.Depth   = 1.0f;
+        depth_clear.DepthStencil.Stencil = 0;
+
+        CD3DX12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+        HRESULT hr = context->m_Device->CreateCommittedResource(
+            &heap_properties,
+            D3D12_HEAP_FLAG_NONE,
+            &depth_desc,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+            &depth_clear,
+            DM_IID_PPV_ARGS(&texture->m_Resource)
+            );
+        CHECK_HR_ERROR(hr);
+        InitializeTextureResourceStates(context->m_Device, texture, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+
+        // Create depth stencil view
+        CD3DX12_CPU_DESCRIPTOR_HANDLE dsv_handle(context->m_DsvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(), frame_index, context->m_DsvDescriptorSize);
+
+        D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc = {};
+        dsv_desc.Format                        = depth_format;
+        dsv_desc.ViewDimension                 = (context->m_MSAASampleCount > 1) ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
+        dsv_desc.Flags                         = D3D12_DSV_FLAG_NONE;
+
+        context->m_Device->CreateDepthStencilView(texture->m_Resource, &dsv_desc, dsv_handle);
+    }
+
     static void InitializeFrameBuffers(HContext _context, DXGI_FORMAT color_format, DXGI_FORMAT depth_format)
     {
         DX12Context* context = (DX12Context*) _context;
@@ -436,14 +506,11 @@ namespace dmGraphics
         {
             if (!context->m_FrameResources[i].m_TextureColor)
                 context->m_FrameResources[i].m_TextureColor = NewTexture(_context, texture_create_params);
-            if (!context->m_FrameResources[i].m_TextureDepthStencil)
-                context->m_FrameResources[i].m_TextureDepthStencil = NewTexture(_context, texture_create_params);
 
             DX12Texture* texture_color = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_FrameResources[i].m_TextureColor);
-            DX12Texture* texture_depth = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_FrameResources[i].m_TextureDepthStencil);
 
-            texture_color->m_Base.m_Width = texture_depth->m_Base.m_Width = window_width;
-            texture_color->m_Base.m_Height = texture_depth->m_Base.m_Height = window_height;
+            texture_color->m_Base.m_Width  = window_width;
+            texture_color->m_Base.m_Height = window_height;
             HRESULT hr = S_OK;
 
 // TODO: clean up this somehow
@@ -500,44 +567,10 @@ namespace dmGraphics
                 rtv_handle.Offset(1, context->m_RtvDescriptorSize);
             }
 
-            // Create the depth/stencil attachment(s)
-            D3D12_RESOURCE_DESC depth_desc = {};
-            depth_desc.Dimension           = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            depth_desc.Width               = window_width;
-            depth_desc.Height              = window_height;
-            depth_desc.DepthOrArraySize    = 1;
-            depth_desc.MipLevels           = 1;
-            depth_desc.Format              = depth_format;
-            depth_desc.SampleDesc.Count    = context->m_MSAASampleCount;
-            depth_desc.SampleDesc.Quality  = 0;
-            depth_desc.Layout              = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-            depth_desc.Flags               = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-
-            D3D12_CLEAR_VALUE depth_clear    = {};
-            depth_clear.Format               = depth_format;
-            depth_clear.DepthStencil.Depth   = 1.0f;
-            depth_clear.DepthStencil.Stencil = 0;
-
-            hr = context->m_Device->CreateCommittedResource(
-                &CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT),
-                D3D12_HEAP_FLAG_NONE,
-                &depth_desc,
-                D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                &depth_clear,
-                DM_IID_PPV_ARGS(&texture_depth->m_Resource)
-            );
-            CHECK_HR_ERROR(hr);
-            InitializeTextureResourceStates(context->m_Device, texture_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-
-            // Create depth stencil view
-            CD3DX12_CPU_DESCRIPTOR_HANDLE dsv_handle(context->m_DsvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(), i, context->m_DsvDescriptorSize);
-
-            D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc = {};
-            dsv_desc.Format        = depth_format;
-            dsv_desc.ViewDimension = (context->m_MSAASampleCount > 1) ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
-            dsv_desc.Flags         = D3D12_DSV_FLAG_NONE;
-
-            context->m_Device->CreateDepthStencilView(texture_depth->m_Resource, &dsv_desc, dsv_handle);
+            if (depth_format != DXGI_FORMAT_UNKNOWN)
+            {
+                InitializeFrameDepthStencil(context, i, depth_format, texture_create_params);
+            }
 
             // Resize preserves allocator/fence/descriptor pages for each frame slot.
             if (context->m_FrameResources[i].m_CommandAllocator)
@@ -666,13 +699,15 @@ namespace dmGraphics
             context->m_BackBufferWidth = width;
             context->m_BackBufferHeight = height;
         }
-        InitializeFrameBuffers((HContext) context, DX12GetBackBufferFormat(), DXGI_FORMAT_D24_UNORM_S8_UINT);
+
+        DX12RenderTarget* main_rt = GetAssetFromContainer<DX12RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        InitializeFrameBuffers((HContext) context, DX12GetBackBufferFormat(), main_rt->m_DsvFormat);
         context->m_CurrentFrameIndex = context->m_SwapChain->GetCurrentBackBufferIndex();
-        RenderTarget* main = GetAssetFromContainer<RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        RenderTarget* main = &main_rt->m_Base;
         main->m_TextureColor[0] = context->m_FrameResources[context->m_CurrentFrameIndex].m_TextureColor;
         main->m_TextureDepthStencil = context->m_FrameResources[context->m_CurrentFrameIndex].m_TextureDepthStencil;
         main->m_IsBound = 0;
-        ResetRenderTargetScissor(context, (DX12RenderTarget*) main);
+        ResetRenderTargetScissor(context, main_rt);
 
         if (context->m_FrameBegun)
         {
@@ -704,6 +739,11 @@ namespace dmGraphics
 
         context->m_RtvDescriptorSize = context->m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
+        if (context->m_BaseContext.m_DisableDepthStencil)
+        {
+            return;
+        }
+
         // Depth/stencil heap
         D3D12_DESCRIPTOR_HEAP_DESC dsv_heap_desc = {};
         dsv_heap_desc.NumDescriptors             = MAX_FRAMEBUFFERS;
@@ -728,7 +768,7 @@ namespace dmGraphics
         }
 
         DXGI_FORMAT color_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        DXGI_FORMAT depth_format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        DXGI_FORMAT depth_format = context->m_BaseContext.m_DisableDepthStencil ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_D24_UNORM_S8_UINT;
 
         context->m_MSAASampleCount = GetClosestMultiSamplingCount(context->m_Device, color_format, depth_format, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
 
@@ -763,6 +803,8 @@ namespace dmGraphics
         context->m_PipelineState = GetDefaultPipelineState();
 
         CreateTextureSampler(context, TEXTURE_FILTER_LINEAR, TEXTURE_FILTER_LINEAR, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, 1, 1.0f);
+        context->m_FallbackSamplerIndex = CreateTextureSampler(context, TEXTURE_FILTER_NEAREST, TEXTURE_FILTER_NEAREST,
+            TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, TEXTURE_WRAP_CLAMP_TO_EDGE, 1, 1.0f);
 
         // Populate the shared GraphicsContextLimits.
         // D3D12 doesn't expose all of these as a single struct â€” many of the
@@ -869,12 +911,12 @@ namespace dmGraphics
         {
             DX12Context* context = DX12NativeCreate(params);
             if (!context)
-                return 0;
-
-            if (context)
             {
-                assert(dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED));
+                return 0;
             }
+
+            context->m_BaseContext.m_DisableDepthStencil = params.m_DisableDepthStencil;
+            assert(dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED));
 
             if (!DX12Initialize((HContext) context))
             {
@@ -1203,16 +1245,19 @@ namespace dmGraphics
             view_desc.TextureCube.ResourceMinLODClamp = 0.0f;
         }
 
+        AllocateTextureView(context, pipeline_type, texture->m_Resource, view_desc, texture_index);
+    }
+
+    void DX12ScratchBuffer::AllocateTextureView(DX12Context* context, DX12PipelineType pipeline_type, ID3D12Resource* resource,
+                                                const D3D12_SHADER_RESOURCE_VIEW_DESC& view_desc, uint32_t texture_index)
+    {
         DX12DescriptorPool& pool = m_DescriptorPools[m_CurrentPool];
         for (uint32_t i = 0; i < pool.m_TextureCount; ++i)
         {
             const DX12TextureDescriptor& entry = pool.m_Textures[(pool.m_NextTexture + DX12DescriptorPool::CACHE_SIZE - 1 - i) % DX12DescriptorPool::CACHE_SIZE];
-            if (entry.m_Resource == texture->m_Resource && memcmp(&entry.m_Desc, &view_desc, sizeof(view_desc)) == 0)
+            if (entry.m_Resource == resource && memcmp(&entry.m_Desc, &view_desc, sizeof(view_desc)) == 0)
             {
-                if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-                    SetRootDescriptorTable(context, true, texture_index, entry.m_Handle);
-                else
-                    SetRootDescriptorTable(context, false, texture_index, entry.m_Handle);
+                SetRootDescriptorTable(context, pipeline_type == PIPELINE_TYPE_GRAPHICS, texture_index, entry.m_Handle);
                 return;
             }
         }
@@ -1225,25 +1270,18 @@ namespace dmGraphics
             pool.m_ResourceCursor,
             desc_size);
 
-        context->m_Device->CreateShaderResourceView(texture->m_Resource, &view_desc, view_desc_handle);
+        context->m_Device->CreateShaderResourceView(resource, &view_desc, view_desc_handle);
         pool.m_ResourceCursor++;
 
         CD3DX12_GPU_DESCRIPTOR_HANDLE handle_texture(pool.m_ResourceHeap->GetGPUDescriptorHandleForHeapStart(), desc_offset);
         DX12TextureDescriptor& entry = pool.m_Textures[pool.m_NextTexture];
-        entry.m_Resource = texture->m_Resource;
+        entry.m_Resource = resource;
         entry.m_Desc = view_desc;
         entry.m_Handle = handle_texture;
         pool.m_NextTexture = (pool.m_NextTexture + 1) % DX12DescriptorPool::CACHE_SIZE;
         pool.m_TextureCount = dmMath::Min(pool.m_TextureCount + 1, DX12DescriptorPool::CACHE_SIZE);
 
-        if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-        {
-            SetRootDescriptorTable(context, true, texture_index, handle_texture);
-        }
-        else
-        {
-            SetRootDescriptorTable(context, false, texture_index, handle_texture);
-        }
+        SetRootDescriptorTable(context, pipeline_type == PIPELINE_TYPE_GRAPHICS, texture_index, handle_texture);
     }
 
     bool DX12ScratchBuffer::AllocateImage(DX12Context* context, DX12PipelineType pipeline_type, DX12Texture* texture, uint32_t index)
@@ -1653,7 +1691,7 @@ namespace dmGraphics
         D3D12_CPU_DESCRIPTOR_HANDLE* dsv_handle_ptr = NULL;
         CD3DX12_CPU_DESCRIPTOR_HANDLE dsv_handle(null_cpu_descriptor_handle);
 
-        if (brt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
+        if (brt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID && brt->m_TextureDepthStencil)
         {
             dsv_handle = CD3DX12_CPU_DESCRIPTOR_HANDLE(
                 context->m_DsvDescriptorHeap->GetCPUDescriptorHandleForHeapStart(),
@@ -1663,11 +1701,10 @@ namespace dmGraphics
             dsv_handle_ptr = &dsv_handle;
 
             // Transition backbuffer depth to DEPTH_WRITE if not already (tracked state; first frame it's already DEPTH_WRITE from creation)
-            if (brt->m_TextureDepthStencil)
+            DX12Texture* texture_depth_stencil = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, brt->m_TextureDepthStencil);
+            if (texture_depth_stencil && texture_depth_stencil->m_Resource)
             {
-                DX12Texture* texture_depth_stencil = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, brt->m_TextureDepthStencil);
-                if (texture_depth_stencil && texture_depth_stencil->m_Resource)
-                    TransitionTexture(context->m_CommandList, texture_depth_stencil, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                TransitionTexture(context->m_CommandList, texture_depth_stencil, D3D12_RESOURCE_STATE_DEPTH_WRITE);
             }
         }
         else if (rt->m_DepthStencilDescriptorHeap)
@@ -1699,6 +1736,7 @@ namespace dmGraphics
 
         brt->m_IsBound = 1;
         context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
     }
 
     template <typename T>
@@ -1950,36 +1988,78 @@ namespace dmGraphics
         return pitch;
     }
 
-    // Fills the upload heap for the array slices [layer_base, layer_base + layer_count) from a
-    // tightly packed source holding exactly those slices.
-    static void CopyTextureDataMipmapLevel(const TextureParams& params, TextureFormat format,
-        const D3D12_PLACED_SUBRESOURCE_FOOTPRINT* layouts, uint32_t layer_base, uint32_t layer_count,
-        const uint8_t* pixels, uint8_t* upload_data)
+    struct TextureUploadLayer
+    {
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT m_Footprint;
+        UINT                               m_Subresource;
+        D3D12_RESOURCE_STATES              m_PreviousState;
+    };
+
+    // Match native narrow textures by filling missing color channels with zero and alpha with one.
+    template <uint32_t ChannelCount, typename T>
+    static void RepackTextureRowToRGBA(uint32_t width, const uint8_t* src, uint8_t* dst, T alpha)
+    {
+        T texel[4] = { 0, 0, 0, alpha };
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            memcpy(texel, src, ChannelCount * sizeof(T));
+            memcpy(dst, texel, sizeof(texel));
+            src += ChannelCount * sizeof(T);
+            dst += sizeof(texel);
+        }
+    }
+
+    // Dispatch once per row so each texel copy has a fixed byte count.
+    template <typename T>
+    static void RepackTextureRowToRGBA(uint32_t width, uint32_t src_texel_size, const uint8_t* src, uint8_t* dst, T alpha)
+    {
+        if (src_texel_size == sizeof(T))
+        {
+            RepackTextureRowToRGBA<1>(width, src, dst, alpha);
+        }
+        else if (src_texel_size == 2 * sizeof(T))
+        {
+            RepackTextureRowToRGBA<2>(width, src, dst, alpha);
+        }
+        else
+        {
+            assert(src_texel_size == 3 * sizeof(T));
+            RepackTextureRowToRGBA<3>(width, src, dst, alpha);
+        }
+    }
+
+    // Fills the upload heap from a tightly packed source holding exactly the requested layers.
+    static void CopyTextureDataMipmapLevel(const TextureParams& params, TextureFormat storage_format,
+                                           const dmArray<TextureUploadLayer>& layers, uint8_t* upload_data)
     {
         // The source is packed at the requested update extent (the sub-rectangle for a sub-update),
         // not at the full subresource, so deriving its pitch from the footprint would overread it.
         uint32_t src_row_pitch;
         uint32_t src_rows;
+        uint32_t src_texel_size = 0;
         TextureFormatCompressedBlockSize block_size;
-        if (GetTextureFormatCompressedBlockSize(format, &block_size))
+        const bool compressed = GetTextureFormatCompressedBlockSize(params.m_Format, &block_size);
+        if (compressed)
         {
             src_row_pitch = ((params.m_Width  + block_size.m_Width  - 1) / block_size.m_Width) * block_size.m_ByteSize;
             src_rows      =  (params.m_Height + block_size.m_Height - 1) / block_size.m_Height;
         }
         else
         {
-            src_row_pitch = params.m_Width * (GetTextureFormatBitsPerPixel(format) / 8);
+            src_texel_size = GetTextureFormatBitsPerPixel(params.m_Format) / 8;
+            src_row_pitch = params.m_Width * src_texel_size;
             src_rows      = params.m_Height;
         }
 
+        const uint8_t* pixels = (const uint8_t*) params.m_Data;
         uint64_t src_offset = 0;
-        for (uint32_t i = 0; i < layer_count; ++i)
+        for (uint32_t i = 0; i < layers.Size(); ++i)
         {
-            const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& layout = layouts[layer_base + i];
+            const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& layout = layers[i].m_Footprint;
             const uint64_t dst_row_pitch = layout.Footprint.RowPitch;   // 256-byte aligned (padded), full width
             const uint32_t depth = dmMath::Min((uint32_t) layout.Footprint.Depth, dmMath::Max(1u, (uint32_t) params.m_Depth));
-            const uint32_t dst_rows = GetTextureFormatCompressedBlockSize(format, &block_size) ?
-                (layout.Footprint.Height + block_size.m_Height - 1) / block_size.m_Height : layout.Footprint.Height;
+            const uint32_t dst_rows = compressed ?
+                                      (layout.Footprint.Height + block_size.m_Height - 1) / block_size.m_Height : layout.Footprint.Height;
 
             uint8_t* dst = upload_data + layout.Offset;
 
@@ -1990,7 +2070,23 @@ namespace dmGraphics
                     const uint8_t* src_row = pixels + src_offset + (uint64_t) (z * src_rows + row) * src_row_pitch;
                     uint8_t* dst_row = dst + (uint64_t) (z * dst_rows + row) * dst_row_pitch;
 
-                    memcpy(dst_row, src_row, src_row_pitch);
+                    if (storage_format == params.m_Format)
+                    {
+                        memcpy(dst_row, src_row, src_row_pitch);
+                    }
+                    else if (storage_format == TEXTURE_FORMAT_RGBA)
+                    {
+                        RepackTextureRowToRGBA(params.m_Width, src_texel_size, src_row, dst_row, (uint8_t) 255);
+                    }
+                    else if (storage_format == TEXTURE_FORMAT_RGBA16F)
+                    {
+                        RepackTextureRowToRGBA(params.m_Width, src_texel_size, src_row, dst_row, (uint16_t) 0x3c00); // Half-float 1.0
+                    }
+                    else
+                    {
+                        assert(storage_format == TEXTURE_FORMAT_RGBA32F);
+                        RepackTextureRowToRGBA(params.m_Width, src_texel_size, src_row, dst_row, 1.0f);
+                    }
                 }
             }
 
@@ -2054,13 +2150,13 @@ namespace dmGraphics
         CloseHandle(fence_event);
     }
 
-    static void TextureBufferUploadHelper(DX12Context* context, DX12Texture* texture, TextureFormat format, const TextureParams& params, uint8_t* pixels)
+    static bool TextureBufferUploadHelper(DX12Context* context, DX12Texture* texture, TextureFormat storage_format, const TextureParams& params)
     {
         const uint32_t target_mip = params.m_MipMap;
         if (target_mip >= texture->m_ResourceDesc.MipLevels)
         {
             dmLogError("DX12 texture update has an invalid mip");
-            return;
+            return false;
         }
         const bool is_volume = texture->m_ResourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
         uint32_t layer_base;
@@ -2096,12 +2192,12 @@ namespace dmGraphics
         if (params.m_Z >= mip_depth || depth > mip_depth - params.m_Z)
         {
             dmLogError("DX12 texture update is outside the mip depth");
-            return;
+            return false;
         }
         if (target_mip >= texture->m_ResourceDesc.MipLevels || layer_base >= total_layers || layer_count > total_layers - layer_base)
         {
             dmLogError("DX12 texture update has an invalid mip or slice range");
-            return;
+            return false;
         }
         const uint32_t width = dmMath::Max(1u, (uint32_t) texture->m_ResourceDesc.Width >> target_mip);
         const uint32_t height = dmMath::Max(1u, texture->m_ResourceDesc.Height >> target_mip);
@@ -2109,22 +2205,52 @@ namespace dmGraphics
             params.m_Y > height || params.m_Height > height - params.m_Y)
         {
             dmLogError("DX12 texture update is outside the mip extent");
-            return;
+            return false;
         }
-        if (!pixels)
-            return;
 
-        dmArray<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints;
-        footprints.SetCapacity(layer_count);
-        footprints.SetSize(layer_count);
+        // A full mip uses the entire footprint, including padding to whole compression blocks.
+        const bool full_mip = params.m_Width == width && params.m_Height == height && depth == mip_depth;
+        D3D12_BOX box = {};
+        box.right = params.m_Width;
+        box.bottom = params.m_Height;
+        box.back = depth;
+
+        TextureFormatCompressedBlockSize block;
+        if (!full_mip && GetTextureFormatCompressedBlockSize(params.m_Format, &block))
+        {
+            if (params.m_X % block.m_Width || params.m_Y % block.m_Height ||
+                (box.right % block.m_Width && params.m_X + box.right != width) ||
+                (box.bottom % block.m_Height && params.m_Y + box.bottom != height))
+            {
+                dmLogError("Invalid compressed texture update at (%u, %u) of size %ux%u. Expected whole %ux%u blocks except at the mip edges.",
+                           params.m_X, params.m_Y, box.right, box.bottom, block.m_Width, block.m_Height);
+                return false;
+            }
+
+            // An edge block can contain fewer visible texels but is still copied as a whole block.
+            box.right = DM_ALIGN(box.right, block.m_Width);
+            box.bottom = DM_ALIGN(box.bottom, block.m_Height);
+        }
+
+        // RGB and RGB16F uploads historically clear their expanded texels when no data is supplied.
+        if (!params.m_Data && params.m_Format != TEXTURE_FORMAT_RGB && params.m_Format != TEXTURE_FORMAT_RGB16F)
+        {
+            return true;
+        }
+
+        dmArray<TextureUploadLayer> layers;
+        layers.SetCapacity(layer_count);
+        layers.SetSize(layer_count);
         uint64_t total_upload_size = 0;
         for (uint32_t i = 0; i < layer_count; ++i)
         {
-            const uint32_t subresource = D3D12CalcSubresource(target_mip, layer_base + i, 0, texture->m_ResourceDesc.MipLevels, total_layers);
+            TextureUploadLayer& layer = layers[i];
+            layer.m_Subresource = D3D12CalcSubresource(target_mip, layer_base + i, 0, texture->m_ResourceDesc.MipLevels, total_layers);
+            layer.m_PreviousState = texture->m_ResourceStates[layer.m_Subresource];
             UINT64 size = 0;
-            context->m_Device->GetCopyableFootprints(&texture->m_ResourceDesc, subresource, 1, 0, &footprints[i], NULL, NULL, &size);
-            footprints[i].Offset = DM_ALIGN(total_upload_size, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-            total_upload_size = footprints[i].Offset + size;
+            context->m_Device->GetCopyableFootprints(&texture->m_ResourceDesc, layer.m_Subresource, 1, 0, &layer.m_Footprint, NULL, NULL, &size);
+            layer.m_Footprint.Offset = DM_ALIGN(total_upload_size, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+            total_upload_size = layer.m_Footprint.Offset + size;
         }
 
         // Create upload heap
@@ -2150,7 +2276,7 @@ namespace dmGraphics
         if (FAILED(hr))
         {
             OUTPUT_HRESULT(hr);
-            return;
+            return false;
         }
 
         uint8_t* upload_data = NULL;
@@ -2159,10 +2285,17 @@ namespace dmGraphics
         {
             upload_heap->Release();
             OUTPUT_HRESULT(hr);
-            return;
+            return false;
         }
 
-        CopyTextureDataMipmapLevel(params, format, footprints.Begin(), 0, layer_count, pixels, upload_data);
+        if (params.m_Data)
+        {
+            CopyTextureDataMipmapLevel(params, storage_format, layers, upload_data);
+        }
+        else
+        {
+            memset(upload_data, 0, total_upload_size);
+        }
 
         ID3D12GraphicsCommandList* cmd_list = context->m_CommandList;
         DX12OneTimeCommandList one_time_cmd_list = {};
@@ -2175,8 +2308,7 @@ namespace dmGraphics
         // Copy per array slice
         for (uint32_t i = 0; i < layer_count; ++i)
         {
-            const uint32_t array_layer       = layer_base + i;
-            const uint32_t subresource_index = D3D12CalcSubresource(target_mip, array_layer, 0, texture->m_ResourceDesc.MipLevels, total_layers);
+            const uint32_t subresource_index = layers[i].m_Subresource;
             TransitionTexture(cmd_list, texture, D3D12_RESOURCE_STATE_COPY_DEST, subresource_index, 1);
 
             D3D12_TEXTURE_COPY_LOCATION copy_dst = {};
@@ -2187,18 +2319,9 @@ namespace dmGraphics
             D3D12_TEXTURE_COPY_LOCATION copy_src = {};
             copy_src.pResource                   = upload_heap;
             copy_src.Type                        = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-            copy_src.PlacedFootprint             = footprints[i];
+            copy_src.PlacedFootprint             = layers[i].m_Footprint;
 
-            // This box represents the region of the "source" data that we should copy
-            D3D12_BOX box = {};
-            box.left      = 0;
-            box.top       = 0;
-            box.front     = 0;
-            box.right     = params.m_Width;
-            box.bottom    = params.m_Height;
-            box.back      = depth;
-
-            cmd_list->CopyTextureRegion(&copy_dst, params.m_X, params.m_Y, params.m_Z, &copy_src, &box);
+            cmd_list->CopyTextureRegion(&copy_dst, params.m_X, params.m_Y, params.m_Z, &copy_src, full_mip ? NULL : &box);
             TransitionTexture(cmd_list, texture, D3D12_RESOURCE_STATE_GENERIC_READ, subresource_index, 1);
         }
 
@@ -2213,15 +2336,27 @@ namespace dmGraphics
         }
         else
         {
-            cmd_list->Close();
-            ID3D12CommandList* execute_cmd_lists[] = { cmd_list };
-            context->m_CommandQueue->ExecuteCommandLists(DM_ARRAY_SIZE(execute_cmd_lists), execute_cmd_lists);
-
-            SynchronizeOneTimeCommandList(context->m_Device, context->m_CommandQueue, &one_time_cmd_list);
+            hr = cmd_list->Close();
+            if (SUCCEEDED(hr))
+            {
+                ID3D12CommandList* execute_cmd_lists[] = { cmd_list };
+                context->m_CommandQueue->ExecuteCommandLists(DM_ARRAY_SIZE(execute_cmd_lists), execute_cmd_lists);
+                SynchronizeOneTimeCommandList(context->m_Device, context->m_CommandQueue, &one_time_cmd_list);
+            }
+            else
+            {
+                OUTPUT_HRESULT(hr);
+                // The queue never executed the recorded transitions.
+                for (uint32_t i = 0; i < layer_count; ++i)
+                {
+                    texture->m_ResourceStates[layers[i].m_Subresource] = layers[i].m_PreviousState;
+                }
+            }
             DestroyOneTimeCommandList(&one_time_cmd_list);
             upload_heap->Unmap(0, 0);
             upload_heap->Release();
         }
+        return SUCCEEDED(hr);
     }
 
     static void CreateDeviceBuffer(DX12Context* context, DX12DeviceBuffer* device_buffer, uint32_t size, D3D12_RESOURCE_FLAGS resource_flags = D3D12_RESOURCE_FLAG_NONE)
@@ -3523,6 +3658,87 @@ namespace dmGraphics
         return true;
     }
 
+    static bool GetNullTextureView(const DX12ResourceBinding& binding, D3D12_SHADER_RESOURCE_VIEW_DESC* view)
+    {
+        // Older programs lack DXC reflection for SRVs. Their combined sampler type alone
+        // cannot distinguish float, integer and multisampled textures.
+        view->ViewDimension = (D3D12_SRV_DIMENSION) binding.m_SrvDimension;
+        switch (view->ViewDimension)
+        {
+            case D3D12_SRV_DIMENSION_TEXTURE2D:
+            {
+                view->Texture2D.MipLevels = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
+            {
+                view->Texture2DArray.MipLevels = 1;
+                view->Texture2DArray.ArraySize = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DMS:
+            {
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY:
+            {
+                view->Texture2DMSArray.ArraySize = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURECUBE:
+            {
+                view->TextureCube.MipLevels = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURECUBEARRAY:
+            {
+                view->TextureCubeArray.MipLevels = 1;
+                view->TextureCubeArray.NumCubes = 1;
+                break;
+            }
+            case D3D12_SRV_DIMENSION_TEXTURE3D:
+            {
+                view->Texture3D.MipLevels = 1;
+                break;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+
+        view->Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        switch (binding.m_SrvReturnType)
+        {
+            case D3D_RETURN_TYPE_UINT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_UINT;
+                break;
+            }
+            case D3D_RETURN_TYPE_SINT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_SINT;
+                break;
+            }
+            case D3D_RETURN_TYPE_SNORM:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_SNORM;
+                break;
+            }
+            case D3D_RETURN_TYPE_UNORM:
+            case D3D_RETURN_TYPE_FLOAT:
+            {
+                view->Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                break;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static bool CommitUniforms(DX12Context* context, DX12FrameResource& frame_resources, DX12PipelineType pipeline_type)
     {
         DX12ShaderProgram* program = context->m_CurrentProgram;
@@ -3541,21 +3757,44 @@ namespace dmGraphics
             {
                 case BINDING_FAMILY_TEXTURE:
                 {
+                    const DX12RootParameter unknown_root = { ROOT_TEXTURE_SRV, false };
+                    const DX12RootParameter& root = root_index < program->m_RootParameters.Size() ? program->m_RootParameters[root_index] : unknown_root;
                     DX12Texture* texture = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentTextures[program_binding.m_TextureUnit]);
-                    if (!texture || !texture->m_Resource)
+                    if (!texture && !root.m_SingleDescriptor)
                     {
-                        dmLogError("DX12 missing texture binding");
+                        dmLogError("Cannot bind missing DX12 texture '%s' at set %u, binding %u: the fallback requires a single-descriptor table. Skipping draw/dispatch.",
+                                   program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
                         return false;
                     }
-                    const uint8_t root_type = root_index < program->m_RootParameterTypes.Size() ? program->m_RootParameterTypes[root_index] : ROOT_TEXTURE_SRV;
-                    bool is_sampler = root_type == ROOT_SAMPLER;
 
-                    if (is_sampler || program_binding.m_Res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER)
+                    const bool is_sampler = root.m_Type == ROOT_SAMPLER || program_binding.m_Res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER;
+                    if (is_sampler)
                     {
-                        const DX12TextureSampler& sampler = context->m_TextureSamplers[texture->m_TextureSamplerIndex];
-                        frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, sampler, root_index);
+                        const uint32_t sampler_index = texture ? texture->m_TextureSamplerIndex : context->m_FallbackSamplerIndex;
+                        frame_resources.m_ScratchBuffer.AllocateSampler(context, pipeline_type, context->m_TextureSamplers[sampler_index], root_index);
+                        break;
                     }
-                    else if (root_type == ROOT_TEXTURE_UAV)
+                    // Null SRVs read zero. Writable images always require an explicit resource.
+                    if (!texture && root.m_Type == ROOT_TEXTURE_SRV)
+                    {
+                        D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
+                        if (!GetNullTextureView(root_binding, &view))
+                        {
+                            dmLogError("Cannot bind missing DX12 texture '%s' at set %u, binding %u: shader has no compatible SRV metadata. Bind a texture or rebuild the shader. Skipping draw/dispatch.",
+                                       program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
+                            return false;
+                        }
+                        frame_resources.m_ScratchBuffer.AllocateTextureView(context, pipeline_type, 0, view, root_index);
+                        break;
+                    }
+                    if (!texture || !texture->m_Resource)
+                    {
+                        dmLogError("Cannot bind DX12 texture '%s' at set %u, binding %u: no texture resource is available. Skipping draw/dispatch.",
+                                   program_binding.m_Res->m_Name, root_binding.m_Set, root_binding.m_Binding);
+                        return false;
+                    }
+
+                    if (root.m_Type == ROOT_TEXTURE_UAV)
                     {
                         if (!frame_resources.m_ScratchBuffer.AllocateImage(context, pipeline_type, texture, root_index))
                             return false;
@@ -3775,13 +4014,15 @@ namespace dmGraphics
 
     static void SynchronizeShaderWrites(DX12Context* context)
     {
-        const dmArray<uint8_t>& types = context->m_CurrentProgram->m_RootParameterTypes;
-        for (uint32_t i = 0; i < types.Size(); ++i)
-            if (types[i] == ROOT_TEXTURE_UAV)
+        const dmArray<DX12RootParameter>& parameters = context->m_CurrentProgram->m_RootParameters;
+        for (uint32_t i = 0; i < parameters.Size(); ++i)
+        {
+            if (parameters[i].m_Type == ROOT_TEXTURE_UAV)
             {
                 context->m_CommandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::UAV(NULL));
                 return;
             }
+        }
     }
 
     static void DX12DrawElements(HContext _context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
@@ -3967,12 +4208,16 @@ namespace dmGraphics
             for (int j = 0; j < shaders[i]->m_HlslResourceMapping.m_Count; ++j)
             {
                 uint32_t index = offset + j;
-                program->m_RootSignatureResources[index].m_RootParameterIndex = shaders[i]->m_HlslResourceMapping[j].m_RootParameterIndex;
-                program->m_RootSignatureResources[index].m_NameHash = shaders[i]->m_HlslResourceMapping[j].m_NameHash;
-                program->m_RootSignatureResources[index].m_Binding  = shaders[i]->m_HlslResourceMapping[j].m_Binding;
-                program->m_RootSignatureResources[index].m_Set      = shaders[i]->m_HlslResourceMapping[j].m_Set;
+                const ShaderDesc::HLSLResourceMapping& mapping = shaders[i]->m_HlslResourceMapping[j];
+                DX12ResourceBinding& binding = program->m_RootSignatureResources[index];
+                binding.m_RootParameterIndex = mapping.m_RootParameterIndex;
+                binding.m_NameHash           = mapping.m_NameHash;
+                binding.m_Binding            = mapping.m_Binding;
+                binding.m_Set                = mapping.m_Set;
+                binding.m_SrvDimension       = mapping.m_SrvDimension;
+                binding.m_SrvReturnType      = mapping.m_SrvReturnType;
 
-                if (program->m_RootSignatureResources[index].m_NameHash == HASH_SPIRV_Cross_NumWorkgroups)
+                if (binding.m_NameHash == HASH_SPIRV_Cross_NumWorkgroups)
                 {
                     program->m_NumWorkGroupsResourceIndex = index;
                 }
@@ -4025,13 +4270,13 @@ namespace dmGraphics
             // and so offline-compiled blobs can safely strip embedded root signature data.
             if (ddf->m_HlslRootSignature.m_Count > 0)
             {
-                BuildRootParameterTypes(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
+                BuildRootParameters(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
                 hr = context->m_Device->CreateRootSignature(0, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count, DM_IID_PPV_ARGS(&program->m_RootSignature));
             }
             else
             {
                 // Compatibility fallback for older assets where only embedded root signature data exists in the shader blob.
-                BuildRootParameterTypes(program, (const uint8_t*) program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize);
+                BuildRootParameters(program, (const uint8_t*) program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize);
                 hr = context->m_Device->CreateRootSignature(0, program->m_ComputeModule->m_Data, program->m_ComputeModule->m_DataSize, DM_IID_PPV_ARGS(&program->m_RootSignature));
             }
             if (FAILED(hr))
@@ -4079,7 +4324,7 @@ namespace dmGraphics
             ShaderDesc::Shader* shaders[] = { ddf_vp, ddf_fp };
             CreateRootSignatureResourceBindings(program, shaders, 2);
 
-            BuildRootParameterTypes(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
+            BuildRootParameters(program, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count);
             hr = context->m_Device->CreateRootSignature(0, ddf->m_HlslRootSignature.m_Data, ddf->m_HlslRootSignature.m_Count, DM_IID_PPV_ARGS(&program->m_RootSignature));
             if (FAILED(hr))
             {
@@ -4541,6 +4786,7 @@ namespace dmGraphics
             if (ctx->m_MainRenderTarget == render_target)
                 ctx->m_MainRenderTarget = 0;
             ctx->m_CurrentRenderTarget = ctx->m_MainRenderTarget;
+            ctx->m_BaseContext.m_OffscreenTargetBound = 0;
             if (ctx->m_FrameBegun && ctx->m_MainRenderTarget)
                 BeginRenderPass(ctx, ctx->m_MainRenderTarget);
         }
@@ -5021,18 +5267,18 @@ namespace dmGraphics
 
         DX12Texture* tex             = GetAssetFromContainer<DX12Texture>(g_DX12Context->m_BaseContext.m_AssetHandleContainer, texture);
         const bool volume = tex->m_Base.m_Type == TEXTURE_TYPE_3D || tex->m_Base.m_Type == TEXTURE_TYPE_IMAGE_3D;
-        TextureFormat format_orig    = params.m_Format;
-        TextureFormat format_actual  = params.m_Format;
-        void* tex_data_ptr           = (void*) params.m_Data;
+        const bool color_attachment = tex->m_Resource && (tex->m_ResourceDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+        // Only the declared attachment format gets its render-target promotion. Other uploads must match the backing format.
+        const TextureFormat storage_format = GetTextureStorageFormat(params.m_Format, color_attachment && params.m_Format == tex->m_Base.m_Format);
         uint16_t tex_layer_count     = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_LayerCount, (uint16_t) params.m_LayerCount));
         uint16_t tex_depth           = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_Base.m_Depth, (uint16_t) params.m_Depth));
         if (tex->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY)
             tex_layer_count = dmMath::Max(tex_layer_count, tex_depth);
         uint32_t depth_or_array_size = dmMath::Max((uint32_t)tex_depth, (uint32_t)tex_layer_count);
-        DXGI_FORMAT dxgi_format      = GetDXGIFormatFromTextureFormat(format_orig);
+        const DXGI_FORMAT dxgi_format = GetDXGIFormatFromTextureFormat(storage_format);
         if (dxgi_format == DXGI_FORMAT_UNKNOWN)
         {
-            dmLogError("DX12 unsupported texture format %s", TextureFormatToString(format_orig));
+            dmLogError("DX12 unsupported texture format %s", TextureFormatToString(params.m_Format));
             return;
         }
 
@@ -5049,38 +5295,12 @@ namespace dmGraphics
             return;
         }
 
-        // Note: There's no 8 bit RGB format, we have to expand this to four channels
-        // TODO: Can we use R11G11B10 somehow?
-        if (format_orig == TEXTURE_FORMAT_RGB || format_orig == TEXTURE_FORMAT_RGB16F)
+        // Sub-updates and higher mips must fit the format allocated for mip zero.
+        if (tex->m_Resource && (params.m_SubUpdate || params.m_MipMap > 0) && tex->m_ResourceDesc.Format != dxgi_format)
         {
-            format_actual = format_orig == TEXTURE_FORMAT_RGB ? TEXTURE_FORMAT_RGBA : TEXTURE_FORMAT_RGBA16F;
-            dxgi_format   = GetDXGIFormatFromTextureFormat(format_actual);
-
-            const uint32_t upload_layers = volume ? dmMath::Max(1u, (uint32_t) params.m_Depth) :
-                params.m_SubUpdate ? dmMath::Max(1u, (uint32_t) params.m_LayerCount) : depth_or_array_size;
-            const uint64_t pixel_count = (uint64_t) params.m_Width * params.m_Height * upload_layers;
-            const uint32_t bpp_new = format_orig == TEXTURE_FORMAT_RGB ? 4 : 8;
-            if (pixel_count > 0xffffffffu / bpp_new)
-            {
-                dmLogError("DX12 RGB texture update is too large to repack");
-                return;
-            }
-            uint32_t data_pixel_count = (uint32_t) pixel_count;
-            uint8_t* data_new         = new uint8_t[data_pixel_count * bpp_new];
-
-            memset(data_new, 0, data_pixel_count * bpp_new);
-            if (tex_data_ptr && format_orig == TEXTURE_FORMAT_RGB)
-                RepackRGBToRGBA(data_pixel_count, (uint8_t*) tex_data_ptr, data_new);
-            else if (tex_data_ptr)
-            {
-                for (uint32_t i = 0; i < data_pixel_count; ++i)
-                {
-                    memcpy(data_new + i * 8, (const uint8_t*) tex_data_ptr + i * 6, 6);
-                    const uint16_t one = 0x3c00; // half-float 1.0
-                    memcpy(data_new + i * 8 + 6, &one, sizeof(one));
-                }
-            }
-            tex_data_ptr  = data_new;
+            dmLogError("Invalid DX12 texture upload format %s (DXGI %u) for a resource with DXGI format %u.",
+                       TextureFormatToString(params.m_Format), (uint32_t) dxgi_format, (uint32_t) tex->m_ResourceDesc.Format);
+            return;
         }
 
         bool recreate_resource = tex->m_Resource == 0;
@@ -5093,15 +5313,16 @@ namespace dmGraphics
                 tex->m_Base.m_Depth != tex_depth ||
                 tex->m_LayerCount != tex_layer_count ||
                 tex->m_ResourceDesc.DepthOrArraySize != depth_or_array_size;
+            if (recreate_resource && color_attachment)
+            {
+                dmLogError("Cannot change the format or dimensions of a DX12 render target attachment with SetTexture. Use SetRenderTargetSize to resize it.");
+                return;
+            }
         }
 
+        DX12Texture replacement = {};
         if (recreate_resource)
         {
-            if (tex->m_Resource)
-            {
-                DestroyTextureResourceDeferred(g_DX12Context, tex);
-            }
-
             D3D12_RESOURCE_DESC desc = {};
             desc.Format              = dxgi_format;
             desc.Width               = params.m_Width;
@@ -5119,35 +5340,54 @@ namespace dmGraphics
 
             CD3DX12_HEAP_PROPERTIES heap(D3D12_HEAP_TYPE_DEFAULT);
 
-            HRESULT hr = g_DX12Context->m_Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, DM_IID_PPV_ARGS(&tex->m_Resource));
+            HRESULT hr = g_DX12Context->m_Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, DM_IID_PPV_ARGS(&replacement.m_Resource));
             if (FAILED(hr))
             {
                 OUTPUT_HRESULT(hr);
-                if (format_actual != format_orig)
-                    delete[] (uint8_t*) tex_data_ptr;
                 return;
             }
 
-            InitializeTextureResourceStates(g_DX12Context->m_Device, tex, D3D12_RESOURCE_STATE_COPY_DEST);
+            InitializeTextureResourceStates(g_DX12Context->m_Device, &replacement, D3D12_RESOURCE_STATE_COPY_DEST);
+        }
 
+        if (!TextureBufferUploadHelper(g_DX12Context, recreate_resource ? &replacement : tex, storage_format, params))
+        {
+            if (replacement.m_Resource)
+            {
+                replacement.m_Resource->Release();
+            }
+
+            return;
+        }
+
+        if (recreate_resource)
+        {
+            DestroyTextureResourceDeferred(g_DX12Context, tex);
+            tex->m_Resource = replacement.m_Resource;
+            tex->m_ResourceDesc = replacement.m_ResourceDesc;
+            tex->m_ResourceStates.Swap(replacement.m_ResourceStates);
             tex->m_Base.m_Width  = params.m_Width;
             tex->m_Base.m_Height = params.m_Height;
             tex->m_Base.m_Depth  = tex_depth;
             tex->m_LayerCount = tex_layer_count;
-            tex->m_ResourceDesc = desc;
         }
 
-        TextureBufferUploadHelper(g_DX12Context, tex, format_actual, params, (uint8_t*) tex_data_ptr);
-
-        tex->m_Base.m_Format = format_actual;
+        if (!color_attachment)
+        {
+            tex->m_Base.m_Format = storage_format;
+        }
         SetTextureResourceSize(&tex->m_Base, sizeof(DX12Texture));
 
         DX12SetTextureParamsInternal(g_DX12Context, tex, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
+    }
 
-        if (format_actual != format_orig)
-        {
-            delete[] (uint8_t*)tex_data_ptr;
-        }
+    static bool DX12IsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+    {
+        DX12Context* context = (DX12Context*)_context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        const DX12Texture* tex = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
+               (tex->m_Resource && params.m_MipMap < tex->m_Resource->GetDesc().MipLevels);
     }
 
     static void DX12EnableTexture(HContext _context, uint32_t unit, uint8_t value_index, HTexture texture)

@@ -12,7 +12,8 @@
 ;; CONDITIONS OF ANY KIND, either express or implied. See the License for the
 ;; specific language governing permissions and limitations under the License.
 (ns editor.app-manifest
-  (:require [dynamo.graph :as g]
+  (:require [clojure.string :as string]
+            [dynamo.graph :as g]
             [editor.code.data :as data]
             [editor.code.resource :as r]
             [editor.code.util :as util]
@@ -22,7 +23,8 @@
             [editor.resource-io :as resource-io]
             [editor.yaml :as yaml]
             [util.coll :as coll])
-  (:import [com.dynamo.bob.util AppManifestMigration]))
+  (:import [com.dynamo.bob.util AppManifestMigration]
+           [java.util LinkedHashMap]))
 
 (def macos #{:x86_64-osx :arm64-osx})
 
@@ -123,7 +125,12 @@
   ([platform key value]
    (contains-toggle platform key value [value]))
   ([platform key value values]
-   {:toggle :contains :platform platform :key key :value value :values (vec (distinct values))}))
+   {:toggle :contains
+    :platform platform
+    :key key
+    :replacement-key (keyword (str (name key) "_replace"))
+    :value value
+    :values (vec (distinct values))}))
 
 (defn boolean-toggle [platform key value]
   {:toggle :boolean :platform platform :key key :value value})
@@ -225,18 +232,28 @@
           `(~f-expr ~value-sym)
           (reverse forms)))))
 
+(defn- effective-list-keys [context {:keys [key replacement-key]}]
+  (if-not (vector? (get context replacement-key))
+    [key]
+    ;; Extender only appends the plain list if it follows its replacement.
+    (if (and (vector? (get context key))
+             (= replacement-key (coll/first-where #{key replacement-key} (coll/keys context))))
+      [replacement-key key]
+      [replacement-key])))
+
+(defn- contains-list-value? [context list-keys accepted-values]
+  (coll/any? (fn [list-key]
+               (coll/any? accepted-values (get-in-guarded context list-key vector? [])))
+             list-keys))
+
 (defn get-toggle-value [manifest toggle]
   (case (:toggle toggle)
-    :contains (let [{:keys [platform read-platforms key value values]} toggle
+    :contains (let [{:keys [platform read-platforms value values]} toggle
                     accepted-values (set (or values [value]))]
                 (coll/any? (fn [read-platform]
-                             (coll/any? accepted-values
-                                        (get-in-guarded manifest
-                                                        :platforms map?
-                                                        read-platform map?
-                                                        :context map?
-                                                        key vector?
-                                                        [])))
+                             (let [context
+                                   (get-in-guarded manifest :platforms map? read-platform map? :context map?)]
+                               (contains-list-value? context (effective-list-keys context toggle) accepted-values)))
                            (or read-platforms [platform])))
     :boolean (let [{:keys [platform key value]} toggle
                    default-value (not value)]
@@ -247,22 +264,35 @@
                                         key boolean?
                                         default-value)))))
 
+(defn- set-contains-toggle [context {:keys [key value values] :as toggle} enabled]
+  (let [list-keys (effective-list-keys context toggle)
+        accepted-values (set (or values [value]))]
+    (cond
+      (not enabled)
+      (reduce (fn [context list-key]
+                (let [items (get-in-guarded context list-key vector? [])]
+                  (assoc context list-key (filterv #(not (contains? accepted-values %)) items))))
+              context
+              list-keys)
+
+      (= key (first list-keys))
+      (let [items (get-in-guarded context key vector? [])]
+        (assoc context key (coll/into-> (conj items value) [] (distinct))))
+
+      (contains-list-value? context list-keys accepted-values)
+      context
+
+      :else
+      (update context (peek list-keys) conj value))))
+
 (defn set-toggle-value [manifest toggle value]
   (case (:toggle toggle)
-    :contains (let [enabled value
-                    {:keys [platform key value]} toggle
-                    accepted-values (set (or (:values toggle) [value]))]
-                (update-in-fixing
-                  manifest map? {}
-                  :platforms map? {}
-                  platform map? {}
-                  :context map? {}
-                  key vector? []
-                  (if enabled
-                    (fn [values]
-                      (into [] (distinct) (conj values value)))
-                    (fn [current-values]
-                      (filterv #(not (contains? accepted-values %)) current-values)))))
+    :contains (update-in-fixing
+                manifest map? {}
+                :platforms map? {}
+                (:platform toggle) map? {}
+                :context map? {}
+                #(set-contains-toggle % toggle value))
 
     :boolean (let [enabled value
                    {:keys [platform key value]} toggle]
@@ -302,8 +332,7 @@
 (defn get-setting-value [manifest setting]
   (case (:setting setting)
     :check-box
-    (->> setting
-         :toggles
+    (->> (:toggles setting)
          (mapv #(get-toggle-value manifest %))
          properties/unify-values)
 
@@ -432,8 +461,10 @@
 (def sound-setting
   (make-check-box-setting
     (concat
-      (exclude-libs-toggles all-platforms ["sound" "tremolo"])
-      (generic-contains-toggles all-platforms :excludeSymbols ["DefaultSoundDevice" "AudioDecoderWav" "AudioDecoderStbVorbis" "AudioDecoderTremolo"])
+      (exclude-libs-toggles all-platforms ["sound"])
+      ;; Sound and Ogg need separate filters for the Vorbis registration.
+      (generic-contains-toggles all-platforms :excludeSymbols
+                                [AppManifestMigration/SOUND_DEVICE_AND_VORBIS "AudioDecoderWav"])
       (libs-toggles all-platforms ["sound_null"]))))
 
 (def gui-setting
@@ -463,8 +494,8 @@
 (def sound-decoder-ogg-setting
   (make-check-box-setting
     (concat
-      (exclude-libs-toggles all-platforms ["decoder_ogg"])
-      (generic-contains-toggles all-platforms :excludeSymbols ["AudioDecoderStbVorbis" "AudioDecoderTremolo" "ResourceTypeOgg"]))))
+      (exclude-libs-toggles all-platforms ["decoder_ogg" "decoder_ogg_nosimd"])
+      (generic-contains-toggles all-platforms :excludeSymbols ["AudioDecoderVorbis" "ResourceTypeOgg"]))))
 
 (def sound-decoder-opus-setting
   (make-check-box-setting
@@ -852,7 +883,7 @@
     :both webgpu-toggles
     :web-gl))
 
-(def ^:private app-manifest-key-order-pattern
+(defn- app-manifest-key-order-pattern [manifest]
   (let [platform-pattern [[:context [;; defines
                                      :defines
                                      ;; excludes
@@ -872,24 +903,21 @@
                                      :linkFlags
                                      ;; booleans
                                      :jetifier]]]]
-    [[:platforms [;; ios
-                  [:arm64-ios platform-pattern]
-                  [:arm64_sim-ios platform-pattern]
-                  ;; android
-                  [:armv7-android platform-pattern]
-                  [:arm64-android platform-pattern]
-                  [:x86_64-android platform-pattern]
-                  ;; osx
-                  [:arm64-osx platform-pattern]
-                  [:x86_64-osx platform-pattern]
-                  ;; linux
-                  [:x86_64-linux platform-pattern]
-                  [:arm64-linux platform-pattern]
-                  ;; windows
-                  [:x86_64-win32 platform-pattern]
-                  ;; web
-                  [:wasm-web platform-pattern]
-                  [:wasm_pthread-web platform-pattern]]]]))
+    [[:platforms
+      (mapv (fn [platform]
+              (let [context
+                    (get-in-guarded manifest :platforms map? platform map? :context map?)]
+                ;; Extender applies replacements and appends in source order.
+                (if (coll/any? #(and (keyword? %) (string/ends-with? (name %) "_replace"))
+                               (coll/keys context))
+                  [platform [:context]]
+                  [platform platform-pattern])))
+            [:arm64-ios :arm64_sim-ios
+             :armv7-android :arm64-android :x86_64-android
+             :arm64-osx :x86_64-osx
+             :x86_64-linux :arm64-linux
+             :x86_64-win32
+             :wasm-web :wasm_pthread-web])]]))
 
 (defn- migrate-windows-library-names [manifest]
   (reduce (fn [manifest platform]
@@ -899,7 +927,7 @@
                                   (mapv #(get AppManifestMigration/WINDOWS_LIBRARY_NAMES % %) libs))
                         manifest))
                     manifest
-                    [:excludeLibs :libs :engineLibs]))
+                    [:excludeLibs :excludeLibs_replace :libs :libs_replace :engineLibs :engineLibs_replace]))
           manifest
           (conj windows :win32 :x86-win32)))
 
@@ -940,7 +968,7 @@
                                   (mapv #(get AppManifestMigration/NATIVE_PLATFORM_LIBRARY_NAMES % %) libs))
                         manifest))
                     manifest
-                    [:excludeLibs :libs :engineLibs]))
+                    [:excludeLibs :excludeLibs_replace :libs :libs_replace :engineLibs :engineLibs_replace]))
           manifest
           (into #{:android :ios :web} cat [android ios web])))
 
@@ -1079,7 +1107,39 @@
                     (remove (set excluded-symbols))))
                 [:libs :engineLibs])))))
 
-(defn- migrate-record-exclusions [manifest]
+(defn- vorbis-context [context]
+  (let [result (LinkedHashMap.)]
+    (when (map? context)
+      (doseq [[key value] context
+              :when (keyword? key)]
+        (.put result (name key) value)))
+    result))
+
+(defn- apply-vorbis-changes [context changes]
+  (coll/into-> changes context
+    (map (fn [[key items]] [(keyword key) (vec items)]))))
+
+(defn- migrate-platform-filters [manifest migrate-filters]
+  (let [platforms (get-in-guarded manifest :platforms map?)
+
+        contexts
+        (coll/into-> platforms {}
+          (keep (fn [[platform value]]
+                  (when (keyword? platform)
+                    (when-let [context (get-in-guarded value :context map?)]
+                      [(name platform) (vorbis-context context)])))))]
+    (reduce (fn [manifest [platform filters]]
+              (let [platform (keyword platform)
+                    value (get platforms platform {})
+                    context (get value :context {})]
+                (if-not (and (map? value) (map? context))
+                  manifest
+                  (assoc-in manifest [:platforms platform :context]
+                            (apply-vorbis-changes context filters)))))
+            manifest
+            (migrate-filters contexts))))
+
+(defn- update-manifest-contexts [manifest migrate-context]
   (if-not (map? manifest)
     manifest
     (let [context-paths
@@ -1088,32 +1148,58 @@
             (map (fn [[platform _]]
                    [platform [:platforms platform :context]])))]
       (reduce (fn [manifest [platform path]]
-                ;; Contexts come from arbitrary YAML. Validate their shape here
-                ;; so the context migration only handles valid library lists.
                 (let [context (get-in manifest path)]
-                  (if-not (and (map? context)
-                               (coll/every? #(or (nil? (get context %))
-                                                 (vector? (get context %)))
-                                            [:excludeLibs :excludeSymbols :libs :engineLibs]))
+                  (if-not (map? context)
                     manifest
-                    (assoc-in manifest path
-                              (migrate-record-context context platform)))))
+                    (assoc-in manifest path (migrate-context context platform)))))
               manifest
               context-paths))))
+
+(defn- migrate-record-exclusions [manifest]
+  (update-manifest-contexts
+    manifest
+    (fn [context platform]
+      ;; Recording settings depend on several lists from arbitrary YAML.
+      (if-not (coll/every? #(or (nil? (get context %))
+                                (vector? (get context %)))
+                           [:excludeLibs :excludeSymbols :libs :engineLibs])
+        context
+        (migrate-record-context context platform)))))
+
+(defn- migrate-vorbis [manifest]
+  (let [selects-scalar?
+        (fn selects-scalar? [context]
+          (AppManifestMigration/selectsScalarVorbis (vorbis-context context)))
+
+        expand-archive-exclusions
+        (not (or (selects-scalar? (:context manifest))
+                 (coll/any? (comp selects-scalar? :context val)
+                            (get-in-guarded manifest :platforms map?))))]
+    (-> manifest
+        (migrate-platform-filters #(AppManifestMigration/migrateVorbisFilters %))
+        (update-manifest-contexts
+          (fn [context _platform]
+            (apply-vorbis-changes context
+                                  (AppManifestMigration/migrateVorbisContext
+                                    (vorbis-context context)
+                                    expand-archive-exclusions))))
+        (migrate-platform-filters #(AppManifestMigration/migrateSoundExclusions %)))))
 
 (defn- load-app-manifest [_load-opts {self :node-id}]
   (g/expand-ec
     (fn [evaluation-context]
       (let [manifest (g/node-value self :manifest evaluation-context)]
         (when-not (g/error? manifest)
-          (let [migrated-manifest (-> manifest
-                                      migrate-windows-library-names
-                                      migrate-windows-vulkan-selection
-                                      migrate-mobile-library-names
-                                      migrate-macos-vulkan-platform
-                                      migrate-simulator-graphics
-                                      migrate-bullet3d-exclusions
-                                      migrate-record-exclusions)]
+          (let [migrated-manifest
+                (-> manifest
+                    migrate-windows-library-names
+                    migrate-windows-vulkan-selection
+                    migrate-mobile-library-names
+                    migrate-macos-vulkan-platform
+                    migrate-simulator-graphics
+                    migrate-bullet3d-exclusions
+                    migrate-record-exclusions
+                    migrate-vorbis)]
             (when-not (= manifest migrated-manifest)
               ;; Prevent the project loader from caching the original lines as save-data.
               (g/flag-nodes-as-migrated! evaluation-context [self])
@@ -1125,7 +1211,7 @@
                                           (resource-io/with-error-translation resource _node-id :manifest
                                             (yaml/with-error-translation _node-id :manifest resource
                                               (with-open [reader (data/lines-reader lines)]
-                                                (yaml/load reader keyword))))))
+                                                (yaml/load reader keyword true))))))
   (property manifest g/Any
             (dynamic visible (g/constantly false))
             (value (gu/passthrough parsed-manifest))
@@ -1135,7 +1221,7 @@
                      :modified-lines
                      (util/split-lines
                        (yaml/dump new-value
-                                  :order-pattern app-manifest-key-order-pattern
+                                  :order-pattern (app-manifest-key-order-pattern new-value)
                                   :indent (case (g/node-value self :indent-type evaluation-context)
                                             :two-spaces 2
                                             4)))))))

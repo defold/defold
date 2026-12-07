@@ -24,6 +24,7 @@
 #include <jc_test/jc_test.h>
 
 #include <dlib/log.h>
+#include <dlib/socket.h>
 #include <dlib/time.h>
 
 #include "test_app_graphics.h"
@@ -33,7 +34,7 @@
 #endif
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
-#include "../vulkan/graphics_vulkan_private.h"
+#include "vulkan_depth_test.h"
 #endif
 #include <dmsdk/graphics/graphics_vulkan.h>
 #include <platform/window.hpp>
@@ -1088,13 +1089,19 @@ struct DepthOnlyRenderTargetTest : ClearBackbufferTest
             return;
 
         dmGraphics::HContext context = engine->m_GraphicsContext;
-        for (uint32_t attachments = 0; attachments < 4; ++attachments)
+        uint32_t case_count = 4;
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN && !SupportsSampledPackedDepthStencil(context, 128))
+        {
+            case_count = 2; // The last two cases sample packed depth/stencil.
+        }
+#endif
+        for (uint32_t attachments = 0; attachments < case_count; ++attachments)
         {
             const bool color = (attachments & 1) != 0;
             const bool stencil = (attachments & 2) != 0;
             dmGraphics::RenderTargetCreationParams params = {};
             params.m_DepthTexture                         = 1;
-            params.m_StencilTexture                       = stencil;
             params.m_DepthBufferParams.m_Format           = dmGraphics::TEXTURE_FORMAT_DEPTH;
             params.m_DepthBufferParams.m_Width            = 64;
             params.m_DepthBufferParams.m_Height           = 32;
@@ -2852,6 +2859,7 @@ struct StorageBufferTest : ITest
 #include "test_texture_upload_pool.h"
 #include "test_vulkan_texture_resource_size.h"
 #endif
+#include "test_texture_upload_validation.h"
 
 static int OnWindowClose(void* user_data)
 {
@@ -2955,7 +2963,11 @@ static void* EngineCreate(int argc, char** argv)
     }
     else
 #endif
-    if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards") || HasArgument("ssbo-shared-stages"))
+    if (HasArgument("texture-upload-validation"))
+    {
+        engine->m_Test = new TextureUploadValidationTest();
+    }
+    else if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards") || HasArgument("ssbo-shared-stages"))
     {
         dmLogInfo("test_app_graphics: running StorageBufferTest%s", HasArgument("ssbo-hazards") ? " (GPU hazards)" : HasArgument("ssbo-updates") ? " (update ordering)" : "");
         engine->m_Test = new StorageBufferTest();
@@ -3258,6 +3270,12 @@ extern "C" void dmExportedSymbols();
 int RunGraphicsCapture(int argc, char** argv);
 #endif
 
+static void FinalizeLogAndSockets()
+{
+    dmLog::LogFinalize();
+    dmSocket::Finalize();
+}
+
 int main(int argc, char **argv)
 {
     TestMainPlatformInit();
@@ -3266,10 +3284,17 @@ int main(int argc, char **argv)
     dmHashEnableReverseHash(true);
 
     dmExportedSymbols();
+    // The debug logger opens a TCP socket.
+    dmSocket::Result socket_result = dmSocket::Initialize();
+    if (socket_result != dmSocket::RESULT_OK)
+    {
+        fprintf(stderr, "Failed to initialize sockets for the test logger: %s\n", dmSocket::ResultToString(socket_result));
+        return 1;
+    }
+
     dmLog::LogParams params;
     dmLog::LogInitialize(&params);
-    // Stop the log thread before process teardown destroys its locks.
-    atexit(dmLog::LogFinalize);
+    atexit(FinalizeLogAndSockets);
 
 #if defined(DM_TEST_GRAPHICS_CAPTURE)
     int capture_result = RunGraphicsCapture(argc, argv);
