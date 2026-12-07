@@ -29,7 +29,7 @@
 (set! *unchecked-math* :warn-on-boxed)
 
 (defn- flatten-scene [scene preview-overrides]
-  (#'scene/flatten-scene scene preview-overrides #{} #{} #{} math/identity-mat4))
+  (scene/produce-world-space-scene {:scene scene :preview-overrides preview-overrides}))
 
 (defn- scene-renderables-by-pass [scene local-camera]
   (-> {:scene scene
@@ -285,6 +285,47 @@
            (->> (get renderables-by-pass pass/transparent)
                 (scene/render-sort)
                 (mapv :node-id))))))
+
+;; Checks that rotating a cached scene reverses depth order while preserving
+;; world transforms, indexed topmost draws, and the selected outline priority.
+(deftest project-world-space-scene-test
+  (let [child
+        (fn [id z options]
+          {:node-id id
+           :pose (pose/translation-pose 0.0 0.0 z)
+           :renderable (assoc options :passes [pass/transparent pass/outline pass/selection])})
+
+        scene
+        {:node-id :root
+         :children [(child :near -1.0 {})
+                    (child :far -10.0 {})
+                    (child :last 0.0 {:topmost? true :index 2})
+                    (child :first 0.0 {:topmost? true :index 1})]}
+
+        world-space-scene
+        (scene/produce-world-space-scene {:scene scene :selection [:near]})
+
+        camera (camera/make-camera)
+
+        project
+        (fn [camera]
+          (scene/project-scene-render-data {:world-space-scene world-space-scene
+                                            :local-camera camera}))
+
+        front (project camera)
+
+        back
+        (project (assoc camera :rotation (math/euler->quat [0.0 180.0 0.0])))
+
+        order
+        (fn [data pass]
+          (mapv :node-id (scene/render-sort (get-in data [:renderables pass]))))]
+    (is (= [:far :near :first :last] (order front pass/transparent)))
+    (is (= [:near :far :first :last] (order back pass/selection)))
+    (is (= [:far :first :last :near] (order back pass/outline)))
+    (is (= (get-in back [:renderables pass/selection 0]) (first (:selected-renderables back))))
+    (is (identical? (get-in front [:renderables pass/transparent 0 :world-transform])
+                    (get-in back [:renderables pass/transparent 0 :world-transform])))))
 
 (deftest invalid-fixed-orthographic-camera-inset-test
   (let [renderable {:node-id :camera

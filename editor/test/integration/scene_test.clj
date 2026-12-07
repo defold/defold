@@ -34,12 +34,23 @@
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
+(defn- check-camera-invalidation! [view-id]
+  (let [world-space-scene (g/node-value view-id :world-space-scene)
+        projected-scene (g/node-value view-id :scene-render-data)
+        camera-id (g/node-value view-id :camera-id)
+        camera (g/node-value camera-id :local-camera)
+        rotated (assoc camera :rotation (math/euler->quat [0.0 90.0 0.0]))]
+    (camera/set-camera! camera-id camera rotated false)
+    (is (identical? world-space-scene (g/node-value view-id :world-space-scene)))
+    (is (not (identical? projected-scene (g/node-value view-id :scene-render-data))))))
+
 (deftest gen-scene
   (testing "Scene generation"
     (let [cases {"/logic/atlas_sprite.collection"
                  (fn [node-id view-id]
                    (let [go (some-> (first (g/inputs (g/now) node-id :child-scenes)) gt/source-id)]
                      (is (= (g/node-value view-id :scene-aabb) (geom/coords->aabb [-101 -97 0] [101 97 0])))
+                     (check-camera-invalidation! view-id)
                      (g/transact (g/set-property go :position [10 0 0]))
                      (is (= (g/node-value view-id :scene-aabb) (geom/coords->aabb [-91 -97 0] [111 97 0])))))
 

@@ -322,23 +322,29 @@
         (remove #(contains? (:tags %) :gizmo))
         renderables))
 
-(defn- back-to-front-depth-sort-value [^Matrix4d view-matrix ^Vector3d world-translation]
-  (let [world-position (Point3d. world-translation)]
-    (.transform view-matrix world-position)
-    (.z world-position)))
+(defn- back-to-front-depth-sort-value
+  ^double [^Matrix4d view-matrix ^Vector3d world-translation]
+  (+ (* (.m20 view-matrix) (.x world-translation))
+     (* (.m21 view-matrix) (.y world-translation))
+     (* (.m22 view-matrix) (.z world-translation))
+     (.m23 view-matrix)))
 
-(defn- render-key [^Matrix4d view-matrix ^Vector3d world-translation index is-topmost]
-  [(boolean is-topmost)
-   (if is-topmost Double/POSITIVE_INFINITY (back-to-front-depth-sort-value view-matrix world-translation))
-   (or index 0)])
+(defn- project-renderable [^Matrix4d view-matrix outline renderable]
+  (let [{:keys [index topmost?]} (::render-order renderable)
+        topmost (boolean topmost?)
+        index (or index 0)
 
-(defn- outline-render-key [^Matrix4d view-matrix ^Vector3d world-translation index is-topmost selection-state]
-  ;; Draw selection outlines on top of other outlines.
-  (into [(case selection-state
-           :self-selected 2
-           :parent-selected 1
-           0)]
-        (render-key view-matrix world-translation index is-topmost)))
+        depth
+        (if topmost
+          Double/POSITIVE_INFINITY
+          (back-to-front-depth-sort-value view-matrix (:world-translation renderable)))
+
+        render-key
+        (if outline
+          ;; Draw selection outlines on top of other outlines.
+          [(case (:selected renderable) :self-selected 2 :parent-selected 1 0) topmost depth index]
+          [topmost depth index])]
+    (assoc (dissoc renderable ::render-order) :render-key render-key)))
 
 (defn gl-viewport [^GL3 gl ^Region viewport]
   (.glViewport gl (.left viewport) (.top viewport) (- (.right viewport) (.left viewport)) (- (.bottom viewport) (.top viewport))))
@@ -405,23 +411,19 @@
 (defn render-sort [renderables]
   (sort-by :render-key renderables))
 
-(defn- resort-transparent-renderables-for-camera [renderables ^Camera camera]
-  (let [view-matrix (c/camera-view-matrix camera)]
-    (->> renderables
-         (mapv (fn [renderable]
-                 (let [world-translation ^Vector3d (:world-translation renderable)
-                       index (:index renderable)
-                       topmost? (:topmost? renderable)]
-                   (assoc renderable :render-key (render-key view-matrix world-translation index topmost?)))))
-         render-sort)))
+(defn- make-camera-inset-renderables [world-space-scene ^Camera camera]
+  (let [view-matrix (c/camera-view-matrix camera)
+        project (partial project-renderable view-matrix false)]
+    (coll/into-> [pass/background pass/opaque pass/transparent] {}
+      (map (fn [pass]
+             (let [renderables
+                   (get-in world-space-scene [:renderables pass])
 
-(defn- make-camera-inset-renderables [scene-render-data ^Camera camera]
-  (let [renderables-by-pass (:renderables scene-render-data)]
-    {pass/background (remove-camera-inset-gizmo-renderables (get renderables-by-pass pass/background))
-     pass/opaque (remove-camera-inset-gizmo-renderables (get renderables-by-pass pass/opaque))
-     pass/transparent (-> (get renderables-by-pass pass/transparent)
-                          remove-camera-inset-gizmo-renderables
-                          (resort-transparent-renderables-for-camera camera))}))
+                   projected
+                   (mapv project (remove-camera-inset-gizmo-renderables renderables))]
+               (pair pass (if (= pass/transparent pass)
+                            (render-sort projected)
+                            projected))))))))
 
 (defn pass-render-args [^Region viewport ^Camera camera pass]
   (let [view (if (types/model-transform? pass)
@@ -509,19 +511,23 @@
         (batch-render gl pass-render-args (make-aabb-renderables pass-renderables) batch-key)
         (batch-render gl pass-render-args pass-renderables batch-key)))))
 
-(g/defnk produce-camera-inset-data [scene-render-data updatable-states ^GLAutoDrawable camera-inset-drawable]
-  (when-some [{:keys [camera clear-color display-width display-height render-width render-height]} (make-camera-inset-render-data scene-render-data)]
+(g/defnk produce-camera-inset-data [world-space-scene updatable-states ^GLAutoDrawable camera-inset-drawable]
+  (when-some [{:keys [camera clear-color display-width display-height render-width render-height]} (make-camera-inset-render-data world-space-scene)]
     (when camera-inset-drawable
       (let [camera-inset-viewport (types/->Region 0 render-width 0 render-height)
-            preview-light-data (:preview-light-data scene-render-data)
-            preview-lights (scene-render-data->preview-lights scene-render-data camera)
+            preview-light-data (:preview-light-data world-space-scene)
+
+            preview-lights
+            (scene-render-data->preview-lights world-space-scene camera)
             preview-ambient-light (:ambient-light preview-light-data)
             camera-inset-pass->render-args (pass->render-args-with-preview-lights camera-inset-viewport
                                                                                   camera
                                                                                   camera-inset-passes
                                                                                   preview-lights
                                                                                   preview-ambient-light)
-            scene-renderables (make-camera-inset-renderables scene-render-data camera)
+
+            scene-renderables
+            (make-camera-inset-renderables world-space-scene camera)
             camera-inset-frame (gl/with-drawable-as-current camera-inset-drawable
                                  (.setSurfaceSize ^GLOffscreenAutoDrawable camera-inset-drawable (int render-width) (int render-height))
                                  (scene-cache/process-pending-deletions! gl)
@@ -539,12 +545,6 @@
            :width display-width
            :height display-height})))))
 
-(defn- apply-pass-overrides
-  [pass renderable]
-  ;; No nested :pass-overrides like {... :pass-overrides {pass/outline {:pass-overrides {...}}}}
-  (-> (merge renderable (get-in renderable [:pass-overrides pass]))
-      (dissoc :pass-overrides)))
-
 (defn- make-pass-renderables
   []
   (into {} (map #(vector % (transient []))) pass/all-passes))
@@ -559,7 +559,7 @@
 (defn- update-pass-renderables!
   [pass-renderables passes flattened-renderable]
   (reduce (fn [pass-renderables pass]
-            (update pass-renderables pass conj! (apply-pass-overrides pass flattened-renderable)))
+            (update pass-renderables pass conj! flattened-renderable))
           pass-renderables
           passes))
 
@@ -580,7 +580,6 @@
                                    selection-set
                                    hidden-renderable-tags
                                    hidden-node-outline-key-paths
-                                   view-matrix
                                    node-id-path
                                    node-outline-key-path
                                    ^Quat4d parent-world-rotation
@@ -665,7 +664,7 @@
                      (geom/aabb-transform local-aabb world-transform)
                      geom/null-aabb)
         flat-renderable (-> scene
-                            (dissoc :children :pose :renderable :transform)
+                            (dissoc :children :pose :renderable :transform :pass-overrides)
                             (assoc :node-id-path node-id-path
                                    :node-outline-key-path node-outline-key-path
                                    :picking-node-id picking-node-id
@@ -680,9 +679,9 @@
                                    :selected selection-state
                                    :user-data user-data
                                    :batch-key (:batch-key renderable)
-                                   :aabb world-aabb
-                                   :render-key (render-key view-matrix world-translation (:index renderable) (:topmost? renderable))
-                                   :pass-overrides {pass/outline {:render-key (outline-render-key view-matrix world-translation (:index renderable) (:topmost? renderable) selection-state)}}))
+                                   :aabb world-aabb)
+                            (cond-> (or (:index renderable) (:topmost? renderable))
+                              (assoc ::render-order (select-keys renderable [:index :topmost?]))))
         drawn-renderable (if is-visible
                            flat-renderable
                            (dissoc flat-renderable :updatable))
@@ -741,7 +740,6 @@
                                             selection-set
                                             hidden-renderable-tags
                                             hidden-node-outline-key-paths
-                                            view-matrix
                                             child-node-id-path
                                             child-node-outline-key-path
                                             world-rotation
@@ -777,7 +775,7 @@
                     (assoc node-id->picking-id node-id picking-id))))
          node-id)))
 
-(defn- flatten-scene [scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths view-matrix]
+(defn- flatten-scene [scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths]
   (let [node-id->picking-id-atom (atom {})
         alloc-picking-id! (partial alloc-picking-id! node-id->picking-id-atom)
         node-id-path []
@@ -796,7 +794,6 @@
                                       selection-set
                                       hidden-renderable-tags
                                       hidden-node-outline-key-paths
-                                      view-matrix
                                       node-id-path
                                       node-outline-key-path
                                       parent-world-rotation
@@ -826,7 +823,7 @@
     (map (fn [renderable]
            [(:selection-id renderable (:node-id renderable)) renderable]))))
 
-(g/defnk produce-scene-render-data [scene preview-overrides selection hidden-renderable-tags hidden-node-outline-key-paths local-camera]
+(g/defnk produce-world-space-scene [scene preview-overrides selection hidden-renderable-tags hidden-node-outline-key-paths]
   (if-let [error (:error scene)]
     {:error error
      :renderables {}
@@ -834,12 +831,31 @@
      :selected-renderables []
      :scene-aabb geom/empty-bounding-box}
     (let [selection-set (set selection)
-          view-matrix (c/camera-view-matrix local-camera)
-          {:keys [renderables] :as flattened-scene} (flatten-scene scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths view-matrix)
+
+          {:keys [renderables] :as flattened-scene}
+          (flatten-scene scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths)
           selection-pass-renderables-by-selection-id (get-selection-pass-renderables-by-selection-id renderables)
           selected-renderables (coll/into-> selection []
                                  (keep selection-pass-renderables-by-selection-id))]
       (assoc flattened-scene :selected-renderables selected-renderables))))
+
+(g/defnk project-scene-render-data [world-space-scene local-camera]
+  (if (:error world-space-scene)
+    world-space-scene
+    (let [view-matrix (c/camera-view-matrix local-camera)
+
+          project-pass
+          (fn project-pass [pass renderables]
+            (mapv (partial project-renderable view-matrix (= pass/outline pass))
+                  renderables))]
+      (-> world-space-scene
+          (update :renderables (partial coll/map-vals-kv project-pass))
+          (update :selected-renderables (partial project-pass pass/selection))))))
+
+(g/defnk produce-scene-render-data
+  [scene preview-overrides selection hidden-renderable-tags hidden-node-outline-key-paths local-camera :as inputs]
+  (project-scene-render-data {:world-space-scene (produce-world-space-scene inputs)
+                              :local-camera local-camera}))
 
 (defn- make-aabb-renderables-by-pass [^AABB aabb color renderable-tag]
   (assert (keyword? renderable-tag))
@@ -895,8 +911,8 @@
         preview-ambient-light (:ambient-light preview-light-data)]
     (pass->render-args-with-preview-lights viewport camera pass/all-passes preview-lights preview-ambient-light)))
 
-(g/defnk produce-renderables-aabb+picking-node-id [scene-render-data]
-  (let [renderables-by-pass (:renderables scene-render-data)]
+(g/defnk produce-renderables-aabb+picking-node-id [world-space-scene]
+  (let [renderables-by-pass (:renderables world-space-scene)]
     (into []
           (comp cat
                 (keep (fn [renderable]
@@ -934,26 +950,27 @@
 
   (output camera-type g/Keyword (g/fnk [camera] (:type camera)))
   (output internal-renderables g/Any :cached produce-internal-renderables)
-  (output scene-render-data g/Any :cached produce-scene-render-data)
+  (output world-space-scene g/Any :cached produce-world-space-scene)
+  (output scene-render-data g/Any :cached project-scene-render-data)
   (output aux-render-data g/Any :cached produce-aux-render-data)
 
   (output selected-renderables g/Any (g/fnk [scene-render-data] (:selected-renderables scene-render-data)))
-  (output scene-aabb AABB (g/fnk [scene-render-data] (:scene-aabb scene-render-data)))
-  (output selected-aabb AABB :cached (g/fnk [scene-render-data]
+  (output scene-aabb AABB (g/fnk [world-space-scene] (:scene-aabb world-space-scene)))
+  (output selected-aabb AABB :cached (g/fnk [world-space-scene]
                                        (let [selected-aabbs (sequence (comp (mapcat val)
                                                                             (filter :selected)
                                                                             (map :aabb))
-                                                                      (:renderables scene-render-data))]
+                                                                      (:renderables world-space-scene))]
                                          (if (seq selected-aabbs)
                                            (reduce geom/aabb-union geom/null-aabb selected-aabbs)
-                                           (:scene-aabb scene-render-data)))))
+                                           (:scene-aabb world-space-scene)))))
   (output renderables-aabb+picking-node-id g/Any :cached produce-renderables-aabb+picking-node-id)
   (output selected-updatables g/Any :cached (g/fnk [selected-renderables]
                                               (into {}
                                                     (comp (keep :updatable)
                                                           (map (juxt :node-id identity)))
                                                     selected-renderables)))
-  (output updatables g/Any :cached (g/fnk [scene-render-data]
+  (output updatables g/Any :cached (g/fnk [world-space-scene]
                                      ;; Currently updatables are implemented as extra info on the renderables.
                                      ;; The renderable associates an updatable with itself, which contains info
                                      ;; about the updatable. The updatable is identified by a node-id, for example
@@ -968,7 +985,8 @@
                                      ;; TODO:
                                      ;; We probably want to change how this works to make it possible to have
                                      ;; multiple instances of the same updatable in a scene.
-                                     (let [flat-renderables (apply concat (map second (:renderables scene-render-data)))
+                                     (let [flat-renderables
+                                           (apply concat (map second (:renderables world-space-scene)))
                                            renderables-by-updatable-node-id (dissoc (group-by (comp :node-id :updatable) flat-renderables) nil)]
                                        (into {}
                                              (map (fn [[updatable-node-id renderables]]
