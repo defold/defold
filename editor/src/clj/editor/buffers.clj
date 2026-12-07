@@ -22,7 +22,8 @@
   (:import [clojure.lang Counted IHashEq IReduceInit Murmur3]
            [com.google.protobuf ByteString]
            [java.nio Buffer ByteBuffer ByteOrder CharBuffer DoubleBuffer FloatBuffer IntBuffer LongBuffer ShortBuffer]
-           [java.nio.charset StandardCharsets]))
+           [java.nio.charset StandardCharsets]
+           [javax.vecmath Matrix4d Tuple3d Tuple4d]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -79,7 +80,7 @@
     (.asFloatBuffer byte-buffer)))
 
 (defn wrap-float-array
-  ^FloatBuffer [^floats float-array]
+  ^FloatBuffer [^float/1 float-array]
   (FloatBuffer/wrap float-array))
 
 (defonce/protocol HasByteOrder
@@ -584,6 +585,43 @@
                 byte-offset
                 numbers))))
   buffer)
+
+(defn push-vec3-floats!
+  ^ByteBuffer [^ByteBuffer buffer ^Tuple3d value]
+  (.putFloat buffer (.-x value))
+  (.putFloat buffer (.-y value))
+  (.putFloat buffer (.-z value)))
+
+(defn push-vec4-floats!
+  ^ByteBuffer [^ByteBuffer buffer ^Tuple4d value]
+  (.putFloat buffer (.-x value))
+  (.putFloat buffer (.-y value))
+  (.putFloat buffer (.-z value))
+  (.putFloat buffer (.-w value)))
+
+(defn push-mat4-floats!
+  ^ByteBuffer [^ByteBuffer buffer ^Matrix4d value]
+  (.putFloat buffer (.-m00 value))
+  (.putFloat buffer (.-m01 value))
+  (.putFloat buffer (.-m02 value))
+  (.putFloat buffer (.-m03 value))
+  (.putFloat buffer (.-m10 value))
+  (.putFloat buffer (.-m11 value))
+  (.putFloat buffer (.-m12 value))
+  (.putFloat buffer (.-m13 value))
+  (.putFloat buffer (.-m20 value))
+  (.putFloat buffer (.-m21 value))
+  (.putFloat buffer (.-m22 value))
+  (.putFloat buffer (.-m23 value))
+  (.putFloat buffer (.-m30 value))
+  (.putFloat buffer (.-m31 value))
+  (.putFloat buffer (.-m32 value))
+  (.putFloat buffer (.-m33 value)))
+
+(defn push-float-array!
+  ^ByteBuffer [^ByteBuffer buffer ^float/1 value]
+  (dotimes [index (alength value)]
+    (.putFloat buffer (aget value index))))
 
 (defn push-floats!
   ^ByteBuffer [^ByteBuffer buffer numbers]

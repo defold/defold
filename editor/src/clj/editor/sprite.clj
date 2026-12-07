@@ -83,14 +83,12 @@
            :vertex-attribute-bytes vertex-attribute-bytes}
           (select-keys (first texcoord-datas) [:position-data :line-data]))))
 
-(defn- gen-outline-vertex [^Matrix4d wt ^Point3d pt x y cr cg cb]
-  (.set pt x y 0.0)
-  (.transform wt pt)
-  (vector-of :float (.x pt) (.y pt) (.z pt) cr cg cb 1.0))
-
-(defn- conj-outline-slice9-quad! [buf line-data ^Matrix4d world-transform tmp-point cr cg cb]
-  (doseq [[x y] line-data]
-    (buffers/push-floats! buf (gen-outline-vertex world-transform tmp-point x y cr cg cb))))
+(defn- conj-outline-slice9-quad! [buf line-data ^Matrix4d world-transform ^Point3d tmp-point ^float/1 color-floats]
+  (doseq [[^double x ^double y] line-data]
+    (.set tmp-point x y 0.0)
+    (.transform world-transform tmp-point)
+    (buffers/push-vec3-floats! buf tmp-point)
+    (buffers/push-float-array! buf color-floats)))
 
 (defn- prepare-vertex-buffer!
   ^ByteBuffer [^ByteBuffer buf vertex-description vertex-count]
@@ -112,14 +110,14 @@
   (let [buf (prepare-vertex-buffer! buf vertex-description vertex-count)
         tmp-point (Point3d.)]
     (doseq [renderable renderables]
-      (let [[cr cg cb] (colors/renderable-outline-color renderable)
+      (let [color-floats (colors/renderable-outline-color-floats renderable)
             world-transform (:world-transform renderable)
             {:keys [animation size size-mode slice9]} (:user-data renderable)
             animation-frame-index (or (some-> renderable :updatable :state :frame) 0)
             animation-frame (get-in animation [:frames animation-frame-index])
             vertex-data (texture-set/vertex-data animation-frame size-mode size slice9 :pivot-center)
             line-data (:line-data vertex-data)]
-        (conj-outline-slice9-quad! buf line-data world-transform tmp-point cr cg cb)))
+        (conj-outline-slice9-quad! buf line-data world-transform tmp-point color-floats)))
     (.flip buf)))
 
 (defn- make-attribute-bindings [attribute-buffer vertex-description]
