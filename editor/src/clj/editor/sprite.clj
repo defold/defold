@@ -37,7 +37,6 @@
             [editor.resource-node :as resource-node]
             [editor.scene-picking :as scene-picking]
             [editor.shaders :as shaders]
-            [editor.slice9 :as slice9]
             [editor.texture-set :as texture-set]
             [editor.types :as types]
             [editor.validation :as validation]
@@ -65,23 +64,29 @@
 ; Render assets
 (def outline-shader shaders/basic-color-straight-alpha-world-space)
 
+(defn- make-frame-data [animations size-mode size slice9 frame-index]
+  (let [texcoord-datas
+        (mapv (fn [animation]
+                (let [frame (get (:frames animation) frame-index)]
+                  (texture-set/vertex-data frame size-mode size slice9 :pivot-center)))
+              animations)
+
+        primary-vertex-data (first texcoord-datas)]
+    {:texcoord-datas texcoord-datas
+     :position-data (:position-data primary-vertex-data)
+     :line-data (:line-data primary-vertex-data)}))
+
+(defn- renderable-frame-data [{:keys [updatable user-data]}]
+  (let [{:keys [frame-data geometry-version]} (:state updatable)]
+    ;; Playback state can survive edits to the sprite or its texture set.
+    (if (and frame-data (identical? geometry-version (:geometry-version updatable)))
+      frame-data
+      (:initial-frame-data user-data))))
+
 (defn- renderable-data [renderable]
-  (let [{:keys [world-transform updatable user-data]} renderable
-        {:keys [scene-infos size-mode size slice9 vertex-attribute-bytes]} user-data
-        frame-index (get-in updatable [:state :frame] 0)
-
-        texcoord-datas
-        (if (coll/empty? scene-infos)
-          [(texture-set/vertex-data nil size-mode size slice9 :pivot-center)]
-          (mapv (fn [{:keys [animation]}]
-                  (let [animation-frame (get-in animation [:frames frame-index])]
-                    (texture-set/vertex-data animation-frame size-mode size slice9 :pivot-center)))
-                scene-infos))]
-
-    (conj {:texcoord-datas texcoord-datas
-           :world-transform world-transform
-           :vertex-attribute-bytes vertex-attribute-bytes}
-          (select-keys (first texcoord-datas) [:position-data :line-data]))))
+  (assoc (renderable-frame-data renderable)
+    :world-transform (:world-transform renderable)
+    :vertex-attribute-bytes (get-in renderable [:user-data :vertex-attribute-bytes])))
 
 (defn- conj-outline-slice9-quad! [buf line-data ^Matrix4d world-transform ^Point3d tmp-point ^float/1 color-floats]
   (doseq [[^double x ^double y] line-data]
@@ -112,11 +117,7 @@
     (doseq [renderable renderables]
       (let [color-floats (colors/renderable-outline-color-floats renderable)
             world-transform (:world-transform renderable)
-            {:keys [animation size size-mode slice9]} (:user-data renderable)
-            animation-frame-index (or (some-> renderable :updatable :state :frame) 0)
-            animation-frame (get-in animation [:frames animation-frame-index])
-            vertex-data (texture-set/vertex-data animation-frame size-mode size slice9 :pivot-center)
-            line-data (:line-data vertex-data)]
+            line-data (:line-data (renderable-frame-data renderable))]
         (conj-outline-slice9-quad! buf line-data world-transform tmp-point color-floats)))
     (.flip buf)))
 
@@ -129,18 +130,6 @@
 ; Rendering
 
 (def id-shader shaders/selection-uniform-paged-world-space)
-
-(defn- quad-count [size-mode slice9]
-  (if (and (= :size-mode-manual size-mode)
-           (slice9/sliced? slice9))
-    9
-    1))
-
-(defn- count-quads [renderables]
-  (transduce (map (comp :quad-count :user-data))
-             +
-             0
-             renderables))
 
 (defn- count-vertices [renderable-datas]
   (transduce (map (comp count :position-data))
@@ -192,7 +181,8 @@
 
 (defn- render-sprite-outlines [^GL3 gl render-args renderables _count]
   (assert (= pass/outline (:pass render-args)))
-  (let [num-vertices (* (count-quads renderables) 8)
+  (let [num-vertices
+        (transduce (map (comp count :line-data renderable-frame-data)) + 0 renderables)
         vertex-description (shaders/vertex-description outline-shader)
         element-types (graphics.types/vertex-description-element-types vertex-description)
         attribute-buffer (scratch/attribute-buffer element-types :stream put-outline-vertex-buffer! vertex-description num-vertices renderables)
@@ -215,9 +205,46 @@
     :attributes (graphics/vertex-attribute-overrides->save-values vertex-attribute-overrides material-attribute-infos)
     :textures (mapv #(update % :texture resource/proj-path) textures)))
 
+(defn- make-sprite-updatable [node-id animations size-mode size slice9 initial-frame-data]
+  (let [animation (first animations)
+        frame-count (count (:frames animation))]
+    (when (< 1 frame-count)
+      ;; The graph compares playback states by value. A fresh token keeps a
+      ;; paused state in sync even when an edit produces equal geometry.
+      (let [geometry-version (Object.)]
+        {:node-id node-id
+         :name "Sprite"
+         :geometry-version geometry-version
+         :initial-state {:t 0 :frame 0}
+         :update-fn (fn update-sprite [state {:keys [dt]}]
+                      (let [new-state
+                            (texture-set/step-animation state dt animation)
+
+                            frame (:frame new-state)
+                            frame (if (< frame frame-count) frame 0)
+
+                            frame-data
+                            (cond
+                              (zero? frame)
+                              initial-frame-data
+
+                              (and (= frame (:frame state))
+                                   (identical? geometry-version (:geometry-version state)))
+                              (:frame-data state)
+
+                              :else
+                              (make-frame-data animations size-mode size slice9 frame))]
+                        (assoc new-state :frame frame :geometry-version geometry-version :frame-data frame-data)))}))))
+
 (g/defnk produce-scene
   [_node-id aabb material-shader scene-infos blend-mode size-mode size slice9 material-attribute-infos vertex-attribute-bytes]
-  (let [first-animation (:animation (first scene-infos))]
+  (let [animations
+        (if (coll/empty? scene-infos) [nil] (mapv :animation scene-infos))
+
+        initial-frame-data (make-frame-data animations size-mode size slice9 0)
+
+        updatable
+        (make-sprite-updatable _node-id animations size-mode size slice9 initial-frame-data)]
     (cond-> {:node-id _node-id
              :aabb aabb
              :renderable {:render-fn render-sprites
@@ -229,10 +256,7 @@
                                       :material-attribute-infos material-attribute-infos
                                       :vertex-attribute-bytes vertex-attribute-bytes
                                       :blend-mode blend-mode
-                                      :size-mode size-mode
-                                      :size size
-                                      :slice9 slice9
-                                      :quad-count (quad-count size-mode slice9)}
+                                      :initial-frame-data initial-frame-data}
                           :passes [pass/transparent pass/selection]}
              :children [{:node-id _node-id
                          :aabb aabb
@@ -240,15 +264,14 @@
                                       :batch-key [outline-shader]
                                       :tags #{:sprite :outline}
                                       :select-batch-key _node-id
-                                      :user-data {:animation first-animation
-                                                  :size-mode size-mode
-                                                  :size size
-                                                  :slice9 slice9
-                                                  :quad-count (quad-count size-mode slice9)}
+                                      :user-data {:initial-frame-data initial-frame-data}
                                       :passes [pass/outline]}}]}
 
-      (< 1 (count (:frames first-animation)))
-      (assoc :updatable (texture-set/make-animation-updatable _node-id "Sprite" first-animation)))))
+      updatable
+      (assoc :updatable updatable)
+
+      updatable
+      (assoc-in [:children 0 :updatable] updatable))))
 
 (def ^:private material-message (properties/label-message :material))
 (def ^:private default-animation-message (properties/label-message :sprite :default-animation))

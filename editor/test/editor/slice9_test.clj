@@ -264,7 +264,58 @@
                                      :blend-mode :blend-mode-alpha
                                      :material-attribute-infos nil
                                      :vertex-attribute-bytes nil})
-        quad-count (get-in scene [:children 0 :renderable :user-data :quad-count])
-        {:keys [line-data]} (texture-set/vertex-data frame :size-mode-manual [32.5 24.25] margins :pivot-center)]
-    (is (= 9 quad-count))
-    (is (= (* quad-count 8) (count line-data)))))
+
+        line-data
+        (get-in scene [:children 0 :renderable :user-data :initial-frame-data :line-data])]
+    (is (= 72 (count line-data)))
+    (is (= (:line-data (texture-set/vertex-data frame :size-mode-manual [32.5 24.25] margins :pivot-center))
+           line-data))))
+
+;; Verifies per-sampler UVs, the missing-frame fallback, and playback state
+;; reuse and invalidation across sprite edits.
+(deftest sprite-animation-frame-data-test
+  (let [next-frame (assoc frame :page-index 2 :pivot [0.0 0.0])
+        secondary-frame (assoc frame :page-index 3)
+        size [64.0 32.0]
+
+        animation
+        {:frames [frame next-frame] :fps 1 :playback :playback-loop-forward}
+
+        inputs
+        {:scene-infos [{:animation animation}
+                       {:animation {:frames [secondary-frame]}}]
+         :size-mode :size-mode-manual
+         :size size}
+
+        scene (sprite/produce-scene inputs)
+        initial-data (get-in scene [:renderable :user-data :initial-frame-data])
+        {:keys [update-fn initial-state]} (:updatable scene)
+        next-state (update-fn initial-state {:dt 1.0})
+        next-data (:frame-data next-state)
+
+        vertex-data
+        #(texture-set/vertex-data % :size-mode-manual size nil :pivot-center)]
+    (is (= [(vertex-data frame) (vertex-data secondary-frame)] (:texcoord-datas initial-data)))
+    (is (= [(vertex-data next-frame) (vertex-data nil)] (:texcoord-datas next-data)))
+    (is (= (:line-data (vertex-data next-frame)) (:line-data next-data)))
+    (is (identical? next-data (:frame-data (update-fn next-state {:dt 0.0}))))
+    (is (identical? (:updatable scene) (get-in scene [:children 0 :updatable])))
+    (let [new-scene
+          (sprite/produce-scene (assoc inputs :blend-mode :blend-mode-add))
+
+          paused-state
+          ((get-in new-scene [:updatable :update-fn]) next-state {:dt 0.0})]
+      (is (= (:frame-data next-state) (:frame-data paused-state)))
+      (is (not= next-state paused-state)))
+    (let [edited-inputs
+          (-> inputs
+              (assoc :size [32.0 16.0])
+              (assoc-in [:scene-infos 0 :animation :playback] :playback-none))
+
+          edited-scene (sprite/produce-scene edited-inputs)
+          edited-update (get-in edited-scene [:updatable :update-fn])
+          edited-state (edited-update next-state {:dt 0.0})]
+      (is (= (texture-set/vertex-data next-frame :size-mode-manual [32.0 16.0] nil :pivot-center)
+             (first (:texcoord-datas (:frame-data edited-state)))))
+      (is (identical? (get-in edited-scene [:renderable :user-data :initial-frame-data])
+                      (:frame-data (edited-update (assoc next-state :frame 10) {:dt 0.0})))))))
