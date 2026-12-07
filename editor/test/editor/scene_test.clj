@@ -286,6 +286,17 @@
                 (scene/render-sort)
                 (mapv :node-id))))))
 
+;; Checks stable draw order for tied and missing keys when sorting a mixed pass.
+(deftest render-sort-stable-test
+  (let [renderables
+        [{:node-id :back :render-key [false -1.0 0]}
+         {:node-id :first-unkeyed}
+         {:node-id :first-tied :render-key [false 0.0 1]}
+         {:node-id :second-unkeyed}
+         {:node-id :second-tied :render-key [false 0.0 1]}]]
+    (is (= [:first-unkeyed :second-unkeyed :back :first-tied :second-tied]
+           (mapv :node-id (scene/render-sort renderables))))))
+
 ;; Checks that rotating a cached scene reverses depth order while preserving
 ;; world transforms, indexed topmost draws, and the selected outline priority.
 (deftest project-world-space-scene-test

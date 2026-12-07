@@ -409,7 +409,11 @@
       (persistent! batches))))
 
 (defn render-sort [renderables]
-  (sort-by :render-key renderables))
+  ;; Look up each key once. Comparisons otherwise revisit large renderable maps.
+  (->> renderables
+       (e/map (coll/pair-fn :render-key))
+       (coll/sort-by key)
+       (mapv val)))
 
 (defn- make-camera-inset-renderables [world-space-scene ^Camera camera]
   (let [view-matrix (c/camera-view-matrix camera)
@@ -1328,7 +1332,7 @@
           (coll/into-> all-renderables-by-pass {}
             (map (fn [[pass renderables]]
                    (pair pass
-                         (vec (render-sort renderables))))))]
+                         (render-sort renderables)))))]
       {:renderables sorted-renderables-by-pass
        :selected-renderables (:selected-renderables scene-render-data)})))
 
