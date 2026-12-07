@@ -119,8 +119,7 @@
               (is (string? (get issue "message")) result)
               (is (map? (get issue "range")) result))
             (spit (io/file directory "main.script") "function init(self)\nend\n")
-            (is (= 200 (:status (request! "/command/compile" "POST" nil))))
-            (is (= 200 (:status (request! "/command/clean-build" "POST" nil)))))
+            (is (= 200 (:status (request! "/command/compile" "POST" nil)))))
 
           (testing "Resource transactions and saving"
             (is (string/includes? (:body (eval! "return editor.get('/notes.txt', 'text')")) "Original text"))
@@ -131,7 +130,7 @@
 
           (testing "Unavailable UI operations return errors and leave the server usable"
             (is (= 501 (:status (request! "/preview/main.collection" "GET" nil))))
-            (doseq [path ["/command/show-console" "/command/run" "/command/documentation"]]
+            (doseq [path ["/command/show-console" "/command/run" "/command/clean-build" "/command/documentation"]]
               (is (= 501 (:status (request! path "POST" nil)))))
             (doseq [source ["editor.ui.show_dialog({})"
                             "editor.ui.show_external_file_dialog({})"

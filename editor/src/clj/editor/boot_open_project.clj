@@ -182,7 +182,7 @@
   (coll/pair-map-by
     key
     (fn restrict-route [[path methods]]
-      (if (contains? #{"/bob" "/command/compile" "/command/clean-build" "/command/fetch-libraries" "/command/reload-extensions"} path)
+      (if (contains? #{"/bob" "/command/compile" "/command/fetch-libraries" "/command/reload-extensions"} path)
         methods
         (update-vals
           methods
