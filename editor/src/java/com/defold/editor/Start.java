@@ -38,6 +38,8 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 public class Start extends Application {
 
@@ -243,9 +245,20 @@ public class Start extends Application {
             initialized.await();
             sequentiallyPreloadNonThreadSafeJavafxClasses();
 
-            EditorApplication app = new EditorApplication(Thread.currentThread().getContextClassLoader());
-            app.waitForClojureNamespaces();
-            app.run(args);
+            // Editor scripts replace the Clojure binding frame of the thread
+            // they run on, so keep them off the caller's thread.
+            ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
+            FutureTask<Void> startup = new FutureTask<>(() -> {
+                EditorApplication app = new EditorApplication(classLoader);
+                app.waitForClojureNamespaces();
+                app.run(args);
+                return null;
+            });
+            new Thread(startup, "headless-editor-startup").start();
+            startup.get();
+        } catch (ExecutionException error) {
+            logger.error("Failed to start the headless editor", error.getCause());
+            System.exit(1);
         } catch (Throwable error) {
             logger.error("Failed to start the headless editor", error);
             System.exit(1);
