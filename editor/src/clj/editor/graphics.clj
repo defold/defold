@@ -31,7 +31,7 @@
   (:import [com.dynamo.graphics.proto Graphics$VertexAttribute]
            [com.google.protobuf ByteString]
            [java.nio ByteBuffer]
-           [javax.vecmath Matrix4d]))
+           [javax.vecmath Matrix4d Point3d]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -750,6 +750,27 @@
         world-transform (:world-transform renderable-data)]
     (geom/transf-p world-transform local-positions)))
 
+(defn- put-world-position-floats! [^ByteBuffer buf vertex-byte-stride attribute-byte-offset attribute renderable-datas]
+  (let [point (Point3d.)
+        stride (long vertex-byte-stride)
+        write-w (= :vector-type-vec4 (:vector-type attribute))]
+    (coll/reduce-> renderable-datas (long attribute-byte-offset)
+      (fn [^long offset {:keys [^Matrix4d world-transform position-data]}]
+        (coll/reduce-> position-data offset
+          (fn [^long offset [^double x ^double y ^double z]]
+            (.set point x y z)
+            (.transform world-transform point)
+            (try
+              (.putFloat buf offset (float (.x point)))
+              (.putFloat buf (+ offset 4) (float (.y point)))
+              (.putFloat buf (+ offset 8) (float (.z point)))
+              (when write-w
+                (.putFloat buf (+ offset 12) 1.0))
+              (+ offset stride)
+              (catch Exception e
+                (let [position [(.x point) (.y point) (.z point)]]
+                  (throw (decorate-attribute-exception e attribute position)))))))))))
+
 (defn- renderable-data->world-normals-v3 [renderable-data]
   (let [local-directions (:normal-data renderable-data)
         normal-transform (:normal-transform renderable-data)]
@@ -913,7 +934,11 @@
               :semantic-type-position
               (case (:coordinate-space attribute)
                 :coordinate-space-world
-                (put-renderables! attribute-byte-offset put-attribute-doubles! renderable-data->world-positions-v3)
+                (if (and (= :float buffer-data-type)
+                         (or (= :vector-type-vec3 vector-type)
+                             (= :vector-type-vec4 vector-type)))
+                  (put-world-position-floats! buf vertex-byte-stride attribute-byte-offset attribute renderable-datas)
+                  (put-renderables! attribute-byte-offset put-attribute-doubles! renderable-data->world-positions-v3))
                 (put-renderables! attribute-byte-offset put-attribute-doubles! :position-data))
 
               :semantic-type-texcoord
