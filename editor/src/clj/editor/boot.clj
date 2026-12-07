@@ -139,7 +139,7 @@
   ;; Path to preference file, mainly used for testing
   [["-prefs" "--preferences PATH" "Path to preferences file"]
    ["-p" "--port PORT" "Editor server port" :default 0 :parse-fn ^[String] Long/valueOf]
-   [nil "--headless" "Start without UI or a display (Linux and Windows)"]])
+   [nil "--headless" "Start without UI or a display"]])
 
 (defn write-installations-json! [launcher-path resources-path]
   (try

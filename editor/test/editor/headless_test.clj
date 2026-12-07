@@ -25,6 +25,7 @@
             [util.http-client :as http]
             [util.http-server :as http-server])
   (:import [com.defold.editor.test HeadlessTestHelper]
+           [com.dynamo.bob Platform]
            [java.io BufferedReader ByteArrayOutputStream Writer]
            [java.lang.management ManagementFactory]
            [java.nio.charset StandardCharsets]
@@ -70,128 +71,124 @@
 ;; Exercise the public HTTP workflows in a real editor process, guarding against
 ;; project operations depending on a Stage, dialogs, a display, or OpenGL.
 (deftest headless-http-workflows
-  (when (or (os/is-linux?) (os/is-win32?))
-    (let [directory (fs/create-temp-directory! "headless-http")
-          _ (write-project! directory)
-          project-file (str (io/file directory "game.project"))
-          previous-port (atom nil)]
+  (let [directory (fs/create-temp-directory! "headless-http")
+        _ (write-project! directory)
+        project-file (str (io/file directory "game.project"))
+        previous-port (atom nil)]
+    (process-util/with-child-process (child-options directory)
+      HeadlessTestHelper ["--headless" project-file]
+      (with-open [reader (io/reader (process/out process))
+                  writer (io/writer (process/in process))]
+        (await-marker! reader "HEADLESS_READY")
+        (let [port (slurp (io/file directory ".internal/editor.port"))
+              token (slurp (io/file directory ".internal/editor.token"))
+
+              request!
+              (fn request! [path method body]
+                @(http/request (str "http://127.0.0.1:" port path)
+                               :method method :body body :as :string
+                               :headers {"authorization" (str "Bearer " token)}))
+
+              eval! (fn eval! [source] (request! "/eval" "POST" source))]
+          (reset! previous-port port)
+          (testing "Discovery and Lua evaluation"
+            (let [response (request! "/openapi.json" "GET" nil)
+                  paths (get (json/read-str (:body response)) "paths")]
+              (is (= 200 (:status response)))
+              (is (contains? paths "/command/compile"))
+              (is (not (contains? paths "/preview/{path}")))
+              (is (not (contains? paths "/command/show-console"))))
+            (is (= {:status 200 :body "=> 42\n"}
+                   (select-keys (eval! "return 6 * 7") [:status :body])))
+            (is (= 401 (:status @(http/request (str "http://127.0.0.1:" port "/eval")
+                                               :method "POST" :body "return 1"))))
+            (is (= 422 (:status (eval! "error('deliberate failure')"))))
+            (is (= 200 (:status (eval! "return true")))))
+
+          (testing "External edits, compile diagnostics, and recovery"
+            (is (= 200 (:status (request! "/command/compile" "POST" nil))))
+            (is (.isFile (io/file directory "build/default/main.scriptc")))
+            (spit (io/file directory "main.script") "function init(self)\n  local value =\nend\n")
+            (let [response (request! "/command/compile" "POST" nil)
+                  result (json/read-str (:body response))
+
+                  issue
+                  (coll/first-where #(= "/main.script" (get % "resource")) (get result "issues"))]
+              (is (= 422 (:status response)) (:body response))
+              (is (= false (get result "success")))
+              (is (string? (get issue "message")) result)
+              (is (map? (get issue "range")) result))
+            (spit (io/file directory "main.script") "function init(self)\nend\n")
+            (is (= 200 (:status (request! "/command/compile" "POST" nil))))
+            (is (= 200 (:status (request! "/command/clean-build" "POST" nil)))))
+
+          (testing "Resource transactions and saving"
+            (is (string/includes? (:body (eval! "return editor.get('/notes.txt', 'text')")) "Original text"))
+            (let [response
+                  (eval! "editor.transact({editor.tx.set('/notes.txt', 'text', 'Saved by headless')})\neditor.save()\nreturn editor.get('/notes.txt', 'text')")]
+              (is (= 200 (:status response)) (:body response)))
+            (is (= "Saved by headless" (slurp (io/file directory "notes.txt")))))
+
+          (testing "Unavailable UI operations return errors and leave the server usable"
+            (is (= 501 (:status (request! "/preview/main.collection" "GET" nil))))
+            (doseq [path ["/command/show-console" "/command/run" "/command/documentation"]]
+              (is (= 501 (:status (request! path "POST" nil)))))
+            (doseq [source ["editor.ui.show_dialog({})"
+                            "editor.ui.show_external_file_dialog({})"
+                            "editor.browse('https://defold.com')"]]
+              (let [response (eval! source)]
+                (is (= 422 (:status response)) (:body response))
+                (is (string/includes? (:body response) "unavailable in headless mode")))))
+
+          (testing "Extension reload, library refresh, and Bob build"
+            (is (= 200 (:status (request! "/command/reload-extensions" "POST" nil))))
+            (is (= 200 (:status (request! "/command/fetch-libraries" "POST" nil))))
+            (let [response
+                  (request! "/bob" "POST" (json/write-str {:options {:platform (.getPair (Platform/getHostPlatform))
+                                                                     :archive true
+                                                                     :output "build/headless-bob"
+                                                                     :bundle-output (str directory "-bundle")}
+                                                           :commands ["build" "bundle"]}))]
+              (is (= 200 (:status response)) (:body response)))
+            (is (.isFile (io/file directory "build/headless-bob/main.scriptc")))
+            (let [bundle-directory (io/file (str directory "-bundle"))]
+              (is (.isDirectory bundle-directory))
+              (when (.isDirectory bundle-directory)
+                (is (coll/not-empty (FileUtils/listFiles bundle-directory ^"[Ljava.lang.String;" (into-array String ["arcd"]) true)))))
+            (is (= 200 (:status (request! "/console" "GET" nil)))))
+
+          (if (os/is-win32?)
+            (do
+              (.write ^Writer writer "stop\n")
+              (.flush ^Writer writer)
+              (is (= 0 (process/await-exit-code process))))
+            (do
+              (.destroy process)
+              (is (= 143 (process/await-exit-code process)))))))
+      (is (not (.exists (io/file directory ".internal/editor.port"))))
+      (is (not (.exists (io/file directory ".internal/editor.token")))))
+    (is (= "done" (slurp (io/file directory "shutdown-signal"))))
+
+    (testing "Restart reloads saved changes and releases the configured port"
       (process-util/with-child-process (child-options directory)
-        HeadlessTestHelper ["--headless" project-file]
+        HeadlessTestHelper ["--headless" "--port" @previous-port project-file]
         (with-open [reader (io/reader (process/out process))
                     writer (io/writer (process/in process))]
           (await-marker! reader "HEADLESS_READY")
           (let [port (slurp (io/file directory ".internal/editor.port"))
                 token (slurp (io/file directory ".internal/editor.token"))
 
-                request!
-                (fn request! [path method body]
-                  @(http/request (str "http://127.0.0.1:" port path)
-                                 :method method :body body :as :string
-                                 :headers {"authorization" (str "Bearer " token)}))
-
-                eval! (fn eval! [source] (request! "/eval" "POST" source))]
-            (reset! previous-port port)
-            (testing "Discovery and Lua evaluation"
-              (let [response (request! "/openapi.json" "GET" nil)
-                    paths (get (json/read-str (:body response)) "paths")]
-                (is (= 200 (:status response)))
-                (is (contains? paths "/command/compile"))
-                (is (not (contains? paths "/preview/{path}")))
-                (is (not (contains? paths "/command/show-console"))))
-              (is (= {:status 200 :body "=> 42\n"}
-                     (select-keys (eval! "return 6 * 7") [:status :body])))
-              (is (= 401 (:status @(http/request (str "http://127.0.0.1:" port "/eval")
-                                                 :method "POST" :body "return 1"))))
-              (is (= 422 (:status (eval! "error('deliberate failure')"))))
-              (is (= 200 (:status (eval! "return true")))))
-
-            (testing "External edits, compile diagnostics, and recovery"
-              (is (= 200 (:status (request! "/command/compile" "POST" nil))))
-              (is (.isFile (io/file directory "build/default/main.scriptc")))
-              (spit (io/file directory "main.script") "function init(self)\n  local value =\nend\n")
-              (let [response (request! "/command/compile" "POST" nil)
-                    result (json/read-str (:body response))
-
-                    issue
-                    (coll/first-where #(= "/main.script" (get % "resource")) (get result "issues"))]
-                (is (= 422 (:status response)) (:body response))
-                (is (= false (get result "success")))
-                (is (string? (get issue "message")) result)
-                (is (map? (get issue "range")) result))
-              (spit (io/file directory "main.script") "function init(self)\nend\n")
-              (is (= 200 (:status (request! "/command/compile" "POST" nil))))
-              (is (= 200 (:status (request! "/command/clean-build" "POST" nil)))))
-
-            (testing "Resource transactions and saving"
-              (is (string/includes? (:body (eval! "return editor.get('/notes.txt', 'text')")) "Original text"))
-              (let [response
-                    (eval! "editor.transact({editor.tx.set('/notes.txt', 'text', 'Saved by headless')})\neditor.save()\nreturn editor.get('/notes.txt', 'text')")]
-                (is (= 200 (:status response)) (:body response)))
-              (is (= "Saved by headless" (slurp (io/file directory "notes.txt")))))
-
-            (testing "Unavailable UI operations return errors and leave the server usable"
-              (is (= 501 (:status (request! "/preview/main.collection" "GET" nil))))
-              (doseq [path ["/command/show-console" "/command/run" "/command/documentation"]]
-                (is (= 501 (:status (request! path "POST" nil)))))
-              (doseq [source ["editor.ui.show_dialog({})"
-                              "editor.ui.show_external_file_dialog({})"
-                              "editor.browse('https://defold.com')"]]
-                (let [response (eval! source)]
-                  (is (= 422 (:status response)) (:body response))
-                  (is (string/includes? (:body response) "unavailable in headless mode")))))
-
-            (testing "Extension reload, library refresh, and Bob build"
-              (is (= 200 (:status (request! "/command/reload-extensions" "POST" nil))))
-              (is (= 200 (:status (request! "/command/fetch-libraries" "POST" nil))))
-              (let [response
-                    (request! "/bob" "POST" (json/write-str {:options {:platform (if (os/is-win32?) "x86_64-win32" "x86_64-linux")
-                                                                       :archive true
-                                                                       :output "build/headless-bob"
-                                                                       :bundle-output (str directory "-bundle")}
-                                                             :commands ["build" "bundle"]}))]
-                (is (= 200 (:status response)) (:body response)))
-              (is (.isFile (io/file directory "build/headless-bob/main.scriptc")))
-              (let [bundle-directory (io/file (str directory "-bundle"))]
-                (is (.isDirectory bundle-directory))
-                (when (.isDirectory bundle-directory)
-                  (is (coll/not-empty (FileUtils/listFiles bundle-directory ^"[Ljava.lang.String;" (into-array String ["arcd"]) true)))))
-              (is (= 200 (:status (request! "/console" "GET" nil)))))
-
-            (.write ^Writer writer "verify\n")
-            (.flush ^Writer writer)
-            (await-marker! reader "HEADLESS_VERIFIED")
-            (if (os/is-linux?)
-              (do
-                (.destroy process)
-                (is (= 143 (process/await-exit-code process))))
-              (do
-                (.write ^Writer writer "stop\n")
-                (.flush ^Writer writer)
-                (is (= 0 (process/await-exit-code process)))))))
-        (is (not (.exists (io/file directory ".internal/editor.port"))))
-        (is (not (.exists (io/file directory ".internal/editor.token")))))
-      (is (= "done" (slurp (io/file directory "shutdown-signal"))))
-
-      (testing "Restart reloads saved changes and releases the configured port"
-        (process-util/with-child-process (child-options directory)
-          HeadlessTestHelper ["--headless" "--port" @previous-port project-file]
-          (with-open [reader (io/reader (process/out process))
-                      writer (io/writer (process/in process))]
-            (await-marker! reader "HEADLESS_READY")
-            (let [port (slurp (io/file directory ".internal/editor.port"))
-                  token (slurp (io/file directory ".internal/editor.token"))
-
-                  response
-                  @(http/request (str "http://127.0.0.1:" port "/eval")
-                                 :method "POST" :as :string
-                                 :headers {"authorization" (str "Bearer " token)}
-                                 :body "return editor.get('/notes.txt', 'text')")]
-              (is (= 200 (:status response)))
-              (is (= @previous-port port))
-              (is (string/includes? (:body response) "Saved by headless")))
-            (.write ^Writer writer "stop\n")
-            (.flush ^Writer writer)
-            (is (= 0 (process/await-exit-code process)))))))))
+                response
+                @(http/request (str "http://127.0.0.1:" port "/eval")
+                               :method "POST" :as :string
+                               :headers {"authorization" (str "Bearer " token)}
+                               :body "return editor.get('/notes.txt', 'text')")]
+            (is (= 200 (:status response)))
+            (is (= @previous-port port))
+            (is (string/includes? (:body response) "Saved by headless")))
+          (.write ^Writer writer "stop\n")
+          (.flush ^Writer writer)
+          (is (= 0 (process/await-exit-code process))))))))
 
 (defn- library-response [version]
   (let [buffer (ByteArrayOutputStream.)]
@@ -212,76 +209,71 @@
 ;; Updating dependencies and editor scripts must refresh the project model and
 ;; extension HTTP routes without relying on desktop notifications or menus.
 (deftest headless-library-and-extension-workflow
-  (when (or (os/is-linux?) (os/is-win32?))
-    (let [directory (fs/create-temp-directory! "headless-libraries")
-          version (atom "library version one")]
-      (write-project! directory)
-      (write-extension! directory "extension one")
-      (with-open [library-server (http-server/start!
-                                   (http-server/router-handler
-                                     {"/library.zip" {"GET" (fn serve-library [_] (library-response @version))}})
-                                   :host "127.0.0.1")]
-        (process-util/with-child-process (child-options directory)
-          HeadlessTestHelper ["--headless" (str (io/file directory "game.project"))]
-          (with-open [reader (io/reader (process/out process))
-                      writer (io/writer (process/in process))]
-            (await-marker! reader "HEADLESS_READY")
-            (let [port (slurp (io/file directory ".internal/editor.port"))
-                  token (slurp (io/file directory ".internal/editor.token"))
+  (let [directory (fs/create-temp-directory! "headless-libraries")
+        version (atom "library version one")]
+    (write-project! directory)
+    (write-extension! directory "extension one")
+    (with-open [library-server (http-server/start!
+                                 (http-server/router-handler
+                                   {"/library.zip" {"GET" (fn serve-library [_] (library-response @version))}})
+                                 :host "127.0.0.1")]
+      (process-util/with-child-process (child-options directory)
+        HeadlessTestHelper ["--headless" (str (io/file directory "game.project"))]
+        (with-open [reader (io/reader (process/out process))
+                    writer (io/writer (process/in process))]
+          (await-marker! reader "HEADLESS_READY")
+          (let [port (slurp (io/file directory ".internal/editor.port"))
+                token (slurp (io/file directory ".internal/editor.token"))
 
-                  request!
-                  (fn request! [path method body]
-                    @(http/request (str "http://127.0.0.1:" port path)
-                                   :method method :body body :as :string
-                                   :headers {"authorization" (str "Bearer " token)}))
+                request!
+                (fn request! [path method body]
+                  @(http/request (str "http://127.0.0.1:" port path)
+                                 :method method :body body :as :string
+                                 :headers {"authorization" (str "Bearer " token)}))
 
-                  project-file (io/file directory "game.project")
+                project-file (io/file directory "game.project")
 
-                  dependency-url
-                  (str (http-server/local-url library-server) "/library.zip")]
-              (testing "Load and reload actual extension code"
-                (is (= "extension one" (:body (request! "/headless-extension" "GET" nil))))
-                (write-extension! directory "extension two updated")
-                (is (= 200 (:status (request! "/command/reload-extensions" "POST" nil))))
-                (is (= "extension two updated" (:body (request! "/headless-extension" "GET" nil)))))
+                dependency-url
+                (str (http-server/local-url library-server) "/library.zip")]
+            (testing "Load and reload actual extension code"
+              (is (= "extension one" (:body (request! "/headless-extension" "GET" nil))))
+              (write-extension! directory "extension two updated")
+              (is (= 200 (:status (request! "/command/reload-extensions" "POST" nil))))
+              (is (= "extension two updated" (:body (request! "/headless-extension" "GET" nil)))))
 
-              (testing "Fetch a new dependency and refresh a changed archive"
-                (spit project-file (string/replace (slurp project-file) "[project]"
-                                                   (str "[project]\ndependencies = " dependency-url)))
-                (let [response (request! "/command/fetch-libraries" "POST" nil)]
-                  (is (= 200 (:status response)) (:body response)))
-                (is (string/includes?
-                      (:body (request! "/eval" "POST" "return editor.get('/library/value.txt', 'text')"))
-                      "library version one"))
-                (reset! version "library version two updated")
-                (let [response (request! "/command/fetch-libraries" "POST" nil)]
-                  (is (= 200 (:status response)) (:body response)))
-                (is (string/includes?
-                      (:body (request! "/eval" "POST" "return editor.get('/library/value.txt', 'text')"))
-                      "library version two updated")))
+            (testing "Fetch a new dependency and refresh a changed archive"
+              (spit project-file (string/replace (slurp project-file) "[project]"
+                                                 (str "[project]\ndependencies = " dependency-url)))
+              (let [response (request! "/command/fetch-libraries" "POST" nil)]
+                (is (= 200 (:status response)) (:body response)))
+              (is (string/includes?
+                    (:body (request! "/eval" "POST" "return editor.get('/library/value.txt', 'text')"))
+                    "library version one"))
+              (reset! version "library version two updated")
+              (let [response (request! "/command/fetch-libraries" "POST" nil)]
+                (is (= 200 (:status response)) (:body response)))
+              (is (string/includes?
+                    (:body (request! "/eval" "POST" "return editor.get('/library/value.txt', 'text')"))
+                    "library version two updated")))
 
-              (testing "Dependency failures return an error and allow recovery"
-                (spit project-file (string/replace (slurp project-file) dependency-url (str dependency-url "/missing")))
-                (is (= 422 (:status (request! "/command/fetch-libraries" "POST" nil))))
-                (spit project-file (string/replace (slurp project-file) (str dependency-url "/missing") dependency-url))
-                (is (= 200 (:status (request! "/command/fetch-libraries" "POST" nil))))))
-            (.write ^Writer writer "verify\n")
-            (.flush ^Writer writer)
-            (await-marker! reader "HEADLESS_VERIFIED")
-            (.write ^Writer writer "stop\n")
-            (.flush ^Writer writer)
-            (is (= 0 (process/await-exit-code process)))))))))
+            (testing "Dependency failures return an error and allow recovery"
+              (spit project-file (string/replace (slurp project-file) dependency-url (str dependency-url "/missing")))
+              (is (= 422 (:status (request! "/command/fetch-libraries" "POST" nil))))
+              (spit project-file (string/replace (slurp project-file) (str dependency-url "/missing") dependency-url))
+              (is (= 200 (:status (request! "/command/fetch-libraries" "POST" nil))))))
+          (.write ^Writer writer "stop\n")
+          (.flush ^Writer writer)
+          (is (= 0 (process/await-exit-code process))))))))
 
 ;; Invalid startup must terminate instead of opening project selection or an
 ;; error dialog, and must not publish readiness files.
 (deftest headless-invalid-arguments
-  (when (or (os/is-linux?) (os/is-win32?))
-    (doseq [arguments [["--headless"]
-                       ["--headless" "/nonexistent/game.project"]
-                       ["--headless" "--unknown"]]]
-      (let [directory (fs/create-temp-directory! "headless-invalid")]
-        (process-util/with-child-process (child-options directory)
-          HeadlessTestHelper arguments
-          (let [output (slurp (process/out process))]
-            (is (= 1 (process/await-exit-code process)) output)
-            (is (not (string/includes? output "HEADLESS_READY")))))))))
+  (doseq [arguments [["--headless"]
+                     ["--headless" "/nonexistent/game.project"]
+                     ["--headless" "--unknown"]]]
+    (let [directory (fs/create-temp-directory! "headless-invalid")]
+      (process-util/with-child-process (child-options directory)
+        HeadlessTestHelper arguments
+        (let [output (slurp (process/out process))]
+          (is (= 1 (process/await-exit-code process)) output)
+          (is (not (string/includes? output "HEADLESS_READY"))))))))

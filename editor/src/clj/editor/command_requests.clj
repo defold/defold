@@ -110,12 +110,7 @@
 (defn- resolve-command-handler! [ui-node command user-data]
   (let [handler (resolve-command-handler ui-node command user-data)]
     (case handler
-      ::ui/not-active
-      (throw (http-server/error http-server/forbidden))
-
-      ::ui/not-enabled
-      (throw (http-server/error (http-server/response 409 "Command is unavailable while another operation is in progress.\n")))
-
+      (::ui/not-active ::ui/not-enabled) (throw (http-server/error http-server/forbidden))
       handler)))
 
 (defn- execute-handler! [handler]
