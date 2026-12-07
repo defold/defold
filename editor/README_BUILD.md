@@ -165,14 +165,9 @@ To run the editor without any windows, pass `--headless` and a project:
 lein run --headless /path/to/game.project
 ```
 
-It doesn't need a display. The editor loads the project and serves its HTTP API
-on `127.0.0.1`. Use `--port PORT` to pick the port, or leave it out to get a
-free one. Once the editor is ready, it logs `Headless editor ready.` and writes
-the port and auth token to `.internal/editor.port` and `.internal/editor.token`
-in the project.
+The HTTP API is served on `127.0.0.1`, on the port given with `--port PORT`, or on a free port when `--port` is omitted. Startup fails if the requested port is in use. The port and auth token are written to `.internal/editor.port` and `.internal/editor.token` in the project directory, and `project loaded` is logged once the project is open.
 
-See `/openapi.json` for the available endpoints. Anything that needs the UI,
-like preview, launching the game or opening dialogs, returns an error instead.
+`/openapi.json` lists the available endpoints. Endpoints and editor script functions that need the UI, such as preview, launching the game and dialogs, return an error in headless mode.
 
 ## Running Benchmarks
 Run the benchmarks:

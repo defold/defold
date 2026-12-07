@@ -84,14 +84,18 @@
              "return {http.server.route('/headless-extension', 'GET', function(request)\n"
              "return '" version "' end)}\nend\nreturn M\n")))
 
-;; Exercise the public HTTP workflows in a real editor process, including
-;; refreshing editor scripts and library dependencies, guarding against project
-;; operations depending on a Stage, dialogs, a display, or OpenGL.
+;; Exercise the public HTTP workflows in a real editor process without a usable
+;; display, including refreshing editor scripts and library dependencies.
+;; Guards against headless operations needing a display or waiting on a dialog.
 (deftest headless-http-workflows
   (let [directory (fs/create-temp-directory! "headless-http")
         _ (write-project! directory)
         _ (write-extension! directory "extension one")
         project-file (str (io/file directory "game.project"))
+
+        prefs-file
+        (str (io/file (fs/create-temp-directory! "headless-prefs") "prefs.editor_settings"))
+
         previous-port (atom nil)
         version (atom "library version one")]
     (with-open [library-server (http-server/start!
@@ -99,7 +103,7 @@
                                    {"/library.zip" {"GET" (fn serve-library [_] (library-response @version))}})
                                  :host "127.0.0.1")]
       (process-util/with-child-process (child-options directory)
-        HeadlessTestHelper ["--headless" project-file]
+        HeadlessTestHelper ["--headless" "--preferences" prefs-file project-file]
         (with-open [reader (io/reader (process/out process))
                     writer (io/writer (process/in process))]
           (await-marker! reader "HEADLESS_READY")
@@ -168,7 +172,8 @@
               (is (= 200 (:status (request! "/command/reload-extensions" "POST" nil))))
               (is (= "extension two updated" (:body (request! "/headless-extension" "GET" nil)))))
 
-            (let [dependency-url (str (http-server/local-url library-server) "/library.zip")]
+            (let [dependency-url
+                  (str (http-server/local-url library-server) "/library.zip")]
               (testing "Fetch a new dependency and refresh a changed archive"
                 (spit project-file (string/replace (slurp project-file) "[project]"
                                                    (str "[project]\ndependencies = " dependency-url)))
@@ -191,18 +196,18 @@
                 (is (= 200 (:status (request! "/command/fetch-libraries" "POST" nil))))))
 
             (testing "Bob build and bundle"
-              (let [response
+              (let [bundle-directory
+                    (fs/create-temp-directory! "headless-bundle")
+
+                    response
                     (request! "/bob" "POST" (json/write-str {:options {:platform (.getPair (Platform/getHostPlatform))
                                                                        :archive true
                                                                        :output "build/headless-bob"
-                                                                       :bundle-output (str directory "-bundle")}
+                                                                       :bundle-output (str bundle-directory)}
                                                              :commands ["build" "bundle"]}))]
-                (is (= 200 (:status response)) (:body response)))
-              (is (.isFile (io/file directory "build/headless-bob/main.scriptc")))
-              (let [bundle-directory (io/file (str directory "-bundle"))]
-                (is (.isDirectory bundle-directory))
-                (when (.isDirectory bundle-directory)
-                  (is (coll/not-empty (FileUtils/listFiles bundle-directory ^"[Ljava.lang.String;" (into-array String ["arcd"]) true)))))
+                (is (= 200 (:status response)) (:body response))
+                (is (.isFile (io/file directory "build/headless-bob/main.scriptc")))
+                (is (coll/not-empty (FileUtils/listFiles bundle-directory ^"[Ljava.lang.String;" (into-array String ["arcd"]) true))))
               (is (= 200 (:status (request! "/console" "GET" nil)))))
 
             (if (os/is-win32?)
@@ -219,7 +224,7 @@
 
       (testing "Restart reloads saved changes and releases the configured port"
         (process-util/with-child-process (child-options directory)
-          HeadlessTestHelper ["--headless" "--port" @previous-port project-file]
+          HeadlessTestHelper ["--headless" "--preferences" prefs-file "--port" @previous-port project-file]
           (with-open [reader (io/reader (process/out process))
                       writer (io/writer (process/in process))]
             (await-marker! reader "HEADLESS_READY")
@@ -239,7 +244,7 @@
             (is (= 0 (process/await-exit-code process)))))))))
 
 ;; Invalid startup must terminate instead of opening project selection or an
-;; error dialog, and must not publish readiness files.
+;; error dialog, and must not report that it is ready.
 (deftest headless-invalid-arguments
   (doseq [arguments [["--headless"]
                      ["--headless" "/nonexistent/game.project"]

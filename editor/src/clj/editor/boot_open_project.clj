@@ -251,6 +251,20 @@
 
           breakpoints-view (breakpoints-view/make-breakpoints-view workspace project open-resource prefs (.lookup root "#breakpoints-container"))
           token (web-server/make-token)
+
+          preview-and-command-routes
+          (cond-> (merge
+                    (scene/routes project app-view)
+                    (command-requests/router
+                      root
+                      localization
+                      (app-view/make-render-task-progress :resource-sync)
+                      token
+                      (fn invoke-bob! [options commands]
+                        (app-view/invoke-bob! app-view project changes-view build-errors-view prefs options commands))))
+            (system/defold-headless?)
+            restrict-headless-routes)
+
           server-handler (web-server/make-dynamic-handler
                            (into []
                                  cat
@@ -260,17 +274,7 @@
                                   (console/routes console-view)
                                   (hot-reload/routes workspace)
                                   (bob/routes project)
-                                  (cond-> (merge
-                                            (scene/routes project app-view)
-                                            (command-requests/router
-                                              root
-                                              localization
-                                              (app-view/make-render-task-progress :resource-sync)
-                                              token
-                                              (fn invoke-bob! [options commands]
-                                                (app-view/invoke-bob! app-view project changes-view build-errors-view prefs options commands))))
-                                    (system/defold-headless?)
-                                    restrict-headless-routes)
+                                  preview-and-command-routes
                                   (doc/routes)
                                   (http-server.prefs/routes prefs)]))
           server-port (:port cli-options)
