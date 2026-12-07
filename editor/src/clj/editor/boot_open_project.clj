@@ -200,7 +200,13 @@
     (.setScene stage scene)
 
     (.setFullScreenExitKeyCombination stage KeyCombination/NO_MATCH)
-    (app-view/restore-window-dimensions stage prefs)
+    (if (system/defold-headless?)
+      ;; Fit JavaFX's 1000x1000 headless screen; larger restored desktop
+      ;; dimensions cause drawing exceptions.
+      (doto stage
+        (.setWidth 1000.0)
+        (.setHeight 1000.0))
+      (app-view/restore-window-dimensions stage prefs))
 
     (ui/show! stage localization)
     (targets/start)
