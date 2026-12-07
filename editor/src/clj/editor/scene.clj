@@ -828,24 +828,31 @@
            [(:selection-id renderable (:node-id renderable)) renderable]))))
 
 (g/defnk produce-world-space-scene [scene preview-overrides selection hidden-renderable-tags hidden-node-outline-key-paths]
-  (if-let [error (:error scene)]
-    {:error error
-     :renderables {}
-     :preview-light-data (light/preview-light-data-from-renderables [])
-     :selected-renderables []
-     :scene-aabb geom/empty-bounding-box}
-    (let [selection-set (set selection)
+  (let [overlay-data
+        (select-keys scene [:error :info-text :overlay-anchor-pane-props])]
+    (if-let [error (:error scene)]
+      {:error error
+       :overlay-data overlay-data
+       :renderables {}
+       :preview-light-data (light/preview-light-data-from-renderables [])
+       :selected-renderables []
+       :scene-aabb geom/empty-bounding-box}
+      (let [selection-set (set selection)
 
-          {:keys [renderables] :as flattened-scene}
-          (flatten-scene scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths)
-          selection-pass-renderables-by-selection-id (get-selection-pass-renderables-by-selection-id renderables)
-          selected-renderables (coll/into-> selection []
-                                 (keep selection-pass-renderables-by-selection-id))]
-      (assoc flattened-scene :selected-renderables selected-renderables))))
+            {:keys [renderables] :as flattened-scene}
+            (flatten-scene scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths)
+
+            selection-pass-renderables-by-selection-id
+            (get-selection-pass-renderables-by-selection-id renderables)
+
+            selected-renderables
+            (coll/into-> selection []
+              (keep selection-pass-renderables-by-selection-id))]
+        (assoc flattened-scene :overlay-data overlay-data :selected-renderables selected-renderables)))))
 
 (g/defnk project-scene-render-data [world-space-scene local-camera]
   (if (:error world-space-scene)
-    world-space-scene
+    (dissoc world-space-scene :overlay-data)
     (let [view-matrix (c/camera-view-matrix local-camera)
 
           project-pass
@@ -853,6 +860,7 @@
             (mapv (partial project-renderable view-matrix (= pass/outline pass))
                   renderables))]
       (-> world-space-scene
+          (dissoc :overlay-data)
           (update :renderables (partial coll/map-vals-kv project-pass))
           (update :selected-renderables (partial project-pass pass/selection))))))
 
@@ -1370,10 +1378,13 @@
   (input localization g/Any)
   (input keymap g/Any)
   (output inactive? g/Bool (g/fnk [_node-id active-view] (not= _node-id active-view)))
-  (output info-text g/Str (g/fnk [scene tool-info-text]
-                            (or tool-info-text (:info-text scene))))
+  (output scene-overlay-data g/Any (g/fnk [world-space-scene] (:overlay-data world-space-scene)))
+  (output info-text g/Str (g/fnk [scene-overlay-data tool-info-text]
+                            (or tool-info-text (:info-text scene-overlay-data))))
   (output camera-inset-data g/Any :cached produce-camera-inset-data)
-  (output overlay-anchor-pane-props g/Any :cached produce-overlay-anchor-pane-props)
+  (output overlay-anchor-pane-props g/Any :cached
+          (g/fnk [cursor-pos scene-overlay-data ^:try tool-info-text active-updatable-ids updatables camera viewport localization keymap camera-inset-data :as inputs]
+            (produce-overlay-anchor-pane-props (assoc inputs :scene scene-overlay-data))))
   (output tool-renderables g/Any produce-tool-renderables)
   (output active-tool g/Keyword (gu/passthrough active-tool))
   (output manip-space g/Keyword (gu/passthrough manip-space))

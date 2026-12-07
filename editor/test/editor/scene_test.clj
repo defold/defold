@@ -327,6 +327,34 @@
       (g/delete-node! view)
       (is (not (contains? (g/cache) endpoint))))))
 
+(g/defnode OverlaySceneSource
+  (property scene-value g/Any)
+  (output scene g/Any :cached (g/fnk [scene-value] scene-value)))
+
+;; Checks that changes to the root info text, custom overlay, and error reach
+;; the view, and that cursor changes reuse the cached overlay data.
+(deftest scene-overlay-data-test
+  (with-clean-system
+    (let [source (g/make-node! OverlaySceneSource)
+          view (g/make-node! scene/SceneView)
+          overlay {:visible false}
+          error :scene-error]
+      (g/transact (g/connect source :scene view :scene))
+      (g/set-property! source :scene-value {:info-text "Preview"})
+      (is (= "Preview" (g/node-value view :info-text)))
+      (is (= "Preview" (get-in (g/node-value view :overlay-anchor-pane-props) [:children 0 :text])))
+      (g/set-property! source :scene-value {:info-text "Custom" :overlay-anchor-pane-props overlay})
+      (is (= "Custom" (g/node-value view :info-text)))
+      (is (= overlay (g/node-value view :overlay-anchor-pane-props)))
+      (let [source-scene (g/endpoint source :scene)]
+        (is (contains? (g/cache) source-scene))
+        (g/clear-system-cache! g/*the-system* source)
+        (g/set-property! view :cursor-pos [100.0 200.0])
+        (is (= overlay (g/node-value view :overlay-anchor-pane-props)))
+        (is (not (contains? (g/cache) source-scene))))
+      (g/set-property! source :scene-value {:overlay-anchor-pane-props overlay :error error})
+      (is (= error (get-in (g/node-value view :overlay-anchor-pane-props) [:children 0 :error]))))))
+
 ;; Checks that rotating a cached scene reverses depth order while preserving
 ;; world transforms, indexed topmost draws, and the selected outline priority.
 (deftest project-world-space-scene-test
