@@ -70,6 +70,7 @@
             [service.log :as log]
             [util.coll :as coll :refer [pair]]
             [util.eduction :as e]
+            [util.fn :as fn]
             [util.http-server :as http-server]
             [util.profiler :as profiler])
   (:import [com.jogamp.opengl GL GL3 GLAutoDrawable GLContext GLOffscreenAutoDrawable]
@@ -589,7 +590,8 @@
                                    ^Quat4d parent-world-rotation
                                    ^Vector3d parent-world-scale
                                    ^Matrix4d parent-world-transform
-                                   alloc-picking-id!]
+                                   alloc-picking-id!
+                                   intern-batch-key]
   (let [node-id (peek node-id-path)
         renderable (:renderable scene)
         preview-fn (:preview-fn renderable)
@@ -682,7 +684,7 @@
                                    :parent-world-transform parent-world-transform
                                    :selected selection-state
                                    :user-data user-data
-                                   :batch-key (:batch-key renderable)
+                                   :batch-key (cond-> (:batch-key renderable) coll? intern-batch-key)
                                    :aabb world-aabb)
                             (cond-> (or (:index renderable) (:topmost? renderable))
                               (assoc ::render-order (select-keys renderable [:index :topmost?]))))
@@ -749,7 +751,8 @@
                                             world-rotation
                                             world-scale
                                             world-transform
-                                            alloc-picking-id!)))
+                                            alloc-picking-id!
+                                            intern-batch-key)))
             {:renderables pass-renderables
              :preview-light-renderables preview-light-renderables
              :scene-aabb scene-aabb}
@@ -782,6 +785,8 @@
 (defn- flatten-scene [scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths]
   (let [node-id->picking-id-atom (atom {})
         alloc-picking-id! (partial alloc-picking-id! node-id->picking-id-atom)
+        ;; Share compound keys so batching can skip deep comparisons on redraw.
+        intern-batch-key (fn/memoize identity)
         node-id-path []
         node-outline-key-path [(:node-id scene)]
         parent-world-rotation geom/NoRotation
@@ -803,7 +808,8 @@
                                       parent-world-rotation
                                       parent-world-scale
                                       parent-world-transform
-                                      alloc-picking-id!)
+                                      alloc-picking-id!
+                                      intern-batch-key)
           preview-light-renderables (persistent! preview-light-renderables)
           add-default-preview-lights? (empty? preview-light-renderables)
           preview-light-data (cond-> (light/preview-light-data-from-renderables preview-light-renderables)

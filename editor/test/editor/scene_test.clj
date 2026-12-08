@@ -290,6 +290,32 @@
                 (scene/render-sort)
                 (mapv :node-id))))))
 
+;; Equal keys share an instance across the scene. Distinct keys and unbatchable
+;; draws retain their batch boundaries.
+(deftest shared-scene-batch-keys-test
+  (let [batch-keys
+        (mapv #(when % {:material % :textures [:atlas]}) [:a :a nil nil :b :a])
+
+        scene
+        {:node-id :root
+         :children (mapv (fn [node-id batch-key]
+                           {:node-id node-id
+                            :renderable {:passes [pass/transparent]
+                                         :batch-key batch-key}})
+                         (range (count batch-keys))
+                         batch-keys)}
+
+        renderables
+        (get-in (flatten-scene scene nil) [:renderables pass/transparent])
+
+        shared-keys (mapv :batch-key renderables)]
+    (is (not (identical? (batch-keys 0) (batch-keys 1))))
+    (is (= batch-keys shared-keys))
+    (is (identical? (shared-keys 0) (shared-keys 1)))
+    (is (identical? (shared-keys 0) (shared-keys 5)))
+    (is (= [[0 2] [2 3] [3 4] [4 5] [5 6]]
+           (scene/batch-render nil {} renderables :batch-key)))))
+
 ;; Checks stable draw order for tied and missing keys when sorting a mixed pass.
 (deftest render-sort-stable-test
   (let [renderables
