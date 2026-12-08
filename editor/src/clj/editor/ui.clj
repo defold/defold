@@ -52,7 +52,7 @@
   (:import [com.defold.control DefoldStringConverter ExtendedTreeViewSkin ListCell LongField TreeCell]
            [com.sun.javafx.event DirectEvent]
            [com.sun.javafx.scene NodeHelper]
-           [com.sun.javafx.scene.control ContextMenuContent]
+           [com.sun.javafx.scene.control ContextMenuContent ContextMenuContent$MenuItemContainer]
            [com.sun.javafx.scene.control.skin Utils]
            [java.awt Desktop Desktop$Action]
            [java.io File IOException]
@@ -1659,12 +1659,39 @@
         (.addEventFilter context-menu KeyEvent/KEY_PRESSED event-filter)
         (.put properties ::disabled-menu-item-focus-filter event-filter)))))
 
-(defn- install-disabled-menu-item-focus-filters! []
+(defn- install-menu-item-release-filter! [^ContextMenu context-menu]
+  (let [properties (.getProperties context-menu)]
+    (when-not (.containsKey properties ::menu-item-release-filter)
+      (let [event-filter
+            (event-handler event
+              ;; JavaFX delivers a drag's release to the pressed item and fires
+              ;; its action even when the pointer has moved outside the item.
+              (let [^MouseEvent mouse-event event
+                    target (.getTarget mouse-event)]
+                (when (instance? Node target)
+                  (when-let [^ContextMenuContent$MenuItemContainer menu-item-node
+                             (closest-node-of-type ContextMenuContent$MenuItemContainer target)]
+                    ;; Custom grid menus, such as the Assets panel's New menu,
+                    ;; contain buttons that need to finish their own
+                    ;; press/release handling, even when released outside.
+                    (when-not (instance? CustomMenuItem (.getItem menu-item-node))
+                      (let [position
+                            (.screenToLocal menu-item-node (.getScreenX mouse-event) (.getScreenY mouse-event))]
+                        (when-not (.contains menu-item-node position)
+                          (.consume mouse-event))))))))]
+        (.addEventFilter context-menu MouseEvent/MOUSE_RELEASED event-filter)
+        (.put properties ::menu-item-release-filter event-filter)))))
+
+(defn- install-context-menu-filters! [context-menu]
+  (install-disabled-menu-item-focus-filter! context-menu)
+  (install-menu-item-release-filter! context-menu))
+
+(defn- install-visible-context-menu-filters! []
   ;; JavaFX creates submenu and MenuButton ContextMenus internally, so they do
   ;; not pass through `make-context-menu`.
   (doseq [window (Window/getWindows)]
     (when (instance? ContextMenu window)
-      (install-disabled-menu-item-focus-filter! window))))
+      (install-context-menu-filters! window))))
 
 (defn- make-submenu [id label localization icon ^Collection style-classes menu-items on-open]
   (when (seq menu-items)
@@ -1674,7 +1701,7 @@
       (when on-open
         (.setOnShowing menu (event-handler e (on-open))))
       (.setOnShown menu
-                   (event-handler _ (install-disabled-menu-item-focus-filters!)))
+                   (event-handler _ (install-visible-context-menu-filters!)))
       (when icon
         (.setGraphic menu (icons/get-image-view icon 16)))
       (when style-classes
@@ -1883,7 +1910,7 @@
   (let [context-menu (doto (ContextMenu.)
                        (.setConsumeAutoHidingEvents true))]
     (.addAll (.getItems context-menu) (to-array menu-items))
-    (install-disabled-menu-item-focus-filter! context-menu)
+    (install-context-menu-filters! context-menu)
     context-menu))
 
 (declare refresh-separator-visibility)
@@ -1954,7 +1981,7 @@
 (defn register-button-menu
   [^MenuButton menu-button menu-location]
   (.setOnShown menu-button
-               (event-handler _ (install-disabled-menu-item-focus-filters!)))
+               (event-handler _ (install-visible-context-menu-filters!)))
   (.setOnShowing
     menu-button
     (event-handler event

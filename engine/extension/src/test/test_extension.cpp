@@ -400,10 +400,23 @@ TEST(dmExtension, FloatParameterLookup)
     ASSERT_EQ(0.0f, dt);
 
     float value = 42.0f;
-    ASSERT_FALSE(dmExtension::ParamsGetFloat(&params, (dmExtension::Param)(dmExtension::PARAM_DT + 1), &value));
+    ASSERT_FALSE(dmExtension::ParamsGetFloat(&params, (dmExtension::Param)(dmExtension::PARAM_TIME + 1), &value));
     ASSERT_EQ(42.0f, value);
 
     ExtensionParamsFinalize(&params);
+}
+
+// PARAM_TIME lookup succeeds and writes a value to the output parameter.
+TEST(dmExtension, TimeParameterLookup)
+{
+    dmExtension::Params params;
+    dmExtension::ParamsInitialize(&params);
+
+    float time = -1.0f;
+    ASSERT_TRUE(dmExtension::ParamsGetFloat(&params, dmExtension::PARAM_TIME, &time));
+    ASSERT_NE(-1.0f, time);
+
+    dmExtension::ParamsFinalize(&params);
 }
 
 // Both declaration variants coexist in one library; only the legacy callback emits a deprecation warning.
@@ -459,7 +472,7 @@ TEST(dmExtension, Basic)
     const float update_dts[] = { 1.0f / 60.0f, 0.0f, 1.0f / 30.0f, 1.0f / 120.0f, 0.1f };
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(update_dts); ++i)
     {
-        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&params, update_dts[i]));
+        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&params, 0.0f, update_dts[i]));
         ASSERT_EQ(i+1, g_TestUpdateCount);
         ASSERT_EQ(update_dts[i], g_TestUpdateDT);
         float dt = -1.0f;
@@ -520,13 +533,13 @@ static dmExtension::Result RunTypeLifecycle()
     if (result == dmExtension::RESULT_OK)
     {
         dmExtension::PreRender(&params);
-        dmExtension::Update(&params, 0.25f);
+        dmExtension::Update(&params, 0.25f, 0.25f);
         dmExtension::Initialize(&params);
-        dmExtension::Update(&params, 0.5f);
+        dmExtension::Update(&params, 0.75f, 0.5f);
         dmExtension::PreRender(&params);
         dmExtension::PostRender(&params);
         dmExtension::Finalize(&params);
-        dmExtension::Update(&params, 0.75f);
+        dmExtension::Update(&params, 1.5f, 0.75f);
     }
     dmExtension::AppFinalize(&app_params);
     dmExtension::AppFinalize(&app_params);
@@ -857,7 +870,7 @@ TEST(dmExtension, UserDataLifecycle)
         EXPECT_EQ(dmExtension::RESULT_OK, dmExtension::Initialize(&context.m_Params));
         dmExtension::PreRender(&context.m_Params);
         g_DispatchDuringUpdate = true;
-        dmExtension::Update(&context.m_Params, 0.1f);
+        dmExtension::Update(&context.m_Params, 0.1f, 0.1f);
         g_DispatchDuringUpdate = false;
         dmExtension::PostRender(&context.m_Params);
         g_EventTest.m_DispatchNested = true;

@@ -129,9 +129,11 @@ def check_runner(path):
         return False, 'timed out'
 
 
-def find_wasm_runner(node_candidates = None):
+def find_wasm_runner(node_candidates = None, platform = None):
     errors = []
     for path in _candidate_paths(node_candidates):
+        if platform == 'wasm_pthread-web' and _runner_name(path) == 'bun':
+            continue
         ok, error = check_runner(path)
         if ok:
             return WasmRunner(_runner_name(path), path), errors
