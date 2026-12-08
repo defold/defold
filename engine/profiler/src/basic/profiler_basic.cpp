@@ -75,7 +75,6 @@ static uint32_t       g_MaxSampleCount = 4096;
 static const uint32_t g_SamplePageSize = 256;
 static Property       g_Properties[g_MaxPropertyCount];
 static PropertyData   g_PropertyData[g_MaxPropertyCount];
-static bool           g_PeakTrackingEnabled = false; // Protected by g_Lock.
 
 // At global scope as they can be set before the profiler is started.
 // Changes while profiling must hold g_Lock, like the callback invocations.
@@ -342,11 +341,6 @@ static void PropertyInitialize()
 
 static void UpdatePropertyPeak(Property* prop, PropertyData* data)
 {
-    if (!g_PeakTrackingEnabled)
-    {
-        return;
-    }
-
     switch (prop->m_Type)
     {
         case PROFILE_PROPERTY_TYPE_BOOL:
@@ -391,18 +385,14 @@ static void UpdatePropertyPeak(Property* prop, PropertyData* data)
     }
 }
 
-// Each enabled run starts from defaults without retaining values from a previous game.
-static void SetPeakTrackingEnabled(bool enabled)
+// Each run starts with current and peak values reset to their declared defaults.
+static void ResetPropertyValues()
 {
     DM_MUTEX_SCOPED_LOCK(g_Lock);
-    g_PeakTrackingEnabled = enabled;
-    if (enabled)
+    for (uint32_t i = 0; i < g_MaxPropertyCount; ++i)
     {
-        for (uint32_t i = 0; i < g_MaxPropertyCount; ++i)
-        {
-            g_PropertyData[i].m_Value = g_Properties[i].m_DefaultValue;
-            g_PropertyData[i].m_PeakValue = g_Properties[i].m_DefaultValue;
-        }
+        g_PropertyData[i].m_Value = g_Properties[i].m_DefaultValue;
+        g_PropertyData[i].m_PeakValue = g_Properties[i].m_DefaultValue;
     }
 }
 
@@ -410,11 +400,6 @@ static void SetPeakTrackingEnabled(bool enabled)
 static uint32_t GetPropertyPeaks(dmProfiler::ProfilePropertyPeak* peaks, uint32_t capacity)
 {
     DM_MUTEX_SCOPED_LOCK(g_Lock);
-    if (!g_PeakTrackingEnabled)
-    {
-        return 0;
-    }
-
     uint32_t count = 0;
     for (uint32_t i = 0; i < g_MaxPropertyCount && count < capacity; ++i)
     {
@@ -839,7 +824,6 @@ static void* CreateListener()
     assert(!IsProfileInitialized());
     g_ProfileContext = new ProfileContext;
 
-    g_PeakTrackingEnabled = false;
     dmAtomicIncrement32(&g_ProfileInitialized);
 
     SetThreadName(g_ProfileContext, "Main");
@@ -1309,8 +1293,7 @@ static dmExtension::Result ProfilerBasic_AppInitialize(dmExtension::AppParams* p
         ProfileRegisterProfiler(g_ProfilerName, &g_Listener);
     }
 
-    bool track_peaks = dmConfigFile::GetInt(params->m_ConfigFile, "profiler.track_peak_counters", 0) != 0;
-    SetPeakTrackingEnabled(track_peaks);
+    ResetPropertyValues();
     return dmExtension::RESULT_OK;
 }
 
@@ -1319,7 +1302,6 @@ static dmExtension::Result ProfilerBasic_AppFinalize(dmExtension::AppParams* par
     dmProfiler::ProfilePropertyPeak peaks[g_MaxPropertyCount];
     uint32_t count = GetPropertyPeaks(peaks, DM_ARRAY_SIZE(peaks));
     dmProfiler::WritePropertyPeakReport(params->m_ConfigFile, peaks, count);
-    SetPeakTrackingEnabled(false);
     if (dmExtension::AppParamsGetAppExitCode(params) == dmExtension::APP_EXIT_CODE_EXIT)
     {
         // Unregistering only removes the listener. The other profiler's app-finalize may run later.

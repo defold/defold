@@ -188,9 +188,9 @@ namespace dmProfiler
             return;
         }
 
-        const char* output = dmConfigFile::GetString(config, "profiler.peak_counters_output", "file");
+        const char* output = dmConfigFile::GetString(config, "profiler.peak_counters_output", "none");
         bool to_console = strcmp(output, "console") == 0 || strcmp(output, "both") == 0;
-        bool to_file = strcmp(output, "console") != 0;
+        bool to_file = strcmp(output, "file") == 0 || strcmp(output, "both") == 0;
         char path[DMPATH_MAX_PATH] = {};
         FILE* file = to_file ? OpenProfileReport(config, path, sizeof(path)) : 0;
         if (to_file && !file)

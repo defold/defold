@@ -591,12 +591,10 @@ class ProfilePeakTest : public jc_test_base_class
     {
         ProfileInitialize();
         ProfileRegisterProfiler(g_ProfilerName, &g_Listener);
-        SetPeakTrackingEnabled(true);
     }
 
     void TearDown()
     {
-        SetPeakTrackingEnabled(false);
         ProfileFinalize();
         ProfileUnregisterProfiler(g_ProfilerName);
     }
@@ -739,19 +737,13 @@ TEST_F(ProfilePeakTest, SnapshotAfterProfilerFinalization)
     ProfileInitialize();
 }
 
-// Disabling peaks must preserve current counters; re-enabling must start from defaults.
-TEST_F(ProfilePeakTest, DisableAndReenable)
+// Starting a new run must reset counters and peaks while keeping collection active.
+TEST_F(ProfilePeakTest, ResetForNewRun)
 {
     DM_PROPERTY_SET_U32(prop_TestU32, 52);
     DM_PROPERTY_ADD_U32(prop_FrameCounter, 100);
-    SetPeakTrackingEnabled(false);
-    DM_PROPERTY_SET_U32(prop_TestU32, 200);
-    DM_PROPERTY_ADD_U32(prop_TestU32, 22);
-    ASSERT_EQ(222U, g_PropertyData[*prop_TestU32()].m_Value.m_U32);
-    dmProfiler::ProfilePropertyPeak peaks[PROFILER_MAX_NUM_PROPERTIES];
-    ASSERT_EQ(0U, GetPropertyPeaks(peaks, DM_ARRAY_SIZE(peaks)));
-
-    SetPeakTrackingEnabled(true);
+    ResetPropertyValues();
+    ASSERT_EQ(0U, g_PropertyData[*prop_TestU32()].m_Value.m_U32);
     ASSERT_EQ(0U, GetPeak("prop_TestU32").m_U32);
     ASSERT_EQ(0U, GetPeak("prop_FrameCounter").m_U32);
     ASSERT_EQ(10U, GetPeak("prop_PeakDefault").m_U32);

@@ -66,7 +66,7 @@ protected:
         remove(m_LogPath);
     }
 
-    bool Start(int track_peaks = -1, const char* extra_config = 0)
+    bool Start(const char* output = 0, const char* extra_config = 0)
     {
         char project_path[512];
         dmTestUtil::MakeHostPath(project_path, sizeof(project_path), CONTENT_ROOT "/game.projectc");
@@ -74,15 +74,15 @@ protected:
         dmTestUtil::MakeHostPath(log_dir, sizeof(log_dir), "build/src/test");
         char log_config[600];
         dmSnPrintf(log_config, sizeof(log_config), "--config=project.log_dir=%s", log_dir);
-        char peak_config[64];
-        dmSnPrintf(peak_config, sizeof(peak_config), "--config=profiler.track_peak_counters=%d", track_peaks);
+        char output_config[64];
         const char* argv[] = { "test_profile_report", "--config=dmengine.unload_builtins=0",
                                "--config=project.instance_index=11229", "--config=project.write_log_file=2",
                                "--config=network.http_cache_enabled=0", log_config, 0, 0, 0 };
         int argc = DM_ARRAY_SIZE(argv) - 3;
-        if (track_peaks >= 0)
+        if (output)
         {
-            argv[argc++] = peak_config;
+            dmSnPrintf(output_config, sizeof(output_config), "--config=profiler.peak_counters_output=%s", output);
+            argv[argc++] = output_config;
         }
 
         if (extra_config)
@@ -172,7 +172,7 @@ protected:
 // Extension metadata containing separators, quotes, and newlines must remain valid CSV fields.
 TEST_F(ProfileReportTest, EscapedMetadata)
 {
-    ASSERT_TRUE(Start(1));
+    ASSERT_TRUE(Start("file"));
     ProfileIdx property = ProfileRegisterPropertyU32("rmtp_Report,\"quoted\"\nname", "visible, queued\r\n\"quoted\"", 7, PROFILE_PROPERTY_NONE, 0);
     ProfilePropertyAddU32(property, 2);
     Stop();
@@ -184,7 +184,7 @@ TEST_F(ProfileReportTest, EscapedMetadata)
 // CSV must preserve large integers and use decimal points and the existing 14-digit float formatter.
 TEST_F(ProfileReportTest, NumericValuesAndLocale)
 {
-    ASSERT_TRUE(Start(1));
+    ASSERT_TRUE(Start("file"));
     DM_PROPERTY_SET_U64(rmtp_ReportU64, ((uint64_t)1 << 63) + 7);
     DM_PROPERTY_SET_F32(rmtp_ReportFloat, 1.5f);
     DM_PROPERTY_SET_F64(rmtp_ReportDouble, 1.2345678901234567);
@@ -213,7 +213,7 @@ TEST_F(ProfileReportTest, NumericValuesAndLocale)
 // Console-only output must report peaks and settings without creating a CSV file.
 TEST_F(ProfileReportTest, ConsoleOnly)
 {
-    ASSERT_TRUE(Start(1, "--config=profiler.peak_counters_output=console"));
+    ASSERT_TRUE(Start("console"));
     DM_PROPERTY_SET_U32(rmtp_ReportCount, 73);
     Stop();
     FILE* file = fopen(m_ReportPath, "r");
@@ -233,7 +233,7 @@ TEST_F(ProfileReportTest, ConsoleOnly)
 // Selecting both destinations must write the same peaks to CSV and the console.
 TEST_F(ProfileReportTest, FileAndConsole)
 {
-    ASSERT_TRUE(Start(1, "--config=profiler.peak_counters_output=both"));
+    ASSERT_TRUE(Start("both"));
     DM_PROPERTY_SET_U32(rmtp_ReportCount, 73);
     Stop();
     CheckReport(73);
@@ -242,8 +242,8 @@ TEST_F(ProfileReportTest, FileAndConsole)
     ASSERT_NE((char*)0, strstr(log, "ReportCount peak 73"));
 }
 
-// Omitting the setting must leave peak collection, file output, and log output disabled.
-TEST_F(ProfileReportTest, DisabledByDefault)
+// Omitting the output setting must suppress file and console reports.
+TEST_F(ProfileReportTest, NoOutputByDefault)
 {
     ASSERT_TRUE(Start());
     DM_PROPERTY_ADD_U32(rmtp_ReportCount, 52);
@@ -251,19 +251,19 @@ TEST_F(ProfileReportTest, DisabledByDefault)
     CheckNoReport();
 }
 
-// Reboot must reset tracking; a normal system exit must also report before profiler teardown.
+// Reboot must reset peaks and apply the output setting; normal exit must report before profiler teardown.
 TEST_F(ProfileReportTest, RebootAndExit)
 {
-    const int enabled[] = { 1, 0, 1 };
+    const char* outputs[] = { "file", "none", "file" };
     const uint32_t peaks[] = { 52, 100, 7 };
-    for (uint32_t i = 0; i < DM_ARRAY_SIZE(enabled); ++i)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(outputs); ++i)
     {
         remove(m_ReportPath);
-        ASSERT_TRUE(Start(enabled[i]));
+        ASSERT_TRUE(Start(outputs[i]));
         DM_PROPERTY_ADD_U32(rmtp_ReportCount, peaks[i]);
         DM_PROPERTY_SET_U32(rmtp_ReportCount, 2);
-        Stop(i + 1 < DM_ARRAY_SIZE(enabled));
-        if (enabled[i])
+        Stop(i + 1 < DM_ARRAY_SIZE(outputs));
+        if (strcmp(outputs[i], "file") == 0)
         {
             CheckReport(peaks[i]);
             CheckNoPeakLog();
@@ -282,7 +282,7 @@ TEST_F(ProfileReportTest, ConfiguredLimits)
     const char* limits[] = { "64", "0", "1024" };
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(configs); ++i)
     {
-        ASSERT_TRUE(Start(1, configs[i]));
+        ASSERT_TRUE(Start("file", configs[i]));
         Stop(true);
         char report[65536];
         ReadFile(m_ReportPath, report, sizeof(report));
