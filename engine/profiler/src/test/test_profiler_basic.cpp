@@ -568,6 +568,197 @@ TEST_F(ProfilerBasicMemoryTest, ZeroLimitDoesNotAllocate)
     ASSERT_EQ(0u, td->m_SkippedScopeDepth);
 }
 
+DM_PROPERTY_GROUP(prop_TestGroup1, "", 0);
+DM_PROPERTY_BOOL(prop_TestBOOL, 0, PROFILE_PROPERTY_FRAME_RESET, "", &prop_TestGroup1);
+DM_PROPERTY_S32(prop_TestS32, 0, PROFILE_PROPERTY_FRAME_RESET, "", &prop_TestGroup1);
+DM_PROPERTY_U32(prop_TestU32, 0, PROFILE_PROPERTY_FRAME_RESET, "", &prop_TestGroup1);
+DM_PROPERTY_F32(prop_TestF32, 0, PROFILE_PROPERTY_FRAME_RESET, "", &prop_TestGroup1);
+DM_PROPERTY_S64(prop_TestS64, 0, PROFILE_PROPERTY_FRAME_RESET, "", &prop_TestGroup1);
+DM_PROPERTY_U64(prop_TestU64, 0, PROFILE_PROPERTY_FRAME_RESET, "", &prop_TestGroup1);
+DM_PROPERTY_F64(prop_TestF64, 0, PROFILE_PROPERTY_FRAME_RESET, "", &prop_TestGroup1);
+
+DM_PROPERTY_GROUP(prop_TestGroup2, "", &prop_TestGroup1);
+DM_PROPERTY_U32(prop_FrameCounter, 0, PROFILE_PROPERTY_NONE, "", &prop_TestGroup2);
+
+
+DM_PROPERTY_S32(prop_PeakNegative, -100, PROFILE_PROPERTY_FRAME_RESET, "negative default", 0);
+DM_PROPERTY_U32(prop_PeakDefault, 10, PROFILE_PROPERTY_FRAME_RESET, "nonzero default", 0);
+
+class ProfilePeakTest : public jc_test_base_class
+{
+    protected:
+    void SetUp()
+    {
+        ProfileInitialize();
+        ProfileRegisterProfiler(g_ProfilerName, &g_Listener);
+        SetPeakTrackingEnabled(true);
+    }
+
+    void TearDown()
+    {
+        SetPeakTrackingEnabled(false);
+        ProfileFinalize();
+        ProfileUnregisterProfiler(g_ProfilerName);
+    }
+
+    ProfilePropertyValue GetPeak(const char* name)
+    {
+        dmProfiler::ProfilePropertyPeak peaks[PROFILER_MAX_NUM_PROPERTIES];
+        uint32_t count = GetPropertyPeaks(peaks, DM_ARRAY_SIZE(peaks));
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            if (strcmp(name, peaks[i].m_Name) == 0)
+            {
+                return peaks[i].m_Value;
+            }
+        }
+
+        EXPECT_TRUE(false && "Property not found in peak snapshot");
+        ProfilePropertyValue value = {};
+        return value;
+    }
+
+};
+
+// Basic profiler set/add peaks between frame boundaries must survive explicit and frame resets.
+TEST_F(ProfilePeakTest, SetAddAndReset)
+{
+    HProfile frame = ProfileFrameBegin();
+    DM_PROPERTY_SET_U32(prop_TestU32, 40);
+    DM_PROPERTY_ADD_U32(prop_TestU32, 12);
+    DM_PROPERTY_SET_U32(prop_TestU32, 2);
+    DM_PROPERTY_RESET(prop_TestU32);
+    ASSERT_EQ(52U, GetPeak("prop_TestU32").m_U32);
+    ProfileFrameEnd(frame);
+
+    frame = ProfileFrameBegin();
+    DM_PROPERTY_ADD_U32(prop_TestU32, 30);
+    ProfileFrameEnd(frame);
+    ASSERT_EQ(52U, GetPeak("prop_TestU32").m_U32);
+
+    frame = ProfileFrameBegin();
+    DM_PROPERTY_ADD_U32(prop_TestU32, 60);
+    ProfileFrameEnd(frame);
+    ASSERT_EQ(60U, GetPeak("prop_TestU32").m_U32);
+}
+
+// Boolean and numeric peaks must survive lower values without losing 64-bit integer precision.
+TEST_F(ProfilePeakTest, AllTypes)
+{
+    DM_PROPERTY_SET_BOOL(prop_TestBOOL, 1);
+    DM_PROPERTY_SET_BOOL(prop_TestBOOL, 0);
+    DM_PROPERTY_SET_S32(prop_TestS32, 10);
+    DM_PROPERTY_ADD_S32(prop_TestS32, 5);
+    DM_PROPERTY_ADD_S32(prop_TestS32, -20);
+    DM_PROPERTY_SET_F32(prop_TestF32, 1.25f);
+    DM_PROPERTY_ADD_F32(prop_TestF32, 0.5f);
+    DM_PROPERTY_SET_F32(prop_TestF32, -2.0f);
+    const int64_t signed_value = (int64_t)1 << 60;
+    DM_PROPERTY_SET_S64(prop_TestS64, signed_value);
+    DM_PROPERTY_ADD_S64(prop_TestS64, 7);
+    DM_PROPERTY_SET_S64(prop_TestS64, -1);
+    const uint64_t unsigned_value = (uint64_t)1 << 63;
+    DM_PROPERTY_SET_U64(prop_TestU64, unsigned_value);
+    DM_PROPERTY_ADD_U64(prop_TestU64, 7);
+    DM_PROPERTY_SET_U64(prop_TestU64, 0);
+    DM_PROPERTY_SET_F64(prop_TestF64, 2.5);
+    DM_PROPERTY_ADD_F64(prop_TestF64, 0.25);
+    DM_PROPERTY_ADD_F64(prop_TestF64, -1.0);
+
+    ASSERT_TRUE(GetPeak("prop_TestBOOL").m_Bool);
+    ASSERT_EQ(15, GetPeak("prop_TestS32").m_S32);
+    ASSERT_EQ(1.75f, GetPeak("prop_TestF32").m_F32);
+    ASSERT_EQ(signed_value + 7, GetPeak("prop_TestS64").m_S64);
+    ASSERT_EQ(unsigned_value + 7, GetPeak("prop_TestU64").m_U64);
+    ASSERT_EQ(2.75, GetPeak("prop_TestF64").m_F64);
+}
+
+// Nonzero and negative defaults must initialize peaks and be restored by frame resets.
+TEST_F(ProfilePeakTest, Defaults)
+{
+    ASSERT_EQ(-100, GetPeak("prop_PeakNegative").m_S32);
+    ASSERT_EQ(10U, GetPeak("prop_PeakDefault").m_U32);
+    DM_PROPERTY_ADD_S32(prop_PeakNegative, 20);
+    DM_PROPERTY_ADD_S32(prop_PeakNegative, -40);
+    DM_PROPERTY_RESET(prop_PeakNegative);
+    ASSERT_EQ(-80, GetPeak("prop_PeakNegative").m_S32);
+    DM_PROPERTY_SET_U32(prop_PeakDefault, 2);
+    ProfileFrameEnd(ProfileFrameBegin());
+    DM_PROPERTY_ADD_U32(prop_PeakDefault, 5);
+    ASSERT_EQ(15U, GetPeak("prop_PeakDefault").m_U32);
+}
+
+// Runtime properties and counters that persist across frames must report peaks.
+TEST_F(ProfilePeakTest, PersistentAndDynamicProperties)
+{
+    ProfileIdx dynamic = ProfileRegisterPropertyU32("dynamic_peak", "registered at runtime", 7, PROFILE_PROPERTY_NONE, 0);
+    ProfilePropertyAddU32(dynamic, 5);
+    ASSERT_EQ(12U, GetPeak("dynamic_peak").m_U32);
+
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        HProfile frame = ProfileFrameBegin();
+        DM_PROPERTY_ADD_U32(prop_FrameCounter, 5);
+        ProfileFrameEnd(frame);
+    }
+
+    ASSERT_EQ(15U, GetPeak("prop_FrameCounter").m_U32);
+}
+
+static void AddPropertyOnThread(void*)
+{
+    for (uint32_t i = 0; i < 1000; ++i)
+    {
+        DM_PROPERTY_ADD_U32(prop_FrameCounter, 1);
+    }
+}
+
+// Concurrent additions must produce the full accumulated peak without losing increments.
+TEST_F(ProfilePeakTest, ConcurrentUpdates)
+{
+    dmThread::Thread threads[4];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(threads); ++i)
+    {
+        threads[i] = dmThread::New(AddPropertyOnThread, 0x80000, 0, "profile_peaks");
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(threads); ++i)
+    {
+        dmThread::Join(threads[i]);
+    }
+
+    ASSERT_EQ(4000U, GetPeak("prop_FrameCounter").m_U32);
+}
+
+// A different profiler may finalize the shared registry before ProfilerBasic's app-finalize writes its report.
+TEST_F(ProfilePeakTest, SnapshotAfterProfilerFinalization)
+{
+    DM_PROPERTY_SET_U32(prop_TestU32, 73);
+    ProfileFinalize();
+    EXPECT_EQ(73U, GetPeak("prop_TestU32").m_U32);
+    ProfileInitialize();
+}
+
+// Disabling peaks must preserve current counters; re-enabling must start from defaults.
+TEST_F(ProfilePeakTest, DisableAndReenable)
+{
+    DM_PROPERTY_SET_U32(prop_TestU32, 52);
+    DM_PROPERTY_ADD_U32(prop_FrameCounter, 100);
+    SetPeakTrackingEnabled(false);
+    DM_PROPERTY_SET_U32(prop_TestU32, 200);
+    DM_PROPERTY_ADD_U32(prop_TestU32, 22);
+    ASSERT_EQ(222U, g_PropertyData[*prop_TestU32()].m_Value.m_U32);
+    dmProfiler::ProfilePropertyPeak peaks[PROFILER_MAX_NUM_PROPERTIES];
+    ASSERT_EQ(0U, GetPropertyPeaks(peaks, DM_ARRAY_SIZE(peaks)));
+
+    SetPeakTrackingEnabled(true);
+    ASSERT_EQ(0U, GetPeak("prop_TestU32").m_U32);
+    ASSERT_EQ(0U, GetPeak("prop_FrameCounter").m_U32);
+    ASSERT_EQ(10U, GetPeak("prop_PeakDefault").m_U32);
+    DM_PROPERTY_ADD_U32(prop_TestU32, 7);
+    ASSERT_EQ(7U, GetPeak("prop_TestU32").m_U32);
+}
+
 int main(int argc, char** argv)
 {
     jc_test_init(&argc, argv);

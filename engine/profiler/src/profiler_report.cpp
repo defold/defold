@@ -12,13 +12,18 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "profiler.h"
+#include "profiler_report_private.h"
 
+#include <float.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <dlib/array.h>
+#include <dlib/dlib.h>
 #include <dlib/dstrings.h>
+#include <dlib/hash.h>
+#include <dlib/hashtable.h>
+#include <dlib/json_number.h>
 #include <dlib/log.h>
 #include <dlib/path.h>
 #include <dlib/sys.h>
@@ -31,7 +36,7 @@ namespace dmProfiler
         const char* m_Setting;
     };
 
-    static const ProfilePropertyLimit* GetProfilePropertyLimit(const char* name)
+    static void GetProfilePropertyLimits(dmHashTable64<const char*>* settings)
     {
         // These are configuration references, not caps on counters aggregated across worlds.
         static const ProfilePropertyLimit limits[] = {
@@ -63,15 +68,75 @@ namespace dmProfiler
             { "rmtp_TilemapTileCount",        "tilemap.max_tile_count" },
         };
 
+        settings->SetCapacity(DM_ARRAY_SIZE(limits) * 2, DM_ARRAY_SIZE(limits));
         for (uint32_t i = 0; i < DM_ARRAY_SIZE(limits); ++i)
         {
-            if (strcmp(name, limits[i].m_PropertyName) == 0)
-            {
-                return &limits[i];
-            }
+            settings->Put(dmHashString64(limits[i].m_PropertyName), limits[i].m_Setting);
+        }
+    }
+
+    static void WriteCsvField(FILE* file, const char* text)
+    {
+        bool quoted = strpbrk(text, ",\"\r\n") != 0;
+        if (quoted)
+        {
+            fputc('"', file);
         }
 
-        return 0;
+        for (; *text; ++text)
+        {
+            if (*text == '"')
+            {
+                fputc('"', file);
+            }
+
+            fputc(*text, file);
+        }
+
+        if (quoted)
+        {
+            fputc('"', file);
+        }
+    }
+
+    static void FormatFloat(double value, char* text)
+    {
+        // JSON's number writer only accepts finite values.
+        if (value != value)
+        {
+            strcpy(text, "nan");
+        }
+        else if (value > DBL_MAX || value < -DBL_MAX)
+        {
+            strcpy(text, value < 0 ? "-inf" : "inf");
+        }
+        else
+        {
+            uint32_t size = dmJson::WriteNumber(value, text);
+            text[size] = 0;
+        }
+    }
+
+    static void WriteConsolePeak(const char* name, const char* value, const char* configured_limit, const char* limit_setting)
+    {
+        char text[dmLog::MAX_STRING_SIZE];
+        const char* prefix = "INFO:PROFILER: ";
+        if (*limit_setting)
+        {
+            dmSnPrintf(text, sizeof(text), "%s%s peak %s, configured %s. Edit %s in /game.project", prefix, name, value, configured_limit, limit_setting);
+        }
+        else
+        {
+            dmSnPrintf(text, sizeof(text), "%s%s peak %s", prefix, name, value);
+        }
+
+        dmLogInfo("%s", text + strlen(prefix));
+        if (!dLib::IsDebugMode())
+        {
+            // Release logging omits the native console, even when a log file or listener exists.
+            dmStrlCat(text, "\n", sizeof(text));
+            dmLog::DoLogPlatform(LOG_SEVERITY_INFO, text, strlen(text));
+        }
     }
 
     static FILE* OpenProfileReport(dmConfigFile::HConfig config, char* path, uint32_t path_size)
@@ -116,24 +181,35 @@ namespace dmProfiler
         return 0;
     }
 
-    void WritePropertyPeakReport(dmConfigFile::HConfig config)
+    void WritePropertyPeakReport(dmConfigFile::HConfig config, const ProfilePropertyPeak* peaks, uint32_t count)
     {
-        ProfilePropertyPeak peaks[PROFILER_MAX_NUM_PROPERTIES];
-        uint32_t count = ProfileGetPropertyPeaks(peaks, DM_ARRAY_SIZE(peaks));
         if (count == 0)
         {
             return;
         }
 
+        const char* output = dmConfigFile::GetString(config, "profiler.peak_counters_output", "file");
+        bool to_console = strcmp(output, "console") == 0 || strcmp(output, "both") == 0;
+        bool to_file = strcmp(output, "console") != 0;
         char path[DMPATH_MAX_PATH] = {};
-        FILE* file = OpenProfileReport(config, path, sizeof(path));
-        if (!file)
+        FILE* file = to_file ? OpenProfileReport(config, path, sizeof(path)) : 0;
+        if (to_file && !file)
         {
-            dmLogWarning("Could not open a file for the profile report");
+            dmLogWarning("Failed to open a file for the profile report.");
+        }
+
+        if (!file && !to_console)
+        {
             return;
         }
 
-        fprintf(file, "property,peak,configured_limit,limit_setting,description\n");
+        if (file)
+        {
+            fprintf(file, "property,peak,configured_limit,limit_setting,description\n");
+        }
+
+        dmHashTable64<const char*> settings;
+        GetProfilePropertyLimits(&settings);
 
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -158,7 +234,7 @@ namespace dmProfiler
                 }
                 case PROFILE_PROPERTY_TYPE_F32:
                 {
-                    dmSnPrintf(value, sizeof(value), "%.9g", peak->m_Value.m_F32);
+                    FormatFloat(peak->m_Value.m_F32, value);
                     break;
                 }
                 case PROFILE_PROPERTY_TYPE_S64:
@@ -173,7 +249,7 @@ namespace dmProfiler
                 }
                 case PROFILE_PROPERTY_TYPE_F64:
                 {
-                    dmSnPrintf(value, sizeof(value), "%.17g", peak->m_Value.m_F64);
+                    FormatFloat(peak->m_Value.m_F64, value);
                     break;
                 }
                 default:
@@ -184,14 +260,14 @@ namespace dmProfiler
 
             char configured_limit[32] = "";
             const char* limit_setting = "";
-            const ProfilePropertyLimit* limit = GetProfilePropertyLimit(peak->m_Name);
-            if (limit)
+            const char** setting = settings.Get(dmHashString64(peak->m_Name));
+            if (setting)
             {
                 // Compiled projects include defaults. Leave missing or invalid limits empty.
-                int32_t limit_value = dmConfigFile::GetInt(config, limit->m_Setting, -1);
+                int32_t limit_value = dmConfigFile::GetInt(config, *setting, -1);
                 if (limit_value >= 0)
                 {
-                    limit_setting = limit->m_Setting;
+                    limit_setting = *setting;
                     dmSnPrintf(configured_limit, sizeof(configured_limit), "%d", limit_value);
                 }
             }
@@ -202,8 +278,26 @@ namespace dmProfiler
                 name += 5;
             }
 
-            const char* desc = peak->m_Desc ? peak->m_Desc : "";
-            fprintf(file, "%s,%s,%s,%s,%s\n", name, value, configured_limit, limit_setting, desc);
+            if (file)
+            {
+                const char* desc = peak->m_Desc ? peak->m_Desc : "";
+                WriteCsvField(file, name);
+                fprintf(file, ",%s,%s,", value, configured_limit);
+                WriteCsvField(file, limit_setting);
+                fputc(',', file);
+                WriteCsvField(file, desc);
+                fputc('\n', file);
+            }
+
+            if (to_console)
+            {
+                WriteConsolePeak(name, value, configured_limit, limit_setting);
+            }
+        }
+
+        if (!file)
+        {
+            return;
         }
 
         bool failed = ferror(file) != 0;

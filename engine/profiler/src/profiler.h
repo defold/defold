@@ -16,7 +16,6 @@
 #define DM_PROFILER_H
 
 #include <stdint.h>
-#include <dlib/configfile.h>
 #include <dlib/profile.h>
 
 namespace dmRender
@@ -38,9 +37,6 @@ namespace dmProfiler
 
     // Tag the currently recorded frame for output to console
     void SetDumpFrame();
-
-    // Write tracked property peaks and configured limits to CSV using the loaded project configuration.
-    void WritePropertyPeakReport(dmConfigFile::HConfig config);
 
 } // dmProfiler
 

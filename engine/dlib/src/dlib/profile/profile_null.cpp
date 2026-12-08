@@ -14,19 +14,6 @@
 
 #include "profile.h"
 
-void ProfileSetPeakTrackingEnabled(bool enabled)
-{
-}
-
-uint32_t ProfileGetPropertyPeaks(ProfilePropertyPeak* peaks, uint32_t capacity)
-{
-    return 0;
-}
-
-void ProfileResetPropertyPeaks()
-{
-}
-
 void ProfileInitialize()
 {
 }

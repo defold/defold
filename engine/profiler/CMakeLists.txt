@@ -63,9 +63,7 @@ if(TARGET_PLATFORM MATCHES "win32")
   target_link_libraries(profilerext PUBLIC Psapi.lib)
 endif()
 
-defold_add_library(profilerext_null STATIC
-  "${PROFILER_SRC_DIR}/profiler_null.cpp"
-  "${PROFILER_SRC_DIR}/profiler_report.cpp")
+defold_add_library(profilerext_null STATIC "${PROFILER_SRC_DIR}/profiler_null.cpp")
 target_include_directories(profilerext_null PUBLIC "${PROFILER_SRC_DIR}")
 target_compile_definitions(profilerext_null PRIVATE "DLIB_LOG_DOMAIN=\"PROFILER\"")
 defold_target_link_libraries(profilerext_null "${TARGET_PLATFORM}" SCOPE PUBLIC ${PROFILER_BASIC_DEPENDENCIES})

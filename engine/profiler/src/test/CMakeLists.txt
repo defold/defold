@@ -60,7 +60,9 @@ endif()
 defold_register_test_target(test_profilerext_render ON "${PROFILER_ROOT}")
 
 if(NOT TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web|arm64-nx64|x86_64-ps4|x86_64-ps5|x86_64-xbone)$")
-  defold_add_executable(test_profiler_basic "${PROFILER_TEST_ROOT}/test_profiler_basic.cpp")
+  defold_add_executable(test_profiler_basic
+    "${PROFILER_TEST_ROOT}/test_profiler_basic.cpp"
+    "${PROFILER_SRC_DIR}/profiler_report.cpp")
   target_include_directories(test_profiler_basic PRIVATE "${PROFILER_SRC_DIR}")
   defold_target_link_libraries(test_profiler_basic "${TARGET_PLATFORM}"
     testmain
@@ -76,6 +78,20 @@ if(NOT TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web|arm64-nx64|x86_64-ps
     target_link_libraries(test_profiler_basic PRIVATE Threads::Threads dl)
   endif()
   defold_register_test_target(test_profiler_basic ON "${PROFILER_ROOT}")
+endif()
+
+# These tests capture native stdout using POSIX file descriptors.
+if(TARGET_PLATFORM MATCHES "macos|linux")
+  defold_add_executable(test_profiler_report "${PROFILER_TEST_ROOT}/test_profiler_report.cpp")
+  target_include_directories(test_profiler_report PRIVATE "${PROFILER_SRC_DIR}")
+  defold_target_link_libraries(test_profiler_report "${TARGET_PLATFORM}" testmain dlib zip mbedtls profile_null)
+  defold_target_link_socket(test_profiler_report "${TARGET_PLATFORM}" PRIVATE)
+  defold_target_link_app(test_profiler_report "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_profiler_report PRIVATE Threads::Threads dl)
+  endif()
+  defold_register_test_target(test_profiler_report ON "${PROFILER_ROOT}")
 endif()
 
 if(TARGET profiler_remotery)
