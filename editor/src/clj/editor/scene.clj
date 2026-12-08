@@ -1515,7 +1515,7 @@
       (ui/user-data! image-view ::suspended true)
       (destroy-drawables! node-id)
       (.setImage image-view nil)
-      (ui/user-data! image-view ::last-renderables nil))))
+      (ui/user-data! image-view ::last-renderables-ref nil))))
 
 (defn resume-scene-view! [node-id]
   (when (g/node-by-id node-id)
@@ -1881,7 +1881,10 @@
                                (profiler/profile "updatables" -1 (update-updatables updatable-states play-mode active-updatables dt))
                                updatable-states)
         renderables (g/node-value view-id :all-renderables)
-        last-renderables (ui/user-data image-view ::last-renderables)
+
+        last-renderables
+        (some-> (ui/user-data image-view ::last-renderables-ref) deref)
+
         last-frame-version (ui/user-data image-view ::last-frame-version)
         frame-version (cond-> (or last-frame-version 0)
                         (or (nil? last-renderables)
@@ -1914,7 +1917,9 @@
                    (g/node-value view-id :pass->render-args evaluation-context)])]
             (scene-cache/process-pending-deletions! gl)
             (render! gl-context render-mode renderables new-updatable-states viewport pass->render-args [0.0 0.0 0.0 1.0])
-            (ui/user-data! image-view ::last-renderables renderables)
+            ;; JavaFX compares user data by value. Wrap the renderables so this
+            ;; write cannot walk the whole scene comparing equal draw lists.
+            (ui/user-data! image-view ::last-renderables-ref (volatile! renderables))
             (ui/user-data! image-view ::last-frame-version frame-version)
             (scene-cache/prune-context! gl)
             (reset! async-copy-state-atom (scene-async/finish-image! (scene-async/begin-read! @async-copy-state-atom gl) gl))))))
@@ -2120,7 +2125,7 @@
                                            (not= (int height) (int (:height async-copy-state))))
                                    ;; Resize invalidates the framebuffer even if
                                    ;; the renderables themselves did not change.
-                                   (ui/user-data! image-view ::last-renderables nil))
+                                   (ui/user-data! image-view ::last-renderables-ref nil))
                                  (reset! async-copy-state-atom (scene-async/request-resize async-copy-state width height)))
                                (when-let [drawable (gl/offscreen-drawable width height)]
                                  (g/transact
