@@ -1906,7 +1906,7 @@ TEST_F(dmGuiTest, ScriptInput)
     ASSERT_EQ(dmGui::RESULT_OK, r);
 }
 
-// Verifies every source hash reaches GUI callbacks without changing input consumption.
+// Verifies GUI callbacks receive each source hash and nil for an unknown source, and can consume both.
 TEST_F(dmGuiTest, ScriptInputSources)
 {
     const char* script = "function on_input(self, action_id, action)\n"
@@ -1937,6 +1937,14 @@ TEST_F(dmGuiTest, ScriptInputSources)
         ASSERT_EQ(dmHashString64(names[i]), dmScript::CheckHash(L, -1));
         lua_pop(L, 1);
     }
+
+    action.m_Source = dmHID::INPUT_SOURCE_ACCELEROMETER + 1;
+    bool consumed = false;
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::DispatchInput(m_Scene, &action, 1, &consumed));
+    ASSERT_TRUE(consumed);
+    lua_getglobal(L, "input_source_received");
+    ASSERT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 1);
 }
 
 // The shared input count is a byte length for text and a contact count for multitouch.
