@@ -771,6 +771,14 @@
                 (let [position [(.x point) (.y point) (.z point)]]
                   (throw (decorate-attribute-exception e attribute position)))))))))))
 
+(defn- put-texcoord-floats!
+  [^ByteBuffer buf ^long stride ^long offset texcoords]
+  (coll/reduce-> texcoords offset
+    (fn [^long offset uv]
+      (.putFloat buf offset (float (nth uv 0)))
+      (.putFloat buf (+ offset Float/BYTES) (float (nth uv 1)))
+      (+ offset stride))))
+
 (defn- renderable-data->world-normals-v3 [renderable-data]
   (let [local-directions (:normal-data renderable-data)
         normal-transform (:normal-transform renderable-data)]
@@ -910,6 +918,11 @@
               attribute-byte-offset (long (:attribute-byte-offset reduce-info))
               channel (get reduce-info semantic-type)
 
+              direct-texcoords
+              (and (= :semantic-type-texcoord semantic-type)
+                   (= :float buffer-data-type)
+                   (= :vector-type-vec2 vector-type))
+
               put-attribute-bytes!
               (fn put-attribute-bytes!
                 ^long [^long vertex-byte-offset vertices]
@@ -922,7 +935,9 @@
               (fn put-attribute-doubles!
                 ^long [^long vertex-byte-offset vertices]
                 (try
-                  (put-doubles! vertex-byte-offset semantic-type buffer-data-type vector-type normalize vertices)
+                  (if direct-texcoords
+                    (put-texcoord-floats! buf vertex-byte-stride vertex-byte-offset vertices)
+                    (put-doubles! vertex-byte-offset semantic-type buffer-data-type vector-type normalize vertices))
                   (catch Exception e
                     (throw (decorate-attribute-exception e attribute (first vertices))))))]
 
