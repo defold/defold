@@ -26,7 +26,6 @@ import com.dynamo.bob.fs.IResource;
 import com.dynamo.bob.fs.ResourceUtil;
 import com.dynamo.bob.ProtoParams;
 import com.dynamo.render.proto.Compute.ComputeDesc;
-import com.dynamo.render.proto.Material.MaterialDesc;
 
 // For tests
 import java.io.FileOutputStream;
@@ -42,7 +41,7 @@ public class ComputeBuilder extends ProtoBuilder<ComputeDesc.Builder> {
 
     private static void buildSamplers(ComputeDesc.Builder computeBuilder) throws CompileExceptionError {
         for (int i=0; i < computeBuilder.getSamplersCount(); i++) {
-            MaterialDesc.Sampler sampler = computeBuilder.getSamplers(i);
+            ComputeDesc.Sampler sampler = computeBuilder.getSamplers(i);
             computeBuilder.setSamplers(i, GraphicsUtil.buildSampler(sampler));
         }
     }

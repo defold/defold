@@ -237,7 +237,7 @@ public class ParseUtil {
         parseMap.put("materialc", new IParser() {
             @Override
             public Message parse(byte[] content) throws InvalidProtocolBufferException {
-                return Material.MaterialDesc.parseFrom(content);
+                return Material.CompiledMaterial.parseFrom(content);
             }
         });
         parseMap.put("computec", new IParser() {
