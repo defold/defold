@@ -25,39 +25,40 @@
 
 (defn attribute-buffer
   [element-types usage update-data-fn & args]
-  (let [key (pair element-types usage)]
-    (get
-      (swap! attribute-buffers-atom
-             update key
-             (fn [attribute-buffer-lifecycle]
-               (apply gl.attribute/update-attribute-buffer
-                      (or attribute-buffer-lifecycle
-                          (let [data (buffers/new-byte-buffer 0 :byte-order/native)
-                                buffer-data (buffers/make-buffer-data data 0)]
-                            (gl.attribute/make-attribute-buffer key buffer-data element-types usage)))
-                      update-data-fn
-                      args)))
-      key)))
+  (let [key (pair element-types usage)
+
+        buffers-by-key
+        (swap! attribute-buffers-atom update key
+               (fn [attribute-buffer]
+                 (let [attribute-buffer
+                       (or attribute-buffer
+                           (gl.attribute/make-attribute-buffer
+                             key
+                             (buffers/make-buffer-data (buffers/new-byte-buffer 0 :byte-order/native) 0)
+                             element-types
+                             usage))]
+                   (apply gl.attribute/update-attribute-buffer attribute-buffer update-data-fn args))))]
+    (get buffers-by-key key)))
 
 (defn index-buffer
   [data-type usage update-data-fn & args]
-  (let [key (pair data-type usage)]
-    (get
-      (swap! index-buffers-atom
-             update key
-             (fn [index-buffer-lifecycle]
-               (apply gl.attribute/update-index-buffer
-                      (or index-buffer-lifecycle
-                          (let [data (case data-type
-                                       :type-unsigned-short
-                                       (-> (buffers/new-byte-buffer 0 :byte-order/native)
-                                           (.asShortBuffer))
+  (let [key (pair data-type usage)
 
-                                       :type-unsigned-int
-                                       (-> (buffers/new-byte-buffer 0 :byte-order/native)
-                                           (.asIntBuffer)))
-                                buffer-data (buffers/make-buffer-data data 0)]
-                            (gl.attribute/make-index-buffer key buffer-data usage)))
-                      update-data-fn
-                      args)))
-      key)))
+        buffers-by-key
+        (swap! index-buffers-atom update key
+               (fn [index-buffer]
+                 (let [index-buffer
+                       (or index-buffer
+                           (let [byte-buffer
+                                 (buffers/new-byte-buffer 0 :byte-order/native)
+
+                                 data
+                                 (case data-type
+                                   :type-unsigned-short (.asShortBuffer byte-buffer)
+                                   :type-unsigned-int (.asIntBuffer byte-buffer))]
+                             (gl.attribute/make-index-buffer
+                               key
+                               (buffers/make-buffer-data data 0)
+                               usage)))]
+                   (apply gl.attribute/update-index-buffer index-buffer update-data-fn args))))]
+    (get buffers-by-key key)))

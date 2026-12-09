@@ -331,9 +331,9 @@
      (.m23 view-matrix)))
 
 (defn- project-renderable [^Matrix4d view-matrix outline renderable]
-  (let [{:keys [index topmost?]} (::render-order renderable)
-        topmost (boolean topmost?)
-        index (or index 0)
+  (let [render-order (::render-order renderable)
+        topmost (boolean (:topmost? render-order))
+        index (or (:index render-order) 0)
 
         depth
         (if topmost
@@ -341,10 +341,15 @@
           (back-to-front-depth-sort-value view-matrix (:world-translation renderable)))
 
         render-key
-        (if outline
+        (if-not outline
+          [topmost depth index]
           ;; Draw selection outlines on top of other outlines.
-          [(case (:selected renderable) :self-selected 2 :parent-selected 1 0) topmost depth index]
-          [topmost depth index])]
+          (let [selection-priority
+                (case (:selected renderable)
+                  :self-selected 2
+                  :parent-selected 1
+                  0)]
+            [selection-priority topmost depth index]))]
     (assoc (dissoc renderable ::render-order) :render-key render-key)))
 
 (defn gl-viewport [^GL3 gl ^Region viewport]
@@ -517,7 +522,8 @@
         (batch-render gl pass-render-args pass-renderables batch-key)))))
 
 (g/defnk produce-camera-inset-data [world-space-scene updatable-states ^GLAutoDrawable camera-inset-drawable]
-  (when-some [{:keys [camera clear-color display-width display-height render-width render-height]} (make-camera-inset-render-data world-space-scene)]
+  (when-let [{:keys [camera clear-color display-width display-height render-width render-height]}
+             (make-camera-inset-render-data world-space-scene)]
     (when camera-inset-drawable
       (let [camera-inset-viewport (types/->Region 0 render-width 0 render-height)
             preview-light-data (:preview-light-data world-space-scene)
@@ -1004,7 +1010,7 @@
                                      ;; We probably want to change how this works to make it possible to have
                                      ;; multiple instances of the same updatable in a scene.
                                      (let [flat-renderables
-                                           (apply concat (map second (:renderables world-space-scene)))
+                                           (e/cat (coll/vals (:renderables world-space-scene)))
                                            renderables-by-updatable-node-id (dissoc (group-by (comp :node-id :updatable) flat-renderables) nil)]
                                        (into {}
                                              (map (fn [[updatable-node-id renderables]]
@@ -1362,7 +1368,7 @@
   (property drawable GLAutoDrawable
             ;; Retain world data while this view has a drawable. Re-evaluate the
             ;; retention decision when the tab is suspended or resumed.
-            (set (fn [_evaluation-context self _old-drawable _new-drawable]
+            (set (fn set-drawable [_evaluation-context self _old-drawable _new-drawable]
                    (g/invalidate-output self :world-space-scene))))
   (property camera-inset-drawable GLAutoDrawable)
   (property picking-drawable GLAutoDrawable)

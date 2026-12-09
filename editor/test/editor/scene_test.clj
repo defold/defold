@@ -385,7 +385,7 @@
 ;; world transforms, indexed topmost draws, and the selected outline priority.
 (deftest project-world-space-scene-test
   (let [child
-        (fn [id z options]
+        (fn child [id z options]
           {:node-id id
            :pose (pose/translation-pose 0.0 0.0 z)
            :renderable (assoc options :passes [pass/transparent pass/outline pass/selection])})
@@ -403,7 +403,7 @@
         camera (camera/make-camera)
 
         project
-        (fn [camera]
+        (fn project [camera]
           (scene/project-scene-render-data {:world-space-scene world-space-scene
                                             :local-camera camera}))
 
@@ -413,7 +413,7 @@
         (project (assoc camera :rotation (math/euler->quat [0.0 180.0 0.0])))
 
         order
-        (fn [data pass]
+        (fn order [data pass]
           (mapv :node-id (scene/render-sort (get-in data [:renderables pass]))))]
     (is (= [:far :near :first :last] (order front pass/transparent)))
     (is (= [:near :far :first :last] (order back pass/selection)))

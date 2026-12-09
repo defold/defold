@@ -437,10 +437,10 @@
   AttributeBufferLifecycle instance will be returned in either case, and you
   must always use the returned AttributeBufferLifecycle instance to ensure the
   changes are picked up by the GL objects in the scene-cache."
-  (^AttributeBufferLifecycle [^AttributeBufferLifecycle attribute-buffer-lifecycle update-data-fn]
-   (update attribute-buffer-lifecycle :attribute-buffer-data update :buffer-data buffers/update-buffer-data update-data-fn))
-  (^AttributeBufferLifecycle [^AttributeBufferLifecycle attribute-buffer-lifecycle update-data-fn & args]
-   (apply update attribute-buffer-lifecycle :attribute-buffer-data update :buffer-data buffers/update-buffer-data update-data-fn args)))
+  ^AttributeBufferLifecycle [attribute-buffer-lifecycle update-data-fn & args]
+  (apply update attribute-buffer-lifecycle
+         :attribute-buffer-data update :buffer-data buffers/update-buffer-data
+         update-data-fn args))
 
 (defonce/record AttributeBufferBinding
   [attribute-buffer-lifecycle
@@ -476,47 +476,52 @@
   (ensure/argument attribute-index nat-int? "%s must be a non-negative integer")
   (ensure/argument base-location graphics.types/location? "%s must be a non-negative integer")
   (let [element-types (graphics.types/element-types attribute-buffer-lifecycle)]
-    (if (< attribute-index (count element-types))
-      (let [element-type ^ElementType (element-types attribute-index)
-            vector-type (.-vector-type element-type)
-            data-type (.-data-type element-type)
-            normalize (.-normalize element-type)
-            row-column-count (graphics.types/vector-type-row-column-count vector-type)
-            item-byte-size (graphics.types/data-type-byte-size data-type)
-            item-gl-type (gl.types/data-type-gl-type data-type)
-            attribute-count (graphics.types/vector-type-attribute-count vector-type)
-            vertex-byte-size (graphics.types/element-types-byte-size element-types)
+    (when (>= attribute-index (count element-types))
+      (throw (ex-info "attribute-index out of bounds"
+                      {:attribute-index attribute-index
+                       :element-types element-types})))
+    (let [element-type ^ElementType (element-types attribute-index)
+          vector-type (.-vector-type element-type)
+          data-type (.-data-type element-type)
+          normalize (.-normalize element-type)
 
-            component-count
-            (if (neg? row-column-count)
-              (graphics.types/vector-type-component-count vector-type)
-              row-column-count)
+          row-column-count
+          (graphics.types/vector-type-row-column-count vector-type)
 
-            attribute-byte-offset
-            (long
-              (coll/reduce-> element-types 0
-                (take attribute-index)
-                (map graphics.types/element-type-byte-size)
-                +))
+          item-byte-size (graphics.types/data-type-byte-size data-type)
+          item-gl-type (gl.types/data-type-gl-type data-type)
 
-            byte-offsets
-            (if (neg? row-column-count)
-              (vector-of :int attribute-byte-offset)
-              (loop [column-index 0
-                     byte-offsets (vector-of :int)]
-                (if (= column-index row-column-count)
-                  byte-offsets
-                  (recur (inc column-index)
-                         (conj byte-offsets
-                               (+ attribute-byte-offset
-                                  (* column-index row-column-count item-byte-size)))))))]
+          attribute-count
+          (graphics.types/vector-type-attribute-count vector-type)
 
-        (->AttributeBufferBinding attribute-buffer-lifecycle base-location attribute-count component-count item-gl-type normalize vertex-byte-size byte-offsets))
-      (throw
-        (ex-info
-          "attribute-index out of bounds"
-          {:attribute-index attribute-index
-           :element-types element-types})))))
+          vertex-byte-size
+          (graphics.types/element-types-byte-size element-types)
+
+          component-count
+          (if (neg? row-column-count)
+            (graphics.types/vector-type-component-count vector-type)
+            row-column-count)
+
+          attribute-byte-offset
+          (long
+            (coll/reduce-> element-types 0
+              (take attribute-index)
+              (map graphics.types/element-type-byte-size)
+              +))
+
+          byte-offsets
+          (if (neg? row-column-count)
+            (vector-of :int attribute-byte-offset)
+            (loop [column-index 0
+                   byte-offsets (vector-of :int)]
+              (if (= column-index row-column-count)
+                byte-offsets
+                (recur (inc column-index)
+                       (conj byte-offsets
+                             (+ attribute-byte-offset
+                                (* column-index row-column-count item-byte-size)))))))]
+
+      (->AttributeBufferBinding attribute-buffer-lifecycle base-location attribute-count component-count item-gl-type normalize vertex-byte-size byte-offsets))))
 
 (defn- update-gl-attribute-buffer!
   [^GL3 gl ^long gl-buffer ^AttributeBufferData attribute-buffer-data]
@@ -533,7 +538,9 @@
 (defn- create-gl-attribute-buffer!
   [^GL3 gl ^AttributeBufferData attribute-buffer-data]
   (let [gl-buffer (gl/gl-gen-buffer gl)
-        gl-buffer (update-gl-attribute-buffer! gl gl-buffer attribute-buffer-data)]
+
+        gl-buffer
+        (update-gl-attribute-buffer! gl gl-buffer attribute-buffer-data)]
     gl-buffer))
 
 (defn- destroy-gl-attribute-buffers!
@@ -687,7 +694,9 @@
 (defn- create-gl-transformed-attribute-buffer!
   [^GL3 gl ^TransformedAttributeBufferData transformed-attribute-buffer-data]
   (let [gl-buffer (gl/gl-gen-buffer gl)
-        gl-buffer+transformed-data (update-gl-transformed-attribute-buffer! gl (pair gl-buffer nil) transformed-attribute-buffer-data)]
+
+        gl-buffer+transformed-data
+        (update-gl-transformed-attribute-buffer! gl (pair gl-buffer nil) transformed-attribute-buffer-data)]
     gl-buffer+transformed-data))
 
 (defn- destroy-gl-transformed-attribute-buffers!
@@ -755,10 +764,10 @@
   IndexBufferLifecycle instance will be returned in either case, and you
   must always use the returned IndexBufferLifecycle instance to ensure the
   changes are picked up by the GL objects in the scene-cache."
-  (^IndexBufferLifecycle [^IndexBufferLifecycle index-buffer-lifecycle update-data-fn]
-   (update index-buffer-lifecycle :index-buffer-data update :buffer-data buffers/update-buffer-data update-data-fn))
-  (^IndexBufferLifecycle [^IndexBufferLifecycle index-buffer-lifecycle update-data-fn & args]
-   (apply update index-buffer-lifecycle :index-buffer-data update :buffer-data buffers/update-buffer-data update-data-fn args)))
+  ^IndexBufferLifecycle [index-buffer-lifecycle update-data-fn & args]
+  (apply update index-buffer-lifecycle
+         :index-buffer-data update :buffer-data buffers/update-buffer-data
+         update-data-fn args))
 
 (defn index-buffer-gl-type
   ^long [index-buffer]

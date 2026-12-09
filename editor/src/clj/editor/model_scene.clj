@@ -118,8 +118,12 @@
        (let [float-buffer (make-attribute-float-buffer input-floats input-component-count output-component-count output-component-fill)
              buffer-data (buffers/make-buffer-data float-buffer)
              request-id (assoc mesh-request-id :pb-field input-floats-pb-field)
-             vector-type (graphics.types/component-count-vector-type output-component-count false)
-             element-type (graphics.types/make-element-type vector-type :type-float false)]
+
+             vector-type
+             (graphics.types/component-count-vector-type output-component-count false)
+
+             element-type
+             (graphics.types/make-element-type vector-type :type-float false)]
          (attribute/make-attribute-buffer request-id buffer-data [element-type] :static))
 
        :else

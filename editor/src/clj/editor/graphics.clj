@@ -447,7 +447,7 @@
   coordinate-space. Only :semantic-type-position and :semantic-type-normal
   attributes are considered. We use this to determine if we need to include
   a :world-transform or :normal-transform in the renderable-datas we supply to
-  the graphics/put-attributes! function. We can also use this information to
+  the graphics/put-attribute-data! function. We can also use this information to
   figure out if we should cancel out the world transform from the render
   transforms we feed into shaders as uniforms in case the same shader is used to
   render both world-space and local-space mesh data.
@@ -795,9 +795,10 @@
       (convert-double-values :semantic-type-none :vector-type-mat4 vector-type))) ; Semantic type does not matter for this.
 
 (defn put-attribute-data!
-  "Writes interleaved attributes into buf using vertex-description. The buffer's
-  limit must match the byte size of the renderable-datas. Returns buf with its
-  position at the limit, ready to be flipped."
+  "Writes interleaved attributes into buf using vertex-description.
+
+  The buffer's limit must match the byte size of the renderable-datas. Returns
+  buf with its position at the limit, ready to be flipped."
   ^ByteBuffer [^ByteBuffer buf vertex-description renderable-datas]
   (let [^long vertex-byte-stride (:size vertex-description)
 
@@ -814,7 +815,8 @@
           [vertex-byte-offset semantic-type buffer-data-type vector-type normalize vertices]
           (coll/reduce-> vertices (long vertex-byte-offset)
             (fn [^long vertex-byte-offset attribute-doubles]
-              (let [attribute-doubles (convert-double-values attribute-doubles semantic-type nil vector-type)]
+              (let [attribute-doubles
+                    (convert-double-values attribute-doubles semantic-type nil vector-type)]
                 (buffers/put! buf vertex-byte-offset buffer-data-type normalize attribute-doubles))
               (+ vertex-byte-offset vertex-byte-stride))))
 
@@ -911,8 +913,13 @@
         (let [semantic-type (:semantic-type attribute)
               data-type (:data-type attribute)
               vector-type (:vector-type attribute)
-              buffer-data-type (graphics.types/data-type-buffer-data-type data-type)
-              element-count (graphics.types/vector-type-component-count vector-type)
+
+              buffer-data-type
+              (graphics.types/data-type-buffer-data-type data-type)
+
+              element-count
+              (graphics.types/vector-type-component-count vector-type)
+
               normalize (:normalize attribute)
               name-key (:name-key attribute)
               attribute-byte-offset (long (:attribute-byte-offset reduce-info))
@@ -964,7 +971,9 @@
                 attribute-byte-offset put-attribute-doubles!
                 (fn renderable-data->page-indices [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
-                        page-index (get-in renderable-data [:texcoord-datas channel :page-index])]
+
+                        page-index
+                        (get-in renderable-data [:texcoord-datas channel :page-index])]
                     (repeat vertex-count [(double page-index)]))))
 
               :semantic-type-color
@@ -987,7 +996,9 @@
                 attribute-byte-offset put-attribute-doubles!
                 (fn renderable-data->world-matrices [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
-                        matrix-values (mat4-double-values (:world-transform renderable-data) vector-type)]
+
+                        matrix-values
+                        (mat4-double-values (:world-transform renderable-data) vector-type)]
                     (repeat vertex-count matrix-values))))
 
               :semantic-type-normal-matrix
@@ -995,7 +1006,9 @@
                 attribute-byte-offset put-attribute-doubles!
                 (fn renderable-data->normal-matrices [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
-                        matrix-values (mat4-double-values (:normal-transform renderable-data) vector-type)]
+
+                        matrix-values
+                        (mat4-double-values (:normal-transform renderable-data) vector-type)]
                     (repeat vertex-count matrix-values))))
 
               :semantic-type-texture-transform-2d
@@ -1003,24 +1016,34 @@
                 attribute-byte-offset put-attribute-doubles!
                 (fn renderable-data->texture-transforms [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
-                        texture-transform (get-in renderable-data [:texcoord-datas channel :texture-transform])]
+
+                        texture-transform
+                        (get-in renderable-data [:texcoord-datas channel :texture-transform])]
                     (repeat vertex-count texture-transform)))))
 
             ;; Mesh data doesn't exist. Use the attribute data from the material
             ;; or overrides. If the material does not declare an attribute bound
             ;; by the shader, use a default that makes sense for the attribute.
-            (let [attribute-byte-count-max (* element-count (buffers/type-size buffer-data-type))
-                  attribute-data-type (graphics.types/buffer-data-type-data-type buffer-data-type)
-                  default-attribute-bytes (default-attribute-bytes semantic-type attribute-data-type vector-type normalize)]
+            (let [attribute-byte-count-max
+                  (* element-count (buffers/type-size buffer-data-type))
+
+                  attribute-data-type
+                  (graphics.types/buffer-data-type-data-type buffer-data-type)
+
+                  default-attribute-bytes
+                  (default-attribute-bytes semantic-type attribute-data-type vector-type normalize)]
               (put-renderables!
                 attribute-byte-offset put-attribute-bytes!
                 (fn renderable-data->attribute-bytes [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
-                        attribute-bytes (get (:vertex-attribute-bytes renderable-data) name-key default-attribute-bytes)]
+
+                        attribute-bytes
+                        (get (:vertex-attribute-bytes renderable-data) name-key default-attribute-bytes)]
                     ;; Clamp the buffer if the container format is smaller than
                     ;; specified in the material
                     (if (> (count attribute-bytes) attribute-byte-count-max)
-                      (let [attribute-bytes-clamped (byte-array attribute-byte-count-max)]
+                      (let [attribute-bytes-clamped
+                            (byte-array attribute-byte-count-max)]
                         (System/arraycopy attribute-bytes 0 attribute-bytes-clamped 0 attribute-byte-count-max)
                         (repeat vertex-count attribute-bytes-clamped))
                       (repeat vertex-count attribute-bytes)))))))

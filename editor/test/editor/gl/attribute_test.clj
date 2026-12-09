@@ -22,22 +22,37 @@
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
+;; Checks the vertex count and byte offset for a mixed-width layout.
 (deftest interleaved-attribute-buffer-test
-  (let [position-element-type (graphics.types/make-element-type :vector-type-vec3 :type-float false)
-        texcoord-element-type (graphics.types/make-element-type :vector-type-vec2 :type-unsigned-short true)
+  (let [position-element-type
+        (graphics.types/make-element-type :vector-type-vec3 :type-float false)
+
+        texcoord-element-type
+        (graphics.types/make-element-type :vector-type-vec2 :type-unsigned-short true)
+
         element-types [position-element-type texcoord-element-type]
         vertex-byte-size (graphics.types/element-types-byte-size element-types)
-        buffer-data (buffers/make-buffer-data (buffers/new-byte-buffer (* 2 vertex-byte-size) :byte-order/native))
-        attribute-buffer (attribute/make-attribute-buffer ::interleaved buffer-data element-types :static)
-        texcoord-binding (attribute/make-attribute-buffer-binding attribute-buffer 1 7)]
+
+        buffer-data
+        (buffers/make-buffer-data (buffers/new-byte-buffer (* 2 vertex-byte-size) :byte-order/native))
+
+        attribute-buffer
+        (attribute/make-attribute-buffer ::interleaved buffer-data element-types :static)
+
+        texcoord-binding
+        (attribute/make-attribute-buffer-binding attribute-buffer 1 7)]
     (is (= element-types (graphics.types/element-types attribute-buffer)))
     (is (= 2 (graphics.types/element-count attribute-buffer)))
     (is (= 7 (:base-location texcoord-binding)))
     (is (= [12] (:byte-offsets texcoord-binding)))))
 
+;; Rejects buffers that end partway through a vertex.
 (deftest attribute-buffer-rejects-partial-vertex-data-test
-  (let [element-type (graphics.types/make-element-type :vector-type-vec3 :type-float false)
-        buffer-data (buffers/make-buffer-data (buffers/new-byte-buffer 13 :byte-order/native))]
+  (let [element-type
+        (graphics.types/make-element-type :vector-type-vec3 :type-float false)
+
+        buffer-data
+        (buffers/make-buffer-data (buffers/new-byte-buffer 13 :byte-order/native))]
     (is (thrown-with-msg?
           ExceptionInfo
           #"buffer-data byte size must be divisible"

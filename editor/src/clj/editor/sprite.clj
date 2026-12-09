@@ -155,9 +155,15 @@
     (condp = pass
       pass/transparent
       (let [vertex-description (graphics.types/make-vertex-description combined-attribute-infos)
-            element-types (graphics.types/vertex-description-element-types vertex-description)
-            attribute-buffer (scratch/attribute-buffer element-types :stream put-vertex-buffer! vertex-description num-vertices renderable-datas)
-            attribute-bindings (make-attribute-bindings attribute-buffer vertex-description)]
+
+            element-types
+            (graphics.types/vertex-description-element-types vertex-description)
+
+            attribute-buffer
+            (scratch/attribute-buffer element-types :stream put-vertex-buffer! vertex-description num-vertices renderable-datas)
+
+            attribute-bindings
+            (make-attribute-bindings attribute-buffer vertex-description)]
         (gl/with-gl-bindings gl render-args [shader attribute-bindings]
           (doseq [{:keys [gpu-texture sampler]} scene-infos]
             (gl/bind gl gpu-texture render-args)
@@ -171,9 +177,15 @@
 
       pass/selection
       (let [vertex-description (shaders/vertex-description id-shader)
-            element-types (graphics.types/vertex-description-element-types vertex-description)
-            attribute-buffer (scratch/attribute-buffer element-types :stream put-vertex-buffer! vertex-description num-vertices renderable-datas)
-            attribute-bindings (make-attribute-bindings attribute-buffer vertex-description)
+
+            element-types
+            (graphics.types/vertex-description-element-types vertex-description)
+
+            attribute-buffer
+            (scratch/attribute-buffer element-types :stream put-vertex-buffer! vertex-description num-vertices renderable-datas)
+
+            attribute-bindings
+            (make-attribute-bindings attribute-buffer vertex-description)
             gpu-texture (:gpu-texture (first scene-infos))]
         (gl/with-gl-bindings gl (assoc render-args :id-color (scene-picking/renderable-picking-id-uniform (first renderables))) [id-shader attribute-bindings gpu-texture]
           (shader/set-samplers-by-index id-shader gl 0 (:texture-units gpu-texture))
@@ -183,10 +195,17 @@
   (assert (= pass/outline (:pass render-args)))
   (let [num-vertices
         (transduce (map (comp count :line-data renderable-frame-data)) + 0 renderables)
+
         vertex-description (shaders/vertex-description outline-shader)
-        element-types (graphics.types/vertex-description-element-types vertex-description)
-        attribute-buffer (scratch/attribute-buffer element-types :stream put-outline-vertex-buffer! vertex-description num-vertices renderables)
-        attribute-bindings (make-attribute-bindings attribute-buffer vertex-description)]
+
+        element-types
+        (graphics.types/vertex-description-element-types vertex-description)
+
+        attribute-buffer
+        (scratch/attribute-buffer element-types :stream put-outline-vertex-buffer! vertex-description num-vertices renderables)
+
+        attribute-bindings
+        (make-attribute-bindings attribute-buffer vertex-description)]
     (gl/with-gl-bindings gl render-args [outline-shader attribute-bindings]
       (gl/gl-draw-arrays gl GL/GL_LINES 0 num-vertices))))
 
