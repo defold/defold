@@ -566,7 +566,7 @@ class TestLuaAnnotations(unittest.TestCase):
                 output,
                 metadata)
             go_lua = (output / "go.lua").read_text(encoding="utf-8")
-            self.assertIn("---@param value? string", go_lua)
+            self.assertIn("---@param value string|nil", go_lua)
             self.assertIn("---@return number|nil result", go_lua)
 
     def test_overloads_with_different_parameter_optionality_are_preserved(self):
@@ -584,7 +584,7 @@ class TestLuaAnnotations(unittest.TestCase):
             go_lua = (output / "go.lua").read_text(encoding="utf-8")
             self.assertEqual(2, go_lua.count("function go.lookup("))
             self.assertIn("---@param value string Value", go_lua)
-            self.assertIn("---@param value? string Value", go_lua)
+            self.assertIn("---@param value string|nil Value", go_lua)
 
     def test_metadata_function_overloads_are_rendered_and_validated(self):
         lookup = function("go.lookup", "string", "number")

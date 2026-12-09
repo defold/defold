@@ -591,6 +591,14 @@ def _return_type(return_value, metadata):
     return join_types(return_value.types, metadata)
 
 
+def _nilable_type(expression):
+    if expression == "any" or "nil" in expression.split("|"):
+        return expression
+    if "fun(" in expression:
+        expression = "(%s)" % expression
+    return "%s|nil" % expression
+
+
 def _correlated_type(function_name, expression, metadata):
     constraint = metadata.get("generics", {}).get(function_name)
     return "T" if constraint and expression == constraint else expression
@@ -603,7 +611,7 @@ def _function_signature(element, metadata, include_names=True):
         param_type = _parameter_type(parameter, metadata)
         if include_names:
             if parameter.is_optional and name != "...":
-                name += "?"
+                param_type = _nilable_type(param_type)
             parameters.append("%s:%s" % (name, param_type))
         else:
             parameters.append(param_type)
@@ -939,12 +947,13 @@ def _render_function(name, variants, metadata, reference_namespaces):
             lines.append("---@generic T: %s" % generic)
         for parameter in element.parameters[:len(stub_parameter_names)]:
             param_name = _normalize_parameter_name(parameter.name)
+            param_type = _correlated_type(name, _parameter_type(parameter, metadata), metadata)
             if parameter.is_optional and param_name != "...":
-                param_name += "?"
+                param_type = _nilable_type(param_type)
             doc = lua_doc_text(parameter.doc).replace("\n", " ")
             lines.append("---@param %s %s%s" % (
                 param_name,
-                _correlated_type(name, _parameter_type(parameter, metadata), metadata),
+                param_type,
                 " " + doc if doc else ""))
         for return_value in element.returnvalues:
             if return_value.name == "...":
