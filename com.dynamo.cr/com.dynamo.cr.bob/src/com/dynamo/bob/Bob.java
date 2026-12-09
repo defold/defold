@@ -25,7 +25,6 @@ import com.dynamo.bob.util.BuildInputDataCollector;
 import com.dynamo.bob.util.Library;
 import com.dynamo.bob.util.Library.Result;
 import com.dynamo.bob.util.PackedResources;
-import com.dynamo.bob.util.ReportGenerator;
 import com.dynamo.bob.util.TimeProfiler;
 import com.dynamo.bob.util.TimeProfiler.ReportFormat;
 import org.apache.commons.cli.CommandLine;
@@ -749,16 +748,13 @@ public class Bob {
     }
 
     private static void addReport(Map<Path, String> destinations, Map<Path, ReportFormat> timingReports,
-                                  String option, String filename, ReportFormat format, boolean includeExcluded)
+                                  String option, String filename, ReportFormat format)
             throws IOException, OptionValidationException {
         if (filename == null) {
             return;
         }
         Path report = Path.of(filename).toAbsolutePath();
         reserveReportPath(destinations, report, option);
-        if (includeExcluded) {
-            reserveReportPath(destinations, ReportGenerator.excludedOutputPath(report), "the excluded report for " + option);
-        }
         reserveReportPath(destinations, TimeProfiler.outputPath(report), "the timing report for " + option);
         timingReports.put(report, format);
     }
@@ -809,12 +805,12 @@ public class Bob {
             Map<Path, String> reportDestinations = new LinkedHashMap<>();
             Map<Path, ReportFormat> timingReports = new LinkedHashMap<>();
             if (hasBuildCommand) {
-                addReport(reportDestinations, timingReports, "--build-report-json", projectOptions.get("build-report-json"), ReportFormat.JSON, true);
-                addReport(reportDestinations, timingReports, "--build-report-html", projectOptions.get("build-report-html"), ReportFormat.HTML, true);
+                addReport(reportDestinations, timingReports, "--build-report-json", projectOptions.get("build-report-json"), ReportFormat.JSON);
+                addReport(reportDestinations, timingReports, "--build-report-html", projectOptions.get("build-report-html"), ReportFormat.HTML);
             }
             String excludeArchive = projectOptions.get("exclude-archive");
             if (requestedCommands.contains("bundle") && (excludeArchive == null || excludeArchive.equals("false"))) {
-                addReport(reportDestinations, timingReports, "--bundle-report-html", projectOptions.get("bundle-report-html"), ReportFormat.HTML, false);
+                addReport(reportDestinations, timingReports, "--bundle-report-html", projectOptions.get("bundle-report-html"), ReportFormat.HTML);
             }
 
             init();

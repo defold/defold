@@ -16,9 +16,7 @@ package com.dynamo.bob.util;
 
 import com.dynamo.bob.Bob;
 import com.dynamo.bob.Project;
-import com.dynamo.bob.archive.ArchiveEntry;
 import com.dynamo.bob.archive.packages.PackageReport;
-import com.dynamo.bob.archive.publisher.Publisher;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.samskivert.mustache.Mustache;
 import com.samskivert.mustache.Template;
@@ -41,17 +39,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Class to generate build reports in JSON and HTML format from a Project instance.
- * Report data can be gathered either from disk or a DARC file (both analyzing the
- * Projects output paths).
+ * Generates reports in JSON and HTML from compiled resources or bundle package data.
  */
 public class ReportGenerator {
 
     public static final String REPORT_VERSION_NUMBER = "1.0.0";
-
-    public static Path excludedOutputPath(Path report) {
-        return report.resolveSibling("excluded_" + report.getFileName());
-    }
 
     /** Report outputs must not become source inputs on the next package build. */
     public static Set<Path> outputPaths(Project project) {
@@ -61,7 +53,6 @@ public class ReportGenerator {
             if (!project.hasOption(option)) continue;
             Path path = Path.of(project.option(option, "report." + format)).toAbsolutePath().normalize();
             paths.add(path);
-            paths.add(excludedOutputPath(path));
             paths.add(TimeProfiler.outputPath(path));
         }
         if (project.hasOption("bundle-report-html")) {
@@ -80,27 +71,21 @@ public class ReportGenerator {
         long size;
         long compressedSize;
         boolean encrypted;
-        boolean excluded;
 
-        public ResourceEntry(String path, long size, long compressedSize, boolean encrypted, boolean excluded) {
+        public ResourceEntry(String path, long size, long compressedSize, boolean encrypted) {
             this.path = path;
             this.size = size;
             this.compressedSize = compressedSize;
             this.encrypted = encrypted;
-            this.excluded = excluded;
-        }
-        public ResourceEntry(String path, long size, long compressedSize, boolean encrypted) {
-            this(path, size, compressedSize, encrypted, false);
         }
         public ResourceEntry(String path, long size) {
-            this(path, size, size, false, false);
+            this(path, size, size, false);
         }
     }
 
-    private Project project = null;
-    private HashMap<String, ResourceEntry> resources;
-    private HashMap<String, ResourceEntry> excludedResources;
-    private ObjectNode packageReport;
+    private final Project project;
+    private final Map<String, ResourceEntry> resources = new HashMap<>();
+    private final ObjectNode packageReport;
 
     /**
      * Creates a ReportGenerator that looks into the supplied project instance
@@ -115,23 +100,24 @@ public class ReportGenerator {
 
     public ReportGenerator(Project project, boolean bundleReport) throws IOException {
         this.project = project;
-        this.resources = new HashMap<String, ResourceEntry>();
-        this.excludedResources = new HashMap<String, ResourceEntry>();
 
         if (bundleReport) {
             packageReport = PackageReport.read(project);
             for (var row : packageReport.withArray("package_resources")) {
-                boolean base = false;
-                for (var name : row.withArray("packages")) base |= name.asText().equals("base");
-                ResourceEntry entry = new ResourceEntry(row.get("file").asText(), row.get("size").asLong(),
-                        row.get("compressed_size").asLong(), row.get("encrypted").asBoolean(), !base);
-                (base ? resources : excludedResources).put(entry.path, entry);
+                // Keep the summary's resources list limited to Base. Package rows carry full membership.
+                for (var name : row.withArray("packages")) {
+                    if (name.asText().equals("base")) {
+                        ResourceEntry entry = new ResourceEntry(row.get("file").asText(), row.get("size").asLong(),
+                                row.get("compressed_size").asLong(), row.get("encrypted").asBoolean());
+                        resources.put(entry.path, entry);
+                        break;
+                    }
+                }
             }
         } else {
+            packageReport = null;
             parseFromDisk();
         }
-
-        if (project.getPublisher() != null) parseFromPublisher(project.getPublisher());
     }
 
     /**
@@ -160,25 +146,8 @@ public class ReportGenerator {
         }
     }
 
-    private void parseFromPublisher(Publisher p) {
-        Map<String, ArchiveEntry> entries = p.getEntries();
-        for (String fileName : entries.keySet()) {
-            ArchiveEntry archiveEntry = entries.get(fileName);
-            long compressedSize = archiveEntry.isCompressed() ? archiveEntry.getCompressedSize() : archiveEntry.getSize();
-            boolean encrypted = archiveEntry.isEncrypted();
-            boolean excluded = true;
-
-            ResourceEntry resEntry = new ResourceEntry(archiveEntry.getRelativeFilename(),
-                    archiveEntry.getSize(),
-                    compressedSize,
-                    encrypted,
-                    excluded);
-
-            this.excludedResources.put(archiveEntry.getRelativeFilename(), resEntry);
-        }
-    }
-
-    private String generateJSON(HashMap<String, ResourceEntry> resources) throws IOException {
+    /** Serializes the resource report, including package details when bundling. */
+    public String generateResourceReportJSON() throws IOException {
         StringWriter strWriter = new StringWriter();
         BufferedWriter writer = null;
         JsonGenerator generator = null;
@@ -219,8 +188,7 @@ public class ReportGenerator {
             // Resources
             generator.writeFieldName("resources");
             generator.writeStartArray();
-            for (Map.Entry<String, ResourceEntry> entry : resources.entrySet()) {
-                ResourceEntry resource = entry.getValue();
+            for (ResourceEntry resource : resources.values()) {
                 generator.writeStartObject();
                 generator.writeFieldName("file");
                 generator.writeString(resource.path);
@@ -234,7 +202,7 @@ public class ReportGenerator {
             }
             generator.writeEndArray();
 
-            if (packageReport != null && resources == this.resources) {
+            if (packageReport != null) {
                 generator.writeFieldName("packages");
                 generator.writeRawValue(packageReport.get("packages").toString());
                 generator.writeFieldName("package_resources");
@@ -250,23 +218,6 @@ public class ReportGenerator {
             IOUtils.closeQuietly(writer);
         }
         return strWriter.toString();
-    }
-
-
-    /**
-     * Generates and returns JSON, serialised as a string,
-     * from previously gathered resource information.
-     */
-    public String generateResourceReportJSON() throws IOException {
-        return generateJSON(resources);
-    }
-
-    /**
-     * Generates and returns JSON, serialised as a string,
-     * from previously gathered excluded resource information.
-     */
-    public String generateExcludedResourceReportJSON() throws IOException {
-        return generateJSON(excludedResources);
     }
 
     /**

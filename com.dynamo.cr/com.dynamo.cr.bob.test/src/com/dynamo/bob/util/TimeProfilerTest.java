@@ -60,6 +60,7 @@ public class TimeProfilerTest {
         Files.delete(directory);
     }
 
+    // Build flags write their size and timing outputs without the obsolete Live Update companion files.
     @Test
     public void testBuildReportGeneration() throws Exception {
         var cwd = System.getProperty("user.dir");
@@ -90,6 +91,8 @@ public class TimeProfilerTest {
         assertTrue(Files.exists(jsonTimeReport));
         assertTrue(Files.size(jsonReport) > 0);
         assertTrue(Files.size(htmlReport) > 0);
+        assertFalse(Files.exists(jsonReport.resolveSibling("excluded_" + jsonReport.getFileName())));
+        assertFalse(Files.exists(htmlReport.resolveSibling("excluded_" + htmlReport.getFileName())));
 
         var jsonReportData = new ObjectMapper().readValue(jsonReport.toFile(), Map.class);
         assertNotNull(jsonReportData.get("build_options"));

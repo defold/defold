@@ -427,8 +427,9 @@ does not generate or overwrite build reports. Build reports show compiled byte s
 archive compression and container sizes belong to the bundle report.
 Both build report flags also write a matching `_time` report. When both formats
 are requested in one invocation, they contain the same timeline.
-Use distinct paths for the requested reports and their generated `_time` and
-`excluded_` companions. Bob checks for collisions before building or bundling.
+Use distinct paths for the requested reports and their generated `_time`
+companions. Bob checks for collisions before building or bundling. The bundle
+report replaces the separate `excluded_` report for Live Update package contents.
 
 ### Package builds and bundle placement
 

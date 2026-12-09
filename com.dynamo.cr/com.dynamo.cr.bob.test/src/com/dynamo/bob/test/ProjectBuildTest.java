@@ -2832,6 +2832,39 @@ public class ProjectBuildTest {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(html.substring(start, end));
     }
 
+    // The bundle report lists excluded resources under the legacy Live Update package for both output formats.
+    @Test
+    public void testLegacyBundleReportContents() throws Exception {
+        createExcludedLiveUpdateProject(null);
+        Set<String> expected = Set.of("/logic/level.collectionc", "/logic/level.goc", "/logic/level.scriptc");
+        for (String mode : List.of("Zip", "Folder")) {
+            createFile(contentRoot, "liveupdate.settings", "[liveupdate]\nmode=" + mode + "\n"
+                    + "zip-filepath=legacy\nzip-filename=levels.zip\noutput-directory=legacy\noutput-folder-name=levels\n");
+            try (Project project = packageReportProject(true)) {
+                for (TaskResult result : project.build(Progress.discarding(), "build", "bundle")) {
+                    assertTrue(result.toString(), result.isOk());
+                }
+            }
+            var report = packageReport();
+            var packages = report.get("packages");
+            assertEquals(2, packages.size());
+            assertEquals("base", packages.get(0).get("name").asText());
+            var liveUpdate = packages.get(1);
+            assertEquals("liveupdate", liveUpdate.get("name").asText());
+            assertEquals(mode.equals("Zip") ? "zip" : "folder", liveUpdate.get("provider").asText());
+            assertTrue(liveUpdate.get("output_size").asLong() > 0);
+
+            Set<String> external = new HashSet<>();
+            for (var row : report.get("package_resources")) {
+                if (row.get("packages").get(0).asText().equals("liveupdate")) {
+                    assertEquals(1, row.get("packages").size());
+                    external.add(row.get("file").asText());
+                }
+            }
+            assertEquals(expected, external);
+        }
+    }
+
     // Reports embed project metadata, package membership, and actual ZIP/folder/custom output sizes in standalone HTML.
     @Test
     public void testPackageBundleReportContentsAndSizes() throws Exception {

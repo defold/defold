@@ -2011,15 +2011,12 @@ public class Project implements AutoCloseable {
     private void generateBuildReports() throws IOException {
         ReportGenerator report = new ReportGenerator(this);
         String resources = report.generateResourceReportJSON();
-        String excluded = report.generateExcludedResourceReportJSON();
         for (String format : List.of("json", "html")) {
             String option = "build-report-" + format;
             if (!hasOption(option)) continue;
             Path destination = Path.of(option(option, "report." + format)).toAbsolutePath();
             Files.createDirectories(destination.getParent());
-            Path excludedDestination = ReportGenerator.excludedOutputPath(destination);
             Files.writeString(destination, format.equals("html") ? report.generateHTML(resources) : resources);
-            Files.writeString(excludedDestination, format.equals("html") ? report.generateHTML(excluded) : excluded);
         }
         if (!com.dynamo.bob.archive.packages.PackageBuilder.manifestPath(this).isEmpty()) {
             com.dynamo.bob.archive.packages.PackageArtifacts.recordReportOutputs(this, ReportGenerator.outputPaths(this));
