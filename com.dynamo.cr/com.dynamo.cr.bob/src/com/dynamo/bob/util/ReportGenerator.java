@@ -31,12 +31,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Generates reports in JSON and HTML from compiled resources or bundle package data.
@@ -45,7 +47,24 @@ public class ReportGenerator {
 
     public static final String REPORT_VERSION_NUMBER = "1.0.0";
 
-    /** Report outputs must not become source inputs on the next package build. */
+    // Both legacy formats start their report data with these fields. HTML embeds the JSON in a script.
+    private static final Pattern LEGACY_REPORT_HEADER = Pattern.compile(
+            "(?:^|var report_data = )\\{\\s*\"report_version\"\\s*:\\s*\"1\\.0\\.0\"\\s*,\\s*\"project_name\"\\s*:");
+
+    private static boolean isLegacyBuildReport(Path path) {
+        if (!Files.isRegularFile(path)) {
+            return false;
+        }
+        try (InputStream input = Files.newInputStream(path)) {
+            String header = new String(input.readNBytes(512), StandardCharsets.UTF_8);
+            return LEGACY_REPORT_HEADER.matcher(header).find();
+        } catch (IOException e) {
+            // Only claim a pre-existing file if we can identify it as a Bob report.
+            return false;
+        }
+    }
+
+    /** Current outputs and surviving legacy reports must stay out of package source inputs. */
     public static Set<Path> outputPaths(Project project) {
         Set<Path> paths = new HashSet<>();
         for (String format : List.of("json", "html")) {
@@ -54,6 +73,10 @@ public class ReportGenerator {
             Path path = Path.of(project.option(option, "report." + format)).toAbsolutePath().normalize();
             paths.add(path);
             paths.add(TimeProfiler.outputPath(path));
+            Path legacyReport = path.resolveSibling("excluded_" + path.getFileName());
+            if (isLegacyBuildReport(legacyReport)) {
+                paths.add(legacyReport);
+            }
         }
         if (project.hasOption("bundle-report-html")) {
             Path path = Path.of(project.option("bundle-report-html", "bundle-report.html")).toAbsolutePath().normalize();

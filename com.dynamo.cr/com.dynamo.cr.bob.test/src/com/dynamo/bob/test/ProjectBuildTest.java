@@ -2856,12 +2856,59 @@ public class ProjectBuildTest {
 
             Set<String> external = new HashSet<>();
             for (var row : report.get("package_resources")) {
-                if (row.get("packages").get(0).asText().equals("liveupdate")) {
-                    assertEquals(1, row.get("packages").size());
-                    external.add(row.get("file").asText());
+                String path = row.get("file").asText();
+                var memberships = row.get("packages");
+                assertEquals(path, 1, memberships.size());
+                if (memberships.get(0).asText().equals("liveupdate")) {
+                    external.add(path);
                 }
             }
             assertEquals(expected, external);
+        }
+    }
+
+    // After a legacy project adopts an archive manifest, package rules must skip its old build-report companions.
+    @Test
+    public void testPackageSkipsLegacyBuildReportCompanionsAfterUpgrade() throws Exception {
+        createExcludedLiveUpdateProject(null);
+        createFile(contentRoot, "data/excluded_levels.json", "[2, 5]");
+        Path data = Path.of(contentRoot, "data");
+        Path json = data.resolve("size.json");
+        Path html = data.resolve("size.html");
+        // Legacy Bob wrote both companions without recording their paths. Keep the fixture in its original format.
+        String legacyJson = """
+                {
+                  "report_version" : "1.0.0",
+                  "project_name" : "Unnamed",
+                  "build_timestamp" : 0,
+                  "build_options" : { "build-report-json" : "data/size.json", "build-report-html" : "data/size.html" },
+                  "resources" : []
+                }
+                """;
+        Files.writeString(json, legacyJson);
+        Files.writeString(html, """
+                <!DOCTYPE html>
+                <html><head><title>Defold Build Report</title>
+                <script type="text/javascript">
+                  var report_data = %s;
+                </script></head></html>
+                """.formatted(legacyJson));
+        Files.copy(json, data.resolve("excluded_size.json"));
+        Files.copy(html, data.resolve("excluded_size.html"));
+        createFile(contentRoot, "game.project", "[archive]\nmanifest = /content.archivemanifest\n");
+        savePackages(livePackage("data", "zip", addPath("Game data", "/data/.*[.](json|html)")));
+
+        // Moving the JSON report must keep the old companion out and leave the authored excluded_levels.json in the ZIP.
+        for (Path jsonReport : List.of(json, data.resolve("levels.json"))) {
+            try (Project project = packageReportProject(true)) {
+                project.setOption("variant", Bob.VARIANT_DEBUG);
+                project.setOption("build-report-json", jsonReport.toString());
+                project.setOption("build-report-html", html.toString());
+                for (TaskResult result : project.build(Progress.discarding(), "build", "bundle")) {
+                    assertTrue(result.toString(), result.isOk());
+                }
+            }
+            assertEquals(Set.of("/data/excluded_levels.json"), manifestPaths(zipManifest("data")));
         }
     }
 
