@@ -637,22 +637,18 @@
 
 (defn markup-error
   [node-id property font-map text]
-  (let [^NativeRendererSpec renderer-spec (:native-renderer-spec font-map)
-        use-rich-text (if renderer-spec
-                        (.-use-rich-text renderer-spec)
-                        (:use-rich-text font-map))]
+  (let [use-rich-text
+        (get-in font-map [:native-renderer-spec :use-rich-text] (:use-rich-text font-map))]
     (when (and use-rich-text (not (s/blank? text)))
-      (let [[document error]
-            (if renderer-spec
-              (let [^FontRenderer renderer (scene-cache/request-object! ::native-measure-renderers renderer-spec nil renderer-spec)
-                    ^FontRenderer$Layout layout (.measureMarkupWithDocument renderer text false 0.0 1.0 0.0)]
-                [(.-markupDocument layout) (.-markupError layout)])
-              (let [^FontRenderer$MarkupParseResult result (FontRenderer/parseMarkup text)]
-                [(.-document result) (.-error result)]))]
-        (if error
+      (let [^FontRenderer$MarkupParseResult result
+            (FontRenderer/parseMarkup text)]
+        (if-let [error (.-error result)]
           (markup-parser-error node-id property :warning text error)
-          (layer-capability-error node-id property font-map text
-                                  (markup-layer-info document (double (:size font-map 1.0)))))))))
+          (let [base-font-size (double (:size font-map 1.0))
+
+                layer-info
+                (markup-layer-info (.-document result) base-font-size)]
+            (layer-capability-error node-id property font-map text layer-info)))))))
 
 (defn measure
   ([font-map text]
