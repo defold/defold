@@ -2619,49 +2619,12 @@ namespace dmGraphics
         MetalContext* context     = (MetalContext*) _context;
         MetalProgram* program_ptr = (MetalProgram*) program;
 
-        context->m_MainVertexDeclaration[binding_index]                = {};
-        context->m_MainVertexDeclaration[binding_index].m_Stride       = vertex_declaration->m_Stride;
-        context->m_MainVertexDeclaration[binding_index].m_StepFunction = vertex_declaration->m_StepFunction;
-        context->m_MainVertexDeclaration[binding_index].m_PipelineHash = vertex_declaration->m_PipelineHash;
-
-        context->m_EnabledVertexDeclarations[binding_index]            = vertex_declaration;
-        context->m_CurrentVertexDeclaration[binding_index]             = &context->m_MainVertexDeclaration[binding_index];
-        context->m_CurrentVertexBufferOffset[binding_index]            = base_offset;
-
-        if (context->m_MainVertexDeclarationStreams[binding_index].Size() < vertex_declaration->m_StreamCount)
-        {
-            context->m_MainVertexDeclarationStreams[binding_index].SetCapacity(vertex_declaration->m_StreamCount);
-            context->m_MainVertexDeclarationStreams[binding_index].SetSize(vertex_declaration->m_StreamCount);
-        }
-
-        memset(context->m_MainVertexDeclarationStreams[binding_index].Begin(), 0, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
-        context->m_MainVertexDeclaration[binding_index].m_Streams = context->m_MainVertexDeclarationStreams[binding_index].Begin();
-
-        uint32_t stream_ix = 0;
-        uint32_t num_inputs = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-        for (int i = 0; i < vertex_declaration->m_StreamCount; ++i)
-        {
-            for (int j = 0; j < num_inputs; ++j)
-            {
-                ShaderResourceBinding& input = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-                if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == vertex_declaration->m_Streams[i].m_NameHash)
-                {
-                    VertexDeclaration::Stream& stream = context->m_MainVertexDeclaration[binding_index].m_Streams[stream_ix];
-                    stream.m_NameHash  = input.m_NameHash;
-                    stream.m_Location  = input.m_Binding;
-                    stream.m_Type      = vertex_declaration->m_Streams[i].m_Type;
-                    stream.m_Offset    = vertex_declaration->m_Streams[i].m_Offset;
-                    stream.m_Size      = vertex_declaration->m_Streams[i].m_Size;
-                    stream.m_Normalize = vertex_declaration->m_Streams[i].m_Normalize;
-                    stream_ix++;
-
-                    context->m_MainVertexDeclaration[binding_index].m_StreamCount++;
-                    break;
-                }
-            }
-        }
+        VertexDeclaration* resolved = &context->m_MainVertexDeclaration[binding_index];
+        ResolveVertexDeclaration(vertex_declaration, program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                                 context->m_MainVertexDeclarationStreams[binding_index], resolved);
+        context->m_EnabledVertexDeclarations[binding_index] = vertex_declaration;
+        context->m_CurrentVertexDeclaration[binding_index]  = resolved;
+        context->m_CurrentVertexBufferOffset[binding_index]  = base_offset;
     }
 
     static void MetalDisableVertexDeclaration(HContext _context, HVertexDeclaration vertex_declaration)

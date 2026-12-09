@@ -3222,47 +3222,12 @@ static void WebGPUEnableVertexDeclaration(HContext _context, HVertexDeclaration 
     WebGPUProgram* program         = (WebGPUProgram*)_program;
     VertexDeclaration* declaration = (VertexDeclaration*)_declaration;
 
-    // TODO: Instancing!
-
-    context->m_VertexDeclaration[binding_index]                = {};
-    context->m_VertexDeclaration[binding_index].m_Stride       = declaration->m_Stride;
-    context->m_VertexDeclaration[binding_index].m_StepFunction = declaration->m_StepFunction;
-    context->m_VertexDeclaration[binding_index].m_PipelineHash = declaration->m_PipelineHash;
-
-    context->m_EnabledVertexDeclarations[binding_index] = _declaration;
-    context->m_CurrentVertexDeclaration[binding_index]  = &context->m_VertexDeclaration[binding_index];
+    VertexDeclaration* resolved = &context->m_VertexDeclaration[binding_index];
+    ResolveVertexDeclaration(declaration, program->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                             context->m_VertexDeclarationStreams[binding_index], resolved);
+    context->m_EnabledVertexDeclarations[binding_index] = declaration;
+    context->m_CurrentVertexDeclaration[binding_index]  = resolved;
     context->m_CurrentVertexBufferOffsets[binding_index] = base_offset;
-
-    dmArray<VertexDeclaration::Stream>& streams = context->m_VertexDeclarationStreams[binding_index];
-    streams.EnsureSize(declaration->m_StreamCount);
-    memset(streams.Begin(), 0, sizeof(VertexDeclaration::Stream) * declaration->m_StreamCount);
-    context->m_VertexDeclaration[binding_index].m_Streams = streams.Begin();
-
-    uint32_t stream_ix = 0;
-    uint32_t num_inputs = program->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-    for (int i = 0; i < declaration->m_StreamCount; ++i)
-    {
-        for (int j = 0; j < num_inputs; ++j)
-        {
-            ShaderResourceBinding& input = program->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-            if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == declaration->m_Streams[i].m_NameHash)
-            {
-                VertexDeclaration::Stream& stream = context->m_VertexDeclaration[binding_index].m_Streams[stream_ix];
-                stream.m_NameHash  = input.m_NameHash;
-                stream.m_Location  = input.m_Binding;
-                stream.m_Type      = declaration->m_Streams[i].m_Type;
-                stream.m_Offset    = declaration->m_Streams[i].m_Offset;
-                stream.m_Size      = declaration->m_Streams[i].m_Size;
-                stream.m_Normalize = declaration->m_Streams[i].m_Normalize;
-                stream_ix++;
-
-                context->m_VertexDeclaration[binding_index].m_StreamCount++;
-                break;
-            }
-        }
-    }
 }
 
 static void WebGPUDisableVertexDeclaration(HContext _context, HVertexDeclaration declaration)

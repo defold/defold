@@ -407,6 +407,65 @@ static void TestPartialUpdates(Fixture& fixture)
     puts("PASS: partial writes, usage transitions and zero-size update");
 }
 
+// Unused stream names must share a Vulkan pipeline, while moving an active input must create another.
+static void TestShaderResolvedVertexLayout(Fixture& fixture)
+{
+    const float vertices[][4] = {
+        { -1, -1,  7, -1 },
+        {  3, -1, 11, -1 },
+        { -1,  3,  7,  3 }
+    };
+    HContext context = fixture.m_Context;
+    HVertexBuffer buffer = NewVertexBuffer(context, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
+    HVertexDeclaration declarations[16];
+
+    fixture.Begin();
+    SetViewport(context, 0, 0, CELL_WIDTH, TARGET_HEIGHT);
+    EnableVertexBuffer(context, buffer, 0);
+    const PipelineCache& cache = ((VulkanContext*) context)->m_PipelineCache;
+    const uint32_t initial_count = cache.Size();
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(declarations); ++i)
+    {
+        char unused[32];
+        snprintf(unused, sizeof(unused), "unused%u", i);
+        HVertexStreamDeclaration streams = NewVertexStreamDeclaration(context);
+        AddVertexStream(streams, "position", 2, TYPE_FLOAT, false);
+        AddVertexStream(streams, unused, 2, TYPE_FLOAT, false);
+        declarations[i] = NewVertexDeclaration(context, streams);
+        DeleteVertexStreamDeclaration(streams);
+
+        EnableVertexDeclaration(context, declarations[i], 0, 0, fixture.m_Program);
+        Draw(context, PRIMITIVE_TRIANGLES, 0, VERTICES_PER_TRIANGLE, 1);
+    }
+
+    const uint32_t created = cache.Size() - initial_count;
+    if (created != 1)
+    {
+        fprintf(stderr, "Expected one pipeline for declarations that differ only in an unused stream, got %u\n", created);
+        exit(1);
+    }
+
+    // The second position in each vertex puts the triangle outside the viewport.
+    Require(SetStreamOffset(declarations[0], 0, 2 * sizeof(float)), "set position offset");
+    SetViewport(context, CELL_WIDTH, 0, CELL_WIDTH, TARGET_HEIGHT);
+    EnableVertexDeclaration(context, declarations[0], 0, 0, fixture.m_Program);
+    Draw(context, PRIMITIVE_TRIANGLES, 0, VERTICES_PER_TRIANGLE, 1);
+    Require(cache.Size() == initial_count + 2, "changing a used position offset must select a second pipeline");
+    const bool expected[] = { true, false };
+    fixture.CheckCellColors(DM_ARRAY_SIZE(expected), expected);
+    DisableVertexDeclaration(context, declarations[0]);
+    DisableVertexBuffer(context, buffer);
+    fixture.End();
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(declarations); ++i)
+    {
+        DeleteVertexDeclaration(declarations[i]);
+    }
+
+    DeleteVertexBuffer(buffer);
+    puts("PASS: pipeline reuse for unused streams and a distinct pipeline for an active offset change");
+}
+
 // Switching only the stride must select the matching Vulkan vertex input pipeline on every draw.
 static void TestVertexStride(Fixture& fixture)
 {
@@ -499,6 +558,7 @@ int main()
     Fixture fixture = {};
     fixture.Init();
     TestDeleteEmptyBuffers(fixture);
+    TestShaderResolvedVertexLayout(fixture);
     TestVertexStride(fixture);
     TestReuseAndDeletion(fixture);
     TestRepeatedReplacement(fixture);

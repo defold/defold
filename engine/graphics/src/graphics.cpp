@@ -1016,28 +1016,44 @@ namespace dmGraphics
         dmHashUpdateBuffer64(state, &declaration->m_Stride, sizeof(declaration->m_Stride));
     }
 
-    static void UpdateVertexDeclarationLayoutHash(HVertexDeclaration declaration)
+    void ResolveVertexDeclaration(const VertexDeclaration* declaration, const dmArray<ShaderResourceBinding>& inputs,
+                                  dmArray<VertexDeclaration::Stream>& streams, VertexDeclaration* resolved)
     {
-        if (!declaration)
+        if (streams.Capacity() < declaration->m_StreamCount)
         {
-            return;
+            streams.SetCapacity(declaration->m_StreamCount);
         }
+
+        streams.SetSize(0);
 
         HashState64 state;
         dmHashInit64(&state, false);
         dmHashUpdateBuffer64(&state, &declaration->m_StepFunction, sizeof(declaration->m_StepFunction));
         for (uint32_t i = 0; i < declaration->m_StreamCount; ++i)
         {
-            const VertexDeclaration::Stream& stream = declaration->m_Streams[i];
-            // Locations are resolved by the bound shader program.
-            dmHashUpdateBuffer64(&state, &stream.m_NameHash, sizeof(stream.m_NameHash));
-            dmHashUpdateBuffer64(&state, &stream.m_Size, sizeof(stream.m_Size));
-            dmHashUpdateBuffer64(&state, &stream.m_Type, sizeof(stream.m_Type));
-            dmHashUpdateBuffer64(&state, &stream.m_Normalize, sizeof(stream.m_Normalize));
-            dmHashUpdateBuffer64(&state, &stream.m_Offset, sizeof(stream.m_Offset));
+            const VertexDeclaration::Stream& source = declaration->m_Streams[i];
+            for (uint32_t j = 0; j < inputs.Size(); ++j)
+            {
+                const ShaderResourceBinding& input = inputs[j];
+                if ((input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX) && input.m_NameHash == source.m_NameHash)
+                {
+                    VertexDeclaration::Stream stream = source;
+                    stream.m_Location = input.m_Binding;
+                    streams.Push(stream);
+
+                    const uint32_t layout[] = { input.m_Binding, source.m_Offset, source.m_Size, (uint32_t) source.m_Type, source.m_Normalize };
+                    dmHashUpdateBuffer64(&state, layout, sizeof(layout));
+                    break;
+                }
+            }
         }
 
-        declaration->m_PipelineHash = dmHashFinal64(&state);
+        *resolved = {};
+        resolved->m_Streams      = streams.Begin();
+        resolved->m_StreamCount  = streams.Size();
+        resolved->m_Stride       = declaration->m_Stride;
+        resolved->m_StepFunction = declaration->m_StepFunction;
+        resolved->m_PipelineHash = dmHashFinal64(&state);
     }
 
     bool SetStreamOffset(HVertexDeclaration vertex_declaration, uint32_t stream_index, uint16_t offset)
@@ -1047,11 +1063,7 @@ namespace dmGraphics
             return false;
         }
 
-        if (vertex_declaration->m_Streams[stream_index].m_Offset != offset)
-        {
-            vertex_declaration->m_Streams[stream_index].m_Offset = offset;
-            UpdateVertexDeclarationLayoutHash(vertex_declaration);
-        }
+        vertex_declaration->m_Streams[stream_index].m_Offset = offset;
         return true;
     }
 
@@ -3181,9 +3193,7 @@ namespace dmGraphics
 
     HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
     {
-        HVertexDeclaration declaration = g_functions.m_NewVertexDeclaration(context, stream_declaration);
-        UpdateVertexDeclarationLayoutHash(declaration);
-        return declaration;
+        return g_functions.m_NewVertexDeclaration(context, stream_declaration);
     }
 
     HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
@@ -3201,7 +3211,6 @@ namespace dmGraphics
                 declaration->m_Streams[i].m_Offset = (uint16_t) stream_offsets[i];
             }
         }
-        UpdateVertexDeclarationLayoutHash(declaration);
         return declaration;
     }
 

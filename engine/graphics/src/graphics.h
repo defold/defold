@@ -280,7 +280,7 @@ namespace dmGraphics
         };
 
         Stream*            m_Streams;
-        dmhash_t           m_PipelineHash; // Ordered stream layout and step function.
+        dmhash_t           m_PipelineHash; // Shader-resolved vertex inputs and step function, set when bound.
         uint16_t           m_StreamCount;
         uint16_t           m_Stride;
         VertexStepFunction m_StepFunction;
