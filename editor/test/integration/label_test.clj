@@ -79,6 +79,26 @@
           (is (not (g/error? (g/node-value node-id :text-layout))))
           (is (not (g/error? (g/node-value node-id :build-targets)))))))))
 
+;; Verifies that label build validation checks markup without evaluating the
+;; preview font map or depending on the lifetime of a scene-cached renderer.
+(deftest label-build-validation-does-not-evaluate-preview-font-map
+  (test-util/with-loaded-project
+    (let [label-node (project/get-resource-node project "/label/test.label")
+          evaluated-labels (atom #{})
+
+          tracer
+          (fn trace-evaluation [state _node-id _output-type label]
+            (when (= :begin state)
+              (swap! evaluated-labels conj label)))]
+      (g/clear-system-cache!)
+      (let [evaluation-context (g/make-evaluation-context {:tracer tracer})
+
+            build-targets
+            (build/resolve-node-dependencies label-node project evaluation-context)]
+        (is (vector? build-targets))
+        (is (contains? @evaluated-labels :markup-error))
+        (is (not (contains? @evaluated-labels :font-map)))))))
+
 (deftest invalid-font-does-not-become-label-text-property-error-test
   (test-util/with-loaded-project
     (let [node-id (project/get-resource-node project "/label/test.label")
