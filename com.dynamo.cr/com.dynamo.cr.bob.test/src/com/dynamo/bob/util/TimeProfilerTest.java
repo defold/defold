@@ -16,10 +16,13 @@ package com.dynamo.bob.util;
 
 import com.dynamo.bob.Bob;
 import com.dynamo.bob.Progress;
+import org.codehaus.jackson.JsonNode;
 import org.codehaus.jackson.map.ObjectMapper;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -29,6 +32,14 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 public class TimeProfilerTest {
+    private static JsonNode readHtmlTiming(Path html) throws IOException {
+        String content = Files.readString(html);
+        String marker = "var data = ";
+        int start = content.indexOf(marker);
+        assertTrue("The HTML time report must include the timeline data", start >= 0);
+        return new ObjectMapper().readTree(content.substring(start + marker.length()));
+    }
+
     // Report options are command-specific: resolving libraries must not create build, timing, or bundle reports.
     @Test
     public void testReportsRequireTheirCommand() throws Exception {
@@ -83,8 +94,59 @@ public class TimeProfilerTest {
         assertNotNull(jsonReportData.get("build_options"));
         assertFalse(((List<?>) jsonReportData.get("resources")).isEmpty());
 
-        var jsonTimeReportData = new ObjectMapper().readValue(jsonTimeReport.toFile(), Map.class);
-        assertFalse(((List<?>) jsonTimeReportData.get("data")).isEmpty());
+        var jsonTimeReportData = new ObjectMapper().readTree(jsonTimeReport.toFile());
+        assertEquals("Main thread", jsonTimeReportData.path("data").path(0).path("name").asText());
+        assertEquals(jsonTimeReportData, readHtmlTiming(htmlTimeReport));
+    }
+
+    // The editor's bundle report option emits both reports when bundling from a saved build.
+    @Test
+    public void testBundleReportGeneratesTimeReport() throws Exception {
+        var directory = Files.createTempDirectory("bundle-time-profiler");
+        var report = directory.resolve("report.html");
+        var timing = directory.resolve("report_time.html");
+        var args = new String[]{
+                "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+                "--output", "build/bundle-time-profiler",
+                "--platform", "wasm-web",
+                "--architectures", "wasm-web",
+                "--bundle-output", directory.resolve("bundle").toString(),
+                "--bundle-report-html", report.toString(),
+                "build"
+        };
+        assertTrue(Bob.invoke(null, Progress.discarding(), null, args).success);
+        assertFalse(Files.exists(report));
+        assertFalse(Files.exists(timing));
+
+        args[args.length - 1] = "bundle";
+        assertTrue(Bob.invoke(null, Progress.discarding(), null, args).success);
+        assertTrue(Files.size(report) > 0);
+        var data = readHtmlTiming(timing);
+        assertEquals("Main thread", data.path("data").path(0).path("name").asText());
+        assertTrue(data.findValuesAsText("name").contains("Generating bundle size report"));
+    }
+
+    // HTML and JSON preserve the same scope labels, and inline HTML escapes characters significant to scripts.
+    @Test
+    public void testTimingReportEmbedsSpecialCharacters() throws Exception {
+        var directory = Files.createTempDirectory("time-profiler-encoding");
+        var html = directory.resolve("report.html");
+        var json = directory.resolve("report.json");
+        String scope = "Compile <素材> & text";
+        TimeProfiler.init(List.of(html.toFile(), json.toFile()));
+        try {
+            TimeProfiler.start(scope);
+            TimeProfiler.stop();
+        } finally {
+            TimeProfiler.createReport();
+        }
+
+        var htmlTime = directory.resolve("report_time.html");
+        var jsonTime = directory.resolve("report_time.json");
+        var data = new ObjectMapper().readTree(jsonTime.toFile());
+        assertTrue(data.findValuesAsText("name").contains(scope));
+        assertFalse(Files.readString(htmlTime).contains(scope));
+        assertEquals(data, readHtmlTiming(htmlTime));
     }
 
     @Test

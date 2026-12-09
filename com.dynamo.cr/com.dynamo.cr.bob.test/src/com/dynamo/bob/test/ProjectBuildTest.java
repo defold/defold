@@ -52,6 +52,7 @@ import com.dynamo.bob.test.util.MockFileSystem;
 import com.dynamo.bob.util.BobProjectProperties;
 import com.dynamo.bob.util.MinifyPathCollector;
 import com.dynamo.bob.util.MurmurHash;
+import com.dynamo.bob.util.ReportGenerator;
 import com.dynamo.input.proto.Input.GamepadMapsRuntime;
 import com.dynamo.liveupdate.proto.LiveUpdateManifest;
 import com.dynamo.liveupdate.proto.Manifest;
@@ -62,6 +63,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.TextFormat;
 import org.apache.commons.configuration2.ex.ConfigurationException;
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.junit.After;
 import org.junit.Assume;
 import org.junit.Before;
@@ -2830,12 +2832,12 @@ public class ProjectBuildTest {
         return new com.fasterxml.jackson.databind.ObjectMapper().readTree(html.substring(start, end));
     }
 
-    // Reports include exact package membership and actual ZIP/folder/custom output sizes, safely embedded in standalone HTML.
+    // Reports embed project metadata, package membership, and actual ZIP/folder/custom output sizes in standalone HTML.
     @Test
     public void testPackageBundleReportContentsAndSizes() throws Exception {
         createPackageProject();
         createFile(contentRoot, "extra/description.txt", "välkommen!\n");
-        Files.writeString(Path.of(contentRoot, "game.project"), "\n[project]\ntitle=</script><script>alert('report')</script>\n",
+        Files.writeString(Path.of(contentRoot, "game.project"), "\n[project]\ntitle=</script><script>alert('report')</script>\nversion=2.3.4-beta.1\n",
                 java.nio.file.StandardOpenOption.APPEND);
         savePackages(livePackage("episode", "zip", addPath("Startup", "/logic/main[.]collection"), addPath("Data", "/extra/.*")),
                 livePackage("copy", "folder", LiveUpdateManifest.RuleDesc.newBuilder().setName("Copy").setPackage("episode").build()),
@@ -2846,6 +2848,8 @@ public class ProjectBuildTest {
             plan = readPackagePlan(project);
         }
         var report = packageReport();
+        assertEquals("</script><script>alert('report')</script>", report.get("project_name").asText());
+        assertEquals("2.3.4-beta.1", report.get("project_version").asText());
         assertEquals(5, report.get("packages").size());
         Map<String, com.fasterxml.jackson.databind.JsonNode> resources = new LinkedHashMap<>();
         for (var row : report.get("package_resources")) {
@@ -2889,6 +2893,92 @@ public class ProjectBuildTest {
         assertFalse(html.contains("</script><script>alert('report')</script>"));
         assertTrue(html.contains("\\u003c/script\\u003e"));
         assertFalse(java.util.regex.Pattern.compile("(?i)<script[^>]+src\\s*=|<link[^>]+href\\s*=").matcher(html).find());
+    }
+
+    // The report renders package sizes and encryption icons, and the table border fits its container.
+    @Test
+    public void testBundleReportSizeViews() throws Exception {
+        Path chrome = Path.of(System.getenv().getOrDefault("CHROME_BIN", "/usr/bin/google-chrome"));
+        Assume.assumeTrue("Set CHROME_BIN to run the bundle report browser test", Files.isExecutable(chrome));
+        String data = """
+                {"project_name":"Size views","project_version":"2.3.4-beta.1","build_timestamp":0,"build_options":{},"resources":[],
+                 "packages":[
+                   {"name":"base","provider":"archive","resources":["/shared.texturec","/main.luac"],"size":70,"outputs":[]},
+                   {"name":"level","provider":"zip","resources":["/shared.texturec"],"size":50,"outputs":[]},
+                   {"name":"empty","provider":"zip","resources":[],"size":0,"outputs":[]}],
+                 "package_resources":[
+                   {"file":"/shared.texturec","source":"/Rock < Paper & Scissors >.atlas","size":50,"compressed_size":12,"compressed_sizes":{"base":12,"level":7},"packages":["base","level"],"encrypted":true},
+                   {"file":"/main.luac","size":20,"compressed_size":9,"compressed_sizes":{"base":9},"packages":["base"],"encrypted":false}]}
+                """;
+        String probe = """
+                <script>
+                document.addEventListener('DOMContentLoaded', function() {
+                  var tableContainer = document.querySelector('#resources-list').closest('.table-responsive');
+                  var views = {
+                    heading: document.querySelector('h1').textContent,
+                    standaloneTable: typeof DataTable === 'function' && typeof jQuery === 'undefined',
+                    encryptionHeader: document.querySelector('#resources-list th.encryption-column .sr-only').textContent,
+                    tableOverflow: tableContainer.scrollWidth - tableContainer.clientWidth
+                  };
+                  views.literalSource = document.querySelector('#resources-list .resource-source').textContent ===
+                    '/Rock < Paper & Scissors >.atlas';
+                  function record(name) {
+                    var slices = Array.from(document.querySelectorAll('#file_usage_chart path.dimple-pie'),
+                      path => path.__data__.pValue).sort((a, b) => a - b);
+                    var tree = document.querySelector('#directory-structure > label .size-label').textContent;
+                    var encryption = Array.from(document.querySelectorAll('#resources-list tbody .encryption-status:has(svg)'),
+                      icon => icon.title);
+                    views[name] = {slices: slices, tree: tree, encryption: encryption};
+                  }
+                  record('initial');
+                  var filter = document.getElementById('package-filter');
+                  ['level', 'empty', ''].forEach(function(name) {
+                    filter.value = name;
+                    filter.dispatchEvent(new Event('change'));
+                    record(name || 'all');
+                  });
+                  var search = document.getElementById('resource-search');
+                  search.value = 'rock scissors';
+                  search.dispatchEvent(new Event('input'));
+                  views.matchedResources = Array.from(document.querySelectorAll('#resources-list tbody .resource-path'),
+                    path => path.textContent);
+                  document.title = JSON.stringify(views);
+                });
+                </script>
+                """;
+        Path report = Path.of(contentRoot, "report.html");
+        try (Project project = packageReportProject(false)) {
+            String html = new ReportGenerator(project).generateHTML(data);
+            Files.writeString(report, html.replace("</body>", probe + "</body>"));
+        }
+        Path dom = Path.of(contentRoot, "rendered.html");
+        Path errors = Path.of(contentRoot, "chrome.log");
+        Process browser = new ProcessBuilder(chrome.toString(), "--headless", "--disable-background-networking",
+                "--window-size=1200,900",
+                "--user-data-dir=" + Path.of(contentRoot, "profile"), "--dump-dom", report.toUri().toString())
+                .redirectOutput(dom.toFile()).redirectError(errors.toFile()).start();
+        try {
+            assertTrue("Chrome did not finish rendering the report", browser.waitFor(30, TimeUnit.SECONDS));
+            assertEquals(Files.readString(errors), 0, browser.exitValue());
+        } finally {
+            browser.destroyForcibly();
+        }
+        String title = StringUtils.substringBetween(Files.readString(dom), "<title>", "</title>");
+        ObjectMapper json = new ObjectMapper();
+        assertEquals(json.readTree("""
+                {"heading":"Size views 2.3.4-beta.1",
+                 "standaloneTable":true,
+                 "encryptionHeader":"Encryption",
+                 "tableOverflow":0,
+                 "literalSource":true,
+                 "matchedResources":["/shared.texturec"],
+                 "initial":{"slices":[9,19],"tree":"28 B","encryption":[
+                   "Encryption off. No decryption is required.", "Encryption on. The stored resource requires decryption."]},
+                 "level":{"slices":[7],"tree":"7 B","encryption":["Encryption on. The stored resource requires decryption."]},
+                 "empty":{"slices":[],"tree":"0 B","encryption":[]},
+                 "all":{"slices":[9,19],"tree":"28 B","encryption":[
+                   "Encryption off. No decryption is required.", "Encryption on. The stored resource requires decryption."]}}
+                """), json.readTree(title));
     }
 
     // External-only reports must not count Base storage for resources shared with startup content.

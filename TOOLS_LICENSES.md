@@ -17,7 +17,7 @@ The following software is used by the Defold editor and command line tools:
   * MIT
     * [Slug reference shaders](/licenses/NOTICE-slug) - Eric Lengyel. Used for Vector font previews in the editor and included in the built-in Vector font shaders distributed with the editor and command line tools. Defold uses the MIT license option offered by the upstream project.
     * [flame-chart-js](/licenses/NOTICE-flame-chart-js) - Used for producing bob.jar time profiling report
-    * [DataTables](/licenses/NOTICE-datatables) - Used for producing bob.jar time profiling report
+    * [DataTables](/licenses/NOTICE-datatables) - Used by Bob's standalone build and bundle size reports.
   * EPL 1.0
     * [IconExe](/licenses/NOTICE-iconexe) - Used for replacing icons bundled in the .exe from bob.jar
   * Apache 2.0

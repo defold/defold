@@ -774,16 +774,23 @@ public class Bob {
             build_report_json = build_report_json != null ? build_report_json : cmd.getOptionValue("build-report-json");
             build_report_html = build_report_html != null ? build_report_html : cmd.getOptionValue("build-report-html");
 
-            boolean hasBuildCommand = cmd.getArgs().length == 0 || Arrays.asList(cmd.getArgs()).contains("build");
-            if (hasBuildCommand && (build_report_json != null || build_report_html != null)) {
-                List<File> reportFiles = new ArrayList<>();
+            List<String> requestedCommands = Arrays.asList(cmd.getArgs());
+            boolean hasBuildCommand = requestedCommands.isEmpty() || requestedCommands.contains("build");
+            List<File> reportFiles = new ArrayList<>();
+            if (hasBuildCommand) {
                 if (build_report_json != null) {
                     reportFiles.add(new File(build_report_json));
                 }
                 if (build_report_html != null) {
                     reportFiles.add(new File(build_report_html));
                 }
-                TimeProfiler.init(reportFiles);
+            }
+            String bundleReportHtml = cmd.getOptionValue("bundle-report-html");
+            if (requestedCommands.contains("bundle") && bundleReportHtml != null && !cmd.hasOption("exclude-archive")) {
+                reportFiles.add(new File(bundleReportHtml));
+            }
+            if (!reportFiles.isEmpty()) {
+                TimeProfiler.init(reportFiles.stream().distinct().toList());
             }
 
             Project project = null;

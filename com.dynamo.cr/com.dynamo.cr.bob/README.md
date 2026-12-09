@@ -228,9 +228,10 @@ values. Do not use the host's native byte order for those fields.
 ### Updating the build report template
 
 The [build report template](lib/report_template.html) includes its JavaScript
-and CSS inline so Bob can serve one HTML file. When updating those libraries,
-run `inline_libraries.py` from `share/report_libs/` and insert its generated
-`<style>` and `<script>` tags. See the [report library guide](../../share/report_libs/README.md).
+and CSS inline so Bob can serve one HTML file. After updating the library
+sources, run `python3 share/report_libs/inline_libraries.py --update` from the
+repository root. Use `--check` to verify the embedded block.
+[Report library guide](../../share/report_libs/README.md)
 
 ## Archive manifests
 
@@ -414,14 +415,18 @@ package containing them. JavaScript, styles, and report data are embedded, so
 the HTML works offline without a server or companion files.
 
 With `--bundle-report-html`, Bob saves package data in `game.lureport.json`
-alongside the build outputs and writes the HTML after bundling. A later invocation
-can use `--all-packages --bundle-report-html bundle-report.html bundle` to regenerate
-packages and the report from the saved build graph without compiling resources.
+alongside the build outputs and writes the HTML after bundling. Bob also writes
+the invocation's HTML time report next to the bundle report, with `_time` added
+to the filename. A later invocation can use
+`--all-packages --bundle-report-html bundle-report.html bundle` to regenerate packages
+and the report from the saved build graph without compiling resources.
 
 `--build-report-html` and `--build-report-json` remain options for the `build`
 command. They run after compiling, independently of bundling; `bundle` alone
 does not generate or overwrite build reports. Build reports show compiled byte sizes;
 archive compression and container sizes belong to the bundle report.
+Both build report flags also write a matching `_time` report. When both formats
+are requested in one invocation, they contain the same timeline.
 
 ### Package builds and bundle placement
 

@@ -57,13 +57,14 @@ public class ReportGenerator {
             if (!project.hasOption(option)) continue;
             Path path = Path.of(project.option(option, "report." + format)).toAbsolutePath().normalize();
             String name = path.getFileName().toString();
-            String extension = "." + FilenameUtils.getExtension(name);
             paths.add(path);
             paths.add(path.resolveSibling("excluded_" + name));
-            paths.add(path.resolveSibling(name.replace(extension, "_time" + extension)));
+            paths.add(TimeProfiler.outputPath(path));
         }
         if (project.hasOption("bundle-report-html")) {
-            paths.add(Path.of(project.option("bundle-report-html", "bundle-report.html")).toAbsolutePath().normalize());
+            Path path = Path.of(project.option("bundle-report-html", "bundle-report.html")).toAbsolutePath().normalize();
+            paths.add(path);
+            paths.add(TimeProfiler.outputPath(path));
         }
         return paths;
     }
@@ -193,6 +194,7 @@ public class ReportGenerator {
             generator.writeString(REPORT_VERSION_NUMBER);
             generator.writeFieldName("project_name");
             generator.writeString(projectProperties.getStringValue("project", "title"));
+            generator.writeStringField("project_version", projectProperties.getStringValue("project", "version"));
             generator.writeFieldName("build_timestamp");
             generator.writeNumber(System.currentTimeMillis() / 1000L);
 

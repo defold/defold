@@ -2031,7 +2031,7 @@ public class Project implements AutoCloseable {
         Path destination = Path.of(option("bundle-report-html", "bundle-report.html")).toAbsolutePath();
         Files.createDirectories(destination.getParent());
         Files.writeString(destination, report.generateHTML(report.generateResourceReportJSON()));
-        com.dynamo.bob.archive.packages.PackageArtifacts.recordReportOutputs(this, List.of(destination));
+        com.dynamo.bob.archive.packages.PackageArtifacts.recordReportOutputs(this, List.of(destination, TimeProfiler.outputPath(destination)));
     }
 
     private void clean(IProgress progress, State state) {
