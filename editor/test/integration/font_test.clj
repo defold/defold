@@ -292,11 +292,18 @@
           (test-util/resource-node project "/builtins/fonts/default.font")
 
           font-map (g/valid-node-value font-node :font-map)
-          renderer-spec (:native-renderer-spec font-map)]
-      (is (some? renderer-spec))
+          renderer-spec (:native-renderer-spec font-map)
+
+          cached-renderer
+          (fn cached-renderer []
+            (scene-cache/lookup-object ::font/native-measure-renderers renderer-spec nil))]
+      (is renderer-spec)
       (is (nil? (font/markup-error font-node :text font-map "Game Over")))
-      (is (g/error-warning? (font/markup-error font-node :text font-map "<color>Game Over</size>")))
-      (is (nil? (scene-cache/lookup-object ::font/native-measure-renderers renderer-spec nil))))))
+      (is (g/error-warning?
+            (font/markup-error font-node :text font-map "<color>Game Over</size>")))
+      (is (nil? (cached-renderer)))
+      (font/measure font-map "Game Over")
+      (is (cached-renderer)))))
 
 (deftest rich-text-layer-capability-validation
   (let [bm-font-error (font/markup-error 0 :text

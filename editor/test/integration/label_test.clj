@@ -84,20 +84,61 @@
 (deftest label-build-validation-does-not-evaluate-preview-font-map
   (test-util/with-loaded-project
     (let [label-node (project/get-resource-node project "/label/test.label")
-          evaluated-labels (atom #{})
+          evaluated-outputs (atom #{})
 
           tracer
-          (fn trace-evaluation [state _node-id _output-type label]
-            (when (= :begin state)
-              (swap! evaluated-labels conj label)))]
+          (fn trace-evaluation [state node-id output-type label]
+            (when (and (= :begin state) (= :output output-type))
+              (swap! evaluated-outputs conj (g/endpoint node-id label))))]
       (g/clear-system-cache!)
       (let [evaluation-context (g/make-evaluation-context {:tracer tracer})
 
             build-targets
             (build/resolve-node-dependencies label-node project evaluation-context)]
         (is (vector? build-targets))
-        (is (contains? @evaluated-labels :markup-error))
-        (is (not (contains? @evaluated-labels :font-map)))))))
+        (is (contains? @evaluated-outputs (g/endpoint label-node :markup-error)))
+        (is (coll/not-any?
+              #(= :font-map (g/endpoint-label %))
+              @evaluated-outputs))))))
+
+;; A label build must still report fatal font errors when its validation uses
+;; style metadata. Dynamic fonts ship their source bytes without baking glyphs.
+(deftest label-build-rejects-invalid-dynamic-fonts
+  (test-util/with-scratch-project "test/resources/font_error_project"
+    (test-util/write-file-resource!
+      workspace
+      "/test.label"
+      {:font "/main/broken.font"
+       :material "/builtins/fonts/label-df.material"
+       :text "Game Over"
+       :size [128.0 32.0 0.0 0.0]})
+    (workspace/resource-sync! workspace)
+    (let [font-node (test-util/resource-node project "/main/broken.font")
+          label-node (test-util/resource-node project "/test.label")
+
+          valid-font
+          (workspace/find-resource workspace "/builtins/fonts/vera_mo_bd.ttf")]
+      (g/set-property! font-node :runtime true)
+      (testing "Malformed font source"
+        (let [font-resource (g/node-value font-node :font)
+              build-error (test-util/build-error! label-node)
+              causes (eduction (coll/tree-xf :causes :causes) [build-error])
+
+              source-error
+              (coll/first-where
+                #(= :invalid-content (get-in % [:user-data :type]))
+                causes)]
+          (is (g/error-fatal? source-error))
+          (is (= font-resource (get-in source-error [:user-data :resource])))))
+      (testing "Invalid font descriptor"
+        (g/transact
+          [(g/set-property font-node :font valid-font)
+           (g/set-property font-node :alpha -1.0)])
+        (let [build-error (test-util/build-error! label-node)
+              causes (eduction (coll/tree-xf :causes :causes) [build-error])
+              alpha-error (coll/first-where #(= :alpha (:_label %)) causes)]
+          (is (g/error-fatal? alpha-error))
+          (is (= font-node (:_node-id alpha-error))))))))
 
 (deftest invalid-font-does-not-become-label-text-property-error-test
   (test-util/with-loaded-project
