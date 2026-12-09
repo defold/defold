@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,6 +45,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Class helps to profile time of the Bob tool and generate report.
  */
 public class TimeProfiler {
+
+    public enum ReportFormat { JSON, HTML }
 
     private static final String FILENAME_POSTFIX = "_time";
 
@@ -118,7 +121,7 @@ public class TimeProfiler {
     private static final Map<Long, ProfilingScope> rootScopes = new ConcurrentHashMap<>();
     private static long mainThreadId;
     private static final Map<Long, ProfilingScope> currentScopes = new ConcurrentHashMap<>();
-    private static List<File> reportFiles;
+    private static Map<Path, ReportFormat> reportFiles;
 
     private static long time() {
         return System.currentTimeMillis();
@@ -235,21 +238,19 @@ public class TimeProfiler {
                 }
             }
 
-            for (File reportFile : reportFiles) {
-                String extension = FilenameUtils.getExtension(reportFile.getName());
-                Path destination = outputPath(reportFile.toPath()).toAbsolutePath();
+            for (var report : reportFiles.entrySet()) {
+                Path destination = outputPath(report.getKey()).toAbsolutePath();
                 Files.createDirectories(destination.getParent());
                 int bufferSize = 8 * 1024 * 1024; // 8 MB in bytes
                 try (BufferedWriter writer = new BufferedWriter(new FileWriter(destination.toFile(), StandardCharsets.UTF_8), bufferSize)) {
-                    if (extension.equals("json")) {
-                        generateJSON(writer, false);
-                    } else if (extension.equals("html")) {
-                        String[] htmlContent = getHtmlContent();
-                        writer.write(htmlContent[0]);
-                        generateJSON(writer, true);
-                        writer.write(htmlContent[1]);
-                    } else {
-                        System.err.println("Unsupported time report extension for " + reportFile);
+                    switch (report.getValue()) {
+                        case JSON -> generateJSON(writer, false);
+                        case HTML -> {
+                            String[] htmlContent = getHtmlContent();
+                            writer.write(htmlContent[0]);
+                            generateJSON(writer, true);
+                            writer.write(htmlContent[1]);
+                        }
                     }
                 }
             }
@@ -289,11 +290,24 @@ public class TimeProfiler {
         return profilingScope;
     }
 
+    /** Initializes profiling for callers that specify the format through a .json or .html filename. */
     public static void init(List<File> reportFiles) throws IOException {
+        Map<Path, ReportFormat> formats = new LinkedHashMap<>();
+        for (File file : reportFiles) {
+            switch (FilenameUtils.getExtension(file.getName())) {
+                case "json" -> formats.put(file.toPath(), ReportFormat.JSON);
+                case "html" -> formats.put(file.toPath(), ReportFormat.HTML);
+                default -> System.err.println("Unsupported time report extension for " + file);
+            }
+        }
+        init(formats);
+    }
+
+    public static void init(Map<Path, ReportFormat> reportFiles) {
         if (TimeProfiler.reportFiles != null) {
             throw new RuntimeException("TimeProfiler.init() called while profiling was already in progress");
         }
-        TimeProfiler.reportFiles = reportFiles;
+        TimeProfiler.reportFiles = new LinkedHashMap<>(reportFiles);
 
         long startTime = time();
         buildTime = startTime;

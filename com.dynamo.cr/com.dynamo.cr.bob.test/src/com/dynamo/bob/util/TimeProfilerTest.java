@@ -126,6 +126,28 @@ public class TimeProfilerTest {
         assertTrue(data.findValuesAsText("name").contains("Generating bundle size report"));
     }
 
+    // Each report option selects the timing format even with a nonstandard, missing, or misleading extension.
+    @Test
+    public void testTimingReportFormatFollowsReportOption() throws Exception {
+        Path directory = Files.createTempDirectory("time-profiler-formats");
+        var result = Bob.invoke(null, Progress.discarding(), null, new String[]{
+                "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+                "--output", "build/time-profiler-formats",
+                "--platform", "wasm-web",
+                "--architectures", "wasm-web",
+                "--bundle-output", directory.resolve("bundle").toString(),
+                "--bundle-report-html", directory.resolve("size.htm").toString(),
+                "--build-report-html", directory.resolve("build").toString(),
+                "--build-report-json", directory.resolve("metrics.html").toString(),
+                "build", "bundle"
+        });
+        assertTrue(result.success);
+        JsonNode timeline = readHtmlTiming(directory.resolve("size_time.htm"));
+        assertEquals("Main thread", timeline.path("data").path(0).path("name").asText());
+        assertEquals(timeline, readHtmlTiming(directory.resolve("build_time")));
+        assertEquals(timeline, new ObjectMapper().readTree(directory.resolve("metrics_time.html").toFile()));
+    }
+
     // HTML and JSON preserve the same scope labels, and inline HTML escapes characters significant to scripts.
     @Test
     public void testTimingReportEmbedsSpecialCharacters() throws Exception {

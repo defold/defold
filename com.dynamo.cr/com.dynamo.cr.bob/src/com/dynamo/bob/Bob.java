@@ -26,6 +26,7 @@ import com.dynamo.bob.util.Library;
 import com.dynamo.bob.util.Library.Result;
 import com.dynamo.bob.util.PackedResources;
 import com.dynamo.bob.util.TimeProfiler;
+import com.dynamo.bob.util.TimeProfiler.ReportFormat;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.CommandLineParser;
 import org.apache.commons.cli.HelpFormatter;
@@ -56,6 +57,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -776,21 +778,21 @@ public class Bob {
 
             List<String> requestedCommands = Arrays.asList(cmd.getArgs());
             boolean hasBuildCommand = requestedCommands.isEmpty() || requestedCommands.contains("build");
-            List<File> reportFiles = new ArrayList<>();
+            Map<Path, ReportFormat> reportFiles = new LinkedHashMap<>();
             if (hasBuildCommand) {
                 if (build_report_json != null) {
-                    reportFiles.add(new File(build_report_json));
+                    reportFiles.put(Path.of(build_report_json), ReportFormat.JSON);
                 }
                 if (build_report_html != null) {
-                    reportFiles.add(new File(build_report_html));
+                    reportFiles.put(Path.of(build_report_html), ReportFormat.HTML);
                 }
             }
             String bundleReportHtml = cmd.getOptionValue("bundle-report-html");
             if (requestedCommands.contains("bundle") && bundleReportHtml != null && !cmd.hasOption("exclude-archive")) {
-                reportFiles.add(new File(bundleReportHtml));
+                reportFiles.put(Path.of(bundleReportHtml), ReportFormat.HTML);
             }
             if (!reportFiles.isEmpty()) {
-                TimeProfiler.init(reportFiles.stream().distinct().toList());
+                TimeProfiler.init(reportFiles);
             }
 
             Project project = null;
