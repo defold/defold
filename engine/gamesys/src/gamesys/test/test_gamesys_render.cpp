@@ -3201,6 +3201,44 @@ TEST_F(ModelTest, GltfPackedInstanceTransforms)
     }
 }
 
+// A pose-only override must bind the same cache at unit 0 that a textured skinned material binds at unit 1.
+TEST_F(ModelTest, PoseOnlyMaterialOverride)
+{
+    dmGameSystem::MaterialResource* textured;
+    dmGameSystem::MaterialResource* pose_only;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/builtins/materials/model_skinned.materialc", (void**)&textured));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/pose_only.materialc", (void**)&pose_only));
+    ASSERT_EQ(1u, dmRender::GetMaterialSamplerUnit(textured->m_Material, dmRender::SAMPLER_POSE_MATRIX_CACHE));
+    ASSERT_EQ(0u, dmRender::GetMaterialSamplerUnit(pose_only->m_Material, dmRender::SAMPLER_POSE_MATRIX_CACHE));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"), 0, Point3(0), Quat::identity(), Vector3(1));
+    ASSERT_NE((dmGameObject::HInstance)0, instance);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmRender::RenderListBegin(m_RenderContext);
+    dmGameObject::Render(m_Collection);
+    dmRender::RenderListEnd(m_RenderContext);
+
+    dmRender::TestSetMaterial(m_RenderContext, textured->m_Material);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
+    ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+    const dmRender::RenderObject* ro = dmRender::TestGetRenderObject(m_RenderContext, 0);
+    dmGraphics::HTexture pose_cache = ro->m_Textures[1];
+    ASSERT_NE((dmGraphics::HTexture)0, pose_cache);
+    ASSERT_NE((dmGraphics::HTexture)0, ro->m_Textures[0]);
+    ASSERT_NE(pose_cache, ro->m_Textures[0]);
+
+    dmRender::TestSetMaterial(m_RenderContext, pose_only->m_Material);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
+    ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+    ASSERT_EQ(pose_cache, dmRender::TestGetRenderObject(m_RenderContext, 0)->m_Textures[0]);
+
+    dmRender::TestSetMaterial(m_RenderContext, 0);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    dmResource::Release(m_Factory, pose_only);
+    dmResource::Release(m_Factory, textured);
+}
+
 class ModelCustomInstanceSkinningTest : public ModelTest
 {
     public:

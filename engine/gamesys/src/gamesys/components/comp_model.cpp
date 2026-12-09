@@ -588,14 +588,11 @@ namespace dmGameSystem
         return texture_res;
     }
 
-    static int32_t FillTextures(dmRender::RenderObject* ro, const ModelComponent* component, uint32_t material_index)
+    static void FillTextures(dmRender::RenderObject* ro, const ModelComponent* component, uint32_t material_index)
     {
         MaterialResource* material = GetMaterialResource(component, component->m_Resource, material_index);
 
-        int32_t first_free_index = -1;
-        bool first_free_index_set = false;
-
-        for(uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
+        for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
         {
             TextureResource* texture_res = component->m_Textures[i];
             if (!texture_res)
@@ -604,14 +601,7 @@ namespace dmGameSystem
             }
 
             ro->m_Textures[i] = texture_res ? texture_res->m_Texture : 0;
-
-            if (ro->m_Textures[i] == 0 && !first_free_index_set)
-            {
-                first_free_index_set = true;
-                first_free_index = i;
-            }
         }
-        return first_free_index;
     }
 
     static void HashMaterial(HashState32* state, const dmGameSystem::MaterialResource* material)
@@ -1519,39 +1509,21 @@ namespace dmGameSystem
     }
     #endif
 
-    static void SetupSkinnedMatrixCache(dmRender::RenderObject& ro, dmRender::HMaterial material, dmGraphics::HTexture cache_texture, int32_t first_free_index, dmGameObject::HInstance instance)
+    static void SetPoseMatrixCacheTexture(dmRender::RenderObject& ro, dmRender::HMaterial material, dmGraphics::HTexture cache_texture)
     {
-        if (dmRender::GetMaterialHasSkinnedMatrixCache(material))
+        uint32_t unit = dmRender::GetMaterialSamplerUnit(material, dmRender::SAMPLER_POSE_MATRIX_CACHE);
+        if (unit < dmRender::RenderObject::MAX_TEXTURE_COUNT)
         {
-            if (first_free_index >= 0)
-            {
-                if (dmRender::SetMaterialSampler(material,
-                    dmRender::SAMPLER_POSE_MATRIX_CACHE, first_free_index,
-                    dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
-                    dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
-                {
-                    ro.m_Textures[first_free_index] = cache_texture;
-                }
-                else
-                {
-                    dmLogOnceError("Unable to bind bone matrix cache texture for component '%s', does the shader(s) have a sampler named '%s'?",
-                        dmHashReverseSafe64(dmGameObject::GetIdentifier(instance)),
-                        dmHashReverseSafe64(dmRender::SAMPLER_POSE_MATRIX_CACHE));
-                }
-            }
-            else
-            {
-                dmLogOnceError("Unable to bind bone matrix cache texture for component '%s', no free texture slot available.",
-                    dmHashReverseSafe64(dmGameObject::GetIdentifier(instance)));
-            }
+            ro.m_Textures[unit] = cache_texture;
         }
     }
 
-    static int32_t FindNextFreeTextureSlot(dmRender::RenderObject* ro)
+    static int32_t FindNextFreeTextureSlot(dmRender::RenderObject* ro, dmRender::HMaterial material)
     {
         for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
         {
-            if (ro->m_Textures[i] == 0)
+            // An unskinned mesh can share a material with a skinned mesh in the same pass.
+            if (ro->m_Textures[i] == 0 && dmRender::GetMaterialSamplerNameHash(material, i) != dmRender::SAMPLER_POSE_MATRIX_CACHE)
             {
                 return (int32_t)i;
             }
@@ -1589,7 +1561,7 @@ namespace dmGameSystem
             return;
         }
 
-        int32_t unit = FindNextFreeTextureSlot(ro);
+        int32_t unit = FindNextFreeTextureSlot(ro, material);
         if (unit < 0)
         {
             dmLogOnceError("Unable to bind morph_targets texture for component '%s', no free texture slot available.",
@@ -1874,7 +1846,12 @@ namespace dmGameSystem
             }
         }
 
-        int32_t                  first_free_index = FillTextures(&ro, component, material_index);
+        FillTextures(&ro, component, material_index);
+        if (IsRenderItemSkinned(component, render_item))
+        {
+            SetPoseMatrixCacheTexture(ro, render_material, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
+        }
+
         MeshAttributeRenderData  shared_attribute_data;
         bool                     has_shared_attribute_data = false;
         bool                     shared_attributes_bound = false;
@@ -2033,8 +2010,6 @@ namespace dmGameSystem
                         *animation_attribute = saved_animation_attribute;
                     }
                 }
-                if (IsRenderItemSkinned(instance_component, instance_render_item))
-                    SetupSkinnedMatrixCache(ro, render_material, world->m_SkinnedAnimationData.m_BindPoseCacheTexture, first_free_index, instance_component->m_Instance);
             }
             else if (IsRenderItemSkinned(instance_component, render_item))
             {
@@ -2048,8 +2023,6 @@ namespace dmGameSystem
                 // This keeps non-playing skeleton setups aligned with non-skinned rendering without dropping the final frame of a completed one-shot animation.
                 instance_data.m_AnimationData = GetModelAnimationData(world, instance_component, graphics_context);
                 memcpy(instance_write_ptr, &instance_data, sizeof(instance_data));
-
-                SetupSkinnedMatrixCache(ro, render_material, world->m_SkinnedAnimationData.m_BindPoseCacheTexture, first_free_index, instance_component->m_Instance);
                 instance_write_ptr += sizeof(ModelSkinnedInstanceData);
             }
             else
@@ -2181,12 +2154,12 @@ namespace dmGameSystem
                 }
             }
 
-            int32_t first_free_index = FillTextures(&ro, component, material_index);
+            FillTextures(&ro, component, material_index);
             HComponentRenderConstants constants = component->m_RenderConstants;
 
             if (IsRenderItemSkinned(component, render_item))
             {
-                SetupSkinnedMatrixCache(ro, render_material, world->m_SkinnedAnimationData.m_BindPoseCacheTexture, first_free_index, component->m_Instance);
+                SetPoseMatrixCacheTexture(ro, render_material, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
 
                 // We need individual constants here, otherwise we will overwrite the values in the buffer.
                 // If the component doesn't have their own constant buffer, we need to retrieve a temporary constant buffer from the world.

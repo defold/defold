@@ -223,6 +223,24 @@ namespace dmGameSystem
             }
         }
 
+        if (dmRender::GetMaterialHasSkinnedMatrixCache(material))
+        {
+            uint32_t pose_unit = dmRender::GetMaterialSamplerUnit(material, dmRender::SAMPLER_POSE_MATRIX_CACHE);
+            if (pose_unit == dmRender::INVALID_SAMPLER_UNIT)
+            {
+                // Skinning shaders may use the pose cache without listing it in the material.
+                pose_unit = sampler_unit;
+            }
+
+            if (pose_unit >= dmRender::RenderObject::MAX_TEXTURE_COUNT ||
+                !dmRender::SetMaterialSampler(material, dmRender::SAMPLER_POSE_MATRIX_CACHE, pose_unit,
+                                              dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                              dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
+            {
+                dmLogError("Failed to assign texture unit %u to 'pose_matrix_cache' in material '%s'.", pose_unit, path);
+            }
+        }
+
         // Now we need to sort the textures based on sampler appearance
         for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
         {
