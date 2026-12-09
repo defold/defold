@@ -586,7 +586,8 @@ platforms:
         libPaths:   ["{{dynamo_home}}/lib/wasm_pthread-web", "{{dynamo_home}}/ext/lib/wasm_pthread-web"]
         flags: ["-pthread"]
         linkFlags: ["-pthread"]
-        emscriptenLinkFlags: ["ALLOW_MEMORY_GROWTH=1", "WASM=1"]
+        # Match the startup workers in scripts/cmake/platform_html5.cmake.
+        emscriptenLinkFlags: ["ALLOW_MEMORY_GROWTH=1", "WASM=1", "PTHREAD_POOL_SIZE=3"]
 
     symbolsPattern:  'dmengine.(js.symbols|wasm.debug.wasm)'
     zipContentPattern: 'dmengine.(wasm|js)'

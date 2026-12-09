@@ -125,6 +125,7 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
   target_link_libraries(test_graphics PRIVATE Threads::Threads dl)
 endif()
 defold_register_test_target(test_graphics ON "${GRAPHICS_TEST_SRC_DIR}")
+defold_test_run_on_pthread(test_graphics)
 
 # Needs the real basis transcoder (test_graphics above links the null one, where Transcode is a stub)
 defold_add_executable(test_transcoder

@@ -1,6 +1,10 @@
 defold_log("features.cmake:")
 
 option(BUILD_TESTS "Build unit tests" ON)
+option(DM_DISABLE_THREADS "Exercise single-threaded code paths in test builds" OFF)
+if(DM_DISABLE_THREADS)
+    target_compile_definitions(defold_sdk INTERFACE DM_DISABLE_THREADS)
+endif()
 option(WITH_THREADED_RENDERING "Internal threaded rendering capability (does not enable an unmigrated executor)" OFF)
 if(WITH_THREADED_RENDERING)
     target_compile_definitions(defold_sdk INTERFACE DM_THREADED_RENDERING=1)

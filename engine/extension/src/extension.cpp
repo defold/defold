@@ -30,11 +30,13 @@ struct ExtensionParamsImpl
     HContextRegistry m_ContextRegistry;
     void*            m_UserData;
     float            m_DT;
+    float            m_Time;
 
     ExtensionParamsImpl()
     : m_ContextRegistry(0)
     , m_UserData(0)
     , m_DT(0.0f)
+    , m_Time(0.0f)
     {
     }
 };
@@ -243,11 +245,23 @@ void* ExtensionParamsGetUserData(const ExtensionParams* params)
 
 bool ExtensionParamsGetFloat(const ExtensionParams* params, ExtensionParam param, float* out_value)
 {
-    if (param != EXTENSION_PARAM_DT)
-        return false;
-
-    *out_value = params->m_Impl->m_DT;
-    return true;
+    switch (param)
+    {
+        case EXTENSION_PARAM_DT:
+        {
+            *out_value = params->m_Impl->m_DT;
+            return true;
+        }
+        case EXTENSION_PARAM_TIME:
+        {
+            *out_value = params->m_Impl->m_Time;
+            return true;
+        }
+        default:
+        {
+            return false;
+        }
+    }
 }
 
 int ExtensionAppParamsSetContext(ExtensionAppParams* params, const char* name, void* context)
@@ -579,9 +593,10 @@ namespace dmExtension
         return RESULT_OK;
     }
 
-    Result Update(Params* params, float dt)
+    Result Update(Params* params, float time, float dt)
     {
         params->m_Impl->m_DT = dt;
+        params->m_Impl->m_Time = time;
         const ExtensionDesc* ed = dmExtension::GetFirstExtension();
         while (ed) {
             if (ed->m_Update && ed->m_Initialized)
@@ -596,6 +611,7 @@ namespace dmExtension
             ed = dmExtension::GetNextExtension(ed);
         }
         params->m_Impl->m_DT = 0.0f;
+        params->m_Impl->m_Time = 0.0f;
         return RESULT_OK;
     }
 
