@@ -323,6 +323,7 @@ namespace dmGraphics
         uint32_t m_VertexCount;
         float m_OffsetFactor;
         float m_OffsetUnits;
+        uint32_t m_Reserved; // The pipeline key is hashed and compared byte for byte.
     };
 
     struct DX12Context

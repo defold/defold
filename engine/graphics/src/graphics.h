@@ -482,6 +482,8 @@ namespace dmGraphics
      */
     void SetSwapInterval(HContext context, uint32_t swap_interval);
 
+    // stream_offsets supplies one byte offset per stream in declaration order.
+    HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride, const uint32_t* stream_offsets);
     bool     SetStreamOffset(HVertexDeclaration vertex_declaration, uint32_t stream_index, uint16_t offset);
     void     HashVertexDeclaration(HashState32 *state, HVertexDeclaration vertex_declaration);
     void     HashVertexDeclarationWithStride(HashState64* state, const VertexDeclaration* declaration);

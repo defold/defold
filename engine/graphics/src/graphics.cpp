@@ -3188,7 +3188,19 @@ namespace dmGraphics
 
     HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
+        return NewVertexDeclaration(context, stream_declaration, stride, 0);
+    }
+
+    HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride, const uint32_t* stream_offsets)
+    {
         HVertexDeclaration declaration = g_functions.m_NewVertexDeclarationStride(context, stream_declaration, stride);
+        if (declaration && stream_offsets)
+        {
+            for (uint32_t i = 0; i < declaration->m_StreamCount; ++i)
+            {
+                declaration->m_Streams[i].m_Offset = (uint16_t) stream_offsets[i];
+            }
+        }
         UpdateVertexDeclarationLayoutHash(declaration);
         return declaration;
     }

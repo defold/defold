@@ -588,6 +588,13 @@ TEST_F(dmGraphicsTest, HashInitializedVertexDeclarations)
     ASSERT_EQ(hashes[0], hashes[1]);
     ASSERT_NE(hashes[1], hashes[2]);
     ASSERT_NE(declarations[0]->m_PipelineHash, declarations[1]->m_PipelineHash);
+
+    const uint32_t offsets[] = { 0, 16 };
+    dmGraphics::HVertexDeclaration padded = dmGraphics::NewVertexDeclaration(m_Context, stream_declaration, 24, offsets);
+    ASSERT_EQ(16u, padded->m_Streams[1].m_Offset);
+    ASSERT_EQ(declarations[1]->m_PipelineHash, padded->m_PipelineHash);
+    dmGraphics::DeleteVertexDeclaration(padded);
+
     ASSERT_TRUE(dmGraphics::SetStreamOffset(declarations[1], 1, 3 * sizeof(float)));
     ASSERT_EQ(declarations[0]->m_PipelineHash, declarations[1]->m_PipelineHash);
 

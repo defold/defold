@@ -407,6 +407,46 @@ static void TestPartialUpdates(Fixture& fixture)
     puts("PASS: partial writes, usage transitions and zero-size update");
 }
 
+// Switching only the stride must select the matching Vulkan vertex input pipeline on every draw.
+static void TestVertexStride(Fixture& fixture)
+{
+    // At 12-byte intervals the positions form a fullscreen triangle.
+    // At 16-byte intervals all three positions are (-1, -1).
+    const float vertices[] = {
+        -1, -1, 0,
+         3, -1, -1,
+        -1,  3, -1,
+        -1,  0, 0
+    };
+    HContext context = fixture.m_Context;
+    HVertexBuffer buffer = NewVertexBuffer(context, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
+    HVertexStreamDeclaration streams = NewVertexStreamDeclaration(context);
+    AddVertexStream(streams, "position", 2, TYPE_FLOAT, false);
+    HVertexDeclaration stride12 = NewVertexDeclaration(context, streams, 12);
+    HVertexDeclaration stride16 = NewVertexDeclaration(context, streams, 16);
+    DeleteVertexStreamDeclaration(streams);
+
+    fixture.Begin();
+    EnableVertexBuffer(context, buffer, 0);
+    const HVertexDeclaration declarations[] = { stride12, stride16, stride12 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(declarations); ++i)
+    {
+        SetViewport(context, i * CELL_WIDTH, 0, CELL_WIDTH, TARGET_HEIGHT);
+        EnableVertexDeclaration(context, declarations[i], 0, 0, fixture.m_Program);
+        Draw(context, PRIMITIVE_TRIANGLES, 0, VERTICES_PER_TRIANGLE, 1);
+    }
+    const bool expected[] = { true, false, true };
+    fixture.CheckCellColors(DM_ARRAY_SIZE(expected), expected);
+    DisableVertexDeclaration(context, stride12);
+    DisableVertexBuffer(context, buffer);
+    fixture.End();
+
+    DeleteVertexDeclaration(stride16);
+    DeleteVertexDeclaration(stride12);
+    DeleteVertexBuffer(buffer);
+    puts("PASS: pipeline selection across vertex stride changes");
+}
+
 // Patching a buffer in pieces before its first draw must reuse one allocation.
 // The indexed draw checks that all the independently written pieces reach the GPU.
 static void TestConsecutiveWritesBeforeDraw(Fixture& fixture)
@@ -459,6 +499,7 @@ int main()
     Fixture fixture = {};
     fixture.Init();
     TestDeleteEmptyBuffers(fixture);
+    TestVertexStride(fixture);
     TestReuseAndDeletion(fixture);
     TestRepeatedReplacement(fixture);
     TestPartialUpdates(fixture);
