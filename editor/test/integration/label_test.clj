@@ -62,6 +62,8 @@
     (let [node-id (project/get-resource-node project "/label/test.label")]
       (test-util/with-prop [node-id :font nil]
         (is (nil? (g/node-value node-id :font-map)))
+        (is (false? (get-in (g/node-value node-id :_properties)
+                            [:properties :font-size :visible])))
         (let [text-layout (g/node-value node-id :text-layout)]
           (is (= 0 (:line-count text-layout)))
           (is (= 0 (:height text-layout))))
@@ -140,14 +142,24 @@
           (is (g/error-fatal? alpha-error))
           (is (= font-node (:_node-id alpha-error))))))))
 
-(deftest invalid-font-does-not-become-label-text-property-error-test
+;; A missing font should report its error on the font property and let the
+;; label display its property controls with the available style choices.
+(deftest label-properties-with-missing-font
   (test-util/with-loaded-project
     (let [node-id (project/get-resource-node project "/label/test.label")
           invalid-font (workspace/resolve-workspace-resource workspace "/fonts/unknown.font")]
       (test-util/with-prop [node-id :font invalid-font]
-        (is (g/error-fatal? (test-util/prop-error node-id :font)))
-        (is (nil? (g/node-value node-id :markup-error)))
-        (is (nil? (test-util/prop-error node-id :text)))))))
+        (let [node-properties (:properties (g/node-value node-id :_properties))]
+          (is (g/error-value? (g/node-value node-id :font-style-info)))
+          (is (g/error-fatal? (get-in node-properties [:font :error])))
+          (is (nil? (g/node-value node-id :markup-error)))
+          (is (nil? (get-in node-properties [:text :error])))
+          (is (false? (properties/visible? (:font-size node-properties))))
+          (is (true? (properties/read-only? (:outline node-properties))))
+          (is (true? (properties/read-only? (:shadow node-properties))))
+          (is (= {:type :choicebox
+                  :options [["" ""] ["default" "(default)"]]}
+                 (get-in node-properties [:style :edit-type]))))))))
 
 (deftest label-aabb-test
   (test-util/with-loaded-project

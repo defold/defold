@@ -290,7 +290,9 @@
             (dynamic label (properties/label-dynamic :label :arc-angle))
             (dynamic tooltip (properties/tooltip-dynamic :label :arc-angle)))
   (property font-size g/Num (default (protobuf/default Label$LabelDesc :font-size))
-            (dynamic visible (g/fnk [^:try font-style-info] (:vector? font-style-info)))
+            (dynamic visible (g/fnk [^:try font-style-info]
+                               (and (not (g/error-value? font-style-info))
+                                    (boolean (:vector? font-style-info)))))
             (dynamic error (g/fnk [_node-id font-size font-style-info]
                              (font-size-error _node-id font-style-info font-size)))
             (dynamic label (properties/label-dynamic :label :font-size)))
@@ -299,12 +301,14 @@
             (dynamic tooltip (properties/tooltip-dynamic :label :color)))
   (property outline types/Color (default (protobuf/default Label$LabelDesc :outline))
             (dynamic read-only? (g/fnk [^:try font-style-info]
-                                  (not (font/supports-effect? font-style-info :outline))))
+                                  (or (g/error-value? font-style-info)
+                                      (not (font/supports-effect? font-style-info :outline)))))
             (dynamic label (properties/label-dynamic :label :outline))
             (dynamic tooltip (properties/tooltip-dynamic :label :outline)))
   (property shadow types/Color (default (protobuf/default Label$LabelDesc :shadow))
             (dynamic read-only? (g/fnk [^:try font-style-info]
-                                  (not (font/supports-effect? font-style-info :shadow))))
+                                  (or (g/error-value? font-style-info)
+                                      (not (font/supports-effect? font-style-info :shadow)))))
             (dynamic label (properties/label-dynamic :label :shadow))
             (dynamic tooltip (properties/tooltip-dynamic :label :shadow)))
   (property leading g/Num (default (protobuf/default Label$LabelDesc :leading))
@@ -326,7 +330,10 @@
   (property style g/Str (default "default")
             (dynamic label (properties/label-dynamic :font :style))
             (dynamic tooltip (properties/tooltip-dynamic :font :style))
-            (dynamic edit-type (g/fnk [^:try font-style-info] (font/style-choices font-style-info)))
+            (dynamic edit-type (g/fnk [^:try font-style-info]
+                                 (font/style-choices
+                                   (when-not (g/error-value? font-style-info)
+                                     font-style-info))))
             (dynamic error (g/fnk [_node-id font-style-info style]
                              (font/style-error _node-id font-style-info style))))
   (property font resource/Resource ; Always assigned in load-fn.
