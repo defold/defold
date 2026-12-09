@@ -1031,10 +1031,8 @@ namespace dmInput
                         Action* action = binding->m_Actions.Get(trigger.m_ActionId);
                         if (action != 0x0)
                         {
-                            for (uint32_t i = 0; i < text_packet->m_Size; ++i) {
-                                action->m_Text[i] = text_packet->m_Text[i];
-                            }
-                            action->m_Count = text_packet->m_Size;
+                            action->m_Count = dmMath::Min(text_packet->m_Size, dmHID::MAX_CHAR_COUNT - 1);
+                            memcpy(action->m_Text, text_packet->m_Text, action->m_Count);
                             action->m_HasText = action->m_Count > 0;
                             if (action->m_HasText)
                             {
@@ -1057,10 +1055,8 @@ namespace dmInput
                         Action* action = binding->m_Actions.Get(trigger.m_ActionId);
                         if (action != 0x0)
                         {
-                            for (uint32_t i = 0; i < marked_packet->m_Size; ++i) {
-                                action->m_Text[i] = marked_packet->m_Text[i];
-                            }
-                            action->m_Count = marked_packet->m_Size;
+                            action->m_Count = dmMath::Min(marked_packet->m_Size, dmHID::MAX_CHAR_COUNT - 1);
+                            memcpy(action->m_Text, marked_packet->m_Text, action->m_Count);
                             action->m_HasText = marked_packet->m_HasText || action->m_Count > 0;
                             if (action->m_HasText)
                             {
@@ -1577,7 +1573,16 @@ namespace dmInput
         action.m_Consumed = 0;
         action.m_Source = source->m_Source;
         action.m_GamepadNameHash = source->m_IsGamepad ? GetGamepadNameHash(data->m_Binding, source->m_GamepadIndex) : 0;
-        if (source->m_HasText && source->m_Count > 0)
+        if (source->m_HasGamepadPacket)
+        {
+            action.m_GamepadPacket = source->m_GamepadPacket;
+            if (source->m_GamepadConnected)
+            {
+                action.m_Count = source->m_Count;
+                memcpy(action.m_GamepadName, source->m_Text, action.m_Count + 1);
+            }
+        }
+        else if (source->m_HasText && source->m_Count > 0)
         {
             action.m_Count = dmMath::Min((uint32_t)source->m_Count, (uint32_t)dmHID::MAX_CHAR_COUNT);
             memcpy(action.m_Text, source->m_Text, action.m_Count);
@@ -1600,10 +1605,7 @@ namespace dmInput
                 touch.m_ScreenDY = position.m_ScreenDY;
             }
         }
-        if (source->m_HasGamepadPacket)
-        {
-            action.m_GamepadPacket = source->m_GamepadPacket;
-        }
+
         if (source->m_GamepadConnected)
         {
             action.m_GamepadGuid = source->m_GamepadGuid;

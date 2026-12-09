@@ -69,6 +69,8 @@ foreach(_render_test IN ITEMS
   render_configure_test(${_render_test})
 endforeach()
 
+defold_test_run_on_pthread(test_render_execution)
+
 target_sources(test_render_frame_queue PRIVATE "${RENDER_TEST_ROOT}/render_frame_benchmark.cpp")
 target_sources(test_render_script PRIVATE "${RENDER_TEST_ROOT}/render_script_benchmark.cpp")
 target_sources(test_render PRIVATE "${RENDER_TEST_ROOT}/render_consumer_benchmark.cpp")
