@@ -462,6 +462,61 @@ TEST_F(dmRenderScriptTest, TestRenderScriptMessage)
     dmRender::DeleteRenderScript(m_Context, render_script);
 }
 
+// Message-handler commands must not fill the queue or grow constant snapshots while zero-size frames skip updates.
+TEST_F(dmRenderScriptTest, ZeroSizeMessageCommands)
+{
+    const char* source =
+        "function init(self)\n"
+        "    self.predicate = render.predicate({ 'tile' })\n"
+        "    self.constants = render.constant_buffer()\n"
+        "    self.constants.color = vmath.vector4(1)\n"
+        "end\n"
+        "function update(self, dt)\n"
+        "    assert(dt ~= 5, 'update must wait for a drawable window')\n"
+        "    render.set_view(vmath.matrix4_translation(vmath.vector3(dt, 0, 0)))\n"
+        "    render.set_projection(vmath.matrix4())\n"
+        "end\n"
+        "function on_message(self, id)\n"
+        "    render.set_viewport(0, 0, 10, 10)\n"
+        "    render.set_view(vmath.matrix4())\n"
+        "    render.set_projection(vmath.matrix4())\n"
+        "    render.draw(self.predicate, { constants = self.constants, frustum = vmath.matrix4() })\n"
+        "    render.draw_debug3d({ frustum = vmath.matrix4() })\n"
+        "    if id == hash('fail') then error('test callback failure') end\n"
+        "end\n";
+    dmRender::HRenderScript script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(source));
+    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, script);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::InitRenderScriptInstance(instance));
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    uint32_t command_capacity = instance->m_CommandCapacity;
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+    for (uint32_t frame = 0; frame <= command_capacity; ++frame)
+    {
+        ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("frame"), 0, 0, 0, 0, 0));
+        ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+        ASSERT_EQ(0u, instance->m_CommandBuffer.Size());
+        ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_TableCount);
+        ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_ReferenceCount);
+    }
+
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("fail"), 0, 0, 0, 0, 0));
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_FAILED, dmRender::DispatchRenderScriptInstance(instance));
+    ASSERT_EQ(0u, instance->m_CommandBuffer.Size());
+    ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_TableCount);
+    ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_ReferenceCount);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 5.0f));
+    ASSERT_EQ(0.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
+    ASSERT_EQ((const dmRender::RenderFrameView*)0, dmRender::GetRenderFrameView(instance->m_ScratchFrame));
+    dmPlatform::SetWindowSize(m_Window, 20, 10);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 7.0f));
+    ASSERT_EQ(7.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
+    dmRender::DeleteRenderScriptInstance(instance);
+    dmRender::DeleteRenderScript(m_Context, script);
+}
+
 TEST_F(dmRenderScriptTest, TestRenderScriptUserMessage)
 {
     const char* script =
@@ -2358,6 +2413,43 @@ TEST_F(dmRenderScriptTest, RecordedDrawSnapshotsCameraAfterLuaEdits)
         ASSERT_EQ(expected_debug.getElem(0, 0), m_Context->m_Projection.getElem(0, 0));
         dmRender::DeleteRenderFrame(frames[i]);
     }
+}
+
+// Message commands discarded at zero size must not change the camera or frustum inherited by the restored frame.
+TEST_F(dmRenderScriptTest, ZeroSizeMessagesPreserveCameraSelection)
+{
+    dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+    dmRender::RenderCamera* camera_data = m_Context->m_Recording.m_RenderCameras.Get(camera);
+    camera_data->m_View = Matrix4::translation(Vector3(7, 0, 0));
+    camera_data->m_Projection = Matrix4::identity();
+    camera_data->m_ViewProjection = camera_data->m_View;
+    const char* source =
+        "function update(self)\n"
+        "    if not self.selected then\n"
+        "        render.set_camera(camera.get_cameras()[1], {use_frustum = true})\n"
+        "        self.selected = true\n"
+        "    end\n"
+        "    render.draw(render.predicate({'tag'}))\n"
+        "end\n"
+        "function on_message(self) render.set_camera() end\n";
+    dmRender::HRenderScript script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(source));
+    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, script);
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("discard_selection"), 0, 0, 0, 0, 0));
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+    EXPECT_EQ(camera, instance->m_SelectedRenderCamera);
+    EXPECT_TRUE(instance->m_SelectedCameraUseFrustum);
+    EXPECT_EQ(0u, instance->m_CommandBuffer.Size());
+    dmPlatform::SetWindowSize(m_Window, 20, 10);
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    EXPECT_EQ(7.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
+    dmRender::DeleteRenderScriptInstance(instance);
+    dmRender::DeleteRenderScript(m_Context, script);
+    dmRender::DeleteRenderCamera(m_Context, camera);
 }
 
 // Discarded init commands and failed recordings must not change the camera inherited by a later frame.

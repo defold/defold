@@ -39,11 +39,16 @@
 #include <resource_private.h>
 #include <extension/extension.h>
 #include <gameobject/component.h>
+#include <gamesys/gamesys_ddf.h>
 #include <graphics/graphics_private.h>
 #include <graphics/null/graphics_null_private.h>
 #include <dmsdk/extension/extension.hpp>
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/engine/extension.hpp>
+#include <platform/window.hpp>
+#include <input/input_ddf.h>
+#include <graphics_adapter.h>
+#include <render/render_script.h>
 #include "test_engine.h"
 #include <graphics/graphics_test.hpp>
 #include "../engine.h"
@@ -1926,6 +1931,74 @@ struct WindowResizeMessages
     uint32_t m_Height;
 };
 
+extern uint64_t g_Flipped;
+
+static bool g_StartWithZeroSizeWindow = false;
+static bool g_ResizeToZeroOnBeginFrame = false;
+static uint32_t g_ZeroSizeClears = 0;
+static uint32_t g_ZeroSizeViewports = 0;
+static dmGraphics::NewContextFn g_NewNullContext;
+static dmGraphics::BeginFrameFn g_BeginNullFrame;
+static dmGraphics::ClearFn g_ClearNullContext;
+static dmGraphics::SetViewportFn g_SetNullViewport;
+static dmGraphics::GraphicsAdapterRegisterFunctionsCb g_RegisterNullFunctions;
+
+static dmGraphics::HContext NewTestGraphicsContext(const dmGraphics::ContextParams& params)
+{
+    if (g_StartWithZeroSizeWindow)
+    {
+        dmPlatform::SetWindowSize(params.m_Window, 0, 0);
+    }
+
+    return g_NewNullContext(params);
+}
+
+static void BeginTestGraphicsFrame(dmGraphics::HContext context)
+{
+    if (g_ResizeToZeroOnBeginFrame)
+    {
+        g_ResizeToZeroOnBeginFrame = false;
+        dmPlatform::SetWindowSize(dmGraphics::GetWindow(context), 0, 0);
+    }
+
+    g_BeginNullFrame(context);
+}
+
+static void ClearTestGraphicsContext(dmGraphics::HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
+{
+    if (dmGraphics::GetWindowWidth(context) == 0 || dmGraphics::GetWindowHeight(context) == 0)
+    {
+        ++g_ZeroSizeClears;
+        return;
+    }
+
+    g_ClearNullContext(context, flags, red, green, blue, alpha, depth, stencil);
+}
+
+static void SetTestGraphicsViewport(dmGraphics::HContext context, int32_t x, int32_t y, int32_t width, int32_t height)
+{
+    if (dmGraphics::GetWindowWidth(context) == 0 || dmGraphics::GetWindowHeight(context) == 0)
+    {
+        ++g_ZeroSizeViewports;
+    }
+
+    g_SetNullViewport(context, x, y, width, height);
+}
+
+static dmGraphics::GraphicsAdapterFunctionTable RegisterTestGraphicsFunctions()
+{
+    dmGraphics::GraphicsAdapterFunctionTable functions = g_RegisterNullFunctions();
+    g_NewNullContext = functions.m_NewContext;
+    g_BeginNullFrame = functions.m_BeginFrame;
+    g_ClearNullContext = functions.m_Clear;
+    g_SetNullViewport = functions.m_SetViewport;
+    functions.m_NewContext = NewTestGraphicsContext;
+    functions.m_BeginFrame = BeginTestGraphicsFrame;
+    functions.m_Clear = ClearTestGraphicsContext;
+    functions.m_SetViewport = SetTestGraphicsViewport;
+    return functions;
+}
+
 static void CollectWindowResize(dmMessage::Message* message, void* user_data)
 {
     if (message->m_Id != dmRenderDDF::WindowResized::m_DDFDescriptor->m_NameHash)
@@ -1974,6 +2047,936 @@ TEST_F(EngineTest, WindowResizeBeforeRenderContext)
     dmEngine::Delete(engine);
     dmEngineFinalize();
 }
+
+// A resize discovered by the first BeginFrame must skip startup drawing and still balance the frame lifecycle.
+TEST_F(EngineTest, ZeroSizeDuringStartupBeginFrame)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    g_ResizeToZeroOnBeginFrame = true;
+    g_ZeroSizeClears = 0;
+    g_ZeroSizeViewports = 0;
+    bool initialized = dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true);
+    g_ResizeToZeroOnBeginFrame = false;
+    EXPECT_TRUE(initialized);
+    EXPECT_EQ(0u, g_ZeroSizeClears);
+    EXPECT_EQ(0u, g_ZeroSizeViewports);
+    EXPECT_EQ(1u, dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext));
+    EXPECT_EQ(1u, dmGraphics::TestGetFlipCount(engine->m_GraphicsContext));
+    EXPECT_EQ(0u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+    EXPECT_EQ(0u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+    dmPlatform::SetWindowSize(engine->m_Window, 128, 96);
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    EXPECT_EQ(2u, dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext));
+    EXPECT_EQ(2u, dmGraphics::TestGetFlipCount(engine->m_GraphicsContext));
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
+// Starting with a zero-size surface must initialize GUI, input and cameras without rendering, then recover normally.
+TEST_F(EngineTest, ZeroSizeInitialWindow)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", "--config=display.width=640", "--config=display.height=480", project_path };
+    g_StartWithZeroSizeWindow = true;
+    g_Flipped = 0;
+    bool initialized = dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true);
+    g_StartWithZeroSizeWindow = false;
+    ASSERT_TRUE(initialized);
+    ASSERT_EQ(0u, g_Flipped);
+    ASSERT_EQ(0u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+    ASSERT_EQ(0u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+    uint32_t width, height;
+    dmGui::GetPhysicalResolution(engine->m_GuiContext, width, height);
+    ASSERT_EQ(640u, width);
+    ASSERT_EQ(480u, height);
+
+    dmGui::NewSceneParams scene_params;
+    scene_params.m_MaxNodes = 2;
+    dmGui::HScene scene = dmGui::NewScene(engine->m_GuiContext, &scene_params);
+    dmGui::HNode parent = dmGui::NewNode(scene, dmVMath::Point3(10, 20, 0), dmVMath::Vector3(20, 20, 0), dmGui::NODE_TYPE_BOX, 0);
+    dmGui::HNode child = dmGui::NewNode(scene, dmVMath::Point3(40, 50, 0), dmVMath::Vector3(10, 10, 0), dmGui::NODE_TYPE_BOX, 0);
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(scene, child, parent, true));
+    dmVMath::Point3 position = dmGui::GetNodePosition(scene, child);
+    ASSERT_NEAR(30.0f, position.getX(), 0.0001f);
+    ASSERT_NEAR(30.0f, position.getY(), 0.0001f);
+
+    dmInputDDF::MouseTrigger trigger = {};
+    trigger.m_Input = dmInputDDF::MOUSE_BUTTON_1;
+    trigger.m_Action = "pointer";
+    dmInputDDF::InputBinding binding = {};
+    binding.m_MouseTrigger.m_Data = &trigger;
+    binding.m_MouseTrigger.m_Count = 1;
+    dmInput::SetBinding(engine->m_GameInputBinding, &binding);
+    dmHID::HMouse mouse = dmHID::GetMouse(engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 15, 20);
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    ASSERT_EQ(0u, g_Flipped);
+    bool found_pointer = false;
+    dmInput::ActionIterator iterator = dmInput::IterateActions(engine->m_InputContext);
+    while (dmInput::ActionIterateNext(&iterator))
+    {
+        const dmInput::InputAction& action = *dmInput::GetInputAction(&iterator);
+        if (action.m_ActionId == dmHashString64("pointer"))
+        {
+            found_pointer = true;
+            ASSERT_NEAR(15.5f, action.m_Position.m_X, 0.0001f);
+            ASSERT_NEAR(459.5f, action.m_Position.m_Y, 0.0001f);
+            ASSERT_EQ(15, action.m_Position.m_ScreenX);
+            ASSERT_EQ(459, action.m_Position.m_ScreenY);
+        }
+    }
+
+    ASSERT_TRUE(found_pointer);
+
+    dmRender::HRenderCamera camera = dmRender::NewRenderCamera(engine->m_RenderContext);
+    dmRender::RenderCameraData data = {};
+    data.m_AutoAspectRatio = true;
+    data.m_Fov = 0.75f;
+    data.m_NearZ = 0.1f;
+    data.m_FarZ = 100.0f;
+    dmRender::SetRenderCameraData(engine->m_RenderContext, camera, &data);
+    position = dmVMath::Point3(0.0f, 0.0f, 0.0f);
+    dmVMath::Quat rotation = dmVMath::Quat::identity();
+    dmRender::UpdateRenderCamera(engine->m_RenderContext, camera, &position, &rotation);
+    dmVMath::Vector3 screen;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(engine->m_RenderContext, camera, dmVMath::Vector3(0, 0, -1), &screen));
+    ASSERT_NEAR(320.0f, screen.getX(), 0.0001f);
+    ASSERT_NEAR(240.0f, screen.getY(), 0.0001f);
+    dmRender::DeleteRenderCamera(engine->m_RenderContext, camera);
+
+    // Record a resize without cameras, followed by minimization, before creating another camera.
+    dmGraphics::ResizeWindow(engine->m_GraphicsContext, 800, 600);
+    dmGraphics::ResizeWindow(engine->m_GraphicsContext, 0, 0);
+    camera = dmRender::NewRenderCamera(engine->m_RenderContext);
+    dmRender::SetRenderCameraData(engine->m_RenderContext, camera, &data);
+    dmRender::UpdateRenderCamera(engine->m_RenderContext, camera, &position, &rotation);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(engine->m_RenderContext, camera, dmVMath::Vector3(0, 0, -1), &screen));
+    ASSERT_NEAR(400.0f, screen.getX(), 0.0001f);
+    ASSERT_NEAR(300.0f, screen.getY(), 0.0001f);
+    dmRender::DeleteRenderCamera(engine->m_RenderContext, camera);
+
+    dmGraphics::ResizeWindow(engine->m_GraphicsContext, 640, 480);
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    ASSERT_EQ(1u, g_Flipped);
+    dmGui::DeleteScene(scene);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
+// Zero-size resize events remain observable without corrupting geometry or rendering, and valid resizes recover.
+TEST_F(EngineTest, ZeroSizeWindowResize)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::OnWindowResize(engine, 128, 96);
+    dmEngine::OnWindowResize(engine, 0, 0);
+    ASSERT_EQ(0u, engine->m_PendingWindowResizeWidth);
+    ASSERT_EQ(0u, engine->m_PendingWindowResizeHeight);
+
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmMessage::HSocket socket;
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &socket));
+    WindowResizeMessages messages = {};
+    dmMessage::Dispatch(socket, CollectWindowResize, &messages);
+
+    dmPlatform::SetWindowSize(engine->m_Window, 128, 96);
+    dmMessage::Dispatch(socket, CollectWindowResize, &messages);
+    dmInputDDF::MouseTrigger mouse_trigger = {};
+    mouse_trigger.m_Input = dmInputDDF::MOUSE_BUTTON_1;
+    mouse_trigger.m_Action = "pointer";
+    dmInputDDF::TouchTrigger touch_trigger = {};
+    touch_trigger.m_Input = dmInputDDF::TOUCH_MULTI;
+    touch_trigger.m_Action = "touches";
+    dmInputDDF::InputBinding binding = {};
+    binding.m_MouseTrigger.m_Data = &mouse_trigger;
+    binding.m_MouseTrigger.m_Count = 1;
+    binding.m_TouchTrigger.m_Data = &touch_trigger;
+    binding.m_TouchTrigger.m_Count = 1;
+    dmInput::SetBinding(engine->m_GameInputBinding, &binding);
+    dmHID::Update(engine->m_HidContext);
+    dmHID::HMouse mouse = dmHID::GetMouse(engine->m_HidContext, 0);
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    const uint32_t sizes[][2] = { { 0, 0 }, { 256, 0 }, { 0, 192 } };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+    {
+        dmPlatform::SetWindowSize(engine->m_Window, sizes[i][0], sizes[i][1]);
+        dmMessage::Dispatch(socket, CollectWindowResize, &messages);
+        ASSERT_EQ(sizes[i][0], messages.m_Width);
+        ASSERT_EQ(sizes[i][1], messages.m_Height);
+        ASSERT_EQ(sizes[i][0], dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+        ASSERT_EQ(sizes[i][1], dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+        uint32_t input_width = 128;
+        uint32_t input_height = 96;
+        uint32_t width, height;
+        dmGui::GetPhysicalResolution(engine->m_GuiContext, width, height);
+        ASSERT_EQ(input_width, width);
+        ASSERT_EQ(input_height, height);
+
+        g_Flipped = 0;
+        bool released = i + 1 == DM_ARRAY_SIZE(sizes);
+        dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, !released);
+        dmHID::SetMousePosition(mouse, 10 + i, 20 + i);
+        dmHID::ClearTouches(dmHID::GetTouchDevice(engine->m_HidContext, 0));
+        dmHID::Phase phase = i == 0 ? dmHID::PHASE_BEGAN : dmHID::PHASE_MOVED;
+        if (released)
+        {
+            phase = dmHID::PHASE_ENDED;
+        }
+
+        dmHID::AddTouch(dmHID::GetTouchDevice(engine->m_HidContext, 0), 30 + i, 40 + i, 1, phase);
+        dmEngine::StepFrames(engine, 0.0f, 1);
+        ASSERT_EQ(0u, g_Flipped);
+        bool found_pointer = false;
+        bool found_touch = false;
+        dmInput::ActionIterator iterator = dmInput::IterateActions(engine->m_InputContext);
+        while (dmInput::ActionIterateNext(&iterator))
+        {
+            const dmInput::InputAction& action = *dmInput::GetInputAction(&iterator);
+            if (action.m_ActionId == dmHashString64("pointer"))
+            {
+                found_pointer = true;
+                ASSERT_NEAR((10.5f + i) * engine->m_Width / input_width, action.m_Position.m_X, 0.0001f);
+                ASSERT_NEAR(engine->m_Height - (20.5f + i) * engine->m_Height / input_height, action.m_Position.m_Y, 0.0001f);
+                ASSERT_EQ((int32_t) input_height - 1 - (int32_t) (20 + i), action.m_Position.m_ScreenY);
+                ASSERT_EQ(released, action.m_Released);
+            }
+
+            if (action.m_ActionId == dmHashString64("touches"))
+            {
+                found_touch = true;
+                ASSERT_EQ(1u, action.m_Count);
+                const dmHID::Touch& touch = action.m_Touch[0];
+                ASSERT_EQ((int32_t) ((30.5f + i) * engine->m_Width / input_width), touch.m_X);
+                ASSERT_EQ((int32_t) (engine->m_Height - (40.5f + i) * engine->m_Height / input_height), touch.m_Y);
+                ASSERT_EQ((int32_t) input_height - 1 - (int32_t) (40 + i), touch.m_ScreenY);
+                ASSERT_EQ(released, action.m_Released);
+            }
+        }
+
+        ASSERT_TRUE(found_pointer);
+        ASSERT_TRUE(found_touch);
+    }
+
+    dmPlatform::SetWindowSize(engine->m_Window, 256, 192);
+    g_Flipped = 0;
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    ASSERT_EQ(1u, g_Flipped);
+
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    receiver.m_Socket = socket;
+    dmRenderDDF::Resize resize = {};
+    dmhash_t resize_id = dmRenderDDF::Resize::m_DDFDescriptor->m_NameHash;
+    uintptr_t descriptor = (uintptr_t) dmRenderDDF::Resize::m_DDFDescriptor;
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, resize_id, 0, descriptor, &resize, sizeof(resize), 0));
+    g_Flipped = 0;
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    ASSERT_EQ(0u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+    ASSERT_EQ(0u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+    ASSERT_EQ(0u, g_Flipped);
+    resize.m_Width = 320;
+    resize.m_Height = 240;
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, resize_id, 0, descriptor, &resize, sizeof(resize), 0));
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    ASSERT_EQ(320u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+    ASSERT_EQ(240u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    ASSERT_EQ(1u, g_Flipped);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
+// Mouse and touch releases outside a small window must retain their unclamped coordinates.
+TEST_F(EngineTest, OutOfBoundsPointerRelease)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", "--config=display.width=960", "--config=display.height=640", project_path };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmPlatform::SetWindowSize(engine->m_Window, 10, 10);
+    dmInputDDF::MouseTrigger mouse_trigger = {};
+    mouse_trigger.m_Input = dmInputDDF::MOUSE_BUTTON_1;
+    mouse_trigger.m_Action = "pointer";
+    dmInputDDF::TouchTrigger touch_trigger = {};
+    touch_trigger.m_Input = dmInputDDF::TOUCH_MULTI;
+    touch_trigger.m_Action = "touches";
+    dmInputDDF::InputBinding binding = {};
+    binding.m_MouseTrigger.m_Data = &mouse_trigger;
+    binding.m_MouseTrigger.m_Count = 1;
+    binding.m_TouchTrigger.m_Data = &touch_trigger;
+    binding.m_TouchTrigger.m_Count = 1;
+    dmInput::SetBinding(engine->m_GameInputBinding, &binding);
+    dmHID::Update(engine->m_HidContext);
+    dmHID::HMouse mouse = dmHID::GetMouse(engine->m_HidContext, 0);
+    dmHID::HTouchDevice touch_device = dmHID::GetTouchDevice(engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 5, 5);
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    dmHID::AddTouch(touch_device, 5, 5, 1, dmHID::PHASE_BEGAN);
+    dmEngine::StepFrames(engine, 0.0f, 1);
+
+    dmHID::SetMousePosition(mouse, 15, 12);
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, false);
+    dmHID::ClearTouches(touch_device);
+    dmHID::AddTouch(touch_device, 15, 12, 1, dmHID::PHASE_ENDED);
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    bool found_pointer = false;
+    bool found_touch = false;
+    dmInput::ActionIterator iterator = dmInput::IterateActions(engine->m_InputContext);
+    while (dmInput::ActionIterateNext(&iterator))
+    {
+        const dmInput::InputAction& action = *dmInput::GetInputAction(&iterator);
+        if (action.m_ActionId == dmHashString64("pointer"))
+        {
+            found_pointer = true;
+            ASSERT_TRUE(action.m_Released);
+            ASSERT_NEAR(1488.0f, action.m_Position.m_X, 0.0001f);
+            ASSERT_NEAR(-160.0f, action.m_Position.m_Y, 0.0001f);
+            ASSERT_EQ(15, action.m_Position.m_ScreenX);
+            ASSERT_EQ(-3, action.m_Position.m_ScreenY);
+        }
+        else if (action.m_ActionId == dmHashString64("touches"))
+        {
+            found_touch = true;
+            ASSERT_EQ(1u, action.m_Count);
+            const dmHID::Touch& touch = action.m_Touch[0];
+            ASSERT_EQ(dmHID::PHASE_ENDED, touch.m_Phase);
+            ASSERT_EQ(1488, touch.m_X);
+            ASSERT_EQ(-160, touch.m_Y);
+            ASSERT_EQ(15, touch.m_ScreenX);
+            ASSERT_EQ(-3, touch.m_ScreenY);
+        }
+    }
+
+    ASSERT_TRUE(found_pointer);
+    ASSERT_TRUE(found_touch);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
+struct BuiltinCameraProjectionParams
+{
+    bool m_UseFixedProjection;
+    bool m_UpdateBeforeSelection;
+};
+
+class BuiltinCameraProjectionTest : public EngineParamsTest<BuiltinCameraProjectionParams>
+{
+};
+
+// Selecting camera projection before a camera exists must preserve rendering and adopt a later camera projection.
+TEST_P(BuiltinCameraProjectionTest, WaitsForCameraProjection)
+{
+    char project_path[512];
+    const char* argv[] = {
+        "dmengine", "--config=dmengine.unload_builtins=0",
+        "--config=bootstrap.main_collection=/render_script/main.collectionc",
+        "--config=bootstrap.render=/builtins/render/default.renderc",
+        "--config=display.width=640", "--config=display.height=480",
+        MAKE_PATH(project_path, "/game.projectc")
+    };
+    ASSERT_TRUE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+    dmRender::HRenderScriptInstance instance = m_Engine->m_RenderScriptPrototype->m_Instance;
+    dmPlatform::SetWindowSize(m_Engine->m_Window, 128, 96);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+
+    dmVMath::Matrix4 previous = dmVMath::Matrix4::orthographic(0, 640, 0, 480, -1, 1);
+    if (GetParam().m_UseFixedProjection)
+    {
+        ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("use_fixed_projection"), 0, 0, 0, 0, 0));
+        if (GetParam().m_UpdateBeforeSelection)
+        {
+            ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+            ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+        }
+
+        previous = dmVMath::Matrix4::orthographic(256, 384, 192, 288, -1, 1);
+    }
+
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("use_camera_projection"), 0, 0, 0, 0, 0));
+    dmGameSystemDDF::SetViewProjection message = {};
+    message.m_View = dmVMath::Matrix4::identity();
+    message.m_Projection = dmVMath::Matrix4::perspective(0.75f, 1.5f, 0.1f, 100.0f);
+    for (uint32_t frame = 0; frame < 4; ++frame)
+    {
+        if (frame == 2)
+        {
+            dmDDF::Descriptor* descriptor = dmGameSystemDDF::SetViewProjection::m_DDFDescriptor;
+            ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, descriptor->m_NameHash, 0, (uintptr_t)descriptor, &message, sizeof(message), 0));
+        }
+
+        ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+        dmRender::RenderScriptResult result = dmRender::UpdateRenderScriptInstance(instance, 0.0f);
+        EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, result);
+        if (result != dmRender::RENDER_SCRIPT_RESULT_OK)
+        {
+            return;
+        }
+
+        bool has_projection = false;
+        dmVMath::Matrix4 actual = dmVMath::Matrix4::identity();
+        // The world projection is recorded before the GUI projection.
+        for (uint32_t i = 0; i < instance->m_CommandBuffer.Size(); ++i)
+        {
+            const dmRender::Command& command = instance->m_CommandBuffer[i];
+            if (command.m_Type == dmRender::COMMAND_TYPE_SET_PROJECTION)
+            {
+                actual = *(const dmVMath::Matrix4*)command.m_Operands[0];
+                has_projection = true;
+                break;
+            }
+        }
+
+        EXPECT_TRUE(has_projection);
+        if (!has_projection)
+        {
+            return;
+        }
+
+        const dmVMath::Matrix4& expected = frame < 2 ? previous : message.m_Projection;
+        for (uint32_t row = 0; row < 4; ++row)
+        {
+            for (uint32_t col = 0; col < 4; ++col)
+            {
+                EXPECT_NEAR(expected.getElem(row, col), actual.getElem(row, col), 0.00001f);
+            }
+        }
+    }
+}
+
+const BuiltinCameraProjectionParams builtin_camera_projection_params[] = {
+    { false, false },
+    { true, false },
+    { true, true },
+};
+INSTANTIATE_TEST_CASE_P(BuiltinCameraProjection, BuiltinCameraProjectionTest, jc_test_values_in(builtin_camera_projection_params));
+
+class ZeroSizeProjectionTest : public jc_test_params_class<const char*>
+{
+};
+
+// Projection messages received at zero size must take effect when the same window dimensions return.
+TEST_P(ZeroSizeProjectionTest, ZeroSizeProjectionMessage)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", "--config=bootstrap.render=/builtins/render/default.renderc", project_path };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmRender::HRenderScriptInstance instance = engine->m_RenderScriptPrototype->m_Instance;
+    dmPlatform::SetWindowSize(engine->m_Window, 128, 96);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+    dmPlatform::SetWindowSize(engine->m_Window, 0, 0);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64(GetParam()), 0, 0, 0, 0, 0));
+    dmEngine::StepFrames(engine, 0.0f, 1);
+
+    dmPlatform::SetWindowSize(engine->m_Window, 128, 96);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+    dmRender::RenderScriptResult result = dmRender::UpdateRenderScriptInstance(instance, 0.0f);
+
+    float zoom = 1.0f;
+    if (strcmp(GetParam(), "use_fixed_fit_projection") == 0)
+    {
+        zoom = dmMath::Min(128.0f / engine->m_Width, 96.0f / engine->m_Height);
+    }
+
+    float width = 128.0f / zoom;
+    float height = 96.0f / zoom;
+    float left = (engine->m_Width - width) * 0.5f;
+    float bottom = (engine->m_Height - height) * 0.5f;
+    dmVMath::Matrix4 expected = dmVMath::Matrix4::orthographic(left, left + width, bottom, bottom + height, -1, 1);
+
+    dmVMath::Matrix4 actual = dmVMath::Matrix4::identity();
+    bool has_projection = false;
+    if (result == dmRender::RENDER_SCRIPT_RESULT_OK)
+    {
+        lua_State* L = instance->m_RenderContext->m_Recording.m_RenderScriptContext.m_LuaState;
+        int top = lua_gettop(L);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_RenderScriptDataReference);
+        lua_getfield(L, -1, "state");
+        lua_getfield(L, -1, "main_camera");
+        lua_getfield(L, -1, "proj");
+        has_projection = dmScript::IsMatrix4(L, -1);
+        if (has_projection)
+        {
+            actual = *dmScript::CheckMatrix4(L, -1);
+        }
+
+        lua_settop(L, top);
+    }
+
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, result);
+    ASSERT_TRUE(has_projection);
+    for (uint32_t row = 0; row < 4; ++row)
+    {
+        for (uint32_t col = 0; col < 4; ++col)
+        {
+            ASSERT_NEAR(expected.getElem(row, col), actual.getElem(row, col), 0.00001f);
+        }
+    }
+}
+
+const char* zero_size_projection_modes[] = { "use_fixed_projection", "use_fixed_fit_projection" };
+INSTANTIATE_TEST_CASE_P(ZeroSizeProjection, ZeroSizeProjectionTest, jc_test_values_in(zero_size_projection_modes));
+
+// Debug lines and text must remain frame-local while zero-size windows skip rendering.
+TEST_F(EngineTest, ZeroSizeDrawBufferCleanup)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmRender::ClearRenderObjects(engine->m_RenderContext);
+    dmPlatform::SetWindowSize(engine->m_Window, 0, 0);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+    dmRenderDDF::DrawLine line = {};
+    line.m_StartPoint = dmVMath::Point3(0, 0, 0);
+    line.m_EndPoint = dmVMath::Point3(1, 1, 0);
+    line.m_Color = dmVMath::Vector4(1, 1, 1, 1);
+    struct
+    {
+        dmRenderDDF::DrawDebugText m_Message;
+        char                       m_Text[5];
+    } text;
+    text.m_Message.m_Position = dmVMath::Point3(0, 0, 0);
+    text.m_Message.m_Color = dmVMath::Vector4(1, 1, 1, 1);
+    text.m_Message.m_Text = (const char*) ((uintptr_t) text.m_Text - (uintptr_t) &text);
+    dmStrlCpy(text.m_Text, "test", sizeof(text.m_Text));
+
+    uint32_t vertices[3], entries[3], bytes[3];
+    for (uint32_t frame = 0; frame < DM_ARRAY_SIZE(vertices); ++frame)
+    {
+        ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmRenderDDF::DrawLine::m_DDFDescriptor->m_NameHash, 0, (uintptr_t) dmRenderDDF::DrawLine::m_DDFDescriptor, &line, sizeof(line), 0));
+        ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmRenderDDF::DrawDebugText::m_DDFDescriptor->m_NameHash, 0, (uintptr_t) dmRenderDDF::DrawDebugText::m_DDFDescriptor, &text, sizeof(text), 0));
+        dmEngine::StepFrames(engine, 0.0f, 1);
+        vertices[frame] = engine->m_RenderContext->m_DebugRenderer.m_TypeData[dmRender::DEBUG_RENDER_TYPE_LINE_3D].m_RenderObject.m_VertexCount;
+        entries[frame] = engine->m_RenderContext->m_TextContext.m_TextEntries.Size();
+        bytes[frame] = engine->m_RenderContext->m_TextContext.m_TextBuffer.Size();
+    }
+
+    dmPlatform::SetWindowSize(engine->m_Window, 128, 96);
+    g_Flipped = 0;
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    uint32_t flipped = g_Flipped;
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    for (uint32_t frame = 0; frame < DM_ARRAY_SIZE(vertices); ++frame)
+    {
+        ASSERT_EQ(0u, vertices[frame]);
+        ASSERT_EQ(0u, entries[frame]);
+        ASSERT_EQ(0u, bytes[frame]);
+    }
+
+    ASSERT_EQ(1u, flipped);
+}
+
+// A render callback that invalidates the window must discard its commands and recover on the next valid frame.
+TEST_F(EngineTest, ZeroSizeResizeDuringRender)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmPlatform::SetWindowSize(engine->m_Window, 128, 96);
+    dmRender::HRenderScriptInstance instance = engine->m_RenderScriptPrototype->m_Instance;
+    dmRender::HRenderScript script = instance->m_RenderScript;
+    lua_State* L = instance->m_RenderContext->m_Recording.m_RenderScriptContext.m_LuaState;
+    const char* source =
+        "return function(self)\n"
+        "    window.set_size(0, 0)\n"
+        "    render.set_view(vmath.matrix4_translation(vmath.vector3(7, 9, 0)))\n"
+        "    render.set_projection(vmath.matrix4())\n"
+        "end";
+    ASSERT_EQ(0, luaL_loadstring(L, source));
+    ASSERT_EQ(0, lua_pcall(L, 0, 1, 0));
+    int callback = dmScript::Ref(L, LUA_REGISTRYINDEX);
+    int original = script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE];
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = callback;
+    dmVMath::Matrix4 previous_view = dmRender::GetViewMatrix(engine->m_RenderContext);
+    uint32_t begin_count = dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext);
+    uint32_t flip_count = dmGraphics::TestGetFlipCount(engine->m_GraphicsContext);
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    ASSERT_EQ(begin_count + 1, dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext));
+    ASSERT_EQ(flip_count + 1, dmGraphics::TestGetFlipCount(engine->m_GraphicsContext));
+    const dmVMath::Matrix4& current_view = dmRender::GetViewMatrix(engine->m_RenderContext);
+    for (uint32_t row = 0; row < 4; ++row)
+    {
+        for (uint32_t col = 0; col < 4; ++col)
+        {
+            ASSERT_EQ(previous_view.getElem(row, col), current_view.getElem(row, col));
+        }
+    }
+
+    uint32_t command_count = instance->m_CommandBuffer.Size();
+    uint32_t width = dmGraphics::GetWindowWidth(engine->m_GraphicsContext);
+    uint32_t height = dmGraphics::GetWindowHeight(engine->m_GraphicsContext);
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = original;
+    dmScript::Unref(L, LUA_REGISTRYINDEX, callback);
+    dmPlatform::SetWindowSize(engine->m_Window, 128, 96);
+    g_Flipped = 0;
+    dmEngine::StepFrames(engine, 0.0f, 1);
+    uint32_t flipped = g_Flipped;
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+    ASSERT_EQ(0u, width);
+    ASSERT_EQ(0u, height);
+    ASSERT_EQ(0u, command_count);
+    ASSERT_EQ(1u, flipped);
+}
+
+// A render timer that resizes to zero must skip Lua update and still finish the opened graphics frame.
+TEST_F(EngineTest, ZeroSizeResizeFromRenderTimer)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmRender::HRenderScriptInstance instance = engine->m_RenderScriptPrototype->m_Instance;
+    dmRender::HRenderScript script = instance->m_RenderScript;
+    lua_State* L = instance->m_RenderContext->m_Recording.m_RenderScriptContext.m_LuaState;
+    const char* source =
+        "return function(self)\n"
+        "    self.zero_size_updates = (self.zero_size_updates or 0) + 1\n"
+        "    timer.delay(0, false, function() window.set_size(0, 0) end)\n"
+        "end";
+    ASSERT_EQ(0, luaL_loadstring(L, source));
+    ASSERT_EQ(0, lua_pcall(L, 0, 1, 0));
+    int callback = dmScript::Ref(L, LUA_REGISTRYINDEX);
+    int original = script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE];
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = callback;
+    uint32_t begin_count = dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext);
+    uint32_t flip_count = dmGraphics::TestGetFlipCount(engine->m_GraphicsContext);
+    dmEngine::StepFrames(engine, 1.0f / 60.0f, 1);
+    dmEngine::StepFrames(engine, 1.0f / 60.0f, 1);
+    uint32_t width = dmGraphics::GetWindowWidth(engine->m_GraphicsContext);
+    uint32_t height = dmGraphics::GetWindowHeight(engine->m_GraphicsContext);
+    uint32_t begun = dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext) - begin_count;
+    uint32_t flipped = dmGraphics::TestGetFlipCount(engine->m_GraphicsContext) - flip_count;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_RenderScriptDataReference);
+    lua_getfield(L, -1, "zero_size_updates");
+    uint32_t updates = (uint32_t) lua_tointeger(L, -1);
+    lua_pop(L, 2);
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = original;
+    dmScript::Unref(L, LUA_REGISTRYINDEX, callback);
+    dmPlatform::SetWindowSize(engine->m_Window, 128, 96);
+    dmEngine::StepFrames(engine, 1.0f / 60.0f, 1);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+    ASSERT_EQ(0u, width);
+    ASSERT_EQ(0u, height);
+    ASSERT_EQ(1u, updates);
+    ASSERT_EQ(2u, begun);
+    ASSERT_EQ(begun, flipped);
+}
+
+// A timer restoring a surface that BeginFrame could not acquire must wait until the next frame to draw.
+TEST_F(EngineTest, ZeroSizeBeginFrameTimerRestoration)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmRender::HRenderScriptInstance instance = engine->m_RenderScriptPrototype->m_Instance;
+    dmRender::HRenderScript script = instance->m_RenderScript;
+    lua_State* L = instance->m_RenderContext->m_Recording.m_RenderScriptContext.m_LuaState;
+    const char* source =
+        "return function(self)\n"
+        "    self.updates = (self.updates or 0) + 1\n"
+        "    if self.updates == 1 then\n"
+        "        timer.delay(0, false, function()\n"
+        "            window.set_size(128, 96)\n"
+        "            render.set_view(vmath.matrix4_translation(vmath.vector3(9, 0, 0)))\n"
+        "        end)\n"
+        "    end\n"
+        "end";
+    ASSERT_EQ(0, luaL_loadstring(L, source));
+    ASSERT_EQ(0, lua_pcall(L, 0, 1, 0));
+    int callback = dmScript::Ref(L, LUA_REGISTRYINDEX);
+    int original = script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE];
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = callback;
+    dmEngine::StepFrames(engine, 0.125f, 1);
+    float previous_view = dmRender::GetViewMatrix(engine->m_RenderContext).getTranslation().getX();
+    uint32_t begin_count = dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext);
+    uint32_t flip_count = dmGraphics::TestGetFlipCount(engine->m_GraphicsContext);
+    g_ResizeToZeroOnBeginFrame = true;
+    dmEngine::StepFrames(engine, 0.125f, 1);
+    EXPECT_FALSE(g_ResizeToZeroOnBeginFrame);
+    g_ResizeToZeroOnBeginFrame = false;
+    EXPECT_EQ(128u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+    EXPECT_EQ(96u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+    EXPECT_EQ(previous_view, dmRender::GetViewMatrix(engine->m_RenderContext).getTranslation().getX());
+    EXPECT_EQ(begin_count + 1, dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext));
+    EXPECT_EQ(flip_count + 1, dmGraphics::TestGetFlipCount(engine->m_GraphicsContext));
+    lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_RenderScriptDataReference);
+    lua_getfield(L, -1, "updates");
+    EXPECT_EQ(1, lua_tointeger(L, -1));
+    lua_pop(L, 2);
+    dmEngine::StepFrames(engine, 0.125f, 1);
+    EXPECT_EQ(begin_count + 2, dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext));
+    EXPECT_EQ(flip_count + 2, dmGraphics::TestGetFlipCount(engine->m_GraphicsContext));
+    lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_RenderScriptDataReference);
+    lua_getfield(L, -1, "updates");
+    EXPECT_EQ(2, lua_tointeger(L, -1));
+    lua_pop(L, 2);
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = original;
+    dmScript::Unref(L, LUA_REGISTRYINDEX, callback);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
+// Render timers must advance once per simulation frame while drawing is suspended, including a timer-driven restoration.
+TEST_F(EngineTest, ZeroSizeRenderTimerRestoresWindow)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmRender::HRenderCamera camera = dmRender::NewRenderCamera(engine->m_RenderContext);
+    dmRender::HRenderScriptInstance instance = engine->m_RenderScriptPrototype->m_Instance;
+    dmRender::HRenderScript script = instance->m_RenderScript;
+    lua_State* L = instance->m_RenderContext->m_Recording.m_RenderScriptContext.m_LuaState;
+    const char* source =
+        "return function(self)\n"
+        "    self.updates = (self.updates or 0) + 1\n"
+        "    if self.updates == 1 then\n"
+        "        self.timer = timer.delay(0, true, function(self, handle, elapsed)\n"
+        "            self.ticks = (self.ticks or 0) + 1\n"
+        "            self.elapsed = (self.elapsed or 0) + elapsed\n"
+        "            render.set_camera(camera.get_cameras()[1], {use_frustum = true})\n"
+        "            render.set_view(vmath.matrix4_translation(vmath.vector3(9, 0, 0)))\n"
+        "            if self.ticks == 2 then window.set_size(128, 96) end\n"
+        "        end)\n"
+        "        window.set_size(0, 0)\n"
+        "    else\n"
+        "        timer.cancel(self.timer)\n"
+        "        render.set_camera()\n"
+        "    end\n"
+        "end";
+    ASSERT_EQ(0, luaL_loadstring(L, source));
+    ASSERT_EQ(0, lua_pcall(L, 0, 1, 0));
+    int callback = dmScript::Ref(L, LUA_REGISTRYINDEX);
+    int original = script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE];
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = callback;
+    uint32_t begin_count = dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext);
+    uint32_t flip_count = dmGraphics::TestGetFlipCount(engine->m_GraphicsContext);
+    float previous_view = dmRender::GetViewMatrix(engine->m_RenderContext).getTranslation().getX();
+    dmEngine::StepFrames(engine, 0.125f, 1);
+    for (uint32_t frame = 0; frame < 2; ++frame)
+    {
+        dmEngine::StepFrames(engine, 0.125f, 1);
+        EXPECT_EQ(begin_count + 1, dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext));
+        EXPECT_EQ(flip_count + 1, dmGraphics::TestGetFlipCount(engine->m_GraphicsContext));
+        EXPECT_EQ(previous_view, dmRender::GetViewMatrix(engine->m_RenderContext).getTranslation().getX());
+        EXPECT_EQ((dmRender::HRenderCamera)0, instance->m_SelectedRenderCamera);
+        EXPECT_FALSE(instance->m_SelectedCameraUseFrustum);
+        EXPECT_EQ(0u, instance->m_CommandBuffer.Size());
+        if (instance->m_ScratchFrame)
+        {
+            EXPECT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_TableCount);
+        }
+    }
+
+    EXPECT_EQ(128u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+    EXPECT_EQ(96u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+    lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_RenderScriptDataReference);
+    lua_getfield(L, -1, "updates");
+    EXPECT_EQ(1, lua_tointeger(L, -1));
+    lua_pop(L, 2);
+    dmEngine::StepFrames(engine, 0.125f, 1);
+    EXPECT_EQ(begin_count + 2, dmGraphics::TestGetBeginFrameCount(engine->m_GraphicsContext));
+    EXPECT_EQ(flip_count + 2, dmGraphics::TestGetFlipCount(engine->m_GraphicsContext));
+    lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_RenderScriptDataReference);
+    lua_getfield(L, -1, "updates");
+    EXPECT_EQ(2, lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "ticks");
+    EXPECT_EQ(3, lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "elapsed");
+    EXPECT_EQ(0.375f, (float)lua_tonumber(L, -1));
+    lua_pop(L, 2);
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = original;
+    dmScript::Unref(L, LUA_REGISTRYINDEX, callback);
+    dmRender::DeleteRenderCamera(engine->m_RenderContext, camera);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
+class ZeroSizeRenderSuspensionTest : public EngineParamsTest<bool>
+{
+};
+
+// Zero-size resizes must respect render suspension and resume timers only after rendering is explicitly enabled again.
+TEST_P(ZeroSizeRenderSuspensionTest, PreservesSuspension)
+{
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    ASSERT_TRUE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(argv), (char**) argv, true));
+    dmRender::HRenderScriptInstance instance = m_Engine->m_RenderScriptPrototype->m_Instance;
+    dmRender::HRenderScript script = instance->m_RenderScript;
+    lua_State* L = instance->m_RenderContext->m_Recording.m_RenderScriptContext.m_LuaState;
+    const char* source =
+        "return function(self)\n"
+        "    self.updates = (self.updates or 0) + 1\n"
+        "    if not self.timer then\n"
+        "        self.ticks = 0\n"
+        "        self.timer = timer.delay(0, true, function(self) self.ticks = self.ticks + 1 end)\n"
+        "    end\n"
+        "end";
+    ASSERT_EQ(0, luaL_loadstring(L, source));
+    ASSERT_EQ(0, lua_pcall(L, 0, 1, 0));
+    int callback = dmScript::Ref(L, LUA_REGISTRYINDEX);
+    int original = script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE];
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = callback;
+    dmEngine::StepFrames(m_Engine, 0.125f, 1);
+    if (GetParam())
+    {
+        dmRender::SetRenderPause(m_Engine->m_RenderContext, 1);
+    }
+    else
+    {
+        dmEngine::SetRenderEnabled(false);
+    }
+
+    // Stay suspended through zero and restoration, then resume first at zero and finally at a drawable size.
+    const uint32_t sizes[][2] = { { 128, 96 }, { 0, 0 }, { 128, 96 }, { 0, 0 }, { 128, 96 } };
+    for (uint32_t phase = 0; phase < DM_ARRAY_SIZE(sizes); ++phase)
+    {
+        dmPlatform::SetWindowSize(m_Engine->m_Window, sizes[phase][0], sizes[phase][1]);
+        if (phase == 3)
+        {
+            dmEngine::SetRenderEnabled(true);
+            dmRender::SetRenderPause(m_Engine->m_RenderContext, 0);
+        }
+
+        dmEngine::StepFrames(m_Engine, 0.125f, phase < 3 ? 2 : 1);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_RenderScriptDataReference);
+        lua_getfield(L, -1, "ticks");
+        EXPECT_EQ(phase < 3 ? 0 : (int) phase - 2, lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "updates");
+        EXPECT_EQ(phase == 4 ? 2 : 1, lua_tointeger(L, -1));
+        lua_pop(L, 2);
+    }
+
+    dmEngine::SetRenderEnabled(true);
+    dmRender::SetRenderPause(m_Engine->m_RenderContext, 0);
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = original;
+    dmScript::Unref(L, LUA_REGISTRYINDEX, callback);
+}
+
+const bool zero_size_render_suspension_modes[] = { false, true };
+INSTANTIATE_TEST_CASE_P(ZeroSizeRenderSuspension, ZeroSizeRenderSuspensionTest, jc_test_values_in(zero_size_render_suspension_modes));
+
+class ZeroSizeCameraSelectionTest : public EngineParamsTest<bool>
+{
+};
+
+// Cancelling a frame must roll back camera selection and frustum use for engine submission and synchronous updates.
+TEST_P(ZeroSizeCameraSelectionTest, CancelledSelection)
+{
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    bool initialized = dmEngine::Init(m_Engine, DM_ARRAY_SIZE(argv), (char**) argv, true);
+    EXPECT_TRUE(initialized);
+    if (!initialized)
+    {
+        return;
+    }
+
+    dmRender::HRenderContext context = m_Engine->m_RenderContext;
+    dmRender::HRenderCamera camera = dmRender::NewRenderCamera(context);
+    dmRender::RenderCameraData data = {};
+    data.m_Fov = 0.75f;
+    data.m_NearZ = 0.1f;
+    data.m_FarZ = 100.0f;
+    data.m_AspectRatio = 1.0f;
+    dmRender::SetRenderCameraData(context, camera, &data);
+    dmVMath::Point3 position(7, 0, 0);
+    dmVMath::Quat rotation = dmVMath::Quat::identity();
+    dmRender::UpdateRenderCamera(context, camera, &position, &rotation);
+    dmRender::HRenderScriptInstance instance = m_Engine->m_RenderScriptPrototype->m_Instance;
+    dmRender::HRenderScript script = instance->m_RenderScript;
+    lua_State* L = instance->m_RenderContext->m_Recording.m_RenderScriptContext.m_LuaState;
+    const char* source =
+        "return function(self)\n"
+        "    self.attempt = (self.attempt or 0) + 1\n"
+        "    render.set_view(vmath.matrix4())\n"
+        "    if self.attempt == 1 or self.attempt == 5 then\n"
+        "        render.set_camera(camera.get_cameras()[1], {use_frustum = true})\n"
+        "    elseif self.attempt == 2 or self.attempt == 4 then\n"
+        "        render.set_camera()\n"
+        "    end\n"
+        "    if self.attempt == 2 or self.attempt == 5 then window.set_size(0, 0) end\n"
+        "    render.draw(render.predicate({'tag'}))\n"
+        "end";
+    EXPECT_EQ(0, luaL_loadstring(L, source));
+    EXPECT_EQ(0, lua_pcall(L, 0, 1, 0));
+    int callback = dmScript::Ref(L, LUA_REGISTRYINDEX);
+    int original = script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE];
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = callback;
+    for (uint32_t attempt = 1; attempt <= 6; ++attempt)
+    {
+        dmPlatform::SetWindowSize(m_Engine->m_Window, 128, 96);
+        if (GetParam())
+        {
+            EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+        }
+        else
+        {
+            dmEngine::StepFrames(m_Engine, 0.0f, 1);
+        }
+
+        const bool selected = attempt <= 3;
+        EXPECT_EQ(selected ? camera : (dmRender::HRenderCamera)0, instance->m_SelectedRenderCamera);
+        EXPECT_EQ(selected, instance->m_SelectedCameraUseFrustum != 0);
+        EXPECT_EQ(selected ? -7.0f : 0.0f, dmRender::GetViewMatrix(context).getTranslation().getX());
+    }
+
+    script->m_FunctionReferences[dmRender::RENDER_SCRIPT_FUNCTION_UPDATE] = original;
+    dmScript::Unref(L, LUA_REGISTRYINDEX, callback);
+    dmRender::DeleteRenderCamera(context, camera);
+}
+
+const bool zero_size_camera_selection_synchronous[] = { false, true };
+INSTANTIATE_TEST_CASE_P(ZeroSizeCameraSelection, ZeroSizeCameraSelectionTest, jc_test_values_in(zero_size_camera_selection_synchronous));
 
 static const char* g_DeprecatedEngineContextNames[] = {
     "dmEngine::GetConfigFile is deprecated.",
@@ -3572,6 +4575,17 @@ int main(int argc, char **argv)
     dmDDF::RegisterAllTypes();
     jc_test_init(&argc, argv);
     dmHashEnableReverseHash(true);
+    for (uint32_t i = 0; i < dmGraphics::GetRegisteredAdaptersCount(); ++i)
+    {
+        dmGraphics::HGraphicsAdapter adapter = dmGraphics::GetRegisteredAdapter(i);
+        if (dmGraphics::GetAdapterFamily(adapter) == dmGraphics::ADAPTER_FAMILY_NULL)
+        {
+            g_RegisterNullFunctions = adapter->m_RegisterCb;
+            adapter->m_RegisterCb = RegisterTestGraphicsFunctions;
+            break;
+        }
+    }
+
     int ret = jc_test_run_all();
     ProfileFinalize();
     return ret;
