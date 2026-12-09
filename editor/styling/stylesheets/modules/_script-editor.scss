@@ -150,21 +150,11 @@
   -fx-background-color: transparent;
   -fx-padding: 0;
 }
-#signature-help-card .scroll-pane > .scroll-bar,
-#signature-help-card .scroll-pane > .corner {
-  -fx-background-color: transparent;
-}
-#signature-help-card .scroll-pane > .scroll-bar > .thumb {
-  -fx-background-color: -df-component-lighter;
-}
-#signature-help-card .scroll-pane > .scroll-bar > .thumb:hover,
-#signature-help-card .scroll-pane > .scroll-bar > .thumb:pressed {
-  -fx-background-color: -df-text-dark;
-}
 .signature-help-hint {
-  -fx-border-color: -df-component-lighter;
+  -fx-background-color: -df-background-light;
+  -fx-border-color: -df-background;
   -fx-border-width: 1px 0 0 0;
-  -fx-padding: 2px 6px;
+  -fx-padding: 0 2px;
   -fx-text-fill: -df-text-dark;
   -fx-font-size: 11px;
 }

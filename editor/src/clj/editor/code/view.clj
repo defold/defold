@@ -4327,7 +4327,7 @@
          :max-height max-height
          :children
          [{:fx/type fx.region/lifecycle
-           :style-class "hover-background"}
+           :style-class "completion-popup-background"}
           {:fx/type fx.v-box/lifecycle
            :children
            (let [children
