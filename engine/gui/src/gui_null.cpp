@@ -61,10 +61,6 @@ namespace dmGui
     const dmhash_t DEFAULT_LAYOUT = DEFAULT_LAYER;
     const uint16_t INVALID_INDEX = 0xffff;
 
-    InputAction::InputAction()
-    {
-    }
-
     HContext NewContext(const NewContextParams* params)
     {
         return 0;
@@ -390,7 +386,7 @@ namespace dmGui
         return RESULT_OK;
     }
 
-    Result DispatchInput(HScene scene, const InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
+    Result DispatchInput(HScene scene, const dmGameObject::InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
     {
         return RESULT_OK;
     }
