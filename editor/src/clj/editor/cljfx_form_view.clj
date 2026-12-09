@@ -68,6 +68,9 @@
             [util.text-util :as text-util])
   (:import [com.defold.control DefoldStringConverter]
            [java.io File]
+           [java.util Collection]
+           [javafx.collections FXCollections]
+           [javafx.collections.transformation SortedList]
            [javafx.event Event]
            [javafx.scene Node]
            [javafx.scene.control Cell ComboBox ListView ListView$EditEvent TableColumn TableColumn$CellEditEvent TableView TableView$ResizeFeatures]
@@ -256,8 +259,18 @@
                     :value value
                     :on-value-changed on-value-changed}})
 
-(defmethod cell-input-view :string [field]
-  (wrap-focus-text-field (default-cell-input-view field)))
+(defmethod cell-input-view :string [{:keys [on-commit on-cancel on-text-changed] :as field}]
+  (-> field
+      (assoc :on-value-changed on-commit)
+      form-input-view
+      ;; Consume Enter so TableView does not start another edit
+      ;; at the committed row's old visible position.
+      (assoc :on-action (fn consume-cell-action [^Event event]
+                          (.consume event)))
+      (cond-> on-text-changed
+        (assoc :on-text-changed on-text-changed))
+      (wrap-cancel-on-escape on-cancel)
+      wrap-focus-text-field))
 
 ;; endregion
 
@@ -973,7 +986,7 @@
                                                       column-path
                                                       ui-state
                                                       state-path]}]
-  (let [index (.getRow (.getTablePosition event))]
+  (let [index (first (.getRowValue event))]
     {:set-ui-state (update-in ui-state
                               (conj state-path :edit)
                               (fn [edit]
@@ -1053,24 +1066,46 @@
 (defmethod handle-event :table-select [{:keys [ui-state state-path fx/event]}]
   {:set-ui-state (assoc-in ui-state (conj state-path :selected-indices) event)})
 
-(defn- edited-table-cell-view [column
+(defmethod handle-event :table-select-items [{:keys [ui-state state-path fx/event]}]
+  {:set-ui-state (assoc-in ui-state (conj state-path :selected-indices) (mapv first event))})
+
+;; Bind a sorted view of [source-index value] rows to the table's comparator.
+;; Sorting changes only the display order, preserving the saved data and the
+;; source indices used for editing and deletion.
+(def ^:private prop-table-items
+  (fx/make-binding-prop
+    (fn bind-table-items [^TableView table items]
+      (let [sorted-items
+            (SortedList. (FXCollections/observableArrayList ^Collection items))
+
+            comparator-property (.comparatorProperty sorted-items)]
+        (.bind comparator-property (.comparatorProperty table))
+        (.setItems table sorted-items)
+        (fn unbind-table-items []
+          (.unbind comparator-property))))
+    fx.lifecycle/scalar))
+
+(defn- edited-table-cell-view [{:keys [type] :as column}
                                {:keys [value
                                        on-value-changed
                                        state-path
                                        state
                                        localization-state
                                        resource-string-converter]
-                                :or {value []}}
-                               item]
+                                :or {value []}}]
   (let [{:keys [edit]} state
         edit-path (into [(:index edit)] (:path column))
-        input-state-path (conj state-path :edit :state)]
+        item (get-in value edit-path)
+        input-state-path (conj state-path :edit :state)
+
+        keep-edit-event
+        {:event-type :keep-table-edit
+         :state-path state-path}]
     (-> column
         (assoc :fx/type cell-input-view
-               :value item
+               :value (or (:value edit) item)
                :max-width normal-field-width
-               :on-value-changed {:event-type :keep-table-edit
-                                  :state-path state-path}
+               :on-value-changed keep-edit-event
                :on-cancel {:event-type :cancel-table-edit
                            :state-path state-path}
                :on-commit {:event-type :commit-table-edit
@@ -1081,7 +1116,12 @@
                :localization-state localization-state
                :resource-string-converter resource-string-converter
                :state-path input-state-path)
-        (cond-> (contains? edit :state)
+        (cond->
+          (= :string type)
+          ;; Retain the committed formatter value while text is pending.
+          (assoc :value item :on-text-changed keep-edit-event)
+
+          (contains? edit :state)
           (assoc :state (:state edit))))))
 
 (defn- table-cell-value-factory [path [i x]]
@@ -1123,13 +1163,28 @@
           help))
       help)))
 
-(defn- table-column [{:keys [path type] :as column}
+;; Compare displayed text rather than indexed cell values. Using the column
+;; description as the property value keeps the comparator unchanged between
+;; renders; replacing it on every render would trigger sorting during edits.
+(def ^:private prop-table-column-comparator
+  (fx/make-prop
+    (fx.mutator/setter
+      (fn set-table-column-comparator [^TableColumn table-column column]
+        (.setComparator table-column
+                        (fn compare-table-cell-values [[_ left] [_ right]]
+                          (.compare String/CASE_INSENSITIVE_ORDER
+                                    (display-value-text column left)
+                                    (display-value-text column right))))))
+    fx.lifecycle/scalar))
+
+(defn- table-column [{:keys [path type sortable] :as column}
                      {:keys [state state-path value on-value-changed localization-state]
                       :or {value []}}]
   (let [{:keys [edit]} state]
     {:fx/type fx.table-column/lifecycle
      :reorderable false
-     :sortable false
+     :sortable (boolean sortable)
+     prop-table-column-comparator column
      :min-width (cond
                   (and (= :vec4 type)
                        (= path (:path edit)))
@@ -1196,10 +1251,8 @@
      :refs (when edit
              (let [i (:index edit)
                    path (:path edit)
-                   edited-column (coll/first-where #(= path (:path %)) columns)
-                   edited-value (or (:value edit)
-                                    (get-in value (into [i] path)))]
-               {[::edit i path] (edited-table-cell-view edited-column field edited-value)}))
+                   edited-column (coll/first-where #(= path (:path %)) columns)]
+               {[::edit i path] (edited-table-cell-view edited-column field)}))
      :desc {:fx/type fx.v-box/lifecycle
             :spacing 4
             :children [{:fx/type fx.stack-pane/lifecycle
@@ -1208,9 +1261,9 @@
                         [{:fx/type fxui/ext-with-advance-events
                           :desc {:fx/type fx.ext.table-view/with-selection-props
                                  :props {:selection-mode :multiple
-                                         :selected-indices (vec selected-indices)
-                                         :on-selected-indices-changed {:event-type :table-select
-                                                                       :state-path state-path}}
+                                         :selected-items (mapv #(vector % (get value %)) selected-indices)
+                                         :on-selected-items-changed {:event-type :table-select-items
+                                                                     :state-path state-path}}
                                  :desc {:fx/type fx.table-view/lifecycle
                                         :style-class ["table-view" "cljfx-table-view"]
                                         :editable true
@@ -1223,7 +1276,7 @@
                                         :column-resize-policy custom-table-resize-policy
                                         :columns (mapv #(table-column % field)
                                                        columns)
-                                        :items (into [] (map-indexed vector) value)
+                                        prop-table-items (coll/into-> value [] (map-indexed vector))
                                         :context-menu {:fx/type fx.context-menu/lifecycle
                                                        :items [{:fx/type fx.menu-item/lifecycle
                                                                 :text (localization-state add-message)
