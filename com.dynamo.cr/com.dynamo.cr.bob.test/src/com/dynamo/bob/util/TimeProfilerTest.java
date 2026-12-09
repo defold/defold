@@ -30,6 +30,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class TimeProfilerTest {
     private static JsonNode readHtmlTiming(Path html) throws IOException {
@@ -44,8 +45,8 @@ public class TimeProfilerTest {
     @Test
     public void testReportsRequireTheirCommand() throws Exception {
         var directory = Files.createTempDirectory("command-reports");
-        var buildReport = directory.resolve("build-report.html");
         var bundleReport = directory.resolve("bundle-report.html");
+        var buildReport = TimeProfiler.outputPath(bundleReport);
         var result = Bob.invoke(null, Progress.discarding(), null, new String[]{
                 "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
                 "--build-report-html", buildReport.toString(),
@@ -146,6 +147,36 @@ public class TimeProfilerTest {
         assertEquals("Main thread", timeline.path("data").path(0).path("name").asText());
         assertEquals(timeline, readHtmlTiming(directory.resolve("build_time")));
         assertEquals(timeline, new ObjectMapper().readTree(directory.resolve("metrics_time.html").toFile()));
+    }
+
+    // An explicit JSON report must survive a collision with the generated bundle timing report.
+    @Test
+    public void testReportPathCollisionFailsBeforeWriting() throws Exception {
+        Path directory = Files.createTempDirectory("conflicting-report-paths");
+        Path bundleReport = directory.resolve("report.html");
+        Path buildReport = Files.writeString(directory.resolve("report_time.html"), "{}");
+        Path bundleOutput = directory.resolve("bundle");
+
+        try {
+            Bob.invoke(null, Progress.discarding(), null, new String[]{
+                    "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+                    "--output", "build/conflicting-report-paths",
+                    "--platform", "wasm-web",
+                    "--architectures", "wasm-web",
+                    "--bundle-output", bundleOutput.toString(),
+                    "--bundle-report-html", bundleReport.toString(),
+                    "--build-report-json", directory.resolve(".").resolve(buildReport.getFileName()).toString(),
+                    "build", "bundle"
+            });
+            fail("Bob must reject conflicting report output paths");
+        } catch (Bob.OptionValidationException expected) {
+            assertEquals(1, expected.exitCode);
+        }
+
+        assertEquals("{}", Files.readString(buildReport));
+        assertFalse(Files.exists(bundleReport));
+        assertFalse(Files.exists(TimeProfiler.outputPath(buildReport)));
+        assertFalse(Files.exists(bundleOutput));
     }
 
     // HTML and JSON preserve the same scope labels, and inline HTML escapes characters significant to scripts.

@@ -49,6 +49,10 @@ public class ReportGenerator {
 
     public static final String REPORT_VERSION_NUMBER = "1.0.0";
 
+    public static Path excludedOutputPath(Path report) {
+        return report.resolveSibling("excluded_" + report.getFileName());
+    }
+
     /** Report outputs must not become source inputs on the next package build. */
     public static Set<Path> outputPaths(Project project) {
         Set<Path> paths = new HashSet<>();
@@ -56,9 +60,8 @@ public class ReportGenerator {
             String option = "build-report-" + format;
             if (!project.hasOption(option)) continue;
             Path path = Path.of(project.option(option, "report." + format)).toAbsolutePath().normalize();
-            String name = path.getFileName().toString();
             paths.add(path);
-            paths.add(path.resolveSibling("excluded_" + name));
+            paths.add(excludedOutputPath(path));
             paths.add(TimeProfiler.outputPath(path));
         }
         if (project.hasOption("bundle-report-html")) {

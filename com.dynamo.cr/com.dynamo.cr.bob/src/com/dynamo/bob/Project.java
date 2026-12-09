@@ -2017,7 +2017,7 @@ public class Project implements AutoCloseable {
             if (!hasOption(option)) continue;
             Path destination = Path.of(option(option, "report." + format)).toAbsolutePath();
             Files.createDirectories(destination.getParent());
-            Path excludedDestination = destination.resolveSibling("excluded_" + destination.getFileName());
+            Path excludedDestination = ReportGenerator.excludedOutputPath(destination);
             Files.writeString(destination, format.equals("html") ? report.generateHTML(resources) : resources);
             Files.writeString(excludedDestination, format.equals("html") ? report.generateHTML(excluded) : excluded);
         }

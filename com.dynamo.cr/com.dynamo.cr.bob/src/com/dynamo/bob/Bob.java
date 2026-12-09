@@ -25,6 +25,7 @@ import com.dynamo.bob.util.BuildInputDataCollector;
 import com.dynamo.bob.util.Library;
 import com.dynamo.bob.util.Library.Result;
 import com.dynamo.bob.util.PackedResources;
+import com.dynamo.bob.util.ReportGenerator;
 import com.dynamo.bob.util.TimeProfiler;
 import com.dynamo.bob.util.TimeProfiler.ReportFormat;
 import org.apache.commons.cli.CommandLine;
@@ -736,6 +737,32 @@ public class Bob {
        return expected.isInstance(exc) || (exc != null && isCause(expected, exc.getCause()));
     }
 
+    private static void reserveReportPath(Map<Path, String> destinations, Path path, String description)
+            throws IOException, OptionValidationException {
+        Path canonicalPath = path.toFile().getCanonicalFile().toPath();
+        String previous = destinations.putIfAbsent(canonicalPath, description);
+        if (previous != null) {
+            System.err.printf("Report output path '%s' is used by %s and %s. Choose different report filenames.%n",
+                    canonicalPath, previous, description);
+            throw new OptionValidationException(1);
+        }
+    }
+
+    private static void addReport(Map<Path, String> destinations, Map<Path, ReportFormat> timingReports,
+                                  String option, String filename, ReportFormat format, boolean includeExcluded)
+            throws IOException, OptionValidationException {
+        if (filename == null) {
+            return;
+        }
+        Path report = Path.of(filename).toAbsolutePath();
+        reserveReportPath(destinations, report, option);
+        if (includeExcluded) {
+            reserveReportPath(destinations, ReportGenerator.excludedOutputPath(report), "the excluded report for " + option);
+        }
+        reserveReportPath(destinations, TimeProfiler.outputPath(report), "the timing report for " + option);
+        timingReports.put(report, format);
+    }
+
     /**
      * Common entry point for both editor and bob
      * @param classLoader may be null
@@ -759,40 +786,42 @@ public class Bob {
             String buildDirectory = getOptionsValue(cmd, 'o', "build/default");
             String rootDirectory = getOptionsValue(cmd, 'r', cwd);
 
-            init();
-            PackedResources.unpackAllLibsAsync(Platform.getHostPlatform());
-
-            String build_report_json = null;
-            String build_report_html = null;
+            Map<String, String> projectOptions = new LinkedHashMap<>();
             if (cmd.hasOption("build-report")) {
                 System.out.println("--build-report option is deprecated. Use --build-report-json instead.");
                 String path = cmd.getOptionValue("build-report", "report.json");
                 if (path.endsWith(".json")) {
-                    build_report_json = path;
+                    projectOptions.put("build-report-json", path);
                 } else if (path.endsWith(".html")) {
-                    build_report_html = path;
+                    projectOptions.put("build-report-html", path);
                 }
             }
-            build_report_json = build_report_json != null ? build_report_json : cmd.getOptionValue("build-report-json");
-            build_report_html = build_report_html != null ? build_report_html : cmd.getOptionValue("build-report-html");
+            for (Option option : cmd.getOptions()) {
+                String name = option.getLongOpt();
+                projectOptions.put(name, option.hasArg() ? cmd.getOptionValue(name) : "true");
+            }
+            if (internalOptions != null) {
+                projectOptions.putAll(internalOptions);
+            }
 
             List<String> requestedCommands = Arrays.asList(cmd.getArgs());
             boolean hasBuildCommand = requestedCommands.isEmpty() || requestedCommands.contains("build");
-            Map<Path, ReportFormat> reportFiles = new LinkedHashMap<>();
+            Map<Path, String> reportDestinations = new LinkedHashMap<>();
+            Map<Path, ReportFormat> timingReports = new LinkedHashMap<>();
             if (hasBuildCommand) {
-                if (build_report_json != null) {
-                    reportFiles.put(Path.of(build_report_json), ReportFormat.JSON);
-                }
-                if (build_report_html != null) {
-                    reportFiles.put(Path.of(build_report_html), ReportFormat.HTML);
-                }
+                addReport(reportDestinations, timingReports, "--build-report-json", projectOptions.get("build-report-json"), ReportFormat.JSON, true);
+                addReport(reportDestinations, timingReports, "--build-report-html", projectOptions.get("build-report-html"), ReportFormat.HTML, true);
             }
-            String bundleReportHtml = cmd.getOptionValue("bundle-report-html");
-            if (requestedCommands.contains("bundle") && bundleReportHtml != null && !cmd.hasOption("exclude-archive")) {
-                reportFiles.put(Path.of(bundleReportHtml), ReportFormat.HTML);
+            String excludeArchive = projectOptions.get("exclude-archive");
+            if (requestedCommands.contains("bundle") && (excludeArchive == null || excludeArchive.equals("false"))) {
+                addReport(reportDestinations, timingReports, "--bundle-report-html", projectOptions.get("bundle-report-html"), ReportFormat.HTML, false);
             }
-            if (!reportFiles.isEmpty()) {
-                TimeProfiler.init(reportFiles);
+
+            init();
+            PackedResources.unpackAllLibsAsync(Platform.getHostPlatform());
+
+            if (!timingReports.isEmpty()) {
+                TimeProfiler.init(timingReports);
             }
 
             Project project = null;
@@ -882,14 +911,6 @@ public class Bob {
                     project.setOption("use-uncompressed-lua-source", "true");
                 }
 
-                if (cmd.hasOption("build-report")) {
-                    if (build_report_json != null) {
-                        project.setOption("build-report-json", build_report_json);
-                    } else if (build_report_html != null) {
-                        project.setOption("build-report-html", build_report_html);
-                    }
-                }
-
                 if (cmd.hasOption("max-cpu-threads")) {
                     try {
                         Integer.parseInt(cmd.getOptionValue("max-cpu-threads"));
@@ -900,19 +921,7 @@ public class Bob {
                     }
                 }
 
-                Option[] options = cmd.getOptions();
-                for (Option o : options) {
-                    if (cmd.hasOption(o.getLongOpt())) {
-                        if (o.hasArg()) {
-                            project.setOption(o.getLongOpt(), cmd.getOptionValue(o.getLongOpt()));
-                        } else {
-                            project.setOption(o.getLongOpt(), "true");
-                        }
-                    }
-                }
-                if (internalOptions != null) {
-                    internalOptions.forEach(project::setOption);
-                }
+                projectOptions.forEach(project::setOption);
 
                 // Get and set architectures list.
                 Platform platform = project.getPlatform();
