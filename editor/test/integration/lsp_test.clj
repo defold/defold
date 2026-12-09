@@ -1055,7 +1055,9 @@
 ;; Verifies that signature help resolves text and offset parameter labels to
 ;; highlight ranges, and falls back to the first signature when the active
 ;; signature is out of range. Guards against text labels matching inside an
-;; earlier parameter's type, like the "b" in "number".
+;; earlier parameter's type, like the "b" in "number", text labels before the
+;; first parenthesis being skipped, short labels matching inside the function
+;; name, and full labels matching a nested parameter instead of the outer one.
 (deftest signature-help-test
   (with-scratch-project "test/resources/lsp_project"
     (let [lsp (lsp/get-lsp)
@@ -1070,10 +1072,24 @@
           {:label "f(c)"
            :parameters [{:label [2 3]}]}
 
+          haskell-signature
+          {:label "putStrLn :: String -> IO ()"
+           :parameters [{:label "String"}]}
+
+          untyped-signature
+          {:label "foo(o)"
+           :parameters [{:label "o"}]}
+
+          emmylua-signature
+          {:label "pcall(f: sync fun(path: string) -> (), path: string): (true|false)"
+           :parameters [{:label "f: sync fun(path: string) -> ()"}
+                        {:label "path: string"}]
+           :activeParameter 1}
+
           response
           {:activeSignature 5
            :activeParameter 0
-           :signatures [text-signature offset-signature]}
+           :signatures [text-signature offset-signature haskell-signature untyped-signature emmylua-signature]}
 
           handlers
           {"initialize" (constantly {:capabilities {:signatureHelpProvider {}}})
@@ -1092,6 +1108,21 @@
                            {:label "f(c)"
                             :start 2
                             :end 3
+                            :doc nil
+                            :parameter-doc nil}
+                           {:label "putStrLn :: String -> IO ()"
+                            :start 12
+                            :end 18
+                            :doc nil
+                            :parameter-doc nil}
+                           {:label "foo(o)"
+                            :start 4
+                            :end 5
+                            :doc nil
+                            :parameter-doc nil}
+                           {:label "pcall(f: sync fun(path: string) -> (), path: string): (true|false)"
+                            :start 39
+                            :end 51
                             :doc nil
                             :parameter-doc nil}]}
              (signature-help! lsp (test-util/resource workspace "/foo.json") (data/->Cursor 0 1))))

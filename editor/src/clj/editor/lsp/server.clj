@@ -891,7 +891,7 @@
                                (if (.find matcher (int from))
                                  [(conj ranges [(.start matcher) (.end matcher)]) (.end matcher)]
                                  [(conj ranges nil) from]))))
-                         [[] (inc (or (string/index-of label "(") -1))]
+                         [[] 0]
                          parameters))
 
                      [start end] (get ranges index)]
