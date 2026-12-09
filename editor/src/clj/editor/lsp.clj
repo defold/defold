@@ -117,7 +117,7 @@
           (mapcat #(-> % val :capabilities :completion :trigger-characters)))
         (:server->server-state state)))
 
-(defn- set-view-node-completion-trigger-characters-tx [state resource view-node]
+(defn- set-view-node-trigger-characters-tx [state resource view-node]
   {:pre [(= view-node (get-in state [:resource->view-node resource]))]}
   [(g/set-property
      view-node
@@ -179,10 +179,10 @@
 (defn- capability-open-close? [capabilities]
   (-> capabilities :text-document-sync :open-close))
 
-(defn refresh-completion-trigger-characters-for-server-tx [state server]
+(defn refresh-trigger-characters-for-server-tx [state server]
   (for [[resource view-node] (:resource->view-node state)
         :when (server-handles-resource? server resource)]
-    (set-view-node-completion-trigger-characters-tx state resource view-node)))
+    (set-view-node-trigger-characters-tx state resource view-node)))
 
 (declare request-document-symbols)
 
@@ -202,7 +202,7 @@
         (ui/run-later
           (g/transact
             {:undoable false}
-            (refresh-completion-trigger-characters-for-server-tx state server))))
+            (refresh-trigger-characters-for-server-tx state server))))
       (if (:document-symbol capabilities)
         (reduce
           (fn [state resource]
@@ -429,7 +429,7 @@
               :let [view-node (get-in state [:resource->view-node resource])]
               :when view-node]
           (set-view-node-diagnostics-tx state resource view-node))
-        (refresh-completion-trigger-characters-for-server-tx state server))))
+        (refresh-trigger-characters-for-server-tx state server))))
   (a/close! in)
   (a/close! out))
 
@@ -825,7 +825,7 @@
           {:undoable false}
           (concat
             (set-view-node-diagnostics-tx state resource view-node)
-            (set-view-node-completion-trigger-characters-tx state resource view-node))))
+            (set-view-node-trigger-characters-tx state resource view-node))))
       state)))
 
 (defn- cancel-document-symbols-refresh [state resource]

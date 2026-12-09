@@ -4477,51 +4477,70 @@
                :screen-bounds (mapv #(.getVisualBounds ^Screen %) (Screen/getScreens))})))))
 
     (when editable
-      (let [signature-help (get-property view-node :signature-help)
+      (g/let-ec [signature-help (get-property view-node :signature-help evaluation-context)
+                 signature-help-request (g/user-data view-node :signature-help-request)
+                 {:keys [^Canvas canvas layout lines]} canvas-repaint-info
 
-            signature-help-request
-            (g/user-data view-node :signature-help-request)
+                 focused
+                 (when (or signature-help signature-help-request)
+                   (identical? canvas (some-> canvas .getScene ui/focus-owner)))
 
-            {:keys [^Canvas canvas layout lines]} canvas-repaint-info
+                 cursor
+                 (when focused
+                   (data/CursorRange->Cursor
+                     (first (get-property view-node :cursor-ranges evaluation-context))))
 
-            completion-item-count
-            (if (and completions-showing signature-help)
-              (count (g/node-value view-node :completions-combined))
-              0)
+                 popup-description
+                 (when (and focused signature-help)
+                   (let [completion-item-count
+                         (if completions-showing
+                           (count (g/node-value view-node :completions-combined evaluation-context))
+                           0)
 
-            [^Point2D completion-anchor]
-            (when signature-help
-              (completion-popup-anchor
-                canvas layout lines
-                (g/node-value view-node :visible-completion-ranges)
-                completion-item-count
-                (if (g/node-value view-node :completions-shortcut-text) 15 0)
-                (mapv #(.getVisualBounds ^Screen %) (Screen/getScreens))))
+                         [completion-anchor]
+                         (completion-popup-anchor
+                           canvas layout lines
+                           (g/node-value view-node :visible-completion-ranges evaluation-context)
+                           completion-item-count
+                           (if (g/node-value view-node :completions-shortcut-text evaluation-context) 15 0)
+                           (mapv #(.getVisualBounds ^Screen %) (Screen/getScreens)))
 
-            focused
-            (when (or signature-help signature-help-request)
-              (identical? canvas (some-> canvas .getScene ui/focus-owner)))
+                         font-name
+                         (get-property view-node :font-name evaluation-context)
 
-            cursor
-            (data/CursorRange->Cursor (first (get-property view-node :cursor-ranges)))
+                         font-size
+                         (get-property view-node :font-size evaluation-context)
 
-            font-name (get-property view-node :font-name)
-            font-size (get-property view-node :font-size)
-            docs (get-property view-node :signature-help-docs)
+                         docs
+                         (get-property view-node :signature-help-docs evaluation-context)
 
-            placement
-            (when (and focused signature-help)
-              (let [signatures (:signatures signature-help)
+                         signatures (:signatures signature-help)
 
-                    caret
-                    (data/cursor-rect layout lines (data/adjust-cursor lines cursor))]
-                (signature-help-popup-placement
-                  canvas
-                  caret
-                  (signature-label-metrics (mapv :label signatures) font-name font-size)
-                  (and docs (coll/any? (some-fn :doc :parameter-doc) signatures))
-                  completion-anchor
-                  (pos? (long completion-item-count)))))]
+                         caret
+                         (data/cursor-rect layout lines (data/adjust-cursor lines cursor))
+
+                         placement
+                         (signature-help-popup-placement
+                           canvas
+                           caret
+                           (signature-label-metrics (mapv :label signatures) font-name font-size)
+                           (and docs (coll/any? (some-fn :doc :parameter-doc) signatures))
+                           completion-anchor
+                           (pos? (long completion-item-count)))]
+                     (when placement
+                       (assoc placement
+                         :fx/type signature-help-popup-view
+                         :canvas canvas
+                         :signature-help signature-help
+                         :docs docs
+                         :hint (keymap/display-text
+                                 (g/node-value view-node :keymap evaluation-context)
+                                 :code.show-signature-help
+                                 nil)
+                         :project (g/node-value view-node :project evaluation-context)
+                         :font-name font-name
+                         :font-size font-size
+                         :view-node view-node))))]
         (when (or signature-help signature-help-request)
           (cond
             (not focused)
@@ -4529,19 +4548,7 @@
 
             (not= [lines cursor] signature-help-request)
             (request-signature-help! view-node)))
-        (ui/advance-graph-user-data-component!
-          view-node :signature-help-popup
-          (when placement
-            (assoc placement
-              :fx/type signature-help-popup-view
-              :canvas canvas
-              :signature-help signature-help
-              :docs docs
-              :hint (keymap/display-text (g/node-value view-node :keymap) :code.show-signature-help nil)
-              :project (g/node-value view-node :project)
-              :font-name font-name
-              :font-size font-size
-              :view-node view-node)))))
+        (ui/advance-graph-user-data-component! view-node :signature-help-popup popup-description)))
 
     ;; Repaint hovered regions
     (ui/advance-graph-user-data-component!
