@@ -35,7 +35,19 @@ runs:
         key: ${{ steps.apt.outputs.prefix }}
         restore-keys: ${{ steps.apt.outputs.prefix }}
 
-    # Capture the restored set before autoclean removes obsolete versions.
+    - name: Use the restored archives for APT installs
+      if: inputs.save-if-changed-from == ''
+      shell: bash
+      run: |
+        archives="$RUNNER_TEMP/apt-archives"
+        printf 'Dir::Cache::archives "%s/";\nAPT::Keep-Downloaded-Packages "true";\n' "$archives" | sudo tee /etc/apt/apt.conf.d/99defold-cache > /dev/null
+
+    # Playwright refreshes APT's indexes during installation.
+    - name: Remove obsolete packages before saving
+      if: inputs.save-if-changed-from != ''
+      shell: bash
+      run: sudo apt-get autoclean
+
     - name: Fingerprint the package archives
       id: archives
       shell: bash
@@ -50,14 +62,6 @@ runs:
           echo "digest=empty" >> "$GITHUB_OUTPUT"
         fi
 
-    - name: Use the restored archives for APT installs
-      if: inputs.save-if-changed-from == ''
-      shell: bash
-      run: |
-        archives="$RUNNER_TEMP/apt-archives"
-        printf 'Dir::Cache::archives "%s/";\nAPT::Keep-Downloaded-Packages "true";\n' "$archives" | sudo tee /etc/apt/apt.conf.d/99defold-cache > /dev/null
-        sudo apt-get autoclean
-
     - name: Save changed packages
       if: >-
         inputs.save-if-changed-from != '' &&
@@ -66,4 +70,5 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/apt-archives/*.deb
-        key: ${{ steps.apt.outputs.prefix }}${{ steps.archives.outputs.digest }}
+        # A recurring digest needs a new key to become the latest prefix match.
+        key: ${{ steps.apt.outputs.prefix }}${{ steps.archives.outputs.digest }}-${{ github.run_id }}-${{ github.run_attempt }}
