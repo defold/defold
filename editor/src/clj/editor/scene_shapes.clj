@@ -316,6 +316,7 @@
       (when position-buffer
         (attribute/make-attribute-buffer-binding
           position-buffer
+          0
           (first (shader/attribute-locations shader [position-attribute-info]))))
       (vtx/use-with (System/identityHashCode vbuf) vbuf shader)))
 

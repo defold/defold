@@ -602,26 +602,27 @@
 (defn push-mat4-floats!
   ^ByteBuffer [^ByteBuffer buffer ^Matrix4d value]
   (.putFloat buffer (.-m00 value))
-  (.putFloat buffer (.-m01 value))
-  (.putFloat buffer (.-m02 value))
-  (.putFloat buffer (.-m03 value))
   (.putFloat buffer (.-m10 value))
-  (.putFloat buffer (.-m11 value))
-  (.putFloat buffer (.-m12 value))
-  (.putFloat buffer (.-m13 value))
   (.putFloat buffer (.-m20 value))
-  (.putFloat buffer (.-m21 value))
-  (.putFloat buffer (.-m22 value))
-  (.putFloat buffer (.-m23 value))
   (.putFloat buffer (.-m30 value))
+  (.putFloat buffer (.-m01 value))
+  (.putFloat buffer (.-m11 value))
+  (.putFloat buffer (.-m21 value))
   (.putFloat buffer (.-m31 value))
+  (.putFloat buffer (.-m02 value))
+  (.putFloat buffer (.-m12 value))
+  (.putFloat buffer (.-m22 value))
   (.putFloat buffer (.-m32 value))
+  (.putFloat buffer (.-m03 value))
+  (.putFloat buffer (.-m13 value))
+  (.putFloat buffer (.-m23 value))
   (.putFloat buffer (.-m33 value)))
 
 (defn push-float-array!
   ^ByteBuffer [^ByteBuffer buffer ^float/1 value]
   (dotimes [index (alength value)]
-    (.putFloat buffer (aget value index))))
+    (.putFloat buffer (aget value index)))
+  buffer)
 
 (defn push-floats!
   ^ByteBuffer [^ByteBuffer buffer numbers]

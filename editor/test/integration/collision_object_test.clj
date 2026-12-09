@@ -20,10 +20,13 @@
             [editor.defold-project :as project]
             [editor.gl.pass :as pass]
             [editor.localization :as localization]
+            [editor.math :as math]
             [editor.properties :as properties]
+            [editor.scene :as scene]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [internal.graph.types :as gt]
+            [support.gl-support :as gl-support]
             [util.coll :as coll])
   (:import [com.dynamo.gamesys.proto Physics$CollisionObjectDesc]
            [com.jogamp.opengl GL3]))
@@ -221,6 +224,32 @@
           (do
             (is (nil? (:index-buffer geometry)))
             (is (pos? (get-in renderable [:user-data :point-count])))))))))
+
+;; Draw the mesh and hull position buffers in their display and picking passes
+;; so a binding signature change cannot silently drop either shape.
+(deftest mesh-and-hull-position-buffer-draw-test
+  (test-util/with-loaded-project
+    (gl-support/with-offscreen-gl
+      (doseq [[path display-pass] [["/collision_object/mesh_shape.collisionobject" pass/transparent]
+                                   ["/collision_object/hull_shape.collisionobject" pass/outline]]]
+        (let [node (test-util/resource-node project path)
+
+              world-scene
+              (scene/produce-world-space-scene {:scene (g/node-value node :scene)})]
+          (doseq [pass [display-pass pass/selection]]
+            (let [renderables
+                  (filterv #(get-in % [:user-data :geometry :position-buffer])
+                           (get-in world-scene [:renderables pass]))
+
+                  render-args
+                  {:pass pass
+                   :view math/identity-mat4
+                   :projection math/identity-mat4
+                   :texture math/identity-mat4}]
+              (is (pos? (count renderables)) path)
+              (doseq [{:keys [render-fn] :as renderable} renderables]
+                (render-fn gl render-args [renderable] 1))
+              (is (= GL3/GL_NO_ERROR (.glGetError gl)) path))))))))
 
 (deftest legacy-3d-convex-hull-preview-is-selectable
   (let [scene (collision-object/convex-hull-scene

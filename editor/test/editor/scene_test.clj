@@ -416,6 +416,7 @@
         (fn order [data pass]
           (mapv :node-id (scene/render-sort (get-in data [:renderables pass]))))]
     (is (= [:far :near :first :last] (order front pass/transparent)))
+    (is (= [:near :far :first :last] (order back pass/transparent)))
     (is (= [:near :far :first :last] (order back pass/selection)))
     (is (= [:far :first :last :near] (order back pass/outline)))
     (is (= (get-in back [:renderables pass/selection 0]) (first (:selected-renderables back))))

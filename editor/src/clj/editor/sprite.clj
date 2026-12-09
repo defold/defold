@@ -64,14 +64,29 @@
 ; Render assets
 (def outline-shader shaders/basic-color-straight-alpha-world-space)
 
-(defn- make-frame-data [animations size-mode size slice9 frame-index]
-  (let [texcoord-datas
-        (mapv (fn [animation]
-                (let [frame (get (:frames animation) frame-index)]
-                  (texture-set/vertex-data frame size-mode size slice9 :pivot-center)))
-              animations)
+(defn- secondary-animation-frame [animation image-name-hash frame-index]
+  (if-not image-name-hash
+    (get (:frames animation) frame-index)
+    (when-let [frame (get (:frame-by-image-name-hash animation) image-name-hash)]
+      (assoc frame
+        :flip-horizontal (:flip-horizontal animation)
+        :flip-vertical (:flip-vertical animation)))))
 
-        primary-vertex-data (first texcoord-datas)]
+(defn- make-frame-data [animations size-mode size slice9 frame-index]
+  (let [primary-frame (get (:frames (first animations)) frame-index)
+        image-name-hash (:image-name-hash primary-frame)
+        slice9 (when-not (:use-geometries primary-frame) slice9)
+
+        primary-vertex-data
+        (texture-set/vertex-data primary-frame size-mode size slice9 :pivot-center)
+
+        texcoord-datas
+        (coll/into-> (subvec animations 1) [primary-vertex-data]
+          (map (fn [animation]
+                 (let [secondary-frame
+                       (secondary-animation-frame animation image-name-hash frame-index)]
+                   (texture-set/secondary-texcoord-data
+                     primary-frame primary-vertex-data secondary-frame size-mode size slice9 :pivot-center)))))]
     {:texcoord-datas texcoord-datas
      :position-data (:position-data primary-vertex-data)
      :line-data (:line-data primary-vertex-data)}))
@@ -503,23 +518,41 @@
           texture-binding-name-index)))
 
 (g/defnk produce-scene-infos [scene-infos default-animation material-samplers default-tex-params]
-  (let [infos (util/detect-renames-and-update-all
-                scene-infos :sampler
-                material-samplers :name
-                (fn [scene-info maybe-material-sampler]
-                  (let [scene-info (assoc scene-info :animation (get (:anim-data scene-info) default-animation))]
-                    (if maybe-material-sampler
-                      (-> scene-info
-                          (assoc :sampler (:name maybe-material-sampler))
-                          (update :gpu-texture texture/set-params (material/sampler->tex-params maybe-material-sampler default-tex-params)))
-                      (update scene-info :gpu-texture texture/set-params default-tex-params)))))
-        infos (filterv :animation infos)]
+  (let [primary-animation
+        (get (:anim-data (first scene-infos)) default-animation)
+
+        scene-infos
+        (util/detect-renames-and-update-all
+          scene-infos :sampler
+          material-samplers :name
+          (fn [scene-info maybe-material-sampler]
+            (let [anim-data (:anim-data scene-info)
+
+                  animation
+                  (or (get anim-data default-animation)
+                      (when primary-animation
+                        (coll/first-where :first-animation (coll/vals anim-data))))
+
+                  scene-info (assoc scene-info :animation animation)]
+              (if maybe-material-sampler
+                (-> scene-info
+                    (assoc :sampler (:name maybe-material-sampler))
+                    (update :gpu-texture texture/set-params (material/sampler->tex-params maybe-material-sampler default-tex-params)))
+                (update scene-info :gpu-texture texture/set-params default-tex-params)))))
+
+        ;; Preserve a bound sampler's slot even if its atlas has no animation.
+        scene-infos
+        (coll/into-> scene-infos []
+          (filter (fn [info]
+                    (or (:animation info)
+                        (and primary-animation
+                             (:gpu-texture info))))))]
     (reduce
       (fn [acc i]
         (let [start-texture-unit (-> (acc (dec i)) :gpu-texture :texture-units peek inc)]
           (update-in acc [i :gpu-texture] texture/set-base-unit start-texture-unit)))
-      infos
-      (range 1 (count infos)))))
+      scene-infos
+      (range 1 (count scene-infos)))))
 
 (g/defnode SpriteNode
   (inherits resource-node/ResourceNode)

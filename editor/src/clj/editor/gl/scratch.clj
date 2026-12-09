@@ -20,10 +20,25 @@
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
+;; Scene views draw sequentially and upload each batch before reusing its CPU
+;; buffer. GPU objects remain per GL context. Use scratch buffers only within
+;; the current draw, since another draw with the same key can overwrite them.
 (defonce ^:private attribute-buffers-atom (atom {}))
 (defonce ^:private index-buffers-atom (atom {}))
 
 (defn attribute-buffer
+  "Supplies scratch storage for the requested vertex layout to update-data-fn.
+
+  Calls update-data-fn with the current java.nio.Buffer followed by args. The
+  first call for a given element-types vector and usage starts with an empty
+  direct ByteBuffer in native byte order. The function may fill that buffer in
+  place or return a replacement. The returned buffer must be flipped, must be
+  suitable for OpenGL, and must contain a whole number of vertices in the
+  layout specified by element-types.
+
+  Bind the returned AttributeBufferLifecycle for the current draw. The next
+  call with the same element-types and usage can overwrite the same storage,
+  even when it draws in another OpenGL context."
   [element-types usage update-data-fn & args]
   (let [key (pair element-types usage)
 
@@ -41,6 +56,19 @@
     (get buffers-by-key key)))
 
 (defn index-buffer
+  "Supplies scratch storage of the requested index type to update-data-fn.
+
+  Calls update-data-fn with the current index buffer followed by args. The first
+  call for a given data-type and usage starts with an empty direct ShortBuffer
+  for :type-unsigned-short or an empty direct IntBuffer for :type-unsigned-int,
+  both in native byte order. The function may fill that buffer in place or
+  return a replacement of the same class with whatever capacity it needs.
+  It must return the buffer flipped so its limit is the number of indices
+  to draw.
+
+  Bind the returned IndexBufferLifecycle for the current draw. The next call
+  with the same data-type and usage can overwrite the same storage, even when
+  it draws in another OpenGL context."
   [data-type usage update-data-fn & args]
   (let [key (pair data-type usage)
 

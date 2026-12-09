@@ -383,10 +383,17 @@
    usage])
 
 (defn- make-attribute-buffer-data
-  ^AttributeBufferData [^BufferData buffer-data usage]
+  ^AttributeBufferData [^BufferData buffer-data element-types usage]
   (ensure/argument buffer-data gl.types/gl-compatible-buffer-data?)
-  (ensure/argument usage graphics.types/usage?)
-  (->AttributeBufferData buffer-data usage))
+  (let [vertex-byte-size (graphics.types/element-types-byte-size element-types)
+        data-byte-size (buffers/total-byte-size (.-data buffer-data))]
+    (when-not (zero? (rem data-byte-size vertex-byte-size))
+      (throw (ex-info "buffer-data byte size must be divisible by the element-types byte size"
+                      {:buffer-data buffer-data
+                       :data-byte-size data-byte-size
+                       :element-types element-types
+                       :vertex-byte-size vertex-byte-size})))
+    (->AttributeBufferData buffer-data usage)))
 
 (defonce/record AttributeBufferLifecycle
   [request-id
@@ -412,19 +419,10 @@
   ^AttributeBufferLifecycle [request-id ^BufferData buffer-data element-types usage]
   (ensure/argument request-id graphics.types/request-id?)
   (ensure/argument element-types graphics.types/element-types? "%s must be a non-empty vector of ElementType values")
-  (let [attribute-buffer-data (make-attribute-buffer-data buffer-data usage)
-        ^BufferData checked-buffer-data (.-buffer-data attribute-buffer-data)
-        vertex-byte-size (graphics.types/element-types-byte-size element-types)
-        data-byte-size (buffers/total-byte-size (.-data checked-buffer-data))]
-    (if (zero? (rem data-byte-size vertex-byte-size))
-      (->AttributeBufferLifecycle request-id attribute-buffer-data element-types)
-      (throw
-        (ex-info
-          "buffer-data byte size must be divisible by the element-types byte size"
-          {:buffer-data buffer-data
-           :data-byte-size data-byte-size
-           :element-types element-types
-           :vertex-byte-size vertex-byte-size})))))
+  (ensure/argument usage graphics.types/usage?)
+  (let [attribute-buffer-data
+        (make-attribute-buffer-data buffer-data element-types usage)]
+    (->AttributeBufferLifecycle request-id attribute-buffer-data element-types)))
 
 (defn update-attribute-buffer
   "Applies the supplied update-data-fn to the internal java.nio.Buffer of the
@@ -436,11 +434,21 @@
   internal buffer can safely be modified in-place. Beware that a new
   AttributeBufferLifecycle instance will be returned in either case, and you
   must always use the returned AttributeBufferLifecycle instance to ensure the
-  changes are picked up by the GL objects in the scene-cache."
-  ^AttributeBufferLifecycle [attribute-buffer-lifecycle update-data-fn & args]
-  (apply update attribute-buffer-lifecycle
-         :attribute-buffer-data update :buffer-data buffers/update-buffer-data
-         update-data-fn args))
+  changes are picked up by the GL objects in the scene-cache. The byte size of
+  the Buffer returned by the update-data-fn must be divisible by the previously
+  established vertex byte size."
+  ^AttributeBufferLifecycle [^AttributeBufferLifecycle attribute-buffer update-data-fn & args]
+  (let [^AttributeBufferData attribute-buffer-data
+        (.-attribute-buffer-data attribute-buffer)
+
+        element-types (.-element-types attribute-buffer)
+
+        buffer-data
+        (apply buffers/update-buffer-data (.-buffer-data attribute-buffer-data) update-data-fn args)]
+    (->AttributeBufferLifecycle
+      (.-request-id attribute-buffer)
+      (make-attribute-buffer-data buffer-data element-types (.-usage attribute-buffer-data))
+      element-types)))
 
 (defonce/record AttributeBufferBinding
   [attribute-buffer-lifecycle
@@ -763,11 +771,23 @@
   internal buffer can safely be modified in-place. Beware that a new
   IndexBufferLifecycle instance will be returned in either case, and you
   must always use the returned IndexBufferLifecycle instance to ensure the
-  changes are picked up by the GL objects in the scene-cache."
-  ^IndexBufferLifecycle [index-buffer-lifecycle update-data-fn & args]
-  (apply update index-buffer-lifecycle
-         :index-buffer-data update :buffer-data buffers/update-buffer-data
-         update-data-fn args))
+  changes are picked up by the GL objects in the scene-cache. A replacement
+  Buffer must have the same class as the original."
+  ^IndexBufferLifecycle [^IndexBufferLifecycle index-buffer update-data-fn & args]
+  (let [original-buffer-data (graphics.types/buffer-data index-buffer)
+
+        ^BufferData buffer-data
+        (apply buffers/update-buffer-data original-buffer-data update-data-fn args)
+
+        original-class (class (.-data original-buffer-data))
+        replacement-class (class (.-data buffer-data))]
+    (when-not (= original-class replacement-class)
+      (throw (IllegalArgumentException.
+               (format "update-data-fn must return the same buffer class: expected %s, got %s"
+                       (.getName original-class)
+                       (.getName replacement-class)))))
+    (ensure/argument buffer-data gl.types/gl-compatible-buffer-data?)
+    (assoc-in index-buffer [:index-buffer-data :buffer-data] buffer-data)))
 
 (defn index-buffer-gl-type
   ^long [index-buffer]

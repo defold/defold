@@ -14,6 +14,8 @@
 
 (ns editor.slice9-test
   (:require [clojure.test :refer :all]
+            [editor.gl.texture :as texture]
+            [editor.graphics :as graphics]
             [editor.image :as image]
             [editor.slice9 :as slice9]
             [editor.sprite :as sprite]
@@ -295,8 +297,11 @@
 
         vertex-data
         #(texture-set/vertex-data % :size-mode-manual size nil :pivot-center)]
-    (is (= [(vertex-data frame) (vertex-data secondary-frame)] (:texcoord-datas initial-data)))
-    (is (= [(vertex-data next-frame) (vertex-data nil)] (:texcoord-datas next-data)))
+    (is (= (vertex-data frame) (first (:texcoord-datas initial-data))))
+    (is (= (select-keys (vertex-data secondary-frame) [:page-index :texture-transform :uv-data])
+           (get-in initial-data [:texcoord-datas 1])))
+    (is (= (vertex-data next-frame) (first (:texcoord-datas next-data))))
+    (is (= (vec (repeat 6 [0.0 0.0])) (get-in next-data [:texcoord-datas 1 :uv-data])))
     (is (= (:line-data (vertex-data next-frame)) (:line-data next-data)))
     (is (identical? next-data (:frame-data (update-fn next-state {:dt 0.0}))))
     (is (identical? (:updatable scene) (get-in scene [:children 0 :updatable])))
@@ -319,3 +324,149 @@
              (first (:texcoord-datas (:frame-data edited-state)))))
       (is (identical? (get-in edited-scene [:renderable :user-data :initial-frame-data])
                       (:frame-data (edited-update (assoc next-state :frame 10) {:dt 0.0})))))))
+
+;; A secondary sampler can use an image outside its selected animation. Verify
+;; the runtime's two frame-index lookups and the secondary animation's own flip.
+(deftest sprite-secondary-image-name-test
+  (let [corners [[0.0 0.0] [0.0 0.5] [0.5 0.5] [0.5 0.0]]
+        other-corners [[0.5 0.5] [0.5 1.0] [1.0 1.0] [1.0 0.5]]
+
+        animation
+        {:id "walk" :start 2 :end 3 :fps 1 :playback :playback-loop-forward}
+
+        texture-set
+        {:width 64
+         :height 64
+         :tex-coords (float-bytes (coll/into-> [corners other-corners] [] cat cat))
+         :tex-dims (float-bytes [32 32 32 32])
+         :frame-indices [0 1 1]
+         :image-name-hashes [11 22 33]
+         :page-indices [0 1]
+         :geometries [{:trim-mode :sprite-trim-mode-off} {:trim-mode :sprite-trim-mode-off}]
+         :animations [animation]}
+
+        primary (texture-set/make-anim-data texture-set [nil nil nil])
+
+        ;; Hash 22 names physical image 0. The secondary animation plays image
+        ;; 1, so indexing its frames would pick the wrong UVs.
+        secondary
+        (texture-set/make-anim-data
+          (assoc texture-set
+            :image-name-hashes [44 55 22 66]
+            :frame-indices [0 1 0 1]
+            :animations [(assoc animation :id "idle" :start 3 :end 4 :flip-horizontal 1)])
+          [nil nil nil nil])
+
+        scene-infos
+        (sprite/produce-scene-infos
+          {:scene-infos [{:sampler "diffuse" :anim-data primary :gpu-texture @texture/white-pixel}
+                         {:sampler "mask" :anim-data {} :gpu-texture @texture/white-pixel}
+                         {:sampler "normal" :anim-data secondary :gpu-texture @texture/white-pixel}]
+           :default-animation "walk"
+           :default-tex-params {}
+           :material-samplers []})
+
+        scene
+        (sprite/produce-scene
+          {:scene-infos scene-infos
+           :size-mode :size-mode-auto
+           :size [32 32]})
+
+        channels
+        (get-in scene [:renderable :user-data :initial-frame-data :texcoord-datas])]
+    (is (= [1 0 0] (mapv :page-index channels)))
+    (is (= (vec (repeat 6 [0.0 0.0])) (:uv-data (channels 1))))
+    (is (= [[0.5 0.0] [0.0 0.0] [0.5 0.5] [0.0 0.0] [0.0 0.5] [0.5 0.5]]
+           (:uv-data (channels 2))))))
+
+;; Two nine-slice sprites share scratch storage. A missing middle sampler must
+;; overwrite all 54 UVs and preserve both the next sampler and the next sprite.
+(deftest missing-slice9-sampler-overwrites-reused-buffer-test
+  (let [matched (assoc frame :image-name-hash 7)
+        primary {:frames [matched]}
+        present {:frames [frame] :frame-by-image-name-hash {7 frame}}
+
+        frame-data
+        (fn frame-data [middle]
+          (let [scene
+                (sprite/produce-scene
+                  {:size-mode :size-mode-manual
+                   :size [64.0 32.0]
+                   :slice9 [2.0 3.0 4.0 5.0]
+                   :scene-infos (mapv #(hash-map :animation %)
+                                      [primary middle present])})]
+            (get-in scene [:renderable :user-data :initial-frame-data])))
+
+        full (frame-data present)
+        missing (frame-data {:frames [frame]})
+
+        texcoord
+        {:semantic-type :semantic-type-texcoord :vector-type :vector-type-vec2 :data-type :type-float}
+
+        stride (* 3 2 Float/BYTES)
+        layout {:size stride :attributes [texcoord texcoord texcoord]}
+        buffer (ByteBuffer/allocate (* 2 54 stride))
+
+        read-channel
+        (fn read-channel [sprite-index channel]
+          (coll/into-> (range 54) []
+            (map (fn [vertex]
+                   (let [offset
+                         (+ (* stride
+                               (+ (long vertex)
+                                  (* 54
+                                     (long sprite-index))))
+                            (* 2
+                               Float/BYTES
+                               (long channel)))]
+                     [(.getFloat buffer offset)
+                      (.getFloat buffer (+ offset Float/BYTES))])))))
+
+        expected
+        (mapv #(mapv float %)
+              (get-in full [:texcoord-datas 1 :uv-data]))]
+    (graphics/put-attribute-data! buffer layout [full full])
+    (.clear buffer)
+    (graphics/put-attribute-data! buffer layout [missing full])
+    (is (= (vec (repeat 54 [0.0 0.0])) (read-channel 0 1)))
+    (is (= expected (read-channel 0 2) (read-channel 1 1)))))
+
+;; All samplers use the driving mesh's vertex order, even when the secondary
+;; image is rotated and its own mesh has a different number of vertices.
+(deftest trimmed-sprite-secondary-uv-test
+  (let [primary
+        (assoc frame
+          :use-geometries true
+          :flip-horizontal true
+          :indices [0 1 2]
+          :vertex-coords [[0.5 -0.5] [-0.5 -0.5] [0.0 0.5]]
+          :vertex-tex-coords [[0.0 0.0] [1.0 0.0] [0.5 1.0]])
+
+        secondary-data
+        (texture-set/make-anim-data
+          {:width 256
+           :height 128
+           :geometries [{:rotated true
+                         :width 128
+                         :height 64
+                         :center-x 128
+                         :center-y 64
+                         :trim-mode :sprite-trim-mode-off}]
+           :tex-coords (float-bytes (coll/into-> (:tex-coords frame) [] cat))
+           :tex-dims (float-bytes [128 64])
+           :frame-indices [0]
+           :page-indices [0]
+           :animations [{:id "image" :start 0 :end 1}]}
+          [nil])
+
+        scene
+        (sprite/produce-scene
+          {:size-mode :size-mode-auto
+           :size [128.0 64.0]
+           :scene-infos [{:animation {:frames [primary]}}
+                         {:animation (secondary-data "image")}]})
+
+        data (get-in scene [:renderable :user-data :initial-frame-data])]
+    (is (= 3 (count (:position-data data))))
+    (is (= [[0.375 1.0] [0.375 0.0] [0.625 0.5]]
+           (get-in data [:texcoord-datas 1 :uv-data])))))

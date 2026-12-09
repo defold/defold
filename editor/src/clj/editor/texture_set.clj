@@ -63,18 +63,6 @@
         height (.get tex-dims (inc offset))]
     {:width width :height height}))
 
-;; Animation frames store canonical quad UVs in Bob order,
-;; before animation flips.
-;; Apply the explicit flip flags when generating quad or slice-9 vertex data.
-(defn- ->anim-frame
-  [page-index quad-tex-coords tex-dim frame-geometry]
-  {:page-index page-index
-   :tex-coords quad-tex-coords
-   :atlas-rotated (true? (:rotated frame-geometry))
-   :width (:width tex-dim)
-   :height (:height tex-dim)
-   :pivot [(or (:pivot-x frame-geometry) 0.0) (or (:pivot-y frame-geometry) 0.0)]})
-
 (defn- double-vector->2d-points
   ([double-vector reverse]
    (double-vector->2d-points double-vector reverse 1.0 1.0))
@@ -87,74 +75,121 @@
            (range (- (count double-vector) 2) -2 -2)
            (range 0 (count double-vector) 2)))))
 
-(defn- ->anim-frame-from-geometry
-  [page-index quad-tex-coords frame-geometry scale-factors reverse]
-  (let [^double scale-x (scale-factors 0)
-        ^double scale-y (scale-factors 1)
-        ^double pivot-x (or (:pivot-x frame-geometry) 0.0)
-        ^double pivot-y (or (:pivot-y frame-geometry) 0.0)
-        vertex-coords (double-vector->2d-points (:vertices frame-geometry) reverse scale-x scale-y)
-        vertex-tex-coords (double-vector->2d-points (:uvs frame-geometry) reverse)]
-    {:page-index page-index
-     :tex-coords quad-tex-coords
-     :atlas-rotated (true? (:rotated frame-geometry))
-     :vertex-coords vertex-coords
-     :pivot [pivot-x pivot-y]
-     :vertex-tex-coords vertex-tex-coords
-     :indices (:indices frame-geometry)
-     :use-geometries true
-     :width (:width frame-geometry)
-     :height (:height frame-geometry)}))
-
 (defn- ->anim-data
-  [{:keys [start end fps flip-horizontal flip-vertical playback]} tex-coords tex-dims uv-transforms frame-indices page-indices geometries use-geometries texture-width texture-height]
+  [{:keys [start end fps flip-horizontal flip-vertical playback]} image-frames frame-indices geometries uv-transforms]
   {:pre [(contains? #{nil 0 1} flip-horizontal)
          (contains? #{nil 0 1} flip-vertical)]}
-  (let [^long flip-horizontal (or flip-horizontal 0)
-        ^long flip-vertical (or flip-vertical 0)
-        flip-strategy (bit-or flip-vertical (bit-shift-left flip-horizontal 1))
-        scale-factors (flip-strategy->scale-factors flip-strategy)
-        reverse (not (zero? (bit-xor flip-horizontal flip-vertical)))
-        frames (mapv (fn [i]
-                       (let [frame-index (frame-indices i)
-                             page-index (page-indices frame-index)
-                             frame-geometry (geometries frame-index)
-                             quad-tex-coords (->quad-tex-coords frame-index tex-coords)]
-                         (assoc (if (and use-geometries
-                                         (not= :sprite-trim-mode-off
-                                               (:trim-mode frame-geometry)))
-                                  (->anim-frame-from-geometry page-index quad-tex-coords frame-geometry scale-factors reverse)
-                                  (->anim-frame page-index quad-tex-coords (->tex-dim frame-index tex-dims) frame-geometry))
-                           :texture-width texture-width
-                           :texture-height texture-height
-                           :flip-horizontal (pos? flip-horizontal)
-                           :flip-vertical (pos? flip-vertical))))
-                     (range start end))]
+  (let [flip-horizontal (pos? (long (or flip-horizontal 0)))
+        flip-vertical (pos? (long (or flip-vertical 0)))
+        flip-strategy (+ (if flip-horizontal 2 0) (if flip-vertical 1 0))
+        [scale-x scale-y] (flip-strategy->scale-factors flip-strategy)
+        reverse (not= flip-horizontal flip-vertical)
+
+        frames
+        (coll/into-> (range start end) []
+          (map
+            (fn [index]
+              (let [frame-index (frame-indices index)
+                    geometry (geometries frame-index)
+
+                    frame
+                    (assoc (image-frames frame-index)
+                      :flip-horizontal flip-horizontal
+                      :flip-vertical flip-vertical)]
+                (if-not (:use-geometries frame)
+                  frame
+                  (assoc frame
+                    :vertex-coords
+                    (double-vector->2d-points (:vertices geometry) reverse scale-x scale-y)
+
+                    :vertex-tex-coords
+                    (double-vector->2d-points (:uvs geometry) reverse)
+
+                    :indices
+                    (:indices geometry)))))))]
     {:width (transduce (map :width) max 0 frames)
      :height (transduce (map :height) max 0 frames)
      :playback playback
      :fps fps
+     :flip-horizontal flip-horizontal
+     :flip-vertical flip-vertical
      :frames frames
      :uv-transforms (subvec uv-transforms start end)}))
 
-(defn make-anim-data
-  [texture-set uv-transforms]
-  (let [tex-coords (-> ^ByteString (:tex-coords texture-set)
-                       (.asReadOnlyByteBuffer)
-                       (.order ByteOrder/LITTLE_ENDIAN)
-                       (.asFloatBuffer))
-        tex-dims (-> ^ByteString (:tex-dims texture-set)
-                     (.asReadOnlyByteBuffer)
-                     (.order ByteOrder/LITTLE_ENDIAN)
-                     (.asFloatBuffer))
+(defn- geometry-uv-region
+  [{:keys [center-x center-y width height rotated]} texture-width texture-height]
+  ;; The runtime uses the original image bounds when mapping another texture's
+  ;; trimmed mesh onto this image. Older frame providers only have quad UVs.
+  (when (and center-x center-y width height
+             (pos? (long (or texture-width 0)))
+             (pos? (long (or texture-height 0))))
+    (vector-of :double
+      (/ (double center-x) (double texture-width))
+      (- 1.0 (/ (double center-y) (double texture-height)))
+      (/ (double (if rotated height width)) (double texture-width))
+      (/ (double (if rotated width height)) (double texture-height)))))
 
-        use-geometries (= (:use-geometries texture-set) 1)
-        geometries (:geometries texture-set)
-        animations (:animations texture-set)
-        frame-indices (:frame-indices texture-set)
-        page-indices (:page-indices texture-set)]
+(defn make-anim-data
+  [{:keys [animations frame-indices geometries height image-name-hashes page-indices use-geometries width] :as texture-set}
+   uv-transforms]
+  (let [use-geometries (= use-geometries 1)
+
+        tex-coords
+        (-> ^ByteString (:tex-coords texture-set)
+            (.asReadOnlyByteBuffer)
+            (.order ByteOrder/LITTLE_ENDIAN)
+            (.asFloatBuffer))
+
+        tex-dims
+        (-> ^ByteString (:tex-dims texture-set)
+            (.asReadOnlyByteBuffer)
+            (.order ByteOrder/LITTLE_ENDIAN)
+            (.asFloatBuffer))
+
+        ;; Animation frames store canonical quad UVs in Bob order,
+        ;; before animation flips.
+        ;; Apply the explicit flip flags when generating quad or slice-9
+        ;; vertex data.
+        image-frames
+        (coll/into-> geometries []
+          (map-indexed
+            (fn [frame-index geometry]
+              (let [trimmed
+                    (and use-geometries (not= :sprite-trim-mode-off (:trim-mode geometry)))
+
+                    dimensions
+                    (if trimmed geometry (->tex-dim frame-index tex-dims))]
+                (cond-> {:image-name-hash (get image-name-hashes frame-index)
+                         :page-index (page-indices frame-index)
+                         :tex-coords (->quad-tex-coords frame-index tex-coords)
+                         :geometry-uv-region (geometry-uv-region geometry width height)
+                         :atlas-rotated (true? (:rotated geometry))
+                         :texture-width width
+                         :texture-height height
+                         :width (:width dimensions)
+                         :height (:height dimensions)
+                         :pivot [(or (:pivot-x geometry) 0.0) (or (:pivot-y geometry) 0.0)]}
+                  trimmed
+                  (assoc :use-geometries true))))))
+
+        ;; The runtime maps each image name (including aliases) through the
+        ;; frame-indices table. The image can be outside the selected animation.
+        frame-by-image-name-hash
+        (coll/into-> image-name-hashes {}
+          (map-indexed
+            (fn [index image-name-hash]
+              (pair image-name-hash
+                    (image-frames (frame-indices index))))))]
+
     (coll/into-> animations {}
-      (map #(pair (:id %) (->anim-data % tex-coords tex-dims uv-transforms frame-indices page-indices geometries use-geometries (:width texture-set) (:height texture-set)))))))
+      (map-indexed
+        (fn [^long index animation]
+          (let [animation-data
+                (->anim-data animation image-frames frame-indices geometries uv-transforms)]
+            (pair (:id animation)
+                  (assoc animation-data
+                    :first-animation (zero? index)
+                    :frame-by-image-name-hash frame-by-image-name-hash))))))))
 
 ;; vertex data
 
@@ -227,6 +262,12 @@
 (def ^:private texture-transform-identity
   (vector-of :double 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0))
 
+(defn- quad-uv-data [{:keys [tex-coords flip-horizontal flip-vertical]}]
+  (let [flip-strategy (+ (if flip-horizontal 2 0) (if flip-vertical 1 0))
+        [bl tl tr br] (flip-strategy->tex-coord-order flip-strategy)]
+    [(tex-coords bl) (tex-coords br) (tex-coords tl)
+     (tex-coords br) (tex-coords tr) (tex-coords tl)]))
+
 (defn- frame-vertex-data [animation-frame size pivot]
   (let [use-geometries (:use-geometries animation-frame)
         corner-points (corner-points size pivot)
@@ -252,11 +293,7 @@
           (let [vertex-tex-coords (:vertex-tex-coords animation-frame)
                 indices (:indices animation-frame)]
             (mapv vertex-tex-coords indices))
-          (let [flip-strategy (+ (if (:flip-horizontal animation-frame) 2 0)
-                                 (if (:flip-vertical animation-frame) 1 0))
-                [bl tl tr br] (flip-strategy->tex-coord-order flip-strategy)]
-            [(tex-coords bl) (tex-coords br) (tex-coords tl)
-             (tex-coords br) (tex-coords tr) (tex-coords tl)]))
+          (quad-uv-data animation-frame))
 
         ;; Material transforms describe the atlas region independently
         ;; of animation flips.
@@ -315,6 +352,54 @@
         (assoc out
           :position-data (offset-vertices image-pivot-x image-pivot-y (:position-data out))
           :line-data (offset-vertices image-pivot-x image-pivot-y (:line-data out)))))))
+
+(defn- geometry-uv-data
+  [{:keys [indices vertex-coords flip-horizontal flip-vertical]}
+   {:keys [atlas-rotated geometry-uv-region tex-coords]}]
+  (let [[^double center-u ^double center-v ^double span-u ^double span-v]
+        (or geometry-uv-region
+            ;; Older frame providers only supply the four atlas corners.
+            (let [[[^double u0 ^double v0] _ [^double u2 ^double v2]] tex-coords]
+              [(* 0.5 (+ u0 u2)) (* 0.5 (+ v0 v2))
+               (Math/abs (- u2 u0)) (Math/abs (- v2 v0))]))]
+    ;; The driving geometry determines winding and positions for every sampler.
+    ;; Undo its animation flip to recover the original normalized image point.
+    (coll/into-> indices []
+      (map
+        (fn [index]
+          (let [[^double x ^double y] (vertex-coords index)
+                x (if flip-horizontal (- x) x)
+                y (if flip-vertical (- y) y)]
+            (vector-of :double
+              (+ center-u
+                 (* span-u
+                    (if atlas-rotated y x)))
+              (+ center-v
+                 (* span-v
+                    (if atlas-rotated (- x) y))))))))))
+
+(defn secondary-texcoord-data
+  "Returns one secondary sampler's attributes for the driving mesh."
+  [primary-frame primary-vertex-data secondary-frame size-mode size slice9 pivot]
+  (if-not secondary-frame
+    ;; Keep a missing sampler in its slot and define every attribute for every
+    ;; vertex. Scratch memory can still contain the previous draw's bytes.
+    {:page-index 0
+     :texture-transform (vector-of :double 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0)
+     :uv-data (mapv (constantly [0.0 0.0]) (:position-data primary-vertex-data))}
+    (let [uv-data
+          (cond
+            (:use-geometries primary-frame)
+            (geometry-uv-data primary-frame secondary-frame)
+
+            (and primary-frame (= :size-mode-manual size-mode) (slice9/sliced? slice9))
+            (:uv-data (slice9/vertex-data secondary-frame size slice9 pivot))
+
+            :else
+            (quad-uv-data secondary-frame))]
+      {:page-index (:page-index secondary-frame 0)
+       :texture-transform (tex-coords->texture-transform-2d (:tex-coords secondary-frame) (:atlas-rotated secondary-frame))
+       :uv-data uv-data})))
 
 ;; animation
 
