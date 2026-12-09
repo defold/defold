@@ -993,8 +993,7 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
     {
         if (context->m_CurrentVertexBuffers[i] && context->m_CurrentVertexDeclaration[i] && context->m_CurrentVertexDeclaration[i]->m_StreamCount)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentVertexDeclaration[i]->m_PipelineHash, sizeof(context->m_CurrentVertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentVertexDeclaration[i]->m_StepFunction, sizeof(context->m_CurrentVertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, context->m_CurrentVertexDeclaration[i]);
         }
     }
 
@@ -3157,8 +3156,9 @@ static uint32_t WebGPUGetMaxElementsIndices(HContext context)
     return -1;
 }
 
-static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+static HVertexDeclaration WebGPUNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
 {
+    TRACE_CALL;
     VertexDeclaration* vd = new VertexDeclaration();
     memset(vd, 0, sizeof(VertexDeclaration));
 
@@ -3183,36 +3183,15 @@ static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVer
         vd->m_Streams[i].m_Reserved0 = 0;
         memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
         vd->m_Stride += DM_ALIGN(stream.m_Size * GetTypeSize(stream.m_Type), 4);
-
-        dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-        dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-        dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
     }
-    return vd;
-}
-
-static HVertexDeclaration WebGPUNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
-{
-    TRACE_CALL;
-    HashState64 decl_hash_state;
-    dmHashInit64(&decl_hash_state, false);
-    VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-    dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-    vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
     vd->m_StepFunction = stream_declaration->m_StepFunction;
     return vd;
 }
 
 static HVertexDeclaration WebGPUNewVertexDeclarationStride(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
 {
-    TRACE_CALL;
-    HashState64 decl_hash_state;
-    dmHashInit64(&decl_hash_state, false);
-    VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-    dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-    vd->m_Stride       = stride;
-    vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-    vd->m_StepFunction = stream_declaration->m_StepFunction;
+    HVertexDeclaration vd = WebGPUNewVertexDeclaration(context, stream_declaration);
+    vd->m_Stride = stride;
     return vd;
 }
 

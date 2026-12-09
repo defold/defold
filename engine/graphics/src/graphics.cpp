@@ -1009,6 +1009,37 @@ namespace dmGraphics
         dmHashUpdateBuffer32(state, vertex_declaration->m_Streams, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
     }
 
+    // Vulkan, Metal and WebGPU include buffer stride in the render pipeline.
+    void HashVertexDeclarationWithStride(HashState64* state, const VertexDeclaration* declaration)
+    {
+        dmHashUpdateBuffer64(state, &declaration->m_PipelineHash, sizeof(declaration->m_PipelineHash));
+        dmHashUpdateBuffer64(state, &declaration->m_Stride, sizeof(declaration->m_Stride));
+    }
+
+    static void UpdateVertexDeclarationLayoutHash(HVertexDeclaration declaration)
+    {
+        if (!declaration)
+        {
+            return;
+        }
+
+        HashState64 state;
+        dmHashInit64(&state, false);
+        dmHashUpdateBuffer64(&state, &declaration->m_StepFunction, sizeof(declaration->m_StepFunction));
+        for (uint32_t i = 0; i < declaration->m_StreamCount; ++i)
+        {
+            const VertexDeclaration::Stream& stream = declaration->m_Streams[i];
+            // Locations are resolved by the bound shader program.
+            dmHashUpdateBuffer64(&state, &stream.m_NameHash, sizeof(stream.m_NameHash));
+            dmHashUpdateBuffer64(&state, &stream.m_Size, sizeof(stream.m_Size));
+            dmHashUpdateBuffer64(&state, &stream.m_Type, sizeof(stream.m_Type));
+            dmHashUpdateBuffer64(&state, &stream.m_Normalize, sizeof(stream.m_Normalize));
+            dmHashUpdateBuffer64(&state, &stream.m_Offset, sizeof(stream.m_Offset));
+        }
+
+        declaration->m_PipelineHash = dmHashFinal64(&state);
+    }
+
     bool SetStreamOffset(HVertexDeclaration vertex_declaration, uint32_t stream_index, uint16_t offset)
     {
         if (stream_index >= vertex_declaration->m_StreamCount)
@@ -1016,7 +1047,11 @@ namespace dmGraphics
             return false;
         }
 
-        vertex_declaration->m_Streams[stream_index].m_Offset = offset;
+        if (vertex_declaration->m_Streams[stream_index].m_Offset != offset)
+        {
+            vertex_declaration->m_Streams[stream_index].m_Offset = offset;
+            UpdateVertexDeclarationLayoutHash(vertex_declaration);
+        }
         return true;
     }
 
@@ -3146,12 +3181,16 @@ namespace dmGraphics
 
     HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
     {
-        return g_functions.m_NewVertexDeclaration(context, stream_declaration);
+        HVertexDeclaration declaration = g_functions.m_NewVertexDeclaration(context, stream_declaration);
+        UpdateVertexDeclarationLayoutHash(declaration);
+        return declaration;
     }
 
     HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
-        return g_functions.m_NewVertexDeclarationStride(context, stream_declaration, stride);
+        HVertexDeclaration declaration = g_functions.m_NewVertexDeclarationStride(context, stream_declaration, stride);
+        UpdateVertexDeclarationLayoutHash(declaration);
+        return declaration;
     }
 
     void EnableVertexDeclaration(HContext context, HVertexDeclaration vertex_declaration, uint32_t binding_index, uint32_t base_offset, HProgram program)

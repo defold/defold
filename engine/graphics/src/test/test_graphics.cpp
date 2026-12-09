@@ -587,10 +587,84 @@ TEST_F(dmGraphicsTest, HashInitializedVertexDeclarations)
     }
     ASSERT_EQ(hashes[0], hashes[1]);
     ASSERT_NE(hashes[1], hashes[2]);
+    ASSERT_NE(declarations[0]->m_PipelineHash, declarations[1]->m_PipelineHash);
+    ASSERT_TRUE(dmGraphics::SetStreamOffset(declarations[1], 1, 3 * sizeof(float)));
+    ASSERT_EQ(declarations[0]->m_PipelineHash, declarations[1]->m_PipelineHash);
 
     dmGraphics::DeleteVertexDeclaration(declarations[0]);
     dmGraphics::DeleteVertexDeclaration(declarations[1]);
     dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
+}
+
+// Pipeline keys must distinguish reordered attributes, packed colors, normalization and instance stepping.
+TEST_F(dmGraphicsTest, VertexLayoutPipelineHash)
+{
+    using namespace dmGraphics;
+    struct Layout
+    {
+        const char*        m_First;
+        const char*        m_Second;
+        Type               m_Type;
+        uint32_t           m_Components;
+        bool               m_Normalize;
+        VertexStepFunction m_Step;
+    };
+    const Layout layouts[] = {
+        { "color", "tint",  TYPE_FLOAT,         4, false, VERTEX_STEP_FUNCTION_VERTEX },
+        { "tint",  "color", TYPE_FLOAT,         4, false, VERTEX_STEP_FUNCTION_VERTEX },
+        { "color", "tint",  TYPE_FLOAT,         3, false, VERTEX_STEP_FUNCTION_VERTEX },
+        { "color", "tint",  TYPE_UNSIGNED_BYTE, 4, false, VERTEX_STEP_FUNCTION_VERTEX },
+        { "color", "tint",  TYPE_UNSIGNED_BYTE, 4, true,  VERTEX_STEP_FUNCTION_VERTEX },
+        { "color", "tint",  TYPE_FLOAT,         4, false, VERTEX_STEP_FUNCTION_INSTANCE },
+    };
+    dmhash_t hashes[DM_ARRAY_SIZE(layouts)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(layouts); ++i)
+    {
+        const Layout& layout = layouts[i];
+        HVertexStreamDeclaration streams = NewVertexStreamDeclaration(m_Context, layout.m_Step);
+        AddVertexStream(streams, layout.m_First, 4, TYPE_FLOAT, false);
+        AddVertexStream(streams, layout.m_Second, layout.m_Components, layout.m_Type, layout.m_Normalize);
+        HVertexDeclaration declaration = NewVertexDeclaration(m_Context, streams, 32);
+        hashes[i] = declaration->m_PipelineHash;
+        for (uint32_t j = 0; j < i; ++j)
+        {
+            ASSERT_NE(hashes[j], hashes[i]);
+        }
+
+        DeleteVertexDeclaration(declaration);
+        DeleteVertexStreamDeclaration(streams);
+    }
+}
+
+// Only pipelines with a fixed vertex stride need different keys for padding at the end of a vertex.
+TEST_F(dmGraphicsTest, VertexLayoutPipelineStride)
+{
+    using namespace dmGraphics;
+    HVertexStreamDeclaration streams = NewVertexStreamDeclaration(m_Context);
+    AddVertexStream(streams, "position", 3, TYPE_FLOAT, false);
+    HVertexDeclaration declarations[] = {
+        NewVertexDeclaration(m_Context, streams),
+        NewVertexDeclaration(m_Context, streams, 12),
+        NewVertexDeclaration(m_Context, streams, 16),
+    };
+    dmhash_t hashes[DM_ARRAY_SIZE(declarations)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(declarations); ++i)
+    {
+        ASSERT_EQ(declarations[0]->m_PipelineHash, declarations[i]->m_PipelineHash);
+        HashState64 state;
+        dmHashInit64(&state, false);
+        HashVertexDeclarationWithStride(&state, declarations[i]);
+        hashes[i] = dmHashFinal64(&state);
+    }
+
+    ASSERT_EQ(hashes[0], hashes[1]);
+    ASSERT_NE(hashes[0], hashes[2]);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(declarations); ++i)
+    {
+        DeleteVertexDeclaration(declarations[i]);
+    }
+
+    DeleteVertexStreamDeclaration(streams);
 }
 
 // Each stream field must affect batching, including the upper bits of its name hash.

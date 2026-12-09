@@ -2890,6 +2890,7 @@ namespace dmGraphics
             vd->m_Stride += stream_declaration->m_Streams[i].m_Size * GetTypeSize(stream_declaration->m_Streams[i].m_Type);
         }
         vd->m_StreamCount = stream_count;
+        vd->m_StepFunction = stream_declaration->m_StepFunction;
 
         return vd;
     }
@@ -3291,25 +3292,7 @@ namespace dmGraphics
             if (context->m_CurrentVertexDeclaration[i])
             {
                 const VertexDeclaration* declaration = context->m_CurrentVertexDeclaration[i];
-                bool slot_step_per_instance = declaration->m_StepFunction == VERTEX_STEP_FUNCTION_INSTANCE;
-
-                // Fallback for cases where instance step function wasn't propagated correctly.
-                // InputSlotClass/InstanceDataStepRate must be identical for all elements in a slot.
-                if (!slot_step_per_instance)
-                {
-                    static const dmhash_t hash_mtx_world      = dmHashString64("mtx_world");
-                    static const dmhash_t hash_mtx_normal     = dmHashString64("mtx_normal");
-                    static const dmhash_t hash_animation_data = dmHashString64("animation_data");
-                    for (int j = 0; j < declaration->m_StreamCount; ++j)
-                    {
-                        const dmhash_t name_hash = declaration->m_Streams[j].m_NameHash;
-                        if (name_hash == hash_mtx_world || name_hash == hash_mtx_normal || name_hash == hash_animation_data)
-                        {
-                            slot_step_per_instance = true;
-                            break;
-                        }
-                    }
-                }
+                const bool slot_step_per_instance = declaration->m_StepFunction == VERTEX_STEP_FUNCTION_INSTANCE;
 
                 for (int j = 0; j < context->m_CurrentVertexDeclaration[i]->m_StreamCount; ++j)
                 {
@@ -3566,7 +3549,6 @@ namespace dmGraphics
         for (uint32_t i = 0; i < num_vx_decls; ++i)
         {
             key.m_VertexHashes[i] = context->m_CurrentVertexDeclaration[i]->m_PipelineHash;
-            key.m_StepFunctions[i] = context->m_CurrentVertexDeclaration[i]->m_StepFunction;
         }
         if (context->m_LastPipeline && memcmp(&key, &context->m_LastPipelineKey, sizeof(key)) == 0)
             return &context->m_LastPipeline;

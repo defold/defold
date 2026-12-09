@@ -320,7 +320,6 @@ namespace dmGraphics
         DXGI_SAMPLE_DESC m_Samples;
         DXGI_FORMAT m_ColorFormats[MAX_BUFFER_COLOR_ATTACHMENTS];
         dmhash_t m_VertexHashes[MAX_VERTEX_BUFFERS];
-        uint32_t m_StepFunctions[MAX_VERTEX_BUFFERS];
         uint32_t m_VertexCount;
         float m_OffsetFactor;
         float m_OffsetUnits;

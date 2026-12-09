@@ -280,7 +280,7 @@ namespace dmGraphics
         };
 
         Stream*            m_Streams;
-        dmhash_t           m_PipelineHash; // Vulkan
+        dmhash_t           m_PipelineHash; // Ordered stream layout and step function.
         uint16_t           m_StreamCount;
         uint16_t           m_Stride;
         VertexStepFunction m_StepFunction;
@@ -484,6 +484,7 @@ namespace dmGraphics
 
     bool     SetStreamOffset(HVertexDeclaration vertex_declaration, uint32_t stream_index, uint16_t offset);
     void     HashVertexDeclaration(HashState32 *state, HVertexDeclaration vertex_declaration);
+    void     HashVertexDeclarationWithStride(HashState64* state, const VertexDeclaration* declaration);
     uint32_t GetVertexDeclarationStride(HVertexDeclaration vertex_declaration);
     uint32_t GetVertexDeclarationStreamCount(HVertexDeclaration vertex_declaration);
 

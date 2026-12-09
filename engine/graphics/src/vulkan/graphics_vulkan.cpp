@@ -2860,8 +2860,7 @@ namespace dmGraphics
 
         for (int i = 0; i < vertexDeclarationCount; ++i)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_PipelineHash, sizeof(vertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_StepFunction, sizeof(vertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, vertexDeclaration[i]);
         }
 
         uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
@@ -3465,7 +3464,7 @@ namespace dmGraphics
         return true;
     }
 
-    static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+    static HVertexDeclaration VulkanNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
     {
         VertexDeclaration* vd = new VertexDeclaration();
         memset(vd, 0, sizeof(VertexDeclaration));
@@ -3513,37 +3512,17 @@ namespace dmGraphics
             vd->m_Streams[i].m_Reserved0 = 0;
             memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
             vd->m_Stride                += stream.m_Size * GetTypeSize(stream.m_Type);
-
-            dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-            dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-            dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
         }
 
-        vd->m_Stride = DM_ALIGN(vd->m_Stride, 4);
-
-        return vd;
-    }
-
-    static HVertexDeclaration VulkanNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
-    {
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
+        vd->m_Stride       = DM_ALIGN(vd->m_Stride, 4);
         vd->m_StepFunction = stream_declaration->m_StepFunction;
         return vd;
     }
 
     static HVertexDeclaration VulkanNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-        vd->m_Stride       = stride;
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-        vd->m_StepFunction = stream_declaration->m_StepFunction;
+        HVertexDeclaration vd = VulkanNewVertexDeclaration(_context, stream_declaration);
+        vd->m_Stride = stride;
         return vd;
     }
 
