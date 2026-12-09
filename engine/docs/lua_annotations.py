@@ -592,10 +592,10 @@ def _return_type(return_value, metadata):
 
 
 def _nilable_type(expression):
+    if "fun(" in expression:
+        return "(%s)|nil" % expression
     if expression == "any" or "nil" in expression.split("|"):
         return expression
-    if "fun(" in expression:
-        expression = "(%s)" % expression
     return "%s|nil" % expression
 
 

@@ -2472,7 +2472,9 @@
   (let [item-count (count completions-combined)]
     (if (or (not completions-showing) (zero? item-count))
       {:fx/type ui/ext-value :value nil}
-      (let [{:keys [^Canvas canvas ^LayoutInfo layout lines]} canvas-repaint-info
+      (let [{:keys [^Canvas canvas ^LayoutInfo layout lines]}
+            canvas-repaint-info
+
             glyph-metrics (.-glyph layout)
             ^double cell-height (data/line-height glyph-metrics)
             max-visible-completions-count 10
