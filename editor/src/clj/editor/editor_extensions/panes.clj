@@ -63,7 +63,7 @@
   (rt/->clj
     rt ui-docs/nilable-component-coercer
     (rt/invoke-immediate-1 rt
-                           {:evaluation-context (ui-components/lifecycle-evaluation-context)}
+                           {:evaluation-context (ui/lifecycle-evaluation-context)}
                            render
                            (rt/->lua props))))
 

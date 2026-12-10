@@ -49,6 +49,7 @@
             [editor.geom :as geom]
             [editor.git :as git]
             [editor.github :as github]
+            [editor.graph-observer :as graph-observer]
             [editor.graph-util :as gu]
             [editor.grid :as grid]
             [editor.handler :as handler]
@@ -349,8 +350,12 @@
   (output debugger-execution-locations g/Any (gu/passthrough debugger-execution-locations)))
 
 (defn- refresh-pane-layout! [app-view scene evaluation-context]
-  (ui/advance-ui-user-data-component! scene ::ui
-                                      (describe-pane-layout app-view scene evaluation-context)))
+  (ui/with-lifecycle-evaluation-context evaluation-context
+    (ui/advance-ui-user-data-component!
+      scene
+      ::ui
+      {:fx/type ui/ext-with-evaluation-context
+       :desc (describe-pane-layout app-view scene evaluation-context)})))
 
 (defn- set-region-enabled! [^Scene scene region enabled]
   (let [{:keys [app-view prefs]} (:env (ui/context (.getRoot scene)))]
@@ -2384,7 +2389,8 @@
                                 ;; may play animations.
                                 ;; This performs graph mutations, so needs to
                                 ;; manage its own evaluation-contexts.
-                                (refresh-scene-views! app-view dt))))]
+                                (refresh-scene-views! app-view dt)
+                                (graph-observer/drain-ui!))))]
         (ui/timer-stop-on-closed! stage refresh-timer)
         [app-view refresh-timer]))))
 

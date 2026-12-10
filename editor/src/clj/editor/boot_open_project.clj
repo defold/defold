@@ -223,7 +223,8 @@
 
           [search-results-view search-pane]
           (search-results-view/make-search-results-view! open-resource)
-          properties-view      (properties-view/make-properties-view workspace project app-view search-results-view prefs)
+
+          properties-view      (properties-view/make-properties-view)
 
           [changes-view changes-pane]
           (changes-view/make-changes-view workspace prefs localization stage
@@ -248,7 +249,14 @@
           (into [assets-pane changes-pane console-pane curve-pane build-pane search-pane breakpoints-pane
                  (code-view/structure-pane-definition)
                  (outline-view/pane-definition outline-view)
-                 (properties-view/pane-definition properties-view)]
+                 (properties-view/pane-definition
+                   properties-view
+                   {:workspace workspace
+                    :project project
+                    :app-view app-view
+                    :search-results-view search-results-view
+                    :prefs prefs
+                    :localization localization})]
                 (debug-view/pane-definitions debug-view))
 
           _ (app-view/set-built-in-panes! app-view pane-definitions)

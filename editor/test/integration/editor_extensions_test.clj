@@ -507,7 +507,7 @@
                               (swap! observations conj
                                      {:label (rt/->clj rt coerce/string label)
                                       :runtime evaluation-context
-                                      :lifecycle (ui-components/lifecycle-evaluation-context)})
+                                      :lifecycle (ui/lifecycle-evaluation-context)})
                               (rt/->lua nil))
                   "should_fail" (rt/lua-fn [{:keys [rt]} label]
                                   (rt/->lua (= @failing-render (rt/->clj rt coerce/string label))))})

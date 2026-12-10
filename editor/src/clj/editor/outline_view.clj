@@ -24,6 +24,7 @@
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
             [editor.error-reporting :as error-reporting]
+            [editor.fxui :as fxui]
             [editor.handler :as handler]
             [editor.icons :as icons]
             [editor.keymap :as keymap]
@@ -179,19 +180,21 @@
   ^OutlineEntry [entries]
   (when-let [parent (some-> (first entries) outline/entry-parent)]
     (let [parent-path (outline/entry-item-id-path parent)]
-      (when (coll/every? (fn [entry]
-                           (let [entry-parent (outline/entry-parent entry)]
-                             (= parent-path (some-> entry-parent outline/entry-item-id-path))))
-                         entries)
+      (when (coll/every?
+              (fn [entry]
+                (let [entry-parent (outline/entry-parent entry)]
+                  (= parent-path (some-> entry-parent outline/entry-item-id-path))))
+              entries)
         parent))))
 
 (defn- set-paste-parent! [root-entries]
-  (alter-var-root #'*paste-into-parent*
-                  (constantly
-                    (when-let [parent (shared-parent-entry root-entries)]
-                      {:parent-path (outline/entry-item-id-path parent)
-                       :selection-paths (coll/into-> root-entries #{}
-                                          (map outline/entry-item-id-path))}))))
+  (alter-var-root
+    #'*paste-into-parent*
+    (constantly
+      (when-let [parent (shared-parent-entry root-entries)]
+        {:parent-path (outline/entry-item-id-path parent)
+         :selection-paths (coll/into-> root-entries #{}
+                            (map outline/entry-item-id-path))}))))
 
 (defn- update-selection! [app-view swap-state active-resource-node tree-items]
   ;; `tree-items` is a new selection. This means that, due to a JavaFX bug, some
@@ -521,8 +524,10 @@
 
 (defn add-scroll-listeners!
   [visibility-button ^TreeView tree-view]
-  (when-let [^ScrollBar scrollbar (coll/first-where #(= (.getOrientation ^ScrollBar %) Orientation/HORIZONTAL)
-                                                    (.lookupAll tree-view ".scroll-bar"))]
+  (when-let [^ScrollBar scrollbar
+             (coll/first-where
+               #(= (.getOrientation ^ScrollBar %) Orientation/HORIZONTAL)
+               (.lookupAll tree-view ".scroll-bar"))]
     (ui/observe (.valueProperty scrollbar) (fn [_ _ new-v] (AnchorPane/setRightAnchor visibility-button (- (.getMax scrollbar) new-v))))
     (ui/observe (.maxProperty scrollbar) (fn [_ _ new-v] (AnchorPane/setRightAnchor visibility-button (- new-v (.getValue scrollbar)))))
     (ui/observe (.visibleProperty scrollbar) (fn [_ _ visible?] (if visible?
@@ -833,27 +838,6 @@
 (def ^:private prop-on-selected-items-changed
   (fx.ext.multiple-selection-model/on-selected-items-changed-prop TreeView/.getSelectionModel))
 
-(def ^:private prop-filter-key-pressed
-  (fx/make-prop
-    (fx.mutator/adder-remover
-      #(.addEventFilter ^TreeView %1 KeyEvent/KEY_PRESSED %2)
-      #(.removeEventFilter ^TreeView %1 KeyEvent/KEY_PRESSED %2))
-    fx.lifecycle/event-handler))
-
-(def ^:private prop-filter-mouse-pressed
-  (fx/make-prop
-    (fx.mutator/adder-remover
-      #(.addEventFilter ^TreeView %1 MouseEvent/MOUSE_PRESSED %2)
-      #(.removeEventFilter ^TreeView %1 MouseEvent/MOUSE_PRESSED %2))
-    fx.lifecycle/event-handler))
-
-(def ^:private prop-filter-drag-over
-  (fx/make-prop
-    (fx.mutator/adder-remover
-      #(.addEventFilter ^TreeView %1 DragEvent/DRAG_OVER %2)
-      #(.removeEventFilter ^TreeView %1 DragEvent/DRAG_OVER %2))
-    fx.lifecycle/event-handler))
-
 (def ^:private prop-selected-item-id-paths
   (fx/make-prop
     (fx.mutator/setter
@@ -927,12 +911,12 @@
      prop-outline-selection-paths outline-view
      prop-outline-command-context outline-view
      prop-outline-cell-factory [project outline-view localization]
-     prop-filter-key-pressed (fn filter-key-pressed [^KeyEvent event]
-                               (ui/custom-tree-view-key-pressed! event)
-                               (key-pressed-handler! app-view (.getSource event) event))
-     prop-filter-mouse-pressed ui/custom-tree-view-mouse-pressed!
-     prop-filter-drag-over (fn filter-drag-over [^DragEvent event]
-                             (ui/handle-tree-view-scroll-on-drag! (.getSource event) event))
+     fxui/prop-filter-key-pressed (fn filter-key-pressed [^KeyEvent event]
+                                    (ui/custom-tree-view-key-pressed! event)
+                                    (key-pressed-handler! app-view (.getSource event) event))
+     fxui/prop-filter-mouse-pressed ui/custom-tree-view-mouse-pressed!
+     fxui/prop-filter-drag-over (fn filter-drag-over [^DragEvent event]
+                                  (ui/handle-tree-view-scroll-on-drag! (.getSource event) event))
      :on-drag-detected (fn on-drag-detected [^MouseEvent event]
                          (drag-detected project outline-view event)
                          (cancel-rename! (.getSource event)))
@@ -1005,13 +989,13 @@
               (g/maybe-node-value outline-view :pane-content-desc evaluation-context))})
 
 (g/defnode OutlineView
-  (property project g/NodeID)
   (property localization g/Any)
   (property tree-selection-paths g/Any (default #{}))
 
+  (input project g/NodeID)
   (input app-view g/NodeID)
   (input active-outline g/Any :substitute nil)
-  (input active-resource-node g/NodeID :substitute nil)
+  (input active-resource-node g/NodeID)
   (input open-resource-nodes g/Any :substitute [])
   (input selection g/Any :substitute [])
   (input hidden-node-outline-key-paths types/NodeOutlineKeyPaths)
@@ -1041,5 +1025,6 @@
     (g/tx-nodes-added
       (g/transact
         {:undoable false}
-        (g/make-nodes [outline-view [OutlineView :project project :localization localization]]
+        (g/make-nodes [outline-view [OutlineView :localization localization]]
+          (g/connect project :_node-id outline-view :project)
           (g/connect app-view :_node-id outline-view :app-view))))))

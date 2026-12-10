@@ -71,16 +71,6 @@
 ;; - Components doc: https://docs.google.com/document/d/1e6kmVLspQEoe17Ys1nmbbf54cqUn2fNPZowIe7JBwl4/edit
 ;; - Reactive UI doc: https://docs.google.com/document/d/1cgqFPLUc3YQih2tsEA067Pz9Q0nWlKoVflqLEVX8CPY/edit
 
-;; The value gets bound to a volatile with evaluation context. When the context
-;; becomes invalid (fills the cache after use), the volatile is set to nil to
-;; signal that this context can't be used anymore. The default value is a
-;; reduced instance to support `deref`, but not `vreset!`
-(def ^:private ^:dynamic *lifecycle-evaluation-context-ideref* (reduced nil))
-
-(defn lifecycle-evaluation-context []
-  {:post [(some? %)]}
-  @*lifecycle-evaluation-context-ideref*)
-
 (s/def ::create ifn?)
 (s/def ::advance ifn?)
 (s/def ::return ifn?)
@@ -340,7 +330,7 @@
 
 (defn- construct-image [^String s workspace]
   (if (string/starts-with? s "/")
-    (when-let [resource (workspace/find-resource (:basis (lifecycle-evaluation-context)) workspace s)]
+    (when-let [resource (workspace/find-resource (:basis (ui/lifecycle-evaluation-context)) workspace s)]
       (when (resource/exists? resource)
         (Image. (io/input-stream resource) #_background-loading true)))
     (when-let [^URI uri (try (URI. s) (catch URISyntaxException _))]
@@ -796,33 +786,6 @@
 
 ;; region functions
 
-(defmacro ^:private with-nestable-evaluation-context [& body]
-  `(if @*lifecycle-evaluation-context-ideref*
-     (do ~@body)
-     (g/with-auto-evaluation-context ec#
-       (let [v# (volatile! ec#)]
-         (binding [*lifecycle-evaluation-context-ideref* v#]
-           (let [ret# (do ~@body)]
-             (vreset! v# nil)
-             ret#))))))
-
-(def ext-with-evaluation-context
-  "Lifecycle that shares an evaluation context in cljfx tree
-
-  Expected keys:
-    :desc    child description that will be able to access a shared evaluation
-             context using [[lifecycle-evaluation-context]] fn"
-  (reify fx.lifecycle/Lifecycle
-    (create [_ {:keys [desc]} opts]
-      (with-nestable-evaluation-context
-        (fx.lifecycle/create fx.lifecycle/dynamic desc opts)))
-    (advance [_ component {:keys [desc]} opts]
-      (with-nestable-evaluation-context
-        (fx.lifecycle/advance fx.lifecycle/dynamic component desc opts)))
-    (delete [_ component opts]
-      (with-nestable-evaluation-context
-        (fx.lifecycle/delete fx.lifecycle/dynamic component opts)))))
-
 (ui/defc root-view
   {:doc "Root lifecycle that must be used by all extension UIs
 
@@ -834,16 +797,17 @@
          Provides:
            - evaluation context: shared along the whole cljfx tree during
              lifecycle updates, can be accessed using
-             [[lifecycle-evaluation-context]] fn
+             [[ui/lifecycle-evaluation-context]] fn
            - localization state: available in cljfx env using [[fx/ext-get-env]]
              with :localization-state key
            - owner window: available in cljfx env using [[fx/ext-get-env]]
              with :owner-window key"
    :compose [{:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}
-             {:fx/type fx/ext-set-env :env {:localization-state (:localization-state props)
-                                            :owner-window (:owner-window props)
-                                            :workspace (:workspace props)}}
-             {:fx/type ext-with-evaluation-context}]}
+             {:fx/type fx/ext-set-env
+              :env {:localization-state (:localization-state props)
+                    :owner-window (:owner-window props)
+                    :workspace (:workspace props)}}
+             {:fx/type ui/ext-with-evaluation-context}]}
   [{:keys [desc]}]
   desc)
 
@@ -1046,7 +1010,7 @@
     (try
       (let [ret
             (rt/invoke-immediate-1 rt
-                                   {:evaluation-context (lifecycle-evaluation-context)}
+                                   {:evaluation-context (ui/lifecycle-evaluation-context)}
                                    lua-fn
                                    lua-props)
 
@@ -1236,7 +1200,7 @@
     (fn hook-fn [& lua-args]
       (let [component-atom (or *current-component-atom*
                                (throw (LuaError. (format "Cannot use '%s' hook outside of component functions" (:name hook)))))
-            evaluation-context (lifecycle-evaluation-context)
+            evaluation-context (ui/lifecycle-evaluation-context)
             {:keys [current-hook-index mode] :as current-state} @component-atom
             new-state (case mode
                         :create

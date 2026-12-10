@@ -201,11 +201,12 @@
   (if (or (nil? entry-tree) (coll/empty? selection))
     {}
     (let [selected-ids (set selection)]
-      (util/group-into {} [] entry-selection-id
-                       (coll/into-> [entry-tree] :eduction
-                         (coll/tree-xf tree-item-children tree-item-children)
-                         (map tree-item-entry)
-                         (filter #(contains? selected-ids (entry-selection-id %))))))))
+      (util/group-into
+        {} [] entry-selection-id
+        (coll/into-> [entry-tree] :eduction
+          (coll/tree-xf tree-item-children tree-item-children)
+          (map tree-item-entry)
+          (filter #(contains? selected-ids (entry-selection-id %))))))))
 
 (defn selection-entries
   "Resolves the selected entries from their candidate occurrences.
@@ -500,13 +501,14 @@
         (let [basis (g/now)
               target-node-id (g/override-root basis (:node-id item))
               target-key-path (:key-path (entry-selection-id target-entry))]
-          (when (coll/not-any? (fn dropping-into-source-parent? [source-entry]
-                                 (when-let [parent (entry-parent source-entry)]
-                                   (let [parent-item (entry-item parent)]
-                                     (or (and (= target-key-path (:key-path (entry-selection-id parent)))
-                                              (= target-node-id (g/override-root basis (:node-id parent-item))))
-                                         (= target-node-id (some->> parent-item :alt-outline :node-id (g/override-root basis)))))))
-                               source-entries)
+          (when (coll/not-any?
+                  (fn dropping-into-source-parent? [source-entry]
+                    (when-let [parent (entry-parent source-entry)]
+                      (let [parent-item (entry-item parent)]
+                        (or (and (= target-key-path (:key-path (entry-selection-id parent)))
+                                 (= target-node-id (g/override-root basis (:node-id parent-item))))
+                            (= target-node-id (some->> parent-item :alt-outline :node-id (g/override-root basis)))))))
+                  source-entries)
             prepared))))))
 
 (defn drop? [project source-entries hovered-entry data]
@@ -563,10 +565,9 @@
   (let [prefix (trim-digits template-node-outline-key)
 
         next-index
-        (inc (transduce (comp (filter #(string/starts-with? % prefix))
-                              (map #(subs % (count prefix)))
-                              (map #(Long/parseUnsignedLong %)))
-                        max
-                        -1
-                        taken-node-outline-keys))]
+        (inc (coll/reduce-> taken-node-outline-keys -1
+               (filter #(string/starts-with? % prefix))
+               (map #(subs % (count prefix)))
+               (map #(Long/parseUnsignedLong %))
+               max))]
     (str prefix next-index)))

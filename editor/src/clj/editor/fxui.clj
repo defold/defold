@@ -47,10 +47,12 @@
             [cljfx.mutator :as fx.mutator]
             [cljfx.prop :as fx.prop]
             [clojure.string :as string]
+            [dynamo.graph :as g]
             [editor.color-dropper :as color-dropper]
             [editor.editor-extensions.ui-docs :as ui-docs]
             [editor.error-reporting :as error-reporting]
             [editor.future :as future]
+            [editor.graph-observer :as graph-observer]
             [editor.localization :as localization]
             [editor.os :as os]
             [editor.prefs :as prefs]
@@ -74,7 +76,7 @@
            [javafx.scene Node Parent]
            [javafx.scene.control ChoiceBox ComboBoxBase Control ControlHelper ListView MenuButton ScrollPane Slider TextInputControl Tooltip]
            [javafx.scene.control.skin ScrollPaneSkin SliderSkin]
-           [javafx.scene.input KeyCode KeyEvent MouseEvent]
+           [javafx.scene.input DragEvent KeyCode KeyEvent MouseEvent]
            [javafx.scene.layout Region StackPane]
            [javafx.scene.paint Color]
            [javafx.scene.shape SVGPath]
@@ -82,6 +84,72 @@
            [javafx.util Callback Duration]))
 
 (set! *warn-on-reflection* true)
+
+(defn- read-endpoint [endpoint]
+  (g/maybe-node-value (g/endpoint-node-id endpoint)
+                      (g/endpoint-label endpoint)
+                      (ui/lifecycle-evaluation-context)))
+
+(defn- subscribe-graph-value! [endpoint value-ref]
+  (let [request-render!
+        #_{:clj-kondo/ignore [:unresolved-var]} fx.lifecycle/*request-render*]
+    (graph-observer/subscribe!
+      endpoint
+      (fn graph-value-changed [value]
+        (when-not (= @value-ref value)
+          (vreset! value-ref value)
+          (request-render!))))))
+
+(def ext-graph-value
+  "Supplies a graph :endpoint's value to :desc under :key (default :value).
+
+  The tree must provide a scope via ui/ext-with-evaluation-context. Reads
+  synchronously on mount or endpoint replacement. Subsequent changes from the
+  app-view observer request a render."
+  (reify fx.lifecycle/Lifecycle
+    (create [_ {:keys [endpoint desc key] :or {key :value}} opts]
+      (let [value (read-endpoint endpoint)
+            value-ref (volatile! value)
+            unsubscribe! (subscribe-graph-value! endpoint value-ref)]
+        (try
+          (with-meta
+            {:endpoint endpoint
+             :value-ref value-ref
+             :unsubscribe! unsubscribe!
+             :child (fx.lifecycle/create fx.lifecycle/dynamic
+                                         (some-> desc (assoc key value))
+                                         opts)}
+            ui/child-instance-meta)
+          (catch Throwable error
+            (unsubscribe!)
+            (throw error)))))
+    (advance [_ {:keys [endpoint value-ref child unsubscribe!] :as component}
+              {next-endpoint :endpoint :keys [desc key] :or {key :value}}
+              opts]
+      (let [endpoint-changed (not= endpoint next-endpoint)
+
+            value
+            (if endpoint-changed (read-endpoint next-endpoint) @value-ref)
+
+            ;; Queued renders can originate in the child with the same value.
+            next-child
+            (fx.lifecycle/advance fx.lifecycle/dynamic
+                                  child
+                                  (some-> desc (assoc key value))
+                                  opts)]
+        (if-not endpoint-changed
+          (assoc component :child next-child)
+          (let [unsubscribe-next!
+                (subscribe-graph-value! next-endpoint value-ref)]
+            (unsubscribe!)
+            (vreset! value-ref value)
+            (assoc component
+              :endpoint next-endpoint
+              :child next-child
+              :unsubscribe! unsubscribe-next!)))))
+    (delete [_ {:keys [unsubscribe! child]} opts]
+      (unsubscribe!)
+      (fx.lifecycle/delete fx.lifecycle/dynamic child opts))))
 
 (def ext-with-instances
   "Owns a map of dynamic :inputs and supplies their instances to :desc.
@@ -374,6 +442,10 @@
     (fx.lifecycle/wrap-coerce fx.lifecycle/event-handler
                               fx.coerce/event-handler)))
 
+(def prop-filter-key-pressed (make-event-filter-prop KeyEvent/KEY_PRESSED))
+(def prop-filter-mouse-pressed (make-event-filter-prop MouseEvent/MOUSE_PRESSED))
+(def prop-filter-drag-over (make-event-filter-prop DragEvent/DRAG_OVER))
+
 (defn make-event-handler-prop
   "Creates a prop-config that will add event handler for specified `event-type`
 
@@ -385,6 +457,8 @@
                               #(.removeEventHandler ^Node %1 event-type %2))
     (fx.lifecycle/wrap-coerce fx.lifecycle/event-handler
                               fx.coerce/event-handler)))
+
+(def prop-handler-key-pressed (make-event-handler-prop KeyEvent/KEY_PRESSED))
 
 (def text-input-selection-prop
   "Prop-config that will set selection of a TextInputControl component
@@ -438,27 +512,6 @@
             (update :child #(fx.lifecycle/advance lifecycle % desc opts)))))
     (delete [_ component opts]
       (fx.lifecycle/delete lifecycle (:child component) opts))))
-
-(def ext-dedupe-identical-desc
-  "Extension lifecycle that skips advancing if new desc is identical to old one
-
-  Props:
-    :desc    wrapped description that is expected to frequently be identical
-             during advance"
-  (reify fx.lifecycle/Lifecycle
-    (create [_ {:keys [desc]} opts]
-      (with-meta
-        {:desc desc
-         :child (fx.lifecycle/create fx.lifecycle/dynamic desc opts)}
-        ui/child-instance-meta))
-    (advance [_ component {:keys [desc]} opts]
-      (if (identical? desc (:desc component))
-        component
-        (-> component
-            (assoc :desc desc)
-            (update :child #(fx.lifecycle/advance fx.lifecycle/dynamic % desc opts)))))
-    (delete [_ component opts]
-      (fx.lifecycle/delete fx.lifecycle/dynamic (:child component) opts))))
 
 (defn mount-renderer-and-await-result!
   "Mounts `renderer` and blocks current thread until `state-atom`'s value

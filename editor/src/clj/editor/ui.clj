@@ -2390,6 +2390,50 @@
                            `(defn ~def-name [~'props]
                               ~(assoc ext :desc `(assoc ~'props :fx/type ~acc-name)))))))))))))
 
+;; The value gets bound to a volatile with the evaluation context. The volatile
+;; is set to nil when the scope exits so work that captured the binding cannot
+;; reuse the expired context. The default value is a reduced instance to
+;; support deref, but not vreset!.
+(def ^:private ^:dynamic *lifecycle-evaluation-context-ideref* (reduced nil))
+
+(defn lifecycle-evaluation-context
+  "Returns the graph snapshot shared by the current synchronous lifecycle call."
+  []
+  {:post [(some? %)]}
+  @*lifecycle-evaluation-context-ideref*)
+
+(defmacro with-lifecycle-evaluation-context
+  "Lends an existing evaluation context to synchronous cljfx lifecycle calls.
+
+  The caller owns the cache update."
+  [evaluation-context & body]
+  `(let [evaluation-context-ideref# (volatile! ~evaluation-context)]
+     (binding [*lifecycle-evaluation-context-ideref* evaluation-context-ideref#]
+       (try
+         ~@body
+         (finally
+           (vreset! evaluation-context-ideref# nil))))))
+
+(defmacro ^:private with-nestable-evaluation-context [& body]
+  `(if @*lifecycle-evaluation-context-ideref*
+     (do ~@body)
+     (g/with-auto-evaluation-context evaluation-context#
+       (with-lifecycle-evaluation-context evaluation-context#
+         ~@body))))
+
+(def ext-with-evaluation-context
+  "Shares one graph snapshot across a synchronous advance of a cljfx tree."
+  (reify fx.lifecycle/Lifecycle
+    (create [_ {:keys [desc]} opts]
+      (with-nestable-evaluation-context
+        (fx.lifecycle/create fx.lifecycle/dynamic desc opts)))
+    (advance [_ component {:keys [desc]} opts]
+      (with-nestable-evaluation-context
+        (fx.lifecycle/advance fx.lifecycle/dynamic component desc opts)))
+    (delete [_ component opts]
+      (with-nestable-evaluation-context
+        (fx.lifecycle/delete fx.lifecycle/dynamic component opts)))))
+
 (defn- advance-user-data-component! [target user-data user-data! key desc]
   (let [component (user-data target key)]
     (cond

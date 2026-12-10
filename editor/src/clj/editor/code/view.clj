@@ -1606,11 +1606,7 @@
     (.consume e)))
 
 (ui/defc structure-pane
-  {:compose [;; When view-node and document-symbols stay equal, cljfx reuses
-             ;; the same child description. The identity check then skips
-             ;; every symbol row.
-             {:fx/type fxui/ext-dedupe-identical-desc}
-             {:fx/type fx.ext.tree-view/with-selection-props
+  {:compose [{:fx/type fx.ext.tree-view/with-selection-props
               :props {:on-selected-item-changed #(navigate-to-document-symbol-tree-item! (:view-node props) %)}}]}
   [{:keys [document-symbols view-node]}]
   {:fx/type fxui/tree-view
