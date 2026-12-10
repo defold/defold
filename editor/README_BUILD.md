@@ -167,7 +167,7 @@ lein run --headless /path/to/game.project
 
 The HTTP API is served on `127.0.0.1`, on the port given with `--port PORT`, or on a free port when `--port` is omitted. Startup fails if the requested port is in use. The port and auth token are written to `.internal/editor.port` and `.internal/editor.token` in the project directory, and `project loaded` is logged once the project is open.
 
-`/openapi.json` lists the available endpoints. Endpoints and editor script functions that need the UI, such as preview, launching the game and dialogs, return an error in headless mode.
+`/openapi.json` lists the available endpoints. Endpoints that need OpenGL return 501. Anything that would open a window or a browser is skipped, and editor script dialogs return `nil`.
 
 ## Running Benchmarks
 Run the benchmarks:

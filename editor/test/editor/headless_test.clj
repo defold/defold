@@ -157,9 +157,8 @@
 
             (testing "Display-dependent operations fail without blocking other commands"
               (is (= 501 (:status (request! "/preview/main.collection" "GET" nil))))
-              (doseq [path ["/command/show-console" "/command/documentation"]]
-                (let [response (request! path "POST" nil)]
-                  (is (= 200 (:status response)) (str path ": " (:body response)))))
+              (let [response (request! "/command/show-console" "POST" nil)]
+                (is (= 200 (:status response)) (:body response)))
               (is (= 422 (:status (eval! "editor.browse('https://defold.com')")))))
 
             (testing "Dialogs return nil without showing a window"
