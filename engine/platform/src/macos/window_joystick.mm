@@ -21,13 +21,18 @@ namespace dmPlatform
 {
     enum ControlKind
     {
-        AXIS, BUTTON, HAT, UNSUPPORTED
+        AXIS,
+        BUTTON,
+        HAT,
+        UNSUPPORTED
     };
     struct Control
     {
         IOHIDElementRef m_Element;
-        uint32_t        m_Usage, m_Order;
-        CFIndex         m_Min, m_Max;
+        uint32_t        m_Usage;
+        uint32_t        m_Order;
+        CFIndex         m_Min;
+        CFIndex         m_Max;
     };
     struct RawJoystick
     {
@@ -38,9 +43,14 @@ namespace dmPlatform
         char             m_Guid[33];
     };
 
-    static IOHIDManagerRef g_Manager;
-    static RawJoystick* g_Devices[16];
-    static HWindow g_CallbackWindow;
+    struct JoystickContext
+    {
+        IOHIDManagerRef m_Manager;
+        RawJoystick*    m_Devices[16];
+        HWindow         m_CallbackWindow;
+    };
+
+    static JoystickContext g_Joysticks;
 
     static ControlKind Kind(unsigned page, unsigned usage)
     {
@@ -120,13 +130,16 @@ namespace dmPlatform
             dmStrlCpy(joystick->m_Name, "Unknown", sizeof(joystick->m_Name));
         }
 
+        // Preserve GLFW's macOS GUID encoding for existing controller mappings.
+        const uint8_t guid_bus_usb = 3;
+        const uint8_t guid_bus_bluetooth = 5;
         uint8_t bytes[16] = {};
         uint32_t vendor = Property(device, CFSTR(kIOHIDVendorIDKey));
         uint32_t product = Property(device, CFSTR(kIOHIDProductIDKey));
         uint32_t version = Property(device, CFSTR(kIOHIDVersionNumberKey));
         if (vendor && product)
         {
-            bytes[0] = 3;
+            bytes[0] = guid_bus_usb;
             bytes[4] = vendor;
             bytes[5] = vendor >> 8;
             bytes[8] = product;
@@ -136,7 +149,7 @@ namespace dmPlatform
         }
         else
         {
-            bytes[0] = 5;
+            bytes[0] = guid_bus_bluetooth;
             memcpy(bytes + 4, joystick->m_Name, strnlen(joystick->m_Name, 11));
         }
 
@@ -146,17 +159,18 @@ namespace dmPlatform
         }
     }
 
-    static void Connected(void*, IOReturn result, void*, IOHIDDeviceRef device)
+    static void Connected(void* user_data, IOReturn result, void*, IOHIDDeviceRef device)
     {
+        JoystickContext* context = (JoystickContext*)user_data;
         int slot = -1;
         for (unsigned i = 0; i < 16; ++i)
         {
-            if (g_Devices[i] && g_Devices[i]->m_Device == device)
+            if (context->m_Devices[i] && context->m_Devices[i]->m_Device == device)
             {
                 return;
             }
 
-            if (slot < 0 && !g_Devices[i])
+            if (slot < 0 && !context->m_Devices[i])
             {
                 slot = i;
             }
@@ -217,32 +231,33 @@ namespace dmPlatform
             }
         }
 
-        g_Devices[slot] = joystick;
-        if (g_CallbackWindow)
+        context->m_Devices[slot] = joystick;
+        if (context->m_CallbackWindow)
         {
-            g_CallbackWindow->m_InputCallbacks.m_GamepadCallback(g_CallbackWindow->m_InputCallbacks.m_GamepadUserData, slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
+            context->m_CallbackWindow->m_InputCallbacks.m_GamepadCallback(context->m_CallbackWindow->m_InputCallbacks.m_GamepadUserData, slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
         }
     }
 
-    static void ReleaseDevice(unsigned index)
+    static void ReleaseDevice(JoystickContext* context, unsigned index)
     {
-        RawJoystick* joystick = g_Devices[index];
-        g_Devices[index] = 0;
+        RawJoystick* joystick = context->m_Devices[index];
+        context->m_Devices[index] = 0;
         CFRelease(joystick->m_Elements);
         CFRelease(joystick->m_Device);
         delete joystick;
     }
 
-    static void Disconnected(void*, IOReturn, void*, IOHIDDeviceRef device)
+    static void Disconnected(void* user_data, IOReturn, void*, IOHIDDeviceRef device)
     {
+        JoystickContext* context = (JoystickContext*)user_data;
         for (unsigned i = 0; i < 16; ++i)
         {
-            if (g_Devices[i] && g_Devices[i]->m_Device == device)
+            if (context->m_Devices[i] && context->m_Devices[i]->m_Device == device)
             {
-                ReleaseDevice(i);
-                if (g_CallbackWindow)
+                ReleaseDevice(context, i);
+                if (context->m_CallbackWindow)
                 {
-                    g_CallbackWindow->m_InputCallbacks.m_GamepadCallback(g_CallbackWindow->m_InputCallbacks.m_GamepadUserData, i, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
+                    context->m_CallbackWindow->m_InputCallbacks.m_GamepadCallback(context->m_CallbackWindow->m_InputCallbacks.m_GamepadUserData, i, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
                 }
 
                 return;
@@ -250,17 +265,17 @@ namespace dmPlatform
         }
     }
 
-    static void InitJoysticks()
+    static void InitJoysticks(JoystickContext* context)
     {
-        if (g_Manager)
+        if (context->m_Manager)
         {
             return;
         }
 
         @autoreleasepool
         {
-            g_Manager = IOHIDManagerCreate(NULL, kIOHIDOptionsTypeNone);
-            if (!g_Manager)
+            context->m_Manager = IOHIDManagerCreate(NULL, kIOHIDOptionsTypeNone);
+            if (!context->m_Manager)
             {
                 return;
             }
@@ -272,11 +287,11 @@ namespace dmPlatform
                 [matches addObject:@{ @kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(usages[i]) }];
             }
 
-            IOHIDManagerSetDeviceMatchingMultiple(g_Manager, (CFArrayRef)matches);
-            IOHIDManagerRegisterDeviceMatchingCallback(g_Manager, Connected, 0);
-            IOHIDManagerRegisterDeviceRemovalCallback(g_Manager, Disconnected, 0);
-            IOHIDManagerScheduleWithRunLoop(g_Manager, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
-            IOHIDManagerOpen(g_Manager, kIOHIDOptionsTypeNone);
+            IOHIDManagerSetDeviceMatchingMultiple(context->m_Manager, (CFArrayRef)matches);
+            IOHIDManagerRegisterDeviceMatchingCallback(context->m_Manager, Connected, context);
+            IOHIDManagerRegisterDeviceRemovalCallback(context->m_Manager, Disconnected, context);
+            IOHIDManagerScheduleWithRunLoop(context->m_Manager, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+            IOHIDManagerOpen(context->m_Manager, kIOHIDOptionsTypeNone);
             // Raw queries may precede both the first frame and initialization of the gamepad driver.
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
         }
@@ -284,28 +299,28 @@ namespace dmPlatform
 
     void ShutdownJoysticks()
     {
-        g_CallbackWindow = 0;
-        if (g_Manager)
+        g_Joysticks.m_CallbackWindow = 0;
+        if (g_Joysticks.m_Manager)
         {
-            IOHIDManagerUnscheduleFromRunLoop(g_Manager, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
-            IOHIDManagerClose(g_Manager, kIOHIDOptionsTypeNone);
-            CFRelease(g_Manager);
-            g_Manager = 0;
+            IOHIDManagerUnscheduleFromRunLoop(g_Joysticks.m_Manager, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+            IOHIDManagerClose(g_Joysticks.m_Manager, kIOHIDOptionsTypeNone);
+            CFRelease(g_Joysticks.m_Manager);
+            g_Joysticks.m_Manager = 0;
         }
 
         for (unsigned i = 0; i < 16; ++i)
         {
-            if (g_Devices[i])
+            if (g_Joysticks.m_Devices[i])
             {
-                ReleaseDevice(i);
+                ReleaseDevice(&g_Joysticks, i);
             }
         }
     }
 
     static RawJoystick* Device(uint32_t slot)
     {
-        InitJoysticks();
-        return slot < 16 ? g_Devices[slot] : 0;
+        InitJoysticks(&g_Joysticks);
+        return slot < 16 ? g_Joysticks.m_Devices[slot] : 0;
     }
 
     bool JoystickPresent(int index)
@@ -317,12 +332,12 @@ namespace dmPlatform
     {
         if (cb)
         {
-            InitJoysticks();
-            g_CallbackWindow = window;
+            InitJoysticks(&g_Joysticks);
+            g_Joysticks.m_CallbackWindow = window;
         }
-        else if (g_CallbackWindow == window)
+        else if (g_Joysticks.m_CallbackWindow == window)
         {
-            g_CallbackWindow = 0;
+            g_Joysticks.m_CallbackWindow = 0;
         }
 
         window->m_InputCallbacks.m_GamepadCallback = cb;
