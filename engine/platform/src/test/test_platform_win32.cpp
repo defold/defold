@@ -754,7 +754,7 @@ static void CheckNativeReshow(HWND hwnd)
     EXPECT_FALSE(IsZoomed(hwnd));
 }
 
-// The player stays hidden until shown and delivers startup focus after graphics initialization on each launch.
+// Hidden and initially visible opens must both defer startup focus until the first poll.
 TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -766,11 +766,15 @@ TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
     for (int cycle = 0; cycle < 2; ++cycle)
     {
         unsigned events[2] = {};
+        params.m_Hidden = cycle == 0;
         params.m_FocusCallbackUserData = events;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         HWND hwnd = dmPlatform::GetWindowsHWND(window);
-        ASSERT_FALSE(IsWindowVisible(hwnd));
-        dmPlatform::ShowWindow(window);
+        if (params.m_Hidden)
+        {
+            ASSERT_FALSE(IsWindowVisible(hwnd));
+            dmPlatform::ShowWindow(window);
+        }
         ASSERT_TRUE(IsWindowVisible(hwnd));
         ASSERT_EQ(0u, events[1]);
         dmPlatform::PollEvents(window);
@@ -788,7 +792,7 @@ TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
     dmPlatform::DeleteWindow(window);
 }
 
-// Showing without activation must make the window visible without sending any startup focus events.
+// An initially visible window must honor focus-on-show without an extra show call.
 TEST(dmPlatform, WindowsStartupWithoutFocus)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -801,7 +805,6 @@ TEST(dmPlatform, WindowsStartupWithoutFocus)
     params.m_FocusCallbackUserData = events;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
     HWND hwnd = dmPlatform::GetWindowsHWND(window);
-    dmPlatform::ShowWindow(window);
     dmPlatform::PollEvents(window);
     EXPECT_TRUE(IsWindowVisible(hwnd));
     EXPECT_NE(hwnd, GetFocus());
