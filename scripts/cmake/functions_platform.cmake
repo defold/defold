@@ -23,6 +23,13 @@ function(defold_target_link_installed_window_dependencies target platform scope)
     if(NOT TARGET ${dependencies})
         add_library(${dependencies} INTERFACE)
         target_link_libraries(${dependencies} INTERFACE dlib profile_null ${ARGN})
+        # Installed dlib reaches its TLS backend through the HTTP client.
+        # In-tree dlib already exports its selected TLS implementation.
+        include(features)
+        defold_feature_enabled(mbedtls use_mbedtls)
+        if(NOT platform MATCHES "-(macos|ios)$" OR use_mbedtls)
+            target_link_libraries(${dependencies} INTERFACE "$<$<NOT:$<TARGET_EXISTS:dlib>>:dmbedtls>")
+        endif()
         defold_target_link_socket(${dependencies} "${platform}" SCOPE INTERFACE)
     endif()
     target_link_libraries(${target} ${scope} ${dependencies})
