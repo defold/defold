@@ -2552,8 +2552,9 @@ namespace dmGraphics
         return -1;
     }
 
-    static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+    static HVertexDeclaration MetalNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
     {
+        DM_PROFILE(__FUNCTION__);
         VertexDeclaration* vd = new VertexDeclaration();
         memset(vd, 0, sizeof(VertexDeclaration));
 
@@ -2590,10 +2591,6 @@ namespace dmGraphics
             vd->m_Streams[i].m_Reserved0 = 0;
             memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
             vd->m_Stride                += stream.m_Size * GetTypeSize(stream.m_Type);
-
-            dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-            dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-            dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
         }
 
         vd->m_Stride       = DM_ALIGN(vd->m_Stride, 4);
@@ -2602,25 +2599,10 @@ namespace dmGraphics
         return vd;
     }
 
-    static HVertexDeclaration MetalNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
-    {
-        DM_PROFILE(__FUNCTION__);
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-        return vd;
-    }
-
     static HVertexDeclaration MetalNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-        vd->m_Stride       = stride;
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
+        HVertexDeclaration vd = MetalNewVertexDeclaration(_context, stream_declaration);
+        vd->m_Stride = stride;
         return vd;
     }
 
@@ -2629,49 +2611,12 @@ namespace dmGraphics
         MetalContext* context     = (MetalContext*) _context;
         MetalProgram* program_ptr = (MetalProgram*) program;
 
-        context->m_MainVertexDeclaration[binding_index]                = {};
-        context->m_MainVertexDeclaration[binding_index].m_Stride       = vertex_declaration->m_Stride;
-        context->m_MainVertexDeclaration[binding_index].m_StepFunction = vertex_declaration->m_StepFunction;
-        context->m_MainVertexDeclaration[binding_index].m_PipelineHash = vertex_declaration->m_PipelineHash;
-
-        context->m_EnabledVertexDeclarations[binding_index]            = vertex_declaration;
-        context->m_CurrentVertexDeclaration[binding_index]             = &context->m_MainVertexDeclaration[binding_index];
-        context->m_CurrentVertexBufferOffset[binding_index]            = base_offset;
-
-        if (context->m_MainVertexDeclarationStreams[binding_index].Size() < vertex_declaration->m_StreamCount)
-        {
-            context->m_MainVertexDeclarationStreams[binding_index].SetCapacity(vertex_declaration->m_StreamCount);
-            context->m_MainVertexDeclarationStreams[binding_index].SetSize(vertex_declaration->m_StreamCount);
-        }
-
-        memset(context->m_MainVertexDeclarationStreams[binding_index].Begin(), 0, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
-        context->m_MainVertexDeclaration[binding_index].m_Streams = context->m_MainVertexDeclarationStreams[binding_index].Begin();
-
-        uint32_t stream_ix = 0;
-        uint32_t num_inputs = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-        for (int i = 0; i < vertex_declaration->m_StreamCount; ++i)
-        {
-            for (int j = 0; j < num_inputs; ++j)
-            {
-                ShaderResourceBinding& input = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-                if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == vertex_declaration->m_Streams[i].m_NameHash)
-                {
-                    VertexDeclaration::Stream& stream = context->m_MainVertexDeclaration[binding_index].m_Streams[stream_ix];
-                    stream.m_NameHash  = input.m_NameHash;
-                    stream.m_Location  = input.m_Binding;
-                    stream.m_Type      = vertex_declaration->m_Streams[i].m_Type;
-                    stream.m_Offset    = vertex_declaration->m_Streams[i].m_Offset;
-                    stream.m_Size      = vertex_declaration->m_Streams[i].m_Size;
-                    stream.m_Normalize = vertex_declaration->m_Streams[i].m_Normalize;
-                    stream_ix++;
-
-                    context->m_MainVertexDeclaration[binding_index].m_StreamCount++;
-                    break;
-                }
-            }
-        }
+        VertexDeclaration* resolved = &context->m_MainVertexDeclaration[binding_index];
+        ResolveVertexDeclaration(vertex_declaration, program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                                 context->m_MainVertexDeclarationStreams[binding_index], resolved);
+        context->m_EnabledVertexDeclarations[binding_index] = vertex_declaration;
+        context->m_CurrentVertexDeclaration[binding_index]  = resolved;
+        context->m_CurrentVertexBufferOffset[binding_index]  = base_offset;
     }
 
     static void MetalDisableVertexDeclaration(HContext _context, HVertexDeclaration vertex_declaration)
@@ -3155,8 +3100,7 @@ namespace dmGraphics
 
         for (int i = 0; i < vertexDeclarationCount; ++i)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_PipelineHash, sizeof(vertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_StepFunction, sizeof(vertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, vertexDeclaration[i]);
         }
 
         uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
