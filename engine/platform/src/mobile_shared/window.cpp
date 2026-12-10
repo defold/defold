@@ -33,7 +33,8 @@ struct dmWindow
     MobileInputCallbacks        m_Callbacks;
     dmArray<WindowReservedArea> m_ReservedAreas;
     dmArray<WindowReservedArea> m_PendingReservedAreas;
-    uint32_t                    m_Width, m_Height;
+    uint32_t                    m_Width;
+    uint32_t                    m_Height;
     bool                        m_ObserveReservedAreas;
 };
 
