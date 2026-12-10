@@ -32,16 +32,27 @@ namespace dmPlatform
     {
         EvdevPacket m_Packet;
         int         m_Fd;
-        char        m_Node[256], m_Name[256], m_Guid[33];
+        char        m_Node[256];
+        char        m_Name[256];
+        char        m_Guid[33];
         bool        m_Dropped;
     };
-    static Device* g_Devices[16];
-    static int g_Watch = -1;
-    static uint64_t g_Retry;
-    static bool g_Polling;
-    static HWindow g_CallbackWindow;
-    static FWindowGamepadEventCallback g_Callback;
-    static void* g_UserData;
+    struct JoystickContext
+    {
+        JoystickContext() : m_Watch(-1)
+        {
+        }
+
+        Device*                     m_Devices[16];
+        int                         m_Watch;
+        uint64_t                    m_Retry;
+        bool                        m_Polling;
+        HWindow                     m_CallbackWindow;
+        FWindowGamepadEventCallback m_Callback;
+        void*                       m_UserData;
+    };
+
+    static JoystickContext g_Joysticks;
 
     static bool Bit(const uint8_t* bits, unsigned code)
     {
@@ -218,13 +229,13 @@ namespace dmPlatform
 
     static void Remove(unsigned i)
     {
-        Device* d = g_Devices[i];
-        g_Devices[i] = 0;
+        Device* d = g_Joysticks.m_Devices[i];
+        g_Joysticks.m_Devices[i] = 0;
         close(d->m_Fd);
         delete d;
-        if (g_Callback)
+        if (g_Joysticks.m_Callback)
         {
-            g_Callback(g_UserData, i, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
+            g_Joysticks.m_Callback(g_Joysticks.m_UserData, i, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
         }
     }
 
@@ -238,12 +249,12 @@ namespace dmPlatform
         unsigned slot = 16;
         for (unsigned i = 0; i < 16; ++i)
         {
-            if (g_Devices[i] && !strcmp(g_Devices[i]->m_Node, node))
+            if (g_Joysticks.m_Devices[i] && !strcmp(g_Joysticks.m_Devices[i]->m_Node, node))
             {
                 return;
             }
 
-            if (!g_Devices[i] && slot == 16)
+            if (!g_Joysticks.m_Devices[i] && slot == 16)
             {
                 slot = i;
             }
@@ -285,10 +296,10 @@ namespace dmPlatform
         EvdevGuid(id, d->m_Name, d->m_Guid);
         InitEvdevPacket(&d->m_Packet, keys, absolute);
         Refresh(d);
-        g_Devices[slot] = d;
-        if (g_Callback)
+        g_Joysticks.m_Devices[slot] = d;
+        if (g_Joysticks.m_Callback)
         {
-            g_Callback(g_UserData, slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
+            g_Joysticks.m_Callback(g_Joysticks.m_UserData, slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
         }
     }
 
@@ -307,7 +318,7 @@ namespace dmPlatform
 
     static void PollDevice(unsigned i)
     {
-        Device* d = g_Devices[i];
+        Device* d = g_Joysticks.m_Devices[i];
         if (!d)
         {
             return;
@@ -348,23 +359,23 @@ namespace dmPlatform
     void LinuxPollJoysticks()
     {
         // HID may query this device synchronously inside its hotplug callback.
-        if (g_Polling)
+        if (g_Joysticks.m_Polling)
         {
             return;
         }
 
-        g_Polling = true;
-        if (g_Watch < 0)
+        g_Joysticks.m_Polling = true;
+        if (g_Joysticks.m_Watch < 0)
         {
             uint64_t now = dmTime::GetMonotonicTime();
-            if (now >= g_Retry)
+            if (now >= g_Joysticks.m_Retry)
             {
-                g_Retry = now + 1000000;
-                g_Watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-                if (g_Watch >= 0 && inotify_add_watch(g_Watch, "/dev/input", IN_CREATE | IN_ATTRIB | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM) < 0)
+                g_Joysticks.m_Retry = now + 1000000;
+                g_Joysticks.m_Watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+                if (g_Joysticks.m_Watch >= 0 && inotify_add_watch(g_Joysticks.m_Watch, "/dev/input", IN_CREATE | IN_ATTRIB | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM) < 0)
                 {
-                    close(g_Watch);
-                    g_Watch = -1;
+                    close(g_Joysticks.m_Watch);
+                    g_Joysticks.m_Watch = -1;
                 }
 
                 Scan();
@@ -373,7 +384,7 @@ namespace dmPlatform
 
         DM_ALIGNED(8) char buffer[4096];
         ssize_t size;
-        while (g_Watch >= 0 && (size = read(g_Watch, buffer, sizeof(buffer))) > 0)
+        while (g_Joysticks.m_Watch >= 0 && (size = read(g_Joysticks.m_Watch, buffer, sizeof(buffer))) > 0)
         {
             for (ssize_t at = 0; at < size;)
             {
@@ -381,9 +392,9 @@ namespace dmPlatform
                 at += sizeof(*event) + event->len;
                 if (event->mask & (IN_IGNORED | IN_Q_OVERFLOW))
                 {
-                    close(g_Watch);
-                    g_Watch = -1;
-                    g_Retry = 0;
+                    close(g_Joysticks.m_Watch);
+                    g_Joysticks.m_Watch = -1;
+                    g_Joysticks.m_Retry = 0;
                     break;
                 }
 
@@ -391,7 +402,7 @@ namespace dmPlatform
                 {
                     for (unsigned i = 0; i < 16; ++i)
                     {
-                        if (g_Devices[i] && !strcmp(event->name, g_Devices[i]->m_Node))
+                        if (g_Joysticks.m_Devices[i] && !strcmp(event->name, g_Joysticks.m_Devices[i]->m_Node))
                         {
                             Remove(i);
                         }
@@ -409,38 +420,38 @@ namespace dmPlatform
             PollDevice(i);
         }
 
-        g_Polling = false;
+        g_Joysticks.m_Polling = false;
     }
 
     void LinuxCloseJoysticks()
     {
-        g_CallbackWindow = 0;
-        g_Callback = 0;
-        g_UserData = 0;
+        g_Joysticks.m_CallbackWindow = 0;
+        g_Joysticks.m_Callback = 0;
+        g_Joysticks.m_UserData = 0;
         for (unsigned i = 0; i < 16; ++i)
         {
-            if (g_Devices[i])
+            if (g_Joysticks.m_Devices[i])
             {
                 Remove(i);
             }
         }
 
-        if (g_Watch >= 0)
+        if (g_Joysticks.m_Watch >= 0)
         {
-            close(g_Watch);
+            close(g_Joysticks.m_Watch);
         }
 
-        g_Watch = -1;
-        g_Retry = 0;
+        g_Joysticks.m_Watch = -1;
+        g_Joysticks.m_Retry = 0;
     }
 
     void SetGamepadEventCallback(HWindow window, FWindowGamepadEventCallback cb, void* data)
     {
-        if (cb || g_CallbackWindow == window)
+        if (cb || g_Joysticks.m_CallbackWindow == window)
         {
-            g_CallbackWindow = cb ? window : 0;
-            g_Callback = cb;
-            g_UserData = cb ? data : 0;
+            g_Joysticks.m_CallbackWindow = cb ? window : 0;
+            g_Joysticks.m_Callback = cb;
+            g_Joysticks.m_UserData = cb ? data : 0;
         }
     }
 
@@ -457,7 +468,7 @@ namespace dmPlatform
         }
 
         LinuxPollJoysticks();
-        return g_Devices[index] != 0;
+        return g_Joysticks.m_Devices[index] != 0;
     }
 
     bool GetDeviceState(HWindow w, WindowDeviceState state)
@@ -472,19 +483,19 @@ namespace dmPlatform
             return 0;
         }
 
-        if (g_Watch < 0)
+        if (g_Joysticks.m_Watch < 0)
         {
             LinuxPollJoysticks();
         }
-        else if (!g_Polling)
+        else if (!g_Joysticks.m_Polling)
         {
             // Both identity and input queries must observe an unplug since the last window poll.
-            g_Polling = true;
+            g_Joysticks.m_Polling = true;
             PollDevice(i);
-            g_Polling = false;
+            g_Joysticks.m_Polling = false;
         }
 
-        return g_Devices[i];
+        return g_Joysticks.m_Devices[i];
     }
 
     const char* GetJoystickDeviceName(HWindow, uint32_t i)
@@ -499,34 +510,40 @@ namespace dmPlatform
         return device ? device->m_Guid : 0;
     }
 
-    template <typename T>
-    static unsigned Copy(T* dst, unsigned cap, const T* src, unsigned count)
+    uint32_t GetJoystickAxes(HWindow, uint32_t index, float* values, uint32_t capacity)
     {
-        unsigned n = dmMath::Min(cap, count);
-        if (n)
+        Device* device = GetDevice(index);
+        uint32_t count = device ? dmMath::Min(capacity, (uint32_t)device->m_Packet.m_AxisCount) : 0;
+        if (count)
         {
-            memcpy(dst, src, sizeof(T) * n);
+            memcpy(values, device->m_Packet.m_Axes, count * sizeof(*values));
         }
 
-        return n;
+        return count;
     }
 
-    uint32_t GetJoystickAxes(HWindow, uint32_t i, float* dst, uint32_t cap)
+    uint32_t GetJoystickHats(HWindow, uint32_t index, uint8_t* values, uint32_t capacity)
     {
-        Device* d = GetDevice(i);
-        return d ? Copy(dst, cap, d->m_Packet.m_Axes, d->m_Packet.m_AxisCount) : 0;
+        Device* device = GetDevice(index);
+        uint32_t count = device ? dmMath::Min(capacity, (uint32_t)device->m_Packet.m_HatCount) : 0;
+        if (count)
+        {
+            memcpy(values, device->m_Packet.m_Hats, count * sizeof(*values));
+        }
+
+        return count;
     }
 
-    uint32_t GetJoystickHats(HWindow, uint32_t i, uint8_t* dst, uint32_t cap)
+    uint32_t GetJoystickButtons(HWindow, uint32_t index, uint8_t* values, uint32_t capacity)
     {
-        Device* d = GetDevice(i);
-        return d ? Copy(dst, cap, d->m_Packet.m_Hats, d->m_Packet.m_HatCount) : 0;
-    }
+        Device* device = GetDevice(index);
+        uint32_t count = device ? dmMath::Min(capacity, (uint32_t)(device->m_Packet.m_ButtonCount + 4 * device->m_Packet.m_HatCount)) : 0;
+        if (count)
+        {
+            memcpy(values, device->m_Packet.m_Buttons, count * sizeof(*values));
+        }
 
-    uint32_t GetJoystickButtons(HWindow, uint32_t i, uint8_t* dst, uint32_t cap)
-    {
-        Device* d = GetDevice(i);
-        return d ? Copy(dst, cap, d->m_Packet.m_Buttons, d->m_Packet.m_ButtonCount + 4 * d->m_Packet.m_HatCount) : 0;
+        return count;
     }
 
 }
