@@ -853,6 +853,31 @@ TEST_F(ScriptMsgTest, TestPost)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+static void CheckPostedURLPaths(dmMessage::Message* message, void*)
+{
+    EXPECT_EQ(dmHashString64("/target"), message->m_Receiver.m_Path);
+    EXPECT_EQ(dmHashString64("/sender"), message->m_Sender.m_Path);
+}
+
+// An extension may reuse the receiver userdata to return its sender URL. Each address must keep its own path.
+TEST_F(ScriptMsgTest, PostCopiesReceiverBeforeReadingSender)
+{
+    luaL_getmetatable(L, "ScriptMsgTest");
+    lua_setglobal(L, "instance_meta");
+    const char script[] =
+        "local target = msg.url('default_socket:/target')\n"
+        "local reads = 0\n"
+        "function instance_meta.__get_url()\n"
+        "    reads = reads + 1\n"
+        "    target.path = hash('/sender')\n"
+        "    return target\n"
+        "end\n"
+        "msg.post(target, 'probe')\n"
+        "assert(reads == 1)";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    EXPECT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedURLPaths, 0));
+}
+
 TEST_F(ScriptMsgTest, TestFailPost)
 {
     int top = lua_gettop(L);

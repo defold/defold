@@ -762,28 +762,35 @@ namespace dmScript
     }
 
     static URLResolveResult ResolveURLArgument(lua_State* L, int index, dmMessage::URL* out_url, const dmMessage::URL* sender,
-                                               URLPathResolver resolve_path, void* user_data)
+                                               dmMessage::URL* out_sender, URLPathResolver resolve_path, void* user_data)
     {
         const dmhash_t* path = 0;
-        const char* url = 0;
-        dmMessage::StringURL string_url;
+        const dmMessage::URL* target = 0;
         int type = lua_type(L, index);
         if (type == LUA_TUSERDATA)
         {
-            const dmMessage::URL* target;
             path = ToURLPath(L, index, &target);
-            if (!path)
-            {
-                return URL_RESOLVE_INVALID_TYPE;
-            }
-
             if (target)
             {
+                // A custom __get_url can reuse this userdata for the sender.
                 *out_url = *target;
-                return URL_RESOLVE_OK;
             }
         }
-        else if (type == LUA_TSTRING || type == LUA_TNUMBER)
+
+        if (out_sender)
+        {
+            GetURL(L, out_sender);
+            sender = out_sender;
+        }
+
+        if (target)
+        {
+            return URL_RESOLVE_OK;
+        }
+
+        const char* url = 0;
+        dmMessage::StringURL string_url;
+        if (type == LUA_TSTRING || type == LUA_TNUMBER)
         {
             url = lua_tostring(L, index);
             if (dmMessage::ParseURL(url, &string_url) != dmMessage::RESULT_OK)
@@ -791,7 +798,7 @@ namespace dmScript
                 return URL_RESOLVE_INVALID_TYPE;
             }
         }
-        else if (type != LUA_TNIL && type != LUA_TNONE)
+        else if (!path && type != LUA_TNIL && type != LUA_TNONE)
         {
             return URL_RESOLVE_INVALID_TYPE;
         }
@@ -842,7 +849,7 @@ namespace dmScript
     {
         if (params.m_ResolvePath)
         {
-            return ResolveURLArgument(L, index, receiver, &params.m_Sender, params.m_ResolvePath, params.m_UserData);
+            return ResolveURLArgument(L, index, receiver, &params.m_Sender, 0, params.m_ResolvePath, params.m_UserData);
         }
 
         if (!params.m_InstanceIndex)
@@ -851,7 +858,7 @@ namespace dmScript
         }
 
         LuaPathContext caller = { L, params.m_InstanceIndex };
-        return ResolveURLArgument(L, index, receiver, &params.m_Sender, ResolveLuaInstancePath, &caller);
+        return ResolveURLArgument(L, index, receiver, &params.m_Sender, 0, ResolveLuaInstancePath, &caller);
     }
 
     URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, dmMessage::URL* sender)
@@ -906,12 +913,7 @@ namespace dmScript
     int ResolveURL(lua_State* L, int index, dmMessage::URL* out_url, dmMessage::URL* out_default_url)
     {
         dmMessage::URL sender;
-        if (out_default_url)
-        {
-            GetURL(L, &sender);
-        }
-
-        URLResolveResult result = ResolveURLArgument(L, index, out_url, out_default_url ? &sender : 0, ResolveLuaPath, L);
+        URLResolveResult result = ResolveURLArgument(L, index, out_url, 0, out_default_url ? &sender : 0, ResolveLuaPath, L);
         if (result != URL_RESOLVE_OK)
         {
             return RaiseURLResolveError(L, index, result);
