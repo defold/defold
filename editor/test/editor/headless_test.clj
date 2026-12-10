@@ -123,8 +123,8 @@
                     paths (get (json/read-str (:body response)) "paths")]
                 (is (= 200 (:status response)))
                 (is (contains? paths "/command/compile"))
-                (is (not (contains? paths "/preview/{path}")))
-                (is (not (contains? paths "/command/show-console"))))
+                (is (contains? paths "/command/show-console"))
+                (is (not (contains? paths "/preview/{path}"))))
               (is (= {:status 200 :body "=> 42\n"}
                      (select-keys (eval! "return 6 * 7") [:status :body])))
               (is (= 401 (:status @(http/request (str "http://127.0.0.1:" port "/eval")
@@ -155,10 +155,11 @@
                 (is (= 200 (:status response)) (:body response)))
               (is (= "Saved by headless" (slurp (io/file directory "notes.txt")))))
 
-            (testing "Unavailable UI operations return errors and leave the server usable"
+            (testing "Display-dependent operations fail without blocking other commands"
               (is (= 501 (:status (request! "/preview/main.collection" "GET" nil))))
-              (doseq [path ["/command/show-console" "/command/run" "/command/clean-build" "/command/documentation"]]
-                (is (= 501 (:status (request! path "POST" nil)))))
+              (doseq [path ["/command/show-console" "/command/documentation"]]
+                (let [response (request! path "POST" nil)]
+                  (is (= 200 (:status response)) (str path ": " (:body response)))))
               (is (= 422 (:status (eval! "editor.browse('https://defold.com')")))))
 
             (testing "Dialogs return nil without showing a window"

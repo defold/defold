@@ -178,19 +178,6 @@
     MouseEvent/MOUSE_PRESSED
     MouseEvent/MOUSE_RELEASED})
 
-(defn- restrict-headless-routes [routes]
-  (coll/pair-map-by
-    key
-    (fn restrict-route [[path methods]]
-      (if (contains? #{"/bob" "/command/compile" "/command/fetch-libraries" "/command/reload-extensions"} path)
-        methods
-        (update-vals
-          methods
-          (constantly
-            (fn unavailable-in-headless-mode [_request]
-              (http-server/response 501 "This operation is unavailable in headless mode.\n"))))))
-    routes))
-
 (defn- load-stage! [workspace project prefs localization project-path cli-options updater newly-created?]
   (let [^StackPane root (ui/load-fxml "editor.fxml")
         stage (ui/make-stage)
@@ -257,20 +244,6 @@
 
           breakpoints-view (breakpoints-view/make-breakpoints-view workspace project open-resource prefs (.lookup root "#breakpoints-container"))
           token (web-server/make-token)
-
-          preview-and-command-routes
-          (cond-> (merge
-                    (scene/routes project app-view)
-                    (command-requests/router
-                      root
-                      localization
-                      (app-view/make-render-task-progress :resource-sync)
-                      token
-                      (fn invoke-bob! [options commands]
-                        (app-view/invoke-bob! app-view project changes-view build-errors-view prefs options commands))))
-            (system/defold-headless?)
-            restrict-headless-routes)
-
           server-handler (web-server/make-dynamic-handler
                            (into []
                                  cat
@@ -280,7 +253,14 @@
                                   (console/routes console-view)
                                   (hot-reload/routes workspace)
                                   (bob/routes project)
-                                  preview-and-command-routes
+                                  (scene/routes project app-view)
+                                  (command-requests/router
+                                    root
+                                    localization
+                                    (app-view/make-render-task-progress :resource-sync)
+                                    token
+                                    (fn invoke-bob! [options commands]
+                                      (app-view/invoke-bob! app-view project changes-view build-errors-view prefs options commands)))
                                   (doc/routes)
                                   (http-server.prefs/routes prefs)]))
           server-port (:port cli-options)

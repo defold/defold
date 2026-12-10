@@ -2564,22 +2564,25 @@
 
 (defn routes [project app-view]
   {"/preview/{*path}"
-   {"GET" (with-meta
-            (bound-fn [request]
-              @(fx/on-fx-thread
-                 (render-preview-response project app-view request)))
-            {:openapi
-             {:summary "Render scene resource as PNG"
-              :parameters [{:name "path"
-                            :in "path"
-                            :required true
-                            :description "Project path"
-                            :schema {:type "string"}}
-                           {:name "width"
-                            :in "query"
-                            :schema {:type "integer"}}
-                           {:name "height"
-                            :in "query"
-                            :schema {:type "integer"}}]
-              :responses {"200" {:description "Scene preview"
-                                 :content {"image/png" {}}}}}})}})
+   {"GET" (if (system/defold-headless?)
+            (fn preview-unavailable-in-headless-mode [_request]
+              (http-server/response 501 "Scene preview needs OpenGL, which is unavailable in headless mode.\n"))
+            (with-meta
+              (bound-fn [request]
+                @(fx/on-fx-thread
+                   (render-preview-response project app-view request)))
+              {:openapi
+               {:summary "Render scene resource as PNG"
+                :parameters [{:name "path"
+                              :in "path"
+                              :required true
+                              :description "Project path"
+                              :schema {:type "string"}}
+                             {:name "width"
+                              :in "query"
+                              :schema {:type "integer"}}
+                             {:name "height"
+                              :in "query"
+                              :schema {:type "integer"}}]
+                :responses {"200" {:description "Scene preview"
+                                   :content {"image/png" {}}}}}}))}})
