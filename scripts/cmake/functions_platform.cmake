@@ -86,7 +86,8 @@ function(defold_target_link_platform target platform)
             defold_target_link_installed_window_dependencies(${target} "${platform}" ${DPL_SCOPE}
                 ${DEFOLD_WIN32_WINDOW_LIBRARIES})
         elseif(platform MATCHES "-linux$" AND _plat_lib MATCHES "^platform(_vulkan)?$")
-            target_link_libraries(${target} ${DPL_SCOPE} ${DEFOLD_LINUX_WINDOW_LIBRARIES})
+            defold_target_link_installed_window_dependencies(${target} "${platform}" ${DPL_SCOPE}
+                stdc++ m ${DEFOLD_LINUX_WINDOW_LIBRARIES})
         elseif(_plat_lib STREQUAL "platform")
             defold_target_link_libraries_web(${target} "${platform}" SCOPE ${DPL_SCOPE} library_platform.js)
         endif()

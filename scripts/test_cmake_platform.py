@@ -323,25 +323,36 @@ defold_finalize_sequential_run_tests()
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 4.0)
-project(linux_window_link LANGUAGES NONE)
+project(linux_window_link LANGUAGES C)
+file(WRITE "${CMAKE_BINARY_DIR}/main.c" "int main(void) { return 0; }")
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
 foreach(backend IN ITEMS platform platform_vulkan platform_null)
-  add_library(consumer_${backend} INTERFACE)
+  add_executable(consumer_${backend} "${CMAKE_BINARY_DIR}/main.c")
   set(DEFOLD_PLATFORM_WINDOW_LIBRARY ${backend})
-  defold_target_link_platform(consumer_${backend} "${TARGET_PLATFORM}" SCOPE INTERFACE)
-  get_target_property(libs consumer_${backend} INTERFACE_LINK_LIBRARIES)
-  file(WRITE "${CMAKE_BINARY_DIR}/${backend}.txt" "${libs}")
+  defold_target_link_platform(consumer_${backend} "${TARGET_PLATFORM}")
 endforeach()
 ''')
                 result = self.configure_project(root, TARGET_PLATFORM=platform)
                 self.assertEqual(0, result.returncode, result.stdout)
                 for backend in ('platform', 'platform_vulkan', 'platform_null'):
-                    libs = set((root / 'build' / f'{backend}.txt').read_text().split(';'))
-                    expected = {backend}
-                    if backend != 'platform_null':
-                        expected.update(('dl', 'pthread'))
-                    self.assertEqual(expected, libs)
+                    consumer = self.read_target(root, 'consumer_' + backend)
+                    libraries = ' '.join(item['fragment'] for item in consumer['link']['commandFragments']
+                                         if item['role'] == 'libraries')
+                    for lib in ('dlib', 'profile_null', 'stdc++', 'dl', 'pthread'):
+                        self.assertEqual(backend != 'platform_null', '-l' + lib in libraries, (backend, lib))
+                    for desktop_library in ('X11', 'wayland-client', 'vulkan'):
+                        self.assertNotIn('-l' + desktop_library, libraries)
+
+    # Both Linux variants must link a C-only SDK window client with no in-tree targets.
+    def test_installed_linux_window_client_links(self):
+        sdk = os.environ.get('DYNAMO_HOME')
+        target = ('arm64' if platform.machine() == 'aarch64' else platform.machine()) + '-linux'
+        if platform.system() != 'Linux' or not sdk or not (Path(sdk) / 'lib' / target / 'libplatform.a').is_file():
+            self.skipTest('Requires an installed Linux platform archive in DYNAMO_HOME')
+        for vulkan in ('OFF', 'ON'):
+            with self.subTest(vulkan=vulkan), tempfile.TemporaryDirectory() as directory:
+                self.link_installed_window_client(Path(directory), sdk, target, 'VULKAN', WITH_VULKAN=vulkan)
 
     # Focused render builds must compile shared sanitizer support without configuring graphics.
     def test_focused_render_build_can_include_graphics_sanitizer_header(self):
