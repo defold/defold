@@ -66,16 +66,16 @@ namespace dmWindowTest
             return 1;
         }
 
-        dmArray<dmWindowState::Monitor> monitors;
+        dmArray<dmPlatform::WindowPlacement::Monitor> monitors;
         dmPlatform::X11Monitors(w, monitors);
         return monitors.Size();
     }
 
     void WorkArea(int index, int* x, int* y, int* width, int* height)
     {
-        dmArray<dmWindowState::Monitor> monitors;
+        dmArray<dmPlatform::WindowPlacement::Monitor> monitors;
         dmPlatform::X11Monitors(dmPlatform::LinuxActiveWindow(), monitors);
-        const dmWindowState::Rect& area = monitors[index].m_WorkArea;
+        const dmPlatform::WindowPlacement::Rect& area = monitors[index].m_WorkArea;
         *x = area.m_X;
         *y = area.m_Y;
         *width = area.m_Width;

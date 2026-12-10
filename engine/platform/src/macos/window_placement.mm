@@ -19,7 +19,7 @@
 
 namespace dmPlatform
 {
-    WindowPlacement*& GetPlacementStorage(HWindow window)
+    WindowPlacement::Data*& GetPlacementStorage(HWindow window)
     {
         return window->m_Placement;
     }
@@ -30,9 +30,9 @@ namespace dmPlatform
     }
 
     // Stored desktop coordinates start at the top left of the primary display.
-    static dmWindowState::Rect ScreenRect(NSRect rect)
+    static WindowPlacement::Rect ScreenRect(NSRect rect)
     {
-        dmWindowState::Rect result;
+        WindowPlacement::Rect result;
         result.m_X = (int)NSMinX(rect);
         result.m_Y = (int)(NSMaxY([NSScreen screens].firstObject.frame) - NSMaxY(rect));
         result.m_Width = (int)NSWidth(rect);
@@ -40,9 +40,9 @@ namespace dmPlatform
         return result;
     }
 
-    static dmWindowState::Monitor Monitor(NSScreen* screen)
+    static WindowPlacement::Monitor Monitor(NSScreen* screen)
     {
-        dmWindowState::Monitor result;
+        WindowPlacement::Monitor result;
         result.m_WorkArea = ScreenRect(screen.visibleFrame);
         result.m_NameHash = dmHashString64(screen.localizedName.UTF8String);
         result.m_ScaleX = result.m_ScaleY = screen.backingScaleFactor;
@@ -74,7 +74,7 @@ namespace dmPlatform
                !(native.styleMask & NSWindowStyleMaskFullScreen) && !native.miniaturized && !native.zoomed;
     }
 
-    bool ReadPlacementGeometry(HWindow window, dmWindowState::State* state, bool)
+    bool ReadPlacementGeometry(HWindow window, WindowPlacement::State* state, bool)
     {
         NSScreen* screen = window->m_Window.screen;
         if (!screen)
@@ -97,10 +97,10 @@ namespace dmPlatform
 
         NSRect frame = window->m_Window.frame;
         NSRect content = ContentRect(window);
-        dmWindowState::Rect rect = ScreenRect(content);
+        WindowPlacement::Rect rect = ScreenRect(content);
         int x = rect.m_X;
         int y = rect.m_Y;
-        dmWindowState::ClampPosition(&rect, ScreenRect(screen.visibleFrame),
+        WindowPlacement::ClampPosition(&rect, ScreenRect(screen.visibleFrame),
                                      NSMinX(content) - NSMinX(frame), NSMaxY(frame) - NSMaxY(content),
                                      NSMaxX(frame) - NSMaxX(content), NSMinY(content) - NSMinY(frame));
         if (rect.m_X != x || rect.m_Y != y)
@@ -117,7 +117,7 @@ namespace dmPlatform
         }
     }
 
-    bool RestorePlacementGeometry(HWindow window, const dmWindowState::State& saved, bool restore_size)
+    bool RestorePlacementGeometry(HWindow window, const WindowPlacement::State& saved, bool restore_size)
     {
         NSArray<NSScreen*>* screens = [NSScreen screens];
         if (!screens.count)
@@ -125,20 +125,20 @@ namespace dmPlatform
             return false;
         }
 
-        dmWindowState::Rect rect = saved.m_Rect;
+        WindowPlacement::Rect rect = saved.m_Rect;
         NSScreen* screen = nil;
         if (saved.m_HasPosition)
         {
-            dmArray<dmWindowState::Monitor> monitors;
+            dmArray<WindowPlacement::Monitor> monitors;
             monitors.SetCapacity(screens.count);
             for (NSScreen* candidate in screens)
             {
                 monitors.Push(Monitor(candidate));
             }
 
-            uint32_t index = dmWindowState::SelectMonitor(saved, monitors.Begin(), monitors.Size());
+            uint32_t index = WindowPlacement::SelectMonitor(saved, monitors.Begin(), monitors.Size());
             screen = screens[index];
-            rect = dmWindowState::RestoreRect(saved, monitors[index], false);
+            rect = WindowPlacement::RestoreRect(saved, monitors[index], false);
         }
 
         if (restore_size)

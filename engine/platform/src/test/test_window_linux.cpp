@@ -1080,7 +1080,7 @@ TEST(LinuxWindow, X11RandRMonitors)
     WindowCreateParams p = Params();
     p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
-    dmArray<dmWindowState::Monitor> monitors;
+    dmArray<dmPlatform::WindowPlacement::Monitor> monitors;
     dmPlatform::X11Monitors(w, monitors);
     dmPlatform::DeleteWindow(w);
 

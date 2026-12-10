@@ -22,8 +22,8 @@ namespace dmPlatform
 {
     struct Win32Display
     {
-        dmWindowState::Rect    m_Bounds;
-        dmWindowState::Monitor m_Monitor;
+        WindowPlacement::Rect    m_Bounds;
+        WindowPlacement::Monitor m_Monitor;
     };
 
     struct Win32Frame
@@ -31,11 +31,11 @@ namespace dmPlatform
         int m_Left, m_Top, m_Right, m_Bottom;
     };
 
-    void                Win32GetDisplays(dmArray<Win32Display>& displays);
-    dmWindowState::Rect Win32ClientRect(HWindow window);
-    Win32Frame          Win32FrameInsets(HWindow window);
-    float               Win32WindowScale(HWindow window);
+    void                  Win32GetDisplays(dmArray<Win32Display>& displays);
+    WindowPlacement::Rect Win32ClientRect(HWindow window);
+    Win32Frame            Win32FrameInsets(HWindow window);
+    float                 Win32WindowScale(HWindow window);
     // A move can trigger a DPI resize. Return whether the original native window is still attached.
-    bool                Win32MoveClient(HWindow window, int x, int y);
+    bool                  Win32MoveClient(HWindow window, int x, int y);
 }
 #endif

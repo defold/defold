@@ -17,8 +17,8 @@
 
 namespace dmPlatform
 {
-    using dmWindowState::Rect;
-    using dmWindowState::Monitor;
+    using WindowPlacement::Rect;
+    using WindowPlacement::Monitor;
 
     const char* GetPlacementBackendName(HWindow)
     {
@@ -56,7 +56,7 @@ namespace dmPlatform
         return &displays[best].m_Monitor;
     }
 
-    bool ReadPlacementGeometry(HWindow window, dmWindowState::State* state, bool)
+    bool ReadPlacementGeometry(HWindow window, WindowPlacement::State* state, bool)
     {
         state->m_Rect = Win32ClientRect(window);
         if (state->m_Rect.m_Width <= 0 || state->m_Rect.m_Height <= 0)
@@ -82,7 +82,7 @@ namespace dmPlatform
     static bool Clamp(HWindow window, Rect rect, const Rect& work)
     {
         Win32Frame frame = Win32FrameInsets(window);
-        dmWindowState::ClampPosition(&rect, work, frame.m_Left, frame.m_Top, frame.m_Right, frame.m_Bottom);
+        WindowPlacement::ClampPosition(&rect, work, frame.m_Left, frame.m_Top, frame.m_Right, frame.m_Bottom);
         Rect current = Win32ClientRect(window);
         if (current.m_X != rect.m_X || current.m_Y != rect.m_Y)
         {
@@ -92,7 +92,7 @@ namespace dmPlatform
         return true;
     }
 
-    bool RestorePlacementGeometry(HWindow window, const dmWindowState::State& saved, bool restore_size)
+    bool RestorePlacementGeometry(HWindow window, const WindowPlacement::State& saved, bool restore_size)
     {
         if (!saved.m_HasPosition)
         {
@@ -121,8 +121,8 @@ namespace dmPlatform
             return false;
         }
 
-        const Monitor& target = candidates[dmWindowState::SelectMonitor(saved, candidates.Begin(), candidates.Size())];
-        Rect rect = dmWindowState::RestoreRect(saved, target, true);
+        const Monitor& target = candidates[WindowPlacement::SelectMonitor(saved, candidates.Begin(), candidates.Size())];
+        Rect rect = WindowPlacement::RestoreRect(saved, target, true);
         Win32MoveClient(window, rect.m_X, rect.m_Y);
         if (restore_size)
         {

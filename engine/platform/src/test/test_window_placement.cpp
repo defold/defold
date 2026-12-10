@@ -432,8 +432,8 @@ TEST_F(WindowPlacementTest, InitialShowSavesPlacement)
         int height = 315 + focus;
         dmPlatform::SetWindowSize(m_Window, width, height);
         WindowClose(m_Window);
-        dmWindowState::State saved;
-        ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+        dmPlatform::WindowPlacement::State saved;
+        ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
         EXPECT_EQ(width, saved.m_Rect.m_Width);
         EXPECT_EQ(height, saved.m_Rect.m_Height);
     }
@@ -554,8 +554,8 @@ TEST_F(WindowPlacementTest, OnlyWorkAreaSettingsClampPosition)
     ASSERT_TRUE(EnumDisplaySettingsW(0, ENUM_CURRENT_SETTINGS, &mode));
     SendMessageW(hwnd, WM_DISPLAYCHANGE, mode.dmBitsPerPel, MAKELPARAM(mode.dmPelsWidth, mode.dmPelsHeight));
     dmPlatform::UpdateWindowPlacement(m_Window, true);
-    dmWindowState::State saved = {};
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    dmPlatform::WindowPlacement::State saved = {};
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     EXPECT_EQ(x, saved.m_Rect.m_X);
     EXPECT_EQ(y, saved.m_Rect.m_Y);
 
@@ -677,7 +677,7 @@ TEST_F(WindowPlacementTest, RecreateRestoresActualGeometry)
     OpenAndShow();
     dmPlatform::SetWindowSize(m_Window, 501, 351);
     SetPosition(170, 190);
-    dmWindowState::Rect expected;
+    dmPlatform::WindowPlacement::Rect expected;
     dmWindowTest::ClientSize(m_Window, &expected.m_Width, &expected.m_Height);
     if (strcmp(dmWindowTest::Backend(), "wayland") != 0)
     {
@@ -763,8 +763,8 @@ TEST_F(WindowPlacementTest, X11SavePendingResizeWithoutCallback)
     dmPlatform::SetWindowSize(m_Window, 501, 351);
     dmPlatform::UpdateWindowPlacement(m_Window, true);
     EXPECT_EQ(0u, m_ResizeEvents.m_Count);
-    dmWindowState::State saved;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    dmPlatform::WindowPlacement::State saved;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     EXPECT_EQ(501, saved.m_Rect.m_Width);
     EXPECT_EQ(351, saved.m_Rect.m_Height);
     dmPlatform::PollEvents(m_Window);
@@ -773,20 +773,20 @@ TEST_F(WindowPlacementTest, X11SavePendingResizeWithoutCallback)
     dmPlatform::SetWindowSize(m_Window, 517, 363);
     dmPlatform::CloseWindow(m_Window);
     EXPECT_EQ(1u, m_ResizeEvents.m_Count);
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     EXPECT_EQ(517, saved.m_Rect.m_Width);
     EXPECT_EQ(363, saved.m_Rect.m_Height);
 }
 
 static bool SaveResizedPlacement(const char* path, const WindowCreateParams& params)
 {
-    dmWindowState::State saved = {};
+    dmPlatform::WindowPlacement::State saved = {};
     saved.m_ConfigWidth = params.m_Width;
     saved.m_ConfigHeight = params.m_Height;
     saved.m_Rect = { 0, 0, 501, 351 };
     saved.m_Monitor.m_WorkArea = { 0, 0, 1280, 1024 };
     saved.m_Monitor.m_ScaleX = saved.m_Monitor.m_ScaleY = 1;
-    return dmWindowState::Save(path, saved);
+    return dmPlatform::WindowPlacement::Save(path, saved);
 }
 
 // Restored drawable dimensions are available during startup, but resize callbacks require an initialized renderer.
@@ -916,8 +916,8 @@ TEST_F(WindowPlacementTest, ResetSize)
     fputs("deadbeef-1234", file);
     fclose(file);
     dmPlatform::UpdateWindowPlacement(m_Window, true);
-    dmWindowState::State state;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &state));
+    dmPlatform::WindowPlacement::State state;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &state));
     ASSERT_EQ(400, state.m_Rect.m_Width);
     ASSERT_EQ(300, state.m_Rect.m_Height);
     ASSERT_STREQ("deadbeef-1234", state.m_ResetToken);
@@ -943,8 +943,8 @@ static void ReopenAfterPlacementReset(void* data, uint32_t, uint32_t)
     if (action->m_Armed)
     {
         action->m_Armed = false;
-        dmWindowState::State saved;
-        ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(action->m_Path, &saved));
+        dmPlatform::WindowPlacement::State saved;
+        ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(action->m_Path, &saved));
         ASSERT_STREQ("deadbeef-1234", saved.m_ResetToken);
         dmPlatform::CloseWindow(action->m_Window);
         action->m_Result = dmPlatform::OpenWindow(action->m_Window, *action->m_Replacement);
@@ -993,8 +993,8 @@ TEST_F(WindowPlacementTest, ResetDoesNotOverrideExplicitSize)
     // dimensions can differ from the project dimensions cached at launch.
     dmPlatform::SetWindowSize(m_Window, 620, 420);
     dmPlatform::UpdateWindowPlacement(m_Window, true);
-    dmWindowState::State state;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &state));
+    dmPlatform::WindowPlacement::State state;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &state));
     ASSERT_EQ(620, state.m_Rect.m_Width);
     ASSERT_EQ(420, state.m_Rect.m_Height);
     ASSERT_STREQ("deadbeef-1234", state.m_ResetToken);
@@ -1049,8 +1049,8 @@ TEST_F(WindowPlacementTest, ResetWhileStopped)
     dmPlatform::SetWindowSize(m_Window, 501, 351);
     SetPosition(170, 190);
     DestroyWindow();
-    dmWindowState::State saved;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    dmPlatform::WindowPlacement::State saved;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     FILE* file = fopen("test-window-placement/reset-size", "wb");
     ASSERT_NE((FILE*)0, file);
     fputs("deadbeef-5678", file);
@@ -1081,8 +1081,8 @@ TEST_F(WindowPlacementTest, HiddenWindowPreservesState)
     dmPlatform::SetWindowSize(m_Window, 123, 234);
     dmPlatform::PollEvents(m_Window);
     DestroyWindow();
-    dmWindowState::State saved;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    dmPlatform::WindowPlacement::State saved;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     ASSERT_EQ(501, saved.m_Rect.m_Width);
     ASSERT_EQ(351, saved.m_Rect.m_Height);
 }
@@ -1149,8 +1149,8 @@ TEST_F(WindowPlacementTest, CocoaFullscreenOnRestoredDisplay)
     SetPosition(x + (width - 321) / 2, y + (height - 215) / 2);
     DestroyWindow();
 
-    dmWindowState::State saved;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    dmPlatform::WindowPlacement::State saved;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     m_Params.m_Fullscreen = true;
     Recreate();
     dmWindowTest::ExitFullscreenOnDisplay(m_Window, 1);
@@ -1171,8 +1171,8 @@ TEST_F(WindowPlacementTest, FullscreenPreservesNormalGeometry)
     m_Params.m_Fullscreen = true;
     Recreate();
     dmPlatform::UpdateWindowPlacement(m_Window, true);
-    dmWindowState::State state;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &state));
+    dmPlatform::WindowPlacement::State state;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &state));
     ASSERT_EQ(501, state.m_Rect.m_Width);
     ASSERT_EQ(351, state.m_Rect.m_Height);
     m_Params.m_Fullscreen = false;
@@ -1202,8 +1202,8 @@ TEST_F(WindowPlacementTest, FutureVersion)
     fclose(file);
     OpenAndShow();
     Recreate();
-    dmWindowState::State state;
-    ASSERT_EQ(dmWindowState::LOAD_UNSUPPORTED_VERSION, dmWindowState::Load(m_Path, &state));
+    dmPlatform::WindowPlacement::State state;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_UNSUPPORTED_VERSION, dmPlatform::WindowPlacement::Load(m_Path, &state));
 }
 
 int main(int argc, char** argv)

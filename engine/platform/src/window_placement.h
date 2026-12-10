@@ -17,14 +17,14 @@
 
 #include "window.hpp"
 
-struct WindowPlacement;
-namespace dmWindowState
-{
-    struct State;
-}
-
 namespace dmPlatform
 {
+    namespace WindowPlacement
+    {
+        struct Data;
+        struct State;
+    }
+
     void        InitWindowPlacement(HWindow window, const WindowCreateParams& params);
     bool        RestoreWindowPlacement(HWindow window);
     const char* GetWindowPlacementPath(HWindow window);
@@ -39,12 +39,12 @@ namespace dmPlatform
     void        ClampWindowPlacement(HWindow window);
     void        DeleteWindowPlacement(HWindow window);
     // Each desktop backend supplies native geometry in the units stored by window_state.
-    WindowPlacement*& GetPlacementStorage(HWindow window);
-    const char*       GetPlacementBackendName(HWindow);
-    bool              NormalPlacementWindow(HWindow window);
-    bool              ReadPlacementGeometry(HWindow window, dmWindowState::State* state, bool flush = false);
-    bool              RestorePlacementGeometry(HWindow window, const dmWindowState::State& saved, bool restore_size);
-    void              ApplyPlacementSize(HWindow window, int width, int height);
+    WindowPlacement::Data*& GetPlacementStorage(HWindow window);
+    const char*             GetPlacementBackendName(HWindow);
+    bool                    NormalPlacementWindow(HWindow window);
+    bool                    ReadPlacementGeometry(HWindow window, WindowPlacement::State* state, bool flush = false);
+    bool                    RestorePlacementGeometry(HWindow window, const WindowPlacement::State& saved, bool restore_size);
+    void                    ApplyPlacementSize(HWindow window, int width, int height);
 
 }
 
