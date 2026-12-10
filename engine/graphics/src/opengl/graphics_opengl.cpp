@@ -1152,7 +1152,7 @@ static void LogFrameBufferError(GLenum status)
 
             if (OpenGLInitialize((HContext) g_Context, params))
             {
-                dmPlatform::SetWindowGraphicsCloseCallback(params.m_Window, { OnNativeWindowClose, g_Context });
+                dmPlatform::SetWindowWillCloseCallback(params.m_Window, { OnNativeWindowClose, g_Context });
                 return (HContext) g_Context;
             }
 
@@ -2190,7 +2190,7 @@ static void LogFrameBufferError(GLenum status)
             }
         }
 
-        dmPlatform::SetWindowGraphicsCloseCallback(context->m_BaseContext.m_Window, {});
+        dmPlatform::SetWindowWillCloseCallback(context->m_BaseContext.m_Window, {});
         AcquireAuxContextOnThread(context, false);
         context->m_BaseContext.m_Width = 0;
         context->m_BaseContext.m_Height = 0;

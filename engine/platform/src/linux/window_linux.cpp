@@ -217,9 +217,9 @@ namespace dmPlatform
         return WINDOW_RESULT_OK;
     }
 
-    void SetWindowGraphicsCloseCallback(HWindow w, WindowGraphicsCloseCallback callback)
+    void SetWindowWillCloseCallback(HWindow w, WindowWillCloseCallback callback)
     {
-        w->m_GraphicsClose = callback;
+        w->m_WillCloseCallback = callback;
     }
 
     void CloseWindow(HWindow w)
@@ -231,7 +231,7 @@ namespace dmPlatform
 
         w->m_Open = false;
         w->m_RequestingClose = false;
-        w->m_GraphicsClose.Run();
+        w->m_WillCloseCallback.Run();
         UpdateWindowPlacement(w, true);
         DeleteWindowPlacement(w);
         w->m_PendingRestoreResize = false;

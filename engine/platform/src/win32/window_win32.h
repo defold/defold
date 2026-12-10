@@ -57,7 +57,7 @@ struct dmWindow
     WindowEGL* m_EGL;
     HCURSOR   m_HiddenCursor;
     BOOL(WINAPI * m_SwapInterval)(int);
-    dmPlatform::WindowGraphicsCloseCallback m_GraphicsClose;
+    dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
     WindowPlacement*               m_Placement;
     WindowCreateParams             m_Params;
     Win32InputCallbacks            m_Callbacks;

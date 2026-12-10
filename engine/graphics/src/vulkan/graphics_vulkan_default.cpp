@@ -127,7 +127,7 @@ namespace dmGraphics
 #if defined(DM_PLATFORM_WINDOWS)
         if (context->m_SwapChain->m_WaitForPresent)
         {
-            dmPlatform::SetWindowGraphicsCloseCallback(context->m_BaseContext.m_Window, { WaitForWin32PresentBeforeClose, context });
+            dmPlatform::SetWindowWillCloseCallback(context->m_BaseContext.m_Window, { WaitForWin32PresentBeforeClose, context });
         }
 
 #endif
@@ -146,7 +146,7 @@ namespace dmGraphics
 #if defined(DM_PLATFORM_WINDOWS)
             if (context->m_SwapChain && context->m_SwapChain->m_WaitForPresent)
             {
-                dmPlatform::SetWindowGraphicsCloseCallback(context->m_BaseContext.m_Window, {});
+                dmPlatform::SetWindowWillCloseCallback(context->m_BaseContext.m_Window, {});
             }
 
 #endif

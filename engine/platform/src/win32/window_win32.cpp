@@ -504,9 +504,9 @@ namespace dmPlatform
         return WINDOW_RESULT_OK;
     }
 
-    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback)
+    void SetWindowWillCloseCallback(HWindow window, WindowWillCloseCallback callback)
     {
-        window->m_GraphicsClose = callback;
+        window->m_WillCloseCallback = callback;
     }
 
     void RequestClose(HWindow window)
@@ -526,7 +526,7 @@ namespace dmPlatform
 
         UpdateWindowPlacement(window, true);
         window->m_Ready = false;
-        window->m_GraphicsClose.Run();
+        window->m_WillCloseCallback.Run();
 
         SelectConsoleWindow();
         Win32UpdateCursor(window, false);

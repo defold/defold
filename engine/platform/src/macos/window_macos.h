@@ -44,7 +44,7 @@ struct dmWindow
     WindowPlacement*                        m_Placement;
     WindowCreateParams                      m_Params;
     WindowInputCallbacks                    m_InputCallbacks;
-    dmPlatform::WindowGraphicsCloseCallback m_GraphicsClose;
+    dmPlatform::WindowWillCloseCallback     m_WillCloseCallback;
     dmPlatform::WindowFocusState            m_Focus;
     double                                  m_Scroll;
     NSPoint                                 m_VirtualCursor;
