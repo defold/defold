@@ -1107,6 +1107,8 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libraries" "${libraries}")
             (root / 'CMakeLists.txt').write_text('''
 cmake_minimum_required(VERSION 4.0)
 project(win32_window_link_test LANGUAGES C)
+# This graph test measures what the window target adds. MSVC supplies user32 and gdi32 by default.
+set(CMAKE_C_STANDARD_LIBRARIES "")
 file(WRITE "${CMAKE_BINARY_DIR}/main.c" "int main(void) { return 0; }")
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
