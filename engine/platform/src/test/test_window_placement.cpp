@@ -1017,8 +1017,7 @@ TEST_F(WindowPlacementTest, ResetDoesNotOverrideExplicitSize)
 TEST_F(WindowPlacementTest, ResetDuringStartup)
 {
 #if defined(_WIN32)
-    // Exercise the player's normal Win32 startup, including its request for focus on first show.
-    m_Params.m_Hidden = false;
+    // The player bootstraps hidden and requests focus on its first explicit show.
     m_Params.m_FocusOnShow = true;
 #endif
     OpenAndShow();
