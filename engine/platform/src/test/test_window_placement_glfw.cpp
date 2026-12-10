@@ -373,6 +373,25 @@ TEST_F(WindowPlacementTest, GLFWCloseCanReopenOrDelete)
     dmPlatform::DeleteWindow(other);
 }
 
+// Deleting the last handle inside a queued close must leave a new GLFW instance free of stale requests.
+TEST_F(WindowPlacementTest, DeleteLastWindowDuringClose)
+{
+    GLFWCloseAction action = { &m_Window, 0, WINDOW_RESULT_WINDOW_OPEN_ERROR };
+    m_Params.m_CloseCallback = ReopenOrDeleteOnClose;
+    m_Params.m_CloseCallbackUserData = &action;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    SendGLFWCloseEvent(m_Window);
+    SendGLFWCloseEvent(m_Window);
+    dmPlatform::PollEvents(m_Window);
+    ASSERT_FALSE(m_Window);
+
+    m_Window = dmPlatform::NewWindow();
+    ASSERT_TRUE(m_Window);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_TRUE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+}
+
 // Native IDs are stable while the window exists and unavailable before opening or after closing it.
 TEST_F(WindowPlacementTest, NativeWindowIdentity)
 {

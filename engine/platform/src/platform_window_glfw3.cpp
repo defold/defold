@@ -32,13 +32,12 @@ namespace dmPlatform
 {
     static struct PlatformContext
     {
+        dmArray<HWindow>            m_PendingCloseRequests;
         HWindow                     m_GamepadCallbackWindow;
         FWindowGamepadEventCallback m_GamepadEventCallback;
         void*                      m_GamepadEventCallbackUserData;
         uint32_t                    m_WindowCount;
     } g_GLFW3Context;
-
-    static dmArray<HWindow> g_PendingCloseRequests;
 
     static void UpdateWindowSize(HWindow window)
     {
@@ -83,11 +82,11 @@ namespace dmPlatform
             window->m_CloseRequestValid = 0;
         }
 
-        for (uint32_t i = 0; i < g_PendingCloseRequests.Size(); ++i)
+        for (uint32_t i = 0; i < g_GLFW3Context.m_PendingCloseRequests.Size(); ++i)
         {
-            if (g_PendingCloseRequests[i] == window)
+            if (g_GLFW3Context.m_PendingCloseRequests[i] == window)
             {
-                g_PendingCloseRequests[i] = 0;
+                g_GLFW3Context.m_PendingCloseRequests[i] = 0;
             }
         }
     }
@@ -119,12 +118,12 @@ namespace dmPlatform
     static void OnWindowClose(GLFWwindow* glfw_window)
     {
         // GLFW forbids destroying a window from inside its native event callback.
-        if (g_PendingCloseRequests.Full())
+        if (g_GLFW3Context.m_PendingCloseRequests.Full())
         {
-            g_PendingCloseRequests.OffsetCapacity(4);
+            g_GLFW3Context.m_PendingCloseRequests.OffsetCapacity(4);
         }
 
-        g_PendingCloseRequests.Push((HWindow) glfwGetWindowUserPointer(glfw_window));
+        g_GLFW3Context.m_PendingCloseRequests.Push((HWindow) glfwGetWindowUserPointer(glfw_window));
     }
 
     static void OnWindowPosition(GLFWwindow* glfw_window, int, int)
@@ -266,7 +265,7 @@ namespace dmPlatform
         if (--g_GLFW3Context.m_WindowCount == 0)
         {
             glfwTerminate();
-            memset(&g_GLFW3Context, 0, sizeof(PlatformContext));
+            g_GLFW3Context.m_PendingCloseRequests.SetCapacity(0);
         }
     }
 
@@ -567,15 +566,15 @@ namespace dmPlatform
     {
         glfwPollEvents();
         UpdateWindowPlacement(window, false);
-        for (uint32_t i = 0; i < g_PendingCloseRequests.Size(); ++i)
+        for (uint32_t i = 0; i < g_GLFW3Context.m_PendingCloseRequests.Size(); ++i)
         {
-            if (g_PendingCloseRequests[i])
+            if (g_GLFW3Context.m_PendingCloseRequests[i])
             {
-                RequestClose(g_PendingCloseRequests[i]);
+                RequestClose(g_GLFW3Context.m_PendingCloseRequests[i]);
             }
         }
 
-        g_PendingCloseRequests.SetSize(0);
+        g_GLFW3Context.m_PendingCloseRequests.SetSize(0);
     }
 
     void ShowWindow(HWindow window)
