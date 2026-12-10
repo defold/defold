@@ -246,7 +246,7 @@ namespace dmPlatform
         return DIENUM_CONTINUE;
     }
 
-    static void PollDevice(int slot, bool notify = true);
+    static void PollDevice(int slot, bool notify);
 
     static BOOL CALLBACK DetectDirectInput(const DIDEVICEINSTANCEW* instance, void*)
     {
@@ -406,7 +406,7 @@ namespace dmPlatform
         {
             if (g_Joysticks.m_Devices[i].m_Connected)
             {
-                PollDevice(i);
+                PollDevice(i, true);
             }
         }
 
@@ -474,7 +474,7 @@ namespace dmPlatform
         if (g_Joysticks.m_Devices[index].m_Connected)
         {
             // A presence, identity, or input query can be the first operation after unplugging.
-            PollDevice(index);
+            PollDevice(index, true);
         }
 
         return g_Joysticks.m_Devices[index].m_Connected;
