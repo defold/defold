@@ -52,7 +52,7 @@
 (defn- await-marker! [^BufferedReader reader marker]
   (loop [output []]
     (if-let [line (.readLine reader)]
-      (if (= marker line)
+      (if (string/includes? line marker)
         output
         (recur (conj output line)))
       (throw (ex-info "Editor exited before the expected signal."
@@ -106,7 +106,7 @@
         HeadlessTestHelper ["--headless" "--preferences" prefs-file project-file]
         (with-open [reader (io/reader (process/out process))
                     writer (io/writer (process/in process))]
-          (await-marker! reader "HEADLESS_READY")
+          (await-marker! reader "project loaded")
           (let [port (slurp (io/file directory ".internal/editor.port"))
                 token (slurp (io/file directory ".internal/editor.token"))
 
@@ -227,7 +227,7 @@
           HeadlessTestHelper ["--headless" "--preferences" prefs-file "--port" @previous-port project-file]
           (with-open [reader (io/reader (process/out process))
                       writer (io/writer (process/in process))]
-            (await-marker! reader "HEADLESS_READY")
+            (await-marker! reader "project loaded")
             (let [port (slurp (io/file directory ".internal/editor.port"))
                   token (slurp (io/file directory ".internal/editor.token"))
 
@@ -254,4 +254,4 @@
         HeadlessTestHelper arguments
         (let [output (slurp (process/out process))]
           (is (= 1 (process/await-exit-code process)) output)
-          (is (not (string/includes? output "HEADLESS_READY"))))))))
+          (is (not (string/includes? output "project loaded"))))))))

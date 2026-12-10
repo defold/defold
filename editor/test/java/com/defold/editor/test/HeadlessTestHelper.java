@@ -30,7 +30,6 @@ public class HeadlessTestHelper {
             System.setProperty("defold.version", "headless-test");
             System.setProperty("defold.log.dir", directory.toString());
             System.setProperty("javafx.cachedir", directory.resolve("javafx-cache").toString());
-            Main.main(args);
             Shutdown.addShutdownAction(() -> {
                 try {
                     Files.writeString(directory.resolve("shutdown-signal"), "done");
@@ -38,14 +37,21 @@ public class HeadlessTestHelper {
                     throw new UncheckedIOException(error);
                 }
             });
-            System.out.println("HEADLESS_READY");
-            System.out.flush();
-            BufferedReader input = new BufferedReader(new InputStreamReader(System.in));
-            for (String command; (command = input.readLine()) != null;) {
-                if (command.equals("stop")) {
-                    System.exit(0);
+            Thread inputThread = new Thread(() -> {
+                try (BufferedReader input = new BufferedReader(new InputStreamReader(System.in))) {
+                    for (String command; (command = input.readLine()) != null;) {
+                        if (command.equals("stop")) {
+                            System.exit(0);
+                        }
+                    }
+                } catch (IOException error) {
+                    error.printStackTrace();
+                    System.exit(1);
                 }
-            }
+            }, "headless-test-input");
+            inputThread.setDaemon(true);
+            inputThread.start();
+            Main.main(args);
         } catch (Throwable error) {
             error.printStackTrace();
             System.exit(1);

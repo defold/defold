@@ -29,19 +29,6 @@ import java.io.IOException;
  */
 public class Main {
     public static void main(String[] args) throws IOException {
-        for (String argument : args) {
-            if ("--".equals(argument)) {
-                break;
-            }
-            if ("--headless".equals(argument)) {
-                System.setProperty("defold.headless", "true");
-                System.setProperty("glass.platform", "headless");
-                System.setProperty("prism.order", "sw");
-                System.setProperty("java.awt.headless", "true");
-                Start.runHeadless(args);
-                return;
-            }
-        }
         Start.main(args);
     }
 }
