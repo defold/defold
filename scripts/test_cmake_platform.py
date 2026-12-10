@@ -1097,19 +1097,54 @@ endif()
             root = Path(directory)
             (root / 'CMakeLists.txt').write_text('''
 cmake_minimum_required(VERSION 4.0)
-project(ios_window_link_test LANGUAGES NONE)
+project(ios_window_link_test LANGUAGES C)
+file(WRITE "${CMAKE_BINARY_DIR}/main.c" "int main(void) { return 0; }")
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
-add_library(consumer INTERFACE)
-defold_target_link_platform(consumer arm64_sim-ios SCOPE INTERFACE)
-get_target_property(libraries consumer INTERFACE_LINK_LIBRARIES)
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libraries" "${libraries}")
+add_executable(consumer "${CMAKE_BINARY_DIR}/main.c")
+defold_target_link_platform(consumer arm64_sim-ios)
 ''')
             result = self.configure_project(root)
             self.assertEqual(0, result.returncode, result.stdout)
-            libraries = (root / 'build/libraries').read_text().split(';')
-            for framework in ('UIKit', 'QuartzCore', 'OpenGLES', 'CoreVideo', 'CoreGraphics', 'CoreMotion'):
-                self.assertIn('-framework ' + framework, libraries)
+            consumer = self.read_target(root, 'consumer')
+            libraries = ' '.join(item['fragment'] for item in consumer['link']['commandFragments'])
+            for framework in ('UIKit', 'QuartzCore', 'OpenGLES', 'CoreVideo', 'CoreGraphics', 'CoreMotion',
+                              'Foundation', 'Security'):
+                self.assertIn(framework, libraries)
+
+    # A C-only iOS Simulator app must resolve Objective-C, C++ and dlib from the installed SDK.
+    def test_installed_ios_window_client_links(self):
+        sdk = os.environ.get('DYNAMO_HOME')
+        target = 'arm64_sim-ios'
+        if platform.system() != 'Darwin' or not sdk or not (Path(sdk) / 'lib' / target / 'libplatform.a').is_file():
+            self.skipTest('Requires an installed arm64 iOS Simulator platform archive in DYNAMO_HOME')
+        with tempfile.TemporaryDirectory() as directory:
+            self.link_installed_window_client(Path(directory), sdk, target, 'METAL', CMAKE_SYSTEM_NAME='iOS',
+                                              CMAKE_OSX_SYSROOT='iphonesimulator', CMAKE_OSX_ARCHITECTURES='arm64')
+
+    # A standalone Android C client must link both the GLES and the Vulkan-only window archive.
+    def test_installed_android_window_client_links(self):
+        sdk = os.environ.get('DYNAMO_HOME')
+        ndk = os.environ.get('ANDROID_NDK_ROOT') or os.environ.get('ANDROID_NDK_HOME')
+        target = 'arm64-android'
+        if not sdk or not ndk or not (Path(sdk) / 'lib' / target / 'libplatform.a').is_file():
+            self.skipTest('Requires an Android NDK and installed arm64 Android platform archive')
+        for vulkan in ('OFF', 'ON'):
+            with self.subTest(vulkan=vulkan), tempfile.TemporaryDirectory() as directory:
+                self.link_installed_window_client(Path(directory), sdk, target, 'VULKAN' if vulkan == 'ON' else 'OPENGLES',
+                                                  WITH_VULKAN=vulkan, WITH_OPENGL='OFF' if vulkan == 'ON' else 'ON',
+                                                  CMAKE_TOOLCHAIN_FILE=Path(ndk) / 'build/cmake/android.toolchain.cmake',
+                                                  ANDROID_ABI='arm64-v8a', ANDROID_PLATFORM='android-24')
+
+    # Emscripten must link the real window and dlib JavaScript imports for a standalone C client.
+    def test_installed_web_window_client_links(self):
+        sdk = os.environ.get('DYNAMO_HOME')
+        emsdk = os.environ.get('EMSDK')
+        if not sdk or not emsdk or not (Path(sdk) / 'lib/wasm-web/libplatform.a').is_file():
+            self.skipTest('Requires EMSDK and an installed wasm-web platform archive')
+        toolchain = Path(emsdk) / 'upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake'
+        with tempfile.TemporaryDirectory() as directory:
+            self.link_installed_window_client(Path(directory), sdk, 'wasm-web', 'OPENGLES', CMAKE_TOOLCHAIN_FILE=toolchain)
 
     # Installed Win32 archives must bring their system imports, including for OpenGL-only tools.
     def test_win32_sdk_window_libraries(self):
