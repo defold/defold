@@ -21,7 +21,7 @@
 #include <dlib/configfile.h>
 #include "../window_state.h"
 
-using namespace dmWindowState;
+using namespace dmPlatform::WindowPlacement;
 
 static State MakeState()
 {
