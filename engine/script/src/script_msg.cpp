@@ -14,6 +14,7 @@
 
 #include "script.h"
 
+#include "script_hash.h"
 #include "script_private.h"
 
 #include <stdint.h>
@@ -21,7 +22,6 @@
 
 #include <dlib/dlib.h>
 #include <dlib/dstrings.h>
-#include <dlib/math.h>
 #include <dlib/message.h>
 
 #include <ddf/ddf.h>
@@ -637,38 +637,57 @@ namespace dmScript
         return GetURL(L, *out_url);
     }
 
-    dmMessage::Result ResolveURL(lua_State* L, const char* url, dmMessage::URL* out_url, dmMessage::URL* default_url)
+    static bool ResolveURLShorthand(const char* url, dmMessage::URL* out_url, const dmMessage::URL* default_url)
     {
         // Special handling for "." which means default socket + path
         if (url[0] == '.' && url[1] == '\0')
         {
             out_url->m_Socket = default_url->m_Socket;
             out_url->m_Path = default_url->m_Path;
-            return dmMessage::RESULT_OK;
+            return true;
         }
         // Special handling for "#" which means default socket + path + fragment
         if (url[0] == '#' && url[1] == '\0')
         {
             *out_url = *default_url;
-            return dmMessage::RESULT_OK;
+            return true;
         }
 
-        // Make sure that m_FunctionRef is 0. A value != 0 is probably a bug due to
-        // reused PropertyVar (union) or use of char-buffers with uninitialized data
+        return false;
+    }
+
+    static void ResolveLuaPath(void* user_data, const char* path, uint32_t path_size, dmhash_t* out_hash)
+    {
+        ResolvePath((lua_State*)user_data, path, path_size, *out_hash);
+    }
+
+    struct LuaPathContext
+    {
+        lua_State* m_L;
+        int        m_InstanceIndex;
+    };
+
+    static void ResolveLuaInstancePath(void* user_data, const char* path, uint32_t path_size, dmhash_t* out_hash)
+    {
+        LuaPathContext* caller = (LuaPathContext*)user_data;
+        ResolvePath(caller->m_L, caller->m_InstanceIndex, path, path_size, *out_hash);
+    }
+
+    static dmMessage::Result ResolveParsedURL(const dmMessage::StringURL& string_url, dmMessage::URL* out_url, const dmMessage::URL* default_url,
+                                              URLPathResolver resolve_path, void* user_data)
+    {
         assert(out_url->_reserved == 0);
-        dmMessage::StringURL string_url;
-        dmMessage::Result result = dmMessage::ParseURL(url, &string_url);
-        if (result != dmMessage::RESULT_OK)
-        {
-            return result;
-        }
         if (string_url.m_SocketSize > 0)
         {
             char socket_name[64];
             if (string_url.m_SocketSize >= sizeof(socket_name))
+            {
                 return dmMessage::RESULT_INVALID_SOCKET_NAME;
-            dmStrlCpy(socket_name, string_url.m_Socket, dmMath::Min(string_url.m_SocketSize+1, (unsigned int) sizeof(socket_name)));
-            result = dmMessage::GetSocket(socket_name, &out_url->m_Socket);
+            }
+
+            memcpy(socket_name, string_url.m_Socket, string_url.m_SocketSize);
+            socket_name[string_url.m_SocketSize] = '\0';
+            dmMessage::Result result = dmMessage::GetSocket(socket_name, &out_url->m_Socket);
             if (!(result == dmMessage::RESULT_OK || result == dmMessage::RESULT_NAME_OK_SOCKET_NOT_FOUND))
             {
                 return result;
@@ -680,7 +699,7 @@ namespace dmScript
             out_url->m_Socket = default_url->m_Socket;
             if (string_url.m_PathSize > 0)
             {
-                ResolvePath(L, string_url.m_Path, string_url.m_PathSize, out_url->m_Path);
+                resolve_path(user_data, string_url.m_Path, string_url.m_PathSize, &out_url->m_Path);
             }
             else
             {
@@ -702,125 +721,217 @@ namespace dmScript
         return dmMessage::RESULT_OK;
     }
 
-    static bool IsURLGlobal(dmMessage::StringURL* url)
+    dmMessage::Result ResolveURL(lua_State* L, const char* url, dmMessage::URL* out_url, dmMessage::URL* default_url)
     {
-        return url->m_SocketSize > 0 && url->m_PathSize > 0 && *url->m_Path == '/';
+        if (ResolveURLShorthand(url, out_url, default_url))
+        {
+            return dmMessage::RESULT_OK;
+        }
+
+        dmMessage::StringURL string_url;
+        dmMessage::Result result = dmMessage::ParseURL(url, &string_url);
+        if (result != dmMessage::RESULT_OK)
+        {
+            return result;
+        }
+
+        return ResolveParsedURL(string_url, out_url, default_url, ResolveLuaPath, L);
+    }
+
+    static bool IsURLGlobal(const dmMessage::StringURL& url)
+    {
+        return url.m_SocketSize > 0 && url.m_PathSize > 0 && *url.m_Path == '/';
+    }
+
+    const dmhash_t* ToURLPath(lua_State* L, int index, const dmMessage::URL** out_url)
+    {
+        uint32_t type = GetUserType(L, index);
+        *out_url = 0;
+        if (type == GetHashUserType())
+        {
+            return (const dmhash_t*)lua_touserdata(L, index);
+        }
+
+        if (type == SCRIPT_URL_TYPE_HASH)
+        {
+            *out_url = (const dmMessage::URL*)lua_touserdata(L, index);
+            return &(*out_url)->m_Path;
+        }
+
+        return 0;
+    }
+
+    static URLResolveResult ResolveURLArgument(lua_State* L, int index, dmMessage::URL* out_url, const dmMessage::URL* sender,
+                                               URLPathResolver resolve_path, void* user_data)
+    {
+        const dmhash_t* path = 0;
+        const char* url = 0;
+        dmMessage::StringURL string_url;
+        int type = lua_type(L, index);
+        if (type == LUA_TUSERDATA)
+        {
+            const dmMessage::URL* target;
+            path = ToURLPath(L, index, &target);
+            if (!path)
+            {
+                return URL_RESOLVE_INVALID_TYPE;
+            }
+
+            if (target)
+            {
+                *out_url = *target;
+                return URL_RESOLVE_OK;
+            }
+        }
+        else if (type == LUA_TSTRING || type == LUA_TNUMBER)
+        {
+            url = lua_tostring(L, index);
+            if (dmMessage::ParseURL(url, &string_url) != dmMessage::RESULT_OK)
+            {
+                return URL_RESOLVE_INVALID_TYPE;
+            }
+        }
+        else if (type != LUA_TNIL && type != LUA_TNONE)
+        {
+            return URL_RESOLVE_INVALID_TYPE;
+        }
+
+        dmMessage::URL default_url;
+        if (!sender)
+        {
+            if (!url || !IsURLGlobal(string_url))
+            {
+                GetURL(L, &default_url);
+            }
+
+            sender = &default_url;
+        }
+
+        dmMessage::URL receiver;
+        if (url)
+        {
+            if (!ResolveURLShorthand(url, &receiver, sender))
+            {
+                dmMessage::Result result = ResolveParsedURL(string_url, &receiver, sender, resolve_path, user_data);
+                if (result == dmMessage::RESULT_INVALID_SOCKET_NAME)
+                {
+                    return URL_RESOLVE_INVALID_SOCKET;
+                }
+
+                if (result != dmMessage::RESULT_OK)
+                {
+                    return URL_RESOLVE_SOCKET_NOT_FOUND;
+                }
+            }
+        }
+        else if (path)
+        {
+            receiver.m_Socket = sender->m_Socket;
+            receiver.m_Path = *path;
+        }
+        else
+        {
+            receiver = *sender;
+        }
+
+        *out_url = receiver;
+        return URL_RESOLVE_OK;
+    }
+
+    static URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params)
+    {
+        if (params.m_ResolvePath)
+        {
+            return ResolveURLArgument(L, index, receiver, &params.m_Sender, params.m_ResolvePath, params.m_UserData);
+        }
+
+        if (!params.m_InstanceIndex)
+        {
+            return URL_RESOLVE_NO_SENDER;
+        }
+
+        LuaPathContext caller = { L, params.m_InstanceIndex };
+        return ResolveURLArgument(L, index, receiver, &params.m_Sender, ResolveLuaInstancePath, &caller);
+    }
+
+    URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, dmMessage::URL* sender)
+    {
+        assert(sender);
+        // Anchor the target (including an omitted argument) before pushing the caller.
+        lua_pushvalue(L, index);
+        GetInstance(L);
+        int self = lua_gettop(L);
+        URLResolveParams params;
+        GetLuaURLResolveParams(L, self, &params);
+        URLResolveResult result = TryResolveURL(L, -2, receiver, params);
+        lua_pop(L, 2);
+        if (result == URL_RESOLVE_OK)
+        {
+            *sender = params.m_Sender;
+        }
+
+        return result;
+    }
+
+    int RaiseURLResolveError(lua_State* L, int index, URLResolveResult result)
+    {
+        switch (result)
+        {
+            case URL_RESOLVE_NO_SENDER:
+            {
+                return luaL_error(L, "function called is not available from this script-type.");
+            }
+            case URL_RESOLVE_INVALID_SOCKET:
+            {
+                return luaL_error(L, "The socket name in '%s' is invalid.", lua_tostring(L, index));
+            }
+            case URL_RESOLVE_SOCKET_NOT_FOUND:
+            {
+                return luaL_error(L, "The socket in '%s' could not be found.", lua_tostring(L, index));
+            }
+            case URL_RESOLVE_INVALID_TYPE:
+            {
+                return luaL_typerror(L, index, SCRIPT_TYPE_NAME_URL);
+            }
+            case URL_RESOLVE_OK:
+            {
+                return 0;
+            }
+        }
+
+        assert(false);
+        return 0;
     }
 
     int ResolveURL(lua_State* L, int index, dmMessage::URL* out_url, dmMessage::URL* out_default_url)
     {
-        if (dmScript::IsURL(L, index))
+        dmMessage::URL sender;
+        if (out_default_url)
         {
-            *out_url = *(dmMessage::URL*)lua_touserdata(L, index);
-            if (out_default_url != 0x0)
-            {
-                dmMessage::ResetURL(out_default_url);
-                GetURL(L, out_default_url);
-            }
+            GetURL(L, &sender);
         }
-        else
+
+        URLResolveResult result = ResolveURLArgument(L, index, out_url, out_default_url ? &sender : 0, ResolveLuaPath, L);
+        if (result != URL_RESOLVE_OK)
         {
-
-            const char* url = 0;
-            dmMessage::StringURL string_url;
-            dmMessage::Result parse_url_result;
-            if (lua_isstring(L, index))
-            {
-                // Make sure we get and parse the url only once
-                url = lua_tostring(L, index);
-                parse_url_result = dmMessage::ParseURL(url, &string_url);
-                if (parse_url_result != dmMessage::RESULT_OK)
-                {
-                    url = 0;
-                }
-            }
-
-            // Initial check for global urls to avoid resolving etc
-            if (url != 0)
-            {
-                if (parse_url_result == dmMessage::RESULT_OK)
-                {
-                    if (IsURLGlobal(&string_url))
-                    {
-                        char socket_name[64];
-                        if (string_url.m_SocketSize >= sizeof(socket_name))
-                            return dmMessage::RESULT_INVALID_SOCKET_NAME;
-                        dmStrlCpy(socket_name, string_url.m_Socket, dmMath::Min(string_url.m_SocketSize+1, (unsigned int) sizeof(socket_name)));
-                        dmMessage::HSocket socket;
-                        dmMessage::Result result = dmMessage::GetSocket(socket_name, &socket);
-                        switch (result)
-                        {
-                            case dmMessage::RESULT_OK:
-                            case dmMessage::RESULT_NAME_OK_SOCKET_NOT_FOUND:
-                                out_url->m_Socket = socket;
-                                out_url->m_Path = dmHashBuffer64(string_url.m_Path, string_url.m_PathSize);
-                                out_url->m_Fragment = dmHashBuffer64(string_url.m_Fragment, string_url.m_FragmentSize);
-                                if (out_default_url != 0x0)
-                                {
-                                    dmMessage::ResetURL(out_default_url);
-                                    GetURL(L, out_default_url);
-                                }
-                                return 0;
-                            case dmMessage::RESULT_INVALID_SOCKET_NAME:
-                                return luaL_error(L, "The socket '%s' name is invalid.", socket_name);
-                            default:
-                                return luaL_error(L, "Error when checking socket '%s': %d.", socket_name, result);
-                        }
-                    }
-                }
-            }
-            // Fetch default URL from the lua state
-            dmMessage::URL default_url;
-            dmMessage::ResetURL(&default_url);
-            GetURL(L, &default_url);
-            if (out_default_url != 0x0)
-            {
-                *out_default_url = default_url;
-            }
-            // Check for the URL representation (nil, string, url, hash) at index
-            if (lua_gettop(L) < index || lua_isnil(L, index))
-            {
-                *out_url = default_url;
-            }
-            else if (url != 0)
-            {
-                dmMessage::ResetURL(out_url);
-                dmMessage::Result result = parse_url_result;
-                if (parse_url_result == dmMessage::RESULT_OK)
-                {
-                    result = ResolveURL(L, url, out_url, &default_url);
-                }
-                if (result != dmMessage::RESULT_OK)
-                {
-                    switch (result)
-                    {
-                    case dmMessage::RESULT_MALFORMED_URL:
-                        return luaL_error(L, "Could not parse '%s' because the URL is invalid (should be [socket:][path][#fragment]).", url);
-                    case dmMessage::RESULT_INVALID_SOCKET_NAME:
-                        return luaL_error(L, "The socket name in '%s' is invalid.", url);
-                    case dmMessage::RESULT_SOCKET_NOT_FOUND:
-                        return luaL_error(L, "The socket in '%s' could not be found.", url);
-                    default:
-                        return luaL_error(L, "Error when resolving the URL '%s': %d.", url, result);
-                    }
-                }
-            }
-            else
-            {
-                dmhash_t* phash = dmScript::ToHash(L, index);
-                if (phash != 0)
-                {
-                    out_url->m_Socket = default_url.m_Socket;
-                    out_url->m_Path = *phash;
-                    out_url->m_Fragment = 0;
-                }
-                else
-                {
-                    return luaL_typerror(L, index, SCRIPT_TYPE_NAME_URL);
-                }
-            }
+            return RaiseURLResolveError(L, index, result);
         }
+
+        if (out_default_url)
+        {
+            *out_default_url = sender;
+        }
+
         return 0;
+    }
+
+    void ResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params)
+    {
+        URLResolveResult result = TryResolveURL(L, index, receiver, params);
+        if (result != URL_RESOLVE_OK)
+        {
+            RaiseURLResolveError(L, index, result);
+        }
     }
 
 #undef SCRIPT_LIB_NAME

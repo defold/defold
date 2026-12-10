@@ -43,6 +43,20 @@ static int GetURLCallback(lua_State* L)
     return 1;
 }
 
+static int CountGetURLCallback(lua_State* L)
+{
+    int* count = (int*) lua_touserdata(L, lua_upvalueindex(1));
+    ++(*count);
+    return GetURLCallback(L);
+}
+
+static int ClearInstanceAndGetURL(lua_State* L)
+{
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    return GetURLCallback(L);
+}
+
 static const luaL_reg META_TABLE[] =
 {
     {dmScript::META_TABLE_RESOLVE_PATH, ResolvePathCallback},
@@ -90,6 +104,124 @@ protected:
     lua_State* L;
     dmMessage::URL m_DefaultURL;
 };
+
+// A component lookup uses one sender read for local strings, cached URLs and hashes.
+TEST_F(ScriptMsgTest, TryResolveURLUsesOneSenderRead)
+{
+    int sender_reads = 0;
+    luaL_getmetatable(L, "ScriptMsgTest");
+    lua_pushlightuserdata(L, &sender_reads);
+    lua_pushcclosure(L, CountGetURLCallback, 1);
+    lua_setfield(L, -2, dmScript::META_TABLE_GET_URL);
+    lua_pop(L, 1);
+
+    dmMessage::URL receiver;
+    dmMessage::URL sender;
+    lua_pushstring(L, "/pfx#pfx_order_complete");
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    ASSERT_EQ(1, sender_reads);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("/pfx"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("pfx_order_complete"), receiver.m_Fragment);
+    ASSERT_EQ(m_DefaultURL.m_Socket, sender.m_Socket);
+    ASSERT_EQ(m_DefaultURL.m_Path, sender.m_Path);
+    ASSERT_EQ(m_DefaultURL.m_Fragment, sender.m_Fragment);
+    lua_pop(L, 1);
+
+    dmScript::PushURL(L, receiver);
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    ASSERT_EQ(2, sender_reads);
+    ASSERT_EQ(dmHashString64("/pfx"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("pfx_order_complete"), receiver.m_Fragment);
+    lua_pop(L, 1);
+
+    dmScript::PushHash(L, dmHashString64("/pfx"));
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    ASSERT_EQ(3, sender_reads);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("/pfx"), receiver.m_Path);
+    ASSERT_EQ(0, receiver.m_Fragment);
+    lua_pop(L, 1);
+
+    lua_pushstring(L, "default_socket:/pfx#pfx_order_complete");
+    ASSERT_EQ(0, dmScript::ResolveURL(L, -1, &receiver, 0));
+    ASSERT_EQ(3, sender_reads);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("/pfx"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("pfx_order_complete"), receiver.m_Fragment);
+    lua_pop(L, 1);
+}
+
+TEST_F(ScriptMsgTest, TryResolveURLUsesOriginalCallerForRelativePath)
+{
+    int top = lua_gettop(L);
+    dmMessage::URL receiver;
+    dmMessage::URL sender;
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, top + 1, &receiver, &sender));
+    ASSERT_EQ(m_DefaultURL.m_Fragment, receiver.m_Fragment);
+    ASSERT_EQ(top, lua_gettop(L));
+
+    luaL_getmetatable(L, "ScriptMsgTest");
+    lua_pushcfunction(L, ClearInstanceAndGetURL);
+    lua_setfield(L, -2, dmScript::META_TABLE_GET_URL);
+    lua_pop(L, 1);
+
+    lua_pushliteral(L, "child#factory");
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("child"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("factory"), receiver.m_Fragment);
+    ASSERT_EQ(m_DefaultURL.m_Path, sender.m_Path);
+    ASSERT_EQ(top + 1, lua_gettop(L));
+    lua_pop(L, 1);
+}
+
+// A caller kept on the stack resolves shorthand, relative paths and URL userdata after the current instance changes.
+TEST_F(ScriptMsgTest, ResolveURLWithStackCaller)
+{
+    dmScript::GetInstance(L);
+    int self = lua_gettop(L);
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmScript::URLResolveParams caller;
+    dmScript::GetLuaURLResolveParams(L, self, &caller);
+
+    dmMessage::URL receiver;
+    lua_pushliteral(L, "#factory");
+    dmScript::ResolveURL(L, -1, &receiver, caller);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(m_DefaultURL.m_Path, receiver.m_Path);
+    ASSERT_EQ(dmHashString64("factory"), receiver.m_Fragment);
+    lua_pop(L, 1);
+
+    lua_pushliteral(L, "child#factory");
+    dmScript::ResolveURL(L, -1, &receiver, caller);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("child"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("factory"), receiver.m_Fragment);
+    lua_pop(L, 1);
+
+    dmScript::PushURL(L, m_DefaultURL);
+    dmScript::ResolveURL(L, -1, &receiver, caller);
+    ASSERT_EQ(m_DefaultURL.m_Fragment, receiver.m_Fragment);
+    lua_pop(L, 2);
+}
+
+// Native callers get explicit status for an unsupported value or missing sender.
+TEST_F(ScriptMsgTest, TryResolveURLReportsFailure)
+{
+    dmMessage::URL receiver;
+    dmMessage::URL sender;
+    lua_pushboolean(L, 0);
+    ASSERT_EQ(dmScript::URL_RESOLVE_INVALID_TYPE, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    lua_pop(L, 1);
+
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    lua_pushstring(L, "/pfx#pfx_order_complete");
+    ASSERT_EQ(dmScript::URL_RESOLVE_NO_SENDER, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    lua_pop(L, 1);
+}
 
 TEST_F(ScriptMsgTest, TestURLNewAndIndex)
 {

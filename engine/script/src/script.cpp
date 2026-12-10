@@ -930,30 +930,36 @@ namespace dmScript
         return false;
     }
 
-    bool ResolvePath(lua_State* L, const char* path, uint32_t path_size, dmhash_t& out_hash) {
-        DM_LUA_STACK_CHECK(L, 0);
-        GetInstance(L);
-        if (GetMetaFunction(L, -1, META_TABLE_RESOLVE_PATH, sizeof(META_TABLE_RESOLVE_PATH) - 1)) {
-            lua_pushvalue(L, -2);
-            lua_pushlstring(L, path, path_size);
-            lua_call(L, 2, 1);
-            out_hash = CheckHash(L, -1);
-            lua_pop(L, 2);
-            return true;
-        }
-        lua_pop(L, 1);
-        return false;
-    }
-
-    bool GetURL(lua_State* L, dmMessage::URL& out_url)
+    bool ResolvePath(lua_State* L, int instance_index, const char* path, uint32_t path_size, dmhash_t& out_hash)
     {
         DM_LUA_STACK_CHECK(L, 0);
-        GetInstance(L);
+        if (!GetMetaFunction(L, instance_index, META_TABLE_RESOLVE_PATH, sizeof(META_TABLE_RESOLVE_PATH) - 1))
+        {
+            return false;
+        }
 
-        int res = luaL_callmeta(L, -1, META_TABLE_GET_URL);
+        lua_pushvalue(L, instance_index);
+        lua_pushlstring(L, path, path_size);
+        lua_call(L, 2, 1);
+        out_hash = CheckHash(L, -1);
+        lua_pop(L, 1);
+        return true;
+    }
+
+    bool ResolvePath(lua_State* L, const char* path, uint32_t path_size, dmhash_t& out_hash)
+    {
+        GetInstance(L);
+        bool resolved = ResolvePath(L, lua_gettop(L), path, path_size, out_hash);
+        lua_pop(L, 1);
+        return resolved;
+    }
+
+    static bool GetInstanceURL(lua_State* L, int index, dmMessage::URL& out_url)
+    {
+        DM_LUA_STACK_CHECK(L, 0);
+        int res = luaL_callmeta(L, index, META_TABLE_GET_URL);
         if (res != 1)
         {
-            lua_pop(L, 1);
             return false;
         }
         // We either get the URL or not, if the return value is
@@ -963,7 +969,7 @@ namespace dmScript
         if (url)
         {
             out_url = *url;
-            lua_pop(L, 2);
+            lua_pop(L, 1);
             return true;
         }
 
@@ -971,6 +977,21 @@ namespace dmScript
         // lua type error.
         (void)CheckURL(L, -1);
         return false;
+    }
+
+    bool GetURL(lua_State* L, dmMessage::URL& out_url)
+    {
+        GetInstance(L);
+        bool resolved = GetInstanceURL(L, -1, out_url);
+        lua_pop(L, 1);
+        return resolved;
+    }
+
+    void GetLuaURLResolveParams(lua_State* L, int instance_index, URLResolveParams* params)
+    {
+        assert(instance_index > 0);
+        params->m_ResolvePath = 0;
+        params->m_InstanceIndex = GetInstanceURL(L, instance_index, params->m_Sender) ? instance_index : 0;
     }
 
     bool CheckURL(lua_State* L, dmMessage::URL* out_url)

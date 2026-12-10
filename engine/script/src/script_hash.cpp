@@ -87,6 +87,11 @@ namespace dmScript
         return (int) slots.Pop() + 1;
     }
 
+    uint32_t GetHashUserType()
+    {
+        return SCRIPT_HASH_TYPE_HASH;
+    }
+
     bool IsHash(lua_State *L, int index)
     {
         return dmScript::ToUserType(L, index, SCRIPT_HASH_TYPE_HASH) != 0;
