@@ -419,7 +419,6 @@ protected:
     }
 };
 
-#if defined(DM_PLATFORM_MACOS) || defined(_WIN32)
 // An initially visible window must save the resized client frame with either focus policy.
 TEST_F(WindowPlacementTest, InitialShowSavesPlacement)
 {
@@ -438,7 +437,6 @@ TEST_F(WindowPlacementTest, InitialShowSavesPlacement)
         EXPECT_EQ(height, saved.m_Rect.m_Height);
     }
 }
-#endif
 
 // Desktop windows must reject the null graphics API and remain usable for a later Vulkan open.
 TEST_F(WindowPlacementTest, RejectsNullGraphicsApi)
