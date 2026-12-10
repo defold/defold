@@ -106,11 +106,22 @@ namespace dmPlatform
         return wglMakeCurrent(bind ? binding->m_DC : 0, bind ? binding->m_Context : 0) != FALSE;
     }
 
+    static OpenGLContextAPI MakeWGLContextAPI(const WGLBinding* last)
+    {
+        OpenGLContextAPI api;
+        api.m_LastBinding = last;
+        api.m_IsCurrent = IsWGLCurrent;
+        api.m_SetCurrent = SetWGLCurrent;
+        return api;
+    }
+
     static bool BindWGL(HDC dc, HGLRC context)
     {
         static thread_local WGLBinding last;
-        static thread_local const OpenGLContextAPI api = { &last, IsWGLCurrent, SetWGLCurrent };
-        WGLBinding binding = { dc, context };
+        static thread_local const OpenGLContextAPI api = MakeWGLContextAPI(&last);
+        WGLBinding binding;
+        binding.m_DC = dc;
+        binding.m_Context = context;
         if (!BindOpenGLContext(api, &binding))
         {
             return false;
@@ -155,6 +166,7 @@ namespace dmPlatform
             {
                 wglMakeCurrent(previous_dc, previous);
             }
+
             wglDeleteContext(context);
         }
 
@@ -289,6 +301,7 @@ namespace dmPlatform
             {
                 wglMakeCurrent(previous_dc, previous);
             }
+
             return false;
         }
 
