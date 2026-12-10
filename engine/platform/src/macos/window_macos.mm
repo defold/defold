@@ -157,11 +157,17 @@
 
 namespace dmPlatform
 {
-    static unsigned g_WindowCount;
-    static bool g_Launched;
-    static DMGameApplicationDelegate* g_Delegate;
-    static id g_CommandKeyMonitor;
-    static NSArray* g_MenuNibObjects;
+    struct CocoaApplicationContext
+    {
+        unsigned                   m_WindowCount;
+        DMGameApplicationDelegate* m_Delegate;
+        id                         m_CommandKeyMonitor;
+        // The application and its menu outlive the last Defold window.
+        bool                       m_Launched;
+        NSArray*                   m_MenuNibObjects;
+    };
+
+    static CocoaApplicationContext g_Application;
 
     static NSString* ApplicationName(NSBundle* bundle)
     {
@@ -190,13 +196,14 @@ namespace dmPlatform
             [bundle loadNibNamed:@"MainMenu" owner:NSApp topLevelObjects:&objects] && NSApp.mainMenu)
         {
             // Menu items do not retain their targets. The application menu survives window reopens.
-            [g_MenuNibObjects release];
-            g_MenuNibObjects = [objects retain];
+            [g_Application.m_MenuNibObjects release];
+            g_Application.m_MenuNibObjects = [objects retain];
             return;
         }
 
         NSString* name = ApplicationName(bundle);
         NSMenu* main = [[[NSMenu alloc] init] autorelease];
+
         NSMenu* app = [[[NSMenu alloc] initWithTitle:name] autorelease];
         [main addItemWithTitle:name action:nil keyEquivalent:@""].submenu = app;
         [app addItemWithTitle:[@"About " stringByAppendingString:name] action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
@@ -206,13 +213,16 @@ namespace dmPlatform
         NSApp.servicesMenu = services;
         [app addItem:[NSMenuItem separatorItem]];
         [app addItemWithTitle:[@"Hide " stringByAppendingString:name] action:@selector(hide:) keyEquivalent:@"h"];
-        [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"].keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+        NSMenuItem* hide_others = [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
+        hide_others.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
         [app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
         [app addItem:[NSMenuItem separatorItem]];
         [app addItemWithTitle:[@"Quit " stringByAppendingString:name] action:@selector(terminate:) keyEquivalent:@"q"];
+
         NSMenu* file = [[[NSMenu alloc] initWithTitle:@"File"] autorelease];
         [main addItemWithTitle:@"File" action:nil keyEquivalent:@""].submenu = file;
         [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+
         NSMenu* windows = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
         [main addItemWithTitle:@"Window" action:nil keyEquivalent:@""].submenu = windows;
         [windows addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
@@ -220,7 +230,9 @@ namespace dmPlatform
         [windows addItem:[NSMenuItem separatorItem]];
         [windows addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
         [windows addItem:[NSMenuItem separatorItem]];
-        [windows addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"].keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        NSMenuItem* fullscreen = [windows addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
+        fullscreen.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+
         NSApp.windowsMenu = windows;
         NSApp.mainMenu = main;
     }
@@ -235,31 +247,31 @@ namespace dmPlatform
                 return 0;
             }
 
-            if (g_WindowCount++ == 0)
+            if (g_Application.m_WindowCount++ == 0)
             {
                 // The AppKit accent picker consumes key repeats for letters such as 'e'.
                 [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"ApplePressAndHoldEnabled": @NO }];
                 [NSApplication sharedApplication];
                 if (!NSApp.delegate)
                 {
-                    g_Delegate = [[DMGameApplicationDelegate alloc] init];
-                    NSApp.delegate = g_Delegate;
+                    g_Application.m_Delegate = [[DMGameApplicationDelegate alloc] init];
+                    NSApp.delegate = g_Application.m_Delegate;
                 }
 
                 [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
                 InstallMenus();
-                if (!g_Launched)
+                if (!g_Application.m_Launched)
                 {
                     if (!NSApp.running)
                     {
                         [NSApp finishLaunching];
                     }
 
-                    g_Launched = true;
+                    g_Application.m_Launched = true;
                 }
 
                 // AppKit can consume a Command-key release before the content view receives it.
-                g_CommandKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp handler:^NSEvent*(NSEvent* event) {
+                g_Application.m_CommandKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp handler:^NSEvent*(NSEvent* event) {
                                            if ((event.modifierFlags & NSEventModifierFlagCommand) && [NSApp.keyWindow.delegate isKindOfClass:[DMWindowDelegate class]])
                                            {
                                                [NSApp.keyWindow sendEvent:event];
@@ -283,22 +295,22 @@ namespace dmPlatform
 
         SetGamepadEventCallback(window, 0, 0);
         delete window;
-        if (--g_WindowCount == 0)
+        if (--g_Application.m_WindowCount == 0)
         {
             ShutdownJoysticks();
-            if (g_CommandKeyMonitor)
+            if (g_Application.m_CommandKeyMonitor)
             {
-                [NSEvent removeMonitor:g_CommandKeyMonitor];
+                [NSEvent removeMonitor:g_Application.m_CommandKeyMonitor];
             }
 
-            g_CommandKeyMonitor = nil;
-            if (NSApp.delegate == g_Delegate)
+            g_Application.m_CommandKeyMonitor = nil;
+            if (NSApp.delegate == g_Application.m_Delegate)
             {
                 NSApp.delegate = nil;
             }
 
-            [g_Delegate release];
-            g_Delegate = nil;
+            [g_Application.m_Delegate release];
+            g_Application.m_Delegate = nil;
         }
     }
 
