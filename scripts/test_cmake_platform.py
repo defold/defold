@@ -1008,6 +1008,52 @@ endforeach()
                 for framework in ('Metal', 'IOSurface'):
                     self.assertEqual(loader is not None, framework in link_command, name)
 
+    def link_installed_window_client(self, root, sdk, target, api, **definitions):
+        (root / 'main.c').write_text('''#include <dmsdk/platform/window.h>
+
+int main(void)
+{
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = CLIENT_GRAPHICS_API;
+    HWindow window = WindowNew();
+    WindowResult result = WindowOpen(window, &params);
+    WindowDelete(window);
+    return result;
+}
+''')
+        (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(installed_window_client LANGUAGES C)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+set(clients standalone)
+if(TEST_COCOA_PROFILER)
+    list(APPEND clients profiled)
+endif()
+foreach(client IN LISTS clients)
+    add_executable(${client} main.c)
+    target_compile_definitions(${client} PRIVATE CLIENT_GRAPHICS_API=${CLIENT_GRAPHICS_API})
+    target_include_directories(${client} PRIVATE "${SDK}/sdk/include")
+    target_link_directories(${client} PRIVATE "${SDK}/lib/${TARGET_PLATFORM}")
+    defold_target_link_platform(${client} "${TARGET_PLATFORM}")
+    if(TEST_COCOA_PROFILER)
+        target_link_options(${client} PRIVATE "LINKER:-map,${CMAKE_CURRENT_BINARY_DIR}/${client}.map")
+    endif()
+endforeach()
+if(TEST_COCOA_PROFILER)
+    target_link_libraries(profiled PRIVATE profile)
+endif()
+''')
+        result = self.configure_project(root, SDK=sdk, DEFOLD_SDK_ROOT=sdk, TARGET_PLATFORM=target,
+                                        CLIENT_GRAPHICS_API='WINDOW_GRAPHICS_API_' + api, **definitions)
+        self.assertEqual(0, result.returncode, result.stdout)
+        build = root / 'build'
+        result = subprocess.run(['cmake', '--build', str(build)], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(0, result.returncode, result.stdout)
+        return build
+
     # A Metal window client can link without OpenGL, and an explicitly linked profiler must win.
     def test_installed_cocoa_window_client_links(self):
         sdk = os.environ.get('DYNAMO_HOME')
@@ -1016,45 +1062,23 @@ endforeach()
             self.skipTest('Requires an installed macOS platform archive in DYNAMO_HOME')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'main.c').write_text('''#include <dmsdk/platform/window.h>
-
-int main(void)
-{
-    WindowCreateParams params;
-    WindowCreateParamsInitialize(&params);
-    params.m_GraphicsApi = WINDOW_GRAPHICS_API_METAL;
-    HWindow window = WindowNew();
-    WindowResult result = WindowOpen(window, &params);
-    WindowDelete(window);
-    return result;
-}
-''')
-            (root / 'CMakeLists.txt').write_text('''
-cmake_minimum_required(VERSION 4.0)
-project(installed_cocoa_client LANGUAGES C)
-list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
-include(functions)
-set(WITH_VULKAN OFF)
-foreach(client IN ITEMS standalone profiled)
-    add_executable(${client} main.c)
-    target_include_directories(${client} PRIVATE "${SDK}/sdk/include")
-    target_link_directories(${client} PRIVATE "${SDK}/lib/${TARGET_PLATFORM}")
-    defold_target_link_platform(${client} "${TARGET_PLATFORM}")
-    target_link_options(${client} PRIVATE "LINKER:-map,${CMAKE_CURRENT_BINARY_DIR}/${client}.map")
-endforeach()
-target_link_libraries(profiled PRIVATE profile)
-''')
-            result = self.configure_project(root, SDK=sdk, TARGET_PLATFORM=target)
-            self.assertEqual(0, result.returncode, result.stdout)
-            build = root / 'build'
-            result = subprocess.run(['cmake', '--build', str(build)], stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True)
-            self.assertEqual(0, result.returncode, result.stdout)
+            build = self.link_installed_window_client(root, sdk, target, 'METAL', TEST_COCOA_PROFILER='ON')
             dependencies = subprocess.check_output(['otool', '-L', build / 'standalone'], text=True)
             self.assertNotIn('/OpenGL.framework/', dependencies)
             self.assertIn('libprofile_null.a(', (build / 'standalone.map').read_text())
             self.assertIn('libprofile.a(', (build / 'profiled.map').read_text())
             self.assertNotIn('libprofile_null.a(', (build / 'profiled.map').read_text())
+
+    # A C-only SDK client must resolve native window and dlib symbols from either Win32 archive.
+    def test_installed_win32_window_client_links(self):
+        sdk = os.environ.get('DYNAMO_HOME')
+        target = 'x86_64-win32'
+        if platform.system() != 'Windows' or not sdk or not (Path(sdk) / 'lib' / target / 'platform.lib').is_file():
+            self.skipTest('Requires an installed Win32 platform archive in DYNAMO_HOME')
+        for vulkan in ('OFF', 'ON'):
+            with self.subTest(vulkan=vulkan), tempfile.TemporaryDirectory() as directory:
+                self.link_installed_window_client(Path(directory), sdk, target, 'DIRECTX', WITH_VULKAN=vulkan,
+                                                  CMAKE_MSVC_RUNTIME_LIBRARY='MultiThreaded')
 
     # An installed iOS window archive needs its UIKit, motion and GL dependencies even for a Metal-only simulator.
     def test_ios_sdk_window_frameworks(self):
@@ -1082,7 +1106,8 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libraries" "${libraries}")
             root = Path(directory)
             (root / 'CMakeLists.txt').write_text('''
 cmake_minimum_required(VERSION 4.0)
-project(win32_window_link_test LANGUAGES NONE)
+project(win32_window_link_test LANGUAGES C)
+file(WRITE "${CMAKE_BINARY_DIR}/main.c" "int main(void) { return 0; }")
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
 foreach(backend IN ITEMS opengl vulkan headless)
@@ -1092,10 +1117,8 @@ foreach(backend IN ITEMS opengl vulkan headless)
     elseif(backend STREQUAL "headless")
         set(DEFOLD_PLATFORM_WINDOW_LIBRARY platform_null)
     endif()
-    add_library(consumer_${backend} INTERFACE)
-    defold_target_link_platform(consumer_${backend} x86_64-win32 SCOPE INTERFACE)
-    get_target_property(libs consumer_${backend} INTERFACE_LINK_LIBRARIES)
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${backend}.txt" "${libs}")
+    add_executable(consumer_${backend} "${CMAKE_BINARY_DIR}/main.c")
+    defold_target_link_platform(consumer_${backend} x86_64-win32)
 endforeach()
 set(DEFOLD_SDK_ROOT "${CMAKE_BINARY_DIR}/sdk")
 add_library(standalone_gdc INTERFACE)
@@ -1107,11 +1130,12 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/tools.txt"
             self.assertEqual(0, result.returncode, result.stdout)
             imports = {'user32', 'gdi32', 'opengl32', 'imm32', 'dinput8', 'dxguid', 'shell32'}
             for backend, library in [('opengl', 'platform'), ('vulkan', 'platform_vulkan'), ('headless', 'platform_null')]:
-                expected = {library} if backend == 'headless' else imports | {library}
-                if backend == 'vulkan':
-                    expected.add('dlib')
-                linked = (root / 'build' / f'{backend}.txt').read_text().split(';')
-                self.assertEqual(expected, set(linked), backend)
+                consumer = self.read_target(root, 'consumer_' + backend)
+                linked = ' '.join(item['fragment'] for item in consumer['link']['commandFragments']
+                                  if item['role'] == 'libraries')
+                self.assertIn(library, linked)
+                for dependency in imports | {'dlib', 'profile_null', 'WS2_32', 'Iphlpapi'}:
+                    self.assertEqual(backend != 'headless', dependency in linked, (backend, dependency))
             sdk_lib = root / 'build/sdk/lib/x86_64-win32'
             tools = (root / 'build/tools.txt').read_text().split(';')
             self.assertEqual([(sdk_lib / name).as_posix() for name in ('hid.lib', 'dmbedtls.lib')], tools)
