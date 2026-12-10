@@ -1075,7 +1075,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/tools.txt"
                 linked = ' '.join(item['fragment'] for item in consumer['link']['commandFragments']
                                   if item['role'] == 'libraries')
                 self.assertIn(library, linked)
-                for dependency in imports | {'dlib', 'profile_null', 'WS2_32', 'Iphlpapi'}:
+                for dependency in imports | {'dlib', 'dmbedtls', 'profile_null', 'WS2_32', 'Iphlpapi'}:
                     self.assertEqual(backend != 'headless', dependency in linked, (backend, dependency))
             sdk_lib = root / 'build/sdk/lib/x86_64-win32'
             tools = (root / 'build/tools.txt').read_text().split(';')
