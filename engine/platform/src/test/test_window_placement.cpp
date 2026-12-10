@@ -419,6 +419,27 @@ protected:
     }
 };
 
+#if defined(DM_PLATFORM_MACOS)
+// Both Cocoa show policies must save the resized client frame without an extra WindowShow call.
+TEST_F(WindowPlacementTest, InitialShowSavesPlacement)
+{
+    m_Params.m_Hidden = false;
+    for (int focus = 0; focus <= 1; ++focus)
+    {
+        m_Params.m_FocusOnShow = focus;
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(m_Window, &m_Params));
+        int width = 410 + focus;
+        int height = 315 + focus;
+        dmPlatform::SetWindowSize(m_Window, width, height);
+        WindowClose(m_Window);
+        dmWindowState::State saved;
+        ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+        EXPECT_EQ(width, saved.m_Rect.m_Width);
+        EXPECT_EQ(height, saved.m_Rect.m_Height);
+    }
+}
+#endif
+
 // Desktop windows must reject the null graphics API and remain usable for a later Vulkan open.
 TEST_F(WindowPlacementTest, RejectsNullGraphicsApi)
 {
@@ -1086,6 +1107,7 @@ static void ReopenHiddenOnFocus(void* data, uint32_t focused)
 TEST_F(WindowPlacementTest, CocoaShowPreservesHiddenReplacement)
 {
     // Activate the app first so showing the next window delivers focus synchronously.
+    m_Params.m_StorePlacement = false;
     m_Params.m_FocusOnShow = true;
     m_Params.m_Hidden = false;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
@@ -1098,6 +1120,7 @@ TEST_F(WindowPlacementTest, CocoaShowPreservesHiddenReplacement)
     ASSERT_TRUE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_ACTIVE));
     dmPlatform::CloseWindow(m_Window);
 
+    m_Params.m_StorePlacement = true;
     m_Params.m_Hidden = true;
     m_Params.m_FocusCallback = ReopenHiddenOnFocus;
     m_Params.m_FocusCallbackUserData = m_Window;
