@@ -18,7 +18,7 @@
 #include "../linux/window_wayland.h"
 #include "../linux/joystick_linux.h"
 #include "../linux/x11_client.h"
-#include "../window_desktop_keys.h"
+#include "../window_desktop.h"
 #include <vulkan/vulkan.h>
 #include "../platform_window_vulkan.h"
 #include <dlib/hash.h>

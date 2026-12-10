@@ -35,6 +35,7 @@
 #include <dmsdk/graphics/graphics.h>
 #include <graphics/graphics.h>
 #include <platform/window.hpp>
+#include <platform/window_desktop.h>
 
 #include <test/graphics_test_sanitizers.h>
 #include <graphics/test_graphics_util.h>

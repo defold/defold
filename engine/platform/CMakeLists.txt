@@ -27,6 +27,9 @@ set(_DEFOLD_PLATFORM_HEADERS
     "${PLAT_SRC_DIR}/platform_window_win32.h"
     "${PLAT_SRC_DIR}/window.h"
     "${PLAT_SRC_DIR}/window.hpp")
+if(TARGET_PLATFORM_OS MATCHES "^(macos|win32|linux)$")
+    list(APPEND _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/window_desktop.h")
+endif()
 if(NOT TARGET_PLATFORM_OS MATCHES "^(macos|win32)$")
     list(APPEND _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/window_placement.h")
 endif()

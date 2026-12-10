@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include "../window_desktop.h"
 #include "window_wayland.h"
 #include "xdg-session-management-v1-client-protocol.h"
 #include <libdecor-0/libdecor.h>

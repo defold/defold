@@ -19,6 +19,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <jc_test/jc_test.h>
+#include "../window_desktop.h"
 #include "test_window_focus.h"
 #include "test_window_placement_native.h"
 #include <dlib/time.h>

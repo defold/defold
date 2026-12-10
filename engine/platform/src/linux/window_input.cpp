@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_linux.h"
-#include "../window_desktop_keys.h"
+#include "../window_desktop.h"
 #include <dlib/utf8.h>
 #include <linux/input-event-codes.h>
 

@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_win32.h"
-#include "../window_desktop_keys.h"
+#include "../window_desktop.h"
 #include <imm.h>
 #include <windowsx.h>
 #include <math.h>
