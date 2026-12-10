@@ -865,13 +865,14 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
     dmGameObject::HInstance floor = Spawn(m_Factory, m_Collection, "/collision_object/bullet3d_static.goc", dmHashString64("/floor"), 0, Point3(0, -9.99f, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
     ASSERT_NE((dmGameObject::HInstance)0, floor);
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/body")));
-    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/query_target"), 0, Point3(100, 100, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1)));
+    dmGameObject::HInstance target = Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/query_target"), 0, Point3(100, 100, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE((dmGameObject::HInstance)0, target);
 
     uint32_t component_type = 0;
     dmGameObject::HComponent component = 0;
     dmGameObject::HComponentWorld component_world = 0;
     ASSERT_EQ(dmGameObject::RESULT_OK,
-              dmGameObject::GetComponent(floor, dmHashString64("collisionobject"), &component_type, &component, &component_world));
+              dmGameObject::GetComponent(target, dmHashString64("body-co"), &component_type, &component, &component_world));
     b2WorldId world = *(b2WorldId*)dmGameSystem::CompCollisionObjectGetBox2DWorld(component_world);
     uint32_t expected_workers = 1;
 #if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
@@ -882,8 +883,9 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 #endif
     ASSERT_EQ(expected_workers, (uint32_t)b2World_GetWorkerCount(world));
     dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
+    dmPhysics::Body* target_body = (dmPhysics::Body*)dmGameSystem::CompCollisionObjectGetBox2DBody(component);
     ASSERT_FALSE(physics_world->m_UseContactScanFallback);
-    ASSERT_FALSE(physics_world->m_UseTransformScanFallback);
+    ASSERT_FALSE(target_body->m_TransformSyncPending);
 
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
@@ -891,7 +893,7 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_FALSE(physics_world->m_UseContactScanFallback);
-        ASSERT_TRUE(physics_world->m_UseTransformScanFallback);
+        ASSERT_TRUE(target_body->m_TransformSyncPending);
         ASSERT_TRUE(physics_world->m_ContactEventsInitialized);
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
         lua_getglobal(L, "worker_callbacks");
@@ -924,7 +926,8 @@ TEST_P(Box2DContactScanFallbackTest, SelectsContactScans)
     ASSERT_EQ(dmGameObject::RESULT_OK,
               dmGameObject::GetComponent(instance, dmHashString64("body-co"), &component_type, &component, &component_world));
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
-    dmGameSystem::PushBody(L, dmGameSystem::CompCollisionObjectGetBox2DBody(component), instance);
+    dmPhysics::Body* body = (dmPhysics::Body*)dmGameSystem::CompCollisionObjectGetBox2DBody(component);
+    dmGameSystem::PushBody(L, body, instance);
     lua_setglobal(L, "test_body");
 
     dmPhysics::HWorld2D world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
@@ -939,7 +942,7 @@ TEST_P(Box2DContactScanFallbackTest, SelectsContactScans)
 
     AssertLua(L, GetParam());
     ASSERT_TRUE(world->m_UseContactScanFallback);
-    ASSERT_FALSE(world->m_UseTransformScanFallback);
+    ASSERT_FALSE(body->m_TransformSyncPending);
 }
 
 static const char* contact_scan_operations[] = {

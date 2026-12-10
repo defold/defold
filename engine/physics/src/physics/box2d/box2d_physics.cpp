@@ -85,7 +85,6 @@ namespace dmPhysics
     , m_SetWorldTransformCallback(params.m_SetWorldTransformCallback)
     , m_AllowDynamicTransforms(context->m_AllowDynamicTransforms)
     , m_UseContactScanFallback(0)
-    , m_UseTransformScanFallback(0)
     , m_ContactEventsInitialized(0)
     {
         m_RayCastRequests.SetCapacity(context->m_RayCastLimit);
@@ -341,6 +340,7 @@ namespace dmPhysics
         {
             shapes.SetCapacity(capacity);
         }
+
         shapes.SetSize(b2Body_GetShapes(body_id, shapes.Begin(), capacity));
         for (uint32_t i = 0; i < shapes.Size(); ++i)
         {
@@ -352,10 +352,10 @@ namespace dmPhysics
         }
     }
 
-    void EnableTransformScanFallback(b2WorldId world_id)
+    void RequestTransformSync(void* body_context)
     {
-        World2D* world = (World2D*)b2World_GetUserData(world_id);
-        world->m_UseTransformScanFallback = 1;
+        Body* body = (Body*)body_context;
+        body->m_TransformSyncPending = true;
     }
 
     static uint64_t GetContactKey(b2ContactId contact_id)
@@ -950,7 +950,7 @@ namespace dmPhysics
         CollisionCallback collision_callback = step_context.m_CollisionCallback;
         ContactPointCallback contact_point_callback = step_context.m_ContactPointCallback;
         bool read_only = step_context.m_ContactCallbacksReadOnly || (!collision_callback && !contact_point_callback);
-        bool use_body_events = world->m_GetWorldTransformCallback && world->m_SetWorldTransformCallback && world->m_AllowDynamicTransforms && !world->m_UseTransformScanFallback && read_only && dt > 0.0f;
+        bool use_body_events = world->m_GetWorldTransformCallback && world->m_SetWorldTransformCallback && world->m_AllowDynamicTransforms && read_only && dt > 0.0f;
         // Epsilon defining what transforms are considered noise and not
         // Values are picked by inspection, current rot value is roughly equivalent to 1 degree
         const float POS_EPSILON = 0.00005f * scale;
@@ -966,6 +966,12 @@ namespace dmPhysics
                 Body* body = world->m_Bodies[i];
                 b2BodyId body_id = body->m_BodyId;
                 b2BodyType body_type = b2Body_GetType(body_id);
+
+                // A disabled body keeps its pending transform until it can be synchronized.
+                if (use_body_events && body->m_TransformSyncPending && body_type == b2_dynamicBody)
+                {
+                    use_body_events = !b2Body_IsEnabled(body_id);
+                }
 
                 bool retrieve_gameworld_transform = world->m_AllowDynamicTransforms && body_type != b2_staticBody;
 
@@ -1053,10 +1059,9 @@ namespace dmPhysics
             // Update transforms of dynamic bodies
             if (world->m_SetWorldTransformCallback)
             {
-                // Immediate callbacks can change transforms after stepping. Raw Box2D callers can
-                // also move sleeping bodies, which do not appear in the move events.
+                // Immediate callbacks can change transforms after stepping.
                 // Disabled dynamic transforms or ignored sleeping edits require the scan's correction.
-                if (use_body_events && !world->m_UseTransformScanFallback)
+                if (use_body_events)
                 {
                     b2BodyEvents events = b2World_GetBodyEvents(world->m_WorldId);
                     for (int i = 0; i < events.moveCount; ++i)
@@ -1072,9 +1077,11 @@ namespace dmPhysics
                 {
                     for (uint32_t i = 0; i < world->m_Bodies.Size(); ++i)
                     {
-                        b2BodyId body_id = world->m_Bodies[i]->m_BodyId;
+                        Body* body = world->m_Bodies[i];
+                        b2BodyId body_id = body->m_BodyId;
                         if (b2Body_GetType(body_id) == b2_dynamicBody && b2Body_IsEnabled(body_id))
                         {
+                            body->m_TransformSyncPending = false;
                             SetDynamicTransform(world, b2Body_GetUserData(body_id), b2Body_GetTransform(body_id));
                         }
                     }
@@ -1974,6 +1981,7 @@ namespace dmPhysics
         body->m_BodyId     = bodyId;
         body->m_Shapes     = (ShapeData**) malloc(shape_count * sizeof(ShapeData*));
         body->m_ShapeCount = shape_count;
+        body->m_TransformSyncPending = false;
 
         Vector3 zero_vec3 = Vector3(0);
         for (uint32_t i = 0; i < shape_count; ++i)

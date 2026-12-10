@@ -108,6 +108,7 @@ namespace dmPhysics
         // Grids represent each layer as a separate body
         ShapeData** m_Shapes;
         uint8_t     m_ShapeCount;
+        bool        m_TransformSyncPending;
     };
 
     struct ContactPair
@@ -132,8 +133,8 @@ namespace dmPhysics
     void EnableContactScanFallback(b2WorldId world_id);
     // Check whether disabling contact events on this body can suppress solid contact events.
     void EnableContactScanFallback(b2BodyId body_id);
-    // A native teleport can change a transform without producing a movement event.
-    void EnableTransformScanFallback(b2WorldId world_id);
+    // Request synchronization after a native teleport using GetCollisionObjectContext2D's body context.
+    void RequestTransformSync(void* body_context);
 
     struct World2D
     {
@@ -161,9 +162,8 @@ namespace dmPhysics
 
         uint8_t                     m_AllowDynamicTransforms:1;
         uint8_t                     m_UseContactScanFallback:1;
-        uint8_t                     m_UseTransformScanFallback:1;
         uint8_t                     m_ContactEventsInitialized:1;
-        uint8_t                     :4;
+        uint8_t                     :5;
     };
 
     struct Context2D

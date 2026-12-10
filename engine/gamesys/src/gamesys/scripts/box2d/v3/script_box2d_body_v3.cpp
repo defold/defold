@@ -24,6 +24,7 @@
 
 #include "gamesys.h"
 #include "gamesys_private.h"
+#include "components/box2d/comp_collision_object_box2d.h"
 #include "components/comp_collision_object.h"
 
 #include "script_box2d_v3.h"
@@ -415,7 +416,12 @@ namespace dmGameSystem
         float angle = luaL_checknumber(L, 3);
         b2Rot rot = b2MakeRot(angle);
         b2Body_SetTransform(*body, position, rot);
-        dmPhysics::EnableTransformScanFallback(b2Body_GetWorld(*body));
+        void* component = b2Body_GetUserData(*body);
+        if (component)
+        {
+            dmPhysics::RequestTransformSync(CompCollisionObjectGetBox2DBody(component));
+        }
+
         return 0;
     }
 

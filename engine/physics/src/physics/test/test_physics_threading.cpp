@@ -801,8 +801,8 @@ TEST(Box2DThreading, SleepingTransformRoundoffUsesMoveEvents)
     }
 }
 
-// Separate scan fallbacks preserve contacts with events disabled and transforms after sleeping-body teleports.
-TEST(Box2DThreading, ScanFallbacksPreserveContactsAndSleepingTransforms)
+// The contact scan still reports collisions when the shapes suppress native touch events.
+TEST(Box2DThreading, ContactScanFallbackPreservesContactReporting)
 {
     for (int workers = 0; workers <= 3; workers += 3)
     {
@@ -822,20 +822,67 @@ TEST(Box2DThreading, ScanFallbacksPreserveContactsAndSleepingTransforms)
 
         dmPhysics::EnableContactScanFallback(scene.m_Bodies[0].m_PhysicsBody);
         ASSERT_TRUE(scene.m_World->m_UseContactScanFallback);
-        ASSERT_FALSE(scene.m_World->m_UseTransformScanFallback);
         b2Body_EnableContactEvents(scene.m_Bodies[0].m_PhysicsBody, false);
         b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, false);
         dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], false);
         dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], true);
         CheckBufferedContacts(&scene, step);
         ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
-        dmPhysics::EnableTransformScanFallback(scene.m_World->m_WorldId);
-        b2Body_SetAwake(scene.m_Bodies[1].m_PhysicsBody, false);
-        b2Vec2 position = { 4.0f, 0.0f };
-        b2Body_SetTransform(scene.m_Bodies[1].m_PhysicsBody, position, b2Rot_identity);
+        DeleteBufferedEventScene(&scene);
+    }
+}
+
+// Sleeping teleports synchronize once, and a disabled body keeps its request until it is enabled.
+TEST(Box2DThreading, SleepingTeleportsSynchronizeWhenEnabled)
+{
+    for (int workers = 0; workers <= 3; workers += 3)
+    {
+        BufferedEventScene scene;
+        CreateBufferedEventScene(&scene, workers, true);
+        scene.m_Bodies[1].m_Position = dmVMath::Point3(4.0f, 0.0f, 0.0f);
+        dmPhysics::StepWorldContext step;
         step.m_DT = 1.0f / 60.0f;
-        CheckBufferedContacts(&scene, step);
-        ASSERT_EQ(4.0f, scene.m_Bodies[1].m_Position.getX());
+        step.m_Box2DSubStepCount = 4;
+        dmPhysics::StepWorld2D(scene.m_World, step);
+
+        b2BodyId sleeping_body = scene.m_Bodies[1].m_PhysicsBody;
+        b2BodyId disabled_body = scene.m_Bodies[2].m_PhysicsBody;
+        b2Body_SetAwake(sleeping_body, false);
+        b2Body_Disable(disabled_body);
+
+        // This small rotation is below the transform round-off tolerance and generates no move event.
+        b2Rot rotation = b2MakeRot(0.0000002f);
+        b2Body_SetTransform(sleeping_body, b2Body_GetPosition(sleeping_body), rotation);
+        b2Body_SetTransform(disabled_body, b2Body_GetPosition(disabled_body), rotation);
+        dmPhysics::RequestTransformSync(dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[1]));
+        dmPhysics::RequestTransformSync(dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[2]));
+
+        scene.m_Callbacks.m_Transforms = 0;
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        ASSERT_EQ(1U, scene.m_Callbacks.m_Transforms);
+        ASSERT_TRUE(dmPhysics::IsSleeping2D(scene.m_Objects[1]));
+        ASSERT_GT(scene.m_Bodies[1].m_Rotation.getZ(), 0.0f);
+        ASSERT_EQ(0.0f, scene.m_Bodies[2].m_Rotation.getZ());
+
+        scene.m_Callbacks.m_Transforms = 0;
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Transforms);
+
+        // Step the re-enabled body before putting it to sleep so Box2D has recorded its move index.
+        // Suspend transform output for that step so the pending rotation still needs synchronization.
+        b2Body_Enable(disabled_body);
+        scene.m_World->m_SetWorldTransformCallback = 0;
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        scene.m_World->m_SetWorldTransformCallback = SetTransform;
+        b2Body_SetAwake(disabled_body, false);
+
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        ASSERT_TRUE(dmPhysics::IsSleeping2D(scene.m_Objects[2]));
+        ASSERT_GT(scene.m_Bodies[2].m_Rotation.getZ(), 0.0f);
+
+        scene.m_Callbacks.m_Transforms = 0;
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Transforms);
         DeleteBufferedEventScene(&scene);
     }
 }
