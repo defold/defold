@@ -360,9 +360,6 @@ namespace dmPhysics
     void* GetWorldContext2D(HWorld2D world);
     void* GetCollisionObjectContext2D(HCollisionObject2D collision_object);
 
-    // Use scans to synchronize transforms and report contacts for the lifetime of the world.
-    void EnableScanFallback2D(HWorld2D world);
-
     /**
      * Arguments passed to the StepWorld* functions.
      */

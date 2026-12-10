@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include <box2d/box2d.h>
+#include <physics/box2d/box2d_physics.h>
 
 #include <dlib/array.h>
 #include <script/script.h>
@@ -392,6 +393,8 @@ namespace dmGameSystem
             return luaL_error(L, "Could not create chain. The world may be locked.");
         }
 
+        // Box2D creates chain segments with contact events disabled.
+        dmPhysics::EnableContactScanFallback(world);
         PushChain(L, chain);
         PushSegments(L, chain);
         return 2;

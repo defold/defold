@@ -178,7 +178,9 @@ TEST_F(PhysicsPostStepTest, PostStepObserversPreserveEventBuffers)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_EQ(2u, m_Probe.m_Count[0]);
     ASSERT_EQ(2u, m_Probe.m_Count[1]);
-    ASSERT_FALSE(m_PhysicsContextBox2D.m_Context->m_Worlds[0]->m_UseScanFallback);
+    dmPhysics::HWorld2D world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
+    ASSERT_FALSE(world->m_UseContactScanFallback);
+    ASSERT_FALSE(world->m_UseTransformScanFallback);
 }
 #endif
 

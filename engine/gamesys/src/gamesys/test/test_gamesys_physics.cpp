@@ -29,6 +29,7 @@
 #if defined(DM_PHYSICS_BOX2D_V3)
 #include <physics/box2d/box2d_physics.h>
 #include "components/box2d/comp_collision_object_box2d.h"
+#include "scripts/box2d/script_box2d.h"
 #endif
 
 using namespace dmVMath;
@@ -854,7 +855,7 @@ class PhysicsWorkerListenerTest : public ScriptBaseTest
 
 // Verify real worker-backed steps flush Lua events before the next fixed tick, and listener mutations
 // are immediately queryable and affect the following tick, including two physics ticks per game update.
-// The native world lookup keeps event buffers eligible until the script acquires mutable handles.
+// Neither handle acquisition nor a body teleport prevents using buffered contacts.
 TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 {
     m_PhysicsContextBox2D.m_BaseContext.m_UseFixedTimestep = true;
@@ -881,14 +882,17 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 #endif
     ASSERT_EQ(expected_workers, (uint32_t)b2World_GetWorkerCount(world));
     dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
-    ASSERT_FALSE(physics_world->m_UseScanFallback);
+    ASSERT_FALSE(physics_world->m_UseContactScanFallback);
+    ASSERT_FALSE(physics_world->m_UseTransformScanFallback);
 
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
     for (uint32_t frame = 0; frame < 3; ++frame)
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-        ASSERT_TRUE(physics_world->m_UseScanFallback);
+        ASSERT_FALSE(physics_world->m_UseContactScanFallback);
+        ASSERT_TRUE(physics_world->m_UseTransformScanFallback);
+        ASSERT_TRUE(physics_world->m_ContactEventsInitialized);
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
         lua_getglobal(L, "worker_callbacks");
         ASSERT_EQ(2 * (frame + 1), (uint32_t)lua_tointeger(L, -1));
@@ -899,6 +903,56 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 
 static const char* physics_worker_counts[] = { "0", "3" };
 INSTANTIATE_TEST_CASE_P(Workers, PhysicsWorkerListenerTest, jc_test_values_in(physics_worker_counts));
+
+class Box2DContactScanFallbackTest : public ScriptBaseTest
+{
+    const char* GetContentFolder() const override
+    {
+        return "collision_object";
+    }
+
+};
+
+// Each Lua operation that can suppress solid touch events selects contact scans without affecting transform synchronization.
+TEST_P(Box2DContactScanFallbackTest, SelectsContactScans)
+{
+    dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/body"));
+    ASSERT_NE((dmGameObject::HInstance)0, instance);
+    uint32_t component_type = 0;
+    dmGameObject::HComponent component = 0;
+    dmGameObject::HComponentWorld component_world = 0;
+    ASSERT_EQ(dmGameObject::RESULT_OK,
+              dmGameObject::GetComponent(instance, dmHashString64("body-co"), &component_type, &component, &component_world));
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    dmGameSystem::PushBody(L, dmGameSystem::CompCollisionObjectGetBox2DBody(component), instance);
+    lua_setglobal(L, "test_body");
+
+    dmPhysics::HWorld2D world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
+    AssertLua(L,
+              "test_shape = b2d.body.get_shapes(test_body)[1].shape_id\n"
+              "b2d.body.enable_contact_events(test_body, true)\n"
+              "b2d.shape.enable_contact_events(test_shape, true)\n"
+              "local sensor = b2d.body.create_shape(test_body, {type = b2d.shape.SHAPE_TYPE_CIRCLE, radius = 1, sensor = true})\n"
+              "b2d.shape.enable_contact_events(sensor.shape_id, true)\n"
+              "b2d.shape.enable_contact_events(sensor.shape_id, false)");
+    ASSERT_FALSE(world->m_UseContactScanFallback);
+
+    AssertLua(L, GetParam());
+    ASSERT_TRUE(world->m_UseContactScanFallback);
+    ASSERT_FALSE(world->m_UseTransformScanFallback);
+}
+
+static const char* contact_scan_operations[] = {
+    "b2d.body.enable_contact_events(test_body, false)\n"
+    "assert(not b2d.shape.are_contact_events_enabled(test_shape))",
+    "b2d.shape.enable_contact_events(test_shape, false)\n"
+    "assert(not b2d.shape.are_contact_events_enabled(test_shape))",
+    "local shape = b2d.body.create_shape(test_body, {type = b2d.shape.SHAPE_TYPE_CIRCLE, radius = 1})\n"
+    "assert(not b2d.shape.are_contact_events_enabled(shape.shape_id))",
+    "local _, shapes = b2d.body.create_chain(test_body, {vertices = {vmath.vector3(-8, -8, 0), vmath.vector3(8, -8, 0)}})\n"
+    "assert(not b2d.shape.are_contact_events_enabled(shapes[1].shape_id))",
+};
+INSTANTIATE_TEST_CASE_P(Operations, Box2DContactScanFallbackTest, jc_test_values_in(contact_scan_operations));
 #endif
 
 TEST_F(ComponentTest, PhysicsDDFDecoderTest)

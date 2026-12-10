@@ -128,6 +128,13 @@ namespace dmPhysics
 
     struct ContactCollection;
 
+    // Use contact queries for the lifetime of a world whose contacts can lack touch events.
+    void EnableContactScanFallback(b2WorldId world_id);
+    // Check whether disabling contact events on this body can suppress solid contact events.
+    void EnableContactScanFallback(b2BodyId body_id);
+    // A native teleport can change a transform without producing a movement event.
+    void EnableTransformScanFallback(b2WorldId world_id);
+
     struct World2D
     {
         World2D(HContext2D context, const NewWorldParams& params);
@@ -153,9 +160,10 @@ namespace dmPhysics
         dmArray<b2ShapeId>          m_GetSensorOverlapsScratchBuffer;
 
         uint8_t                     m_AllowDynamicTransforms:1;
-        uint8_t                     m_UseScanFallback:1;
+        uint8_t                     m_UseContactScanFallback:1;
+        uint8_t                     m_UseTransformScanFallback:1;
         uint8_t                     m_ContactEventsInitialized:1;
-        uint8_t                     :5;
+        uint8_t                     :4;
     };
 
     struct Context2D

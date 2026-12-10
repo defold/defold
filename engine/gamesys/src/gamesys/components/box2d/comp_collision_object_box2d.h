@@ -48,7 +48,6 @@ namespace dmGameSystem
     // For script_box2d.cpp
     void* CompCollisionObjectGetBox2DWorld(dmGameObject::HComponentWorld _world);
     void* CompCollisionObjectGetBox2DBody(dmGameObject::HComponent _component);
-    void  CompCollisionObjectEnableBox2DScanFallback(dmGameObject::HComponentWorld _world);
     void  CompCollisionObjectSetBox2DInvalidateBodyCallback(ScriptBox2DInvalidateBodyCallback callback);
 }
 

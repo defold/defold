@@ -801,8 +801,8 @@ TEST(Box2DThreading, SleepingTransformRoundoffUsesMoveEvents)
     }
 }
 
-// Native lookups preserve event buffers, and opting into scans handles disabled events and sleeping-body teleports.
-TEST(Box2DThreading, ScanFallbackPreservesContactsAndSleepingTransforms)
+// Separate scan fallbacks preserve contacts with events disabled and transforms after sleeping-body teleports.
+TEST(Box2DThreading, ScanFallbacksPreserveContactsAndSleepingTransforms)
 {
     for (int workers = 0; workers <= 3; workers += 3)
     {
@@ -818,15 +818,18 @@ TEST(Box2DThreading, ScanFallbackPreservesContactsAndSleepingTransforms)
 
         dmPhysics::GetWorldContext2D(scene.m_World);
         dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[1]);
-        ASSERT_FALSE(scene.m_World->m_UseScanFallback);
+        ASSERT_FALSE(scene.m_World->m_UseContactScanFallback);
 
-        dmPhysics::EnableScanFallback2D(scene.m_World);
+        dmPhysics::EnableContactScanFallback(scene.m_Bodies[0].m_PhysicsBody);
+        ASSERT_TRUE(scene.m_World->m_UseContactScanFallback);
+        ASSERT_FALSE(scene.m_World->m_UseTransformScanFallback);
         b2Body_EnableContactEvents(scene.m_Bodies[0].m_PhysicsBody, false);
         b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, false);
         dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], false);
         dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], true);
         CheckBufferedContacts(&scene, step);
         ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
+        dmPhysics::EnableTransformScanFallback(scene.m_World->m_WorldId);
         b2Body_SetAwake(scene.m_Bodies[1].m_PhysicsBody, false);
         b2Vec2 position = { 4.0f, 0.0f };
         b2Body_SetTransform(scene.m_Bodies[1].m_PhysicsBody, position, b2Rot_identity);

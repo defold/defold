@@ -73,15 +73,9 @@ namespace dmGameSystem
         void* world = comp_world && GetPhysicsEngineType((CollisionWorld*)comp_world) != PHYSICS_ENGINE_BOX3D ? CompCollisionObjectGetBox2DWorld(comp_world) : 0;
 
         if (world)
-        {
-            CompCollisionObjectEnableBox2DScanFallback(comp_world);
             PushWorld(L, world);
-        }
         else
-        {
             lua_pushnil(L);
-        }
-
         return 1;
     }
 
@@ -98,14 +92,10 @@ namespace dmGameSystem
 
         if (body)
         {
-            CompCollisionObjectEnableBox2DScanFallback(comp_world);
             PushBody(L, body, CompCollisionObjectGetInstance(component));
         }
         else
-        {
             lua_pushnil(L);
-        }
-
         return 1;
     }
 

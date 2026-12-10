@@ -301,10 +301,6 @@ namespace dmPhysics
         return (void*) collision_object;
     }
 
-    void EnableScanFallback2D(HWorld2D world)
-    {
-    }
-
     static void UpdateOverlapCache(OverlapCache* cache, HContext2D context, b2Contact* contact_list, const StepWorldContext& step_context);
 
     static inline b2Vec2 FlipPoint(b2Vec2 p, float horizontal, float vertical)

@@ -960,12 +960,6 @@ namespace dmGameSystem
         return dmPhysics::GetCollisionObjectContext2D(component->m_Object2D);
     }
 
-    void CompCollisionObjectEnableBox2DScanFallback(dmGameObject::HComponentWorld _world)
-    {
-        CollisionWorldBox2D* world = (CollisionWorldBox2D*)_world;
-        dmPhysics::EnableScanFallback2D(world->m_World2D);
-    }
-
     void CompCollisionObjectSetBox2DInvalidateBodyCallback(ScriptBox2DInvalidateBodyCallback callback)
     {
         g_ScriptBox2DInvalidateBodyCallback = callback;

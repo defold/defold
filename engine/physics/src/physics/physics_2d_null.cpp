@@ -364,8 +364,4 @@ namespace dmPhysics
         return 0;
     }
 
-    void EnableScanFallback2D(HWorld2D world)
-    {
-    }
-
 }
