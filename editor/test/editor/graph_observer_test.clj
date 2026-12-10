@@ -20,6 +20,7 @@
             [editor.fxui :as fxui]
             [editor.graph-observer :as graph-observer]
             [editor.ui :as ui]
+            [service.log :as log]
             [util.coll :as coll])
   (:import [javafx.scene.control TextField]))
 
@@ -134,7 +135,8 @@
         (g/set-property! node-id :source 2)
         (is (= 1 (g/node-value node-id :observed)))
         (is (= 0 @consumer-value))
-        (graph-observer/drain-ui!)
+        (log/without-logging
+          (graph-observer/drain-ui!))
         (is (= [0 1] @deliveries))
         (is (= [0] @failing-read-deliveries))
         (is (= 1 @consumer-value))
