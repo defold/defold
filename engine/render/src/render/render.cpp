@@ -1608,7 +1608,7 @@ namespace dmRender
         }
     }
 
-    void GetRenderContextTextures(HRenderContext render_context, const dmArray<Sampler>& samplers, dmGraphics::HTexture* textures)
+    static void GetRenderContextTextures(HRenderContext render_context, const dmArray<Sampler>& samplers, dmGraphics::HTexture* textures)
     {
         uint32_t num_bindings = render_context->m_TextureBindTable.Size();
         for (uint32_t i = 0; i < num_bindings; ++i)
@@ -2031,7 +2031,7 @@ namespace dmRender
                     uint32_t num_texture_handles = dmGraphics::GetNumTextureHandles(context, texture);
                     for (int sub_handle = 0; sub_handle < num_texture_handles; ++sub_handle)
                     {
-                        HSampler sampler = GetMaterialSamplerForDraw(material, ro->m_ConstantBuffer, next_texture_unit);
+                        HSampler sampler = GetProgramSampler(material->m_Samplers, next_texture_unit);
                         dmGraphics::EnableTexture(context, next_texture_unit, sub_handle, texture);
                         ApplyProgramSampler(render_context, sampler, next_texture_unit, texture);
 

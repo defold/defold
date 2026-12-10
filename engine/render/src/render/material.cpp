@@ -551,74 +551,9 @@ namespace dmRender
         return 0;
     }
 
-    uint32_t GetMaterialSamplerIndex(HMaterial material, dmhash_t name_hash)
-    {
-        return GetProgramSamplerUnit(material->m_Samplers, name_hash);
-    }
-
     uint32_t GetMaterialSamplerUnit(HMaterial material, dmhash_t name_hash)
     {
-        uint32_t index = GetMaterialSamplerIndex(material, name_hash);
-        return index < RenderObject::MAX_TEXTURE_COUNT ? index : INVALID_SAMPLER_UNIT;
-    }
-
-    uint32_t FindFreeMaterialTextureUnit(HMaterial material, const RenderObject& object)
-    {
-        HRenderContext context = material->m_RenderContext;
-        dmGraphics::HTexture pass_textures[RenderObject::MAX_TEXTURE_COUNT] = {};
-        GetRenderContextTextures(context, material->m_Samplers, pass_textures);
-
-        uint32_t next_unit = 0;
-        for (uint32_t i = 0; i < RenderObject::MAX_TEXTURE_COUNT; ++i)
-        {
-            dmGraphics::HTexture texture = pass_textures[i] ? pass_textures[i] : object.m_Textures[i];
-            if (texture)
-            {
-                next_unit = dmMath::Max(next_unit, i) + dmGraphics::GetNumTextureHandles(context->m_GraphicsContext, texture);
-            }
-            else if (i >= next_unit)
-            {
-                return i;
-            }
-        }
-        return INVALID_SAMPLER_UNIT;
-    }
-
-    bool IsMaterialOverflowSampler(HMaterial material, dmhash_t name)
-    {
-        for (uint32_t i = RenderObject::MAX_TEXTURE_COUNT; i < material->m_Samplers.Size(); ++i)
-        {
-            if (material->m_Samplers[i].m_NameHash == name)
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    void SetNamedSamplerUnit(HNamedConstantBuffer buffer, dmhash_t name, uint32_t unit)
-    {
-        // Sampler uniforms hold integer texture units. Named values use vec4 storage.
-        dmVMath::Vector4 value((float)unit, 0.0f, 0.0f, 0.0f);
-        SetNamedConstant(buffer, name, &value, 1);
-    }
-
-    HSampler GetMaterialSamplerForDraw(HMaterial material, HNamedConstantBuffer constants, uint32_t unit)
-    {
-        if (constants)
-        {
-            for (uint32_t i = RenderObject::MAX_TEXTURE_COUNT; i < material->m_Samplers.Size(); ++i)
-            {
-                dmVMath::Vector4* values;
-                uint32_t count;
-                if (GetNamedConstant(constants, material->m_Samplers[i].m_NameHash, &values, &count) &&
-                    count == 1 && values[0].getX() == (float)unit)
-                {
-                    return &material->m_Samplers[i];
-                }
-            }
-        }
-        return GetProgramSampler(material->m_Samplers, unit);
+        return GetProgramSamplerUnit(material->m_Samplers, name_hash);
     }
 
     HSampler GetMaterialSampler(HMaterial material, uint32_t unit)

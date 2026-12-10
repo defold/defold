@@ -1619,63 +1619,21 @@ namespace dmGameSystem
         return constants;
     }
 
+    static void BindModelTexture(dmRender::RenderObject* ro, dmRender::HMaterial material, dmhash_t sampler, dmGraphics::HTexture texture)
+    {
+        if (texture)
+        {
+            uint32_t unit = dmRender::GetMaterialSamplerUnit(material, sampler);
+            if (unit < dmRender::RenderObject::MAX_TEXTURE_COUNT)
+                ro->m_Textures[unit] = texture;
+        }
+    }
+
     static void BindModelTextures(ModelWorld* world, dmRender::HMaterial material, dmRender::RenderObject* ro, const MeshRenderItem* item)
     {
-        struct ModelTexture
-        {
-            dmhash_t             m_Sampler;
-            dmGraphics::HTexture m_Texture;
-        };
-        ModelTexture textures[] = {
-            { dmRender::SAMPLER_POSE_MATRIX_CACHE, IsRenderItemSkinned(item->m_Component, item) ? world->m_SkinnedAnimationData.m_BindPoseCacheTexture : 0 },
-            { dmRender::SAMPLER_MORPH_TARGETS, item->m_MorphTargetTexture }
-        };
-
-        // Bind fixed units first so an implicit sampler can only claim a remaining slot.
-        uint32_t overflow_count = 0;
-        for (uint32_t i = 0; i < DM_ARRAY_SIZE(textures); ++i)
-        {
-            if (!textures[i].m_Texture)
-            {
-                continue;
-            }
-            uint32_t index = dmRender::GetMaterialSamplerIndex(material, textures[i].m_Sampler);
-            if (index < dmRender::RenderObject::MAX_TEXTURE_COUNT)
-            {
-                ro->m_Textures[index] = textures[i].m_Texture;
-            }
-            else if (index != dmRender::INVALID_SAMPLER_UNIT)
-            {
-                textures[overflow_count++] = textures[i];
-            }
-        }
-        if (overflow_count == 0)
-        {
-            return;
-        }
-
-        // Two draws can share component constants but require different sampler uniforms.
-        dmRender::HNamedConstantBuffer constants = GetRenderConstantsNamedBuffer(GetScratchConstantBuffer(world));
-        if (ro->m_ConstantBuffer)
-        {
-            dmRender::CopyNamedConstantBuffer(constants, ro->m_ConstantBuffer);
-        }
-        else
-        {
-            dmRender::ClearNamedConstantBuffer(constants);
-        }
-        ro->m_ConstantBuffer = constants;
-        for (uint32_t i = 0; i < overflow_count; ++i)
-        {
-            uint32_t unit = dmRender::FindFreeMaterialTextureUnit(material, *ro);
-            if (unit == dmRender::INVALID_SAMPLER_UNIT)
-            {
-                dmLogOnceError("Failed to bind sampler '%s': no free texture unit for this draw.", dmHashReverseSafe64(textures[i].m_Sampler));
-                break;
-            }
-            ro->m_Textures[unit] = textures[i].m_Texture;
-            dmRender::SetNamedSamplerUnit(constants, textures[i].m_Sampler, unit);
-        }
+        if (IsRenderItemSkinned(item->m_Component, item))
+            BindModelTexture(ro, material, dmRender::SAMPLER_POSE_MATRIX_CACHE, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
+        BindModelTexture(ro, material, dmRender::SAMPLER_MORPH_TARGETS, item->m_MorphTargetTexture);
     }
 
     static dmVMath::Vector4 GetModelAnimationData(ModelWorld* world, ModelComponent* component, dmGraphics::HContext graphics_context)

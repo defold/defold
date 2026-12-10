@@ -72,7 +72,37 @@ namespace dmGameSystem
         ReleaseTextures(factory, resources->m_Textures);
     }
 
-    static dmResource::Result AcquireResources(dmResource::HFactory factory, dmRenderDDF::MaterialDesc* ddf, MaterialResources* resources)
+    static bool HasDeclaredSampler(const dmRenderDDF::MaterialDesc* ddf, dmhash_t name)
+    {
+        for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; ++i)
+        {
+            if (dmHashString64(ddf->m_Samplers[i].m_Name) == name)
+                return true;
+        }
+        return false;
+    }
+
+    static uint32_t GetRequiredSamplerCount(const dmRenderDDF::MaterialDesc* ddf, dmGraphics::HProgram program)
+    {
+        uint32_t material_count = ddf->m_Samplers.m_Count;
+        uint32_t shader_count = 0;
+        uint32_t uniform_count = dmGraphics::GetUniformCount(program);
+        for (uint32_t i = 0; i < uniform_count; ++i)
+        {
+            dmGraphics::Uniform uniform;
+            dmGraphics::GetUniform(program, i, &uniform);
+            if (uniform.m_Location == dmGraphics::INVALID_UNIFORM_LOCATION || !dmGraphics::IsTypeTextureType(uniform.m_Type))
+                continue;
+
+            ++shader_count;
+            if ((uniform.m_NameHash == dmRender::SAMPLER_POSE_MATRIX_CACHE || uniform.m_NameHash == dmRender::SAMPLER_MORPH_TARGETS) &&
+                !HasDeclaredSampler(ddf, uniform.m_NameHash))
+                ++material_count;
+        }
+        return std::max(material_count, shader_count);
+    }
+
+    static dmResource::Result AcquireResources(dmResource::HFactory factory, const char* path, dmRenderDDF::MaterialDesc* ddf, MaterialResources* resources)
     {
         memset(resources->m_Textures, 0, sizeof(resources->m_Textures));
         memset(resources->m_SamplerNames, 0, sizeof(resources->m_SamplerNames));
@@ -83,6 +113,14 @@ namespace dmGameSystem
         {
             ReleaseResources(factory, resources);
             return factory_e;
+        }
+
+        uint32_t sampler_count = GetRequiredSamplerCount(ddf, resources->m_Program);
+        if (sampler_count > dmRender::RenderObject::MAX_TEXTURE_COUNT)
+        {
+            dmLogError("Material '%s' requires %u samplers, exceeding the limit of %u.", path ? path : ddf->m_Name, sampler_count, (uint32_t)dmRender::RenderObject::MAX_TEXTURE_COUNT);
+            ReleaseResources(factory, resources);
+            return dmResource::RESULT_FORMAT_ERROR;
         }
 
         // Later, in the render.cpp, we do a mapping between the sampler's location and the texture unit.
@@ -110,10 +148,10 @@ namespace dmGameSystem
 
     static void SetModelSampler(dmRender::HMaterial material, dmhash_t name, uint32_t& next_sampler, const char* path)
     {
-        uint32_t index = dmRender::GetMaterialSamplerIndex(material, name);
+        uint32_t index = dmRender::GetMaterialSamplerUnit(material, name);
         if (index == dmRender::INVALID_SAMPLER_UNIT)
         {
-            // Shader-only samplers follow the declared ones, even when the draw must choose a free physical unit.
+            // Assign shader-only model samplers after the declared samplers.
             index = next_sampler++;
         }
         if (!dmRender::SetMaterialSampler(material, name, index,
@@ -279,7 +317,7 @@ namespace dmGameSystem
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
         dmRenderDDF::MaterialDesc* ddf = (dmRenderDDF::MaterialDesc*)params->m_PreloadData;
         MaterialResources resources;
-        dmResource::Result r = AcquireResources(params->m_Factory, ddf, &resources);
+        dmResource::Result r = AcquireResources(params->m_Factory, params->m_Filename, ddf, &resources);
         if (r == dmResource::RESULT_OK)
         {
             dmRender::HMaterial material = CreateAndInitializeRenderMaterial(params->m_Factory, render_context, resources, ddf);
@@ -339,7 +377,7 @@ namespace dmGameSystem
         }
 
         MaterialResources resources;
-        dmResource::Result r = AcquireResources(params->m_Factory, ddf, &resources);
+        dmResource::Result r = AcquireResources(params->m_Factory, params->m_Filename, ddf, &resources);
         if (r == dmResource::RESULT_OK)
         {
             MaterialResource* resource = (MaterialResource*) dmResource::GetResource(params->m_Resource);

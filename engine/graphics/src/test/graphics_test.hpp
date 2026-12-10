@@ -53,7 +53,6 @@ namespace dmGraphics
     void                          TestGetRenderTargetColorAttachmentOps(HContext context, HRenderTarget target, uint32_t index, AttachmentOp* load_op, AttachmentOp* store_op);
     TextureFormat                 TestGetTextureFormat(HContext context, HTexture texture);
     const uint8_t*                TestGetTextureData(HContext context, HTexture texture);
-    uint32_t                      TestGetSamplerUnit(HProgram program, const char* name);
     int32_t                       TestGetTextureLastBoundUnit(HContext context, HTexture texture, uint32_t index);
     const char*                   TestGetVertexBufferData(HVertexBuffer buffer);
     const char*                   TestGetIndexBufferData(HIndexBuffer buffer);

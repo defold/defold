@@ -16,7 +16,7 @@ uniform sampler2D tex11;
 uniform sampler2D tex12;
 uniform sampler2D tex13;
 uniform sampler2D tex14;
-uniform sampler2D tex15;
+uniform sampler2DArray morph_targets;
 out vec4 out_fragColor;
 
 void main()
@@ -37,7 +37,7 @@ void main()
         case 12: out_fragColor = texture(tex12, vec2(0.0)); break;
         case 13: out_fragColor = texture(tex13, vec2(0.0)); break;
         case 14: out_fragColor = texture(tex14, vec2(0.0)); break;
-        case 15: out_fragColor = texture(tex15, vec2(0.0)); break;
+        case 15: out_fragColor = texture(morph_targets, vec3(0.0)); break;
         default: out_fragColor = texture(tex0, vec2(0.0)); break;
     }
 }

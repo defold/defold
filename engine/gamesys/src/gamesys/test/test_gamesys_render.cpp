@@ -3270,56 +3270,27 @@ TEST_F(ModelTest, RigidMorphMaterialOverride)
     dmResource::Release(m_Factory, material);
 }
 
-// A full sampler layout can bind the pose cache in different free slots without changing the shared material.
-TEST_F(ModelTest, SparsePoseMaterialOverride)
+// Shader-only pose samplers count toward the material limit on load and reload.
+TEST_F(ModelTest, PoseSamplerExceedsMaterialLimit)
 {
-    dmGameSystem::MaterialResource* pose_only;
-    dmGameSystem::MaterialResource* sparse;
-    dmGameSystem::TextureResource* diffuse;
-    dmGameSystem::TextureResource* second;
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/pose_only.materialc", (void**)&pose_only));
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/sparse_pose_override.materialc", (void**)&sparse));
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/fox_texture.texturec", (void**)&diffuse));
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/texture_valid_png.texturec", (void**)&second));
-    ASSERT_TRUE(dmGameObject::Init(m_Collection));
-    dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"), 0, Point3(0), Quat::identity(), Vector3(1));
-    ASSERT_NE((dmGameObject::HInstance)0, instance);
-    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::TestSetMaterial(m_RenderContext, pose_only->m_Material);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
-    ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
-    dmGraphics::HTexture pose = dmRender::TestGetRenderObject(m_RenderContext, 0)->m_Textures[0];
-    ASSERT_NE((dmGraphics::HTexture)0, pose);
+    const char* over_limit_path = "/model/pose_sampler_over_limit.materialc";
+    dmGameSystem::MaterialResource* material = 0;
+    ASSERT_EQ(dmResource::RESULT_FORMAT_ERROR, dmResource::Get(m_Factory, over_limit_path, (void**)&material));
 
-    dmRender::TestSetMaterial(m_RenderContext, sparse->m_Material);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
-    dmGraphics::HProgram program = dmRender::GetMaterialProgram(sparse->m_Material);
-    ASSERT_EQ(1u, dmGraphics::TestGetSamplerUnit(program, "pose_matrix_cache"));
-    ASSERT_EQ(1, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, pose, 0));
-    ASSERT_EQ(0, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, diffuse->m_Texture, 0));
+    const char* valid_path = "/model/sampler_limit.materialc";
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, valid_path, (void**)&material));
+    dmRender::HMaterial original = material->m_Material;
+    ASSERT_EQ(15u, dmRender::GetMaterialSamplerUnit(original, dmRender::SAMPLER_MORPH_TARGETS));
 
-    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetResourceProperty(instance, dmHashString64("model"), dmHashString64("texture1"), dmHashString64("/model/texture_valid_png.texturec")));
-    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    RenderCollection(m_RenderContext, m_Collection);
-    ASSERT_EQ(2u, dmGraphics::TestGetSamplerUnit(program, "pose_matrix_cache"));
-    ASSERT_EQ(1u, dmGraphics::TestGetSamplerUnit(program, "tex1"));
-    ASSERT_EQ(2, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, pose, 0));
-    ASSERT_EQ(0, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, diffuse->m_Texture, 0));
-    ASSERT_EQ(1, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, second->m_Texture, 0));
-    ASSERT_EQ(1u, dmRender::GetMaterialSamplerUnit(sparse->m_Material, dmHashString64("tex1")));
-    ASSERT_EQ(2u, dmRender::GetMaterialSamplerUnit(sparse->m_Material, dmHashString64("tex2")));
-
-    dmRender::TestSetMaterial(m_RenderContext, 0);
-    ASSERT_TRUE(dmGameObject::Final(m_Collection));
-    dmResource::Release(m_Factory, second);
-    dmResource::Release(m_Factory, diffuse);
-    dmResource::Release(m_Factory, sparse);
-    dmResource::Release(m_Factory, pose_only);
+    void* bytes;
+    uint32_t size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, over_limit_path, &bytes, &size));
+    dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(valid_path), bytes, size);
+    free(bytes);
+    ASSERT_EQ(dmResource::RESULT_FORMAT_ERROR, result);
+    ASSERT_EQ(original, material->m_Material);
+    ASSERT_EQ(15u, dmRender::GetMaterialSamplerUnit(material->m_Material, dmRender::SAMPLER_MORPH_TARGETS));
+    dmResource::Release(m_Factory, material);
 }
 
 class ModelCustomInstanceSkinningTest : public ModelTest
