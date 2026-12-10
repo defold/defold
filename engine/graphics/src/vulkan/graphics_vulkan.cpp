@@ -2451,7 +2451,109 @@ namespace dmGraphics
         context->m_PendingBufferUploadBytes = 0;
     }
 
-    static VkResult FlushPendingBufferUploads(VulkanContext* context);
+    static void RecordVertexIndexUpload(VkCommandBuffer command_buffer, const PendingBufferUpload& upload)
+    {
+        DeviceBuffer* buffer = upload.m_Buffer;
+        VkAccessFlags reads = buffer->m_Usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+            ? VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT : VK_ACCESS_INDEX_READ_BIT;
+        VkBufferMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = reads | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = buffer->m_Allocation.m_Handle.m_Buffer;
+        barrier.offset = upload.m_Region.dstOffset;
+        barrier.size = upload.m_Region.size;
+        // Order the copy after earlier draws and updates, including previous frames.
+        // GPU-ordered writes preserve old draws without replacing or reading back storage.
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 1, &barrier, 0, 0);
+        vkCmdCopyBuffer(command_buffer, upload.m_Source, barrier.buffer, 1, &upload.m_Region);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = reads;
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                             0, 0, 0, 1, &barrier, 0, 0);
+    }
+
+    static VkResult RecordBufferUploadBatch(VulkanContext* context, const PendingBufferUpload* uploads, uint32_t count)
+    {
+        VkDevice device = context->m_LogicalDevice.m_Device;
+        const uint32_t slot = context->m_CurrentFrameInFlight;
+        VkCommandBuffer cmd = context->m_MainCommandBuffers[slot];
+        FrameResource& frame = context->m_FrameResources[slot];
+        BufferUploadPool& frame_pool = context->m_BufferUploadPools[slot];
+        if (!context->m_FrameBegun)
+        {
+            // A full pre-frame batch only needs the graphics queue. The slot's last
+            // submission must retire before we can use its command buffer again.
+            VkResult result = vkWaitForFences(device, 1, &frame.m_SubmitFence, VK_TRUE, UINT64_MAX);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            VkCommandBufferBeginInfo begin = {};
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            result = vkBeginCommandBuffer(cmd, &begin);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            RecordVertexIndexUpload(cmd, uploads[i]);
+        }
+
+        if (!context->m_FrameBegun)
+        {
+            VkFence fence;
+            VkResult result = SubmitCommandBuffer(&context->m_LogicalDevice, cmd, &fence);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            // Publish the new fence only after submission succeeds. On failure the
+            // old fence stays signaled and all pending source slices can be retried.
+            vkDestroyFence(device, frame.m_SubmitFence, 0);
+            frame.m_SubmitFence = fence;
+            ResetBufferUploadPool(device, &frame_pool, BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            DeviceBuffer* buffer = uploads[i].m_Buffer;
+            TouchResource(context, buffer);
+            buffer->m_HasPendingUpload = 0;
+            buffer->m_PendingFullUpload = 0;
+        }
+
+        frame_pool.m_Blocks.Swap(context->m_PendingBufferUploadPool.m_Blocks);
+        return VK_SUCCESS;
+    }
+
+    static VkResult FlushPendingBufferUploads(VulkanContext* context)
+    {
+        dmArray<PendingBufferUpload>& uploads = context->m_PendingBufferUploads;
+        if (uploads.Empty())
+        {
+            ResetPendingBufferUploadPool(context);
+            return VK_SUCCESS;
+        }
+
+        VkResult result = RecordBufferUploadBatch(context, uploads.Begin(), uploads.Size());
+        if (result == VK_SUCCESS)
+        {
+            uploads.SetSize(0);
+            context->m_PendingBufferUploadBytes = 0;
+        }
+
+        return result;
+    }
 
     static void MarkSwapChainSuboptimal(VulkanContext* context)
     {
@@ -3266,110 +3368,6 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*) _context;
         context->m_CurrentStorageBuffers[set][binding].m_Buffer = storage_buffer;
         context->m_CurrentStorageBuffers[set][binding].m_BufferOffset = 0;
-    }
-
-    static void RecordVertexIndexUpload(VkCommandBuffer command_buffer, const PendingBufferUpload& upload)
-    {
-        DeviceBuffer* buffer = upload.m_Buffer;
-        VkAccessFlags reads = buffer->m_Usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
-            ? VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT : VK_ACCESS_INDEX_READ_BIT;
-        VkBufferMemoryBarrier barrier = {};
-        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        barrier.srcAccessMask = reads | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer = buffer->m_Allocation.m_Handle.m_Buffer;
-        barrier.offset = upload.m_Region.dstOffset;
-        barrier.size = upload.m_Region.size;
-        // Order the copy after earlier draws and updates, including previous frames.
-        // GPU-ordered writes preserve old draws without replacing or reading back storage.
-        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 1, &barrier, 0, 0);
-        vkCmdCopyBuffer(command_buffer, upload.m_Source, barrier.buffer, 1, &upload.m_Region);
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask = reads;
-        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
-                             0, 0, 0, 1, &barrier, 0, 0);
-    }
-
-    static VkResult RecordBufferUploadBatch(VulkanContext* context, const PendingBufferUpload* uploads, uint32_t count)
-    {
-        VkDevice device = context->m_LogicalDevice.m_Device;
-        const uint32_t slot = context->m_CurrentFrameInFlight;
-        VkCommandBuffer cmd = context->m_MainCommandBuffers[slot];
-        FrameResource& frame = context->m_FrameResources[slot];
-        BufferUploadPool& frame_pool = context->m_BufferUploadPools[slot];
-        if (!context->m_FrameBegun)
-        {
-            // A full pre-frame batch only needs the graphics queue. The slot's last
-            // submission must retire before we can use its command buffer again.
-            VkResult result = vkWaitForFences(device, 1, &frame.m_SubmitFence, VK_TRUE, UINT64_MAX);
-            if (result != VK_SUCCESS)
-            {
-                return result;
-            }
-
-            VkCommandBufferBeginInfo begin = {};
-            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            result = vkBeginCommandBuffer(cmd, &begin);
-            if (result != VK_SUCCESS)
-            {
-                return result;
-            }
-        }
-
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            RecordVertexIndexUpload(cmd, uploads[i]);
-        }
-
-        if (!context->m_FrameBegun)
-        {
-            VkFence fence;
-            VkResult result = SubmitCommandBuffer(&context->m_LogicalDevice, cmd, &fence);
-            if (result != VK_SUCCESS)
-            {
-                return result;
-            }
-
-            // Publish the new fence only after submission succeeds. On failure the
-            // old fence stays signaled and all pending source slices can be retried.
-            vkDestroyFence(device, frame.m_SubmitFence, 0);
-            frame.m_SubmitFence = fence;
-            ResetBufferUploadPool(device, &frame_pool, BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
-        }
-
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            DeviceBuffer* buffer = uploads[i].m_Buffer;
-            TouchResource(context, buffer);
-            buffer->m_HasPendingUpload = 0;
-            buffer->m_PendingFullUpload = 0;
-        }
-
-        frame_pool.m_Blocks.Swap(context->m_PendingBufferUploadPool.m_Blocks);
-        return VK_SUCCESS;
-    }
-
-    static VkResult FlushPendingBufferUploads(VulkanContext* context)
-    {
-        dmArray<PendingBufferUpload>& uploads = context->m_PendingBufferUploads;
-        if (uploads.Empty())
-        {
-            ResetPendingBufferUploadPool(context);
-            return VK_SUCCESS;
-        }
-
-        VkResult result = RecordBufferUploadBatch(context, uploads.Begin(), uploads.Size());
-        if (result == VK_SUCCESS)
-        {
-            uploads.SetSize(0);
-            context->m_PendingBufferUploadBytes = 0;
-        }
-
-        return result;
     }
 
     static void WriteBufferUpload(void* destination, const void* data, uint32_t size)
