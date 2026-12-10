@@ -535,9 +535,9 @@ namespace dmPlatform
         return (uintptr_t) glfwGetProcAddress(proc_name);
     }
 
-    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback)
+    void SetWindowWillCloseCallback(HWindow window, WindowWillCloseCallback callback)
     {
-        window->m_GraphicsClose = callback;
+        window->m_WillCloseCallback = callback;
     }
 
     void CloseWindow(HWindow window)
@@ -547,7 +547,7 @@ namespace dmPlatform
         DeleteWindowPlacement(window);
         if (window->m_Window)
         {
-            window->m_GraphicsClose.Run();
+            window->m_WillCloseCallback.Run();
             UninstallWindowCloseHandlerNative(window);
             glfwDestroyWindow(window->m_Window);
         }

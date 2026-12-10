@@ -36,15 +36,15 @@ namespace dmPlatform
         uint64_t         m_Id;
     };
 
-    // The graphics adapter can finish using the drawable before native teardown.
-    struct WindowGraphicsCloseCallback
+    // Called once before the platform releases the native window.
+    struct WindowWillCloseCallback
     {
         void  (*m_Callback)(void*);
         void* m_UserData;
 
         void Run()
         {
-            WindowGraphicsCloseCallback callback = *this;
+            WindowWillCloseCallback callback = *this;
             *this = {};
             if (callback.m_Callback)
             {
@@ -55,9 +55,9 @@ namespace dmPlatform
     };
 
 #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
-    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback);
+    void SetWindowWillCloseCallback(HWindow window, WindowWillCloseCallback callback);
 #else
-    inline void SetWindowGraphicsCloseCallback(HWindow, WindowGraphicsCloseCallback)
+    inline void SetWindowWillCloseCallback(HWindow, WindowWillCloseCallback)
     {
     }
 

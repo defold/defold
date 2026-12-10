@@ -493,9 +493,9 @@ namespace dmPlatform
         }
     }
 
-    void SetWindowGraphicsCloseCallback(HWindow window, WindowGraphicsCloseCallback callback)
+    void SetWindowWillCloseCallback(HWindow window, WindowWillCloseCallback callback)
     {
-        window->m_GraphicsClose = callback;
+        window->m_WillCloseCallback = callback;
     }
 
     void RequestClose(HWindow window)
@@ -533,7 +533,7 @@ namespace dmPlatform
             DeleteWindowPlacement(window);
             window->m_Ready = false;
             window->m_Window.delegate = nil;
-            window->m_GraphicsClose.Run();
+            window->m_WillCloseCallback.Run();
             UpdateCursorMode(window, false);
             DetachContentView(window->m_View);
             OpenGLDestroyContexts(window);

@@ -312,7 +312,7 @@ TEST_F(WindowPlacementTest, GraphicsClosePrecedesContextDestruction)
         ASSERT_TRUE(expected);
         glfwMakeContextCurrent(expected);
         GLFWwindow* observed = 0;
-        dmPlatform::SetWindowGraphicsCloseCallback(m_Window, { RecordCurrentContext, &observed });
+        dmPlatform::SetWindowWillCloseCallback(m_Window, { RecordCurrentContext, &observed });
         SendGLFWCloseEvent(m_Window);
         dmPlatform::PollEvents(m_Window);
         EXPECT_EQ(expected, observed);

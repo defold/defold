@@ -27,7 +27,7 @@ struct dmWindow
     GLFWwindow*                    m_AuxWindow;
     WindowPlacement*               m_Placement;
     bool*                          m_CloseRequestValid;
-    dmPlatform::WindowGraphicsCloseCallback m_GraphicsClose;
+    dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
 
     FWindowResizeCallback          m_ResizeCallback;
     void*                          m_ResizeCallbackUserData;
