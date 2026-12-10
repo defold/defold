@@ -5581,7 +5581,7 @@ static void LogFrameBufferError(GLenum status)
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, tex, ASSET_TYPE_TEXTURE);
     }
 
-    static void DoDeleteTexture(OpenGLContext* context, HTexture texture, bool delete_gl_handles = true)
+    static void DoDeleteTexture(OpenGLContext* context, HTexture texture, bool delete_gl_handles)
     {
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
@@ -5614,7 +5614,7 @@ static void LogFrameBufferError(GLenum status)
     static int AsyncDeleteTextureProcess(HJobContext, HJob job, void* _context, void* data)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
-        DoDeleteTexture(context, (HTexture) data);
+        DoDeleteTexture(context, (HTexture) data, true);
         return 0;
     }
 
@@ -5635,7 +5635,7 @@ static void LogFrameBufferError(GLenum status)
         }
         else
         {
-            DoDeleteTexture(context, texture);
+            DoDeleteTexture(context, texture, true);
         }
     }
 
@@ -5649,7 +5649,7 @@ static void LogFrameBufferError(GLenum status)
             uint32_t size = context->m_SetTextureAsyncState.m_PostDeleteTextures.Size();
             for (uint32_t i = 0; i < size; ++i)
             {
-                DoDeleteTexture(context, context->m_SetTextureAsyncState.m_PostDeleteTextures[i]);
+                DoDeleteTexture(context, context->m_SetTextureAsyncState.m_PostDeleteTextures[i], true);
             }
 
             context->m_SetTextureAsyncState.m_PostDeleteTextures.SetSize(0);
@@ -5773,7 +5773,9 @@ static void LogFrameBufferError(GLenum status)
                     context->m_PendingTextureUploads.OffsetCapacity(64);
                 }
 
-                OpenGLTextureUpload upload = { texture, params };
+                OpenGLTextureUpload upload;
+                upload.m_Texture = texture;
+                upload.m_Params = params;
                 context->m_PendingTextureUploads.Put(hjob, upload);
                 dmAtomicIncrement32(&context->m_References);
                 if (JobSystemPushJob(context->m_JobContext, hjob) == JOBSYSTEM_RESULT_OK)
