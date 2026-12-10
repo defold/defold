@@ -71,7 +71,8 @@ enum
 
 struct EGLFunctions
 {
-    EGLLibrary m_Library, m_GLES;
+    EGLLibrary m_Library;
+    EGLLibrary m_GLES;
     EGLDisplay(EGL_CALL * m_GetDisplay)(void*);
     int(EGL_CALL * m_Initialize)(EGLDisplay, EGLint*, EGLint*);
     const char*(EGL_CALL* m_QueryString)(EGLDisplay, EGLint);
@@ -93,8 +94,10 @@ struct EGLFunctions
 struct WindowEGL
 {
     EGLConfig  m_Config;
-    EGLContext m_Context, m_AuxContext;
-    EGLSurface m_Surface, m_AuxSurface;
+    EGLContext m_Context;
+    EGLContext m_AuxContext;
+    EGLSurface m_Surface;
+    EGLSurface m_AuxSurface;
 #if defined(__APPLE__)
     CGLContextObj m_DeviceContext;
 #endif
@@ -212,8 +215,10 @@ namespace dmPlatform
         QueryAttribute display_attribute = (QueryAttribute)g_EGL.m_GetProcAddress("eglQueryDisplayAttribEXT");
         QueryAttribute device_attribute = (QueryAttribute)g_EGL.m_GetProcAddress("eglQueryDeviceAttribEXT");
         QueryString device_string = (QueryString)g_EGL.m_GetProcAddress("eglQueryDeviceStringEXT");
-        const EGLint EGL_DEVICE_EXT = 0x322c, EGL_CGL_CONTEXT_ANGLE = 0x3485;
-        intptr_t device, context;
+        const EGLint EGL_DEVICE_EXT = 0x322c;
+        const EGLint EGL_CGL_CONTEXT_ANGLE = 0x3485;
+        intptr_t device;
+        intptr_t context;
         if (display_attribute && device_attribute && device_string && display_attribute(g_Display, EGL_DEVICE_EXT, &device))
         {
             const char* extensions = device_string((void*)device, EGL_EXTENSIONS);
@@ -257,11 +262,22 @@ namespace dmPlatform
         return g_EGL.m_MakeCurrent(g_Display, surface, surface, bind ? binding->m_Context : 0);
     }
 
+    static OpenGLContextAPI MakeANGLEContextAPI(const ANGLEBinding* last)
+    {
+        OpenGLContextAPI api;
+        api.m_LastBinding = last;
+        api.m_IsCurrent = IsANGLECurrent;
+        api.m_SetCurrent = SetANGLECurrent;
+        return api;
+    }
+
     static bool BindANGLEContext(WindowEGL* egl, EGLContext context, EGLSurface surface)
     {
         static thread_local ANGLEBinding last;
-        static thread_local const OpenGLContextAPI api = { &last, IsANGLECurrent, SetANGLECurrent };
-        ANGLEBinding binding = { context, surface };
+        static thread_local const OpenGLContextAPI api = MakeANGLEContextAPI(&last);
+        ANGLEBinding binding;
+        binding.m_Context = context;
+        binding.m_Surface = surface;
 #if defined(__APPLE__)
         binding.m_DeviceContext = egl->m_DeviceContext;
 #endif
@@ -319,7 +335,8 @@ namespace dmPlatform
                 ScoreOpenGLChannel(score, channels[j][1], bits);
             }
 
-            EGLint depth = 0, stencil = 0;
+            EGLint depth = 0;
+            EGLint stencil = 0;
             if (!g_EGL.m_GetConfigAttrib(g_Display, config, EGL_DEPTH_SIZE, &depth) ||
                 !g_EGL.m_GetConfigAttrib(g_Display, config, EGL_STENCIL_SIZE, &stencil))
             {
