@@ -27,7 +27,7 @@
 #include "test_gamesys.h"
 
 #if defined(DM_PHYSICS_BOX2D_V3)
-#include <box2d/box2d.h>
+#include <physics/box2d/box2d_physics.h>
 #include "components/box2d/comp_collision_object_box2d.h"
 #endif
 
@@ -854,6 +854,7 @@ class PhysicsWorkerListenerTest : public ScriptBaseTest
 
 // Verify real worker-backed steps flush Lua events before the next fixed tick, and listener mutations
 // are immediately queryable and affect the following tick, including two physics ticks per game update.
+// The native world lookup keeps event buffers eligible until the script acquires mutable handles.
 TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 {
     m_PhysicsContextBox2D.m_BaseContext.m_UseFixedTimestep = true;
@@ -879,12 +880,15 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
     }
 #endif
     ASSERT_EQ(expected_workers, (uint32_t)b2World_GetWorkerCount(world));
+    dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
+    ASSERT_FALSE(physics_world->m_UseScanFallback);
 
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
     for (uint32_t frame = 0; frame < 3; ++frame)
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+        ASSERT_TRUE(physics_world->m_UseScanFallback);
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
         lua_getglobal(L, "worker_callbacks");
         ASSERT_EQ(2 * (frame + 1), (uint32_t)lua_tointeger(L, -1));

@@ -84,7 +84,7 @@ namespace dmPhysics
     , m_GetWorldTransformCallback(params.m_GetWorldTransformCallback)
     , m_SetWorldTransformCallback(params.m_SetWorldTransformCallback)
     , m_AllowDynamicTransforms(context->m_AllowDynamicTransforms)
-    , m_ExternalBox2DAccess(0)
+    , m_UseScanFallback(0)
     , m_ContactEventsInitialized(0)
     {
         m_RayCastRequests.SetCapacity(context->m_RayCastLimit);
@@ -309,20 +309,18 @@ namespace dmPhysics
 
     void* GetWorldContext2D(HWorld2D world)
     {
-        // Raw Box2D callers can disable events or move sleeping bodies without generating events.
-        world->m_ExternalBox2DAccess = 1;
         return (void*)&world->m_WorldId;
-    }
-
-    const void* GetWorldContext2DReadOnly(const World2D* world)
-    {
-        return &world->m_WorldId;
     }
 
     void* GetCollisionObjectContext2D(HCollisionObject2D collision_object)
     {
-        ((Body*)collision_object)->m_World->m_ExternalBox2DAccess = 1;
         return (void*) collision_object;
+    }
+
+    void EnableScanFallback2D(HWorld2D world)
+    {
+        // Raw Box2D callers can disable events or move sleeping bodies without generating events.
+        world->m_UseScanFallback = 1;
     }
 
     static uint64_t GetContactKey(b2ContactId contact_id)
@@ -649,7 +647,7 @@ namespace dmPhysics
     static void SerialPostSolve(World2D* world, const StepWorldContext& step_context, CollisionCallback& collision_callback, ContactPointCallback contact_point_callback)
     {
         float inv_scale = world->m_Context->m_InvScale;
-        bool use_contact_events = step_context.m_ContactCallbacksReadOnly && !world->m_ExternalBox2DAccess;
+        bool use_contact_events = step_context.m_ContactCallbacksReadOnly && !world->m_UseScanFallback;
 
         world->m_ContactBuffer.SetSize(0);
 
@@ -853,7 +851,7 @@ namespace dmPhysics
     // Only used when callbacks promise not to modify the world. Delivery remains on the calling thread.
     static void PreparedPostSolve(World2D* world, const StepWorldContext& step_context, CollisionCallback& collision_callback, ContactPointCallback contact_point_callback)
     {
-        bool use_contact_events = !world->m_ExternalBox2DAccess;
+        bool use_contact_events = !world->m_UseScanFallback;
         uint32_t count = use_contact_events ? world->m_TouchingContacts.Size() : world->m_Bodies.Size();
         if (count == 0)
         {
@@ -917,7 +915,7 @@ namespace dmPhysics
         CollisionCallback collision_callback = step_context.m_CollisionCallback;
         ContactPointCallback contact_point_callback = step_context.m_ContactPointCallback;
         bool read_only = step_context.m_ContactCallbacksReadOnly || (!collision_callback && !contact_point_callback);
-        bool use_body_events = world->m_GetWorldTransformCallback && world->m_SetWorldTransformCallback && world->m_AllowDynamicTransforms && !world->m_ExternalBox2DAccess && read_only && dt > 0.0f;
+        bool use_body_events = world->m_GetWorldTransformCallback && world->m_SetWorldTransformCallback && world->m_AllowDynamicTransforms && !world->m_UseScanFallback && read_only && dt > 0.0f;
         // Epsilon defining what transforms are considered noise and not
         // Values are picked by inspection, current rot value is roughly equivalent to 1 degree
         const float POS_EPSILON = 0.00005f * scale;
@@ -991,7 +989,7 @@ namespace dmPhysics
             }
             b2World_Step(world->m_WorldId, dt, step_context.m_Box2DSubStepCount);
 
-            if (!world->m_ExternalBox2DAccess && step_context.m_ContactCallbacksReadOnly && (collision_callback || contact_point_callback))
+            if (!world->m_UseScanFallback && step_context.m_ContactCallbacksReadOnly && (collision_callback || contact_point_callback))
             {
                 UpdateContactEvents(world);
             }
@@ -1023,7 +1021,7 @@ namespace dmPhysics
                 // Immediate callbacks can change transforms after stepping. Raw Box2D callers can
                 // also move sleeping bodies, which do not appear in the move events.
                 // Disabled dynamic transforms or ignored sleeping edits require the scan's correction.
-                if (use_body_events && !world->m_ExternalBox2DAccess)
+                if (use_body_events && !world->m_UseScanFallback)
                 {
                     b2BodyEvents events = b2World_GetBodyEvents(world->m_WorldId);
                     for (int i = 0; i < events.moveCount; ++i)
@@ -1939,7 +1937,6 @@ namespace dmPhysics
 
         Body* body         = new Body();
         body->m_BodyId     = bodyId;
-        body->m_World      = world;
         body->m_Shapes     = (ShapeData**) malloc(shape_count * sizeof(ShapeData*));
         body->m_ShapeCount = shape_count;
 

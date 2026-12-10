@@ -597,7 +597,7 @@ namespace dmGameSystem
             dmGameObject::UpdateTransforms(collection);
         }
 
-        BroadcastPhysicsPostStepEvent(physics_context->m_BaseContext.m_ContextRegistry, dmPhysics::GetWorldContext2DReadOnly(world->m_World2D), step_ctx->m_DT);
+        BroadcastPhysicsPostStepEvent(physics_context->m_BaseContext.m_ContextRegistry, dmPhysics::GetWorldContext2D(world->m_World2D), step_ctx->m_DT);
 
         if (collision_user_data->m_Count >= physics_context->m_BaseContext.m_MaxCollisionCount && physics_context->m_BaseContext.m_MaxCollisionCount > 0)
         {
@@ -958,6 +958,12 @@ namespace dmGameSystem
     {
         CollisionComponentBox2D* component = (CollisionComponentBox2D*)_component;
         return dmPhysics::GetCollisionObjectContext2D(component->m_Object2D);
+    }
+
+    void CompCollisionObjectEnableBox2DScanFallback(dmGameObject::HComponentWorld _world)
+    {
+        CollisionWorldBox2D* world = (CollisionWorldBox2D*)_world;
+        dmPhysics::EnableScanFallback2D(world->m_World2D);
     }
 
     void CompCollisionObjectSetBox2DInvalidateBodyCallback(ScriptBox2DInvalidateBodyCallback callback)

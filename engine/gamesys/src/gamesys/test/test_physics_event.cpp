@@ -138,12 +138,8 @@ class PhysicsPostStepTest : public ComponentTest
         ComponentTest::SetUp();
         memset(&m_Probe, 0, sizeof(m_Probe));
         m_Probe.m_Registry = m_ContextRegistry;
-#if defined(DM_PHYSICS_BOX2D_V3)
-        m_Probe.m_World = &m_PhysicsContextBox2D.m_Context->m_Worlds[0]->m_WorldId;
-#else
         uint32_t type = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("collisionobjectc"));
         m_Probe.m_World = dmGameSystem::CompCollisionObjectGetBox2DWorld(dmGameObject::GetWorld(m_Collection, type));
-#endif
         g_PhysicsProbe = &m_Probe;
         ASSERT_TRUE(dmGameObject::Init(m_Collection));
         m_Probe.m_Instance = Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/physics_event_a"), 0, dmVMath::Point3(0, 0, 0), dmVMath::Quat(0, 0, 0, 1), dmVMath::Vector3(1, 1, 1));
@@ -182,7 +178,7 @@ TEST_F(PhysicsPostStepTest, PostStepObserversPreserveEventBuffers)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_EQ(2u, m_Probe.m_Count[0]);
     ASSERT_EQ(2u, m_Probe.m_Count[1]);
-    ASSERT_FALSE(m_PhysicsContextBox2D.m_Context->m_Worlds[0]->m_ExternalBox2DAccess);
+    ASSERT_FALSE(m_PhysicsContextBox2D.m_Context->m_Worlds[0]->m_UseScanFallback);
 }
 #endif
 

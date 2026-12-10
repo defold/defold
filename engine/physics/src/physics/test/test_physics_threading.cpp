@@ -801,44 +801,39 @@ TEST(Box2DThreading, SleepingTransformRoundoffUsesMoveEvents)
     }
 }
 
-// Exposing either raw handle must preserve contacts with events disabled and sleeping-body teleports.
-TEST(Box2DThreading, RawBox2DAccessPreservesScanBehavior)
+// Native lookups preserve event buffers, and opting into scans handles disabled events and sleeping-body teleports.
+TEST(Box2DThreading, ScanFallbackPreservesContactsAndSleepingTransforms)
 {
     for (int workers = 0; workers <= 3; workers += 3)
     {
-        for (int world_access = 0; world_access < 2; ++world_access)
-        {
-            BufferedEventScene scene;
-            CreateBufferedEventScene(&scene, workers, false);
-            dmPhysics::StepWorldContext step;
-            step.m_DT = 0.0f;
-            step.m_Box2DSubStepCount = 4;
-            step.m_ContactCallbacksReadOnly = true;
-            step.m_CollisionCallback = Collision;
-            step.m_CollisionUserData = &scene.m_Callbacks;
-            CheckBufferedContacts(&scene, step);
-            if (world_access)
-            {
-                dmPhysics::GetWorldContext2D(scene.m_World);
-            }
-            else
-            {
-                dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[1]);
-            }
-            b2Body_EnableContactEvents(scene.m_Bodies[0].m_PhysicsBody, false);
-            b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, false);
-            dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], false);
-            dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], true);
-            CheckBufferedContacts(&scene, step);
-            ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
-            b2Body_SetAwake(scene.m_Bodies[1].m_PhysicsBody, false);
-            b2Vec2 position = { 4.0f, 0.0f };
-            b2Body_SetTransform(scene.m_Bodies[1].m_PhysicsBody, position, b2Rot_identity);
-            step.m_DT = 1.0f / 60.0f;
-            CheckBufferedContacts(&scene, step);
-            ASSERT_EQ(4.0f, scene.m_Bodies[1].m_Position.getX());
-            DeleteBufferedEventScene(&scene);
-        }
+        BufferedEventScene scene;
+        CreateBufferedEventScene(&scene, workers, false);
+        dmPhysics::StepWorldContext step;
+        step.m_DT = 0.0f;
+        step.m_Box2DSubStepCount = 4;
+        step.m_ContactCallbacksReadOnly = true;
+        step.m_CollisionCallback = Collision;
+        step.m_CollisionUserData = &scene.m_Callbacks;
+        CheckBufferedContacts(&scene, step);
+
+        dmPhysics::GetWorldContext2D(scene.m_World);
+        dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[1]);
+        ASSERT_FALSE(scene.m_World->m_UseScanFallback);
+
+        dmPhysics::EnableScanFallback2D(scene.m_World);
+        b2Body_EnableContactEvents(scene.m_Bodies[0].m_PhysicsBody, false);
+        b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, false);
+        dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], false);
+        dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], true);
+        CheckBufferedContacts(&scene, step);
+        ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
+        b2Body_SetAwake(scene.m_Bodies[1].m_PhysicsBody, false);
+        b2Vec2 position = { 4.0f, 0.0f };
+        b2Body_SetTransform(scene.m_Bodies[1].m_PhysicsBody, position, b2Rot_identity);
+        step.m_DT = 1.0f / 60.0f;
+        CheckBufferedContacts(&scene, step);
+        ASSERT_EQ(4.0f, scene.m_Bodies[1].m_Position.getX());
+        DeleteBufferedEventScene(&scene);
     }
 }
 
