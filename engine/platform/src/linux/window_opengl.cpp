@@ -119,12 +119,26 @@ namespace dmPlatform
         return binding->m_MakeCurrent(binding->m_Display, drawable, drawable, bind ? binding->m_Context : 0);
     }
 
+    static OpenGLContextAPI MakeGLXContextAPI(const GLXBinding* last)
+    {
+        OpenGLContextAPI api;
+        api.m_LastBinding = last;
+        api.m_IsCurrent = IsGLXCurrent;
+        api.m_SetCurrent = SetGLXCurrent;
+        return api;
+    }
+
     static bool BindGLX(HWindow w, GLXDrawable drawable, GLXContext context)
     {
         static thread_local GLXBinding last;
-        static thread_local const OpenGLContextAPI api = { &last, IsGLXCurrent, SetGLXCurrent };
+        static thread_local const OpenGLContextAPI api = MakeGLXContextAPI(&last);
         LinuxGL* g = w->m_GL;
-        GLXBinding binding = { g->m_glXGetCurrentContext, g->m_glXMakeContextCurrent, w->m_Display, drawable, context };
+        GLXBinding binding;
+        binding.m_GetCurrent = g->m_glXGetCurrentContext;
+        binding.m_MakeCurrent = g->m_glXMakeContextCurrent;
+        binding.m_Display = w->m_Display;
+        binding.m_Drawable = drawable;
+        binding.m_Context = context;
         if (!BindOpenGLContext(api, &binding))
         {
             return false;
@@ -158,11 +172,27 @@ namespace dmPlatform
         return binding->m_BindAPI(binding->m_Api) && binding->m_MakeCurrent(binding->m_Display, surface, surface, bind ? binding->m_Context : EGL_NO_CONTEXT);
     }
 
+    static OpenGLContextAPI MakeEGLContextAPI(const LinuxEGLBinding* last)
+    {
+        OpenGLContextAPI api;
+        api.m_LastBinding = last;
+        api.m_IsCurrent = IsEGLCurrent;
+        api.m_SetCurrent = SetEGLCurrent;
+        return api;
+    }
+
     static bool BindEGL(LinuxGL* g, EGLSurface surface, EGLContext context)
     {
         static thread_local LinuxEGLBinding last;
-        static thread_local const OpenGLContextAPI api = { &last, IsEGLCurrent, SetEGLCurrent };
-        LinuxEGLBinding binding = { g->m_eglGetCurrentContext, g->m_eglMakeCurrent, g->m_eglBindAPI, g->m_Api, g->m_EDisplay, surface, context };
+        static thread_local const OpenGLContextAPI api = MakeEGLContextAPI(&last);
+        LinuxEGLBinding binding;
+        binding.m_GetCurrent = g->m_eglGetCurrentContext;
+        binding.m_MakeCurrent = g->m_eglMakeCurrent;
+        binding.m_BindAPI = g->m_eglBindAPI;
+        binding.m_Api = g->m_Api;
+        binding.m_Display = g->m_EDisplay;
+        binding.m_Surface = surface;
+        binding.m_Context = context;
         if (!BindOpenGLContext(api, &binding))
         {
             return false;
@@ -278,7 +308,7 @@ namespace dmPlatform
         return true;
     }
 
-    static bool EGLFailure(LinuxGL* g, const char* operation, uint32_t major = 0, uint32_t minor = 0)
+    static bool EGLFailure(LinuxGL* g, const char* operation, uint32_t major, uint32_t minor)
     {
         // EGL errors are per-thread. Capture the failing call's result before any cleanup calls can replace it.
         EGLint error = g->m_eglGetError();
@@ -344,20 +374,20 @@ namespace dmPlatform
         g->m_Api = w->m_Params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGLES ? EGL_OPENGL_ES_API : EGL_OPENGL_API;
         if (!g->m_EDisplay)
         {
-            return EGLFailure(g, "eglGetDisplay");
+            return EGLFailure(g, "eglGetDisplay", 0, 0);
         }
 
         uint32_t& users = EGLUsers(w);
         if (!users && !g->m_eglInitialize(g->m_EDisplay, 0, 0))
         {
             g->m_EDisplay = EGL_NO_DISPLAY;
-            return EGLFailure(g, "eglInitialize");
+            return EGLFailure(g, "eglInitialize", 0, 0);
         }
 
         ++users;
         if (!g->m_eglBindAPI(g->m_Api))
         {
-            return EGLFailure(g, "eglBindAPI");
+            return EGLFailure(g, "eglBindAPI", 0, 0);
         }
 
         const char* client = g->m_Api == EGL_OPENGL_ES_API ? "libGLESv2.so.2" : "libOpenGL.so.0";
@@ -373,7 +403,7 @@ namespace dmPlatform
         EGLint count = 0;
         if (!g->m_eglChooseConfig(g->m_EDisplay, attrs, 0, 0, &count))
         {
-            return EGLFailure(g, "eglChooseConfig");
+            return EGLFailure(g, "eglChooseConfig", 0, 0);
         }
 
         if (!count)
@@ -386,7 +416,7 @@ namespace dmPlatform
         configs.SetCapacity(count);
         if (!g->m_eglChooseConfig(g->m_EDisplay, attrs, configs.Begin(), count, &count))
         {
-            return EGLFailure(g, "eglChooseConfig");
+            return EGLFailure(g, "eglChooseConfig", 0, 0);
         }
 
         OpenGLFormatScore best = {};
