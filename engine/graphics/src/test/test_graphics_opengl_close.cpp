@@ -17,6 +17,7 @@
 #include <testmain/testmain.h>
 #include <dlib/mutex.h>
 #include <platform/window.hpp>
+#include <platform/window_desktop.h>
 #include "graphics.h"
 #include "opengl/graphics_opengl_defines.h"
 #include "opengl/graphics_opengl_private.h"

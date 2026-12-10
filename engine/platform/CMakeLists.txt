@@ -27,6 +27,9 @@ set(_DEFOLD_PLATFORM_HEADERS
     "${PLAT_SRC_DIR}/platform_window_win32.h"
     "${PLAT_SRC_DIR}/window.h"
     "${PLAT_SRC_DIR}/window.hpp")
+if(TARGET_PLATFORM_OS MATCHES "^(macos|win32|linux)$")
+    list(APPEND _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/window_desktop.h")
+endif()
 if(NOT TARGET_PLATFORM_OS MATCHES "^(macos|win32)$")
     list(APPEND _DEFOLD_PLATFORM_HEADERS "${PLAT_SRC_DIR}/window_placement.h")
 endif()
@@ -90,6 +93,7 @@ elseif(TARGET_PLATFORM_OS MATCHES "^(linux|win32)$")
     set(_platform_sources
         "${PLAT_SRC_DIR}/window.cpp"
         "${PLAT_SRC_DIR}/window_state.cpp"
+        "${PLAT_SRC_DIR}/window_desktop_constants.cpp"
         "${PLAT_SRC_DIR}/platform_window_glfw3_state.cpp"
         "${PLAT_SRC_DIR}/platform_window_glfw3.cpp")
     if(TARGET_PLATFORM_OS STREQUAL "win32")

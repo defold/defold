@@ -15,6 +15,7 @@
 #include <dlib/array.h>
 #include <dlib/log.h>
 
+#include "window_desktop.h"
 #include "window.hpp"
 #include "platform_window_constants.h"
 #include "platform_app.h"

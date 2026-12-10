@@ -12,13 +12,17 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_WINDOW_DESKTOP_KEYS_H
-#define DM_WINDOW_DESKTOP_KEYS_H
+#ifndef DM_WINDOW_DESKTOP_H
+#define DM_WINDOW_DESKTOP_H
 
+#include <dmsdk/platform/window.h>
 #include "platform_window_constants.h"
 
 namespace dmPlatform
 {
+    // Deliver a close request. The application can defer teardown until after the frame.
+    void RequestClose(HWindow window);
+
     // Additional desktop window keys without a corresponding HID key.
     enum DesktopKey
     {
@@ -36,4 +40,4 @@ namespace dmPlatform
     };
 }
 
-#endif // DM_WINDOW_DESKTOP_KEYS_H
+#endif // DM_WINDOW_DESKTOP_H

@@ -65,13 +65,15 @@ namespace dmPlatform
 
     struct WindowPressedInput
     {
-        uint8_t m_Keys[349], m_Buttons[8];
+        uint8_t m_Keys[349];
+        uint8_t m_Buttons[8];
     };
 
     struct WindowFocusState
     {
         const WindowPressedInput* m_ReportedInput = 0;
-        bool                      m_Focused, m_DispatchEnabled;
+        uint8_t                   m_Focused : 1;
+        uint8_t                   m_DispatchEnabled : 1;
 
         ~WindowFocusState();
     };
@@ -84,11 +86,6 @@ namespace dmPlatform
     void WindowFocusChanged(WindowFocusState& state, const WindowCreateParams& params, bool focused, const WindowPressedInput& input);
     void DispatchPendingWindowFocus();
     void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count);
-
-#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
-    // Deliver a desktop close request. The application can defer teardown until after the frame.
-    void           RequestClose(HWindow window);
-#endif
 
     // Actual client dimensions in SetWindowSize units; never inferred from display scale.
     // Backends without separate client metrics fall back to their existing window width/height.

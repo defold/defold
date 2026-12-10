@@ -21,6 +21,7 @@
 #include <dlib/path.h>
 #include <dlib/sys.h>
 #include <dlib/time.h>
+#include "../window_desktop.h"
 #include "../platform_window_glfw3.h"
 #include "../platform_window_glfw3_private.h"
 #include "../window_state.h"
