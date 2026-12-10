@@ -1140,8 +1140,8 @@
                                   "external_file_attributes" (make-ext-external-file-attributes-fn project-path)
                                   "execute" (make-ext-execute-fn project-path reload-resources!)
                                   "bob" (make-ext-bob-fn invoke-bob!)
-                                  "browse" (ui-components/desktop-only ext-browse-fn)
-                                  "open_external_file" (ui-components/desktop-only ext-open-external-file-fn)
+                                  "browse" ext-browse-fn
+                                  "open_external_file" ext-open-external-file-fn
                                   "platform" (.getPair (Platform/getHostPlatform))
                                   "prefs" (prefs-functions/env prefs)
                                   "save" (make-ext-save-fn save!)
@@ -1155,7 +1155,7 @@
                                         "reset" (graph/make-ext-reset-fn project)}
                                   "ui" (assoc
                                          (ui-components/env workspace project project-path localization)
-                                         "open_resource" (ui-components/desktop-only (make-open-resource-fn workspace open-resource!)))
+                                         "open_resource" (make-open-resource-fn workspace open-resource!))
                                   "version" (system/defold-version)
                                   "engine_sha1" (system/defold-engine-sha1)
                                   "editor_sha1" (system/defold-editor-sha1)}

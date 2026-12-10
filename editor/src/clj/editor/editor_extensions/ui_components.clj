@@ -863,23 +863,24 @@
 
 (defn- make-lua-show-dialog-fn [workspace localization]
   (rt/suspendable-lua-fn show-dialog [{:keys [rt]} lua-dialog-component]
-    (let [owner-window (current-owner-window)
-          desc {:fx/type show-dialog-wrapper-view
-                :desc {:fx/type root-view
-                       :localization localization
-                       :owner-window owner-window
-                       :workspace workspace
-                       :desc (rt/->clj rt ui-docs/component-coercer lua-dialog-component)}}
-          f (future/make)]
-      (fx/run-later
-        (future/complete!
-          f
-          (rt/and-refresh-context
-            (fxui/show-dialog-and-await-result!
-              :event-handler #(assoc %1 ::fxui/result (:result %2))
-              :error-handler #(future/fail! f %)
-              :description desc))))
-      f)))
+    (when-not (system/defold-headless?)
+      (let [owner-window (current-owner-window)
+            desc {:fx/type show-dialog-wrapper-view
+                  :desc {:fx/type root-view
+                         :localization localization
+                         :owner-window owner-window
+                         :workspace workspace
+                         :desc (rt/->clj rt ui-docs/component-coercer lua-dialog-component)}}
+            f (future/make)]
+        (fx/run-later
+          (future/complete!
+            f
+            (rt/and-refresh-context
+              (fxui/show-dialog-and-await-result!
+                :event-handler #(assoc %1 ::fxui/result (:result %2))
+                :error-handler #(future/fail! f %)
+                :description desc))))
+        f))))
 
 ;; endregion
 
@@ -899,41 +900,42 @@
     ([ctx]
      (select-external-file ctx nil))
     ([{:keys [rt]} maybe-lua-opts]
-     (let [opts (when maybe-lua-opts
-                  (rt/->clj rt show-external-file-dialog-opts-coercer maybe-lua-opts))
-           {:keys [title ^String path filters]
-            :or {title default-select-external-file-dialog-title-message path "."}} opts
-           initial-path (.normalize (.resolve project-path path))
-           [^Path initial-directory-path initial-file-name]
-           (if (path/exists? initial-path)
-             (if (path/directory? initial-path)
-               [initial-path nil]
-               [(.getParent initial-path) (str (.getFileName initial-path))])
-             (let [parent-path (.getParent initial-path)]
-               (if (path/directory? parent-path)
-                 [parent-path (str (.getFileName initial-path))]
-                 [project-path nil])))
-           dialog (doto (FileChooser.)
-                    (.setTitle (localization title))
-                    (.setInitialDirectory (.toFile initial-directory-path)))]
-       (when filters
-         (.addAll (.getExtensionFilters dialog)
-                  ^Collection
-                  (mapv (fn [{:keys [description extensions]}]
-                          (FileChooser$ExtensionFilter.
-                            ^String (localization description)
-                            ^List extensions))
-                        filters)))
-       (when initial-file-name
-         (.setInitialFileName dialog initial-file-name))
-       (let [f (future/make)
-             owner-window (current-owner-window)]
-         (fx/run-later
-           (try
-             (future/complete! f (some-> (.showOpenDialog dialog owner-window) str))
-             (catch Throwable e
-               (future/fail! f e))))
-         f)))))
+     (when-not (system/defold-headless?)
+       (let [opts (when maybe-lua-opts
+                    (rt/->clj rt show-external-file-dialog-opts-coercer maybe-lua-opts))
+             {:keys [title ^String path filters]
+              :or {title default-select-external-file-dialog-title-message path "."}} opts
+             initial-path (.normalize (.resolve project-path path))
+             [^Path initial-directory-path initial-file-name]
+             (if (path/exists? initial-path)
+               (if (path/directory? initial-path)
+                 [initial-path nil]
+                 [(.getParent initial-path) (str (.getFileName initial-path))])
+               (let [parent-path (.getParent initial-path)]
+                 (if (path/directory? parent-path)
+                   [parent-path (str (.getFileName initial-path))]
+                   [project-path nil])))
+             dialog (doto (FileChooser.)
+                      (.setTitle (localization title))
+                      (.setInitialDirectory (.toFile initial-directory-path)))]
+         (when filters
+           (.addAll (.getExtensionFilters dialog)
+                    ^Collection
+                    (mapv (fn [{:keys [description extensions]}]
+                            (FileChooser$ExtensionFilter.
+                              ^String (localization description)
+                              ^List extensions))
+                          filters)))
+         (when initial-file-name
+           (.setInitialFileName dialog initial-file-name))
+         (let [f (future/make)
+               owner-window (current-owner-window)]
+           (fx/run-later
+             (try
+               (future/complete! f (some-> (.showOpenDialog dialog owner-window) str))
+               (catch Throwable e
+                 (future/fail! f e))))
+           f))))))
 
 ;; endregion
 
@@ -952,24 +954,25 @@
     ([ctx]
      (show-external-directory-dialog ctx nil))
     ([{:keys [rt]} maybe-lua-opts]
-     (let [opts (when maybe-lua-opts
-                  (rt/->clj rt show-external-directory-dialog-opts-coercer maybe-lua-opts))
-           {:keys [title ^String path]
-            :or {title default-select-external-directory-dialog-title-message path "."}} opts
-           resolved-path (.normalize (.resolve project-path path))
-           ^Path initial-path (cond
-                                (not (path/exists? resolved-path)) project-path
-                                (path/directory? resolved-path) resolved-path
-                                :else (.getParent resolved-path))
-           dialog (doto (DirectoryChooser.)
-                    (.setTitle (localization title))
-                    (.setInitialDirectory (.toFile initial-path)))
-           f (future/make)]
-       (fx/run-later
-         (try
-           (future/complete! f (some-> (.showDialog dialog (current-owner-window)) str))
-           (catch Throwable e (future/fail! f e))))
-       f))))
+     (when-not (system/defold-headless?)
+       (let [opts (when maybe-lua-opts
+                    (rt/->clj rt show-external-directory-dialog-opts-coercer maybe-lua-opts))
+             {:keys [title ^String path]
+              :or {title default-select-external-directory-dialog-title-message path "."}} opts
+             resolved-path (.normalize (.resolve project-path path))
+             ^Path initial-path (cond
+                                  (not (path/exists? resolved-path)) project-path
+                                  (path/directory? resolved-path) resolved-path
+                                  :else (.getParent resolved-path))
+             dialog (doto (DirectoryChooser.)
+                      (.setTitle (localization title))
+                      (.setInitialDirectory (.toFile initial-path)))
+             f (future/make)]
+         (fx/run-later
+           (try
+             (future/complete! f (some-> (.showDialog dialog (current-owner-window)) str))
+             (catch Throwable e (future/fail! f e))))
+         f)))))
 
 ;; endregion
 
@@ -989,26 +992,27 @@
   (rt/suspendable-lua-fn show-resource-dialog
     ([ctx] (show-resource-dialog ctx nil))
     ([{:keys [rt]} maybe-lua-opts]
-     (let [opts (when maybe-lua-opts
-                  (rt/->clj rt show-resource-dialog-opts-coercer maybe-lua-opts))
-           {:keys [selection extensions title]
-            :or {selection :single
-                 title default-select-resource-title-message}} opts
-           f (future/make)
-           owner (current-owner-window)]
-       (fx/run-later
-         (try
-           (future/complete!
-             f
-             (when-let [results (resource-dialog/make workspace project {:selection selection
-                                                                         :ext extensions
-                                                                         :title title
-                                                                         :owner owner})]
-               (case selection
-                 :single (some-> (first results) resource/proj-path)
-                 :multiple (coll/not-empty (mapv resource/proj-path results)))))
-           (catch Throwable e (future/fail! f e))))
-       f))))
+     (when-not (system/defold-headless?)
+       (let [opts (when maybe-lua-opts
+                    (rt/->clj rt show-resource-dialog-opts-coercer maybe-lua-opts))
+             {:keys [selection extensions title]
+              :or {selection :single
+                   title default-select-resource-title-message}} opts
+             f (future/make)
+             owner (current-owner-window)]
+         (fx/run-later
+           (try
+             (future/complete!
+               f
+               (when-let [results (resource-dialog/make workspace project {:selection selection
+                                                                           :ext extensions
+                                                                           :title title
+                                                                           :owner owner})]
+                 (case selection
+                   :single (some-> (first results) resource/proj-path)
+                   :multiple (coll/not-empty (mapv resource/proj-path results)))))
+             (catch Throwable e (future/fail! f e))))
+         f)))))
 
 ;; endregion
 
@@ -1308,15 +1312,6 @@
 
 ;; endregion
 
-(def ^:private unavailable-in-headless-mode-lua-fn
-  (rt/lua-fn unavailable-in-headless-mode [_ & _args]
-    (throw (LuaError. "UI operations are unavailable in headless mode."))))
-
-(defn desktop-only [lua-fn]
-  (if (system/defold-headless?)
-    unavailable-in-headless-mode-lua-fn
-    lua-fn))
-
 (defn env [workspace project project-path localization]
   (into {}
         cat
@@ -1358,10 +1353,10 @@
          (eduction
            (map (fn [[script-doc lua-fn]]
                   [(:name script-doc) lua-fn]))
-           [[ui-docs/show-dialog-doc (desktop-only (make-lua-show-dialog-fn workspace localization))]
+           [[ui-docs/show-dialog-doc (make-lua-show-dialog-fn workspace localization)]
             [ui-docs/function-component-doc function-component-lua-fn]
-            [ui-docs/show-external-file-dialog-doc (desktop-only (make-show-external-file-dialog-lua-fn project-path localization))]
-            [ui-docs/show-external-directory-dialog-doc (desktop-only (make-show-external-directory-dialog-lua-fn project-path localization))]
-            [ui-docs/show-resource-dialog-doc (desktop-only (make-show-resource-dialog-lua-fn workspace project))]
+            [ui-docs/show-external-file-dialog-doc (make-show-external-file-dialog-lua-fn project-path localization)]
+            [ui-docs/show-external-directory-dialog-doc (make-show-external-directory-dialog-lua-fn project-path localization)]
+            [ui-docs/show-resource-dialog-doc (make-show-resource-dialog-lua-fn workspace project)]
             [ui-docs/use-state-doc use-state-hook-lua-fn]
             [ui-docs/use-memo-doc use-memo-hook-lua-fn]])]))

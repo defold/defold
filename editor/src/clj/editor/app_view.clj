@@ -2714,7 +2714,8 @@
 
       :else
       (if-let [custom-editor
-               (when (:use-custom-editor opts true)
+               (when (and (:use-custom-editor opts true)
+                          (not (system/defold-headless?)))
                  (let [is-code-editor-view-type (contains? #{:code :text} view-type-id)
                        default-to-custom-editor (get-in resource-type [:view-opts view-type-id :use-custom-editor] true)]
                    (when (and is-code-editor-view-type

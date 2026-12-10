@@ -670,7 +670,7 @@
 (def show-dialog-doc
   {:name "show_dialog"
    :type :function
-   :description "Show a dialog and await a result"
+   :description "Show a dialog and await a result\n\nIn headless mode, returns `nil` immediately without showing the dialog."
    :parameters [{:name "dialog"
                  :types ["editor.component"]
                  :doc "a component that resolves to <code>editor.ui.dialog(...)</code>"}]
@@ -692,7 +692,7 @@
 (def show-external-file-dialog-doc
   {:name "show_external_file_dialog"
    :type :function
-   :description "Show a modal OS file selection dialog and await a result"
+   :description "Show a modal OS file selection dialog and await a result\n\nIn headless mode, returns `nil` immediately without showing the dialog."
    :parameters [{:name "[opts]"
                  :types ["editor.ui.show_external_file_dialog.options"]
                  :doc "dialog options"}]
@@ -703,7 +703,7 @@
 (def show-external-directory-dialog-doc
   {:name "show_external_directory_dialog"
    :type :function
-   :description "Show a modal OS directory selection dialog and await a result"
+   :description "Show a modal OS directory selection dialog and await a result\n\nIn headless mode, returns `nil` immediately without showing the dialog."
    :parameters [{:name "[opts]"
                  :types ["editor.ui.show_external_directory_dialog.options"]
                  :doc "dialog options"}]
@@ -714,7 +714,7 @@
 (def show-resource-dialog-doc
   {:name "show_resource_dialog"
    :type :function
-   :description "Show a modal resource selection dialog and await a result"
+   :description "Show a modal resource selection dialog and await a result\n\nIn headless mode, returns `nil` immediately without showing the dialog."
    :parameters [{:name "[opts]"
                  :types ["editor.ui.show_resource_dialog.options"]
                  :doc "dialog options"}]
