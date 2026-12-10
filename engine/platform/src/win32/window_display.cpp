@@ -248,7 +248,7 @@ namespace dmPlatform
         return window->m_Window && !window->m_Params.m_Fullscreen && !IsIconic(window->m_Window) && !IsZoomed(window->m_Window);
     }
 
-    WindowPlacement*& PlacementStorage(HWindow window)
+    WindowPlacement*& GetPlacementStorage(HWindow window)
     {
         return window->m_Placement;
     }

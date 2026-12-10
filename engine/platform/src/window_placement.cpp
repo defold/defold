@@ -32,16 +32,16 @@ struct WindowPlacement
     uint32_t             m_MonitorRevision;
     uint32_t             m_DeferredResizeCount;
     int32_t              m_ConfigWidth, m_ConfigHeight;
-    bool                 m_HaveNormal;
-    bool                 m_CanWrite;
-    bool                 m_Ready;
-    bool                 m_NeedsCapture;
-    bool                 m_Dirty;
-    bool                 m_ResetPending;
-    bool                 m_ClampPending;
-    bool                 m_AdjustingGeometry;
-    bool                 m_ResizeDeferred;
-    bool                 m_Warned;
+    uint8_t              m_HaveNormal : 1;
+    uint8_t              m_CanWrite : 1;
+    uint8_t              m_Ready : 1;
+    uint8_t              m_NeedsCapture : 1;
+    uint8_t              m_Dirty : 1;
+    uint8_t              m_ResetPending : 1;
+    uint8_t              m_ClampPending : 1;
+    uint8_t              m_AdjustingGeometry : 1;
+    uint8_t              m_ResizeDeferred : 1;
+    uint8_t              m_Warned : 1;
 };
 
 namespace dmPlatform
@@ -73,7 +73,7 @@ namespace dmPlatform
 
         WindowPlacement* placement = new WindowPlacement;
         memset(placement, 0, sizeof(*placement));
-        int length = dmSnPrintf(placement->m_Path, sizeof(placement->m_Path), "%s-%s.ini", prefix, PlacementBackend(window));
+        int length = dmSnPrintf(placement->m_Path, sizeof(placement->m_Path), "%s-%s.ini", prefix, GetPlacementBackendName(window));
         if (length < 0 || (uint32_t) length >= sizeof(placement->m_Path))
         {
             dmLogWarning("Editor window state path is too long.");
@@ -92,18 +92,18 @@ namespace dmPlatform
         placement->m_ConfigHeight = params.m_Height;
         placement->m_LastWrite = dmTime::GetMonotonicTime();
         placement->m_MonitorRevision = g_MonitorRevision;
-        PlacementStorage(window) = placement;
+        GetPlacementStorage(window) = placement;
     }
 
     const char* GetWindowPlacementPath(HWindow window)
     {
-        WindowPlacement* placement = PlacementStorage(window);
+        WindowPlacement* placement = GetPlacementStorage(window);
         return placement ? placement->m_Path : 0;
     }
 
     bool RestoreWindowPlacement(HWindow window)
     {
-        WindowPlacement* placement = PlacementStorage(window);
+        WindowPlacement* placement = GetPlacementStorage(window);
         if (!placement || !placement->m_HaveNormal || !NormalPlacementWindow(window))
         {
             return false;
@@ -121,7 +121,7 @@ namespace dmPlatform
 
     void WindowPlacementMonitorsChanged(HWindow window)
     {
-        WindowPlacement* placement = PlacementStorage(window);
+        WindowPlacement* placement = GetPlacementStorage(window);
         if (placement)
         {
             placement->m_ClampPending = true;
@@ -131,15 +131,15 @@ namespace dmPlatform
 
     void WindowPlacementChanged(HWindow window)
     {
-        if (PlacementStorage(window))
+        if (GetPlacementStorage(window))
         {
-            PlacementStorage(window)->m_NeedsCapture = true;
+            GetPlacementStorage(window)->m_NeedsCapture = true;
         }
     }
 
     bool DeferWindowPlacementResize(HWindow window, uint32_t resize_count)
     {
-        WindowPlacement* placement = PlacementStorage(window);
+        WindowPlacement* placement = GetPlacementStorage(window);
         if (!placement || !placement->m_AdjustingGeometry)
         {
             return false;
@@ -152,7 +152,7 @@ namespace dmPlatform
 
     bool TakeWindowPlacementResize(HWindow window, uint32_t resize_count)
     {
-        WindowPlacement* placement = PlacementStorage(window);
+        WindowPlacement* placement = GetPlacementStorage(window);
         if (!placement || !placement->m_ResizeDeferred || placement->m_AdjustingGeometry)
         {
             return false;
@@ -165,7 +165,7 @@ namespace dmPlatform
 
     void WindowPlacementSizeRequested(HWindow window)
     {
-        WindowPlacement* placement = PlacementStorage(window);
+        WindowPlacement* placement = GetPlacementStorage(window);
         // Renderer setup may adjust a hidden window before it is ready. That
         // must not acknowledge a reset requested during startup.
         if (!placement || !placement->m_Ready)
@@ -183,16 +183,16 @@ namespace dmPlatform
 
     void WindowPlacementShown(HWindow window)
     {
-        if (PlacementStorage(window))
+        if (GetPlacementStorage(window))
         {
-            PlacementStorage(window)->m_Ready = true;
-            PlacementStorage(window)->m_NeedsCapture = true;
+            GetPlacementStorage(window)->m_Ready = true;
+            GetPlacementStorage(window)->m_NeedsCapture = true;
         }
     }
 
     void UpdateWindowPlacement(HWindow window, bool flush)
     {
-        WindowPlacement* placement = PlacementStorage(window);
+        WindowPlacement* placement = GetPlacementStorage(window);
         if (!placement || !placement->m_Ready || !placement->m_CanWrite)
         {
             return;
@@ -271,8 +271,8 @@ namespace dmPlatform
 
     void DeleteWindowPlacement(HWindow window)
     {
-        delete PlacementStorage(window);
-        PlacementStorage(window) = 0;
+        delete GetPlacementStorage(window);
+        GetPlacementStorage(window) = 0;
     }
 
 }

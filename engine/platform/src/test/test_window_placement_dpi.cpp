@@ -73,7 +73,7 @@ static void SetGeometry(dmWindow* window, dmWindowState::Rect rect)
 
 namespace dmPlatform
 {
-    WindowPlacement*& PlacementStorage(HWindow window)
+    WindowPlacement*& GetPlacementStorage(HWindow window)
     {
         return window->m_Placement;
     }

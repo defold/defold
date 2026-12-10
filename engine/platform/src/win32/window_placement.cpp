@@ -20,7 +20,7 @@ namespace dmPlatform
     using dmWindowState::Rect;
     using dmWindowState::Monitor;
 
-    const char* PlacementBackend(HWindow)
+    const char* GetPlacementBackendName(HWindow)
     {
         return "win32";
     }
@@ -149,7 +149,7 @@ namespace dmPlatform
 
     void ClampWindowPlacement(HWindow window)
     {
-        if (!PlacementStorage(window) || !NormalPlacementWindow(window))
+        if (!GetPlacementStorage(window) || !NormalPlacementWindow(window))
         {
             return;
         }
