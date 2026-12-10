@@ -52,8 +52,10 @@ struct dmWindow
 {
     HWND      m_Window;
     HWND      m_AuxWindow;
-    HDC       m_DC, m_AuxDC;
-    HGLRC     m_Context, m_AuxContext;
+    HDC       m_DC;
+    HDC       m_AuxDC;
+    HGLRC     m_Context;
+    HGLRC     m_AuxContext;
     WindowEGL* m_EGL;
     HCURSOR   m_HiddenCursor;
     BOOL(WINAPI * m_SwapInterval)(int);
@@ -64,14 +66,27 @@ struct dmWindow
     dmPlatform::WindowFocusState   m_Focus;
     HWindow                        m_Next;
     DWORD                          m_EventThread;
-    POINT                          m_SavedCursor, m_VirtualCursor, m_LastCursor;
-    uint32_t                       m_Width, m_Height, m_Samples, m_ResizeCallbackCount;
-    float                          m_Scale, m_LastResizeScale;
+    POINT                          m_SavedCursor;
+    POINT                          m_VirtualCursor;
+    POINT                          m_LastCursor;
+    uint32_t                       m_Width;
+    uint32_t                       m_Height;
+    uint32_t                       m_Samples;
+    uint32_t                       m_ResizeCallbackCount;
+    float                          m_Scale;
+    float                          m_LastResizeScale;
     double                         m_Wheel;
     uint16_t                       m_HighSurrogate;
     dmPlatform::WindowPressedInput m_Input;
-    bool                           m_Ready, m_Iconified, m_CursorLocked, m_CursorCaptured, m_CaptionAction, m_InModalLoop, m_DeletePending, m_PendingButtonReset;
-    bool                           m_CapturedForButtons;
+    uint8_t                           m_Ready : 1;
+    uint8_t                           m_Iconified : 1;
+    uint8_t                           m_CursorLocked : 1;
+    uint8_t                           m_CursorCaptured : 1;
+    uint8_t                           m_CaptionAction : 1;
+    uint8_t                           m_InModalLoop : 1;
+    uint8_t                           m_DeletePending : 1;
+    uint8_t                           m_PendingButtonReset : 1;
+    uint8_t                           m_CapturedForButtons : 1;
 };
 
 namespace dmPlatform
