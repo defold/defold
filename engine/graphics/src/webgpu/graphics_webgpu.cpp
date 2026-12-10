@@ -263,6 +263,14 @@ static WebGPUTexture* WebGPUNewTextureInternal(const TextureCreationParams& para
 static void WebGPUSetTextureParamsInternal(WebGPUTexture* texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy)
 {
     TRACE_CALL;
+    // A sampler2D reads depth through an unfilterable-float binding.
+    if (texture->m_Base.m_Format == TEXTURE_FORMAT_DEPTH)
+    {
+        minfilter = TEXTURE_FILTER_NEAREST;
+        magfilter = TEXTURE_FILTER_NEAREST;
+        max_anisotropy = 1.0f;
+    }
+
     texture->m_Sampler = WebGPUGetOrCreateSampler(g_WebGPUContext, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
 }
 
@@ -3546,14 +3554,9 @@ static void WebGPUCreateProgramLayoutVariant(WebGPUContext* context, WebGPUProgr
 }
 
 // Texture formats are only known after binding. Cache compatible layouts so
-// float32 bone data can coexist with normally filtered color textures.
+// depth and float32 bone data can coexist with normally filtered color textures.
 static void WebGPUUpdateTextureBindingLayouts(WebGPUContext* context)
 {
-    if (context->m_Float32Filterable)
-    {
-        return;
-    }
-
     WebGPUProgram* program = context->m_CurrentProgram;
     uint32_t unfilterable_bindings[MAX_SET_COUNT] = {};
     const dmArray<ShaderResourceBinding>& resources = program->m_BaseProgram.m_ShaderMeta.m_Textures;
@@ -3585,9 +3588,15 @@ static void WebGPUUpdateTextureBindingLayouts(WebGPUContext* context)
         }
 
         WebGPUTexture* texture = context->m_CurrentTextureUnits[binding->m_TextureUnit];
-        if (texture && (texture->m_Format == WGPUTextureFormat_R32Float ||
-                        texture->m_Format == WGPUTextureFormat_RG32Float ||
-                        texture->m_Format == WGPUTextureFormat_RGBA32Float))
+        if (!texture)
+        {
+            continue;
+        }
+
+        const bool float32_color = texture->m_Format == WGPUTextureFormat_R32Float ||
+                                   texture->m_Format == WGPUTextureFormat_RG32Float ||
+                                   texture->m_Format == WGPUTextureFormat_RGBA32Float;
+        if (texture->m_Base.m_Format == TEXTURE_FORMAT_DEPTH || (float32_color && !context->m_Float32Filterable))
         {
             unfilterable_bindings[resource.m_Set] |= 1u << resource.m_Binding;
         }
