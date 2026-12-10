@@ -17,7 +17,7 @@
 
 namespace dmPlatform
 {
-    WindowPlacement*& GetPlacementStorage(HWindow w)
+    WindowPlacement::Data*& GetPlacementStorage(HWindow w)
     {
         return w->m_Placement;
     }
@@ -39,13 +39,13 @@ namespace dmPlatform
         w->m_Ops->m_Size(w, width, height);
     }
 
-    static unsigned Containing(const dmWindowState::Rect& rect, const dmArray<dmWindowState::Monitor>& monitors)
+    static unsigned Containing(const WindowPlacement::Rect& rect, const dmArray<WindowPlacement::Monitor>& monitors)
     {
         unsigned best = 0;
         int64_t overlap = 0;
         for (unsigned i = 0; i < monitors.Size(); ++i)
         {
-            const dmWindowState::Rect& r = monitors[i].m_WorkArea;
+            const WindowPlacement::Rect& r = monitors[i].m_WorkArea;
             int width = dmMath::Min(rect.m_X + rect.m_Width, r.m_X + r.m_Width) - dmMath::Max(rect.m_X, r.m_X);
             int height = dmMath::Min(rect.m_Y + rect.m_Height, r.m_Y + r.m_Height) - dmMath::Max(rect.m_Y, r.m_Y);
             if (width > 0 && height > 0 && (int64_t)width * height > overlap)
@@ -58,7 +58,7 @@ namespace dmPlatform
         return best;
     }
 
-    bool ReadPlacementGeometry(HWindow w, dmWindowState::State* state, bool flush)
+    bool ReadPlacementGeometry(HWindow w, WindowPlacement::State* state, bool flush)
     {
         if (flush && w->m_X11)
         {
@@ -71,7 +71,7 @@ namespace dmPlatform
         if (state->m_HasPosition)
         {
             X11GetPosition(w, &state->m_Rect.m_X, &state->m_Rect.m_Y);
-            dmArray<dmWindowState::Monitor> monitors;
+            dmArray<WindowPlacement::Monitor> monitors;
             X11Monitors(w, monitors);
             state->m_Monitor = monitors[Containing(state->m_Rect, monitors)];
         }
@@ -80,11 +80,11 @@ namespace dmPlatform
         return state->m_Rect.m_Width > 0 && state->m_Rect.m_Height > 0;
     }
 
-    static void Clamp(HWindow w, dmWindowState::Rect* r, const dmWindowState::Monitor& mon)
+    static void Clamp(HWindow w, WindowPlacement::Rect* r, const WindowPlacement::Monitor& mon)
     {
         int l = 0, t = 0, right = 0, b = 0;
         X11FrameExtents(w, &l, &t, &right, &b);
-        dmWindowState::ClampPosition(r, mon.m_WorkArea, l, t, right, b);
+        WindowPlacement::ClampPosition(r, mon.m_WorkArea, l, t, right, b);
     }
 
     void ClampWindowPlacement(HWindow w)
@@ -94,13 +94,13 @@ namespace dmPlatform
             return;
         }
 
-        dmWindowState::State state = {};
+        WindowPlacement::State state = {};
         if (!ReadPlacementGeometry(w, &state, false))
         {
             return;
         }
 
-        dmWindowState::Rect r = state.m_Rect;
+        WindowPlacement::Rect r = state.m_Rect;
         Clamp(w, &r, state.m_Monitor);
         if (r.m_X != state.m_Rect.m_X || r.m_Y != state.m_Rect.m_Y)
         {
@@ -108,15 +108,15 @@ namespace dmPlatform
         }
     }
 
-    bool RestorePlacementGeometry(HWindow w, const dmWindowState::State& saved, bool size)
+    bool RestorePlacementGeometry(HWindow w, const WindowPlacement::State& saved, bool size)
     {
-        dmWindowState::Rect r = saved.m_Rect;
+        WindowPlacement::Rect r = saved.m_Rect;
         if (w->m_X11 && saved.m_HasPosition)
         {
-            dmArray<dmWindowState::Monitor> monitors;
+            dmArray<WindowPlacement::Monitor> monitors;
             X11Monitors(w, monitors);
-            const dmWindowState::Monitor& mon = monitors[dmWindowState::SelectMonitor(saved, monitors.Begin(), monitors.Size())];
-            r = dmWindowState::RestoreRect(saved, mon, true);
+            const WindowPlacement::Monitor& mon = monitors[WindowPlacement::SelectMonitor(saved, monitors.Begin(), monitors.Size())];
+            r = WindowPlacement::RestoreRect(saved, mon, true);
             if (!size)
             {
                 r.m_Width = w->m_Width;
