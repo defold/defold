@@ -43,12 +43,23 @@ extern "C"
 #include <lua/lualib.h>
 }
 
-namespace dmScript {
-    dmGameObject::HGameObject CheckGOInstance(lua_State* L) {
-        dmGameObject::HInstance instance = dmGameObject::GetInstanceFromLua(L);
-        if (instance == 0) {
+namespace dmScript
+{
+    dmGameObject::HGameObject PushScriptInstance(lua_State* L, URLResolveParams* out_params, dmGameObject::HScriptInstance* out_script)
+    {
+        dmGameObject::HInstance instance = dmGameObject::PushScriptInstance(L, out_params, out_script);
+        if (instance == 0)
+        {
+            lua_pop(L, 1);
             luaL_error(L, "no instance could be found in the current script environment");
         }
+        return instance;
+    }
+
+    dmGameObject::HGameObject CheckGOInstance(lua_State* L)
+    {
+        dmGameObject::HInstance instance = dmScript::PushScriptInstance(L, 0, 0);
+        lua_pop(L, 1);
         return instance;
     }
 

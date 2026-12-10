@@ -16,6 +16,7 @@
 extern "C" {
 #include <lua/lualib.h>
 }
+#include "../components/comp_factory.h"
 #include "../geometry.h"
 #include "../scripts/script_window.h"
 
@@ -1713,6 +1714,102 @@ TEST_F(WindowTest, Events)
 }
 
 /* Factory dynamic and static loading */
+
+class FactoryBindingsTest : public ScriptBaseTest
+{
+    public:
+    FactoryBindingsTest()
+    {
+        SetContentFolder("factory");
+    }
+
+};
+
+// Factory bindings preserve Lua errors and allow the completion callback to start a second load.
+TEST_F(FactoryBindingsTest, ErrorsAndLoadCallbacks)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/factory/valid_factory.goc", dmHashString64("/target")));
+    dmGameObject::HInstance cancel = Spawn(m_Factory, m_Collection, "/factory/valid_factory.goc", dmHashString64("/cancel"));
+    ASSERT_NE((dmGameObject::HInstance)0, cancel);
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/factory/factory_bindings_test.goc", dmHashString64("/caller")));
+
+    dmGameObject::Delete(m_Collection, cancel, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    WaitForTestsDone(10000, false, 0);
+}
+
+// Deleting the caller before completion skips its callback and releases its Lua references.
+TEST_F(FactoryBindingsTest, CallerDeletedBeforeLoadCompletes)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/factory/valid_factory.goc", dmHashString64("/target")));
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    ASSERT_TRUE(RunString(L, "function test_callback()\n"
+                          "    local target = msg.url('/target#factory')\n"
+                          "    local function complete() called = target end\n"
+                          "    pending = setmetatable({complete}, {__mode = 'v'})\n"
+                          "    factory.load(target, complete)\n"
+                          "end"));
+    dmGameObject::HInstance caller = Spawn(m_Factory, m_Collection, "/factory/test_comp.goc", dmHashString64("/caller"));
+    ASSERT_NE((dmGameObject::HInstance)0, caller);
+    dmGameObject::Delete(m_Collection, caller, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(RunString(L, "collectgarbage() assert(pending[1])"));
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(RunString(L, "collectgarbage() assert(pending[1] == nil and not called)"));
+}
+
+struct FactoryLoadOnCancel
+{
+    dmGameSystem::HFactoryWorld      m_World;
+    dmGameSystem::HFactoryComponent  m_Component;
+    dmGameSystem::FactoryLoadRequest m_Retry;
+    uint32_t                         m_CallbackCount;
+};
+
+static void LoadFactoryOnCancel(void* user_data, dmGameSystem::CompFactoryResult result)
+{
+    FactoryLoadOnCancel* state = (FactoryLoadOnCancel*)user_data;
+    ++state->m_CallbackCount;
+    EXPECT_EQ(dmGameSystem::COMP_FACTORY_RESULT_LOAD_CANCELLED, result);
+    if (result == dmGameSystem::COMP_FACTORY_RESULT_LOAD_CANCELLED)
+    {
+        EXPECT_NE(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactoryLoad(state->m_World, state->m_Component, state->m_Retry));
+    }
+}
+
+// A load requested from a destruction callback must never run on the next factory in that slot.
+TEST_F(FactoryBindingsTest, LoadDuringCancellation)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmMessage::URL url;
+    url.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    url.m_Path = dmHashString64("/target");
+    url.m_Fragment = dmHashString64("factory");
+    const char* path = "/factory/valid_factory.goc";
+    dmGameObject::HInstance first = Spawn(m_Factory, m_Collection, path, url.m_Path);
+    ASSERT_NE((dmGameObject::HInstance)0, first);
+
+    FactoryLoadOnCancel state = {};
+    dmGameSystem::FactoryLoadRequest request = { LoadFactoryOnCancel, &state };
+    state.m_Retry = request;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(m_Collection, url, &state.m_World, &state.m_Component, 0));
+    ASSERT_EQ(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactoryLoad(state.m_World, state.m_Component, request));
+    dmGameObject::Delete(m_Collection, first, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    EXPECT_EQ(1u, state.m_CallbackCount);
+
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, path, url.m_Path));
+    dmGameSystem::HFactoryWorld world;
+    dmGameSystem::HFactoryComponent replacement;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(m_Collection, url, &world, &replacement, 0));
+    ASSERT_EQ(state.m_Component, replacement);
+    EXPECT_EQ(dmGameSystem::COMP_FACTORY_STATUS_LOADED, dmGameSystem::CompFactoryGetStatus(world, replacement));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    EXPECT_EQ(1u, state.m_CallbackCount);
+}
 
 TEST_P(FactoryTest, Test)
 {

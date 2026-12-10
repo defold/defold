@@ -17,7 +17,6 @@
 #include <string.h>
 
 #include <dlib/array.h>
-#include <dlib/dstrings.h>
 #include <dlib/hash.h>
 #include <dlib/index_pool.h>
 #include <dlib/log.h>
@@ -41,31 +40,32 @@ namespace dmGameSystem
 
     static const dmhash_t FACTORY_PROP_PROTOTYPE = dmHashString64("prototype");
 
-    static void CleanupAsyncLoading(lua_State*, FactoryComponent*);
     static bool PreloadCompleteCallback(const dmResource::PreloaderCompleteCallbackParams*);
-    static void LoadComplete(const dmGameObject::ComponentsUpdateParams&, FactoryComponent*, const dmResource::Result);
 
     struct FactoryComponent
     {
         void Init();
 
-        FactoryResource*        m_Resource;
-        FactoryResource*        m_CustomResource;
-        dmResource::HPreloader  m_Preloader;
-        int                     m_PreloaderCallbackRef;
-        int                     m_PreloaderSelfRef;
-        int                     m_PreloaderURLRef;
-        uint32_t                m_Loading : 1;
-        uint32_t                m_AddedToUpdate : 1;
-        uint32_t                : 30;
+        FactoryResource*          m_Resource;
+        FactoryResource*          m_CustomResource;
+        dmResource::HPreloader    m_Preloader;
+        const FactoryLoadRequest* m_LoadRequest;
+        uint32_t                  m_AddedToUpdate : 1;
+        uint32_t : 31;
     };
 
     void FactoryComponent::Init()
     {
         memset(this, 0x0, sizeof(FactoryComponent));
-        this->m_PreloaderCallbackRef = LUA_NOREF;
-        this->m_PreloaderSelfRef = LUA_NOREF;
-        this->m_PreloaderURLRef = LUA_NOREF;
+    }
+
+    static void DeleteFactoryPreloader(HFactoryComponent component)
+    {
+        if (component->m_Preloader)
+        {
+            dmResource::DeletePreloader(component->m_Preloader);
+            component->m_Preloader = 0;
+        }
     }
 
     struct FactoryWorld
@@ -75,6 +75,25 @@ namespace dmGameSystem
         dmIndexPool32               m_IndexPool;
         uint32_t                    m_TotalFactoryCount;
     };
+
+    static FactoryResource* GetFactoryResource(HFactoryComponent component)
+    {
+        return component->m_CustomResource ? component->m_CustomResource : component->m_Resource;
+    }
+
+    static dmGameObject::HPrototype GetPrototype(dmResource::HFactory factory, FactoryResource* resource)
+    {
+        if (!resource->m_Prototype)
+        {
+            if (dmResource::Get(factory, resource->m_PrototypePath, (void**)&resource->m_Prototype) != dmResource::RESULT_OK)
+            {
+                dmLogError("Failed to get factory prototype resource: %s", resource->m_PrototypePath);
+                return 0;
+            }
+        }
+
+        return resource->m_Prototype;
+    }
 
     inline dmGameObject::Result DoSpawn(HFactoryWorld world, HFactoryComponent component, dmGameObject::HCollection collection,
                                         dmhash_t id, const dmVMath::Point3& position, const dmVMath::Quat& rotation, const dmVMath::Vector3& scale,
@@ -99,14 +118,15 @@ namespace dmGameSystem
             id = dmGameObject::CreateInstanceId();
         }
 
-        dmGameObject::HPrototype prototype = CompFactoryGetPrototype(world, component);
+        FactoryResource* resource = GetFactoryResource(component);
+        dmGameObject::HPrototype prototype = GetPrototype(world->m_Factory, resource);
         if (prototype == 0x0)
         {
             dmLogError("Unable to find the prototype specified in the factory component.");
             return dmGameObject::RESULT_RESOURCE_ERROR;
         }
 
-        const char* path = CompFactoryGetPrototypePath(world, component);
+        const char* path = resource->m_PrototypePath;
 
         dmGameObject::Result result = dmGameObject::Spawn(collection, prototype, path, id, properties, position, rotation, scale, out_instance);
         if (result != dmGameObject::RESULT_OK)
@@ -179,12 +199,23 @@ namespace dmGameSystem
     {
         FactoryWorld* world = (FactoryWorld*)params.m_World;
         FactoryComponent* component = (FactoryComponent*)*params.m_UserData;
-        CleanupAsyncLoading(dmScript::GetLuaState(((FactoryContext*)params.m_Context)->m_ScriptContext), component);
+        component->m_AddedToUpdate = 0;
+        const FactoryLoadRequest* request = component->m_LoadRequest;
+        if (request)
+        {
+            DeleteFactoryPreloader(component);
+            // Keep the request pending so the cancellation callback cannot start another load.
+            request->m_Callback(request->m_UserData, COMP_FACTORY_RESULT_LOAD_CANCELLED);
+            component->m_LoadRequest = 0;
+        }
+
         uint32_t index = component - &world->m_Components[0];
         component->m_Resource = 0x0;
         if (component->m_CustomResource)
+        {
             dmGameSystem::ResFactoryDestroyResource(world->m_Factory, component->m_CustomResource);
-        component->m_AddedToUpdate = 0;
+        }
+
         world->m_IndexPool.Push(index);
         return dmGameObject::CREATE_RESULT_OK;
     }
@@ -203,23 +234,26 @@ namespace dmGameSystem
         for (uint32_t i = 0; i < world->m_Components.Size(); ++i)
         {
             FactoryComponent* component = &world->m_Components[i];
-            if (!component->m_AddedToUpdate)
-                continue;
-            if (component->m_Loading)
+            if (!component->m_AddedToUpdate || !component->m_LoadRequest)
             {
-                dmResource::HFactory factory = dmGameObject::GetFactory(params.m_Collection);
-                dmResource::Result r = dmResource::RESULT_OK;
-                if(component->m_Preloader)
-                {
-                    dmResource::PreloaderCompleteCallbackParams preloader_params;
-                    preloader_params.m_Factory = factory;
-                    preloader_params.m_UserData = component;
-                    r = dmResource::UpdatePreloader(component->m_Preloader, PreloadCompleteCallback, &preloader_params, 10*1000);
-                }
-                if (r != dmResource::RESULT_PENDING)
-                {
-                    LoadComplete(params, component, r);
-                }
+                continue;
+            }
+
+            dmResource::Result r = dmResource::RESULT_OK;
+            if (component->m_Preloader)
+            {
+                dmResource::PreloaderCompleteCallbackParams preloader_params;
+                preloader_params.m_Factory = dmGameObject::GetFactory(params.m_Collection);
+                preloader_params.m_UserData = component;
+                r = dmResource::UpdatePreloader(component->m_Preloader, PreloadCompleteCallback, &preloader_params, 10 * 1000);
+            }
+
+            if (r != dmResource::RESULT_PENDING)
+            {
+                const FactoryLoadRequest* request = component->m_LoadRequest;
+                DeleteFactoryPreloader(component);
+                component->m_LoadRequest = 0;
+                request->m_Callback(request->m_UserData, r == dmResource::RESULT_OK ? COMP_FACTORY_RESULT_OK : COMP_FACTORY_RESULT_LOAD_ERROR);
             }
         }
         DM_PROPERTY_ADD_U32(rmtp_Factory, world->m_IndexPool.Size());
@@ -270,148 +304,137 @@ namespace dmGameSystem
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    static FactoryResource* CompFactoryGetResourceInternal(HFactoryComponent component)
+    CompFactoryResult CompFactoryLoad(HFactoryWorld world, HFactoryComponent component, const FactoryLoadRequest& request)
     {
-        return component->m_CustomResource ? component->m_CustomResource : component->m_Resource;
-    }
-
-    FactoryResource* CompFactoryGetResource(HFactoryWorld world, HFactoryComponent component)
-    {
-        (void)world;
-        return CompFactoryGetResourceInternal(component);
-    }
-
-    static dmGameObject::HPrototype GetPrototype(dmResource::HFactory factory, HFactoryComponent component)
-    {
-        FactoryResource* resource = CompFactoryGetResourceInternal(component);
-        if(!resource->m_Prototype)
-        {
-            if(dmResource::Get(factory, resource->m_PrototypePath, (void**)&resource->m_Prototype) != dmResource::RESULT_OK)
-            {
-                dmLogError("Failed to get factory prototype resource: %s", resource->m_PrototypePath);
-                return 0;
-            }
-        }
-        return resource->m_Prototype;
-    }
-
-    static void ResetCallbacks(FactoryComponent* component)
-    {
-        component->m_PreloaderCallbackRef = LUA_NOREF;
-        component->m_PreloaderSelfRef = LUA_NOREF;
-        component->m_PreloaderURLRef = LUA_NOREF;
-    }
-
-    bool CompFactoryLoad(HFactoryWorld world, HFactoryComponent component, int callback_ref, int self_ref, int url_ref)
-    {
-        component->m_PreloaderCallbackRef = callback_ref;
-        component->m_PreloaderSelfRef = self_ref;
-        component->m_PreloaderURLRef = url_ref;
-
-        FactoryResource* resource = CompFactoryGetResource(world, component);
-        if(!resource->m_LoadDynamically)
-        {
-            // set as loading without preloader so complete callback is invoked as should be by design.
-            component->m_Loading = 1;
-            return true;
-        }
-        if(component->m_Loading)
+        if (component->m_LoadRequest)
         {
             dmLogError("Trying to load factory prototype resource when already loading.");
-            ResetCallbacks(component);
-            return false;
-        }
-        if(resource->m_Prototype)
-        {
-            // If loaded, complete callback is invoked.
-            component->m_Loading = 1;
-            return true;
+            return COMP_FACTORY_RESULT_LOAD_ERROR;
         }
 
-        component->m_Preloader = dmResource::NewPreloader(world->m_Factory, resource->m_PrototypePath);
-        if(!component->m_Preloader)
+        FactoryResource* resource = GetFactoryResource(component);
+        if (resource->m_LoadDynamically && !resource->m_Prototype)
         {
-            ResetCallbacks(component);
-            return false;
+            component->m_Preloader = dmResource::NewPreloader(world->m_Factory, resource->m_PrototypePath);
+            if (!component->m_Preloader)
+            {
+                return COMP_FACTORY_RESULT_LOAD_ERROR;
+            }
         }
-        component->m_Loading = 1;
-        return true;
+
+        // Already-loaded and static factories also deliver completion on update.
+        component->m_LoadRequest = &request;
+        return COMP_FACTORY_RESULT_OK;
     }
 
-    bool CompFactoryUnload(HFactoryWorld world, HFactoryComponent component)
+    CompFactoryResult CompFactoryUnload(HFactoryWorld world, HFactoryComponent component)
     {
-        FactoryResource* resource = CompFactoryGetResource(world, component);
-        if(!resource->m_LoadDynamically)
+        FactoryResource* resource = GetFactoryResource(component);
+        if (!resource->m_LoadDynamically)
         {
-            return true;
+            return COMP_FACTORY_RESULT_OK;
         }
-        if(component->m_Loading)
+
+        if (component->m_LoadRequest)
         {
             dmLogError("Trying to unload factory prototype resource while loading.");
-            return false;
+            return COMP_FACTORY_RESULT_UNLOAD_WHILE_LOADING;
         }
-        if(resource->m_Prototype)
+
+        if (resource->m_Prototype)
         {
             dmResource::Release(world->m_Factory, resource->m_Prototype);
             resource->m_Prototype = 0;
         }
-        return true;
-    }
 
-    // scripting
-    dmResource::HFactory CompFactoryGetResourceFactory(FactoryWorld* world)
-    {
-        return world->m_Factory;
-    }
-
-    dmGameObject::HPrototype CompFactoryGetPrototype(HFactoryWorld world, HFactoryComponent component)
-    {
-        return GetPrototype(world->m_Factory, component);
-    }
-
-    const char* CompFactoryGetPrototypePath(HFactoryWorld world, HFactoryComponent component)
-    {
-        return CompFactoryGetResource(world, component)->m_PrototypePath;
+        return COMP_FACTORY_RESULT_OK;
     }
 
     CompFactoryStatus CompFactoryGetStatus(HFactoryWorld world, HFactoryComponent component)
     {
-        if(component->m_Loading)
+        if (component->m_LoadRequest)
         {
             return COMP_FACTORY_STATUS_LOADING;
         }
-        if(CompFactoryGetResource(world, component)->m_Prototype == 0x0)
+
+        if (GetFactoryResource(component)->m_Prototype == 0x0)
         {
             return COMP_FACTORY_STATUS_UNLOADED;
         }
         return COMP_FACTORY_STATUS_LOADED;
     }
 
+    dmGameObject::ComponentLookupResult CompFactoryResolve(dmGameObject::HCollection collection, const dmMessage::URL& receiver,
+                                                           HFactoryWorld* out_world, HFactoryComponent* out_component, const char** out_actual_type)
+    {
+        dmGameObject::HComponentWorld world;
+        dmGameObject::HComponent component;
+        dmGameObject::ComponentLookupResult result = dmGameObject::GetComponentFromURL(collection, receiver, FACTORY_EXT, &component, &world, out_actual_type);
+        if (result == dmGameObject::COMPONENT_LOOKUP_OK)
+        {
+            *out_world = (HFactoryWorld)world;
+            *out_component = (HFactoryComponent)component;
+        }
+
+        return result;
+    }
+
     bool CompFactoryIsLoading(HFactoryWorld world, HFactoryComponent component)
     {
-        return component->m_Loading;
+        return component->m_LoadRequest != 0;
     }
 
     bool CompFactoryIsDynamicPrototype(HFactoryWorld world, HFactoryComponent component)
     {
-         return component->m_Resource->m_DynamicPrototype;
+        return component->m_Resource->m_DynamicPrototype;
     }
 
-    FactoryResource* CompFactoryGetDefaultResource(HFactoryWorld world, HFactoryComponent component)
+    CompFactoryResult CompFactorySetPrototype(HFactoryWorld world, HFactoryComponent component, const char* path)
     {
-        return component->m_Resource;
-    }
+        if (!component->m_Resource->m_DynamicPrototype)
+        {
+            return COMP_FACTORY_RESULT_STATIC_PROTOTYPE;
+        }
 
-    FactoryResource* CompFactoryGetCustomResource(HFactoryWorld world, HFactoryComponent component)
-    {
-        return component->m_CustomResource;
-    }
+        if (component->m_LoadRequest)
+        {
+            return COMP_FACTORY_RESULT_PROTOTYPE_WHILE_LOADING;
+        }
 
-    void CompFactorySetResource(HFactoryWorld world, HFactoryComponent component, FactoryResource* resource)
-    {
-        component->m_CustomResource = resource;
+        FactoryResource* old_resource = component->m_CustomResource;
+        if (path)
+        {
+            const char* ext = dmResource::GetExtFromPath(path);
+            if (!ext || strcmp(ext, "goc") != 0)
+            {
+                return COMP_FACTORY_RESULT_INVALID_PROTOTYPE_EXT;
+            }
+
+            if (strcmp(path, component->m_Resource->m_PrototypePath) == 0)
+            {
+                path = 0;
+            }
+            else if (old_resource && strcmp(path, old_resource->m_PrototypePath) == 0)
+            {
+                return COMP_FACTORY_RESULT_OK;
+            }
+        }
+
+        FactoryResource* new_resource = 0;
+        if (path && ResFactoryLoadResource(world->m_Factory, path, true, true, &new_resource) != dmResource::RESULT_OK)
+        {
+            ResFactoryDestroyResource(world->m_Factory, new_resource);
+            return COMP_FACTORY_RESULT_PROTOTYPE_LOAD_ERROR;
+        }
+
+        component->m_CustomResource = new_resource;
+        if (old_resource)
+        {
+            ResFactoryDestroyResource(world->m_Factory, old_resource);
+        }
+
+        return COMP_FACTORY_RESULT_OK;
     }
-    // end scripting
 
     dmGameObject::PropertyResult CompFactoryGetProperty(const dmGameObject::ComponentGetPropertyParams& params, dmGameObject::PropertyDesc& out_value)
     {
@@ -421,68 +444,16 @@ namespace dmGameSystem
 
         if (get_property == FACTORY_PROP_PROTOTYPE)
         {
-            out_value.m_Variant = dmGameObject::PropertyVar(dmHashString64(CompFactoryGetResourceInternal(component)->m_PrototypePath));
+            out_value.m_Variant = dmGameObject::PropertyVar(dmHashString64(GetFactoryResource(component)->m_PrototypePath));
             return dmGameObject::PROPERTY_RESULT_OK;
         }
         return dmGameObject::PROPERTY_RESULT_NOT_FOUND;
     }
 
-    static void CleanupAsyncLoading(lua_State* L, HFactoryComponent component)
-    {
-        component->m_Loading = 0;
-        if (component->m_PreloaderCallbackRef != LUA_NOREF)
-        {
-            dmScript::Unref(L, LUA_REGISTRYINDEX, component->m_PreloaderCallbackRef);
-            dmScript::Unref(L, LUA_REGISTRYINDEX, component->m_PreloaderSelfRef);
-            dmScript::Unref(L, LUA_REGISTRYINDEX, component->m_PreloaderURLRef);
-            component->m_PreloaderCallbackRef = LUA_NOREF;
-            component->m_PreloaderSelfRef = LUA_NOREF;
-            component->m_PreloaderURLRef = LUA_NOREF;
-        }
-        if(component->m_Preloader)
-        {
-            dmResource::DeletePreloader(component->m_Preloader);
-            component->m_Preloader = 0x0;
-        }
-    }
-
     static bool PreloadCompleteCallback(const dmResource::PreloaderCompleteCallbackParams* params)
     {
-        HFactoryComponent component = (HFactoryComponent) params->m_UserData;
-        return GetPrototype(params->m_Factory, component) != 0;
-    }
-
-    static void LoadComplete(const dmGameObject::ComponentsUpdateParams& params, HFactoryComponent component, const dmResource::Result result)
-    {
-        component->m_Loading = 0;
-        lua_State* L = dmScript::GetLuaState(((FactoryContext*)params.m_Context)->m_ScriptContext);
-        int top = lua_gettop(L);
-        lua_rawgeti(L, LUA_REGISTRYINDEX, component->m_PreloaderCallbackRef);
-        lua_rawgeti(L, LUA_REGISTRYINDEX, component->m_PreloaderSelfRef);
-        lua_pushvalue(L, -1);
-        dmScript::SetInstance(L);
-        if (!dmScript::IsInstanceValid(L))
-        {
-            lua_pop(L, 2);
-            dmLogError("Could not run factory.load complete callback because the instance has been deleted.");
-            CleanupAsyncLoading(L, component);
-            assert(top == lua_gettop(L));
-            return;
-        }
-        if (component->m_PreloaderCallbackRef == LUA_NOREF)
-        {
-            lua_pop(L, 2);
-            dmLogError("Cannot invoke factory.load completion callback because no callback is set.");
-            CleanupAsyncLoading(L, component);
-            assert(top == lua_gettop(L));
-            return;
-        }
-
-        lua_rawgeti(L, LUA_REGISTRYINDEX, component->m_PreloaderURLRef);
-        lua_pushboolean(L, result == dmResource::RESULT_OK ? 1 : 0);
-        dmScript::PCall(L, 3, 0);
-        CleanupAsyncLoading(L, component);
-        assert(top == lua_gettop(L));
+        HFactoryComponent component = (HFactoryComponent)params->m_UserData;
+        return GetPrototype(params->m_Factory, GetFactoryResource(component)) != 0;
     }
 
     dmGameObject::Result CompFactorySpawn(HFactoryWorld world, HFactoryComponent component, dmGameObject::HCollection collection, dmhash_t id,
