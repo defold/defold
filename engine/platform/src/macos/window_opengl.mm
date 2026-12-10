@@ -85,12 +85,16 @@ namespace dmPlatform
 
         NSOpenGLPixelFormatAttribute attributes[] = {
             NSOpenGLPFAOpenGLProfile, (NSOpenGLPixelFormatAttribute)(major == 4 ? NSOpenGLProfileVersion4_1Core : NSOpenGLProfileVersion3_2Core),
-            NSOpenGLPFAAccelerated, NSOpenGLPFAClosestPolicy, NSOpenGLPFADoubleBuffer,
-            NSOpenGLPFAColorSize, 24, NSOpenGLPFAAlphaSize, 8,
+            NSOpenGLPFAAccelerated,
+            NSOpenGLPFAClosestPolicy,
+            NSOpenGLPFADoubleBuffer,
+            NSOpenGLPFAColorSize, 24,
+            NSOpenGLPFAAlphaSize, 8,
             NSOpenGLPFADepthSize, (NSOpenGLPixelFormatAttribute)(params.m_DisableDepthStencil ? 0 : 24),
             NSOpenGLPFAStencilSize, (NSOpenGLPixelFormatAttribute)(params.m_DisableDepthStencil ? 0 : 8),
             NSOpenGLPFASampleBuffers, (NSOpenGLPixelFormatAttribute)(params.m_Samples > 0),
-            NSOpenGLPFASamples, (NSOpenGLPixelFormatAttribute)params.m_Samples, 0
+            NSOpenGLPFASamples, (NSOpenGLPixelFormatAttribute)params.m_Samples,
+            0
         };
         NSOpenGLPixelFormat* format = [[NSOpenGLPixelFormat alloc] initWithAttributes:attributes];
         if (!format)
