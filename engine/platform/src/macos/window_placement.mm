@@ -19,12 +19,12 @@
 
 namespace dmPlatform
 {
-    WindowPlacement*& PlacementStorage(HWindow window)
+    WindowPlacement*& GetPlacementStorage(HWindow window)
     {
         return window->m_Placement;
     }
 
-    const char* PlacementBackend(HWindow)
+    const char* GetPlacementBackendName(HWindow)
     {
         return "cocoa";
     }
