@@ -60,10 +60,16 @@ function(defold_target_link_platform target platform)
     if(NOT TARGET "${_plat_lib}")
         # Installed archives do not carry the CMake target's link requirements.
         if(platform MATCHES "^(arm64|x86_64)-macos$" AND _plat_lib MATCHES "^platform(_vulkan)?$")
-            target_link_libraries(${target} ${DPL_SCOPE} ${DEFOLD_COCOA_WINDOW_FRAMEWORKS})
+            if(NOT TARGET defold_installed_cocoa_dependencies)
+                # Keep the null profiler behind any profiler the executable links explicitly.
+                add_library(defold_installed_cocoa_dependencies INTERFACE)
+                target_link_libraries(defold_installed_cocoa_dependencies INTERFACE
+                    dlib profile_null c++ "-framework Security" ${DEFOLD_COCOA_WINDOW_FRAMEWORKS})
+            endif()
+            target_link_libraries(${target} ${DPL_SCOPE} defold_installed_cocoa_dependencies)
             if(_plat_lib STREQUAL "platform_vulkan")
                 defold_get_macos_vulkan_libraries(vulkan_libraries)
-                target_link_libraries(${target} ${DPL_SCOPE} ${vulkan_libraries} dlib)
+                target_link_libraries(${target} ${DPL_SCOPE} ${vulkan_libraries})
             endif()
         elseif(platform MATCHES "-ios$" AND _plat_lib STREQUAL "platform")
             target_link_libraries(${target} ${DPL_SCOPE} ${DEFOLD_IOS_WINDOW_FRAMEWORKS})
