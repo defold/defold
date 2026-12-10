@@ -173,6 +173,13 @@ namespace dmGraphics
         return ((NullUniformBuffer*)buffer)->m_UsedInDraw;
     }
 
+    uint32_t TestGetSamplerUnit(HProgram program, const char* name)
+    {
+        HUniformLocation location = FindUniformLocation(program, name);
+        assert(location != INVALID_UNIFORM_LOCATION);
+        return ((Program*)program)->m_ResourceBindings[UNIFORM_LOCATION_GET_OP0(location)][UNIFORM_LOCATION_GET_OP1(location)].m_TextureUnit;
+    }
+
     const uint8_t* TestGetUniformData(HProgram program, HUniformLocation location)
     {
         uint32_t set = UNIFORM_LOCATION_GET_OP0(location);

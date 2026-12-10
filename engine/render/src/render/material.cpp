@@ -551,9 +551,15 @@ namespace dmRender
         return 0;
     }
 
-    uint32_t GetMaterialSamplerUnit(HMaterial material, dmhash_t name_hash)
+    uint32_t GetMaterialSamplerIndex(HMaterial material, dmhash_t name_hash)
     {
         return GetProgramSamplerUnit(material->m_Samplers, name_hash);
+    }
+
+    uint32_t GetMaterialSamplerUnit(HMaterial material, dmhash_t name_hash)
+    {
+        uint32_t index = GetMaterialSamplerIndex(material, name_hash);
+        return index < RenderObject::MAX_TEXTURE_COUNT ? index : INVALID_SAMPLER_UNIT;
     }
 
     HSampler GetMaterialSampler(HMaterial material, uint32_t unit)

@@ -2014,6 +2014,8 @@ namespace dmRender
 
             ApplyRenderState(render_context, render_context->m_GraphicsContext, dmGraphics::GetPipelineState(context), ro);
 
+            uint8_t bound_units[RenderObject::MAX_TEXTURE_COUNT];
+            uint8_t bound_count = 0;
             uint8_t next_texture_unit = 0;
             for (uint32_t i = 0; i < RenderObject::MAX_TEXTURE_COUNT; ++i)
             {
@@ -2038,6 +2040,21 @@ namespace dmRender
                         next_texture_unit++;
                     }
                 }
+                else if (bound_count < ro->m_UnassignedTextureCount && i >= next_texture_unit)
+                {
+                    // Both component and render-script textures, including multi-handle
+                    // textures, take precedence over a sampler without a fixed unit.
+                    const SamplerTextureBinding& binding = ro->m_UnassignedTextures[bound_count];
+                    dmGraphics::EnableTexture(context, i, 0, binding.m_Texture);
+                    ApplyProgramSampler(render_context, binding.m_Sampler, i, binding.m_Texture);
+                    bound_units[bound_count++] = i;
+                }
+            }
+
+            if (bound_count < ro->m_UnassignedTextureCount)
+            {
+                dmLogOnceError("Failed to bind sampler '%s': no free texture unit for this draw.",
+                               dmHashReverseSafe64(ro->m_UnassignedTextures[bound_count].m_Sampler->m_NameHash));
             }
 
             ApplyMaterialProgramLightBuffers(render_context, material);
@@ -2080,6 +2097,11 @@ namespace dmRender
                 {
                     dmGraphics::DisableVertexDeclaration(context, ro->m_VertexDeclarations[i]);
                 }
+            }
+
+            for (uint32_t i = 0; i < bound_count; ++i)
+            {
+                dmGraphics::DisableTexture(context, bound_units[i], ro->m_UnassignedTextures[i].m_Texture);
             }
 
             next_texture_unit = 0;

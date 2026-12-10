@@ -1296,6 +1296,11 @@ namespace dmGraphics
 
     static void NullSetSampler(HContext context, HUniformLocation location, int32_t unit)
     {
+        NullProgram* program = ((NullContext*)context)->m_Program;
+        uint32_t set = UNIFORM_LOCATION_GET_OP0(location);
+        uint32_t binding = UNIFORM_LOCATION_GET_OP1(location);
+        assert(program && location != INVALID_UNIFORM_LOCATION);
+        program->m_BaseProgram.m_ResourceBindings[set][binding].m_TextureUnit = unit;
     }
 
     static inline uint32_t GetBufferSize(const TextureParams& params)

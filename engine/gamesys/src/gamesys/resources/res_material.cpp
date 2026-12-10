@@ -108,6 +108,22 @@ namespace dmGameSystem
         return dmResource::RESULT_OK;
     }
 
+    static void SetModelSampler(dmRender::HMaterial material, dmhash_t name, uint32_t& next_sampler, const char* path)
+    {
+        uint32_t index = dmRender::GetMaterialSamplerIndex(material, name);
+        if (index == dmRender::INVALID_SAMPLER_UNIT)
+        {
+            // Shader-only samplers follow the declared ones, even when the draw must choose a free physical unit.
+            index = next_sampler++;
+        }
+        if (!dmRender::SetMaterialSampler(material, name, index,
+                                          dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                          dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
+        {
+            dmLogError("Failed to configure sampler '%s' in material '%s'.", dmHashReverseSafe64(name), path);
+        }
+    }
+
     static void SetMaterial(const char* path, MaterialResource* resource, MaterialResources* resources, dmRenderDDF::MaterialDesc* ddf)
     {
         dmhash_t tags[dmRender::MAX_MATERIAL_TAG_COUNT];
@@ -225,21 +241,11 @@ namespace dmGameSystem
 
         if (dmRender::GetMaterialHasSkinnedMatrixCache(material))
         {
-            uint32_t pose_unit = dmRender::GetMaterialSamplerUnit(material, dmRender::SAMPLER_POSE_MATRIX_CACHE);
-            if (pose_unit == dmRender::INVALID_SAMPLER_UNIT)
-            {
-                // Skinning shaders may use the pose cache without listing it in the material.
-                pose_unit = sampler_unit;
-            }
-
-            if (pose_unit >= dmRender::RenderObject::MAX_TEXTURE_COUNT ||
-                !dmRender::SetMaterialSampler(material, dmRender::SAMPLER_POSE_MATRIX_CACHE, pose_unit,
-                                              dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
-                                              dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
-            {
-                dmLogError("Failed to assign texture unit %u to 'pose_matrix_cache' in material '%s', reason: %s.", pose_unit, path,
-                    pose_unit >= dmRender::RenderObject::MAX_TEXTURE_COUNT ? "No texture slots left" : "Unable to set sampler");
-            }
+            SetModelSampler(material, dmRender::SAMPLER_POSE_MATRIX_CACHE, sampler_unit, path);
+        }
+        if (dmRender::GetMaterialHasMorphTargetsSampler(material))
+        {
+            SetModelSampler(material, dmRender::SAMPLER_MORPH_TARGETS, sampler_unit, path);
         }
 
         // Now we need to sort the textures based on sampler appearance
