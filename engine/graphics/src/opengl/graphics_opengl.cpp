@@ -2669,13 +2669,6 @@ static void LogFrameBufferError(GLenum status)
         return 0;
     }
 
-    static HVertexDeclaration OpenGLNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
-    {
-        HVertexDeclaration vd = NewVertexDeclaration(_context, stream_declaration);
-        vd->m_Stride = stride;
-        return vd;
-    }
-
     static HVertexDeclaration OpenGLNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
     {
         VertexDeclaration* vd = new VertexDeclaration;
@@ -2699,6 +2692,13 @@ static void LogFrameBufferError(GLenum status)
         }
         vd->m_StreamCount = stream_count;
         vd->m_StepFunction = stream_declaration->m_StepFunction;
+        return vd;
+    }
+
+    static HVertexDeclaration OpenGLNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
+    {
+        HVertexDeclaration vd = OpenGLNewVertexDeclaration(_context, stream_declaration);
+        vd->m_Stride = stride;
         return vd;
     }
 

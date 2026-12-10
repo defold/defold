@@ -1200,10 +1200,11 @@ class Configuration(object):
     def _find_wasm_test_runner(self):
         node_candidate = self._get_emsdk_node_candidate()
         node_candidates = [node_candidate] if node_candidate else []
-        return wasm_runner.find_wasm_runner(node_candidates = node_candidates)
+        return wasm_runner.find_wasm_runner(node_candidates = node_candidates, platform = self.target_platform)
 
     def _format_wasm_runner_error(self, errors):
-        message = "Bun or Node.js is required to run wasm-web tests. Use --skip-tests to build without running tests."
+        runtime = 'Node.js' if self.target_platform == 'wasm_pthread-web' else 'Bun or Node.js'
+        message = "%s is required to run %s tests. Use --skip-tests to build without running tests." % (runtime, self.target_platform)
         if errors:
             message += "\nChecked runners:\n  " + "\n  ".join(errors)
         return message
@@ -1544,7 +1545,7 @@ class Configuration(object):
                 self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)
 
             # third-party headers
-            for d in ['ext/include/vulkan', 'ext/include/vk_video']:
+            for d in ['ext/include/vulkan', 'ext/include/vk_video', 'ext/include/box3d']:
                 protodir = os.path.join(self.dynamo_home, d)
                 paths = _findfiles(protodir, ('.h','.hpp', '.hxx', '.idl'))
                 self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)

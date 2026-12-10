@@ -111,29 +111,6 @@ namespace dmMutex
         }
     };
 
-/*# macro for scope lifetime Mutex locking
- *
- * Will lock a Mutex and automatically unlock it at the end of the scope.
- *
- * @macro
- * @name DM_MUTEX_SCOPED_LOCK
- * @param mutex [type:dmMutex::HMutex] Mutex handle to lock.
- *
- */
-#define SCOPED_LOCK_PASTE(x, y) x##y
-#define SCOPED_LOCK_PASTE2(x, y) SCOPED_LOCK_PASTE(x, y)
-#define DM_MUTEX_SCOPED_LOCK(mutex) dmMutex::ScopedLock SCOPED_LOCK_PASTE2(lock, __LINE__)(mutex);
-
-    /*# macro for scope lifetime optional mutex locking
-     *
-     * If mutex is not null, Will lock the mutex and automatically unlock it at the end of the scope.
-     * Since using threads is optional, we want to make it easy to switch on/off the mutex behavior
-     *
-     * @macro
-     * @name DM_MUTEX_OPTIONAL_SCOPED_LOCK
-     * @param mutex [type:dmMutex::HMutex] Mutex handle to lock, or null.
-     *
-     */
     struct OptionalScopedMutexLock
     {
         OptionalScopedMutexLock(dmMutex::HMutex mutex)
@@ -150,7 +127,40 @@ namespace dmMutex
 
         dmMutex::HMutex m_Mutex;
     };
+
+/*# macro for scope lifetime Mutex locking
+ *
+ * Will lock a Mutex and automatically unlock it at the end of the scope.
+ * Web builds without pthreads omit the lock and skip evaluation of the argument.
+ *
+ * @macro
+ * @name DM_MUTEX_SCOPED_LOCK
+ * @param mutex [type:dmMutex::HMutex] Mutex handle to lock.
+ *
+ */
+
+/*# macro for scope lifetime optional mutex locking
+ *
+ * If mutex is not null, Will lock the mutex and automatically unlock it at the end of the scope.
+ * Since using threads is optional, we want to make it easy to switch on/off the mutex behavior
+ * Web builds without pthreads omit the lock and skip evaluation of the argument.
+ *
+ * @macro
+ * @name DM_MUTEX_OPTIONAL_SCOPED_LOCK
+ * @param mutex [type:dmMutex::HMutex] Mutex handle to lock, or null.
+ *
+ */
+
+#define SCOPED_LOCK_PASTE(x, y) x##y
+#define SCOPED_LOCK_PASTE2(x, y) SCOPED_LOCK_PASTE(x, y)
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#define DM_MUTEX_SCOPED_LOCK(mutex)
+#define DM_MUTEX_OPTIONAL_SCOPED_LOCK(mutex)
+#else
+#define DM_MUTEX_SCOPED_LOCK(mutex) dmMutex::ScopedLock SCOPED_LOCK_PASTE2(lock, __LINE__)(mutex);
 #define DM_MUTEX_OPTIONAL_SCOPED_LOCK(mutex) dmMutex::OptionalScopedMutexLock SCOPED_LOCK_PASTE2(lock, __LINE__)(mutex);
+#endif
 
 } // namespace dmMutex
 

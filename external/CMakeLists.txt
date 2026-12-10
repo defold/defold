@@ -22,6 +22,7 @@ if(NOT WITH_MSAN AND NOT TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web)$"
 endif()
 add_subdirectory(box2d)
 add_subdirectory(box2d_v2)
+add_subdirectory(box3d)
 add_subdirectory(harfbuzz)
 add_subdirectory(libunibreak)
 add_subdirectory(opus)

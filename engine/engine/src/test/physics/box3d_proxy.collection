@@ -1,0 +1,8 @@
+name: "box3d_proxy"
+embedded_instances {
+  id: "probe"
+  data: "components { id: \"co\" component: \"/physics/dynamic.collisionobject\" }\n"
+        "components { id: \"script\" component: \"/physics/box3d_body_transform.script\" }\n"
+  position { x: 0 y: 0 z: 0 }
+  rotation { x: 0 y: 0 z: 0 w: 1 }
+}

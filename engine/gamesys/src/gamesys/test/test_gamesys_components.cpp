@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "test_gamesys_private.h"
+#include <input/input.h>
 extern "C" {
 #include <lua/lualib.h>
 }
@@ -2995,8 +2996,7 @@ TEST_P(DrawCountTest, DrawCount)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-/* Gamepad connected */
-
+// Both script types must receive connection metadata, including when a real binding also requests raw input.
 TEST_F(GamepadConnectedTest, TestGamepadConnectedInputEvent)
 {
     dmGameSystem::ScriptLibContext scriptlibcontext;
@@ -3018,38 +3018,88 @@ TEST_F(GamepadConnectedTest, TestGamepadConnectedInputEvent)
 
     dmGameObject::AcquireInputFocus(m_Collection, go);
 
-    // test gamepad connected with device name and connected flag
-    dmGameObject::InputAction input_action_connected;
-    input_action_connected.m_ActionId = dmHashString64("gamepad_connected");
-    input_action_connected.m_GamepadConnected = 1;
-    input_action_connected.m_Count = dmStrlCpy(input_action_connected.m_Text, "null_device", sizeof(input_action_connected.m_Text));
-    dmGameObject::UpdateResult res = dmGameObject::DispatchInput(m_Collection, &input_action_connected, 1);
+    dmGameObject::InputAction actions[4];
+    dmGameObject::InputAction& mapped = actions[0];
+    mapped.m_ActionId = dmHashString64("gamepad_connected");
+    mapped.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
+    mapped.m_IsGamepad = 1;
+    mapped.m_GamepadConnected = 1;
+    mapped.m_GamepadGuid.m_Bus = 3;
+    mapped.m_GamepadGuid.m_CRC16 = 0xabcd;
+    mapped.m_GamepadGuid.m_Vendor = 0x1234;
+    mapped.m_GamepadGuid.m_Product = 0x5678;
+    mapped.m_GamepadGuid.m_Version = 0x0102;
+    mapped.m_Count = dmStrlCpy(mapped.m_Text, "null_device", sizeof(mapped.m_Text));
+    mapped.m_HasText = mapped.m_Count > 0;
 
-    ASSERT_TRUE(res == dmGameObject::UpdateResult::UPDATE_RESULT_OK);
+    dmGameObject::InputAction& unmapped = actions[1];
+    unmapped = mapped;
+    unmapped.m_ActionId = dmHashString64("gamepad_connected_unknown");
+    unmapped.m_GamepadIndex = 1;
+    unmapped.m_GamepadUnknown = 1;
+    unmapped.m_GamepadGuid.m_Product = 0x5679;
+
+    dmGameObject::InputAction& empty = actions[2];
+    empty.m_ActionId = dmHashString64("gamepad_connected_0");
+    empty.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
+    empty.m_IsGamepad = 1;
+    empty.m_GamepadConnected = 1;
+
+    dmGameObject::InputAction& raw = actions[3];
+    raw.m_ActionId = dmHashString64("gamepad_raw");
+    raw.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
+    raw.m_IsGamepad = 1;
+    raw.m_GamepadIndex = unmapped.m_GamepadIndex;
+    raw.m_GamepadUnknown = 1;
+    raw.m_HasGamepadPacket = 1;
+    raw.m_GamepadPacket.m_Axis[0] = 0.5f;
+    const uint32_t last_button = dmHID::MAX_GAMEPAD_BUTTON_COUNT - 1;
+    raw.m_GamepadPacket.m_Buttons[last_button / 32] = 1u << (last_button % 32);
+    raw.m_GamepadPacket.m_Hat[0] = 2;
+
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, actions, DM_ARRAY_SIZE(actions)));
+
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_CONNECTED, "gamepad_combined" },
+        { dmInputDDF::GAMEPAD_RAW, "gamepad_combined" },
+    };
+    dmInputDDF::InputBinding input_binding = {};
+    input_binding.m_GamepadTrigger.m_Data = triggers;
+    input_binding.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_InputContext);
+    dmInput::SetBinding(binding, &input_binding);
+
+    dmHID::HGamepad gamepad = dmHID::GetGamepad(m_HidContext, 0);
+    dmHID::SetGamepadConnectivity(m_HidContext, 0, true);
+    dmHID::SetGamepadAxis(gamepad, 0, 0.75f);
+    dmHID::SetGamepadButton(gamepad, last_button, true);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, m_InputContext));
+
+    dmHID::SetGamepadAxis(gamepad, 0, -0.5f);
+    dmHID::SetGamepadButton(gamepad, last_button, false);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, m_InputContext));
+    dmInput::DeleteBinding(binding);
+
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
-    // test gamepad connected with empty device name
-    dmGameObject::InputAction input_action_empty;
-    input_action_empty.m_ActionId = dmHashString64("gamepad_connected_0");
-    input_action_empty.m_Count = 0;
-    input_action_empty.m_GamepadConnected = 1;
-    res = dmGameObject::DispatchInput(m_Collection, &input_action_empty, 1);
+    lua_State* L = scriptlibcontext.m_LuaState;
+    lua_getglobal(L, "gamepad_input_counts");
+    ASSERT_TRUE(lua_istable(L, -1));
+    const char* components[] = { "script", "gui" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(components); ++i)
+    {
+        dmScript::PushHash(L, dmHashString64(components[i]));
+        lua_gettable(L, -2);
+        ASSERT_EQ((int)DM_ARRAY_SIZE(actions) + 2, lua_tointeger(L, -1));
+        lua_pop(L, 1);
+    }
 
-    ASSERT_TRUE(res == dmGameObject::UpdateResult::UPDATE_RESULT_OK);
-    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-
-    // test gamepad connected with device name and no connected flag
-    dmGameObject::InputAction input_action_other;
-    input_action_other.m_ActionId = dmHashString64("other_event");
-    input_action_other.m_GamepadConnected = 0;
-    input_action_other.m_Count = dmStrlCpy(input_action_other.m_Text, "null_device", sizeof(input_action_other.m_Text));
-    res = dmGameObject::DispatchInput(m_Collection, &input_action_other, 1);
-
-    ASSERT_TRUE(res == dmGameObject::UpdateResult::UPDATE_RESULT_OK);
-    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    lua_pop(L, 1);
 
     // cleanup
     ASSERT_TRUE(dmGameObject::Final(m_Collection));

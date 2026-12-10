@@ -877,27 +877,28 @@ namespace dmGameObject
     {
         HRegister regist = collection->m_Register;
 
-        dmMutex::Lock(regist->m_Mutex);
-        for (uint32_t i = 0; i < regist->m_Collections.Size(); ++i)
         {
-            // TODO This design is not really thought through, since it modifies the m_Collections
-            // member in a hidden context. Reported in DEF-54
-            if (regist->m_Collections[i] == collection)
+            DM_MUTEX_SCOPED_LOCK(regist->m_Mutex);
+            for (uint32_t i = 0; i < regist->m_Collections.Size(); ++i)
             {
-                // Resize m_Collections manually here instead of using EraseSwap.
-                // This is to keep m_Collections in their spawn order, otherwise we run the risk
-                // of deleting proxy collections before their parent/spawning which in turn is
-                // problematic since the "parent" are going to delete the proxy collections they spawned.
-                for (uint32_t j = i; j < regist->m_Collections.Size() - 1; ++j)
+                // TODO This design is not really thought through, since it modifies the m_Collections
+                // member in a hidden context. Reported in DEF-54
+                if (regist->m_Collections[i] == collection)
                 {
-                    regist->m_Collections[j] = regist->m_Collections[j+1];
+                    // Resize m_Collections manually here instead of using EraseSwap.
+                    // This is to keep m_Collections in their spawn order, otherwise we run the risk
+                    // of deleting proxy collections before their parent/spawning which in turn is
+                    // problematic since the "parent" are going to delete the proxy collections they spawned.
+                    for (uint32_t j = i; j < regist->m_Collections.Size() - 1; ++j)
+                    {
+                        regist->m_Collections[j] = regist->m_Collections[j + 1];
+                    }
+
+                    regist->m_Collections.SetSize(regist->m_Collections.Size() - 1);
+                    break;
                 }
-                regist->m_Collections.SetSize(regist->m_Collections.Size() - 1);
-                break;
             }
         }
-
-        dmMutex::Unlock(regist->m_Mutex);
 
         dmResource::UnregisterResourceReloadedCallback(collection->m_Factory, ResourceReloadedCallback, collection);
 
@@ -1483,22 +1484,19 @@ namespace dmGameObject
         if (!collection)
             return INVALID_INSTANCE_POOL_INDEX;
 
-        dmMutex::Lock(collection->m_Mutex);
+        DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
         uint32_t index = INVALID_INSTANCE_POOL_INDEX;
         if (collection->m_InstanceIdPool.Remaining() > 0)
         {
             index = collection->m_InstanceIdPool.Pop();
         }
-        dmMutex::Unlock(collection->m_Mutex);
-
         return index;
     }
 
     void ReleaseInstanceIndex(uint32_t index, Collection* collection)
     {
-        dmMutex::Lock(collection->m_Mutex);
+        DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
         collection->m_InstanceIdPool.Push(index);
-        dmMutex::Unlock(collection->m_Mutex);
     }
 
     void ReleaseInstanceIndex(uint32_t index, HCollection hcollection)
@@ -1528,9 +1526,10 @@ namespace dmGameObject
         // global path
         const char* id_format = "%scollection%d";
         uint32_t index = 0;
-        dmMutex::Lock(collection->m_Mutex);
-        index = collection->m_GenCollectionInstanceCounter++;
-        dmMutex::Unlock(collection->m_Mutex);
+        {
+            DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
+            index = collection->m_GenCollectionInstanceCounter++;
+        }
         dmSnPrintf(buf, bufsize, id_format, ID_SEPARATOR, index);
     }
 
@@ -3784,6 +3783,10 @@ namespace dmGameObject
         if (source.m_HasGamepadPacket)
         {
             action->m_GamepadPacket = source.m_GamepadPacket;
+            if (source.m_GamepadConnected)
+            {
+                memcpy(action->m_GamepadName, source.m_GamepadName, source.m_Count + 1);
+            }
         }
         else if (source.m_HasText)
         {
@@ -3793,6 +3796,7 @@ namespace dmGameObject
         {
             memcpy(action->m_Touch, source.m_Touch, source.m_Count * sizeof(dmHID::Touch));
         }
+
         if (source.m_GamepadConnected)
         {
             action->m_GamepadGuid = source.m_GamepadGuid;

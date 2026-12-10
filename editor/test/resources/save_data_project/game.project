@@ -264,6 +264,10 @@ position_iterations = 2
 sub_step_count = 3
 worker_count = 3
 
+[box3d]
+sub_step_count = 3
+worker_count = 1
+
 [profiler]
 track_cpu = 1
 track_detailed_memory = 1

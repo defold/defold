@@ -997,7 +997,7 @@ namespace dmGameObject
      * @name go.set
      * @param url [type:string|hash|url] url of the game object or component having the property
      * @param property [type:string|hash] id of the property to set
-     * @param value [type:number|boolean|hash|string|url|vector3|vector4|quaternion|resource_data] the value to set
+     * @param value [type:number|boolean|hash|string|url|vector3|vector4|quaternion|matrix4|resource_data] the value to set
      * @param [options] [type:go.property_options] optional property access options
      * @examples
      *
@@ -1011,6 +1011,13 @@ namespace dmGameObject
      *
      * ```lua
      * go.set("#player", "speed", 100)
+     * ```
+     *
+     * Set a material constant of type User Matrix4:
+     *
+     * ```lua
+     * local transform = vmath.matrix4()
+     * go.set("#model", "matrix4_constant", transform)
      * ```
      *
      * @examples

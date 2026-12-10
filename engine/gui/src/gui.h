@@ -417,73 +417,6 @@ namespace dmGui
         PIEBOUNDS_ELLIPSE   = 1,
     };
 
-    /**
-     * Container of input related information.
-     */
-    struct InputAction
-    {
-        InputAction();
-
-        /// Action id, hashed action name
-        dmhash_t m_ActionId;
-        /// Value of the input [0,1]
-        float m_Value;
-        /// Cursor X coordinate, in virtual screen space
-        float m_X;
-        /// Cursor Y coordinate, in virtual screen space
-        float m_Y;
-        /// Cursor dx since last frame, in virtual screen space
-        float m_DX;
-        /// Cursor dy since last frame, in virtual screen space
-        float m_DY;
-        /// Cursor X coordinate, in screen space
-        float m_ScreenX;
-        /// Cursor Y coordinate, in screen space
-        float m_ScreenY;
-        /// Cursor dx since last frame, in screen space
-        float m_ScreenDX;
-        /// Cursor dy since last frame, in screen space
-        float m_ScreenDY;
-        /// Accelerometer x value (if present)
-        float m_AccX;
-        /// Accelerometer y value (if present)
-        float m_AccY;
-        /// Accelerometer z value (if present)
-        float m_AccZ;
-        /// Touch data
-        dmHID::Touch m_Touch[dmHID::MAX_TOUCH_COUNT];
-        /// Number of m_Touch
-        int32_t  m_TouchCount;
-        /// Contains text input if m_HasText, and gamepad name if m_GamepadConnected
-        char     m_Text[dmHID::MAX_CHAR_COUNT];
-        uint32_t m_TextCount;
-        uint32_t m_GamepadIndex;
-        uint32_t m_UserID;
-        dmHID::GamepadPacket m_GamepadPacket;
-
-        uint8_t  m_IsGamepad : 1;
-        uint8_t  m_GamepadUnknown : 1;
-        uint8_t  m_GamepadDisconnected : 1;
-        uint8_t  m_GamepadConnected : 1;
-        uint8_t  m_HasGamepadPacket : 1;
-        /// If input has a text payload (can be true even if text count is 0)
-        uint8_t  m_HasText : 1;
-        /// If the input was 0 last update
-        uint8_t  m_Pressed : 1;
-        /// If the input turned from above 0 to 0 this update
-        uint8_t  m_Released : 1;
-        /// If the input was held enough for the value to be repeated this update
-        uint8_t  m_Repeated : 1;
-        /// If the position fields (m_X, m_Y, m_DX, m_DY) were set and valid to read
-        uint8_t  m_PositionSet : 1;
-        /// If the accelerometer fields (m_AccX, m_AccY, m_AccZ) were set and valid to read
-        uint8_t  m_AccelerationSet : 1;
-        /// If the input action was consumed in an event dispatch
-        uint8_t  m_Consumed : 1;
-        /// Device category (dmHID::InputSource), defaulting to keyboard
-        uint8_t  m_Source : 3;
-    };
-
     struct RenderEntry {
         RenderEntry()
         {
@@ -925,7 +858,7 @@ namespace dmGui
      * @param input_consumed an array of out-parameters signaling if the input was consumed or not
      * @return RESULT_OK on success
      */
-    Result DispatchInput(HScene scene, const InputAction* input_actions, uint32_t input_action_count, bool* input_consumed);
+    Result DispatchInput(HScene scene, const dmGameObject::InputAction* input_actions, uint32_t input_action_count, bool* input_consumed);
 
     /**
      * Run the on_reload-function of the scene script.

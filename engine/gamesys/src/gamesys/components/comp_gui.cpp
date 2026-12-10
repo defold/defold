@@ -3477,68 +3477,8 @@ namespace dmGameSystem
         {
             UpdateGuiLayoutObjectInteraction(gui_component, *params.m_InputAction);
 
-            dmGui::HScene scene = gui_component->m_Scene;
-            dmGui::InputAction gui_input_action;
-            gui_input_action.m_ActionId = params.m_InputAction->m_ActionId;
-            gui_input_action.m_Source = params.m_InputAction->m_Source;
-            gui_input_action.m_Value = params.m_InputAction->m_Value;
-            gui_input_action.m_Pressed = params.m_InputAction->m_Pressed;
-            gui_input_action.m_Released = params.m_InputAction->m_Released;
-            gui_input_action.m_Repeated = params.m_InputAction->m_Repeated;
-            gui_input_action.m_PositionSet = params.m_InputAction->m_PositionSet;
-            gui_input_action.m_X = params.m_InputAction->m_X;
-            gui_input_action.m_Y = params.m_InputAction->m_Y;
-            gui_input_action.m_DX = params.m_InputAction->m_DX;
-            gui_input_action.m_DY = params.m_InputAction->m_DY;
-            gui_input_action.m_ScreenX = params.m_InputAction->m_ScreenX;
-            gui_input_action.m_ScreenY = params.m_InputAction->m_ScreenY;
-            gui_input_action.m_ScreenDX = params.m_InputAction->m_ScreenDX;
-            gui_input_action.m_ScreenDY = params.m_InputAction->m_ScreenDY;
-            gui_input_action.m_GamepadIndex = params.m_InputAction->m_GamepadIndex;
-            gui_input_action.m_IsGamepad = params.m_InputAction->m_IsGamepad;
-            gui_input_action.m_GamepadUnknown = params.m_InputAction->m_GamepadUnknown;
-            gui_input_action.m_GamepadDisconnected = params.m_InputAction->m_GamepadDisconnected;
-            gui_input_action.m_GamepadConnected = params.m_InputAction->m_GamepadConnected;
-            gui_input_action.m_HasGamepadPacket = params.m_InputAction->m_HasGamepadPacket;
-            if (gui_input_action.m_HasGamepadPacket)
-            {
-                gui_input_action.m_GamepadPacket = params.m_InputAction->m_GamepadPacket;
-            }
-            gui_input_action.m_AccX = params.m_InputAction->m_AccX;
-            gui_input_action.m_AccY = params.m_InputAction->m_AccY;
-            gui_input_action.m_AccZ = params.m_InputAction->m_AccZ;
-            gui_input_action.m_AccelerationSet = params.m_InputAction->m_AccelerationSet;
-            gui_input_action.m_UserID = params.m_InputAction->m_UserID;
-
-
-            gui_input_action.m_HasText = params.m_InputAction->m_HasText;
-            gui_input_action.m_TouchCount = 0;
-            gui_input_action.m_TextCount = 0;
-
-            if (gui_input_action.m_GamepadConnected)
-            {
-                size_t text_count = dmStrlCpy(gui_input_action.m_Text, params.m_InputAction->m_Text, sizeof(gui_input_action.m_Text));
-                gui_input_action.m_TextCount = text_count;
-            }
-            else if (params.m_InputAction->m_Count > 0)
-            {
-                if (!gui_input_action.m_HasText)
-                {
-                    gui_input_action.m_TouchCount = params.m_InputAction->m_Count;
-                    int tc = gui_input_action.m_TouchCount;
-                    for (int i = 0; i < tc; ++i) {
-                        gui_input_action.m_Touch[i] = params.m_InputAction->m_Touch[i];
-                    }
-                }
-                else
-                {
-                    size_t text_count = dmStrlCpy(gui_input_action.m_Text, params.m_InputAction->m_Text, sizeof(gui_input_action.m_Text));
-                    gui_input_action.m_TextCount = text_count;
-                }
-            }
-
             bool consumed;
-            dmGui::Result gui_result = dmGui::DispatchInput(scene, &gui_input_action, 1, &consumed);
+            dmGui::Result gui_result = dmGui::DispatchInput(gui_component->m_Scene, params.m_InputAction, 1, &consumed);
             if (gui_result != dmGui::RESULT_OK)
             {
                 return dmGameObject::INPUT_RESULT_UNKNOWN_ERROR;

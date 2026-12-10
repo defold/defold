@@ -1,5 +1,3 @@
-local EXPECTED_TEXT = "A"
-
 local function maybe_done(self)
     if self.script_ok and self.gui_ok then
         sys.exit(0)
@@ -30,7 +28,7 @@ end
 function on_input(self, action_id, action)
     if action_id == hash("text") then
         assert(action.source == hash("text"))
-        assert(action.text == EXPECTED_TEXT)
+        assert(action.text == (expected_input_text or "A"))
         assert(action.value == nil)
         assert(action.pressed == nil)
         self.script_ok = true
