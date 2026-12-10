@@ -2,12 +2,25 @@
     -fx-tab-min-width: 40px;
     -fx-padding: 0 0 0 0;
 
-    &:top > .tab-header-area > .headers-region > .console-tab-base {
-        -fx-background-position: 14 center;
-        -fx-background-repeat: no-repeat;
-        -fx-background-size: 17 17;
-        -fx-padding: 0 14 2 36;
-        -fx-spacing: 0;
+    &:top > .tab-header-area > .headers-region {
+        $icon-left: 14px;
+
+        // Center the visible icon beside the label, accounting for transparent padding.
+        > .console-tab-base {
+            -fx-background-position: $icon-left 39%;
+            -fx-background-repeat: no-repeat;
+            -fx-background-size: 17 17;
+            -fx-padding: 0 14 2 36;
+            -fx-spacing: 0;
+        }
+
+        > .curve-editor-tab {
+            -fx-background-position: $icon-left 30%;
+        }
+
+        > .breakpoints-tab {
+            -fx-background-position: $icon-left 46%;
+        }
     }
 }
 
