@@ -1811,6 +1811,39 @@ TEST_F(FactoryBindingsTest, LoadDuringCancellation)
     EXPECT_EQ(1u, state.m_CallbackCount);
 }
 
+TEST_F(FactoryBindingsTest, FailedSpawnsLeaveRoomForRetry)
+{
+    const uint32_t capacity = 2;
+    dmGameObject::HCollection collection = dmGameObject::NewCollection("factory_retry", m_Factory, m_Register, capacity, 0);
+    ASSERT_TRUE(dmGameObject::Init(collection));
+    dmMessage::URL url;
+    url.m_Socket = dmGameObject::GetMessageSocket(collection);
+    url.m_Path = dmHashString64("/go");
+    url.m_Fragment = dmHashString64("factory");
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, collection, "/factory/dynamic_factory_test.goc", url.m_Path));
+    dmGameSystem::HFactoryWorld world;
+    dmGameSystem::HFactoryComponent component;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(collection, url, &world, &component, 0));
+
+    dmGameObject::HInstance spawned;
+    const dmhash_t id = dmHashString64("/child");
+    const Point3 position(0.0f);
+    const Quat rotation = Quat::identity();
+    const Vector3 scale(1.0f);
+    // Either failure would exhaust the collection if each attempt kept its index.
+    for (uint32_t i = 0; i < capacity; ++i)
+    {
+        ASSERT_EQ(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactorySetPrototype(world, component, "/factory/missing.goc"));
+        EXPECT_EQ(dmGameObject::RESULT_RESOURCE_ERROR, dmGameSystem::CompFactorySpawn(world, component, collection, id, position, rotation, scale, 0, &spawned));
+        ASSERT_EQ(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactorySetPrototype(world, component, "/factory/empty.goc"));
+        EXPECT_EQ(dmGameObject::RESULT_IDENTIFIER_IN_USE, dmGameSystem::CompFactorySpawn(world, component, collection, url.m_Path, position, rotation, scale, 0, &spawned));
+    }
+
+    EXPECT_EQ(dmGameObject::RESULT_OK, dmGameSystem::CompFactorySpawn(world, component, collection, id, position, rotation, scale, 0, &spawned));
+    EXPECT_NE((dmGameObject::HInstance)0, dmGameObject::GetInstanceFromIdentifier(collection, id));
+    dmGameObject::DeleteCollection(collection);
+}
+
 TEST_P(FactoryTest, Test)
 {
     const char* resource_path[] = {

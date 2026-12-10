@@ -122,6 +122,7 @@ namespace dmGameSystem
         dmGameObject::HPrototype prototype = GetPrototype(world->m_Factory, resource);
         if (prototype == 0x0)
         {
+            dmGameObject::ReleaseInstanceIndex(index, collection);
             dmLogError("Unable to find the prototype specified in the factory component.");
             return dmGameObject::RESULT_RESOURCE_ERROR;
         }
@@ -132,7 +133,6 @@ namespace dmGameSystem
         if (result != dmGameObject::RESULT_OK)
         {
             dmLogError("Could not spawn an instance of prototype %s.", path);
-            return result;
         }
 
         if (*out_instance != 0x0)
