@@ -47,6 +47,15 @@ namespace dmScript
         instance->m_URL = url;
     }
 
+    // Leave an unset URL for the owning component to populate at init.
+    inline void RefreshURLSocket(ScriptInstance* instance, dmMessage::HSocket socket)
+    {
+        if (instance->m_URL.m_Socket)
+        {
+            instance->m_URL.m_Socket = socket;
+        }
+    }
+
 }
 
 #endif // DM_SCRIPT_INSTANCE_H

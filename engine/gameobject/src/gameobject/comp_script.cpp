@@ -69,6 +69,15 @@ namespace dmGameObject
         }
     }
 
+    void CompScriptOnWorldReattached(HComponentWorld world, dmMessage::HSocket socket)
+    {
+        CompScriptWorld* script_world = (CompScriptWorld*)world;
+        for (uint32_t i = 0; i < script_world->m_Instances.Size(); ++i)
+        {
+            dmScript::RefreshURLSocket(&script_world->m_Instances[i]->m_ScriptInstance, socket);
+        }
+    }
+
     CreateResult CompScriptCreate(const ComponentCreateParams& params)
     {
         HScript script = (HScript)params.m_Resource;

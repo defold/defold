@@ -442,7 +442,7 @@ TEST_F(GuiTest, ScriptURLWithLateOwnerIdentifier)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-// Reload callbacks must see the reattached GUI socket before init, while active, and after final.
+// Reload callbacks must see the reattached GUI socket, including for a scene spawned into a finalized collection.
 TEST_F(GuiTest, ScriptURLAfterFailedCollectionReload)
 {
     dmGameObjectDDF::InstanceDesc panel = {};
@@ -470,7 +470,8 @@ TEST_F(GuiTest, ScriptURLAfterFailedCollectionReload)
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetScript(dmGui::GetSceneScript(scene), &source));
 
     panel.m_Prototype = "/gui/missing.goc";
-    const char* names[] = { "before_init", "active", "after_final" };
+    const char* names[] = { "before_init", "active", "after_final", "spawned" };
+    const char* owner = "/panel";
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(names); ++i)
     {
@@ -481,6 +482,16 @@ TEST_F(GuiTest, ScriptURLAfterFailedCollectionReload)
         else if (i == 2)
         {
             ASSERT_TRUE(dmGameObject::Final(collection));
+        }
+        else if (i == 3)
+        {
+            owner = "/spawned";
+            dmGameObject::HInstance go = Spawn(m_Factory, collection, "/gui/valid_gui.goc", dmHashString64(owner));
+            ASSERT_NE((dmGameObject::HInstance)0, go);
+            uint32_t type;
+            dmGameObject::HComponent component;
+            ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("gui"), &type, &component, 0));
+            scene = ((dmGameSystem::GuiComponent*)component)->m_Scene;
         }
 
         // A GUI resource reload can run the scene's init even while its game object is inactive.
@@ -496,7 +507,7 @@ TEST_F(GuiTest, ScriptURLAfterFailedCollectionReload)
         const dmMessage::URL* url = dmScript::ToURL(L, -1);
         ASSERT_NE((void*)0, url);
         EXPECT_EQ(dmHashString64(names[i]), url->m_Socket);
-        EXPECT_EQ(dmHashString64("/panel"), url->m_Path);
+        EXPECT_EQ(dmHashString64(owner), url->m_Path);
         EXPECT_EQ(dmHashString64("gui"), url->m_Fragment);
         lua_pop(L, 1);
     }

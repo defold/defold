@@ -775,6 +775,19 @@ namespace dmGameSystem
         return dmGameObject::CREATE_RESULT_OK;
     }
 
+    static void CompGuiOnWorldReattached(dmGameObject::HComponentWorld world, dmMessage::HSocket socket)
+    {
+        GuiWorld* gui_world = (GuiWorld*)world;
+        for (uint32_t i = 0; i < gui_world->m_Components.Size(); ++i)
+        {
+            dmScript::ScriptInstance* script = dmGui::GetSceneScriptInstance(gui_world->m_Components[i]->m_Scene);
+            if (script)
+            {
+                dmScript::RefreshURLSocket(script, socket);
+            }
+        }
+    }
+
     static dmGameObject::CreateResult CompGuiDeleteWorld(const dmGameObject::ComponentDeleteWorldParams& params)
     {
         GuiWorld* gui_world = (GuiWorld*)params.m_World;
@@ -4065,6 +4078,7 @@ namespace dmGameSystem
 
         ComponentTypeSetNewWorldFn(type, CompGuiNewWorld);
         ComponentTypeSetDeleteWorldFn(type, CompGuiDeleteWorld);
+        type->m_OnWorldReattached = CompGuiOnWorldReattached;
         ComponentTypeSetCreateFn(type, CompGuiCreate);
         ComponentTypeSetDestroyFn(type, CompGuiDestroy);
         ComponentTypeSetInitFn(type, CompGuiInit);

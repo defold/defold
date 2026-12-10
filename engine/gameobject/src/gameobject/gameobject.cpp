@@ -849,6 +849,19 @@ namespace dmGameObject
             }
         }
 
+        // Spawned components can be initialized even when the collection itself is inactive.
+        if (collection->m_InstanceIndices.Size())
+        {
+            for (uint32_t i = 0; i < collection->m_ComponentWorldsCreated; ++i)
+            {
+                FWorldReattached on_reattached = regist->m_ComponentTypes[i].m_OnWorldReattached;
+                if (on_reattached)
+                {
+                    on_reattached(collection->m_ComponentWorlds[i], collection->m_ComponentSocket);
+                }
+            }
+        }
+
         dmResource::RegisterResourceReloadedCallback(collection->m_Factory, ResourceReloadedCallback, collection);
 
         DM_MUTEX_SCOPED_LOCK(regist->m_Mutex);
