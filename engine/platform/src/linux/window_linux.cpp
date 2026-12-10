@@ -215,6 +215,11 @@ namespace dmPlatform
         ++w->m_OpenGeneration;
         w->m_Open = true;
         SetSwapInterval(w, 1);
+        if (!params.m_Hidden)
+        {
+            ShowWindow(w);
+        }
+
         return WINDOW_RESULT_OK;
     }
 

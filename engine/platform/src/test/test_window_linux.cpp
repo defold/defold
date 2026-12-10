@@ -367,6 +367,39 @@ static HWindow NewX11TestWindow()
     return window;
 }
 
+// WindowOpen must map a visible window and leave a hidden one unmapped on both Linux backends.
+TEST(LinuxWindow, InitialVisibility)
+{
+    HWindow window = WindowNew();
+    if (!window)
+    {
+        SKIP();
+    }
+
+    WindowCreateParams params = Params();
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    for (int hidden = 0; hidden <= 1; ++hidden)
+    {
+        params.m_Hidden = hidden;
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
+        EXPECT_EQ(hidden == 0, window->m_Shown);
+        if (window->m_X11)
+        {
+            XWindowAttributes attributes;
+            ASSERT_TRUE(XGetWindowAttributes(window->m_Display, window->m_Xid, &attributes));
+            EXPECT_EQ(hidden ? IsUnmapped : IsViewable, attributes.map_state);
+        }
+        else
+        {
+            EXPECT_EQ(hidden != 0, window->m_Wayland->m_Unmapped);
+        }
+
+        WindowClose(window);
+    }
+
+    WindowDelete(window);
+}
+
 struct X11ResizeEvents
 {
     uint32_t m_Count, m_Width, m_Height;
