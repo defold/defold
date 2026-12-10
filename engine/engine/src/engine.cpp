@@ -1408,6 +1408,7 @@ namespace dmEngine
         window_params.m_Fullscreen              = (bool) dmConfigFile::GetInt(engine->m_Config, "display.fullscreen", 0);
         window_params.m_HighDPI                 = (bool) dmConfigFile::GetInt(engine->m_Config, "display.high_dpi", 0);
         window_params.m_FocusOnShow             = (bool) dmConfigFile::GetInt(engine->m_Config, "display.focus_on_show", 1);
+        window_params.m_Hidden                  = true; // Show the player after bootstrap content and display profiles are ready.
         window_params.m_StorePlacement          = true;
         window_params.m_BackgroundColor         = clear_color;
 #if defined(__EMSCRIPTEN__)
