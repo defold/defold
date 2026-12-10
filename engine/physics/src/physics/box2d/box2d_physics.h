@@ -108,7 +108,8 @@ namespace dmPhysics
         // Grids represent each layer as a separate body
         ShapeData** m_Shapes;
         uint8_t     m_ShapeCount;
-        bool        m_TransformSyncPending;
+        uint8_t     m_TransformSyncPending:1;
+        uint8_t     :7;
     };
 
     struct ContactPair

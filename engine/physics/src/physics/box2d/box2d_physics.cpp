@@ -355,7 +355,7 @@ namespace dmPhysics
     void RequestTransformSync(void* body_context)
     {
         Body* body = (Body*)body_context;
-        body->m_TransformSyncPending = true;
+        body->m_TransformSyncPending = 1;
     }
 
     static uint64_t GetContactKey(b2ContactId contact_id)
@@ -1081,7 +1081,7 @@ namespace dmPhysics
                         b2BodyId body_id = body->m_BodyId;
                         if (b2Body_GetType(body_id) == b2_dynamicBody && b2Body_IsEnabled(body_id))
                         {
-                            body->m_TransformSyncPending = false;
+                            body->m_TransformSyncPending = 0;
                             SetDynamicTransform(world, b2Body_GetUserData(body_id), b2Body_GetTransform(body_id));
                         }
                     }
@@ -1981,7 +1981,7 @@ namespace dmPhysics
         body->m_BodyId     = bodyId;
         body->m_Shapes     = (ShapeData**) malloc(shape_count * sizeof(ShapeData*));
         body->m_ShapeCount = shape_count;
-        body->m_TransformSyncPending = false;
+        body->m_TransformSyncPending = 0;
 
         Vector3 zero_vec3 = Vector3(0);
         for (uint32_t i = 0; i < shape_count; ++i)
