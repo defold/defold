@@ -419,8 +419,8 @@ protected:
     }
 };
 
-#if defined(DM_PLATFORM_MACOS)
-// Both Cocoa show policies must save the resized client frame without an extra WindowShow call.
+#if defined(DM_PLATFORM_MACOS) || defined(_WIN32)
+// An initially visible window must save the resized client frame with either focus policy.
 TEST_F(WindowPlacementTest, InitialShowSavesPlacement)
 {
     m_Params.m_Hidden = false;
