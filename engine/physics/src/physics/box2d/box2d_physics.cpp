@@ -314,6 +314,11 @@ namespace dmPhysics
         return (void*)&world->m_WorldId;
     }
 
+    const void* GetWorldContext2DReadOnly(const World2D* world)
+    {
+        return &world->m_WorldId;
+    }
+
     void* GetCollisionObjectContext2D(HCollisionObject2D collision_object)
     {
         ((Body*)collision_object)->m_World->m_ExternalBox2DAccess = 1;

@@ -359,6 +359,11 @@ namespace dmPhysics
         return 0;
     }
 
+    const void* GetWorldContext2DReadOnly(const World2D* world)
+    {
+        return 0;
+    }
+
     void* GetCollisionObjectContext2D(HCollisionObject2D collision_object)
     {
         return 0;

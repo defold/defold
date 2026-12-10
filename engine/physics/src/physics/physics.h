@@ -360,6 +360,9 @@ namespace dmPhysics
     void* GetWorldContext2D(HWorld2D world);
     void* GetCollisionObjectContext2D(HCollisionObject2D collision_object);
 
+    // Borrowed native world access for queries and reading event buffers.
+    const void* GetWorldContext2DReadOnly(const World2D* world);
+
     /**
      * Arguments passed to the StepWorld* functions.
      */
