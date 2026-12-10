@@ -1,14 +1,22 @@
-# inline_libraries.py
-Generates inline HTML content tags from external JavaScript, CSS and image files.
+# Report libraries
 
-To avoid having to copy third party JS/CSS libraries when generating build reports inside the Defold editor we instead inline the needed files so we can serve just one HTML file.
+Bob embeds these styles and scripts in the build and bundle reports so each
+report can open as one standalone HTML file.
 
-## Usage
-Running the script will print the concatenation of all JS and CSS files (under `js`/ and `css/`) as two HTML tags (`<style>`/`<script>`). It also tries to inline images references by CSS `url()` entries by looking for the files under `images/` and replacing them with inline base64 `data:` URLs.
+The Bootstrap stylesheet omits the unused Glyphicons font and icon definitions.
+D3 and Dimple render the chart and directory tree. DataTables 3.1.6 supplies
+the resource table and includes local guards for prototype keys in its
+`assignDeepObjects` and `escapeObject` utilities.
+[DataTables release files](https://cdn.datatables.net/3.1.6/)
 
-    $ ./inline_libraries.py
+After updating a library, regenerate the embedded block from the repository root.
 
-The output should be used when updating the libraries for `com.dynamo.cr/com.dynamo.cr.bob/lib/report_template.html`.
+```sh
+python3 share/report_libs/inline_libraries.py --update
+```
 
-# Build time report
-Build time report is avaliable here: https://github.com/defold/build-time-report
+Use `--check` to verify the checked-in block. Running the script without
+arguments prints the styles and scripts to standard output.
+
+The time profiling report is maintained in its own repository.
+[Build-time report sources](https://github.com/defold/build-time-report)

@@ -19,7 +19,7 @@
 #include "dlib/time.h"
 
 #include <dlib/jobsystem.h>
-#include <dlib/thread.h> // We want the defines DM_HAS_THREADS
+#include <dlib/thread.h>
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
@@ -93,6 +93,26 @@ static int32_t ProcessCounted(HJobContext context, HJob job, void* user_context,
 {
     dmAtomicIncrement32((int32_atomic_t*)user_context);
     return 1;
+}
+
+// Threaded builds create the requested workers. Single-threaded builds process the job on update.
+TEST(dmJobSystem, RequestedWorkerCount)
+{
+    JobSystemCreateParams params = { "count", 2 };
+    HJobContext context = JobSystemCreate(&params);
+    ASSERT_NE((HJobContext)0, context);
+#if defined(DM_HAS_THREADS)
+    EXPECT_EQ((uint32_t)params.m_ThreadCount, JobSystemGetWorkerCount(context));
+#else
+    EXPECT_EQ(0u, JobSystemGetWorkerCount(context));
+    int32_atomic_t processed = 0;
+    Job job = { ProcessCounted, 0, (void*)&processed, 0 };
+    EXPECT_EQ(JOBSYSTEM_RESULT_OK, JobSystemPushJob(context, JobSystemCreateJob(context, &job)));
+    EXPECT_EQ(0, dmAtomicGet32(&processed));
+    JobSystemUpdate(context, 0);
+    EXPECT_EQ(1, dmAtomicGet32(&processed));
+#endif
+    JobSystemDestroy(context);
 }
 
 #if defined(DM_HAS_THREADS)

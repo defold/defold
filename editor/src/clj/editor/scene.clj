@@ -2589,4 +2589,5 @@
                            {:name "height"
                             :in "query"
                             :schema {:type "integer"}}]
-              :responses {"200" {:content {"image/png" {}}}}}})}})
+              :responses {"200" {:description "Scene preview"
+                                 :content {"image/png" {}}}}}})}})

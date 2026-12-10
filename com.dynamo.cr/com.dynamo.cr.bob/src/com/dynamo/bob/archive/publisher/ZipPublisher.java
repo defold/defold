@@ -92,7 +92,6 @@ public class ZipPublisher extends Publisher {
             }
 
             zipEntries.clear();
-            entries.clear();
 
             BufferedOutputStream resourcePackOutputStream = new BufferedOutputStream(Files.newOutputStream(this.tempZipFile.toPath()));
             zipOutputStream = new ZipOutputStream(resourcePackOutputStream);
@@ -130,7 +129,6 @@ public class ZipPublisher extends Publisher {
         final String archiveEntryHexdigest = entry.getHexDigest();
         final String archiveEntryName = entry.getName();
         final String zipEntryName = (archiveEntryHexdigest != null) ? archiveEntryHexdigest : archiveEntryName;
-        entries.put(archiveEntryName, entry);
         if (!zipEntries.add(zipEntryName)) {
             return;
         }
@@ -155,7 +153,6 @@ public class ZipPublisher extends Publisher {
         final String archiveEntryHexdigest = entry.getHexDigest();
         final String archiveEntryName = entry.getName();
         final String zipEntryName = (archiveEntryHexdigest != null) ? archiveEntryHexdigest : archiveEntryName;
-        entries.put(archiveEntryName, entry);
         if (!zipEntries.add(zipEntryName)) {
             entry.setDuplicatedDataBlob(true);
             return;

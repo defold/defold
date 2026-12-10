@@ -568,10 +568,11 @@ namespace dmHttpService
 
         // Publish the request and its cancellation state together. Cancellation
         // can arrive before the worker starts or while the request is active.
-        dmMutex::Lock(worker->m_Service->m_RequestMutex);
-        worker->m_Request = request;
-        dmAtomicStore32(&worker->m_Canceled, request->m_HttpRequest ? dmAtomicGet32(&request->m_HttpRequest->m_CancelFlag) : 0);
-        dmMutex::Unlock(worker->m_Service->m_RequestMutex);
+        {
+            DM_MUTEX_SCOPED_LOCK(worker->m_Service->m_RequestMutex);
+            worker->m_Request = request;
+            dmAtomicStore32(&worker->m_Canceled, request->m_HttpRequest ? dmAtomicGet32(&request->m_HttpRequest->m_CancelFlag) : 0);
+        }
 
         if (worker->m_Client == 0 ||
             !dmURI::Compare(&url, &worker->m_CurrentURL) ||
@@ -675,9 +676,8 @@ namespace dmHttpService
             SendResponse(request, 0, worker->m_Headers.Begin(), worker->m_Headers.Size(), worker->m_Response.Begin(), worker->m_Response.Size(), request->m_Url, worker->m_Filepath, worker->m_RangeStart, worker->m_RangeEnd, worker->m_DocumentSize, dmHttpClient::RESULT_SOCKET_ERROR);
         }
 
-        dmMutex::Lock(worker->m_Service->m_RequestMutex);
+        DM_MUTEX_SCOPED_LOCK(worker->m_Service->m_RequestMutex);
         worker->m_Request = 0;
-        dmMutex::Unlock(worker->m_Service->m_RequestMutex);
     }
 
     static void InitRequestContext(RequestContext* context, Request* request)
@@ -938,7 +938,7 @@ namespace dmHttpService
 
         *request_handle = HTTP_REQUEST_HANDLE_INVALID;
 
-        dmMutex::Lock(service->m_RequestMutex);
+        DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
 
         uint16_t generation = NextRequestGeneration(service);
 
@@ -959,7 +959,6 @@ namespace dmHttpService
             index = service->m_RequestSlotCount;
             if (index >= REQUEST_HANDLE_MAX_SLOT_COUNT)
             {
-                dmMutex::Unlock(service->m_RequestMutex);
                 return HTTP_RESULT_INVAL;
             }
 
@@ -970,7 +969,6 @@ namespace dmHttpService
                 HttpRequestSlot* slots = (HttpRequestSlot*)realloc(service->m_RequestSlots, sizeof(HttpRequestSlot) * capacity);
                 if (!slots)
                 {
-                    dmMutex::Unlock(service->m_RequestMutex);
                     return HTTP_RESULT_IO_ERROR;
                 }
 
@@ -995,7 +993,6 @@ namespace dmHttpService
         request->m_Handle = handle;
         *request_handle = handle;
 
-        dmMutex::Unlock(service->m_RequestMutex);
         return HTTP_RESULT_OK;
     }
 
@@ -1007,7 +1004,7 @@ namespace dmHttpService
             return;
         }
 
-        dmMutex::Lock(service->m_RequestMutex);
+        DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
 
         uint32_t index;
         uint16_t generation;
@@ -1022,8 +1019,6 @@ namespace dmHttpService
 
         request->m_Owner = 0;
         request->m_Handle = HTTP_REQUEST_HANDLE_INVALID;
-
-        dmMutex::Unlock(service->m_RequestMutex);
     }
 
     static HttpResult CancelRequestInternal(HHttpService http_service, HttpRequest* request)
@@ -1105,7 +1100,7 @@ namespace dmHttpService
             return HTTP_RESULT_INVAL;
         }
 
-        dmMutex::Lock(http_service->m_RequestMutex);
+        DM_MUTEX_SCOPED_LOCK(http_service->m_RequestMutex);
 
         HttpResult result = HTTP_RESULT_INVAL;
         if (index < http_service->m_RequestSlotCount)
@@ -1117,7 +1112,6 @@ namespace dmHttpService
             }
         }
 
-        dmMutex::Unlock(http_service->m_RequestMutex);
         return result;
     }
 

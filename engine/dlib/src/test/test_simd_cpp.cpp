@@ -13,4 +13,4 @@
 // specific language governing permissions and limitations under the License.
 
 // Include first from C++ to catch standard library templates inside a C linkage block.
-#include <simd/simd.h>
+#include <dlib/simd/simd.h>

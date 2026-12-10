@@ -706,7 +706,9 @@
         (finally
           (handler/unregister! ::resource-selection-menubar))))))
 
-(deftest editor-script-commands-preserve-declaration-order-test
+;; Commands from multiple editor scripts follow natural script path order.
+;; Each script keeps its declaration order.
+(deftest editor-script-command-order-test
   (test-util/with-loaded-project "test/resources/editor_extensions/command_order_project"
     (reload-editor-scripts! project)
     (let [command-labels (into []
@@ -718,7 +720,8 @@
                                         (some-> (handler/active command (eval-handler-contexts :global []) {})
                                                 handler/label))))
                                (handler/realize-menu :editor.app-view/edit-end))]
-      (is (= ["Command 7"
+      (is (= ["Other Script Command"
+              "Command 7"
               "Command 2"
               "Command 9"
               "Command 1"

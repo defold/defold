@@ -83,18 +83,27 @@
       nil)))
 
 (defn make-async-copy-state [width height]
-  {:width width
-   :height height
-   :state :done
-   :pbo 0
-   :pbo-size nil
-   :images [(take-image! width height)
-            (take-image! width height)]
-   :buffer-update-callback (->PixelWriteCallback nil)
-   :current-image 0})
+  ;; Use the same integer pixel dimensions for the PBO and cached images.
+  ;; Using fractional dimensions for PBO allocation can overflow a reused image.
+  ;; See https://github.com/defold/defold/issues/13906.
+  (let [width (int width)
+        height (int height)]
+    {:width width
+     :height height
+     :state :done
+     :pbo 0
+     :pbo-size nil
+     :images [(take-image! width height)
+              (take-image! width height)]
+     :buffer-update-callback (->PixelWriteCallback nil)
+     :current-image 0}))
 
 (defn request-resize [async-copy-state width height]
-  (assoc async-copy-state :width width :height height))
+  ;; Floor resize dimensions too, matching the framebuffer and cached images
+  ;; to prevent the buffer-size mismatch investigated in #13906.
+  (assoc async-copy-state
+    :width (int width)
+    :height (int height)))
 
 (defn dispose! [{:keys [pbo images]} ^GL3 gl]
   (.glDeleteBuffers gl 1 (int-array [pbo]) 0)
@@ -166,8 +175,8 @@
           writable-image ^WritableImage (:image image)
           {:keys [^int width ^int height]} pbo-size]
       (cond-> async-copy-state
-        (or (not= (.getWidth writable-image) width)
-            (not= (.getHeight writable-image) height))
+        (or (not= (int (.getWidth writable-image)) width)
+            (not= (int (.getHeight writable-image)) height))
         (assoc-in [:images current-image] (take-image! width height))))))
 
 (defn- copy-pbo-to-image! [async-copy-state ^GL3 gl]

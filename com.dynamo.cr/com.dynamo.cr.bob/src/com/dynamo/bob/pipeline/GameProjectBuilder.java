@@ -41,7 +41,6 @@ import com.dynamo.bob.ProtoBuilder;
 import com.dynamo.bob.Task;
 import com.dynamo.bob.Task.TaskBuilder;
 import com.dynamo.bob.archive.ArchiveBuilder;
-import com.dynamo.bob.archive.EngineVersion;
 import com.dynamo.bob.archive.ManifestBuilder;
 import com.dynamo.bob.archive.packages.PackageBuilder;
 import com.dynamo.bob.archive.packages.PackageResolver;
@@ -306,7 +305,6 @@ public class GameProjectBuilder extends Builder {
     private ManifestBuilder createManifestBuilder(ResourceGraph resourceGraph) throws IOException {
         String projectIdentifier = project.getProjectProperties().getStringValue("project", "title", "<anonymous>");
         final String variant = project.option("variant", Bob.VARIANT_RELEASE);
-        String supportedEngineVersionsString = project.getPublisher().getSupportedVersions();
 
         ManifestBuilder manifestBuilder = new ManifestBuilder();
         manifestBuilder.setResourceHashAlgorithm(HashAlgorithm.HASH_SHA1);
@@ -316,14 +314,6 @@ public class GameProjectBuilder extends Builder {
         manifestBuilder.setBuildVariant(variant);
         manifestBuilder.setResourceGraph(resourceGraph);
         manifestBuilder.setLegacyDependants(PackageBuilder.manifestPath(project).isEmpty());
-
-        manifestBuilder.addSupportedEngineVersion(EngineVersion.version);
-        if (supportedEngineVersionsString != null) {
-            String[] supportedEngineVersions = supportedEngineVersionsString.split("\\s*,\\s*");
-            for (String supportedEngineVersion : supportedEngineVersions) {
-                manifestBuilder.addSupportedEngineVersion(supportedEngineVersion.trim());
-            }
-        }
 
         return manifestBuilder;
     }

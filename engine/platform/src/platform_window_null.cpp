@@ -376,6 +376,11 @@ namespace dmPlatform
         (void) window;
     }
 
+    void AndroidEndFrame(HWindow window)
+    {
+        (void) window;
+    }
+
     EGLContext GetAndroidEGLContext()
     {
         return EGL_NO_CONTEXT;
