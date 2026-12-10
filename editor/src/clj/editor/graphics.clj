@@ -31,6 +31,7 @@
   (:import [com.dynamo.graphics.proto Graphics$VertexAttribute]
            [com.google.protobuf ByteString]
            [java.nio ByteBuffer]
+           [java.util Arrays]
            [javax.vecmath Matrix4d Point3d]))
 
 (set! *warn-on-reflection* true)
@@ -917,8 +918,8 @@
               buffer-data-type
               (graphics.types/data-type-buffer-data-type data-type)
 
-              element-count
-              (graphics.types/vector-type-component-count vector-type)
+              attribute-byte-size
+              (graphics.types/attribute-info-byte-size attribute)
 
               normalize (:normalize attribute)
               name-key (:name-key attribute)
@@ -1024,10 +1025,7 @@
             ;; Mesh data doesn't exist. Use the attribute data from the material
             ;; or overrides. If the material does not declare an attribute bound
             ;; by the shader, use a default that makes sense for the attribute.
-            (let [attribute-byte-count-max
-                  (* element-count (buffers/type-size buffer-data-type))
-
-                  attribute-data-type
+            (let [attribute-data-type
                   (graphics.types/buffer-data-type-data-type buffer-data-type)
 
                   default-attribute-bytes
@@ -1037,18 +1035,14 @@
                 (fn renderable-data->attribute-bytes [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
 
-                        attribute-bytes
+                        ^bytes attribute-bytes
                         (get (:vertex-attribute-bytes renderable-data) name-key default-attribute-bytes)]
-                    ;; Clamp the buffer if the container format is smaller than
-                    ;; specified in the material
-                    (if (> (count attribute-bytes) attribute-byte-count-max)
-                      (let [attribute-bytes-clamped
-                            (byte-array attribute-byte-count-max)]
-                        (System/arraycopy attribute-bytes 0 attribute-bytes-clamped 0 attribute-byte-count-max)
-                        (repeat vertex-count attribute-bytes-clamped))
-                      (repeat vertex-count attribute-bytes)))))))
+                    ;; Pad or truncate once per renderable to fill the slot.
+                    (repeat vertex-count
+                            (if (= (alength attribute-bytes) attribute-byte-size)
+                              attribute-bytes
+                              (Arrays/copyOf attribute-bytes (int attribute-byte-size)))))))))
           (-> reduce-info
               (update semantic-type inc)
-              (assoc :attribute-byte-offset (+ attribute-byte-offset
-                                               (graphics.types/attribute-info-byte-size attribute)))))))
+              (assoc :attribute-byte-offset (+ attribute-byte-offset attribute-byte-size))))))
     (.position buf (.limit buf))))

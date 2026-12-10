@@ -14,6 +14,7 @@
 
 (ns editor.graphics-test
   (:require [clojure.test :refer :all]
+            [editor.buffers :as buffers]
             [editor.graphics :as graphics]
             [editor.graphics.types :as graphics.types]
             [util.coll :refer [pair]])
@@ -332,3 +333,30 @@
         (.flip buffer)
         (is (= (mapv float expected)
                (mapv (fn [_] (.getFloat buffer)) expected)))))))
+
+;; A short custom attribute must overwrite the previous draw's trailing value.
+(deftest short-attribute-zero-pads-reused-buffer-test
+  (let [attribute
+        {:name-key :custom
+         :semantic-type :semantic-type-none
+         :vector-type :vector-type-vec4
+         :data-type :type-float}
+
+        vertex-description
+        {:size (* 4 Float/BYTES)
+         :attributes [attribute]}
+
+        buffer
+        (buffers/new-byte-buffer (:size vertex-description) :byte-order/native)]
+    (doseq [[values expected] [[[1.0 2.0 3.0 9.0] [1.0 2.0 3.0 9.0]]
+                               [[4.0 5.0 6.0] [4.0 5.0 6.0 0.0]]]]
+      (let [[attribute-bytes]
+            (graphics/attribute->bytes+error-message (assoc attribute :values values))
+
+            renderable-data
+            {:position-data [[0.0 0.0 0.0]]
+             :vertex-attribute-bytes {:custom attribute-bytes}}]
+        (.clear buffer)
+        (graphics/put-attribute-data! buffer vertex-description [renderable-data])
+        (.flip buffer)
+        (is (= expected (mapv (fn [_] (.getFloat buffer)) expected)))))))
