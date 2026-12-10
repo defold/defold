@@ -209,12 +209,6 @@ namespace dmRender
      * @name dmRender::RenderObject::MAX_UNIFORM_BUFFER_COUNT
      */
 
-    struct SamplerTextureBinding
-    {
-        HSampler             m_Sampler;
-        dmGraphics::HTexture m_Texture;
-    };
-
     /*#
      * Render objects represent an actual draw call
      * @struct
@@ -227,8 +221,6 @@ namespace dmRender
      * @member m_IndexBuffer [type: dmGraphics::HIndexBuffer] the index buffer
      * @member m_Material [type: dmRender::HMaterial] the material
      * @member m_Textures [type: dmGraphics::HTexture[]] the textures
-     * @member m_UnassignedTextures [type: const dmRender::SamplerTextureBinding*] single-handle textures to bind at free units for this draw. The bindings must live through the draw.
-     * @member m_UnassignedTextureCount [type: uint8_t] number of unassigned textures
      * @member m_UniformBuffers [type: dmRender::HUniformBufferBinding[]] the uniform buffer bindings; zero marks an unused slot
      * @member m_PrimitiveType [type: dmGraphics::PrimitiveType] the primitive type
      * @member m_IndexType [type: dmGraphics::Type] the index type (16/32 bit)
@@ -284,8 +276,6 @@ namespace dmRender
         uint8_t                         m_SetBlendFactors : 1;
         uint8_t                         m_SetStencilTest : 1;
         uint8_t                         m_SetFaceWinding : 1;
-        uint8_t                         m_UnassignedTextureCount;
-        const SamplerTextureBinding*    m_UnassignedTextures;
     };
 
     /*#

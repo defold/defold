@@ -346,6 +346,14 @@ namespace dmRender
 
     HMaterial GetContextMaterial(HRenderContext render_context);
 
+    struct TextureBinding
+    {
+        dmhash_t             m_Samplerhash;
+        dmGraphics::HTexture m_Texture;
+    };
+
+    // Bind these single-handle textures by sampler name on the active material for this draw.
+    Result AddToRender(HRenderContext context, RenderObject* ro, const TextureBinding* textures, uint32_t texture_count);
     Result ClearRenderObjects(HRenderContext context);
 
     // Takes the contents of the render list, sorts by view and inserts all the objects in the

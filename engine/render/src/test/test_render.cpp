@@ -1229,6 +1229,61 @@ TEST_F(dmRenderTest, TestSparseComputeTextureBindings)
     dmGraphics::DeleteProgram(m_GraphicsContext, program);
 }
 
+// A skipped submission and a cleared queue must never supply another draw's fallback texture.
+TEST_F(dmRenderTest, UnassignedTexturesFollowDrawSubmissions)
+{
+    const uint32_t overflow_index = dmRender::RenderObject::MAX_TEXTURE_COUNT;
+    char names[overflow_index + 1][16];
+    dmGraphics::ShaderDescBuilder builder;
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    for (uint32_t i = 0; i <= overflow_index; ++i)
+    {
+        dmSnPrintf(names[i], sizeof(names[i]), "tex%u", i);
+        builder.AddTexture(names[i], i, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    }
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, builder.Get(), 0, 0);
+    dmRender::HMaterial material = dmRender::NewMaterial(m_Context, program);
+    dmhash_t sampler = dmHashString64(names[overflow_index]);
+    ASSERT_TRUE(dmRender::SetMaterialSampler(material, sampler, overflow_index,
+                                             dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                             dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f));
+    dmhash_t tag = dmHashString64("model");
+    dmRender::SetMaterialTags(material, 1, &tag);
+    dmRender::RenderObject skipped;
+    skipped.m_Material = material;
+    dmRender::RenderObject visible;
+    visible.m_Material = material;
+    visible.m_VertexCount = 1;
+    visible.m_VertexBuffer = dmGraphics::NewVertexBuffer(m_GraphicsContext, 0, 0, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    visible.m_VertexDeclaration = dmGraphics::NewVertexDeclaration(m_GraphicsContext, 0, 0);
+    dmRender::TextureBinding first = { sampler, MakeDummyTexture(m_GraphicsContext) };
+    dmRender::TextureBinding second = { sampler, MakeDummyTexture(m_GraphicsContext) };
+
+    dmGraphics::HTexture pass_texture = MakeDummyTexture(m_GraphicsContext);
+    dmRender::SetTextureBindingByUnit(m_Context, 0, pass_texture);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &skipped, &first, 1));
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &visible, &second, 1));
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+    ASSERT_EQ(-1, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, first.m_Texture, 0));
+    ASSERT_EQ(1, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, second.m_Texture, 0));
+    ASSERT_EQ(1u, dmGraphics::TestGetSamplerUnit(program, names[overflow_index]));
+    dmRender::SetTextureBindingByUnit(m_Context, 0, 0);
+
+    dmRender::ClearRenderObjects(m_Context);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &visible));
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+    ASSERT_EQ(-1, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, first.m_Texture, 0));
+    dmRender::ClearRenderObjects(m_Context);
+    dmGraphics::DeleteTexture(m_GraphicsContext, pass_texture);
+    dmGraphics::DeleteTexture(m_GraphicsContext, second.m_Texture);
+    dmGraphics::DeleteTexture(m_GraphicsContext, first.m_Texture);
+    dmGraphics::DeleteVertexDeclaration(visible.m_VertexDeclaration);
+    dmGraphics::DeleteVertexBuffer(visible.m_VertexBuffer);
+    dmRender::DeleteMaterial(m_Context, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
 TEST_F(dmRenderTest, TestRenderObjectMaxTextureBindings)
 {
     dmGraphics::ShaderDescBuilder shader_desc_builder;

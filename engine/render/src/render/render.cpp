@@ -606,9 +606,44 @@ namespace dmRender
         return RESULT_OK;
     }
 
+    Result AddToRender(HRenderContext context, RenderObject* ro, const TextureBinding* textures, uint32_t texture_count)
+    {
+        Result result = AddToRender(context, ro);
+        if (result != RESULT_OK)
+        {
+            return result;
+        }
+
+        HMaterial material = context->m_Material ? context->m_Material : ro->m_Material;
+        for (uint32_t i = 0; i < texture_count; ++i)
+        {
+            if (!textures[i].m_Texture)
+            {
+                continue;
+            }
+
+            uint32_t index = GetMaterialSamplerIndex(material, textures[i].m_Samplerhash);
+            if (index < RenderObject::MAX_TEXTURE_COUNT)
+            {
+                ro->m_Textures[index] = textures[i].m_Texture;
+            }
+            else if (index != INVALID_SAMPLER_UNIT)
+            {
+                if (context->m_UnassignedTextures.Full())
+                {
+                    context->m_UnassignedTextures.OffsetCapacity(8);
+                }
+                QueuedTextureBinding binding = { context->m_RenderObjects.Size() - 1, index, textures[i].m_Texture };
+                context->m_UnassignedTextures.Push(binding);
+            }
+        }
+        return RESULT_OK;
+    }
+
     Result ClearRenderObjects(HRenderContext context)
     {
         context->m_RenderObjects.SetSize(0);
+        context->m_UnassignedTextures.SetSize(0);
         ClearDebugRenderObjects(context);
 
         // Should probably be moved and/or refactored, see case 2261
@@ -1776,6 +1811,7 @@ namespace dmRender
 
         // Each pass owns its output, including passes with no visible items.
         context->m_RenderObjects.SetSize(0);
+        context->m_UnassignedTextures.SetSize(0);
         if (context->m_RenderListScratch.m_SortBuffer.Empty())
         {
             return RESULT_OK;
@@ -1964,8 +2000,15 @@ namespace dmRender
 
         dmGraphics::PipelineState ps_orig = dmGraphics::GetPipelineState(context);
 
+        const dmArray<QueuedTextureBinding>& bindings = render_context->m_UnassignedTextures;
+        uint32_t next_binding = 0;
         for (uint32_t i = 0; i < render_context->m_RenderObjects.Size(); ++i)
         {
+            uint32_t first_binding = next_binding;
+            while (next_binding < bindings.Size() && bindings[next_binding].m_DrawIndex == i)
+            {
+                ++next_binding;
+            }
             RenderObject* ro = render_context->m_RenderObjects[i];
             if (ro->m_VertexCount == 0)
             {
@@ -2040,21 +2083,21 @@ namespace dmRender
                         next_texture_unit++;
                     }
                 }
-                else if (bound_count < ro->m_UnassignedTextureCount && i >= next_texture_unit)
+                else if (first_binding + bound_count < next_binding && i >= next_texture_unit)
                 {
                     // Both component and render-script textures, including multi-handle
                     // textures, take precedence over a sampler without a fixed unit.
-                    const SamplerTextureBinding& binding = ro->m_UnassignedTextures[bound_count];
+                    const QueuedTextureBinding& binding = bindings[first_binding + bound_count];
                     dmGraphics::EnableTexture(context, i, 0, binding.m_Texture);
-                    ApplyProgramSampler(render_context, binding.m_Sampler, i, binding.m_Texture);
+                    ApplyProgramSampler(render_context, GetProgramSampler(material->m_Samplers, binding.m_SamplerIndex), i, binding.m_Texture);
                     bound_units[bound_count++] = i;
                 }
             }
 
-            if (bound_count < ro->m_UnassignedTextureCount)
+            if (first_binding + bound_count < next_binding)
             {
                 dmLogOnceError("Failed to bind sampler '%s': no free texture unit for this draw.",
-                               dmHashReverseSafe64(ro->m_UnassignedTextures[bound_count].m_Sampler->m_NameHash));
+                               dmHashReverseSafe64(GetMaterialSamplerNameHash(material, bindings[first_binding + bound_count].m_SamplerIndex)));
             }
 
             ApplyMaterialProgramLightBuffers(render_context, material);
@@ -2101,7 +2144,7 @@ namespace dmRender
 
             for (uint32_t i = 0; i < bound_count; ++i)
             {
-                dmGraphics::DisableTexture(context, bound_units[i], ro->m_UnassignedTextures[i].m_Texture);
+                dmGraphics::DisableTexture(context, bound_units[i], bindings[first_binding + i].m_Texture);
             }
 
             next_texture_unit = 0;

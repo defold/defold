@@ -363,9 +363,10 @@ namespace dmRender
         dmhash_t m_Tags[MAX_MATERIAL_TAG_COUNT];
     };
 
-    struct TextureBinding
+    struct QueuedTextureBinding
     {
-        dmhash_t             m_Samplerhash;
+        uint32_t             m_DrawIndex;
+        uint32_t             m_SamplerIndex;
         dmGraphics::HTexture m_Texture;
     };
 
@@ -481,6 +482,7 @@ namespace dmRender
         HRenderExecution            m_Execution;
         HGraphicsService            m_GraphicsService;
         dmArray<RenderObject*>      m_RenderObjects;
+        dmArray<QueuedTextureBinding> m_UnassignedTextures; // In submission order, only for samplers without fixed units.
 
         dmArray<RenderListEntry>    m_RenderList;
         // Retained entries occupy the draw-list prefix. Legacy allocations have

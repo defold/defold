@@ -154,7 +154,7 @@ namespace dmGameSystem
         dmArray<dmGameObject::HInstance> m_NodeInstances;
         dmArray<MeshRenderItem>          m_RenderItems;
         dmArray<MeshAttributeRenderData> m_MeshAttributeRenderDatas;
-        /// Script morph weights - applied in ApplyMorphToRenderObject.
+        /// Script morph weights - applied in ApplyMorphWeights.
         dmArray<float>                   m_BlendWeightsOverride;
         uint16_t                         m_ComponentIndex;
         uint8_t                          m_Enabled : 1;
@@ -181,17 +181,12 @@ namespace dmGameSystem
         uint16_t                         m_BindPoseCacheTextureCurrentHeight;
     };
 
-    struct ModelRenderObject : dmRender::RenderObject
-    {
-        dmRender::SamplerTextureBinding m_ModelTextureBindings[2]; // Pose cache and morph targets.
-    };
-
     struct ModelWorld
     {
         dmRender::HRenderContext         m_RenderContext;
         dmRender::HRenderItemDispatch    m_RenderDispatch;
         dmObjectPool<ModelComponent*>    m_Components;
-        dmArray<ModelRenderObject>       m_RenderObjects;
+        dmArray<dmRender::RenderObject>  m_RenderObjects;
         DynamicAttributePool             m_DynamicVertexAttributePool;
         dmGraphics::HVertexDeclaration   m_VertexDeclaration;
         dmGraphics::HVertexDeclaration   m_VertexDeclarationSkinned;
@@ -1514,20 +1509,14 @@ namespace dmGameSystem
     }
     #endif
 
-    static void SetModelTexture(ModelRenderObject& ro, dmRender::HMaterial material, dmhash_t sampler, dmGraphics::HTexture texture)
+    static void AddModelToRender(ModelWorld* world, dmRender::RenderObject* ro, const MeshRenderItem* render_item)
     {
-        uint32_t index = dmRender::GetMaterialSamplerIndex(material, sampler);
-        if (index < dmRender::RenderObject::MAX_TEXTURE_COUNT)
-        {
-            ro.m_Textures[index] = texture;
-        }
-        else if (index != dmRender::INVALID_SAMPLER_UNIT && texture)
-        {
-            dmRender::SamplerTextureBinding& binding = ro.m_ModelTextureBindings[ro.m_UnassignedTextureCount++];
-            binding.m_Sampler = dmRender::GetMaterialSampler(material, index);
-            binding.m_Texture = texture;
-            ro.m_UnassignedTextures = ro.m_ModelTextureBindings;
-        }
+        dmGraphics::HTexture pose = IsRenderItemSkinned(render_item->m_Component, render_item) ? world->m_SkinnedAnimationData.m_BindPoseCacheTexture : 0;
+        const dmRender::TextureBinding textures[] = {
+            { dmRender::SAMPLER_POSE_MATRIX_CACHE, pose },
+            { dmRender::SAMPLER_MORPH_TARGETS, render_item->m_MorphTargetTexture }
+        };
+        dmRender::AddToRender(world->m_RenderContext, ro, textures, DM_ARRAY_SIZE(textures));
     }
 
     static void FillMorphWeightsVector4Slots(const float* weights, uint32_t weight_count, dmVMath::Vector4* out, uint32_t num_vec4_slots)
@@ -1552,17 +1541,10 @@ namespace dmGameSystem
         return MorphTargetsNeedShaderData(render_item, material) && !dmRender::GetMaterialHasMorphTargetWeightsAttribute(material);
     }
 
-    static void ApplyMorphToRenderObject(ModelWorld* world, ModelRenderObject* ro, dmRender::HMaterial material,
-                                         ModelComponent* component, const MeshRenderItem* render_item)
+    static void ApplyMorphWeights(ModelWorld* world, dmRender::RenderObject* ro, dmRender::HMaterial material,
+                                  ModelComponent* component, const MeshRenderItem* render_item)
     {
-        if (!MorphTargetsNeedShaderData(render_item, material))
-        {
-            return;
-        }
-
-        SetModelTexture(*ro, material, dmRender::SAMPLER_MORPH_TARGETS, render_item->m_MorphTargetTexture);
-
-        if (dmRender::GetMaterialHasMorphTargetWeightsAttribute(material))
+        if (!MorphTargetsNeedUniformWeights(render_item, material))
         {
             return;
         }
@@ -1793,7 +1775,7 @@ namespace dmGameSystem
         uint8_t* instance_write_ptr = world->m_InstanceBufferDataLocalSpace.End();
 
         world->m_RenderObjects.SetSize(world->m_RenderObjects.Size()+1);
-        ModelRenderObject& ro = world->m_RenderObjects.Back();
+        dmRender::RenderObject& ro = world->m_RenderObjects.Back();
 
         ro.Init();
         ro.m_Material                                     = GetComponentMaterial(component, component->m_Resource, material_index);
@@ -1830,10 +1812,6 @@ namespace dmGameSystem
         }
 
         FillTextures(&ro, component, material_index);
-        if (IsRenderItemSkinned(component, render_item))
-        {
-            SetModelTexture(ro, render_material, dmRender::SAMPLER_POSE_MATRIX_CACHE, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
-        }
 
         MeshAttributeRenderData  shared_attribute_data;
         bool                     has_shared_attribute_data = false;
@@ -2037,9 +2015,9 @@ namespace dmGameSystem
             dmGameSystem::EnableRenderObjectConstants(&ro, constants);
         }
 
-        ApplyMorphToRenderObject(world, &ro, render_material, component, render_item);
+        ApplyMorphWeights(world, &ro, render_material, component, render_item);
 
-        dmRender::AddToRender(render_context, &ro);
+        AddModelToRender(world, &ro, render_item);
 
         world->m_InstanceBufferDataLocalSpace.SetSize(instance_write_ptr - world->m_InstanceBufferDataLocalSpace.Begin());
 
@@ -2078,7 +2056,7 @@ namespace dmGameSystem
             dmGraphics::HVertexDeclaration vx_decl_base = GetBaseVertexDeclaration(world, component_material, has_skin_data);
 
             world->m_RenderObjects.SetSize(world->m_RenderObjects.Size()+1);
-            ModelRenderObject& ro = world->m_RenderObjects.Back();
+            dmRender::RenderObject& ro = world->m_RenderObjects.Back();
             ro.Init();
             ro.m_Material              = component_material;
             ro.m_PrimitiveType         = dmGraphics::PRIMITIVE_TRIANGLES;
@@ -2142,8 +2120,6 @@ namespace dmGameSystem
 
             if (IsRenderItemSkinned(component, render_item))
             {
-                SetModelTexture(ro, render_material, dmRender::SAMPLER_POSE_MATRIX_CACHE, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
-
                 // We need individual constants here, otherwise we will overwrite the values in the buffer.
                 // If the component doesn't have their own constant buffer, we need to retrieve a temporary constant buffer from the world.
                 // Otherwise, we might end up in situations where instanced components can't be batched.
@@ -2187,9 +2163,9 @@ namespace dmGameSystem
                 dmGameSystem::EnableRenderObjectConstants(&ro, constants);
             }
 
-            ApplyMorphToRenderObject(world, &ro, render_material, component, render_item);
+            ApplyMorphWeights(world, &ro, render_material, component, render_item);
 
-            dmRender::AddToRender(render_context, &ro);
+            AddModelToRender(world, &ro, render_item);
 
             // Update statistics for render item. We only count the render item once per frame
             if (render_item->m_Buffers->m_LastUsedFrame != world->m_CurrentFrameTick)
