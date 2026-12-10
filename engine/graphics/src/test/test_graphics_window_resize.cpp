@@ -399,6 +399,8 @@ static PFN_vkCreateSwapchainKHR g_CreateSwapchainEntryPoint = (PFN_vkCreateSwapc
 static PFN_vkCreateImage g_CreateImageEntryPoint = (PFN_vkCreateImage) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImage");
 static PFN_vkCreateBuffer g_CreateBufferEntryPoint = (PFN_vkCreateBuffer) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateBuffer");
 static PFN_vkCreateFence g_CreateFenceEntryPoint = (PFN_vkCreateFence) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateFence");
+static PFN_vkWaitForFences g_WaitForFencesEntryPoint = (PFN_vkWaitForFences) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkWaitForFences");
+static PFN_vkQueueSubmit g_QueueSubmitEntryPoint = (PFN_vkQueueSubmit) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkQueueSubmit");
 static PFN_vkCreateImageView g_CreateImageViewEntryPoint = (PFN_vkCreateImageView) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateImageView");
 static PFN_vkCreateFramebuffer g_CreateFramebufferEntryPoint = (PFN_vkCreateFramebuffer) GetProcAddress(GetModuleHandleA("vulkan-1.dll"), "vkCreateFramebuffer");
 
@@ -442,6 +444,17 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(VkDevice device, const 
     return g_CreateBufferEntryPoint(device, info, allocator, buffer);
 }
 
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice device, uint32_t count, const VkFence* fences,
+                                                          VkBool32 wait_all, uint64_t timeout)
+{
+    return g_WaitForFencesEntryPoint(device, count, fences, wait_all, timeout);
+}
+
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence)
+{
+    return g_QueueSubmitEntryPoint(queue, count, submits, fence);
+}
+
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice device, const VkImageCreateInfo* create_info,
                                                         const VkAllocationCallbacks* allocator, VkImage* image)
 {
@@ -468,6 +481,8 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(VkDevice device, c
 #define vkCreateImage g_CreateImageEntryPoint
 #define vkCreateBuffer g_CreateBufferEntryPoint
 #define vkCreateFence g_CreateFenceEntryPoint
+#define vkWaitForFences g_WaitForFencesEntryPoint
+#define vkQueueSubmit g_QueueSubmitEntryPoint
 #define vkCreateImageView g_CreateImageViewEntryPoint
 #define vkCreateFramebuffer g_CreateFramebufferEntryPoint
 #endif

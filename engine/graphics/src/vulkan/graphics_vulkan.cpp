@@ -54,7 +54,6 @@ namespace dmGraphics
 
     DM_REGISTER_GRAPHICS_ADAPTER(GraphicsAdapterVulkan, &g_vulkan_adapter, VulkanIsSupported, VulkanRegisterFunctionTable, VulkanGetContext, ADAPTER_FAMILY_PRIORITY_VULKAN);
 
-    static const char* VkResultToStr(VkResult res);
     #define CHECK_VK_ERROR(result) \
     { \
         if(g_VulkanContext->m_BaseContext.m_VerifyGraphicsCalls && result != VK_SUCCESS) { \
@@ -75,7 +74,7 @@ namespace dmGraphics
     static void           BeginRenderPass(VulkanContext* context, HRenderTarget render_target);
 
     #define DM_VK_RESULT_TO_STR_CASE(x) case x: return #x
-    static const char* VkResultToStr(VkResult res)
+    const char* VkResultToStr(VkResult res)
     {
         switch(res)
         {

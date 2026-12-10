@@ -72,6 +72,13 @@ namespace dmGraphics
         ((NullContext*)context)->m_UseAsyncTextureLoad = enabled;
     }
 
+    void TestSetBufferCreationFailures(HContext context, bool vertex, bool index)
+    {
+        NullContext* null_context = (NullContext*)context;
+        null_context->m_FailVertexBufferCreation = vertex;
+        null_context->m_FailIndexBufferCreation = index;
+    }
+
     uint32_t TestGetBeginFrameCount(HContext context)
     {
         return ((NullContext*)context)->m_BeginFrameCount;

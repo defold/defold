@@ -14,8 +14,8 @@
 
 #include <dlib/math.h>
 #include <dlib/log.h>
-#include <dlib/time.h>
 #include <dmsdk/dlib/atomic.h>
+#include <stdlib.h>
 
 #include "graphics_vulkan_defines.h"
 #include "graphics_vulkan_private.h"
@@ -752,6 +752,40 @@ namespace dmGraphics
         return res;
     }
 
+    static VkResult WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence)
+    {
+        VkDevice device = logical_device->m_Device;
+        VkResult result = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        // A failed wait can still leave a signaled fence.
+        result = vkGetFenceStatus(device, fence);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        DM_MUTEX_SCOPED_LOCK(logical_device->m_QueueMutex);
+        result = vkQueueWaitIdle(logical_device->m_GraphicsQueue);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        result = vkDeviceWaitIdle(device);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        // Callers can release staging and destination resources as soon as we return.
+        dmLogFatal("Failed to establish completion of submitted Vulkan commands: %s", VkResultToStr(result));
+        abort();
+    }
+
     VkResult EndSingleTimeCommands(LogicalDevice* logical_device, VkCommandPool pool, VkCommandBuffer cmd)
     {
         VkDevice device = logical_device->m_Device;
@@ -759,15 +793,7 @@ namespace dmGraphics
         VkResult result = SubmitCommandBuffer(logical_device, cmd, &fence);
         if (result == VK_SUCCESS)
         {
-            result = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
-            // A wait can fail after submission. Keep the command and its resources
-            // alive until the fence signals or the device is lost.
-            while (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
-            {
-                dmTime::Sleep(1000);
-                result = vkGetFenceStatus(device, fence);
-            }
-
+            result = WaitForSubmittedCommands(logical_device, fence);
             vkDestroyFence(device, fence, 0);
         }
 

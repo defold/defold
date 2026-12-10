@@ -666,6 +666,7 @@ namespace dmGraphics
     void     DestroyInstance(VkInstance* vkInstance);
 
     // Implemented in graphics_vulkan.cpp
+    const char* VkResultToStr(VkResult res);
     VkResult CreateMainFrameBuffers(VulkanContext* context);
     VkResult DestroyMainFrameBuffers(VulkanContext* context);
     // VK_SUCCESS means ready, VK_NOT_READY means deferred; other results report a failure.
