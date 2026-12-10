@@ -17,6 +17,7 @@
             [clojure.java.io :as io]
             [clojure.string :as string]
             [clojure.test :refer [deftest is testing]]
+            [editor.dialogs :as dialogs]
             [editor.fs :as fs]
             [editor.os :as os]
             [editor.process :as process]
@@ -155,7 +156,7 @@
                 (is (= 200 (:status response)) (:body response)))
               (is (= "Saved by headless" (slurp (io/file directory "notes.txt")))))
 
-            (testing "Display-dependent operations fail without blocking other commands"
+            (testing "Preview and browser fail while other UI commands still succeed"
               (is (= 501 (:status (request! "/preview/main.collection" "GET" nil))))
               (let [response (request! "/command/show-console" "POST" nil)]
                 (is (= 200 (:status response)) (:body response)))
@@ -264,3 +265,23 @@
         (let [output (slurp (process/out process))]
           (is (= 1 (process/await-exit-code process)) output)
           (is (not (string/includes? output "project loaded"))))))))
+
+;; Headless confirmation dialogs must answer with the default button, or the
+;; cancel button when there is no default, instead of waiting for a click that
+;; never comes.
+(deftest headless-confirmation-dialog-picks-default-button
+  (let [previous-headless (System/getProperty "defold.headless")
+
+        cancel-button
+        {:text "Cancel" :cancel-button true :result :cancel}
+
+        default-button
+        {:text "Accept" :default-button true :result :accept}]
+    (System/setProperty "defold.headless" "true")
+    (try
+      (is (= :accept (dialogs/make-confirmation-dialog nil {:buttons [cancel-button default-button]})))
+      (is (= :cancel (dialogs/make-confirmation-dialog nil {:buttons [cancel-button]})))
+      (finally
+        (if previous-headless
+          (System/setProperty "defold.headless" previous-headless)
+          (System/clearProperty "defold.headless"))))))
