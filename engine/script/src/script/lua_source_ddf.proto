@@ -20,8 +20,7 @@ option java_outer_classname = "Lua";
 
 message LuaSource
 {
-    // HTML platforms uses script (vanilla lua), all
-    // other platforms uses bytecode instead.
+    // Shared source for builds that target Lua 5.1 or explicitly request source.
     optional bytes script                               = 1;
 
     // Path to the original file; used for debugging.

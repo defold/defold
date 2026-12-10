@@ -9,6 +9,7 @@
     "libexec/**/glslang*",
     "libexec/**/gltf_validator*",
     "libexec/**/libogg*",
+    "libexec/**/luac*",
     "libexec/**/luajit*",
     "libexec/**/spirv-opt*",
     "libexec/**/tint*"

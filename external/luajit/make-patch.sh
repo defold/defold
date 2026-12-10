@@ -1,36 +1,27 @@
 #!/usr/bin/env bash
-# The platform is just to be able to load it
-. ./version.sh
+set -eu
 
-# VERSION from build_luajit.h
-readonly PATCH_FILE=defold.patch
-
-ORIGINAL_REPO=git@github.com:LuaJIT/LuaJIT.git
-CHANGED_REPO=git@github.com:Defold/LuaJIT.git
-
-BRANCH_A=${SHA1}
-BRANCH_B=v2.1-defold
-
-DIR_A=repo_a
-DIR_B=repo_b
-
-if [ ! -d "${DIR_A}" ]; then
-    echo "Cloning ${ORIGINAL_REPO} into ${DIR_A}"
-    git clone ${ORIGINAL_REPO} ${DIR_A}
-    (cd ${DIR_A} && git checkout ${BRANCH_A})
+if [ "$#" -ne 1 ]; then
+    echo "Usage: $0 <patched LuaJIT checkout>" >&2
+    exit 1
 fi
 
-if [ ! -d "${DIR_B}" ]; then
-    echo "Cloning ${CHANGED_REPO} into ${DIR_B}"
-    git clone ${CHANGED_REPO} ${DIR_B}
-    (cd ${DIR_B} && git checkout ${BRANCH_B})
+script_dir=$(cd "$(dirname "$0")" && pwd)
+source "$script_dir/version.sh"
+
+checkout=$(git -C "$1" rev-parse --show-toplevel)
+if [ "$(git -C "$checkout" rev-parse HEAD)" != "$SHA1" ]; then
+    echo "Check out LuaJIT revision $SHA1 before staging the Defold changes" >&2
+    exit 1
 fi
 
-echo "Creating patch..."
-
-diff -ruwN --exclude=".git" ${DIR_A} ${DIR_B} > ${PATCH_FILE}
-
-echo "Wrote ${PATCH_FILE}"
-
-rm -rf ${DIR_A}
-rm -rf ${DIR_B}
+patch=$(mktemp "$script_dir/defold.patch.XXXXXX")
+trap 'rm -f "$patch"' EXIT
+git -C "$checkout" diff --cached --binary --full-index --no-ext-diff --no-color \
+    --src-prefix=a/ --dst-prefix=b/ "$SHA1" -- > "$patch"
+if [ ! -s "$patch" ]; then
+    echo "Stage the Defold changes in the LuaJIT checkout before generating the patch" >&2
+    exit 1
+fi
+chmod 644 "$patch"
+mv "$patch" "$script_dir/defold.patch"

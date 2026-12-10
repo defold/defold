@@ -24,12 +24,14 @@ import com.dynamo.bob.Platform;
 import com.dynamo.bob.Task;
 import com.dynamo.bob.fs.IResource;
 import com.dynamo.bob.logging.Logger;
+import com.dynamo.bob.pipeline.ExtenderUtil.LuaRuntime;
 import com.dynamo.bob.pipeline.LuaScanner.Property.Status;
 import com.dynamo.bob.plugin.PluginScanner;
 import com.dynamo.bob.util.Exec;
 import com.dynamo.bob.util.Exec.Result;
 import com.dynamo.bob.util.MurmurHash;
 import com.dynamo.bob.util.PropertiesUtil;
+import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
 import com.dynamo.lua.proto.Lua.LuaModule;
 import com.dynamo.properties.proto.PropertiesProto.PropertyDeclarationEntry;
 import com.dynamo.properties.proto.PropertiesProto.PropertyDeclarations;
@@ -45,20 +47,21 @@ import javax.vecmath.Vector4d;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Lua builder. This class is abstract. Inherit from this class
@@ -70,9 +73,7 @@ public abstract class LuaBuilder extends Builder {
 
     private static Logger logger = Logger.getLogger(LuaBuilder.class.getName());
 
-    private static ArrayList<Platform> LUA51_PLATFORMS = new ArrayList<Platform>(Arrays.asList(Platform.WasmWeb, Platform.WasmPthreadWeb));
-    private static boolean useLua51;
-    private static String luaJITExePath;
+    private static final Pattern COMPILER_ERROR = Pattern.compile(":([0-9]+): (.*)", Pattern.DOTALL);
 
     private static List<ILuaPreprocessor> luaPreprocessors = null;
     private static List<ILuaObfuscator> luaObfuscators = null;
@@ -167,11 +168,6 @@ public abstract class LuaBuilder extends Builder {
             }
         }
 
-        // check if the platform is using Lua 5.1 or LuaJIT
-        // get path of LuaJIT executable if the platform uses LuaJIT
-        useLua51 = LUA51_PLATFORMS.contains(this.project.getPlatform());
-        luaJITExePath = Bob.getHostExeOnce("luajit-64", luaJITExePath);
-
         return taskBuilder.build();
     }
 
@@ -197,59 +193,49 @@ public abstract class LuaBuilder extends Builder {
         }
     }
 
-    private int executeProcess(Task task, List<String> options, Map<String, String> env, File inputFile, int retrievableFailure) throws IOException, CompileExceptionError {
-        Result r = Exec.execResultWithEnvironment(env, options);
-        int ret = r.ret;
-        String cmdOutput = new String(r.stdOutErr);
-        if (ret == retrievableFailure) {
-            return retrievableFailure;
+    private static CompileExceptionError compilerError(Task task, Result result) {
+        String output = new String(result.stdOutErr, StandardCharsets.UTF_8).stripTrailing();
+        // Both compilers report file:line: message. Windows paths may also contain a drive colon.
+        Matcher match = COMPILER_ERROR.matcher(output);
+        if (match.find()) {
+            return new CompileExceptionError(task.input(0), Integer.parseInt(match.group(1)), match.group(2));
         }
-        if (ret != 0) {
-            logger.info("Bytecode construction failed with exit code %d", ret);
+        return new CompileExceptionError(task.input(0), 1, output);
+    }
 
-            // Parse and handle the error output
-            int execSep = cmdOutput.indexOf(':');
-            if (execSep > 0) {
-                // then comes the filename and the line like this:
-                // "file.lua:30: <error message>"
-                int lineBegin = cmdOutput.indexOf(':', execSep + 1);
-                if (lineBegin > 0) {
-                    int lineEnd = cmdOutput.indexOf(':', lineBegin + 1);
-                    if (lineEnd > 0) {
-                        throw new CompileExceptionError(task.input(0),
-                                Integer.parseInt(cmdOutput.substring(
-                                        lineBegin + 1, lineEnd)),
-                                cmdOutput.substring(lineEnd + 2));
-                    }
-                }
-            } else {
-                System.out.printf("Lua Error: for file %s: '%s'\n", task.input(0).getPath(), cmdOutput);
+    private void validateLua51(Task task, ByteString source) throws IOException, CompileExceptionError {
+        File input = project.createTempFile("script", ".lua");
+        try {
+            try (OutputStream out = Files.newOutputStream(input.toPath())) {
+                // luac skips a leading # line in files. The engine loads a buffer and parses that line.
+                out.write(' ');
+                source.writeTo(out);
             }
-            // Since parsing out the actual error failed, as a backup just
-            // spit out whatever luajit/luac said.
-            inputFile.delete();
-            throw new CompileExceptionError(task.input(0), 1, cmdOutput);
+            String luac = Bob.getExe(Platform.getHostPlatform(), "luac");
+            Result result = Exec.execResult(luac, "-p", input.getAbsolutePath());
+            if (result.ret != 0) {
+                throw compilerError(task, result);
+            }
+        } finally {
+            Files.deleteIfExists(input.toPath());
         }
-
-        return ret;
     }
 
     public byte[] constructBytecode(Task task, String source, File inputFile, File outputFile, List<String> options, Map<String, String> env) throws IOException, CompileExceptionError {
-        FileOutputStream fo = null;
         RandomAccessFile rdr = null;
 
         try {
             // Need to write the input file separately in case it comes from built-in, and cannot
             // be found through its path alone.
-            writeToFile(inputFile, source.getBytes());
+            writeToFile(inputFile, source.getBytes(StandardCharsets.UTF_8));
 
             int maxRetries = 10;
             int retries = 0;
             int retrievableFailure = 139; // Segmentation fault or similar retrievable failure
 
             while (retries < maxRetries) {
-                int ret = executeProcess(task, options, env, inputFile, retrievableFailure);
-                if (ret == retrievableFailure) {
+                Result result = Exec.execResultWithEnvironment(env, options);
+                if (result.ret == retrievableFailure) {
                     retries++;
                     logger.info("Attempt %d failed with exit code %d, retrying...", retries, retrievableFailure);
                     try {
@@ -258,7 +244,9 @@ public abstract class LuaBuilder extends Builder {
                         logger.severe("Unexpected interruption during retry", e);
                     }
                 } else {
-                    // Process completed successfully or failed with a non-retriable code
+                    if (result.ret != 0) {
+                        throw compilerError(task, result);
+                    }
                     break;
                 }
             }
@@ -273,13 +261,12 @@ public abstract class LuaBuilder extends Builder {
             byte[] tmp = new byte[(int) resultBytes];
             rdr.readFully(tmp);
 
-            outputFile.delete();
-            inputFile.delete();
             return tmp;
         }
         finally {
-            IOUtils.closeQuietly(fo);
             IOUtils.closeQuietly(rdr);
+            inputFile.delete();
+            outputFile.delete();
         }
     }
 
@@ -370,7 +357,7 @@ public abstract class LuaBuilder extends Builder {
         // -g = keep debug info
         final String chunkName = getChunkName(task);
         List<String> options = new ArrayList<String>();
-        options.add(luaJITExePath);
+        options.add(Bob.getExe(Platform.getHostPlatform(), "luajit-64"));
         options.add("-b");
         options.add("-d");
         options.add("-g");
@@ -502,21 +489,18 @@ public abstract class LuaBuilder extends Builder {
         LuaSource.Builder srcBuilder = LuaSource.newBuilder();
         srcBuilder.setFilename(getChunkName(task));
 
-        // for platforms using Lua 5.1 we include Lua source code even though
-        // there is a constructLuaBytecode() function above
-        // tests have shown that Lua 5.1 bytecode becomes larger than source,
-        // even when compressed using lz4
-        // this is unacceptable for html5 games where size is a key factor
-        // see https://github.com/defold/defold/issues/6891 for more info
-        if (useLua51) {
-            constructLuaJITBytecode(task, script, false);
-            srcBuilder.setScript(ByteString.copyFrom(script.getBytes()));
-        }
-        // include uncompressed Lua source code instead of bytecode
-        // see https://forum.defold.com/t/urgent-need-help-i-have-huge-problem-with-game-submission-to-apple/68031
-        else if (useUncompressedLuaSource) {
-            constructLuaJITBytecode(task, script, false);
-            srcBuilder.setScript(ByteString.copyFrom(script.getBytes()));
+        String runtimeOption = project.option("lua-runtime", null);
+        LuaRuntime runtime = runtimeOption == null ? ExtenderUtil.getLuaRuntime(project, project.getArchitectures())
+                : LuaRuntime.valueOf(runtimeOption);
+        if (runtime != LuaRuntime.LUAJIT || useUncompressedLuaSource) {
+            ByteString source = ByteString.copyFromUtf8(script);
+            if (runtime != LuaRuntime.LUAJIT) {
+                validateLua51(task, source);
+            }
+            if (runtime != LuaRuntime.LUA51) {
+                constructLuaJITBytecode(task, script, false);
+            }
+            srcBuilder.setScript(source);
         }
         else {
             boolean useLuaBytecodeDelta = this.project.option("use-lua-bytecode-delta", "false").equals("true");
@@ -527,10 +511,11 @@ public abstract class LuaBuilder extends Builder {
             List<Platform> architectures = project.getArchitectures();
             for (Platform platform : architectures)
             {
-                if (platform.is64bit())
-                    needs64bit = true;
-                else
+                // Web LuaJIT bytecode uses the wasm32 (non-GC64) layout.
+                if (platform.matchesOS(OS.OS_ID_WEB) || !platform.is64bit())
                     needs32bit = true;
+                else
+                    needs64bit = true;
             }
 
             byte[] bytecode32 = new byte[0];

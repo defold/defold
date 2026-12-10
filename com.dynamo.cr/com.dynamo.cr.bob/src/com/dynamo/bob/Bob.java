@@ -256,7 +256,7 @@ public class Bob {
 
     public static String getPath(String path) {
         init();
-        File f = new File(rootFolder, path);
+        File f = new File(PackedResources.getToolRoot(path), path);
         if (!f.exists()) {
             throw new RuntimeException(String.format("location %s not found", f));
         }
@@ -324,7 +324,7 @@ public class Bob {
         PackedResources.waitForuUpackAllLibsAsync();
         TimeProfiler.start("getExeWithExtension %s.%s", name, extension);
         String exeName = platform.getPair() + "/" + platform.getExePrefix() + name + extension;
-        File f = new File(rootFolder, exeName);
+        File f = new File(PackedResources.getToolRoot(exeName), exeName);
         if (!f.exists()) {
             URL url = Bob.class.getResource("/libexec/" + exeName);
             if (url == null) {
@@ -343,7 +343,7 @@ public class Bob {
         PackedResources.waitForuUpackAllLibsAsync();
         TimeProfiler.start("getOptionalExeWithExtension %s.%s", name, extension);
         String exeName = platform.getPair() + "/" + platform.getExePrefix() + name + extension;
-        File f = new File(rootFolder, exeName);
+        File f = new File(PackedResources.getToolRoot(exeName), exeName);
         if (!f.exists()) {
             URL url = Bob.class.getResource("/libexec/" + exeName);
             if (url == null) {
@@ -361,7 +361,7 @@ public class Bob {
     public static String getLibExecPath(String filename) throws IOException {
         init();
         TimeProfiler.start("getLibExecPath %s", filename);
-        File f = new File(rootFolder, filename);
+        File f = new File(PackedResources.getToolRoot(filename), filename);
         if (!f.exists()) {
             URL url = Bob.class.getResource("/libexec/" + filename);
             if (url == null) {
