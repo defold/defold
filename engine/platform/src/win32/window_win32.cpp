@@ -496,6 +496,16 @@ namespace dmPlatform
         UpdateSize(window, false);
         window->m_EventThread = GetCurrentThreadId();
         window->m_Ready = true;
+        if (!params.m_Hidden)
+        {
+            ShowWindow(window);
+            // Showing the HWND can synchronously close it or reopen the handle.
+            if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) != window)
+            {
+                return WINDOW_RESULT_OK;
+            }
+        }
+
         if (window->m_Callbacks.m_Gamepad)
         {
             Win32PollJoysticks(true);
