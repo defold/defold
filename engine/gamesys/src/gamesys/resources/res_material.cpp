@@ -237,7 +237,8 @@ namespace dmGameSystem
                                               dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
                                               dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
             {
-                dmLogError("Failed to assign texture unit %u to 'pose_matrix_cache' in material '%s'.", pose_unit, path);
+                dmLogError("Failed to assign texture unit %u to 'pose_matrix_cache' in material '%s', reason: %s.", pose_unit, path,
+                    pose_unit >= dmRender::RenderObject::MAX_TEXTURE_COUNT ? "No texture slots left" : "Unable to set sampler");
             }
         }
 
