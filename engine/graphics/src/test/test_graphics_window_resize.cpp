@@ -18,6 +18,7 @@
 #include <dlib/time.h>
 #include <platform/window.hpp>
 #include "graphics.h"
+#include "graphics_test_sanitizers.h"
 #if defined(DM_TEST_WINDOW_DX12)
 #include "dx12/graphics_dx12_private.h"
 extern "C" void GraphicsAdapterDX12();
