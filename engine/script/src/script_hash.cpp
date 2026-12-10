@@ -15,6 +15,7 @@
 #include "script.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <string.h>
 
 #include <dlib/dstrings.h>
@@ -69,12 +70,21 @@ namespace dmScript
     #define SCRIPT_TYPE_NAME_HASH "hash"
     static uint32_t SCRIPT_HASH_TYPE_HASH = 0;
 
-    static inline void PushHashWeakTableKey(lua_State* L, dmhash_t hash)
+    static int AcquireHashWeakSlot(HContext context)
     {
-        // The weak table is indexed by full 64-bit hashes. Lua numbers are doubles
-        // and lua_rawgeti() takes an int, so numeric keys can lose
-        // bits and let stale hash userdata erase a live cache entry.
-        lua_pushlstring(L, (const char*)&hash, sizeof(hash));
+        dmIndexPool32& slots = context->m_HashWeakSlots;
+        if (slots.Remaining() == 0)
+        {
+            uint32_t capacity = slots.Capacity();
+            if (capacity == INT_MAX)
+            {
+                return 0;
+            }
+
+            slots.SetCapacity(dmMath::Min(capacity + 256, (uint32_t) INT_MAX));
+        }
+
+        return (int) slots.Pop() + 1;
     }
 
     bool IsHash(lua_State *L, int index)
@@ -174,96 +184,75 @@ namespace dmScript
         return 1;
     }
 
-    static int CreateLuaHashUserdata(lua_State* L, dmhash_t hash)
+    static bool PushCachedHash(lua_State* L, int weak_table, const HashReference* reference)
     {
-        HContext context = dmScript::GetScriptContext(L);
+        if (reference)
+        {
+            lua_rawgeti(L, weak_table, reference->m_WeakSlot);
+            if (!lua_isnil(L, -1))
+            {
+                return true;
+            }
+
+            lua_pop(L, 1);
+        }
+
+        return false;
+    }
+
+    static void CreateLuaHashUserdata(lua_State* L, HContext context, dmhash_t hash, int weak_table)
+    {
         dmhash_t* lua_hash = (dmhash_t*)lua_newuserdata(L, sizeof(dmhash_t));
         *lua_hash = hash;
         luaL_getmetatable(L, SCRIPT_TYPE_NAME_HASH);
-        lua_setmetatable(L, -2);
 
-        // [-1] hash
-        lua_rawgeti(L, LUA_REGISTRYINDEX, context->m_ContextTableRef);
-        // [-2] hash
-        // [-1] Context table
-        lua_pushvalue(L, -2);
-        // [-3] hash
-        // [-2] Context table
-        // [-1] hash
-        int ref = luaL_ref(L, -2);
-        // [-2] hash
-        // [-1] Context table
-        lua_pop(L, 1);
-        // [-1] hash
-
-        dmHashTable64<int>* instances = &context->m_HashInstances;
-        if (instances->Full())
+        // lua_newuserdata can run a finalizer that interns this hash. Keep the userdata it returned to Lua.
+        dmHashTable64<HashReference>& instances = context->m_HashInstances;
+        const HashReference* existing = instances.Get(hash);
+        if (PushCachedHash(L, weak_table, existing))
         {
-            instances->SetCapacity(instances->Size(), instances->Capacity() + 256);
+            lua_replace(L, -3); // Replace the new userdata with the cached hash.
+            lua_pop(L, 1); // Discard the unused metatable.
+            return;
         }
-        instances->Put(hash, ref);
 
-        // Also store the value in the weak table with the hash as key
-        lua_rawgeti(L, LUA_REGISTRYINDEX, context->m_ContextWeakTableRef);
-        // [-2] userdata
-        // [-1] weak_table
-        PushHashWeakTableKey(L, hash);
-        // [-3] userdata
-        // [-2] weak_table
-        // [-1] key
-        lua_pushvalue(L, -3);
-        // [-4] userdata
-        // [-3] weak_table
-        // [-2] key
-        // [-1] value
-        lua_rawset(L, -3); // weak_table[hash] = userdata
-        // [-2] userdata
-        // [-1] weak_table
+        int weak_slot = existing ? existing->m_WeakSlot : AcquireHashWeakSlot(context);
+        if (weak_slot == 0)
+        {
+            luaL_error(L, "Hash weak reference slots exhausted");
+            return;
+        }
+
+        lua_setmetatable(L, -2);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, context->m_ContextTableRef);
+        lua_pushvalue(L, -2);
+        int strong_ref = luaL_ref(L, -2);
         lua_pop(L, 1);
-        // [-1] userdata
 
-        return lua_gettop(L); // return stack index of the new userdata
+        // The weak slot keeps the userdata discoverable after ReleaseHash drops its strong reference.
+        lua_pushvalue(L, -1);
+        lua_rawseti(L, weak_table, weak_slot);
+        if (instances.Full())
+        {
+            instances.SetCapacity(instances.Size(), instances.Capacity() + 256);
+        }
+
+        HashReference reference = { strong_ref, weak_slot };
+        instances.Put(hash, reference);
     }
 
     void PushHash(lua_State* L, dmhash_t hash)
     {
         int top = lua_gettop(L);
-
         HContext context = dmScript::GetScriptContext(L);
-
-        dmHashTable64<int>* instances = &context->m_HashInstances;
-        int* refp = instances->Get(hash);
-
-        if (refp)
+        lua_rawgeti(L, LUA_REGISTRYINDEX, context->m_ContextWeakTableRef);
+        int weak_table = top + 1;
+        if (!PushCachedHash(L, weak_table, context->m_HashInstances.Get(hash)))
         {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, context->m_ContextWeakTableRef);
-            // [-1] weak_table
-            PushHashWeakTableKey(L, hash);
-            // [-2] weak_table
-            // [-1] key
-            lua_rawget(L, -2);
-            // [-2] weak_table
-            // [-1] value or nil
-            if (lua_isnil(L, -1))
-            {
-                lua_pop(L, 1); // remove nil
-                //[-1] weak_table
-
-                // Create new userdata and re-register it
-                lua_pop(L, 1); // remove weak_table
-                CreateLuaHashUserdata(L, hash);
-            }
-            else
-            {
-                lua_remove(L, -2); // remove weak_table
-                // [-1] hash
-            }
-        }
-        else
-        {
-            CreateLuaHashUserdata(L, hash);
+            CreateLuaHashUserdata(L, context, hash, weak_table);
         }
 
+        lua_remove(L, weak_table);
         assert(top + 1 == lua_gettop(L));
     }
 
@@ -272,38 +261,18 @@ namespace dmScript
         int top = lua_gettop(L);
 
         HContext context = dmScript::GetScriptContext(L);
-        dmHashTable64<int>* instances = &context->m_HashInstances;
-        int* refp = instances->Get(hash);
-        if (!refp)
+        HashReference* reference = context->m_HashInstances.Get(hash);
+        if (!reference || reference->m_StrongRef == LUA_NOREF)
         {
             assert(top == lua_gettop(L));
             return;
         }
 
-        int ref = *refp;
-        // Retrieve the value from the strong table
+        int strong_ref = reference->m_StrongRef;
+        reference->m_StrongRef = LUA_NOREF;
         lua_rawgeti(L, LUA_REGISTRYINDEX, context->m_ContextTableRef);
-        // [-1] context_table
-        lua_rawgeti(L, -1, ref);
-        // [-2] context_table
-        // [-1] value
-
-        if (!lua_isuserdata(L, -1))
-        {
-            lua_pop(L, 2);
-            return;
-        }
-
-        lua_remove(L, -2);
-        // [-1] value
-
-        // Remove value from strong table
-        lua_rawgeti(L, LUA_REGISTRYINDEX, context->m_ContextTableRef);
-        // [-2] value
-        // [-1] context_table
-        luaL_unref(L, -1, ref);
-        lua_pop(L, 2);
-        // stack balanced
+        luaL_unref(L, -1, strong_ref);
+        lua_pop(L, 1);
 
         assert(top == lua_gettop(L));
     }
@@ -424,20 +393,20 @@ namespace dmScript
         HContext context = dmScript::GetScriptContext(L);
         if (context)
         {
-            int* refp = context->m_HashInstances.Get(hash);
+            HashReference* refp = context->m_HashInstances.Get(hash);
             if (refp && context->m_ContextWeakTableRef != LUA_NOREF)
             {
                 lua_rawgeti(L, LUA_REGISTRYINDEX, context->m_ContextWeakTableRef);
                 // [-1] weak_table
-                PushHashWeakTableKey(L, hash);
-                // [-2] weak_table
-                // [-1] key
-                lua_rawget(L, -2);
+                int weak_slot = refp->m_WeakSlot;
+                lua_rawgeti(L, -1, weak_slot);
                 // [-2] weak_table
                 // [-1] value or nil
+                // Recycle only an empty slot. A newer userdata for this hash may already occupy it.
                 if (lua_isnil(L, -1))
                 {
                     context->m_HashInstances.Erase(hash);
+                    context->m_HashWeakSlots.Push((uint32_t) weak_slot - 1);
                     dmHashReverseErase64(hash);
                 }
                 lua_pop(L, 2);
