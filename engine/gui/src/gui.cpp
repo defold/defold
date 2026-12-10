@@ -654,11 +654,13 @@ namespace dmGui
         params->m_ScriptWorld        = 0x0;
     }
 
-    static void ResetScene(HScene scene) {
+    static void ResetScene(HScene scene)
+    {
         memset(scene, 0, sizeof(Scene));
-        scene->m_InstanceReference = LUA_NOREF;
-        scene->m_DataReference = LUA_NOREF;
-        scene->m_ContextTableReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_Base.m_Type = dmScript::SCRIPT_INSTANCE_TYPE_GUI;
+        scene->m_ScriptInstance.m_InstanceReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_DataReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_ContextTableReference = LUA_NOREF;
     }
 
     HScene NewScene(HContext context, const NewSceneParams* params)
@@ -678,16 +680,16 @@ namespace dmGui
         scenes.Push(scene);
 
         lua_pushvalue(L, -1);
-        scene->m_InstanceReference = dmScript::Ref( L, LUA_REGISTRYINDEX );
+        scene->m_ScriptInstance.m_InstanceReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         // Here we create a custom table to hold the references created by this gui scene
         // It is also the "Instance Context Table" used to by META_TABLE_SET_CONTEXT_VALUE
         // and META_TABLE_GET_CONTEXT_VALUE implementaion
         lua_newtable(L);
-        scene->m_ContextTableReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        scene->m_ScriptInstance.m_ContextTableReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         lua_newtable(L);
-        scene->m_DataReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        scene->m_ScriptInstance.m_DataReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         scene->m_Context = context;
         scene->m_Script = 0x0;
@@ -751,7 +753,7 @@ namespace dmGui
 
         ClearLayouts(scene);
 
-        luaL_getmetatable(L, GUI_SCRIPT_INSTANCE);
+        luaL_getmetatable(L, dmScript::SCRIPT_INSTANCE_NAME_GUI);
         lua_setmetatable(L, -2);
 
         dmScript::SetInstance(L);
@@ -797,7 +799,7 @@ namespace dmGui
     {
         lua_State*L = scene->m_Context->m_LuaState;
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
         dmScript::SetInstance(L);
         dmScript::FinalizeInstance(scene->m_ScriptWorld);
         lua_pushnil(L);
@@ -810,9 +812,9 @@ namespace dmGui
             FreeNodeMemory(scene, &nodes[i]);
         }
 
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_DataReference);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_DataReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
 
         dmArray<HScene>& scenes = scene->m_Context->m_Scenes;
         uint32_t scene_count = scenes.Size();
@@ -838,6 +840,11 @@ namespace dmGui
     void* GetSceneUserData(HScene scene)
     {
         return scene->m_UserData;
+    }
+
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene)
+    {
+        return &scene->m_ScriptInstance.m_Base;
     }
 
     static void UpdateTexture(HScene scene, dmhash_t texture_name_hash, HTextureSource texture_source, NodeTextureType texture_type)
@@ -2168,7 +2175,7 @@ namespace dmGui
 
         if (lua_ref != LUA_NOREF)
         {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
             dmScript::SetInstance(L);
 
             if (custom_ref != LUA_NOREF) {
@@ -2191,7 +2198,7 @@ namespace dmGui
 
             assert(lua_isfunction(L, -1));
 
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
 
             uint32_t arg_count = 1;
             uint32_t ret_count = 0;
@@ -2757,7 +2764,7 @@ namespace dmGui
     Result SetSceneScript(HScene scene, HScript script)
     {
         scene->m_Script = script;
-        scene->m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
+        scene->m_ScriptInstance.m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
         return RESULT_OK;
     }
 
@@ -5288,7 +5295,7 @@ bail:
 
     int GetContextTableRef(HScene scene)
     {
-        return scene->m_ContextTableReference;
+        return scene->m_ScriptInstance.m_ContextTableReference;
     }
 
 }  // namespace dmGui

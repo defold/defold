@@ -152,6 +152,7 @@ namespace dmGameSystem
         dmRender::HRenderItemDispatch            m_RenderDispatch;
         dmArray<dmRender::HRenderItem>           m_RenderItems;
         uint32_t                                 m_ActiveRenderItemCount;
+        dmGameObject::HCollection                m_Collection;
         dmArray<GuiRenderObject>                 m_GuiRenderObjects;
         dmArray<HComponentRenderConstants>       m_RenderConstants;
         dmArray<GuiComponent*>                   m_Components;

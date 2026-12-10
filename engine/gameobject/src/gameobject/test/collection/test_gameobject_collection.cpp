@@ -26,6 +26,7 @@
 
 #include "../gameobject.h"
 #include "../gameobject_private.h"
+#include "../gameobject_script.h"
 
 #include <dmsdk/resource/resource.h>
 #include "gameobject/gameobject_ddf.h"
@@ -129,6 +130,21 @@ protected:
         *collection = dmGameObject::ResCollectionGetCollection(*resource);
         return result;
     }
+
+    void SetCurrentScript(dmGameObject::HCollection collection, const char* path)
+    {
+        dmGameObject::HInstance owner = dmGameObject::GetInstanceFromIdentifier(collection, dmHashString64(path));
+        ASSERT_NE(0, owner);
+        dmGameObject::HComponent component;
+        uint32_t component_type;
+        ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("script"), &component_type, &component, 0));
+        dmGameObject::ScriptInstance* script = (dmGameObject::ScriptInstance*)component;
+        lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, script->m_InstanceReference);
+        dmScript::SetInstance(L);
+    }
+
+    void CheckScriptURLAfterFailedCollectionReload(bool initialize);
 
     dmResource::Result PreloaderGetCollectionResource(const char* ref, dmGameObject::CollectionResource** resource, dmGameObject::HCollection* collection)
     {
@@ -537,6 +553,84 @@ TEST_F(CollectionTest, CollectionInCollection)
 
         dmGameObject::PostUpdate(m_Register);
     }
+}
+
+// A nested script must resolve the path before a fragment against its own collection prefix.
+// Only go.exists may look up a target in another collection.
+TEST_F(CollectionTest, ScriptTargetURLs)
+{
+    dmGameObject::CollectionResource* resource;
+    dmGameObject::HCollection collection;
+    ASSERT_EQ(dmResource::RESULT_OK, GetCollectionResource("/root1.collectionc", &resource, &collection));
+    ASSERT_TRUE(dmGameObject::Init(collection));
+
+    dmGameObject::HInstance external = dmGameObject::New(m_Collection, 0);
+    ASSERT_NE(0, external);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, external, "/external"));
+
+    SetCurrentScript(collection, "/sub1/parent");
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    const char* code =
+        "assert(go.exists('child#script') and go.exists('/sub2/child#script'))\n"
+        "assert(go.get_parent('child') == go.get_id())\n"
+        "go.set('child', 'position.x', 42)\n"
+        "assert(go.get(hash('/sub1/child'), 'position.x') == 42)\n"
+        "assert(go.get('/sub2/child', 'position.x') ~= 42)\n"
+        "assert(not pcall(go.get, 'child#missing', 'position.x'))\n"
+        "assert(not pcall(go.get_position, vmath.vector3()))\n"
+        "local external = 'testcollection:/external'\n"
+        "assert(go.exists(external) and go.exists(msg.url(external)))\n"
+        "assert(not pcall(go.get_position, external))";
+    int result = luaL_dostring(L, code);
+    if (result != 0)
+    {
+        dmLogError("%s", lua_tostring(L, -1));
+    }
+
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmResource::Release(m_Factory, resource);
+    ASSERT_EQ(0, result);
+}
+
+void CollectionTest::CheckScriptURLAfterFailedCollectionReload(bool initialize)
+{
+    const char* path = "/root1.collectionc";
+    dmGameObject::CollectionResource* resource;
+    dmGameObject::HCollection collection;
+    ASSERT_EQ(dmResource::RESULT_OK, GetCollectionResource(path, &resource, &collection));
+    if (initialize)
+    {
+        ASSERT_TRUE(dmGameObject::Init(collection));
+    }
+
+    void* data;
+    uint32_t size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/failing_sub.collectionc", &data, &size));
+    dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(path), data, size);
+    free(data);
+    ASSERT_NE(dmResource::RESULT_OK, result);
+    ASSERT_EQ(collection, dmGameObject::ResCollectionGetCollection(resource));
+
+    SetCurrentScript(collection, "/sub1/parent");
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    EXPECT_EQ(0, luaL_dostring(L, "assert(msg.url() == msg.url('sub:/sub1/parent#script'))"));
+    EXPECT_EQ(0, luaL_dostring(L, "assert(go.exists('child') and go.get_position('child'))"));
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmResource::Release(m_Factory, resource);
+}
+
+// A reinitialized script must use the reattached collection for its sender and relative go.* targets.
+TEST_F(CollectionTest, ScriptURLAfterFailedCollectionReload)
+{
+    CheckScriptURLAfterFailedCollectionReload(true);
+}
+
+// A script whose collection reattaches before its first init must resolve against the new socket.
+TEST_F(CollectionTest, ScriptURLAfterFailedCollectionReloadBeforeInit)
+{
+    CheckScriptURLAfterFailedCollectionReload(false);
 }
 
 TEST_F(CollectionTest, CollectionInCollectionChildFail)

@@ -23,6 +23,7 @@
 #include <dlib/hash.h>
 #include <dlib/log.h>
 #include <dlib/time.h>
+#include <script/script_instance.h>
 
 #define DEFAULT_URL "__default_url"
 
@@ -105,6 +106,42 @@ protected:
     dmMessage::URL m_DefaultURL;
 };
 
+// Only built-in userdata with the matching native type can provide a cached URL.
+TEST_F(ScriptMsgTest, RecognizesNativeScriptInstanceLayout)
+{
+    static const luaL_reg NO_METHODS[] = { { 0, 0 } };
+    const char* names[] = { dmScript::SCRIPT_INSTANCE_NAME_GAMEOBJECT, dmScript::SCRIPT_INSTANCE_NAME_GUI, dmScript::SCRIPT_INSTANCE_NAME_RENDER };
+    dmScript::RegisterUserType(L, "OtherTestUserdata", NO_METHODS, NO_METHODS);
+
+    dmScript::ScriptInstance* instance = (dmScript::ScriptInstance*)lua_newuserdata(L, sizeof(dmScript::ScriptInstance));
+    dmMessage::URL native_url = m_DefaultURL;
+    native_url.m_Path = dmHashString64("native_path");
+    lua_pushvalue(L, -1);
+    dmScript::SetInstance(L);
+
+    dmMessage::URL url;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(names); ++i)
+    {
+        instance->m_Type = dmScript::RegisterUserType(L, names[i], NO_METHODS, NO_METHODS);
+        dmScript::SetURL(instance, native_url);
+        luaL_getmetatable(L, "OtherTestUserdata");
+        lua_setmetatable(L, -2);
+        ASSERT_FALSE(dmScript::GetURL(L, &url));
+
+        luaL_getmetatable(L, names[i]);
+        lua_setmetatable(L, -2);
+        ASSERT_TRUE(dmScript::GetURL(L, &url));
+        ASSERT_EQ(native_url.m_Socket, url.m_Socket);
+        ASSERT_EQ(native_url.m_Path, url.m_Path);
+        ASSERT_EQ(native_url.m_Fragment, url.m_Fragment);
+
+        instance->m_Type = dmHashString32(names[(i + 1) % DM_ARRAY_SIZE(names)]);
+        ASSERT_FALSE(dmScript::GetURL(L, &url));
+    }
+
+    lua_pop(L, 1);
+}
+
 // A component lookup uses one sender read for local strings, cached URLs and hashes.
 TEST_F(ScriptMsgTest, TryResolveURLUsesOneSenderRead)
 {
@@ -184,7 +221,7 @@ TEST_F(ScriptMsgTest, ResolveURLWithStackCaller)
     lua_pushnil(L);
     dmScript::SetInstance(L);
     dmScript::URLResolveParams caller;
-    dmScript::GetLuaURLResolveParams(L, self, &caller);
+    dmScript::GetLuaURLResolveParams(L, self, dmScript::GetUserType(L, self), &caller);
 
     dmMessage::URL receiver;
     lua_pushliteral(L, "#factory");

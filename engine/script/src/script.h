@@ -42,6 +42,8 @@ namespace dmLuaDDF
 
 namespace dmScript
 {
+    struct ScriptInstance;
+
     // Push the hash for a dmHID::InputSource stored in an input action bitfield.
     void PushInputSource(lua_State* L, uint32_t source);
 
@@ -630,8 +632,8 @@ namespace dmScript
             int   m_InstanceIndex; // Absolute stack index for Lua path resolution, or zero if the caller has no URL.
         };
     };
-    // Pass the caller's absolute stack index. Keep it on the stack while resolving targets.
-    void GetLuaURLResolveParams(lua_State* L, int instance_index, URLResolveParams* params);
+    // Pass the caller's absolute stack index and its GetUserType result. Keep it on the stack while resolving targets.
+    void GetLuaURLResolveParams(lua_State* L, int instance_index, uint32_t user_type, URLResolveParams* params);
     void ResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params);
 
     /**

@@ -21,6 +21,7 @@
 
 #include <graphics/graphics.h>
 #include <script/script.h>
+#include <script/script_instance.h>
 
 #include "render.h"
 #include "render_command.h"
@@ -57,6 +58,7 @@ namespace dmRender
     static const uint32_t MAX_PREDICATE_COUNT = 64;
     struct RenderScriptInstance
     {
+        dmScript::ScriptInstance      m_ScriptInstance;
         // Borrowed view into the active frame; never owns command or operand memory.
         dmArray<Command>              m_CommandBuffer;
         dmHashTable64<RenderResource> m_RenderResources;

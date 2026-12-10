@@ -186,6 +186,9 @@ namespace dmGameObject
     {
         HScriptInstance script_instance = (HScriptInstance)*params.m_UserData;
 
+        const dmMessage::URL url = GetComponentURL(params.m_Collection, params.m_Instance, script_instance->m_ComponentIndex);
+        dmScript::SetURL(&script_instance->m_ScriptInstance, url);
+
         RunScriptParams run_params;
         ScriptResult ret = RunScript(GetLuaState(params.m_Context), script_instance->m_Script, SCRIPT_FUNCTION_INIT, script_instance, run_params);
         if (ret == SCRIPT_RESULT_FAILED)
@@ -204,6 +207,8 @@ namespace dmGameObject
         int top = lua_gettop(L);
         (void)top;
         ScriptResult ret = RunScript(L, script_instance->m_Script, SCRIPT_FUNCTION_FINAL, script_instance, RunScriptParams());
+        // The collection can reattach under a different socket before the next init.
+        dmScript::SetURL(&script_instance->m_ScriptInstance, dmMessage::URL());
         assert(top == lua_gettop(L));
         if (ret == SCRIPT_RESULT_FAILED)
         {

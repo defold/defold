@@ -862,7 +862,7 @@ namespace dmScript
         GetInstance(L);
         int self = lua_gettop(L);
         URLResolveParams params;
-        GetLuaURLResolveParams(L, self, &params);
+        GetLuaURLResolveParams(L, self, GetUserType(L, self), &params);
         URLResolveResult result = TryResolveURL(L, -2, receiver, params);
         lua_pop(L, 2);
         if (result == URL_RESOLVE_OK)

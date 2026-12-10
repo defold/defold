@@ -24,6 +24,7 @@
 #include <dmsdk/hid/hid.h>
 
 #include "script_private.h"
+#include "script_instance.h"
 #include "script_hash.h"
 #include "script_msg.h"
 #include "script_vmath.h"
@@ -136,6 +137,13 @@ namespace dmScript
 
     const char SCRIPT_METATABLE_TYPE_HASH_KEY_NAME[] = "__dmengine_type";
     static const uint32_t SCRIPT_METATABLE_TYPE_HASH_KEY = dmHashBufferNoReverse32(SCRIPT_METATABLE_TYPE_HASH_KEY_NAME, sizeof(SCRIPT_METATABLE_TYPE_HASH_KEY_NAME) - 1);
+    const char SCRIPT_INSTANCE_NAME_GAMEOBJECT[] = "GOScriptInstance";
+    const char SCRIPT_INSTANCE_NAME_GUI[] = "GuiScriptInstance";
+    const char SCRIPT_INSTANCE_NAME_RENDER[] = "RenderScriptInstance";
+
+    const uint32_t SCRIPT_INSTANCE_TYPE_GAMEOBJECT = dmHashString32(SCRIPT_INSTANCE_NAME_GAMEOBJECT);
+    const uint32_t SCRIPT_INSTANCE_TYPE_GUI = dmHashString32(SCRIPT_INSTANCE_NAME_GUI);
+    const uint32_t SCRIPT_INSTANCE_TYPE_RENDER = dmHashString32(SCRIPT_INSTANCE_NAME_RENDER);
 
     // A debug value for profiling lua references
     int g_LuaReferenceCount = 0;
@@ -954,9 +962,32 @@ namespace dmScript
         return resolved;
     }
 
-    static bool GetInstanceURL(lua_State* L, int index, dmMessage::URL& out_url)
+    static const ScriptInstance* ToScriptInstance(lua_State* L, int index, uint32_t user_type)
+    {
+        if (user_type != SCRIPT_INSTANCE_TYPE_GAMEOBJECT && user_type != SCRIPT_INSTANCE_TYPE_GUI && user_type != SCRIPT_INSTANCE_TYPE_RENDER)
+        {
+            return 0;
+        }
+
+        if (lua_objlen(L, index) < sizeof(ScriptInstance))
+        {
+            return 0;
+        }
+
+        const ScriptInstance* instance = (const ScriptInstance*)lua_touserdata(L, index);
+        return instance->m_Type == user_type ? instance : 0;
+    }
+
+    static bool GetInstanceURL(lua_State* L, int index, uint32_t user_type, dmMessage::URL& out_url)
     {
         DM_LUA_STACK_CHECK(L, 0);
+        const ScriptInstance* instance = ToScriptInstance(L, index, user_type);
+        if (instance && GetURL(instance).m_Socket)
+        {
+            out_url = GetURL(instance);
+            return true;
+        }
+
         int res = luaL_callmeta(L, index, META_TABLE_GET_URL);
         if (res != 1)
         {
@@ -982,16 +1013,16 @@ namespace dmScript
     bool GetURL(lua_State* L, dmMessage::URL& out_url)
     {
         GetInstance(L);
-        bool resolved = GetInstanceURL(L, -1, out_url);
+        bool resolved = GetInstanceURL(L, -1, GetUserType(L, -1), out_url);
         lua_pop(L, 1);
         return resolved;
     }
 
-    void GetLuaURLResolveParams(lua_State* L, int instance_index, URLResolveParams* params)
+    void GetLuaURLResolveParams(lua_State* L, int instance_index, uint32_t user_type, URLResolveParams* params)
     {
         assert(instance_index > 0);
         params->m_ResolvePath = 0;
-        params->m_InstanceIndex = GetInstanceURL(L, instance_index, params->m_Sender) ? instance_index : 0;
+        params->m_InstanceIndex = GetInstanceURL(L, instance_index, user_type, params->m_Sender) ? instance_index : 0;
     }
 
     bool CheckURL(lua_State* L, dmMessage::URL* out_url)

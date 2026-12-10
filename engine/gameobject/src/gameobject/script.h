@@ -15,12 +15,17 @@
 #ifndef DM_GAMEOBJECT_SCRIPT_H
 #define DM_GAMEOBJECT_SCRIPT_H
 
-#include <dmsdk/gameobject/gameobject.h>
+#include <gameobject/gameobject.h>
 
 extern "C"
 {
 #include <dmsdk/lua/lua.h>
 #include <dmsdk/lua/lauxlib.h>
+}
+
+namespace dmScript
+{
+    struct URLResolveParams;
 }
 
 namespace dmGameObject
@@ -49,6 +54,9 @@ namespace dmGameObject
      * @param world world associated when specified
      */
     void GetComponentFromLua(lua_State* L, int index, HCollection hcollection, const char* component_ext, dmGameObject::HComponent* out_user_data, dmMessage::URL* out_url, dmGameObject::HComponentWorld* world);
+    // Raise the existing Lua diagnostic for a native component lookup failure.
+    int RaiseComponentLookupError(lua_State* L, int index, ComponentLookupResult result, const dmMessage::URL& receiver,
+                                  const char* component_ext, const char* actual_type);
 
     /**
      * Get current game object instance from the lua state, if any.
@@ -57,6 +65,12 @@ namespace dmGameObject
      * @return current game object instance
      */
     HInstance GetInstanceFromLua(lua_State* L);
+
+    // Push the current Lua self and return its owner. out_script receives the game object script, or null for other script types.
+    HInstance PushScriptInstance(lua_State* L, dmScript::URLResolveParams* out_params, HScriptInstance* out_script);
+
+    // The caller must keep the Lua userdata alive while holding the script instance.
+    bool IsScriptInstanceValid(HScriptInstance script);
 
     /**
      * Get current game object instance from a script instance of the specified type.

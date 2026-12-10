@@ -348,6 +348,7 @@ namespace dmGameObject
     Instance*   GetInstanceFromHandle(HGameObject hinstance, Collection** out_collection = 0);
     Instance*   GetInstanceFromHandle(Collection* collection, HGameObject hinstance);
     dmhash_t    GetAbsoluteIdentifier(Instance* instance, const char* identifier);
+    dmhash_t    GetAbsoluteIdentifier(Instance* instance, const char* identifier, uint32_t length);
 
     PropertyResult GetProperty(Collection* collection, Instance* instance, dmhash_t component_id, dmhash_t property_id, PropertyOptions options, PropertyDesc& out_value);
     PropertyResult SetProperty(Collection* collection, Instance* instance, dmhash_t component_id, dmhash_t property_id, PropertyOptions options, const PropertyVar& value);

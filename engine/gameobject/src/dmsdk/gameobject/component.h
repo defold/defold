@@ -56,14 +56,16 @@ namespace dmGameObject
      * @member m_World [type: void**] Out-parameter of the pointer in which to store the created world
      * @member m_MaxComponentInstances [type: uint32_t] Max components count of this type in current collection counted at the build stage.
      *                                         If component in factory then value is 0xFFFFFFFF
+     * @member m_Collection [type: HCollection] Collection that owns the component world
      */
     struct ComponentNewWorldParams
     {
-        void*    m_Context;
-        uint8_t  m_ComponentIndex;
-        uint32_t m_MaxInstances;
-        void**   m_World;
-        uint32_t m_MaxComponentInstances;
+        void*       m_Context;
+        uint8_t     m_ComponentIndex;
+        uint32_t    m_MaxInstances;
+        void**      m_World;
+        uint32_t    m_MaxComponentInstances;
+        HCollection m_Collection;
     };
 
     /*#

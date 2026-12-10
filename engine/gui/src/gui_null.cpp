@@ -190,6 +190,16 @@ namespace dmGui
         return 0;
     }
 
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene)
+    {
+        return 0;
+    }
+
+    HScene GetSceneFromScriptInstance(dmScript::ScriptInstance* instance)
+    {
+        return 0;
+    }
+
     Result AddTexture(HScene scene, dmhash_t texture_name_hash, dmGui::HTextureSource texture_source, NodeTextureType texture_type, uint32_t original_width, uint32_t original_height)
     {
         return RESULT_OK;

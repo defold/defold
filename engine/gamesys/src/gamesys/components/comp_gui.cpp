@@ -33,6 +33,7 @@
 #include <render/font/font_renderer.h>
 #include <gameobject/component.h>
 #include <gameobject/script.h>
+#include <script/script_instance.h>
 #include <gameobject/gameobject_ddf.h> // dmGameObjectDDF enable/disable
 #include <gamesys/atlas_ddf.h>
 #include <dmsdk/gamesys/resources/res_font.h>
@@ -670,6 +671,7 @@ namespace dmGameSystem
     {
         CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
         GuiWorld* gui_world = new GuiWorld();
+        gui_world->m_Collection = params.m_Collection;
         gui_world->m_RenderDispatch = 0;
         gui_world->m_ActiveRenderItemCount = 0;
         if (!gui_context->m_Worlds.Full())
@@ -1461,6 +1463,7 @@ namespace dmGameSystem
         scene_params.m_SetTextureResourceCallback    = &SetTextureResourceCallback;
 
         scene_params.m_ScriptWorld = gui_world->m_ScriptWorld;
+
         gui_component->m_Scene = dmGui::NewScene(scene_resource->m_GuiContext, &scene_params);
         dmGui::HScene scene = gui_component->m_Scene;
 
@@ -1530,6 +1533,12 @@ namespace dmGameSystem
     static dmGameObject::CreateResult CompGuiInit(const dmGameObject::ComponentInitParams& params)
     {
         GuiComponent* gui_component = (GuiComponent*)*params.m_UserData;
+        dmScript::ScriptInstance* script_instance = dmGui::GetSceneScriptInstance(gui_component->m_Scene);
+        if (script_instance)
+        {
+            dmScript::SetURL(script_instance, dmGameObject::GetComponentURL(params.m_Collection, params.m_Instance, gui_component->m_ComponentIndex));
+        }
+
         dmGui::Result result = InitGuiScene(gui_component);
         if (result != dmGui::RESULT_OK)
         {
@@ -1543,6 +1552,13 @@ namespace dmGameSystem
     {
         GuiComponent* gui_component = (GuiComponent*)*params.m_UserData;
         dmGui::Result result = FinalGuiScene(gui_component);
+        dmScript::ScriptInstance* script_instance = dmGui::GetSceneScriptInstance(gui_component->m_Scene);
+        if (script_instance)
+        {
+            // An inactive collection can reattach under a different socket.
+            dmScript::SetURL(script_instance, dmMessage::URL());
+        }
+
         if (result != dmGui::RESULT_OK)
         {
             dmLogError("Error when finalizing gui component: %s", dmGui::GetResultLiteral(result));
@@ -3554,13 +3570,7 @@ namespace dmGameSystem
     void GuiGetURLCallback(dmGui::HScene scene, dmMessage::URL* url)
     {
         GuiComponent* component = (GuiComponent*)dmGui::GetSceneUserData(scene);
-        url->m_Socket = dmGameObject::GetMessageSocket(dmGameObject::GetCollection(component->m_Instance));
-        url->m_Path = dmGameObject::GetIdentifier(component->m_Instance);
-        dmGameObject::Result result = dmGameObject::GetComponentId(component->m_Instance, component->m_ComponentIndex, &url->m_Fragment);
-        if (result != dmGameObject::RESULT_OK)
-        {
-            dmLogError("Could not find gui component: %s", dmGameObject::GetResultLiteral(result));
-        }
+        *url = dmGameObject::GetComponentURL(component->m_World->m_Collection, component->m_Instance, component->m_ComponentIndex);
     }
 
     // Callback used to integrate scenes with game objects
@@ -3571,9 +3581,11 @@ namespace dmGameSystem
 
     static dmGameObject::HGameObject GuiScriptInstanceGetGameObject(void* script_instance)
     {
-        dmGui::HScene scene = (dmGui::HScene)script_instance;
+        dmGui::HScene scene = dmGui::GetSceneFromScriptInstance((dmScript::ScriptInstance*)script_instance);
         if (!scene)
+        {
             return 0;
+        }
 
         GuiComponent* component = (GuiComponent*)dmGui::GetSceneUserData(scene);
         return component ? component->m_Instance : 0;

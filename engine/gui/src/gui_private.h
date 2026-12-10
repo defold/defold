@@ -23,6 +23,7 @@
 #include <dmsdk/dlib/vmath.h>
 #include <math.h>
 #include <font/text_curve.hpp>
+#include <script/script_instance.h>
 
 #include "gui.h"
 
@@ -37,7 +38,6 @@ namespace dmGui
     extern const uint16_t INVALID_INDEX;
 
     #define GUI_SCRIPT "GuiScript"
-    #define GUI_SCRIPT_INSTANCE "GuiScriptInstance"
 
     enum ScriptFunction
     {
@@ -268,12 +268,19 @@ namespace dmGui
         HNode                   m_Node;
     };
 
+    // Lua self is the scene userdata. Keep both script instance headers at its start.
+    struct GuiScriptInstance
+    {
+        dmScript::ScriptInstance m_Base;
+        int                      m_InstanceReference;
+        int                      m_DataReference;
+        int                      m_ContextTableReference;
+        uint32_t                 m_UniqueScriptId;
+    };
+
     struct Scene
     {
-        int                                   m_InstanceReference;
-        int                                   m_DataReference;
-        int                                   m_ContextTableReference;
-        uint32_t                              m_UniqueScriptId;
+        GuiScriptInstance                     m_ScriptInstance;
         Context*                              m_Context;
         Script*                               m_Script;
         dmIndexPool16                         m_NodePool;
