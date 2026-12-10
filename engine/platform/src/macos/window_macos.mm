@@ -157,6 +157,8 @@
 
 namespace dmPlatform
 {
+    static const NSWindowStyleMask WINDOWED_STYLE = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+
     struct CocoaApplicationContext
     {
         unsigned                   m_WindowCount;
@@ -378,8 +380,6 @@ namespace dmPlatform
         return true;
     }
 
-    static const NSWindowStyleMask WINDOWED_STYLE = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
-
     static void SetBorderlessFullscreen(HWindow window, bool fullscreen, NSScreen* screen)
     {
         NSWindow* native = [[window->m_Window retain] autorelease];
@@ -421,6 +421,25 @@ namespace dmPlatform
         }
     }
 
+    static bool IsWindowGraphicsApiSupported(WindowsGraphicsApi api)
+    {
+        switch (api)
+        {
+            case WINDOW_GRAPHICS_API_OPENGL:
+            case WINDOW_GRAPHICS_API_OPENGLES:
+            case WINDOW_GRAPHICS_API_METAL:
+            case WINDOW_GRAPHICS_API_VULKAN:
+            case WINDOW_GRAPHICS_API_WEBGPU:
+            {
+                return true;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+    }
+
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
         @autoreleasepool
@@ -435,9 +454,7 @@ namespace dmPlatform
                 return WINDOW_RESULT_WINDOW_OPEN_ERROR;
             }
 
-            const bool opengl = params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGL || params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGLES;
-            if (!opengl && params.m_GraphicsApi != WINDOW_GRAPHICS_API_METAL && params.m_GraphicsApi != WINDOW_GRAPHICS_API_VULKAN &&
-                params.m_GraphicsApi != WINDOW_GRAPHICS_API_WEBGPU)
+            if (!IsWindowGraphicsApiSupported(params.m_GraphicsApi))
             {
                 return WINDOW_RESULT_WINDOW_OPEN_ERROR;
             }
@@ -481,6 +498,7 @@ namespace dmPlatform
             window->m_Delegate = [[DMWindowDelegate alloc] init];
             window->m_Delegate->handle = window;
             native.delegate = window->m_Delegate;
+            const bool opengl = params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGL || params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGLES;
             if (!window->m_View || (opengl && !OpenGLCreateContexts(window)))
             {
                 CloseWindow(window);

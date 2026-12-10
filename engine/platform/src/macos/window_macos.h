@@ -57,11 +57,11 @@ struct dmWindow
     uint32_t                                m_ResizeCallbackCount;
     uint32_t                                m_Samples;
     dmPlatform::WindowPressedInput          m_Input;
-    bool                                    m_CursorLocked;
-    bool                                    m_CursorDisabled;
-    bool                                    m_BorderlessFullscreen;
-    bool                                    m_ChangingFullscreen;
-    bool                                    m_Ready;
+    uint8_t                                 m_CursorLocked : 1;
+    uint8_t                                 m_CursorDisabled : 1;
+    uint8_t                                 m_BorderlessFullscreen : 1;
+    uint8_t                                 m_ChangingFullscreen : 1;
+    uint8_t                                 m_Ready : 1;
 };
 
 namespace dmPlatform
