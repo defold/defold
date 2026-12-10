@@ -31,6 +31,8 @@ function init(self)
 
     local ok = pcall(window.set_listener, 1)
     test_eq(ok, false)
+    ok = pcall(window.set_listener)
+    test_eq(ok, false)
 end
 
 function update(self, dt)

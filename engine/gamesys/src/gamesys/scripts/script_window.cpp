@@ -189,7 +189,7 @@ static int SetListener(lua_State* L)
     WindowInfo* window_info = &g_Window;
 
     int type = lua_type(L, 1);
-    if (type == LUA_TNONE || type == LUA_TNIL || type == LUA_TFUNCTION)
+    if (type == LUA_TNIL || type == LUA_TFUNCTION)
     {
         if (window_info->m_Callback != 0x0)
         {

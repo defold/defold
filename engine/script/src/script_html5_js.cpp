@@ -151,7 +151,7 @@ namespace dmScript
         DM_LUA_STACK_CHECK(L, 0);
 
         int type = lua_type(L, 1);
-        if (type == LUA_TNONE || type == LUA_TNIL || type == LUA_TFUNCTION)
+        if (type == LUA_TNIL || type == LUA_TFUNCTION)
         {
             if (g_InteractionCallback != 0x0)
             {
