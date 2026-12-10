@@ -95,7 +95,7 @@ namespace dmPlatform
         }
 
         dmWindowState::State state = {};
-        if (!ReadPlacementGeometry(w, &state))
+        if (!ReadPlacementGeometry(w, &state, false))
         {
             return;
         }
