@@ -141,6 +141,15 @@ if(BUILD_TESTS)
         target_link_libraries(test_hid PRIVATE Threads::Threads dl)
     endif()
 
+    if(TARGET_PLATFORM STREQUAL "x86_64-win32")
+        defold_add_executable(test_hid_window_close "${HID_SRC_DIR}/test/test_hid_window_close.cpp")
+        defold_target_link_libraries(test_hid_window_close "${TARGET_PLATFORM}" hid dlib profile_null testmain)
+        defold_target_link_platform(test_hid_window_close "${TARGET_PLATFORM}")
+        defold_target_link_socket(test_hid_window_close "${TARGET_PLATFORM}")
+        target_link_libraries(test_hid_window_close PRIVATE user32 gdi32 shell32)
+        defold_register_test_target(test_hid_window_close ON "${CMAKE_CURRENT_LIST_DIR}")
+    endif()
+
     # Compare HID GUIDs with the platform implementation on Android and web.
     if(TARGET_PLATFORM_OS STREQUAL "android" OR TARGET_PLATFORM_OS STREQUAL "web")
         target_include_directories(test_hid PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../platform/src")
