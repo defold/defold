@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -959,9 +960,45 @@ endforeach()
                 libraries = (root / 'build' / f'{name}.txt').read_text().split(';')
                 for dependency in ('MoltenVK', 'vulkan'):
                     self.assertEqual(dependency == loader, dependency in libraries, name)
-                self.assertEqual(loader is not None, 'dlib' in libraries, name)
+                for dependency in ('dlib', 'profile_null', 'Security'):
+                    self.assertIn(dependency, link_command, name)
                 for framework in ('Metal', 'IOSurface'):
                     self.assertEqual(loader is not None, framework in link_command, name)
+
+    # A C client must link the installed archive, and an explicitly linked profiler must win.
+    def test_installed_cocoa_window_client_links(self):
+        sdk = os.environ.get('DYNAMO_HOME')
+        target = platform.machine() + '-macos'
+        if platform.system() != 'Darwin' or not sdk or not (Path(sdk) / 'lib' / target / 'libplatform.a').is_file():
+            self.skipTest('Requires an installed macOS platform archive in DYNAMO_HOME')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'main.c').write_text('#include <dmsdk/platform/window.h>\n'
+                                         'int main(void) { HWindow w = WindowNew(); WindowDelete(w); return 0; }\n')
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(installed_cocoa_client LANGUAGES C)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+set(WITH_VULKAN OFF)
+foreach(client IN ITEMS standalone profiled)
+    add_executable(${client} main.c)
+    target_include_directories(${client} PRIVATE "${SDK}/sdk/include")
+    target_link_directories(${client} PRIVATE "${SDK}/lib/${TARGET_PLATFORM}")
+    defold_target_link_platform(${client} "${TARGET_PLATFORM}")
+    target_link_options(${client} PRIVATE "LINKER:-map,${CMAKE_CURRENT_BINARY_DIR}/${client}.map")
+endforeach()
+target_link_libraries(profiled PRIVATE profile)
+''')
+            result = self.configure_project(root, SDK=sdk, TARGET_PLATFORM=target)
+            self.assertEqual(0, result.returncode, result.stdout)
+            build = root / 'build'
+            result = subprocess.run(['cmake', '--build', str(build)], stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(0, result.returncode, result.stdout)
+            self.assertIn('libprofile_null.a(', (build / 'standalone.map').read_text())
+            self.assertIn('libprofile.a(', (build / 'profiled.map').read_text())
+            self.assertNotIn('libprofile_null.a(', (build / 'profiled.map').read_text())
 
     # Staging the service headers must preserve headless linking with in-tree or standalone graphics.
     def test_platform_service_graphics_headers_preserve_headless_linking(self):
