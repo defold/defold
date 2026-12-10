@@ -25,6 +25,7 @@
             [util.eduction :as e])
   (:import [java.util List]
            [javafx.event Event]
+           [javafx.scene Node]
            [javafx.scene.control SplitPane Tab TabPane]))
 
 (set! *warn-on-reflection* true)
@@ -54,7 +55,14 @@
             :on-selection-changed (fn pane-selection-changed [^Event event]
                                     (when (.isSelected ^Tab (.getSource event))
                                       (select-pane! prefs location id)))
-            :content {:fx/type ui/ext-value :value content}}}))
+            :content (if (instance? Node content)
+                       {:fx/type ui/ext-value :value content}
+                       {:fx/type fxui/paragraph
+                        :alignment :top-left
+                        :color :error
+                        :text (str "Pane content must be an embeddable UI component. Got "
+                                   (.getSimpleName (class content))
+                                   ".")})}}))
 
 (def ^:private ext-with-split-pane-props
   (fx/make-ext-with-props fx.split-pane/props))

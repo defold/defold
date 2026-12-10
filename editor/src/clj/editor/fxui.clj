@@ -1761,21 +1761,25 @@
     {:content (fx.prop/make
                 (fx.mutator/adder-remover
                   (fn add-scroll-pane-content [^ScrollPane scroll-pane ^Region content]
-                    (let [^Region scroll-bar (.lookup scroll-pane ".ext-scroll-pane>.scroll-bar:horizontal")]
-                      (.setContent scroll-pane content)
-                      (.bind (.minHeightProperty content)
-                             (Bindings/createDoubleBinding
-                               (fn []
-                                 (cond-> (.getHeight scroll-pane)
-                                   (.isVisible scroll-bar)
-                                   (- (.getHeight scroll-bar))))
-                               (into-array
-                                 Observable
-                                 [(.heightProperty scroll-pane)
-                                  (.visibleProperty scroll-bar)
-                                  (.heightProperty scroll-bar)])))))
-                  (fn remove-scroll-pane-content [_ ^Region content]
-                    (.unbind (.minHeightProperty content))))
+                    (.setContent scroll-pane content)
+                    (when content
+                      (let [^Region scroll-bar
+                            (.lookup scroll-pane ".ext-scroll-pane>.scroll-bar:horizontal")]
+                        (.bind (.minHeightProperty content)
+                               (Bindings/createDoubleBinding
+                                 (fn []
+                                   (cond-> (.getHeight scroll-pane)
+                                     (.isVisible scroll-bar)
+                                     (- (.getHeight scroll-bar))))
+                                 (into-array
+                                   Observable
+                                   [(.heightProperty scroll-pane)
+                                    (.visibleProperty scroll-bar)
+                                    (.heightProperty scroll-bar)]))))))
+                  (fn remove-scroll-pane-content [^ScrollPane scroll-pane ^Region content]
+                    (when content
+                      (.unbind (.minHeightProperty content)))
+                    (.setContent scroll-pane nil)))
                 fx.lifecycle/dynamic)}))
 
 (def ^:private ext-with-scroll-pane-skin-props
