@@ -26,7 +26,9 @@
 #include "window.hpp"
 
 #if defined(DM_TEST_PLATFORM_VULKAN)
+#if defined(_WIN32)
 #include <stdlib.h>
+#endif
 #include <vulkan/vulkan.h>
 #include "platform_window_vulkan.h"
 #endif
