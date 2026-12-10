@@ -346,14 +346,6 @@ namespace dmRender
 
     HMaterial GetContextMaterial(HRenderContext render_context);
 
-    struct TextureBinding
-    {
-        dmhash_t             m_Samplerhash;
-        dmGraphics::HTexture m_Texture;
-    };
-
-    // Bind these single-handle textures by sampler name on the active material for this draw.
-    Result AddToRender(HRenderContext context, RenderObject* ro, const TextureBinding* textures, uint32_t texture_count);
     Result ClearRenderObjects(HRenderContext context);
 
     // Takes the contents of the render list, sorts by view and inserts all the objects in the
@@ -515,8 +507,10 @@ namespace dmRender
     bool                            GetMaterialConstantNameHash(HMaterial material, uint32_t index, dmhash_t* out_name_hash);
     bool                            SetMaterialSampler(HMaterial material, dmhash_t name_hash, uint32_t unit, dmGraphics::TextureWrap u_wrap, dmGraphics::TextureWrap v_wrap, dmGraphics::TextureFilter min_filter, dmGraphics::TextureFilter mag_filter, float max_anisotropy);
     bool                            SetMaterialSampler(HMaterial material, dmhash_t name_hash, uint32_t unit, dmGraphics::TextureWrap u_wrap, dmGraphics::TextureWrap v_wrap, dmGraphics::TextureWrap w_wrap, dmGraphics::TextureFilter min_filter, dmGraphics::TextureFilter mag_filter, float max_anisotropy);
-    // A reflected sampler can exist beyond the range of fixed render-object texture units.
     uint32_t                        GetMaterialSamplerIndex(HMaterial material, dmhash_t name_hash);
+    uint32_t                        FindFreeMaterialTextureUnit(HMaterial material, const RenderObject& object);
+    void                            SetNamedSamplerUnit(HNamedConstantBuffer buffer, dmhash_t name, uint32_t unit);
+    void                            CopyNamedConstantBuffer(HNamedConstantBuffer destination, HNamedConstantBuffer source);
     HRenderContext                  GetMaterialRenderContext(HMaterial material);
     void                            SetMaterialVertexSpace(HMaterial material, dmRenderDDF::MaterialDesc::VertexSpace vertex_space);
 

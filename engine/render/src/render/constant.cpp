@@ -425,9 +425,9 @@ void ApplyNamedConstantBuffer(dmRender::HRenderContext render_context, HMaterial
     for (uint32_t i = 0; i < buffer->m_Constants.Size(); ++i)
     {
         NamedConstantBuffer::Constant& constant = buffer->m_Constants[i];
-        // An explicit uniform buffer already supplies this value for the draw.
-        // It takes precedence over named constants, so skip the individual write.
-        if (IsRenderObjectUniformBufferConstant(material, render_object, constant.m_NameHash))
+        // Uniform buffers and sampler bindings have their own upload paths.
+        if (IsRenderObjectUniformBufferConstant(material, render_object, constant.m_NameHash) ||
+            IsMaterialOverflowSampler(material, constant.m_NameHash))
         {
             continue;
         }

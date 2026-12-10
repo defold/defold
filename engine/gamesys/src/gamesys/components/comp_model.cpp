@@ -1509,16 +1509,6 @@ namespace dmGameSystem
     }
     #endif
 
-    static void AddModelToRender(ModelWorld* world, dmRender::RenderObject* ro, const MeshRenderItem* render_item)
-    {
-        dmGraphics::HTexture pose = IsRenderItemSkinned(render_item->m_Component, render_item) ? world->m_SkinnedAnimationData.m_BindPoseCacheTexture : 0;
-        const dmRender::TextureBinding textures[] = {
-            { dmRender::SAMPLER_POSE_MATRIX_CACHE, pose },
-            { dmRender::SAMPLER_MORPH_TARGETS, render_item->m_MorphTargetTexture }
-        };
-        dmRender::AddToRender(world->m_RenderContext, ro, textures, DM_ARRAY_SIZE(textures));
-    }
-
     static void FillMorphWeightsVector4Slots(const float* weights, uint32_t weight_count, dmVMath::Vector4* out, uint32_t num_vec4_slots)
     {
         for (uint32_t s = 0; s < num_vec4_slots; ++s)
@@ -1627,6 +1617,65 @@ namespace dmGameSystem
 
         world->m_ScratchConstantBuffersCount++;
         return constants;
+    }
+
+    static void BindModelTextures(ModelWorld* world, dmRender::HMaterial material, dmRender::RenderObject* ro, const MeshRenderItem* item)
+    {
+        struct ModelTexture
+        {
+            dmhash_t             m_Sampler;
+            dmGraphics::HTexture m_Texture;
+        };
+        ModelTexture textures[] = {
+            { dmRender::SAMPLER_POSE_MATRIX_CACHE, IsRenderItemSkinned(item->m_Component, item) ? world->m_SkinnedAnimationData.m_BindPoseCacheTexture : 0 },
+            { dmRender::SAMPLER_MORPH_TARGETS, item->m_MorphTargetTexture }
+        };
+
+        // Bind fixed units first so an implicit sampler can only claim a remaining slot.
+        uint32_t overflow_count = 0;
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(textures); ++i)
+        {
+            if (!textures[i].m_Texture)
+            {
+                continue;
+            }
+            uint32_t index = dmRender::GetMaterialSamplerIndex(material, textures[i].m_Sampler);
+            if (index < dmRender::RenderObject::MAX_TEXTURE_COUNT)
+            {
+                ro->m_Textures[index] = textures[i].m_Texture;
+            }
+            else if (index != dmRender::INVALID_SAMPLER_UNIT)
+            {
+                textures[overflow_count++] = textures[i];
+            }
+        }
+        if (overflow_count == 0)
+        {
+            return;
+        }
+
+        // Two draws can share component constants but require different sampler uniforms.
+        dmRender::HNamedConstantBuffer constants = GetRenderConstantsNamedBuffer(GetScratchConstantBuffer(world));
+        if (ro->m_ConstantBuffer)
+        {
+            dmRender::CopyNamedConstantBuffer(constants, ro->m_ConstantBuffer);
+        }
+        else
+        {
+            dmRender::ClearNamedConstantBuffer(constants);
+        }
+        ro->m_ConstantBuffer = constants;
+        for (uint32_t i = 0; i < overflow_count; ++i)
+        {
+            uint32_t unit = dmRender::FindFreeMaterialTextureUnit(material, *ro);
+            if (unit == dmRender::INVALID_SAMPLER_UNIT)
+            {
+                dmLogOnceError("Failed to bind sampler '%s': no free texture unit for this draw.", dmHashReverseSafe64(textures[i].m_Sampler));
+                break;
+            }
+            ro->m_Textures[unit] = textures[i].m_Texture;
+            dmRender::SetNamedSamplerUnit(constants, textures[i].m_Sampler, unit);
+        }
     }
 
     static dmVMath::Vector4 GetModelAnimationData(ModelWorld* world, ModelComponent* component, dmGraphics::HContext graphics_context)
@@ -2017,7 +2066,8 @@ namespace dmGameSystem
 
         ApplyMorphWeights(world, &ro, render_material, component, render_item);
 
-        AddModelToRender(world, &ro, render_item);
+        BindModelTextures(world, render_material, &ro, render_item);
+        dmRender::AddToRender(render_context, &ro);
 
         world->m_InstanceBufferDataLocalSpace.SetSize(instance_write_ptr - world->m_InstanceBufferDataLocalSpace.Begin());
 
@@ -2165,7 +2215,8 @@ namespace dmGameSystem
 
             ApplyMorphWeights(world, &ro, render_material, component, render_item);
 
-            AddModelToRender(world, &ro, render_item);
+            BindModelTextures(world, render_material, &ro, render_item);
+            dmRender::AddToRender(render_context, &ro);
 
             // Update statistics for render item. We only count the render item once per frame
             if (render_item->m_Buffers->m_LastUsedFrame != world->m_CurrentFrameTick)
