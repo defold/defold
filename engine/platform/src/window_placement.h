@@ -42,7 +42,7 @@ namespace dmPlatform
     WindowPlacement::Data*& GetPlacementStorage(HWindow window);
     const char*             GetPlacementBackendName(HWindow);
     bool                    NormalPlacementWindow(HWindow window);
-    bool                    ReadPlacementGeometry(HWindow window, WindowPlacement::State* state, bool flush = false);
+    bool                    ReadPlacementGeometry(HWindow window, WindowPlacement::State* state, bool flush);
     bool                    RestorePlacementGeometry(HWindow window, const WindowPlacement::State& saved, bool restore_size);
     void                    ApplyPlacementSize(HWindow window, int width, int height);
 
