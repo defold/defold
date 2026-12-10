@@ -781,9 +781,9 @@ namespace dmGameSystem
         for (uint32_t i = 0; i < gui_world->m_Components.Size(); ++i)
         {
             dmScript::ScriptInstance* script = dmGui::GetSceneScriptInstance(gui_world->m_Components[i]->m_Scene);
-            if (script)
+            if (script && script->m_URL.m_Socket)
             {
-                dmScript::RefreshURLSocket(script, socket);
+                script->m_URL.m_Socket = socket;
             }
         }
     }

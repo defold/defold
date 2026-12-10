@@ -31,7 +31,7 @@ namespace dmScript
     struct ScriptInstance
     {
         uint32_t       m_Type; // Hash of the registered userdata type name.
-        // A zero socket indicates an unset URL.
+        // A zero socket tells the resolver to get the full URL from the owner.
         dmMessage::URL m_URL;
     };
 
@@ -45,15 +45,6 @@ namespace dmScript
     inline void SetURL(ScriptInstance* instance, const dmMessage::URL& url)
     {
         instance->m_URL = url;
-    }
-
-    // Leave an unset URL for the owning component to populate at init.
-    inline void RefreshURLSocket(ScriptInstance* instance, dmMessage::HSocket socket)
-    {
-        if (instance->m_URL.m_Socket)
-        {
-            instance->m_URL.m_Socket = socket;
-        }
     }
 
 }

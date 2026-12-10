@@ -75,7 +75,11 @@ namespace dmGameObject
         CompScriptWorld* script_world = (CompScriptWorld*)world;
         for (uint32_t i = 0; i < script_world->m_Instances.Size(); ++i)
         {
-            dmScript::RefreshURLSocket(&script_world->m_Instances[i]->m_ScriptInstance, socket);
+            dmMessage::URL& url = script_world->m_Instances[i]->m_ScriptInstance.m_URL;
+            if (url.m_Socket)
+            {
+                url.m_Socket = socket;
+            }
         }
     }
 
