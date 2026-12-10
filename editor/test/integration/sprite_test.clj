@@ -68,3 +68,47 @@
             (test-util/with-prop [sprite :default-animation "bomb"]
               (is (not (g/error? (g/node-value sprite :build-targets))))
               (is (not (g/error? (g/node-value sprite :scene)))))))))))
+
+;; Both atlases define walk. A missing frame image must zero every secondary UV
+;; even when the secondary animation has its own image at the same frame index.
+(deftest missing-secondary-frame-image
+  (test-util/with-scratch-project "test/resources/test_project"
+    (doseq [[atlas-path second-image] [["/sprite/diffuse.atlas" "/graphics/block.png"]
+                                       ["/sprite/normal.atlas" "/graphics/pow.png"]]]
+      (test-util/make-resource!
+        workspace atlas-path
+        {:animations [{:id "walk"
+                       :fps 1
+                       :playback :playback-loop-forward
+                       :images [{:image "/graphics/ball.png"} {:image second-image}]}]}))
+    (test-util/make-resource!
+      workspace "/sprite/walk.sprite"
+      {:default-animation "walk"
+       :material "/sprite/multi_texture.material"
+       :textures [{:sampler "texture_diffuse" :texture "/sprite/diffuse.atlas"}
+                  {:sampler "texture_normal" :texture "/sprite/normal.atlas"}]})
+    (workspace/resource-sync! workspace)
+    (let [sprite (test-util/resource-node project "/sprite/walk.sprite")]
+      (is (nil? (test-util/prop-error sprite :__sampler__texture_normal__0)))
+      (is (not (g/error? (g/node-value sprite :build-targets))))
+
+      (let [scene (g/node-value sprite :scene)
+            {:keys [initial-state update-fn]} (:updatable scene)
+
+            first-frame
+            (get-in scene [:renderable :user-data :initial-frame-data])
+
+            second-frame
+            (:frame-data (update-fn initial-state {:dt 1.0}))]
+        (testing "both samplers use all four UV corners for the shared image"
+          (is (= [4 4] (mapv (comp count set :uv-data) (:texcoord-datas first-frame)))))
+        (testing "only the secondary sampler has zero UVs for the missing image"
+          (is (= 4 (count (set (get-in second-frame [:texcoord-datas 0 :uv-data])))))
+          (is (= (vec (repeat 6 [0.0 0.0]))
+                 (get-in second-frame [:texcoord-datas 1 :uv-data])))))
+
+      (testing "omitting the entire animation still fails editor validation"
+        (test-util/prop! sprite :__sampler__texture_normal__0
+                         (workspace/find-resource workspace "/graphics/atlas.atlas"))
+        (is (g/error? (test-util/prop-error sprite :__sampler__texture_normal__0)))
+        (is (g/error? (g/node-value sprite :build-targets)))))))

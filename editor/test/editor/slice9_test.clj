@@ -325,8 +325,8 @@
       (is (identical? (get-in edited-scene [:renderable :user-data :initial-frame-data])
                       (:frame-data (edited-update (assoc next-state :frame 10) {:dt 0.0})))))))
 
-;; A secondary sampler can use an image outside its selected animation. Verify
-;; the runtime's two frame-index lookups and the secondary animation's own flip.
+;; Only samplers with the selected animation use the matching image and their
+;; own flip. Missing animations must leave zero UVs in their original slots.
 (deftest sprite-secondary-image-name-test
   (let [corners [[0.0 0.0] [0.0 0.5] [0.5 0.5] [0.5 0.0]]
         other-corners [[0.5 0.5] [0.5 1.0] [1.0 1.0] [1.0 0.5]]
@@ -347,6 +347,12 @@
 
         primary (texture-set/make-anim-data texture-set [nil nil nil])
 
+        ;; The mask has the driving image, but its only animation is idle.
+        mask
+        (texture-set/make-anim-data
+          (assoc-in texture-set [:animations 0 :id] "idle")
+          [nil nil nil])
+
         ;; Hash 22 names physical image 0. The secondary animation plays image
         ;; 1, so indexing its frames would pick the wrong UVs.
         secondary
@@ -354,13 +360,14 @@
           (assoc texture-set
             :image-name-hashes [44 55 22 66]
             :frame-indices [0 1 0 1]
-            :animations [(assoc animation :id "idle" :start 3 :end 4 :flip-horizontal 1)])
+            :animations [(assoc animation :start 3 :end 4 :flip-horizontal 1)])
           [nil nil nil nil])
 
         scene-infos
         (sprite/produce-scene-infos
           {:scene-infos [{:sampler "diffuse" :anim-data primary :gpu-texture @texture/white-pixel}
-                         {:sampler "mask" :anim-data {} :gpu-texture @texture/white-pixel}
+                         {:sampler "empty" :anim-data {} :gpu-texture @texture/white-pixel}
+                         {:sampler "mask" :anim-data mask :gpu-texture @texture/white-pixel}
                          {:sampler "normal" :anim-data secondary :gpu-texture @texture/white-pixel}]
            :default-animation "walk"
            :default-tex-params {}
@@ -374,10 +381,14 @@
 
         channels
         (get-in scene [:renderable :user-data :initial-frame-data :texcoord-datas])]
-    (is (= [1 0 0] (mapv :page-index channels)))
-    (is (= (vec (repeat 6 [0.0 0.0])) (:uv-data (channels 1))))
+    (is (= [["diffuse" [0]] ["empty" [1]] ["mask" [2]] ["normal" [3]]]
+           (mapv (juxt :sampler (comp :texture-units :gpu-texture)) scene-infos)))
+    (is (= [1 0 0 0] (mapv :page-index channels)))
+    (is (= (vec (repeat 6 [0.0 0.0]))
+           (:uv-data (channels 1))
+           (:uv-data (channels 2))))
     (is (= [[0.5 0.0] [0.0 0.0] [0.5 0.5] [0.0 0.0] [0.0 0.5] [0.5 0.5]]
-           (:uv-data (channels 2))))))
+           (:uv-data (channels 3))))))
 
 ;; Two nine-slice sprites share scratch storage. A missing middle sampler must
 ;; overwrite all 54 UVs and preserve both the next sampler and the next sprite.

@@ -158,7 +158,9 @@
                     (and use-geometries (not= :sprite-trim-mode-off (:trim-mode geometry)))
 
                     dimensions
-                    (if trimmed geometry (->tex-dim frame-index tex-dims))]
+                    (if trimmed
+                      geometry
+                      (->tex-dim frame-index tex-dims))]
                 (cond-> {:image-name-hash (get image-name-hashes frame-index)
                          :page-index (page-indices frame-index)
                          :tex-coords (->quad-tex-coords frame-index tex-coords)
@@ -182,14 +184,12 @@
                     (image-frames (frame-indices index))))))]
 
     (coll/into-> animations {}
-      (map-indexed
-        (fn [^long index animation]
+      (map
+        (fn [animation]
           (let [animation-data
                 (->anim-data animation image-frames frame-indices geometries uv-transforms)]
             (pair (:id animation)
-                  (assoc animation-data
-                    :first-animation (zero? index)
-                    :frame-by-image-name-hash frame-by-image-name-hash))))))))
+                  (assoc animation-data :frame-by-image-name-hash frame-by-image-name-hash))))))))
 
 ;; vertex data
 

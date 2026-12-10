@@ -518,21 +518,12 @@
           texture-binding-name-index)))
 
 (g/defnk produce-scene-infos [scene-infos default-animation material-samplers default-tex-params]
-  (let [primary-animation
-        (get (:anim-data (first scene-infos)) default-animation)
-
-        scene-infos
+  (let [scene-infos
         (util/detect-renames-and-update-all
           scene-infos :sampler
           material-samplers :name
-          (fn [scene-info maybe-material-sampler]
-            (let [anim-data (:anim-data scene-info)
-
-                  animation
-                  (or (get anim-data default-animation)
-                      (when primary-animation
-                        (coll/first-where :first-animation (coll/vals anim-data))))
-
+          (fn [{:keys [anim-data] :as scene-info} maybe-material-sampler]
+            (let [animation (get anim-data default-animation)
                   scene-info (assoc scene-info :animation animation)]
               (if maybe-material-sampler
                 (-> scene-info
@@ -540,7 +531,9 @@
                     (update :gpu-texture texture/set-params (material/sampler->tex-params maybe-material-sampler default-tex-params)))
                 (update scene-info :gpu-texture texture/set-params default-tex-params)))))
 
-        ;; Preserve a bound sampler's slot even if its atlas has no animation.
+        primary-animation (:animation (first scene-infos))
+
+        ;; Keep the sampler's slot when its atlas lacks the selected animation.
         scene-infos
         (coll/into-> scene-infos []
           (filter (fn [info]
