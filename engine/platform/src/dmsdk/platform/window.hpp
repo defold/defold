@@ -19,13 +19,6 @@
 
 namespace dmPlatform
 {
-    using ::HWindow;
-    using ::WindowCreateParams;
-    using ::WindowCreateParamsInitialize;
-    using ::WindowResult;
-    using ::WindowState;
-    using ::WindowsGraphicsApi;
-
     HWindow      NewWindow();
     // Release the handle and any native window it still owns.
     void         DeleteWindow(HWindow window);
