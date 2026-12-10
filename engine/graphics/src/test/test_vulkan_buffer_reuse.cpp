@@ -587,6 +587,53 @@ static void TestPendingUploadLimits(Fixture& fixture)
     DeleteIndexBuffer(indices);
 }
 
+// An individual upload larger than the batch limit must reach the GPU without an
+// acquire. Canceling the last queued copy must also release excess idle staging.
+static void TestOversizedUploadAndCancellation(Fixture& fixture)
+{
+    VulkanContext* context = (VulkanContext*) fixture.m_Context;
+    const uint32_t size = (uint32_t) PENDING_BUFFER_UPLOAD_BYTE_LIMIT + sizeof(float);
+    float* data = (float*) calloc(1, size);
+    Require(data != 0, "allocate oversized vertices");
+    memcpy(data, TRIANGLES, TRIANGLE_VERTEX_BYTES);
+    HVertexBuffer vertices = NewVertexBuffer(fixture.m_Context, TRIANGLE_VERTEX_BYTES, 0, BUFFER_USAGE_STATIC_DRAW);
+    SetVertexBufferData(vertices, size, data, BUFFER_USAGE_STATIC_DRAW);
+    free(data);
+    Require(GetVertexBufferSize(vertices) == size, "oversized growth succeeded");
+    Require(context->m_PendingBufferUploads.Empty() && context->m_PendingBufferUploadBytes == 0,
+            "oversized upload submitted before BeginFrame");
+
+    HIndexBuffer canceled = NewIndexBuffer(fixture.m_Context, (uint32_t) BUFFER_UPLOAD_IDLE_BUDGET + 4, 0, BUFFER_USAGE_STATIC_DRAW);
+    Require(canceled && context->m_PendingBufferUploads.Size() == 1, "one cancelable upload");
+    DeleteIndexBuffer(canceled);
+    Require(context->m_PendingBufferUploads.Empty() && context->m_PendingBufferUploadBytes == 0,
+            "canceling last copy resets pending bytes");
+    uint64_t retained = 0;
+    const BufferUploadPool& pool = context->m_PendingBufferUploadPool;
+    for (uint32_t i = 0; i < pool.m_Blocks.Size(); ++i)
+    {
+        Require(pool.m_Blocks[i].m_Cursor == 0, "canceled staging can be reused");
+        retained += pool.m_Blocks[i].m_Allocation.m_AllocationSize;
+    }
+
+    Require(retained <= BUFFER_UPLOAD_IDLE_BUDGET, "canceled staging trimmed without BeginFrame");
+
+    // Growth supersedes the last queued copy while its replacement still needs
+    // its staging slice. A later upload must not overwrite those new indices.
+    HIndexBuffer indices = NewIndexBuffer(fixture.m_Context, sizeof(uint16_t), 0, BUFFER_USAGE_STATIC_DRAW);
+    SetIndexBufferData(indices, TRIANGLE_INDEX_BYTES, INDICES, BUFFER_USAGE_STATIC_DRAW);
+    HIndexBuffer zeros = NewIndexBuffer(fixture.m_Context, TRIANGLE_INDEX_BYTES, 0, BUFFER_USAGE_STATIC_DRAW);
+    fixture.Begin();
+    fixture.DrawCell(0, vertices, indices);
+    fixture.DrawCell(1, vertices, zeros);
+    const bool expected[] = { true, false };
+    fixture.CheckCellColors(2, expected);
+    fixture.End();
+    DeleteIndexBuffer(zeros);
+    DeleteIndexBuffer(indices);
+    DeleteVertexBuffer(vertices);
+}
+
 // A one-time batch of static meshes must release excess staging after the frame slot goes idle.
 static void TestStagingAfterLoadSpike(Fixture& fixture)
 {
@@ -793,6 +840,7 @@ int main(int argc, char** argv)
     TestLargePendingUploadsAndBytePatches(fixture);
     TestStagingAfterLoadSpike(fixture);
     TestPendingUploadLimits(fixture);
+    TestOversizedUploadAndCancellation(fixture);
     if (((VulkanContext*) fixture.m_Context)->m_PhysicalDevice.m_Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
     {
         TestMappedReuseAndDeletion(fixture);

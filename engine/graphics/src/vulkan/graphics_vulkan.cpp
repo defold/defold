@@ -251,7 +251,9 @@ namespace dmGraphics
         *allocation = DeviceBufferAllocation();
     }
 
-    static void DestroyDeviceBufferDeferred(VulkanContext* context, DeviceBuffer* buffer, HOpaqueHandle pending_upload = INVALID_OPAQUE_HANDLE)
+    static void ResetPendingBufferUploadPool(VulkanContext* context);
+
+    static void DestroyDeviceBufferDeferred(VulkanContext* context, DeviceBuffer* buffer, HOpaqueHandle pending_upload = INVALID_OPAQUE_HANDLE, bool pending_slice_reserved = false)
     {
         assert(buffer && !buffer->m_Destroyed);
         if (buffer == 0 || buffer->m_Destroyed)
@@ -275,6 +277,10 @@ namespace dmGraphics
             context->m_PendingBufferUploads.SetSize(count);
             buffer->m_HasPendingUpload = 0;
             buffer->m_PendingFullUpload = 0;
+            if (count == 0 && !pending_slice_reserved)
+            {
+                ResetPendingBufferUploadPool(context);
+            }
         }
 
         if (buffer->m_MappedBackings)
@@ -1607,10 +1613,9 @@ namespace dmGraphics
         }
     }
 
-    static void ReleaseTextureUpload(VulkanContext* context, FenceResourcesToDestroy* resources)
+    static void ReleaseTextureUpload(VulkanContext* context, TextureUploadBlock* block)
     {
         TextureUploadPool* pool = &context->m_TextureUploadPool;
-        TextureUploadBlock* block = resources->m_TextureUploadBlock;
         if (!block)
         {
             return;
@@ -1632,7 +1637,7 @@ namespace dmGraphics
     // Note: fence_resources ptr is no longer valid after this call!
     static void DestroyFenceResourcesImmediately(VulkanContext* context, HOpaqueHandle fence_resource_handle, FenceResourcesToDestroy* fence_resources)
     {
-        ReleaseTextureUpload(context, fence_resources);
+        ReleaseTextureUpload(context, fence_resources->m_TextureUploadBlock);
         vkDestroyFence(context->m_LogicalDevice.m_Device, fence_resources->m_Fence, NULL);
 
         for (int j = 0; j < fence_resources->m_ResourcesCount; ++j)
@@ -2440,6 +2445,13 @@ namespace dmGraphics
         pool->m_Blocks.SetSize(count);
     }
 
+    static void ResetPendingBufferUploadPool(VulkanContext* context)
+    {
+        assert(context->m_PendingBufferUploads.Empty());
+        ResetBufferUploadPool(context->m_LogicalDevice.m_Device, &context->m_PendingBufferUploadPool, BUFFER_UPLOAD_IDLE_BUDGET);
+        context->m_PendingBufferUploadBytes = 0;
+    }
+
     static VkResult FlushPendingBufferUploads(VulkanContext* context);
 
     static void MarkSwapChainSuboptimal(VulkanContext* context)
@@ -3025,7 +3037,7 @@ namespace dmGraphics
         delete ubo;
     }
 
-    static void VulkanSetStorageBufferSubData(HContext context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data);
+    static bool UploadStorageBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data);
 
     static HStorageBuffer VulkanNewStorageBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
@@ -3042,9 +3054,11 @@ namespace dmGraphics
             return 0;
         }
 
-        if (data)
+        if (data && !UploadStorageBuffer(context, buffer, 0, size, data))
         {
-            VulkanSetStorageBufferSubData(_context, (HStorageBuffer) buffer, 0, size, data);
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &buffer->m_Allocation);
+            delete buffer;
+            return 0;
         }
 
         return (HStorageBuffer) buffer;
@@ -3084,15 +3098,13 @@ namespace dmGraphics
             return;
         }
 
+        if (!UploadStorageBuffer(context, &replacement, 0, size, data))
+        {
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement.m_Allocation);
+            return;
+        }
         DestroyDeviceBufferDeferred(context, buffer);
-        buffer->m_Allocation = replacement.m_Allocation;
-        buffer->m_Base.m_Size = size;
-        buffer->m_Destroyed = 0;
-        buffer->m_StorageAccess = 0;
-        buffer->m_StorageStages = 0;
-        // This also preserves zero-filling for a null data pointer and records the
-        // transfer write so the next shader access receives the required barrier.
-        VulkanSetStorageBufferSubData(_context, storage_buffer, 0, size, data);
+        *buffer = replacement;
     }
 
     static VkResult CreateUploadStagingBuffer(VulkanContext* context, uint32_t size, DeviceBufferAllocation* allocation)
@@ -3173,10 +3185,8 @@ namespace dmGraphics
         return &block->m_Allocation;
     }
 
-    static void VulkanSetStorageBufferSubData(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
+    static bool UploadStorageBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data)
     {
-        VulkanContext* context = (VulkanContext*) _context;
-        DeviceBuffer* buffer = (DeviceBuffer*) storage_buffer;
         assert(offset + size <= buffer->m_Base.m_Size);
 
         // vkCmdUpdateBuffer snapshots uploads up to Vulkan's 64 KiB limit into the command
@@ -3190,7 +3200,7 @@ namespace dmGraphics
             PrepareStorageBufferAccess(context, command_buffer, buffer, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
             vkCmdUpdateBuffer(command_buffer, buffer->m_Allocation.m_Handle.m_Buffer, offset, size, data);
             TouchResource(context, buffer);
-            return;
+            return true;
         }
 
         BufferUploadPool* pool = context->m_FrameBegun
@@ -3201,7 +3211,7 @@ namespace dmGraphics
         DeviceBufferAllocation* staging = AllocateBufferUpload(context, pool, size, &staging_offset);
         if (!staging)
         {
-            return;
+            return false;
         }
 
         void* destination = (uint8_t*) staging->m_MappedDataPtr + staging_offset;
@@ -3218,22 +3228,32 @@ namespace dmGraphics
         VkCommandBuffer command_buffer = context->m_FrameBegun
             ? context->m_MainCommandBuffers[context->m_CurrentFrameInFlight]
             : BeginSingleTimeCommands(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPool);
+        const VkAccessFlags previous_access = buffer->m_StorageAccess;
+        const VkPipelineStageFlags previous_stages = buffer->m_StorageStages;
         PrepareStorageBufferAccess(context, command_buffer, buffer, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
         VkBufferCopy copy = { staging_offset, offset, size };
         vkCmdCopyBuffer(command_buffer, staging->m_Handle.m_Buffer, buffer->m_Allocation.m_Handle.m_Buffer, 1, &copy);
-        TouchResource(context, buffer);
 
         if (!context->m_FrameBegun)
         {
-            VkFence fence;
-            VkResult result = SubmitCommandBuffer(&context->m_LogicalDevice, command_buffer, &fence);
-            CHECK_VK_ERROR(result);
-            result = vkWaitForFences(context->m_LogicalDevice.m_Device, 1, &fence, VK_TRUE, UINT64_MAX);
-            CHECK_VK_ERROR(result);
-            vkDestroyFence(context->m_LogicalDevice.m_Device, fence, 0);
-            vkFreeCommandBuffers(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPool, 1, &command_buffer);
+            VkResult result = EndSingleTimeCommands(&context->m_LogicalDevice, context->m_LogicalDevice.m_CommandPool, command_buffer);
             ResetBufferUploadPool(context->m_LogicalDevice.m_Device, pool, BUFFER_UPLOAD_IDLE_BUDGET);
+            if (result != VK_SUCCESS)
+            {
+                buffer->m_StorageAccess = previous_access;
+                buffer->m_StorageStages = previous_stages;
+                dmLogError("Failed to upload Vulkan storage buffer: %s", VkResultToStr(result));
+                return false;
+            }
         }
+
+        TouchResource(context, buffer);
+        return true;
+    }
+
+    static void VulkanSetStorageBufferSubData(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        UploadStorageBuffer((VulkanContext*) _context, (DeviceBuffer*) storage_buffer, offset, size, data);
     }
 
     static uint32_t VulkanGetStorageBufferSize(HContext _context, HStorageBuffer storage_buffer)
@@ -3274,16 +3294,9 @@ namespace dmGraphics
                              0, 0, 0, 1, &barrier, 0, 0);
     }
 
-    static VkResult FlushPendingBufferUploads(VulkanContext* context)
+    static VkResult RecordBufferUploadBatch(VulkanContext* context, const PendingBufferUpload* uploads, uint32_t count)
     {
         VkDevice device = context->m_LogicalDevice.m_Device;
-        if (context->m_PendingBufferUploads.Empty())
-        {
-            ResetBufferUploadPool(device, &context->m_PendingBufferUploadPool, BUFFER_UPLOAD_IDLE_BUDGET);
-            context->m_PendingBufferUploadBytes = 0;
-            return VK_SUCCESS;
-        }
-
         const uint32_t slot = context->m_CurrentFrameInFlight;
         VkCommandBuffer cmd = context->m_MainCommandBuffers[slot];
         FrameResource& frame = context->m_FrameResources[slot];
@@ -3308,9 +3321,9 @@ namespace dmGraphics
             }
         }
 
-        for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+        for (uint32_t i = 0; i < count; ++i)
         {
-            RecordVertexIndexUpload(cmd, context->m_PendingBufferUploads[i]);
+            RecordVertexIndexUpload(cmd, uploads[i]);
         }
 
         if (!context->m_FrameBegun)
@@ -3329,18 +3342,35 @@ namespace dmGraphics
             ResetBufferUploadPool(device, &frame_pool, BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
         }
 
-        for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+        for (uint32_t i = 0; i < count; ++i)
         {
-            DeviceBuffer* buffer = context->m_PendingBufferUploads[i].m_Buffer;
+            DeviceBuffer* buffer = uploads[i].m_Buffer;
             TouchResource(context, buffer);
             buffer->m_HasPendingUpload = 0;
             buffer->m_PendingFullUpload = 0;
         }
 
         frame_pool.m_Blocks.Swap(context->m_PendingBufferUploadPool.m_Blocks);
-        context->m_PendingBufferUploads.SetSize(0);
-        context->m_PendingBufferUploadBytes = 0;
         return VK_SUCCESS;
+    }
+
+    static VkResult FlushPendingBufferUploads(VulkanContext* context)
+    {
+        dmArray<PendingBufferUpload>& uploads = context->m_PendingBufferUploads;
+        if (uploads.Empty())
+        {
+            ResetPendingBufferUploadPool(context);
+            return VK_SUCCESS;
+        }
+
+        VkResult result = RecordBufferUploadBatch(context, uploads.Begin(), uploads.Size());
+        if (result == VK_SUCCESS)
+        {
+            uploads.SetSize(0);
+            context->m_PendingBufferUploadBytes = 0;
+        }
+
+        return result;
     }
 
     static void WriteBufferUpload(void* destination, const void* data, uint32_t size)
@@ -3384,12 +3414,12 @@ namespace dmGraphics
             }
         }
 
-        DeviceBufferAllocation replacement;
+        DeviceBuffer replacement(buffer->m_Usage);
         if (buffer->m_MappedBackings || buffer->m_Allocation.m_Capacity < required_size)
         {
             VkResult result = CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
                                                            required_size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                                                           buffer->m_Usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &replacement,
+                                                           buffer->m_Usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &replacement.m_Allocation,
                                                            0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
             CHECK_VK_ERROR(result);
             if (result != VK_SUCCESS)
@@ -3405,39 +3435,58 @@ namespace dmGraphics
         DeviceBufferAllocation* staging = AllocateBufferUpload(context, pool, size, &staging_offset);
         if (!staging)
         {
-            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement);
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement.m_Allocation);
             return false;
         }
-
-        if (replacement.m_Handle.m_Buffer != VK_NULL_HANDLE)
-        {
-            if (buffer->m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE)
-            {
-                DestroyDeviceBufferDeferred(context, buffer);
-            }
-
-            buffer->m_Allocation = replacement;
-            buffer->m_Destroyed = 0;
-        }
-
-        buffer->m_Base.m_Size = required_size;
 
         uint8_t* destination = (uint8_t*) staging->m_MappedDataPtr + staging_offset;
         WriteBufferUpload(destination, data, size);
 
         PendingBufferUpload upload;
-        upload.m_Buffer = buffer;
+        const bool replacing = replacement.m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE;
+        upload.m_Buffer = replacing ? &replacement : buffer;
         upload.m_Source = staging->m_Handle.m_Buffer;
         upload.m_Region.srcOffset = staging_offset;
         upload.m_Region.dstOffset = offset;
         upload.m_Region.size = size;
+        const bool oversized = !context->m_FrameBegun && size > PENDING_BUFFER_UPLOAD_BYTE_LIMIT;
+        if (oversized)
+        {
+            // Earlier copies were flushed above. Submit this slice before publishing
+            // its destination so a failed submission leaves the previous buffer usable.
+            assert(context->m_PendingBufferUploads.Empty());
+            VkResult result = RecordBufferUploadBatch(context, &upload, 1);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                ResetPendingBufferUploadPool(context);
+                DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement.m_Allocation);
+                return false;
+            }
+        }
+
+        if (replacing)
+        {
+            if (buffer->m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE)
+            {
+                // A queued replacement already owns a slice in the pending pool.
+                DestroyDeviceBufferDeferred(context, buffer, INVALID_OPAQUE_HANDLE, !context->m_FrameBegun && !oversized);
+            }
+
+            buffer->m_Allocation = replacement.m_Allocation;
+            buffer->m_Destroyed = 0;
+            upload.m_Buffer = buffer;
+        }
+
+        buffer->m_Base.m_Size = required_size;
+
         if (context->m_FrameBegun)
         {
             SuspendRenderPass(context);
             RecordVertexIndexUpload(context->m_MainCommandBuffers[context->m_CurrentFrameInFlight], upload);
             TouchResource(context, buffer);
         }
-        else
+        else if (!oversized)
         {
             if (context->m_PendingBufferUploads.Full())
             {
@@ -6205,6 +6254,10 @@ namespace dmGraphics
             transition.subresourceRange.layerCount = texture->m_LayerCount;
             res = device->m_TransitionImageLayout(device->m_Device, 1, &transition);
             CHECK_VK_ERROR(res);
+            if (res != VK_SUCCESS)
+            {
+                return;
+            }
             copy_layout = transition.newLayout;
             texture->m_ImageLayout[params.m_MipMap] = copy_layout;
         }
@@ -6214,6 +6267,10 @@ namespace dmGraphics
             res = TransitionImageLayout(device, texture, VK_IMAGE_ASPECT_COLOR_BIT, copy_layout,
                 params.m_MipMap, texture->m_LayerCount, command_pool);
             CHECK_VK_ERROR(res);
+            if (res != VK_SUCCESS)
+            {
+                return;
+            }
         }
 
         uint32_t layer_count = params.m_LayerCount ? params.m_LayerCount : texture->m_LayerCount;
@@ -6407,6 +6464,7 @@ namespace dmGraphics
             CHECK_VK_ERROR(res);
         }
 
+        const VkImageLayout previous_layout = texture_out->m_ImageLayout[params.m_MipMap];
         TransitionImageLayoutWithCmdBuffer(
             &context->m_LogicalDevice,
             vk_command_buffer,
@@ -6421,7 +6479,6 @@ namespace dmGraphics
         copy_regions.SetCapacity(layer_count);
         copy_regions.SetSize(layer_count);
 
-        TouchResource(context, texture_out);
         CopyToTextureLayersWithStagingBuffer(
             vk_command_buffer,
             copy_regions.Begin(),
@@ -6445,7 +6502,17 @@ namespace dmGraphics
             &context->m_LogicalDevice,
             vk_command_buffer,
             &submit_fence);
-        CHECK_VK_ERROR(res);
+        if (res != VK_SUCCESS)
+        {
+            texture_out->m_ImageLayout[params.m_MipMap] = previous_layout;
+            vkFreeCommandBuffers(vk_device, context->m_LogicalDevice.m_CommandPool, 1, &vk_command_buffer);
+            ReleaseTextureUpload(context, upload_block);
+            DestroyDeviceBufferAllocation(vk_device, &stage_buffer);
+            dmLogError("Failed to submit Vulkan texture upload: %s", VkResultToStr(res));
+            return;
+        }
+
+        TouchResource(context, texture_out);
 
         FenceResourcesToDestroy* pending_upload = new FenceResourcesToDestroy();
         pending_upload->m_Fence = submit_fence;
@@ -6828,6 +6895,7 @@ namespace dmGraphics
             uint32_t tex_data_size   = GetTextureFormatDataSize(eff_format, ap.m_Params.m_Width, ap.m_Params.m_Height) * upload_depth * tex_layer_count;
 
             DeviceBufferAllocation stage_buffer;
+            const VkImageLayout previous_layout = tex->m_ImageLayout[ap.m_Params.m_MipMap];
 
             if (!is_memoryless)
             {
@@ -6854,20 +6922,14 @@ namespace dmGraphics
 
             TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
 
-            VkFence fence;
-            VkResult res = SubmitCommandBuffer(&context->m_LogicalDevice, cmd_buffer, &fence);
-            CHECK_VK_ERROR(res);
-
-            if (!is_memoryless)
+            VkResult res = EndSingleTimeCommands(&context->m_LogicalDevice, context->m_LogicalDevice.m_CommandPoolWorker, cmd_buffer);
+            if (res != VK_SUCCESS)
             {
-                // We wait for the fence here so we don't keep a bunch of large buffers around.
-                // The queue mutex is released before this wait so frame submissions can continue.
-                vkWaitForFences(context->m_LogicalDevice.m_Device, 1, &fence, VK_TRUE, UINT64_MAX);
-                vkDestroyFence(context->m_LogicalDevice.m_Device, fence, NULL);
-                DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &stage_buffer);
-                vkFreeCommandBuffers(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPoolWorker, 1, &cmd_buffer);
+                tex->m_ImageLayout[ap.m_Params.m_MipMap] = previous_layout;
+                dmLogError("Failed to submit asynchronous Vulkan texture upload: %s", VkResultToStr(res));
             }
 
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &stage_buffer);
             delete[] temp_data;
         }
 

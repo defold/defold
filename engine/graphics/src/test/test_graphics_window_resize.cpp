@@ -892,6 +892,106 @@ static VkResult VKAPI_CALL FailFenceCreation(VkDevice, const VkFenceCreateInfo*,
     return VK_ERROR_OUT_OF_HOST_MEMORY;
 }
 
+static VkResult VKAPI_CALL FailQueueSubmit(VkQueue, uint32_t, const VkSubmitInfo*, VkFence)
+{
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+static VkResult VKAPI_CALL FailFenceWait(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t)
+{
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+// A failed oversized submission must leave the original buffer usable and release its staging immediately.
+TEST_F(VulkanWindowResizeTest, FailedOversizedUploadPreservesBuffer)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    HVertexBuffer buffer = NewVertexBuffer(m_Context, 16, 0, BUFFER_USAGE_STATIC_DRAW);
+    DrawFrame();
+    VkBuffer original = ((DeviceBuffer*) buffer)->m_Allocation.m_Handle.m_Buffer;
+    const uint32_t size = (uint32_t) PENDING_BUFFER_UPLOAD_BYTE_LIMIT + 4;
+    context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+    PFN_vkCreateFence create_fence = vkCreateFence;
+    vkCreateFence = FailFenceCreation;
+    SetVertexBufferData(buffer, size, 0, BUFFER_USAGE_STATIC_DRAW);
+    vkCreateFence = create_fence;
+    EXPECT_EQ(original, ((DeviceBuffer*) buffer)->m_Allocation.m_Handle.m_Buffer);
+    EXPECT_EQ(16u, GetVertexBufferSize(buffer));
+    EXPECT_TRUE(context->m_PendingBufferUploads.Empty());
+    EXPECT_EQ(0u, context->m_PendingBufferUploadBytes);
+    SetVertexBufferData(buffer, size, 0, BUFFER_USAGE_STATIC_DRAW);
+    EXPECT_EQ(size, GetVertexBufferSize(buffer));
+    EXPECT_TRUE(context->m_PendingBufferUploads.Empty());
+    DeleteVertexBuffer(buffer);
+    DrawFrame();
+}
+
+// Fence creation failure must preserve storage-buffer access history and the previous allocation for a retry.
+TEST_F(VulkanWindowResizeTest, FailedStorageBufferUploadCanRetry)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    HStorageBuffer storage = NewStorageBuffer(m_Context, 4, 0, BUFFER_USAGE_STATIC_DRAW);
+    DeviceBuffer* buffer = (DeviceBuffer*) storage;
+    VkBuffer original = buffer->m_Allocation.m_Handle.m_Buffer;
+    const uint32_t data[] = { 1, 2 };
+    context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+    PFN_vkCreateFence create_fence = vkCreateFence;
+    vkCreateFence = FailFenceCreation;
+    SetStorageBufferSubData(m_Context, storage, 0, sizeof(data[0]), data);
+    SetStorageBufferData(m_Context, storage, sizeof(data), data, BUFFER_USAGE_STATIC_DRAW);
+    vkCreateFence = create_fence;
+    EXPECT_EQ(original, buffer->m_Allocation.m_Handle.m_Buffer);
+    EXPECT_EQ(4u, GetStorageBufferSize(m_Context, storage));
+    EXPECT_EQ(0u, buffer->m_StorageAccess);
+    EXPECT_EQ(0u, buffer->m_StorageStages);
+    // The retry submits successfully. Its backing must survive an error waiting
+    // for the fence until the GPU has actually completed the copy.
+    PFN_vkWaitForFences wait_for_fences = vkWaitForFences;
+    vkWaitForFences = FailFenceWait;
+    SetStorageBufferData(m_Context, storage, sizeof(data), data, BUFFER_USAGE_STATIC_DRAW);
+    vkWaitForFences = wait_for_fences;
+    EXPECT_EQ(sizeof(data), GetStorageBufferSize(m_Context, storage));
+    EXPECT_EQ((VkAccessFlags) VK_ACCESS_TRANSFER_WRITE_BIT, buffer->m_StorageAccess);
+    DeleteStorageBuffer(m_Context, storage);
+}
+
+// Unsubmitted texture copies and layout transitions must release their resources and preserve the actual mip layout.
+TEST_F(VulkanWindowResizeTest, FailedTextureUploadCanRetry)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    ASSERT_EQ(VK_SUCCESS, vkDeviceWaitIdle(context->m_LogicalDevice.m_Device));
+    FlushFenceResourcesToDestroy(context);
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 1;
+    HTexture handle = NewTexture(m_Context, creation);
+    VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, handle);
+    const uint32_t pixel = 0xff00ff00;
+    TextureParams params;
+    params.m_Width = params.m_Height = 1;
+    params.m_Data = &pixel;
+    params.m_DataSize = sizeof(pixel);
+    context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+    PFN_vkQueueSubmit queue_submit = vkQueueSubmit;
+    vkQueueSubmit = FailQueueSubmit;
+    SetTexture(m_Context, handle, params);
+    VkResult transition = TransitionImageLayout(&context->m_LogicalDevice, texture, VK_IMAGE_ASPECT_COLOR_BIT,
+                                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0);
+    vkQueueSubmit = queue_submit;
+    EXPECT_EQ(VK_ERROR_OUT_OF_HOST_MEMORY, transition);
+    EXPECT_EQ(VK_IMAGE_LAYOUT_UNDEFINED, texture->m_ImageLayout[0]);
+    EXPECT_EQ(INVALID_OPAQUE_HANDLE, texture->m_PendingUpload);
+    for (uint32_t i = 0; i < context->m_TextureUploadPool.m_Blocks.Size(); ++i)
+    {
+        EXPECT_FALSE(context->m_TextureUploadPool.m_Blocks[i]->m_InUse);
+    }
+
+    SetTexture(m_Context, handle, params);
+    EXPECT_NE(INVALID_OPAQUE_HANDLE, texture->m_PendingUpload);
+    EXPECT_EQ(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, texture->m_ImageLayout[0]);
+    DeleteTexture(m_Context, handle);
+    DrawFrame();
+}
+
 // A failed pre-frame submission must leave the slot fence signaled and the queued copies available for retry.
 TEST_F(VulkanWindowResizeTest, FailedPendingUploadBatchCanRetry)
 {

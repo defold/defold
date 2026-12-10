@@ -14,6 +14,7 @@
 
 #include <dlib/math.h>
 #include <dlib/log.h>
+#include <dlib/time.h>
 #include <dmsdk/dlib/atomic.h>
 
 #include "graphics_vulkan_defines.h"
@@ -585,17 +586,15 @@ namespace dmGraphics
         VkCommandPool vk_command_pool = command_pool != VK_NULL_HANDLE ? command_pool : logical_device->m_CommandPool;
         VkCommandBuffer vk_command_buffer = BeginSingleTimeCommands(vk_device, vk_command_pool);
 
+        const VkImageLayout previous_layout = texture->m_ImageLayout[base_mip_level];
         TransitionImageLayoutWithCmdBuffer(logical_device, vk_command_buffer, texture, vk_image_aspect, vk_to_layout, base_mip_level, layer_count);
+        VkResult result = EndSingleTimeCommands(logical_device, vk_command_pool, vk_command_buffer);
+        if (result != VK_SUCCESS)
+        {
+            texture->m_ImageLayout[base_mip_level] = previous_layout;
+        }
 
-        VkFence fence;
-        SubmitCommandBuffer(logical_device, vk_command_buffer, &fence);
-
-        // Wait for the copy command to finish
-        vkWaitForFences(vk_device, 1, &fence, VK_TRUE, UINT64_MAX);
-        vkDestroyFence(vk_device, fence, NULL);
-        vkFreeCommandBuffers(vk_device, vk_command_pool, 1, &vk_command_buffer);
-
-        return VK_SUCCESS;
+        return result;
     }
 
     VkResult WriteToDeviceBuffer(VkDevice vk_device, VkDeviceSize size, VkDeviceSize offset, const void* data, DeviceBufferAllocation* buffer)
@@ -720,6 +719,7 @@ namespace dmGraphics
 
     VkResult SubmitCommandBuffer(LogicalDevice* logical_device, VkCommandBuffer cmd, VkFence* fence_out)
     {
+        *fence_out = VK_NULL_HANDLE;
         VkDevice vk_device = logical_device->m_Device;
         VkResult res = vkEndCommandBuffer(cmd);
         if (res != VK_SUCCESS)
@@ -750,6 +750,29 @@ namespace dmGraphics
         *fence_out = fence;
 
         return res;
+    }
+
+    VkResult EndSingleTimeCommands(LogicalDevice* logical_device, VkCommandPool pool, VkCommandBuffer cmd)
+    {
+        VkDevice device = logical_device->m_Device;
+        VkFence fence;
+        VkResult result = SubmitCommandBuffer(logical_device, cmd, &fence);
+        if (result == VK_SUCCESS)
+        {
+            result = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+            // A wait can fail after submission. Keep the command and its resources
+            // alive until the fence signals or the device is lost.
+            while (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+            {
+                dmTime::Sleep(1000);
+                result = vkGetFenceStatus(device, fence);
+            }
+
+            vkDestroyFence(device, fence, 0);
+        }
+
+        vkFreeCommandBuffers(device, pool, 1, &cmd);
+        return result;
     }
 
     VkResult CreateShaderModule(VkDevice vk_device, const void* source, uint32_t sourceSize, VkShaderStageFlagBits stage_flag, ShaderModule* shaderModuleOut)
