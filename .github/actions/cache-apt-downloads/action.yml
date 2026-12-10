@@ -1,0 +1,74 @@
+name: Cache APT downloads
+description: Reuse downloaded Ubuntu packages during subsequent apt-get installs.
+
+inputs:
+  key:
+    description: Dependency set to cache
+    required: true
+  save-if-changed-from:
+    description: Digest from the restore step. When supplied, save only changed archives.
+    default: ''
+
+outputs:
+  digest:
+    description: Digest of the archive set, or "empty" when there are no packages
+    value: ${{ steps.archives.outputs.digest }}
+
+runs:
+  using: composite
+  steps:
+    - name: Identify the APT cache
+      id: apt
+      shell: bash
+      env:
+        DEPENDENCY_KEY: ${{ inputs.key }}
+      run: |
+        source /etc/os-release
+        echo "prefix=apt-debs-$VERSION_CODENAME-$RUNNER_ARCH-$DEPENDENCY_KEY-" >> "$GITHUB_OUTPUT"
+        mkdir -p "$RUNNER_TEMP/apt-archives"
+
+    - name: Restore the latest package set
+      if: inputs.save-if-changed-from == ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/apt-archives/*.deb
+        key: ${{ steps.apt.outputs.prefix }}
+        restore-keys: ${{ steps.apt.outputs.prefix }}
+
+    - name: Use the restored archives for APT installs
+      if: inputs.save-if-changed-from == ''
+      shell: bash
+      run: |
+        archives="$RUNNER_TEMP/apt-archives"
+        printf 'Dir::Cache::archives "%s/";\nAPT::Keep-Downloaded-Packages "true";\n' "$archives" | sudo tee /etc/apt/apt.conf.d/99defold-cache > /dev/null
+
+    # Playwright refreshes APT's indexes during installation.
+    - name: Remove obsolete packages before saving
+      if: inputs.save-if-changed-from != ''
+      shell: bash
+      run: sudo apt-get autoclean
+
+    - name: Fingerprint the package archives
+      id: archives
+      shell: bash
+      working-directory: ${{ runner.temp }}/apt-archives
+      run: |
+        export LC_ALL=C
+        shopt -s nullglob
+        packages=(*.deb)
+        if (( ${#packages[@]} )); then
+          sha256sum -- "${packages[@]}" | sha256sum | awk '{print "digest=" $1}' >> "$GITHUB_OUTPUT"
+        else
+          echo "digest=empty" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Save changed packages
+      if: >-
+        inputs.save-if-changed-from != '' &&
+        steps.archives.outputs.digest != 'empty' &&
+        steps.archives.outputs.digest != inputs.save-if-changed-from
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/apt-archives/*.deb
+        # A recurring digest needs a new key to become the latest prefix match.
+        key: ${{ steps.apt.outputs.prefix }}${{ steps.archives.outputs.digest }}-${{ github.run_id }}-${{ github.run_attempt }}
