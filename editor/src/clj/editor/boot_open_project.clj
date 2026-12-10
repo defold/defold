@@ -267,7 +267,7 @@
 
           web-server
           (if (system/defold-headless?)
-            (http-server/start! server-handler :host "127.0.0.1" :port server-port)
+            (http-server/start! server-handler :port server-port)
             (try
               (http-server/start! server-handler :port server-port)
               (catch Exception e
