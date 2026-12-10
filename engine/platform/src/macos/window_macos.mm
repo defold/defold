@@ -336,7 +336,7 @@ namespace dmPlatform
         }
     }
 
-    static bool OrderWindowFront(HWindow window)
+    static bool ShowCocoaWindow(HWindow window)
     {
         // Either window's focus callback can delete the handle or reopen it with a different native window.
         NSWindow* native = [[window->m_Window retain] autorelease];
@@ -356,7 +356,13 @@ namespace dmPlatform
             [native orderFront:nil];
         }
 
-        return delegate && native.delegate == delegate;
+        if (!delegate || native.delegate != delegate)
+        {
+            return false;
+        }
+
+        WindowPlacementShown(window);
+        return true;
     }
 
     static const NSWindowStyleMask WINDOWED_STYLE = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
@@ -476,7 +482,7 @@ namespace dmPlatform
             }
 
             UpdateWindowMetrics(window, false);
-            if (!params.m_Hidden && params.m_FocusOnShow && !OrderWindowFront(window))
+            if (!params.m_Hidden && !ShowCocoaWindow(window))
             {
                 // The focus listener may have closed or deleted the handle.
                 return WINDOW_RESULT_OK;
@@ -550,10 +556,7 @@ namespace dmPlatform
     {
         @autoreleasepool
         {
-            if (OrderWindowFront(window))
-            {
-                WindowPlacementShown(window);
-            }
+            ShowCocoaWindow(window);
         }
     }
 

@@ -204,6 +204,22 @@ TEST_F(CocoaWindowTest, OpenVisibleWindow)
     }
 }
 
+// Opening a visible secondary window without focus must leave the first window key.
+TEST_F(CocoaWindowTest, OpenVisibleWithoutFocus)
+{
+    params.m_Hidden = false;
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
+    ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
+    NSWindow* first = dmPlatform::GetOSXNSWindow(window);
+    HWindow second = dmPlatform::NewWindow();
+    params.m_FocusOnShow = false;
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(second, &params));
+    NSWindow* secondary = dmPlatform::GetOSXNSWindow(second);
+    EXPECT_TRUE(secondary.visible);
+    EXPECT_EQ(first, NSApp.keyWindow);
+    WindowDelete(second);
+}
+
 // Polling the main window must deliver a queued focus gain to a secondary window.
 TEST_F(CocoaWindowTest, PollSecondaryWindow)
 {
