@@ -997,8 +997,9 @@ endforeach()
                                  ('consumer_ON_OFF', 'MoltenVK'), ('consumer_ON_ON', 'vulkan')):
                 consumer = self.read_target(root, name)
                 link_command = ' '.join(fragment['fragment'] for fragment in consumer['link']['commandFragments'])
-                for framework in ('AppKit', 'CoreGraphics', 'IOKit', 'OpenGL', 'QuartzCore'):
+                for framework in ('AppKit', 'CoreGraphics', 'IOKit', 'QuartzCore'):
                     self.assertIn(framework, link_command, name)
+                self.assertNotIn('OpenGL', link_command, name)
                 libraries = (root / 'build' / f'{name}.txt').read_text().split(';')
                 for dependency in ('MoltenVK', 'vulkan'):
                     self.assertEqual(dependency == loader, dependency in libraries, name)
@@ -1007,7 +1008,7 @@ endforeach()
                 for framework in ('Metal', 'IOSurface'):
                     self.assertEqual(loader is not None, framework in link_command, name)
 
-    # A C client must link the installed archive, and an explicitly linked profiler must win.
+    # A Metal window client can link without OpenGL, and an explicitly linked profiler must win.
     def test_installed_cocoa_window_client_links(self):
         sdk = os.environ.get('DYNAMO_HOME')
         target = platform.machine() + '-macos'
@@ -1015,8 +1016,19 @@ endforeach()
             self.skipTest('Requires an installed macOS platform archive in DYNAMO_HOME')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'main.c').write_text('#include <dmsdk/platform/window.h>\n'
-                                         'int main(void) { HWindow w = WindowNew(); WindowDelete(w); return 0; }\n')
+            (root / 'main.c').write_text('''#include <dmsdk/platform/window.h>
+
+int main(void)
+{
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_METAL;
+    HWindow window = WindowNew();
+    WindowResult result = WindowOpen(window, &params);
+    WindowDelete(window);
+    return result;
+}
+''')
             (root / 'CMakeLists.txt').write_text('''
 cmake_minimum_required(VERSION 4.0)
 project(installed_cocoa_client LANGUAGES C)
@@ -1038,6 +1050,8 @@ target_link_libraries(profiled PRIVATE profile)
             result = subprocess.run(['cmake', '--build', str(build)], stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
+            dependencies = subprocess.check_output(['otool', '-L', build / 'standalone'], text=True)
+            self.assertNotIn('/OpenGL.framework/', dependencies)
             self.assertIn('libprofile_null.a(', (build / 'standalone.map').read_text())
             self.assertIn('libprofile.a(', (build / 'profiled.map').read_text())
             self.assertNotIn('libprofile_null.a(', (build / 'profiled.map').read_text())

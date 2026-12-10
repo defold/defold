@@ -20,7 +20,7 @@
 #include <dmsdk/dlib/log.h>
 #include <string.h>
 #if defined(__APPLE__)
-#include <OpenGL/OpenGL.h>
+#include <OpenGL/CGLTypes.h>
 #endif
 
 // Load ANGLE only for windows that request OpenGL ES.
@@ -231,6 +231,23 @@ namespace dmPlatform
         return 0;
     }
 
+    static bool MakeCGLDeviceContextCurrent(CGLContextObj context)
+    {
+        typedef CGLContextObj (*GetCurrentContext)();
+        typedef CGLError      (*SetCurrentContext)(CGLContextObj);
+
+        // Keep the framework loaded while ANGLE can reuse its CGL device across windows and threads.
+        static void* const framework = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY | RTLD_LOCAL);
+        if (!framework)
+        {
+            return false;
+        }
+
+        static const GetCurrentContext get_current = (GetCurrentContext)dlsym(framework, "CGLGetCurrentContext");
+        static const SetCurrentContext set_current = (SetCurrentContext)dlsym(framework, "CGLSetCurrentContext");
+        return get_current && set_current && (get_current() == context || set_current(context) == kCGLNoError);
+    }
+
 #endif
 
     struct ANGLEBinding
@@ -252,7 +269,7 @@ namespace dmPlatform
     {
         const ANGLEBinding* binding = (const ANGLEBinding*)data;
 #if defined(__APPLE__)
-        if (bind && binding->m_DeviceContext && binding->m_DeviceContext != CGLGetCurrentContext() && CGLSetCurrentContext(binding->m_DeviceContext) != kCGLNoError)
+        if (bind && binding->m_DeviceContext && !MakeCGLDeviceContextCurrent(binding->m_DeviceContext))
         {
             return false;
         }
