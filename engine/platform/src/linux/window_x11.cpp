@@ -864,7 +864,7 @@ namespace dmPlatform
         {
             X11QueryPointer(w, &x->m_RestoreCursorX, &x->m_RestoreCursorY);
             if (g_Xlib.XGrabPointer(w->m_Display, w->m_Xid, True, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-                             GrabModeAsync, GrabModeAsync, w->m_Xid, x->m_Blank, CurrentTime) == GrabSuccess)
+                                    GrabModeAsync, GrabModeAsync, w->m_Xid, x->m_Blank, CurrentTime) == GrabSuccess)
             {
                 WarpCursor(w, w->m_Width / 2, w->m_Height / 2);
                 // Ignore motion from before capture, including any warp caused by confinement.
@@ -1036,7 +1036,7 @@ namespace dmPlatform
         unsigned char* data = 0;
         bool accepted = event.property == atoms[XDND_SELECTION] &&
                         g_Xlib.XGetWindowProperty(w->m_Display, w->m_Xid, event.property, 0, 0, False, atoms[XDND_URI_LIST],
-                                           &type, &format, &items, &bytes, &data) == Success && type == atoms[XDND_URI_LIST] && format == 8 && bytes > 0;
+                                                  &type, &format, &items, &bytes, &data) == Success && type == atoms[XDND_URI_LIST] && format == 8 && bytes > 0;
         g_Xlib.XFree(data);
         FinishDrop(w, accepted);
     }
@@ -1365,6 +1365,7 @@ namespace dmPlatform
                         w->m_X11->m_LayoutDirty |= layout;
                     }
                 }
+
                 continue;
             }
 
@@ -1593,7 +1594,7 @@ namespace dmPlatform
         }
 
         x->m_IC = g_Xlib.XCreateIC(x->m_IM, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
-                            XNClientWindow, w->m_Xid, XNFocusWindow, w->m_Xid, NULL);
+                                   XNClientWindow, w->m_Xid, XNFocusWindow, w->m_Xid, NULL);
         if (x->m_IC)
         {
             long mask = 0;
@@ -1681,7 +1682,7 @@ namespace dmPlatform
         }
 
         w->m_Xid = g_Xlib.XCreateWindow(d, Root(w), left, top, width, height, 0, vi->depth, InputOutput, vi->visual,
-                                 CWColormap | CWBorderPixel | CWEventMask, &attrs);
+                                        CWColormap | CWBorderPixel | CWEventMask, &attrs);
         g_Xlib.XFree(vi);
         if (!w->m_Xid)
         {
@@ -1717,7 +1718,7 @@ namespace dmPlatform
             // EWMH uses a zero user time for windows that should not take focus when mapped.
             unsigned long user_time = 0;
             g_Xlib.XChangeProperty(d, w->m_Xid, AtomFor(w, "_NET_WM_USER_TIME"), XA_CARDINAL, 32,
-                            PropModeReplace, (unsigned char*)&user_time, 1);
+                                   PropModeReplace, (unsigned char*)&user_time, 1);
         }
 
         SetClientIdentity(w);
