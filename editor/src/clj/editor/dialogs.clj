@@ -252,7 +252,9 @@
                     addition to string)"
   [localization props]
   (if (system/defold-headless?)
-    (:result (coll/first-where :cancel-button (:buttons props)))
+    (let [buttons (:buttons props)]
+      (:result (or (coll/first-where :default-button buttons)
+                   (coll/first-where :cancel-button buttons))))
     (fxui/show-dialog-and-await-result!
       :event-handler (fn [state event]
                        (assoc state ::fxui/result (:result event)))
