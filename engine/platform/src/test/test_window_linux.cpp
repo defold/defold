@@ -2383,7 +2383,7 @@ TEST(LinuxWindow, X11NormalCursorInheritsFromParent)
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
 
     g_LastDefinedCursor = None;
-    auto define_cursor = dmPlatform::g_Xlib.XDefineCursor;
+    int (*define_cursor)(Display*, Window, Cursor) = dmPlatform::g_Xlib.XDefineCursor;
     dmPlatform::g_Xlib.XDefineCursor = RecordDefinedCursor;
     dmPlatform::SetLinuxLinkCursor(w, true);
     Cursor link = g_LastDefinedCursor;
