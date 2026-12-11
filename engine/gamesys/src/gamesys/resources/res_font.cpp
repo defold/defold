@@ -587,9 +587,6 @@ namespace dmGameSystem
         uint32_t codepoint = 0;
         while ((codepoint = dmUtf8::NextChar(&cursor)))
         {
-            if (dmUtf8::IsWhiteSpace(codepoint))
-                continue;
-
             FontGlyph glyph;
             options.m_Scale = scale;
             FontResult r = FontGetGlyph(hfont, codepoint, &options, &glyph);
