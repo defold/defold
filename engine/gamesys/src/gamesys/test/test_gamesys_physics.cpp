@@ -849,7 +849,39 @@ class PhysicsWorkerListenerTest : public ScriptBaseTest
     {
         m_projectOptions.m_PhysicsWorkerCount = (uint32_t)atoi(GetParam());
         ScriptBaseTest::SetUp();
+        if (jc_test_get_fixture()->fatal)
+        {
+            return;
+        }
+
+        m_PhysicsContextBox2D.m_BaseContext.m_UseFixedTimestep = true;
+        m_UpdateContext.m_FixedUpdateFrequency = 30;
+        m_UpdateContext.m_DT = 1.0f / 30.0f;
+
+        dmGameObject::HInstance floor = Spawn(m_Factory, m_Collection, "/collision_object/bullet3d_static.goc", dmHashString64("/floor"), 0, Point3(0, -9.99f, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+        ASSERT_NE((dmGameObject::HInstance)0, floor);
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/body")));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/query_target"), 0, Point3(100, 100, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1)));
+
+        uint32_t component_type = 0;
+        dmGameObject::HComponent component = 0;
+        dmGameObject::HComponentWorld component_world = 0;
+        ASSERT_EQ(dmGameObject::RESULT_OK,
+                  dmGameObject::GetComponent(floor, dmHashString64("collisionobject"), &component_type, &component, &component_world));
+        b2WorldId world = *(b2WorldId*)dmGameSystem::CompCollisionObjectGetBox2DWorld(component_world);
+        uint32_t expected_workers = 1;
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
+        if (dmThread::PlatformHasThreadSupport())
+        {
+            expected_workers += m_projectOptions.m_PhysicsWorkerCount;
+        }
+
+#endif
+        ASSERT_EQ(expected_workers, (uint32_t)b2World_GetWorkerCount(world));
+
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
     }
+
 };
 
 // Verify real worker-backed steps flush Lua events before the next fixed tick, and listener mutations
@@ -857,32 +889,8 @@ class PhysicsWorkerListenerTest : public ScriptBaseTest
 // Native handle lookups and post-step notifications must keep the buffered contacts available to the listener.
 TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 {
-    m_PhysicsContextBox2D.m_BaseContext.m_UseFixedTimestep = true;
-    m_UpdateContext.m_FixedUpdateFrequency = 30;
     m_UpdateContext.m_DT = 2.0f / 30.0f;
-
-    dmGameObject::HInstance floor = Spawn(m_Factory, m_Collection, "/collision_object/bullet3d_static.goc", dmHashString64("/floor"), 0, Point3(0, -9.99f, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
-    ASSERT_NE((dmGameObject::HInstance)0, floor);
-    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/body")));
-    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/query_target"), 0, Point3(100, 100, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1)));
-
-    uint32_t component_type = 0;
-    dmGameObject::HComponent component = 0;
-    dmGameObject::HComponentWorld component_world = 0;
-    ASSERT_EQ(dmGameObject::RESULT_OK,
-              dmGameObject::GetComponent(floor, dmHashString64("collisionobject"), &component_type, &component, &component_world));
-    b2WorldId world = *(b2WorldId*)dmGameSystem::CompCollisionObjectGetBox2DWorld(component_world);
-    uint32_t expected_workers = 1;
-#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
-    if (dmThread::PlatformHasThreadSupport())
-    {
-        expected_workers += m_projectOptions.m_PhysicsWorkerCount;
-    }
-#endif
-    ASSERT_EQ(expected_workers, (uint32_t)b2World_GetWorkerCount(world));
     dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
-
-    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
     for (uint32_t frame = 0; frame < 3; ++frame)
     {
@@ -893,6 +901,45 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
         ASSERT_EQ(2 * (frame + 1), (uint32_t)lua_tointeger(L, -1));
         lua_pop(L, 1);
     }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// The Lua listener reports the Defold pair while Box2D retains native-only and mixed contacts.
+TEST_P(PhysicsWorkerListenerTest, NativeContactsStayInBox2D)
+{
+    dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
+    b2WorldId world = physics_world->m_WorldId;
+
+    // The native dynamic circle touches both the native static circle and the Defold floor.
+    const float scale = physics_world->m_Context->m_Scale;
+    b2BodyDef body_def = b2DefaultBodyDef();
+    body_def.position.x = 30.0f * scale;
+    b2BodyId native_static = b2CreateBody(world, &body_def);
+    b2ShapeDef shape_def = b2DefaultShapeDef();
+    shape_def.enableContactEvents = true;
+    shape_def.enableSensorEvents = true;
+    b2Circle circle = { { 0.0f, 0.0f }, scale };
+    b2CreateCircleShape(native_static, &shape_def, &circle);
+    body_def.type = b2_dynamicBody;
+    body_def.position.y = 0.5f * scale;
+    // Non-null native user data must not be interpreted as a collision component.
+    body_def.userData = &body_def;
+    shape_def.userData = &shape_def;
+    b2BodyId native_dynamic = b2CreateBody(world, &body_def);
+    b2CreateCircleShape(native_dynamic, &shape_def, &circle);
+    shape_def.isSensor = true;
+    b2CreateCircleShape(native_static, &shape_def, &circle);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(3, b2World_GetContactEvents(world).beginCount);
+    ASSERT_GT(b2World_GetSensorEvents(world).beginCount, 0);
+    ASSERT_EQ(1u, physics_world->m_TouchingContacts.Size());
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    AssertLua(dmScript::GetLuaState(m_ScriptContext), "assert(worker_callbacks == 1)");
+
+    b2DestroyBody(native_dynamic);
+    b2DestroyBody(native_static);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 

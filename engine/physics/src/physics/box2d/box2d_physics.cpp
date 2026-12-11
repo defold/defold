@@ -106,6 +106,7 @@ namespace dmPhysics
         m_WorldId = b2CreateWorld(&worldDef);
 
         m_Bodies.SetCapacity(32);
+        m_BodyIndices.SetCapacity(m_Bodies.Capacity());
     }
 
     struct HullSet
@@ -322,6 +323,12 @@ namespace dmPhysics
         return ((uint64_t)values[2] << 32) | values[0];
     }
 
+    // Native extensions can create bodies in this world with their own user data.
+    static bool IsCollisionObject(World2D* world, b2BodyId body_id)
+    {
+        return world->m_BodyIndices.Get(ToOpaqueHandle(body_id)) != 0;
+    }
+
     static void AddTouchingContact(World2D* world, b2ContactId contact_id)
     {
         if (world->m_TouchingContacts.Full())
@@ -354,12 +361,14 @@ namespace dmPhysics
         }
         for (int i = 0; i < events.beginCount; ++i)
         {
-            b2ContactId contact_id = events.beginEvents[i].contactId;
-            if (!b2Contact_IsValid(contact_id))
+            const b2ContactBeginTouchEvent& event = events.beginEvents[i];
+            if (!b2Contact_IsValid(event.contactId) || !IsCollisionObject(world, b2Shape_GetBody(event.shapeIdA)) ||
+                !IsCollisionObject(world, b2Shape_GetBody(event.shapeIdB)))
             {
                 continue;
             }
-            AddTouchingContact(world, contact_id);
+
+            AddTouchingContact(world, event.contactId);
         }
     }
 
@@ -651,7 +660,8 @@ namespace dmPhysics
 
                 // Both bodies enumerate this contact with the same A/B orientation.
                 b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
-                if (!use_contact_events && !B2_ID_EQUALS(body_id, bodyIdA))
+                b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
+                if (!use_contact_events && (!B2_ID_EQUALS(body_id, bodyIdA) || !IsCollisionObject(world, bodyIdB)))
                 {
                     continue;
                 }
@@ -670,9 +680,9 @@ namespace dmPhysics
                 if (collision_callback)
                 {
                     if (!collision_callback(
-                            b2Shape_GetUserData(contact.shapeIdA),
+                            b2Body_GetUserData(bodyIdA),
                             b2Shape_GetFilter(contact.shapeIdA).categoryBits,
-                            b2Shape_GetUserData(contact.shapeIdB),
+                            b2Body_GetUserData(bodyIdB),
                             b2Shape_GetFilter(contact.shapeIdB).categoryBits,
                             step_context.m_CollisionUserData))
                     {
@@ -682,7 +692,6 @@ namespace dmPhysics
 
                 if (contact_point_callback)
                 {
-                    b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
                     b2Vec2 vel_a = b2Body_GetLinearVelocity(bodyIdA);
                     b2Vec2 vel_b = b2Body_GetLinearVelocity(bodyIdB);
                     b2Vec2 rv    = b2Sub(vel_b, vel_a);
@@ -731,16 +740,16 @@ namespace dmPhysics
             return;
         }
         PreparedContact prepared;
-        prepared.m_UserDataA = b2Shape_GetUserData(contact.shapeIdA);
-        prepared.m_UserDataB = b2Shape_GetUserData(contact.shapeIdB);
+        b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
+        b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
+        prepared.m_UserDataA = b2Body_GetUserData(bodyIdA);
+        prepared.m_UserDataB = b2Body_GetUserData(bodyIdB);
         prepared.m_GroupA = b2Shape_GetFilter(contact.shapeIdA).categoryBits;
         prepared.m_GroupB = b2Shape_GetFilter(contact.shapeIdB).categoryBits;
         prepared.m_PointBegin = chunk->m_Points.Size();
         prepared.m_PointCount = 0;
         if (chunk->m_ContactPoints)
         {
-            b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
-            b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
             b2Vec2 vel_a = b2Body_GetLinearVelocity(bodyIdA);
             b2Vec2 vel_b = b2Body_GetLinearVelocity(bodyIdB);
             b2Vec2 rv = b2Sub(vel_b, vel_a);
@@ -753,8 +762,8 @@ namespace dmPhysics
                 b2Pos position = b2OffsetPos(b2Body_GetWorldCenter(bodyIdA), point.anchorA);
                 FromB2(position, cp.m_PositionA, inv_scale);
                 cp.m_PositionB = cp.m_PositionA;
-                cp.m_UserDataA = b2Body_GetUserData(bodyIdA);
-                cp.m_UserDataB = b2Body_GetUserData(bodyIdB);
+                cp.m_UserDataA = prepared.m_UserDataA;
+                cp.m_UserDataB = prepared.m_UserDataB;
                 cp.m_Distance = -point.separation * inv_scale;
                 cp.m_AppliedImpulse = point.normalImpulse * inv_scale;
                 cp.m_MassA = b2Body_GetMass(bodyIdA);
@@ -956,7 +965,7 @@ namespace dmPhysics
                     for (int i = 0; i < events.moveCount; ++i)
                     {
                         const b2BodyMoveEvent& event = events.moveEvents[i];
-                        if (b2Body_GetType(event.bodyId) == b2_dynamicBody)
+                        if (b2Body_GetType(event.bodyId) == b2_dynamicBody && IsCollisionObject(world, event.bodyId))
                         {
                             SetDynamicTransform(world, event.userData, event.transform);
                         }
@@ -1044,11 +1053,19 @@ namespace dmPhysics
                                 continue;
                             }
 
+                            b2BodyId bodyIdB = b2Shape_GetBody(shapeIdB);
+                            if (!IsCollisionObject(world, bodyIdB))
+                            {
+                                continue;
+                            }
+
                             if (!collision_callback(
-                                b2Shape_GetUserData(shapeIdA), b2Shape_GetFilter(shapeIdA).categoryBits,
-                                b2Shape_GetUserData(shapeIdB), b2Shape_GetFilter(shapeIdB).categoryBits,
-                                step_context.m_CollisionUserData))
+                                    b2Body_GetUserData(body->m_BodyId), b2Shape_GetFilter(shapeIdA).categoryBits,
+                                    b2Body_GetUserData(bodyIdB), b2Shape_GetFilter(shapeIdB).categoryBits,
+                                    step_context.m_CollisionUserData))
+                            {
                                 collision_callback = 0;
+                            }
                         }
                     }
                 }
@@ -1075,10 +1092,17 @@ namespace dmPhysics
                     continue;
                 }
 
-                add_data.m_ObjectA   = ToOpaqueHandle(b2Shape_GetBody(shapeIdA));
-                add_data.m_UserDataA = b2Shape_GetUserData(shapeIdA);
-                add_data.m_ObjectB   = ToOpaqueHandle(b2Shape_GetBody(shapeIdB));
-                add_data.m_UserDataB = b2Shape_GetUserData(shapeIdB);
+                b2BodyId bodyIdA = b2Shape_GetBody(shapeIdA);
+                b2BodyId bodyIdB = b2Shape_GetBody(shapeIdB);
+                if (!IsCollisionObject(world, bodyIdA) || !IsCollisionObject(world, bodyIdB))
+                {
+                    continue;
+                }
+
+                add_data.m_ObjectA   = ToOpaqueHandle(bodyIdA);
+                add_data.m_UserDataA = b2Body_GetUserData(bodyIdA);
+                add_data.m_ObjectB   = ToOpaqueHandle(bodyIdB);
+                add_data.m_UserDataB = b2Body_GetUserData(bodyIdB);
                 add_data.m_GroupA    = b2Shape_GetFilter(shapeIdA).categoryBits;
                 add_data.m_GroupB    = b2Shape_GetFilter(shapeIdB).categoryBits;
                 OverlapCacheAdd(&world->m_TriggerOverlaps, add_data);
@@ -1928,9 +1952,11 @@ namespace dmPhysics
 
         if (world->m_Bodies.Full())
         {
-            world->m_Bodies.OffsetCapacity(32);
+            world->m_Bodies.SetCapacity(world->m_Bodies.Capacity() * 2);
+            world->m_BodyIndices.SetCapacity(world->m_Bodies.Capacity());
         }
 
+        world->m_BodyIndices.Put(ToOpaqueHandle(bodyId), world->m_Bodies.Size());
         world->m_Bodies.Push(body);
 
         UpdateMass2D(world, body, data.m_Mass);
@@ -1950,17 +1976,16 @@ namespace dmPhysics
         }
         free(body->m_Shapes);
 
-        b2DestroyBody(body->m_BodyId);
-        uint32_t num_bodies = world->m_Bodies.Size();
-        for (int i = 0; i < num_bodies; ++i)
+        uint64_t key = ToOpaqueHandle(body->m_BodyId);
+        uint32_t index = *world->m_BodyIndices.Get(key);
+        world->m_BodyIndices.Erase(key);
+        world->m_Bodies.EraseSwap(index);
+        if (index < world->m_Bodies.Size())
         {
-            Body* other = world->m_Bodies[i];
-            if (body == other)
-            {
-                world->m_Bodies.EraseSwap(i);
-                break;
-            }
+            world->m_BodyIndices.Put(ToOpaqueHandle(world->m_Bodies[index]->m_BodyId), index);
         }
+
+        b2DestroyBody(body->m_BodyId);
         delete body;
     }
 
