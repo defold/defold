@@ -863,24 +863,25 @@
 
 (defn- make-lua-show-dialog-fn [workspace localization]
   (rt/suspendable-lua-fn show-dialog [{:keys [rt]} lua-dialog-component]
-    (when-not (system/defold-headless?)
-      (let [owner-window (current-owner-window)
-            desc {:fx/type show-dialog-wrapper-view
-                  :desc {:fx/type root-view
-                         :localization localization
-                         :owner-window owner-window
-                         :workspace workspace
-                         :desc (rt/->clj rt ui-docs/component-coercer lua-dialog-component)}}
-            f (future/make)]
-        (fx/run-later
+    (let [owner-window (current-owner-window)
+          desc {:fx/type show-dialog-wrapper-view
+                :desc {:fx/type root-view
+                       :localization localization
+                       :owner-window owner-window
+                       :workspace workspace
+                       :desc (rt/->clj rt ui-docs/component-coercer lua-dialog-component)}}
+          f (future/make)]
+      (fx/run-later
+        (try
           (future/complete!
             f
             (rt/and-refresh-context
               (fxui/show-dialog-and-await-result!
                 :event-handler #(assoc %1 ::fxui/result (:result %2))
                 :error-handler #(future/fail! f %)
-                :description desc))))
-        f))))
+                :description desc)))
+          (catch Throwable e (future/fail! f e))))
+      f)))
 
 ;; endregion
 
@@ -992,27 +993,26 @@
   (rt/suspendable-lua-fn show-resource-dialog
     ([ctx] (show-resource-dialog ctx nil))
     ([{:keys [rt]} maybe-lua-opts]
-     (when-not (system/defold-headless?)
-       (let [opts (when maybe-lua-opts
-                    (rt/->clj rt show-resource-dialog-opts-coercer maybe-lua-opts))
-             {:keys [selection extensions title]
-              :or {selection :single
-                   title default-select-resource-title-message}} opts
-             f (future/make)
-             owner (current-owner-window)]
-         (fx/run-later
-           (try
-             (future/complete!
-               f
-               (when-let [results (resource-dialog/make workspace project {:selection selection
-                                                                           :ext extensions
-                                                                           :title title
-                                                                           :owner owner})]
-                 (case selection
-                   :single (some-> (first results) resource/proj-path)
-                   :multiple (coll/not-empty (mapv resource/proj-path results)))))
-             (catch Throwable e (future/fail! f e))))
-         f)))))
+     (let [opts (when maybe-lua-opts
+                  (rt/->clj rt show-resource-dialog-opts-coercer maybe-lua-opts))
+           {:keys [selection extensions title]
+            :or {selection :single
+                 title default-select-resource-title-message}} opts
+           f (future/make)
+           owner (current-owner-window)]
+       (fx/run-later
+         (try
+           (future/complete!
+             f
+             (when-let [results (resource-dialog/make workspace project {:selection selection
+                                                                         :ext extensions
+                                                                         :title title
+                                                                         :owner owner})]
+               (case selection
+                 :single (some-> (first results) resource/proj-path)
+                 :multiple (coll/not-empty (mapv resource/proj-path results)))))
+           (catch Throwable e (future/fail! f e))))
+       f))))
 
 ;; endregion
 

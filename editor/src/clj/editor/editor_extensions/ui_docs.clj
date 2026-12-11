@@ -670,7 +670,7 @@
 (def show-dialog-doc
   {:name "show_dialog"
    :type :function
-   :description "Show a dialog and await a result\n\nIn headless mode, returns `nil` immediately without showing the dialog."
+   :description "Show a dialog and await a result"
    :parameters [{:name "dialog"
                  :types ["editor.component"]
                  :doc "a component that resolves to <code>editor.ui.dialog(...)</code>"}]
@@ -714,7 +714,7 @@
 (def show-resource-dialog-doc
   {:name "show_resource_dialog"
    :type :function
-   :description "Show a modal resource selection dialog and await a result\n\nIn headless mode, returns `nil` immediately without showing the dialog."
+   :description "Show a modal resource selection dialog and await a result"
    :parameters [{:name "[opts]"
                  :types ["editor.ui.show_resource_dialog.options"]
                  :doc "dialog options"}]

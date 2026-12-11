@@ -162,16 +162,21 @@
                 (is (= 200 (:status response)) (:body response)))
               (is (= 422 (:status (eval! "editor.browse('https://defold.com')")))))
 
-            (testing "Dialogs return nil without showing a window"
+            (testing "Dialogs raise an error without showing a window"
               (doseq [source [(str "editor.ui.show_dialog(editor.ui.dialog({\n"
                                    "  title = 'Headless',\n"
                                    "  buttons = {editor.ui.dialog_button({\n"
                                    "    text = 'Cancel', cancel = true, result = 'cancelled'\n"
                                    "  })}\n"
                                    "}))")
-                              "editor.ui.show_external_file_dialog()"
-                              "editor.ui.show_external_directory_dialog()"
                               "editor.ui.show_resource_dialog()"]]
+                (let [response (eval! source)]
+                  (is (= 422 (:status response)) source)
+                  (is (string/includes? (:body response) "unavailable in headless mode") source))))
+
+            (testing "OS file and directory pickers return nil without showing a window"
+              (doseq [source ["editor.ui.show_external_file_dialog()"
+                              "editor.ui.show_external_directory_dialog()"]]
                 (is (= {:status 200 :body "=> true\n"}
                        (select-keys (eval! (str "return " source " == nil")) [:status :body]))
                     source)))
