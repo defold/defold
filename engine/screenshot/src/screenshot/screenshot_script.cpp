@@ -75,6 +75,7 @@ namespace dmScreenshot
         luaL_checktype(L, 2, LUA_TFUNCTION);
         CaptureParams params = {};
         params.m_ResolutionMultiplier = 1.0;
+        bool has_after_frames = false;
         lua_pushnil(L);
         while (lua_next(L, 1))
         {
@@ -91,6 +92,17 @@ namespace dmScreenshot
                     return luaL_error(L, "recorder.screenshot path must contain 1-1023 bytes without NUL characters");
                 }
             }
+            else if (key_size == 5 && !memcmp(key, "frame", 5))
+            {
+                luaL_checktype(L, -1, LUA_TNUMBER);
+                lua_Number frame = lua_tonumber(L, -1);
+                if (!(frame >= 1 && frame <= UINT32_MAX) || (uint32_t)frame != frame)
+                {
+                    return luaL_error(L, "recorder.screenshot frame must be an integer from 1 to 4294967295");
+                }
+
+                params.m_Frame = (uint32_t)frame;
+            }
             else if (key_size == 12 && !memcmp(key, "after_frames", 12))
             {
                 luaL_checktype(L, -1, LUA_TNUMBER);
@@ -100,6 +112,7 @@ namespace dmScreenshot
                     return luaL_error(L, "recorder.screenshot after_frames must be an integer from 0 to 600");
                 }
 
+                has_after_frames = true;
                 params.m_AfterFrames = (uint32_t)delay;
             }
             else if (key_size == 21 && !memcmp(key, "resolution_multiplier", 21))
@@ -128,6 +141,11 @@ namespace dmScreenshot
             }
 
             lua_pop(L, 1);
+        }
+
+        if (params.m_Frame && has_after_frames)
+        {
+            return luaL_error(L, "recorder.screenshot cannot combine frame and after_frames");
         }
 
         if (!g_Initialized)

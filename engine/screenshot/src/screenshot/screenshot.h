@@ -16,7 +16,6 @@
 #define DM_SCREENSHOT_H
 
 #include <dmsdk/dlib/buffer.h>
-#include <dmsdk/dlib/context_registry.h>
 #include <dmsdk/graphics/graphics.h>
 
 namespace dmScreenshot
@@ -36,6 +35,8 @@ namespace dmScreenshot
         RESULT_UNSUPPORTED,
         RESULT_INVALID_ARGUMENT,
         RESULT_INVALID_TARGET,
+        RESULT_FRAME_PASSED,
+        RESULT_FRAME_MISSED,
         RESULT_READBACK_FAILED,
         RESULT_RESIZE_LIMIT,
         RESULT_ENCODE_FAILED,
@@ -57,6 +58,7 @@ namespace dmScreenshot
         dmGraphics::HRenderTarget m_RenderTarget;
         double                    m_ResolutionMultiplier;
         uint32_t                  m_AfterFrames;
+        uint32_t                  m_Frame; // Absolute engine frame, or zero for relative scheduling.
         bool                      m_ComputeHash;
     };
 
@@ -82,8 +84,8 @@ namespace dmScreenshot
     Result      Capture(const CaptureParams& params, FComplete complete, void* context);
     bool        IsBackbufferSupported();
     const char* ResultString(Result result);
-    uint32_t    GetCompletedFrameCount(HContextRegistry registry);
-    void        PostRender(HContextRegistry registry);
+    uint32_t    GetCompletedFrameCount();
+    void        PostRender();
     void        Update();
     void        Finalize();
 }

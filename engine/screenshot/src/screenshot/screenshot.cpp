@@ -36,6 +36,7 @@ namespace dmScreenshot
     {
         CaptureParams    m_Params;
         CaptureResult    m_Capture;
+        uint32_t         m_AcceptedFrame;
         uint8_t*         m_ResizeSource;
         uint32_t         m_SourceWidth;
         uint32_t         m_SourceHeight;
@@ -106,6 +107,14 @@ namespace dmScreenshot
             {
                 return "Invalid or deleted screenshot render target";
             }
+            case RESULT_FRAME_PASSED:
+            {
+                return "The requested screenshot frame has already passed";
+            }
+            case RESULT_FRAME_MISSED:
+            {
+                return "The requested frame finished without a screenshot readback";
+            }
             case RESULT_READBACK_FAILED:
             {
                 return "Failed to read the screenshot pixels";
@@ -135,9 +144,16 @@ namespace dmScreenshot
     {
         if ((params.m_Output == OUTPUT_PNG_FILE) != (params.m_Path != 0) ||
             (params.m_Path && (!params.m_Path[0] || strlen(params.m_Path) >= MAX_PATH_SIZE)) ||
-            params.m_AfterFrames > MAX_AFTER_FRAMES || !IsValidResolutionMultiplier(params.m_ResolutionMultiplier) || !complete)
+            params.m_AfterFrames > MAX_AFTER_FRAMES || (params.m_Frame && params.m_AfterFrames) ||
+            !IsValidResolutionMultiplier(params.m_ResolutionMultiplier) || !complete)
         {
             return RESULT_INVALID_ARGUMENT;
+        }
+
+        const uint32_t completed_frame = GetCompletedFrameCount();
+        if (params.m_Frame && params.m_Frame <= completed_frame)
+        {
+            return RESULT_FRAME_PASSED;
         }
 
         if (g_Job)
@@ -153,6 +169,7 @@ namespace dmScreenshot
 
         CaptureJob* job = new CaptureJob();
         job->m_Params = params;
+        job->m_AcceptedFrame = completed_frame;
         job->m_FlipRows = params.m_RenderTarget && dmGraphics::IsRenderTargetReadbackFlipped();
         if (params.m_Path)
         {
@@ -330,7 +347,7 @@ namespace dmScreenshot
         return job->m_Worker ? RESULT_OK : RESULT_OUT_OF_MEMORY;
     }
 
-    void PostRender(HContextRegistry registry)
+    void PostRender()
     {
         CaptureJob* job = g_Job;
         if (!job || job->m_Worker || dmAtomicLoadAcquire32(&job->m_Done))
@@ -345,7 +362,13 @@ namespace dmScreenshot
         }
 
         // The engine increments its completed frame count after this frame's Flip.
-        job->m_Capture.m_EngineFrame = GetCompletedFrameCount(registry) + 1;
+        const uint32_t frame = GetCompletedFrameCount() + 1;
+        if (job->m_Params.m_Frame && job->m_Params.m_Frame != frame)
+        {
+            return;
+        }
+
+        job->m_Capture.m_EngineFrame = frame;
         Result result = StartReadback(job);
         if (result != RESULT_OK)
         {
@@ -394,9 +417,26 @@ namespace dmScreenshot
 
     void Update()
     {
-        if (g_Job && dmAtomicLoadAcquire32(&g_Job->m_Done))
+        CaptureJob* job = g_Job;
+        if (!job)
+        {
+            return;
+        }
+
+        if (dmAtomicLoadAcquire32(&job->m_Done))
         {
             Finish(true);
+        }
+        else if (job->m_Params.m_Frame && !job->m_Worker)
+        {
+            // The engine advances even when rendering is skipped. Never substitute a later frame.
+            const uint32_t completed_frame = GetCompletedFrameCount();
+            if (completed_frame >= job->m_Params.m_Frame || completed_frame < job->m_AcceptedFrame)
+            {
+                job->m_Capture.m_EngineFrame = job->m_Params.m_Frame;
+                job->m_Capture.m_Result = RESULT_FRAME_MISSED;
+                Finish(true);
+            }
         }
     }
 

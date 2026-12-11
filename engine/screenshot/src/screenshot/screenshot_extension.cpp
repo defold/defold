@@ -14,25 +14,29 @@
 
 #include "screenshot.h"
 #include <engine.h>
+#include <dmsdk/dlib/context_registry.h>
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/extension/extension.hpp>
 
 namespace dmScreenshot
 {
-    uint32_t GetCompletedFrameCount(HContextRegistry registry)
+    static dmEngine::HEngine g_Engine;
+
+    uint32_t GetCompletedFrameCount()
     {
-        dmEngine::HEngine engine = registry ? (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME) : 0;
-        return engine ? dmEngine::GetFrameCount(engine) : 0;
+        return g_Engine ? dmEngine::GetFrameCount(g_Engine) : 0;
     }
 
-    static dmExtension::Result OnPostRender(dmExtension::Params* params)
+    static dmExtension::Result OnPostRender(dmExtension::Params*)
     {
-        PostRender(dmExtension::ParamsGetContextRegistry(params));
+        PostRender();
         return dmExtension::RESULT_OK;
     }
 
-    static dmExtension::Result AppInitialize(dmExtension::AppParams*)
+    static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
     {
+        HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
+        g_Engine = registry ? (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME) : 0;
         dmExtension::RegisterCallback(dmExtension::CALLBACK_POST_RENDER, OnPostRender);
         return dmExtension::RESULT_OK;
     }
@@ -55,6 +59,7 @@ namespace dmScreenshot
     static dmExtension::Result AppFinalize(dmExtension::AppParams*)
     {
         Finalize();
+        g_Engine = 0;
         return dmExtension::RESULT_OK;
     }
 

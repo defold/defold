@@ -41,8 +41,10 @@ class Host:
         finally:
             connection.close()
 
-    def capture(self, delay=0, expected=202, **options):
-        return self.request("POST", "/screenshot/capture", expected, json.dumps({"after_frames": delay, **options}), self.instance)
+    def capture(self, delay=None, expected=202, **options):
+        if delay is not None:
+            options["after_frames"] = delay
+        return self.request("POST", "/screenshot/capture", expected, json.dumps(options), self.instance)
 
     def frame(self):
         self.request("GET", "/test/frame")
@@ -167,6 +169,58 @@ def test_capture(executable, fixture, directory):
         host.frame()
         host.request("GET", "/test/hold-encoder")
     assert (directory / "lua.png").read_bytes() == data
+
+
+# Verifies absolute frame scheduling for both APIs and guards against reading a later frame after a missed render.
+def test_exact_frame(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        paths = json.loads(host.request("GET", "/test/paths"))
+        schema = paths["/screenshot/capture"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        frame = schema["properties"]["frame"]
+        assert frame["type"] == "integer" and (frame["minimum"], frame["maximum"]) == (1, 4294967295)
+        assert set(schema["not"]["required"]) == {"frame", "after_frames"}
+        for value in (0, -1, 42.5, 4294967296, "41", True, None):
+            host.capture(expected=400, frame=value)
+        for delay in (0, 2):
+            host.capture(delay, expected=400, frame=43)
+        host.request("POST", "/screenshot/capture", 400, '{"frame":41,"frame":42}', host.instance)
+
+        # The host starts with 40 completed frames. Only the next frame and later are available.
+        for past in (1, 40):
+            assert host.capture(frame=past, expected=409)["error"]["code"] == "frame_passed"
+        receipt = host.capture(frame=41)
+        assert receipt["accepted_frame"] == 40
+        host.frame()
+        done = host.wait(receipt["status_url"], "pending")
+        assert done["state"] == "complete" and done["engine_frame"] == 41
+
+        assert host.request("GET", "/test/lua-exact") == b"accepted"
+        host.frame()
+        assert host.request("GET", "/test/lua-state") == b"pending"
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"complete"
+        assert host.request("GET", "/test/lua-frame") == b"43"
+        assert b"already passed" in host.request("GET", "/test/lua-exact")
+
+        # Absolute targets use the engine counter, including frames skipped before the requested frame.
+        receipt = host.capture(frame=1044, format="rgba8", render_target="/scene.render_targetc", resolution_multiplier=0.5)
+        assert receipt["accepted_frame"] == 43
+        host.request("GET", "/test/skip-frames")
+        assert host.request("GET", receipt["status_url"])["state"] == "pending"
+        host.frame()
+        done = host.wait(receipt["status_url"], "pending")
+        assert done["state"] == "complete" and done["engine_frame"] == 1044
+        assert (done["width"], done["height"]) == (2, 1)
+
+        missed = host.capture(frame=2044)
+        host.request("GET", "/test/skip-frames")
+        failed = host.wait(missed["status_url"], "pending")
+        assert failed["state"] == "failed" and failed["engine_frame"] == 2044
+        assert failed["error"] and "file" not in failed
+        retry = host.capture(frame=2045)
+        host.frame()
+        done = host.wait(retry["status_url"], "pending")
+        assert done["state"] == "complete" and done["engine_frame"] == 2045
 
 
 # Verifies capture-time scaling, including minimum dimensions, and ties receipts to readback frames.
@@ -352,6 +406,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         test_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_exact_frame(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_scaled_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:

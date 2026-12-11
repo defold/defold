@@ -117,6 +117,11 @@ static void TestHandler(void*, dmWebServer::Request* request)
         dmExtension::PostRender(&g_Params);
         ++g_CompletedFrames;
     }
+    else if (!strcmp(path, "/test/skip-frames"))
+    {
+        // Simulate engine frames without post-render callbacks while rendering is paused.
+        g_CompletedFrames += 1000;
+    }
     else if (!strcmp(path, "/test/unsupported"))
     {
         dmScreenshotTest::SetReadback(false, false);
@@ -154,6 +159,10 @@ static void TestHandler(void*, dmWebServer::Request* request)
     else if (!strcmp(path, "/test/lua-scaled"))
     {
         LuaCheck(request, "start_scaled");
+    }
+    else if (!strcmp(path, "/test/lua-exact"))
+    {
+        LuaCheck(request, "start_exact");
     }
     else if (!strcmp(path, "/test/lua-frame"))
     {

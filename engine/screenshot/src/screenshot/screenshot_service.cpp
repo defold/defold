@@ -25,6 +25,7 @@
 #include <dlib/sys.h>
 #include <dlib/time.h>
 #include <dlib/webserver.h>
+#include <dmsdk/dlib/context_registry.h>
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/extension/extension.hpp>
 #include <gamesys/resources/res_render_target.h>
@@ -228,6 +229,10 @@ namespace dmScreenshot
             {
                 Error(request, 409, "screenshot_pending", ResultString(result));
             }
+            else if (result == RESULT_FRAME_PASSED)
+            {
+                Error(request, 409, "frame_passed", ResultString(result));
+            }
             else if (result == RESULT_INVALID_TARGET)
             {
                 Error(request, 404, "target_not_found", ResultString(result));
@@ -241,7 +246,7 @@ namespace dmScreenshot
         }
 
         g_Sequence = file->m_Id;
-        file->m_AcceptedFrame = GetCompletedFrameCount(g_Registry);
+        file->m_AcceptedFrame = GetCompletedFrameCount();
         file->m_Pending = true;
         file->m_References = 1;
         if (g_Files.Full())
@@ -298,14 +303,27 @@ namespace dmScreenshot
             }
 
             int delay = json.Field(0, "after_frames");
+            int frame = json.Field(0, "frame");
             int format = json.Field(0, "format");
             int target = json.Field(0, "render_target");
             int multiplier = json.Field(0, "resolution_multiplier");
-            uint32_t fields = (delay >= 0) + (format >= 0) + (target >= 0) + (multiplier >= 0);
+            uint32_t fields = (delay >= 0) + (frame >= 0) + (format >= 0) + (target >= 0) + (multiplier >= 0);
             if (json.Get(0).m_Container.m_Count != fields ||
                 (delay >= 0 && (!json.UnsignedInteger(delay, &params.m_AfterFrames) || params.m_AfterFrames > MAX_AFTER_FRAMES)))
             {
                 Error(request, 400, "invalid_options", "Invalid screenshot options or frame delay");
+                return;
+            }
+
+            if (frame >= 0 && delay >= 0)
+            {
+                Error(request, 400, "invalid_options", "Cannot combine frame and after_frames");
+                return;
+            }
+
+            if (frame >= 0 && (!json.UnsignedInteger(frame, &params.m_Frame) || !params.m_Frame))
+            {
+                Error(request, 400, "invalid_options", "Expected frame to be an integer from 1 to 4294967295");
                 return;
             }
 

@@ -49,7 +49,7 @@ namespace dmScreenshot
   },
   "/screenshot/capture": {
     "post": {
-      "summary": "Capture the next eligible rendered frame",
+      "summary": "Capture a screenshot at a relative delay or an exact engine frame",
       "parameters": [
         {
           "name": "X-Screenshot-Instance",
@@ -66,6 +66,7 @@ namespace dmScreenshot
             "schema": {
               "type": "object",
               "additionalProperties": false,
+              "not": {"required": ["frame", "after_frames"]},
               "properties": {
                 "render_target": {"type": "string", "pattern": "^/.+", "description": "Path of a loaded 2D render-target resource. Omit for the window."},
                 "format": {"type": "string", "enum": ["png", "rgba8"], "default": "png"},
@@ -76,12 +77,18 @@ namespace dmScreenshot
                   "default": 1.0,
                   "description": "Scale both dimensions at capture time. Each rounds to the nearest pixel with a minimum of one. Resizing uses Lanczos4 and requires source dimensions of at most 16384 pixels each."
                 },
+                "frame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295,
+                  "description": "Exact engine frame to capture. Must exceed the completed frame count at acceptance. If rendering skips this frame, the capture fails. Mutually exclusive with after_frames."
+                },
                 "after_frames": {
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 600,
                   "default": 0,
-                  "description": "Rendered frames to skip before capture."
+                  "description": "Rendered frames to skip before capture. Mutually exclusive with frame."
                 }
               }
             }
@@ -123,7 +130,7 @@ namespace dmScreenshot
         },
         "400": {"description": "Invalid options or missing instance"},
         "404": {"description": "Render target resource is not loaded"},
-        "409": {"description": "A screenshot is pending"},
+        "409": {"description": "A screenshot is pending (screenshot_pending) or the requested frame has already finished (frame_passed)."},
         "410": {"description": "Stale instance"},
         "413": {"description": "Request body too large"},
         "415": {"description": "Expected application/json"},
@@ -175,7 +182,7 @@ namespace dmScreenshot
                   "instance_id": {"type": "string"},
                   "capture_id": {"type": "integer", "minimum": 1, "maximum": 4294967295},
                   "accepted_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Completed engine frame count when the request was accepted."},
-                  "engine_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Engine frame in which capture was attempted. Present on completion or failure. Wraps at 32 bits."},
+                  "engine_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Frame at readback, or the requested frame if rendering was skipped. Present on completion or failure. Wraps at 32 bits."},
                   "status_url": {"type": "string"},
                   "format": {"type": "string", "enum": ["png", "rgba8"]},
                   "state": {"type": "string", "enum": ["pending", "complete", "failed"]},

@@ -76,7 +76,8 @@ namespace dmRecord
      * @name recorder.screenshot_options
      * @member path? [type:string] Writable PNG path in an existing directory. Omit to receive a Lua-owned RGBA8 buffer.
      * @member render_target? [type:render_target] 2D render target with a stored RGBA8 or BGRA8 COLOR0 attachment. Omit to capture the window.
-     * @member after_frames? [type:integer] Number of rendered frames to skip before capture, from 0 to 600. Defaults to 0.
+     * @member frame? [type:integer] Exact engine frame to capture, from 1 to 4294967295. The frame must not have finished. Cannot be combined with `after_frames`.
+     * @member after_frames? [type:integer] Number of rendered frames to skip before capture, from 0 to 600. Defaults to 0 when `frame` is omitted.
      * @member resolution_multiplier? [type:number] Scale both dimensions by a factor from 0.01 to 1.0 at capture time. Defaults to 1.0. Each dimension rounds to the nearest pixel with a minimum of one. Resizing uses Lanczos4 and requires source dimensions of at most 16384 pixels each.
      */
 
@@ -86,7 +87,7 @@ namespace dmRecord
      * @member path? [type:string] PNG output path, when supplied to [ref:recorder.screenshot].
      * @member buffer? [type:buffer_data] Pixel buffer for a successful in-memory capture. Its `data` stream has four UINT8 components in RGBA order, tightly packed with the top row first.
      * @member type? [type:image.TYPE] [ref:image.TYPE_RGBA] for a successful in-memory capture.
-     * @member engine_frame [type:integer] Engine frame in which capture was attempted. Starts at 1 and wraps at 32 bits.
+     * @member engine_frame [type:integer] Frame at readback, or the requested frame if rendering was skipped. Starts at 1 and wraps at 32 bits.
      * @member width [type:integer] Output width in pixels after scaling, or 0 if unavailable.
      * @member height [type:integer] Output height in pixels after scaling, or 0 if unavailable.
      * @member error? [type:string] Failure reason for [ref:recorder.EVENT_ERROR].
@@ -96,6 +97,8 @@ namespace dmRecord
      * Queues a capture after drawing and before presenting the frame. One screenshot
      * may be pending across Lua and HTTP. Video recording can run concurrently.
      * Completion runs in engine update when the PNG or pixel buffer is ready, or capture fails.
+     * An already completed `frame` returns nil and an error. If rendering skips a requested
+     * frame, the callback receives [ref:recorder.EVENT_ERROR] and no screenshot.
      * Deleting the calling script suppresses the callback. The caller owns the file or buffer.
      * Once engine shutdown begins, new requests return nil and an error.
      * @name recorder.screenshot
@@ -105,7 +108,7 @@ namespace dmRecord
      * @return error [type:string|nil] reason if rejected
      * @examples
      * ```lua
-     * local ok, err = recorder.screenshot({path = sys.get_save_file("game", "frame.png"), resolution_multiplier = 0.5}, function(self, event, result)
+     * local ok, err = recorder.screenshot({frame = 100, path = sys.get_save_file("game", "frame.png"), resolution_multiplier = 0.5}, function(self, event, result)
      *     print(result.engine_frame, result.error or result.path)
      * end)
      * if not ok then print(err) end
