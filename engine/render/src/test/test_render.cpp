@@ -4602,6 +4602,80 @@ TEST_F(dmRenderTest, MarkupBitmapShadowDoesNotRevealUntaggedOutline)
     MarkupDestroy(markup);
 }
 
+// Verifies visible whitespace bitmaps emit nonzero quads while blank whitespace only advances, guarding against #13794.
+TEST_F(dmRenderTest, DrawTextRendersVisibleWhitespace)
+{
+    dmGraphics::ShaderDescBuilder shader_desc;
+    shader_desc.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    shader_desc.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, shader_desc.Get(), 0, 0);
+    dmRender::HMaterial old_material = dmRender::GetFontMapMaterial(m_SystemFontMap);
+    dmRender::HMaterial material = dmRender::NewMaterial(m_Context, program);
+    dmRender::SetMaterialTags(material, 0, 0);
+    dmRender::SetFontMapMaterial(m_SystemFontMap, material);
+
+    static const uint8_t space_pixels[] = { 0xff, 0xff, 0xff };
+    m_GlyphBank->m_Provider.m_GlyphChannels = 1;
+
+    FontGlyphBankGlyph& space = m_GlyphBank->m_Glyphs[' '];
+    space.m_Data = 0;
+    space.m_DataSize = 0;
+    space.m_Width = 0.0f;
+    space.m_LeftBearing = 0.0f;
+    space.m_Advance = 2.0f;
+    space.m_Ascent = 0.0f;
+    space.m_Descent = 0.0f;
+
+    dmRender::DrawTextParams params;
+    params.m_Text = "A A";
+
+    TextLayoutSettings settings = {};
+    settings.m_Leading = 1.0f;
+    dmRender::TextMetrics blank_metrics = {};
+    GetTextMetrics(m_SystemFontMap, params.m_Text, &settings, &blank_metrics);
+    ASSERT_EQ(6.0f, blank_metrics.m_Width);
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmArray<uint8_t> blank_vertices;
+    const uint32_t blank_count = QueueTextAndCopyVertices(m_Context, m_SystemFontMap, params, blank_vertices, 0, 0);
+    ASSERT_EQ(12u, blank_count);
+
+    space.m_Data = space_pixels;
+    space.m_DataSize = sizeof(space_pixels);
+    space.m_Width = 1.0f;
+    space.m_Ascent = 2.0f;
+    space.m_Descent = 1.0f;
+
+    dmRender::TextMetrics visible_metrics = {};
+    GetTextMetrics(m_SystemFontMap, params.m_Text, &settings, &visible_metrics);
+    ASSERT_EQ(blank_metrics.m_Width, visible_metrics.m_Width);
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmArray<uint8_t> visible_vertices;
+    const uint32_t visible_count = QueueTextAndCopyVertices(m_Context, m_SystemFontMap, params, visible_vertices, 0, 0);
+    ASSERT_EQ(18u, visible_count);
+
+    const dmRender::FontDefaultVertex* vertices = (const dmRender::FontDefaultVertex*)m_Context->m_TextContext.m_ClientBuffer;
+    float min_x = vertices[6].m_Position[0];
+    float max_x = min_x;
+    float min_y = vertices[6].m_Position[1];
+    float max_y = min_y;
+    for (uint32_t i = 7; i < 12; ++i)
+    {
+        min_x = dmMath::Min(min_x, vertices[i].m_Position[0]);
+        max_x = dmMath::Max(max_x, vertices[i].m_Position[0]);
+        min_y = dmMath::Min(min_y, vertices[i].m_Position[1]);
+        max_y = dmMath::Max(max_y, vertices[i].m_Position[1]);
+    }
+    ASSERT_GT(max_x - min_x, 0.0f);
+    ASSERT_GT(max_y - min_y, 0.0f);
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmRender::SetFontMapMaterial(m_SystemFontMap, old_material);
+    dmRender::DeleteMaterial(m_Context, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
 TEST_F(dmRenderTest, DrawTextPreservesNodeShadowAlpha)
 {
     const float old_shadow_alpha = m_SystemFontMap->m_ShadowAlpha;
