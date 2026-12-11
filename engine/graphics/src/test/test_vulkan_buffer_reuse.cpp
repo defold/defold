@@ -671,7 +671,7 @@ static void TestStagingAfterLoadSpike(Fixture& fixture)
 }
 
 // Across frame-slot reuse, mapped updates must reuse only retired backings, and
-// deletion must retire every active and spare allocation exactly once.
+// deletion must retire every active and cached allocation exactly once.
 static void TestMappedReuseAndDeletion(Fixture& fixture)
 {
     VulkanContext* context = (VulkanContext*) fixture.m_Context;
@@ -704,9 +704,9 @@ static void TestMappedReuseAndDeletion(Fixture& fixture)
             if (frame == 8)
             {
                 retained[i][0] = buffer->m_Allocation.m_Handle.m_Buffer;
-                for (uint32_t spare = 0; spare < DM_MAX_FRAMES_IN_FLIGHT; ++spare)
+                for (uint32_t slot = 0; slot < DM_MAX_FRAMES_IN_FLIGHT; ++slot)
                 {
-                    retained[i][spare + 1] = buffer->m_MappedBackings->m_Spares[spare].m_Handle.m_Buffer;
+                    retained[i][slot + 1] = buffer->m_MappedBackings->m_CachedAllocations[slot].m_Handle.m_Buffer;
                 }
             }
             else if (frame > 8)
@@ -735,9 +735,9 @@ static void TestMappedReuseAndDeletion(Fixture& fixture)
     uint32_t backings = 2;
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
     {
-        for (uint32_t spare = 0; spare < DM_MAX_FRAMES_IN_FLIGHT; ++spare)
+        for (uint32_t slot = 0; slot < DM_MAX_FRAMES_IN_FLIGHT; ++slot)
         {
-            backings += buffers[i]->m_MappedBackings->m_Spares[spare].m_Handle.m_Buffer != VK_NULL_HANDLE;
+            backings += buffers[i]->m_MappedBackings->m_CachedAllocations[slot].m_Handle.m_Buffer != VK_NULL_HANDLE;
         }
     }
 

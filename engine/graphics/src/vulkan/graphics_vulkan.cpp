@@ -228,6 +228,44 @@ namespace dmGraphics
         }
     }
 
+    static void ResetBufferUploadPool(VkDevice device, BufferUploadPool* pool, uint64_t cache_limit)
+    {
+        uint64_t used = 0;
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            used += pool->m_Blocks[i].m_Cursor;
+        }
+
+        // Allow room for geometric block growth when streaming every frame. A quiet
+        // frame slot shrinks to the idle budget the next time its fence is retired.
+        const uint64_t budget = dmMath::Clamp(2 * used, BUFFER_UPLOAD_IDLE_BUDGET, cache_limit);
+        uint64_t retained = 0;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            BufferUploadBlock& block = pool->m_Blocks[i];
+            if (retained + block.m_Allocation.m_AllocationSize > budget)
+            {
+                DestroyDeviceBufferAllocation(device, &block.m_Allocation);
+            }
+            else
+            {
+                retained += block.m_Allocation.m_AllocationSize;
+                block.m_Cursor = 0;
+                pool->m_Blocks[count++] = block;
+            }
+        }
+
+        pool->m_Blocks.SetSize(count);
+    }
+
+    static void ResetPendingBufferUploadPool(VulkanContext* context)
+    {
+        assert(context->m_PendingBufferUploads.Empty());
+        ResetBufferUploadPool(context->m_LogicalDevice.m_Device, &context->m_PendingBufferUploadPool, BUFFER_UPLOAD_IDLE_BUDGET);
+        context->m_PendingBufferUploadBytes = 0;
+    }
+
     static void QueueResourceForDestruction(VulkanContext* context, uint8_t frame_slot, const ResourceToDestroy& resource)
     {
         ResourcesToDestroyList* resources = context->m_MainResourcesToDestroy[frame_slot];
@@ -250,8 +288,6 @@ namespace dmGraphics
         *allocation = DeviceBufferAllocation();
     }
 
-    static void ResetPendingBufferUploadPool(VulkanContext* context);
-
     static void DestroyDeviceBufferDeferred(VulkanContext* context, DeviceBuffer* buffer, HOpaqueHandle pending_upload = INVALID_OPAQUE_HANDLE, bool pending_slice_reserved = false)
     {
         assert(buffer && !buffer->m_Destroyed);
@@ -260,8 +296,10 @@ namespace dmGraphics
             return;
         }
 
-        // Pending copies have not been submitted and must not retain a deleted or
-        // replaced destination. Keep other buffers' uploads in their original order.
+        // A queued pre-frame copy looks up its destination VkBuffer through the DeviceBuffer
+        // when the batch is recorded. Drop this buffer's copies before deletion or replacement
+        // so a later flush cannot follow a dangling pointer or write old data into the new
+        // allocation. Keep the remaining copies in order because their writes can overlap.
         if (buffer->m_HasPendingUpload)
         {
             uint32_t count = 0;
@@ -286,10 +324,10 @@ namespace dmGraphics
         {
             for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
             {
-                DeviceBufferAllocation* spare = &buffer->m_MappedBackings->m_Spares[i];
-                if (spare->m_Handle.m_Buffer != VK_NULL_HANDLE)
+                DeviceBufferAllocation* cached = &buffer->m_MappedBackings->m_CachedAllocations[i];
+                if (cached->m_Handle.m_Buffer != VK_NULL_HANDLE)
                 {
-                    DestroyDeviceBufferAllocationDeferred(context, spare);
+                    DestroyDeviceBufferAllocationDeferred(context, cached);
                 }
             }
 
@@ -2413,44 +2451,6 @@ namespace dmGraphics
         NativeExit();
     }
 
-    static void ResetBufferUploadPool(VkDevice device, BufferUploadPool* pool, uint64_t cache_limit)
-    {
-        uint64_t used = 0;
-        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
-        {
-            used += pool->m_Blocks[i].m_Cursor;
-        }
-
-        // Allow room for geometric block growth when streaming every frame. A quiet
-        // frame slot shrinks to the idle budget the next time its fence is retired.
-        const uint64_t budget = dmMath::Clamp(2 * used, BUFFER_UPLOAD_IDLE_BUDGET, cache_limit);
-        uint64_t retained = 0;
-        uint32_t count = 0;
-        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
-        {
-            BufferUploadBlock& block = pool->m_Blocks[i];
-            if (retained + block.m_Allocation.m_AllocationSize > budget)
-            {
-                DestroyDeviceBufferAllocation(device, &block.m_Allocation);
-            }
-            else
-            {
-                retained += block.m_Allocation.m_AllocationSize;
-                block.m_Cursor = 0;
-                pool->m_Blocks[count++] = block;
-            }
-        }
-
-        pool->m_Blocks.SetSize(count);
-    }
-
-    static void ResetPendingBufferUploadPool(VulkanContext* context)
-    {
-        assert(context->m_PendingBufferUploads.Empty());
-        ResetBufferUploadPool(context->m_LogicalDevice.m_Device, &context->m_PendingBufferUploadPool, BUFFER_UPLOAD_IDLE_BUDGET);
-        context->m_PendingBufferUploadBytes = 0;
-    }
-
     static void RecordVertexIndexUpload(VkCommandBuffer command_buffer, const PendingBufferUpload& upload)
     {
         DeviceBuffer* buffer = upload.m_Buffer;
@@ -2503,6 +2503,9 @@ namespace dmGraphics
             }
         }
 
+        // TODO: Benchmark grouping pre-frame copies to distinct buffers on a discrete GPU.
+        // Each group could share one barrier call before the copies and one after.
+        // Keep a transfer barrier between copies that write overlapping destination ranges.
         for (uint32_t i = 0; i < count; ++i)
         {
             RecordVertexIndexUpload(cmd, uploads[i]);
@@ -3517,15 +3520,15 @@ namespace dmGraphics
         {
             for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
             {
-                DeviceBufferAllocation* spare = &backings->m_Spares[i];
-                if (spare->m_Handle.m_Buffer == VK_NULL_HANDLE)
+                DeviceBufferAllocation* cached = &backings->m_CachedAllocations[i];
+                if (cached->m_Handle.m_Buffer == VK_NULL_HANDLE)
                 {
-                    empty = spare;
+                    empty = cached;
                 }
-                else if (spare->m_Capacity >= size && spare->m_LastDrawSerial <= context->m_CompletedFrameSerial &&
-                         (!reusable || spare->m_Capacity < reusable->m_Capacity))
+                else if (cached->m_Capacity >= size && cached->m_LastDrawSerial <= context->m_CompletedFrameSerial &&
+                         (!reusable || cached->m_Capacity < reusable->m_Capacity))
                 {
-                    reusable = spare;
+                    reusable = cached;
                 }
             }
         }
@@ -3556,14 +3559,14 @@ namespace dmGraphics
 
         if (backings)
         {
-            DeviceBufferAllocation* spare = reusable ? reusable : empty;
-            if (!spare)
+            DeviceBufferAllocation* slot = reusable ? reusable : empty;
+            if (!slot)
             {
-                spare = &backings->m_Spares[backings->m_NextEviction++ % DM_MAX_FRAMES_IN_FLIGHT];
-                DestroyDeviceBufferAllocationDeferred(context, spare);
+                slot = &backings->m_CachedAllocations[backings->m_NextEviction++ % DM_MAX_FRAMES_IN_FLIGHT];
+                DestroyDeviceBufferAllocationDeferred(context, slot);
             }
 
-            *spare = active;
+            *slot = active;
         }
         else
         {
@@ -3595,7 +3598,7 @@ namespace dmGraphics
         uint8_t* mapped = (uint8_t*) buffer->m_Allocation.m_MappedDataPtr;
         if (partial && mapped != previous)
         {
-            // The previous backing stays mapped in the spare list. Preserve the bytes
+            // The previous backing stays mapped in the cache. Preserve the bytes
             // outside the patch while recorded draws continue using that backing.
             memcpy(mapped, previous, required_size);
         }

@@ -90,8 +90,11 @@ namespace dmGraphics
 
     struct MappedBufferBackings
     {
-        // The active allocation lives on DeviceBuffer. Keep a bounded set of spares.
-        DeviceBufferAllocation m_Spares[DM_MAX_FRAMES_IN_FLIGHT];
+        // DeviceBuffer holds the active allocation. Previous allocations stay mapped here for reuse.
+        DeviceBufferAllocation m_CachedAllocations[DM_MAX_FRAMES_IN_FLIGHT];
+        // When the cache is full and no allocation can be reused, the previous active allocation
+        // replaces the entry at m_NextEviction % DM_MAX_FRAMES_IN_FLIGHT. Only evictions advance
+        // the counter, so successive evictions rotate through the slots.
         uint32_t               m_NextEviction;
     };
 
