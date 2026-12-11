@@ -111,7 +111,7 @@ if(PLATFORM_USE_LINUX)
 
     defold_add_executable(test_linux_joystick test_linux_joystick.cpp)
     defold_target_link_libraries(test_linux_joystick "${TARGET_PLATFORM}" platform dlib profile_null)
-    foreach(syscall IN ITEMS open ioctl scandir inotify_add_watch)
+    foreach(syscall IN ITEMS open read ioctl scandir inotify_add_watch)
         target_link_options(test_linux_joystick PRIVATE "-Wl,--wrap=${syscall}")
     endforeach()
     defold_register_test_target(test_linux_joystick ON)
