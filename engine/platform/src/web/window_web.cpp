@@ -24,7 +24,7 @@
 // Imports implemented by library_platform.js.
 extern "C"
 {
-    int   dmNativeInitJS();
+    int   dmNativeInitJS(int joystick_count);
     void  dmNativeTerminate();
     int   dmNativeOpenWindowJS(int alpha_bits, int samples, int fullscreen, int high_dpi, int use_gl, int version, int disable_depth_stencil);
     void  dmNativeCloseWindow();
@@ -218,7 +218,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
-        if (g_Window || !dmNativeInitJS())
+        if (g_Window || !dmNativeInitJS(NATIVE_JOYSTICK_LAST + 1))
         {
             return 0;
         }

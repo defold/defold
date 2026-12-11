@@ -21,6 +21,7 @@ const vm = require("vm");
 const nativeHeader = fs.readFileSync(path.join(__dirname, "../window_mobile_web_constants.h"), "utf8");
 const joystickParams = ["PRESENT", "AXES", "BUTTONS", "HATS"].map(name =>
     Number(nativeHeader.match(new RegExp("^#define NATIVE_" + name + "\\s+(0x[0-9A-Fa-f]+)", "m"))[1]));
+const joystickCount = Number(nativeHeader.match(/NATIVE_JOYSTICK_LAST = NATIVE_JOYSTICK_(\d+)/)[1]);
 
 function loadEnvironment(standardWheel = false) {
     const listeners = new Map();
@@ -70,7 +71,7 @@ function loadEnvironment(standardWheel = false) {
     vm.runInContext(source, context, { filename: libraryPath });
     context.DefoldPlatform = context.LibraryDefoldPlatform.$DefoldPlatform;
     if (standardWheel) context.window.onwheel = null;
-    context.LibraryDefoldPlatform.dmNativeInitJS();
+    context.LibraryDefoldPlatform.dmNativeInitJS(joystickCount);
     context.createFullscreenElement = () => ({
         requestFullscreen() {
             context.document.fullscreenElement = this;
@@ -164,7 +165,7 @@ function testGraphicsFallbackCanvasListeners() {
         context.dmRenderer = { CONTEXT_LOST_EVENT: 1, CONTEXT_RESTORED_EVENT: 2,
             rendererContextEvent: event => events.push(event) };
         context.DefoldPlatform.onTouchStart = () => events.push("touch");
-        library.dmNativeInitJS();
+        library.dmNativeInitJS(joystickCount);
         context.Module.setCanvasEventListeners(previous, true);
         library.dmNativeSetWindowFocusCallback(focus => events.push(focus ? "focus" : "blur"));
         previous.focus();
@@ -236,6 +237,29 @@ function testGamepadCapabilitiesAndInput() {
     assert.deepStrictEqual([values[0], values[4]], [0, 0]);
 }
 
+// Browser gamepad indices can be sparse. Only connected devices in the native slot range reach HID.
+function testGamepadSlots() {
+    const context = loadEnvironment();
+    const api = context.LibraryDefoldPlatform;
+    const last = joystickCount - 1;
+    const pads = [];
+    pads[last] = { id: "USB", mapping: "", axes: [], buttons: [], connected: true };
+    pads[joystickCount] = { ...pads[last], id: "Extra" };
+    context.navigator.getGamepads = () => pads;
+    const events = [];
+    api.dmNativeSetGamepadCallback((slot, connected) => events.push([slot, connected]));
+    assert.deepStrictEqual(events, [[last, 1]]);
+    assert.strictEqual(api.dmNativeGetJoystickParam(joystickCount, joystickParams[0]), 0);
+
+    pads[last].connected = false;
+    context.window.dispatchEvent({ type: "gamepaddisconnected" });
+    assert.deepStrictEqual(events, [[last, 1], [last, 0]]);
+    assert.strictEqual(api.dmNativeGetJoystickParam(last, joystickParams[0]), 0);
+    pads[last].connected = true;
+    context.window.dispatchEvent({ type: "gamepadconnected" });
+    assert.deepStrictEqual(events, [[last, 1], [last, 0], [last, 1]]);
+}
+
 // Removing or replacing the window in a gamepad callback ends the old batch of device notifications.
 function testGamepadCallbackTeardown() {
     const controllers = ["first", "second"].map(id => ({ id, mapping: "", axes: [], buttons: [] }));
@@ -252,7 +276,7 @@ function testGamepadCallbackTeardown() {
                 api.dmNativeTerminate();
                 if (stopOnConnect) {
                     pads = [controllers[0]];
-                    api.dmNativeInitJS();
+                    api.dmNativeInitJS(joystickCount);
                     api.dmNativeSetGamepadCallback((id, state) => replacementEvents.push([id, state]));
                 }
             }
@@ -3141,7 +3165,7 @@ function testMouseWheelAcrossReopen() {
     assert.strictEqual(api.dmNativeGetMouseWheel(), -2);
     api.dmNativeCloseWindow();
     api.dmNativeTerminate();
-    api.dmNativeInitJS();
+    api.dmNativeInitJS(joystickCount);
     assert.strictEqual(open(), 1);
     assert.strictEqual(api.dmNativeGetMouseWheel(), -2);
 }
@@ -3246,7 +3270,7 @@ function testPlatformReinitialization() {
     assert.strictEqual(api.dmNativeGetMouseButton(0), true);
     api.dmNativeTerminate();
     assert.strictEqual(frees, 2);
-    api.dmNativeInitJS();
+    api.dmNativeInitJS(joystickCount);
     assert.strictEqual(api.dmNativeGetMouseButton(0), false);
     assert.strictEqual(api.dmNativeGetJoystickParam(0, joystickParams[0]), 0);
     api.dmNativeSetGamepadCallback((slot, connected) => connections.push([slot, connected]));
@@ -3261,7 +3285,7 @@ function testFullscreenBeforeInit() {
     context.Module.canvas = context.createFullscreenElement();
     context.DefoldPlatform.requestFullScreen();
     assert.strictEqual(context.DefoldPlatform.isFullscreen, true);
-    api.dmNativeInitJS();
+    api.dmNativeInitJS(joystickCount);
     context.DefoldPlatform.cancelFullScreen();
     assert.strictEqual(context.DefoldPlatform.isFullscreen, false);
 }
@@ -3290,7 +3314,7 @@ async function runTests() {
     for (const test of [testKeyboardTranslation, testPrintableKeysOnNamedPositions, testKeyboardComposition, testMouseWheelDirection, testMouseWheelSteps, testMouseWheelAcrossReopen, testPlatformReinitialization, testFullscreenBeforeInit,
                        testWebGLFallbackAndRetry, testWindowCloseAndReopen, testWebGLDepthStencil, testGraphicsFallbackCanvasListeners,
                        testModifierKeyEvents, testModifierPhysicalKeyCodes, testRemappedModifierKeys,
-                       testKeyboardMappingFallbacks, testPunctuationPhysicalKeyCodes, testGamepadCapabilitiesAndInput, testGamepadCallbackTeardown,
+                       testKeyboardMappingFallbacks, testPunctuationPhysicalKeyCodes, testGamepadCapabilitiesAndInput, testGamepadSlots, testGamepadCallbackTeardown,
                        testLoaderFullscreenToggle, testUnrelatedDisplayOwner,
                        testLoaderResizeCanvas, testLoaderProgressView,
                        testLoaderWebGLDetection, testLoaderErrorHandlerReadiness, testLoaderContextMenu,
