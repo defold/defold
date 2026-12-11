@@ -38,7 +38,7 @@ static int g_StandaloneAxis = -1;
 static unsigned g_StandaloneAxisCount;
 static int g_StandaloneButton = -1;
 static unsigned g_ButtonCount;
-static bool g_Accelerometer;
+static int g_Property = -1;
 
 // Only the device identity and capability ioctls are synthetic. Discovery,
 // hotplug notification, nonblocking event reads and removal use kernel objects.
@@ -110,9 +110,9 @@ extern "C"
         {
             case _IOC_NR(EVIOCGPROP(0)):
             {
-                if (g_Accelerometer)
+                if (g_Property >= 0)
                 {
-                    SetBit(bits, INPUT_PROP_ACCELEROMETER);
+                    SetBit(bits, g_Property);
                 }
 
                 break;
@@ -212,7 +212,8 @@ class LinuxJoystick : public jc_test_base_class
         snprintf(g_Fifo, sizeof(g_Fifo), "%s/event5", g_Directory);
         g_DeviceFd = -1;
         g_Connected = g_Disconnected = 0;
-        g_HatOnly = g_Accelerometer = false;
+        g_HatOnly = false;
+        g_Property = -1;
         g_StandaloneAxis = g_StandaloneButton = -1;
         g_StandaloneAxisCount = 0;
         g_ButtonCount = 1;
@@ -340,28 +341,55 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         dmPlatform::LinuxPollJoysticks();
         ASSERT_EQ(3u + i, g_Disconnected);
     }
+}
 
-    unsigned connected = g_Connected;
-    g_StandaloneAxisCount = 1;
-    // Mice and accelerometers can also report a single absolute axis.
+// Touchscreens and trackpads report absolute axes and buttons. A gamepad may also include a touchpad.
+TEST_F(LinuxJoystick, DistinguishPointersFromControllers)
+{
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
     const struct
     {
-        int axis, button;
+        int      axis;
+        unsigned count;
+        int      button;
+        int      property;
     } nongame[] = {
-        { ABS_X, -1 }, { ABS_X, BTN_LEFT }, { ABS_MISC, -1 }, { ABS_MISC, BTN_LEFT }
+        { ABS_X, 1, -1, INPUT_PROP_ACCELEROMETER },
+        { ABS_X, 1, BTN_LEFT, -1 },
+        { ABS_MISC, 1, -1, -1 },
+        { ABS_MISC, 1, BTN_LEFT, -1 },
+        { ABS_X, 2, BTN_LEFT, INPUT_PROP_POINTER },
+        { ABS_X, 2, BTN_TOUCH, INPUT_PROP_DIRECT },
+        { ABS_X, 2, BTN_TOOL_FINGER, -1 }
     };
     for (unsigned i = 0; i < sizeof(nongame) / sizeof(nongame[0]); ++i)
     {
         g_StandaloneAxis = nongame[i].axis;
+        g_StandaloneAxisCount = nongame[i].count;
         g_StandaloneButton = nongame[i].button;
-        g_Accelerometer = g_StandaloneButton < 0;
+        g_Property = nongame[i].property;
         ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+        int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+        ASSERT_GE(writer, 0);
         dmPlatform::LinuxPollJoysticks();
-        EXPECT_EQ(connected, g_Connected);
+        EXPECT_EQ(0u, g_Connected);
         EXPECT_FALSE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+        close(writer);
         ASSERT_EQ(0, unlink(g_Fifo));
         dmPlatform::LinuxPollJoysticks();
     }
+
+    g_StandaloneAxis = ABS_X;
+    g_StandaloneAxisCount = 2;
+    g_StandaloneButton = BTN_SOUTH;
+    g_Property = INPUT_PROP_POINTER;
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_TRUE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+    close(writer);
 }
 
 // Controllers with one or both hat axes must connect and report directions, including devices without buttons.

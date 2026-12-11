@@ -81,39 +81,31 @@ namespace dmPlatform
             return true;
         }
 
-        if (!has_keys)
-        {
-            // Buttonless pedals can expose one generic position axis per pedal.
-            bool has_axis = false;
-            for (unsigned code = 0; code < ABS_CNT; ++code)
-            {
-                if (Bit(absolute, code))
-                {
-                    if (code > ABS_RZ)
-                    {
-                        return false;
-                    }
-
-                    has_axis = true;
-                }
-            }
-
-            uint8_t properties[(INPUT_PROP_CNT + 7) / 8] = {};
-            ioctl(fd, EVIOCGPROP(sizeof(properties)), properties);
-            return has_axis && !Bit(properties, INPUT_PROP_ACCELEROMETER) &&
-                   !Bit(properties, INPUT_PROP_DIRECT) && !Bit(properties, INPUT_PROP_POINTER);
-        }
-
-        if (Bit(absolute, ABS_X) && Bit(absolute, ABS_Y))
+        // A controller can have a touch surface alongside its dedicated buttons.
+        if ((AnyBit(absolute, ABS_X, ABS_RZ) || Bit(absolute, ABS_MISC)) &&
+            (AnyBit(keys, BTN_0, BTN_9) || AnyBit(keys, BTN_JOYSTICK, BTN_THUMBR) ||
+             AnyBit(keys, BTN_GEAR_DOWN, BTN_GEAR_UP) || AnyBit(keys, BTN_DPAD_UP, BTN_DPAD_RIGHT) ||
+             AnyBit(keys, BTN_TRIGGER_HAPPY1, BTN_TRIGGER_HAPPY40)))
         {
             return true;
         }
 
-        // Single-axis controllers can report a position axis or ABS_MISC alongside joystick buttons.
-        return (AnyBit(absolute, ABS_X, ABS_RZ) || Bit(absolute, ABS_MISC)) &&
-               (AnyBit(keys, BTN_0, BTN_9) || AnyBit(keys, BTN_JOYSTICK, BTN_THUMBR) ||
-                AnyBit(keys, BTN_GEAR_DOWN, BTN_GEAR_UP) || AnyBit(keys, BTN_DPAD_UP, BTN_DPAD_RIGHT) ||
-                AnyBit(keys, BTN_TRIGGER_HAPPY1, BTN_TRIGGER_HAPPY40));
+        // Generic X/Y axes are also common on touchpads, tablets and sensors.
+        uint8_t properties[(INPUT_PROP_CNT + 7) / 8] = {};
+        ioctl(fd, EVIOCGPROP(sizeof(properties)), properties);
+        if (Bit(properties, INPUT_PROP_ACCELEROMETER) || Bit(properties, INPUT_PROP_DIRECT) ||
+            Bit(properties, INPUT_PROP_POINTER) || AnyBit(keys, BTN_TOOL_PEN, BTN_TOOL_QUADTAP))
+        {
+            return false;
+        }
+
+        if (has_keys)
+        {
+            return Bit(absolute, ABS_X) && Bit(absolute, ABS_Y);
+        }
+
+        // Buttonless pedals can expose one generic position axis per pedal.
+        return AnyBit(absolute, ABS_X, ABS_RZ) && !AnyBit(absolute, ABS_RZ + 1, ABS_MAX);
     }
 
     void EvdevGuid(const input_id& id, const char* name, char guid[33])
