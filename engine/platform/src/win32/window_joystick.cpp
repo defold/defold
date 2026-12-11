@@ -470,6 +470,16 @@ namespace dmPlatform
         memset(&g_Joysticks, 0, sizeof(g_Joysticks));
     }
 
+    const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t index)
+    {
+        if (index >= DM_ARRAY_SIZE(g_Joysticks.m_Devices) || !g_Joysticks.m_Devices[index].m_Connected)
+        {
+            return 0;
+        }
+
+        return &g_Joysticks.m_Devices[index].m_Packet;
+    }
+
     bool Win32JoystickPresent(int index)
     {
         if ((unsigned)index >= DM_ARRAY_SIZE(g_Joysticks.m_Devices))
