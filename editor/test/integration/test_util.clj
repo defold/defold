@@ -787,15 +787,22 @@
   ([view type x y modifiers click-count]
    (fake-input! view type x y modifiers click-count :primary))
   ([view type x y modifiers click-count button]
-   (let [pos [x y 0.0]]
-     (g/transact (g/set-property view :tool-picking-rect (scene-selection/calc-picking-rect pos pos))))
-   (let [handlers (g/inputs (g/now) view :input-handlers)
-         user-data (g/node-value view :selected-tool-renderables)
-         action (-> {:type type :x x :y y :click-count click-count :button button}
-                    (assoc :modifiers (set modifiers)))
-         action (scene/augment-action view action)]
-     ;; NOTE: When we start adding tests for input handlers that do check input-state, like the camera, we need to update this
-     (scene/dispatch-input handlers (input/make-input-state) action user-data))))
+   (ui/run-now
+     (let [pos [x y 0.0]]
+       (g/transact (g/set-property view :tool-picking-rect (scene-selection/calc-picking-rect pos pos))))
+     (let [handlers (g/inputs (g/now) view :input-handlers)
+           user-data (g/node-value view :selected-tool-renderables)
+
+           action
+           (scene/augment-action view
+                                 {:type type
+                                  :x x
+                                  :y y
+                                  :click-count click-count
+                                  :button button
+                                  :modifiers (set modifiers)})]
+       ;; NOTE: When we start adding tests for input handlers that do check input-state, like the camera, we need to update this
+       (scene/dispatch-input handlers (input/make-input-state) action user-data)))))
 
 (defn mouse-press!
   ([view x y]
@@ -863,9 +870,9 @@
             (scene-tools/manip-scale scene-node-id delta :manip-phase/commit evaluation-context)))))))
 
 (defn dump-frame! [view path]
-  (let [^BufferedImage image (g/node-value view :frame)]
-    (let [file (io/file path)]
-      (ImageIO/write image "png" file))))
+  (let [^BufferedImage image (ui/run-now (g/node-value view :frame))
+        file (io/file path)]
+    (ImageIO/write image "png" file)))
 
 (defn outline [root path]
   (get-in (g/node-value root :node-outline) (interleave (repeat :children) path)))

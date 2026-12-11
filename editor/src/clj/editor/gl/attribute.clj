@@ -392,8 +392,8 @@
                       {:buffer-data buffer-data
                        :data-byte-size data-byte-size
                        :element-types element-types
-                       :vertex-byte-size vertex-byte-size})))
-    (->AttributeBufferData buffer-data usage)))
+                       :vertex-byte-size vertex-byte-size}))))
+  (->AttributeBufferData buffer-data usage))
 
 (defonce/record AttributeBufferLifecycle
   [request-id

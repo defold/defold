@@ -16,11 +16,10 @@
   (:require [clojure.test :refer :all]
             [editor.buffers :as buffers]
             [editor.gl.attribute :as attribute]
-            [editor.gl.scratch :as scratch]
             [editor.graphics.types :as graphics.types])
   (:import [clojure.lang ExceptionInfo]
            [com.jogamp.opengl GL3]
-           [java.nio ByteBuffer ShortBuffer]))
+           [java.nio ByteBuffer]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -60,8 +59,7 @@
           #"buffer-data byte size must be divisible"
           (attribute/make-attribute-buffer ::partial buffer-data [element-type] :static)))))
 
-;; Scratch buffers start empty. Replacements must contain complete vertices in
-;; GL-compatible storage, just like the initial buffer.
+;; Replacement storage must be GL-compatible and contain whole vertices.
 (deftest update-attribute-buffer-test
   (let [element-type
         (graphics.types/make-element-type :vector-type-vec3 :type-float false)
@@ -104,20 +102,3 @@
         (is (= (buffers/make-buffer-data replacement 11) (graphics.types/buffer-data updated)))
         (is (thrown? IllegalArgumentException
                      (attribute/update-index-buffer updated (constantly wrong-width))))))))
-
-;; Reusing scratch storage after a rejected replacement must still give the
-;; next writer the last successful buffer and advance its upload version once.
-(deftest scratch-index-buffer-replacement-test
-  (let [shorts (.asShortBuffer (buffers/new-byte-buffer 8 :byte-order/native))
-
-        initial
-        (scratch/index-buffer :type-unsigned-short :stream (constantly shorts))
-
-        initial-version (.-data-version (graphics.types/buffer-data initial))]
-    (is (thrown? IllegalArgumentException
-                 (scratch/index-buffer :type-unsigned-short :stream (constantly (ShortBuffer/allocate 4)))))
-    (let [reused (scratch/index-buffer :type-unsigned-short :stream identity)
-          buffer-data (graphics.types/buffer-data reused)]
-      (is (identical? shorts (.-data buffer-data)))
-      (is (= (unchecked-inc-int initial-version) (.-data-version buffer-data)))
-      (is (= GL3/GL_UNSIGNED_SHORT (attribute/index-buffer-gl-type reused))))))

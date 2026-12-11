@@ -47,9 +47,10 @@
    :modifiers (set modifiers)})
 
 (defn- dispatch-action! [view input-state action]
-  (let [input-dispatch-context (scene/input-dispatch-context view)
-        action (scene/augment-action view action)]
-    (scene/dispatch-input-action input-dispatch-context input-state action)))
+  (ui/run-now
+    (let [input-dispatch-context (scene/input-dispatch-context view)
+          action (scene/augment-action view action)]
+      (scene/dispatch-input-action input-dispatch-context input-state action))))
 
 (defn- update-tick!
   ([view input-state]

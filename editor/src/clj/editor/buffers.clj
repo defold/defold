@@ -83,32 +83,38 @@
   ^FloatBuffer [^float/1 float-array]
   (FloatBuffer/wrap float-array))
 
-(defonce/protocol HasByteOrder
+(defonce/protocol HasJavaNioByteOrder
   "Annoyingly, there is no method on the Buffer interface to retrieve the byte
   order. However, they all have one."
-  (byte-order ^ByteOrder [buffer] "Returns the java.nio.ByteOrder of the Buffer."))
+  (java-nio-byte-order ^ByteOrder [buffer] "Returns the java.nio.ByteOrder of the Buffer."))
 
-(extend-protocol HasByteOrder
+(extend-protocol HasJavaNioByteOrder
   ByteBuffer
-  (byte-order [buffer] (.order buffer))
+  (java-nio-byte-order [buffer] (.order buffer))
 
   CharBuffer
-  (byte-order [buffer] (.order buffer))
+  (java-nio-byte-order [buffer] (.order buffer))
 
   DoubleBuffer
-  (byte-order [buffer] (.order buffer))
+  (java-nio-byte-order [buffer] (.order buffer))
 
   FloatBuffer
-  (byte-order [buffer] (.order buffer))
+  (java-nio-byte-order [buffer] (.order buffer))
 
   IntBuffer
-  (byte-order [buffer] (.order buffer))
+  (java-nio-byte-order [buffer] (.order buffer))
 
   LongBuffer
-  (byte-order [buffer] (.order buffer))
+  (java-nio-byte-order [buffer] (.order buffer))
 
   ShortBuffer
-  (byte-order [buffer] (.order buffer)))
+  (java-nio-byte-order [buffer] (.order buffer)))
+
+(defn native-byte-order?
+  "Returns true if the given Buffer uses native byte-order."
+  [buffer]
+  (identical? native-java-nio-byte-order
+              (java-nio-byte-order buffer)))
 
 (defonce/protocol ReducerImpl
   (read-only [buffer] "Returns a new read-only Buffer that shares the content of this Buffer. The position, limit, and mark states are independent of the original Buffer.")
@@ -320,12 +326,12 @@
   ^long [^Buffer buffer]
   (java/combine-hashes
     (hash (class buffer))
-    (.hashCode (byte-order buffer))
+    (.hashCode (java-nio-byte-order buffer))
     (Murmur3/hashLong (total-byte-size buffer))))
 
 (defn topology-equals? [^Buffer a ^Buffer b]
   (and (= (class a) (class b))
-       (= (byte-order a) (byte-order b))
+       (= (java-nio-byte-order a) (java-nio-byte-order b))
        (= (total-byte-size a) (total-byte-size b))))
 
 (defn- byte-order-rank
@@ -348,7 +354,7 @@
     (compare a b)
     (if (not= (class a) (class b))
       (throw (ClassCastException. (str (.getName (class a)) " cannot be compared to " (.getName (class b)))))
-      (let [byte-order-comparison (byte-order-comparison (byte-order a) (byte-order b))]
+      (let [byte-order-comparison (byte-order-comparison (java-nio-byte-order a) (java-nio-byte-order b))]
         (if-not (zero? byte-order-comparison)
           byte-order-comparison
           (compare (total-byte-size a) (total-byte-size b)))))))

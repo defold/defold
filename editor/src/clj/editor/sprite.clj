@@ -153,7 +153,8 @@
              renderable-datas))
 
 (defn render-sprites [^GL3 gl render-args renderables _count]
-  (let [user-data (:user-data (first renderables))
+  (let [first-renderable (first renderables)
+        user-data (:user-data first-renderable)
         scene-infos (:scene-infos user-data)
         pass (:pass render-args)
         {:keys [blend-mode material-attribute-infos shader]} user-data
@@ -191,7 +192,10 @@
             (gl/unbind gl gpu-texture render-args))))
 
       pass/selection
-      (let [vertex-description (shaders/vertex-description id-shader)
+      (let [gpu-texture (:gpu-texture (first scene-infos))
+            id-color (scene-picking/renderable-picking-id-uniform first-renderable)
+            render-args (assoc render-args :id-color id-color)
+            vertex-description (shaders/vertex-description id-shader)
 
             element-types
             (graphics.types/vertex-description-element-types vertex-description)
@@ -200,9 +204,8 @@
             (scratch/attribute-buffer element-types :stream put-vertex-buffer! vertex-description num-vertices renderable-datas)
 
             attribute-bindings
-            (make-attribute-bindings attribute-buffer vertex-description)
-            gpu-texture (:gpu-texture (first scene-infos))]
-        (gl/with-gl-bindings gl (assoc render-args :id-color (scene-picking/renderable-picking-id-uniform (first renderables))) [id-shader attribute-bindings gpu-texture]
+            (make-attribute-bindings attribute-buffer vertex-description)]
+        (gl/with-gl-bindings gl render-args [id-shader attribute-bindings gpu-texture]
           (shader/set-samplers-by-index id-shader gl 0 (:texture-units gpu-texture))
           (gl/gl-draw-arrays gl GL/GL_TRIANGLES 0 num-vertices))))))
 
