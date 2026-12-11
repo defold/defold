@@ -336,7 +336,7 @@ namespace dmPlatform
     void DeleteWindow(HWindow window)
     {
         CloseWindow(window);
-        if (g_JoystickDispatchDepth)
+        if (Win32JoystickDispatch::IsActive())
         {
             // A closed window stops receiving events. Keep its list node and the drivers alive until dispatch ends.
             window->m_DeletePending = true;
@@ -362,6 +362,11 @@ namespace dmPlatform
     Win32JoystickDispatch::Win32JoystickDispatch()
     {
         ++g_JoystickDispatchDepth;
+    }
+
+    bool Win32JoystickDispatch::IsActive()
+    {
+        return g_JoystickDispatchDepth != 0;
     }
 
     Win32JoystickDispatch::~Win32JoystickDispatch()
