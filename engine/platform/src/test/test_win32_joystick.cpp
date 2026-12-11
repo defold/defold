@@ -224,6 +224,54 @@ TEST(Win32Joystick, HotplugAndIdentity)
     dmPlatform::DeleteWindow(window);
 }
 
+static void UnplugOnConnect(void* data, int slot, WindowGamepadEvent event)
+{
+    if (event == WINDOW_GAMEPAD_EVENT_CONNECTED)
+    {
+        HWindow window = (HWindow)data;
+        g_Connected[0] = false;
+        dmPlatform::PollEvents(window);
+        EXPECT_STREQ("Xbox Controller", dmPlatform::GetJoystickDeviceName(window, slot));
+    }
+}
+
+// A removal before or during a connection broadcast must never leave a later listener connected.
+TEST(Win32Joystick, RemovalDuringDiscovery)
+{
+    HWindow observer = dmPlatform::NewWindow();
+    HWindow first = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    GamepadEvents events = {};
+    dmPlatform::SetGamepadEventCallback(observer, OnGamepad, &events);
+    dmPlatform::SetGamepadEventCallback(first, UnplugOnConnect, first);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(observer, params));
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(first, params));
+
+    // Capabilities succeeded, but the device vanished before its first state query.
+    HWND hwnd = dmPlatform::GetWindowsHWND(first);
+    g_Connected[0] = true;
+    g_StateResult[0] = ERROR_DEVICE_NOT_CONNECTED;
+    SendMessageW(hwnd, WM_DEVICECHANGE, 0, 0);
+    dmPlatform::PollEvents(first);
+    EXPECT_EQ(0u, events.m_Connected[0]);
+    EXPECT_EQ(0u, events.m_Disconnected[0]);
+
+    // The first listener now unplugs a live device and pumps events inside the callback.
+    g_StateResult[0] = ERROR_SUCCESS;
+    SendMessageW(hwnd, WM_DEVICECHANGE, 0, 0);
+    dmPlatform::PollEvents(first);
+    EXPECT_EQ(1u, events.m_Connected[0]);
+    EXPECT_EQ(0u, events.m_Disconnected[0]);
+    dmPlatform::PollEvents(observer);
+    EXPECT_EQ(1u, events.m_Disconnected[0]);
+    EXPECT_FALSE(dmPlatform::GetDeviceState(first, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+    dmPlatform::DeleteWindow(first);
+    dmPlatform::DeleteWindow(observer);
+}
+
 // A newly connected controller must recover from an unavailable first sample without another device change.
 TEST(Win32Joystick, DiscoverBeforeFirstStateIsReady)
 {

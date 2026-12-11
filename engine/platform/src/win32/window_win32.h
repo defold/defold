@@ -97,6 +97,7 @@ namespace dmPlatform
     {
         Win32JoystickDispatch();
         ~Win32JoystickDispatch();
+        static bool IsActive();
     };
 
     extern const wchar_t* const WIN32_WINDOW_CLASS;
