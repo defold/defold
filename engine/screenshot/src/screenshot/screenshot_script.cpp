@@ -50,6 +50,8 @@ namespace dmScreenshot
                 lua_setfield(L, -2, "type");
             }
 
+            lua_pushnumber(L, capture.m_EngineFrame);
+            lua_setfield(L, -2, "engine_frame");
             lua_pushinteger(L, capture.m_Width);
             lua_setfield(L, -2, "width");
             lua_pushinteger(L, capture.m_Height);
@@ -72,6 +74,7 @@ namespace dmScreenshot
         luaL_checktype(L, 1, LUA_TTABLE);
         luaL_checktype(L, 2, LUA_TFUNCTION);
         CaptureParams params = {};
+        params.m_ResolutionMultiplier = 1.0;
         lua_pushnil(L);
         while (lua_next(L, 1))
         {
@@ -98,6 +101,15 @@ namespace dmScreenshot
                 }
 
                 params.m_AfterFrames = (uint32_t)delay;
+            }
+            else if (key_size == 21 && !memcmp(key, "resolution_multiplier", 21))
+            {
+                luaL_checktype(L, -1, LUA_TNUMBER);
+                params.m_ResolutionMultiplier = lua_tonumber(L, -1);
+                if (!IsValidResolutionMultiplier(params.m_ResolutionMultiplier))
+                {
+                    return luaL_error(L, "recorder.screenshot resolution_multiplier must be a number from 0.01 to 1.0");
+                }
             }
             else if (key_size == 13 && !memcmp(key, "render_target", 13))
             {

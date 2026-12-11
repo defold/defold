@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "texc.h"
+#include "texc_resize.h"
 
 /**
  * Texture processing internal types
@@ -71,7 +72,6 @@ namespace dmTexc
     void                  L8A8ToRGBA8888(const uint8_t* data, uint32_t width, uint32_t height, uint8_t* color_rgba);
 
     typedef void (*PreMultiplyAlphaFn)(uint8_t*, uint32_t, uint32_t);
-    typedef bool (*ResizeRGBA8Fn)(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
     typedef void (*ConvertPreviewFn)(const uint8_t*, uint8_t*, uint32_t, uint32_t);
     typedef void (*ResizeRGBA32FPixelsFn)(const float*, uint32_t, uint32_t, float*, uint32_t, uint32_t);
 
@@ -79,8 +79,6 @@ namespace dmTexc
     {
         void PreMultiplyAlpha(uint8_t*, uint32_t, uint32_t);
         void ConvertPreview(const uint8_t*, uint8_t*, uint32_t, uint32_t);
-        // Caller owns non-overlapping RGBA buffers; dimensions must be positive.
-        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
         void ResizeRGBA32FPixels(const float*, uint32_t, uint32_t, float*, uint32_t, uint32_t);
     } // namespace Scalar
 
@@ -88,8 +86,6 @@ namespace dmTexc
     {
         void PreMultiplyAlpha(uint8_t*, uint32_t, uint32_t);
         void ConvertPreview(const uint8_t*, uint8_t*, uint32_t, uint32_t);
-        // Caller owns non-overlapping RGBA buffers; dimensions must be positive.
-        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
         void ResizeRGBA32FPixels(const float*, uint32_t, uint32_t, float*, uint32_t, uint32_t);
     } // namespace SSE3
 
@@ -97,8 +93,6 @@ namespace dmTexc
     {
         void PreMultiplyAlpha(uint8_t*, uint32_t, uint32_t);
         void ConvertPreview(const uint8_t*, uint8_t*, uint32_t, uint32_t);
-        // Caller owns non-overlapping RGBA buffers; dimensions must be positive.
-        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
         void ResizeRGBA32FPixels(const float*, uint32_t, uint32_t, float*, uint32_t, uint32_t);
     } // namespace SSE42
 
@@ -106,8 +100,6 @@ namespace dmTexc
     {
         void PreMultiplyAlpha(uint8_t*, uint32_t, uint32_t);
         void ConvertPreview(const uint8_t*, uint8_t*, uint32_t, uint32_t);
-        // Caller owns non-overlapping RGBA buffers; dimensions must be positive.
-        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
         void ResizeRGBA32FPixels(const float*, uint32_t, uint32_t, float*, uint32_t, uint32_t);
     } // namespace AVX2
 
@@ -115,8 +107,6 @@ namespace dmTexc
     {
         void PreMultiplyAlpha(uint8_t*, uint32_t, uint32_t);
         void ConvertPreview(const uint8_t*, uint8_t*, uint32_t, uint32_t);
-        // Caller owns non-overlapping RGBA buffers; dimensions must be positive.
-        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
         void ResizeRGBA32FPixels(const float*, uint32_t, uint32_t, float*, uint32_t, uint32_t);
     } // namespace AVX512
 
@@ -124,8 +114,6 @@ namespace dmTexc
     {
         void PreMultiplyAlpha(uint8_t*, uint32_t, uint32_t);
         void ConvertPreview(const uint8_t*, uint8_t*, uint32_t, uint32_t);
-        // Caller owns non-overlapping RGBA buffers; dimensions must be positive.
-        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
         void ResizeRGBA32FPixels(const float*, uint32_t, uint32_t, float*, uint32_t, uint32_t);
         void RGBA8888ToRGB888(const uint8_t*, uint32_t, uint8_t*);
         void RGBA8888ToRGB565(const uint8_t*, uint32_t, uint16_t*);
@@ -138,8 +126,6 @@ namespace dmTexc
     // Caller owns valid buffers, which may be identical or non-overlapping.
     void ABGR8888ToRGBA8888(const uint8_t*, uint32_t, uint32_t, uint8_t*);
     void PreMultiplyAlpha(uint8_t* data, uint32_t width, uint32_t height);
-    // Caller owns non-overlapping RGBA8 buffers; false means invalid size or allocation failure.
-    bool     ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
     void     FlipImageX_RGBA8888(uint32_t* data, uint32_t width, uint32_t height);
     void     FlipImageY_RGBA8888(uint32_t* data, uint32_t width, uint32_t height);
     void     FlipImageX_RGBA32F(float* data, uint32_t width, uint32_t height);

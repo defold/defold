@@ -13,14 +13,21 @@
 // specific language governing permissions and limitations under the License.
 
 #include "screenshot.h"
+#include <engine.h>
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/extension/extension.hpp>
 
 namespace dmScreenshot
 {
-    static dmExtension::Result OnPostRender(dmExtension::Params*)
+    uint32_t GetCompletedFrameCount(HContextRegistry registry)
     {
-        PostRender();
+        dmEngine::HEngine engine = registry ? (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME) : 0;
+        return engine ? dmEngine::GetFrameCount(engine) : 0;
+    }
+
+    static dmExtension::Result OnPostRender(dmExtension::Params* params)
+    {
+        PostRender(dmExtension::ParamsGetContextRegistry(params));
         return dmExtension::RESULT_OK;
     }
 

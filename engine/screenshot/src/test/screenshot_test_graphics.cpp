@@ -13,8 +13,19 @@
 // specific language governing permissions and limitations under the License.
 
 #include "screenshot_test_graphics.h"
+#include <engine.h>
 #include <graphics_adapter.h>
 #include <graphics_private.h>
+
+namespace dmEngine
+{
+    // The test host registers its completed frame counter in place of a full engine.
+    uint32_t GetFrameCount(HEngine engine)
+    {
+        return *(const uint32_t*)engine;
+    }
+
+}
 
 namespace dmScreenshotTest
 {

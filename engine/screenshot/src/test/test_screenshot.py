@@ -122,6 +122,7 @@ def test_capture(executable, fixture, directory):
         assert host.request("GET", "/test/lua-state") == b"pending"
         host.frame()
         assert host.wait("/test/lua-state", b"pending") == b"complete"
+        assert host.request("GET", "/test/lua-frame") == b"44"
         assert (directory / "lua.png").read_bytes() == data
 
         assert host.request("GET", "/test/lua-bad-path") == b"accepted"
@@ -168,6 +169,93 @@ def test_capture(executable, fixture, directory):
     assert (directory / "lua.png").read_bytes() == data
 
 
+# Verifies capture-time scaling, including minimum dimensions, and ties receipts to readback frames.
+def test_scaled_capture(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        paths = json.loads(host.request("GET", "/test/paths"))
+        schema = paths["/screenshot/capture"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        multiplier = schema["properties"]["resolution_multiplier"]
+        status = paths["/screenshot/status/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert {"accepted_frame", "engine_frame"} <= status["properties"].keys()
+        capabilities = host.request("GET", "/screenshot/capabilities")
+        assert multiplier["minimum"] == capabilities["min_resolution_multiplier"] == 0.01
+        assert multiplier["maximum"] == capabilities["max_resolution_multiplier"] == multiplier["default"] == 1.0
+        for value in (0, 0.009, 1.01, "0.5", True, None):
+            host.capture(expected=400, resolution_multiplier=value)
+
+        target = "/scene.render_targetc"
+        receipt = host.capture(1, render_target=target, format="png", resolution_multiplier=0.5)
+        assert receipt["accepted_frame"] == 40 and "engine_frame" not in receipt
+        host.frame()
+        pending = host.request("GET", receipt["status_url"])
+        assert pending["accepted_frame"] == 40 and "engine_frame" not in pending
+        host.request("GET", "/test/resize")
+        host.frame()
+        host.frame()
+        done = host.wait(receipt["status_url"], "pending")
+        assert (done["accepted_frame"], done["engine_frame"]) == (40, 42)
+        assert (done["width"], done["height"]) == (4, 1)
+        png = host.request("GET", done["file"]["url"])
+        assert sha256(png).hexdigest() == done["file"]["sha256"]
+        with Image.open(BytesIO(png)) as image:
+            assert image.size == (4, 1)
+            pixels = image.tobytes()
+
+        raw = host.capture(render_target=target, format="rgba8", resolution_multiplier=0.5)
+        host.frame()
+        done = host.wait(raw["status_url"], "pending")
+        assert (done["accepted_frame"], done["engine_frame"]) == (43, 44)
+        assert (done["width"], done["height"], done["file"]["size"]) == (4, 1, 16)
+        assert host.request("GET", done["file"]["url"]) == pixels
+        assert sha256(pixels).hexdigest() == done["file"]["sha256"]
+
+        assert host.request("GET", "/test/lua-scaled") == b"accepted"
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"complete"
+        assert host.request("GET", "/test/lua-frame") == b"45"
+        assert host.request("GET", "/test/lua-bytes") == bytes((12, 21, 44, 183))
+
+        host.request("GET", "/test/read-failure")
+        failed = host.capture(resolution_multiplier=0.5)
+        host.frame()
+        done = host.wait(failed["status_url"], "pending")
+        assert done["state"] == "failed" and done["engine_frame"] == 46
+
+        # A 5x3 window at half resolution rounds both half-pixel ties to even.
+        host.request("GET", "/test/ready")
+        window = host.capture(format="rgba8", resolution_multiplier=0.5)
+        host.frame()
+        done = host.wait(window["status_url"], "pending")
+        assert (done["width"], done["height"]) == (2, 2)
+        expected = bytes(c for y in (20, 22) for x in (11, 13) for c in (x, y, 44, 183))
+        assert host.request("GET", done["file"]["url"]) == expected
+
+
+# Verifies Lanczos4 at the size limit and guards against applying that limit to full-size captures.
+def test_resize_limit(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        target = "/scene.render_targetc"
+        host.request("GET", "/test/resize-limit")
+        scaled = host.capture(render_target=target, format="rgba8", resolution_multiplier=0.5)
+        host.frame()
+        done = host.wait(scaled["status_url"], "pending")
+        assert (done["width"], done["height"]) == (8192, 1)
+        pixels = host.request("GET", done["file"]["url"])
+        # The red ramp wraps from 255 to 0 at source column 246. Check both sides of the filtered edge.
+        assert pixels[122 * 4:124 * 4] == bytes((241, 20, 91, 183, 14, 20, 91, 183))
+
+        host.request("GET", "/test/above-resize-limit")
+        scaled = host.capture(render_target=target, format="rgba8", resolution_multiplier=0.5)
+        host.frame()
+        done = host.wait(scaled["status_url"], "pending")
+        assert done["state"] == "failed" and "16384" in done["error"]
+
+        full = host.capture(render_target=target, format="rgba8")
+        host.frame()
+        done = host.wait(full["status_url"], "pending")
+        assert (done["width"], done["height"], done["file"]["size"]) == (1, 16385, 16385 * 4)
+
+
 # Verifies raw pixels, Lua buffer lifetime, resource lookup, resize and deletion during a delayed capture.
 def test_render_target(executable, fixture, directory):
     with running(executable, fixture, directory) as host:
@@ -197,7 +285,7 @@ def test_render_target(executable, fixture, directory):
             assert image.tobytes() == expected
         host.request("DELETE", done["file"]["url"], 204, instance=host.instance)
 
-        raw = host.capture(render_target=target, format="rgba8")
+        raw = host.capture(render_target=target, format="rgba8", resolution_multiplier=1.0)
         host.frame()
         done = host.wait(raw["status_url"], "pending")
         assert done["format"] == "rgba8" and (done["width"], done["height"]) == (3, 2)
@@ -264,6 +352,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         test_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_scaled_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_resize_limit(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_render_target(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     print("Screenshot Lua and HTTP tests passed.")

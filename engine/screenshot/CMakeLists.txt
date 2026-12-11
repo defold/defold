@@ -9,9 +9,13 @@ if(SCREENSHOT_DISABLED OR NOT TARGET_PLATFORM MATCHES "(macos|linux|win32)$")
   return()
 endif()
 
+include("${DEFOLD_HOME}/engine/texc/src/texc_resize.cmake")
+
 set(FPNG_DIR "${DEFOLD_HOME}/external/fpng")
-defold_add_library(screenshot STATIC src/screenshot/screenshot.cpp src/screenshot/screenshot_extension.cpp "${FPNG_DIR}/fpng.cpp")
-target_include_directories(screenshot PRIVATE "${FPNG_DIR}")
+defold_add_library(screenshot STATIC
+  src/screenshot/screenshot.cpp src/screenshot/screenshot_extension.cpp
+  "${FPNG_DIR}/fpng.cpp" ${TEXC_RESIZE_OBJECTS})
+target_include_directories(screenshot PRIVATE "${FPNG_DIR}" "${TEXC_RESIZE_DIR}")
 set_source_files_properties("${FPNG_DIR}/fpng.cpp" PROPERTIES
   COMPILE_DEFINITIONS "FPNG_NO_SSE=1"
   COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fno-strict-aliasing>")

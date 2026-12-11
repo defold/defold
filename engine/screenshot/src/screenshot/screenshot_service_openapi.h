@@ -35,9 +35,11 @@ namespace dmScreenshot
                   "supported": {"type": "boolean", "description": "Window readback support. Offscreen targets are checked individually."},
                   "format": {"type": "string", "enum": ["png"]},
                   "formats": {"type": "array", "items": {"type": "string", "enum": ["png", "rgba8"]}},
+                  "min_resolution_multiplier": {"type": "number"},
+                  "max_resolution_multiplier": {"type": "number"},
                   "max_after_frames": {"type": "integer"}
                 },
-                "required": ["version", "instance_id", "supported", "format", "formats", "max_after_frames"]
+                "required": ["version", "instance_id", "supported", "format", "formats", "min_resolution_multiplier", "max_resolution_multiplier", "max_after_frames"]
               }
             }
           }
@@ -67,6 +69,13 @@ namespace dmScreenshot
               "properties": {
                 "render_target": {"type": "string", "pattern": "^/.+", "description": "Path of a loaded 2D render-target resource. Omit for the window."},
                 "format": {"type": "string", "enum": ["png", "rgba8"], "default": "png"},
+                "resolution_multiplier": {
+                  "type": "number",
+                  "minimum": 0.01,
+                  "maximum": 1.0,
+                  "default": 1.0,
+                  "description": "Scale both dimensions at capture time. Each rounds to the nearest pixel with a minimum of one. Resizing uses Lanczos4 and requires source dimensions of at most 16384 pixels each."
+                },
                 "after_frames": {
                   "type": "integer",
                   "minimum": 0,
@@ -89,6 +98,7 @@ namespace dmScreenshot
                 "properties": {
                   "instance_id": {"type": "string"},
                   "capture_id": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+                  "accepted_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Completed engine frame count when the request was accepted."},
                   "status_url": {"type": "string"},
                   "format": {"type": "string", "enum": ["png", "rgba8"]},
                   "state": {"type": "string", "enum": ["pending", "complete", "failed"]},
@@ -105,7 +115,7 @@ namespace dmScreenshot
                   },
                   "error": {"type": "string"}
                 },
-                "required": ["instance_id", "capture_id", "status_url", "state", "format"]
+                "required": ["instance_id", "capture_id", "accepted_frame", "status_url", "state", "format"]
               }
             }
           },
@@ -164,6 +174,8 @@ namespace dmScreenshot
                 "properties": {
                   "instance_id": {"type": "string"},
                   "capture_id": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+                  "accepted_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Completed engine frame count when the request was accepted."},
+                  "engine_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Engine frame in which capture was attempted. Present on completion or failure. Wraps at 32 bits."},
                   "status_url": {"type": "string"},
                   "format": {"type": "string", "enum": ["png", "rgba8"]},
                   "state": {"type": "string", "enum": ["pending", "complete", "failed"]},
@@ -180,7 +192,7 @@ namespace dmScreenshot
                   },
                   "error": {"type": "string"}
                 },
-                "required": ["instance_id", "capture_id", "status_url", "state", "format"]
+                "required": ["instance_id", "capture_id", "accepted_frame", "status_url", "state", "format"]
               }
             }
           }

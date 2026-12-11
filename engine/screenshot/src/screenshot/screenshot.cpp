@@ -14,15 +14,18 @@
 
 #include "screenshot.h"
 #include "fpng.h"
+#include "texc_resize.h"
 
 #include <dlib/atomic.h>
 #include <dlib/crypt.h>
 #include <dlib/dstrings.h>
+#include <dlib/math.h>
 #include <dlib/sys.h>
 #include <dlib/thread.h>
 #include <dlib/time.h>
 #include <graphics/graphics.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +36,9 @@ namespace dmScreenshot
     {
         CaptureParams    m_Params;
         CaptureResult    m_Capture;
+        uint8_t*         m_ResizeSource;
+        uint32_t         m_SourceWidth;
+        uint32_t         m_SourceHeight;
         char             m_Path[MAX_PATH_SIZE];
         FComplete        m_Complete;
         void*            m_Context;
@@ -104,6 +110,10 @@ namespace dmScreenshot
             {
                 return "Failed to read the screenshot pixels";
             }
+            case RESULT_RESIZE_LIMIT:
+            {
+                return "Cannot resize screenshots with a source width or height above 16384 pixels";
+            }
             case RESULT_ENCODE_FAILED:
             {
                 return "Failed to encode the PNG";
@@ -124,7 +134,8 @@ namespace dmScreenshot
     Result Capture(const CaptureParams& params, FComplete complete, void* context)
     {
         if ((params.m_Output == OUTPUT_PNG_FILE) != (params.m_Path != 0) ||
-            (params.m_Path && (!params.m_Path[0] || strlen(params.m_Path) >= MAX_PATH_SIZE)) || params.m_AfterFrames > MAX_AFTER_FRAMES || !complete)
+            (params.m_Path && (!params.m_Path[0] || strlen(params.m_Path) >= MAX_PATH_SIZE)) ||
+            params.m_AfterFrames > MAX_AFTER_FRAMES || !IsValidResolutionMultiplier(params.m_ResolutionMultiplier) || !complete)
         {
             return RESULT_INVALID_ARGUMENT;
         }
@@ -182,6 +193,21 @@ namespace dmScreenshot
     {
         CaptureJob* job = (CaptureJob*)arg;
         CaptureResult& capture = job->m_Capture;
+        if (job->m_ResizeSource)
+        {
+            // Filter the four channels independently before converting the smaller image to RGBA.
+            bool resized = dmTexc::ResizeRGBA8(job->m_ResizeSource, job->m_SourceWidth, job->m_SourceHeight,
+                                               capture.m_Bytes, capture.m_Width, capture.m_Height);
+            free(job->m_ResizeSource);
+            job->m_ResizeSource = 0;
+            if (!resized)
+            {
+                capture.m_Result = RESULT_OUT_OF_MEMORY;
+                dmAtomicStoreRelease32(&job->m_Done, 1);
+                return;
+            }
+        }
+
         if (job->m_FlipRows)
         {
             dmGraphics::FlipPixelsVertically(capture.m_Bytes, capture.m_Width, capture.m_Height);
@@ -234,26 +260,35 @@ namespace dmScreenshot
         CaptureResult& capture = job->m_Capture;
         if (target)
         {
-            dmGraphics::GetRenderTargetSize(context, target, dmGraphics::BUFFER_TYPE_COLOR0_BIT, capture.m_Width, capture.m_Height);
+            dmGraphics::GetRenderTargetSize(context, target, dmGraphics::BUFFER_TYPE_COLOR0_BIT, job->m_SourceWidth, job->m_SourceHeight);
         }
         else
         {
-            capture.m_Width = dmGraphics::GetWindowWidth(context);
-            capture.m_Height = dmGraphics::GetWindowHeight(context);
+            job->m_SourceWidth = dmGraphics::GetWindowWidth(context);
+            job->m_SourceHeight = dmGraphics::GetWindowHeight(context);
         }
 
         // Bound the readback, encoder scratch space and fpng's 32-bit size arithmetic.
-        uint64_t pixels = (uint64_t)capture.m_Width * capture.m_Height;
-        if (!pixels || pixels > 8192u * 8192u || capture.m_Width > (1u << 24) || capture.m_Height > (1u << 24))
+        uint64_t source_pixels = (uint64_t)job->m_SourceWidth * job->m_SourceHeight;
+        if (!source_pixels || source_pixels > 8192u * 8192u || job->m_SourceWidth > (1u << 24) || job->m_SourceHeight > (1u << 24))
         {
             return RESULT_READBACK_FAILED;
         }
 
-        uint32_t bytes = (uint32_t)pixels * 4;
-        capture.m_Size = bytes;
+        const double multiplier = job->m_Params.m_ResolutionMultiplier;
+        capture.m_Width = dmMath::Max(1u, (uint32_t)nearbyint(job->m_SourceWidth * multiplier));
+        capture.m_Height = dmMath::Max(1u, (uint32_t)nearbyint(job->m_SourceHeight * multiplier));
+        const bool resize = job->m_SourceWidth != capture.m_Width || job->m_SourceHeight != capture.m_Height;
+        if (resize && (job->m_SourceWidth > dmTexc::MAX_RESIZE_DIMENSION || job->m_SourceHeight > dmTexc::MAX_RESIZE_DIMENSION))
+        {
+            return RESULT_RESIZE_LIMIT;
+        }
+
+        const uint32_t pixels = capture.m_Width * capture.m_Height;
+        capture.m_Size = pixels * 4;
         if (job->m_Params.m_Output != OUTPUT_RGBA_BUFFER)
         {
-            capture.m_Bytes = (uint8_t*)malloc(bytes);
+            capture.m_Bytes = (uint8_t*)malloc(capture.m_Size);
             if (!capture.m_Bytes)
             {
                 return RESULT_OUT_OF_MEMORY;
@@ -262,7 +297,7 @@ namespace dmScreenshot
         else
         {
             dmBuffer::StreamDeclaration stream = { dmHashString64("data"), dmBuffer::VALUE_TYPE_UINT8, 4 };
-            if (dmBuffer::Create((uint32_t)pixels, &stream, 1, &capture.m_Buffer) != dmBuffer::RESULT_OK)
+            if (dmBuffer::Create(pixels, &stream, 1, &capture.m_Buffer) != dmBuffer::RESULT_OK)
             {
                 return RESULT_OUT_OF_MEMORY;
             }
@@ -270,8 +305,22 @@ namespace dmScreenshot
             dmBuffer::GetBytes(capture.m_Buffer, (void**)&capture.m_Bytes, &capture.m_Size);
         }
 
-        dmGraphics::ReadPixelsParams region = { 0, 0, capture.m_Width, capture.m_Height };
-        dmGraphics::ReadPixelsResult read = dmGraphics::ReadPixels(context, target, region, capture.m_Bytes, bytes);
+        // Full-size captures read directly into the output storage, including Lua buffers.
+        const uint32_t source_bytes = (uint32_t)source_pixels * 4;
+        uint8_t* readback = capture.m_Bytes;
+        if (resize)
+        {
+            job->m_ResizeSource = (uint8_t*)malloc(source_bytes);
+            if (!job->m_ResizeSource)
+            {
+                return RESULT_OUT_OF_MEMORY;
+            }
+
+            readback = job->m_ResizeSource;
+        }
+
+        dmGraphics::ReadPixelsParams region = { 0, 0, job->m_SourceWidth, job->m_SourceHeight };
+        dmGraphics::ReadPixelsResult read = dmGraphics::ReadPixels(context, target, region, readback, source_bytes);
         if (read != dmGraphics::READ_PIXELS_RESULT_OK)
         {
             return read == dmGraphics::READ_PIXELS_RESULT_UNSUPPORTED ? RESULT_UNSUPPORTED : RESULT_READBACK_FAILED;
@@ -281,7 +330,7 @@ namespace dmScreenshot
         return job->m_Worker ? RESULT_OK : RESULT_OUT_OF_MEMORY;
     }
 
-    void PostRender()
+    void PostRender(HContextRegistry registry)
     {
         CaptureJob* job = g_Job;
         if (!job || job->m_Worker || dmAtomicLoadAcquire32(&job->m_Done))
@@ -295,6 +344,8 @@ namespace dmScreenshot
             return;
         }
 
+        // The engine increments its completed frame count after this frame's Flip.
+        job->m_Capture.m_EngineFrame = GetCompletedFrameCount(registry) + 1;
         Result result = StartReadback(job);
         if (result != RESULT_OK)
         {
@@ -336,6 +387,7 @@ namespace dmScreenshot
             dmBuffer::Destroy(capture.m_Buffer);
         }
 
+        free(job->m_ResizeSource);
         free(capture.m_Bytes);
         delete job;
     }

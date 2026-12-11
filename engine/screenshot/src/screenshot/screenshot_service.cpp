@@ -45,6 +45,7 @@ namespace dmScreenshot
     {
         CaptureResult  m_Capture;
         uint32_t       m_Id;
+        uint32_t       m_AcceptedFrame;
         bool           m_Pending;
         bool           m_Raw;
         int32_atomic_t m_References;
@@ -167,21 +168,21 @@ namespace dmScreenshot
             if (result.m_Result == RESULT_OK)
             {
                 state = "complete";
-                dmSnPrintf(details, sizeof(details), ",\"width\":%u,\"height\":%u,\"file\":{\"url\":\"/screenshot/files/%u\",\"size\":%u,\"sha256\":\"%s\"}",
-                           result.m_Width, result.m_Height, file->m_Id, result.m_Size, result.m_Sha256);
+                dmSnPrintf(details, sizeof(details), ",\"engine_frame\":%u,\"width\":%u,\"height\":%u,\"file\":{\"url\":\"/screenshot/files/%u\",\"size\":%u,\"sha256\":\"%s\"}",
+                           result.m_EngineFrame, result.m_Width, result.m_Height, file->m_Id, result.m_Size, result.m_Sha256);
             }
             else
             {
                 state = "failed";
-                dmSnPrintf(details, sizeof(details), ",\"error\":\"%s\"", ResultString(result.m_Result));
+                dmSnPrintf(details, sizeof(details), ",\"engine_frame\":%u,\"error\":\"%s\"", result.m_EngineFrame, ResultString(result.m_Result));
             }
         }
 
         char url[64];
         dmSnPrintf(url, sizeof(url), "/screenshot/status/%u", file->m_Id);
         char body[1024];
-        dmSnPrintf(body, sizeof(body), "{\"instance_id\":\"%s\",\"capture_id\":%u,\"status_url\":\"%s\",\"state\":\"%s\",\"format\":\"%s\"%s}",
-                   g_Instance, file->m_Id, url, state, file->m_Raw ? "rgba8" : "png", details);
+        dmSnPrintf(body, sizeof(body), "{\"instance_id\":\"%s\",\"capture_id\":%u,\"accepted_frame\":%u,\"status_url\":\"%s\",\"state\":\"%s\",\"format\":\"%s\"%s}",
+                   g_Instance, file->m_Id, file->m_AcceptedFrame, url, state, file->m_Raw ? "rgba8" : "png", details);
         SendJson(request, status, body, status == 202 ? "Location" : 0, url);
     }
 
@@ -240,6 +241,7 @@ namespace dmScreenshot
         }
 
         g_Sequence = file->m_Id;
+        file->m_AcceptedFrame = GetCompletedFrameCount(g_Registry);
         file->m_Pending = true;
         file->m_References = 1;
         if (g_Files.Full())
@@ -254,6 +256,7 @@ namespace dmScreenshot
     static void CaptureRequest(dmWebServer::Request* request)
     {
         CaptureParams params = {};
+        params.m_ResolutionMultiplier = 1.0;
         bool raw = false;
         if (request->m_ContentLength)
         {
@@ -297,12 +300,25 @@ namespace dmScreenshot
             int delay = json.Field(0, "after_frames");
             int format = json.Field(0, "format");
             int target = json.Field(0, "render_target");
-            uint32_t fields = (delay >= 0) + (format >= 0) + (target >= 0);
+            int multiplier = json.Field(0, "resolution_multiplier");
+            uint32_t fields = (delay >= 0) + (format >= 0) + (target >= 0) + (multiplier >= 0);
             if (json.Get(0).m_Container.m_Count != fields ||
                 (delay >= 0 && (!json.UnsignedInteger(delay, &params.m_AfterFrames) || params.m_AfterFrames > MAX_AFTER_FRAMES)))
             {
                 Error(request, 400, "invalid_options", "Invalid screenshot options or frame delay");
                 return;
+            }
+
+            if (multiplier >= 0)
+            {
+                const dmJson::Node& value = json.Get(multiplier);
+                if (value.m_Type != dmJson::TYPE_NUMBER || !IsValidResolutionMultiplier(value.m_Number))
+                {
+                    Error(request, 400, "invalid_options", "Expected resolution_multiplier to be a number from 0.01 to 1.0");
+                    return;
+                }
+
+                params.m_ResolutionMultiplier = value.m_Number;
             }
 
             if (format >= 0)
@@ -441,7 +457,8 @@ namespace dmScreenshot
         if (capabilities)
         {
             char body[320];
-            dmSnPrintf(body, sizeof(body), "{\"version\":1,\"instance_id\":\"%s\",\"supported\":%s,\"format\":\"png\",\"formats\":[\"png\",\"rgba8\"],\"max_after_frames\":%u}",
+            dmSnPrintf(body, sizeof(body), "{\"version\":1,\"instance_id\":\"%s\",\"supported\":%s,\"format\":\"png\",\"formats\":[\"png\",\"rgba8\"],"
+                       "\"min_resolution_multiplier\":0.01,\"max_resolution_multiplier\":1.0,\"max_after_frames\":%u}",
                        g_Instance, IsBackbufferSupported() ? "true" : "false", MAX_AFTER_FRAMES);
             SendJson(request, 200, body);
             return;

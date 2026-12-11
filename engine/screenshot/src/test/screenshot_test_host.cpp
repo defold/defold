@@ -43,6 +43,8 @@ static lua_State* g_L;
 static bool g_Quit;
 static bool g_Valid = true;
 static int g_InstanceContext;
+// Start mid-run to distinguish the engine's frame count from the number of capture requests.
+static uint32_t g_CompletedFrames = 40;
 
 // Only the capture worker uses these thread functions in the test host.
 // Holding the gate makes its PNG depend on shutdown joining the worker.
@@ -113,6 +115,7 @@ static void TestHandler(void*, dmWebServer::Request* request)
     if (!strcmp(path, "/test/frame"))
     {
         dmExtension::PostRender(&g_Params);
+        ++g_CompletedFrames;
     }
     else if (!strcmp(path, "/test/unsupported"))
     {
@@ -148,6 +151,14 @@ static void TestHandler(void*, dmWebServer::Request* request)
     {
         LuaCheck(request, "start_target");
     }
+    else if (!strcmp(path, "/test/lua-scaled"))
+    {
+        LuaCheck(request, "start_scaled");
+    }
+    else if (!strcmp(path, "/test/lua-frame"))
+    {
+        LuaCheck(request, "capture_frame");
+    }
     else if (!strcmp(path, "/test/lua-bytes"))
     {
         LuaCheck(request, "capture_bytes");
@@ -159,6 +170,14 @@ static void TestHandler(void*, dmWebServer::Request* request)
     else if (!strcmp(path, "/test/large-target"))
     {
         dmScreenshotTest::ResizeTarget(2048, 1024);
+    }
+    else if (!strcmp(path, "/test/resize-limit"))
+    {
+        dmScreenshotTest::ResizeTarget(16384, 1);
+    }
+    else if (!strcmp(path, "/test/above-resize-limit"))
+    {
+        dmScreenshotTest::ResizeTarget(1, 16385);
     }
     else if (!strcmp(path, "/test/delete-target"))
     {
@@ -303,6 +322,7 @@ int main(int argc, char** argv)
     ExtensionAppParamsInitialize(&app_params);
     ExtensionParamsInitialize(&g_Params);
     HContextRegistry registry = ContextRegistryCreate();
+    ContextRegistrySet(registry, ENGINE_CONTEXT_NAME, &g_CompletedFrames);
     ContextRegistrySet(registry, WEBSERVER_CONTEXT_NAME, g_Server);
     ContextRegistrySet(registry, RESOURCE_FACTORY_CONTEXT_NAME, factory);
     ExtensionAppParamsSetContextRegistry(&app_params, registry);

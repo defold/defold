@@ -16,12 +16,18 @@
 #define DM_SCREENSHOT_H
 
 #include <dmsdk/dlib/buffer.h>
+#include <dmsdk/dlib/context_registry.h>
 #include <dmsdk/graphics/graphics.h>
 
 namespace dmScreenshot
 {
     const uint32_t MAX_AFTER_FRAMES = 600;
     const uint32_t MAX_PATH_SIZE = 1024;
+
+    inline bool IsValidResolutionMultiplier(double multiplier)
+    {
+        return multiplier >= 0.01 && multiplier <= 1.0;
+    }
 
     enum Result
     {
@@ -31,6 +37,7 @@ namespace dmScreenshot
         RESULT_INVALID_ARGUMENT,
         RESULT_INVALID_TARGET,
         RESULT_READBACK_FAILED,
+        RESULT_RESIZE_LIMIT,
         RESULT_ENCODE_FAILED,
         RESULT_WRITE_FAILED,
         RESULT_OUT_OF_MEMORY
@@ -48,6 +55,7 @@ namespace dmScreenshot
         const char*               m_Path;
         Output                    m_Output;
         dmGraphics::HRenderTarget m_RenderTarget;
+        double                    m_ResolutionMultiplier;
         uint32_t                  m_AfterFrames;
         bool                      m_ComputeHash;
     };
@@ -58,6 +66,7 @@ namespace dmScreenshot
         dmBuffer::HBuffer m_Buffer;
         uint8_t*          m_Bytes;
         Result            m_Result;
+        uint32_t          m_EngineFrame;
         uint32_t          m_Width;
         uint32_t          m_Height;
         uint32_t          m_Size;
@@ -73,7 +82,8 @@ namespace dmScreenshot
     Result      Capture(const CaptureParams& params, FComplete complete, void* context);
     bool        IsBackbufferSupported();
     const char* ResultString(Result result);
-    void        PostRender();
+    uint32_t    GetCompletedFrameCount(HContextRegistry registry);
+    void        PostRender(HContextRegistry registry);
     void        Update();
     void        Finalize();
 }
