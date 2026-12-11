@@ -605,15 +605,13 @@ namespace dmHID
         uint8_t* buttons_ptr = RemapGamepadButtons(platform_device, buttons, buttons_remapped);
         RemapGamepadAxis(platform_device, packet.m_Axis, buttons);
 
+        // A shorter layout must release buttons beyond the new count in the raw packet.
+        memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));
         for (uint32_t j = 0; j < gamepad->m_ButtonCount; ++j)
         {
             if (buttons_ptr[j])
             {
-                packet.m_Buttons[j / 32] |= 1 << (j % 32);
-            }
-            else
-            {
-                packet.m_Buttons[j / 32] &= ~(1 << (j % 32));
+                packet.m_Buttons[j / 32] |= 1U << (j % 32);
             }
         }
     }

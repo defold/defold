@@ -147,6 +147,32 @@ TEST_F(Win32GamepadTest, OneSamplePerUpdate)
     EXPECT_EQ(0U, packet.m_Buttons[0]);
 }
 
+// The automatic button layout is shorter. It must not expose the old legacy face buttons in raw packets.
+TEST_F(Win32GamepadTest, SwitchLayoutWithHeldButton)
+{
+    g_Connected[0] = true;
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+    dmHID::Update(m_Context);
+    dmHID::GamepadPacket packet;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(1U << 12, packet.m_Buttons[0]);
+
+    dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(1U << dmHID::GAMEPAD_MAPPED_BUTTON_A, packet.m_Buttons[0]);
+
+    g_State[0].Gamepad.wButtons = 0;
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(0U, packet.m_Buttons[0]);
+    dmHID::SetGamepadLayoutLegacy(m_Gamepad, true);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(0U, packet.m_Buttons[0]);
+}
+
 // The disconnect packet must release a held trigger and leave the idle one at rest in both layouts.
 TEST_F(Win32GamepadTest, DisconnectReleasesXInputTriggers)
 {
