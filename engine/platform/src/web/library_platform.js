@@ -538,6 +538,7 @@ var LibraryDefoldPlatform = {
     },
 
     joys: {},
+    joystickCount: 0,
     gamepadFrame: -1,
     gamepadRevision: 0,
 
@@ -568,15 +569,16 @@ var LibraryDefoldPlatform = {
         slot = Number(slots[i]);
         pad = pads[slot];
         var old = platform.joys[slot];
-        if (!pad || old.rawId !== (pad.id || '') || old.mapping !== pad.mapping) {
+        if (!pad || pad.connected === false || old.rawId !== (pad.id || '') || old.mapping !== pad.mapping) {
           platform.forgetJoystick(slot);
           {{{ makeDynCall('vii', 'DefoldPlatform.callbacks.gamepad') }}}(slot, 0);
           if (revision !== platform.gamepadRevision) return;
         }
       }
-      for (slot = 0; slot < pads.length; ++slot) {
+      var count = Math.min(platform.joystickCount, pads.length);
+      for (slot = 0; slot < count; ++slot) {
         pad = pads[slot];
-        if (!pad) continue;
+        if (!pad || pad.connected === false) continue;
         var known = platform.joys[slot];
         if (known) {
           known.sample = pad;
@@ -610,10 +612,11 @@ var LibraryDefoldPlatform = {
     }
   },
 
-  dmNativeInitJS: function() {
+  dmNativeInitJS: function(joystickCount) {
     var platform = DefoldPlatform;
     if (platform.initialized) return 1;
     platform.initialized = true;
+    platform.joystickCount = joystickCount;
     platform.keys = new Uint8Array(327);
     platform.params = new Int32Array(23); // WindowState in dmsdk/platform/window.h
     platform.params[2] = platform.params[4] = 1;
