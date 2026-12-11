@@ -166,10 +166,28 @@ namespace dmPlatform
             }
             case WM_CLOSE:
             {
+                // A modal dialog in the close callback can dispatch another WM_CLOSE.
+                if (!window->m_Ready || window->m_InCloseRequest)
+                {
+                    return 0;
+                }
+
+                window->m_InCloseRequest = true;
                 UpdateWindowPlacement(window, true);
-                if (window->m_Ready && TriggerCloseCallback(window) && IsWindow(hwnd))
+                const bool accepted = TriggerCloseCallback(window);
+                // Closing or reopening the window from the callback cancels the original request.
+                if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) != window || !window->m_InCloseRequest)
+                {
+                    return 0;
+                }
+
+                if (accepted)
                 {
                     CloseWindow(window);
+                }
+                else
+                {
+                    window->m_InCloseRequest = false;
                 }
 
                 return 0;
