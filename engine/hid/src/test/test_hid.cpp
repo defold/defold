@@ -135,6 +135,35 @@ TEST_F(HIDTest, FullMarkedTextPacket)
     ASSERT_EQ('\0', packet.m_Text[dmHID::MAX_CHAR_COUNT - 1]);
 }
 
+// The window callback delivers Unicode scalars, including values that do not fit in 16 bits.
+TEST_F(HIDTest, SupplementaryKeyboardText)
+{
+    dmHID::Update(m_Context);
+    dmHID::AddKeyboardChar(m_Context, 0x10000);
+    dmHID::AddKeyboardChar(m_Context, 0x1f603);
+    dmHID::AddKeyboardChar(m_Context, 0x10ffff);
+    dmHID::AddKeyboardChar(m_Context, 0xd800);
+    dmHID::AddKeyboardChar(m_Context, 0xdfff);
+    dmHID::AddKeyboardChar(m_Context, 0x110001);
+    dmHID::AddKeyboardChar(m_Context, -1);
+    dmHID::AddKeyboardChar(m_Context, 'a');
+
+    dmHID::TextPacket packet;
+    ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &packet));
+    EXPECT_EQ(13U, packet.m_Size);
+    EXPECT_STREQ("\xf0\x90\x80\x80\xf0\x9f\x98\x83\xf4\x8f\xbf\xbf\x61", packet.m_Text);
+
+    for (uint32_t i = 0; i < dmHID::MAX_CHAR_COUNT - 4; ++i)
+    {
+        dmHID::AddKeyboardChar(m_Context, 'b');
+    }
+
+    dmHID::AddKeyboardChar(m_Context, 0x1f603);
+    ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &packet));
+    EXPECT_EQ(dmHID::MAX_CHAR_COUNT - 4, packet.m_Size);
+    EXPECT_EQ('\0', packet.m_Text[dmHID::MAX_CHAR_COUNT - 4]);
+}
+
 // Both HID text producers must keep the entire final UTF-8 character or leave it out.
 TEST_F(HIDTest, Utf8TextPacketBoundary)
 {
