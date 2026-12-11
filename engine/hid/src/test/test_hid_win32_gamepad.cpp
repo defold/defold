@@ -38,6 +38,7 @@ class Win32GamepadTest : public jc_test_base_class
         InitMockDirectInput();
         g_DirectStatus = DI_NOTATTACHED;
         g_Connected[0] = false;
+        g_State[0] = XINPUT_STATE();
         m_MappingSupport = 0;
         m_Name[0] = 0;
         m_Window = dmPlatform::NewWindow();
@@ -108,6 +109,32 @@ TEST_F(Win32GamepadTest, OneSamplePerUpdate)
     EXPECT_EQ(0.0f, packet.m_Axis[0]);
     EXPECT_EQ(0U, packet.m_Hat[0]);
     EXPECT_EQ(0U, packet.m_Buttons[0]);
+}
+
+// The disconnect packet must release a held trigger and leave the idle one at rest in both layouts.
+TEST_F(Win32GamepadTest, DisconnectReleasesXInputTriggers)
+{
+    for (int legacy = 0; legacy <= 1; ++legacy)
+    {
+        g_Connected[0] = true;
+        g_State[0].Gamepad.bRightTrigger = 255;
+        SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+        dmHID::Update(m_Context);
+        dmHID::SetGamepadLayoutLegacy(m_Gamepad, legacy != 0);
+        dmHID::Update(m_Context);
+        dmHID::GamepadPacket packet;
+        ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+        EXPECT_EQ(-1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER]);
+        EXPECT_EQ(1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER]);
+
+        g_Connected[0] = false;
+        dmHID::Update(m_Context);
+        ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+        EXPECT_TRUE(packet.m_GamepadDisconnected);
+        EXPECT_EQ(0U, dmHID::GetGamepadAxisCount(m_Gamepad));
+        EXPECT_EQ(-1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER]);
+        EXPECT_EQ(-1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER]);
+    }
 }
 
 // A slot can change drivers in a single poll. The callback must see the replacement's identity and layout.
