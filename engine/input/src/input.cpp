@@ -941,6 +941,11 @@ namespace dmInput
         // Active inputs replace the source; the final release keeps the previous source.
         action->m_PrevValue = action->m_Value;
         action->m_Value = 0.0f;
+        // Disconnected gamepads skip the trigger update that normally replaces these flags.
+        action->m_Pressed = 0;
+        action->m_Released = 0;
+        action->m_Repeated = 0;
+        action->m_Dirty = 0;
         action->m_PositionSet = 0;
         action->m_AccelerationSet = 0;
         action->m_Count = 0;
