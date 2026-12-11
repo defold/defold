@@ -29,7 +29,8 @@
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [support.test-support :as test-support]
-            [util.coll :as coll])
+            [util.coll :as coll]
+            [util.fn :as fn])
   (:import [com.dynamo.gamesys.proto TextureSetProto$TextureSet Tile$TileSet]
            [java.awt.image BufferedImage]
            [java.io File]
@@ -78,6 +79,37 @@
         (is (quad-lines? vertices))
         (is (= (repeat 8 (vec (repeat 4 (float 0.15))))
                (map #(subvec % 3) vertices)))))))
+
+;; A one-frame animation decodes only its tile. A secondary sampler can still
+;; request another tile by name and reuse it on subsequent draws.
+(deftest sparse-animation-frame-decoding
+  (test-util/with-loaded-project
+    (let [node-id
+          (test-util/resource-node project "/tilesource/valid.tilesource")
+
+          texture-set (g/node-value node-id :texture-set)
+          image-name-hashes (:image-name-hashes texture-set)
+          page-index (fn/make-call-logger (:page-indices texture-set))
+
+          inputs
+          {:texture-set (assoc texture-set :page-indices page-index)
+           :uv-transforms (g/node-value node-id :uv-transforms)}]
+      (is (= {} (tile-source/produce-anim-data (assoc-in inputs [:texture-set :animations] []))))
+      (is (= [] (fn/call-logger-calls page-index)))
+      (let [{:keys [frames image-name-hash->frame]}
+            (get (tile-source/produce-anim-data inputs) "anim")]
+        (is (= [(image-name-hashes 0)] (mapv :image-name-hash frames)))
+        (is (= [[0]] (fn/call-logger-calls page-index)))
+        (is (nil? (image-name-hash->frame -1)))
+        (let [animation-alias (peek image-name-hashes)]
+          (is (= (image-name-hashes 0)
+                 (:image-name-hash (image-name-hash->frame animation-alias)))))
+        (is (= [[0]] (fn/call-logger-calls page-index)))
+        (let [tile-hash (image-name-hashes 6)
+              frame (image-name-hash->frame tile-hash)]
+          (is (= tile-hash (:image-name-hash frame)))
+          (is (identical? frame (image-name-hash->frame tile-hash)))
+          (is (= [[0] [6]] (fn/call-logger-calls page-index))))))))
 
 (deftest tile-source-validation
   (test-util/with-loaded-project

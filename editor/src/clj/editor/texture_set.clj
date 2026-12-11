@@ -22,7 +22,8 @@
             [editor.render-util :as render-util]
             [editor.shaders :as shaders]
             [editor.slice9 :as slice9]
-            [util.coll :as coll :refer [pair]])
+            [util.coll :as coll :refer [pair]]
+            [util.fn :as fn])
   (:import [com.google.protobuf ByteString]
            [com.jogamp.opengl GL3]
            [editor.gl.vertex2 VertexBuffer]
@@ -76,7 +77,7 @@
            (range 0 (count double-vector) 2)))))
 
 (defn- ->anim-data
-  [{:keys [start end fps flip-horizontal flip-vertical playback]} image-frames frame-indices geometries uv-transforms]
+  [{:keys [start end fps flip-horizontal flip-vertical playback]} frame-index->frame frame-indices geometries uv-transforms]
   {:pre [(contains? #{nil 0 1} flip-horizontal)
          (contains? #{nil 0 1} flip-vertical)]}
   (let [flip-horizontal (pos? (long (or flip-horizontal 0)))
@@ -90,23 +91,23 @@
           (map
             (fn [index]
               (let [frame-index (frame-indices index)
-                    geometry (geometries frame-index)
 
                     frame
-                    (assoc (image-frames frame-index)
+                    (assoc (frame-index->frame frame-index)
                       :flip-horizontal flip-horizontal
                       :flip-vertical flip-vertical)]
                 (if-not (:use-geometries frame)
                   frame
-                  (assoc frame
-                    :vertex-coords
-                    (double-vector->2d-points (:vertices geometry) reverse scale-x scale-y)
+                  (let [geometry (geometries frame-index)]
+                    (assoc frame
+                      :vertex-coords
+                      (double-vector->2d-points (:vertices geometry) reverse scale-x scale-y)
 
-                    :vertex-tex-coords
-                    (double-vector->2d-points (:uvs geometry) reverse)
+                      :vertex-tex-coords
+                      (double-vector->2d-points (:uvs geometry) reverse)
 
-                    :indices
-                    (:indices geometry)))))))]
+                      :indices
+                      (:indices geometry))))))))]
     {:width (transduce (map :width) max 0 frames)
      :height (transduce (map :height) max 0 frames)
      :playback playback
@@ -129,9 +130,8 @@
       (/ (double (if rotated height width)) (double texture-width))
       (/ (double (if rotated width height)) (double texture-height)))))
 
-(defn make-anim-data
-  [{:keys [animations frame-indices geometries height image-name-hashes page-indices use-geometries width] :as texture-set}
-   uv-transforms]
+(defn- make-frame-index->frame
+  [{:keys [geometries height image-name-hashes page-indices use-geometries width] :as texture-set}]
   (let [use-geometries (= use-geometries 1)
 
         tex-coords
@@ -144,52 +144,59 @@
         (-> ^ByteString (:tex-dims texture-set)
             (.asReadOnlyByteBuffer)
             (.order ByteOrder/LITTLE_ENDIAN)
-            (.asFloatBuffer))
+            (.asFloatBuffer))]
+    ;; Animation frames store canonical quad UVs in Bob order,
+    ;; before animation flips.
+    ;; Apply the explicit flip flags when generating quad or slice-9
+    ;; vertex data.
+    (fn/memoize
+      (fn frame-index->frame [frame-index]
+        (let [geometry (geometries frame-index)
 
-        ;; Animation frames store canonical quad UVs in Bob order,
-        ;; before animation flips.
-        ;; Apply the explicit flip flags when generating quad or slice-9
-        ;; vertex data.
-        image-frames
-        (coll/into-> geometries []
-          (map-indexed
-            (fn [frame-index geometry]
-              (let [trimmed
-                    (and use-geometries (not= :sprite-trim-mode-off (:trim-mode geometry)))
+              trimmed
+              (and use-geometries (not= :sprite-trim-mode-off (:trim-mode geometry)))
 
-                    dimensions
-                    (if trimmed
-                      geometry
-                      (->tex-dim frame-index tex-dims))]
-                (cond-> {:image-name-hash (get image-name-hashes frame-index)
-                         :page-index (page-indices frame-index)
-                         :tex-coords (->quad-tex-coords frame-index tex-coords)
-                         :geometry-uv-region (geometry-uv-region geometry width height)
-                         :atlas-rotated (true? (:rotated geometry))
-                         :texture-width width
-                         :texture-height height
-                         :width (:width dimensions)
-                         :height (:height dimensions)
-                         :pivot [(or (:pivot-x geometry) 0.0) (or (:pivot-y geometry) 0.0)]}
-                  trimmed
-                  (assoc :use-geometries true))))))
+              dimensions
+              (if trimmed
+                geometry
+                (->tex-dim frame-index tex-dims))]
+          (cond-> {:image-name-hash (get image-name-hashes frame-index)
+                   :page-index (page-indices frame-index)
+                   :tex-coords (->quad-tex-coords frame-index tex-coords)
+                   :geometry-uv-region (geometry-uv-region geometry width height)
+                   :atlas-rotated (true? (:rotated geometry))
+                   :texture-width width
+                   :texture-height height
+                   :width (:width dimensions)
+                   :height (:height dimensions)
+                   :pivot [(or (:pivot-x geometry) 0.0) (or (:pivot-y geometry) 0.0)]}
+            trimmed
+            (assoc :use-geometries true)))))))
 
-        ;; The runtime maps each image name (including aliases) through the
-        ;; frame-indices table. The image can be outside the selected animation.
-        frame-by-image-name-hash
-        (coll/into-> image-name-hashes {}
-          (map-indexed
-            (fn [index image-name-hash]
-              (pair image-name-hash
-                    (image-frames (frame-indices index))))))]
+(defn make-anim-data
+  [{:keys [animations] :as texture-set} uv-transforms]
+  (if (zero? (count animations))
+    {}
+    (let [{:keys [frame-indices geometries image-name-hashes]} texture-set
+          frame-index->frame (make-frame-index->frame texture-set)
 
-    (coll/into-> animations {}
-      (map
-        (fn [animation]
-          (let [animation-data
-                (->anim-data animation image-frames frame-indices geometries uv-transforms)]
-            (pair (:id animation)
-                  (assoc animation-data :frame-by-image-name-hash frame-by-image-name-hash))))))))
+          ;; The runtime maps each image name (including aliases) through the
+          ;; frame-indices table. The image can be outside the selected
+          ;; animation.
+          frame-index-by-image-name-hash-delay
+          (delay (zipmap image-name-hashes frame-indices))
+
+          image-name-hash->frame
+          (fn image-name-hash->frame [image-name-hash]
+            (when-let [index (get @frame-index-by-image-name-hash-delay image-name-hash)]
+              (frame-index->frame index)))]
+      (coll/into-> animations {}
+        (map
+          (fn [animation]
+            (let [animation-data
+                  (->anim-data animation frame-index->frame frame-indices geometries uv-transforms)]
+              (pair (:id animation)
+                    (assoc animation-data :image-name-hash->frame image-name-hash->frame)))))))))
 
 ;; vertex data
 

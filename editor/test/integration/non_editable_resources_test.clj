@@ -75,7 +75,8 @@
         (math/vecmath->clj value)))
 
 (def ^:private comparable-excluded-key?
-  #{:node-outline-key
+  #{:image-name-hash->frame
+    :node-outline-key
     :picking-node-id
     :select-batch-key})
 

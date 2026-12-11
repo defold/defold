@@ -395,7 +395,7 @@
 (deftest missing-slice9-sampler-overwrites-reused-buffer-test
   (let [matched (assoc frame :image-name-hash 7)
         primary {:frames [matched]}
-        present {:frames [frame] :frame-by-image-name-hash {7 frame}}
+        present {:frames [frame] :image-name-hash->frame {7 frame}}
 
         frame-data
         (fn frame-data [middle]

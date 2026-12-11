@@ -64,13 +64,14 @@
 ; Render assets
 (def outline-shader shaders/basic-color-straight-alpha-world-space)
 
-(defn- secondary-animation-frame [animation image-name-hash frame-index]
+(defn- secondary-animation-frame
+  [{:keys [flip-horizontal flip-vertical frames image-name-hash->frame]} image-name-hash frame-index]
   (if-not image-name-hash
-    (get (:frames animation) frame-index)
-    (when-let [frame (get (:frame-by-image-name-hash animation) image-name-hash)]
+    (get frames frame-index)
+    (when-let [frame (and image-name-hash->frame (image-name-hash->frame image-name-hash))]
       (assoc frame
-        :flip-horizontal (:flip-horizontal animation)
-        :flip-vertical (:flip-vertical animation)))))
+        :flip-horizontal flip-horizontal
+        :flip-vertical flip-vertical))))
 
 (defn- make-frame-data [animations size-mode size slice9 frame-index]
   (let [primary-frame (get (:frames (first animations)) frame-index)
