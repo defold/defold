@@ -1892,7 +1892,7 @@ FontRendererResult FontcGenerateTexture(HFontRenderer renderer,
     {
         TextGlyph& text_glyph = glyphs[i];
 
-        if (dmUtf8::IsWhiteSpace(text_glyph.m_Codepoint) || (text_glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT))
+        if (TextLayoutIsEmptyWhitespace(text_glyph) || (text_glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT))
         {
             continue;
         }
@@ -2624,7 +2624,7 @@ FontRendererResult FontcGetVertices(HFontRenderer renderer,
         for (uint32_t glyph_index = 0; glyph_index < glyph_count; ++glyph_index)
         {
             const TextGlyph& text_glyph = glyphs[glyph_index];
-            if (dmUtf8::IsWhiteSpace(text_glyph.m_Codepoint) || (text_glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT))
+            if (TextLayoutIsEmptyWhitespace(text_glyph) || (text_glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT))
             {
                 continue;
             }
