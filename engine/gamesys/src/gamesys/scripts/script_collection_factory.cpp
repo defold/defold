@@ -255,9 +255,9 @@ namespace dmGameSystem
      *   --
      *   -- DEBUG:SCRIPT:
      *   -- {
-     *   --   hash: [/enemy_leader] = hash: [/collection0/enemy_leader],
-     *   --   hash: [/enemy_1] = hash: [/collection0/enemy_1],
-     *   --   hash: [/enemy_2] = hash: [/collection0/enemy_2]
+     *   --   hash: [/enemy_leader] = hash: [/__collection0/enemy_leader],
+     *   --   hash: [/enemy_1] = hash: [/__collection0/enemy_1],
+     *   --   hash: [/enemy_2] = hash: [/__collection0/enemy_2]
      *   -- }
      *
      *   -- Send "attack" message to the leader. First look up its instance id.
