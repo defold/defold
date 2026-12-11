@@ -30,7 +30,7 @@
 #include "hid_native_private.h"
 
 #if defined(_WIN32)
-#include <Windows.h>
+#include <platform/platform_window_win32.h>
 #endif
 
 namespace dmHID
@@ -549,6 +549,29 @@ namespace dmHID
 
 #if defined(ANDROID)
         UpdateAndroidGamepad(context->m_Window, platform_joystick, gamepad, &platform_device->m_AndroidMapping, buttons);
+#elif defined(DM_PLATFORM_WINDOWS)
+        // PollEvents sampled each device. A second read could disconnect it between the hat and button queries.
+        const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(platform_joystick);
+        if (!sample || sample->m_ButtonCount < sample->m_HatCount * 4)
+        {
+            // Preserve the connection events until the application consumes the packet.
+            gamepad->m_AxisCount = 0;
+            gamepad->m_HatCount = 0;
+            gamepad->m_ButtonCount = 0;
+            memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
+            memset(packet.m_Hat, 0, sizeof(packet.m_Hat));
+            memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));
+            return;
+        }
+
+        DM_STATIC_ASSERT(sizeof(packet.m_Axis) >= sizeof(sample->m_Axes), win32_axes_must_fit);
+        DM_STATIC_ASSERT(sizeof(packet.m_Hat) >= sizeof(sample->m_Hats), win32_hats_must_fit);
+        gamepad->m_AxisCount = sample->m_AxisCount;
+        gamepad->m_HatCount = sample->m_HatCount;
+        gamepad->m_ButtonCount = dmMath::Min((uint32_t)sample->m_ButtonCount, MAX_GAMEPAD_BUTTON_COUNT);
+        memcpy(packet.m_Axis, sample->m_Axes, sizeof(sample->m_Axes));
+        memcpy(packet.m_Hat, sample->m_Hats, sizeof(sample->m_Hats));
+        memcpy(buttons, sample->m_Buttons, gamepad->m_ButtonCount);
 #else
         gamepad->m_AxisCount   = dmPlatform::GetJoystickAxes(context->m_Window, platform_joystick, packet.m_Axis, MAX_GAMEPAD_AXIS_COUNT);
         gamepad->m_HatCount    = dmPlatform::GetJoystickHats(context->m_Window, platform_joystick, packet.m_Hat, MAX_GAMEPAD_HAT_COUNT);
