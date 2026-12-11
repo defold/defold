@@ -42,7 +42,7 @@ public class Start extends Application {
     private static Logger logger = LoggerFactory.getLogger(Start.class);
 
     private void kickLoading(Splash splash) throws ClassNotFoundException {
-        boolean headless = splash == null;
+        boolean headless = Boolean.getBoolean("defold.headless");
         sequentiallyPreloadNonThreadSafeJavafxClasses();
         // Do this work in a different thread, or it will stop the splash screen from showing/animating.
         Thread kickThread = new Thread(() -> {

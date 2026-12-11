@@ -273,7 +273,7 @@
 
 ;; Headless confirmation dialogs must answer with the default button, or the
 ;; cancel button when there is no default, instead of waiting for a click that
-;; never comes.
+;; never comes. False and nil default results must not fall through to cancel.
 (deftest headless-confirmation-dialog-picks-default-button
   (let [previous-headless (System/getProperty "defold.headless")
 
@@ -284,7 +284,11 @@
         {:text "Accept" :default-button true :result :accept}]
     (System/setProperty "defold.headless" "true")
     (try
-      (is (= :accept (dialogs/make-confirmation-dialog nil {:buttons [cancel-button default-button]})))
+      (doseq [result [:accept false nil]]
+        (is (= result
+               (dialogs/make-confirmation-dialog
+                 nil
+                 {:buttons [cancel-button (assoc default-button :result result)]}))))
       (is (= :cancel (dialogs/make-confirmation-dialog nil {:buttons [cancel-button]})))
       (finally
         (if previous-headless
