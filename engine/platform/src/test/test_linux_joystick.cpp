@@ -31,6 +31,7 @@ static const char DIRECTORY_TEMPLATE[] = "/tmp/defold-evdev-XXXXXX";
 static char g_Directory[sizeof(DIRECTORY_TEMPLATE)];
 static char g_Fifo[128];
 static int g_DeviceFd = -1;
+static unsigned g_DeviceReads;
 static unsigned g_Connected, g_Disconnected;
 static bool g_HatOnly;
 static int g_StandaloneAxis = -1;
@@ -48,6 +49,17 @@ static void SetBit(uint8_t* bits, unsigned code)
 
 extern "C"
 {
+    ssize_t __real_read(int, void*, size_t);
+    ssize_t __wrap_read(int fd, void* buffer, size_t count)
+    {
+        if (fd == g_DeviceFd)
+        {
+            ++g_DeviceReads;
+        }
+
+        return __real_read(fd, buffer, count);
+    }
+
     int __real_open(const char*, int, ...);
     int __wrap_open(const char* path, int flags, ...)
     {
@@ -434,6 +446,11 @@ TEST_F(LinuxJoystick, HidLegacyHatWithFullButtonArray)
     EXPECT_EQ(3U, packet.m_Hat[0]);
     EXPECT_EQ(1.0f, packet.m_Axis[6]);
     EXPECT_EQ(1.0f, packet.m_Axis[7]);
+
+    // With no new events, polling should read the empty FIFO once for the whole HID packet.
+    g_DeviceReads = 0;
+    dmHID::Update(context);
+    EXPECT_EQ(1U, g_DeviceReads);
 
     close(writer);
     dmHID::Update(context);
