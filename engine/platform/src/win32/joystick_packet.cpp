@@ -32,6 +32,7 @@ namespace dmPlatform
 
     void DecodeWin32XInput(const XINPUT_GAMEPAD& state, Win32JoystickPacket* packet)
     {
+        packet->m_IsXInput = true;
         packet->m_AxisCount = 6;
         packet->m_Axes[0] = SignedAxis(state.sThumbLX);
         packet->m_Axes[1] = -SignedAxis(state.sThumbLY);
@@ -88,6 +89,7 @@ namespace dmPlatform
 
     void DecodeWin32DirectInput(const DIJOYSTATE2& state, const Win32DirectControls& controls, Win32JoystickPacket* packet)
     {
+        packet->m_IsXInput = false;
         const LONG axes[] = { state.lX, state.lY, state.lZ, state.lRx, state.lRy, state.lRz, state.rglSlider[0], state.rglSlider[1] };
         packet->m_AxisCount = 0;
         for (unsigned i = 0; i < sizeof(axes) / sizeof(axes[0]); ++i)

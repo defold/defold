@@ -55,12 +55,7 @@ namespace dmPlatform
 {
     void Win32OpenJoystickDrivers(HINSTANCE, Win32JoystickDrivers* drivers)
     {
-        if (g_DirectInput)
-        {
-            drivers->m_Direct = g_DirectInput;
-            return;
-        }
-
+        drivers->m_Direct = g_DirectInput;
         drivers->m_State = State;
         drivers->m_Capabilities = Capabilities;
         drivers->m_Extended = Extended;
