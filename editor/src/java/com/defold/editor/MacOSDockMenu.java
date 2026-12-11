@@ -65,15 +65,17 @@ public final class MacOSDockMenu {
     public static <T> T withClipboardShortcuts(Callable<T> showDialog) throws Exception {
         checkEventThread();
         Pointer mainMenu = INSTANCE.send(INSTANCE.application(), "mainMenu");
-        // The launcher has no Edit menu. Let AppKit route these keys to the focused file panel.
-        try (var copy = INSTANCE.addClipboardShortcut(mainMenu, "copy:", "c");
-             var paste = INSTANCE.addClipboardShortcut(mainMenu, "paste:", "v")) {
+        Pointer items = INSTANCE.send(mainMenu, "itemArray");
+        Pointer appMenu = INSTANCE.send(INSTANCE.send(items, "firstObject"), "submenu");
+        // AppKit routes the file panel's keyboard shortcuts from within the application menu.
+        try (var copy = INSTANCE.addClipboardShortcut(appMenu, "Copy", "copy:", "c");
+             var paste = INSTANCE.addClipboardShortcut(appMenu, "Paste", "paste:", "v")) {
             return showDialog.call();
         }
     }
 
-    private AutoCloseable addClipboardShortcut(Pointer menu, String action, String key) {
-        Pointer item = send(menu, "addItemWithTitle:action:keyEquivalent:", string(""), selector(action), string(key));
+    private AutoCloseable addClipboardShortcut(Pointer menu, String title, String action, String key) {
+        Pointer item = send(menu, "addItemWithTitle:action:keyEquivalent:", string(title), selector(action), string(key));
         sendVoid(item, "setAllowsKeyEquivalentWhenHidden:", (byte) 1);
         sendVoid(item, "setHidden:", (byte) 1);
         return () -> sendVoid(menu, "removeItem:", item);
