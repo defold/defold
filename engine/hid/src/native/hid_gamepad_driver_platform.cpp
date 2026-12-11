@@ -311,25 +311,26 @@ namespace dmHID
 
 #endif
 
-    static Gamepad* PlatformEnsureAllocatedGamepad(PlatformGamepadDriver* driver, int gamepad_id)
+    static void PlatformConnectGamepad(PlatformGamepadDriver* driver, int gamepad_id)
     {
         PlatformGamepadDevice* device = PlatformGetGamepadDevice(driver, gamepad_id);
         if (device)
         {
-#if defined(DM_PLATFORM_WINDOWS)
             if (!device->m_Gamepad->m_Connected)
             {
+#if defined(DM_PLATFORM_WINDOWS)
                 ConfigureWin32Gamepad(device);
+#endif
+                SetGamepadConnectionStatus(driver->m_HidContext, device->m_Gamepad, true);
             }
 
-#endif
-            return device->m_Gamepad;
+            return;
         }
 
         Gamepad* gp = CreateGamepad(driver->m_HidContext, driver);
-        if (gp == 0)
+        if (!gp)
         {
-            return 0;
+            return;
         }
 
         PlatformGamepadDevice new_device = {};
@@ -352,8 +353,6 @@ namespace dmHID
         driver->m_Devices.Push(new_device);
 
         SetGamepadConnectionStatus(driver->m_HidContext, gp, true);
-
-        return gp;
     }
 
     static void PlatformRemoveGamepad(PlatformGamepadDriver* driver, int gamepad_id)
@@ -375,20 +374,17 @@ namespace dmHID
     static void PlatformGamepadCallback(void* user_data, int gamepad_id, WindowGamepadEvent event)
     {
         PlatformGamepadDriver* driver = (PlatformGamepadDriver*)user_data;
-        Gamepad* gp = 0;
         if (event == WINDOW_GAMEPAD_EVENT_CONNECTED)
         {
-            gp = PlatformEnsureAllocatedGamepad(driver, gamepad_id);
+            PlatformConnectGamepad(driver, gamepad_id);
         }
         else if (event == WINDOW_GAMEPAD_EVENT_DISCONNECTED)
         {
             PlatformGamepadDevice* device = PlatformGetGamepadDevice(driver, gamepad_id);
-            gp = device ? device->m_Gamepad : 0;
-        }
-
-        if (gp)
-        {
-            SetGamepadConnectionStatus(driver->m_HidContext, gp, event == WINDOW_GAMEPAD_EVENT_CONNECTED);
+            if (device)
+            {
+                SetGamepadConnectionStatus(driver->m_HidContext, device->m_Gamepad, false);
+            }
         }
     }
 
@@ -624,7 +620,11 @@ namespace dmHID
         {
             if (dmPlatform::GetDeviceState(context->m_Window, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, i))
             {
-                PlatformEnsureAllocatedGamepad(platform_driver, i);
+                // The presence query may already have delivered this connection, including a veto.
+                if (!PlatformGetGamepadDevice(platform_driver, i))
+                {
+                    PlatformConnectGamepad(platform_driver, i);
+                }
             }
             else
             {

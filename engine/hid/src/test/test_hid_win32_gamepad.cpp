@@ -116,6 +116,29 @@ TEST_F(Win32GamepadTest, PollBetweenHidContexts)
     EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
 }
 
+static bool RejectFirstConnection(uint32_t, bool connected, void* data)
+{
+    uint32_t* attempts = (uint32_t*)data;
+    return !connected || ++(*attempts) > 1;
+}
+
+// Discovery can report a connection from inside a presence query. A veto must last until a real reconnect.
+TEST_F(Win32GamepadTest, OneConnectionAttemptPerArrival)
+{
+    uint32_t attempts = 0;
+    dmHID::SetGamepadConnectivityCallback(m_Context, RejectFirstConnection, &attempts);
+    ConnectDirectInput();
+    EXPECT_EQ(1U, attempts);
+    EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
+
+    g_DirectRead = DIERR_INPUTLOST;
+    g_DirectStatus = DI_NOTATTACHED;
+    dmHID::Update(m_Context);
+    ConnectDirectInput();
+    EXPECT_EQ(2U, attempts);
+    EXPECT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+}
+
 // Unplugging between separate control reads used to leave a hat count with no buttons to remap.
 TEST_F(Win32GamepadTest, OneSamplePerUpdate)
 {
