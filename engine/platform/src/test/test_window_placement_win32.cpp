@@ -364,6 +364,20 @@ TEST(Win32Desktop, FullscreenDisplayChange)
     SendMessageW(hwnd, WM_DISPLAYCHANGE, 32, 0);
     GetWindowRect(hwnd, &bounds);
     ASSERT_TRUE(EqualRect(&bounds, &monitor.rcMonitor));
+
+    // Simulate stale bounds without changing the display mode of the test machine.
+    dmPlatform::ShowWindow(window);
+    ASSERT_TRUE(SetWindowPos(hwnd, 0, bounds.left, bounds.top, 640, 480, SWP_NOACTIVATE | SWP_NOZORDER));
+    dmPlatform::IconifyWindow(window);
+    ASSERT_TRUE(IsIconic(hwnd));
+    SendMessageW(hwnd, WM_DISPLAYCHANGE, 32, 0);
+    EXPECT_TRUE(IsIconic(hwnd));
+    ::ShowWindow(hwnd, SW_RESTORE);
+    EXPECT_FALSE(IsIconic(hwnd));
+    ASSERT_TRUE(GetWindowRect(hwnd, &bounds));
+    EXPECT_TRUE(EqualRect(&bounds, &monitor.rcMonitor));
+    EXPECT_EQ((uint32_t)(bounds.right - bounds.left), dmPlatform::GetWindowWidth(window));
+    EXPECT_EQ((uint32_t)(bounds.bottom - bounds.top), dmPlatform::GetWindowHeight(window));
     dmPlatform::DeleteWindow(window);
 }
 
