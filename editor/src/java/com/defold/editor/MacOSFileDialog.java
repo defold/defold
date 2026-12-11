@@ -16,8 +16,10 @@ package com.defold.editor;
 
 import com.sun.jna.Pointer;
 import javafx.application.Platform;
+import javafx.stage.FileChooser;
+import javafx.stage.Window;
 
-import java.util.concurrent.Callable;
+import java.io.File;
 
 import static com.defold.editor.ObjectiveC.objcClass;
 import static com.defold.editor.ObjectiveC.selector;
@@ -28,8 +30,8 @@ import static com.defold.editor.ObjectiveC.string;
 public final class MacOSFileDialog {
     private MacOSFileDialog() {}
 
-    public static <T> T withEditMenu(String edit, String cut, String copy, String paste, String selectAll,
-                                     Callable<T> showDialog) throws Exception {
+    public static File showOpenDialog(FileChooser chooser, Window owner, String edit, String cut, String copy,
+                                      String paste, String selectAll) {
         if (!Platform.isFxApplicationThread()) {
             throw new IllegalStateException("The macOS file dialog must be shown on the JavaFX thread");
         }
@@ -37,17 +39,18 @@ public final class MacOSFileDialog {
         Pointer mainMenu = send(send(objcClass("NSApplication"), "sharedApplication"), "mainMenu");
         Pointer title = string(edit);
         Pointer menu = send(send(objcClass("NSMenu"), "alloc"), "initWithTitle:", title);
-        Pointer item = send(send(objcClass("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:",
-                title, null, string(""));
+        Pointer item = null;
         try {
             // Leave the actions untargeted so AppKit sends them to the file panel's focused text field.
             addEditCommand(menu, cut, "cut:", "x");
             addEditCommand(menu, copy, "copy:", "c");
             addEditCommand(menu, paste, "paste:", "v");
             addEditCommand(menu, selectAll, "selectAll:", "a");
+            item = send(objcClass("NSMenuItem"), "new");
+            sendVoid(item, "setTitle:", title);
             sendVoid(item, "setSubmenu:", menu);
             sendVoid(mainMenu, "addItem:", item);
-            return showDialog.call();
+            return chooser.showOpenDialog(owner);
         } finally {
             sendVoid(send(item, "menu"), "removeItem:", item);
             sendVoid(item, "release");
