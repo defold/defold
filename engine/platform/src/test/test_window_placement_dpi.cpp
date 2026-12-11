@@ -389,6 +389,20 @@ TEST_F(WindowPlacementDpiTest, HighDpiPositionAfterSizeReset)
     CheckRestarts(-2600, 300, 2160, 1440);
 }
 
+// The first clamp can enlarge a reset window at the DPI boundary. Its frame must fit on every launch.
+TEST_F(WindowPlacementDpiTest, ResetNearDpiBoundary)
+{
+    g_Monitors[0].m_State.m_ScaleX = g_Monitors[0].m_State.m_ScaleY = 1.0f;
+    m_Saved.m_Rect.m_X = -400;
+    m_Saved.m_Rect.m_Width = 300;
+    m_Saved.m_Rect.m_Height = 200;
+    FILE* file = fopen("test-window-placement-dpi/reset-size", "wb");
+    ASSERT_NE((FILE*)0, file);
+    fputs("deadbeef-1234", file);
+    fclose(file);
+    CheckRestarts(-1452, 100, 1440, 960);
+}
+
 // Verifies the primary-monitor restore path retains the saved size.
 TEST_F(WindowPlacementDpiTest, PrimaryMonitor)
 {

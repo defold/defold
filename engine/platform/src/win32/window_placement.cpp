@@ -138,7 +138,13 @@ namespace dmPlatform
         Clamp(window, rect, target.m_WorkArea);
         // A resize or clamp can synchronously cross a DPI boundary. Reconcile with the final frame.
         Rect current = Win32ClientRect(window);
-        if (restore_size && (current.m_Width != rect.m_Width || current.m_Height != rect.m_Height))
+        if (!restore_size)
+        {
+            // Keep the first clamp's clearance if the window shrank, and allow for growth at higher DPI.
+            rect.m_Width = dmMath::Max(rect.m_Width, current.m_Width);
+            rect.m_Height = dmMath::Max(rect.m_Height, current.m_Height);
+        }
+        else if (current.m_Width != rect.m_Width || current.m_Height != rect.m_Height)
         {
             ApplyPlacementSize(window, rect.m_Width, rect.m_Height);
         }
