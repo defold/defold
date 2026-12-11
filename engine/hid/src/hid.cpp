@@ -185,17 +185,33 @@ namespace dmHID
 
     void AddKeyboardChar(HContext context, int chr)
     {
-        if (context)
+        if (!context || chr <= 0 || chr > 0x10ffff || (chr >= 0xd800 && chr <= 0xdfff))
         {
-            char encoded[4];
-            uint32_t size = dmUtf8::ToUtf8((uint16_t)chr, encoded);
-            TextPacket* packet = &context->m_TextPacket;
-            if (encoded[0] != '\0' && packet->m_Size + size < sizeof(packet->m_Text))
-            {
-                memcpy(packet->m_Text + packet->m_Size, encoded, size);
-                packet->m_Size += size;
-                packet->m_Text[packet->m_Size] = '\0';
-            }
+            return;
+        }
+
+        char encoded[4];
+        uint32_t size;
+        if (chr <= 0xffff)
+        {
+            size = dmUtf8::ToUtf8((uint16_t)chr, encoded);
+        }
+        else
+        {
+            // The window callback supplies a full code point. ToUtf8 only accepts 16 bits.
+            encoded[0] = (char)(0xf0 | (chr >> 18));
+            encoded[1] = (char)(0x80 | ((chr >> 12) & 0x3f));
+            encoded[2] = (char)(0x80 | ((chr >> 6) & 0x3f));
+            encoded[3] = (char)(0x80 | (chr & 0x3f));
+            size = 4;
+        }
+
+        TextPacket* packet = &context->m_TextPacket;
+        if (packet->m_Size + size < sizeof(packet->m_Text))
+        {
+            memcpy(packet->m_Text + packet->m_Size, encoded, size);
+            packet->m_Size += size;
+            packet->m_Text[packet->m_Size] = '\0';
         }
     }
 
