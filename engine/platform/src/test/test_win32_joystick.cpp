@@ -174,6 +174,54 @@ TEST(Win32Joystick, HotplugAndIdentity)
     dmPlatform::DeleteWindow(window);
 }
 
+// A pad replacing another between polls must report its identity and sample in the same slot exactly once.
+TEST(Win32Joystick, ReplaceXInputBetweenPolls)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    GamepadEvents events = {};
+    dmPlatform::SetGamepadEventCallback(window, OnGamepad, &events);
+    g_Connected[3] = true;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    EXPECT_EQ(1U, events.m_Connected[0]);
+    EXPECT_STREQ("030000005e0400008e02000000000000", dmPlatform::GetJoystickDeviceGuid(window, 0));
+
+    // Missing extended capabilities on an unrelated device change must preserve the known GUID.
+    g_XInputProduct[3] = 0;
+    SendMessageW(hwnd, WM_DEVICECHANGE, 0, 0);
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(0U, events.m_Disconnected[0]);
+    EXPECT_STREQ("030000005e0400008e02000000000000", dmPlatform::GetJoystickDeviceGuid(window, 0));
+
+    g_XInputProduct[3] = 0x1234;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_XInputReads[3] = 0;
+    SendMessageW(hwnd, WM_DEVICECHANGE, 0, 0);
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(1U, g_XInputReads[3]);
+    EXPECT_EQ(1U, events.m_Disconnected[0]);
+    EXPECT_EQ(2U, events.m_Connected[0]);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    ASSERT_TRUE(packet);
+    EXPECT_EQ(0U, packet->m_Buttons[0]);
+    EXPECT_EQ(1U, packet->m_Buttons[1]);
+    EXPECT_STREQ("030000005e0400003412000000000000", dmPlatform::GetJoystickDeviceGuid(window, 0));
+
+    SendMessageW(hwnd, WM_DEVICECHANGE, 0, 0);
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(1U, events.m_Disconnected[0]);
+    EXPECT_EQ(2U, events.m_Connected[0]);
+    dmPlatform::DeleteWindow(window);
+    g_XInputProduct[3] = 0x028e;
+    g_State[3] = XINPUT_STATE();
+    g_Connected[3] = false;
+}
+
 static void UnplugOnConnect(void* data, int slot, WindowGamepadEvent event)
 {
     if (event == WINDOW_GAMEPAD_EVENT_CONNECTED)
