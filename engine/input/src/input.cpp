@@ -127,7 +127,7 @@ namespace dmInput
         memset(&action, 0, sizeof(Action));
         action.m_IsGamepad = 1;
         action.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
-        action.m_GamepadUnknown = gamepad_binding->m_Unknown;
+        action.m_GamepadUnknown = gamepad_binding->m_DeviceId == UNKNOWN_GAMEPAD_CONFIG_ID;
 
         gamepad_binding->m_Index = gamepad_index;
 
@@ -467,7 +467,6 @@ namespace dmInput
                 char device_name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
                 dmHID::GetGamepadDeviceName(binding->m_Context->m_HidContext, gamepad, device_name);
                 dmLogWarning("No gamepad map found for gamepad %d (%s). The raw gamepad map will be used.", gamepad_index, device_name);
-                gamepad_binding->m_Unknown = 1;
             }
             if (gamepad_binding->m_Connected)
             {
@@ -1167,7 +1166,13 @@ namespace dmInput
                         gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
                         if (selected_config)
                         {
-                            gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
+                            // Polling can discover a new mapping without a connection callback.
+                            if (gamepad_binding->m_DeviceId != selected_config->m_DeviceId)
+                            {
+                                gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
+                                ResetGamepadBindings(binding, gamepad_binding, gamepad_binding->m_Index);
+                            }
+
                             ConfigureGamepadPacketLayout(binding, gamepad, selected_config);
                             LogGamepadMapping(binding, gamepad_binding->m_Index, gamepad, selected_config, device_name_out);
                         }
