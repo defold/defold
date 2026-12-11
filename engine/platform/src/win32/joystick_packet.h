@@ -15,22 +15,13 @@
 #ifndef DM_WIN32_JOYSTICK_PACKET_H
 #define DM_WIN32_JOYSTICK_PACKET_H
 
-#include <windows.h>
-#include <stdint.h>
+#include "../platform_window_win32.h"
 #include <xinput.h>
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
 
 namespace dmPlatform
 {
-    struct Win32JoystickPacket
-    {
-        float   m_Axes[8];
-        uint8_t m_Hats[4];
-        uint8_t m_Buttons[128 + 4 * 4];
-        uint8_t m_AxisCount, m_HatCount, m_ButtonCount;
-    };
-
     struct Win32DirectControls
     {
         uint8_t m_AxisMask, m_ButtonCount, m_HatCount;

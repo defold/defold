@@ -21,6 +21,17 @@
 
 namespace dmPlatform
 {
+    struct Win32JoystickPacket
+    {
+        float   m_Axes[8];
+        uint8_t m_Hats[4];
+        uint8_t m_Buttons[128 + 4 * 4];
+        uint8_t m_AxisCount, m_HatCount, m_ButtonCount;
+    };
+
+    // Borrow the last sample until the next poll or joystick query, without reading the driver again.
+    const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t index);
+
     HWND  GetWindowsHWND(HWindow window);
     HGLRC GetWindowsHGLRC(HWindow window);
 }
