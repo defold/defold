@@ -118,6 +118,19 @@ namespace dmPlatform
                                        double view_width, double view_height,
                                        uint32_t window_width, uint32_t window_height, WindowReservedArea* out);
 
+#if defined(DM_PLATFORM_LINUX)
+    // These arrays belong to the device and are valid until the next poll or joystick query.
+    struct LinuxJoystickPacket
+    {
+        const float*   m_Axes;
+        const uint8_t* m_Hats;
+        const uint8_t* m_Buttons;
+        uint32_t       m_AxisCount, m_HatCount, m_ButtonCount;
+    };
+
+    LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t index);
+
+#endif
     const char*    GetJoystickDeviceName(HWindow window, uint32_t joystick_index);
     const char*    GetJoystickDeviceGuid(HWindow window, uint32_t joystick_index);
     uint32_t       GetJoystickAxes(HWindow window, uint32_t joystick_index, float* values, uint32_t values_capacity);

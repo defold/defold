@@ -476,6 +476,18 @@ namespace dmPlatform
         return GetDeviceState(w, state, 0);
     }
 
+    LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t index)
+    {
+        if (index >= DM_ARRAY_SIZE(g_Joysticks.m_Devices) || !g_Joysticks.m_Devices[index])
+        {
+            return {};
+        }
+
+        const EvdevPacket& packet = g_Joysticks.m_Devices[index]->m_Packet;
+        return { packet.m_Axes, packet.m_Hats, packet.m_Buttons,
+                 packet.m_AxisCount, packet.m_HatCount, packet.m_ButtonCount + 4U * packet.m_HatCount };
+    }
+
     static Device* GetDevice(unsigned i)
     {
         if (i >= 16)

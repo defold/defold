@@ -563,9 +563,24 @@ namespace dmHID
         // A disconnected or smaller device does not overwrite the old controls.
         memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
         memset(packet.m_Hat, 0, sizeof(packet.m_Hat));
+#if defined(DM_PLATFORM_LINUX)
+        // PollEvents drained evdev. The raw getters would each read a different point in time.
+        const dmPlatform::LinuxJoystickPacket sample = dmPlatform::GetLinuxJoystickPacket(platform_joystick);
+        gamepad->m_AxisCount = dmMath::Min(sample.m_AxisCount, MAX_GAMEPAD_AXIS_COUNT);
+        gamepad->m_HatCount = dmMath::Min(sample.m_HatCount, MAX_GAMEPAD_HAT_COUNT);
+        gamepad->m_ButtonCount = dmMath::Min(sample.m_ButtonCount, MAX_GAMEPAD_BUTTON_COUNT);
+        if (sample.m_Axes)
+        {
+            memcpy(packet.m_Axis, sample.m_Axes, gamepad->m_AxisCount * sizeof(float));
+            memcpy(packet.m_Hat, sample.m_Hats, gamepad->m_HatCount);
+            memcpy(buttons, sample.m_Buttons, gamepad->m_ButtonCount);
+        }
+
+#else
         gamepad->m_AxisCount   = dmPlatform::GetJoystickAxes(context->m_Window, platform_joystick, packet.m_Axis, MAX_GAMEPAD_AXIS_COUNT);
         gamepad->m_HatCount    = dmPlatform::GetJoystickHats(context->m_Window, platform_joystick, packet.m_Hat, MAX_GAMEPAD_HAT_COUNT);
         gamepad->m_ButtonCount = dmPlatform::GetJoystickButtons(context->m_Window, platform_joystick, buttons, MAX_GAMEPAD_BUTTON_COUNT);
+#endif
 #endif
 
         uint8_t* buttons_ptr = RemapGamepadButtons(platform_device, buttons, buttons_remapped);
