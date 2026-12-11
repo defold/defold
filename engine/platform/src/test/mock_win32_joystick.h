@@ -21,6 +21,8 @@
 static bool g_Connected[XUSER_MAX_COUNT];
 static XINPUT_STATE g_State[XUSER_MAX_COUNT];
 static DWORD g_StateResult[XUSER_MAX_COUNT];
+static WORD g_XInputProduct[XUSER_MAX_COUNT] = { 0, 0, 0, 0x028e };
+static uint32_t g_XInputReads[XUSER_MAX_COUNT];
 static IDirectInput8W* g_DirectInput;
 static IDirectInputDevice8W g_DirectDevice;
 static HRESULT g_DirectStatus, g_DirectRead;
@@ -31,6 +33,7 @@ static DIJOYSTATE2 g_DirectState;
 
 static DWORD WINAPI State(DWORD user, XINPUT_STATE* state)
 {
+    ++g_XInputReads[user];
     *state = g_State[user];
     return g_Connected[user] ? g_StateResult[user] : ERROR_DEVICE_NOT_CONNECTED;
 }
@@ -43,13 +46,13 @@ static DWORD WINAPI Capabilities(DWORD user, DWORD, XINPUT_CAPABILITIES* caps)
 
 static DWORD WINAPI Extended(DWORD, DWORD user, DWORD, dmPlatform::Win32XInputCapabilities* caps)
 {
-    if (user != 3)
+    if (!g_XInputProduct[user])
     {
         return ERROR_NOT_SUPPORTED;
     }
 
     caps->m_Vendor = 0x045e;
-    caps->m_Product = 0x028e;
+    caps->m_Product = g_XInputProduct[user];
     return ERROR_SUCCESS;
 }
 

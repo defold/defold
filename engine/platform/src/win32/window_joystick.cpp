@@ -131,12 +131,16 @@ namespace dmPlatform
 
     static void PollDevice(int slot, bool notify);
 
-    static void Connect(int slot)
+    static void Connect(int slot, bool already_sampled)
     {
-        // The device can disappear between enumeration and its first sample.
         Joystick& device = g_Joysticks.m_Devices[slot];
         device.m_Connected = true;
-        PollDevice(slot, false);
+        if (!already_sampled)
+        {
+            // The device can disappear between enumeration and its first sample.
+            PollDevice(slot, false);
+        }
+
         if (device.m_Connected)
         {
             Win32NotifyGamepad(slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
@@ -145,16 +149,17 @@ namespace dmPlatform
 
     static void DetectXInput(DWORD user)
     {
+        int slot = FreeIndex();
         for (int i = 0; i < 16; ++i)
         {
             const Joystick& existing = g_Joysticks.m_Devices[i];
             if (existing.m_Connected && !existing.m_Direct && existing.m_User == user)
             {
-                return;
+                slot = i;
+                break;
             }
         }
 
-        int slot = FreeIndex();
         XINPUT_CAPABILITIES caps = {};
         if (slot < 0 || g_Joysticks.m_Drivers.m_Capabilities(user, 0, &caps) != ERROR_SUCCESS)
         {
@@ -162,19 +167,39 @@ namespace dmPlatform
         }
 
         Joystick& device = g_Joysticks.m_Devices[slot];
-        device.m_User = user;
-        dmStrlCpy(device.m_Name, XInputName(caps), sizeof(device.m_Name));
+        const char* name = XInputName(caps);
+        char guid[sizeof(device.m_Guid)];
         Win32XInputCapabilities ex = {};
-        if (g_Joysticks.m_Drivers.m_Extended && g_Joysticks.m_Drivers.m_Extended(1, user, 0, &ex) == ERROR_SUCCESS && ex.m_Vendor && ex.m_Product)
+        const bool has_hardware_id = g_Joysticks.m_Drivers.m_Extended &&
+                                     g_Joysticks.m_Drivers.m_Extended(1, user, 0, &ex) == ERROR_SUCCESS &&
+                                     ex.m_Vendor && ex.m_Product;
+        if (has_hardware_id)
         {
-            HardwareGuid(device.m_Guid, ex.m_Vendor, ex.m_Product);
+            HardwareGuid(guid, ex.m_Vendor, ex.m_Product);
         }
         else
         {
-            dmSnPrintf(device.m_Guid, sizeof(device.m_Guid), "78696e707574%02x000000000000000000", caps.SubType);
+            dmSnPrintf(guid, sizeof(guid), "78696e707574%02x000000000000000000", caps.SubType);
         }
 
-        Connect(slot);
+        // A different pad can take the same user index between polls. Keep the sample we just read.
+        const bool already_sampled = device.m_Connected;
+        if (already_sampled)
+        {
+            // A failed extended query alone is not evidence that the controller changed.
+            if (strcmp(device.m_Name, name) == 0 && (!has_hardware_id || strcmp(device.m_Guid, guid) == 0))
+            {
+                return;
+            }
+
+            device.m_Connected = false;
+            Win32NotifyGamepad(slot, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
+        }
+
+        device.m_User = user;
+        dmStrlCpy(device.m_Name, name, sizeof(device.m_Name));
+        dmStrlCpy(device.m_Guid, guid, sizeof(device.m_Guid));
+        Connect(slot, already_sampled);
     }
 
     static bool IsXInputProduct(DWORD product)
@@ -314,7 +339,7 @@ namespace dmPlatform
 
         device.m_Instance = instance->guidInstance;
         device.m_Direct->Acquire();
-        Connect(slot);
+        Connect(slot, false);
         return DIENUM_CONTINUE;
     }
 
