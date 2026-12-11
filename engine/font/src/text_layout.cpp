@@ -35,6 +35,12 @@ TextGlyph* TextLayoutGetGlyphs(HTextLayout layout)
     return layout->m_Glyphs.Begin();
 }
 
+bool TextLayoutIsEmptyWhitespace(const TextGlyph& glyph)
+{
+    return dmUtf8::IsWhiteSpace(glyph.m_Codepoint) &&
+           (glyph.m_GlyphIndex == 0 || (glyph.m_Flags & TEXT_GLYPH_FLAG_FALLBACK) != 0 || glyph.m_Width <= 0.0f || glyph.m_Height <= 0.0f);
+}
+
 uint32_t TextLayoutGetLineCount(HTextLayout layout)
 {
     return layout->m_Lines.Size();
