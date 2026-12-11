@@ -117,10 +117,15 @@ if(PLATFORM_USE_LINUX)
     endforeach()
     defold_register_test_target(test_linux_joystick ON)
 
-    # Graphics is added after platform in a full engine build.
+    # HID and graphics are added after platform in a full engine build.
     function(add_linux_window_test_runner)
         _defold_find_python(_python)
         set(_targets test_platform test_window_placement test_window_linux test_window_linux_client test_linux_joystick)
+        if(TARGET hid)
+            # Reuse the evdev fixture to check the packet a game sees after HID remapping.
+            target_link_libraries(test_linux_joystick PRIVATE hid)
+            target_compile_definitions(test_linux_joystick PRIVATE DM_TEST_HID)
+        endif()
         if(TARGET test_graphics_window_resize_vulkan)
             list(APPEND _targets test_graphics_window_resize_vulkan)
             set(_vulkan_args --vulkan $<TARGET_FILE:test_graphics_window_resize_vulkan>)
