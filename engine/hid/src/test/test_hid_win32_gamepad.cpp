@@ -142,6 +142,51 @@ TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
     EXPECT_EQ(0.0f, packet.m_Axis[4]);
 }
 
+// Each hat needs four independent directions, with physical buttons following the last hat.
+TEST_F(Win32GamepadTest, MultipleLegacyHats)
+{
+    g_DirectHatCount = 2;
+    g_DirectState.rgdwPOV[0] = 0xffffffff;
+    g_DirectState.rgdwPOV[1] = 0;
+    ConnectDirectInput();
+    ASSERT_EQ(2U, dmHID::GetGamepadHatCount(m_Gamepad));
+    ASSERT_EQ(9U, dmHID::GetGamepadButtonCount(m_Gamepad));
+    dmHID::GamepadPacket packet;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ((1U << 4) | (1U << 8), packet.m_Buttons[0]);
+
+    g_DirectState.rgdwPOV[0] = 22500; // Down and left
+    g_DirectState.rgdwPOV[1] = 9000; // Right
+    g_DirectState.rgbButtons[0] = 0;
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ((1U << 1) | (1U << 2) | (1U << 7), packet.m_Buttons[0]);
+}
+
+// A full button array must retain the legacy D-pad without treating physical buttons as directions.
+TEST_F(Win32GamepadTest, LegacyHatWithFullButtonArray)
+{
+    g_DirectButtonCount = 32;
+    g_DirectState.rgdwPOV[0] = 0;
+    g_DirectState.rgbButtons[27] = 0x80;
+    ConnectDirectInput();
+    ASSERT_EQ(32U, dmHID::GetGamepadButtonCount(m_Gamepad));
+    dmHID::GamepadPacket packet;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(1U | (1U << 4) | (1U << 31), packet.m_Buttons[0]);
+
+    g_DirectState.rgdwPOV[0] = 0xffffffff;
+    g_DirectState.rgbButtons[28] = 0x80;
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ((1U << 4) | (1U << 31), packet.m_Buttons[0]);
+
+    dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(1U | (1U << 27) | (1U << 28), packet.m_Buttons[0]);
+}
+
 int main(int argc, char** argv)
 {
     jc_test_init(&argc, argv);

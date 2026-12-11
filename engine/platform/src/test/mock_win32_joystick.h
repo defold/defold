@@ -25,6 +25,9 @@ static IDirectInput8W* g_DirectInput;
 static IDirectInputDevice8W g_DirectDevice;
 static HRESULT g_DirectStatus, g_DirectRead;
 static uint32_t g_DirectReads;
+static uint32_t g_DirectButtonCount;
+static uint32_t g_DirectHatCount;
+static DIJOYSTATE2 g_DirectState;
 
 static DWORD WINAPI State(DWORD user, XINPUT_STATE* state)
 {
@@ -80,9 +83,17 @@ static HRESULT STDMETHODCALLTYPE MockEnumObjects(IDirectInputDevice8W*, LPDIENUM
     control.guidType = GUID_XAxis;
     callback(&control, data);
     control.dwType = DIDFT_BUTTON;
-    callback(&control, data);
+    for (uint32_t i = 0; i < g_DirectButtonCount; ++i)
+    {
+        callback(&control, data);
+    }
+
     control.dwType = DIDFT_POV;
-    callback(&control, data);
+    for (uint32_t i = 0; i < g_DirectHatCount; ++i)
+    {
+        callback(&control, data);
+    }
+
     return DI_OK;
 }
 
@@ -104,11 +115,12 @@ static ULONG STDMETHODCALLTYPE MockReleaseDevice(IDirectInputDevice8W*)
 static HRESULT STDMETHODCALLTYPE MockGetDeviceState(IDirectInputDevice8W*, DWORD size, void* data)
 {
     ++g_DirectReads;
-    memset(data, 0, size);
-    DIJOYSTATE2* state = (DIJOYSTATE2*)data;
-    state->lX = 32767;
-    state->rgbButtons[0] = 0x80;
-    state->rgdwPOV[0] = 9000;
+    if (size != sizeof(g_DirectState))
+    {
+        return DIERR_INVALIDPARAM;
+    }
+
+    *(DIJOYSTATE2*)data = g_DirectState;
     return g_DirectRead;
 }
 
@@ -163,6 +175,12 @@ static void InitMockDirectInput()
     g_DirectInput = &direct;
     g_DirectRead = g_DirectStatus = DI_OK;
     g_DirectReads = 0;
+    g_DirectButtonCount = 1;
+    g_DirectHatCount = 1;
+    g_DirectState = DIJOYSTATE2();
+    g_DirectState.lX = 32767;
+    g_DirectState.rgbButtons[0] = 0x80;
+    g_DirectState.rgdwPOV[0] = 9000;
 }
 
 #endif
