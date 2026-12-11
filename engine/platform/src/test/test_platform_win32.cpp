@@ -1150,6 +1150,48 @@ static void MarkedInput(void* data, char* text)
     }
 }
 
+struct NestedClose
+{
+    HWindow  m_Window;
+    uint32_t m_Calls;
+};
+
+static int VetoFirstClose(void* data)
+{
+    NestedClose* close = (NestedClose*)data;
+    if (++close->m_Calls == 1)
+    {
+        EXPECT_TRUE(PostMessageW(dmPlatform::GetWindowsHWND(close->m_Window), WM_CLOSE, 0, 0));
+        dmPlatform::PollEvents(close->m_Window);
+        return 0;
+    }
+
+    return 1;
+}
+
+// A close dispatched inside a modal loop must respect the pending veto and allow a later independent request.
+TEST(dmPlatform, WindowsNestedCloseRespectsVeto)
+{
+    NestedClose close = { dmPlatform::NewWindow(), 0 };
+    ASSERT_TRUE(close.m_Window);
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    params.m_CloseCallback = VetoFirstClose;
+    params.m_CloseCallbackUserData = &close;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(close.m_Window, params));
+    HWND hwnd = dmPlatform::GetWindowsHWND(close.m_Window);
+    SendMessageW(hwnd, WM_CLOSE, 0, 0);
+    EXPECT_EQ(1U, close.m_Calls);
+    EXPECT_TRUE(IsWindow(hwnd));
+
+    SendMessageW(hwnd, WM_CLOSE, 0, 0);
+    EXPECT_EQ(2U, close.m_Calls);
+    EXPECT_FALSE(IsWindow(hwnd));
+    dmPlatform::DeleteWindow(close.m_Window);
+}
+
 // Verifies a close veto preserves the HWND and a closed or failed window can reopen with another renderer.
 TEST(dmPlatform, WindowsCloseAndReopen)
 {

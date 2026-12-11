@@ -79,6 +79,7 @@ struct dmWindow
     uint16_t                       m_HighSurrogate;
     dmPlatform::WindowPressedInput m_Input;
     uint8_t                           m_Ready : 1;
+    uint8_t                           m_InCloseRequest : 1;
     uint8_t                           m_Iconified : 1;
     uint8_t                           m_CursorLocked : 1;
     uint8_t                           m_CursorCaptured : 1;
