@@ -41,8 +41,9 @@ public class Start extends Application {
 
     private static Logger logger = LoggerFactory.getLogger(Start.class);
 
-    private void kickLoading(Splash splash) {
+    private void kickLoading(Splash splash) throws ClassNotFoundException {
         boolean headless = splash == null;
+        sequentiallyPreloadNonThreadSafeJavafxClasses();
         // Do this work in a different thread, or it will stop the splash screen from showing/animating.
         Thread kickThread = new Thread(() -> {
             try {
@@ -191,22 +192,18 @@ public class Start extends Application {
 
     @Override
     public void start(Stage primaryStage) throws Exception {
-        if (Boolean.getBoolean("defold.headless")) {
-            Runtime.getRuntime().addShutdownHook(new Thread(Shutdown::runShutdownActions, "headless-shutdown"));
-            Platform.setImplicitExit(false);
-            sequentiallyPreloadNonThreadSafeJavafxClasses();
-            kickLoading(null);
-            return;
-        }
+        boolean headless = Boolean.getBoolean("defold.headless");
 
-        try {
-            if (Desktop.getDesktop().isSupported(Desktop.Action.APP_ABOUT)) {
-                Desktop.getDesktop().setAboutHandler(null);
+        if (!headless) {
+            try {
+                if (Desktop.getDesktop().isSupported(Desktop.Action.APP_ABOUT)) {
+                    Desktop.getDesktop().setAboutHandler(null);
+                }
+            } catch (final UnsupportedOperationException e) {
+                logger.error("The os does not support: 'desktop.setAboutHandler'", e);
+            } catch (final SecurityException e) {
+                logger.error("There was a security exception for: 'desktop.setAboutHandler'", e);
             }
-        } catch (final UnsupportedOperationException e) {
-            logger.error("The os does not support: 'desktop.setAboutHandler'", e);
-        } catch (final SecurityException e) {
-            logger.error("There was a security exception for: 'desktop.setAboutHandler'", e);
         }
 
         try {
@@ -215,11 +212,17 @@ public class Start extends Application {
             // The proper fix would be an upgrade feature where users can upgrade and downgrade as desired.
             prunePackages();
 
+            if (headless) {
+                Runtime.getRuntime().addShutdownHook(new Thread(Shutdown::runShutdownActions, "headless-shutdown"));
+                Platform.setImplicitExit(false);
+                kickLoading(null);
+                return;
+            }
+
             final Splash splash = new Splash();
             splash.shownProperty().addListener((observable, oldValue, newValue) -> {
                 if (newValue) {
                     try {
-                        sequentiallyPreloadNonThreadSafeJavafxClasses();
                         kickLoading(splash);
                     } catch (Throwable t) {
                         t.printStackTrace();
