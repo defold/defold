@@ -80,6 +80,42 @@ class Win32GamepadTest : public jc_test_base_class
     char            m_Name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
 };
 
+// A window can keep processing input after HID shuts down and before it is initialized again.
+TEST_F(Win32GamepadTest, PollBetweenHidContexts)
+{
+    HWND hwnd = dmPlatform::GetWindowsHWND(m_Window);
+    dmHID::Update(m_Context);
+    dmHID::Final(m_Context);
+    SendMessageW(hwnd, WM_CHAR, 'x', 0);
+    SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+
+    dmHID::TextPacket text;
+    dmHID::MarkedTextPacket marked;
+    ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &text));
+    ASSERT_EQ(0U, text.m_Size);
+    ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &marked));
+    ASSERT_FALSE(marked.m_HasText);
+
+    g_Connected[0] = true;
+    SendMessageW(hwnd, WM_DEVICECHANGE, 0, 0);
+    dmPlatform::PollEvents(m_Window);
+    EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
+
+    ASSERT_TRUE(dmHID::Init(m_Context));
+    EXPECT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+    SendMessageW(hwnd, WM_CHAR, 0xd83d, 0);
+    SendMessageW(hwnd, WM_CHAR, 0xde03, 0);
+    SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+    ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &text));
+    EXPECT_STREQ("\xf0\x9f\x98\x83", text.m_Text);
+    ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &marked));
+    EXPECT_TRUE(marked.m_HasText);
+
+    g_Connected[0] = false;
+    dmHID::Update(m_Context);
+    EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
+}
+
 // Unplugging between separate control reads used to leave a hat count with no buttons to remap.
 TEST_F(Win32GamepadTest, OneSamplePerUpdate)
 {

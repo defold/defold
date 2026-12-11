@@ -83,14 +83,12 @@ namespace dmHID
     // this is needed because multiple gamepad drivers can exist at the same time.
     struct PlatformGamepadDriver : GamepadDriver
     {
-        HContext                   m_HidContext;
+        HContext                       m_HidContext = 0;
         dmArray<PlatformGamepadDevice> m_Devices;
     };
 
     static void GetGamepadDeviceNameInternal(HContext context, int platform_id, char name[MAX_GAMEPAD_NAME_LENGTH]);
     static bool GetGamepadDeviceGuidInternal(HContext context, int platform_id, GamepadGuid* guid);
-
-    static PlatformGamepadDriver* g_PlatformGamepadDriver = 0;
 
 #if defined(_WIN32)
     typedef BOOLEAN (WINAPI *HidDGetStringFn)(HANDLE device, PVOID buffer, ULONG buffer_length);
@@ -374,22 +372,23 @@ namespace dmHID
 
 
     // Device discovery can deliver connection callbacks during enumeration.
-    static void PlatformGamepadCallback(void* user_Data, int gamepad_id, WindowGamepadEvent event)
+    static void PlatformGamepadCallback(void* user_data, int gamepad_id, WindowGamepadEvent event)
     {
+        PlatformGamepadDriver* driver = (PlatformGamepadDriver*)user_data;
         Gamepad* gp = 0;
         if (event == WINDOW_GAMEPAD_EVENT_CONNECTED)
         {
-            gp = PlatformEnsureAllocatedGamepad(g_PlatformGamepadDriver, gamepad_id);
+            gp = PlatformEnsureAllocatedGamepad(driver, gamepad_id);
         }
         else if (event == WINDOW_GAMEPAD_EVENT_DISCONNECTED)
         {
-            PlatformGamepadDevice* device = PlatformGetGamepadDevice(g_PlatformGamepadDriver, gamepad_id);
+            PlatformGamepadDevice* device = PlatformGetGamepadDevice(driver, gamepad_id);
             gp = device ? device->m_Gamepad : 0;
         }
 
-        if (gp != 0)
+        if (gp)
         {
-            SetGamepadConnectionStatus(g_PlatformGamepadDriver->m_HidContext, gp, event == WINDOW_GAMEPAD_EVENT_CONNECTED ? 1 : 0);
+            SetGamepadConnectionStatus(driver->m_HidContext, gp, event == WINDOW_GAMEPAD_EVENT_CONNECTED);
         }
     }
 
@@ -733,19 +732,24 @@ namespace dmHID
             return false;
         }
 
-        dmPlatform::SetGamepadEventCallback(context->m_Window, PlatformGamepadCallback, 0);
+        PlatformGamepadDriver* platform_driver = (PlatformGamepadDriver*)driver;
+        platform_driver->m_HidContext = context;
+        dmPlatform::SetGamepadEventCallback(context->m_Window, PlatformGamepadCallback, platform_driver);
         return true;
     }
 
     static void PlatformGamepadDriverDestroy(HContext context, GamepadDriver* driver)
     {
-        PlatformGamepadDriver* platform_driver = (PlatformGamepadDriver*) driver;
-        assert(g_PlatformGamepadDriver == platform_driver);
+        PlatformGamepadDriver* platform_driver = (PlatformGamepadDriver*)driver;
+        if (platform_driver->m_HidContext)
+        {
+            dmPlatform::SetGamepadEventCallback(context->m_Window, 0, 0);
+        }
+
         delete platform_driver;
-        g_PlatformGamepadDriver = 0;
     }
 
-    GamepadDriver* CreateGamepadDriverPlatform(HContext context)
+    GamepadDriver* CreateGamepadDriverPlatform(HContext)
     {
         PlatformGamepadDriver* driver = new PlatformGamepadDriver();
 
@@ -761,10 +765,6 @@ namespace dmHID
 #else
         driver->m_SetGamepadMapping            = 0;
 #endif
-
-        assert(g_PlatformGamepadDriver == 0);
-        g_PlatformGamepadDriver               = driver;
-        g_PlatformGamepadDriver->m_HidContext = context;
 
         return driver;
     }
