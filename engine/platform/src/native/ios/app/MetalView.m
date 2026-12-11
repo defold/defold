@@ -58,7 +58,7 @@ static void UpdateWindowSize(MetalView* view, BOOL notify)
     dmNativeWin.width = width;
     dmNativeWin.height = height;
 
-    if (notify && changed && dmNativeWin.windowSizeCallback)
+    if (notify && changed && dmNativeWin.windowSizeCallback && !view.refreshingSafeArea)
     {
         dmNativeWin.windowSizeCallback(width, height);
     }

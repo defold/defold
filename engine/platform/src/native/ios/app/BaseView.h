@@ -47,6 +47,7 @@
 
 @property (nonatomic) BOOL keyboardActive;
 @property (nonatomic) BOOL safeAreaChanged;
+@property (nonatomic, readonly, getter = isRefreshingSafeArea) BOOL refreshingSafeArea;
 // TODO: Cooldown "timer" *hack* for backspace and enter release
 #define TEXT_KEY_COOLDOWN (10)
 @property (nonatomic) int textkeyActive;
@@ -58,5 +59,8 @@
 - (int) getWindowHeight;
 - (void) setWindowWidth:(int)width;
 - (void) setWindowHeight:(int)height;
+- (UIEdgeInsets)readSafeAreaInsets;
+- (void)recordWindowInsetsBeforePresentation;
+- (void)cancelSafeAreaCheck;
 
 @end

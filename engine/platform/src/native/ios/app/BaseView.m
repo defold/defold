@@ -33,8 +33,32 @@ extern UIWindow*            g_ApplicationWindow;
 extern AppDelegate*         g_ApplicationDelegate;
 
 static BaseView*            g_BaseView = 0;
+static const uint8_t        MAX_INSET_REFRESH_ATTEMPTS = 2;
+
+// On iPhone Duo a window without a controller can report portrait insets in
+// landscape. UIKit must finish the controller's appearance before teardown.
+@interface DMSafeAreaReferenceController : UIViewController
+@property (nonatomic, readonly) BOOL appeared;
+@property (nonatomic) BOOL requestedRefresh;
+@end
+
+@implementation DMSafeAreaReferenceController
+- (void)viewDidAppear:(BOOL)animated
+{
+    [super viewDidAppear:animated];
+    _appeared = YES;
+}
+
+@end
 
 @implementation BaseView
+{
+    uint8_t _insetRefreshAttempts;
+    BOOL _reportedTemporaryInsets;
+    BOOL _checkWindowInsetsAfterPresentation;
+    UIEdgeInsets _windowInsetsBeforePresentation;
+    UIWindow* _insetReferenceWindow;
+}
 
 NSString *const FAKE_STRING = @"Abcd";
 
@@ -597,6 +621,7 @@ NSString *const FAKE_STRING = @"Abcd";
         self.contentScaleFactor = self.window.screen.scale;
         self.layer.contentsScale = self.contentScaleFactor;
         [self startDisplayLink];
+        self.safeAreaChanged = YES;
         [self setNeedsLayout];
     }
     // Detachment can be temporary. Scene disconnection and view replacement
@@ -606,13 +631,210 @@ NSString *const FAKE_STRING = @"Abcd";
 - (void)safeAreaInsetsDidChange
 {
     [super safeAreaInsetsDidChange];
-    self.safeAreaChanged = YES;
+    if (!_refreshingSafeArea)
+    {
+        self.safeAreaChanged = YES;
+    }
+}
+
+- (void)setSafeAreaChanged:(BOOL)changed
+{
+    _safeAreaChanged = changed;
+    if (changed)
+    {
+        _insetRefreshAttempts = 0;
+    }
+}
+
+// Only schedule a follow-up when the game actually reads potentially stale insets.
+// The resize listener can run while a native presentation covers the game.
+- (UIEdgeInsets)readSafeAreaInsets
+{
+    UIEdgeInsets insets = self.safeAreaInsets;
+    UIWindow* window = self.window;
+    if (!window || !UIEdgeInsetsEqualToEdgeInsets(insets, window.safeAreaInsets) ||
+        (_checkWindowInsetsAfterPresentation && !UIEdgeInsetsEqualToEdgeInsets(insets, _windowInsetsBeforePresentation)))
+    {
+        _reportedTemporaryInsets = YES;
+    }
+
+    return insets;
+}
+
+- (void)recordWindowInsetsBeforePresentation
+{
+    UIWindow* window = self.window;
+    if (window && !_checkWindowInsetsAfterPresentation)
+    {
+        _insetRefreshAttempts = 0;
+        _windowInsetsBeforePresentation = window.safeAreaInsets;
+        _checkWindowInsetsAfterPresentation = YES;
+    }
+}
+
+- (void)clearWindowInsetCheck
+{
+    _checkWindowInsetsAfterPresentation = NO;
+    _insetReferenceWindow.hidden = YES;
+    _insetReferenceWindow.windowScene = nil;
+    [_insetReferenceWindow release];
+    _insetReferenceWindow = nil;
+}
+
+- (void)cancelSafeAreaCheck
+{
+    [self clearWindowInsetCheck];
+    _reportedTemporaryInsets = NO;
+    _insetRefreshAttempts = 0;
+}
+
+- (BOOL)refreshWindowInsets:(UIWindow*)window
+{
+    // A root-initiated dismissal can leave both the window and view stale.
+    // Let a second window in the same scene confirm the expected insets.
+    UIWindow* reference = _insetReferenceWindow;
+    if (!reference)
+    {
+        if (UIEdgeInsetsEqualToEdgeInsets(window.safeAreaInsets, _windowInsetsBeforePresentation))
+        {
+            _checkWindowInsetsAfterPresentation = NO;
+            return YES;
+        }
+
+        _insetReferenceWindow = [[UIWindow alloc] initWithWindowScene:window.windowScene];
+        _insetReferenceWindow.userInteractionEnabled = NO;
+        _insetReferenceWindow.frame = window.frame;
+        _insetReferenceWindow.windowLevel = window.windowLevel - 1;
+        _insetReferenceWindow.rootViewController = [[[DMSafeAreaReferenceController alloc] init] autorelease];
+        _insetReferenceWindow.hidden = NO;
+        return NO;
+    }
+
+    DMSafeAreaReferenceController* controller = (DMSafeAreaReferenceController*)reference.rootViewController;
+    if (!controller.appeared)
+    {
+        return NO;
+    }
+
+    // Only the key handoff requires focus. UIKit can restore the insets
+    // asynchronously, so keep comparing with the reference without switching twice.
+    if (window.windowScene == reference.windowScene &&
+        UIEdgeInsetsEqualToEdgeInsets(reference.safeAreaInsets, _windowInsetsBeforePresentation) &&
+        !UIEdgeInsetsEqualToEdgeInsets(window.safeAreaInsets, reference.safeAreaInsets))
+    {
+        if (!window.isKeyWindow || controller.requestedRefresh)
+        {
+            return NO;
+        }
+
+        controller.requestedRefresh = YES;
+        [reference makeKeyWindow];
+        if (reference.isKeyWindow && window.windowScene == reference.windowScene && !window.hidden)
+        {
+            [window makeKeyWindow];
+        }
+
+        if (!UIEdgeInsetsEqualToEdgeInsets(window.safeAreaInsets, _windowInsetsBeforePresentation))
+        {
+            return NO;
+        }
+    }
+
+    [self clearWindowInsetCheck];
+    return YES;
+}
+
+- (BOOL)shouldNotifySafeAreaChange
+{
+    if (!_safeAreaChanged && !_checkWindowInsetsAfterPresentation && !_reportedTemporaryInsets)
+    {
+        return NO;
+    }
+
+    UIWindow* window = self.window;
+    UIViewController* controller = window.rootViewController;
+    if (!window || window != g_ApplicationWindow || controller.presentedViewController)
+    {
+        return _safeAreaChanged;
+    }
+
+    // At launch the game window can finish rotating before its scene. A reference
+    // window would still report the old orientation's insets at that point.
+    if (controller.transitionCoordinator ||
+        (_checkWindowInsetsAfterPresentation &&
+         (window.windowScene.activationState != UISceneActivationStateForegroundActive ||
+          !CGSizeEqualToSize(window.frame.size, window.windowScene.coordinateSpace.bounds.size))))
+    {
+        return NO;
+    }
+
+    // Only the engine's full-window view inherits the window's exact insets.
+    if (self.superview != controller.viewIfLoaded ||
+        !UIEdgeInsetsEqualToEdgeInsets(controller.additionalSafeAreaInsets, UIEdgeInsetsZero))
+    {
+        [self cancelSafeAreaCheck];
+        return _safeAreaChanged;
+    }
+
+    // UIKit can settle without another safeAreaInsetsDidChange. Once the layout
+    // attempts are spent, just wait for the insets to agree or for a new event.
+    if (_insetRefreshAttempts == MAX_INSET_REFRESH_ATTEMPTS &&
+        !UIEdgeInsetsEqualToEdgeInsets(self.safeAreaInsets, window.safeAreaInsets))
+    {
+        return NO;
+    }
+
+    if (!CGRectEqualToRect([self convertRect:self.bounds toView:window], window.bounds))
+    {
+        return _safeAreaChanged;
+    }
+
+    UIEdgeInsets before = self.safeAreaInsets;
+    int width = backingWidth;
+    int height = backingHeight;
+    _refreshingSafeArea = YES;
+    BOOL windowReady = !_checkWindowInsetsAfterPresentation || [self refreshWindowInsets:window];
+    if (windowReady && !UIEdgeInsetsEqualToEdgeInsets(self.safeAreaInsets, window.safeAreaInsets))
+    {
+        // A nonzero change invalidates UIKit's cached view insets.
+        ++_insetRefreshAttempts;
+        controller.additionalSafeAreaInsets = UIEdgeInsetsMake(1, 0, 0, 0);
+        [controller.view layoutIfNeeded];
+        controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
+        [controller.view layoutIfNeeded];
+    }
+
+    _refreshingSafeArea = NO;
+    BOOL resized = width != backingWidth || height != backingHeight;
+    _safeAreaChanged |= resized || !UIEdgeInsetsEqualToEdgeInsets(before, self.safeAreaInsets);
+    if (!windowReady)
+    {
+        return resized;
+    }
+
+    if (!UIEdgeInsetsEqualToEdgeInsets(self.safeAreaInsets, window.safeAreaInsets))
+    {
+        // Defer inset-only notifications, but deliver real drawable resizes now.
+        _reportedTemporaryInsets = YES;
+        if (_insetRefreshAttempts < MAX_INSET_REFRESH_ATTEMPTS)
+        {
+            [controller.view setNeedsLayout];
+        }
+
+        return resized;
+    }
+
+    _insetRefreshAttempts = 0;
+    _safeAreaChanged |= _reportedTemporaryInsets;
+    _reportedTemporaryInsets = NO;
+    return _safeAreaChanged;
 }
 
 - (void)dealloc
 {
     [self invalidateDisplayLink];
     [self teardownView];
+    [_insetReferenceWindow release];
     [_markedTextStyle release];
 
     [super dealloc];
@@ -713,7 +935,7 @@ void dmNativeShowKeyboard( int show, int type, int auto_close )
 void dmNativeOSPollEvents( void )
 {
     BaseView* view = (BaseView*) dmNativeWin.view;
-    if (view.safeAreaChanged && dmNativeWin.windowSizeCallback)
+    if ([view shouldNotifySafeAreaChange] && dmNativeWin.windowSizeCallback)
     {
         int width = [view getWindowWidth];
         int height = [view getWindowHeight];

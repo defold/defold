@@ -165,6 +165,7 @@ int dmNativeOSIsSceneActive(void)
     {
         SetSceneActive(NO);
         [g_ApplicationDelegate.viewController.baseView invalidateDisplayLink];
+        [g_ApplicationDelegate.viewController.baseView cancelSafeAreaCheck];
         [self removeLaunchScreen];
         window.hidden = YES;
         window.rootViewController = nil;
