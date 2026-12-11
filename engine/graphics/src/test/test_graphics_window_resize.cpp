@@ -20,6 +20,7 @@
 #include "graphics.h"
 #if defined(DM_TEST_WINDOW_DX12)
 #include "dx12/graphics_dx12_private.h"
+#include <platform/platform_window_win32.h>
 extern "C" void GraphicsAdapterDX12();
 #else
 #include "vulkan/graphics_vulkan_defines.h"
@@ -1214,6 +1215,23 @@ TEST_F(VulkanWindowResizeTest, SuboptimalPresentKeepsMatchingSwapchain)
 #endif
 
 #if defined(DM_TEST_WINDOW_DX12)
+// Alt+Enter must leave the swap chain windowed so the game can handle fullscreen itself.
+TEST_F(WindowResizeTest, AltEnterKeepsSwapChainWindowed)
+{
+    dmPlatform::ShowWindow(m_Window);
+    HWND window = dmPlatform::GetWindowsHWND(m_Window);
+    const UINT key_flags = KF_ALTDOWN | MapVirtualKeyW(VK_RETURN, MAPVK_VK_TO_VSC);
+    ASSERT_TRUE(PostMessageW(window, WM_SYSKEYDOWN, VK_RETURN, MAKELPARAM(1, key_flags)));
+    ASSERT_TRUE(PostMessageW(window, WM_SYSKEYUP, VK_RETURN, MAKELPARAM(1, key_flags | KF_REPEAT | KF_UP)));
+    dmPlatform::PollEvents(m_Window);
+
+    DX12Context* context = (DX12Context*) m_Context;
+    BOOL fullscreen;
+    ASSERT_EQ(S_OK, context->m_SwapChain->GetFullscreenState(&fullscreen, 0));
+    ASSERT_FALSE(fullscreen);
+    DrawFrame();
+}
+
 // Verifies native DX12 contexts expose storage buffers and can allocate the
 // 12 MiB buffer from issue #13694 through the public API.
 TEST_F(WindowResizeTest, StorageBufferCapabilityAndAllocation)
