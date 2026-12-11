@@ -237,6 +237,10 @@ namespace dmHID
     bool Update(HContext context)
     {
         dmPlatform::PollEvents(context->m_Window);
+        if (!context->m_Window || !dmPlatform::GetWindowStateParam(context->m_Window, WINDOW_STATE_OPENED))
+        {
+            return false;
+        }
 
         // Update keyboard
         if (!context->m_IgnoreKeyboard)

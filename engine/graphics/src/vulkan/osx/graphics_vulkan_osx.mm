@@ -26,7 +26,12 @@ namespace dmGraphics
     void* VulkanTextureToMetal(HContext _context, const HTexture& texture)
     {
         VulkanContext* context    = (VulkanContext*) _context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         VulkanTexture* vk_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+        if (!vk_texture || vk_texture->m_Handle.m_Image == VK_NULL_HANDLE)
+        {
+            return 0;
+        }
 
         VkExportMetalTextureInfoEXT textureInfo = {};
         textureInfo.sType     = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT;

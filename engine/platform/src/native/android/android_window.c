@@ -35,6 +35,7 @@
 #include <limits.h>
 #include <jni.h>
 #include <unistd.h>
+#include <android/configuration.h>
 
 //************************************************************************
 //****               Platform implementation functions                ****
@@ -202,7 +203,7 @@ void dmNativeOSRestoreWindow( void )
 void dmNativeOSSwapBuffers( void )
 {
     dmNativeAndroidPlatformSwapBuffers();
-    spinlock_unlock(&dmNativeWinAndroid.m_RenderLock);
+    dmNativeAndroidEndFrame();
 }
 
 
@@ -231,6 +232,11 @@ void dmNativeOSRefreshWindowParams( void )
 void dmNativeAndroidBeginFrame()
 {
     spinlock_lock(&dmNativeWinAndroid.m_RenderLock);
+}
+
+void dmNativeAndroidEndFrame(void)
+{
+    spinlock_unlock(&dmNativeWinAndroid.m_RenderLock);
 }
 
 void dmNativeAndroidFlushEvents()
@@ -388,7 +394,7 @@ void dmNativeOSPollEvents( void )
 // Called from the looper thread
 void dmNativeAndroidPollEvents()
 {
-    int timeoutMillis = 0;
+    int timeoutMillis = 1;
     if (dmNativeWin.iconified) {
         timeoutMillis = 300;
     }
@@ -757,6 +763,22 @@ void dmNativeOSSetWindowBackgroundColor(unsigned int color)
 float dmNativeOSGetDisplayScaleFactor()
 {
     return 1.0f;
+}
+
+float dmNativeOSGetDisplayDensity()
+{
+    // AConfiguration reports the density bucket the activity was started for (160, 240, 320, 420,
+    // 480, ...), the same value DisplayMetrics.densityDpi exposes to Java code.
+    if (g_AndroidApp && g_AndroidApp->config)
+    {
+        int32_t density = AConfiguration_getDensity(g_AndroidApp->config);
+        if (density > 0)
+        {
+            return (float) density;
+        }
+    }
+
+    return 160.0f; // android mdpi, the density everything else is expressed relative to
 }
 
 #define MAX_ACTIVITY_LISTENERS (32)

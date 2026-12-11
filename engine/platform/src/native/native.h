@@ -274,11 +274,13 @@ void dmNativeUnregisterUISceneDelegate(void* delegate);
 void dmNativeSetViewType(int view_type);
 void dmNativeSetWindowBackgroundColor(unsigned int color);
 float dmNativeGetDisplayScaleFactor();
+float dmNativeGetDisplayDensity();
 int dmNativeGetMouseLocked();
 
 // Defold extensions (Android)
 #if defined(ANDROID)
 void    dmNativeAndroidBeginFrame();
+void    dmNativeAndroidEndFrame(void);
 void    dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd);
 int32_t dmNativeAndroidHandleInput(struct android_app* app, struct AInputEvent* event);
 int32_t dmNativeAndroidWindowOpened();

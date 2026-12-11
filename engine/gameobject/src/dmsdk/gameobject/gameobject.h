@@ -465,10 +465,15 @@ namespace dmGameObject
     {
         InputAction();
 
-        union {
-            dmHID::Touch         m_Touch[dmHID::MAX_TOUCH_COUNT];
-            char                 m_Text[dmHID::MAX_CHAR_COUNT];  /// Contains text input if m_HasText, and gamepad name if m_GamepadConnected
-            dmHID::GamepadPacket m_GamepadPacket;
+        union
+        {
+            dmHID::Touch m_Touch[dmHID::MAX_TOUCH_COUNT];
+            char         m_Text[dmHID::MAX_CHAR_COUNT]; /// Text input or the device name for a connection without a raw packet.
+            struct
+            {
+                dmHID::GamepadPacket m_GamepadPacket;
+                char                 m_GamepadName[dmHID::MAX_GAMEPAD_NAME_LENGTH]; /// Device name when m_GamepadConnected and m_HasGamepadPacket are both set.
+            };
         };
         dmHID::GamepadGuid   m_GamepadGuid; // Valid when m_GamepadConnected == 1
 
@@ -577,7 +582,7 @@ namespace dmGameObject
 
     /*#
      * Retrieve a collection by socket name hash
-     * Note: in native extensions, the register can be retrieved during init using dmEngine::GetGameObjectRegister(dmExtension::AppParams *params)
+     * Note: in native extensions, retrieve the register from the extension context registry using GAMEOBJECT_CONTEXT_NAME.
      * @name GetCollectionByHash
      * @param regist [type: dmGameObject::HRegister] Register
      * @param socket_name [type: dmhash_t] The socket name
@@ -1220,7 +1225,7 @@ namespace dmGameObject
      * @param node [type:dmGameObject::SceneNode*] the node to inspect
      * @return result [type:bool] True if successful
      *
-     * @note The dmGameObject::HRegister is obtained from the `dmEngine::GetGameObjectRegister(dmExtension::AppParams)`
+     * @note Obtain dmGameObject::HRegister from the extension context registry using GAMEOBJECT_CONTEXT_NAME.
      * @note Traversing the scene like this is not efficient. These functions are here for inspection and testing purposes only.
      *
      * @examples

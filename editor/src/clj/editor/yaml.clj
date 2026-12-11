@@ -28,15 +28,24 @@
            [org.snakeyaml.engine.v1.exceptions Mark MarkedYamlEngineException]
            [org.snakeyaml.engine.v1.nodes ScalarNode Tag]))
 
-(defn- translate-on [key-fn]
+(defn- translate-on [key-fn preserve-key-order?]
   (fn java->clj [x]
     (condp instance? x
-      Map (let [acc (volatile! (transient {}))]
+      Map (let [acc (volatile! (transient {}))
+                order (when preserve-key-order? (java.util.HashMap.))]
             (.forEach ^Map x
                       (reify BiConsumer
                         (accept [_ k v]
-                          (vswap! acc assoc! (key-fn (java->clj k)) (java->clj v)))))
-            (persistent! @acc))
+                          (let [k (key-fn (java->clj k))]
+                            (when order (.put order k (.size order)))
+                            (vswap! acc assoc! k (java->clj v))))))
+            (let [result (persistent! @acc)]
+              (if-not order
+                result
+                (into (sorted-map-by (util/comparator-chain
+                                       (util/comparator-on #(get order % ##Inf))
+                                       compare))
+                      result))))
       List (into [] (map java->clj) x)
       x)))
 
@@ -53,11 +62,13 @@
 
   The result is a nested collection of maps and vectors. You may optionally pass
   in a function to transform the keys of any maps in the result. For example,
-  passing the keyword function will transform all the map keys to keywords."
+  passing the keyword function will transform all the map keys to keywords.
+  Set preserve-key-order? to true to visit entries in source order."
   ([source]
    (load source identity))
-  ([source key-transform-fn]
-   ((translate-on key-transform-fn)
+  ([source key-transform-fn] (load source key-transform-fn false))
+  ([source key-transform-fn preserve-key-order?]
+   ((translate-on key-transform-fn preserve-key-order?)
     (condp instance? source
       String (.loadFromString (new-loader) source)
       Reader (.loadFromReader (new-loader) source)

@@ -233,7 +233,15 @@ namespace dmWindowState
             }
         }
         if (matching_count == 1)
+        {
             return match;
+        }
+        if (matching_count == 0)
+        {
+            // A disconnected display falls back to the primary monitor,
+            // even if another display now overlaps its former position.
+            return 0;
+        }
         int64_t largest_overlap = 0;
         uint32_t best = 0;
         for (uint32_t i = 0; i < count; ++i)

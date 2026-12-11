@@ -26,6 +26,8 @@ struct dmWindow
     GLFWwindow*                    m_Window;
     GLFWwindow*                    m_AuxWindow;
     WindowPlacement*               m_Placement;
+    bool*                          m_CloseRequestValid;
+    dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
 
     FWindowResizeCallback          m_ResizeCallback;
     void*                          m_ResizeCallbackUserData;
@@ -58,9 +60,11 @@ struct dmWindow
 
 namespace dmPlatform
 {
+    bool InitGLFW();
     void InitWindowPlacement(HWindow window, const WindowCreateParams& params);
     bool RestoreWindowPlacement(HWindow window);
     void WindowPlacementChanged(HWindow window);
+    void WindowPlacementMonitorsChanged();
     void WindowPlacementSizeRequested(HWindow window);
     void WindowPlacementShown(HWindow window);
     void UpdateWindowPlacement(HWindow window, bool flush);

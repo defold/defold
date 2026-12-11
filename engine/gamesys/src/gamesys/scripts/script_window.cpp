@@ -184,24 +184,30 @@ static void RunCallback(CallbackInfo* cbinfo)
  */
 static int SetListener(lua_State* L)
 {
-    luaL_checkany(L, 1);
+    DM_LUA_STACK_CHECK(L, 0);
 
     WindowInfo* window_info = &g_Window;
 
-    if (lua_isnil(L, 1))
+    int type = lua_type(L, 1);
+    if (type == LUA_TNIL || type == LUA_TFUNCTION)
     {
-        if (window_info->m_Callback)
+        if (window_info->m_Callback != 0x0)
+        {
             dmScript::DestroyCallback(window_info->m_Callback);
-        window_info->m_Callback = 0;
-        return 0;
+            window_info->m_Callback = 0;
+        }
+    }
+    else
+    {
+        return DM_LUA_ERROR("argument 1 to window.set_listener() must be either nil or function");
     }
 
-    if (window_info->m_Callback)
-        dmScript::DestroyCallback(window_info->m_Callback);
-    window_info->m_Callback = dmScript::CreateCallback(L, 1);
-
-    if (!dmScript::IsCallbackValid(window_info->m_Callback))
-        return luaL_error(L, "Failed to create callback");
+    if (type == LUA_TFUNCTION)
+    {
+        window_info->m_Callback = dmScript::CreateCallback(L, 1);
+        if (!dmScript::IsCallbackValid(window_info->m_Callback))
+            return luaL_error(L, "Failed to create callback");
+    }
 
     return 0;
 }
@@ -303,8 +309,10 @@ static int GetSize(lua_State* L)
 {
     DM_LUA_STACK_CHECK(L, 2);
 
-    lua_pushnumber(L, g_Window.m_Width);
-    lua_pushnumber(L, g_Window.m_Height);
+    // The drawable can already have resized while its event is still queued.
+    HWindow window = g_Window.m_Window;
+    lua_pushnumber(L, window ? dmPlatform::GetWindowWidth(window) : g_Window.m_Width);
+    lua_pushnumber(L, window ? dmPlatform::GetWindowHeight(window) : g_Window.m_Height);
 
     return 2;
 }
@@ -472,6 +480,61 @@ static int GetDisplayScale(lua_State* L)
     return 1;
 }
 
+/*# get the display density
+ *
+ * Returns a platform specific estimate of the display density, in dots per inch. Returns 96 on
+ * platforms that do not support it. This is not the same value as `window.get_display_scale()`,
+ * which reports the ratio between framebuffer pixels and logical pixels and is therefore 1 on most
+ * mobile devices.
+ *
+ * The value is a logical density used for pixel scaling rather than a measurement of the display:
+ * the density bucket on Android, which a user or an OEM can override and which `densityDpi` reports,
+ * the native scale of the screen expressed as dpi on iOS, the device pixel ratio expressed as dpi on
+ * HTML5 and the monitor size on desktop platforms.
+ *
+ * Use it together with `window.get_display_density_scale()` to scale sizes against a reference
+ * density rather than to measure the display.
+ *
+ * @name window.get_display_density
+ * @return density [type:number] platform specific display density estimate in dots per inch
+ */
+static int GetDisplayDensity(lua_State* L)
+{
+    DM_LUA_STACK_CHECK(L, 1);
+
+    float density = dmPlatform::GetDisplayDensity(g_Window.m_Window);
+    lua_pushnumber(L, density);
+
+    return 1;
+}
+
+/*# get the display density relative to a reference density
+ *
+ * Returns the display density divided by a reference density, which is the multiplier UI code
+ * multiplies its sizes with. A common reference is 160 dots per inch, the Android mdpi baseline that
+ * density values are normally expressed against; a project tuned against another baseline passes
+ * that one instead.
+ *
+ * @name window.get_display_density_scale
+ * @param reference_dpi [type:number] reference density in dots per inch
+ * @return scale [type:number] display density divided by the reference density
+ */
+static int GetDisplayDensityScale(lua_State* L)
+{
+    DM_LUA_STACK_CHECK(L, 1);
+
+    float reference_dpi = (float) luaL_checknumber(L, 1);
+    if (reference_dpi <= 0.0f)
+    {
+        return DM_LUA_ERROR("reference_dpi must be greater than 0");
+    }
+
+    float density = dmPlatform::GetDisplayDensity(g_Window.m_Window);
+    lua_pushnumber(L, density / reference_dpi);
+
+    return 1;
+}
+
 /*# set the title of the window
  *
  * Sets the window title. Works on desktop platforms.
@@ -541,6 +604,8 @@ static const luaL_reg Module_methods[] =
     {"set_size",          SetSize},
     {"set_position",      SetPosition},
     {"get_display_scale", GetDisplayScale},
+    {"get_display_density", GetDisplayDensity},
+    {"get_display_density_scale", GetDisplayDensityScale},
     {"get_mouse_lock",    GetMouseLock},
     {0, 0}
 };
@@ -592,6 +657,7 @@ void ScriptWindowFinalize(const ScriptLibContext& context)
         dmScript::DestroyCallback(g_Window.m_Callback);
     g_Window.m_Callback = 0;
     g_Window.m_HidContext = 0;
+    g_Window.m_Window = 0;
 }
 
 void ScriptWindowOnWindowFocus(bool focus)

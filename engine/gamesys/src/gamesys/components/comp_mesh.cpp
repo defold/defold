@@ -73,15 +73,17 @@ namespace dmGameSystem
         // and vertbuffer for this buffer resource instead.
         dmGraphics::HVertexDeclaration  m_VertexDeclaration;
         dmBuffer::HBuffer               m_VertexDeclarationBuffer;
-        dmhash_t                        m_VertexBufferResource;
         uint32_t                        m_BufferVersion;
+        // The acquired buffer can differ from the current resource after a reload.
+        dmhash_t                        m_VertexBufferResourceHash;
 
         /// Component enablement
         uint8_t                         m_Enabled : 1;
         /// Added to update or not
         uint8_t                         m_AddedToUpdate : 1;
         uint8_t                         m_ReHash : 1;
-        uint8_t                         :5;
+        uint8_t                         m_HasVertexBuffer : 1;
+        uint8_t                         :4;
     };
 
     struct VertexBufferInfo
@@ -299,6 +301,7 @@ namespace dmGameSystem
     dmGameObject::CreateResult CompMeshDeleteWorld(const dmGameObject::ComponentDeleteWorldParams& params)
     {
         MeshWorld* world = (MeshWorld*)params.m_World;
+        assert(world->m_ResourceToVertexBuffer.Empty());
 
         if (world->m_RenderDispatch != 0)
             dmRender::UnregisterRenderListDispatch(world->m_RenderContext, world->m_RenderDispatch);
@@ -344,6 +347,39 @@ namespace dmGameSystem
         return GetMaterialResource(component, resource)->m_Material;
     }
 
+    static void ReleaseComponentVertexBuffer(MeshWorld* world, MeshComponent* component)
+    {
+        if (component->m_HasVertexBuffer)
+        {
+            DecRefVertexBuffer(world, component->m_VertexBufferResourceHash);
+            component->m_HasVertexBuffer = 0;
+        }
+    }
+
+    static void UpdateComponentVertexBuffer(MeshWorld* world, MeshComponent* component, dmRender::HMaterial material)
+    {
+        bool local = dmRender::GetMaterialVertexSpace(material) == dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL;
+        BufferResource* br = GetBufferResource(component);
+        if (component->m_HasVertexBuffer && (!local || component->m_VertexBufferResourceHash != br->m_NameHash))
+        {
+            ReleaseComponentVertexBuffer(world, component);
+        }
+
+        if (local)
+        {
+            if (!component->m_HasVertexBuffer)
+            {
+                CreateVertexBuffer(world, br);
+                component->m_VertexBufferResourceHash = br->m_NameHash;
+                component->m_HasVertexBuffer = 1;
+            }
+
+            // The contents or underlying buffer handle can change without changing its resource name.
+            component->m_BufferVersion = CalcBufferVersion(component, br);
+            UpdateVertexBuffer(world, br, component->m_BufferVersion);
+        }
+    }
+
     static TextureResource* GetTextureResource(const MeshComponent* component, uint32_t texture_unit)
     {
         assert(texture_unit < MAX_TEXTURE_COUNT);
@@ -381,37 +417,28 @@ namespace dmGameSystem
         return component->m_VertexDeclaration ? component->m_VertexDeclaration : component->m_Resource->m_VertexDeclaration;
     }
 
-    static void UpdateComponentVertexDeclaration(MeshComponent* component)
+    static bool UpdateComponentVertexDeclaration(MeshComponent* component)
     {
         BufferResource* buffer = GetBufferResource(component);
         if (component->m_VertexDeclarationBuffer != buffer->m_Buffer)
         {
             dmGraphics::HVertexDeclaration declaration;
             if (!BuildVertexDeclaration(buffer, &declaration))
-                return;
+            {
+                return false;
+            }
+
             if (component->m_VertexDeclaration)
+            {
                 dmGraphics::DeleteVertexDeclaration(component->m_VertexDeclaration);
+            }
+
             component->m_VertexDeclaration = declaration;
             component->m_VertexDeclarationBuffer = buffer->m_Buffer;
             component->m_ReHash = 1;
         }
-    }
 
-    static void UpdateComponentVertexBuffer(MeshWorld* world, MeshComponent* component)
-    {
-        UpdateComponentVertexDeclaration(component);
-        BufferResource* buffer = GetBufferResource(component);
-        // Track ownership independently of the component material. A render-script
-        // material override can also require local geometry for a world-space mesh.
-        if (component->m_VertexBufferResource != buffer->m_NameHash)
-        {
-            if (component->m_VertexBufferResource)
-                DecRefVertexBuffer(world, component->m_VertexBufferResource);
-            CreateVertexBuffer(world, buffer);
-            component->m_VertexBufferResource = buffer->m_NameHash;
-        }
-        component->m_BufferVersion = CalcBufferVersion(component, buffer);
-        UpdateVertexBuffer(world, buffer, component->m_BufferVersion);
+        return true;
     }
 
     static void ReHash(MeshComponent* component)
@@ -474,10 +501,7 @@ namespace dmGameSystem
         component->m_World = go_world * component->m_Local;
 
         // Local space uses separate vertex buffers
-        if (dmRender::GetMaterialVertexSpace(GetMaterial(component, component->m_Resource)) == dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL)
-        {
-            UpdateComponentVertexBuffer(world, component);
-        }
+        UpdateComponentVertexBuffer(world, component, GetMaterial(component, component->m_Resource));
 
         ReHash(component);
         if (world->m_RenderDispatch == 0)
@@ -504,8 +528,8 @@ namespace dmGameSystem
         dmRender::DeleteRenderItem(world->m_RenderContext, component->m_RenderItem);
         dmResource::HFactory factory = dmGameObject::GetFactory(params.m_Instance);
 
-        if (component->m_VertexBufferResource)
-            DecRefVertexBuffer(world, component->m_VertexBufferResource);
+        ReleaseComponentVertexBuffer(world, component);
+
         if (component->m_VertexDeclaration)
             dmGraphics::DeleteVertexDeclaration(component->m_VertexDeclaration);
 
@@ -601,16 +625,8 @@ namespace dmGameSystem
                 continue;
             }
 
-            dmRender::HMaterial material = GetMaterial(&component, component.m_Resource);
-            if (component.m_VertexBufferResource || dmRender::GetMaterialVertexSpace(material) == dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL)
-            {
-                // Needs to be calculated here, since the buffer resource might have been changed since the last update
-                UpdateComponentVertexBuffer(world, &component);
-            }
-            else
-            {
-                UpdateComponentVertexDeclaration(&component);
-            }
+            UpdateComponentVertexDeclaration(&component);
+            UpdateComponentVertexBuffer(world, &component, GetMaterial(&component, component.m_Resource));
 
             if (component.m_RenderConstants && dmGameSystem::AreRenderConstantsUpdated(component.m_RenderConstants))
                 component.m_ReHash = 1;
@@ -889,8 +905,6 @@ namespace dmGameSystem
             dmHashUpdateBuffer64(&state, &attribute.m_RequestedStepFunction, sizeof(attribute.m_RequestedStepFunction));
             dmHashUpdateBuffer64(&state, &attribute.m_Normalize, sizeof(attribute.m_Normalize));
         }
-        uint32_t geometry_stride = dmGraphics::GetVertexDeclarationStride(GetVertexDeclaration(component));
-        dmHashUpdateBuffer64(&state, &geometry_stride, sizeof(geometry_stride));
         dmhash_t hash = dmHashFinal64(&state);
         MeshAttributeBinding* binding = 0;
         for (uint32_t i = 0; i < world->m_AttributeBindings.Size(); ++i)
@@ -911,8 +925,10 @@ namespace dmGameSystem
             excluded_streams.SetCapacity(attribute_count);
             dmGraphics::HVertexStreamDeclaration vertex_streams = dmGraphics::NewVertexStreamDeclaration(world->m_GraphicsContext);
             dmGraphics::HVertexStreamDeclaration instance_streams = dmGraphics::NewVertexStreamDeclaration(world->m_GraphicsContext, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
-            uint32_t vertex_count = 0;
-            uint32_t instance_count = 0;
+            dmArray<uint32_t> vertex_offsets;
+            dmArray<uint32_t> instance_offsets;
+            vertex_offsets.SetCapacity(attribute_count);
+            instance_offsets.SetCapacity(attribute_count);
             uint32_t vertex_stride = 0;
             uint32_t instance_stride = 0;
             BufferResource* buffer = GetBufferResource(component);
@@ -942,37 +958,27 @@ namespace dmGameSystem
                 uint32_t aligned_size = (size + 3) & ~3u;
                 if (instance)
                 {
-                    ++instance_count;
+                    instance_offsets.Push(instance_stride);
                     instance_stride += aligned_size;
                 }
                 else
                 {
-                    ++vertex_count;
+                    vertex_offsets.Push(vertex_stride);
                     vertex_stride += aligned_size;
                 }
             }
             if (!excluded_streams.Empty())
                 BuildVertexDeclaration(buffer, excluded_streams.Begin(), excluded_streams.Size(), &binding->m_BaseDeclaration);
-            if (vertex_count)
-                binding->m_VertexDeclaration = dmGraphics::NewVertexDeclaration(world->m_GraphicsContext, vertex_streams, vertex_stride);
-            if (instance_count)
-                binding->m_InstanceDeclaration = dmGraphics::NewVertexDeclaration(world->m_GraphicsContext, instance_streams, instance_stride);
+            if (!vertex_offsets.Empty())
+            {
+                binding->m_VertexDeclaration = dmGraphics::NewVertexDeclaration(world->m_GraphicsContext, vertex_streams, vertex_stride, vertex_offsets.Begin());
+            }
+            if (!instance_offsets.Empty())
+            {
+                binding->m_InstanceDeclaration = dmGraphics::NewVertexDeclaration(world->m_GraphicsContext, instance_streams, instance_stride, instance_offsets.Begin());
+            }
             dmGraphics::DeleteVertexStreamDeclaration(vertex_streams);
             dmGraphics::DeleteVertexStreamDeclaration(instance_streams);
-            uint32_t offsets[2] = {};
-            uint32_t stream_indices[2] = {};
-            for (uint32_t i = 0; i < binding->m_AttributeIndices.Size(); ++i)
-            {
-                const dmGraphics::VertexAttributeInfo& attribute = attributes[binding->m_AttributeIndices[i]];
-                bool instance = attribute.m_StepFunction == dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE;
-                dmGraphics::HVertexDeclaration declaration = instance ? binding->m_InstanceDeclaration : binding->m_VertexDeclaration;
-                // Keep float attributes aligned even after byte/short values.
-                // Unlike source geometry, generated layouts are ours to choose.
-                bool result = dmGraphics::SetStreamOffset(declaration, stream_indices[instance]++, offsets[instance]);
-                assert(result);
-                uint32_t size = attribute.m_ElementCount * dmGraphics::DataTypeToByteWidth(attribute.m_DataType);
-                offsets[instance] += (size + 3) & ~3u;
-            }
             uint32_t count = binding->m_AttributeIndices.Size();
             binding->m_Attributes.SetCapacity(count);
             binding->m_Attributes.SetSize(count);
@@ -1042,9 +1048,10 @@ namespace dmGameSystem
 
         MeshComponent* first = (MeshComponent*)buf[*begin].m_UserData;
         BufferResource* buffer = GetBufferResource(first);
-        if (buffer->m_ElementCount == 0)
+        if (buffer->m_ElementCount == 0 || !UpdateComponentVertexDeclaration(first))
+        {
             return;
-        UpdateComponentVertexBuffer(world, first);
+        }
         MeshAttributeBinding* binding = GetAttributeBinding(world, first, material);
         bool instanced = binding->m_InstanceDeclaration != 0 && binding->m_VertexDeclaration == 0;
         if (!binding->m_Attributes.Empty() && world->m_AttributeData.Empty() &&
@@ -1062,7 +1069,7 @@ namespace dmGameSystem
             MeshComponent* component = (MeshComponent*) buf[*i].m_UserData;
             const MeshResource* mr = component->m_Resource;
             dmGameSystem::BufferResource* br = GetBufferResource(component);
-            UpdateComponentVertexBuffer(world, component);
+            UpdateComponentVertexBuffer(world, component, material);
             VertexBufferInfo* info = world->m_ResourceToVertexBuffer.Get(br->m_NameHash);
             assert(info != 0);
 
@@ -1076,7 +1083,7 @@ namespace dmGameSystem
 
             dmRender::RenderObject& ro = *world->m_RenderObjects.End();
             world->m_RenderObjects.SetSize(world->m_RenderObjects.Size()+1);
-            dmGraphics::HVertexDeclaration vert_decl = binding->m_BaseDeclaration ? binding->m_BaseDeclaration : GetVertexDeclaration(component);
+            dmGraphics::HVertexDeclaration vert_decl = binding->m_BaseDeclaration ? binding->m_BaseDeclaration : GetVertexDeclaration(first);
             const TextureResource** mesh_resource_textures = (const TextureResource**) mr->m_Textures;
             const TextureResource** component_textures     = (const TextureResource**) component->m_Textures;
             FillRenderObject(ro, mr->m_PrimitiveType, GetMaterial(component, mr), mesh_resource_textures, component_textures, vert_decl, info->m_VertexBuffer, 0, br->m_ElementCount, component->m_World, component->m_RenderConstants);
@@ -1266,6 +1273,8 @@ namespace dmGameSystem
         int index = *params.m_UserData;
         MeshComponent* component = world->m_Components.Get(index);
         component->m_Resource = (MeshResource*)params.m_Resource;
+        UpdateComponentVertexDeclaration(component);
+        UpdateComponentVertexBuffer(world, component, GetMaterial(component, component->m_Resource));
         component->m_ReHash = 1;
     }
 
@@ -1306,37 +1315,22 @@ namespace dmGameSystem
             dmGameObject::PropertyResult res = SetResourceProperty(dmGameObject::GetFactory(params.m_Instance), params.m_Value, BUFFER_EXT_HASH, (void**)&component->m_BufferResource);
             if (res == dmGameObject::PROPERTY_RESULT_OK)
             {
-                BufferResource* buffer = GetBufferResource(component);
-                dmGraphics::HVertexDeclaration declaration;
-                if (!BuildVertexDeclaration(buffer, &declaration))
+                if (!UpdateComponentVertexDeclaration(component))
                 {
                     dmLogError("Error while building vertex declaration from new resource.");
                     return dmGameObject::PROPERTY_RESULT_UNSUPPORTED_VALUE;
                 }
-                if (component->m_VertexDeclaration)
-                    dmGraphics::DeleteVertexDeclaration(component->m_VertexDeclaration);
-                component->m_VertexDeclaration = declaration;
-                component->m_VertexDeclarationBuffer = buffer->m_Buffer;
                 component->m_ReHash = 1;
-                if (component->m_VertexBufferResource || dmRender::GetMaterialVertexSpace(GetMaterial(component, component->m_Resource)) == dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL)
-                    UpdateComponentVertexBuffer(world, component);
+                UpdateComponentVertexBuffer(world, component, GetMaterial(component, component->m_Resource));
             }
             return res;
         }
         else if (params.m_PropertyId == PROP_MATERIAL)
         {
             dmGameObject::PropertyResult res = SetResourceProperty(dmGameObject::GetFactory(params.m_Instance), params.m_Value, MATERIAL_EXT_HASH, (void**)&component->m_Material);
+            component->m_ReHash |= res == dmGameObject::PROPERTY_RESULT_OK;
             if (res == dmGameObject::PROPERTY_RESULT_OK)
-            {
-                component->m_ReHash = 1;
-                if (dmRender::GetMaterialVertexSpace(GetMaterial(component, component->m_Resource)) == dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL)
-                    UpdateComponentVertexBuffer(world, component);
-                else if (component->m_VertexBufferResource)
-                {
-                    DecRefVertexBuffer(world, component->m_VertexBufferResource);
-                    component->m_VertexBufferResource = 0;
-                }
-            }
+                UpdateComponentVertexBuffer(world, component, GetMaterial(component, component->m_Resource));
             return res;
         }
 
@@ -1445,6 +1439,7 @@ namespace dmGameSystem
         ComponentTypeSetLateUpdateFn(type, CompMeshLateUpdate);
         ComponentTypeSetRenderFn(type, CompMeshRender);
         ComponentTypeSetOnMessageFn(type, CompMeshOnMessage);
+        ComponentTypeSetOnReloadFn(type, CompMeshOnReload);
         ComponentTypeSetGetPropertyFn(type, CompMeshGetProperty);
         ComponentTypeSetSetPropertyFn(type, CompMeshSetProperty);
         ComponentTypeSetGetFn(type, CompMeshGetComponent);

@@ -1,0 +1,5 @@
+name: "pose_only"
+tags: "model"
+vertex_program: "/builtins/materials/model_skinned.vp"
+fragment_program: "/model/pose_only.fp"
+vertex_space: VERTEX_SPACE_LOCAL

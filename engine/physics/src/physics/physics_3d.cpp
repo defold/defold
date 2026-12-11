@@ -497,6 +497,11 @@ namespace dmPhysics
         void* m_IgnoredUserData;
     };
 
+    bool IsBox3DBackend()
+    {
+        return false;
+    }
+
     HContext3D NewContext3D(const NewContextParams& params)
     {
         if (params.m_Scale < MIN_SCALE || params.m_Scale > MAX_SCALE)
@@ -531,7 +536,7 @@ namespace dmPhysics
     {
         if (!context->m_Worlds.Empty())
         {
-            dmLogWarning("Deleting %ud 3d worlds since the context is deleted.", context->m_Worlds.Size());
+            dmLogWarning("Deleting %u remaining 3D physics worlds because their context is being deleted.", context->m_Worlds.Size());
             for (uint32_t i = 0; i < context->m_Worlds.Size(); ++i)
                 delete context->m_Worlds[i];
         }

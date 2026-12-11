@@ -1896,7 +1896,7 @@ TEST_F(dmGuiTest, ScriptInput)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    dmGui::InputAction input_action;
+    dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("SPACE");
     bool consumed;
     r = dmGui::DispatchInput(m_Scene, &input_action, 1, &consumed);
@@ -1906,7 +1906,7 @@ TEST_F(dmGuiTest, ScriptInput)
     ASSERT_EQ(dmGui::RESULT_OK, r);
 }
 
-// Verifies every source hash reaches GUI callbacks without changing input consumption.
+// Verifies GUI callbacks receive each source hash and nil for an unknown source, and can consume both.
 TEST_F(dmGuiTest, ScriptInputSources)
 {
     const char* script = "function on_input(self, action_id, action)\n"
@@ -1921,7 +1921,7 @@ TEST_F(dmGuiTest, ScriptInputSources)
         dmHID::INPUT_SOURCE_KEYBOARD, dmHID::INPUT_SOURCE_TEXT, dmHID::INPUT_SOURCE_MOUSE,
         dmHID::INPUT_SOURCE_TOUCH, dmHID::INPUT_SOURCE_GAMEPAD, dmHID::INPUT_SOURCE_ACCELEROMETER,
     };
-    dmGui::InputAction action;
+    dmGameObject::InputAction action;
     ASSERT_EQ(dmHID::INPUT_SOURCE_KEYBOARD, action.m_Source);
     action.m_ActionId = dmHashString64("test_action");
     for (uint32_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i)
@@ -1937,6 +1937,57 @@ TEST_F(dmGuiTest, ScriptInputSources)
         ASSERT_EQ(dmHashString64(names[i]), dmScript::CheckHash(L, -1));
         lua_pop(L, 1);
     }
+
+    action.m_Source = dmHID::INPUT_SOURCE_ACCELEROMETER + 1;
+    bool consumed = false;
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::DispatchInput(m_Scene, &action, 1, &consumed));
+    ASSERT_TRUE(consumed);
+    lua_getglobal(L, "input_source_received");
+    ASSERT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 1);
+}
+
+// The shared input count is a byte length for text and a contact count for multitouch.
+TEST_F(dmGuiTest, ScriptTextAndTouchInput)
+{
+    const char* script = "function on_input(self, action_id, action)\n"
+                         "    if action_id == hash('multitouch') then\n"
+                         "        assert(action.text == nil)\n"
+                         "        assert(#action.touch == 2)\n"
+                         "        assert(action.touch[1].id == 7 and action.touch[1].pressed)\n"
+                         "        assert(action.touch[2].id == 8 and action.touch[2].released)\n"
+                         "        assert(action.touch[2].screen_x == 21 and action.touch[2].screen_dy == -2)\n"
+                         "    else\n"
+                         "        local expected = action_id == hash('marked_text') and '' or 'abc'\n"
+                         "        assert(action.text == expected and action.touch == nil and action.value == nil)\n"
+                         "    end\n"
+                         "    return true\n"
+                         "end";
+    ASSERT_TRUE(SetScript(m_Script, script));
+
+    dmGameObject::InputAction actions[3];
+    actions[0].m_ActionId = dmHashString64("marked_text");
+    actions[0].m_Source = dmHID::INPUT_SOURCE_TEXT;
+    actions[0].m_HasText = 1;
+    actions[1].m_ActionId = dmHashString64("multitouch");
+    actions[1].m_Source = dmHID::INPUT_SOURCE_TOUCH;
+    actions[1].m_Count = 2;
+    actions[1].m_Touch[0].m_Id = 7;
+    actions[1].m_Touch[0].m_Phase = dmHID::PHASE_BEGAN;
+    actions[1].m_Touch[1].m_Id = 8;
+    actions[1].m_Touch[1].m_Phase = dmHID::PHASE_CANCELLED;
+    actions[1].m_Touch[1].m_ScreenX = 21;
+    actions[1].m_Touch[1].m_ScreenDY = -2;
+    actions[2].m_ActionId = dmHashString64("text");
+    actions[2].m_Source = dmHID::INPUT_SOURCE_TEXT;
+    actions[2].m_HasText = 1;
+    actions[2].m_Count = dmStrlCpy(actions[2].m_Text, "abc", sizeof(actions[2].m_Text));
+
+    bool consumed[3] = {};
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::DispatchInput(m_Scene, actions, DM_ARRAY_SIZE(actions), consumed));
+    ASSERT_TRUE(consumed[0]);
+    ASSERT_TRUE(consumed[1]);
+    ASSERT_TRUE(consumed[2]);
 }
 
 // Verifies separate mouse, touch, and accelerometer GUI payloads without consumption leaking into the next callback.
@@ -1965,7 +2016,7 @@ TEST_F(dmGuiTest, ScriptUnnamedInputSources)
                          "    input_accelerometer_received = input_accelerometer_received + 1\n"
                          "end\n";
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetScript(m_Script, LuaSourceFromStr(script)));
-    dmGui::InputAction actions[2];
+    dmGameObject::InputAction actions[2];
     actions[0].m_PositionSet = 1;
     actions[0].m_X = 1.0f;
     actions[0].m_Y = 2.0f;
@@ -2014,7 +2065,7 @@ TEST_F(dmGuiTest, ScriptInputConsume)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    dmGui::InputAction input_action;
+    dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("SPACE");
     bool consumed;
     r = dmGui::DispatchInput(m_Scene, &input_action, 1, &consumed);
@@ -2037,7 +2088,7 @@ TEST_F(dmGuiTest, ScriptInputMouseMovement)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    dmGui::InputAction input_action;
+    dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("SPACE");
     bool consumed;
     r = dmGui::DispatchInput(m_Scene, &input_action, 1, &consumed);
@@ -2114,7 +2165,7 @@ TEST_F(dmGuiTest, MissingSetSceneInDispatchInputBug)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    dmGui::InputAction input_action;
+    dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("SPACE");
     bool consumed;
     r = dmGui::DispatchInput(m_Scene, &input_action, 1, &consumed);
@@ -2237,7 +2288,7 @@ TEST_F(dmGuiTest, PostMessageToGuiDDF)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    char buf[sizeof(dmMessage::Message) + sizeof(dmTestGuiDDF::AMessage)];
+    char DM_ALIGNED(alignof(dmMessage::Message)) buf[sizeof(dmMessage::Message) + sizeof(dmTestGuiDDF::AMessage)];
     dmMessage::Message* message = (dmMessage::Message*)buf;
     message->m_Sender = dmMessage::URL();
     message->m_Receiver = dmMessage::URL();
@@ -2248,6 +2299,7 @@ TEST_F(dmGuiTest, PostMessageToGuiDDF)
     message->m_UserData2 = 0;
     dmTestGuiDDF::AMessage* amessage = (dmTestGuiDDF::AMessage*)message->m_Data;
     amessage->m_A = 123;
+    amessage->m_B = 0;
     r = dmGui::DispatchMessage(m_Scene, message);
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
@@ -2859,7 +2911,7 @@ TEST_F(dmGuiTest, ScriptErroneousReturnValues)
     data->m_B = 0;
     r = dmGui::DispatchMessage(m_Scene, message);
     ASSERT_NE(dmGui::RESULT_OK, r);
-    dmGui::InputAction action;
+    dmGameObject::InputAction action;
     action.m_ActionId = 1;
     action.m_Value = 1.0f;
     bool consumed;
@@ -3856,6 +3908,95 @@ TEST_F(dmGuiTest, MoveNodesScript)
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::InitScene(m_Scene));
 }
 
+// Verify that moves relative to descendants report errors and preserve rendering and hierarchy (issue #12728).
+TEST_F(dmGuiTest, MoveParentRelativeToDescendantScript)
+{
+    Vector3 size(10, 10, 0);
+    Point3 pos(size * 0.5f);
+    dmGui::HNode parent = dmGui::NewNode(m_Scene, pos, size, dmGui::NODE_TYPE_BOX, 0);
+    dmGui::HNode child = dmGui::NewNode(m_Scene, pos, size, dmGui::NODE_TYPE_BOX, 0);
+    dmGui::HNode grandchild = dmGui::NewNode(m_Scene, pos, size, dmGui::NODE_TYPE_BOX, 0);
+    dmGui::SetNodeId(m_Scene, parent, "parent");
+    dmGui::SetNodeId(m_Scene, child, "child");
+    dmGui::SetNodeId(m_Scene, grandchild, "grandchild");
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(m_Scene, child, parent, false));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(m_Scene, grandchild, child, false));
+
+    std::map<dmGui::HNode, uint16_t> order;
+    dmGui::RenderSceneParams render_params;
+    render_params.m_RenderNodes = RenderNodesOrder;
+    dmGui::RenderScene(m_Scene, render_params, &order);
+    ASSERT_EQ(3u, order.size());
+    const std::map<dmGui::HNode, uint16_t> original_order = order;
+
+    dmGui::Result (*moves[])(dmGui::HScene, dmGui::HNode, dmGui::HNode) = { dmGui::MoveNodeAbove, dmGui::MoveNodeBelow };
+    dmGui::HNode references[] = { child, grandchild };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(moves); ++i)
+    {
+        for (uint32_t j = 0; j < DM_ARRAY_SIZE(references); ++j)
+        {
+            ASSERT_EQ(dmGui::RESULT_INF_RECURSION, moves[i](m_Scene, parent, references[j]));
+            dmGui::RenderScene(m_Scene, render_params, &order);
+            ASSERT_TRUE(original_order == order);
+            ASSERT_EQ(dmGui::INVALID_HANDLE, dmGui::GetNodeParent(m_Scene, parent));
+            ASSERT_EQ(parent, dmGui::GetNodeParent(m_Scene, child));
+            ASSERT_EQ(child, dmGui::GetNodeParent(m_Scene, grandchild));
+        }
+    }
+
+    // Catch the expected Lua error so we can verify the scene after the rejected move.
+    const char* s = "function init(self)\n"
+                    "    local parent = gui.get_node('parent')\n"
+                    "    local child = gui.get_node('child')\n"
+                    "    local grandchild = gui.get_node('grandchild')\n"
+                    "    for _, move in ipairs({gui.move_above, gui.move_below}) do\n"
+                    "        for _, reference in ipairs({child, grandchild}) do\n"
+                    "            local ok, err = pcall(move, parent, reference)\n"
+                    "            assert(not ok)\n"
+                    "            assert(string.find(err, 'descendant', 1, true))\n"
+                    "            assert(gui.get_parent(parent) == nil)\n"
+                    "            assert(gui.get_parent(child) == parent)\n"
+                    "            assert(gui.get_parent(grandchild) == child)\n"
+                    "        end\n"
+                    "    end\n"
+                    "end\n";
+    ASSERT_TRUE(SetScript(m_Script, s));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::InitScene(m_Scene));
+
+    dmGui::RenderScene(m_Scene, render_params, &order);
+    ASSERT_TRUE(original_order == order);
+    ASSERT_EQ(dmGui::INVALID_HANDLE, dmGui::GetNodeParent(m_Scene, parent));
+    ASSERT_EQ(parent, dmGui::GetNodeParent(m_Scene, child));
+    ASSERT_EQ(child, dmGui::GetNodeParent(m_Scene, grandchild));
+}
+
+// Verify that valid moves still reparent nodes, including moves relative to ancestors and to the scene roots.
+TEST_F(dmGuiTest, MoveNodesReparent)
+{
+    Vector3 size(10, 10, 0);
+    Point3 pos(size * 0.5f);
+    dmGui::HNode parent = dmGui::NewNode(m_Scene, pos, size, dmGui::NODE_TYPE_BOX, 0);
+    dmGui::HNode child = dmGui::NewNode(m_Scene, pos, size, dmGui::NODE_TYPE_BOX, 0);
+    dmGui::HNode sibling = dmGui::NewNode(m_Scene, pos, size, dmGui::NODE_TYPE_BOX, 0);
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(m_Scene, child, parent, false));
+
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::MoveNodeAbove(m_Scene, sibling, child));
+    ASSERT_EQ(parent, dmGui::GetNodeParent(m_Scene, sibling));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::MoveNodeBelow(m_Scene, child, parent));
+    ASSERT_EQ(dmGui::INVALID_HANDLE, dmGui::GetNodeParent(m_Scene, child));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::MoveNodeAbove(m_Scene, sibling, parent));
+    ASSERT_EQ(dmGui::INVALID_HANDLE, dmGui::GetNodeParent(m_Scene, sibling));
+
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::MoveNodeBelow(m_Scene, sibling, child));
+    ASSERT_EQ(dmGui::INVALID_HANDLE, dmGui::GetNodeParent(m_Scene, sibling));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(m_Scene, child, parent, false));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::MoveNodeAbove(m_Scene, child, dmGui::INVALID_HANDLE));
+    ASSERT_EQ(dmGui::INVALID_HANDLE, dmGui::GetNodeParent(m_Scene, child));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(m_Scene, child, parent, false));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::MoveNodeBelow(m_Scene, child, dmGui::INVALID_HANDLE));
+    ASSERT_EQ(dmGui::INVALID_HANDLE, dmGui::GetNodeParent(m_Scene, child));
+}
+
 static void RenderNodesCount(dmGui::HScene scene, const dmGui::RenderEntry* nodes, const dmVMath::Matrix4* node_transforms, const float* node_opacities,
         const dmGui::StencilScope** stencil_scopes, uint32_t node_count, void* context)
 {
@@ -4105,7 +4246,7 @@ TEST_F(dmGuiTest, NodeTransform)
     dmGui::RenderScene(m_Scene, render_params, transforms);
     ASSERT_MAT4(transforms[0], ref_mat);
 
-    const float radians = 90.0f * M_PI / 180.0f;
+    const float radians = dmMath::DegToRad(90.0f);
     ref_mat *= dmVMath::Matrix4::rotation(radians * 0.50f, Vector3(0.0f, 1.0f, 0.0f));
     ref_mat *= dmVMath::Matrix4::rotation(radians * 1.00f, Vector3(0.0f, 0.0f, 1.0f));
     ref_mat *= dmVMath::Matrix4::rotation(radians * 0.25f, Vector3(1.0f, 0.0f, 0.0f));

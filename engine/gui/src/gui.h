@@ -156,6 +156,17 @@ namespace dmGui
     typedef void (*PrepareNodeTextLayoutCallback)(dmGui::HScene scene, dmGui::HNode node);
 
     /**
+     * Test curved text in project-space input coordinates. The component layer
+     * that supplies this optional callback owns the font resources.
+     * @param scene GUI scene
+     * @param node Text node
+     * @param x Input x coordinate
+     * @param y Input y coordinate
+     * @return True when the text is hit
+     */
+    typedef bool (*FPickNodeTextCallback)(dmGui::HScene scene, dmGui::HNode node, float x, float y);
+
+    /**
      * Callback to get custom resource data
      */
     typedef void* (*GetResourceCallback)(void* ctx, dmGui::HScene scene, dmhash_t resource_id, dmhash_t suffix_with_dot);
@@ -227,6 +238,7 @@ namespace dmGui
         UpdateCustomNodeCallback       m_UpdateCustomNodeCallback;
         void*                          m_CreateCustomNodeCallbackContext;
         PrepareNodeTextLayoutCallback  m_PrepareNodeTextLayoutCallback;
+        FPickNodeTextCallback          m_PickNodeTextCallback;
         GetResourceCallback            m_GetResourceCallback;
         void*                          m_GetResourceCallbackContext;
         GetMaterialPropertyCallback    m_GetMaterialPropertyCallback;
@@ -403,73 +415,6 @@ namespace dmGui
     {
         PIEBOUNDS_RECTANGLE = 0,
         PIEBOUNDS_ELLIPSE   = 1,
-    };
-
-    /**
-     * Container of input related information.
-     */
-    struct InputAction
-    {
-        InputAction();
-
-        /// Action id, hashed action name
-        dmhash_t m_ActionId;
-        /// Value of the input [0,1]
-        float m_Value;
-        /// Cursor X coordinate, in virtual screen space
-        float m_X;
-        /// Cursor Y coordinate, in virtual screen space
-        float m_Y;
-        /// Cursor dx since last frame, in virtual screen space
-        float m_DX;
-        /// Cursor dy since last frame, in virtual screen space
-        float m_DY;
-        /// Cursor X coordinate, in screen space
-        float m_ScreenX;
-        /// Cursor Y coordinate, in screen space
-        float m_ScreenY;
-        /// Cursor dx since last frame, in screen space
-        float m_ScreenDX;
-        /// Cursor dy since last frame, in screen space
-        float m_ScreenDY;
-        /// Accelerometer x value (if present)
-        float m_AccX;
-        /// Accelerometer y value (if present)
-        float m_AccY;
-        /// Accelerometer z value (if present)
-        float m_AccZ;
-        /// Touch data
-        dmHID::Touch m_Touch[dmHID::MAX_TOUCH_COUNT];
-        /// Number of m_Touch
-        int32_t  m_TouchCount;
-        /// Contains text input if m_HasText, and gamepad name if m_GamepadConnected
-        char     m_Text[dmHID::MAX_CHAR_COUNT];
-        uint32_t m_TextCount;
-        uint32_t m_GamepadIndex;
-        uint32_t m_UserID;
-        dmHID::GamepadPacket m_GamepadPacket;
-
-        uint8_t  m_IsGamepad : 1;
-        uint8_t  m_GamepadUnknown : 1;
-        uint8_t  m_GamepadDisconnected : 1;
-        uint8_t  m_GamepadConnected : 1;
-        uint8_t  m_HasGamepadPacket : 1;
-        /// If input has a text payload (can be true even if text count is 0)
-        uint8_t  m_HasText : 1;
-        /// If the input was 0 last update
-        uint8_t  m_Pressed : 1;
-        /// If the input turned from above 0 to 0 this update
-        uint8_t  m_Released : 1;
-        /// If the input was held enough for the value to be repeated this update
-        uint8_t  m_Repeated : 1;
-        /// If the position fields (m_X, m_Y, m_DX, m_DY) were set and valid to read
-        uint8_t  m_PositionSet : 1;
-        /// If the accelerometer fields (m_AccX, m_AccY, m_AccZ) were set and valid to read
-        uint8_t  m_AccelerationSet : 1;
-        /// If the input action was consumed in an event dispatch
-        uint8_t  m_Consumed : 1;
-        /// Device category (dmHID::InputSource), defaulting to keyboard
-        uint8_t  m_Source : 3;
     };
 
     struct RenderEntry {
@@ -907,7 +852,7 @@ namespace dmGui
      * @param input_consumed an array of out-parameters signaling if the input was consumed or not
      * @return RESULT_OK on success
      */
-    Result DispatchInput(HScene scene, const InputAction* input_actions, uint32_t input_action_count, bool* input_consumed);
+    Result DispatchInput(HScene scene, const dmGameObject::InputAction* input_actions, uint32_t input_action_count, bool* input_consumed);
 
     /**
      * Run the on_reload-function of the scene script.
@@ -1001,6 +946,22 @@ namespace dmGui
     float GetNodeTextTracking(HScene scene, HNode node);
     void SetNodeFontSize(HScene scene, HNode node, float font_size);
     float GetNodeFontSize(HScene scene, HNode node);
+
+    // Set the first baseline radius about the node origin in local units; it must be finite. Returns RESULT_INVAL_ERROR on invalid input.
+    Result SetNodeTextArcRadius(HScene scene, HNode node, float radius);
+    // Get the circular baseline radius, default 100 local units.
+    float GetNodeTextArcRadius(HScene scene, HNode node);
+    // Set a finite sweep in [0, 360]. Zero selects textbox layout; 360 forms a full circle.
+    // Returns RESULT_INVAL_ERROR on invalid input.
+    Result SetNodeTextArcAngle(HScene scene, HNode node, float degrees);
+    // Get the angular sweep in degrees, default zero.
+    float GetNodeTextArcAngle(HScene scene, HNode node);
+    // Get the effective text box dimensions. Arcs use their length for wrapping and ignore authored size.
+    dmVMath::Vector4 GetNodeTextSize(HScene scene, HNode node);
+    // Retains the immutable curve mapping on a text node. Null restores arc/textbox mapping.
+    void SetNodeTextCurve(HScene scene, HNode node, HFontTextCurve curve);
+    // Returns a borrowed reference to the node's current curve, or null.
+    HFontTextCurve GetNodeTextCurve(HScene scene, HNode node);
 
     HTextureSource GetNodeTexture(HScene scene, HNode node, NodeTextureType* textureTypeOut);
     Result SetNodeTexture(HScene scene, HNode node, const char* texture_id);
@@ -1176,6 +1137,7 @@ namespace dmGui
 
     /** determines if a node can be picked
      * Reports if a node is picked by the supplied screen-space coordinates.
+     * Curved text uses projected glyph-cluster bounds, including whitespace.
      *
      * @param scene the scene the node exists in
      * @param node node to be picked
@@ -1194,6 +1156,10 @@ namespace dmGui
      * @return true when the position could be projected onto the node plane
      */
     bool ScreenToNodeRenderPosition(HScene scene, HNode node, float x, float y, dmVMath::Point3* position);
+
+    // Maps local rendered positions to project-space input coordinates. Used
+    // to pick curved text after its glyphs move away from the node plane.
+    dmVMath::Matrix4 GetNodeScreenTransform(HScene scene, HNode node);
 
     /** retrieves if a node is enabled or not
      * Only enabled nodes are animated and rendered.
@@ -1242,24 +1208,28 @@ namespace dmGui
     /** reorders the given node relative the reference
      * Move the given node to be positioned above the reference node.
      * If the reference node is INVALID_HANDLE, the node is moved to the top.
+     * The node adopts the reference node's parent, or becomes a root node if the reference is INVALID_HANDLE.
      *
      * @note This function might alter the indices of any number of nodes in the scene.
      * @param scene Scene the node exists in
      * @param node Node to be moved
      * @param reference Node the first node should be moved in relation to, might be INVALID_HANDLE
+     * @return RESULT_OK on success, or RESULT_INF_RECURSION if the reference is a descendant of the node.
      */
-    void MoveNodeAbove(HScene scene, HNode node, HNode reference);
+    Result MoveNodeAbove(HScene scene, HNode node, HNode reference);
 
     /** reorders the given node relative the reference
      * Move the given node to be positioned below the reference node.
      * If the reference node is INVALID_HANDLE, the node is moved to the bottom.
+     * The node adopts the reference node's parent, or becomes a root node if the reference is INVALID_HANDLE.
      *
      * @note This function might alter the indices of any number of nodes in the scene.
      * @param scene Scene the node exists in
      * @param node Node to be moved
      * @param reference Node the first node should be moved in relation to, might be INVALID_HANDLE
+     * @return RESULT_OK on success, or RESULT_INF_RECURSION if the reference is a descendant of the node.
      */
-    void MoveNodeBelow(HScene scene, HNode node, HNode reference);
+    Result MoveNodeBelow(HScene scene, HNode node, HNode reference);
 
     HScript NewScript(HContext context);
     void DeleteScript(HScript script);

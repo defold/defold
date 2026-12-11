@@ -65,6 +65,29 @@ struct dmWindow
 
 namespace dmPlatform
 {
+    bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)
+    {
+        if (!GetWindowStateParam(window, WINDOW_STATE_OPENED))
+        {
+            return false;
+        }
+        // The native setter and size query use the same units on these backends.
+        *width = GetWindowWidth(window);
+        *height = GetWindowHeight(window);
+        return true;
+    }
+
+    bool IsWindowResizeSupported(HWindow)
+    {
+        return false;
+    }
+
+    NativeWindowId GetNativeWindowId(HWindow)
+    {
+        NativeWindowId identity = {};
+        return identity;
+    }
+
     // Mobile and web backends own one application window.
     static dmWindow* g_Window = 0;
 
@@ -412,6 +435,12 @@ namespace dmPlatform
         return dmNativeGetDisplayScaleFactor();
     }
 
+    float GetDisplayDensity(HWindow window)
+    {
+        (void) window;
+        return dmNativeGetDisplayDensity();
+    }
+
     uintptr_t GetProcAddress(HWindow window, const char* proc_name)
     {
         return (uintptr_t) dmNativeGetProcAddress(proc_name);
@@ -644,11 +673,14 @@ namespace dmPlatform
         window->m_GamepadEventCallbackUserData = user_data;
     }
 
+#if !defined(ANDROID) && !defined(DM_PLATFORM_IOS)
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
         *count = 0;
         return 0;
     }
+
+#endif
 
     int32_t OpenGLGetDefaultFramebufferId()
     {

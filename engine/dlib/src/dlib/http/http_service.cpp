@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dlib/array.h>
+#include <dlib/atomic.h>
 #include <dlib/dstrings.h>
 #include <dlib/thread.h>
 #include <dlib/time.h>
@@ -232,7 +233,7 @@ namespace dmHttpService
     void HttpHeader(dmHttpClient::HResponse response, void* user_data, int status_code, const char* key, const char* value)
     {
         Worker* worker = (Worker*)user_data;
-        if (worker->m_Canceled)
+        if (dmAtomicGet32(&worker->m_Canceled))
         {
             return;
         }
@@ -261,7 +262,7 @@ namespace dmHttpService
     void HttpContent(dmHttpClient::HResponse response, void* user_data, int status_code, const void* content_data, uint32_t content_data_size, int32_t content_length, uint32_t range_start, uint32_t range_end, uint32_t document_size, const char* method)
     {
         Worker* worker = (Worker*)user_data;
-        if (worker->m_Canceled)
+        if (dmAtomicGet32(&worker->m_Canceled))
         {
             return;
         }
@@ -285,7 +286,7 @@ namespace dmHttpService
                 worker->m_BytesReceived += content_data_size;
             }
 
-            if (worker->m_ReportProgress && !worker->m_Canceled && (method_is_head || content_data_size > 0))
+            if (worker->m_ReportProgress && !dmAtomicGet32(&worker->m_Canceled) && (method_is_head || content_data_size > 0))
             {
                 DirectRequestProgress(worker->m_Request->m_HttpRequest, 0, worker->m_BytesReceived, content_length);
             }
@@ -307,7 +308,7 @@ namespace dmHttpService
             if (!AppendResponseBuffer(r, content_data, content_data_size, content_length))
             {
                 dmLogError("HTTP response body exceeds the maximum buffer size. Canceling request.");
-                worker->m_Canceled = 1;
+                dmAtomicStore32(&worker->m_Canceled, 1);
                 return;
             }
             bytes_received = r.Size();
@@ -565,8 +566,13 @@ namespace dmHttpService
             memset(&proxy_url, 0, sizeof(proxy_url));
         }
 
-        worker->m_Request = request;
-        worker->m_Canceled = request->m_HttpRequest ? request->m_HttpRequest->m_CancelFlag : 0;
+        // Publish the request and its cancellation state together. Cancellation
+        // can arrive before the worker starts or while the request is active.
+        {
+            DM_MUTEX_SCOPED_LOCK(worker->m_Service->m_RequestMutex);
+            worker->m_Request = request;
+            dmAtomicStore32(&worker->m_Canceled, request->m_HttpRequest ? dmAtomicGet32(&request->m_HttpRequest->m_CancelFlag) : 0);
+        }
 
         if (worker->m_Client == 0 ||
             !dmURI::Compare(&url, &worker->m_CurrentURL) ||
@@ -640,7 +646,7 @@ namespace dmHttpService
             dmHttpClient::SetCacheKey(worker->m_Client, cache_key);
 
             dmHttpClient::Result r = dmHttpClient::Request(worker->m_Client, request->m_Method, url.m_Path);
-            if (worker->m_Canceled)
+            if (dmAtomicGet32(&worker->m_Canceled))
             {
                 // Cancellation can occur in the final callback even if the transfer succeeded.
                 r = dmHttpClient::RESULT_INVAL;
@@ -653,7 +659,7 @@ namespace dmHttpService
             else
             {
                 // TODO: Error codes to lua?
-                if (!worker->m_Canceled)
+                if (!dmAtomicGet32(&worker->m_Canceled))
                 {
                     dmLogError("HTTP request to '%s' failed (http result: %d  socket result: %d)", request->m_Url, r, GetLastSocketResult(worker->m_Client));
                 }
@@ -663,13 +669,14 @@ namespace dmHttpService
         else
         {
             // TODO: Error codes to lua?
-            if (!worker->m_Canceled)
+            if (!dmAtomicGet32(&worker->m_Canceled))
             {
                 dmLogError("Unable to create HTTP connection to '%s'. No route to host?", request->m_Url);
             }
             SendResponse(request, 0, worker->m_Headers.Begin(), worker->m_Headers.Size(), worker->m_Response.Begin(), worker->m_Response.Size(), request->m_Url, worker->m_Filepath, worker->m_RangeStart, worker->m_RangeEnd, worker->m_DocumentSize, dmHttpClient::RESULT_SOCKET_ERROR);
         }
 
+        DM_MUTEX_SCOPED_LOCK(worker->m_Service->m_RequestMutex);
         worker->m_Request = 0;
     }
 
@@ -851,7 +858,7 @@ namespace dmHttpService
             worker->m_Service = service;
             worker->m_CacheFlusher = i == 0 && worker->m_Service->m_HttpCache != 0;
             worker->m_Run = true;
-            worker->m_Canceled = 0;
+            dmAtomicStore32(&worker->m_Canceled, 0);
             worker->m_ReportProgress = false;
             worker->m_BytesReceived = 0;
             service->m_Workers.Push(worker);
@@ -931,7 +938,7 @@ namespace dmHttpService
 
         *request_handle = HTTP_REQUEST_HANDLE_INVALID;
 
-        dmMutex::Lock(service->m_RequestMutex);
+        DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
 
         uint16_t generation = NextRequestGeneration(service);
 
@@ -952,7 +959,6 @@ namespace dmHttpService
             index = service->m_RequestSlotCount;
             if (index >= REQUEST_HANDLE_MAX_SLOT_COUNT)
             {
-                dmMutex::Unlock(service->m_RequestMutex);
                 return HTTP_RESULT_INVAL;
             }
 
@@ -963,7 +969,6 @@ namespace dmHttpService
                 HttpRequestSlot* slots = (HttpRequestSlot*)realloc(service->m_RequestSlots, sizeof(HttpRequestSlot) * capacity);
                 if (!slots)
                 {
-                    dmMutex::Unlock(service->m_RequestMutex);
                     return HTTP_RESULT_IO_ERROR;
                 }
 
@@ -988,7 +993,6 @@ namespace dmHttpService
         request->m_Handle = handle;
         *request_handle = handle;
 
-        dmMutex::Unlock(service->m_RequestMutex);
         return HTTP_RESULT_OK;
     }
 
@@ -1000,7 +1004,7 @@ namespace dmHttpService
             return;
         }
 
-        dmMutex::Lock(service->m_RequestMutex);
+        DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
 
         uint32_t index;
         uint16_t generation;
@@ -1015,8 +1019,6 @@ namespace dmHttpService
 
         request->m_Owner = 0;
         request->m_Handle = HTTP_REQUEST_HANDLE_INVALID;
-
-        dmMutex::Unlock(service->m_RequestMutex);
     }
 
     static HttpResult CancelRequestInternal(HHttpService http_service, HttpRequest* request)
@@ -1026,13 +1028,13 @@ namespace dmHttpService
             return HTTP_RESULT_INVAL;
         }
 
-        request->m_CancelFlag = 1;
+        dmAtomicStore32(&request->m_CancelFlag, 1);
         for (uint32_t i = 0; i < http_service->m_Workers.Size(); ++i)
         {
             dmHttpService::Worker* worker = http_service->m_Workers[i];
             if (worker->m_Request && worker->m_Request->m_HttpRequest == request)
             {
-                worker->m_Canceled = 1;
+                dmAtomicStore32(&worker->m_Canceled, 1);
             }
         }
 
@@ -1098,7 +1100,7 @@ namespace dmHttpService
             return HTTP_RESULT_INVAL;
         }
 
-        dmMutex::Lock(http_service->m_RequestMutex);
+        DM_MUTEX_SCOPED_LOCK(http_service->m_RequestMutex);
 
         HttpResult result = HTTP_RESULT_INVAL;
         if (index < http_service->m_RequestSlotCount)
@@ -1110,7 +1112,6 @@ namespace dmHttpService
             }
         }
 
-        dmMutex::Unlock(http_service->m_RequestMutex);
         return result;
     }
 
@@ -1132,7 +1133,7 @@ namespace dmHttpService
             url.m_Socket = worker->m_Socket;
             dmMessage::Post(0, &url, 0, 0, 0, GetStopMessageDescriptor(), 0, 0, 0);
 
-            worker->m_Canceled = 1;
+            dmAtomicStore32(&worker->m_Canceled, 1);
         }
 
         for (uint32_t i = 0; i < http_service->m_Workers.Size(); ++i)

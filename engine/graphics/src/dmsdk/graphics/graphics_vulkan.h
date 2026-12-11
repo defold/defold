@@ -42,10 +42,11 @@
 namespace dmGraphics
 {
     /*#
-     * Get the current swap chain texture
+     * Get the acquired swapchain texture for the active frame. Its native image
+     * and view are available only until the frame is presented.
      * @name VulkanGetActiveSwapChainTexture
      * @param context [type: dmGraphics::HContext] the Vulkan context
-     * @return swapchain [type: dmGraphics::HTexture] the swap chain texture for the current frame
+     * @return swapchain [type: dmGraphics::HTexture] the active swapchain texture, or 0 outside an active frame
      */
     HTexture VulkanGetActiveSwapChainTexture(HContext context);
 
@@ -115,10 +116,13 @@ namespace dmGraphics
     VkRenderPass VulkanGetRenderPass(HContext context);
 
     /*#
-     * Get Vulkan command buffer which used at the current frame. Only available when using Mac/iOS.
+     * Get the Vulkan command buffer for the active frame.
+     * Returns VK_NULL_HANDLE outside an active frame, including when acquisition or
+     * swapchain recreation was deferred or failed. Extensions must check this result
+     * before recording commands and must not retain the buffer across frames.
      * @name VulkanGetCurrentFrameCommandBuffer
      * @param context [type:dmGraphics::HContext] the Vulkan context
-     * @return command_buffer [type:VkCommandBuffer] the Vulkan command buffer
+     * @return command_buffer [type:VkCommandBuffer] the active Vulkan command buffer, or VK_NULL_HANDLE
      */
     VkCommandBuffer VulkanGetCurrentFrameCommandBuffer(HContext context);
 

@@ -23,6 +23,7 @@
 #include <dlib/profile.h>
 #include <dlib/utf8.h>
 #include <dlib/zlib.h>
+#include <dmsdk/dlib/static_assert.h>
 
 #include <font/text_layout.h>
 #include <font/fontcollection.h>
@@ -61,6 +62,8 @@ namespace dmRender
     , m_ShadowAlpha(0.0f)
     , m_CacheWidth(0)
     , m_CacheHeight(0)
+    , m_CacheMaxWidth(0)
+    , m_CacheMaxHeight(0)
     , m_CacheCellWidth(0)
     , m_CacheCellHeight(0)
     , m_CacheCellMaxAscent(0)
@@ -70,6 +73,7 @@ namespace dmRender
     , m_VectorBitmapEffects(false)
     , m_IsMonospaced(false)
     , m_IsDynamic(false)
+    , m_Padding(0)
     , m_ImageFormat(dmRenderDDF::TYPE_BITMAP)
     {
     }
@@ -265,6 +269,11 @@ namespace dmRender
             dmGraphics::DeleteTexture(font_map->m_GraphicsContext, font_map->m_VectorBandTexture);
         font_map->m_VectorBandTexture = 0;
     }
+
+    // A band header texel is stored in CacheGlyph and passed to the vertex shader as a float.
+    // Both must hold every texel of the largest band atlas.
+    DM_STATIC_ASSERT((uint64_t)FONT_VECTOR_SLUG_WIDTH * FONT_VECTOR_SLUG_MAX_HEIGHT <= ((uint64_t)1 << (8 * sizeof(CacheGlyph::m_VectorCurveTexel))), Vector_Curve_Texel_Too_Small);
+    DM_STATIC_ASSERT((uint64_t)FONT_VECTOR_SLUG_WIDTH * FONT_VECTOR_SLUG_MAX_HEIGHT <= ((uint64_t)1 << 24), Vector_Curve_Texel_Not_Exact_In_Float);
 
     static void ResizeSlugTextures(HFontMap font_map, uint32_t height)
     {

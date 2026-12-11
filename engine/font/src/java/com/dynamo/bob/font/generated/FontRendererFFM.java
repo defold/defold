@@ -1653,6 +1653,67 @@ public class FontRendererFFM extends FontRendererSymbols {
         }
     }
 
+    private static class FontcSetAnimationTime {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            FontRendererFFM.C_INT,
+            FontRendererFFM.C_POINTER,
+            FontRendererFFM.C_DOUBLE
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("FontcSetAnimationTime");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * FontRendererResult FontcSetAnimationTime(HFontRenderer renderer, double seconds)
+     * }
+     */
+    public static FunctionDescriptor FontcSetAnimationTime$descriptor() {
+        return FontcSetAnimationTime.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * FontRendererResult FontcSetAnimationTime(HFontRenderer renderer, double seconds)
+     * }
+     */
+    public static MethodHandle FontcSetAnimationTime$handle() {
+        return FontcSetAnimationTime.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * FontRendererResult FontcSetAnimationTime(HFontRenderer renderer, double seconds)
+     * }
+     */
+    public static MemorySegment FontcSetAnimationTime$address() {
+        return FontcSetAnimationTime.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * FontRendererResult FontcSetAnimationTime(HFontRenderer renderer, double seconds)
+     * }
+     */
+    public static int FontcSetAnimationTime(MemorySegment renderer, double seconds) {
+        var mh$ = FontcSetAnimationTime.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("FontcSetAnimationTime", renderer, seconds);
+            }
+            return (int)mh$.invokeExact(renderer, seconds);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class FontcHash {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             FontRendererFFM.C_LONG_LONG,
@@ -2011,6 +2072,126 @@ public class FontRendererFFM extends FontRendererSymbols {
                 traceDowncall("FontcFreeTexture", texture);
             }
             mh$.invokeExact(texture);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class FontcGetArc {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            FontRendererFFM.C_INT,
+            FontRendererFFM.C_POINTER,
+            FontRendererFFM.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("FontcGetArc");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * FontRendererResult FontcGetArc(HFontRenderer renderer, FontcArc *arc)
+     * }
+     */
+    public static FunctionDescriptor FontcGetArc$descriptor() {
+        return FontcGetArc.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * FontRendererResult FontcGetArc(HFontRenderer renderer, FontcArc *arc)
+     * }
+     */
+    public static MethodHandle FontcGetArc$handle() {
+        return FontcGetArc.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * FontRendererResult FontcGetArc(HFontRenderer renderer, FontcArc *arc)
+     * }
+     */
+    public static MemorySegment FontcGetArc$address() {
+        return FontcGetArc.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * FontRendererResult FontcGetArc(HFontRenderer renderer, FontcArc *arc)
+     * }
+     */
+    public static int FontcGetArc(MemorySegment renderer, MemorySegment arc) {
+        var mh$ = FontcGetArc.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("FontcGetArc", renderer, arc);
+            }
+            return (int)mh$.invokeExact(renderer, arc);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class FontcFreeArc {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            FontRendererFFM.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("FontcFreeArc");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void FontcFreeArc(FontcArc *arc)
+     * }
+     */
+    public static FunctionDescriptor FontcFreeArc$descriptor() {
+        return FontcFreeArc.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void FontcFreeArc(FontcArc *arc)
+     * }
+     */
+    public static MethodHandle FontcFreeArc$handle() {
+        return FontcFreeArc.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void FontcFreeArc(FontcArc *arc)
+     * }
+     */
+    public static MemorySegment FontcFreeArc$address() {
+        return FontcFreeArc.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void FontcFreeArc(FontcArc *arc)
+     * }
+     */
+    public static void FontcFreeArc(MemorySegment arc) {
+        var mh$ = FontcFreeArc.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("FontcFreeArc", arc);
+            }
+            mh$.invokeExact(arc);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

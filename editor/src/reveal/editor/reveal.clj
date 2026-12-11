@@ -31,7 +31,6 @@
             [editor.workspace :as workspace]
             [internal.graph :as ig]
             [internal.graph.types :as gt]
-            [internal.node :as in]
             [internal.system :as is]
             [util.coll :as coll]
             [util.eduction :as e]
@@ -39,11 +38,12 @@
             [vlaaad.reveal :as r])
   (:import [clojure.core.async.impl.channels ManyToManyChannel]
            [clojure.lang IRef]
+           [com.defold.util Endpoint]
            [editor.code.data Cursor CursorRange]
            [editor.gl.vertex2 VertexBuffer]
            [editor.resource FileResource ZipResource]
            [editor.workspace BuildResource]
-           [internal.graph.types Arc Endpoint Graph]
+           [internal.graph.types Arc Graph]
            [javafx.beans.value ChangeListener ObservableValue]
            [javafx.scene Parent]
            [javax.vecmath Color3f Color4f Matrix3d Matrix3f Matrix4d Matrix4f Point2d Point2f Point3d Point3f Point4d Point4f Quat4d Quat4f Tuple2d Tuple2f Tuple3d Tuple3f Tuple4d Tuple4f Vector2d Vector2f Vector3d Vector3f Vector4d Vector4f]))
@@ -196,44 +196,29 @@
         (r/raw-string "self" {:fill :string})
         (node-id-sf ec node-id)))))
 
-(defn- input-source-endpoints [basis node-id label]
-  (when (some-> (g/node-type* basis node-id)
-                (g/has-input? label))
-    (mapv #(g/endpoint (gt/source-id %)
-                       (gt/source-label %))
-          (ig/arcs-by-target basis node-id label))))
-
-(defn- endpoint-predecessors [basis endpoint]
-  (let [node-id (g/endpoint-node-id endpoint)
-        node-type (g/node-type* basis node-id)
-        label (g/endpoint-label endpoint)
-        output-info (get (in/declared-outputs node-type) label)
-        input-source-endpoints-delay (delay (input-source-endpoints basis node-id label))]
-    (coll/not-empty
-      (if (nil? output-info)
-        (force input-source-endpoints-delay)
-        (coll/into-> (:dependencies output-info) []
-          (mapcat
-            (fn [dep-label]
-              (if (= label dep-label)
-                (force input-source-endpoints-delay)
-                [(g/endpoint node-id dep-label)]))))))))
-
 (r/defaction ::defold:predecessors [x ann]
-  (when-some [endpoint (as-endpoint x ann)]
-    (let [ec (make-evaluation-context)
-          basis (:basis ec)
-          endpoint-predecessors (fn/memoize #(endpoint-predecessors basis %))]
-      (when (endpoint-predecessors endpoint)
+  (when-let [root-endpoint (as-endpoint x ann)]
+    (let [evaluation-context (make-evaluation-context)
+          basis (:basis evaluation-context)
+
+          endpoint-predecessors
+          (fn/memoize
+            (fn endpoint-predecessors [endpoint]
+              (coll/not-empty
+                (g/immediate-predecessor-endpoints
+                  basis
+                  (g/endpoint-node-id endpoint)
+                  (g/endpoint-label endpoint)))))]
+      (when (endpoint-predecessors root-endpoint)
         (fn []
           {:fx/type r/tree-view
-           :render #(render-endpoint ec endpoint %)
-           :branch? (comp seq endpoint-predecessors)
+           :render #(render-endpoint evaluation-context root-endpoint %)
+           :branch? endpoint-predecessors
            :children (comp sort endpoint-predecessors)
-           :root endpoint})))))
+           :root root-endpoint})))))
 
 (defn- endpoint-successors [basis endpoint]
-  (g/successors basis (g/endpoint-node-id endpoint) (g/endpoint-label endpoint)))
+  (ig/successors basis (g/endpoint-node-id endpoint) (g/endpoint-label endpoint)))
 
 (r/defaction ::defold:successors [x ann]
   (when-some [endpoint (as-endpoint x ann)]
