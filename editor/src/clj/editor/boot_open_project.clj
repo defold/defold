@@ -266,21 +266,22 @@
           server-port (:port cli-options)
 
           web-server
-          (if (system/defold-headless?)
+          (try
             (http-server/start! server-handler :port server-port)
-            (try
-              (http-server/start! server-handler :port server-port)
-              (catch Exception e
-                (let [server (http-server/start! server-handler)]
+            (catch Exception e
+              (let [server (http-server/start! server-handler)
+                    warn-message (localization/message
+                                   "notification.web-server.port-fallback.warning"
+                                   {"requested" server-port
+                                    "reason" (.getMessage e)
+                                    "fallback" (http-server/port server)})]
+                (if (system/defold-headless?)
+                  (log/warn :message (localization warn-message))
                   (notifications/show!
                     (workspace/notifications workspace)
                     {:type :warning
-                     :message (localization/message
-                                "notification.web-server.port-fallback.warning"
-                                {"requested" server-port
-                                 "reason" (.getMessage e)
-                                 "fallback" (http-server/port server)})})
-                  server))))
+                     :message warn-message}))
+                server)))
 
           port-file-content (str (http-server/port web-server))
           port-file (doto (io/file project-path ".internal" "editor.port")
