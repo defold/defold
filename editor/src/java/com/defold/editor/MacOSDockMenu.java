@@ -15,14 +15,14 @@
 package com.defold.editor;
 
 import com.sun.jna.Callback;
-import com.sun.jna.Function;
-import com.sun.jna.Library;
-import com.sun.jna.NativeLibrary;
 import com.sun.jna.Pointer;
 import javafx.application.Platform;
 
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
+import static com.defold.editor.ObjectiveC.objcClass;
+import static com.defold.editor.ObjectiveC.selector;
+import static com.defold.editor.ObjectiveC.send;
+import static com.defold.editor.ObjectiveC.sendVoid;
+import static com.defold.editor.ObjectiveC.string;
 
 public final class MacOSDockMenu {
     // Cocoa keeps the native menu and callback addresses for the application's
@@ -37,8 +37,6 @@ public final class MacOSDockMenu {
         void invoke(Pointer receiver, Pointer selector, Pointer sender);
     }
 
-    private NativeLibrary objc;
-    private Function objcMsgSend;
     private Pointer menu;
     private Pointer menuItem;
     private Runnable openNewWindow;
@@ -68,14 +66,12 @@ public final class MacOSDockMenu {
     }
 
     private void createMenu() {
-        objc = NativeLibrary.getInstance("objc", Map.of(Library.OPTION_STRING_ENCODING, StandardCharsets.UTF_8.name()));
-        objcMsgSend = objc.getFunction("objc_msgSend");
         Pointer application = send(objcClass("NSApplication"), "sharedApplication");
         Pointer delegate = send(application, "delegate");
         if (delegate == null) {
             throw new IllegalStateException("The macOS application delegate is not available");
         }
-        Pointer delegateClass = objc.getFunction("object_getClass").invokePointer(new Object[]{delegate});
+        Pointer delegateClass = ObjectiveC.RUNTIME.getFunction("object_getClass").invokePointer(new Object[]{delegate});
 
         // AWT's Taskbar.setMenu() does not install a Dock menu when JavaFX owns
         // NSApplication. Add only the missing Dock callback to its existing
@@ -97,41 +93,13 @@ public final class MacOSDockMenu {
 
     private void addMethod(Pointer objcClass, String name, Callback callback, String types) {
         Pointer selector = selector(name);
-        if (objc.getFunction("class_getInstanceMethod").invokePointer(new Object[]{objcClass, selector}) != null) {
+        if (ObjectiveC.RUNTIME.getFunction("class_getInstanceMethod").invokePointer(new Object[]{objcClass, selector}) != null) {
             throw new IllegalStateException("The macOS application already implements: " + name);
         }
-        byte added = (Byte) objc.getFunction("class_addMethod").invoke(Byte.TYPE,
+        byte added = (Byte) ObjectiveC.RUNTIME.getFunction("class_addMethod").invoke(Byte.TYPE,
                 new Object[]{objcClass, selector, callback, types});
         if (added == 0) {
             throw new IllegalStateException("Cannot add macOS Dock menu method: " + name);
         }
-    }
-
-    private Pointer objcClass(String name) {
-        return objc.getFunction("objc_getClass").invokePointer(new Object[]{name});
-    }
-
-    private Pointer selector(String name) {
-        return objc.getFunction("sel_registerName").invokePointer(new Object[]{name});
-    }
-
-    private Pointer string(String value) {
-        return send(objcClass("NSString"), "stringWithUTF8String:", value);
-    }
-
-    private Object[] messageArguments(Pointer receiver, String selector, Object... arguments) {
-        Object[] result = new Object[arguments.length + 2];
-        result[0] = receiver;
-        result[1] = selector(selector);
-        System.arraycopy(arguments, 0, result, 2, arguments.length);
-        return result;
-    }
-
-    private Pointer send(Pointer receiver, String selector, Object... arguments) {
-        return objcMsgSend.invokePointer(messageArguments(receiver, selector, arguments));
-    }
-
-    private void sendVoid(Pointer receiver, String selector, Object... arguments) {
-        objcMsgSend.invokeVoid(messageArguments(receiver, selector, arguments));
     }
 }
