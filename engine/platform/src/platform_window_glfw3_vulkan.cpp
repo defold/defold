@@ -27,6 +27,13 @@ namespace dmPlatform
 
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
+        // Graphics can probe adapters before the first window handle exists.
+        if (!InitGLFW())
+        {
+            *count = 0;
+            return 0;
+        }
+
         return glfwGetRequiredInstanceExtensions(count);
     }
 
