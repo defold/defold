@@ -33,7 +33,6 @@
            [com.ibm.icu.util ULocale]
            [com.sun.javafx.application PlatformImpl]
            [java.nio.file StandardWatchEventKinds WatchEvent$Kind]
-           [java.text Format]
            [java.util Collection WeakHashMap]
            [java.util.concurrent Executor]
            [javafx.application Platform]
@@ -562,7 +561,7 @@
 (defonce/record Date [date]
   MessagePattern
   (format [_ state]
-    (let [^Format formatter (.-date ^LocalizationState state)]
+    (let [^DateFormat formatter (.-date ^LocalizationState state)]
       (locking formatter
         (.format formatter date)))))
 
