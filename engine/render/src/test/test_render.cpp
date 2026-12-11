@@ -252,6 +252,7 @@ protected:
         font_map_params.m_CacheHeight = 128;
         font_map_params.m_CacheCellWidth = 8;
         font_map_params.m_CacheCellHeight = 8;
+        font_map_params.m_CacheCellMaxAscent = 2;
         font_map_params.m_MaxAscent = 2;
         font_map_params.m_MaxDescent = 1;
         font_map_params.m_OutlineWidth = 4.0f;
@@ -4660,15 +4661,29 @@ TEST_F(dmRenderTest, DrawTextRendersVisibleWhitespace)
     float max_x = min_x;
     float min_y = vertices[6].m_Position[1];
     float max_y = min_y;
+    float max_u = 0.0f;
+    float max_v = 0.0f;
     for (uint32_t i = 7; i < 12; ++i)
     {
         min_x = dmMath::Min(min_x, vertices[i].m_Position[0]);
         max_x = dmMath::Max(max_x, vertices[i].m_Position[0]);
         min_y = dmMath::Min(min_y, vertices[i].m_Position[1]);
         max_y = dmMath::Max(max_y, vertices[i].m_Position[1]);
+        max_u = dmMath::Max(max_u, vertices[i].m_UV[0]);
+        max_v = dmMath::Max(max_v, vertices[i].m_UV[1]);
     }
+
     ASSERT_GT(max_x - min_x, 0.0f);
     ASSERT_GT(max_y - min_y, 0.0f);
+    ASSERT_GT(max_u, 0.0f);
+    ASSERT_GT(max_v, 0.0f);
+
+    // A missing whitespace glyph must not render the legacy fallback character.
+    m_GlyphBank->m_Glyphs[' '].m_Codepoint = '!';
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmArray<uint8_t> missing_vertices;
+    const uint32_t missing_count = QueueTextAndCopyVertices(m_Context, m_SystemFontMap, params, missing_vertices, 0, 0);
+    ASSERT_EQ(12u, missing_count);
 
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
     dmRender::SetFontMapMaterial(m_SystemFontMap, old_material);
@@ -5196,6 +5211,26 @@ protected:
         FontDestroy(font);
     }
 };
+
+// Verifies visible whitespace vector outlines emit quads while blank whitespace only advances, guarding against #13794.
+TEST_F(VectorFontTest, DrawTextRendersVisibleVectorWhitespace)
+{
+    static const float curve[] = { 0, 0, .5f, 1, 1, 0, 0, 0 };
+    dmRender::FontDefaultVertex vertices[18];
+
+    FontGlyphBankGlyph& space = m_GlyphBank->m_Glyphs[' '];
+    space.m_Width = 0.0f;
+    space.m_Ascent = 0.0f;
+    space.m_Descent = 0.0f;
+    ASSERT_EQ(12u, Render("A A", false, vertices, DM_ARRAY_SIZE(vertices)));
+
+    space.m_VectorData = (const uint8_t*)curve;
+    space.m_VectorDataSize = sizeof(curve);
+    space.m_OutlineWidth = 1.0f;
+    space.m_OutlineAscent = 2.0f;
+    space.m_OutlineDescent = 1.0f;
+    ASSERT_EQ(18u, Render("A A", false, vertices, DM_ARRAY_SIZE(vertices)));
+}
 
 // Atlas overflow recovery must preserve queued texture handles and every glyph.
 TEST_F(VectorFontTest, OverflowKeepsQueuedTexturesAndFirstGlyph)
