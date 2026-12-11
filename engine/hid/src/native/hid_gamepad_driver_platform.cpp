@@ -252,13 +252,13 @@ namespace dmHID
     }
 #endif
 
-    static Gamepad* PlatformGetGamepad(PlatformGamepadDriver* driver, int gamepad_id)
+    static PlatformGamepadDevice* PlatformGetGamepadDevice(PlatformGamepadDriver* driver, int gamepad_id)
     {
         for (int i = 0; i < driver->m_Devices.Size(); ++i)
         {
             if (driver->m_Devices[i].m_Id == gamepad_id)
             {
-                return driver->m_Devices[i].m_Gamepad;
+                return &driver->m_Devices[i];
             }
         }
 
@@ -281,15 +281,46 @@ namespace dmHID
         return -1;
     }
 
+#if defined(DM_PLATFORM_WINDOWS)
+    static void ClearWin32GamepadControls(Gamepad* gamepad)
+    {
+        gamepad->m_AxisCount = 0;
+        gamepad->m_HatCount = 0;
+        gamepad->m_ButtonCount = 0;
+        GamepadPacket& packet = gamepad->m_Packet;
+        memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
+        memset(packet.m_Hat, 0, sizeof(packet.m_Hat));
+        memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));
+    }
+
+    static void ConfigureWin32Gamepad(PlatformGamepadDevice* device)
+    {
+        // A reused slot may switch drivers. Reset it before the connection callback selects a mapping.
+        const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(PLATFORM_JOYSTICKS[device->m_Id]);
+        device->m_RemapStrategy = sample && sample->m_IsXInput ? GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT : GAMEPAD_REMAP_STRATEGY_LEGACY_DINPUT;
+        device->m_HasAutomaticIdentity = false;
+        device->m_Gamepad->m_LayoutLegacy = true;
+        ClearWin32GamepadControls(device->m_Gamepad);
+    }
+
+#endif
+
     static Gamepad* PlatformEnsureAllocatedGamepad(PlatformGamepadDriver* driver, int gamepad_id)
     {
-        Gamepad* gp = PlatformGetGamepad(driver, gamepad_id);
-        if (gp != 0)
+        PlatformGamepadDevice* device = PlatformGetGamepadDevice(driver, gamepad_id);
+        if (device)
         {
-            return gp;
+#if defined(DM_PLATFORM_WINDOWS)
+            if (!device->m_Gamepad->m_Connected)
+            {
+                ConfigureWin32Gamepad(device);
+            }
+
+#endif
+            return device->m_Gamepad;
         }
 
-        gp = CreateGamepad(driver->m_HidContext, driver);
+        Gamepad* gp = CreateGamepad(driver->m_HidContext, driver);
         if (gp == 0)
         {
             return 0;
@@ -300,24 +331,12 @@ namespace dmHID
         new_device.m_Gamepad         = gp;
         new_device.m_RemapStrategy   = GAMEPAD_REMAP_STRATEGY_NONE;
 
-    #if defined(_WIN32)
-        // For windows, we need to be able to remap button layouts according to
-        // how it was created (xinput or dinput) in order to comply with old button mappings.
-        new_device.m_RemapStrategy = GAMEPAD_REMAP_STRATEGY_LEGACY_DINPUT;
-
-        char gamepad_name[MAX_GAMEPAD_NAME_LENGTH];
-        GetGamepadDeviceNameInternal(driver->m_HidContext, gamepad_id, gamepad_name);
-
-        if (strcmp(gamepad_name, "Wireless Xbox Controller") == 0 ||
-            strcmp(gamepad_name, "Xbox Controller") == 0 ||
-            strstr(gamepad_name, "XInput"))
-        {
-            new_device.m_RemapStrategy = GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT;
-        }
-    #elif defined(__linux__)
+#if defined(DM_PLATFORM_WINDOWS)
+        ConfigureWin32Gamepad(&new_device);
+#elif defined(__linux__)
         // Legacy Linux mappings use the original button and hat layout.
         new_device.m_RemapStrategy = GAMEPAD_REMAP_STRATEGY_LEGACY_LINUX;
-    #endif
+#endif
 
         if (driver->m_Devices.Full())
         {
@@ -356,7 +375,8 @@ namespace dmHID
         }
         else if (event == WINDOW_GAMEPAD_EVENT_DISCONNECTED)
         {
-            gp = PlatformGetGamepad(g_PlatformGamepadDriver, gamepad_id);
+            PlatformGamepadDevice* device = PlatformGetGamepadDevice(g_PlatformGamepadDriver, gamepad_id);
+            gp = device ? device->m_Gamepad : 0;
         }
 
         if (gp != 0)
@@ -555,12 +575,7 @@ namespace dmHID
         if (!sample || sample->m_ButtonCount < sample->m_HatCount * 4)
         {
             // Preserve the connection events until the application consumes the packet.
-            gamepad->m_AxisCount = 0;
-            gamepad->m_HatCount = 0;
-            gamepad->m_ButtonCount = 0;
-            memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
-            memset(packet.m_Hat, 0, sizeof(packet.m_Hat));
-            memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));
+            ClearWin32GamepadControls(gamepad);
             return;
         }
 
