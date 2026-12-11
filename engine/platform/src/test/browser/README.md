@@ -36,7 +36,7 @@ docker run --rm --init --ipc=host --platform linux/amd64 \
   -w /tests -e CI=1 \
   -e DEFOLD_BROWSER_TEST_JS=/wasm/test_native_web_browser.js \
   -e PLAYWRIGHT_HTML_OUTPUT_DIR=/results/playwright-report \
-  mcr.microsoft.com/playwright:v1.63.0-jammy \
+  mcr.microsoft.com/playwright:v1.63.0-noble \
   xvfb-run --auto-servernum node node_modules/@playwright/test/cli.js test --output=/results/test-results
 ```
 

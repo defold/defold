@@ -19,7 +19,8 @@ When working on a new feature or fixing a bug you start by first building the en
 
 Before undertaking a larger change, read the [Contribution Guide](CONTRIBUTING.md).
 
-**NOTE for Linux users**: To avoid any problems with version of shared dependencies engine will link with - use Docker container to build the engine. More information [here](/scripts/docker/README.md).
+**Linux builds** use Ubuntu 24.04 on x86_64 and arm64. Use the [Docker builder](/scripts/docker/README.md) to match CI.
+Deploy the matching Extender Linux images before publishing the new SDK. Older builders can fail to link native extensions if their glibc lacks symbols such as `__isoc23_strtol` required by the SDK's static libraries.
 
 ## Build examples
 
@@ -145,7 +146,7 @@ The DXC shader tools for all five desktop host platforms are installed from
 versioned archives in `packages`; normal builds do not compile LLVM/DXC.
 Explicit DXC package rebuilds use pinned, checksum-verified source archives and
 an isolated LLVM build. See [DXC build notes](external/dxc/README.md) for package
-rebuilds, the Ubuntu 22.04 Docker workflow for both Linux architectures, focused
+rebuilds, the Ubuntu 24.04 Docker workflow for both Linux architectures, focused
 builds, and shader prototype validation.
 Mobile and web platform backends are built with the engine.
 Cross-builds build source dependencies for both the host and target platform.
