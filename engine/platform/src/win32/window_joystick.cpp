@@ -129,6 +129,20 @@ namespace dmPlatform
         }
     }
 
+    static void PollDevice(int slot, bool notify);
+
+    static void Connect(int slot)
+    {
+        // The device can disappear between enumeration and its first sample.
+        Joystick& device = g_Joysticks.m_Devices[slot];
+        device.m_Connected = true;
+        PollDevice(slot, false);
+        if (device.m_Connected)
+        {
+            Win32NotifyGamepad(slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
+        }
+    }
+
     static void DetectXInput(DWORD user)
     {
         for (int i = 0; i < 16; ++i)
@@ -148,7 +162,6 @@ namespace dmPlatform
         }
 
         Joystick& device = g_Joysticks.m_Devices[slot];
-        device.m_Connected = true;
         device.m_User = user;
         dmStrlCpy(device.m_Name, XInputName(caps), sizeof(device.m_Name));
         Win32XInputCapabilities ex = {};
@@ -161,7 +174,7 @@ namespace dmPlatform
             dmSnPrintf(device.m_Guid, sizeof(device.m_Guid), "78696e707574%02x000000000000000000", caps.SubType);
         }
 
-        Win32NotifyGamepad(slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
+        Connect(slot);
     }
 
     static bool IsXInputProduct(DWORD product)
@@ -246,8 +259,6 @@ namespace dmPlatform
         return DIENUM_CONTINUE;
     }
 
-    static void PollDevice(int slot, bool notify);
-
     static BOOL CALLBACK DetectDirectInput(const DIDEVICEINSTANCEW* instance, void*)
     {
         int slot = FreeIndex();
@@ -302,14 +313,8 @@ namespace dmPlatform
         }
 
         device.m_Instance = instance->guidInstance;
-        device.m_Connected = true;
         device.m_Direct->Acquire();
-        PollDevice(slot, false);
-        if (device.m_Connected)
-        {
-            Win32NotifyGamepad(slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
-        }
-
+        Connect(slot);
         return DIENUM_CONTINUE;
     }
 
@@ -392,6 +397,12 @@ namespace dmPlatform
 
     void Win32PollJoysticks(bool initialize)
     {
+        // A callback can pump events. Finish notifying all windows before polling again.
+        if (Win32JoystickDispatch::IsActive())
+        {
+            return;
+        }
+
         if (!g_Joysticks.m_Initialized)
         {
             if (!initialize)
@@ -471,9 +482,9 @@ namespace dmPlatform
             Win32PollJoysticks(true);
         }
 
-        if (g_Joysticks.m_Devices[index].m_Connected)
+        // Inside a callback, queries must see the sample that triggered the event.
+        if (g_Joysticks.m_Devices[index].m_Connected && !Win32JoystickDispatch::IsActive())
         {
-            // A presence, identity, or input query can be the first operation after unplugging.
             PollDevice(index, true);
         }
 
