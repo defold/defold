@@ -1315,6 +1315,23 @@ TEST_F(VulkanWindowResizeTest, SuboptimalPresentKeepsMatchingSwapchain)
 #endif
 
 #if defined(DM_TEST_WINDOW_DX12)
+// Alt+Enter must leave the swap chain windowed so the game can handle fullscreen itself.
+TEST_F(WindowResizeTest, AltEnterKeepsSwapChainWindowed)
+{
+    dmPlatform::ShowWindow(m_Window);
+    HWND window = dmPlatform::GetWindowsHWND(m_Window);
+    const UINT key_flags = KF_ALTDOWN | MapVirtualKeyW(VK_RETURN, MAPVK_VK_TO_VSC);
+    ASSERT_TRUE(PostMessageW(window, WM_SYSKEYDOWN, VK_RETURN, MAKELPARAM(1, key_flags)));
+    ASSERT_TRUE(PostMessageW(window, WM_SYSKEYUP, VK_RETURN, MAKELPARAM(1, key_flags | KF_REPEAT | KF_UP)));
+    dmPlatform::PollEvents(m_Window);
+
+    DX12Context* context = (DX12Context*) m_Context;
+    BOOL fullscreen;
+    ASSERT_EQ(S_OK, context->m_SwapChain->GetFullscreenState(&fullscreen, 0));
+    ASSERT_FALSE(fullscreen);
+    DrawFrame();
+}
+
 struct MinimizedDX12Test : public WindowResizeTest
 {
     void SetUp()

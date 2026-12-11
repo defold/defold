@@ -4,7 +4,8 @@
 engine/platform/src/linux/wayland_protocols/** text eol=lf linguist-generated=true
 engine/platform/src/linux/wayland_protocols/*-protocol.c whitespace=-blank-at-eof
 
-# Match the LF line endings in the bundled LuaJIT sources when applying the patch.
+# Match the LF line endings in the bundled sources when applying patches.
+external/libnogg/defold-simd.patch text eol=lf
 external/luajit/defold.patch text eol=lf
 
 # Preserve CRLF for the Windows DDF compiler wrappers.
