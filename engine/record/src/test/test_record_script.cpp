@@ -708,6 +708,16 @@ TEST_F(RecordScriptTest, CaptureAfterExtensionRendering)
 #endif
 
 #if defined(DM_TEST_SCREENSHOT)
+// Shutdown must cancel a pending screenshot and reject new requests from script finalizers.
+TEST_F(RecordScriptTest, ScreenshotDuringShutdown)
+{
+    ASSERT_TRUE(Run("assert(recorder.screenshot({}, callback))"));
+    EngineDelete();
+    EXPECT_TRUE(Run("local ok, err = recorder.screenshot({path='late.png'}, callback); "
+                    "assert(ok == nil and type(err) == 'string' and #events == 0)"));
+    ASSERT_EQ(m_Refs, dmScript::GetLuaRefCount());
+}
+
 // A completed screenshot leaves an active recording and its Lua callback intact.
 TEST_F(RecordScriptTest, ScreenshotDuringRecording)
 {

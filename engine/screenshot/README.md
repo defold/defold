@@ -42,7 +42,7 @@ end)
 
 `after_frames` skips 0 to 600 rendered frames. The default of 0 captures the next post-render callback. Capture uses the target's dimensions at that frame. Deleting the target while waiting delivers `EVENT_ERROR`.
 
-Lua and HTTP share one screenshot slot. A busy or unsupported request returns `nil, error`. An accepted request returns `true` and invokes the callback once during engine update, provided the initiating script still exists. `EVENT_SCREENSHOT_READY` includes `width` and `height`, plus `path` for files or `buffer` and `type = image.TYPE_RGBA` for memory. `EVENT_SCREENSHOT_SAVED` is an alias for the same success event. `EVENT_ERROR` includes an `error` string.
+Lua and HTTP share one screenshot slot. `recorder.screenshot()` returns `nil, error` if the slot is busy, the source is unsupported, or engine shutdown has begun. An accepted request returns `true` and invokes the callback once during engine update, provided the initiating script still exists and the engine is running. `EVENT_SCREENSHOT_READY` includes `width` and `height`, plus `path` for files or `buffer` and `type = image.TYPE_RGBA` for memory. `EVENT_SCREENSHOT_SAVED` is an alias for the same success event. `EVENT_ERROR` includes an `error` string.
 
 ## Engine HTTP service
 

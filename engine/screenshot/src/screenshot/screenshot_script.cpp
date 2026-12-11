@@ -24,6 +24,7 @@
 
 namespace dmScreenshot
 {
+    static bool                       g_Initialized;
     static dmScript::LuaCallbackInfo* g_Callback;
 
     static void ScriptComplete(void*, CaptureResult& capture)
@@ -117,6 +118,13 @@ namespace dmScreenshot
             lua_pop(L, 1);
         }
 
+        if (!g_Initialized)
+        {
+            lua_pushnil(L);
+            lua_pushliteral(L, "Cannot take a screenshot because the engine is shutting down.");
+            return 2;
+        }
+
         dmScript::LuaCallbackInfo* callback = dmScript::CreateCallback(L, 2);
         if (!callback)
         {
@@ -151,11 +159,13 @@ namespace dmScreenshot
         lua_pushinteger(L, dmRecorder::EVENT_SCREENSHOT_SAVED);
         lua_setfield(L, -2, "EVENT_SCREENSHOT_SAVED");
         lua_pop(L, 1);
+        g_Initialized = true;
         return dmExtension::RESULT_OK;
     }
 
     static dmExtension::Result FinalizeScript(dmExtension::Params*)
     {
+        g_Initialized = false;
         if (g_Callback)
         {
             Finalize();

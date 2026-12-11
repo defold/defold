@@ -62,6 +62,32 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
     return true;
 }
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+// A scissored draw must not clip the MSAA resolve or lose the scissor state,
+// whether readback or a target switch triggers the resolve.
+static bool CheckScissoredResolve(dmGraphics::HContext context, dmGraphics::HRenderTarget target, bool unbind)
+{
+    using namespace dmGraphics;
+    const uint8_t red = unbind ? 97 : 41;
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, red, 0, 0, 255, 1.0f, 0);
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, 0, 0, 1, 1);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+    if (unbind)
+    {
+        SetRenderTarget(context, 0, RenderTargetBindingParams());
+    }
+
+    ReadPixelsParams outside = { 1, 1, 1, 1 };
+    uint8_t pixel[4];
+    const bool valid = ReadPixels(context, target, outside, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_OK &&
+                       pixel[2] == red && glIsEnabled(GL_SCISSOR_TEST);
+    DisableState(context, STATE_SCISSOR_TEST);
+    return valid;
+}
+
+#endif
+
 // Verifies target selection, MSAA resolve, cube faces, BGRA packing and invalid
 // regions. The capture harness supplies an MRT draw; DX12 uses per-attachment clears.
 // The caller owns an active frame and supplies a target to restore afterwards.
@@ -175,6 +201,14 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
 
             ReadPixels(context, 0, 0, 1, 1, pixels, sizeof(pixels));
             valid &= pixels[0] == 91 && pixels[1] == 81 && pixels[2] == 51;
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+            if (kind == 1 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
+            {
+                valid &= CheckScissoredResolve(context, target, false);
+                valid &= CheckScissoredResolve(context, target, true);
+            }
+
+#endif
             RenderTargetBindingParams transient = {};
             transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
             SetRenderTarget(context, target, transient);

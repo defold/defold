@@ -95,6 +95,7 @@ namespace dmRecord
      * may be pending across Lua and HTTP. Video recording can run concurrently.
      * Completion runs in engine update when the PNG or pixel buffer is ready, or capture fails.
      * Deleting the calling script suppresses the callback. The caller owns the file or buffer.
+     * Once engine shutdown begins, new requests return nil and an error.
      * @name recorder.screenshot
      * @param options [type:recorder.screenshot_options] screenshot options
      * @param callback [type:fun(self:script_instance, event:recorder.EVENT, result:recorder.screenshot_result)] Called with [ref:recorder.EVENT_SCREENSHOT_READY] or [ref:recorder.EVENT_ERROR].

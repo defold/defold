@@ -5259,6 +5259,13 @@ static void LogFrameBufferError(GLenum status)
             return;
         }
 
+        // Blits obey the applied scissor test, but the resolve must cover the entire attachment.
+        const bool scissor_enabled = context->m_PipelineState.m_ScissorTestEnabled;
+        if (scissor_enabled)
+        {
+            glDisable(GL_SCISSOR_TEST);
+        }
+
         glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GetGLHandle(context, rt->m_ResolveId));
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
@@ -5273,7 +5280,12 @@ static void LogFrameBufferError(GLenum status)
                 CHECK_GL_ERROR;
             }
         }
+
         glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
+        if (scissor_enabled)
+        {
+            glEnable(GL_SCISSOR_TEST);
+        }
     }
 
     static void OpenGLSetRenderTarget(HContext _context, HRenderTarget render_target, const RenderTargetBindingParams& params)
