@@ -1280,7 +1280,8 @@ namespace dmInput
                             {
                                 if (input.m_Index != INVALID_INDEX)
                                 {
-                                    float v = ApplyGamepadModifiers(packet, input);
+                                    // A cleared axis can map to a half-pressed trigger. Release all actions on disconnect.
+                                    float v = connected ? ApplyGamepadModifiers(packet, input) : 0.0f;
                                     Action* action = gamepad_binding->m_Actions.Get(trigger.m_ActionId);
                                     if (action != 0x0)
                                     {
