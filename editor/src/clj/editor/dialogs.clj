@@ -49,11 +49,10 @@
             [util.thread-util :as thread-util])
   (:import [clojure.lang Named]
            [com.defold.control ClippingContainer]
-           [com.defold.editor MacOSFileDialog]
            [com.sun.javafx.util Utils]
            [java.io File]
            [java.nio.file Path Paths]
-           [java.util List]
+           [java.util Collection List]
            [javafx.application Platform]
            [javafx.beans.value ChangeListener]
            [javafx.collections ListChangeListener]
@@ -550,44 +549,23 @@
                 :default-button true
                 :result :continue}]}))
 
-(defn- make-file-chooser
-  ^FileChooser [^String title filter-descs ^File initial-file]
-  (let [chooser (FileChooser.)
-        initial-directory (some-> initial-file .getParentFile)]
-    (when (and initial-directory (.exists initial-directory))
-      (.setInitialDirectory chooser initial-directory))
-    (when-let [initial-file-name (some-> initial-file .getName coll/not-empty)]
-      (.setInitialFileName chooser initial-file-name))
-    (doseq [[description & extensions] filter-descs]
-      (.add (.getExtensionFilters chooser)
-            (FileChooser$ExtensionFilter. ^String description ^List (vec extensions))))
-    (.setTitle chooser title)
-    chooser))
-
 (defn make-file-dialog
   ^File [^String title filter-descs ^File initial-file ^Window owner-window]
-  (.showOpenDialog (make-file-chooser title filter-descs initial-file) owner-window))
-
-(defn make-open-project-dialog
-  ^File [^File initial-file ^Window owner-window localization]
-  (let [title
-        (localization (localization/message "welcome.open-from-disk.dialog.title"))
-
-        filter-label
-        (localization (localization/message "welcome.open-from-disk.dialog.filter.defold"))
-
-        chooser
-        (make-file-chooser title [[filter-label "*.project"]] initial-file)]
-    (if-not (os/is-mac-os?)
-      (.showOpenDialog chooser owner-window)
-      (MacOSFileDialog/showOpenDialog
-        chooser
-        owner-window
-        (localization (localization/message "menu.edit"))
-        (localization (localization/message "command.edit.cut"))
-        (localization (localization/message "command.edit.copy"))
-        (localization (localization/message "command.edit.paste"))
-        (localization (localization/message "command.code.select-all"))))))
+  (let [chooser (FileChooser.)
+        initial-directory (some-> initial-file .getParentFile)
+        initial-file-name (some-> initial-file .getName)
+        extension-filters (map (fn [filter-desc]
+                                 (let [description ^String (first filter-desc)
+                                       extensions ^List (vec (rest filter-desc))]
+                                   (FileChooser$ExtensionFilter. description extensions)))
+                               filter-descs)]
+    (when (and (some? initial-directory) (.exists initial-directory))
+      (.setInitialDirectory chooser initial-directory))
+    (when (some? (not-empty initial-file-name))
+      (.setInitialFileName chooser initial-file-name))
+    (.addAll (.getExtensionFilters chooser) ^Collection extension-filters)
+    (.setTitle chooser title)
+    (.showOpenDialog chooser owner-window)))
 
 (defn make-directory-dialog
   ^File [^String title ^File initial-dir ^Window owner-window]

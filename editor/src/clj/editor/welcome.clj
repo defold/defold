@@ -24,10 +24,10 @@
             [editor.dialogs :as dialogs]
             [editor.error-reporting :as error-reporting]
             [editor.fs :as fs]
-            [editor.fxui :as fxui]
             [editor.game-project-core :as game-project-core]
             [editor.icons :as icons]
             [editor.localization :as localization]
+            [editor.os :as os]
             [editor.prefs :as prefs]
             [editor.progress :as progress]
             [editor.settings-core :as settings-core]
@@ -42,6 +42,7 @@
             [util.time :as time])
   (:import [clojure.lang ExceptionInfo]
            [com.defold.control UpdatableListCell]
+           [com.defold.editor MacOSDockMenu]
            [java.io File FileOutputStream PushbackReader]
            [java.net MalformedURLException SocketException SocketTimeoutException URL UnknownHostException]
            [java.time Instant]
@@ -326,11 +327,20 @@
 ;; -----------------------------------------------------------------------------
 
 (defn- show-open-from-disk-dialog! [^File last-opened-project-directory close-dialog-and-open-project! localization ^Event event]
-  (let [window (fxui/event->window event)
+  (let [^Node button (.getSource event)
+        scene (.getScene button)
+        window (.getWindow scene)
+        filter-descs [[(localization (localization/message "welcome.open-from-disk.dialog.filter.defold")) "*.project"]]
+        initial-file (some-> last-opened-project-directory (io/file "game.project"))
 
-        initial-file
-        (some-> last-opened-project-directory (io/file "game.project"))]
-    (when-let [project-file (dialogs/make-open-project-dialog initial-file window localization)]
+        title
+        (localization (localization/message "welcome.open-from-disk.dialog.title"))
+
+        show-dialog!
+        #(dialogs/make-file-dialog title filter-descs initial-file window)]
+    (when-let [project-file (if (os/is-mac-os?)
+                              (MacOSDockMenu/withClipboardShortcuts show-dialog!)
+                              (show-dialog!))]
       (close-dialog-and-open-project! project-file false))))
 
 (defn- timestamp-label [timestamp localization]
