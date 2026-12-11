@@ -36,7 +36,6 @@
            [java.text Format]
            [java.util Collection WeakHashMap]
            [java.util.concurrent Executor]
-           [java.util.concurrent.atomic AtomicReference]
            [javafx.application Platform]
            [javafx.beans.value WritableValue]
            [javafx.scene.control Labeled MenuItem Tab TableColumnBase Tooltip]
@@ -85,7 +84,7 @@
 ;;        ;; - locale-specific formatter of lists like `a, b, or c`
 ;;        :list-or com.ibm.icu.text.ListFormatter
 ;;        ;; - locale-specific date formatter (e.g. 2025-09-17 or 9/17/25)
-;;        :date fn:date->string}))))
+;;        :date com.ibm.icu.text.DateFormat}))))
 
 (def javafx-executor
   (reify Executor
@@ -145,18 +144,6 @@
 (defn- localization-state? [x]
   (instance? LocalizationState x))
 
-(defn- make-format-function [make-formatter]
-  ;; Check out an ICU formatter for exclusive use. Concurrent calls can create
-  ;; their own formatters, and at most one idle formatter is kept for reuse.
-  (let [idle-formatter (AtomicReference. (make-formatter))]
-    (fn format-value [value]
-      (let [^Format formatter
-            (or (.getAndSet idle-formatter nil) (make-formatter))]
-        (try
-          (.format formatter value)
-          (finally
-            (.compareAndSet idle-formatter nil formatter)))))))
-
 (defn- make-localization-state [^String locale bundles listeners]
   (let [u-locale (ULocale/createCanonical locale)
         u-locale-chain (vec
@@ -184,13 +171,13 @@
                           (if (acc k)
                             acc
                             (assoc! acc k (try
-                                            (let [format-arguments
-                                                  (make-format-function
-                                                    (fn make-message-formatter []
-                                                      (MessageFormat. v u-locale)))]
+                                            (let [formatter
+                                                  (MessageFormat. v u-locale)]
                                               (fn format-message [arg]
                                                 (try
-                                                  (format-arguments arg)
+                                                  ;; ICU formatters are mutable.
+                                                  (locking formatter
+                                                    (.format formatter arg))
                                                   (catch Exception e
                                                     (if (system/defold-dev?)
                                                       (str "!" k "! " (or (ex-message e) (.getSimpleName (class e))))
@@ -215,9 +202,7 @@
       available-locales
       (ListFormatter/getInstance u-locale ListFormatter$Type/AND ListFormatter$Width/WIDE)
       (ListFormatter/getInstance u-locale ListFormatter$Type/OR ListFormatter$Width/WIDE)
-      (make-format-function
-        (fn make-short-date-formatter []
-          (DateFormat/getDateInstance DateFormat/SHORT u-locale))))))
+      (DateFormat/getDateInstance DateFormat/SHORT u-locale))))
 
 (defonce/type Localization [prefs ^Agent agent]
   IRef
@@ -577,7 +562,9 @@
 (defonce/record Date [date]
   MessagePattern
   (format [_ state]
-    ((.-date ^LocalizationState state) date)))
+    (let [^Format formatter (.-date ^LocalizationState state)]
+      (locking formatter
+        (.format formatter date)))))
 
 (defn date
   "Create a date message pattern (e.g. 2025-09-17 or 09/17/25)
