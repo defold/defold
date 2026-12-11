@@ -22,6 +22,14 @@ class Win32GamepadTest : public jc_test_base_class
     protected:
     static bool OnConnection(uint32_t index, bool connected, void* data)
     {
+        if (connected)
+        {
+            Win32GamepadTest* test = (Win32GamepadTest*)data;
+            dmHID::HGamepad gamepad = dmHID::GetGamepad(test->m_Context, index);
+            test->m_MappingSupport = dmHID::GetGamepadMappingSupport(test->m_Context, gamepad);
+            dmHID::GetGamepadDeviceName(test->m_Context, gamepad, test->m_Name);
+        }
+
         return true;
     }
 
@@ -29,6 +37,9 @@ class Win32GamepadTest : public jc_test_base_class
     {
         InitMockDirectInput();
         g_DirectStatus = DI_NOTATTACHED;
+        g_Connected[0] = false;
+        m_MappingSupport = 0;
+        m_Name[0] = 0;
         m_Window = dmPlatform::NewWindow();
         ASSERT_TRUE(m_Window);
         WindowCreateParams params;
@@ -55,6 +66,7 @@ class Win32GamepadTest : public jc_test_base_class
 
     void ConnectDirectInput()
     {
+        g_DirectRead = DI_OK;
         g_DirectStatus = DI_OK;
         SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
         dmHID::Update(m_Context);
@@ -63,6 +75,8 @@ class Win32GamepadTest : public jc_test_base_class
     HWindow         m_Window;
     dmHID::HContext m_Context;
     dmHID::HGamepad m_Gamepad;
+    uint32_t        m_MappingSupport;
+    char            m_Name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
 };
 
 // Unplugging between separate control reads used to leave a hat count with no buttons to remap.
@@ -94,6 +108,38 @@ TEST_F(Win32GamepadTest, OneSamplePerUpdate)
     EXPECT_EQ(0.0f, packet.m_Axis[0]);
     EXPECT_EQ(0U, packet.m_Hat[0]);
     EXPECT_EQ(0U, packet.m_Buttons[0]);
+}
+
+// A slot can change drivers in a single poll. The callback must see the replacement's identity and layout.
+TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
+{
+    ConnectDirectInput();
+    ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+    EXPECT_EQ((uint32_t)dmHID::GAMEPAD_MAPPING_SUPPORT_NONE, m_MappingSupport);
+    EXPECT_STREQ("J", m_Name);
+    dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
+
+    g_DirectRead = DIERR_INPUTLOST;
+    g_DirectStatus = DI_NOTATTACHED;
+    g_Connected[0] = true;
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+    EXPECT_EQ((uint32_t)dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC, m_MappingSupport);
+    EXPECT_STREQ("Xbox Controller", m_Name);
+    dmHID::GamepadPacket packet;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(1U << 12, packet.m_Buttons[0]);
+
+    g_Connected[0] = false;
+    ConnectDirectInput();
+    ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+    EXPECT_EQ((uint32_t)dmHID::GAMEPAD_MAPPING_SUPPORT_NONE, m_MappingSupport);
+    EXPECT_STREQ("J", m_Name);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ((1U << 3) | (1U << 4), packet.m_Buttons[0]);
+    EXPECT_EQ(0.0f, packet.m_Axis[4]);
 }
 
 int main(int argc, char** argv)
