@@ -19,7 +19,6 @@
 #include <dlib/array.h>
 #include <script/script.h>
 #include <gameobject/script.h>
-#include <physics/box2d/box2d_physics.h>
 
 #include "gamesys.h"
 #include "script_box2d_v3.h"
@@ -739,14 +738,7 @@ namespace dmGameSystem
     static int Shape_EnableContactEvents(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 0);
-        b2ShapeId shape = CheckShape(L, 1);
-        bool enable = lua_toboolean(L, GetShapeValueIndex(L, 1));
-        if (!enable && !b2Shape_IsSensor(shape) && b2Shape_AreContactEventsEnabled(shape))
-        {
-            dmPhysics::EnableContactScanFallback(b2Shape_GetWorld(shape));
-        }
-
-        b2Shape_EnableContactEvents(shape, enable);
+        b2Shape_EnableContactEvents(CheckShape(L, 1), lua_toboolean(L, GetShapeValueIndex(L, 1)));
         return 0;
     }
 

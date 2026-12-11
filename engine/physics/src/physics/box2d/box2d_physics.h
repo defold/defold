@@ -108,8 +108,6 @@ namespace dmPhysics
         // Grids represent each layer as a separate body
         ShapeData** m_Shapes;
         uint8_t     m_ShapeCount;
-        uint8_t     m_TransformSyncPending:1;
-        uint8_t     :7;
     };
 
     struct ContactPair
@@ -129,13 +127,6 @@ namespace dmPhysics
     void FinishBox2DTask(void* task, void* user_context);
 
     struct ContactCollection;
-
-    // Use contact queries for the lifetime of a world whose contacts can lack touch events.
-    void EnableContactScanFallback(b2WorldId world_id);
-    // Check whether disabling contact events on this body can suppress solid contact events.
-    void EnableContactScanFallback(b2BodyId body_id);
-    // Request synchronization after a native teleport using GetCollisionObjectContext2D's body context.
-    void RequestTransformSync(void* body_context);
 
     struct World2D
     {
@@ -162,9 +153,7 @@ namespace dmPhysics
         dmArray<b2ShapeId>          m_GetSensorOverlapsScratchBuffer;
 
         uint8_t                     m_AllowDynamicTransforms:1;
-        uint8_t                     m_UseContactScanFallback:1;
-        uint8_t                     m_ContactEventsInitialized:1;
-        uint8_t                     :5;
+        uint8_t                     :7;
     };
 
     struct Context2D

@@ -20,7 +20,7 @@
 #include "components/bullet3d/comp_collision_object_bullet3d.h"
 
 #if defined(DM_PHYSICS_BOX2D_V3)
-#include <physics/box2d/box2d_physics.h>
+#include <box2d/box2d.h>
 #else
 #include <Box2D/Box2D.h>
 #endif
@@ -168,20 +168,6 @@ TEST_F(PhysicsPostStepTest, NativeWorldAndContacts)
     ASSERT_EQ(m_UpdateContext.m_DT, m_Probe.m_Dt);
     ASSERT_NE(0.0f, dmGameObject::GetWorldPosition(m_Probe.m_Instance).getX());
 }
-
-#if defined(DM_PHYSICS_BOX2D_V3)
-// Delivering post-step notifications must keep Box2D event buffers eligible on subsequent steps.
-TEST_F(PhysicsPostStepTest, PostStepObserversPreserveEventBuffers)
-{
-    m_UpdateContext.m_DT = 1.0f / 30.0f;
-    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_EQ(2u, m_Probe.m_Count[0]);
-    ASSERT_EQ(2u, m_Probe.m_Count[1]);
-    dmPhysics::HWorld2D world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
-    ASSERT_FALSE(world->m_UseContactScanFallback);
-}
-#endif
 
 // Fixed mode publishes per actual world update, including multiple fixed updates and frames without a fixed step.
 TEST_F(PhysicsPostStepTest, FixedStepTiming)

@@ -20,11 +20,9 @@
 #include <dlib/array.h>
 #include <dlib/log.h>
 #include <gameobject/script.h>
-#include <physics/box2d/box2d_physics.h>
 
 #include "gamesys.h"
 #include "gamesys_private.h"
-#include "components/box2d/comp_collision_object_box2d.h"
 #include "components/comp_collision_object.h"
 
 #include "script_box2d_v3.h"
@@ -416,12 +414,6 @@ namespace dmGameSystem
         float angle = luaL_checknumber(L, 3);
         b2Rot rot = b2MakeRot(angle);
         b2Body_SetTransform(*body, position, rot);
-        void* component = b2Body_GetUserData(*body);
-        if (component)
-        {
-            dmPhysics::RequestTransformSync(CompCollisionObjectGetBox2DBody(component));
-        }
-
         return 0;
     }
 
@@ -697,11 +689,6 @@ namespace dmGameSystem
             return luaL_error(L, "Could not resolve created shape.");
         }
 
-        if (!shape_create_def.isSensor && !shape_create_def.enableContactEvents)
-        {
-            dmPhysics::EnableContactScanFallback(b2Body_GetWorld(*body));
-        }
-
         PushShapeInfo(L, shape, shape_index);
         return 1;
     }
@@ -952,13 +939,7 @@ namespace dmGameSystem
     {
         DM_LUA_STACK_CHECK(L, 0);
         b2BodyId* body = CheckBody(L, 1);
-        bool enable = lua_toboolean(L, 2);
-        if (!enable)
-        {
-            dmPhysics::EnableContactScanFallback(*body);
-        }
-
-        b2Body_EnableContactEvents(*body, enable);
+        b2Body_EnableContactEvents(*body, lua_toboolean(L, 2));
         return 0;
     }
 
