@@ -1079,7 +1079,7 @@ jobs:
       - *step_notify
 
   test-editor-linux:
-    needs: [build-bob, build-sdk]
+    needs: [bld-eng, build-bob, build-sdk]
     runs-on: ubuntu-22.04
     # build-sdk is skipped for a contrib build, which would skip this job as well. Every
     # other reason for build-sdk not succeeding - including a skip_sdk dispatch - still
@@ -1094,13 +1094,15 @@ jobs:
       - *step_cache_dcache
       - *step_cache_lein
       - *step_java
-      - *step_cmake
-      - *step_linux_clang
+      - *step_restore_engine_cache
+      - *step_install_cached_ext
+      - *step_cmake_on_miss
+      - *step_clang_on_miss
       - name: "Install dependencies"
         env:
           APT_SETUP: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libglw1-mesa-dev
         run: *retry_apt_setup
-      - *step_build_external
+      - *step_build_ext_on_miss
       - *step_download_bob
       - &step_download_dynamo_home
         name: "Download engine build"

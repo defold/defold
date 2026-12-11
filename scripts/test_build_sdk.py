@@ -62,7 +62,7 @@ class BuildStartupTests(unittest.TestCase):
         jobs = workflow['jobs']
         step = next(step for step in jobs['build-bob']['steps']
                     if step.get('name') == 'Install cached engine dependencies')
-        for job in ('build-bob', 'test-bob', 'build-editor'):
+        for job in ('build-bob', 'test-bob', 'build-editor', 'test-editor-linux'):
             self.assertIn('bld-eng', jobs[job]['needs'], job)
             self.assertIn(step, jobs[job]['steps'], job)
         with tempfile.TemporaryDirectory(prefix='cached environment ') as directory:
