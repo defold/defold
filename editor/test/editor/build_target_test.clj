@@ -25,6 +25,7 @@
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [support.test-support :refer [with-clean-system]]
+            [util.coll :as coll]
             [util.digestable :as digestable])
   (:import [com.google.protobuf ByteString]
            [java.io StringWriter]
@@ -204,15 +205,25 @@
         (g/error-fatal (.getMessage error)
                        (ex-data error))))))
 
+(defn- resource-build-targets [project]
+  ;; Material targets compile shaders. Evaluate the read-only nodes in parallel
+  ;; with a separate graph evaluation context per node, preserving path order.
+  (let [nodes-by-path (g/node-value project :nodes-by-resource-path)
+
+        results
+        (coll/pmapv
+          (fn resource-targets [[resource-path resource-node]]
+            [resource-path (build-targets-or-error resource-node)])
+          (sort-by key nodes-by-path))]
+    (coll/into-> results []
+      (remove (comp coll/empty? second)))))
+
 (defn- all-build-targets [project]
-  (build/resolve-dependencies
-    (->> (g/node-value project :nodes-by-resource-path)
-         (sort-by key)
-         (map val)
-         (map build-targets-or-error)
-         (remove g/error?)
-         (remove empty?))
-    project))
+  (let [build-targets
+        (coll/into-> (resource-build-targets project) []
+          (map second)
+          (remove g/error?))]
+    (build/resolve-dependencies build-targets project)))
 
 (defn- build-target-content-hashes-by-path [project]
   (into (sorted-map)
@@ -222,12 +233,8 @@
 
 (deftest build-targets-produce-no-errors
   (test-util/with-loaded-project project-path
-    (let [resource-nodes-by-path (g/node-value project :nodes-by-resource-path)
-          resource-results (keep (fn [[proj-path resource-node]]
-                                   (let [build-targets (build-targets-or-error resource-node)]
-                                     (when (seq build-targets)
-                                       [proj-path build-targets])))
-                                 (sort-by key resource-nodes-by-path))
+    (let [resource-results (resource-build-targets project)
+
           build-target-errors (into (sorted-map)
                                     (filter (comp g/error? second))
                                     resource-results)
