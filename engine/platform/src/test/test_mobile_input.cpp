@@ -75,7 +75,7 @@ static void OnCharacter(void* user_data, int codepoint)
     *(int*)user_data = codepoint;
 }
 
-// Text input filters control characters and forwards a Unicode press only to a registered callback.
+// Text input filters controls and invalid Unicode scalars before calling the registered listener.
 TEST_F(MobileInput, TextEvents)
 {
     g_TextCount = 0;
@@ -85,15 +85,19 @@ TEST_F(MobileInput, TextEvents)
     dmNativeInputChar(0x1f, NATIVE_PRESS);
     dmNativeInputChar(0x7f, NATIVE_PRESS);
     dmNativeInputChar(0x9f, NATIVE_PRESS);
+    dmNativeInputChar(0xd800, NATIVE_PRESS);
+    dmNativeInputChar(0xdfff, NATIVE_PRESS);
+    dmNativeInputChar(0x110000, NATIVE_PRESS);
     dmNativeInputChar('a', NATIVE_RELEASE);
     ASSERT_EQ(0, g_TextCount);
     dmNativeInputChar(' ', NATIVE_PRESS);
     dmNativeInputChar(0x1f600, NATIVE_PRESS);
-    ASSERT_EQ(2, g_TextCount);
+    dmNativeInputChar(0x1f600, NATIVE_PRESS);
+    ASSERT_EQ(3, g_TextCount);
     ASSERT_EQ(0x1f600, codepoint);
     m_Callbacks.m_CharCallback = 0;
     dmNativeInputChar('a', NATIVE_PRESS);
-    ASSERT_EQ(2, g_TextCount);
+    ASSERT_EQ(3, g_TextCount);
 }
 
 // Opening the next window starts with clean pointer, keyboard and touch state.

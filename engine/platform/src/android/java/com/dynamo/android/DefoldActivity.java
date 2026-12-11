@@ -242,13 +242,18 @@ public class DefoldActivity extends NativeActivity {
 
     }
 
-    public synchronized void sendInputText(final String text) {
-        int charCount = text.length();
-        for (int i = 0; i < charCount; ++i) {
-            int c = text.codePointAt(i);
-            dmNativeInputCharNative(c);
+    private void sendCodePoints(String text)
+    {
+        for (int i = 0; i < text.length();)
+        {
+            int codePoint = text.codePointAt(i);
+            dmNativeInputCharNative(codePoint);
+            i += Character.charCount(codePoint);
         }
+    }
 
+    public synchronized void sendInputText(final String text) {
+        sendCodePoints(text);
         sendMarkedText("");
     }
 
@@ -361,12 +366,7 @@ public class DefoldActivity extends NativeActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_MULTIPLE && event.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN) {
-            String chars = event.getCharacters();
-            int charCount = chars.length();
-            for (int i = 0; i < charCount; ++i) {
-                int c = chars.codePointAt(i);
-                dmNativeInputCharNative(c);
-            }
+            sendCodePoints(event.getCharacters());
         }
         return super.dispatchKeyEvent(event);
     }
