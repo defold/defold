@@ -254,22 +254,30 @@ TEST_F(AndroidGamepadTest, DatabaseTriggerRestValues)
     }
 }
 
-// Verifies legacy mappings retain the original Android state after automatic mapping was previously selected.
+// Switching back to Android's legacy mapping must preserve stick and hat directions without Linux remapping.
 TEST_F(AndroidGamepadTest, LegacyMapping)
 {
     SelectAutomaticMapping();
     dmHID::SetGamepadLayoutLegacy(m_Gamepad, true);
     dmHID::SetGamepadMapping(m_Context, m_Gamepad, 0);
     dmNativeJoy[0].Button[3] = 1;
+    dmNativeJoy[0].Axis[1] = -0.5f;
     dmNativeJoy[0].Axis[2] = 0.75f;
+    dmNativeJoy[0].Axis[3] = 0.25f;
+    dmNativeJoy[0].Axis[6] = 1.0f;
+    dmNativeJoy[0].Axis[7] = -1.0f;
     dmNativeJoy[0].AxisEventMask = ~(uint64_t)0;
     dmNativeJoy[0].AxisInitialMask = 0;
-    dmNativeJoy[0].Hats = 2;
+    dmNativeJoy[0].Hats = NATIVE_HAT_RIGHT | NATIVE_HAT_UP;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadButton(&m_Gamepad->m_Packet, 3));
     ASSERT_FALSE(dmHID::GetGamepadButton(&m_Gamepad->m_Packet, 2));
-    ASSERT_EQ(0.75f, m_Gamepad->m_Packet.m_Axis[2]);
-    ASSERT_EQ(2U, m_Gamepad->m_Packet.m_Hat[0]);
+    EXPECT_EQ(-0.5f, m_Gamepad->m_Packet.m_Axis[1]);
+    EXPECT_EQ(0.75f, m_Gamepad->m_Packet.m_Axis[2]);
+    EXPECT_EQ(0.25f, m_Gamepad->m_Packet.m_Axis[3]);
+    EXPECT_EQ(1.0f, m_Gamepad->m_Packet.m_Axis[6]);
+    EXPECT_EQ(-1.0f, m_Gamepad->m_Packet.m_Axis[7]);
+    ASSERT_EQ(NATIVE_HAT_RIGHT | NATIVE_HAT_UP, m_Gamepad->m_Packet.m_Hat[0]);
     ASSERT_EQ((uint32_t)dmHID::MAX_GAMEPAD_BUTTON_COUNT, dmHID::GetGamepadButtonCount(m_Gamepad));
 }
 

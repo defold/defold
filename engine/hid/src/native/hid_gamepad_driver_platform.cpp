@@ -340,7 +340,7 @@ namespace dmHID
 
 #if defined(DM_PLATFORM_WINDOWS)
         ConfigureWin32Gamepad(&new_device);
-#elif defined(__linux__)
+#elif defined(DM_PLATFORM_LINUX)
         // Legacy Linux mappings use the original button and hat layout.
         new_device.m_RemapStrategy = GAMEPAD_REMAP_STRATEGY_LEGACY_LINUX;
 #endif
