@@ -490,10 +490,10 @@ namespace dmHID
             return buttons;
         }
 
-        // Move the appended hat directions to the front for legacy Windows mappings.
-        Gamepad* gamepad                = platform_gamepad->m_Gamepad;
-        int32_t hats_button_count       = gamepad->m_HatCount * 4;
-        int32_t hats_start              = gamepad->m_ButtonCount - hats_button_count;
+        // Legacy Windows bindings reserve four buttons per hat before the physical buttons.
+        DM_STATIC_ASSERT(MAX_GAMEPAD_HAT_COUNT * 4 <= MAX_GAMEPAD_BUTTON_COUNT, legacy_hat_buttons_must_fit);
+        Gamepad* gamepad = platform_gamepad->m_Gamepad;
+        uint32_t hats_button_count = gamepad->m_HatCount * 4;
         uint8_t* buttons_remapped_start = buttons_remapped + hats_button_count;
 
         if (platform_gamepad->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT)
@@ -538,18 +538,20 @@ namespace dmHID
         }
         else if (platform_gamepad->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_DINPUT)
         {
-            // For direct input devices, we can take all buttons as is without explicit button remapping (except dpads)
-            memcpy(buttons_remapped_start, buttons, hats_start);
+            // The count includes the hat buttons and is already limited to the HID packet capacity.
+            uint32_t physical_count = gamepad->m_ButtonCount - hats_button_count;
+            memcpy(buttons_remapped_start, buttons, physical_count);
         }
 
-        // For both remap variants we put all the hat buttons in the front of the array
-        for (int i = 0; i < gamepad->m_HatCount; ++i)
+        // Appended directions may have been truncated. Read the original mask in legacy order.
+        for (uint32_t i = 0; i < gamepad->m_HatCount; ++i)
         {
-            uint32_t hat_base = i * gamepad->m_HatCount;
-            buttons_remapped[hat_base + 0] = buttons[hats_start + hat_base];
-            buttons_remapped[hat_base + 1] = buttons[hats_start + hat_base + 2];
-            buttons_remapped[hat_base + 2] = buttons[hats_start + hat_base + 3];
-            buttons_remapped[hat_base + 3] = buttons[hats_start + hat_base + 1];
+            uint8_t hat = gamepad->m_Packet.m_Hat[i];
+            uint32_t hat_base = i * 4;
+            buttons_remapped[hat_base + 0] = (hat & 1) != 0; // Up
+            buttons_remapped[hat_base + 1] = (hat & 4) != 0; // Down
+            buttons_remapped[hat_base + 2] = (hat & 8) != 0; // Left
+            buttons_remapped[hat_base + 3] = (hat & 2) != 0; // Right
         }
 
         return buttons_remapped;
