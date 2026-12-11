@@ -1412,7 +1412,7 @@ namespace dmRender
                 return luaL_error(L, "Render resource is not a render target");
             }
 
-            return render_resource->m_Resource;
+            return render_resource->GetHandle();
         }
         return luaL_error(L, "Invalid render target.");
     }
@@ -1700,7 +1700,7 @@ namespace dmRender
                 return DM_LUA_ERROR("Render resource is not a render target");
             }
 
-            asset_handle = (dmGraphics::HRenderTarget) render_resource->m_Resource;
+            asset_handle = render_resource->GetHandle();
             asset_type   = dmGraphics::ASSET_TYPE_RENDER_TARGET;
         }
         else
@@ -3614,7 +3614,7 @@ bail:
         render_script_instance->m_RenderScript = render_script;
     }
 
-    void AddRenderScriptInstanceRenderResource(HRenderScriptInstance render_script_instance, const char* name, uint64_t resource, RenderResourceType type)
+    static void AddRenderScriptBinding(HRenderScriptInstance render_script_instance, const char* name, const RenderResource& binding)
     {
         if (render_script_instance->m_RenderResources.Full())
         {
@@ -3622,15 +3622,83 @@ bail:
             render_script_instance->m_RenderResources.SetCapacity(2 * new_capacity, new_capacity);
         }
 
-        RenderResource res = {};
-        res.m_Resource     = resource;
-        res.m_Type         = type;
-        render_script_instance->m_RenderResources.Put(dmHashString64(name), res);
+        render_script_instance->m_RenderResources.Put(dmHashString64(name), binding);
+    }
+
+    void AddRenderScriptInstanceRenderResource(HRenderScriptInstance instance, const char* name, uint64_t resource, RenderResourceType type)
+    {
+        RenderResource binding = {};
+        binding.m_Resource = resource;
+        binding.m_Type = type;
+        AddRenderScriptBinding(instance, name, binding);
+    }
+
+    void AddRenderScriptInstanceRenderTarget(HRenderScriptInstance instance, const char* name, const dmGraphics::HRenderTarget* target)
+    {
+        RenderResource binding = {};
+        binding.m_RenderTarget = target;
+        binding.m_Type = RENDER_RESOURCE_TYPE_RENDER_TARGET;
+        AddRenderScriptBinding(instance, name, binding);
     }
 
     void ClearRenderScriptInstanceRenderResources(HRenderScriptInstance render_script_instance)
     {
         render_script_instance->m_RenderResources.Clear();
+    }
+
+    static void RefreshRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t previous_resource, uint64_t resource,
+                                              const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count)
+    {
+        // Reload currently updates renderer bindings directly on the game thread.
+        // This is only safe inline, where that thread owns both game and rendering.
+        // Threaded reloads must route these updates to the render owner first.
+        assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_GAME));
+        assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_RENDER));
+        if (type == RENDER_RESOURCE_TYPE_MATERIAL && (uint64_t)context->m_Material == previous_resource)
+        {
+            context->m_Material = (HMaterial)resource;
+        }
+        else if (type == RENDER_RESOURCE_TYPE_COMPUTE && (uint64_t)context->m_ComputeProgram == previous_resource)
+        {
+            context->m_ComputeProgram = (HComputeProgram)resource;
+        }
+
+        for (uint32_t i = 0; i < context->m_TextureBindTable.Size(); ++i)
+        {
+            TextureBinding& texture_binding = context->m_TextureBindTable[i];
+            for (uint32_t j = 0; j < texture_count; ++j)
+            {
+                if (previous_textures[j] && texture_binding.m_Texture == previous_textures[j])
+                {
+                    texture_binding.m_Texture = textures ? textures[j] : 0;
+                    if (!texture_binding.m_Texture)
+                    {
+                        texture_binding.m_Samplerhash = 0;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    void RefreshRenderScriptInstanceRenderResource(HRenderScriptInstance instance, dmhash_t name_hash, uint64_t resource,
+                                                   const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count)
+    {
+        RenderResource* binding = instance->m_RenderResources.Get(name_hash);
+        RefreshRenderResourceBindings(instance->m_RenderContext, binding->m_Type, binding->GetHandle(), resource, previous_textures, textures, texture_count);
+        binding->m_Resource = resource;
+        binding->m_RenderTarget = 0;
+    }
+
+    void RefreshRenderTargetTextureBindings(HRenderContext context, const dmGraphics::HTexture* previous, const dmGraphics::HTexture* textures, uint32_t count)
+    {
+        RefreshRenderResourceBindings(context, RENDER_RESOURCE_TYPE_RENDER_TARGET, 0, 0, previous, textures, count);
+    }
+
+    void ClearRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t resource,
+                                     const dmGraphics::HTexture* textures, uint32_t texture_count)
+    {
+        RefreshRenderResourceBindings(context, type, resource, 0, textures, 0, texture_count);
     }
 
     RenderScriptResult RunScript(HRenderScriptInstance script_instance, RenderScriptFunction script_function, void* args)
@@ -3833,6 +3901,13 @@ bail:
         return RENDER_SCRIPT_RESULT_OK;
     }
 
+    void SetRenderScriptInstanceResourceCapture(HRenderScriptInstance instance, FRenderScriptResourceCapture capture, void* context, void* resource)
+    {
+        instance->m_CaptureResources = capture;
+        instance->m_ResourceCaptureContext = context;
+        instance->m_ResourceOwner = resource;
+    }
+
     RenderFrameResult RecordRenderScriptInstance(HRenderScriptInstance instance, float dt, HRenderFrameStorage frame)
     {
         DM_PROFILE("RecordRSI");
@@ -3844,6 +3919,20 @@ bail:
             ResetRenderFrame(instance->m_ScratchFrame);
         }
         instance->m_RecordingFrame = frame;
+
+        // Retain the complete declared resource set, including bindings inherited
+        // from earlier updates and render-target attachment aliases. Scratch is
+        // consumed synchronously by its owner; retaining that owner in its own
+        // scratch storage would create a self-reference cycle.
+        if (instance->m_CaptureResources && frame != instance->m_ScratchFrame)
+        {
+            RenderFrameResult result = instance->m_CaptureResources(instance->m_ResourceCaptureContext, instance->m_ResourceOwner, frame);
+            if (result != RENDER_FRAME_OK)
+            {
+                ClearRenderScriptCommands(instance);
+                return FailRenderFrame(frame, result);
+            }
+        }
 
         dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
         RenderScriptResult script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);

@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include <dmsdk/extension/extension.h>
+#include <dmsdk/gamesys/resources/res_material.h>
 #include <testmain/testmain.h>
 #include <dlib/testutil.h>
 
@@ -1263,6 +1264,103 @@ static bool InitGraphicsServiceTestEngine(dmEngine::HEngine engine)
     return dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
 }
 
+// Set while the compatibility test runs a frame so the test extension's PreRender
+// and PostRender hooks can check that Lua resource setters take effect immediately.
+static lua_State* g_ResourceCompatibilityLua = 0;
+
+static bool RunResourceCompatibilityScript(lua_State* L, const char* script)
+{
+    if (luaL_loadstring(L, script) != 0)
+    {
+        dmLogError("%s", lua_tostring(L, -1));
+        lua_pop(L, 1);
+        return false;
+    }
+
+    return dmScript::PCall(L, 0, 0) == 0;
+}
+
+static dmExtension::Result PreRenderMutationExtension(dmExtension::Params*)
+{
+    if (g_ResourceCompatibilityLua)
+    {
+        EXPECT_TRUE(RunResourceCompatibilityScript(g_ResourceCompatibilityLua, "require('resource_mutation.mutation').check('pre_render')"));
+    }
+
+    return dmExtension::RESULT_OK;
+}
+
+static dmExtension::Result PostRenderMutationExtension(dmExtension::Params*)
+{
+    if (g_ResourceCompatibilityLua)
+    {
+        EXPECT_TRUE(RunResourceCompatibilityScript(g_ResourceCompatibilityLua, "require('resource_mutation.mutation').check('post_render')"));
+    }
+
+    return dmExtension::RESULT_OK;
+}
+
+struct ExtensionCleanupProbe
+{
+    dmEngine::HEngine    m_Engine;
+    GraphicsServiceProbe m_DeleteBegin;
+    bool                 m_FinalizeCleanupComplete;
+};
+
+static ExtensionCleanupProbe* g_ExtensionCleanupProbe = 0;
+
+static void EnqueueExtensionCleanup(uint32_t value, dmRender::FGraphicsTaskComplete complete, void* context)
+{
+    dmRender::GraphicsTask task = {};
+    task.m_Execute = ExecuteGraphicsServiceProbe;
+    task.m_Complete = complete;
+    task.m_CompleteContext = context;
+    task.m_Payload = &value;
+    task.m_PayloadSize = sizeof(value);
+    dmRender::HGraphicsService service = dmRender::GetGraphicsService(g_ExtensionCleanupProbe->m_Engine->m_RenderContext);
+    EXPECT_EQ(dmRender::GRAPHICS_SERVICE_OK, dmRender::EnqueueGraphicsTask(service, task));
+}
+
+static void ExtensionCleanupEvent(dmExtension::Params*, dmhash_t event_id, const void* data, uint32_t)
+{
+    if (g_ExtensionCleanupProbe && event_id == dmEngine::EVENT_STATE &&
+        ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN)
+    {
+        EnqueueExtensionCleanup(55, CompleteGraphicsServiceProbe, &g_ExtensionCleanupProbe->m_DeleteBegin);
+    }
+}
+
+static void CompleteExtensionCleanup(void* context, int32_t result, const void*, uint32_t)
+{
+    ExtensionCleanupProbe* probe = (ExtensionCleanupProbe*)context;
+    ASSERT_EQ(7, result);
+    ASSERT_FALSE(dmRender::IsRendererInitialized(probe->m_Engine->m_RenderContext));
+    ASSERT_NE((dmResource::HFactory)0, probe->m_Engine->m_Factory);
+    probe->m_FinalizeCleanupComplete = true;
+}
+
+static dmExtension::Result FinalizeExtensionCleanup(dmExtension::Params* params)
+{
+    if (g_ExtensionCleanupProbe)
+    {
+        EXPECT_EQ(1u, g_ExtensionCleanupProbe->m_DeleteBegin.m_Completed);
+        EXPECT_EQ((void*)0, ContextRegistryGet(dmExtension::ParamsGetContextRegistry(params), RENDER_CONTEXT_NAME));
+        EnqueueExtensionCleanup(79, CompleteExtensionCleanup, g_ExtensionCleanupProbe);
+    }
+    return dmExtension::RESULT_OK;
+}
+
+static dmExtension::Result RegisterMutationTest(dmExtension::HExtension extension)
+{
+    dmExtension::SetPreRenderFn(extension, PreRenderMutationExtension);
+    dmExtension::SetPostRenderFn(extension, PostRenderMutationExtension);
+    dmExtension::SetEventFn(extension, ExtensionCleanupEvent);
+    dmExtension::SetFinalizeFn(extension, FinalizeExtensionCleanup);
+    return dmExtension::RESULT_OK;
+}
+
+DM_DECLARE_EXTENSION(EngineMutationTestExt, RegisterMutationTest, 0);
+
 static GraphicsServiceProbe* g_GameSystemStartupProbe = 0;
 
 static dmExtension::Result VerifyGameSystemStartup(dmExtension::Params* params)
@@ -1328,6 +1426,7 @@ static void StartupRenderDispatch(const dmRender::RenderListDispatchParams&)
 // Neither loading nor frame-queue service hooks execute work while the context is lost.
 TEST_F(EngineTest, GraphicsServiceBeforeRendererSetup)
 {
+    // This test creates graphics directly, without the engine's adapter setup.
     ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_NULL));
     WindowCreateParams window_params;
     WindowCreateParamsInitialize(&window_params);
@@ -1460,6 +1559,7 @@ TEST_F(EngineTest, GameSystemReadyBeforeExtensions)
     ASSERT_EQ(1u, probe.m_Completed);
     ASSERT_EQ(42u, probe.m_Value);
     ASSERT_TRUE(graphics_cleaned);
+    ASSERT_EQ(dmGraphics::ADAPTER_FAMILY_NONE, dmGraphics::GetInstalledAdapterFamily());
 }
 
 // Failure between render-context creation and Lua initialization must drain accepted
@@ -1467,7 +1567,7 @@ TEST_F(EngineTest, GameSystemReadyBeforeExtensions)
 TEST_F(EngineTest, EarlyRenderContextStartupCleanup)
 {
 #if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    return; // The development gate rejects startup before a render context is created.
+    SKIP(); // The development gate rejects startup before a render context is created.
 #endif
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);
@@ -1867,6 +1967,69 @@ TEST_F(EngineTest, RenderScriptGraphicsFrameBoundary)
     }
 
     dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
+// Verify Lua setters remain synchronous throughout legacy inline rendering, including
+// render scripts, extension hooks and final/message callbacks dispatched by PostUpdate.
+TEST_F(EngineTest, LegacyInlineResourceMutationCompatibility)
+{
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
+    // Production threaded startup remains disabled until component migration.
+    SKIP();
+#endif
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    const char* argv[] = {
+        "dmengine", "--config=bootstrap.main_collection=/resource_mutation/main.collectionc",
+        "--config=bootstrap.render=/resource_mutation/default.renderc",
+        "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc")
+    };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+    g_ResourceCompatibilityLua = dmScript::GetLuaState(engine->m_ScriptContext);
+    dmEngine::StepFrames(engine, 1.0f / 60.0f, 1);
+    lua_State* L = g_ResourceCompatibilityLua;
+    g_ResourceCompatibilityLua = 0;
+
+    ASSERT_TRUE(engine->m_Alive);
+    ASSERT_TRUE(RunResourceCompatibilityScript(L, "require('resource_mutation.mutation').verify()"));
+    // enable_material recorded the override before Lua replaced its data. Replay
+    // must bind the live override and expose the replacement's material tags.
+    dmGameSystem::MaterialResource* material = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(engine->m_Factory, "/gui/material_script_functions_a.materialc", (void**)&material));
+    ASSERT_EQ(material->m_Material, dmRender::GetContextMaterial(engine->m_RenderContext));
+    dmRender::MaterialTagList tags;
+    dmRender::GetMaterialTagList(engine->m_RenderContext, dmRender::GetMaterialTagListKey(material->m_Material), &tags);
+    ASSERT_EQ(1u, tags.m_Count);
+    ASSERT_EQ(dmHashString64("material_b"), tags.m_Tags[0]);
+    dmResource::Release(engine->m_Factory, material);
+    dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
+    ASSERT_EQ(graphics->m_BeginFrameCount, graphics->m_FlipCount);
+
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
+// Cleanup queued at DELETE_BEGIN must complete before extension finalization.
+// The graphics service must still accept cleanup from the finalizer itself.
+TEST_F(EngineTest, GraphicsServiceDrainsExtensionCleanup)
+{
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
+    SKIP();
+#endif
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
+    ExtensionCleanupProbe probe = {};
+    probe.m_Engine = engine;
+    g_ExtensionCleanupProbe = &probe;
+    dmEngine::Delete(engine);
+    g_ExtensionCleanupProbe = 0;
+
+    ASSERT_EQ(56u, probe.m_DeleteBegin.m_Value);
+    ASSERT_TRUE(probe.m_FinalizeCleanupComplete);
+    ASSERT_EQ((dmGraphics::HContext)0, dmGraphics::GetInstalledContext());
     dmEngineFinalize();
 }
 
@@ -3566,6 +3729,7 @@ int main(int argc, char **argv)
     EngineAppFinalizeBroadcastSender();
     GameSystemStartupTestExt();
     GraphicsShutdownTestExt();
+    EngineMutationTestExt();
     TestMainPlatformInit();
 
     ProfileInitialize();

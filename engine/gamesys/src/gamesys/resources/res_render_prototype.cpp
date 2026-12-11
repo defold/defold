@@ -13,7 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 #include "res_render_prototype.h"
-#include "res_texture.h"
+#include "../component_render.h"
+#include <render/render_frame.h>
 #include "res_render_target.h"
 #include "res_compute.h"
 
@@ -35,39 +36,21 @@ namespace dmGameSystem
         }
     }
 
-    struct RenderResourceMeta
-    {
-        const char*                  m_Name;
-        dmRender::RenderResourceType m_Type;
-    };
-
     dmResource::Result AcquireResources(dmResource::HFactory factory, const void* buffer, uint32_t buffer_size,
-        dmRender::HRenderContext render_context, RenderScriptPrototype* prototype, const char* filename)
+                                        dmRender::HRenderContext render_context, RenderScriptPrototype* prototype, const char* filename)
     {
         dmRenderDDF::RenderPrototypeDesc* prototype_desc;
         dmDDF::Result e  = dmDDF::LoadMessage(buffer, buffer_size, &prototype_desc);
-        if ( e != dmDDF::RESULT_OK )
+        if (e != dmDDF::RESULT_OK)
         {
             return dmResource::RESULT_FORMAT_ERROR;
         }
+
         dmResource::Result result = dmResource::Get(factory, prototype_desc->m_Script, (void**)&prototype->m_Script);
         if (result == dmResource::RESULT_OK)
         {
-            if (prototype->m_Instance == 0x0)
-            {
-                HResourceDescriptor descriptor;
-                if (dmResource::RESULT_OK == dmResource::GetDescriptor(factory, prototype_desc->m_Script, &descriptor))
-                    prototype->m_NameHash = dmResource::GetNameHash(descriptor);
-                prototype->m_Instance = dmRender::NewRenderScriptInstance(render_context, prototype->m_Script);
-            }
-            else
-            {
-                dmRender::SetRenderScriptInstanceRenderScript(prototype->m_Instance, prototype->m_Script);
-                dmRender::ClearRenderScriptInstanceRenderResources(prototype->m_Instance);
-            }
-
-            dmArray<RenderResourceMeta> render_resource_metas;
-            render_resource_metas.SetCapacity(prototype_desc->m_RenderResources.m_Count);
+            dmArray<dmRender::RenderResourceType> types;
+            types.SetCapacity(prototype_desc->m_RenderResources.m_Count);
             prototype->m_RenderResources.SetCapacity(prototype_desc->m_RenderResources.m_Count);
 
             if (prototype_desc->m_RenderResources.m_Count > 0)
@@ -85,64 +68,50 @@ namespace dmGameSystem
                     if (render_resource_type == dmRender::RENDER_RESOURCE_TYPE_INVALID)
                     {
                         dmLogError("Resource extension '%s' not supported.", dmResource::GetExtFromPath(prototype_desc->m_RenderResources[i].m_Path));
+                        dmResource::Release(factory, res);
                         result = dmResource::RESULT_NOT_SUPPORTED;
                         break;
                     }
 
                     prototype->m_RenderResources.Push(res);
-
-                    RenderResourceMeta meta;
-                    meta.m_Name = prototype_desc->m_RenderResources[i].m_Name;
-                    meta.m_Type = render_resource_type;
-
-                    render_resource_metas.Push(meta);
+                    types.Push(render_resource_type);
                 }
             }
 
             if (result == dmResource::RESULT_OK)
             {
-                for (uint32_t i = 0; i < prototype->m_RenderResources.Size(); ++i)
+                // A failed dependency load must not modify the live script or its registry.
+                dmResource::GetPath(factory, prototype->m_Script, &prototype->m_NameHash);
+                if (prototype->m_Instance)
                 {
-                    void* render_resource = prototype->m_RenderResources[i];
-                    uint64_t render_resource_val = 0;
-
-                    switch(render_resource_metas[i].m_Type)
-                    {
-                        case dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET:
-                        {
-                            dmGameSystem::RenderTargetResource* render_target_res = (dmGameSystem::RenderTargetResource*) render_resource;
-                            render_resource_val = (uint64_t) render_target_res->m_RenderTarget;
-                        } break;
-                        case dmRender::RENDER_RESOURCE_TYPE_MATERIAL:
-                        {
-                            dmGameSystem::MaterialResource* material_res = (dmGameSystem::MaterialResource*) render_resource;
-                            render_resource_val = (uint64_t) material_res->m_Material;
-                        } break;
-                        case dmRender::RENDER_RESOURCE_TYPE_COMPUTE:
-                        {
-                            dmGameSystem::ComputeResource* compute_res = (dmGameSystem::ComputeResource*) render_resource;
-                            render_resource_val = (uint64_t) compute_res->m_Program;
-                        } break;
-                        case dmRender::RENDER_RESOURCE_TYPE_INVALID:
-                        default:break;
-                    }
-
-                    dmRender::AddRenderScriptInstanceRenderResource(
-                        prototype->m_Instance,
-                        render_resource_metas[i].m_Name,
-                        render_resource_val,
-                        render_resource_metas[i].m_Type);
+                    dmRender::SetRenderScriptInstanceRenderScript(prototype->m_Instance, prototype->m_Script);
+                    dmRender::ClearRenderScriptInstanceRenderResources(prototype->m_Instance);
                 }
-            }
-            else
-            {
+                else
+                {
+                    prototype->m_Instance = dmRender::NewRenderScriptInstance(render_context, prototype->m_Script);
+                }
+
                 for (uint32_t i = 0; i < prototype->m_RenderResources.Size(); ++i)
                 {
-                    if (prototype->m_RenderResources[i])
-                        dmResource::Release(factory, prototype->m_RenderResources[i]);
+                    const char* name = prototype_desc->m_RenderResources[i].m_Name;
+                    void* resource = prototype->m_RenderResources[i];
+                    if (types[i] == dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET)
+                    {
+                        RenderTargetResource* target = (RenderTargetResource*)resource;
+                        dmRender::AddRenderScriptInstanceRenderTarget(prototype->m_Instance, name, &target->m_RenderTarget);
+                    }
+                    else
+                    {
+                        uint64_t handle = types[i] == dmRender::RENDER_RESOURCE_TYPE_MATERIAL
+                            ? (uint64_t)((MaterialResource*)resource)->m_Material
+                            : (uint64_t)((ComputeResource*)resource)->m_Program;
+                        dmRender::AddRenderScriptInstanceRenderResource(prototype->m_Instance, name, handle, types[i]);
+                    }
                 }
             }
         }
+
         dmDDF::FreeMessage(prototype_desc);
         return result;
     }
@@ -150,9 +119,22 @@ namespace dmGameSystem
     void ReleaseResources(dmResource::HFactory factory, RenderScriptPrototype* prototype)
     {
         if (prototype->m_Script)
+        {
             dmResource::Release(factory, prototype->m_Script);
+        }
+
         for (uint32_t i = 0; i < prototype->m_RenderResources.Size(); ++i)
+        {
             dmResource::Release(factory, prototype->m_RenderResources[i]);
+        }
+    }
+
+    static dmRender::RenderFrameResult CaptureRenderResources(void* context, void* resource, dmRender::HRenderFrameStorage frame)
+    {
+        // The prototype owns all declared materials/programs/targets and their
+        // dependent resources. Pin it as one unit, including inherited bindings
+        // and attachments sampled without a target command in this frame.
+        return RetainComponentRenderResource((dmResource::HFactory)context, frame, resource);
     }
 
     dmResource::Result ResRenderPrototypeCreate(const dmResource::ResourceCreateParams* params)
@@ -164,6 +146,7 @@ namespace dmGameSystem
         if (r == dmResource::RESULT_OK)
         {
             dmResource::SetResource(params->m_Resource, prototype);
+            dmRender::SetRenderScriptInstanceResourceCapture(prototype->m_Instance, CaptureRenderResources, params->m_Factory, prototype);
             dmResource::RegisterResourceReloadedCallback(params->m_Factory, ResourceReloadedCallback, prototype);
         }
         else
@@ -181,7 +164,10 @@ namespace dmGameSystem
         RenderScriptPrototype* prototype = (RenderScriptPrototype*)dmResource::GetResource(params->m_Resource);
         ReleaseResources(params->m_Factory, prototype);
         if (prototype->m_Instance)
+        {
             dmRender::DeleteRenderScriptInstance(prototype->m_Instance);
+        }
+
         dmResource::UnregisterResourceReloadedCallback(params->m_Factory, ResourceReloadedCallback, prototype);
         delete prototype;
         return dmResource::RESULT_OK;
@@ -199,12 +185,14 @@ namespace dmGameSystem
         {
             ReleaseResources(params->m_Factory, prototype);
             prototype->m_Script = tmp_prototype.m_Script;
+            prototype->m_NameHash = tmp_prototype.m_NameHash;
             prototype->m_RenderResources.Swap(tmp_prototype.m_RenderResources);
         }
         else
         {
             ReleaseResources(params->m_Factory, &tmp_prototype);
         }
+
         return r;
     }
 

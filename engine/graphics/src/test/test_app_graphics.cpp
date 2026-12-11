@@ -1836,7 +1836,7 @@ struct AsyncTextureUploadShutdownTest : ITest
     int32_atomic_t             m_UploadCallbackCalled;
     dmGraphics::HTexture       m_Texture;
     dmGraphics::TextureParams  m_TextureParams;
-    bool                       m_TestMetalCompletionLifetime;
+    bool                       m_ExpectUploadCompletion;
 
     AsyncTextureUploadShutdownTest()
     : m_Texture(0)
@@ -1846,7 +1846,7 @@ struct AsyncTextureUploadShutdownTest : ITest
         dmAtomicStore32(&m_WorkerReleased, 0);
         dmAtomicStore32(&m_WorkerDrained, 0);
         dmAtomicStore32(&m_UploadCallbackCalled, 0);
-        m_TestMetalCompletionLifetime = false;
+        m_ExpectUploadCompletion = false;
     }
 
     static int BlockWorker(HJobContext, HJob, void*, void* data)
@@ -1862,7 +1862,10 @@ struct AsyncTextureUploadShutdownTest : ITest
         // Give the main thread enough time to destroy the Vulkan device. A
         // correct CloseWindow implementation will wait for this job and the
         // queued upload instead.
-        dmTime::Sleep(1000 * 1000);
+        if (!test->m_ExpectUploadCompletion)
+        {
+            dmTime::Sleep(1000 * 1000);
+        }
         return 0;
     }
 
@@ -1882,9 +1885,16 @@ struct AsyncTextureUploadShutdownTest : ITest
         JobSystemPushJob(job_context, hjob);
     }
 
-    static void UploadComplete(dmGraphics::HTexture, void* user_data)
+    static void UploadComplete(dmGraphics::HTexture texture, void* user_data)
     {
         AsyncTextureUploadShutdownTest* test = (AsyncTextureUploadShutdownTest*) user_data;
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL &&
+            (!dmGraphics::IsAssetHandleValid(g_EngineCtx.m_GraphicsContext, texture) ||
+             (dmGraphics::GetTextureStatusFlags(g_EngineCtx.m_GraphicsContext, texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING)))
+        {
+            dmLogError("OpenGL upload completion requires a live texture with a finished upload.");
+            g_EngineCtx.m_Failed = true;
+        }
         dmAtomicIncrement32(&test->m_UploadCallbackCalled);
     }
 
@@ -1900,7 +1910,8 @@ struct AsyncTextureUploadShutdownTest : ITest
 
     void Initialize(EngineCtx* engine) override
     {
-        m_TestMetalCompletionLifetime = dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_METAL;
+        dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
+        m_ExpectUploadCompletion = family == dmGraphics::ADAPTER_FAMILY_METAL || family == dmGraphics::ADAPTER_FAMILY_OPENGL;
         PushJob(engine->m_JobContext, BlockWorker, this);
         if (!WaitForAtomic(&m_WorkerStarted, 1, 5 * 1000 * 1000))
         {
@@ -1927,10 +1938,20 @@ struct AsyncTextureUploadShutdownTest : ITest
 
         m_Texture = dmGraphics::NewTexture(engine->m_GraphicsContext, creation_params);
         dmGraphics::SetTextureAsync(engine->m_GraphicsContext, m_Texture, m_TextureParams,
-            m_TestMetalCompletionLifetime ? UploadComplete : 0,
-            m_TestMetalCompletionLifetime ? this : 0);
+            m_ExpectUploadCompletion ? UploadComplete : 0,
+            m_ExpectUploadCompletion ? this : 0);
 
-        if (!m_TestMetalCompletionLifetime)
+        if (family == dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            // Script cancellation deletes this handle while its upload is queued.
+            if (!(dmGraphics::GetTextureStatusFlags(engine->m_GraphicsContext, m_Texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING))
+            {
+                dmLogError("OpenGL shutdown test requires a queued asynchronous upload.");
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(engine->m_GraphicsContext, m_Texture);
+        }
+        if (!m_ExpectUploadCompletion)
         {
             // This sentinel can only run after the async texture job has returned.
             PushJob(engine->m_JobContext, MarkWorkerDrained, this);
@@ -1952,9 +1973,15 @@ struct AsyncTextureUploadShutdownTest : ITest
     void OnGraphicsClosed(EngineCtx* engine) override
     {
         dmLogInfo("Issue #12878 reproducer: graphics device destroyed; verifying async texture work drained");
-        bool drained = m_TestMetalCompletionLifetime
+        bool drained = m_ExpectUploadCompletion
             ? dmAtomicGet32(&m_UploadCallbackCalled) == 1
             : dmAtomicGet32(&m_WorkerDrained) != 0;
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL &&
+            dmGraphics::IsAssetHandleValid(engine->m_GraphicsContext, m_Texture))
+        {
+            dmLogError("OpenGL retained a cancelled texture after window closure.");
+            engine->m_Failed = true;
+        }
         if (drained)
         {
             delete[] (const uint8_t*) m_TextureParams.m_Data;
@@ -1969,9 +1996,9 @@ struct AsyncTextureUploadShutdownTest : ITest
 
     void OnGraphicsDeleted(EngineCtx* engine) override
     {
-        if (m_TestMetalCompletionLifetime)
+        if (m_ExpectUploadCompletion)
         {
-            // No Metal completion callback may remain queued with a pointer to
+            // No upload completion callback may remain queued with a pointer to
             // the deleted graphics context.
             JobSystemUpdate(engine->m_JobContext, 0);
             if (dmAtomicGet32(&m_UploadCallbackCalled) != 1)
@@ -3000,9 +3027,9 @@ static void* EngineCreate(int argc, char** argv)
     else if (HasArgument("issue-12878"))
     {
         dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
-        if (family != dmGraphics::ADAPTER_FAMILY_VULKAN && family != dmGraphics::ADAPTER_FAMILY_METAL)
+        if (family != dmGraphics::ADAPTER_FAMILY_VULKAN && family != dmGraphics::ADAPTER_FAMILY_METAL && family != dmGraphics::ADAPTER_FAMILY_OPENGL)
         {
-            dmLogError("Issue #12878 reproducer requires the Vulkan or Metal adapter");
+            dmLogError("Issue #12878 reproducer requires the Vulkan, Metal or OpenGL adapter");
             engine->m_Failed = true;
             engine->m_Test = new ClearBackbufferTest();
         }
