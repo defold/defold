@@ -78,6 +78,7 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   physics_2d
   physics_2d_defold
   physics_3d
+  physics_3d_box3d
   physics_null
   platform
   platform_null
@@ -101,6 +102,7 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   script
   script_box2d
   script_box2d_defold
+  script_box3d
   script_bullet3d
   shaderc
   sound
@@ -158,7 +160,7 @@ function(defold_target_link_libraries target platform)
     if(_lib MATCHES "^(basis_encoder|basis_transcoder)$")
       defold_import_basisu("${_lib}" "${platform}")
     endif()
-    if(WITH_MSAN AND _lib MATCHES "^(harfbuzz|sheenbidi|unibreak|skribidi|opus|ogg|openh264|box2d|box2d_nosimd|box2d_defold|astcenc|spirv-cross-.*)$")
+    if(WITH_MSAN AND _lib MATCHES "^(harfbuzz|sheenbidi|unibreak|skribidi|opus|ogg|openh264|box2d|box2d_nosimd|box2d_defold|box3d|astcenc|spirv-cross-.*)$")
       defold_import_external("${_lib}" "${DEFOLD_SDK_ROOT}/ext/lib/${platform}/lib${_lib}.a")
     endif()
     set(_vendor_libs)
@@ -388,6 +390,15 @@ function(defold_get_box2d_library out_var)
     set(_box2d_lib box2d)
   endif()
   set(${out_var} ${_box2d_lib} PARENT_SCOPE)
+endfunction()
+
+function(defold_get_box3d_library out_var)
+  defold_feature_enabled(simd _with_simd)
+  if(TARGET_PLATFORM MATCHES "^(wasm|wasm_pthread)-web$" AND NOT _with_simd)
+    set(${out_var} box3d_nosimd PARENT_SCOPE)
+  else()
+    set(${out_var} box3d PARENT_SCOPE)
+  endif()
 endfunction()
 
 function(defold_get_physics_libraries out_var)

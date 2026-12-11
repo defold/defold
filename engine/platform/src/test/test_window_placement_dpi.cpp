@@ -231,6 +231,7 @@ class WindowPlacementDpiTest : public jc_test_base_class
             monitor.m_ScaleX = monitor.m_ScaleY = i == 0 ? 2.0f : 1.5f;
         }
         memset(&m_Params, 0, sizeof(m_Params));
+        m_Params.m_StorePlacement = true;
         m_Params.m_Width = 960;
         m_Params.m_Height = 640;
         memset(&m_Saved, 0, sizeof(m_Saved));
@@ -287,6 +288,43 @@ class WindowPlacementDpiTest : public jc_test_base_class
         free(m_PreviousEnvironment);
     }
 };
+
+// A helper window must keep its requested frame and preserve the player's saved placement under the same prefix.
+TEST_F(WindowPlacementDpiTest, OptOutPreservesPlayerPlacement)
+{
+    ASSERT_TRUE(dmWindowState::Save(m_Path, m_Saved));
+    uint8_t before[1024], after[1024];
+    uint32_t before_size, after_size;
+    ASSERT_EQ(dmSys::RESULT_OK, dmSys::LoadResource(m_Path, before, sizeof(before), &before_size));
+
+    m_Params.m_StorePlacement = false;
+    const dmWindowState::Rect requested = { 100, 100, 960, 640 };
+    m_NativeWindow.m_Rect = requested;
+    m_NativeWindow.m_Monitor = &g_Monitors[0];
+    dmPlatform::InitWindowPlacement(&m_Window, m_Params);
+    EXPECT_FALSE(dmPlatform::RestoreWindowPlacement(&m_Window));
+    EXPECT_EQ(requested.m_X, m_NativeWindow.m_Rect.m_X);
+    EXPECT_EQ(requested.m_Y, m_NativeWindow.m_Rect.m_Y);
+    EXPECT_EQ(requested.m_Width, m_NativeWindow.m_Rect.m_Width);
+    EXPECT_EQ(requested.m_Height, m_NativeWindow.m_Rect.m_Height);
+    dmPlatform::WindowPlacementShown(&m_Window);
+    glfwSetWindowPos(&m_NativeWindow, 170, 190);
+    glfwSetWindowSize(&m_NativeWindow, 333, 222);
+    dmPlatform::WindowPlacementChanged(&m_Window);
+    dmPlatform::UpdateWindowPlacement(&m_Window, true);
+    dmPlatform::DeleteWindowPlacement(&m_Window);
+    ASSERT_EQ(dmSys::RESULT_OK, dmSys::LoadResource(m_Path, after, sizeof(after), &after_size));
+    ASSERT_EQ(before_size, after_size);
+    ASSERT_ARRAY_EQ_LEN(before, after, before_size);
+
+    m_Params.m_StorePlacement = true;
+    Restore();
+    EXPECT_EQ(&g_Monitors[1], m_NativeWindow.m_Monitor);
+    EXPECT_EQ(m_Saved.m_Rect.m_X, m_NativeWindow.m_Rect.m_X);
+    EXPECT_EQ(m_Saved.m_Rect.m_Y, m_NativeWindow.m_Rect.m_Y);
+    EXPECT_EQ(m_Saved.m_Rect.m_Width, m_NativeWindow.m_Rect.m_Width);
+    EXPECT_EQ(m_Saved.m_Rect.m_Height, m_NativeWindow.m_Rect.m_Height);
+}
 
 // Verifies a resize-triggered DPI transition cannot shrink saved dimensions on every launch.
 TEST_F(WindowPlacementDpiTest, SmallerWindowOnSecondaryMonitor)

@@ -48,6 +48,8 @@ namespace dmGraphics
     typedef ID3D12PipelineState*          DX12Pipeline;
     typedef dmHashTable64<DX12Pipeline>   DX12PipelineCache;
 
+    struct DX12Context;
+
     enum DX12PipelineType
     {
         PIPELINE_TYPE_GRAPHICS,
@@ -67,8 +69,6 @@ namespace dmGraphics
         uint8_t m_Type;
         bool    m_SingleDescriptor;
     };
-
-    struct DX12Context;
 
     struct DX12Texture
     {
@@ -208,6 +208,7 @@ namespace dmGraphics
     {
         // Bounded ring caches, like Vulkan's descriptor cache, scoped to this frame/heap.
         static const uint32_t CACHE_SIZE = 8;
+
         ID3D12DescriptorHeap* m_ResourceHeap;
         ID3D12DescriptorHeap* m_SamplerHeap;
         uint32_t              m_ResourceCapacity;
@@ -297,33 +298,33 @@ namespace dmGraphics
     // Native state is valid only for the current command-list recording.
     struct DX12DrawState
     {
-        DX12Pipeline m_Pipeline;
-        ID3D12RootSignature* m_GraphicsRoot;
-        ID3D12RootSignature* m_ComputeRoot;
+        DX12Pipeline                m_Pipeline;
+        ID3D12RootSignature*        m_GraphicsRoot;
+        ID3D12RootSignature*        m_ComputeRoot;
         D3D12_GPU_DESCRIPTOR_HANDLE m_GraphicsTables[64];
         D3D12_GPU_DESCRIPTOR_HANDLE m_ComputeTables[64];
-        D3D12_VERTEX_BUFFER_VIEW m_VertexViews[MAX_VERTEX_BUFFERS];
-        D3D12_INDEX_BUFFER_VIEW m_IndexView;
-        D3D_PRIMITIVE_TOPOLOGY m_Topology;
-        uint32_t m_VertexCount;
-        uint32_t m_StencilReference;
-        bool m_StencilValid;
+        D3D12_VERTEX_BUFFER_VIEW    m_VertexViews[MAX_VERTEX_BUFFERS];
+        D3D12_INDEX_BUFFER_VIEW     m_IndexView;
+        D3D_PRIMITIVE_TOPOLOGY      m_Topology;
+        uint32_t                    m_VertexCount;
+        uint32_t                    m_StencilReference;
+        bool                        m_StencilValid;
     };
 
     struct DX12PipelineKey
     {
-        PipelineState m_State;
-        dmhash_t m_ProgramHash;
+        PipelineState        m_State;
+        dmhash_t             m_ProgramHash;
         ID3D12RootSignature* m_Root;
-        uint32_t m_RenderTargetId;
-        DXGI_FORMAT m_DepthFormat;
-        DXGI_SAMPLE_DESC m_Samples;
-        DXGI_FORMAT m_ColorFormats[MAX_BUFFER_COLOR_ATTACHMENTS];
-        dmhash_t m_VertexHashes[MAX_VERTEX_BUFFERS];
-        uint32_t m_StepFunctions[MAX_VERTEX_BUFFERS];
-        uint32_t m_VertexCount;
-        float m_OffsetFactor;
-        float m_OffsetUnits;
+        uint32_t             m_RenderTargetId;
+        DXGI_FORMAT          m_DepthFormat;
+        DXGI_SAMPLE_DESC     m_Samples;
+        DXGI_FORMAT          m_ColorFormats[MAX_BUFFER_COLOR_ATTACHMENTS];
+        dmhash_t             m_VertexHashes[MAX_VERTEX_BUFFERS];
+        uint32_t             m_VertexCount;
+        float                m_OffsetFactor;
+        float                m_OffsetUnits;
+        uint32_t             m_Reserved; // The pipeline key is hashed and compared byte for byte.
     };
 
     struct DX12Context
@@ -332,8 +333,8 @@ namespace dmGraphics
         DX12DrawState                      m_DrawState;
         DX12PipelineKey                    m_LastPipelineKey;
         DX12Pipeline                       m_LastPipeline;
-        dmArray<DX12PendingBufferUpload>    m_PendingBufferUploads;
-        dmArray<uint8_t>                    m_PendingBufferData;
+        dmArray<DX12PendingBufferUpload>   m_PendingBufferUploads;
+        dmArray<uint8_t>                   m_PendingBufferData;
         ID3D12Device*                      m_Device;
 
 #if defined(DM_PLATFORM_XBOX)

@@ -184,24 +184,30 @@ static void RunCallback(CallbackInfo* cbinfo)
  */
 static int SetListener(lua_State* L)
 {
-    luaL_checkany(L, 1);
+    DM_LUA_STACK_CHECK(L, 0);
 
     WindowInfo* window_info = &g_Window;
 
-    if (lua_isnil(L, 1))
+    int type = lua_type(L, 1);
+    if (type == LUA_TNIL || type == LUA_TFUNCTION)
     {
-        if (window_info->m_Callback)
+        if (window_info->m_Callback != 0x0)
+        {
             dmScript::DestroyCallback(window_info->m_Callback);
-        window_info->m_Callback = 0;
-        return 0;
+            window_info->m_Callback = 0;
+        }
+    }
+    else
+    {
+        return DM_LUA_ERROR("argument 1 to window.set_listener() must be either nil or function");
     }
 
-    if (window_info->m_Callback)
-        dmScript::DestroyCallback(window_info->m_Callback);
-    window_info->m_Callback = dmScript::CreateCallback(L, 1);
-
-    if (!dmScript::IsCallbackValid(window_info->m_Callback))
-        return luaL_error(L, "Failed to create callback");
+    if (type == LUA_TFUNCTION)
+    {
+        window_info->m_Callback = dmScript::CreateCallback(L, 1);
+        if (!dmScript::IsCallbackValid(window_info->m_Callback))
+            return luaL_error(L, "Failed to create callback");
+    }
 
     return 0;
 }
@@ -303,8 +309,10 @@ static int GetSize(lua_State* L)
 {
     DM_LUA_STACK_CHECK(L, 2);
 
-    lua_pushnumber(L, g_Window.m_Width);
-    lua_pushnumber(L, g_Window.m_Height);
+    // The drawable can already have resized while its event is still queued.
+    HWindow window = g_Window.m_Window;
+    lua_pushnumber(L, window ? dmPlatform::GetWindowWidth(window) : g_Window.m_Width);
+    lua_pushnumber(L, window ? dmPlatform::GetWindowHeight(window) : g_Window.m_Height);
 
     return 2;
 }
@@ -649,6 +657,7 @@ void ScriptWindowFinalize(const ScriptLibContext& context)
         dmScript::DestroyCallback(g_Window.m_Callback);
     g_Window.m_Callback = 0;
     g_Window.m_HidContext = 0;
+    g_Window.m_Window = 0;
 }
 
 void ScriptWindowOnWindowFocus(bool focus)
