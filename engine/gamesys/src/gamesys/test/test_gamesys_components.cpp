@@ -2513,15 +2513,7 @@ TEST_P(CollectionFactoryTest, Test)
             // update until instances are created through test script (collectionfactory.load and create)
             // 1) load factory resource using collectionfactory.load
             // 2) create 4 instances (two collectionfactory.create calls with a collection prototype that containes 2 references to gameobjects)
-            dmhash_t last_object_id = i == 0 ? dmHashString64("/collection1/go") : dmHashString64("/collection3/go");
-            for(;;)
-            {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
-            }
+            WaitForTestsDone(10000, false, 0);
             ASSERT_EQ(0, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[0])));
             ASSERT_EQ(6, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[1])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[2])));
@@ -2600,15 +2592,7 @@ TEST_P(CollectionFactoryTest, Test)
 
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
-            dmhash_t last_object_id = dmHashString64("/collection6/go");
-            for(;;)
-            {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
-            }
+            WaitForTestsDone(10000, false, 0);
 
             // The factory holds the prototype resource
             ASSERT_EQ(3, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
@@ -2699,15 +2683,7 @@ TEST_P(CollectionFactoryTest, Test)
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
             // update until instances are created through test script (collectionfactory.load and create)
-            dmhash_t last_object_id = dmHashString64("/collection3/go");
-            for(;;)
-            {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
-            }
+            WaitForTestsDone(10000, false, 0);
 
             ASSERT_EQ(4, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[1])));

@@ -1510,7 +1510,7 @@ namespace dmGameObject
     static void GenerateUniqueCollectionInstanceId(Collection* collection, char* buf, uint32_t bufsize)
     {
         // global path
-        const char* id_format = "%scollection%d";
+        const char* id_format = "%s__collection%u";
         uint32_t index = 0;
         {
             DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
