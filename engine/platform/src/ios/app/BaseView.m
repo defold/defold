@@ -468,18 +468,29 @@ NSString *const FAKE_STRING = @"Abcd";
 
 - (void)insertText:(NSString *)theText
 {
-    int length = [theText length];
+    NSUInteger length = [theText length];
 
-    if (length == 1 && [theText characterAtIndex: 0] == 10) {
-        dmNativeInputKey( NATIVE_KEY_ENTER, NATIVE_PRESS );
+    if (length == 1 && [theText characterAtIndex:0] == '\n')
+    {
+        dmNativeInputKey(NATIVE_KEY_ENTER, NATIVE_PRESS);
         self.textkeyActive = TEXT_KEY_COOLDOWN;
         return;
     }
 
-    for(int i = 0;  i < length;  i++) {
-        // Trick to "fool" dmNative. Otherwise repeated characters will be filtered due to repeat
-        dmNativeInputChar( [theText characterAtIndex:i], NATIVE_RELEASE );
-        dmNativeInputChar( [theText characterAtIndex:i], NATIVE_PRESS );
+    for (NSUInteger i = 0; i < length; ++i)
+    {
+        UTF32Char scalar = [theText characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(scalar) && i + 1 < length)
+        {
+            unichar low = [theText characterAtIndex:i + 1];
+            if (CFStringIsSurrogateLowCharacter(low))
+            {
+                scalar = CFStringGetLongCharacterForSurrogatePair(scalar, low);
+                ++i;
+            }
+        }
+
+        dmNativeInputChar(scalar, NATIVE_PRESS);
     }
 }
 

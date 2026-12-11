@@ -74,8 +74,9 @@ int dmNativeGetMouseButton(int button)
 
 void dmNativeInputChar(int character, int action)
 {
-    // Platform text events exclude C0, DEL and C1 control characters.
-    if (character < 0x20 || (character >= 0x7f && character < 0xa0))
+    // Text callbacks receive Unicode scalars, excluding C0, DEL and C1 controls.
+    if (character < 0x20 || (character >= 0x7f && character < 0xa0) ||
+        (character >= 0xd800 && character <= 0xdfff) || character > 0x10ffff)
     {
         return;
     }
