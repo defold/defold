@@ -65,6 +65,16 @@ namespace dmPlatform
         }
     }
 
+    static void FitFullscreenWindow(HWND hwnd)
+    {
+        MONITORINFO monitor = { sizeof(monitor) };
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+        {
+            const RECT& bounds = monitor.rcMonitor;
+            SetWindowPos(hwnd, 0, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+    }
+
     static void UpdateSize(HWindow window, bool notify)
     {
         RECT rect = {};
@@ -179,6 +189,16 @@ namespace dmPlatform
                     }
                 }
 
+                // Display changes skip minimized windows. Fit the restored HWND before reporting its size.
+                if (changed && !window->m_Iconified && window->m_Ready && window->m_Params.m_Fullscreen)
+                {
+                    FitFullscreenWindow(hwnd);
+                    if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) != window)
+                    {
+                        return 0;
+                    }
+                }
+
                 UpdateSize(window, true);
                 return 0;
             }
@@ -214,12 +234,7 @@ namespace dmPlatform
             {
                 if (window->m_Ready && window->m_Params.m_Fullscreen && !IsIconic(hwnd))
                 {
-                    MONITORINFO monitor = { sizeof(monitor) };
-                    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
-                    {
-                        const RECT& bounds = monitor.rcMonitor;
-                        SetWindowPos(hwnd, 0, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER);
-                    }
+                    FitFullscreenWindow(hwnd);
                 }
 
                 if (Win32UpdateDisplayLayout())
