@@ -388,74 +388,41 @@ namespace dmHID
         }
     }
 
-    static void RemapGamepadAxis(PlatformGamepadDevice* platform_gamepad, float* axis, uint8_t* buttons)
+    static void RemapGamepadAxis(PlatformGamepadDevice* device)
     {
-        if (!platform_gamepad->m_Gamepad->m_LayoutLegacy)
+        Gamepad* gamepad = device->m_Gamepad;
+        if (!gamepad->m_LayoutLegacy ||
+            (device->m_RemapStrategy != GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT &&
+             device->m_RemapStrategy != GAMEPAD_REMAP_STRATEGY_LEGACY_LINUX))
         {
             return;
         }
 
-        if (platform_gamepad->m_RemapStrategy != GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT &&
-            platform_gamepad->m_RemapStrategy != GAMEPAD_REMAP_STRATEGY_LEGACY_LINUX)
+        // Legacy mappings use positive Y for up on both sticks.
+        float* axis = gamepad->m_Packet.m_Axis;
+        if (gamepad->m_AxisCount > 1)
         {
-            return;
+            axis[1] *= -1.0f;
         }
 
-        // The new XInput mapping has positive Y axis downwards and negative upwards, so we need to reverse those.
-        // XInput devices will always have 6 axis values (left X, left Y, right X, right Y, left Trigger, right Trigger),
-        // so it's safe to not bounds check here:
-        axis[1] *= -1.0f;
-        axis[3] *= -1.0f;
-
-        if (platform_gamepad->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_LINUX)
+        if (gamepad->m_AxisCount > 3)
         {
-            // Legacy Linux mappings read two axes per hat from the appended directional buttons.
+            axis[3] *= -1.0f;
+        }
 
-            Gamepad* gamepad          = platform_gamepad->m_Gamepad;
-            uint8_t axis_count        = gamepad->m_HatCount * 2;
-            uint8_t axis_start        = 6;
-            int32_t hats_button_count = gamepad->m_HatCount * 4;
-            int32_t hats_start        = gamepad->m_ButtonCount - hats_button_count;
-            gamepad->m_AxisCount      = dmMath::Max(gamepad->m_AxisCount, (uint8_t) (axis_start + axis_count));
-
-            for (int i = 0; i < gamepad->m_HatCount; ++i)
+        if (device->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_LINUX && gamepad->m_HatCount)
+        {
+            // The appended hat buttons can be truncated when physical buttons fill the packet.
+            const uint32_t first = 6;
+            DM_STATIC_ASSERT(first + MAX_GAMEPAD_HAT_COUNT * 2 <= MAX_GAMEPAD_AXIS_COUNT, legacy_hat_axes_must_fit);
+            for (uint32_t i = 0; i < gamepad->m_HatCount; ++i)
             {
-                uint32_t hats_offset = i * 4 + hats_start;
-                uint32_t axis_offset = i * 2 + axis_start;
-
-                uint8_t hat_up    = buttons[hats_offset];
-                uint8_t hat_right = buttons[hats_offset+1];
-                uint8_t hat_down  = buttons[hats_offset+2];
-                uint8_t hat_left  = buttons[hats_offset+3];
-
-                if (hat_right)
-                {
-                    axis[axis_offset] = 1.0;
-                }
-                else if (hat_left)
-                {
-                    axis[axis_offset] = -1.0;
-                }
-                else
-                {
-                    axis[axis_offset] = 0.0;
-                }
-
-                axis_offset++;
-
-                if (hat_up)
-                {
-                    axis[axis_offset] = 1.0;
-                }
-                else if (hat_down)
-                {
-                    axis[axis_offset] = -1.0;
-                }
-                else
-                {
-                    axis[axis_offset] = 0.0;
-                }
+                const uint8_t hat = gamepad->m_Packet.m_Hat[i];
+                axis[first + 2 * i] = ((hat & 2) != 0) - ((hat & 8) != 0); // Right - left
+                axis[first + 2 * i + 1] = ((hat & 1) != 0) - ((hat & 4) != 0); // Up - down
             }
+
+            gamepad->m_AxisCount = dmMath::Max((uint32_t)gamepad->m_AxisCount, first + gamepad->m_HatCount * 2);
         }
     }
 
@@ -593,13 +560,16 @@ namespace dmHID
         memcpy(packet.m_Hat, sample->m_Hats, sizeof(sample->m_Hats));
         memcpy(buttons, sample->m_Buttons, gamepad->m_ButtonCount);
 #else
+        // A disconnected or smaller device does not overwrite the old controls.
+        memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
+        memset(packet.m_Hat, 0, sizeof(packet.m_Hat));
         gamepad->m_AxisCount   = dmPlatform::GetJoystickAxes(context->m_Window, platform_joystick, packet.m_Axis, MAX_GAMEPAD_AXIS_COUNT);
         gamepad->m_HatCount    = dmPlatform::GetJoystickHats(context->m_Window, platform_joystick, packet.m_Hat, MAX_GAMEPAD_HAT_COUNT);
         gamepad->m_ButtonCount = dmPlatform::GetJoystickButtons(context->m_Window, platform_joystick, buttons, MAX_GAMEPAD_BUTTON_COUNT);
 #endif
 
         uint8_t* buttons_ptr = RemapGamepadButtons(platform_device, buttons, buttons_remapped);
-        RemapGamepadAxis(platform_device, packet.m_Axis, buttons);
+        RemapGamepadAxis(platform_device);
 
         // A shorter layout must release buttons beyond the new count in the raw packet.
         memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));

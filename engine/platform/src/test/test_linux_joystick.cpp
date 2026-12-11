@@ -14,6 +14,10 @@
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+#if defined(DM_TEST_HID)
+// linux/input.h defines key macros that overlap the HID enum names.
+#include <hid.h>
+#endif
 #include "../linux/window_linux.h"
 #include <linux/input.h>
 #include <dirent.h>
@@ -32,6 +36,7 @@ static bool g_HatOnly;
 static int g_StandaloneAxis = -1;
 static unsigned g_StandaloneAxisCount;
 static int g_StandaloneButton = -1;
+static unsigned g_ButtonCount;
 static bool g_Accelerometer;
 
 // Only the device identity and capability ioctls are synthetic. Discovery,
@@ -117,7 +122,11 @@ extern "C"
                     return -1;
                 }
 
-                SetBit(bits, g_StandaloneAxis < 0 ? BTN_A : g_StandaloneButton);
+                for (unsigned i = 0; i < g_ButtonCount; ++i)
+                {
+                    SetBit(bits, (g_StandaloneAxis < 0 ? BTN_A : g_StandaloneButton) + i);
+                }
+
                 break;
             }
             case _IOC_NR(EVIOCGBIT(EV_ABS, 0)):
@@ -194,6 +203,7 @@ class LinuxJoystick : public jc_test_base_class
         g_HatOnly = g_Accelerometer = false;
         g_StandaloneAxis = g_StandaloneButton = -1;
         g_StandaloneAxisCount = 0;
+        g_ButtonCount = 1;
     }
 
     void TearDown()
@@ -383,6 +393,63 @@ TEST_F(LinuxJoystick, DirectionalHats)
         dmPlatform::LinuxPollJoysticks();
     }
 }
+
+#if defined(DM_TEST_HID)
+// A full button array must not turn physical buttons into legacy hat axes or retain them on unplug.
+TEST_F(LinuxJoystick, HidLegacyHatWithFullButtonArray)
+{
+    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY"))
+    {
+        SKIP();
+    }
+
+    HWindow window = dmPlatform::NewWindow();
+    ASSERT_TRUE(window);
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    dmHID::HContext context = dmHID::NewContext(dmHID::NewContextParams());
+    dmHID::SetWindow(context, window);
+    ASSERT_TRUE(dmHID::Init(context));
+
+    g_ButtonCount = 32;
+    g_HatOnly = true;
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    input_event events[] = {
+        { {}, EV_KEY, BTN_A + 31, 1 },
+        { {}, EV_ABS, ABS_HAT0X, 1 },
+        { {}, EV_ABS, ABS_HAT0Y, -1 },
+    };
+    ASSERT_EQ((ssize_t)sizeof(events), write(writer, events, sizeof(events)));
+    dmHID::Update(context);
+    dmHID::HGamepad gamepad = dmHID::GetGamepad(context, 0);
+    dmHID::GamepadPacket packet;
+    EXPECT_TRUE(dmHID::IsGamepadConnected(gamepad));
+    EXPECT_TRUE(dmHID::GetGamepadPacket(gamepad, &packet));
+    EXPECT_EQ(1U << 31, packet.m_Buttons[0]);
+    EXPECT_EQ(3U, packet.m_Hat[0]);
+    EXPECT_EQ(1.0f, packet.m_Axis[6]);
+    EXPECT_EQ(1.0f, packet.m_Axis[7]);
+
+    close(writer);
+    dmHID::Update(context);
+    EXPECT_FALSE(dmHID::IsGamepadConnected(gamepad));
+    EXPECT_TRUE(dmHID::GetGamepadPacket(gamepad, &packet));
+    EXPECT_TRUE(packet.m_GamepadDisconnected);
+    EXPECT_EQ(0U, dmHID::GetGamepadAxisCount(gamepad));
+    EXPECT_EQ(0U, packet.m_Buttons[0]);
+    EXPECT_EQ(0U, packet.m_Hat[0]);
+    EXPECT_EQ(0.0f, packet.m_Axis[6]);
+    EXPECT_EQ(0.0f, packet.m_Axis[7]);
+    dmHID::Final(context);
+    dmHID::DeleteContext(context);
+    dmPlatform::DeleteWindow(window);
+}
+#endif
 
 static void CountGamepadEvent(void* data, int, WindowGamepadEvent)
 {
