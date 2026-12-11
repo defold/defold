@@ -282,13 +282,21 @@ namespace dmHID
     }
 
 #if defined(DM_PLATFORM_WINDOWS)
-    static void ClearWin32GamepadControls(Gamepad* gamepad)
+    static void ClearWin32GamepadControls(PlatformGamepadDevice* device)
     {
+        Gamepad* gamepad = device->m_Gamepad;
         gamepad->m_AxisCount = 0;
         gamepad->m_HatCount = 0;
         gamepad->m_ButtonCount = 0;
         GamepadPacket& packet = gamepad->m_Packet;
         memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
+        if (device->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT)
+        {
+            // Both XInput layouts map a released trigger from -1 to zero.
+            packet.m_Axis[GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER] = -1.0f;
+            packet.m_Axis[GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER] = -1.0f;
+        }
+
         memset(packet.m_Hat, 0, sizeof(packet.m_Hat));
         memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));
     }
@@ -300,7 +308,7 @@ namespace dmHID
         device->m_RemapStrategy = sample && sample->m_IsXInput ? GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT : GAMEPAD_REMAP_STRATEGY_LEGACY_DINPUT;
         device->m_HasAutomaticIdentity = false;
         device->m_Gamepad->m_LayoutLegacy = true;
-        ClearWin32GamepadControls(device->m_Gamepad);
+        ClearWin32GamepadControls(device);
     }
 
 #endif
@@ -577,7 +585,7 @@ namespace dmHID
         if (!sample || sample->m_ButtonCount < sample->m_HatCount * 4)
         {
             // Preserve the connection events until the application consumes the packet.
-            ClearWin32GamepadControls(gamepad);
+            ClearWin32GamepadControls(platform_device);
             return;
         }
 
