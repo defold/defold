@@ -357,6 +357,8 @@ namespace dmRender
 
     void SetRenderPause(HRenderContext context, uint8_t is_paused);
     bool IsRenderPaused(HRenderContext context);
+    // True while rendering is paused because the graphics context was lost and its resources are not restored yet
+    bool IsRenderPausedByContextLoss(HRenderContext context);
 
     /**
      * Native listener for graphics context loss/restore, used by the engine to forward the events

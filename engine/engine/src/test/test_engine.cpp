@@ -2531,6 +2531,39 @@ TEST_F(EngineTest, DefaultRenderScriptResumesAfterRestore)
     ASSERT_TRUE(resumed);
 }
 
+// On iOS the app is killed for GPU work in the background. Verifies that a render.reload_resources() reload
+// doesn't advance while the window is iconified, and finishes once the window is shown again. Guards against
+// a pending reload keeping full frames and GPU uploads running in the background.
+TEST_F(EngineTest, ResourceReloadWaitsWhileIconified)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    bool initialized = InitBuiltinRenderScriptTestEngine(engine);
+
+    bool started = false;
+    bool paused_while_iconified = false;
+    bool resumed_when_shown = false;
+    if (initialized)
+    {
+        started = dmRender::StartResourceReload(engine->m_RenderContext, 0, 0);
+        dmGraphics::IconifyWindow(engine->m_GraphicsContext);
+        dmEngine::Step(engine);
+        dmEngine::Step(engine);
+        paused_while_iconified = dmRender::IsRenderPaused(engine->m_RenderContext);
+
+        dmPlatform::ShowWindow(engine->m_Window);
+        StepWhileRenderPaused(engine);
+        resumed_when_shown = !dmRender::IsRenderPaused(engine->m_RenderContext);
+    }
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    ASSERT_TRUE(initialized);
+    ASSERT_TRUE(started);
+    ASSERT_TRUE(paused_while_iconified);
+    ASSERT_TRUE(resumed_when_shown);
+}
+
 // Nothing is rendered while the graphics context is lost. Verifies that the render script still receives
 // its messages in those frames. Guards against draw_debug_text messages piling up during the loss and
 // overflowing the text buffer in the first frame after the restore.

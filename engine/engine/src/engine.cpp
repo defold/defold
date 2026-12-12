@@ -2038,8 +2038,10 @@ bail:
     {
         dmProfiler::SetUpdateFrequency((uint32_t)(1.0f / dt));
 
+        // A lost context keeps the frames running so that its events are handled. A reload alone does
+        // not: it uploads to the GPU, which iOS does not allow in the background.
         if (dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED)
-            && !dmRender::IsRenderPaused(engine->m_RenderContext))
+            && !dmRender::IsRenderPausedByContextLoss(engine->m_RenderContext))
         {
             if (!engine->m_WasIconified)
             {

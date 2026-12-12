@@ -2532,4 +2532,9 @@ namespace dmRender
         return context->m_RenderPauseReasons != 0 || context->m_ResourceReload != 0;
     }
 
+    bool IsRenderPausedByContextLoss(HRenderContext context)
+    {
+        return (context->m_RenderPauseReasons & RENDER_PAUSE_REASON_CONTEXT_LOST) != 0;
+    }
+
 }

@@ -31,6 +31,7 @@ struct dmWindow
     uint32_t           m_WindowWidth;
     uint32_t           m_WindowHeight;
     uint32_t           m_WindowOpened             : 1;
+    uint32_t           m_Iconified                : 1;
     uint32_t           m_StateCursor              : 1;
     uint32_t           m_StateCursorLock          : 1;
     uint32_t           m_StateCursorAccelerometer : 1;
@@ -161,6 +162,7 @@ namespace dmPlatform
         switch(state)
         {
             case WINDOW_STATE_OPENED: return window->m_WindowOpened;
+            case WINDOW_STATE_ICONIFIED: return window->m_Iconified;
             case WINDOW_STATE_FSAA_SAMPLES: return window->m_CreateParams.m_Samples;
             default:break;
         }
@@ -276,7 +278,9 @@ namespace dmPlatform
     {}
 
     void ShowWindow(HWindow window)
-    {}
+    {
+        window->m_Iconified = 0;
+    }
 
     void HideWindow(HWindow window)
     {}
@@ -285,7 +289,9 @@ namespace dmPlatform
     {}
 
     void IconifyWindow(HWindow window)
-    {}
+    {
+        window->m_Iconified = 1;
+    }
 
     void PollEvents(HWindow window)
     {}
