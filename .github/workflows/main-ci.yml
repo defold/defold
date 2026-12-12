@@ -457,11 +457,16 @@ jobs:
           source ci/env.sh
           export PATH="$PATH:$build_test_path"
           python -m unittest discover -s scripts -p 'test_build_*.py'
-          # Run the platform suite once on Linux and its Xcode cases on macOS.
-          case "${{ matrix.platform }}" in
-            x86_64-linux) python scripts/test_cmake_platform.py -v ;;
-            arm64-macos) python scripts/test_cmake_platform.py -v -k test_xcode_ ;;
-          esac
+          if [ "${{ matrix.platform }}" = x86_64-linux ]; then
+            python scripts/test_cmake_platform.py -v
+          fi
+      # The iOS job has the same Mac host SDK and Xcode but no native test
+      # run. Generate the Xcode projects here while macOS builds the engine.
+      - name: "Test Xcode projects"
+        if: matrix.platform == 'arm64-ios'
+        run: |
+          source ci/env.sh
+          python scripts/test_cmake_platform.py -v -k test_xcode_
       - name: "Enable KVM"
         if: matrix.emulator
         run: |-
