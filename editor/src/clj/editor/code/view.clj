@@ -14,21 +14,28 @@
 
 (ns editor.code.view
   (:require [cljfx.api :as fx]
+            [cljfx.composite :as fx.composite]
             [cljfx.ext.list-view :as fx.ext.list-view]
             [cljfx.ext.tree-view :as fx.ext.tree-view]
             [cljfx.fx.button :as fx.button]
             [cljfx.fx.check-box :as fx.check-box]
             [cljfx.fx.column-constraints :as fx.column-constraints]
             [cljfx.fx.grid-pane :as fx.grid-pane]
+            [cljfx.fx.group :as fx.group]
             [cljfx.fx.h-box :as fx.h-box]
             [cljfx.fx.label :as fx.label]
             [cljfx.fx.list-cell :as fx.list-cell]
             [cljfx.fx.list-view :as fx.list-view]
+            [cljfx.fx.pane :as fx.pane]
             [cljfx.fx.popup :as fx.popup]
+            [cljfx.fx.rectangle :as fx.rectangle]
             [cljfx.fx.region :as fx.region]
+            [cljfx.fx.scroll-pane :as fx.scroll-pane]
             [cljfx.fx.stack-pane :as fx.stack-pane]
             [cljfx.fx.svg-path :as fx.svg-path]
+            [cljfx.fx.text :as fx.text]
             [cljfx.fx.text-field :as fx.text-field]
+            [cljfx.fx.text-flow :as fx.text-flow]
             [cljfx.fx.tree-cell :as fx.tree-cell]
             [cljfx.fx.tree-item :as fx.tree-item]
             [cljfx.fx.v-box :as fx.v-box]
@@ -74,10 +81,11 @@
             [util.defonce :as defonce]
             [util.eduction :as e]
             [util.fn :as fn])
-  (:import [com.defold.control ListView]
+  (:import [com.defold.control ListView WrappingScrollPane]
            [com.sun.javafx.font FontResource FontStrike PGFont]
            [com.sun.javafx.geom.transform BaseTransform]
            [com.sun.javafx.perf PerformanceTracker]
+           [com.sun.javafx.scene NodeHelper]
            [com.sun.javafx.scene.text FontHelper TextLayout TextLayout$CaretGeometry$Single TextLayout$CaretGeometry$Split TextLayout$GeometryCallback]
            [com.sun.javafx.text GlyphLayout GlyphLayoutManager]
            [com.sun.javafx.tk Toolkit]
@@ -92,8 +100,8 @@
            [javafx.beans.property Property SimpleBooleanProperty SimpleDoubleProperty SimpleObjectProperty SimpleStringProperty]
            [javafx.beans.value ChangeListener]
            [javafx.event Event EventHandler]
-           [javafx.geometry HPos Point2D Rectangle2D VPos]
-           [javafx.scene Node Parent Scene]
+           [javafx.geometry Bounds HPos Point2D Rectangle2D VPos]
+           [javafx.scene Group Node Parent Scene]
            [javafx.scene.canvas Canvas GraphicsContext]
            [javafx.scene.control Button CheckBox Tab TextField TreeItem TreeView]
            [javafx.scene.input Clipboard DataFormat InputMethodEvent InputMethodRequests KeyCode KeyEvent MouseButton MouseDragEvent MouseEvent ScrollEvent]
@@ -1683,6 +1691,9 @@
                                                                 (remove (:ignored-completion-trigger-characters grammar #{})))
                                                               [completion-trigger-characters
                                                                (:completion-trigger-characters grammar)])))
+  (property signature-help-trigger-characters g/Any (default #{}) (dynamic visible (g/constantly false)))
+  (property signature-help g/Any (dynamic visible (g/constantly false)))
+  (property signature-help-docs g/Bool (default false) (dynamic visible (g/constantly false)))
   (property document-symbols g/Any (default []) (dynamic visible (g/constantly false)))
   (property diagnostics r/Regions (default []) (dynamic visible (g/constantly false)))
   (property document-width g/Num (default 0.0) (dynamic visible (g/constantly false)))
@@ -1851,6 +1862,32 @@
   ^Point2D [^LayoutInfo layout lines ^Cursor adjusted-cursor]
   (let [^Rect r (data/cursor-rect layout lines adjusted-cursor)]
     (Point2D. (.x r) (+ (.y r) (.h r)))))
+
+(def ^:private ^:const min-completions-width 150.0)
+
+(defn- completion-popup-anchor
+  [^Canvas canvas ^LayoutInfo layout lines visible-completion-ranges item-count hint-height screen-bounds]
+  (let [^Point2D cursor-bottom
+        (or (and (pos? (count visible-completion-ranges))
+                 (cursor-bottom layout lines (data/cursor-range-start (first visible-completion-ranges))))
+            Point2D/ZERO)
+
+        anchor (.localToScreen canvas cursor-bottom)
+        cell-height (double (data/line-height (.-glyph layout)))
+        min-completions-height (* (min 3 (long item-count)) cell-height)]
+    (transduce (map (fn [^Rectangle2D bounds]
+                      (pair
+                        (Point2D.
+                          (-> (.getX anchor)
+                              (min (- (.getMaxX bounds) min-completions-width))
+                              (max (.getMinX bounds)))
+                          (-> (.getY anchor)
+                              (min (- (.getMaxY bounds) min-completions-height (double hint-height)))
+                              (max (.getMinY bounds))))
+                        bounds)))
+               (partial min-key #(.distance anchor ^Point2D (key %)))
+               (pair (Point2D. Double/MAX_VALUE Double/MAX_VALUE) nil)
+               screen-bounds)))
 
 (defn- pref-suggestions-popup-position
   ^Point2D [^Canvas canvas width height ^Point2D cursor-bottom]
@@ -2062,6 +2099,40 @@
 
 (defn- hide-hover! [view-node]
   (set-properties! view-node nil {:hover-showing-cursor nil :hover-showing-lsp-regions nil :hover-mouse-over-popup false}))
+
+(defn- hide-signature-help! [view-node]
+  (g/user-data! view-node :signature-help-request nil)
+  (set-properties! view-node nil {:signature-help nil}))
+
+(defn- request-signature-help! [view-node]
+  (let [resource
+        (g/node-value (get-property view-node :resource-node) :resource)
+
+        cursor
+        (data/CursorRange->Cursor (first (get-property view-node :cursor-ranges)))
+
+        request [(get-property view-node :lines) cursor]]
+    (g/user-data! view-node :signature-help-request request)
+    (lsp/signature-help!
+      (lsp/get-lsp) resource cursor
+      (fn on-signature-help-result [result]
+        (ui/run-later
+          (when (and (identical? request (g/user-data view-node :signature-help-request))
+                     (= request [(get-property view-node :lines)
+                                 (data/CursorRange->Cursor (first (get-property view-node :cursor-ranges)))]))
+            (let [^Canvas canvas (get-property view-node :canvas)]
+              (if-not (and result (identical? canvas (some-> canvas .getScene ui/focus-owner)))
+                (hide-signature-help! view-node)
+                (let [shown (get-property view-node :signature-help)
+
+                      keep-selection
+                      (and (:selected shown)
+                           (= (mapv :label (:signatures shown))
+                              (mapv :label (:signatures result))))]
+                  (set-properties! view-node nil
+                                   {:signature-help (if keep-selection
+                                                      (assoc result :selected (:selected shown))
+                                                      result)}))))))))))
 
 (defn- suggestions-shown? [view-node]
   (g/with-auto-evaluation-context evaluation-context
@@ -2331,7 +2402,8 @@
                                                       regions)
                                                 ;; no triggers: remove introduced regions
                                                 (into [] (remove introduced-region?) regions)))
-                              (data/frame-cursor layout))))))))
+                              (data/frame-cursor layout)))
+         (request-signature-help! view-node))))))
 
 (def ^:private ext-with-list-view-props
   (fx/make-ext-with-props
@@ -2400,32 +2472,19 @@
   (let [item-count (count completions-combined)]
     (if (or (not completions-showing) (zero? item-count))
       {:fx/type ui/ext-value :value nil}
-      (let [{:keys [^Canvas canvas ^LayoutInfo layout lines]} canvas-repaint-info
-            ^Point2D cursor-bottom (or (and (pos? (count visible-completion-ranges))
-                                            (cursor-bottom layout lines (data/cursor-range-start (first visible-completion-ranges))))
-                                       Point2D/ZERO)
-            anchor (.localToScreen canvas cursor-bottom)
+      (let [{:keys [^Canvas canvas ^LayoutInfo layout lines]}
+            canvas-repaint-info
+
             glyph-metrics (.-glyph layout)
             ^double cell-height (data/line-height glyph-metrics)
             max-visible-completions-count 10
             text (doto (Text.) (.setFont font))
             hint-height (if completions-shortcut-text 15 0)
             min-completions-height (* (min 3 item-count) cell-height)
-            min-completions-width 150.0
+
             [^Point2D anchor ^Rectangle2D screen-bounds]
-            (transduce (map (fn [^Rectangle2D bounds]
-                              (pair
-                                (Point2D.
-                                  (-> (.getX anchor)
-                                      (min (- (.getMaxX bounds) min-completions-width))
-                                      (max (.getMinX bounds)))
-                                  (-> (.getY anchor)
-                                      (min (- (.getMaxY bounds) min-completions-height hint-height))
-                                      (max (.getMinY bounds))))
-                                bounds)))
-                       (partial min-key #(.distance anchor ^Point2D (key %)))
-                       (pair (Point2D. Double/MAX_VALUE Double/MAX_VALUE) nil)
-                       screen-bounds)
+            (completion-popup-anchor canvas layout lines visible-completion-ranges item-count hint-height screen-bounds)
+
             max-completions-width (min 700.0 (- (.getMaxX screen-bounds) (.getX anchor)))
             max-completions-height (min (* cell-height max-visible-completions-count)
                                         (-> (- (.getMaxY screen-bounds) (.getY anchor) hint-height)
@@ -2723,6 +2782,13 @@
   (active? [editable] editable)
   (run [view-node] (show-suggestions! view-node :explicit true)))
 
+(handler/defhandler :code.show-signature-help :code-view
+  (active? [editable] editable)
+  (run [view-node]
+    (if (get-property view-node :signature-help)
+      (set-properties! view-node nil {:signature-help-docs (not (get-property view-node :signature-help-docs))})
+      (request-signature-help! view-node))))
+
 ;; -----------------------------------------------------------------------------
 
 (defn- insert-text! [view-node prefs typed]
@@ -2788,7 +2854,23 @@
         (hide-hover! view-node)
         (if (and show-suggestions (implies-completions? view-node))
           (show-suggestions! view-node :typed typed)
-          (hide-suggestions! view-node))))))
+          (hide-suggestions! view-node))))
+    (when (contains? (get-property view-node :signature-help-trigger-characters) typed)
+      (request-signature-help! view-node))))
+
+(defn- move-or-page-signature-help! [view-node direction]
+  (let [{:keys [active selected signatures] :as signature-help}
+        (get-property view-node :signature-help)]
+    (if-not (and (some-> ^PopupWindow (g/user-data view-node :signature-help-window) .isShowing)
+                 (< 1 (count signatures))
+                 (not (suggestions-visible? view-node)))
+      (move! view-node :navigation direction)
+      (let [step (if (= direction :up) -1 1)
+
+            next-index
+            (mod (+ (long (or selected active)) step) (count signatures))]
+        (set-properties! view-node nil
+                         {:signature-help (assoc signature-help :selected next-index)})))))
 
 (defn handle-key-pressed! [view-node prefs ^KeyEvent event editable]
   ;; Only handle bare key events that cannot be bound to handlers here.
@@ -2802,8 +2884,8 @@
                   KeyCode/END   (move! view-node :navigation :end)
                   KeyCode/LEFT  (move! view-node :navigation :left)
                   KeyCode/RIGHT (move! view-node :navigation :right)
-                  KeyCode/UP    (move! view-node :navigation :up)
-                  KeyCode/DOWN  (move! view-node :navigation :down)
+                  KeyCode/UP    (move-or-page-signature-help! view-node :up)
+                  KeyCode/DOWN  (move-or-page-signature-help! view-node :down)
                   KeyCode/ENTER (when editable
                                   (insert-text! view-node prefs "\r"))
                   ::unhandled))
@@ -3869,14 +3951,18 @@
 (handler/defhandler :code.escape :code-view-tools
   (run [find-bar replace-bar view-node]
     (cond
-      (in-tab-trigger? view-node)
-      (exit-tab-trigger! view-node)
-
       (hover-visible? view-node)
       (hide-hover! view-node)
 
       (suggestions-visible? view-node)
       (hide-suggestions! view-node)
+
+      (or (get-property view-node :signature-help)
+          (g/user-data view-node :signature-help-request))
+      (hide-signature-help! view-node)
+
+      (in-tab-trigger? view-node)
+      (exit-tab-trigger! view-node)
 
       (bar-ui-visible?)
       (do (set-bar-ui-type! :hidden)
@@ -4086,6 +4172,248 @@
           :max-width 350.0
           :max-height max-popup-height}]}]}}))
 
+(defn- signature-label-metrics-raw [labels font-name font-size]
+  (let [font (Font/font font-name (double font-size))
+
+        text-bounds
+        (fn [^String text]
+          (.getLayoutBounds (doto (Text. text) (.setFont font))))]
+    {:widths (mapv #(.getWidth ^Bounds (text-bounds %)) labels)
+     :line-height (.getHeight ^Bounds (text-bounds "X"))}))
+
+(def ^:private signature-label-metrics
+  (fn/memoize {:limit 1} signature-label-metrics-raw))
+
+(defn- signature-help-popup-placement
+  [^Canvas canvas ^Rect caret {:keys [widths line-height]} docs ^Point2D completion-anchor completions-open]
+  (let [caret-top (.y caret)
+        caret-bottom (+ caret-top (.h caret))]
+    (when (and (< caret-top (.getHeight canvas)) (pos? caret-bottom))
+      (when-let [caret-screen-top (.localToScreen canvas (.x caret) caret-top)]
+        (let [caret-screen-x (.getX caret-screen-top)
+
+              ^Screen screen
+              (or (first (Screen/getScreensForRectangle caret-screen-x (.getY caret-screen-top) 1.0 1.0))
+                  (Screen/getPrimary))
+
+              screen-bounds (.getVisualBounds screen)
+
+              line-height (double line-height)
+
+              x
+              (-> (.getX completion-anchor)
+                  (min (- (.getMaxX screen-bounds) (min 240.0 (.getWidth screen-bounds))))
+                  (max (.getMinX screen-bounds)))
+
+              max-width (Math/floor (min 600.0 (- (.getMaxX screen-bounds) x)))
+
+              width
+              (-> (double (reduce max 0.0 widths))
+                  (+ 12.0)
+                  Math/ceil
+                  (max (if docs 400.0 0.0))
+                  (min max-width))
+
+              text-width (max 1.0 (- width 12.0))
+
+              signature-line-counts
+              (mapv #(max 1.0 (Math/ceil (/ (double %) text-width))) widths)
+
+              line-count (reduce + 0.0 signature-line-counts)
+
+              preferred-height
+              (+ (* line-height (+ 3.0 (double line-count)))
+                 (if docs 400.0 0.0))
+
+              min-height
+              (if completions-open (* 4.0 line-height) 0.0)
+
+              top
+              (cond-> (.getY caret-screen-top)
+                completions-open (min (.getY completion-anchor)))
+
+              bottom (+ (.getY caret-screen-top) (.h caret))
+              space-above (- top (.getMinY screen-bounds))
+              space-below (- (.getMaxY screen-bounds) bottom)
+
+              above
+              (or completions-open
+                  (and (< space-below preferred-height) (< space-below space-above)))
+
+              max-height
+              (Math/floor (if above (min preferred-height space-above) space-below))
+
+              width
+              (cond-> width
+                (< max-height preferred-height)
+                (-> (+ 10.0) (min max-width)))]
+          (when (and (pos? max-width) (pos? max-height) (<= min-height max-height))
+            {:anchor-x x
+             :anchor-y (if above (- top max-height) bottom)
+             :above above
+             :width width
+             :max-width max-width
+             :max-height max-height
+             :signature-line-counts signature-line-counts}))))))
+
+(def ^:private prop-signature-help-bottom
+  (fx/make-binding-prop
+    (fn bind-signature-help-bottom [^Group group bottom]
+      (let [layout-y (.layoutYProperty group)]
+        (b/bind! layout-y
+                 (b/map (fn signature-help-card-y [^Bounds bounds]
+                          (- (double bottom) (.getHeight bounds)))
+                        (.layoutBoundsProperty group)))
+        (fn unbind-signature-help-bottom [] (b/unbind! layout-y))))
+    fx.lifecycle/scalar))
+
+(def ^:private wrapping-scroll-pane
+  (fx.composite/describe
+    WrappingScrollPane
+    :ctor []
+    :props fx.scroll-pane/props))
+
+(defn- signature-help-popup-view
+  [{:keys [canvas signature-help docs hint project font-name font-size
+           view-node anchor-x anchor-y above width max-width max-height
+           signature-line-counts]}]
+  (let [{:keys [signatures]} signature-help
+        active (or (:selected signature-help) (:active signature-help))
+        {:keys [doc parameter-doc]} (signatures active)
+
+        markdown
+        (fn [{:keys [type value]}]
+          (case type
+            :plaintext (plaintext->markdown value)
+            :markdown value))
+
+        doc-content
+        (when docs
+          (some->> (coll/into-> [parameter-doc doc] []
+                     (keep #(some-> % markdown))
+                     (remove string/blank?))
+                   coll/not-empty
+                   (coll/join-to-string "\n\n<hr>\n\n")))
+
+        signature-text
+        (fn signature-text [text style-class]
+          {:fx/type fx.text/lifecycle
+           :text text
+           :style-class style-class
+           :font {:family font-name :size font-size :weight :normal}})
+
+        signature-labels
+        (coll/into-> signatures []
+          (map-indexed
+            (fn [index {:keys [label start end]}]
+              (let [selected (= index active)
+
+                    runs
+                    (if-not (and selected start)
+                      [(signature-text label (if selected "signature-help-text" "signature-help-dim"))]
+                      [(signature-text (subs label 0 start) "signature-help-text")
+                       (signature-text (subs label start end) "signature-help-parameter")
+                       (signature-text (subs label end) "signature-help-text")])]
+                (cond->> runs
+                  (pos? (long index))
+                  (into [(signature-text "\n" "signature-help-dim")])))))
+          cat)
+
+        card
+        {:fx/type fx.stack-pane/lifecycle
+         :id "signature-help-card"
+         :min-width 0.0
+         :min-height 0.0
+         :pref-width width
+         :max-width max-width
+         :max-height max-height
+         :children
+         [{:fx/type fx.region/lifecycle
+           :style-class "completion-popup-background"}
+          {:fx/type fx.v-box/lifecycle
+           :children
+           (let [children
+                 (cond-> [{:fx/type wrapping-scroll-pane
+                           :style-class "signature-help-scroll-pane"
+                           :fit-to-width true
+                           :hbar-policy :never
+                           :min-height 0.0
+                           :focus-traversable false
+                           :vvalue (let [lines-before
+                                         (double (reduce + 0.0 (subvec signature-line-counts 0 active)))
+
+                                         other-lines
+                                         (- (double (reduce + 0.0 signature-line-counts))
+                                            (double (signature-line-counts active)))]
+                                     (if (pos? other-lines)
+                                       (/ lines-before other-lines)
+                                       0.0))
+                           :content {:fx/type fx.text-flow/lifecycle
+                                     :padding 6
+                                     :max-width max-width
+                                     :children signature-labels}}]
+                   doc-content
+                   (conj {:fx/type markdown-view/view
+                          :content doc-content
+                          :project project
+                          :focus-traversable false
+                          :max-width width
+                          :min-height 0.0
+                          :max-height 400.0}))]
+             (cond-> (if above (vec (rseq children)) children)
+               hint
+               (conj {:fx/type fx.label/lifecycle
+                      :style-class "signature-help-hint"
+                      :max-width Double/MAX_VALUE
+                      :text (str hint ": Toggle docs")})))}]}]
+    {:fx/type fxui/with-popup-window
+     :desc {:fx/type ui/ext-value :value canvas}
+     :popup
+     {:fx/type fx/ext-on-instance-lifecycle
+      :showing true
+      :on-window true
+      :anchor-x anchor-x
+      :anchor-y anchor-y
+      :on-created (fn on-signature-help-window-created [^PopupWindow window]
+                    (let [^ChangeListener on-canvas-visible-changed
+                          (fn on-canvas-visible-changed [_ _ visible]
+                            (when-not visible
+                              (hide-signature-help! view-node)
+                              (ui/advance-graph-user-data-component! view-node :signature-help-popup nil)))]
+                      (.addListener (NodeHelper/treeVisibleProperty canvas) on-canvas-visible-changed)
+                      (.put (.getProperties window) ::canvas-visible-listener on-canvas-visible-changed))
+                    (g/user-data! view-node :signature-help-window window))
+      :on-deleted (fn on-signature-help-window-deleted [^PopupWindow window]
+                    (.removeListener (NodeHelper/treeVisibleProperty canvas)
+                                     ^ChangeListener (.get (.getProperties window) ::canvas-visible-listener))
+                    (g/user-data! view-node :signature-help-window nil))
+      :desc
+      {:fx/type fx.popup/lifecycle
+       :anchor-location :window-top-left
+       :auto-fix false
+       :auto-hide true
+       :consume-auto-hiding-events false
+       :hide-on-escape false
+       :on-auto-hide (fn dismiss-signature-help [_] (hide-signature-help! view-node))
+       :content
+       [(assoc (if-not above
+                 card
+                 ;; Keep the window bounds fixed while the card grows up.
+                 {:fx/type fx.pane/lifecycle
+                  :min-width max-width
+                  :pref-width max-width
+                  :max-width max-width
+                  :min-height max-height
+                  :pref-height max-height
+                  :max-height max-height
+                  :pick-on-bounds false
+                  :clip {:fx/type fx.rectangle/lifecycle :width max-width :height max-height}
+                  :children [{:fx/type fx.group/lifecycle
+                              :managed false
+                              prop-signature-help-bottom max-height
+                              :children [card]}]})
+          :stylesheets [(str (io/resource "editor.css"))])]}}}))
+
 (defn repaint-view! [view-node elapsed-time {:keys [cursor-visible editable] :as _opts}]
   (assert (boolean? cursor-visible))
 
@@ -4147,6 +4475,80 @@
                :window-x (some-> scene .getWindow .getX)
                :window-y (some-> scene .getWindow .getY)
                :screen-bounds (mapv #(.getVisualBounds ^Screen %) (Screen/getScreens))})))))
+
+    (when editable
+      (g/let-ec [signature-help (get-property view-node :signature-help evaluation-context)
+                 signature-help-request (g/user-data view-node :signature-help-request)
+                 {:keys [^Canvas canvas layout lines]} canvas-repaint-info
+
+                 focused
+                 (when (or signature-help signature-help-request)
+                   (identical? canvas (some-> canvas .getScene ui/focus-owner)))
+
+                 cursor
+                 (when focused
+                   (data/CursorRange->Cursor
+                     (first (get-property view-node :cursor-ranges evaluation-context))))
+
+                 popup-description
+                 (when (and focused signature-help)
+                   (let [completion-item-count
+                         (if completions-showing
+                           (count (g/node-value view-node :completions-combined evaluation-context))
+                           0)
+
+                         [completion-anchor]
+                         (completion-popup-anchor
+                           canvas layout lines
+                           (g/node-value view-node :visible-completion-ranges evaluation-context)
+                           completion-item-count
+                           (if (g/node-value view-node :completions-shortcut-text evaluation-context) 15 0)
+                           (mapv #(.getVisualBounds ^Screen %) (Screen/getScreens)))
+
+                         font-name
+                         (get-property view-node :font-name evaluation-context)
+
+                         font-size
+                         (get-property view-node :font-size evaluation-context)
+
+                         docs
+                         (get-property view-node :signature-help-docs evaluation-context)
+
+                         signatures (:signatures signature-help)
+
+                         caret
+                         (data/cursor-rect layout lines (data/adjust-cursor lines cursor))
+
+                         placement
+                         (signature-help-popup-placement
+                           canvas
+                           caret
+                           (signature-label-metrics (mapv :label signatures) font-name font-size)
+                           (and docs (coll/any? (some-fn :doc :parameter-doc) signatures))
+                           completion-anchor
+                           (pos? (long completion-item-count)))]
+                     (when placement
+                       (assoc placement
+                         :fx/type signature-help-popup-view
+                         :canvas canvas
+                         :signature-help signature-help
+                         :docs docs
+                         :hint (keymap/display-text
+                                 (g/node-value view-node :keymap evaluation-context)
+                                 :code.show-signature-help
+                                 nil)
+                         :project (g/node-value view-node :project evaluation-context)
+                         :font-name font-name
+                         :font-size font-size
+                         :view-node view-node))))]
+        (when (or signature-help signature-help-request)
+          (cond
+            (not focused)
+            (hide-signature-help! view-node)
+
+            (not= [lines cursor] signature-help-request)
+            (request-signature-help! view-node)))
+        (ui/advance-graph-user-data-component! view-node :signature-help-popup popup-description)))
 
     ;; Repaint hovered regions
     (ui/advance-graph-user-data-component!
@@ -4708,6 +5110,7 @@
                              (lsp/close-view! lsp view-node)
                              (ui/kill-event-dispatch! canvas)
                              (dispose-repainter!)
+                             (ui/advance-graph-user-data-component! view-node :signature-help-popup nil)
                              (dispose-breakpoint-editor!)
                              (dispose-goto-line-bar! goto-line-bar)
                              (dispose-find-bar! find-bar)

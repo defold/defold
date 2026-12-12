@@ -143,6 +143,12 @@
       (lsp/hover! lsp resource cursor ret)
       @ret)))
 
+(defn- signature-help! [lsp resource cursor]
+  (await-lsp lsp
+    (let [ret (promise)]
+      (lsp/signature-help! lsp resource cursor ret)
+      @ret)))
+
 (defn- prepare-rename [lsp resource cursor]
   (await-lsp lsp
     (let [ret (promise)]
@@ -499,7 +505,8 @@
 (g/defnode LSPViewNode
   (property diagnostics g/Any (default []))
   (property document-symbols g/Any (default []))
-  (property completion-trigger-characters g/Any (default #{})))
+  (property completion-trigger-characters g/Any (default #{}))
+  (property signature-help-trigger-characters g/Any (default #{})))
 
 (defn- make-lsp-view-node! [app-view]
   (first
@@ -1043,6 +1050,82 @@
                   (hover! lsp (test-util/resource workspace "/foo.json") (data/->Cursor 0 1))))
       (is (true? (await-until #(when (realized? matched-promise) true))))
       (is (not (realized? unmatched-promise)))
+      (set-servers! lsp #{}))))
+
+;; Verifies that signature help resolves text and offset parameter labels to
+;; highlight ranges, and falls back to the first signature when the active
+;; signature is out of range. Guards against text labels matching inside an
+;; earlier parameter's type, like the "b" in "number", text labels before the
+;; first parenthesis being skipped, short labels matching inside the function
+;; name, and full labels matching a nested parameter instead of the outer one.
+(deftest signature-help-test
+  (with-scratch-project "test/resources/lsp_project"
+    (let [lsp (lsp/get-lsp)
+
+          text-signature
+          {:label "f(a: number, b: string)"
+           :documentation "Text labels."
+           :parameters [{:label "a"} {:label "b"}]
+           :activeParameter 1}
+
+          offset-signature
+          {:label "f(c)"
+           :parameters [{:label [2 3]}]}
+
+          haskell-signature
+          {:label "putStrLn :: String -> IO ()"
+           :parameters [{:label "String"}]}
+
+          untyped-signature
+          {:label "foo(o)"
+           :parameters [{:label "o"}]}
+
+          emmylua-signature
+          {:label "pcall(f: sync fun(path: string) -> (), path: string): (true|false)"
+           :parameters [{:label "f: sync fun(path: string) -> ()"}
+                        {:label "path: string"}]
+           :activeParameter 1}
+
+          response
+          {:activeSignature 5
+           :activeParameter 0
+           :signatures [text-signature offset-signature haskell-signature untyped-signature emmylua-signature]}
+
+          handlers
+          {"initialize" (constantly {:capabilities {:signatureHelpProvider {}}})
+           "initialized" (constantly nil)
+           "textDocument/signatureHelp" (constantly response)
+           "shutdown" (constantly nil)
+           "exit" (constantly nil)}]
+      (set-servers! lsp #{{:languages #{"json"}
+                           :launcher (make-test-server-launcher handlers)}})
+      (is (= {:active 0
+              :signatures [{:label "f(a: number, b: string)"
+                            :start 13
+                            :end 14
+                            :doc (lsp.server/->MarkupContent :plaintext "Text labels.")
+                            :parameter-doc nil}
+                           {:label "f(c)"
+                            :start 2
+                            :end 3
+                            :doc nil
+                            :parameter-doc nil}
+                           {:label "putStrLn :: String -> IO ()"
+                            :start 12
+                            :end 18
+                            :doc nil
+                            :parameter-doc nil}
+                           {:label "foo(o)"
+                            :start 4
+                            :end 5
+                            :doc nil
+                            :parameter-doc nil}
+                           {:label "pcall(f: sync fun(path: string) -> (), path: string): (true|false)"
+                            :start 39
+                            :end 51
+                            :doc nil
+                            :parameter-doc nil}]}
+             (signature-help! lsp (test-util/resource workspace "/foo.json") (data/->Cursor 0 1))))
       (set-servers! lsp #{}))))
 
 (deftest content-modified-errors-are-retried-test
