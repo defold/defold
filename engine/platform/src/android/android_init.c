@@ -41,7 +41,6 @@ static ASensorEventQueue* g_sensorEventQueue = 0;
 static ASensorRef g_accelerometer = 0;
 static int g_accelerometerEnabled = 0;
 static uint32_t g_accelerometerFrequency = 1000000/60;
-static NativeTouch* g_MouseEmulationTouch = 0;
 uint32_t g_EventLock = 0;
 int g_AppCommands[MAX_APP_COMMANDS];
 int g_NumAppCommands = 0;
@@ -473,11 +472,6 @@ static NativeTouch* touchStart(void *ref, int32_t x, int32_t y)
             return 0x0;
         }
 
-        // When a new touch starts, and there was no previous one, this will be our mouse emulation touch.
-        if (g_MouseEmulationTouch == 0x0) {
-            g_MouseEmulationTouch = touch;
-        }
-
         touch->Phase = NATIVE_PHASE_BEGAN;
         touch->X = x;
         touch->Y = y;
@@ -507,11 +501,6 @@ static NativeTouch* touchUpdate(void *ref, int32_t x, int32_t y, int phase)
         // If previous phase was TAPPED, we need to return early since we currently cannot buffer actions/phases.
         if (prevPhase == NATIVE_PHASE_TAPPED || prevPhase == NATIVE_PHASE_CANCELLED) {
             return 0x0;
-        }
-
-        // If this touch is currently used for mouse emulation, and it ended, unset the mouse emulation pointer.
-        if (newPhase == NATIVE_PHASE_ENDED && g_MouseEmulationTouch == touch) {
-            g_MouseEmulationTouch = 0x0;
         }
 
         // This is an invalid touch order, we need to recieve a began or moved
@@ -580,63 +569,42 @@ int32_t dmNativeAndroidDispatchInput(struct android_app* app, JNIEnv* env, struc
         switch (action_action)
         {
             case AMOTION_EVENT_ACTION_DOWN:
+            case AMOTION_EVENT_ACTION_POINTER_DOWN:
             {
-                if (touchStart(pointer_ref, x, y) == g_MouseEmulationTouch)
+                NativeTouch* touch = touchStart(pointer_ref, x, y);
+                if (touch && !dmNativeInput.MouseEmulationTouch)
                 {
+                    dmNativeInput.MouseEmulationTouch = touch;
                     updateMousePosition(x, y, from_touch);
                     dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_PRESS);
                 }
-
                 break;
             }
             case AMOTION_EVENT_ACTION_UP:
-            {
-                if (touchUpdate(pointer_ref, x, y, NATIVE_PHASE_ENDED) == g_MouseEmulationTouch || !g_MouseEmulationTouch)
-                {
-                    updateMousePosition(x, y, from_touch);
-                    dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_RELEASE);
-                }
-
-                break;
-                ;
-            }
-            case AMOTION_EVENT_ACTION_POINTER_DOWN:
-            {
-                if (touchStart(pointer_ref, x, y) == g_MouseEmulationTouch)
-                {
-                    updateMousePosition(x, y, from_touch);
-                    dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_PRESS);
-                }
-
-                break;
-            }
             case AMOTION_EVENT_ACTION_POINTER_UP:
             {
-                if (touchUpdate(pointer_ref, x, y, NATIVE_PHASE_ENDED) == g_MouseEmulationTouch || !g_MouseEmulationTouch)
+                NativeTouch* touch = touchUpdate(pointer_ref, x, y, NATIVE_PHASE_ENDED);
+                if (touch && touch == dmNativeInput.MouseEmulationTouch)
                 {
+                    dmNativeInput.MouseEmulationTouch = 0;
                     updateMousePosition(x, y, from_touch);
                     dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_RELEASE);
                 }
-
                 break;
             }
             case AMOTION_EVENT_ACTION_CANCEL:
             {
-                if (touchUpdate(pointer_ref, x, y, NATIVE_PHASE_CANCELLED) == g_MouseEmulationTouch || !g_MouseEmulationTouch)
-                {
-                    updateMousePosition(x, y, from_touch);
-                    dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_RELEASE);
-                }
-
+                touchUpdate(pointer_ref, x, y, NATIVE_PHASE_CANCELLED);
+                dmNativeCancelMouseTouch();
                 break;
             }
             case AMOTION_EVENT_ACTION_MOVE:
             {
-                if (touchUpdate(pointer_ref, x, y, NATIVE_PHASE_MOVED) == g_MouseEmulationTouch)
+                NativeTouch* touch = touchUpdate(pointer_ref, x, y, NATIVE_PHASE_MOVED);
+                if (touch && touch == dmNativeInput.MouseEmulationTouch)
                 {
                     updateMousePosition(x, y, from_touch);
                 }
-
                 break;
             }
         }

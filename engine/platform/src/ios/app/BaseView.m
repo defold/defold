@@ -327,11 +327,6 @@ NSString *const FAKE_STRING = @"Abcd";
         return;
     }
 
-    // If this touch is currently used for mouse emulation, and it ended, unset the mouse emulation pointer.
-    if (newPhase == NATIVE_PHASE_ENDED && dmNativeInput.MouseEmulationTouch == dmNativet) {
-        dmNativeInput.MouseEmulationTouch = 0x0;
-    }
-
     // This is an invalid touch order, we need to recieve a began or moved
     // phase before moving pushing any more move inputs.
     if (prevPhase == NATIVE_PHASE_ENDED && newPhase == NATIVE_PHASE_MOVED) {
@@ -414,12 +409,17 @@ NSString *const FAKE_STRING = @"Abcd";
 
             [self touchUpdate: dmNativet withTouch: t];
 
-            if (dmNativet == dmNativeInput.MouseEmulationTouch || !dmNativeInput.MouseEmulationTouch)
+            if (phase == NATIVE_PHASE_CANCELLED)
+            {
+                dmNativeCancelMouseTouch();
+            }
+            else if (dmNativet == dmNativeInput.MouseEmulationTouch)
             {
                 [self updateMousePosition: dmNativet->X y: dmNativet->Y touch: t];
-                if ((phase == NATIVE_PHASE_ENDED || phase == NATIVE_PHASE_CANCELLED)) {
-                    dmNativeInputMouseClick( NATIVE_MOUSE_BUTTON_LEFT, NATIVE_RELEASE );
-                } else {
+                if (phase == NATIVE_PHASE_ENDED)
+                {
+                    dmNativeInput.MouseEmulationTouch = 0;
+                    dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_RELEASE);
                 }
             }
         }
