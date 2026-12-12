@@ -1139,8 +1139,11 @@ TEST_F(VulkanWindowResizeTest, StableClampedWindowSkipsSurfaceQuery)
     VulkanContext* context = (VulkanContext*) m_Context;
     g_OverrideMaximumExtent = true;
     g_MaximumExtent = context->m_SwapChain->m_ImageExtent;
-    dmPlatform::SetWindowSize(m_Window, 480, 320);
-    WaitForResize(480, 320);
+    // High DPI can make the initial drawable larger than the requested window size.
+    // Exceed the simulated limit on both axes so the clamped extent stays unchanged.
+    const VkExtent2D oversized = { g_MaximumExtent.width + 32, g_MaximumExtent.height + 32 };
+    dmPlatform::SetWindowSize(m_Window, oversized.width, oversized.height);
+    WaitForResize(oversized.width, oversized.height);
 
     for (uint32_t i = 0; i < 4; ++i)
     {
@@ -1157,12 +1160,13 @@ TEST_F(VulkanWindowResizeTest, StableClampedWindowSkipsSurfaceQuery)
 
     // A new native size must trigger a check and be remembered after a successful rebuild.
     g_OverrideMaximumExtent = false;
-    dmPlatform::SetWindowSize(m_Window, 512, 384);
-    WaitForResize(512, 384);
+    const VkExtent2D resized = { oversized.width + 32, oversized.height + 32 };
+    dmPlatform::SetWindowSize(m_Window, resized.width, resized.height);
+    WaitForResize(resized.width, resized.height);
     ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
     EXPECT_EQ(3u, g_SurfaceQueries);
     EXPECT_EQ(1u, g_SwapchainCreations);
-    CheckSize(512, 384);
+    CheckSize(resized.width, resized.height);
     ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
     EXPECT_EQ(3u, g_SurfaceQueries);
 }
