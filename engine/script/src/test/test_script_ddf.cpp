@@ -423,6 +423,33 @@ TEST_F(ScriptDDFTest, ResolveNestedStringDefault)
     ASSERT_STREQ("nested default", message->m_Nested.m_StringValue);
 }
 
+// Lua and native receivers must resolve a repeated string array in a non-leading child from the message root.
+TEST_F(ScriptDDFTest, NestedRepeatedStrings)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::NestedStrings::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {id = 1, child = {names = {'alpha', 'beta'}}}"));
+    dmScript::CheckDDF(L, descriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "child");
+    lua_getfield(L, -1, "names");
+    ASSERT_EQ(2u, lua_objlen(L, -1));
+    lua_rawgeti(L, -1, 1);
+    lua_rawgeti(L, -2, 2);
+    ASSERT_STREQ("alpha", lua_tostring(L, -2));
+    ASSERT_STREQ("beta", lua_tostring(L, -1));
+    lua_pop(L, 5);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    const TestScript::NestedStrings* message = (const TestScript::NestedStrings*)buffer;
+    ASSERT_EQ(2u, message->m_Child.m_Names.m_Count);
+    ASSERT_STREQ("alpha", message->m_Child.m_Names.m_Data[0]);
+    ASSERT_STREQ("beta", message->m_Child.m_Names.m_Data[1]);
+}
+
 struct LuaDDFBufferOverflowParam
 {
     char*    m_Buf;

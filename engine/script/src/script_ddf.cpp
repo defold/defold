@@ -227,7 +227,7 @@ namespace dmScript
 
             dmDDF::RepeatedField* repeated = (dmDDF::RepeatedField*) where;
             repeated->m_ArrayCount = n;
-            repeated->m_Array = (uintptr_t)*data_start - (uintptr_t)buffer;
+            repeated->m_Array = (uintptr_t)(*data_start - pointer_base);
 
             where = *data_start;
             *data_start += n * sz;
