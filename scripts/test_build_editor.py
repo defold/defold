@@ -108,6 +108,83 @@ class EditorBuildDriverTests(unittest.TestCase):
 
 
 class EditorArchiveTests(unittest.TestCase):
+    # Unsigned and single-target builds keep their requested order and ordinary staging path.
+    def test_build_without_background_signing(self):
+        for targets, codesign in [(['x86_64-linux', 'x86_64-win32'], False), (['x86_64-win32'], True)]:
+            with self.subTest(targets=targets), tempfile.TemporaryDirectory() as directory, \
+                    contextlib.chdir(directory), mock.patch.object(bundle, 'current_platform', return_value='x86_64-linux'), \
+                    mock.patch.object(bundle, 'prepare_bundle', return_value='tmp/Defold') as prepare, \
+                    mock.patch.object(bundle, 'finish_bundle') as finish:
+                options = SimpleNamespace(target_platform=targets, codesign=codesign)
+                bundle.create_bundles('jdk', options, 'project.jar')
+                self.assertEqual([mock.call('jdk', target, options, 'project.jar', 'tmp') for target in targets],
+                                 prepare.call_args_list)
+                self.assertEqual([mock.call('tmp/Defold', target, options) for target in targets],
+                                 finish.call_args_list)
+
+    # Windows signing must survive reuse of the other targets' staging directory and finish before upload.
+    def test_windows_signing_overlaps_bundle_preparation(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                contextlib.redirect_stdout(io.StringIO()):
+            platforms = ['x86_64-linux', 'x86_64-win32', 'x86_64-macos', 'arm64-macos']
+            options = SimpleNamespace(target_platform=platforms.copy(), codesign=True)
+            prepared = {}
+            signing = threading.Barrier(2, timeout=10)
+            last_target = threading.Event()
+
+            def prepare(_jdk, platform, _options, _jar, stage):
+                app = Path(stage, 'Defold.app' if platform.endswith('macos') else 'Defold')
+                app.mkdir(parents=True)
+                (app / 'config').write_text(platform)
+                prepared[platform] = app
+                if platform == 'x86_64-linux':
+                    signing.wait()
+                if platform == 'arm64-macos':
+                    last_target.set()
+                return str(app)
+
+            def sign(app, platform, _options):
+                if platform == 'x86_64-win32':
+                    signing.wait()
+                    self.assertTrue(last_target.wait(timeout=10))
+                    config = Path(app, 'config')
+                    self.assertEqual(platform, config.read_text())
+                    config.write_text('signed')
+
+            with mock.patch.object(bundle, 'current_platform', return_value='x86_64-linux'), \
+                    mock.patch.object(bundle, 'prepare_bundle', side_effect=prepare), \
+                    mock.patch.object(bundle, 'sign', side_effect=sign):
+                bundle.create_bundles('jdk', options, 'project.jar')
+            self.assertEqual(platforms, options.target_platform)
+            self.assertFalse(prepared['x86_64-win32'].exists())
+            for platform, expected in [('x86_64-win32', b'signed'), ('x86_64-linux', b'x86_64-linux')]:
+                with zipfile.ZipFile('target/editor/Defold-%s.zip' % platform) as archive:
+                    self.assertEqual(expected, archive.read('Defold/config'))
+            for platform in platforms[2:]:
+                with tarfile.open('target/editor/prepared/Defold-%s.tar' % platform) as archive:
+                    with archive.extractfile('Defold.app/config') as config:
+                        self.assertEqual(platform.encode(), config.read())
+
+    # A signing error must reach CI even when all other platforms have finished successfully.
+    def test_background_signing_failure_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                contextlib.redirect_stdout(io.StringIO()):
+            options = SimpleNamespace(target_platform=['x86_64-win32', 'x86_64-linux'], codesign=True)
+            completed = threading.Event()
+
+            def finish(_app, platform, _options):
+                if platform == 'x86_64-win32':
+                    self.assertTrue(completed.wait(timeout=10))
+                    raise OSError('Signing failed')
+                completed.set()
+
+            with mock.patch.object(bundle, 'current_platform', return_value='x86_64-linux'), \
+                    mock.patch.object(bundle, 'prepare_bundle', return_value='Defold'), \
+                    mock.patch.object(bundle, 'finish_bundle', side_effect=finish):
+                with self.assertRaisesRegex(OSError, 'Signing failed'):
+                    bundle.create_bundles('jdk', options, 'project.jar')
+            self.assertEqual([], list(Path('target').glob('defold-win32-*')))
+
     # Linux compresses both formats concurrently, after signing, without changing their contents or executable modes.
     def test_linux_archives_overlap_and_contain_the_signed_bundle(self):
         with tempfile.TemporaryDirectory(prefix='editor archives ') as directory, \

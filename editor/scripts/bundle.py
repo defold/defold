@@ -485,12 +485,10 @@ def create_standalone_editor_jar(jdk, platform, project_jar):
     return standalone_jar
 
 
-def create_bundle(jdk, platform, options, project_jar):
-    mkdirs('target/editor')
+def prepare_bundle(jdk, platform, options, project_jar, tmp_dir):
+    log("Building editor for %s using the %s JDK..." % (platform, current_platform()))
     jar_file = create_standalone_editor_jar(jdk, platform, project_jar)
     log("Creating bundle for platform %s..." % platform)
-    rmtree('tmp')
-    tmp_dir = "tmp"
     is_mac = platform_is_macos(platform)
     if is_mac:
         resources_dir = os.path.join(tmp_dir, 'Defold.app/Contents/Resources')
@@ -550,17 +548,41 @@ def create_bundle(jdk, platform, options, project_jar):
     # use jlink to generate a custom Java runtime to bundle with the editor
     packages_jdk = '%s/jdk-%s' % (packages_dir, java_version)
     create_runtime(jdk, platform, packages_jdk)
+    return bundle_dir
 
-    if is_mac and not platform_is_macos(current_platform()):
-        # Preserve modes and symlinks when handing the unsigned app to a Mac.
-        prepared_dir = 'target/editor/prepared'
-        mkdirs(prepared_dir)
-        archive_file = path.join(prepared_dir, 'Defold-%s.tar' % platform)
-        log("Preparing '%s' for macOS signing and packaging" % archive_file)
-        with tarfile.open(archive_file, 'w') as archive:
-            archive.add(bundle_dir, arcname='Defold.app')
+def create_bundles(jdk, options, project_jar):
+    mkdirs('target/editor')
+    platforms = list(options.target_platform)
+    host = current_platform()
+
+    def build_remaining():
+        for platform in platforms:
+            rmtree('tmp')
+            bundle_dir = prepare_bundle(jdk, platform, options, project_jar, 'tmp')
+            if platform_is_macos(platform) and not platform_is_macos(host):
+                # Preserve modes and symlinks when handing the unsigned app to a Mac.
+                prepared_dir = 'target/editor/prepared'
+                mkdirs(prepared_dir)
+                archive_file = path.join(prepared_dir, 'Defold-%s.tar' % platform)
+                log("Preparing '%s' for macOS signing and packaging" % archive_file)
+                with tarfile.open(archive_file, 'w') as archive:
+                    archive.add(bundle_dir, arcname='Defold.app')
+            else:
+                finish_bundle(bundle_dir, platform, options)
+
+    # Leiningen shares its outputs between targets. Only overlap signing and
+    # archiving a private copy of the complete Windows bundle with other work.
+    windows = 'x86_64-win32'
+    if host == 'x86_64-linux' and options.codesign and len(platforms) > 1 and platforms.count(windows) == 1:
+        platforms.remove(windows)
+        with tempfile.TemporaryDirectory(prefix='defold-win32-', dir='target') as stage, \
+                ThreadPoolExecutor(max_workers=1) as executor:
+            bundle_dir = prepare_bundle(jdk, windows, options, project_jar, stage)
+            signed = executor.submit(finish_bundle, bundle_dir, windows, options)
+            build_remaining()
+            signed.result()
     else:
-        finish_bundle(bundle_dir, platform, options)
+        build_remaining()
 
 def materialize_symlinks(directory):
     for root, dirs, files in os.walk(directory):
@@ -811,9 +833,7 @@ def build(options):
     prerelease_task = 'prerelease-prepared' if options.skip_tests else 'prerelease'
     invoke_lein([prerelease_task], jdk_path=jdk)
     project_jar = create_project_jar(jdk)
-    for platform in options.target_platform:
-        log("Building editor for %s using the %s JDK..." % (platform, host))
-        create_bundle(jdk, platform, options, project_jar)
+    create_bundles(jdk, options, project_jar)
 
 def init_editor(options, platforms, jdk):
     init_command = ['with-profile', '+release', 'init',
