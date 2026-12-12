@@ -800,6 +800,10 @@ namespace dmPlatform
             {
                 return window->m_Samples;
             }
+            case WINDOW_STATE_FSAA_SAMPLES:
+            {
+                return window->m_Params.m_Samples;
+            }
             case WINDOW_STATE_AUX_CONTEXT:
             {
                 return window->m_AuxContext != nil || EGLHasAuxContext(window->m_EGL);

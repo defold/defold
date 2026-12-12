@@ -132,6 +132,10 @@ namespace dmPlatform
             return false;
         }
 
+        // AppKit can choose a different sample count. A framebuffer without MSAA has one sample per pixel.
+        GLint samples = 0;
+        [window->m_Context.pixelFormat getValues:&samples forAttribute:NSOpenGLPFASamples forVirtualScreen:window->m_Context.currentVirtualScreen];
+        window->m_Samples = samples > 1 ? samples : 1;
         SetSwapInterval(window, 1);
         return true;
     }

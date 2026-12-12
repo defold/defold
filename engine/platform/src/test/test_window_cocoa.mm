@@ -726,6 +726,27 @@ TEST_F(CocoaWindowTest, FailedOpenThenReopen)
     }
 }
 
+// The driver can round an MSAA request. Report the default framebuffer's sample count and preserve the original request.
+TEST_F(CocoaWindowTest, OpenGLFramebufferSampleCount)
+{
+    @autoreleasepool
+    {
+        params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+        const uint32_t requests[] = { 1, 4, 0 };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(requests); ++i)
+        {
+            params.m_Samples = requests[i];
+            ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+            GLint samples = 0;
+            glGetIntegerv(GL_SAMPLES, &samples);
+            ASSERT_EQ(GL_NO_ERROR, glGetError());
+            EXPECT_EQ(requests[i], WindowGetStateParam(window, WINDOW_STATE_FSAA_SAMPLES));
+            EXPECT_EQ((uint32_t)MAX(1, samples), WindowGetStateParam(window, WINDOW_STATE_SAMPLE_COUNT));
+            dmPlatform::CloseWindow(window);
+        }
+    }
+}
+
 // Looking up a GL symbol must let the window release its main context before the caller's pool drains.
 TEST_F(CocoaWindowTest, OpenGLProcAddressReleasesContext)
 {
