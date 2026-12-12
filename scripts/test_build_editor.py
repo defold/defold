@@ -108,6 +108,155 @@ class EditorBuildDriverTests(unittest.TestCase):
 
 
 class EditorArchiveTests(unittest.TestCase):
+    # Unsigned siblings may overlap, but nested JARs and pre-signed files must survive the rewrite.
+    def test_windows_jar_signs_independent_files_together(self):
+        pair = threading.Barrier(2, timeout=10)
+
+        def signed(filename):
+            return Path(filename).read_bytes().startswith(b'signed:')
+
+        def sign(_options, filename):
+            path = Path(filename)
+            data = path.read_bytes()
+            if data in (b'first', b'second'):
+                pair.wait()
+            path.write_bytes(b'signed:' + data)
+
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}), \
+                mock.patch.object(bundle.codesigning, 'has_windows_signature', side_effect=signed), \
+                mock.patch.object(bundle.codesigning, 'sign_windows_file', side_effect=sign) as signer:
+            nested = io.BytesIO()
+            with zipfile.ZipFile(nested, 'w') as archive:
+                archive.writestr('third.dll', b'third')
+            jar = Path(directory, 'editor.jar')
+            with zipfile.ZipFile(jar, 'w') as archive:
+                archive.writestr('first.dll', b'first')
+                archive.writestr('inner.jar', nested.getvalue())
+                archive.writestr('second.EXE', b'second')
+                archive.writestr('existing.dll', b'signed:existing')
+                archive.writestr('data', b'untouched')
+            self.assertTrue(bundle.codesigning.sign_windows_jar(None, jar))
+            with zipfile.ZipFile(jar) as archive:
+                self.assertEqual(['first.dll', 'inner.jar', 'second.EXE', 'existing.dll', 'data'], archive.namelist())
+                self.assertEqual(b'signed:first', archive.read('first.dll'))
+                self.assertEqual(b'signed:second', archive.read('second.EXE'))
+                self.assertEqual(b'signed:existing', archive.read('existing.dll'))
+                self.assertEqual(b'untouched', archive.read('data'))
+                with zipfile.ZipFile(io.BytesIO(archive.read('inner.jar'))) as inner:
+                    self.assertEqual(b'signed:third', inner.read('third.dll'))
+            self.assertFalse(bundle.codesigning.sign_windows_jar(None, jar))
+            self.assertEqual(3, signer.call_count)
+
+    # A failed check must stop subsequent signing batches and leave the original archive intact.
+    def test_windows_jar_rejects_missing_signature_before_replacement(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}), \
+                mock.patch.object(bundle.codesigning, 'has_windows_signature', return_value=False), \
+                mock.patch.object(bundle.codesigning, 'sign_windows_file') as signer:
+            jar = Path(directory, 'editor.jar')
+            with zipfile.ZipFile(jar, 'w') as archive:
+                for name in ('first.dll', 'second.exe', 'third.dll'):
+                    archive.writestr(name, b'unsigned')
+            original = jar.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'no embedded signature'):
+                bundle.codesigning.sign_windows_jar(None, jar)
+            self.assertEqual(2, signer.call_count)
+            self.assertEqual(original, jar.read_bytes())
+            self.assertEqual([jar], list(Path(directory).iterdir()))
+
+    # Never overwrite a Java signature, even when native entries in that JAR need signing.
+    def test_windows_jar_preserves_java_signed_archives(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(bundle.codesigning, 'has_windows_signature', return_value=False), \
+                mock.patch.object(bundle.codesigning, 'sign_windows_file') as signer:
+            jar = Path(directory, 'library.jar')
+            with zipfile.ZipFile(jar, 'w') as archive:
+                archive.writestr('entry.dll', b'unsigned')
+                archive.writestr('META-INF/library.SF', b'signature')
+            original = jar.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'Cannot modify Java-signed JAR'):
+                bundle.codesigning.sign_windows_jar(None, jar)
+            signer.assert_not_called()
+            self.assertEqual(original, jar.read_bytes())
+
+    # Unsigned and single-target builds keep their requested order and ordinary staging path.
+    def test_build_without_background_signing(self):
+        for targets, codesign in [(['x86_64-linux', 'x86_64-win32'], False), (['x86_64-win32'], True)]:
+            with self.subTest(targets=targets), tempfile.TemporaryDirectory() as directory, \
+                    contextlib.chdir(directory), mock.patch.object(bundle, 'current_platform', return_value='x86_64-linux'), \
+                    mock.patch.object(bundle, 'prepare_bundle', return_value='tmp/Defold') as prepare, \
+                    mock.patch.object(bundle, 'finish_bundle') as finish:
+                options = SimpleNamespace(target_platform=targets, codesign=codesign)
+                bundle.create_bundles('jdk', options, 'project.jar')
+                self.assertEqual([mock.call('jdk', target, options, 'project.jar', 'tmp') for target in targets],
+                                 prepare.call_args_list)
+                self.assertEqual([mock.call('tmp/Defold', target, options) for target in targets],
+                                 finish.call_args_list)
+
+    # Windows signing must survive reuse of the other targets' staging directory and finish before upload.
+    def test_windows_signing_overlaps_bundle_preparation(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                contextlib.redirect_stdout(io.StringIO()):
+            platforms = ['x86_64-linux', 'x86_64-win32', 'x86_64-macos', 'arm64-macos']
+            options = SimpleNamespace(target_platform=platforms.copy(), codesign=True)
+            prepared = {}
+            signing = threading.Barrier(2, timeout=10)
+            last_target = threading.Event()
+
+            def prepare(_jdk, platform, _options, _jar, stage):
+                app = Path(stage, 'Defold.app' if platform.endswith('macos') else 'Defold')
+                app.mkdir(parents=True)
+                (app / 'config').write_text(platform)
+                prepared[platform] = app
+                if platform == 'x86_64-linux':
+                    signing.wait()
+                if platform == 'arm64-macos':
+                    last_target.set()
+                return str(app)
+
+            def sign(app, platform, _options):
+                if platform == 'x86_64-win32':
+                    signing.wait()
+                    self.assertTrue(last_target.wait(timeout=10))
+                    config = Path(app, 'config')
+                    self.assertEqual(platform, config.read_text())
+                    config.write_text('signed')
+
+            with mock.patch.object(bundle, 'current_platform', return_value='x86_64-linux'), \
+                    mock.patch.object(bundle, 'prepare_bundle', side_effect=prepare), \
+                    mock.patch.object(bundle, 'sign', side_effect=sign):
+                bundle.create_bundles('jdk', options, 'project.jar')
+            self.assertEqual(platforms, options.target_platform)
+            self.assertFalse(prepared['x86_64-win32'].exists())
+            for platform, expected in [('x86_64-win32', b'signed'), ('x86_64-linux', b'x86_64-linux')]:
+                with zipfile.ZipFile('target/editor/Defold-%s.zip' % platform) as archive:
+                    self.assertEqual(expected, archive.read('Defold/config'))
+            for platform in platforms[2:]:
+                with tarfile.open('target/editor/prepared/Defold-%s.tar' % platform) as archive:
+                    with archive.extractfile('Defold.app/config') as config:
+                        self.assertEqual(platform.encode(), config.read())
+
+    # A signing error must reach CI even when all other platforms have finished successfully.
+    def test_background_signing_failure_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                contextlib.redirect_stdout(io.StringIO()):
+            options = SimpleNamespace(target_platform=['x86_64-win32', 'x86_64-linux'], codesign=True)
+            completed = threading.Event()
+
+            def finish(_app, platform, _options):
+                if platform == 'x86_64-win32':
+                    self.assertTrue(completed.wait(timeout=10))
+                    raise OSError('Signing failed')
+                completed.set()
+
+            with mock.patch.object(bundle, 'current_platform', return_value='x86_64-linux'), \
+                    mock.patch.object(bundle, 'prepare_bundle', return_value='Defold'), \
+                    mock.patch.object(bundle, 'finish_bundle', side_effect=finish):
+                with self.assertRaisesRegex(OSError, 'Signing failed'):
+                    bundle.create_bundles('jdk', options, 'project.jar')
+            self.assertEqual([], list(Path('target').glob('defold-win32-*')))
+
     # Linux compresses both formats concurrently, after signing, without changing their contents or executable modes.
     def test_linux_archives_overlap_and_contain_the_signed_bundle(self):
         with tempfile.TemporaryDirectory(prefix='editor archives ') as directory, \
