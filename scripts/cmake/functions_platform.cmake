@@ -1,5 +1,6 @@
 defold_log("functions_platform.cmake:")
 
+set(DEFOLD_WIN32_WINDOW_LIBRARIES user32 gdi32 opengl32 imm32 dinput8 dxguid shell32)
 set(DEFOLD_COCOA_WINDOW_FRAMEWORKS "-framework AppKit" "-framework CoreGraphics" "-framework IOKit" "-framework QuartzCore")
 # The macOS window backend and graphics adapter must use the same Vulkan implementation.
 function(defold_get_macos_vulkan_libraries out)
@@ -9,6 +10,25 @@ function(defold_get_macos_vulkan_libraries out)
         set(loader MoltenVK)
     endif()
     set(${out} ${loader} "-framework Metal" "-framework IOSurface" PARENT_SCOPE)
+endfunction()
+
+# Put the installed archive's dependencies after libraries selected by the client,
+# so an explicit profiler takes precedence over the null profiler.
+function(defold_target_link_installed_window_dependencies target platform scope)
+    set(dependencies "defold_installed_window_${platform}")
+    if(NOT TARGET ${dependencies})
+        add_library(${dependencies} INTERFACE)
+        target_link_libraries(${dependencies} INTERFACE dlib profile_null ${ARGN})
+        # Installed dlib reaches its TLS backend through the HTTP client.
+        # In-tree dlib already exports its selected TLS implementation.
+        include(features)
+        defold_feature_enabled(mbedtls use_mbedtls)
+        if(NOT platform MATCHES "-(macos|ios)$" OR use_mbedtls)
+            target_link_libraries(${dependencies} INTERFACE "$<$<NOT:$<TARGET_EXISTS:dlib>>:dmbedtls>")
+        endif()
+        defold_target_link_socket(${dependencies} "${platform}" SCOPE INTERFACE)
+    endif()
+    target_link_libraries(${target} ${scope} ${dependencies})
 endfunction()
 
 # Link the correct platform library for a target and platform tuple.
@@ -55,17 +75,15 @@ function(defold_target_link_platform target platform)
     if(NOT TARGET "${_plat_lib}")
         # Installed archives do not carry the CMake target's link requirements.
         if(platform MATCHES "^(arm64|x86_64)-macos$" AND _plat_lib MATCHES "^platform(_vulkan)?$")
-            if(NOT TARGET defold_installed_cocoa_dependencies)
-                # Keep the null profiler behind any profiler the executable links explicitly.
-                add_library(defold_installed_cocoa_dependencies INTERFACE)
-                target_link_libraries(defold_installed_cocoa_dependencies INTERFACE
-                    dlib profile_null c++ "-framework Security" ${DEFOLD_COCOA_WINDOW_FRAMEWORKS})
-            endif()
-            target_link_libraries(${target} ${DPL_SCOPE} defold_installed_cocoa_dependencies)
+            defold_target_link_installed_window_dependencies(${target} "${platform}" ${DPL_SCOPE}
+                c++ "-framework Security" ${DEFOLD_COCOA_WINDOW_FRAMEWORKS})
             if(_plat_lib STREQUAL "platform_vulkan")
                 defold_get_macos_vulkan_libraries(vulkan_libraries)
                 target_link_libraries(${target} ${DPL_SCOPE} ${vulkan_libraries})
             endif()
+        elseif(platform STREQUAL "x86_64-win32" AND _plat_lib MATCHES "^platform(_vulkan)?$")
+            defold_target_link_installed_window_dependencies(${target} "${platform}" ${DPL_SCOPE}
+                ${DEFOLD_WIN32_WINDOW_LIBRARIES})
         elseif(_plat_lib STREQUAL "platform")
             defold_target_link_libraries_web(${target} "${platform}" SCOPE ${DPL_SCOPE} library_platform.js)
         endif()

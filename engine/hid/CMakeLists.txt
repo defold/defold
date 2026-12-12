@@ -63,6 +63,10 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-ios|arm64_sim-ios)$
 endif()
 defold_target_link_libraries(hid "${TARGET_PLATFORM}" SCOPE PUBLIC ${HID_DEPENDENCIES})
 defold_target_link_platform(hid "${TARGET_PLATFORM}" SCOPE PUBLIC)
+if(TARGET_PLATFORM_OS STREQUAL "win32" AND TARGET platform_sdk_headers)
+    # HID consumes the Win32 joystick packet from the staged platform header.
+    add_dependencies(hid platform_sdk_headers)
+endif()
 if(DEFOLD_PLATFORM_HID_LIBS)
     target_link_libraries(hid PUBLIC ${DEFOLD_PLATFORM_HID_LIBS})
 endif()
@@ -149,6 +153,13 @@ if(BUILD_TESTS)
         defold_target_link_socket(test_hid_window_close "${TARGET_PLATFORM}")
         target_link_libraries(test_hid_window_close PRIVATE user32 gdi32 shell32)
         defold_register_test_target(test_hid_window_close ON "${CMAKE_CURRENT_LIST_DIR}")
+
+        defold_add_executable(test_hid_win32_gamepad "${HID_SRC_DIR}/test/test_hid_win32_gamepad.cpp")
+        target_include_directories(test_hid_win32_gamepad PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../platform/src/test")
+        defold_target_link_libraries(test_hid_win32_gamepad "${TARGET_PLATFORM}" hid dlib profile_null testmain)
+        defold_target_link_platform(test_hid_win32_gamepad "${TARGET_PLATFORM}")
+        defold_target_link_socket(test_hid_win32_gamepad "${TARGET_PLATFORM}")
+        defold_register_test_target(test_hid_win32_gamepad ON "${CMAKE_CURRENT_LIST_DIR}")
     endif()
 
     # Compare HID GUIDs with the private native backend on mobile and web.

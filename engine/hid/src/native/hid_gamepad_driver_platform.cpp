@@ -30,7 +30,7 @@
 #include "hid_native_private.h"
 
 #if defined(_WIN32)
-#include <Windows.h>
+#include <platform/platform_window_win32.h>
 #endif
 
 namespace dmHID
@@ -83,14 +83,12 @@ namespace dmHID
     // this is needed because multiple gamepad drivers can exist at the same time.
     struct PlatformGamepadDriver : GamepadDriver
     {
-        HContext                   m_HidContext;
+        HContext                       m_HidContext = 0;
         dmArray<PlatformGamepadDevice> m_Devices;
     };
 
     static void GetGamepadDeviceNameInternal(HContext context, int platform_id, char name[MAX_GAMEPAD_NAME_LENGTH]);
     static bool GetGamepadDeviceGuidInternal(HContext context, int platform_id, GamepadGuid* guid);
-
-    static PlatformGamepadDriver* g_PlatformGamepadDriver = 0;
 
 #if defined(_WIN32)
     typedef BOOLEAN (WINAPI *HidDGetStringFn)(HANDLE device, PVOID buffer, ULONG buffer_length);
@@ -215,9 +213,7 @@ namespace dmHID
         return found;
     }
 
-    // SDL's RawInput GUID is useful for diagnostics even though GLFW supplies
-    // the live XInput packet. Keep that compatibility detail local to this
-    // driver, together with the automatic packet-layout decision.
+    // Keep the SDL RawInput GUID for diagnostics when XInput supplies the live packet.
     static bool EnsureAutomaticXInputIdentity(HContext context, PlatformGamepadDevice* device)
     {
         if (device->m_HasAutomaticIdentity)
@@ -254,13 +250,13 @@ namespace dmHID
     }
 #endif
 
-    static Gamepad* PlatformGetGamepad(PlatformGamepadDriver* driver, int gamepad_id)
+    static PlatformGamepadDevice* PlatformGetGamepadDevice(PlatformGamepadDriver* driver, int gamepad_id)
     {
         for (int i = 0; i < driver->m_Devices.Size(); ++i)
         {
             if (driver->m_Devices[i].m_Id == gamepad_id)
             {
-                return driver->m_Devices[i].m_Gamepad;
+                return &driver->m_Devices[i];
             }
         }
 
@@ -283,18 +279,58 @@ namespace dmHID
         return -1;
     }
 
-    static Gamepad* PlatformEnsureAllocatedGamepad(PlatformGamepadDriver* driver, int gamepad_id)
+#if defined(DM_PLATFORM_WINDOWS)
+    static void ClearWin32GamepadControls(PlatformGamepadDevice* device)
     {
-        Gamepad* gp = PlatformGetGamepad(driver, gamepad_id);
-        if (gp != 0)
+        Gamepad* gamepad = device->m_Gamepad;
+        gamepad->m_AxisCount = 0;
+        gamepad->m_HatCount = 0;
+        gamepad->m_ButtonCount = 0;
+        GamepadPacket& packet = gamepad->m_Packet;
+        memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
+        if (device->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT)
         {
-            return gp;
+            // Both XInput layouts map a released trigger from -1 to zero.
+            packet.m_Axis[GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER] = -1.0f;
+            packet.m_Axis[GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER] = -1.0f;
         }
 
-        gp = CreateGamepad(driver->m_HidContext, driver);
-        if (gp == 0)
+        memset(packet.m_Hat, 0, sizeof(packet.m_Hat));
+        memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));
+    }
+
+    static void ConfigureWin32Gamepad(PlatformGamepadDevice* device)
+    {
+        // A reused slot may switch drivers. Reset it before the connection callback selects a mapping.
+        const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(PLATFORM_JOYSTICKS[device->m_Id]);
+        device->m_RemapStrategy = sample && sample->m_IsXInput ? GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT : GAMEPAD_REMAP_STRATEGY_LEGACY_DINPUT;
+        device->m_HasAutomaticIdentity = false;
+        device->m_Gamepad->m_LayoutLegacy = true;
+        ClearWin32GamepadControls(device);
+    }
+
+#endif
+
+    static void PlatformConnectGamepad(PlatformGamepadDriver* driver, int gamepad_id)
+    {
+        PlatformGamepadDevice* device = PlatformGetGamepadDevice(driver, gamepad_id);
+        if (device)
         {
-            return 0;
+            if (!device->m_Gamepad->m_Connected)
+            {
+#if defined(DM_PLATFORM_WINDOWS)
+                ConfigureWin32Gamepad(device);
+#endif
+                SetGamepadConnectionStatus(driver->m_HidContext, device->m_Gamepad, true);
+            }
+
+            return;
+        }
+
+        Gamepad* gp = CreateGamepad(driver->m_HidContext, driver);
+        if (!gp)
+        {
+            return;
         }
 
         PlatformGamepadDevice new_device = {};
@@ -302,24 +338,12 @@ namespace dmHID
         new_device.m_Gamepad         = gp;
         new_device.m_RemapStrategy   = GAMEPAD_REMAP_STRATEGY_NONE;
 
-    #if defined(_WIN32)
-        // For windows, we need to be able to remap button layouts according to
-        // how it was created (xinput or dinput) in order to comply with old button mappings.
-        new_device.m_RemapStrategy = GAMEPAD_REMAP_STRATEGY_LEGACY_DINPUT;
-
-        char gamepad_name[MAX_GAMEPAD_NAME_LENGTH];
-        GetGamepadDeviceNameInternal(driver->m_HidContext, gamepad_id, gamepad_name);
-
-        if (strcmp(gamepad_name, "Wireless Xbox Controller") == 0 ||
-            strcmp(gamepad_name, "Xbox Controller") == 0 ||
-            strstr(gamepad_name, "XInput"))
-        {
-            new_device.m_RemapStrategy = GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT;
-        }
-    #elif defined(__linux__)
-        // Same with linux, the order for gamepad buttons have changed since GLFW 2.7, so we need to adhere to that.
+#if defined(DM_PLATFORM_WINDOWS)
+        ConfigureWin32Gamepad(&new_device);
+#elif defined(__linux__)
+        // Legacy Linux mappings use the original button and hat layout.
         new_device.m_RemapStrategy = GAMEPAD_REMAP_STRATEGY_LEGACY_LINUX;
-    #endif
+#endif
 
         if (driver->m_Devices.Full())
         {
@@ -329,8 +353,6 @@ namespace dmHID
         driver->m_Devices.Push(new_device);
 
         SetGamepadConnectionStatus(driver->m_HidContext, gp, true);
-
-        return gp;
     }
 
     static void PlatformRemoveGamepad(PlatformGamepadDriver* driver, int gamepad_id)
@@ -348,27 +370,21 @@ namespace dmHID
     }
 
 
-    // Note: For windows and Linux we will get callbacks here on init when
-    // we detect devices using PlatformGamepadDriverDetectDevices. If a joystick
-    // is not present when checking a joystick id glfw will generate a
-    // disconnect callback.
-    // https://github.com/glfw/glfw/blob/3.4/src/win32_joystick.c#L627
-    // https://github.com/glfw/glfw/blob/3.4/src/linux_joystick.c#L398
-    static void PlatformGamepadCallback(void* user_Data, int gamepad_id, WindowGamepadEvent event)
+    // Device discovery can deliver connection callbacks during enumeration.
+    static void PlatformGamepadCallback(void* user_data, int gamepad_id, WindowGamepadEvent event)
     {
-        Gamepad* gp = 0;
+        PlatformGamepadDriver* driver = (PlatformGamepadDriver*)user_data;
         if (event == WINDOW_GAMEPAD_EVENT_CONNECTED)
         {
-            gp = PlatformEnsureAllocatedGamepad(g_PlatformGamepadDriver, gamepad_id);
+            PlatformConnectGamepad(driver, gamepad_id);
         }
         else if (event == WINDOW_GAMEPAD_EVENT_DISCONNECTED)
         {
-            gp = PlatformGetGamepad(g_PlatformGamepadDriver, gamepad_id);
-        }
-
-        if (gp != 0)
-        {
-            SetGamepadConnectionStatus(g_PlatformGamepadDriver->m_HidContext, gp, event == WINDOW_GAMEPAD_EVENT_CONNECTED ? 1 : 0);
+            PlatformGamepadDevice* device = PlatformGetGamepadDevice(driver, gamepad_id);
+            if (device)
+            {
+                SetGamepadConnectionStatus(driver->m_HidContext, device->m_Gamepad, false);
+            }
         }
     }
 
@@ -393,8 +409,7 @@ namespace dmHID
 
         if (platform_gamepad->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_LINUX)
         {
-            // For linux, the old GLFW 2.7.7 version represents hats as axes, but in newer
-            // glfw version they are actually represented as buttons instead.
+            // Legacy Linux mappings read two axes per hat from the appended directional buttons.
 
             Gamepad* gamepad          = platform_gamepad->m_Gamepad;
             uint8_t axis_count        = gamepad->m_HatCount * 2;
@@ -451,9 +466,8 @@ namespace dmHID
 #if defined(_WIN32)
             if (platform_gamepad->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT)
             {
-                // GLFW exposes XInput buttons as A, B, X, Y, shoulders,
-                // back, start and stick clicks. The automatic mapping consumes
-                // the canonical SDL-style order declared by GamepadMappedButton.
+                // The Windows backend reports face buttons, shoulders, back, start, then stick clicks.
+                // Automatic mappings use the SDL order declared by GamepadMappedButton.
                 buttons_remapped[GAMEPAD_MAPPED_BUTTON_A]              = buttons[0];
                 buttons_remapped[GAMEPAD_MAPPED_BUTTON_B]              = buttons[1];
                 buttons_remapped[GAMEPAD_MAPPED_BUTTON_X]              = buttons[2];
@@ -465,9 +479,7 @@ namespace dmHID
                 buttons_remapped[GAMEPAD_MAPPED_BUTTON_LEFT_SHOULDER]  = buttons[4];
                 buttons_remapped[GAMEPAD_MAPPED_BUTTON_RIGHT_SHOULDER] = buttons[5];
 
-                // XInput through GLFW doesn't expose Guide or Capture. Keep
-                // those slots clear instead of reading GLFW's appended hat
-                // buttons as ordinary buttons.
+                // The ten XInput buttons are followed by hat directions. Leave Guide and Capture clear.
                 platform_gamepad->m_Gamepad->m_ButtonCount = GAMEPAD_MAPPED_BUTTON_COUNT;
                 return buttons_remapped;
             }
@@ -481,65 +493,39 @@ namespace dmHID
             return buttons;
         }
 
-        // For win32, hats are placed at the END of the button array on later glfw version,
-        // but old Defold expects the hats to be placed first. So to avoid forcing people to
-        // do a new remapping for their gamepads, we just copy and adjust the hats from the new
-        // glfw format to the old one.
-        Gamepad* gamepad                = platform_gamepad->m_Gamepad;
-        int32_t hats_button_count       = gamepad->m_HatCount * 4;
-        int32_t hats_start              = gamepad->m_ButtonCount - hats_button_count;
+        // Legacy Windows bindings reserve four buttons per hat before the physical buttons.
+        DM_STATIC_ASSERT(MAX_GAMEPAD_HAT_COUNT * 4 <= MAX_GAMEPAD_BUTTON_COUNT, legacy_hat_buttons_must_fit);
+        Gamepad* gamepad = platform_gamepad->m_Gamepad;
+        uint32_t hats_button_count = gamepad->m_HatCount * 4;
         uint8_t* buttons_remapped_start = buttons_remapped + hats_button_count;
 
         if (platform_gamepad->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT)
         {
-            // In GLFW 2.7, the button count is hardcoded to 16 for XInput devices.
+            // Legacy bindings read button i from bit i of XINPUT_GAMEPAD::wButtons.
             gamepad->m_ButtonCount = 16;
 
-            // For XInput devices, the button order has changed so we have to do an explicit remapping here.
+            // DecodeWin32XInput packs ten buttons first, then appends the four D-pad directions.
             //
-            // Q: How does this remapping work?
-            // A: In the old glfw code, the button at index i is calculated as:
-            //      for i=0; i < max_buttons do
-            //          buttons[ button ] = (unsigned char) (ji.dwButtons & (1UL << button) ? GLFW_PRESS : GLFW_RELEASE);
+            // wButtons flag                 Mask     Packet index   Legacy index
+            // XINPUT_GAMEPAD_DPAD_UP        0x0001       10              0
+            // XINPUT_GAMEPAD_DPAD_DOWN      0x0002       12              1
+            // XINPUT_GAMEPAD_DPAD_LEFT      0x0004       13              2
+            // XINPUT_GAMEPAD_DPAD_RIGHT     0x0008       11              3
+            // XINPUT_GAMEPAD_START          0x0010        7              4
+            // XINPUT_GAMEPAD_BACK           0x0020        6              5
+            // XINPUT_GAMEPAD_LEFT_THUMB     0x0040        8              6
+            // XINPUT_GAMEPAD_RIGHT_THUMB    0x0080        9              7
+            // XINPUT_GAMEPAD_LEFT_SHOULDER  0x0100        4              8
+            // XINPUT_GAMEPAD_RIGHT_SHOULDER 0x0200        5              9
+            // Reserved                      0x0400        -             10
+            // Reserved                      0x0800        -             11
+            // XINPUT_GAMEPAD_A              0x1000        0             12
+            // XINPUT_GAMEPAD_B              0x2000        1             13
+            // XINPUT_GAMEPAD_X              0x4000        2             14
+            // XINPUT_GAMEPAD_Y              0x8000        3             15
             //
-            //    The values of the ji.dwButtons mask is specified in xinput.h that we have in the glfw repo:
-            //      #define XINPUT_GAMEPAD_DPAD_UP          0x0001 (button index: 0)
-            //      #define XINPUT_GAMEPAD_DPAD_DOWN        0x0002 (button index: 1)
-            //      #define XINPUT_GAMEPAD_DPAD_LEFT        0x0004 (button index: 2)
-            //      #define XINPUT_GAMEPAD_DPAD_RIGHT       0x0008 (button index: 3)
-            //      #define XINPUT_GAMEPAD_START            0x0010 (button index: 4)
-            //      #define XINPUT_GAMEPAD_BACK             0x0020 (button index: 5)
-            //      #define XINPUT_GAMEPAD_LEFT_THUMB       0x0040 (button index: 6)
-            //      #define XINPUT_GAMEPAD_RIGHT_THUMB      0x0080 (button index: 7)
-            //      #define XINPUT_GAMEPAD_LEFT_SHOULDER    0x0100 (button index: 8)
-            //      #define XINPUT_GAMEPAD_RIGHT_SHOULDER   0x0200 (button index: 9)
-            //              (note! no index 10/11, 0x400 and 0x800 are missing!)
-            //      #define XINPUT_GAMEPAD_A                0x1000 (button index: 12)
-            //      #define XINPUT_GAMEPAD_B                0x2000 (button index: 13)
-            //      #define XINPUT_GAMEPAD_X                0x4000 (button index: 14)
-            //      #define XINPUT_GAMEPAD_Y                0x8000 (button index: 15)
-            //
-            //   In GLFW 3.4, the xinput button order has changed to:
-            //      XINPUT_GAMEPAD_A,              (button index: 0)
-            //      XINPUT_GAMEPAD_B,              (button index: 1)
-            //      XINPUT_GAMEPAD_X,              (button index: 2)
-            //      XINPUT_GAMEPAD_Y,              (button index: 3)
-            //      XINPUT_GAMEPAD_LEFT_SHOULDER,  (button index: 4)
-            //      XINPUT_GAMEPAD_RIGHT_SHOULDER, (button index: 5)
-            //      XINPUT_GAMEPAD_BACK,           (button index: 6)
-            //      XINPUT_GAMEPAD_START,          (button index: 7)
-            //      XINPUT_GAMEPAD_LEFT_THUMB,     (button index: 8)
-            //      XINPUT_GAMEPAD_RIGHT_THUMB     (button index: 9)
-            //
-            //   What we want to do now is to put the values from the new mapping into
-            //   the same order as the old array would look like.
-            //   For example, in the new order we find the "start" button at index 7,
-            //   but in the old mapping it would have index 0.
-            //
-            //   Since we do the dpad mapping later, we skip the dpads here.
-            //   The "buttons_remapped_start" pointer is pointer to the start of the
-            //   button block (which is after all the dpads) so that's why it seems
-            //   like the indices aren't the same as from the XInput header.
+            // The hat loop below fills legacy indices 0 through 3. buttons_remapped_start
+            // points at legacy index 4, so Start (packet index 7) goes at offset 0.
 
             buttons_remapped_start[0]  = buttons[7];
             buttons_remapped_start[1]  = buttons[6];
@@ -547,7 +533,7 @@ namespace dmHID
             buttons_remapped_start[3]  = buttons[9];
             buttons_remapped_start[4]  = buttons[4];
             buttons_remapped_start[5]  = buttons[5];
-            // NO button data for index (6,7)
+            // Offsets 6 and 7 correspond to the two reserved bits.
             buttons_remapped_start[8]  = buttons[0];
             buttons_remapped_start[9]  = buttons[1];
             buttons_remapped_start[10] = buttons[2];
@@ -555,18 +541,20 @@ namespace dmHID
         }
         else if (platform_gamepad->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_DINPUT)
         {
-            // For direct input devices, we can take all buttons as is without explicit button remapping (except dpads)
-            memcpy(buttons_remapped_start, buttons, hats_start);
+            // The count includes the hat buttons and is already limited to the HID packet capacity.
+            uint32_t physical_count = gamepad->m_ButtonCount - hats_button_count;
+            memcpy(buttons_remapped_start, buttons, physical_count);
         }
 
-        // For both remap variants we put all the hat buttons in the front of the array
-        for (int i = 0; i < gamepad->m_HatCount; ++i)
+        // Appended directions may have been truncated. Read the original mask in legacy order.
+        for (uint32_t i = 0; i < gamepad->m_HatCount; ++i)
         {
-            uint32_t hat_base = i * gamepad->m_HatCount;
-            buttons_remapped[hat_base + 0] = buttons[hats_start + hat_base];
-            buttons_remapped[hat_base + 1] = buttons[hats_start + hat_base + 2];
-            buttons_remapped[hat_base + 2] = buttons[hats_start + hat_base + 3];
-            buttons_remapped[hat_base + 3] = buttons[hats_start + hat_base + 1];
+            uint8_t hat = gamepad->m_Packet.m_Hat[i];
+            uint32_t hat_base = i * 4;
+            buttons_remapped[hat_base + 0] = (hat & 1) != 0; // Up
+            buttons_remapped[hat_base + 1] = (hat & 4) != 0; // Down
+            buttons_remapped[hat_base + 2] = (hat & 8) != 0; // Left
+            buttons_remapped[hat_base + 3] = (hat & 2) != 0; // Right
         }
 
         return buttons_remapped;
@@ -586,6 +574,24 @@ namespace dmHID
 
 #if defined(ANDROID)
         UpdateAndroidGamepad(context->m_Window, platform_joystick, gamepad, &platform_device->m_AndroidMapping, buttons);
+#elif defined(DM_PLATFORM_WINDOWS)
+        // PollEvents sampled each device. A second read could disconnect it between the hat and button queries.
+        const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(platform_joystick);
+        if (!sample || sample->m_ButtonCount < sample->m_HatCount * 4)
+        {
+            // Preserve the connection events until the application consumes the packet.
+            ClearWin32GamepadControls(platform_device);
+            return;
+        }
+
+        DM_STATIC_ASSERT(sizeof(packet.m_Axis) >= sizeof(sample->m_Axes), win32_axes_must_fit);
+        DM_STATIC_ASSERT(sizeof(packet.m_Hat) >= sizeof(sample->m_Hats), win32_hats_must_fit);
+        gamepad->m_AxisCount = sample->m_AxisCount;
+        gamepad->m_HatCount = sample->m_HatCount;
+        gamepad->m_ButtonCount = dmMath::Min((uint32_t)sample->m_ButtonCount, MAX_GAMEPAD_BUTTON_COUNT);
+        memcpy(packet.m_Axis, sample->m_Axes, sizeof(sample->m_Axes));
+        memcpy(packet.m_Hat, sample->m_Hats, sizeof(sample->m_Hats));
+        memcpy(buttons, sample->m_Buttons, gamepad->m_ButtonCount);
 #else
         gamepad->m_AxisCount   = dmPlatform::GetJoystickAxes(context->m_Window, platform_joystick, packet.m_Axis, MAX_GAMEPAD_AXIS_COUNT);
         gamepad->m_HatCount    = dmPlatform::GetJoystickHats(context->m_Window, platform_joystick, packet.m_Hat, MAX_GAMEPAD_HAT_COUNT);
@@ -595,15 +601,13 @@ namespace dmHID
         uint8_t* buttons_ptr = RemapGamepadButtons(platform_device, buttons, buttons_remapped);
         RemapGamepadAxis(platform_device, packet.m_Axis, buttons);
 
+        // A shorter layout must release buttons beyond the new count in the raw packet.
+        memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));
         for (uint32_t j = 0; j < gamepad->m_ButtonCount; ++j)
         {
             if (buttons_ptr[j])
             {
-                packet.m_Buttons[j / 32] |= 1 << (j % 32);
-            }
-            else
-            {
-                packet.m_Buttons[j / 32] &= ~(1 << (j % 32));
+                packet.m_Buttons[j / 32] |= 1U << (j % 32);
             }
         }
     }
@@ -616,7 +620,11 @@ namespace dmHID
         {
             if (dmPlatform::GetDeviceState(context->m_Window, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, i))
             {
-                PlatformEnsureAllocatedGamepad(platform_driver, i);
+                // The presence query may already have delivered this connection, including a veto.
+                if (!PlatformGetGamepadDevice(platform_driver, i))
+                {
+                    PlatformConnectGamepad(platform_driver, i);
+                }
             }
             else
             {
@@ -722,19 +730,24 @@ namespace dmHID
             return false;
         }
 
-        dmPlatform::SetGamepadEventCallback(context->m_Window, PlatformGamepadCallback, 0);
+        PlatformGamepadDriver* platform_driver = (PlatformGamepadDriver*)driver;
+        platform_driver->m_HidContext = context;
+        dmPlatform::SetGamepadEventCallback(context->m_Window, PlatformGamepadCallback, platform_driver);
         return true;
     }
 
     static void PlatformGamepadDriverDestroy(HContext context, GamepadDriver* driver)
     {
-        PlatformGamepadDriver* platform_driver = (PlatformGamepadDriver*) driver;
-        assert(g_PlatformGamepadDriver == platform_driver);
+        PlatformGamepadDriver* platform_driver = (PlatformGamepadDriver*)driver;
+        if (platform_driver->m_HidContext)
+        {
+            dmPlatform::SetGamepadEventCallback(context->m_Window, 0, 0);
+        }
+
         delete platform_driver;
-        g_PlatformGamepadDriver = 0;
     }
 
-    GamepadDriver* CreateGamepadDriverPlatform(HContext context)
+    GamepadDriver* CreateGamepadDriverPlatform(HContext)
     {
         PlatformGamepadDriver* driver = new PlatformGamepadDriver();
 
@@ -750,10 +763,6 @@ namespace dmHID
 #else
         driver->m_SetGamepadMapping            = 0;
 #endif
-
-        assert(g_PlatformGamepadDriver == 0);
-        g_PlatformGamepadDriver               = driver;
-        g_PlatformGamepadDriver->m_HidContext = context;
 
         return driver;
     }

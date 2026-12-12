@@ -22,6 +22,8 @@
 
 #if defined(ANDROID)
 #include "platform_window_android.h"
+#elif defined(DM_PLATFORM_WINDOWS)
+#include "platform_window_win32.h"
 #endif
 
 struct dmWindow
@@ -232,6 +234,14 @@ namespace dmPlatform
         if (z) *z = 0.0f;
         return false;
     }
+
+#if defined(DM_PLATFORM_WINDOWS)
+    const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t index)
+    {
+        return 0;
+    }
+
+#endif
 
     const char* GetJoystickDeviceName(HWindow window, uint32_t joystick_index)
     {
