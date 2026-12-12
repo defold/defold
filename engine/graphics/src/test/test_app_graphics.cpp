@@ -2021,6 +2021,99 @@ struct PipelineStateRestoreTest : ITest
     }
 };
 
+// Run with "opengl texture-subupdate-restore". A texture whose GL object was lost with the context has no storage, so
+// a sub-update has nothing to write into until the whole texture is uploaded again. Verifies that such a sub-update is
+// rejected and skipped, and that it works again after a full upload. Guards against glTexSubImage2D failing with
+// GL_INVALID_OPERATION on a fresh texture after a WebGL restore.
+struct TextureSubUpdateRestoreTest : ITest
+{
+    dmGraphics::HTexture m_Texture;
+
+    TextureSubUpdateRestoreTest() : m_Texture(0)
+    {
+    }
+
+    static dmGraphics::TextureParams MakeParams(const uint8_t* data, uint32_t size, bool sub_update)
+    {
+        dmGraphics::TextureParams params;
+        params.m_Format    = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_Data      = data;
+        params.m_DataSize  = size;
+        params.m_Width     = sub_update ? 2 : 4;
+        params.m_Height    = sub_update ? 2 : 4;
+        params.m_X         = sub_update ? 1 : 0;
+        params.m_Y         = sub_update ? 1 : 0;
+        params.m_SubUpdate = sub_update;
+        params.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        params.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        return params;
+    }
+
+    void Check(EngineCtx* engine, bool condition, const char* message)
+    {
+        if (!condition)
+        {
+            dmLogError("Texture sub-update restore: %s", message);
+            engine->m_Failed = true;
+        }
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Texture sub-update restore test requires the OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Width          = 4;
+        creation_params.m_Height         = 4;
+        creation_params.m_OriginalWidth  = 4;
+        creation_params.m_OriginalHeight = 4;
+        m_Texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t full[4 * 4 * 4] = {};
+        uint8_t part[2 * 2 * 4] = {};
+        dmGraphics::TextureParams full_params = MakeParams(full, sizeof(full), false);
+        dmGraphics::TextureParams part_params = MakeParams(part, sizeof(part), true);
+        dmGraphics::SetTexture(context, m_Texture, full_params);
+        Check(engine, dmGraphics::IsTextureUploadValid(context, m_Texture, part_params), "sub-update rejected before the loss");
+
+        dmGraphics::InvalidateGraphicsHandles(context);
+        dmGraphics::RecreateGraphicsHandles(context);
+        DrainGLErrors();
+
+        Check(engine, !dmGraphics::IsTextureUploadValid(context, m_Texture, part_params), "sub-update accepted without storage");
+        dmGraphics::SetTexture(context, m_Texture, part_params);
+        Check(engine, glGetError() == GL_NO_ERROR, "sub-update without storage raised a GL error");
+
+        dmGraphics::SetTexture(context, m_Texture, full_params);
+        Check(engine, dmGraphics::IsTextureUploadValid(context, m_Texture, part_params), "sub-update rejected after a full upload");
+        dmGraphics::SetTexture(context, m_Texture, part_params);
+        Check(engine, glGetError() == GL_NO_ERROR, "sub-update after a full upload raised a GL error");
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        if (!engine->m_Failed)
+        {
+            dmLogInfo("Texture sub-update restore: sub-updates wait for a full upload after a simulated context loss");
+        }
+        engine->m_Running = 0;
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_Texture)
+        {
+            dmGraphics::DeleteTexture(engine->m_GraphicsContext, m_Texture);
+        }
+    }
+};
+
 #endif
 
 // Run with "opengl render-target-restore". Render targets of each attachment kind are drawn to and
@@ -3585,6 +3678,11 @@ static void* EngineCreate(int argc, char** argv)
         engine->m_Test = new UniformBufferRestoreTest();
     }
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+    else if (HasArgument("texture-subupdate-restore"))
+    {
+        dmLogInfo("test_app_graphics: running TextureSubUpdateRestoreTest");
+        engine->m_Test = new TextureSubUpdateRestoreTest();
+    }
     else if (HasArgument("pipeline-state-restore"))
     {
         dmLogInfo("test_app_graphics: running PipelineStateRestoreTest");
@@ -3939,7 +4037,7 @@ int main(int argc, char **argv)
         return 1;
     jc_test_init(&argc, argv);
     int result = jc_test_run_all();
-    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore"))
+    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore") || HasArgument("texture-subupdate-restore"))
     {
         printf("GRAPHICS_BUFFER_REPLACEMENT_RESULT=%d\n", result);
         fflush(stdout);

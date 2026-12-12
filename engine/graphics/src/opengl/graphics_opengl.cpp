@@ -6092,12 +6092,25 @@ static inline bool IsNativeContextLost()
         return HANDLE_RESULT_OK;
     }
 
+    // The GL objects of a texture are gone after a context loss, together with their storage
+    static bool HasTextureStorage(OpenGLContext* context, const OpenGLTexture* tex)
+    {
+        for (uint16_t i = 0; i < tex->m_Base.m_NumTextureIds; ++i)
+        {
+            if (GetGLHandle(context, tex->m_TextureIds[i]) == 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static bool OpenGLIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
     {
         OpenGLContext* context = (OpenGLContext*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return !params.m_SubUpdate || (tex->m_AllocatedMipMapMask & (1u << params.m_MipMap));
+        return !params.m_SubUpdate || (HasTextureStorage(context, tex) && (tex->m_AllocatedMipMapMask & (1u << params.m_MipMap)));
     }
 
     static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& params)
@@ -6111,6 +6124,15 @@ static inline bool IsNativeContextLost()
         // Responsibility is on caller to not send in too big textures.
         assert(params.m_Width <= context->m_MaxTextureSize);
         assert(params.m_Height <= context->m_MaxTextureSize);
+
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+
+        if (params.m_SubUpdate && !HasTextureStorage(context, tex))
+        {
+            dmLogWarning("Skipped a texture sub-update: the texture content was lost with the graphics context, upload the whole texture first");
+            return;
+        }
 
         int unpackAlignment = 4;
         /*
@@ -6134,9 +6156,6 @@ static inline bool IsNativeContextLost()
             glPixelStorei(GL_UNPACK_ALIGNMENT, unpackAlignment);
             CHECK_GL_ERROR;
         }
-
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
 
         tex->m_Base.m_MipMapCount = dmMath::Max(tex->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
 
@@ -6185,6 +6204,7 @@ static inline bool IsNativeContextLost()
         }
         if (is_gl_handles_regenerated)
         {
+            tex->m_AllocatedMipMapMask = 0;
             ApplySamplerState(context, tex);
         }
 
