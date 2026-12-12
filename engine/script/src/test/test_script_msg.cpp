@@ -752,7 +752,18 @@ void DispatchCallbackDDF(dmMessage::Message *message, void* user_ptr)
     }
     else if (descriptor == TestScript::EmptyMsg::m_DDFDescriptor)
     {
+        ASSERT_EQ(descriptor->m_NameHash, message->m_Id);
+        ASSERT_EQ(descriptor->m_Size, message->m_DataSize);
+        for (uint32_t i = 0; i < message->m_DataSize; ++i)
+        {
+            ASSERT_EQ(0u, (uint32_t)message->m_Data[i]);
+        }
+
         *((uint32_t*)user_ptr) = 2;
+    }
+    else if (descriptor == TestScript::DefaultValue::m_DDFDescriptor)
+    {
+        *((uint32_t*)user_ptr) = ((const TestScript::DefaultValue*)message->m_Data)->m_UintValue;
     }
 }
 
@@ -876,6 +887,26 @@ TEST_F(ScriptMsgTest, PostCopiesReceiverBeforeReadingSender)
         "assert(reads == 1)";
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
     EXPECT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedURLPaths, 0));
+}
+
+// Fieldless messages accept tables, while messages with fields still apply defaults and require mandatory values.
+TEST_F(ScriptMsgTest, TypedPostPayloads)
+{
+    ASSERT_TRUE(dmScriptTest::RunString(L,
+                                        "msg.post('.', 'empty_msg', {ignored = true})\n"
+                                        "assert(not pcall(msg.post, '.', 'empty_msg', nil))\n"
+                                        "assert(not pcall(msg.post, '.', 'empty_msg', false))\n"
+                                        "assert(not pcall(msg.post, '.', 'sub_msg'))\n"
+                                        "assert(not pcall(msg.post, '.', 'repeated_container'))\n"
+                                        "assert(not pcall(msg.post, '.', 'default_value', nil))\n"
+                                        "assert(not pcall(msg.post, '.', 'sub_msg', nil))"));
+    uint32_t value = 0;
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
+    ASSERT_EQ(2u, value);
+
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'default_value')"));
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
+    ASSERT_EQ(10u, value);
 }
 
 TEST_F(ScriptMsgTest, TestFailPost)

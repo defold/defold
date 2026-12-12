@@ -76,7 +76,7 @@ namespace dmDDF
     };
 
 
-    Result DoResolvePointers(const Descriptor* message_descriptor, void* message);
+    Result DoResolvePointers(const Descriptor* desc, char* message, char* root, uint32_t root_size);
 }
 
 #endif // DDF_MESSAGE_H
