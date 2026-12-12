@@ -615,7 +615,6 @@ namespace dmScript
         SCRIPT_TYPE_UNKNOWN,
     };
 
-    extern uint32_t TYPE_HASHES[SCRIPT_TYPE_UNKNOWN];
     ScriptUserType GetBuiltinUserType(lua_State* L, int index);
 
     enum URLResolveResult

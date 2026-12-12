@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "script.h"
+#include "script_private.h"
 
 #include <dmsdk/dlib/vmath.h>
 #include <assert.h>

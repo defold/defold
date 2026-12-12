@@ -105,6 +105,8 @@ namespace dmScript
     char* Sys_SetupTableSerializationBuffer(int required_size);
     void  Sys_FreeTableSerializationBuffer(char* buffer);
 
+    extern uint32_t TYPE_HASHES[SCRIPT_TYPE_UNKNOWN];
+
     // The caller has already checked that the value is full userdata.
     uint32_t GetUserdataTypeHash(lua_State* L, int index);
 
