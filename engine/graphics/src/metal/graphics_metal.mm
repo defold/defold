@@ -2914,6 +2914,7 @@ namespace dmGraphics
 
     static bool CreatePipeline(MetalContext* context, MetalRenderTarget* rt, const PipelineState pipeline_state,  MetalProgram* program, VertexDeclaration** vertexDeclaration, uint32_t vertexDeclarationCount, MetalPipeline* pipeline)
     {
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
         MTL::VertexDescriptor* vertex_desc = MTL::VertexDescriptor::alloc()->init();
         uint32_t vx_buffer_start_ix = GetVertexBufferStartIndex(program);
 
@@ -2994,6 +2995,7 @@ namespace dmGraphics
             dmLogError("Failed to create Metal pipeline: %s", error ? error->localizedDescription()->utf8String() : "Unknown error");
             pipeline_desc->release();
             vertex_desc->release();
+            pool->release();
             return false;
         }
 
@@ -3052,6 +3054,7 @@ namespace dmGraphics
 
         pipeline_desc->release();
         vertex_desc->release();
+        pool->release();
 
         return true;
     }
@@ -3059,13 +3062,16 @@ namespace dmGraphics
     static bool CreateComputePipeline(MetalContext* context, MetalProgram* program, MetalPipeline* pipeline)
     {
         NS::Error* error = NULL;
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+        bool result = true;
         pipeline->m_ComputePipelineState = context->m_Device->newComputePipelineState(program->m_ComputeModule->m_Function, &error);
         if (!pipeline->m_ComputePipelineState)
         {
             dmLogError("Failed to create Metal compute pipeline: %s", error ? error->localizedDescription()->utf8String() : "Unknown error");
-            return false;
+            result = false;
         }
-        return true;
+        pool->release();
+        return result;
     }
 
     static MetalPipeline* GetOrCreateComputePipeline(MetalContext* context, MetalProgram* program)
@@ -3081,11 +3087,7 @@ namespace dmGraphics
         {
             MetalPipeline new_pipeline = {};
 
-            NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-            bool created = CreateComputePipeline(context, program, &new_pipeline);
-            pool->release();
-
-            if (!created)
+            if (!CreateComputePipeline(context, program, &new_pipeline))
             {
                 return 0;
             }
@@ -3123,11 +3125,7 @@ namespace dmGraphics
         {
             MetalPipeline new_pipeline = {};
 
-            NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-            bool created = CreatePipeline(context, rt, pipeline_state, program, vertexDeclaration, vertexDeclarationCount, &new_pipeline);
-            pool->release();
-
-            if (!created)
+            if (!CreatePipeline(context, rt, pipeline_state, program, vertexDeclaration, vertexDeclarationCount, &new_pipeline))
             {
                 return 0;
             }
@@ -3921,6 +3919,8 @@ namespace dmGraphics
             return false;
         }
 
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+
         CreateShaderMeta(&ddf->m_Reflection, &program->m_BaseProgram);
 
         MetalShaderModule* shaders[] = { 0x0, 0x0 };
@@ -3935,6 +3935,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -3955,6 +3956,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -3963,6 +3965,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -3992,6 +3995,7 @@ namespace dmGraphics
         CreateProgramResourceBindings(program, bindings, shaders, ddf_shaders, num_shaders);
 
         CreateArgumentBuffers(context, program);
+        pool->release();
 
         return true;
     }
@@ -4002,11 +4006,7 @@ namespace dmGraphics
         MetalProgram* program = new MetalProgram;
         memset(program, 0, sizeof(MetalProgram));
 
-        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-        bool created = CreateMetalProgram(context, program, ddf, error_buffer, error_buffer_size);
-        pool->release();
-
-        if (!created)
+        if (!CreateMetalProgram(context, program, ddf, error_buffer, error_buffer_size))
         {
             delete program;
             return 0;
@@ -4052,10 +4052,7 @@ namespace dmGraphics
         ReleaseMetalProgramNativeResources(metal_program);
         memset(&metal_program->m_BaseProgram, 0, sizeof(metal_program->m_BaseProgram));
 
-        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
         bool ok = CreateMetalProgram(context, metal_program, ddf, 0, 0);
-        pool->release();
-
         if (ok)
         {
             context->m_CurrentPipeline = 0;

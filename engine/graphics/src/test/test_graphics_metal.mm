@@ -15,7 +15,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 
-#include <malloc/malloc.h>
+#include <Metal/Metal.h>
 #include <QuartzCore/QuartzCore.h>
 #include <platform/window.hpp>
 
@@ -269,61 +269,113 @@ static const char METAL_TEST_FRAGMENT_PROGRAM[] =
     "struct main0_out { float4 color [[color(0)]]; };\n"
     "fragment main0_out main0() { main0_out out = {}; out.color = float4(1.0); return out; }\n";
 
-static int64_t GetHeapSizeInUse()
+static const char METAL_TEST_INVALID_PROGRAM[] = "not a metal program";
+
+static uint32_t g_AutoreleasedSentinelDeallocCount = 0;
+
+@interface DMAutoreleasedSentinel : NSObject
+@end
+
+@implementation DMAutoreleasedSentinel
+- (void)dealloc
 {
-    malloc_statistics_t stats;
-    malloc_zone_statistics(0, &stats);
-    return (int64_t) stats.size_in_use;
+    ++g_AutoreleasedSentinelDeallocCount;
+    [super dealloc];
+}
+@end
+
+// Forwards everything to the real device, but autoreleases a sentinel on each library creation.
+// The sentinel is deallocated only when the pool it was put in drains.
+@interface DMSentinelDeviceProxy : NSProxy
+{
+    id<MTLDevice> m_Device;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device;
+@end
+
+@implementation DMSentinelDeviceProxy
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+{
+    m_Device = [device retain];
+    return self;
 }
 
-// Creating and reloading programs must not leave autoreleased objects in the caller's pool. The macOS
-// engine loop has no pool that drains, so they used to add up on every shader hot reload.
-TEST_F(MetalRenderTargetTest, ProgramCreationDoesNotGrowCallerAutoreleasePool)
+- (void)dealloc
+{
+    [m_Device release];
+    [super dealloc];
+}
+
+- (id<MTLLibrary>)newLibraryWithSource:(NSString*)source options:(MTLCompileOptions*)options error:(NSError**)error
+{
+    [[[DMAutoreleasedSentinel alloc] init] autorelease];
+    return [m_Device newLibraryWithSource:source options:options error:error];
+}
+
+- (id)forwardingTargetForSelector:(SEL)selector
+{
+    return m_Device;
+}
+
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)selector
+{
+    return [(NSObject*)m_Device methodSignatureForSelector:selector];
+}
+
+- (void)forwardInvocation:(NSInvocation*)invocation
+{
+    [invocation invokeWithTarget:m_Device];
+}
+@end
+
+// Creating, reloading and failing to create a program must drain what Metal autoreleases during the call,
+// instead of leaving it in the caller's pool. The macOS engine loop has no pool that drains, so those
+// objects used to add up on every shader hot reload.
+TEST_F(MetalRenderTargetTest, ProgramCreationDrainsItsAutoreleasedObjects)
 {
     using namespace dmGraphics;
     ShaderDescBuilder builder;
     builder.AddShader(ShaderDesc::SHADER_TYPE_VERTEX, ShaderDesc::LANGUAGE_MSL_22, METAL_TEST_VERTEX_PROGRAM, sizeof(METAL_TEST_VERTEX_PROGRAM));
     builder.AddShader(ShaderDesc::SHADER_TYPE_FRAGMENT, ShaderDesc::LANGUAGE_MSL_22, METAL_TEST_FRAGMENT_PROGRAM, sizeof(METAL_TEST_FRAGMENT_PROGRAM));
 
+    ShaderDescBuilder invalid_builder;
+    invalid_builder.AddShader(ShaderDesc::SHADER_TYPE_VERTEX, ShaderDesc::LANGUAGE_MSL_22, METAL_TEST_INVALID_PROGRAM, sizeof(METAL_TEST_INVALID_PROGRAM));
+    invalid_builder.AddShader(ShaderDesc::SHADER_TYPE_FRAGMENT, ShaderDesc::LANGUAGE_MSL_22, METAL_TEST_FRAGMENT_PROGRAM, sizeof(METAL_TEST_FRAGMENT_PROGRAM));
+
     HContext context = (HContext)m_Context;
+    MTL::Device* device = m_Context->m_Device;
+    DMSentinelDeviceProxy* proxy = [[DMSentinelDeviceProxy alloc] initWithDevice:(id<MTLDevice>)device];
+    m_Context->m_Device = (MTL::Device*)proxy;
+
+    // Stays open until every call has returned, so a sentinel left in it is still alive when counted.
+    NS::AutoreleasePool* caller_pool = NS::AutoreleasePool::alloc()->init();
+    g_AutoreleasedSentinelDeallocCount = 0;
+
+    HProgram program = NewProgram(context, builder.Get(), 0, 0);
+    uint32_t drained_after_new = g_AutoreleasedSentinelDeallocCount;
+
+    bool reloaded = program && ReloadProgram(context, program, builder.Get(), 0, 0);
+    uint32_t drained_after_reload = g_AutoreleasedSentinelDeallocCount;
+
     char error_buffer[1024] = {};
-    HProgram program = NewProgram(context, builder.Get(), error_buffer, sizeof(error_buffer));
+    HProgram invalid_program = NewProgram(context, invalid_builder.Get(), error_buffer, sizeof(error_buffer));
+    uint32_t drained_after_failure = g_AutoreleasedSentinelDeallocCount;
+
+    if (program)
+    {
+        DeleteProgram(context, program);
+    }
+    caller_pool->release();
+    m_Context->m_Device = device;
+    [proxy release];
+
     ASSERT_NE((HProgram)0, program);
-
-    for (uint32_t i = 0; i < 3; ++i)
-    {
-        ASSERT_TRUE(ReloadProgram(context, program, builder.Get(), 0, 0));
-        HProgram warmup_program = NewProgram(context, builder.Get(), 0, 0);
-        ASSERT_NE((HProgram)0, warmup_program);
-        DeleteProgram(context, warmup_program);
-    }
-
-    // Without the pools, each iteration leaves about 1.7 KB behind.
-    const uint32_t iterations = 50;
-    const int64_t max_growth = 16 * 1024;
-
-    int64_t heap_before = GetHeapSizeInUse();
-    for (uint32_t i = 0; i < iterations; ++i)
-    {
-        ASSERT_TRUE(ReloadProgram(context, program, builder.Get(), 0, 0));
-    }
-
-    int64_t reload_growth = GetHeapSizeInUse() - heap_before;
-
-    heap_before = GetHeapSizeInUse();
-    for (uint32_t i = 0; i < iterations; ++i)
-    {
-        HProgram new_program = NewProgram(context, builder.Get(), 0, 0);
-        ASSERT_NE((HProgram)0, new_program);
-        DeleteProgram(context, new_program);
-    }
-
-    int64_t new_growth = GetHeapSizeInUse() - heap_before;
-
-    DeleteProgram(context, program);
-
-    ASSERT_LT(reload_growth, max_growth);
-    ASSERT_LT(new_growth, max_growth);
+    ASSERT_EQ(2u, drained_after_new);
+    ASSERT_TRUE(reloaded);
+    ASSERT_EQ(4u, drained_after_reload);
+    ASSERT_EQ((HProgram)0, invalid_program);
+    ASSERT_EQ(5u, drained_after_failure);
+    ASSERT_NE('\0', error_buffer[0]);
 }
 
 int main(int argc, char** argv)
