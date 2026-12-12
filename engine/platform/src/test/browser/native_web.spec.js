@@ -148,6 +148,28 @@ test("rendering, resize and input survive window recreation", async ({ page }) =
     expect((await state(page)).closes).toBe(1);
 });
 
+// Losing focus can drop touchend. Report cancellation once and ignore a late move from the old gesture.
+test("canvas blur cancels active touches", async ({ page }) => {
+    await openWindow(page);
+    const canvas = page.locator("#canvas");
+    const touch = type => canvas.evaluate((target, type) => {
+        const finger = new Touch({ target, identifier: 0, clientX: 16, clientY: 32 });
+        target.dispatchEvent(new TouchEvent(type, { changedTouches: [finger], touches: [finger] }));
+    }, type);
+    const phase = () => page.evaluate(() => Module._TestTouchPhase());
+    await canvas.focus();
+    await touch("touchstart");
+    expect(await phase()).toBe(0); // began
+    await page.locator("#outside").focus();
+    expect(await state(page)).toMatchObject({ focused: 0, button: 0 });
+    await canvas.focus();
+    await touch("touchmove");
+    expect(await phase()).toBe(4); // cancelled
+    expect(await phase()).toBe(-1);
+    await touch("touchstart");
+    expect(await phase()).toBe(0);
+});
+
 // Browser punctuation and Space must be pollable through their C++ platform keys and deliver their text once.
 test("printable punctuation and space reach the engine", async ({ page }) => {
     await openWindow(page);
