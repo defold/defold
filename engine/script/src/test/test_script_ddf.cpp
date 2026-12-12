@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "../script.h"
+#include "../script_private.h"
 
 #include <testmain/testmain.h>
 #include "test_script.h"

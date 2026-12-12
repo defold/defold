@@ -111,6 +111,9 @@ namespace dmScript
 
     bool GetURL(lua_State* L, dmMessage::URL& out_url);
 
+    // Encode an omitted message table, applying defaults and checking for missing mandatory fields.
+    uint32_t CheckDDFDefaults(lua_State* L, const dmDDF::Descriptor* descriptor, char* buffer, uint32_t buffer_size);
+
     bool IsValidInstance(lua_State* L);
 
     /**
