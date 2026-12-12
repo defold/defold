@@ -278,6 +278,11 @@ namespace dmGraphics
         dmArray<HTexture>              m_PostDeleteTextures;
     };
 
+    typedef void (*BeginFrameFn)(HContext context);
+    typedef void (*ClearFn)(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil);
+    typedef void (*DrawElementsFn)(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count);
+    typedef void (*DrawFn)(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count);
+
     // Shared fields embedded as m_BaseContext (first member) in each backend context struct.
     struct GraphicsContext
     {
@@ -289,7 +294,12 @@ namespace dmGraphics
         dmMutex::HMutex                    m_AssetHandleContainerMutex;
         uint64_t                           m_TextureFormatSupport;
         uint64_t                           m_ProgramVersion;
+        BeginFrameFn                       m_BeginFrame;
+        DrawFn                             m_Draw;
+        DrawElementsFn                     m_DrawElements;
+        ClearFn                            m_Clear;
         HRenderTarget                      m_Color0RestoreTarget;
+        uint32_t                           m_DiscardedColor0Count; // Targets with discarded color, including the window.
         TextureFilter                      m_DefaultTextureMinFilter;
         TextureFilter                      m_DefaultTextureMagFilter;
         uint32_t                           m_ContextFeatureSupport;
@@ -299,7 +309,6 @@ namespace dmGraphics
         uint32_t                           m_PrintDeviceInfo           : 1;
         uint32_t                           m_DisableDepthStencil       : 1;
         uint32_t                           m_OffscreenTargetBound      : 1;
-        uint32_t                           m_BackbufferColor0Transient : 1;
         uint32_t                           m_BackbufferColor0Discarded : 1;
         uint32_t                           m_DepthStencilWarningIssued : 1;
     };
