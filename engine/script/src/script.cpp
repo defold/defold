@@ -834,15 +834,29 @@ namespace dmScript
 
     uint32_t GetUserdataTypeHash(lua_State* L, int user_data_index)
     {
+        // Stack shown for user_data_index == -1. The user data stays in its original slot.
+        // [-1] user data
         if (!lua_getmetatable(L, user_data_index))
         {
             return 0;
         }
+        // [-1] meta table
+        // [-2] user data
 
         lua_pushinteger(L, SCRIPT_METATABLE_TYPE_HASH_KEY);
+        // [-1] SCRIPT_METATABLE_TYPE_HASH_KEY
+        // [-2] meta table
+        // [-3] user data
+
         lua_rawget(L, -2);
+        // [-1] type hash
+        // [-2] meta table
+        // [-3] user data
+
         const uint32_t type_hash = (uint32_t)lua_tointeger(L, -1);
         lua_pop(L, 2);
+        // [-1] user data
+
         return type_hash;
     }
 
