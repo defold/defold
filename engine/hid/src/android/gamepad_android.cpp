@@ -57,8 +57,6 @@ namespace dmHID
                 mapped_buttons[i] = buttons[button];
             }
         }
-        memset(packet->m_Buttons, 0, sizeof(packet->m_Buttons));
-        packet->m_Hat[0] = 0;
         const uint8_t hat_masks[] = { 1, 4, 8, 2 };
         for (uint32_t i = 0; i < DM_ARRAY_SIZE(hat_masks); ++i)
         {
@@ -67,8 +65,10 @@ namespace dmHID
         }
         for (uint32_t i = 0; i < GAMEPAD_MAPPED_AXIS_COUNT; ++i)
         {
-            if ((mapping->m_AxisMask & (1 << i)) == 0)
+            if (i >= gamepad->m_AxisCount || (mapping->m_AxisMask & (1 << i)) == 0)
+            {
                 packet->m_Axis[i] = i >= GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER ? -1.0f : 0.0f;
+            }
         }
         gamepad->m_AxisCount = GAMEPAD_MAPPED_AXIS_COUNT;
         gamepad->m_ButtonCount = GAMEPAD_MAPPED_BUTTON_COUNT;
@@ -146,6 +146,9 @@ namespace dmHID
     {
         dmPlatform::SetAndroidJoystickLayoutLegacy(joystick_index, gamepad->m_LayoutLegacy != 0);
         GamepadPacket& packet = gamepad->m_Packet;
+        // The native getters write only the controls still present in this layout.
+        memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
+        memset(packet.m_Hat, 0, sizeof(packet.m_Hat));
         gamepad->m_AxisCount = dmPlatform::GetJoystickAxes(window, joystick_index, packet.m_Axis, MAX_GAMEPAD_AXIS_COUNT);
         gamepad->m_HatCount = dmPlatform::GetJoystickHats(window, joystick_index, packet.m_Hat, MAX_GAMEPAD_HAT_COUNT);
         gamepad->m_ButtonCount = dmPlatform::GetJoystickButtons(window, joystick_index, buttons, MAX_GAMEPAD_BUTTON_COUNT);
