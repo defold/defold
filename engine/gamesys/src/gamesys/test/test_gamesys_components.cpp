@@ -1764,10 +1764,9 @@ TEST_F(FactoryBindingsTest, CallerDeletedBeforeLoadCompletes)
 
 struct FactoryLoadOnCancel
 {
-    dmGameSystem::HFactoryWorld      m_World;
-    dmGameSystem::HFactoryComponent  m_Component;
-    dmGameSystem::FactoryLoadRequest m_Retry;
-    uint32_t                         m_CallbackCount;
+    dmGameSystem::HFactoryWorld     m_World;
+    dmGameSystem::HFactoryComponent m_Component;
+    uint32_t                        m_CallbackCount;
 };
 
 static void LoadFactoryOnCancel(void* user_data, dmGameSystem::CompFactoryResult result)
@@ -1777,11 +1776,13 @@ static void LoadFactoryOnCancel(void* user_data, dmGameSystem::CompFactoryResult
     EXPECT_EQ(dmGameSystem::COMP_FACTORY_RESULT_LOAD_CANCELLED, result);
     if (result == dmGameSystem::COMP_FACTORY_RESULT_LOAD_CANCELLED)
     {
-        EXPECT_NE(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactoryLoad(state->m_World, state->m_Component, state->m_Retry));
+        dmGameSystem::FactoryLoadRequest retry = { LoadFactoryOnCancel, state };
+        EXPECT_NE(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactoryLoad(state->m_World, state->m_Component, retry));
     }
 }
 
-// A load requested from a destruction callback must never run on the next factory in that slot.
+// Cancellation uses the original callback data even if the caller reuses the request.
+// A load requested from the callback must never run on the next factory in that slot.
 TEST_F(FactoryBindingsTest, LoadDuringCancellation)
 {
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
@@ -1795,12 +1796,14 @@ TEST_F(FactoryBindingsTest, LoadDuringCancellation)
 
     FactoryLoadOnCancel state = {};
     dmGameSystem::FactoryLoadRequest request = { LoadFactoryOnCancel, &state };
-    state.m_Retry = request;
     ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(m_Collection, url, &state.m_World, &state.m_Component, 0));
     ASSERT_EQ(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactoryLoad(state.m_World, state.m_Component, request));
+    FactoryLoadOnCancel other = state;
+    request.m_UserData = &other;
     dmGameObject::Delete(m_Collection, first, false);
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     EXPECT_EQ(1u, state.m_CallbackCount);
+    EXPECT_EQ(0u, other.m_CallbackCount);
 
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, path, url.m_Path));
     dmGameSystem::HFactoryWorld world;

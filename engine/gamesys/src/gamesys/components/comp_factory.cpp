@@ -46,11 +46,11 @@ namespace dmGameSystem
     {
         void Init();
 
-        FactoryResource*          m_Resource;
-        FactoryResource*          m_CustomResource;
-        dmResource::HPreloader    m_Preloader;
-        const FactoryLoadRequest* m_LoadRequest;
-        uint32_t                  m_AddedToUpdate : 1;
+        FactoryResource*       m_Resource;
+        FactoryResource*       m_CustomResource;
+        dmResource::HPreloader m_Preloader;
+        FactoryLoadRequest     m_LoadRequest;
+        uint32_t               m_AddedToUpdate : 1;
         uint32_t : 31;
     };
 
@@ -200,13 +200,13 @@ namespace dmGameSystem
         FactoryWorld* world = (FactoryWorld*)params.m_World;
         FactoryComponent* component = (FactoryComponent*)*params.m_UserData;
         component->m_AddedToUpdate = 0;
-        const FactoryLoadRequest* request = component->m_LoadRequest;
-        if (request)
+        FactoryLoadRequest& request = component->m_LoadRequest;
+        if (request.m_Callback)
         {
             DeleteFactoryPreloader(component);
             // Keep the request pending so the cancellation callback cannot start another load.
-            request->m_Callback(request->m_UserData, COMP_FACTORY_RESULT_LOAD_CANCELLED);
-            component->m_LoadRequest = 0;
+            request.m_Callback(request.m_UserData, COMP_FACTORY_RESULT_LOAD_CANCELLED);
+            request = FactoryLoadRequest();
         }
 
         uint32_t index = component - &world->m_Components[0];
@@ -234,7 +234,7 @@ namespace dmGameSystem
         for (uint32_t i = 0; i < world->m_Components.Size(); ++i)
         {
             FactoryComponent* component = &world->m_Components[i];
-            if (!component->m_AddedToUpdate || !component->m_LoadRequest)
+            if (!component->m_AddedToUpdate || !CompFactoryIsLoading(world, component))
             {
                 continue;
             }
@@ -250,10 +250,11 @@ namespace dmGameSystem
 
             if (r != dmResource::RESULT_PENDING)
             {
-                const FactoryLoadRequest* request = component->m_LoadRequest;
+                const FactoryLoadRequest request = component->m_LoadRequest;
                 DeleteFactoryPreloader(component);
-                component->m_LoadRequest = 0;
-                request->m_Callback(request->m_UserData, r == dmResource::RESULT_OK ? COMP_FACTORY_RESULT_OK : COMP_FACTORY_RESULT_LOAD_ERROR);
+                // A completion callback can start a new load on this component.
+                component->m_LoadRequest = FactoryLoadRequest();
+                request.m_Callback(request.m_UserData, r == dmResource::RESULT_OK ? COMP_FACTORY_RESULT_OK : COMP_FACTORY_RESULT_LOAD_ERROR);
             }
         }
         DM_PROPERTY_ADD_U32(rmtp_Factory, world->m_IndexPool.Size());
@@ -306,7 +307,7 @@ namespace dmGameSystem
 
     CompFactoryResult CompFactoryLoad(HFactoryWorld world, HFactoryComponent component, const FactoryLoadRequest& request)
     {
-        if (component->m_LoadRequest)
+        if (CompFactoryIsLoading(world, component))
         {
             dmLogError("Trying to load factory prototype resource when already loading.");
             return COMP_FACTORY_RESULT_LOAD_ERROR;
@@ -323,7 +324,7 @@ namespace dmGameSystem
         }
 
         // Already-loaded and static factories also deliver completion on update.
-        component->m_LoadRequest = &request;
+        component->m_LoadRequest = request;
         return COMP_FACTORY_RESULT_OK;
     }
 
@@ -335,7 +336,7 @@ namespace dmGameSystem
             return COMP_FACTORY_RESULT_OK;
         }
 
-        if (component->m_LoadRequest)
+        if (CompFactoryIsLoading(world, component))
         {
             dmLogError("Trying to unload factory prototype resource while loading.");
             return COMP_FACTORY_RESULT_UNLOAD_WHILE_LOADING;
@@ -352,7 +353,7 @@ namespace dmGameSystem
 
     CompFactoryStatus CompFactoryGetStatus(HFactoryWorld world, HFactoryComponent component)
     {
-        if (component->m_LoadRequest)
+        if (CompFactoryIsLoading(world, component))
         {
             return COMP_FACTORY_STATUS_LOADING;
         }
@@ -381,7 +382,7 @@ namespace dmGameSystem
 
     bool CompFactoryIsLoading(HFactoryWorld world, HFactoryComponent component)
     {
-        return component->m_LoadRequest != 0;
+        return component->m_LoadRequest.m_Callback != 0;
     }
 
     bool CompFactoryIsDynamicPrototype(HFactoryWorld world, HFactoryComponent component)
@@ -396,7 +397,7 @@ namespace dmGameSystem
             return COMP_FACTORY_RESULT_STATIC_PROTOTYPE;
         }
 
-        if (component->m_LoadRequest)
+        if (CompFactoryIsLoading(world, component))
         {
             return COMP_FACTORY_RESULT_PROTOTYPE_WHILE_LOADING;
         }

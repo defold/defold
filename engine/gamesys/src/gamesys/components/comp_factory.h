@@ -51,8 +51,8 @@ namespace dmGameSystem
 
     dmGameObject::ComponentLookupResult CompFactoryResolve(dmGameObject::HCollection collection, const dmMessage::URL& receiver,
                                                            HFactoryWorld* out_world, HFactoryComponent* out_component, const char** out_actual_type);
-    // On success the request must stay alive until its callback runs. Destruction reports LOAD_CANCELLED and rejects new loads.
-    // On a start error the request is not retained.
+    // On success the component copies the request. The caller keeps the user data alive until the callback runs.
+    // Destruction reports LOAD_CANCELLED and rejects new loads. A failed start does not invoke the callback.
     CompFactoryResult CompFactoryLoad(HFactoryWorld world, HFactoryComponent component, const FactoryLoadRequest& request);
     CompFactoryResult CompFactoryUnload(HFactoryWorld world, HFactoryComponent component);
     // A null path restores the prototype from the factory resource.

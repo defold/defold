@@ -132,7 +132,6 @@ namespace dmGameSystem
 
     struct FactoryLuaCallback
     {
-        FactoryLoadRequest            m_Request;
         lua_State*                    m_L;
         dmMessage::URL                m_URL;
         dmGameObject::HScriptInstance m_GameObjectScript; // Kept alive by m_SelfRef.
@@ -268,8 +267,6 @@ namespace dmGameSystem
         PushFactoryCaller(L, &target, &script);
         CheckFactoryComponent(L, &target);
         FactoryLuaCallback* callback = new FactoryLuaCallback();
-        callback->m_Request.m_Callback = FactoryLoadComplete;
-        callback->m_Request.m_UserData = callback;
         callback->m_L = dmScript::GetMainThread(L);
         callback->m_URL = target.m_Receiver;
         callback->m_GameObjectScript = script;
@@ -277,7 +274,8 @@ namespace dmGameSystem
         lua_pushvalue(L, 2);
         callback->m_FunctionRef = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
-        CompFactoryResult result = CompFactoryLoad(target.m_World, target.m_Component, callback->m_Request);
+        const FactoryLoadRequest request = { FactoryLoadComplete, callback };
+        CompFactoryResult result = CompFactoryLoad(target.m_World, target.m_Component, request);
         if (result != COMP_FACTORY_RESULT_OK)
         {
             DestroyFactoryLuaCallback(callback);
