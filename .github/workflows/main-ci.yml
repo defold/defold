@@ -708,11 +708,13 @@ jobs:
           EXT_CACHE_PATH: *host_ext_path
         run: |
           # Cache hits bypass ci/ci.sh, which normally initializes the Defold shell.
-          # Keep the original Bash search path for Windows, as ci/ci.sh does.
+          # Keep setup-python first. save_env writes a Windows PATH that Git
+          # Bash can resolve to the Store launcher. distclean removes all the
+          # newly prepended Defold tools before they could be used here.
           original_path="$PATH"
           python scripts/build.py --save-env-path=ci/env.sh save_env
           source ci/env.sh
-          export PATH="$PATH:$original_path"
+          export PATH="$original_path"
           python scripts/build.py distclean install_ext_packages
           python -c "import os, shutil; shutil.copytree(os.environ['EXT_CACHE_PATH'], 'tmp/dynamo_home/ext', dirs_exist_ok=True)"
       - &step_cmake_on_miss
