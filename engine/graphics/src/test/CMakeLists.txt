@@ -89,6 +89,9 @@ if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(linux|macos)$")
     "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_swap_chain.cpp"
     "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_dynamic.cpp")
   target_compile_definitions(test_graphics_vulkan_initialization PRIVATE VK_NO_PROTOTYPES)
+  if(WITH_VULKAN_VALIDATION)
+    target_compile_definitions(test_graphics_vulkan_initialization PRIVATE DM_VULKAN_VALIDATION=1)
+  endif()
   target_include_directories(test_graphics_vulkan_initialization PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
   defold_target_link_libraries(test_graphics_vulkan_initialization "${TARGET_PLATFORM}"
     testmain graphics_null graphics_transcoder_null platform_null ddf dlib profile_null)
@@ -125,6 +128,7 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
   target_link_libraries(test_graphics PRIVATE Threads::Threads dl)
 endif()
 defold_register_test_target(test_graphics ON "${GRAPHICS_TEST_SRC_DIR}")
+defold_test_run_on_pthread(test_graphics)
 
 # Needs the real basis transcoder (test_graphics above links the null one, where Transcode is a stub)
 defold_add_executable(test_transcoder
@@ -146,6 +150,22 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
   target_link_libraries(test_transcoder PRIVATE Threads::Threads dl)
 endif()
 defold_register_test_target(test_transcoder ON "${GRAPHICS_TEST_SRC_DIR}")
+
+# Installed dlib archives need their TLS backend when linking the native window tests.
+set(_window_test_libraries testmain ddf dlib profile_null "$<$<NOT:$<TARGET_EXISTS:dlib>>:dmbedtls>")
+
+if(TARGET graphics AND TARGET_PLATFORM_OS MATCHES "^(macos|win32|linux)$")
+  defold_add_executable(test_graphics_opengl_close "${GRAPHICS_TEST_SRC_DIR}/test_graphics_opengl_close.cpp")
+  target_include_directories(test_graphics_opengl_close PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
+  defold_target_link_libraries(test_graphics_opengl_close "${TARGET_PLATFORM}"
+    ${_window_test_libraries} graphics graphics_transcoder_null)
+  defold_target_link_platform(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_glfw(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_opengl(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_socket(test_graphics_opengl_close "${TARGET_PLATFORM}" PRIVATE)
+  option(DEFOLD_RUN_OPENGL_CLOSE_TEST "Run the window-backed OpenGL teardown test in run_tests" OFF)
+  defold_register_test_target(test_graphics_opengl_close ${DEFOLD_RUN_OPENGL_CLOSE_TEST})
+endif()
 
 # Headless WARP tests; require the Windows Graphics Tools debug layer.
 if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
@@ -217,6 +237,7 @@ if(WITH_METAL AND TARGET graphics_metal)
   defold_target_link_libraries(test_graphics_metal "${TARGET_PLATFORM}"
     testmain ddf dlib profile_null platform_null graphics_metal graphics_transcoder_null)
   defold_target_link_graphics(test_graphics_metal "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  add_dependencies(test_graphics_metal graphics_test_sdk_headers)
   if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos)$")
     target_link_libraries(test_graphics_metal PRIVATE "-framework IOKit")
   endif()

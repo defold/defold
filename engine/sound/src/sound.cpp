@@ -461,7 +461,7 @@ namespace dmSound
         HDevice device = 0;
         OpenDeviceParams device_params;
 
-        bool use_thread = params->m_UseThread;
+        bool use_thread = params->m_UseThread && dmThread::PlatformHasThreadSupport();
 
         // Configure number of buffers lower if we are running on a thread (we can guarantee more frequent and more reliable updates)
         // TODO: m_BufferCount configurable?

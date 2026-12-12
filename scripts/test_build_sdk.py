@@ -1111,7 +1111,7 @@ class PlatformSdkPackagingTests(unittest.TestCase):
             ('arm64-macos',
              ('libprotoc.a', 'libprotobuf.a', 'libbasis_encoder.a', 'libtexc.a',
               'libspirv-cross-msl.a', 'libabsl_cord.a', 'libabsl_cordz_info.a', 'libdxcompiler.dylib',
-              'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.dylib', 'libogg.dylib', 'liboggz.dylib',
+              'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.dylib', 'libogg.dylib', 'liboggz.dylib', 'libglfw3.a',
               'libspirv-cross-c.a', 'libspirv-cross-reflect.a', 'libjni.a', 'liblauncherutil.a',
               'libtestmain.a', 'libtest_script.a', 'libtremolo.a', 'libutf8_range.a', 'libutf8_validity.a'),
              ('libengine.a', 'libbasis_transcoder.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
@@ -1137,6 +1137,9 @@ class PlatformSdkPackagingTests(unittest.TestCase):
                 if platform == 'x86_64-linux':
                     required.add('share/java/bob-light.jar')
                 excluded = set()
+                if platform.endswith("-macos"):
+                    excluded.update({"ext/include/glfw/glfw3.h", "ext/include/glfw/glfw3native.h",
+                                     "sdk/include/platform/platform_window_glfw3.h", "sdk/include/platform/platform_window_glfw3_private.h"})
                 for libdir in ('lib', 'ext/lib'):
                     required.update(f'{libdir}/{platform}/{name}' for name in required_libraries)
                     excluded.update(f'{libdir}/{platform}/{name}' for name in excluded_libraries)

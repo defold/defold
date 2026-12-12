@@ -15,7 +15,7 @@ if(TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web|arm64-nx64|x86_64-ps4|x8
 endif()
 
 set(DLIB_TEST_SKIP_THREADS OFF)
-if(TARGET_PLATFORM STREQUAL "wasm-web")
+if(TARGET_PLATFORM STREQUAL "wasm-web" OR DM_DISABLE_THREADS)
   set(DLIB_TEST_SKIP_THREADS ON)
 endif()
 
@@ -45,10 +45,6 @@ if(DEFINED ENV{GITHUB_ACTIONS} AND TARGET_PLATFORM MATCHES "macos$")
 endif()
 
 set(DLIB_TEST_DEFINES "DLIB_LOG_DOMAIN=\"DLIB\"")
-if(DLIB_TEST_SKIP_THREADS)
-  # Keep non-threaded message coverage while omitting cases that create threads.
-  list(APPEND DLIB_TEST_DEFINES DM_NO_THREAD_SUPPORT)
-endif()
 if(TARGET_PLATFORM MATCHES "ios$")
   list(APPEND DLIB_TEST_DEFINES DM_TEST_SKIP_NETWORK_DNS)
 endif()
@@ -57,7 +53,7 @@ if(DEFINED ENV{DM_IPV6_UNSUPPORTED})
 endif()
 
 function(dlib_add_test name)
-  set(options SKIP_RUN C)
+  set(options SKIP_RUN C RUN_ON_PTHREAD)
   set(oneValueArgs TARGET_NAME RUN_GROUP)
   set(multiValueArgs SOURCES LIBS DEFINES INCLUDES ENVIRONMENT)
   cmake_parse_arguments(DTEST "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
@@ -76,6 +72,9 @@ function(dlib_add_test name)
   endif()
 
   defold_add_executable(${_target} ${_sources})
+  if(DTEST_RUN_ON_PTHREAD)
+    defold_test_run_on_pthread(${_target})
+  endif()
   if(DTEST_C)
     target_compile_features(${_target} PRIVATE c_std_11)
   endif()
@@ -166,9 +165,9 @@ endif()
 dlib_add_test(test_socket DEFINES ${_dlib_test_socket_defines})
 
 if(NOT DLIB_TEST_SKIP_THREADS)
-  dlib_add_test(test_thread)
-  dlib_add_test(test_mutex)
-  dlib_add_test(test_time_threading_startup)
+  dlib_add_test(test_thread RUN_ON_PTHREAD)
+  dlib_add_test(test_mutex RUN_ON_PTHREAD)
+  dlib_add_test(test_time_threading_startup RUN_ON_PTHREAD)
 endif()
 
 if(DLIB_TEST_SKIP_PROFILE_RUN)
@@ -184,7 +183,7 @@ dlib_add_test(test_profile
 
 dlib_add_test(test_poolallocator)
 dlib_add_test(test_memprofile)
-dlib_add_test(test_message)
+dlib_add_test(test_message RUN_ON_PTHREAD)
 dlib_add_test(test_configfile SKIP_RUN)
 dlib_add_test(test_dstrings)
 
@@ -286,10 +285,10 @@ dlib_add_test(test_embed
 
 if(NOT DLIB_TEST_SKIP_THREADS)
   dlib_add_test(test_atomic)
-  dlib_add_test(test_spinlock)
+  dlib_add_test(test_spinlock RUN_ON_PTHREAD)
 endif()
-dlib_add_test(test_condition_variable)
-dlib_add_test(test_job_system)
+dlib_add_test(test_condition_variable RUN_ON_PTHREAD)
+dlib_add_test(test_job_system RUN_ON_PTHREAD)
 dlib_add_test(test_sys_sdk)
 if(TARGET_PLATFORM MATCHES "android$")
   dlib_add_test(test_sys_android_resources)
@@ -309,7 +308,7 @@ dlib_add_test(test_template)
 if(NOT DLIB_TEST_SKIP_THREADS)
   set(_dlib_test_log_defines)
   # Use a build-local log file and an ephemeral port when running independently.
-  set(_dlib_test_log_args RUN_GROUP logging
+  set(_dlib_test_log_args RUN_ON_PTHREAD RUN_GROUP logging
     ENVIRONMENT "DM_LOG_PORT=0" "DM_TEST_LOG_FILE=${CMAKE_CURRENT_BINARY_DIR}/test_log.txt")
   if(TARGET_PLATFORM MATCHES "^(armv7-android|arm64-android|x86_64-android)$")
     list(APPEND _dlib_test_log_defines DM_NO_SYSTEM_FUNCTION)

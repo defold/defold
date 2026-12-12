@@ -2319,6 +2319,79 @@ TEST_F(DX12Test, DisableCopiedVertexDeclarations)
     DeleteProgram(GetContext(), program);
 }
 
+// Drawing float and normalized-byte colors with the same shader and stride must select the matching input layout.
+TEST_F(DX12Test, SwitchVertexColorFormat)
+{
+    HContext context = GetContext();
+    HRenderTarget target = CreateTestRenderTarget(12, 4);
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    DisableState(context, STATE_CULL_FACE);
+    DisableState(context, STATE_DEPTH_TEST);
+
+    TestProgram shader;
+    shader.AddShaderStage(
+        "struct Output { float4 position : SV_Position; float4 color : TEXCOORD0; };\n"
+        "Output main(uint id : SV_VertexID, float4 color : TEXCOORD0) {\n"
+        "    float2 positions[3] = { float2(-1,-1), float2(-1,3), float2(3,-1) };\n"
+        "    Output output;\n"
+        "    output.position = float4(positions[id], 0.5, 1);\n"
+        "    output.color = color;\n"
+        "    return output;\n"
+        "}", ShaderDesc::SHADER_TYPE_VERTEX);
+    shader.AddShaderStage("float4 main(float4 position : SV_Position, float4 color : TEXCOORD0) : SV_Target { return color; }", ShaderDesc::SHADER_TYPE_FRAGMENT);
+    shader.SetRootSignature("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)");
+    AddShaderResource(&shader.m_Desc, "color", ShaderDesc::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, SHADER_STAGE_FLAG_VERTEX);
+    HProgram program = shader.CreateProgram(context);
+    EnableProgram(context, program);
+
+    const float green[] = { 0, 1, 0, 1 };
+    uint8_t vertices[6][sizeof(green)] = {};
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        memcpy(vertices[i], green, sizeof(green));
+        vertices[i + 3][1] = 255;
+        vertices[i + 3][3] = 255;
+    }
+
+    HVertexBuffer buffer = NewVertexBuffer(context, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
+    EnableVertexBuffer(context, buffer, 0);
+    HVertexDeclaration declarations[2];
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        HVertexStreamDeclaration streams = NewVertexStreamDeclaration(context);
+        AddVertexStream(streams, "color", 4, i == 0 ? TYPE_FLOAT : TYPE_UNSIGNED_BYTE, i == 1);
+        declarations[i] = NewVertexDeclaration(context, streams, sizeof(green));
+        DeleteVertexStreamDeclaration(streams);
+    }
+
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        uint32_t layout = i % 2;
+        EnableVertexDeclaration(context, declarations[layout], 0, layout * 3 * sizeof(green), program);
+        SetViewport(context, i * 4, 0, 4, 4);
+        Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+        DisableVertexDeclaration(context, declarations[layout]);
+    }
+
+    uint8_t pixels[12 * 4] = {};
+    ReadPixels(context, 0, 1, 12, 1, pixels, sizeof(pixels));
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        const uint8_t* pixel = &pixels[(i * 4 + 1) * 4];
+        ASSERT_EQ(0, pixel[0]);
+        ASSERT_EQ(255, pixel[1]);
+        ASSERT_EQ(0, pixel[2]);
+    }
+
+    SubmitAndWait();
+    DisableVertexBuffer(context, buffer);
+    DeleteVertexBuffer(buffer);
+    DeleteVertexDeclaration(declarations[0]);
+    DeleteVertexDeclaration(declarations[1]);
+    DeleteProgram(context, program);
+    DeleteRenderTarget(context, target);
+}
+
 // Verifies a fresh per-vertex pipeline after an instanced draw does not inherit duplicate bar_value inputs (#13609).
 TEST_F(DX12Test, InstancedThenPerVertexDeclaration)
 {
@@ -2341,12 +2414,14 @@ TEST_F(DX12Test, InstancedThenPerVertexDeclaration)
     EnableProgram(GetContext(), program);
     float data[] = {0,1,0,1, -1,-1,0.5f,1, 0,1,0,1, -1,3,0.5f,1, 0,1,0,1, 3,-1,0.5f,1};
     HVertexBuffer buffer = NewVertexBuffer(GetContext(), sizeof(data), data, BUFFER_USAGE_STATIC_DRAW);
+    HVertexStreamDeclaration instance_streams = NewVertexStreamDeclaration(GetContext(), VERTEX_STEP_FUNCTION_INSTANCE);
+    AddVertexStream(instance_streams, "bar_value", 4, TYPE_FLOAT, false);
+    HVertexDeclaration instance = NewVertexDeclaration(GetContext(), instance_streams);
+    DeleteVertexStreamDeclaration(instance_streams);
     HVertexStreamDeclaration streams = NewVertexStreamDeclaration(GetContext());
     AddVertexStream(streams, "bar_value", 4, TYPE_FLOAT, false);
-    HVertexDeclaration instance = NewVertexDeclaration(GetContext(), streams);
     AddVertexStream(streams, "position", 4, TYPE_FLOAT, false);
     HVertexDeclaration vertex = NewVertexDeclaration(GetContext(), streams);
-    instance->m_StepFunction = VERTEX_STEP_FUNCTION_INSTANCE;
     HVertexStreamDeclaration position_streams = NewVertexStreamDeclaration(GetContext());
     AddVertexStream(position_streams, "position", 4, TYPE_FLOAT, false);
     HVertexDeclaration position = NewVertexDeclaration(GetContext(), position_streams, 32);
@@ -2435,13 +2510,15 @@ TEST_F(DX12Test, InstanceAttributeOverridesMeshAttribute)
     HVertexBuffer buffer = NewVertexBuffer(
         GetContext(), sizeof(data), data, BUFFER_USAGE_STATIC_DRAW);
 
+    HVertexStreamDeclaration instance_streams = NewVertexStreamDeclaration(GetContext(), VERTEX_STEP_FUNCTION_INSTANCE);
+    AddVertexStream(instance_streams, "bar_value", 4, TYPE_FLOAT, false);
+    HVertexDeclaration instance = NewVertexDeclaration(GetContext(), instance_streams);
+    DeleteVertexStreamDeclaration(instance_streams);
+
     HVertexStreamDeclaration streams = NewVertexStreamDeclaration(GetContext());
     AddVertexStream(streams, "bar_value", 4, TYPE_FLOAT, false);
-    HVertexDeclaration instance = NewVertexDeclaration(GetContext(), streams);
-
     AddVertexStream(streams, "position", 4, TYPE_FLOAT, false);
     HVertexDeclaration vertex = NewVertexDeclaration(GetContext(), streams);
-    instance->m_StepFunction = VERTEX_STEP_FUNCTION_INSTANCE;
 
     EnableVertexBuffer(GetContext(), buffer, 0);
     EnableVertexBuffer(GetContext(), instance_buffer, 1);

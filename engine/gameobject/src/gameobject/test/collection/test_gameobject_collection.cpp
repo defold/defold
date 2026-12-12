@@ -317,6 +317,38 @@ TEST_F(CollectionTest, CollectionSpawning)
     dmGameObject::PostUpdate(m_Register);
 }
 
+// Spawning preserves a placed /collection0/go1 and gives each new copy its own ID.
+TEST_F(CollectionTest, SpawnWithPlacedCollection0)
+{
+    dmGameObject::HInstance placed = dmGameObject::New(m_Collection, nullptr);
+    ASSERT_NE(0, placed);
+    dmhash_t placed_id = dmHashString64("/collection0/go1");
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, placed, placed_id));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    const dmhash_t spawned_ids[] = { dmHashString64("/__collection0/go1"), dmHashString64("/__collection1/go1") };
+    dmGameObject::InstancePropertyContainers properties;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(spawned_ids); ++i)
+    {
+        dmGameObject::InstanceIdMap ids;
+        dmGameObject::Result result = Spawn(m_Factory, m_Collection, "/test.collectionc", nullptr, &properties,
+                                            Point3(0, 0, 0), Quat::identity(), Vector3(1.0f), &ids);
+        ASSERT_EQ(dmGameObject::RESULT_OK, result);
+        const dmhash_t* spawned_id = ids.Get(dmHashString64("/go1"));
+        ASSERT_TRUE(spawned_id != nullptr);
+        ASSERT_EQ(spawned_ids[i], *spawned_id);
+    }
+
+    ASSERT_EQ(placed, dmGameObject::GetInstanceFromIdentifier(m_Collection, placed_id));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(spawned_ids); ++i)
+    {
+        dmGameObject::HInstance spawned = dmGameObject::GetInstanceFromIdentifier(m_Collection, spawned_ids[i]);
+        ASSERT_NE(0, spawned);
+        ASSERT_NE(placed, spawned);
+        ASSERT_EQ(spawned_ids[i], dmGameObject::GetIdentifier(spawned));
+    }
+}
+
 TEST_F(CollectionTest, CollectionSpawningToFail)
 {
     const uint32_t max = 100;
