@@ -4692,6 +4692,54 @@ TEST_F(ModelTest, DynamicVertexAttributes)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+static void FinishResourceReload(dmRender::HRenderContext render_context)
+{
+    for (uint32_t i = 0; i < 10000 && dmRender::IsRenderPaused(render_context); ++i)
+    {
+        dmRender::UpdateResourceReload(render_context, 0.0f);
+    }
+}
+
+// render.reload_resources() can also be called without a preceding context loss. Verifies that rendering is
+// paused from the start of the reload until it finishes, as documented. Guards against draws seeing partially
+// reloaded resources while a manual reload spans several frames.
+TEST_F(ModelTest, ManualResourceReloadPausesRendering)
+{
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+    ASSERT_TRUE(dmRender::StartResourceReload(m_RenderContext, 0, 0));
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+    FinishResourceReload(m_RenderContext);
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+}
+
+// The resume_rendering system message clears a pause. Verifies that it can't resume rendering while the context is
+// lost or while a reload runs, and that it still resumes after a restore without a reload. Guards against drawing
+// into a lost context, or with partially reloaded resources.
+TEST_F(ModelTest, ResumeRenderingKeepsContextAndReloadPause)
+{
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*)m_GraphicsContext;
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    dmRender::SetRenderPause(m_RenderContext, 0u);
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    ASSERT_TRUE(dmRender::StartResourceReload(m_RenderContext, 0, 0));
+    dmRender::SetRenderPause(m_RenderContext, 0u);
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+    FinishResourceReload(m_RenderContext);
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+    dmRender::SetRenderPause(m_RenderContext, 0u);
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+}
+
 static void UpdateAndRenderCollection(dmGameObject::HCollection collection, dmGameObject::UpdateContext* update_context, dmRender::HRenderContext render_context)
 {
     ASSERT_TRUE(dmGameObject::Update(collection, update_context));

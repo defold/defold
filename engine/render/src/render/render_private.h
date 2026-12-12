@@ -478,6 +478,12 @@ namespace dmRender
     // list updates still access this context inline. Before enabling the production
     // threaded executor, components must publish inputs for the render owner to use
     // when building lists, rather than modify execution state on the game owner.
+    enum RenderPauseReason
+    {
+        RENDER_PAUSE_REASON_MANUAL       = 1 << 0,
+        RENDER_PAUSE_REASON_CONTEXT_LOST = 1 << 1,
+    };
+
     struct RenderContext
     {
         RenderRecordingContext      m_Recording;
@@ -538,13 +544,14 @@ namespace dmRender
         // Full type for atomic access between context events and the graphics owner.
         int32_atomic_t              m_IsContextLost;
         uint16_t                    m_MaxLightCount;
+        // RenderPauseReason bits, rendering is paused while any is set
+        uint8_t                     m_RenderPauseReasons;
         uint16_t                    m_LightBufferDirty             : 1;
         uint16_t                    m_OutOfResources                : 1;
         uint16_t                    m_StencilBufferCleared          : 1;
         uint16_t                    m_MultiBufferingRequired        : 1;
         uint16_t                    m_UseAdjustedNDC               : 1;
         uint16_t                    m_CurrentRenderCameraUseFrustum : 1;
-        uint16_t                    m_IsRenderPaused                : 1;
         uint16_t                    m_RendererInitialized           : 1;
         uint16_t                    m_OwnsGraphicsService           : 1;
         uint16_t                    m_RunWhileIconified             : 1;

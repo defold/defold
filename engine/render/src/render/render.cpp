@@ -154,6 +154,7 @@ namespace dmRender
         context->m_GraphicsContext = graphics_context;
         context->m_Execution = execution;
         context->m_GraphicsService = service;
+        context->m_RenderPauseReasons = 0;
         context->m_RenderObjects.SetCapacity(params.m_MaxInstances);
         context->m_SystemFontMap = params.m_SystemFontMap;
         context->m_Recording.m_RenderScriptContext.m_CommandBufferSize = params.m_CommandBufferSize;
@@ -2391,7 +2392,7 @@ namespace dmRender
         {
             // Context-owned graphics state was already restored in StartResourceReload (it must
             // precede the resource re-uploads); every GPU object is back now, so resume rendering.
-            SetRenderPause(context, 0u);
+            context->m_RenderPauseReasons &= ~RENDER_PAUSE_REASON_CONTEXT_LOST;
 
             dmScript::LuaCallbackInfo* finish   = state->m_FinishCallback;
             dmScript::LuaCallbackInfo* progress = state->m_ProgressCallback;
@@ -2431,7 +2432,7 @@ namespace dmRender
 
             // A reload in flight recreates into the lost context; the restore starts a new one.
             CancelResourceReload(render_context);
-            SetRenderPause(render_context, 1u);
+            render_context->m_RenderPauseReasons |= RENDER_PAUSE_REASON_CONTEXT_LOST;
             dmGraphics::InvalidateGraphicsHandles(render_context->m_GraphicsContext);
             if (render_context->m_ContextEventListener)
             {
@@ -2510,12 +2511,24 @@ namespace dmRender
 
     void SetRenderPause(HRenderContext context, uint8_t is_paused)
     {
-        context->m_IsRenderPaused = is_paused;
+        if (is_paused)
+        {
+            context->m_RenderPauseReasons |= RENDER_PAUSE_REASON_MANUAL;
+            return;
+        }
+
+        context->m_RenderPauseReasons &= ~RENDER_PAUSE_REASON_MANUAL;
+        // Resuming after a restore without render.reload_resources() is still allowed, but not while the context is lost
+        if (!dmAtomicLoadAcquire32(&context->m_IsContextLost))
+        {
+            context->m_RenderPauseReasons &= ~RENDER_PAUSE_REASON_CONTEXT_LOST;
+        }
     }
 
     bool IsRenderPaused(HRenderContext context)
     {
-        return context->m_IsRenderPaused;
+        // A reload in progress pauses too, so that partially reloaded resources are never drawn
+        return context->m_RenderPauseReasons != 0 || context->m_ResourceReload != 0;
     }
 
 }
