@@ -669,8 +669,17 @@ TEST_F(CocoaWindowTest, FreshFullscreenExitsOnPrimaryDisplay)
         NSRect area = screens.lastObject.visibleFrame;
         [other setFrameOrigin:NSMakePoint(NSMinX(area) + 35, NSMinY(area) + 45)];
         dmPlatform::ShowWindow(window);
-        ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
+
+        // AppKit can deliver focus before it switches the screen used to center new windows.
+        const uint64_t deadline = dmTime::GetMonotonicTime() + 3000000;
+        while ((!events.m_Focus || NSScreen.mainScreen != other.screen) && dmTime::GetMonotonicTime() < deadline)
+        {
+            dmPlatform::PollEvents(window);
+        }
+
+        ASSERT_EQ(1, events.m_Focus);
         ASSERT_EQ(screens.lastObject, other.screen);
+        ASSERT_EQ(other.screen, NSScreen.mainScreen);
 
         params.m_Fullscreen = true;
         HWindow fullscreen = dmPlatform::NewWindow();
