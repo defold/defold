@@ -637,7 +637,7 @@ namespace dmScript
         return GetURL(L, *out_url);
     }
 
-    static bool ResolveURLShorthand(const char* url, dmMessage::URL* out_url, const dmMessage::URL* default_url)
+    static bool ResolveURLInternal(const char* url, dmMessage::URL* out_url, const dmMessage::URL* default_url)
     {
         // Special handling for "." which means default socket + path
         if (url[0] == '.' && url[1] == '\0')
@@ -723,7 +723,7 @@ namespace dmScript
 
     dmMessage::Result ResolveURL(lua_State* L, const char* url, dmMessage::URL* out_url, dmMessage::URL* default_url)
     {
-        if (ResolveURLShorthand(url, out_url, default_url))
+        if (ResolveURLInternal(url, out_url, default_url))
         {
             return dmMessage::RESULT_OK;
         }
@@ -817,7 +817,7 @@ namespace dmScript
         dmMessage::URL receiver;
         if (url)
         {
-            if (!ResolveURLShorthand(url, &receiver, sender))
+            if (!ResolveURLInternal(url, &receiver, sender))
             {
                 dmMessage::Result result = ResolveParsedURL(string_url, &receiver, sender, resolve_path, user_data);
                 if (result == dmMessage::RESULT_INVALID_SOCKET_NAME)
