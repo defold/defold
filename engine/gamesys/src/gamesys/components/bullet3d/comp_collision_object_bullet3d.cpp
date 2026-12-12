@@ -53,6 +53,7 @@ namespace dmGameSystem
 
     static void InstallBullet3DPhysicsAdapter();
     static void DeleteCollisionObject(CollisionWorldBullet3D* world, CollisionComponentBullet3D* component);
+    static const dmVMath::Matrix4& GetWorldMatrix(void* user_data, dmVMath::Quat& world_rotation);
     static void GetWorldTransform(void* user_data, dmTransform::Transform& world_transform);
     static void SetWorldTransform(void* user_data, const dmVMath::Point3& position, const dmVMath::Quat& rotation);
 
@@ -145,6 +146,7 @@ namespace dmGameSystem
         uint32_t comp_count = dmMath::Min(params.m_MaxComponentInstances, physics_context->m_BaseContext.m_MaxCollisionObjectCount);
         dmPhysics::NewWorldParams world_params;
         world_params.m_GetWorldTransformCallback = GetWorldTransform;
+        world_params.m_GetWorldMatrixCallback = GetWorldMatrix;
         world_params.m_SetWorldTransformCallback = SetWorldTransform;
         world_params.m_MaxCollisionObjectsCount  = comp_count;
 
@@ -213,6 +215,9 @@ namespace dmGameSystem
         out_data.m_LockedRotation = ddf->m_LockedRotation;
         out_data.m_Bullet = ddf->m_Bullet;
         out_data.m_Enabled = enabled;
+        out_data.m_EventCollision = ddf->m_EventCollision;
+        out_data.m_EventContact = ddf->m_EventContact;
+        out_data.m_EventTrigger = ddf->m_EventTrigger;
         for (uint32_t i = 0; i < 16 && resource->m_BaseResource.m_Mask[i] != 0; ++i)
         {
             out_data.m_Mask |= GetGroupBitIndex(&world->m_BaseWorld, resource->m_BaseResource.m_Mask[i], false);
@@ -514,6 +519,19 @@ namespace dmGameSystem
             return dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
 
         return dmGameObject::UPDATE_RESULT_OK;
+    }
+
+    static const dmVMath::Matrix4& GetWorldMatrix(void* user_data, dmVMath::Quat& world_rotation)
+    {
+        dmGameObject::HInstance instance = ((CollisionComponent*)user_data)->m_Instance;
+        // A reflected or sheared world matrix cannot recover the authored rotation.
+        world_rotation = dmGameObject::GetRotation(instance);
+        for (dmGameObject::HInstance parent = dmGameObject::GetParent(instance); parent; parent = dmGameObject::GetParent(parent))
+        {
+            world_rotation = dmGameObject::GetRotation(parent) * world_rotation;
+        }
+
+        return dmGameObject::GetWorldMatrix(instance);
     }
 
     static void GetWorldTransform(void* user_data, dmTransform::Transform& world_transform)
@@ -1051,7 +1069,7 @@ namespace dmGameSystem
 
     static PhysicsEngineType GetPhysicsEngineTypeBullet3D(CollisionWorld* _world)
     {
-        return PhysicsEngineType::PHYSICS_ENGINE_BULLET3D;
+        return dmPhysics::IsBox3DBackend() ? PHYSICS_ENGINE_BOX3D : PHYSICS_ENGINE_BULLET3D;
     }
 
     static void InstallBullet3DPhysicsAdapter()

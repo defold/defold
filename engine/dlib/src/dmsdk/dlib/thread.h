@@ -17,6 +17,19 @@
 
 #include <stdint.h>
 
+/*# thread support
+ *
+ * Defined when optional engine workers are enabled. Define DM_DISABLE_THREADS for the
+ * whole test build to exercise single-threaded code paths. Synchronization
+ * remains active on platforms where other services can still create threads.
+ *
+ * @macro
+ * @name DM_HAS_THREADS
+ */
+#if !defined(DM_DISABLE_THREADS) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+#define DM_HAS_THREADS
+#endif
+
 /*# Thread API documentation
  *
  * Thread functions.

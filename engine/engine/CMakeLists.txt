@@ -375,18 +375,16 @@ target_link_libraries(engine_release PUBLIC engine_service_null)
 
 defold_feature_enabled(box2dv3 ENGINE_WITH_BOX2DV3)
 defold_feature_enabled(font_layout ENGINE_WITH_FONT_LAYOUT)
-defold_feature_enabled(simd ENGINE_WITH_SIMD)
 
 defold_get_gamesys_libraries(ENGINE_GAMESYS_LIBS)
 defold_get_font_gen_library(ENGINE_FONT_GEN_LIB)
 defold_get_font_libraries(ENGINE_FONT_LIBS)
 
-set(ENGINE_SOUND_LIBS sound decoder_wav decoder_ogg)
+defold_get_sound_libraries(ENGINE_SOUND_LIBS ENGINE_VORBIS_LIB)
 if(WITH_OPENAL)
-  set(ENGINE_SOUND_LIBS sound_openal decoder_wav decoder_ogg)
-elseif(TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web)$" AND NOT ENGINE_WITH_SIMD)
-  set(ENGINE_SOUND_LIBS sound_nosimd decoder_wav decoder_ogg)
+  set(ENGINE_SOUND_LIBS sound_openal)
 endif()
+list(APPEND ENGINE_SOUND_LIBS decoder_wav ${ENGINE_VORBIS_LIB})
 if(WITH_OPUS)
   list(APPEND ENGINE_SOUND_LIBS opus decoder_opus)
 endif()
@@ -402,10 +400,6 @@ if(TARGET_PLATFORM MATCHES "android")
     list(APPEND ENGINE_EXTRA_LIBS c++_static)
   endif()
 endif()
-if(NOT TARGET_PLATFORM_OS STREQUAL "win32" AND
-   NOT TARGET_PLATFORM MATCHES "^(arm64-nx64|wasm-web|wasm_pthread-web|x86_64-ps4|x86_64-ps5|x86_64-xbone)$")
-  list(APPEND ENGINE_EXTRA_LIBS tremolo)
-endif()
 
 set(ENGINE_RESOURCE_SYMBOLS
   ResourceTypeGameObject ResourceTypeCollection ResourceTypeScript ResourceTypeLua
@@ -415,17 +409,32 @@ set(ENGINE_RESOURCE_SYMBOLS
 set(ENGINE_COMPONENT_SYMBOLS
   ComponentTypeAnim ComponentTypeScript ComponentTypeGui ComponentTypeMesh ComponentTypeSound ComponentTypeLight
   ComponentTypeParticleFX ComponentTypeTileMap)
+if(DEFOLD_WITH_BOX3D)
+  set(ENGINE_3D_SCRIPT_SYMBOL ScriptBox3DExt)
+  list(REMOVE_ITEM ENGINE_GAMESYS_LIBS script_bullet3d)
+  list(APPEND ENGINE_GAMESYS_LIBS script_box3d)
+
+  # Use the same backend archives and link order as an app manifest.
+  defold_get_box3d_library(_box3d_lib)
+  if(ENGINE_WITH_BOX2DV3)
+    defold_get_box2d_library(_box2d_lib)
+    set(ENGINE_PHYSICS_LIBS physics_3d_box3d physics_2d ${_box3d_lib} ${_box2d_lib})
+  else()
+    set(ENGINE_PHYSICS_LIBS physics_3d_box3d physics_2d_defold ${_box3d_lib} box2d_defold)
+  endif()
+else()
+  set(ENGINE_3D_SCRIPT_SYMBOL ScriptBullet3DExt)
+  defold_get_physics_libraries(ENGINE_PHYSICS_LIBS)
+endif()
 set(ENGINE_EXPORTED_SYMBOLS
   DefaultSoundDevice AudioDecoderWav CrashExt LiveUpdateExt
-  ScriptBox2DExt ScriptBullet3DExt ScriptImageExt ScriptMaterialExt ScriptModelExt ScriptTypesExt ScriptHttp ScriptFont
+  ScriptBox2DExt ${ENGINE_3D_SCRIPT_SYMBOL} ScriptImageExt ScriptMaterialExt ScriptModelExt ScriptTypesExt ScriptHttp ScriptFont
   ScriptLibParticleFX ScriptLibTileMap)
 if(DEFOLD_PLATFORM_SUPPORTS_COMPUTE)
   list(APPEND ENGINE_EXPORTED_SYMBOLS ScriptComputeExt)
 endif()
-if(TARGET_PLATFORM_OS STREQUAL "win32" OR TARGET_PLATFORM MATCHES "^(arm64-nx64|wasm-web|wasm_pthread-web)$")
-  list(APPEND ENGINE_EXPORTED_SYMBOLS AudioDecoderStbVorbis)
-elseif(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5|x86_64-xbone)$")
-  list(APPEND ENGINE_EXPORTED_SYMBOLS AudioDecoderTremolo)
+if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5|x86_64-xbone)$")
+  list(APPEND ENGINE_EXPORTED_SYMBOLS AudioDecoderVorbis)
 endif()
 if(WITH_OPUS)
   list(APPEND ENGINE_EXPORTED_SYMBOLS AudioDecoderOpus)
@@ -485,9 +494,10 @@ function(engine_configure_executable target variant engine_lib engine_service_li
     ${ENGINE_FONT_GEN_LIB}
     ${ENGINE_EXECUTABLE_SUFFIX_DEPENDENCIES}
     ${ENGINE_EXTRA_LIBS})
-  defold_get_physics_libraries(_engine_physics_libs)
-  defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${_engine_physics_libs})
-  defold_target_link_bullet3d(${target} "${TARGET_PLATFORM}")
+  defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_PHYSICS_LIBS})
+  if(NOT DEFOLD_WITH_BOX3D)
+    defold_target_link_bullet3d(${target} "${TARGET_PLATFORM}")
+  endif()
   defold_target_link_lua(${target} "${TARGET_PLATFORM}")
   defold_target_link_socket(${target} "${TARGET_PLATFORM}")
   defold_target_link_app(${target} "${TARGET_PLATFORM}")
@@ -584,6 +594,9 @@ set(ENGINE_HEADLESS_SYMBOLS
   ${ENGINE_PROFILE_SYMBOLS}
   ${ENGINE_RESOURCE_SYMBOLS}
   ${ENGINE_COMPONENT_SYMBOLS})
+if(DEFOLD_WITH_BOX3D)
+  list(APPEND ENGINE_HEADLESS_SYMBOLS ScriptBox3DExt)
+endif()
 set(ENGINE_HEADLESS_EXPORTS "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_dmengine_headless.cpp")
 defold_create_exported_symbols_file("${ENGINE_HEADLESS_EXPORTS}" "${ENGINE_HEADLESS_SYMBOLS}")
 engine_add_binary(dmengine_headless ${ENGINE_MAIN_SOURCES} "${ENGINE_HEADLESS_EXPORTS}")

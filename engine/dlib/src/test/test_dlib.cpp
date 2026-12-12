@@ -18,10 +18,81 @@
 #include <map>
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+#include "../dlib/dlib.h"
 #include "../dlib/endian.hpp"
 #include "../dlib/hash.h"
 #include "../dlib/log.h"
+#include "../dlib/mutex.h"
+#include "../dlib/spinlock.h"
+#include "../dlib/thread.h"
 #include "../dlib/time.h"
+
+#if defined(__EMSCRIPTEN__) && defined(DM_HAS_THREADS)
+#include <dmsdk/dlib/jobsystem.h>
+#include <emscripten/threading.h>
+#endif
+
+// Runtime feature queries must agree with the thread capability used to create workers.
+TEST(dlib, ThreadFeature)
+{
+    ASSERT_EQ(dmThread::PlatformHasThreadSupport(), dLib::FeaturesSupported(DM_FEATURE_BIT_THREADS));
+    ASSERT_EQ(dmThread::PlatformHasThreadSupport() && dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP),
+              dLib::FeaturesSupported(DM_FEATURE_BIT_THREADS | DM_FEATURE_BIT_SOCKET_SERVER_TCP));
+}
+
+#if defined(__EMSCRIPTEN__) && defined(DM_HAS_THREADS)
+// Failed engine startup must be able to join its workers before returning to the browser event loop.
+TEST(dlib, WebStartupWorkerShutdown)
+{
+    ASSERT_TRUE(emscripten_is_main_runtime_thread());
+    JobSystemCreateParams shared_params = { "DefoldJob", 1 };
+    JobSystemCreateParams datastore_params = { "Datastore", 2 };
+    HJobContext shared = JobSystemCreate(&shared_params);
+    HJobContext datastore = JobSystemCreate(&datastore_params);
+    ASSERT_EQ(1u, JobSystemGetWorkerCount(shared));
+    ASSERT_EQ(2u, JobSystemGetWorkerCount(datastore));
+    JobSystemDestroy(datastore);
+    JobSystemDestroy(shared);
+}
+#endif
+
+// Only Web builds without pthreads may skip evaluating a scoped mutex argument.
+TEST(MutexMacros, EvaluateArguments)
+{
+    dmMutex::HMutex mutex = dmMutex::New();
+    int evaluations = 0;
+    {
+        DM_MUTEX_SCOPED_LOCK((++evaluations, mutex));
+    }
+    {
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK((++evaluations, mutex));
+    }
+    dmMutex::Delete(mutex);
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    ASSERT_EQ(0, evaluations);
+#else
+    ASSERT_EQ(2, evaluations);
+#endif
+}
+
+// Only Web builds without pthreads may skip evaluating a scoped spinlock argument.
+TEST(SpinlockMacros, EvaluateArgument)
+{
+    dmSpinlock::Spinlock spinlock;
+    dmSpinlock::Create(&spinlock);
+    int evaluations = 0;
+    {
+        DM_SPINLOCK_SCOPED_LOCK((++evaluations, spinlock));
+    }
+    dmSpinlock::Destroy(&spinlock);
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    ASSERT_EQ(0, evaluations);
+#else
+    ASSERT_EQ(1, evaluations);
+#endif
+}
 
 class dlib : public jc_test_base_class
 {

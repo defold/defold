@@ -149,7 +149,7 @@ public final class PackageWriter implements ArchiveBuilder.PreparedResourceConsu
      * Validates all output declarations, then prepares and writes selected packages with package-local manifests.
      * Stages fresh artifacts and ownership together before installation, removing obsolete owned manifest outputs.
      *
-     * @param manifests configured manifest builder, including hashing and engine-version settings
+     * @param manifests manifest builder configured for resource and signature hashing
      * @param manifest settings captured when package membership was resolved
      * @param buildOutputs reserved build outputs that package destinations must not overlap
      * @param selection package names to write; other packages remain available in dependency metadata

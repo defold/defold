@@ -148,7 +148,10 @@ namespace dmGameSystem
             return dmResource::RESULT_FORMAT_ERROR;
         }
 
-        dmResource::PreloadHint(params->m_HintInfo, texture_set_ddf->m_Texture);
+        if (!texture_set_ddf->m_TextureHash)
+        {
+            dmResource::PreloadHint(params->m_HintInfo, texture_set_ddf->m_Texture);
+        }
 
         *params->m_PreloadData = texture_set_ddf;
         return dmResource::RESULT_OK;

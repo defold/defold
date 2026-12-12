@@ -18,6 +18,8 @@
             [dynamo.graph :as g]
             [editor.app-manifest :as app-manifest]
             [editor.code.data :as data]
+            [editor.editor-extensions.graph :as ext-graph]
+            [editor.editor-extensions.runtime :as rt]
             [editor.resource-node :as resource-node]
             [editor.yaml :as yaml]
             [integration.test-util :as test-util]
@@ -413,6 +415,272 @@
             (is (coll/not-any? #{"EngineRecord"}
                                (get-in manifest [:platforms platform :context :excludeSymbols])))))))))
 
+;; Older Ogg exclusions can be cleared and saved with the current decoder.
+(deftest vorbis-exclusion-load-migration-test
+  (test-util/with-temp-project-content
+    {"/legacy.appmanifest"
+     (coll/into-> app-manifest/all-platforms
+       ["platforms:"]
+       (map (fn [platform]
+              (str "  " (name platform) ": {context: {excludeLibs: [decoder_ogg], "
+                   "excludeSymbols: [AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg]}}"))))}
+    (let [node (test-util/resource-node project "/legacy.appmanifest")]
+      (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+      (g/set-property! node :exclude-sound-decoder-ogg false)
+      (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+      (g/set-property! node :exclude-sound-decoder-ogg true)
+      (let [manifest
+            (yaml/load (resource-node/save-data-content (g/node-value node :save-data)) keyword)]
+        (doseq [platform app-manifest/all-platforms]
+          (is (= ["decoder_ogg" "decoder_ogg_nosimd"]
+                 (get-in manifest [:platforms platform :context :excludeLibs])))
+          (is (= ["AudioDecoderVorbis" "ResourceTypeOgg"]
+                 (get-in manifest [:platforms platform :context :excludeSymbols]))))))))
+
+;; Re-enabling Ogg must clear migrated exclusions after saving and reloading.
+(deftest vorbis-replacement-exclusion-checkbox-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           (coll/into-> app-manifest/all-platforms
+             ["platforms:"]
+             (map (fn [platform]
+                    (str "  " (name platform) ": {context: {"
+                         "excludeLibs_replace: [custom], excludeLibs: [decoder_ogg], "
+                         "excludeSymbols_replace: [Custom, AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg]}}"))))}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+            (g/set-property! node :exclude-sound-decoder-ogg false)
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/current.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/current.appmanifest")
+            manifest (g/node-value node :manifest)]
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (doseq [platform app-manifest/all-platforms]
+          (is (= {:excludeLibs_replace ["custom"] :excludeLibs [] :excludeSymbols_replace ["Custom"]}
+                 (get-in manifest [:platforms platform :context]))
+              (name platform)))
+        (g/set-property! node :exclude-sound-decoder-ogg true)
+        (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+        (let [saved
+              (resource-node/save-data-content (g/node-value node :save-data))
+
+              context
+              (get-in (yaml/load saved keyword true) [:platforms :arm64-osx :context])]
+          (is (= [[:excludeLibs_replace ["custom"]]
+                  [:excludeLibs ["decoder_ogg" "decoder_ogg_nosimd"]]
+                  [:excludeSymbols_replace ["Custom" "AudioDecoderVorbis" "ResourceTypeOgg"]]]
+                 (vec context))))))))
+
+;; Toggling Sound across a save must preserve each platform's Ogg selection.
+(deftest sound-exclusion-preserves-vorbis-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           ["platforms:"
+            "  osx: {context: {excludeLibs: [decoder_ogg]}}"
+            "  x86_64-osx: {context: {excludeSymbols: [AudioDecoderStbVorbis, AudioDecoderTremolo]}}"
+            "  arm64-osx:"
+            "    context:"
+            "      excludeLibs_replace: [decoder_ogg]"
+            "      excludeSymbols_replace: [KeepFirst, AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg, KeepLast]"
+            "  arm64-linux: {context: {excludeLibs_replace: ['decoder_ogg.*'], excludeSymbols_replace: [AudioDecoderStbVorbis]}}"
+            "  x86_64-linux: {context: {excludeLibs_replace: [decoder_ogg_nosimd], excludeSymbols_replace: [AudioDecoderStbVorbis]}}"
+            "  wasm-web:"
+            "    context:"
+            "      engineLibs: [decoder_ogg]"
+            "      excludeLibs: [decoder_ogg_nosimd]"]}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (false? (g/node-value node :exclude-sound)))
+            (g/set-property! node :exclude-sound true)
+            (is (true? (g/node-value node :exclude-sound)))
+            (let [filters
+                  (get-in (g/node-value node :manifest)
+                          [:platforms :wasm-web :context :excludeSymbols])]
+              (doseq [symbol ["DefaultSoundDevice" "AudioDecoderWav" "AudioDecoderVorbis"]]
+                (is (coll/any? #(re-matches (re-pattern %) symbol) filters) symbol)))
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/current.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/current.appmanifest")]
+        (is (true? (g/node-value node :exclude-sound)))
+        (g/set-property! node :exclude-sound false)
+        (is (false? (g/node-value node :exclude-sound)))
+        (let [saved
+              (yaml/load (resource-node/save-data-content (g/node-value node :save-data)) keyword)
+
+              macos-context (get-in saved [:platforms :arm64-osx :context])
+              web-context (get-in saved [:platforms :wasm-web :context])]
+          (is (= ["decoder_ogg" "decoder_ogg_nosimd"] (:excludeLibs_replace macos-context)))
+          (is (= ["KeepFirst" "AudioDecoderVorbis" "ResourceTypeOgg" "KeepLast"]
+                 (:excludeSymbols_replace macos-context)))
+          (is (= ["AudioDecoderVorbis"]
+                 (get-in saved [:platforms :x86_64-osx :context :excludeSymbols])))
+          (doseq [platform [:arm64-linux :x86_64-linux]]
+            (is (= ["AudioDecoderVorbis"]
+                   (get-in saved [:platforms platform :context :excludeSymbols_replace]))
+                (name platform)))
+          (is (= [] (:excludeSymbols web-context)))
+          (is (= ["decoder_ogg"] (:engineLibs web-context)))
+          (is (= ["decoder_ogg_nosimd"] (:excludeLibs web-context))))))))
+
+;; Restoring Sound in an old preset must respect each platform's decoder.
+(deftest restore-legacy-sound-exclusion-test
+  (let [legacy-symbols
+        "DefaultSoundDevice, AudioDecoderWav, AudioDecoderStbVorbis, AudioDecoderTremolo"
+
+        platforms
+        [["arm64-osx" "sound, 'decoder_ogg.*'" "sound_null" legacy-symbols]
+         ["x86_64-osx" "sound, decoder_ogg_nosimd" "sound_null" legacy-symbols]
+         ["wasm-web" "sound, decoder_ogg_nosimd" "sound_null, decoder_ogg" legacy-symbols]
+         ["arm64-ios" "sound" "sound_null" "DefaultSoundDevice, AudioDecoderWav"]
+         ["x86_64-linux" "sound" "sound_null" "DefaultSoundDevice, AudioDecoderWav, AudioDecoderVorbis"]
+         ["arm64-linux" "sound" "sound_null" "'DefaultSoundDevice|AudioDecoderVorbis', AudioDecoderWav"]]]
+    (test-util/with-temp-project-content
+      {"/mixed.appmanifest"
+       (coll/into-> platforms
+         ["platforms:" "  ios: {context: {excludeSymbols: [AudioDecoderVorbis]}}"]
+         (map (fn [[platform excluded-libs libs symbols]]
+                (str "  " platform ": {context: {libs: [" libs "], excludeSymbols: [Shadowed], "
+                     "excludeLibs_replace: [" excluded-libs "], "
+                     "excludeSymbols_replace: [" symbols "]}}"))))}
+      (let [node (test-util/resource-node project "/mixed.appmanifest")]
+        (g/set-property! node :exclude-sound false)
+        (let [platforms (:platforms (g/node-value node :manifest))]
+          (doseq [platform [:arm64-osx :x86_64-osx]]
+            (is (= ["AudioDecoderVorbis"]
+                   (get-in platforms [platform :context :excludeSymbols_replace]))
+                (name platform)))
+          (is (= ["Shadowed"] (get-in platforms [:x86_64-linux :context :excludeSymbols])))
+          (is (= ["AudioDecoderVorbis"] (get-in platforms [:ios :context :excludeSymbols])))
+          (doseq [platform [:wasm-web :x86_64-linux :arm64-linux :arm64-ios]]
+            (is (= [] (get-in platforms [platform :context :excludeSymbols_replace]))
+                (name platform))))))))
+
+;; Enabling Ogg while Sound is excluded takes effect when Sound is restored.
+(deftest enable-vorbis-while-sound-excluded-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           (coll/into-> app-manifest/all-platforms
+             ["platforms:"]
+             (map (fn [platform]
+                    (str "  " (name platform) ": {context: {libs: [sound_null], "
+                         "excludeLibs_replace: [sound, decoder_ogg], "
+                         "excludeSymbols_replace: [DefaultSoundDevice, AudioDecoderWav, "
+                         "AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg]}}"))))}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")]
+            (is (true? (g/node-value node :exclude-sound-decoder-ogg)))
+            (g/set-property! node :exclude-sound-decoder-ogg false)
+            (resource-node/save-data-content (g/node-value node :save-data))))]
+    (test-util/with-temp-project-content
+      {"/saved.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/saved.appmanifest")
+            path [:platforms :arm64-osx :context :excludeSymbols_replace]
+            filters (get-in (g/node-value node :manifest) path)]
+        (is (true? (g/node-value node :exclude-sound)))
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (is (coll/any? #(re-matches (re-pattern %) "AudioDecoderVorbis") filters))
+        (g/set-property! node :exclude-sound false)
+        (is (false? (g/node-value node :exclude-sound)))
+        (is (false? (g/node-value node :exclude-sound-decoder-ogg)))
+        (is (= [] (get-in (g/node-value node :manifest) path)))))))
+
+;; Saving and reloading must preserve the effect of inherited Vorbis exclusions.
+(deftest inherited-vorbis-exclusions-load-migration-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/legacy.appmanifest"
+           ["platforms:"
+            "  common: {context: {excludeSymbols: [AudioDecoderStbVorbis]}}"
+            "  web: {context: {libs: [decoder_ogg]}}"
+            "  wasm_pthread-web: {context: {excludeLibs: [decoder_ogg_nosimd]}}"
+            "  osx:"
+            "    context:"
+            "      excludeSymbols: ['AudioDecoder.*Vorbis']"
+            "      symbols_replace: [AudioDecoderTremolo]"
+            "      excludeLibs: ['.*_nosimd']"
+            "  arm64-nx64: {context: {excludeSymbols_replace: [AudioDecoderStbVorbis, Custom]}}"
+            "  x86_64-win32: {context: {engineLibs_replace: [libdecoder_ogg.lib]}}"
+            "  android: {context: {excludeSymbols: ['AudioDecoderTrem.*']}}"]}
+          (let [node (test-util/resource-node project "/legacy.appmanifest")
+                save-data (g/node-value node :save-data)
+                content (resource-node/save-data-content save-data)
+                manifest (yaml/load content keyword)
+
+                osx-filter
+                (get-in manifest [:platforms :osx :context :excludeSymbols 0])
+
+                android-filter
+                (get-in manifest [:platforms :android :context :excludeSymbols 0])]
+            (is (nil? (re-matches (re-pattern osx-filter) "AudioDecoderVorbis")))
+            (is (= "AudioDecoderCustomVorbis" (re-matches (re-pattern osx-filter) "AudioDecoderCustomVorbis")))
+            (is (= "AudioDecoderTremCustom" (re-matches (re-pattern android-filter) "AudioDecoderTremCustom")))
+            (is (true? (:dirty save-data)))
+            (let [expected
+                  {:common {:context {:excludeSymbols []}}
+                   :web {:context {:excludeSymbols ["AudioDecoderVorbis"] :libs ["decoder_ogg_nosimd" "decoder_ogg"]}}
+                   :wasm_pthread-web {:context {:excludeLibs ["decoder_ogg_nosimd"]}}
+                   :win32 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :x86_64-win32 {:context {:engineLibs_replace ["decoder_ogg_nosimd" "decoder_ogg"]}}
+                   :nx64 {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :arm64-nx64 {:context {:excludeSymbols_replace ["AudioDecoderVorbis" "Custom"]}}
+                   :linux {:context {:excludeSymbols ["AudioDecoderVorbis"]}}
+                   :osx {:context {:excludeSymbols [osx-filter]
+                                   :symbols_replace ["AudioDecoderVorbis"]
+                                   :excludeLibs [".*_nosimd"]
+                                   :engineLibs ["decoder_ogg"]}}
+                   :android {:context {:excludeSymbols [android-filter "AudioDecoderVorbis"]}}}
+
+                  platforms (:platforms manifest)]
+              (is (= expected (select-keys platforms (coll/key-set expected))))
+              (doseq [[platform entry] platforms
+                      :when (not (contains? expected platform))]
+                (is (= {:context {:excludeSymbols ["AudioDecoderVorbis"]}} entry) (name platform)))
+              (is (nil? (:ios platforms))))
+            content))]
+    (test-util/with-temp-project-content
+      {"/current.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/current.appmanifest")
+            save-data (g/node-value node :save-data)]
+        (is (false? (:dirty save-data)))
+        (is (= content (resource-node/save-data-content save-data)))))))
+
+;; Extender applies replacement lists in source order, even in large contexts.
+(deftest vorbis-replacement-order-load-migration-test
+  (test-util/with-temp-project-content
+    {"/legacy.appmanifest"
+     ["platforms:"
+      "  arm64-osx:"
+      "    context:"
+      "      symbols_replace: [KeepFirst]"
+      "      symbols: [AudioDecoderStbVorbis, KeepLast]"
+      "      excludeSymbols: [AudioDecoderTremolo]"
+      "      excludeSymbols_replace: [AudioDecoderStbVorbis, KeepExcluded]"
+      "      libs_replace: [opus]"
+      "      libs: [decoder_opus]"
+      "      defines: []"
+      "      flags: [-O1]"
+      "      flags_replace: [-O2]"
+      "      linkFlags: []"
+      "      includes: []"
+      "      frameworks: []"]}
+    (let [node (test-util/resource-node project "/legacy.appmanifest")
+
+          content
+          (resource-node/save-data-content (g/node-value node :save-data))
+
+          context
+          (get-in (yaml/load content keyword true) [:platforms :arm64-osx :context])]
+      (is (= ["KeepFirst" "AudioDecoderVorbis" "KeepLast"] (:symbols_replace context)))
+      (is (= ["KeepExcluded"] (:excludeSymbols_replace context)))
+      (is (= [[:libs_replace ["opus"]] [:libs ["decoder_opus"]]]
+             (filterv (comp #{:libs :libs_replace} key) context)))
+      (is (= [[:flags ["-O1"]] [:flags_replace ["-O2"]]]
+             (filterv (comp #{:flags :flags_replace} key) context)))
+      (is (= [] (:symbols context) (:excludeSymbols context))))))
+
 (deftest toggle-test
   (testing "contains toggles"
     (let [toggle (app-manifest/contains-toggle :common :libs "foo")]
@@ -435,6 +703,26 @@
                  {:platforms {:common {:context {:libs "not-a-coll"}}}} toggle true)))
         (is (= {:platforms {:common {:context {:libs []}}}}
                (app-manifest/set-toggle-value {:platforms {:common :invalid}} toggle false)))))
+    (testing "a replacement discards earlier entries and retains later appends"
+      (let [toggle (app-manifest/contains-toggle :common :libs "foo")
+            context-path [:platforms :common :context]
+
+            append-first
+            (assoc-in {} context-path (array-map :libs ["foo"] :libs_replace ["keep"]))
+
+            replace-first
+            (assoc-in {} context-path (array-map :libs_replace ["keep"] :libs ["foo"]))]
+        (is (false? (app-manifest/get-toggle-value append-first toggle)))
+        (is (true? (app-manifest/get-toggle-value replace-first toggle)))
+        (is (= ["keep" "foo"]
+               (get-in (app-manifest/set-toggle-value append-first toggle true)
+                       (conj context-path :libs_replace))))
+        (is (= replace-first (app-manifest/set-toggle-value replace-first toggle true)))
+        (is (= {:libs_replace ["keep"] :libs []}
+               (-> replace-first
+                   (update-in (conj context-path :libs_replace) conj "foo")
+                   (app-manifest/set-toggle-value toggle false)
+                   (get-in context-path))))))
     (testing "windows library toggles read legacy and current names"
       (let [lib-toggle (first (app-manifest/libs-toggles [:x86_64-win32] ["record_script"]))
             exclude-lib-toggle (first (app-manifest/exclude-libs-toggles [:x86_64-win32] ["record"]))]
@@ -628,27 +916,165 @@
                        (app-manifest/update-setting-value setting update-fn)
                        (app-manifest/get-setting-value setting))))))))))
 
-;; Verifies the combined 2D/3D physics selection round-trips and excludes the
-;; Bullet3D script library and symbol on every platform exactly when 3D is disabled.
-;; This prevents editor writes from linking an unavailable API or stripping the
-;; API from projects that still use 3D physics.
+;; Switching 3D backends preserves the 2D choice and its Lua API.
 (deftest physics-setting-test
-  (testing "Bullet script API follows the 3D physics selection"
-    (doseq [[selection exclude-bullet-script]
-            [[{:2d :none :3d false} true]
-             [{:2d :legacy :3d false} true]
-             [{:2d :v3 :3d false} true]
-             [{:2d :none :3d true} false]
-             [{:2d :v3 :3d true} false]
-             [{:2d :legacy :3d true} false]]]
-      (let [manifest (app-manifest/set-setting-value {} app-manifest/physics-setting selection)]
-        (is (= selection (app-manifest/get-setting-value manifest app-manifest/physics-setting)))
+  (let [box3d-manifest
+        (app-manifest/set-physics-selection {} {:2d :v3 :3d :box3d})]
+    (doseq [physics-2d [:none :legacy :v3]
+            physics-3d [:none :bullet :box3d]]
+      (let [selection {:2d physics-2d :3d physics-3d}
+
+            manifest
+            (app-manifest/set-physics-selection box3d-manifest selection)]
+        (is (= selection (app-manifest/get-physics-selection manifest)))
         (doseq [platform app-manifest/all-platforms]
-          (let [context (get-in manifest [:platforms platform :context])]
-            (is (= exclude-bullet-script
-                   (contains? (set (:excludeLibs context)) "script_bullet3d")))
-            (is (= exclude-bullet-script
-                   (contains? (set (:excludeSymbols context)) "ScriptBullet3DExt")))))))))
+          (let [context (get-in manifest [:platforms platform :context])
+                windows (contains? app-manifest/windows platform)
+
+                box3d-library
+                (cond
+                  windows "libbox3d"
+                  (app-manifest/web platform) "box3d_nosimd"
+                  :else "box3d")
+
+                physics-2d-libraries
+                (case physics-2d
+                  :none ["physics_null"]
+                  :legacy ["physics_2d_defold"]
+                  :v3 ["physics_2d"
+                       (cond
+                         windows "libbox2d"
+                         (app-manifest/web platform) "box2d_nosimd"
+                         :else "box2d")
+                       "script_box2d"])]
+            (is (= (not= :bullet physics-3d) (contains? (set (:excludeLibs context)) "script_bullet3d")))
+            (is (= (not= :bullet physics-3d) (contains? (set (:excludeSymbols context)) "ScriptBullet3DExt")))
+            (is (= (= :box3d physics-3d) (contains? (set (:symbols context)) "ScriptBox3DExt")))
+            (if (= :box3d physics-3d)
+              (is (= (into ["physics_3d_box3d" "script_box3d" box3d-library] physics-2d-libraries)
+                     (:libs context)))
+              (is (coll/not-any? #{"physics_3d_box3d" "script_box3d" "box3d" "libbox3d" "box3d_nosimd"}
+                                 (:libs context))))))))
+    (testing "Changing one physics backend preserves the other backend's web runtime"
+      (doseq [platform app-manifest/web]
+        (let [context-path [:platforms platform :context]
+              libs-path (conj context-path :libs)
+              selection {:2d :v3 :3d :box3d}
+
+              manifest
+              (-> box3d-manifest
+                  (update-in libs-path #(replace {"box3d_nosimd" "box3d" "box2d_nosimd" "box2d"} %))
+                  (assoc-in (conj context-path :linkFlags) ["-msimd128"]))
+
+              without-2d
+              (app-manifest/set-physics-selection manifest (assoc selection :2d :none))
+
+              with-bullet
+              (app-manifest/set-physics-selection manifest (assoc selection :3d :bullet))]
+          (is (= selection (app-manifest/get-physics-selection manifest)))
+          (is (= {:2d :none :3d :box3d} (app-manifest/get-physics-selection without-2d)))
+          (is (= ["physics_3d_box3d" "script_box3d" "box3d" "physics_null"] (get-in without-2d libs-path)))
+          (is (= ["-msimd128"] (get-in without-2d (conj context-path :linkFlags))))
+          (is (= {:2d :v3 :3d :bullet} (app-manifest/get-physics-selection with-bullet)))
+          (is (= #{"physics_3d" "physics_2d" "box2d" "script_box2d"} (set (get-in with-bullet libs-path)))))))))
+
+;; Disabling Bullet preserves user-supplied web libraries in stock manifests.
+(deftest stock-physics-web-libraries-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")
+
+          manifest
+          {:platforms {:wasm-web {:context {:libs ["custom" "physics_2d" "box2d_nosimd" "script_box2d"]}}}}]
+      (g/set-property! node :manifest manifest)
+      (g/set-property! node :physics-3d :none)
+      (g/set-property! node :physics-2d :v3)
+      (g/set-property! node :physics-2d :legacy)
+      (let [saved
+            (yaml/load (slurp (data/lines-reader (g/node-value node :modified-lines))) keyword)
+
+            context (get-in saved [:platforms :wasm-web :context])]
+        (is (= ["custom" "box2d_nosimd" "physics_2d_defold"] (:libs context)))
+        (is (not (contains? context :symbols)))))))
+
+;; Selecting Box3D preserves Box2D V3 in older 2D-only manifests.
+(deftest legacy-physics-manifest-box3d-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/physics_2d_box2dv3.appmanifest")
+
+          original (yaml/load (slurp (g/node-value node :resource)) keyword)]
+      (g/set-property! node :manifest original)
+      (is (= :v3 (g/node-value node :physics-2d)))
+      (g/set-property! node :physics-3d :box3d)
+      (is (= :box3d (g/node-value node :physics-3d)))
+      (is (= :v3 (g/node-value node :physics-2d))))))
+
+;; The two physics controls must save the same web runtimes in either order.
+(deftest box3d-web-selection-order-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")]
+      (doseq [choices [[[:physics-2d :v3] [:physics-3d :box3d]]
+                       [[:physics-3d :box3d] [:physics-2d :v3]]]
+
+              [initial simd-platforms]
+              [[{} #{}]
+               [{:platforms {:web {:context {:linkFlags ["-msimd128"] :excludeLibs ["custom"]}}}}
+                app-manifest/web]
+               [{:platforms {:wasm-web {:context {:linkFlags ["-msimd128"]}}}} #{:wasm-web}]]]
+        (g/set-property! node :manifest initial)
+        (doseq [[property selection] choices]
+          (g/set-property! node property selection))
+        (let [saved
+              (yaml/load (slurp (data/lines-reader (g/node-value node :modified-lines))) keyword)]
+          (is (= (get-in initial [:platforms :web]) (get-in saved [:platforms :web])))
+          (doseq [platform app-manifest/web
+                  :let [suffix
+                        (if (contains? simd-platforms platform) "" "_nosimd")]]
+            (is (= ["physics_3d_box3d" "script_box3d" (str "box3d" suffix)
+                    "physics_2d" (str "box2d" suffix) "script_box2d"]
+                   (get-in saved [:platforms platform :context :libs])))))))))
+
+;; Switching 3D backends preserves scalar Box2D V3 on both web targets.
+(deftest scalar-physics-web-roundtrip-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")]
+      (g/set-property! node :physics-3d :box3d)
+      (g/set-property! node :physics-2d :v3)
+      (doseq [backend [:bullet :box3d :none :box3d]]
+        (g/set-property! node :physics-3d backend)
+        (is (= backend (g/node-value node :physics-3d)))
+        (is (= :v3 (g/node-value node :physics-2d)))
+        (let [saved
+              (yaml/load (slurp (data/lines-reader (g/node-value node :modified-lines))) keyword)]
+          (doseq [platform app-manifest/web]
+            (let [context (get-in saved [:platforms platform :context])]
+              (is (= ["box2d_nosimd"] (filterv #{"box2d" "box2d_nosimd"} (:libs context))))
+              (is (= [] (:linkFlags context))))))))))
+
+;; Existing editor scripts can still read and write a boolean for Physics 3D.
+(deftest physics-3d-editor-script-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")
+
+          runtime (rt/make)]
+      (doseq [[backend enabled new-backend] [[:bullet false :none]
+                                             [:none true :bullet]
+                                             [:box3d true :box3d]
+                                             [:box3d false :none]]]
+        (g/set-property! node :physics-3d backend)
+        (g/with-auto-evaluation-context evaluation-context
+          (let [getter
+                (ext-graph/ext-value-getter node "physics_3d" project evaluation-context)
+
+                setter
+                (ext-graph/ext-lua-value-setter node "physics_3d" runtime project evaluation-context)]
+            (is (= (not= :none backend) (getter)))
+            (g/transact (setter (rt/->lua enabled)))))
+        (is (= new-backend (g/node-value node :physics-3d)))))))
 
 ;; Switching Linux backends updates the libraries and symbols on both targets.
 (deftest linux-graphics-setting-test
@@ -1109,7 +1535,7 @@
     (testing "/app_manifest/default.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/default.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1129,7 +1555,7 @@
     (testing "/app_manifest/exclude_physics_2d.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/exclude_physics_2d.appmanifest")]
         (is (= :none (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1144,7 +1570,7 @@
     (testing "/app_manifest/exclude_physics_3d.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/exclude_physics_3d.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= false (g/node-value manifest :physics-3d)))
+        (is (= :none (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1159,7 +1585,7 @@
     (testing "/app_manifest/exclude_physics.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/exclude_physics.appmanifest")]
         (is (= :none (g/node-value manifest :physics-2d)))
-        (is (= false (g/node-value manifest :physics-3d)))
+        (is (= :none (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1174,7 +1600,7 @@
     (testing "/app_manifest/physics_2d_box2dv3.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/physics_2d_box2dv3.appmanifest")]
         (is (= :v3 (g/node-value manifest :physics-2d)))
-        (is (= false (g/node-value manifest :physics-3d)))
+        (is (= :none (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1189,7 +1615,7 @@
     (testing "/app_manifest/physics_box2dv3_3d.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/physics_box2dv3_3d.appmanifest")]
         (is (= :v3 (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1204,7 +1630,7 @@
     (testing "/app_manifest/exclude_many.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/exclude_many.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= true (g/node-value manifest :exclude-record)))
         (is (= :none (g/node-value manifest :profiler)))
         (is (= true (g/node-value manifest :exclude-sound)))
@@ -1219,7 +1645,7 @@
     (testing "/app_manifest/vulkan.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/vulkan.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1235,7 +1661,7 @@
     (testing "/app_manifest/vulkan_and_opengl.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/vulkan_and_opengl.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1251,7 +1677,7 @@
     (testing "/app_manifest/opengl_osx.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/opengl_osx.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1266,7 +1692,7 @@
     (testing "/app_manifest/vulkan_and_opengl_osx.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/vulkan_and_opengl_osx.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1287,7 +1713,7 @@
     (testing "/app_manifest/webgpu.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/webgpu.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1302,7 +1728,7 @@
     (testing "/app_manifest/webgpu_and_webgl.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/webgpu_and_webgl.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))
@@ -1317,7 +1743,7 @@
     (testing "/app_manifest/android_support.appmanifest"
       (let [manifest (test-util/resource-node project "/app_manifest/android_support.appmanifest")]
         (is (= :legacy (g/node-value manifest :physics-2d)))
-        (is (= true (g/node-value manifest :physics-3d)))
+        (is (= :bullet (g/node-value manifest :physics-3d)))
         (is (= false (g/node-value manifest :exclude-record)))
         (is (= :debug-only (g/node-value manifest :profiler)))
         (is (= false (g/node-value manifest :exclude-sound)))

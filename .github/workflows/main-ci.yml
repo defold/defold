@@ -475,18 +475,35 @@ jobs:
           DEFOLD_SKIP_FONT_IMAGE_TESTS: ${{ matrix.skip_font_images && '1' || '' }}
         run: 'ci/ci.sh engine --skip-install-ext --platform=${{ matrix.platform }} ${{ env.OPTION_ARCHIVE }} --sdk-artifacts-dir=tmp/sdk-artifacts ${{ matrix.engine_args }}${{ matrix.codesign && format('' {0}'', env.OPTION_CODESIGN) || '''' }}${{ matrix.gcloud && format('' --gcloud-service-key="{0}"'', env.GCLOUD_EDITOR_SERVICE_KEY) || '''' }}'
       # Run browser lifecycle tests separately while the regular engine tests are skipped.
+      - name: "Restore APT downloads for browser tests"
+        id: browser-apt
+        if: matrix.platform == 'wasm-web' && steps.dcache-key.outputs.key != ''
+        continue-on-error: true
+        uses: ./.github/actions/cache-apt-downloads
+        with:
+          key: &browser_apt_key playwright-${{ hashFiles('engine/platform/src/test/browser/package-lock.json') }}
       - name: "Install browser test dependencies"
         if: matrix.platform == 'wasm-web'
         working-directory: engine/platform/src/test/browser
-        run: |
-          npm ci
-          npx playwright install --with-deps --no-shell chromium
+        env:
+          APT_SETUP: |
+            npm ci
+            npx playwright install --with-deps --no-shell chromium
+        run: *retry_apt_setup
+      - name: "Save updated APT downloads for browser tests"
+        if: steps.browser-apt.outcome == 'success'
+        continue-on-error: true
+        uses: ./.github/actions/cache-apt-downloads
+        with:
+          key: *browser_apt_key
+          save-if-changed-from: ${{ steps.browser-apt.outputs.digest }}
       - name: "Run native window browser tests"
         if: matrix.platform == 'wasm-web'
         timeout-minutes: 5
         run: |
           source ci/env.sh
           cmake -S . -B engine/build/wasm-web -DBUILD_TESTS=ON
+          cmake --build engine/build/wasm-web --target run_test_profiler_js
           xvfb-run --auto-servernum cmake --build engine/build/wasm-web --target run_test_native_web_browser
       - name: "Upload browser test results"
         if: "!cancelled() && matrix.platform == 'wasm-web'"

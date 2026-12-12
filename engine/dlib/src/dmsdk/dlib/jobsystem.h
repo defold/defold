@@ -101,7 +101,7 @@ enum JobSystemResult
  * @struct
  * @name JobSystemCreateParams
  * @member m_ThreadNamePrefix [type:const char*] thread name prefix for worker threads
- * @member m_ThreadCount [type:uint8_t] number of worker threads (set to 0 to spawn no threads)
+ * @member m_ThreadCount [type:uint8_t] number of worker threads to create. A count of zero or a build without thread support runs jobs on update.
  */
 struct JobSystemCreateParams
 {
@@ -164,6 +164,8 @@ HJobContext JobSystemCreate(const struct JobSystemCreateParams* create_params);
 
 /*# destroy job system context
  * Destroy a job system context and free its resources.
+ * @note This joins the workers. On Web, keep the browser main thread available
+ * while workers start or make synchronous calls to it.
  * @name JobSystemDestroy
  * @param context [type:HJobContext] job system context
  */
