@@ -49,6 +49,11 @@ namespace
     const char* g_Filter = 0;
     int g_MeasuredCases = 0;
 
+    static bool MatchesFilter(const char* label)
+    {
+        return !g_Filter || strstr(label, g_Filter) != 0;
+    }
+
     struct AllocationCounter
     {
         lua_Alloc m_Allocator;
@@ -97,10 +102,17 @@ namespace
         return dmTime::GetMonotonicTime() - start;
     }
 
-    template <typename Fixture>
-    static void Measure(const char* label, const Fixture& fixture, void (*run)(const Fixture&, int), int initial_iterations = ALLOCATION_ITERATIONS)
+    enum BatchMode
     {
-        if (g_Filter && !strstr(label, g_Filter))
+        CALIBRATED_BATCH,
+        FIXED_BATCH_AFTER_GC
+    };
+
+    template <typename Fixture>
+    static void Measure(const char* label, const Fixture& fixture, void (*run)(const Fixture&, int),
+                        int initial_iterations = ALLOCATION_ITERATIONS, BatchMode mode = CALIBRATED_BATCH)
+    {
+        if (!MatchesFilter(label))
         {
             return;
         }
@@ -113,7 +125,7 @@ namespace
         // Warm the VM, then calibrate batches so timer resolution is negligible.
         run(fixture, initial_iterations);
         int iterations = initial_iterations;
-        while (TimeBatch(fixture, run, iterations) < SAMPLE_DURATION_US && iterations < (1 << 26))
+        while (mode == CALIBRATED_BATCH && TimeBatch(fixture, run, iterations) < SAMPLE_DURATION_US && iterations < (1 << 26))
         {
             iterations *= 2;
         }
@@ -121,12 +133,22 @@ namespace
         double samples[SAMPLE_COUNT];
         for (int i = 0; i < SAMPLE_COUNT; ++i)
         {
+            if (mode == FIXED_BATCH_AFTER_GC)
+            {
+                lua_gc(L, LUA_GCCOLLECT, 0);
+            }
+
             samples[i] = 1000.0 * TimeBatch(fixture, run, iterations) / iterations;
         }
 
         qsort(samples, SAMPLE_COUNT, sizeof(samples[0]), CompareSamples);
 
         // Install the allocation counter after collecting the time samples.
+        if (mode == FIXED_BATCH_AFTER_GC)
+        {
+            lua_gc(L, LUA_GCCOLLECT, 0);
+        }
+
         AllocationCounter counter = {};
         counter.m_Allocator = lua_getallocf(L, &counter.m_UserData);
         lua_setallocf(L, CountAllocations, &counter);
@@ -244,6 +266,11 @@ namespace
     static void MeasureLuaLoop(lua_State* L, const char* label, const char* setup, const char* body,
                                int stride = 1, int value_per_item = 0, bool returns_vector = false)
     {
+        if (!MatchesFilter(label))
+        {
+            return;
+        }
+
         char source[512];
         // Each case gets its own bytecode and traces, including the local and module lookup pair.
         snprintf(source, sizeof(source),
@@ -273,11 +300,17 @@ namespace
         CheckLuaStatus(L, lua_pcall(L, 1, 0, 0));
     }
 
-    static void MeasureOperatorLoop(lua_State* L, const char* label, const char* source, int initial_iterations)
+    static void MeasureOperatorLoop(lua_State* L, const char* label, const char* source, int initial_iterations, BatchMode mode = CALIBRATED_BATCH)
     {
+        // Loading the chunk also runs its setup, including large table round trips.
+        if (!MatchesFilter(label))
+        {
+            return;
+        }
+
         PushChunkResult(L, source);
         OperatorLoop loop = { L, lua_gettop(L) };
-        Measure(label, loop, RunOperatorLoop, initial_iterations);
+        Measure(label, loop, RunOperatorLoop, initial_iterations, mode);
         lua_pop(L, 1);
     }
 
@@ -375,35 +408,48 @@ namespace
     template <typename Target>
     static void MeasureInput(lua_State* L, Target target, const char* keyboard, const char* touch, const char* gamepad)
     {
-        dmGameObject::InputAction action;
-        InputLoop<Target> loop = { L, target, &action };
-        action.m_ActionId = dmHashString64("bench_input");
-        action.m_Value = 1;
-        action.m_Pressed = 1;
-        Measure(keyboard, loop, RunInputLoop<Target>, 8192);
-
-        action.m_Source = dmHID::INPUT_SOURCE_TOUCH;
-        action.m_PositionSet = 1;
-        action.m_Count = 4;
-        for (int i = 0; i < action.m_Count; ++i)
+        if (MatchesFilter(keyboard))
         {
-            action.m_Touch[i].m_Id = i + 1;
-            action.m_Touch[i].m_ScreenDY = -(i + 1);
+            dmGameObject::InputAction action;
+            action.m_ActionId = dmHashString64("bench_keyboard");
+            action.m_Source = dmHID::INPUT_SOURCE_KEYBOARD;
+            action.m_Value = 1;
+            action.m_Pressed = 1;
+            InputLoop<Target> loop = { L, target, &action };
+            Measure(keyboard, loop, RunInputLoop<Target>, 8192);
         }
 
-        Measure(touch, loop, RunInputLoop<Target>, 2048);
+        if (MatchesFilter(touch))
+        {
+            dmGameObject::InputAction action;
+            action.m_ActionId = dmHashString64("bench_touch");
+            action.m_Source = dmHID::INPUT_SOURCE_TOUCH;
+            action.m_PositionSet = 1;
+            action.m_Count = 4;
+            for (int i = 0; i < action.m_Count; ++i)
+            {
+                action.m_Touch[i].m_Id = i + 1;
+                action.m_Touch[i].m_ScreenDY = -(i + 1);
+            }
 
-        dmGameObject::InputAction raw;
-        raw.m_ActionId = action.m_ActionId;
-        raw.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
-        raw.m_IsGamepad = 1;
-        raw.m_HasGamepadPacket = 1;
-        raw.m_GamepadPacket.m_Axis[0] = 0.5f;
-        raw.m_GamepadPacket.m_Axis[dmHID::MAX_GAMEPAD_AXIS_COUNT - 1] = -0.25f;
-        raw.m_GamepadPacket.m_Buttons[0] = 2;
-        raw.m_GamepadPacket.m_Hat[dmHID::MAX_GAMEPAD_HAT_COUNT - 1] = 4;
-        loop.m_Action = &raw;
-        Measure(gamepad, loop, RunInputLoop<Target>, 4096);
+            InputLoop<Target> loop = { L, target, &action };
+            Measure(touch, loop, RunInputLoop<Target>, 2048);
+        }
+
+        if (MatchesFilter(gamepad))
+        {
+            dmGameObject::InputAction action;
+            action.m_ActionId = dmHashString64("bench_gamepad");
+            action.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
+            action.m_IsGamepad = 1;
+            action.m_HasGamepadPacket = 1;
+            action.m_GamepadPacket.m_Axis[0] = 0.5f;
+            action.m_GamepadPacket.m_Axis[dmHID::MAX_GAMEPAD_AXIS_COUNT - 1] = -0.25f;
+            action.m_GamepadPacket.m_Buttons[0] = 2;
+            action.m_GamepadPacket.m_Hat[dmHID::MAX_GAMEPAD_HAT_COUNT - 1] = 4;
+            InputLoop<Target> loop = { L, target, &action };
+            Measure(gamepad, loop, RunInputLoop<Target>, 4096);
+        }
     }
 
 #endif
@@ -425,12 +471,31 @@ namespace
 
     static void MeasureMessageLoop(lua_State* L, const char* label, const char* setup, const char* call)
     {
+        if (!MatchesFilter(label))
+        {
+            return;
+        }
+
         char source[512];
         snprintf(source, sizeof(source), "%s\nreturn function(n) for i = 1, n do %s end end", setup, call);
         PushChunkResult(L, source);
         OperatorLoop loop = { L, lua_gettop(L) };
         Measure(label, loop, RunMessageLoop);
         lua_pop(L, 1);
+    }
+
+    static void MeasurePost(lua_State* L, const char* label, const char* message, const dmDDF::Descriptor* descriptor,
+                            const char* fields, const char* call)
+    {
+        if (!MatchesFilter(label))
+        {
+            return;
+        }
+
+        Require(dmDDF::GetDescriptorFromHash(dmHashString64(message)) == descriptor, "Unexpected benchmark message descriptor.");
+        char setup[256];
+        snprintf(setup, sizeof(setup), "local f, target, id, t = msg.post, msg.url('object'), hash('%s'), %s", message, fields);
+        MeasureMessageLoop(L, label, setup, call);
     }
 
     static int ClearBenchmarkAnimations(lua_State* L)
@@ -459,10 +524,16 @@ namespace
 
     static void MeasureSenderURL(lua_State* L)
     {
+        const char* label = "sender URL (built-in getter)";
+        if (!MatchesFilter(label))
+        {
+            return;
+        }
+
         SenderURLLoop loop = {};
         loop.m_L = L;
         Require(dmScript::GetURL(L, &loop.m_Expected), "Missing script URL.");
-        Measure("sender URL (built-in getter)", loop, RunSenderURLLoop);
+        Measure(label, loop, RunSenderURLLoop);
     }
 
     static int MeasureGameObjectCalls(lua_State* L)
@@ -490,17 +561,14 @@ namespace
         MeasureMessageLoop(L, "go.set_parent (hashes)", "local f, child, parent = go.set_parent, hash('object'), hash('parent')", "f(child, parent)");
         MeasureMessageLoop(L, "go.set_parent (detach URL)", "local f, child = go.set_parent, msg.url('object')", "f(child)");
 
-        Require(dmDDF::GetDescriptorFromHash(dmHashString64("enable")) == dmGameObjectDDF::Enable::m_DDFDescriptor, "Missing enable message descriptor.");
-        Require(dmDDF::GetDescriptorFromHash(dmHashString64("set_parent")) == dmGameObjectDDF::SetParent::m_DDFDescriptor, "Missing set_parent message descriptor.");
-        Require(dmDDF::GetDescriptorFromHash(dmHashString64("bench_custom")) == 0, "Expected an untyped benchmark message.");
-        const char* enable = "local f, target, id, t = msg.post, msg.url('object'), hash('enable'), {}";
-        MeasureMessageLoop(L, "msg.post (enable, omitted)", enable, "f(target, id)");
-        MeasureMessageLoop(L, "msg.post (enable, string id)", enable, "f(target, 'enable')");
-        MeasureMessageLoop(L, "msg.post (enable, empty table)", enable, "f(target, id, t)");
-        const char* set_parent = "local f, target, id, t = msg.post, msg.url('object'), hash('set_parent'), {keep_world_transform = 1}";
-        MeasureMessageLoop(L, "msg.post (set_parent, defaults)", set_parent, "f(target, id)");
-        MeasureMessageLoop(L, "msg.post (set_parent, fields)", set_parent, "f(target, id, t)");
-        MeasureMessageLoop(L, "msg.post (custom, omitted)", "local f, target, id = msg.post, msg.url('object'), hash('bench_custom')", "f(target, id)");
+        const dmDDF::Descriptor* enable = dmGameObjectDDF::Enable::m_DDFDescriptor;
+        MeasurePost(L, "msg.post (enable, omitted)", "enable", enable, "{}", "f(target, id)");
+        MeasurePost(L, "msg.post (enable, string id)", "enable", enable, "{}", "f(target, 'enable')");
+        MeasurePost(L, "msg.post (enable, empty table)", "enable", enable, "{}", "f(target, id, t)");
+        const dmDDF::Descriptor* set_parent = dmGameObjectDDF::SetParent::m_DDFDescriptor;
+        MeasurePost(L, "msg.post (set_parent, defaults)", "set_parent", set_parent, "nil", "f(target, id)");
+        MeasurePost(L, "msg.post (set_parent, fields)", "set_parent", set_parent, "{keep_world_transform = 1}", "f(target, id, t)");
+        MeasurePost(L, "msg.post (custom, omitted)", "bench_custom", 0, "nil", "f(target, id)");
         return 0;
     }
 
@@ -575,7 +643,18 @@ namespace
     static int MeasureGuiLoop(lua_State* L)
     {
         const char* label = luaL_checkstring(L, 1);
+        if (!MatchesFilter(label))
+        {
+            return 0;
+        }
+
         luaL_checktype(L, 2, LUA_TFUNCTION);
+        if (lua_gettop(L) == 3)
+        {
+            // Seed only the selected case, outside the measured loop.
+            CheckLuaStatus(L, lua_pcall(L, 0, 0, 0));
+        }
+
         OperatorLoop loop = { L, 2 };
         Measure(label, loop, RunOperatorLoop);
         return 0;
@@ -599,11 +678,10 @@ namespace
             "  local v3, v4 = vmath.vector3(1, 2, 3), vmath.vector4(1, 2, 3, 0.5)\n"
             "  local seed, preserved = vmath.vector4(0, 0, 0, 0.25), vmath.vector4(1, 2, 3, 0.25)\n"
             "  local function measure(label, set, get, value, expected)\n"
-            "    set(node, seed)\n"
             "    benchmark_gui_loop(label, function(n)\n"
             "      for i = 1, n do set(node, value) end\n"
             "      assert(get(node) == expected, label)\n"
-            "    end)\n"
+            "    end, function() set(node, seed) end)\n"
             "  end\n"
             "  measure('gui.set_position (vector3)', gui.set_position, gui.get_position, v3, v3)\n"
             "  measure('gui.set_scale (vector3)', gui.set_scale, gui.get_scale, v3, v3)\n"
@@ -612,23 +690,21 @@ namespace
             "  measure('gui.set_shadow (vector3)', gui.set_shadow, gui.get_shadow, v3, preserved)\n"
             "  measure('gui.set_color (vector4)', gui.set_color, gui.get_color, v4, v4)\n"
             "  local get_visible, set_visible = gui.get_visible, gui.set_visible\n"
-            "  set_visible(node, true)\n"
             "  benchmark_gui_loop('gui.get_visible', function(n)\n"
             "    local visible\n"
             "    for i = 1, n do visible = get_visible(node) end\n"
             "    assert(visible == true)\n"
-            "  end)\n"
+            "  end, function() set_visible(node, true) end)\n"
             "  benchmark_gui_loop('gui.set_visible', function(n)\n"
             "    for i = 1, n do set_visible(node, i % 2 == 0) end\n"
             "    assert(get_visible(node) == (n % 2 == 0))\n"
             "  end)\n"
             "  local set, color = gui.set, hash('color')\n"
             "  local function measure_color(label, value, expected)\n"
-            "    gui.set_color(node, seed)\n"
             "    benchmark_gui_loop(label, function(n)\n"
             "      for i = 1, n do set(node, color, value) end\n"
             "      assert(gui.get_color(node) == expected, label)\n"
-            "    end)\n"
+            "    end, function() gui.set_color(node, seed) end)\n"
             "  end\n"
             "  measure_color('gui.set color (vector3)', v3, preserved)\n"
             "  measure_color('gui.set color (vector4)', v4, v4)\n"
@@ -763,6 +839,24 @@ namespace
         MeasureChangingSerialization(L, "sys.serialize (16 keys, changing)", "local t = {}; for i = 1, 16 do t[i] = i end", ALLOCATION_ITERATIONS);
         // 255 numbers occupy 4092 bytes, just inside the stack buffer.
         MeasureChangingSerialization(L, "sys.serialize (255 numbers, changing)", "local t = {}; for i = 1, 255 do t[i] = i end", 2048);
+        // Grow from 256 to 511 numbers once per sample. Collect between samples so the
+        // largest weakly cached buffer from the previous batch cannot hide reallocations.
+        MeasureOperatorLoop(L, "sys.serialize (growing array)",
+                            "local t, serialize, warmup = {}, sys.serialize, true\n"
+                            "for i = 1, 255 do t[i] = i end\n"
+                            "return function(n)\n"
+                            "  local bytes\n"
+                            "  for i = 256, 255 + n do\n"
+                            "    t[i] = i\n"
+                            "    bytes = serialize(t)\n"
+                            "  end\n"
+                            "  if warmup then\n"
+                            "    local copy = sys.deserialize(bytes)\n"
+                            "    assert(#copy == #t and copy[#t] == #t)\n"
+                            "    warmup = false\n"
+                            "  end\n"
+                            "  for i = 256, 255 + n do t[i] = nil end\n"
+                            "end", 256, FIXED_BATCH_AFTER_GC);
         MeasureOperator(L, "sys.serialize (16 string keys)", serialize, "f(t)",
                         "local t = {}; for i = 1, 16 do t['k' .. i] = i end; local expected = sys.serialize(t)");
         MeasureOperator(L, "sys.serialize (16 hash keys)", serialize, "f(t)",
@@ -811,6 +905,13 @@ namespace
 
     static void MeasurePushHash(lua_State* L)
     {
+        const char* live = "PushHash (live IDs)";
+        const char* released = "PushHash (released, held by Lua)";
+        if (!MatchesFilter(live) && !MatchesFilter(released))
+        {
+            return;
+        }
+
         HashLoop loop = {};
         loop.m_L = L;
         lua_createtable(L, HashLoop::KEY_COUNT, 0);
@@ -821,13 +922,13 @@ namespace
             lua_rawseti(L, -2, i + 1);
         }
 
-        Measure("PushHash (live IDs)", loop, RunHashLoop);
+        Measure(live, loop, RunHashLoop);
         for (int i = 0; i < HashLoop::KEY_COUNT; ++i)
         {
             dmScript::ReleaseHash(L, loop.m_Keys[i]);
         }
 
-        Measure("PushHash (released, held by Lua)", loop, RunHashLoop);
+        Measure(released, loop, RunHashLoop);
         lua_pop(L, 1);
     }
 
@@ -995,17 +1096,27 @@ namespace
         Measure("InvokeCallback (profiler idle)", loop, RunNativeLoop<CallbackCall>);
         Measure("InvokeCallback (self + 2 args)", loop, RunNativeLoop<CallbackCallWithArgs>);
 
-        lua_pushvalue(L, LUA_GLOBALSINDEX);
-        PushChunkResult(L, "return setmetatable({}, { __index = _G, __newindex = _G })");
-        lua_replace(L, LUA_GLOBALSINDEX);
-        Measure("proxy callback setup + teardown", loop, RunNativeLoop<CallbackSetup>);
-        Measure("proxy InvokeCallback (self only)", loop, RunNativeLoop<CallbackCall>);
-        Measure("proxy InvokeCallback (self + 2 args)", loop, RunNativeLoop<CallbackCallWithArgs>);
-        lua_replace(L, LUA_GLOBALSINDEX);
+        const char* proxy_setup = "proxy callback setup + teardown";
+        const char* proxy_call = "proxy InvokeCallback (self only)";
+        const char* proxy_args = "proxy InvokeCallback (self + 2 args)";
+        if (MatchesFilter(proxy_setup) || MatchesFilter(proxy_call) || MatchesFilter(proxy_args))
+        {
+            lua_pushvalue(L, LUA_GLOBALSINDEX);
+            PushChunkResult(L, "return setmetatable({}, { __index = _G, __newindex = _G })");
+            lua_replace(L, LUA_GLOBALSINDEX);
+            Measure(proxy_setup, loop, RunNativeLoop<CallbackSetup>);
+            Measure(proxy_call, loop, RunNativeLoop<CallbackCall>);
+            Measure(proxy_args, loop, RunNativeLoop<CallbackCallWithArgs>);
+            lua_replace(L, LUA_GLOBALSINDEX);
+        }
 
-        ProfileInitialize();
-        Measure("InvokeCallback (profile naming)", loop, RunNativeLoop<CallbackCall>);
-        ProfileFinalize();
+        const char* profile = "InvokeCallback (profile naming)";
+        if (MatchesFilter(profile))
+        {
+            ProfileInitialize();
+            Measure(profile, loop, RunNativeLoop<CallbackCall>);
+            ProfileFinalize();
+        }
 
         dmScript::GetInstance(L);
         Require(lua_isnil(L, -1), "Callback changed the current script instance.");
@@ -1075,12 +1186,18 @@ int main(int argc, char** argv)
     MeasureLuaToNative(L);
     MeasureNativeToLua(L);
 #if defined(DM_BENCHMARK_GAMEOBJECT) || defined(DM_BENCHMARK_GUI)
-    PushChunkResult(L, "return function(self, id, action) "
-                    "if action.touch then return #action.touch == 4 and action.touch[4].id == 4 and action.touch[4].screen_dy == -4 end "
-                    "if action.pressed then return action.value == 1 end "
-                    "local axes, buttons, hats = action.gamepad_axis, action.gamepad_buttons, action.gamepad_hats "
-                    "return #axes == 32 and axes[1] == 0.5 and axes[32] == -0.25 and "
-                    "#buttons == 32 and buttons[2] == 1 and buttons[32] == 0 and #hats == 4 and hats[4] == 4 end");
+    PushChunkResult(L, "local keyboard, touch, gamepad = hash('bench_keyboard'), hash('bench_touch'), hash('bench_gamepad')\n"
+                    "return function(self, id, action)\n"
+                    "  if id == keyboard then return action.pressed and action.value == 1 end\n"
+                    "  if id == touch then\n"
+                    "    local touches = action.touch\n"
+                    "    return touches and #touches == 4 and touches[4].id == 4 and touches[4].screen_dy == -4\n"
+                    "  end\n"
+                    "  if id ~= gamepad then return false end\n"
+                    "  local axes, buttons, hats = action.gamepad_axis, action.gamepad_buttons, action.gamepad_hats\n"
+                    "  return axes and buttons and hats and #axes == 32 and axes[1] == 0.5 and axes[32] == -0.25 and\n"
+                    "    #buttons == 32 and buttons[2] == 1 and buttons[32] == 0 and #hats == 4 and hats[4] == 4\n"
+                    "end");
     lua_setglobal(L, "benchmark_on_input");
 #endif
 #if defined(DM_BENCHMARK_GAMEOBJECT)
