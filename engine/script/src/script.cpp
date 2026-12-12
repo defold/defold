@@ -101,6 +101,8 @@ namespace dmScript
 
     const char SCRIPT_METATABLE_TYPE_HASH_KEY_NAME[] = "__dmengine_type";
     static const uint32_t SCRIPT_METATABLE_TYPE_HASH_KEY = dmHashBufferNoReverse32(SCRIPT_METATABLE_TYPE_HASH_KEY_NAME, sizeof(SCRIPT_METATABLE_TYPE_HASH_KEY_NAME) - 1);
+    uint32_t TYPE_HASHES[SCRIPT_TYPE_UNKNOWN];
+
     const char SCRIPT_INSTANCE_NAME_GAMEOBJECT[] = "GOScriptInstance";
     const char SCRIPT_INSTANCE_NAME_GUI[] = "GuiScriptInstance";
     const char SCRIPT_INSTANCE_NAME_RENDER[] = "RenderScriptInstance";
@@ -830,36 +832,55 @@ namespace dmScript
         return type_hash;
     }
 
+    uint32_t GetUserdataTypeHash(lua_State* L, int user_data_index)
+    {
+        // Stack shown for user_data_index == -1. The user data stays in its original slot.
+        // [-1] user data
+        if (!lua_getmetatable(L, user_data_index))
+        {
+            return 0;
+        }
+        // [-1] meta table
+        // [-2] user data
+
+        lua_pushinteger(L, SCRIPT_METATABLE_TYPE_HASH_KEY);
+        // [-1] SCRIPT_METATABLE_TYPE_HASH_KEY
+        // [-2] meta table
+        // [-3] user data
+
+        lua_rawget(L, -2);
+        // [-1] type hash
+        // [-2] meta table
+        // [-3] user data
+
+        const uint32_t type_hash = (uint32_t)lua_tointeger(L, -1);
+        lua_pop(L, 2);
+        // [-1] user data
+
+        return type_hash;
+    }
+
     uint32_t GetUserType(lua_State* L, int user_data_index)
     {
         DM_LUA_STACK_CHECK(L, 0);
-        lua_pushvalue(L, user_data_index);
-        // [-1] user data
-        lua_Integer type_hash = 0;
-        if (lua_type(L, -1) == LUA_TUSERDATA)
+        return lua_type(L, user_data_index) == LUA_TUSERDATA ? GetUserdataTypeHash(L, user_data_index) : 0;
+    }
+
+    ScriptUserType GetBuiltinUserType(lua_State* L, int index)
+    {
+        const uint32_t type_hash = GetUserType(L, index);
+        if (type_hash != 0)
         {
-            if (lua_getmetatable(L, -1))
+            for (uint32_t i = 0; i < SCRIPT_TYPE_UNKNOWN; ++i)
             {
-                // [-1] meta table
-                // [-2] user data
-
-                lua_pushinteger(L, SCRIPT_METATABLE_TYPE_HASH_KEY);
-                // [-1] SCRIPT_METATABLE_TYPE_HASH_KEY
-                // [-2] meta table
-                // [-3] user data
-
-                lua_rawget(L, -2);
-                // [-1] type hash
-                // [-2] meta table
-                // [-3] user data
-
-                type_hash = lua_tointeger(L, -1);
-                lua_pop(L, 2);
-                // [-1] user data
+                if (type_hash == TYPE_HASHES[i])
+                {
+                    return (ScriptUserType)i;
+                }
             }
         }
-        lua_pop(L, 1);
-        return (uint32_t)type_hash;
+
+        return SCRIPT_TYPE_UNKNOWN;
     }
 
     void* ToUserType(lua_State* L, int user_data_index, uint32_t type_hash)

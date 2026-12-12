@@ -68,7 +68,6 @@ namespace dmScript
      */
 
     #define SCRIPT_TYPE_NAME_HASH "hash"
-    static uint32_t SCRIPT_HASH_TYPE_HASH = 0;
 
     static int AcquireHashWeakSlot(HContext context)
     {
@@ -89,17 +88,17 @@ namespace dmScript
 
     uint32_t GetHashUserType()
     {
-        return SCRIPT_HASH_TYPE_HASH;
+        return TYPE_HASHES[SCRIPT_TYPE_HASH];
     }
 
     bool IsHash(lua_State *L, int index)
     {
-        return dmScript::ToUserType(L, index, SCRIPT_HASH_TYPE_HASH) != 0;
+        return dmScript::ToUserType(L, index, TYPE_HASHES[SCRIPT_TYPE_HASH]) != 0;
     }
 
     dmhash_t* ToHash(lua_State *L, int index)
     {
-        return (dmhash_t*)dmScript::ToUserType(L, index, SCRIPT_HASH_TYPE_HASH);
+        return (dmhash_t*)dmScript::ToUserType(L, index, TYPE_HASHES[SCRIPT_TYPE_HASH]);
     }
 
     /*# hashes a string
@@ -284,7 +283,7 @@ namespace dmScript
 
     dmhash_t CheckHash(lua_State* L, int index)
     {
-        return *(dmhash_t*)dmScript::CheckUserType(L, index, SCRIPT_HASH_TYPE_HASH, 0);
+        return *(dmhash_t*)dmScript::CheckUserType(L, index, TYPE_HASHES[SCRIPT_TYPE_HASH], 0);
     }
 
     dmhash_t CheckHashOrString(lua_State* L, int index)
@@ -425,7 +424,7 @@ namespace dmScript
         int top = lua_gettop(L);
         luaL_newmetatable(L, SCRIPT_TYPE_NAME_HASH);
 
-        SCRIPT_HASH_TYPE_HASH = dmScript::SetUserType(L, -1, SCRIPT_TYPE_NAME_HASH);
+        TYPE_HASHES[SCRIPT_TYPE_HASH] = dmScript::SetUserType(L, -1, SCRIPT_TYPE_NAME_HASH);
 
         luaL_openlib(L, 0x0, ScriptHash_methods, 0);
 

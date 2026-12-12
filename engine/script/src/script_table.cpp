@@ -14,7 +14,6 @@
 
 #include <stdint.h>
 #include <string.h>
-#include <dlib/array.h>
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
 #include <dlib/static_assert.h>
@@ -199,18 +198,16 @@ namespace dmScript
         return (uint32_t)number;
     }
 
-    static char* WriteEncodedIndex(lua_State* L, lua_Number index, const TableHeader& header, char* buffer, const char* buffer_end, dmArray<const void*>& table_stack)
+    static bool WriteEncodedIndex(lua_State* L, lua_Number index, const TableHeader& header, char*& buffer, const char* buffer_end)
     {
         if (header.m_Version == 0)
         {
             if (buffer_end - buffer < 2)
             {
-                table_stack.SetCapacity(0);
-                luaL_error(L, "table too large");
+                return false;
             }
             if (index > 0xffff)
             {
-                table_stack.SetCapacity(0);
                 luaL_error(L, "index out of bounds, max is %d", 0xffff);
             }
             uint16_t key = (uint16_t)index;
@@ -221,29 +218,21 @@ namespace dmScript
         {
             if (index > 0xffffffff)
             {
-                table_stack.SetCapacity(0);
                 luaL_error(L, "index out of bounds, max is %d", 0xffffffff);
             }
             uint32_t key = (uint32_t)index;
-            bool encoded = EncodeMSB(key, buffer, buffer_end);
-            if (!encoded)
-            {
-                table_stack.SetCapacity(0);
-                luaL_error(L, "table too large");
-            }
+            return EncodeMSB(key, buffer, buffer_end);
         }
         else if (header.m_Version <= 5)
         {
             if (buffer_end - buffer < 4)
             {
-                table_stack.SetCapacity(0);
-                luaL_error(L, "table too large");
+                return false;
             }
             if (index < 0)
                 index = -index;
             if (index > 0xffffffff)
             {
-                table_stack.SetCapacity(0);
                 luaL_error(L, "index out of bounds, max is %d", 0xffffffff);
             }
             uint32_t key = LuaNumberToUint32Key(index);
@@ -256,26 +245,32 @@ namespace dmScript
         {
             assert(0);
         }
-        return buffer;
+
+        return true;
     }
 
     // When storing/packing lua data to a byte array, we now use the binary lua string interface
-    static uint32_t SaveTSTRING(lua_State* L, int index, char* buffer, uint32_t buffer_size, const char* buffer_end, uint32_t count, dmArray<const void*>& table_stack)
+    static bool SaveTSTRING(lua_State* L, int index, char*& buffer, uint32_t buffer_size, const char* buffer_end, uint32_t count, bool probe)
     {
         size_t value_len = 0;
         const char* value = lua_tolstring(L, index, &value_len);
-        uint32_t total_size = value_len + sizeof(uint32_t);
-        if (buffer_end - buffer < (intptr_t)total_size)
+        const size_t available = buffer_end - buffer;
+        if (available < sizeof(uint32_t) || value_len > available - sizeof(uint32_t))
         {
-            table_stack.SetCapacity(0);
-            luaL_error(L, "buffer (%d bytes) too small for table, exceeded at '%s' for element #%d", buffer_size, value, count);
+            if (!probe)
+            {
+                luaL_error(L, "buffer (%d bytes) too small for table, exceeded at '%s' for element #%d", buffer_size, value, count);
+            }
+
+            return false;
         }
 
         uint32_t len = (uint32_t)value_len;
         memcpy(buffer, &len, sizeof(uint32_t));
         buffer += sizeof(uint32_t);
         memcpy(buffer, value, value_len);
-        return total_size;
+        buffer += value_len;
+        return true;
     }
 
     // When loading older save games, we will use the old unpack method (with truncated c strings)
@@ -313,67 +308,61 @@ namespace dmScript
         return total_size;
     }
 
-    static void StackPush(dmArray<const void*>& table_stack, const void* p)
+    struct TableAncestor
     {
-        if (table_stack.Full())
-            table_stack.OffsetCapacity(8);
-        table_stack.Push(p);
-    }
+        const void*          m_Table;
+        const TableAncestor* m_Parent;
+    };
 
-    static const void* StackPop(dmArray<const void*>& table_stack)
+    static int CheckTableIndex(lua_State* L, int index)
     {
-        const void* p = table_stack.Back();
-        table_stack.Pop();
-        return p;
-    }
-
-    static bool StackContains(dmArray<const void*>& table_stack, const void* p)
-    {
-        uint32_t size = table_stack.Size();
-        for (uint32_t i = 0; i < size; ++i)
-        {
-            if (table_stack[i] == p)
-                return true;
-        }
-        return false;
-    }
-
-    uint32_t DoCheckTableSize(lua_State* L, int index, int parent_offset, dmArray<const void*>& table_stack)
-    {
-        int top = lua_gettop(L);
-        (void)top;
-
         luaL_checktype(L, index, LUA_TTABLE);
-
-        const void* table_data = (const void*)lua_topointer(L, index);
-        if (StackContains(table_stack, table_data))
+        // Keep the index stable while lua_next pushes keys and values.
+        if (index < 0 && index > LUA_REGISTRYINDEX)
         {
-            table_stack.SetCapacity(0);
-            return luaL_error(L, "Save table is recursive!");
+            return lua_gettop(L) + index + 1;
         }
-        StackPush(table_stack, table_data);
 
-        lua_pushvalue(L, index);
+        return index;
+    }
+
+    static void CheckHashKey(lua_State* L, int key_type)
+    {
+        if (key_type != LUA_TUSERDATA || GetUserdataTypeHash(L, -2) != TYPE_HASHES[SCRIPT_TYPE_HASH])
+        {
+            luaL_error(L, "keys in table must be of type number, string or hash (found %s)", lua_typename(L, key_type));
+        }
+    }
+
+    // Lua errors can skip destructors. Each recursive call owns one link on the native stack.
+    static TableAncestor CheckTableForCycles(lua_State* L, int index, const TableAncestor* parent)
+    {
+        const TableAncestor current = { lua_topointer(L, index), parent };
+        for (const TableAncestor* ancestor = parent; ancestor; ancestor = ancestor->m_Parent)
+        {
+            if (ancestor->m_Table == current.m_Table)
+            {
+                luaL_error(L, "Save table is recursive!");
+            }
+        }
+
+        return current;
+    }
+
+    static uint32_t DoCheckTableSize(lua_State* L, int index, int parent_offset, const TableAncestor* parent)
+    {
+        const TableAncestor current = CheckTableForCycles(L, index, parent);
+
         lua_pushnil(L);
 
         uint32_t size = 0;
 
         // count
         size += 4;
-        while (lua_next(L, -2) != 0)
+        while (lua_next(L, index) != 0)
         {
             int key_type = lua_type(L, -2);
             int value_type = lua_type(L, -1);
-
-            if (IsHash(L, -2))
-            {
-                key_type = LUA_THASH;
-            }
-
-            if (key_type != LUA_TSTRING && key_type != LUA_TNUMBER && key_type != LUA_THASH)
-            {
-                luaL_error(L, "keys in table must be of type number, string or hash (found %s)", lua_typename(L, key_type));
-            }
 
             // key + value type
             size += 2;
@@ -385,8 +374,9 @@ namespace dmScript
             {
                 size += 4;
             }
-            else if (key_type == LUA_THASH)
+            else
             {
+                CheckHashKey(L, key_type);
                 size += sizeof(dmhash_t);
             }
 
@@ -425,27 +415,24 @@ namespace dmScript
                     size += align_size;
 
 
-                    if (IsVector3(L, -1))
+                    const ScriptUserType user_type = GetBuiltinUserType(L, -1);
+                    if (user_type == SCRIPT_TYPE_VECTOR3)
                     {
                         size += sizeof(float) * 3;
                     }
-                    else if (IsVector4(L, -1))
+                    else if (user_type == SCRIPT_TYPE_VECTOR4 || user_type == SCRIPT_TYPE_QUAT)
                     {
                         size += sizeof(float) * 4;
                     }
-                    else if (IsQuat(L, -1))
-                    {
-                        size += sizeof(float) * 4;
-                    }
-                    else if (IsMatrix4(L, -1))
+                    else if (user_type == SCRIPT_TYPE_MATRIX4)
                     {
                         size += sizeof(float) * 16;
                     }
-                    else if (IsHash(L, -1))
+                    else if (user_type == SCRIPT_TYPE_HASH)
                     {
                         size += sizeof(dmhash_t);
                     }
-                    else if (IsURL(L, -1))
+                    else if (user_type == SCRIPT_TYPE_URL)
                     {
                         size += sizeof(dmMessage::URL);
                     }
@@ -458,7 +445,8 @@ namespace dmScript
 
                 case LUA_TTABLE:
                 {
-                    size += DoCheckTableSize(L, -1, parent_offset + size, table_stack);
+                    luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
+                    size += DoCheckTableSize(L, lua_gettop(L), parent_offset + size, &current);
                 }
                 break;
 
@@ -469,90 +457,83 @@ namespace dmScript
 
             lua_pop(L, 1);
         }
-        lua_pop(L, 1);
-
-        const void* p = StackPop(table_stack);
-        assert(p == table_data);
         return size;
     }
 
     uint32_t CheckTableSize(lua_State* L, int index)
     {
-        dmArray<const void*> table_stack;
-        uint32_t size = sizeof(TableHeader) + DoCheckTableSize(L, index, 0, table_stack);
-        return size;
+        index = CheckTableIndex(L, index);
+        return sizeof(TableHeader) + DoCheckTableSize(L, index, 0, 0);
     }
 
-    static uint32_t DoCheckTable(lua_State* L, TableHeader& header, const char* original_buffer, char* buffer, uint32_t buffer_size, int index, dmArray<const void*>& table_stack)
+    static uint32_t ValueExceedsBuffer(lua_State* L, bool probe, uint32_t buffer_size, int key_type, uint32_t count)
+    {
+        return probe ? 0 : luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+    }
+
+    static uint32_t DoCheckTable(lua_State* L, TableHeader& header, const char* original_buffer, char* buffer, uint32_t buffer_size, int index, const TableAncestor* parent, bool probe)
     {
         int top = lua_gettop(L);
         (void)top;
 
         char* buffer_start = buffer;
         char* buffer_end = buffer + buffer_size;
-        luaL_checktype(L, index, LUA_TTABLE);
+        const TableAncestor current = CheckTableForCycles(L, index, parent);
 
-        const void* table_data = (const void*)lua_topointer(L, index);
-        if (StackContains(table_stack, table_data))
-        {
-            table_stack.SetCapacity(0);
-            return luaL_error(L, "Save table is recursive!");
-        }
-        StackPush(table_stack, table_data);
-
-        lua_pushvalue(L, index);
         lua_pushnil(L);
 
         if (buffer_size < 4)
         {
-            table_stack.SetCapacity(0);
-            luaL_error(L, "table too large");
+            return probe ? 0 : luaL_error(L, "table too large");
         }
+
         // Make room for count (4 bytes)
         buffer += 4;
 
         uint32_t count = 0;
-        while (lua_next(L, -2) != 0)
+        while (lua_next(L, index) != 0)
         {
             // Check overflow
             if (count == (uint32_t)0xffffffff)
             {
-                table_stack.SetCapacity(0);
                 luaL_error(L, "too many values in table, %d is max", 0xffffffff);
             }
 
             count++;
 
             int key_type = lua_type(L, -2);
-            dmhash_t* key_hash = ToHash(L, -2);
             int value_type = lua_type(L, -1);
 
-            if (key_type != LUA_TSTRING && key_type != LUA_TNUMBER && !key_hash)
+            if (key_type != LUA_TSTRING && key_type != LUA_TNUMBER)
             {
-                table_stack.SetCapacity(0);
-                luaL_error(L, "keys in table must be of type number, string or hash (found %s)", lua_typename(L, key_type));
+                CheckHashKey(L, key_type);
             }
 
             if (buffer_end - buffer < 2)
             {
-                table_stack.SetCapacity(0);
-                luaL_error(L, "buffer (%d bytes) too small for table, exceeded at key for element #%d", buffer_size, count);
+                return probe ? 0 : luaL_error(L, "buffer (%d bytes) too small for table, exceeded at key for element #%d", buffer_size, count);
             }
 
             if (key_type == LUA_TSTRING)
             {
                 (*buffer++) = (char) LUA_TSTRING;
                 (*buffer++) = (char) value_type;
-                buffer += SaveTSTRING(L, -2, buffer, buffer_size, buffer_end, count, table_stack);
+                if (!SaveTSTRING(L, -2, buffer, buffer_size, buffer_end, count, probe))
+                {
+                    return 0;
+                }
             }
             else if (key_type == LUA_TNUMBER)
             {
                 lua_Number key = lua_tonumber(L, -2);
                 (*buffer++) = (char) (key >= 0 ? LUA_TNUMBER : LUA_TNEGATIVENUMBER);
                 (*buffer++) = (char) value_type;
-                buffer = WriteEncodedIndex(L, key, header, buffer, buffer_end, table_stack);
+                if (!WriteEncodedIndex(L, key, header, buffer, buffer_end))
+                {
+                    return probe ? 0 : luaL_error(L, "table too large");
+                }
             }
-            else if (key_hash)
+            else
             {
                 header.m_Version = TABLE_VERSION_HASH_KEYS_ADDED;
                 (*buffer++) = (char) LUA_THASH;
@@ -562,11 +543,10 @@ namespace dmScript
 
                 if (buffer_end - buffer < int32_t(hash_size))
                 {
-                    table_stack.SetCapacity(0);
-                    luaL_error(L, "buffer (%d bytes) too small for table, exceeded at key (hash) for element #%d", buffer_size, count);
+                    return probe ? 0 : luaL_error(L, "buffer (%d bytes) too small for table, exceeded at key (hash) for element #%d", buffer_size, count);
                 }
 
-                memcpy(buffer, (const void*)key_hash, hash_size);
+                memcpy(buffer, lua_touserdata(L, -2), hash_size);
                 buffer += hash_size;
             }
 
@@ -576,8 +556,7 @@ namespace dmScript
                 {
                     if (buffer_end - buffer < 1)
                     {
-                        table_stack.SetCapacity(0);
-                        luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                        return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                     }
                     (*buffer++) = (char) lua_toboolean(L, -1);
                 }
@@ -590,22 +569,13 @@ namespace dmScript
                     intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float)-1) & ~(sizeof(float)-1);
                     intptr_t align_size = aligned_buffer - (intptr_t) offset;
 
-                    if (buffer_end - buffer < align_size)
+                    if (buffer_end - buffer < align_size + (intptr_t)sizeof(lua_Number))
                     {
-                        table_stack.SetCapacity(0);
-                        luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                        return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                     }
 
-#ifndef NDEBUG
                     memset(buffer, 0, align_size);
-#endif
                     buffer += align_size;
-
-                    if (buffer_end - buffer < int32_t(sizeof(lua_Number)) || buffer_end - buffer < align_size)
-                    {
-                        table_stack.SetCapacity(0);
-                        luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
-                    }
 
                     union
                     {
@@ -621,7 +591,10 @@ namespace dmScript
 
                 case LUA_TSTRING:
                 {
-                    buffer += SaveTSTRING(L, -1, buffer, buffer_size, buffer_end, count, table_stack);
+                    if (!SaveTSTRING(L, -1, buffer, buffer_size, buffer_end, count, probe))
+                    {
+                        return 0;
+                    }
                 }
                 break;
 
@@ -629,8 +602,7 @@ namespace dmScript
                 {
                     if (buffer_end - buffer < 1)
                     {
-                        table_stack.SetCapacity(0);
-                        luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                        return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                     }
 
                     char* sub_type = buffer++;
@@ -642,26 +614,21 @@ namespace dmScript
 
                     if (buffer_end - buffer < align_size)
                     {
-                        table_stack.SetCapacity(0);
-                        luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                        return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                     }
 
-#ifndef NDEBUG
                     memset(buffer, 0, align_size);
-#endif
                     buffer += align_size;
 
                     float* f = (float*) (buffer);
-                    dmVMath::Vector3* v3;
-                    dmVMath::Vector4* v4;
-                    dmVMath::Quat* q;
-                    dmVMath::Matrix4* m;
-                    if ((v3 = ToVector3(L, -1)))
+                    const ScriptUserType user_type = GetBuiltinUserType(L, -1);
+                    const void* userdata = lua_touserdata(L, -1);
+                    if (user_type == SCRIPT_TYPE_VECTOR3)
                     {
+                        const dmVMath::Vector3* v3 = (const dmVMath::Vector3*)userdata;
                         if (buffer_end - buffer < int32_t(sizeof(float) * 3))
                         {
-                            table_stack.SetCapacity(0);
-                            luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                            return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                         }
 
                         *sub_type = (char) SUB_TYPE_VECTOR3;
@@ -671,12 +638,12 @@ namespace dmScript
 
                         buffer += sizeof(float) * 3;
                     }
-                    else if ((v4 = ToVector4(L, -1)))
+                    else if (user_type == SCRIPT_TYPE_VECTOR4)
                     {
+                        const dmVMath::Vector4* v4 = (const dmVMath::Vector4*)userdata;
                         if (buffer_end - buffer < int32_t(sizeof(float) * 4))
                         {
-                            table_stack.SetCapacity(0);
-                            luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                            return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                         }
 
                         *sub_type = (char) SUB_TYPE_VECTOR4;
@@ -687,12 +654,12 @@ namespace dmScript
 
                         buffer += sizeof(float) * 4;
                     }
-                    else if ((q = ToQuat(L, -1)))
+                    else if (user_type == SCRIPT_TYPE_QUAT)
                     {
+                        const dmVMath::Quat* q = (const dmVMath::Quat*)userdata;
                         if (buffer_end - buffer < int32_t(sizeof(float) * 4))
                         {
-                            table_stack.SetCapacity(0);
-                            luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                            return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                         }
 
                         *sub_type = (char) SUB_TYPE_QUAT;
@@ -703,56 +670,55 @@ namespace dmScript
 
                         buffer += sizeof(float) * 4;
                     }
-                    else if ((m = ToMatrix4(L, -1)))
+                    else if (user_type == SCRIPT_TYPE_MATRIX4)
                     {
+                        const dmVMath::Matrix4* m = (const dmVMath::Matrix4*)userdata;
                         if (buffer_end - buffer < int32_t(sizeof(float) * 16))
                         {
-                            table_stack.SetCapacity(0);
-                            luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                            return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                         }
 
                         *sub_type = (char) SUB_TYPE_MATRIX4;
                         for (uint32_t i = 0; i < 4; ++i)
+                        {
                             for (uint32_t j = 0; j < 4; ++j)
+                            {
                                 *f++ = m->getElem(i, j);
+                            }
+                        }
 
                         buffer += sizeof(float) * 16;
                     }
-                    else if (IsHash(L, -1))
+                    else if (user_type == SCRIPT_TYPE_HASH)
                     {
-                        dmhash_t hash = *(dmhash_t*)lua_touserdata(L, -1);
                         const uint32_t hash_size = sizeof(dmhash_t);
 
                         if (buffer_end - buffer < int32_t(hash_size))
                         {
-                            table_stack.SetCapacity(0);
-                            luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                            return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                         }
 
                         *sub_type = (char) SUB_TYPE_HASH;
 
-                        memcpy(buffer, (const void*)&hash, hash_size);
+                        memcpy(buffer, userdata, hash_size);
                         buffer += hash_size;
                     }
-                    else if (IsURL(L, -1))
+                    else if (user_type == SCRIPT_TYPE_URL)
                     {
-                        dmMessage::URL* url = (dmMessage::URL*)lua_touserdata(L, -1);
                         const uint32_t url_size = sizeof(dmMessage::URL);
 
                         if (buffer_end - buffer < int32_t(url_size))
                         {
-                            table_stack.SetCapacity(0);
-                            luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
+                            return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                         }
 
                         *sub_type = (char) SUB_TYPE_URL;
 
-                        memcpy(buffer, (const void*)url, url_size);
+                        memcpy(buffer, userdata, url_size);
                         buffer += url_size;
                     }
                     else
                     {
-                        table_stack.SetCapacity(0);
                         luaL_error(L, "unsupported value type in table: %s", lua_typename(L, value_type));
                     }
                 }
@@ -760,31 +726,30 @@ namespace dmScript
 
                 case LUA_TTABLE:
                 {
-                    uint32_t n_used = DoCheckTable(L, header, original_buffer, buffer, buffer_end - buffer, -1, table_stack);
+                    luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
+                    uint32_t n_used = DoCheckTable(L, header, original_buffer, buffer, buffer_end - buffer, lua_gettop(L), &current, probe);
+                    if (n_used == 0)
+                    {
+                        return 0;
+                    }
                     buffer += n_used;
                 }
                 break;
 
                 default:
-                    table_stack.SetCapacity(0);
                     luaL_error(L, "unsupported value type in table: %s", lua_typename(L, value_type));
                     break;
             }
 
             lua_pop(L, 1);
         }
-        lua_pop(L, 1);
-
-        const void* p = StackPop(table_stack);
-        assert(p == table_data);
-
         memcpy(buffer_start, &count, sizeof(uint32_t));
 
         assert(top == lua_gettop(L));
         return buffer - buffer_start;
     }
 
-    uint32_t CheckTable(lua_State* L, char* buffer, uint32_t buffer_size, int index)
+    static uint32_t WriteTable(lua_State* L, char* buffer, uint32_t buffer_size, int index, bool probe)
     {
         assert((intptr_t)buffer % 16 == 0);
         if (buffer_size > sizeof(TableHeader)) {
@@ -796,12 +761,35 @@ namespace dmScript
             buffer += sizeof(TableHeader);
             buffer_size -= (buffer - original_buffer);
 
-            dmArray<const void*> table_stack;
-            return sizeof(TableHeader) + DoCheckTable(L, *header, original_buffer, buffer, buffer_size, index, table_stack);
+            index = CheckTableIndex(L, index);
+            uint32_t used = DoCheckTable(L, *header, original_buffer, buffer, buffer_size, index, 0, probe);
+            return used ? sizeof(TableHeader) + used : 0;
         } else {
             luaL_error(L, "buffer (%d bytes) too small for header (%zu bytes)", buffer_size, sizeof(TableHeader));
             return 0;
         }
+    }
+
+    uint32_t CheckTable(lua_State* L, char* buffer, uint32_t buffer_size, int index)
+    {
+        return WriteTable(L, buffer, buffer_size, index, false);
+    }
+
+    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index)
+    {
+        if (capacity < sizeof(TableHeader) + sizeof(uint32_t))
+        {
+            return 0;
+        }
+
+        const int top = lua_gettop(L);
+        uint32_t used = WriteTable(L, buffer, capacity, index, true);
+        if (used == 0)
+        {
+            lua_settop(L, top);
+        }
+
+        return used;
     }
 
     const char* ReadHeader(const char* buffer, TableHeader& header)
@@ -886,15 +874,30 @@ namespace dmScript
         }
     }
 
-    void PushTableLogFormat(PushTableLogger& logger, const char *format, ...)
+    void PushTableLogCount(PushTableLogger& logger, uint32_t count)
     {
-        char buffer[128];
-        size_t count = sizeof(buffer);
-        va_list argp;
-        va_start(argp, format);
-        vsnprintf(buffer, count, format, argp);
-        va_end(argp);
-        PushTableLogString(logger, buffer);
+        PushTableLogChar(logger, '{');
+        // The diagnostic trace represents the count as a signed 32-bit integer.
+        if ((int32_t)count < 0)
+        {
+            PushTableLogChar(logger, '-');
+            count = 0u - count;
+        }
+
+        char digits[10];
+        uint32_t length = 0;
+        do
+        {
+            digits[length++] = (char)('0' + count % 10);
+            count /= 10;
+        } while (count);
+
+        while (length)
+        {
+            PushTableLogChar(logger, digits[--length]);
+        }
+
+        PushTableLogChar(logger, '|');
     }
 
     void PushTableLogPrint(PushTableLogger& logger, char out[PUSH_TABLE_LOGGER_STR_SIZE])
@@ -925,14 +928,14 @@ namespace dmScript
         return luaL_error(L, "%s", str); \
     }
 
-    int DoPushTable(lua_State*L, PushTableLogger& logger, const TableHeader& header, const char* original_buffer, const char* buffer, uint32_t buffer_size, uint32_t depth)
+    static int DoPushTable(lua_State* L, PushTableLogger& logger, const TableHeader& header, const char* original_buffer, const char* buffer, const char* buffer_end, uint32_t depth)
     {
         int top = lua_gettop(L);
         (void)top;
 
         const char* buffer_start = buffer;
-        const char* buffer_end = buffer + buffer_size;
-        CHECK_PUSHTABLE_OOB("table header", logger, buffer+2, buffer_end, 0, depth);
+        const uint32_t count_size = header.m_Version <= 3 ? sizeof(uint16_t) : sizeof(uint32_t);
+        CHECK_PUSHTABLE_OOB("table header", logger, buffer + count_size, buffer_end, 0, depth);
 
         uint32_t count = 0;
         if (header.m_Version <= 3)
@@ -946,17 +949,21 @@ namespace dmScript
             buffer += 4;
         }
 
-        PushTableLogFormat(logger, "{%d|", (uint32_t)count);
+        PushTableLogCount(logger, count);
 
-        if (buffer > buffer_end) {
-            char log_str[PUSH_TABLE_LOGGER_STR_SIZE];
-            PushTableLogPrint(logger, log_str);
-            char str[512]; \
-            dmSnPrintf(str, sizeof(str), "Reading outside of buffer at before element [BufStart: %p, Cursor: %p, End: %p, BufSize: %zu, Bytes OOB: %d].\n'%s'", logger.m_BufferStart, buffer, buffer_end, logger.m_BufferSize, (int)(buffer_end - buffer), log_str); \
-            return luaL_error(L, "%s", str);
+        // Use the first key as a hint for field tables. Let Lua choose the storage
+        // for tables starting with numeric keys so dense arrays stay compact.
+        // Each entry needs two type tags; do not reserve from an implausible count.
+        uint32_t hash_capacity = 0;
+        if (count > 0 && count <= (uint32_t)(buffer_end - buffer) / 2 &&
+            (*buffer == LUA_TSTRING || *buffer == LUA_THASH))
+        {
+            // A mixed table can start with a field. Bound its speculative hash storage.
+            const uint32_t max_hash_hint = 1024;
+            hash_capacity = count < max_hash_hint ? count : max_hash_hint;
         }
 
-        lua_newtable(L);
+        lua_createtable(L, 0, hash_capacity);
 
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -1128,7 +1135,8 @@ namespace dmScript
                 break;
                 case LUA_TTABLE:
                 {
-                    int n_consumed = DoPushTable(L, logger, header, original_buffer, buffer, buffer_size, depth+1);
+                    luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
+                    int n_consumed = DoPushTable(L, logger, header, original_buffer, buffer, buffer_end, depth + 1);
                     buffer += n_consumed;
                     CHECK_PUSHTABLE_OOB("table", logger, buffer, buffer_end, count, depth);
                 }
@@ -1170,7 +1178,7 @@ namespace dmScript
             PushTableLogger logger;
             logger.m_BufferStart = buffer;
             logger.m_BufferSize = buffer_size;
-            DoPushTable(L, logger, header, original_buffer, buffer, buffer_size, 0);
+            DoPushTable(L, logger, header, original_buffer, buffer, buffer + buffer_size, 0);
         }
         else
         {

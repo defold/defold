@@ -19,6 +19,7 @@
 
 #include <dlib/log.h>
 #include <dmsdk/dlib/vmath.h>
+#include <script/script.h>
 
 namespace dmGameObject
 {
@@ -34,36 +35,41 @@ namespace dmGameObject
             case LUA_TSTRING:
                 return PROPERTY_TYPE_TEXT;
             case LUA_TUSERDATA:
-                if (dmScript::IsHash(L, index))
+            {
+                *userdata = lua_touserdata(L, index);
+                switch (dmScript::GetBuiltinUserType(L, index))
                 {
-                    return PROPERTY_TYPE_HASH;
+                    case dmScript::SCRIPT_TYPE_HASH:
+                    {
+                        return PROPERTY_TYPE_HASH;
+                    }
+                    case dmScript::SCRIPT_TYPE_URL:
+                    {
+                        return PROPERTY_TYPE_URL;
+                    }
+                    case dmScript::SCRIPT_TYPE_VECTOR3:
+                    {
+                        return PROPERTY_TYPE_VECTOR3;
+                    }
+                    case dmScript::SCRIPT_TYPE_VECTOR4:
+                    {
+                        return PROPERTY_TYPE_VECTOR4;
+                    }
+                    case dmScript::SCRIPT_TYPE_QUAT:
+                    {
+                        return PROPERTY_TYPE_QUAT;
+                    }
+                    case dmScript::SCRIPT_TYPE_MATRIX4:
+                    {
+                        return PROPERTY_TYPE_MATRIX4;
+                    }
+                    default:
+                    {
+                        dmLogError("Properties type can not be determined.");
+                        return PROPERTY_TYPE_COUNT;
+                    }
                 }
-                else if (dmScript::IsURL(L, index))
-                {
-                    return PROPERTY_TYPE_URL;
-                }
-                else if ((*userdata = (void*)dmScript::ToVector3(L, index)))
-                {
-                    return PROPERTY_TYPE_VECTOR3;
-                }
-                else if ((*userdata = (void*)dmScript::ToVector4(L, index)))
-                {
-                    return PROPERTY_TYPE_VECTOR4;
-                }
-                else if ((*userdata = (void*)dmScript::ToQuat(L, index)))
-                {
-                    return PROPERTY_TYPE_QUAT;
-                }
-                else if ((*userdata = (void*)dmScript::ToMatrix4(L, index)))
-                {
-                    return PROPERTY_TYPE_MATRIX4;
-                }
-                else
-                {
-                    dmLogError("Properties type can not be determined.");
-                    return PROPERTY_TYPE_COUNT;
-                }
-                break;
+            }
             default:
                 dmLogError("Properties can not be of type '%s'.", lua_typename(L, type));
                 return PROPERTY_TYPE_COUNT;
@@ -80,14 +86,16 @@ namespace dmGameObject
                 out_var.m_Number = lua_tonumber(L, index);
                 return PROPERTY_RESULT_OK;
             case PROPERTY_TYPE_HASH:
-                out_var.m_Hash = dmScript::CheckHash(L, index);
+            {
+                out_var.m_Hash = *(const dmhash_t*)userdata;
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_URL:
-                {
-                    dmMessage::URL* url = (dmMessage::URL*) out_var.m_URL;
-                    *url = *dmScript::CheckURL(L, index);
-                }
+            {
+                dmMessage::URL* url = (dmMessage::URL*)out_var.m_URL;
+                *url = *(const dmMessage::URL*)userdata;
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_VECTOR3:
                 {
                     Vector3* v = (Vector3*)userdata;
@@ -262,11 +270,15 @@ namespace dmGameObject
                         PropertyContainerPushFloat(builder, id, lua_tonumber(L, -1));
                         break;
                     case PROPERTY_TYPE_HASH:
-                        PropertyContainerPushHash(builder, id, dmScript::CheckHash(L, -1));
+                    {
+                        PropertyContainerPushHash(builder, id, *(const dmhash_t*)userdata);
                         break;
+                    }
                     case PROPERTY_TYPE_URL:
-                        PropertyContainerPushURL(builder, id, (const char*)dmScript::CheckURL(L, -1));
+                    {
+                        PropertyContainerPushURL(builder, id, (const char*)userdata);
                         break;
+                    }
                     case PROPERTY_TYPE_VECTOR3:
                         PropertyContainerPushVector3(builder, id, (const float*)dmScript::CheckVector3(L, -1));
                         break;
