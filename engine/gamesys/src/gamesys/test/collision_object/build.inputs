@@ -39,6 +39,7 @@
 /collision_object/sleepy.collisionobject
 /collision_object/sleepy_base.go
 /collision_object/test_comp.go
+/collision_object/tilegrid_stale_collision.go
 /collision_object/valid_collision_object.go
 /collision_object/valid_tilegrid.go
 /collision_object/velocity_threshold_base.go

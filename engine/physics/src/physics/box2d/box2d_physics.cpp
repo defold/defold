@@ -1532,14 +1532,20 @@ namespace dmPhysics
         uint64_t opaque_id = ToOpaqueHandle(shape_data->m_CellPolygonShapes[index]);
 
         // treat cells with an empty hull as an empty cell
-        if (hull != B2GRIDSHAPE_EMPTY_CELL)
+        bool empty_cell = hull == B2GRIDSHAPE_EMPTY_CELL;
+        if (!empty_cell)
         {
             HullSet::Hull& h = shape_data->m_HullSet->m_Hulls[hull];
             if (h.m_Count == 0)
             {
                 cell->m_Index = B2GRIDSHAPE_EMPTY_CELL;
+                empty_cell = true;
             }
-            else if (opaque_id == 0)
+        }
+
+        if (!empty_cell)
+        {
+            if (opaque_id == 0)
             {
                 CreateGridCellShape(collision_object, shape_index, index);
             }
