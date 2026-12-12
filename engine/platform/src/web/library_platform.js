@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 var LibraryDefoldPlatform = {
-  $DefoldPlatform__deps: ['$Browser', '$MainLoop'],
+  $DefoldPlatform__deps: ['$Browser', '$MainLoop', '$stringToNewUTF8', 'free'],
   $DefoldPlatform: {
 
     callbacks: {},
