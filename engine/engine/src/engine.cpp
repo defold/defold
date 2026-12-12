@@ -701,15 +701,9 @@ namespace dmEngine
             DataStoreDestroy(engine->m_DataStore);
         }
 
-        // TODO: Job-system shutdown on threaded platforms was disabled because it hung.
-        // Resolve the hang and graphics teardown ordering before enabling it.
-        // if (engine->m_JobThreadContext)
-        // {
-        //     JobSystemDestroy(engine->m_JobThreadContext);
-        // }
-#if !defined(DM_HAS_THREADS)
-        // Single-threaded builds have no workers to join. Keep the job context alive
-        // through graphics and extension shutdown, then release its queues.
+        // TODO: Job-system shutdown on native threaded builds was disabled because it hung.
+        // Keep the shared job context alive through graphics and extension shutdown.
+#if defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)
         JobSystemDestroy(engine->m_JobThreadContext);
 #endif
 
@@ -1000,29 +994,39 @@ namespace dmEngine
 
     // TODO: Can this be moved from engine.cpp to res_sound_data.cpp?
     // Probably need to allow access to HConfigFile first
-    static void SetupStreamingResourceTypes(HEngine engine)
+    bool SetupStreamingResourceTypes(dmResource::HFactory factory, dmConfigFile::HConfig config)
     {
         // Setup streaming if wanted
-        int32_t sound_streaming_enabled = dmConfigFile::GetInt(engine->m_Config, "sound.stream_enabled", 0);
+        int32_t sound_streaming_enabled = dmConfigFile::GetInt(config, "sound.stream_enabled", 0);
         if (sound_streaming_enabled)
         {
             // We currently use size (as opposed to time), as that doesn't require us to know anything about the sound file itself
-            int32_t sound_streaming_preload_size = dmConfigFile::GetInt(engine->m_Config, "sound.stream_preload_size", 0);
+            int32_t sound_streaming_preload_size = dmConfigFile::GetInt(config, "sound.stream_preload_size", 0);
 
-            const char* extensions[] = {"oggc", "wavc"};
+            const char* extensions[] = { "oggc", "wavc", "opusc" };
+            bool has_streaming_types = false;
             for (int i = 0; i < DM_ARRAY_SIZE(extensions); ++i)
             {
                 dmResource::HResourceType type;
-                dmResource::Result result = dmResource::GetTypeFromExtension(engine->m_Factory, extensions[i], &type);
+                dmResource::Result result = dmResource::GetTypeFromExtension(factory, extensions[i], &type);
                 if (dmResource::RESULT_OK != result)
                 {
-                    dmLogWarning("Failed to find resource type %s, couldn't enable for streaming", extensions[i]);
+                    // Sound formats can be excluded from the build through an app manifest.
                     continue;
                 }
 
                 ResourceTypeSetStreaming(type, sound_streaming_preload_size);
+                has_streaming_types = true;
+            }
+
+            if (!has_streaming_types)
+            {
+                dmLogWarning("Sound streaming is enabled, but no supported sound resource types are registered. Include a sound format in the app manifest or disable 'sound.stream_enabled'.");
+                return false;
             }
         }
+
+        return true;
     }
 
     static void SetupPhysicsContextParams(dmGameSystem::PhysicsContext* physics, dmConfigFile::HConfig config)
@@ -1414,6 +1418,8 @@ namespace dmEngine
         window_params.m_Fullscreen              = (bool) dmConfigFile::GetInt(engine->m_Config, "display.fullscreen", 0);
         window_params.m_HighDPI                 = (bool) dmConfigFile::GetInt(engine->m_Config, "display.high_dpi", 0);
         window_params.m_FocusOnShow             = (bool) dmConfigFile::GetInt(engine->m_Config, "display.focus_on_show", 1);
+        window_params.m_Hidden                  = true; // Show the player after bootstrap content and display profiles are ready.
+        window_params.m_StorePlacement          = true;
         window_params.m_BackgroundColor         = clear_color;
 #if defined(__EMSCRIPTEN__)
         window_params.m_ContextAlphabits        = dmConfigFile::GetInt(engine->m_Config, "html5.transparent_graphics_context", 0) == 0 ? 0 : 8;
@@ -1590,7 +1596,7 @@ namespace dmEngine
 
         dmSound::InitializeParams sound_params;
         sound_params.m_OutputDevice = "default";
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_HAS_THREADS)
         sound_params.m_UseThread = false;
 #else
         sound_params.m_UseThread = dmConfigFile::GetInt(engine->m_Config, "sound.use_thread", 1) != 0;
@@ -1838,7 +1844,7 @@ namespace dmEngine
         dmEngine::ScriptSysEngineInitialize(script_lib_context.m_LuaState, engine);
 
         // setup streaming for resource types, before we load the first collection
-        SetupStreamingResourceTypes(engine);
+        SetupStreamingResourceTypes(engine->m_Factory, engine->m_Config);
 
         fact_result = dmResource::Get(engine->m_Factory, dmConfigFile::GetString(engine->m_Config, "bootstrap.main_collection", "/logic/main.collectionc"), (void**)&engine->m_MainCollectionResource);
         if (fact_result != dmResource::RESULT_OK)
@@ -2110,7 +2116,7 @@ bail:
                     dmGameSystem::UpdateScriptLibs(script_lib_context);
                     dmScript::Update(engine->m_ScriptContext);
                     extension_params.SetLuaContext(engine->m_ScriptContext);
-                    dmExtension::Update(extension_params, dt);
+                    dmExtension::Update(extension_params, engine->m_Stats.m_TotalTime + dt, dt);
                 }
 
                 bool esc_pressed = false;

@@ -1808,7 +1808,7 @@ namespace dmGraphics
      * resolution, memory limits, and various debugging/validation options.
      * @struct
      * @name ContextParams
-     * @member m_Window [type:dmPlatform::HWindow] Platform window handle to associate with the graphics context
+     * @member m_Window [type:HWindow] Platform window handle to associate with the graphics context
      * @member m_JobContext [type:dmJobSystem::HJobContext] Job system context for asynchronous operations
      * @member m_DefaultTextureMinFilter [type:dmGraphics::TextureFilter] Default minification filter for textures
      * @member m_DefaultTextureMagFilter [type:dmGraphics::TextureFilter] Default magnification filter for textures

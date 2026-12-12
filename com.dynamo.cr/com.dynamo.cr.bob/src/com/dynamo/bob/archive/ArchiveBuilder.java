@@ -535,7 +535,6 @@ public class ArchiveBuilder {
 
         ManifestBuilder manifestBuilder = new ManifestBuilder(doOutputManifestHashFile);
         manifestBuilder.setProjectIdentifier("<anonymous project>");
-        manifestBuilder.addSupportedEngineVersion(EngineVersion.sha1);
         manifestBuilder.setResourceHashAlgorithm(HashAlgorithm.HASH_SHA1);
         manifestBuilder.setSignatureHashAlgorithm(HashAlgorithm.HASH_SHA256);
         manifestBuilder.setSignatureSignAlgorithm(SignAlgorithm.SIGN_RSA);

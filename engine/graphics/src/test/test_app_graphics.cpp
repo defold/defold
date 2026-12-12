@@ -34,7 +34,7 @@
 #endif
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
-#include "../vulkan/graphics_vulkan_private.h"
+#include "vulkan_depth_test.h"
 #endif
 #include <dmsdk/graphics/graphics_vulkan.h>
 #include <platform/window.hpp>
@@ -220,8 +220,8 @@ struct EngineCtx
     HJobContext           m_JobContext;
 
     ITest* m_Test;
-    bool m_WindowClosed;
-    bool m_Failed;
+    bool   m_CloseRequested;
+    bool   m_Failed;
 
 } g_EngineCtx;
 
@@ -1089,13 +1089,19 @@ struct DepthOnlyRenderTargetTest : ClearBackbufferTest
             return;
 
         dmGraphics::HContext context = engine->m_GraphicsContext;
-        for (uint32_t attachments = 0; attachments < 4; ++attachments)
+        uint32_t case_count = 4;
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN && !SupportsSampledPackedDepthStencil(context, 128))
+        {
+            case_count = 2; // The last two cases sample packed depth/stencil.
+        }
+#endif
+        for (uint32_t attachments = 0; attachments < case_count; ++attachments)
         {
             const bool color = (attachments & 1) != 0;
             const bool stencil = (attachments & 2) != 0;
             dmGraphics::RenderTargetCreationParams params = {};
             params.m_DepthTexture                         = 1;
-            params.m_StencilTexture                       = stencil;
             params.m_DepthBufferParams.m_Format           = dmGraphics::TEXTURE_FORMAT_DEPTH;
             params.m_DepthBufferParams.m_Width            = 64;
             params.m_DepthBufferParams.m_Height           = 32;
@@ -2858,8 +2864,9 @@ struct StorageBufferTest : ITest
 static int OnWindowClose(void* user_data)
 {
     EngineCtx* engine = (EngineCtx*) user_data;
-    engine->m_WindowClosed = 1;
-    return 1;
+    engine->m_CloseRequested = true;
+    // Keep the native window open until the graphics adapter has released its surface.
+    return 0;
 }
 
 static void* EngineCreate(int argc, char** argv)
@@ -3085,6 +3092,10 @@ static void EngineDestroy(void* _engine)
     if (engine->m_JobContext)
         JobSystemDestroy(engine->m_JobContext);
 
+    dmPlatform::CloseWindow(engine->m_Window);
+    dmPlatform::DeleteWindow(engine->m_Window);
+    engine->m_Window = 0;
+
     engine->m_WasDestroyed++;
 }
 
@@ -3106,7 +3117,7 @@ static UpdateResult EngineUpdate(void* _engine)
 
     dmPlatform::PollEvents(engine->m_Window);
 
-    if (engine->m_WindowClosed)
+    if (engine->m_CloseRequested)
     {
         return RESULT_EXIT;
     }
@@ -3224,6 +3235,14 @@ static bool InstallAdapter(int argc, char **argv)
     return true;
 }
 
+// A close request must stop the test loop while keeping the native window available for graphics teardown.
+TEST(App, DeferWindowClose)
+{
+    EngineCtx engine = {};
+    ASSERT_EQ(0, OnWindowClose(&engine));
+    ASSERT_TRUE(engine.m_CloseRequested);
+}
+
 TEST(App, Run)
 {
     AppCtx ctx;
@@ -3256,6 +3275,7 @@ TEST(App, Run)
     ASSERT_EQ(1, g_EngineCtx.m_WasCreated);
     //ASSERT_EQ(200, g_EngineCtx.m_WasRun);
     ASSERT_EQ(1, g_EngineCtx.m_WasDestroyed);
+    ASSERT_EQ((HWindow)0, g_EngineCtx.m_Window);
     ASSERT_EQ(1, g_EngineCtx.m_WasResultCalled);
 }
 

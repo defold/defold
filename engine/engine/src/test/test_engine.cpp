@@ -57,7 +57,7 @@
 #include <emscripten/emscripten.h>
 #endif
 
-#if !defined(DM_HAS_THREADS) && defined(DM_SANITIZE_ADDRESS)
+#if (defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)) && defined(DM_SANITIZE_ADDRESS)
 #include <sanitizer/allocator_interface.h>
 #endif
 
@@ -656,6 +656,78 @@ static ExtensionResult DatastoreAppFinalize(ExtensionAppParams* params)
 
 DM_DECLARE_EXTENSION(TestDatastoreExtension, "TestDatastore", DatastoreAppInitialize, DatastoreAppFinalize, DatastoreInitialize, 0, 0, DatastoreFinalize)
 
+static dmResource::Result StreamingResourceCreate(const dmResource::ResourceCreateParams*)
+{
+    return dmResource::RESULT_OK;
+}
+
+static dmResource::Result StreamingResourceDestroy(const dmResource::ResourceDestroyParams*)
+{
+    return dmResource::RESULT_OK;
+}
+
+struct StreamingResourceTypesParams
+{
+    uint32_t    m_RegisteredTypes;
+    const char* m_Config;
+    bool        m_ExpectedSuccess;
+};
+
+class StreamingResourceTypesTest : public jc_test_params_class<StreamingResourceTypesParams>
+{
+    protected:
+    void SetUp() override
+    {
+        const char* config = GetParam().m_Config;
+        ASSERT_EQ(dmConfigFile::RESULT_OK, dmConfigFile::LoadFromBuffer(config, strlen(config), 0, 0, &m_Config));
+        dmResource::NewFactoryParams params;
+        m_Factory = dmResource::NewFactory(&params, ".");
+        ASSERT_NE((dmResource::HFactory)0, m_Factory);
+    }
+
+    void TearDown() override
+    {
+        dmResource::DeleteFactory(m_Factory);
+        dmConfigFile::Delete(m_Config);
+    }
+
+    dmResource::HFactory  m_Factory;
+    dmConfigFile::HConfig m_Config;
+};
+
+// Streaming setup succeeds when disabled or any Ogg, WAV or Opus format is registered (#13841).
+TEST_P(StreamingResourceTypesTest, Setup)
+{
+    const StreamingResourceTypesParams& params = GetParam();
+    const char* extensions[] = { "oggc", "wavc", "opusc" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(extensions); ++i)
+    {
+        if (params.m_RegisteredTypes & (1u << i))
+        {
+            ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(m_Factory, extensions[i], 0, 0, StreamingResourceCreate, 0, StreamingResourceDestroy, 0));
+        }
+    }
+
+    EXPECT_EQ(params.m_ExpectedSuccess, dmEngine::SetupStreamingResourceTypes(m_Factory, m_Config));
+}
+
+static StreamingResourceTypesParams streaming_resource_types_params[] = {
+    { 0, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", false },
+    { 1, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 2, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 3, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 4, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 5, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 6, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 7, "[sound]\nstream_enabled = 1\nstream_preload_size = 4096\n", true },
+    { 7, "[sound]\nstream_enabled = 1\n", true },
+    { 0, "[sound]\nstream_enabled = 0\nstream_preload_size = 4096\n", true },
+    { 7, "[sound]\nstream_enabled = 0\nstream_preload_size = 4096\n", true },
+    { 0, "", true },
+    { 7, "", true },
+};
+INSTANTIATE_TEST_CASE_P(SoundStreaming, StreamingResourceTypesTest, jc_test_values_in(streaming_resource_types_params));
+
 // Repeated New/Init lifecycles must reinstall the adapter cleared by engine finalization.
 TEST_F(EngineTest, GraphicsAdapterReinstalledAfterFinalize)
 {
@@ -985,7 +1057,46 @@ static void PreRunTextInput(dmEngine::HEngine engine, void* context)
     dmHID::AddKeyboardChar(engine->m_HidContext, 'A');
 }
 
+static void SetExpectedInputText(dmEngine::HEngine engine, const char* text, size_t size)
+{
+    lua_State* L = dmScript::GetLuaState(engine->m_ScriptContext);
+    lua_pushlstring(L, text, size);
+    lua_setglobal(L, "expected_input_text");
+}
 
+static void PreRunCountedTextInput(dmEngine::HEngine engine, void* context)
+{
+    dmGameObject::InputAction* action = (dmGameObject::InputAction*)context;
+    SetExpectedInputText(engine, action->m_Text, action->m_Count);
+    dmGameObject::HCollection collection = dmGameObject::ResCollectionGetCollection(engine->m_MainCollectionResource);
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(collection, action, 1));
+}
+
+static void PreRunFullKeyboardText(dmEngine::HEngine engine, void*)
+{
+    char text[dmHID::MAX_CHAR_COUNT];
+    memset(text, 'A', sizeof(text));
+    text[sizeof(text) - 2] = 'B';
+    text[sizeof(text) - 1] = 'C';
+    SetExpectedInputText(engine, text, sizeof(text) - 1);
+    for (uint32_t i = 0; i < sizeof(text); ++i)
+    {
+        dmHID::AddKeyboardChar(engine->m_HidContext, text[i]);
+    }
+}
+
+static int LaunchTextInput(FPreRun pre_run, void* context = 0)
+{
+    char project_path[256];
+    const char* argv[] = {
+        "test_engine",
+        "--config=bootstrap.main_collection=/text_input/text_input.collectionc",
+        "--config=input.game_binding=/text_input/text_input.input_bindingc",
+        "--config=dmengine.unload_builtins=0",
+        MAKE_PATH(project_path, "/game.projectc")
+    };
+    return Launch(DM_ARRAY_SIZE(argv), (char**)argv, pre_run, 0, context);
+}
 
 /*
  * TODO:
@@ -994,9 +1105,32 @@ static void PreRunTextInput(dmEngine::HEngine engine, void* context)
 
 TEST_F(EngineTest, TextInputActionFromHid)
 {
-    char project_path[256];
-    const char* argv[] = {"test_engine", "--config=bootstrap.main_collection=/text_input/text_input.collectionc", "--config=input.game_binding=/text_input/text_input.input_bindingc", "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc")};
-    ASSERT_EQ(0, Launch(DM_ARRAY_SIZE(argv), (char**)argv, PreRunTextInput, 0, 0));
+    ASSERT_EQ(0, LaunchTextInput(PreRunTextInput));
+}
+
+// Both script types must preserve an embedded NUL and every byte of a full, unterminated native action.
+TEST_F(EngineTest, TextInputActionUsesByteCount)
+{
+    dmGameObject::InputAction action;
+    action.m_ActionId = dmHashString64("text");
+    action.m_Source = dmHID::INPUT_SOURCE_TEXT;
+    action.m_HasText = 1;
+
+    const char embedded_nul[] = { 'A', '\0', 'B' };
+    memcpy(action.m_Text, embedded_nul, sizeof(embedded_nul));
+    action.m_Count = sizeof(embedded_nul);
+    EXPECT_EQ(0, LaunchTextInput(PreRunCountedTextInput, &action));
+
+    memset(action.m_Text, 'A', sizeof(action.m_Text));
+    action.m_Text[sizeof(action.m_Text) - 1] = 'Z';
+    action.m_Count = sizeof(action.m_Text);
+    EXPECT_EQ(0, LaunchTextInput(PreRunCountedTextInput, &action));
+}
+
+// Both script types must receive exactly the stored text bytes when keyboard input fills the HID buffer.
+TEST_F(EngineTest, TextInputActionFromFullHidBuffer)
+{
+    ASSERT_EQ(0, LaunchTextInput(PreRunFullKeyboardText));
 }
 
 #if defined(__EMSCRIPTEN__)
@@ -1580,10 +1714,9 @@ TEST_F(EngineTest, Project)
     ASSERT_GT(frame_count, 5u);
 }
 
-#if !defined(DM_HAS_THREADS) && defined(DM_SANITIZE_ADDRESS)
-// Single-threaded builds must release the engine job context during shutdown,
-// preventing the per-engine leak detected by the WASM ASAN CI run.
-TEST_F(EngineTest, SingleThreadedJobContextReleasedOnShutdown)
+#if (defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)) && defined(DM_SANITIZE_ADDRESS)
+// Shutdown must release the shared job context on each engine restart.
+TEST_F(EngineTest, JobContextReleasedOnShutdown)
 {
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);

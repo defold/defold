@@ -17,6 +17,8 @@
 
 #include "test_physics.h"
 #include <dlib/math.h>
+#include <dlib/array.h>
+#include <float.h>
 
 #if defined(PHYSICS_TEST_BULLET_3D)
 #include <BulletCollision/CollisionShapes/btBvhTriangleMeshShape.h>
@@ -95,9 +97,11 @@ bool ContactPointCallback(const dmPhysics::ContactPoint& contact_point, void* us
     }
 }
 
-#if defined(PHYSICS_TEST_BULLET_3D)
+#if defined(PHYSICS_TEST_BULLET_3D) || defined(PHYSICS_TEST_BOX3D)
 
+#if defined(PHYSICS_TEST_BULLET_3D)
 #include "../physics_3d.h"
+#endif
 
 Test3D::Test3D()
 : m_NewContextFunc(dmPhysics::NewContext3D)
@@ -805,6 +809,45 @@ TYPED_TEST(PhysicsTest, TriangleMeshScaledCubeSettles)
     dmPhysics::DeleteCollisionShape3D(ground_shape);
 }
 
+#endif
+
+#if defined(PHYSICS_TEST_BULLET_3D) || defined(PHYSICS_TEST_BOX3D)
+// Friction from a moving kinematic platform carries a resting dynamic box.
+TYPED_TEST(PhysicsTest, MovingKinematicPlatform)
+{
+    dmPhysics::HContext3D context = TestFixture::m_Context;
+    dmPhysics::HWorld3D world = TestFixture::m_World;
+    VisualObject platform, rider;
+    rider.m_Position = Point3(0.0f, 1.0f, 0.0f);
+    dmPhysics::CollisionObjectData data;
+    data.m_UserData = &platform;
+    data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_KINEMATIC;
+    data.m_Mass = 0.0f;
+    data.m_Friction = 1.0f;
+    dmPhysics::HCollisionShape3D floor_shape = dmPhysics::NewBoxShape3D(context, Vector3(6.0f, 0.5f, 3.0f));
+    dmPhysics::HCollisionObject3D floor = dmPhysics::NewCollisionObject3D(world, data, &floor_shape, 1);
+    data.m_UserData = &rider;
+    data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_DYNAMIC;
+    data.m_Mass = 1.0f;
+    dmPhysics::HCollisionShape3D box_shape = dmPhysics::NewBoxShape3D(context, Vector3(0.5f));
+    dmPhysics::HCollisionObject3D box = dmPhysics::NewCollisionObject3D(world, data, &box_shape, 1);
+
+    for (int i = 1; i <= 55; ++i)
+    {
+        platform.m_Position.setX(0.02f * i);
+        dmPhysics::StepWorld3D(world, TestFixture::m_StepWorldContext);
+    }
+
+    EXPECT_NEAR(1.1f, dmPhysics::GetWorldPosition3D(context, floor).getX(), 0.0001f);
+    EXPECT_GT(rider.m_Position.getX(), 0.8f);
+    dmPhysics::StepWorld3D(world, TestFixture::m_StepWorldContext);
+    EXPECT_NEAR(0.0f, dmPhysics::GetLinearVelocity3D(context, floor).getX(), 0.0001f);
+    dmPhysics::DeleteCollisionObject3D(world, box);
+    dmPhysics::DeleteCollisionObject3D(world, floor);
+    dmPhysics::DeleteCollisionShape3D(box_shape);
+    dmPhysics::DeleteCollisionShape3D(floor_shape);
+}
+
 TYPED_TEST(PhysicsTest, DynamicScalingUpdatesInertia)
 {
     TestFixture::RecreateContextAndWorld(PHYSICS_SCALE, true);
@@ -852,6 +895,9 @@ TYPED_TEST(PhysicsTest, DynamicScalingUpdatesInertia)
     dmPhysics::DeleteCollisionShape3D(shape);
 }
 
+#endif
+
+#if defined(PHYSICS_TEST_BULLET_3D)
 TYPED_TEST(PhysicsTest, TriangleMeshKinematicAndTrigger)
 {
     const float vertices[] = {
@@ -2857,17 +2903,23 @@ TYPED_TEST(PhysicsTest, ScaledImpulses)
         (*TestFixture::m_Test.m_StepWorldFunc)(TestFixture::m_World, TestFixture::m_StepWorldContext);
     }
 
+#if defined(PHYSICS_TEST_BOX3D)
+    ASSERT_TRUE(ud.m_CallbackCalled);
+    // Once the sphere rebounds, isolate the cancelling force from further ground contacts.
+    (*TestFixture::m_Test.m_SetEnabledFunc)(TestFixture::m_World, box_co_b, false);
+#endif
+
     steps = 10;
     float y = 0.0f;
     float applied_impulse = ud.m_AppliedImpulse;
-#if defined(PHYSICS_TEST_BOX2D)
+#if defined(PHYSICS_TEST_BOX2D) || defined(PHYSICS_TEST_BOX3D)
     // Box2D v3 reports the last substep's impulse, not the total impact impulse.
     // Previously duplicate callbacks doubled this value before the test halved it.
     const float impulse_velocity_factor = 1.0f;
 #else
     const float impulse_velocity_factor = 0.5f;
 #endif
-#if defined(PHYSICS_TEST_BULLET_3D)
+#if defined(PHYSICS_TEST_BULLET_3D) || defined(PHYSICS_TEST_BOX3D)
     const float position_tolerance = 0.015f;
 #else
     const float position_tolerance = 0.01f;

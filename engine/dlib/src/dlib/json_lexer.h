@@ -19,7 +19,7 @@
 #include <stdlib.h>
 #include <dlib/endian.h>
 #include <dlib/inline.h>
-#include <simd/simd.h>
+#include <dlib/simd/simd.h>
 #include "json_number.h"
 
 namespace dmJson

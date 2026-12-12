@@ -21,7 +21,6 @@
 #include <dlib/dalloca.h>
 #include <dlib/endian.hpp>
 #include <dlib/log.h>
-#include <dlib/sys.h>
 
 namespace dmResource
 {
@@ -78,30 +77,6 @@ namespace dmResource
 
         dmResource::BytesToHexString(digest, dmResource::HashLength(algorithm), (char*)hexDigest, hexDigestLength);
         return dmResource::MemCompare(hexDigest, hexDigestLength-1, expected, expected_length);
-    }
-
-    Result VerifyManifestSupportedEngineVersion(const dmResource::HManifest manifest)
-    {
-        // Calculate running dmengine version SHA1 hash
-        dmSys::EngineInfo engine_info;
-        dmSys::GetEngineInfo(&engine_info);
-        uint32_t engine_digest_len = dmResource::HashLength(dmLiveUpdateDDF::HASH_SHA1);
-        uint8_t* engine_digest = (uint8_t*) alloca(engine_digest_len * sizeof(uint8_t));
-
-        dmResource::CreateResourceHash(dmLiveUpdateDDF::HASH_SHA1, (const uint8_t*)engine_info.m_Version, strlen(engine_info.m_Version), engine_digest);
-
-        // Compare manifest supported versions to running dmengine version
-        dmLiveUpdateDDF::HashDigest* versions = manifest->m_DDFData->m_EngineVersions.m_Data;
-        for (uint32_t i = 0; i < manifest->m_DDFData->m_EngineVersions.m_Count; ++i)
-        {
-            if (memcmp(engine_digest, versions[i].m_Data.m_Data, engine_digest_len) == 0)
-            {
-                return RESULT_OK;
-            }
-        }
-
-        dmLogError("Loaded manifest does not support current engine version (%s)", engine_info.m_Version);
-        return RESULT_VERSION_MISMATCH;
     }
 
     // static Result VerifyManifestBundledResources(dmResourceArchive::HArchiveIndexContainer archive, const dmResource::HManifest manifest)
