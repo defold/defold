@@ -38,6 +38,16 @@ static int g_view_type = NATIVE_NO_API;
     return dmNativeGetiOSSupportedInterfaceOrientations(window);
 }
 
+- (void)presentViewController:(UIViewController*)controller animated:(BOOL)animated completion:(void (^)(void))completion
+{
+    if (!self.presentedViewController)
+    {
+        [baseView recordWindowInsetsBeforePresentation];
+    }
+
+    [super presentViewController:controller animated:animated completion:completion];
+}
+
 - (void)dealloc
 {
     [baseView release];

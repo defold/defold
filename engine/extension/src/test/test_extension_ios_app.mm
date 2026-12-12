@@ -276,6 +276,528 @@ TEST_F(iOSSceneApplication, BundlePolicyDuringFullscreenPresentation)
     CheckFullscreenOrientationPolicy(m_Scene, m_Controller, mask);
 }
 
+#if defined(DM_TEST_IOS_ORIENTATION_LANDSCAPE)
+#if defined(DM_TEST_IOS_OPENGL)
+static const WindowsGraphicsApi g_TestGraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
+@interface CachedInsetsView : EAGLView
+#else
+static const WindowsGraphicsApi g_TestGraphicsApi = WINDOW_GRAPHICS_API_METAL;
+@interface CachedInsetsView : MetalView
+#endif
+@end
+
+// Keep the real renderer and control when this one view exposes its native insets.
+static enum
+{
+    INSETS_CACHED,
+    INSETS_RESTORE_ON_LAYOUT,
+    INSETS_RESTORE_ON_KEY,
+    INSETS_NATIVE
+} g_TestInsetState;
+static const UIEdgeInsets g_TestCachedInsets = { 32, 4, 8, 12 };
+
+@implementation CachedInsetsView
+- (UIEdgeInsets)safeAreaInsets
+{
+    return g_TestInsetState == INSETS_NATIVE ? [super safeAreaInsets] : g_TestCachedInsets;
+}
+
+- (void)layoutSubviews
+{
+    if (g_TestInsetState == INSETS_RESTORE_ON_LAYOUT)
+    {
+        g_TestInsetState = INSETS_NATIVE;
+    }
+
+    [super layoutSubviews];
+}
+
+@end
+
+// Model UIKit keeping the window and renderer stale until the game regains key status.
+@interface CachedInsetsWindow : UIWindow
+@end
+
+static bool g_WindowRotating;
+static unsigned int g_WindowKeyChanges;
+
+@implementation CachedInsetsWindow
+- (CGRect)frame
+{
+    CGRect frame = [super frame];
+    if (g_WindowRotating)
+    {
+        frame.size = CGSizeMake(frame.size.height, frame.size.width);
+    }
+
+    return frame;
+}
+
+- (UIEdgeInsets)safeAreaInsets
+{
+    return g_TestInsetState == INSETS_NATIVE ? [super safeAreaInsets] : g_TestCachedInsets;
+}
+
+- (void)becomeKeyWindow
+{
+    [super becomeKeyWindow];
+    ++g_WindowKeyChanges;
+    if (g_TestInsetState == INSETS_RESTORE_ON_KEY)
+    {
+        g_TestInsetState = INSETS_NATIVE;
+    }
+}
+
+@end
+
+static void WithCachedInsets(BaseView* view, void (^check)(void))
+{
+    Class renderer = object_getClass(view);
+    ASSERT_TRUE(renderer == [CachedInsetsView superclass]);
+    g_TestInsetState = INSETS_CACHED;
+    object_setClass(view, [CachedInsetsView class]);
+    check();
+    object_setClass(view, renderer);
+}
+
+static HWindow g_TestWindow;
+static unsigned int g_ResizeCount;
+static CGSize g_NotifiedSize;
+static WindowSafeArea g_NotifiedArea;
+
+static void RecordResize(void* user_data, uint32_t width, uint32_t height)
+{
+    ++g_ResizeCount;
+    g_NotifiedSize = CGSizeMake(width, height);
+    WindowGetSafeArea(g_TestWindow, &g_NotifiedArea);
+}
+
+@interface PortraitOverlay : UIViewController
+@end
+
+@implementation PortraitOverlay
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations
+{
+    return UIInterfaceOrientationMaskPortrait;
+}
+
+- (BOOL)shouldAutorotate
+{
+    return NO;
+}
+
+@end
+
+static void CheckNotifiedSafeArea(BaseView* view, UIEdgeInsets insets)
+{
+    const CGFloat scale = view.contentScaleFactor;
+    const uint32_t width = (uint32_t)lrint(view.bounds.size.width * scale);
+    const uint32_t height = (uint32_t)lrint(view.bounds.size.height * scale);
+    const int32_t left = (int32_t)lrint(insets.left * scale);
+    const int32_t right = (int32_t)lrint(insets.right * scale);
+    const int32_t top = (int32_t)lrint(insets.top * scale);
+    const int32_t bottom = (int32_t)lrint(insets.bottom * scale);
+
+    EXPECT_EQ(width, (uint32_t)g_NotifiedSize.width);
+    EXPECT_EQ(height, (uint32_t)g_NotifiedSize.height);
+    EXPECT_EQ(left, g_NotifiedArea.m_InsetLeft);
+    EXPECT_EQ(right, g_NotifiedArea.m_InsetRight);
+    EXPECT_EQ(top, g_NotifiedArea.m_InsetTop);
+    EXPECT_EQ(bottom, g_NotifiedArea.m_InsetBottom);
+    EXPECT_EQ(left, g_NotifiedArea.m_X);
+    EXPECT_EQ(bottom, g_NotifiedArea.m_Y);
+    EXPECT_EQ(width - left - right, g_NotifiedArea.m_Width);
+    EXPECT_EQ(height - top - bottom, g_NotifiedArea.m_Height);
+
+    WindowSafeArea current;
+    ASSERT_TRUE(WindowGetSafeArea(g_TestWindow, &current));
+    EXPECT_EQ(0, memcmp(&current, &g_NotifiedArea, sizeof(current)));
+}
+
+static void CheckCachedInsets(BaseView* view, bool resizeDrawable, unsigned int stalePolls)
+{
+    UIEdgeInsets nativeInsets = view.window.safeAreaInsets;
+    g_TestInsetState = INSETS_CACHED;
+    UIEdgeInsets cachedInsets = view.safeAreaInsets;
+    ASSERT_FALSE(UIEdgeInsetsEqualToEdgeInsets(cachedInsets, nativeInsets));
+    WindowSetSize(g_TestWindow, WindowGetWidth(g_TestWindow), WindowGetHeight(g_TestWindow));
+    CheckNotifiedSafeArea(view, cachedInsets);
+    unsigned int before = g_ResizeCount;
+    CGFloat scale = view.contentScaleFactor;
+    if (resizeDrawable)
+    {
+        view.contentScaleFactor = scale == 1.0 ? 2.0 : 1.0;
+        view.layer.contentsScale = view.contentScaleFactor;
+        [view setNeedsLayout];
+    }
+
+    bool checkFramebuffer = g_TestGraphicsApi == WINDOW_GRAPHICS_API_OPENGLES && !resizeDrawable;
+    if (checkFramebuffer)
+    {
+        [view setCurrentContext];
+        glClearColor(1, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+
+    for (unsigned int i = 0; i < stalePolls; ++i)
+    {
+        WindowPollEvents(g_TestWindow);
+        if (resizeDrawable && i == 0)
+        {
+            // The drawable cannot wait for the insets to settle.
+            ++before;
+            CheckNotifiedSafeArea(view, cachedInsets);
+        }
+
+        EXPECT_EQ(before, g_ResizeCount);
+        EXPECT_TRUE(UIEdgeInsetsEqualToEdgeInsets(view.safeAreaInsets, cachedInsets));
+    }
+
+    g_TestInsetState = INSETS_RESTORE_ON_LAYOUT;
+    [view setNeedsLayout];
+    if (stalePolls == 2)
+    {
+        // After the retry is spent, only a new UIKit event should restart recovery.
+        WindowPollEvents(g_TestWindow);
+        EXPECT_TRUE(UIEdgeInsetsEqualToEdgeInsets(view.safeAreaInsets, cachedInsets));
+        EXPECT_EQ(before, g_ResizeCount);
+        [view safeAreaInsetsDidChange];
+    }
+
+    WindowPollEvents(g_TestWindow);
+    EXPECT_TRUE(UIEdgeInsetsEqualToEdgeInsets(view.safeAreaInsets, nativeInsets));
+    CheckNotifiedSafeArea(view, nativeInsets);
+    EXPECT_EQ(before + 1U, g_ResizeCount);
+    WindowPollEvents(g_TestWindow);
+    EXPECT_EQ(before + 1U, g_ResizeCount);
+    if (checkFramebuffer)
+    {
+        GLubyte pixel[4] = {};
+        GLubyte magenta[] = { 255, 0, 255, 255 };
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        EXPECT_ARRAY_EQ(magenta, pixel);
+    }
+
+    if (resizeDrawable)
+    {
+        view.contentScaleFactor = scale;
+        view.layer.contentsScale = scale;
+        [view setNeedsLayout];
+        [view layoutIfNeeded];
+        WindowPollEvents(g_TestWindow);
+    }
+}
+
+static BOOL IsLandscapeViewReady(BaseView* view, UIWindow* window)
+{
+    return view.window == window && !window.rootViewController.transitionCoordinator &&
+           UIInterfaceOrientationIsLandscape(window.windowScene.interfaceOrientation) &&
+           CGRectEqualToRect([view convertRect:view.bounds toView:window], window.bounds) &&
+           UIEdgeInsetsEqualToEdgeInsets(view.safeAreaInsets, window.safeAreaInsets);
+}
+
+static BOOL PresentOverlay(UIViewController* presenter, UIViewController* overlay, BOOL animated)
+{
+    overlay.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    __block BOOL presented = NO;
+    [presenter presentViewController:overlay animated:animated completion:^{ presented = YES; }];
+    return WaitUntil(^BOOL { return presented; });
+}
+
+static BOOL DismissOverlay(UIViewController* controller, BOOL animated)
+{
+    __block BOOL dismissed = NO;
+    [controller dismissViewControllerAnimated:animated completion:^{ dismissed = YES; }];
+    return WaitUntil(^BOOL { return dismissed; });
+}
+
+// Dismissing a portrait overlay must deliver the restored area to a landscape game's listener.
+TEST_F(iOSSceneApplication, SafeAreaAfterPortraitDismissal)
+{
+    BaseView* view = m_Controller.baseView;
+    UIWindow* window = m_Delegate.window;
+    ASSERT_TRUE(WaitUntil(^BOOL { return IsLandscapeViewReady(view, window); }));
+    WindowPollEvents(g_TestWindow);
+    UIEdgeInsets landscapeInsets = window.safeAreaInsets;
+    PortraitOverlay* overlay = [[[PortraitOverlay alloc] init] autorelease];
+    ASSERT_TRUE(PresentOverlay(m_Controller, overlay, YES));
+    WindowPollEvents(g_TestWindow);
+    BOOL changed = !UIEdgeInsetsEqualToEdgeInsets(view.safeAreaInsets, landscapeInsets);
+    unsigned int before = g_ResizeCount;
+
+    ASSERT_TRUE(DismissOverlay(overlay, YES));
+    ASSERT_TRUE(WaitUntil(^BOOL {
+        WindowPollEvents(g_TestWindow);
+        return IsLandscapeViewReady(view, window) && UIEdgeInsetsEqualToEdgeInsets(window.safeAreaInsets, landscapeInsets) &&
+               (!changed || g_ResizeCount > before);
+    }));
+    // A device without a cutout may never change its insets or send a resize.
+    if (changed)
+    {
+        CheckNotifiedSafeArea(view, landscapeInsets);
+    }
+}
+
+// Closing a portrait sheet over an ad must leave the host alone until it also closes.
+TEST_F(iOSSceneApplication, SafeAreaAfterNestedPortraitDismissal)
+{
+    BaseView* view = m_Controller.baseView;
+    UIWindow* window = m_Delegate.window;
+    ASSERT_TRUE(WaitUntil(^BOOL { return IsLandscapeViewReady(view, window); }));
+    UIEdgeInsets landscapeInsets = window.safeAreaInsets;
+    UIViewController* host = [[[UIViewController alloc] init] autorelease];
+    PortraitOverlay* sheet = [[[PortraitOverlay alloc] init] autorelease];
+    ASSERT_TRUE(PresentOverlay(m_Controller, host, NO));
+    ASSERT_TRUE(PresentOverlay(host, sheet, NO));
+    ASSERT_TRUE(DismissOverlay(sheet, NO));
+
+    WithCachedInsets(view, ^{
+        WindowSetSize(g_TestWindow, WindowGetWidth(g_TestWindow), WindowGetHeight(g_TestWindow));
+        CheckNotifiedSafeArea(view, g_TestCachedInsets);
+        g_TestInsetState = INSETS_RESTORE_ON_LAYOUT;
+        [view setNeedsLayout];
+        WindowPollEvents(g_TestWindow);
+        EXPECT_EQ(INSETS_RESTORE_ON_LAYOUT, g_TestInsetState);
+
+        g_TestInsetState = INSETS_CACHED;
+        ASSERT_TRUE(DismissOverlay(host, NO));
+        unsigned int before = g_ResizeCount;
+        g_TestInsetState = INSETS_RESTORE_ON_LAYOUT;
+        [view setNeedsLayout];
+        EXPECT_TRUE(WaitUntil(^BOOL {
+            WindowPollEvents(g_TestWindow);
+            return g_ResizeCount > before && IsLandscapeViewReady(view, window);
+        }));
+        CheckNotifiedSafeArea(view, landscapeInsets);
+    });
+}
+
+// An extension's additional insets are intentional and must reach the listener unchanged.
+TEST_F(iOSSceneApplication, SafeAreaWithAdditionalInsets)
+{
+    BaseView* view = m_Controller.baseView;
+    ASSERT_TRUE(WaitUntil(^BOOL { return IsLandscapeViewReady(view, m_Delegate.window); }));
+    UIEdgeInsets extra = UIEdgeInsetsMake(5, 6, 7, 8);
+    m_Controller.additionalSafeAreaInsets = extra;
+    [m_Controller.view layoutIfNeeded];
+    UIEdgeInsets expected = view.safeAreaInsets;
+    EXPECT_FALSE(UIEdgeInsetsEqualToEdgeInsets(expected, view.window.safeAreaInsets));
+    [view safeAreaInsetsDidChange];
+    unsigned int before = g_ResizeCount;
+    WindowPollEvents(g_TestWindow);
+    WindowPollEvents(g_TestWindow);
+    EXPECT_EQ(before + 1U, g_ResizeCount);
+    EXPECT_TRUE(UIEdgeInsetsEqualToEdgeInsets(extra, m_Controller.additionalSafeAreaInsets));
+    CheckNotifiedSafeArea(view, expected);
+
+    m_Controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
+    [m_Controller.view layoutIfNeeded];
+    WindowPollEvents(g_TestWindow);
+}
+
+// If UIKit settles after the last forced layout without another change event,
+// the listener should still get exactly one notification with the corrected area.
+TEST_F(iOSSceneApplication, SafeAreaNotificationAfterRetry)
+{
+    BaseView* view = m_Controller.baseView;
+    ASSERT_TRUE(WaitUntil(^BOOL { return IsLandscapeViewReady(view, m_Delegate.window); }));
+    WindowPollEvents(g_TestWindow);
+    WithCachedInsets(view, ^{
+        unsigned int before = g_ResizeCount;
+        [view safeAreaInsetsDidChange];
+        WindowPollEvents(g_TestWindow);
+        EXPECT_EQ(before, g_ResizeCount);
+        WindowPollEvents(g_TestWindow);
+        EXPECT_EQ(before, g_ResizeCount);
+        g_TestInsetState = INSETS_NATIVE;
+        WindowPollEvents(g_TestWindow);
+        EXPECT_EQ(before + 1U, g_ResizeCount);
+        CheckNotifiedSafeArea(view, view.window.safeAreaInsets);
+        WindowPollEvents(g_TestWindow);
+        EXPECT_EQ(before + 1U, g_ResizeCount);
+    });
+}
+
+enum WindowInsetRecovery
+{
+    BEFORE_KEY_CHANGE,
+    ON_KEY_CHANGE,
+    AFTER_KEY_CHANGE
+};
+
+static void CheckRootDismissal(ViewController* controller, UIWindow* window, WindowInsetRecovery recovery)
+{
+    BaseView* view = controller.baseView;
+    ASSERT_TRUE(WaitUntil(^BOOL { return window.isKeyWindow && IsLandscapeViewReady(view, window); }));
+    Class windowClass = object_getClass(window);
+    ASSERT_TRUE(windowClass == [CachedInsetsWindow superclass]);
+    UIEdgeInsets landscapeInsets = window.safeAreaInsets;
+    WindowSafeArea expected;
+    ASSERT_TRUE(WindowGetSafeArea(g_TestWindow, &expected));
+    PortraitOverlay* overlay = [[[PortraitOverlay alloc] init] autorelease];
+    ASSERT_TRUE(PresentOverlay(controller, overlay, NO));
+
+    __block BOOL restored = NO;
+    WithCachedInsets(view, ^{
+        ASSERT_TRUE(DismissOverlay(controller, YES));
+        g_WindowKeyChanges = 0;
+        object_setClass(window, [CachedInsetsWindow class]);
+        EXPECT_FALSE(UIEdgeInsetsEqualToEdgeInsets(window.safeAreaInsets, landscapeInsets));
+        EXPECT_TRUE(UIEdgeInsetsEqualToEdgeInsets(view.safeAreaInsets, window.safeAreaInsets));
+        WindowSetSize(g_TestWindow, WindowGetWidth(g_TestWindow), WindowGetHeight(g_TestWindow));
+        CheckNotifiedSafeArea(view, window.safeAreaInsets);
+        unsigned int before = g_ResizeCount;
+        // The game can finish rotating one frame before the scene does.
+        g_WindowRotating = true;
+        [view safeAreaInsetsDidChange];
+        WindowPollEvents(g_TestWindow);
+        g_WindowRotating = false;
+        EXPECT_EQ(before, g_ResizeCount);
+        EXPECT_EQ(INSETS_CACHED, g_TestInsetState);
+        WindowPollEvents(g_TestWindow);
+        EXPECT_EQ(0U, g_WindowKeyChanges);
+        if (recovery == AFTER_KEY_CHANGE)
+        {
+            EXPECT_TRUE(WaitUntil(^BOOL {
+                if (!g_WindowKeyChanges)
+                {
+                    WindowPollEvents(g_TestWindow);
+                }
+
+                return g_WindowKeyChanges != 0;
+            }));
+            // Both getters still agree on stale insets. UIKit corrects them
+            // silently after another poll, without a new inset event.
+            WindowPollEvents(g_TestWindow);
+            EXPECT_EQ(before, g_ResizeCount);
+        }
+
+        g_TestInsetState = recovery == ON_KEY_CHANGE ? INSETS_RESTORE_ON_KEY : INSETS_NATIVE;
+
+        restored = WaitUntil(^BOOL {
+            WindowPollEvents(g_TestWindow);
+            return g_ResizeCount > before && window.isKeyWindow && IsLandscapeViewReady(view, window) &&
+                   UIEdgeInsetsEqualToEdgeInsets(window.safeAreaInsets, landscapeInsets) &&
+                   memcmp(&g_NotifiedArea, &expected, sizeof(expected)) == 0;
+        });
+        EXPECT_EQ(recovery == BEFORE_KEY_CHANGE ? 0U : 1U, g_WindowKeyChanges);
+        if (recovery == AFTER_KEY_CHANGE)
+        {
+            EXPECT_EQ(before + 1U, g_ResizeCount);
+        }
+
+        object_setClass(window, windowClass);
+    });
+    if (!restored)
+    {
+        [view safeAreaInsetsDidChange];
+        WindowPollEvents(g_TestWindow);
+    }
+
+    ASSERT_TRUE(restored);
+    CheckNotifiedSafeArea(view, landscapeInsets);
+}
+
+// Root dismissal must notify once the window recovers, including a silent
+// correction after the key change. Early recovery needs no key change.
+TEST_F(iOSSceneApplication, SafeAreaAfterRootDismissal)
+{
+    CheckRootDismissal(m_Controller, m_Delegate.window, ON_KEY_CHANGE);
+    CheckRootDismissal(m_Controller, m_Delegate.window, BEFORE_KEY_CHANGE);
+    CheckRootDismissal(m_Controller, m_Delegate.window, AFTER_KEY_CHANGE);
+}
+
+// An extension can keep another window key after dismissal. Ordinary inset
+// notifications must still reach the visible game without taking focus.
+TEST_F(iOSSceneApplication, SafeAreaWhileAnotherWindowIsKey)
+{
+    BaseView* view = m_Controller.baseView;
+    UIWindow* window = m_Delegate.window;
+    ASSERT_TRUE(WaitUntil(^BOOL { return IsLandscapeViewReady(view, window); }));
+    WindowPollEvents(g_TestWindow);
+    UIViewController* overlay = [[[UIViewController alloc] init] autorelease];
+    ASSERT_TRUE(PresentOverlay(m_Controller, overlay, NO));
+    ASSERT_TRUE(DismissOverlay(overlay, NO));
+
+    UIWindow* other = [[[UIWindow alloc] initWithWindowScene:m_Scene] autorelease];
+    AppearanceObserver* observer = [[[AppearanceObserver alloc] init] autorelease];
+    other.rootViewController = observer;
+    [other makeKeyAndVisible];
+    EXPECT_TRUE(WaitUntil(^BOOL {
+        return other.isKeyWindow && observer->m_AppearanceCount && IsLandscapeViewReady(view, window);
+    }));
+    unsigned int before = g_ResizeCount;
+    [view safeAreaInsetsDidChange];
+    WindowPollEvents(g_TestWindow);
+    WindowPollEvents(g_TestWindow);
+    EXPECT_EQ(before + 1U, g_ResizeCount);
+    EXPECT_TRUE(other.isKeyWindow);
+    [window makeKeyWindow];
+    other.hidden = YES;
+    other.windowScene = nil;
+    WindowPollEvents(g_TestWindow);
+}
+
+// Disconnecting before the reference controller appears must free the old
+// scene's window and let the retained renderer report insets after reconnect.
+TEST_F(iOSSceneApplication, SafeAreaCheckAcrossSceneDisconnect)
+{
+    BaseView* view = m_Controller.baseView;
+    UIWindow* window = m_Delegate.window;
+    ASSERT_TRUE(WaitUntil(^BOOL { return window.isKeyWindow && IsLandscapeViewReady(view, window); }));
+    WindowPollEvents(g_TestWindow);
+    Class windowClass = object_getClass(window);
+    ASSERT_TRUE(windowClass == [CachedInsetsWindow superclass]);
+    AppearanceObserver* observer = [[[AppearanceObserver alloc] init] autorelease];
+    [m_Controller addChildViewController:observer];
+    [m_Controller.view addSubview:observer.view];
+    [observer didMoveToParentViewController:m_Controller];
+    ASSERT_TRUE(WaitUntil(^BOOL { return observer->m_AppearanceCount == 1; }));
+    NSArray* windows = m_Scene.windows;
+    [view recordWindowInsetsBeforePresentation];
+    WithCachedInsets(view, ^{
+        object_setClass(window, [CachedInsetsWindow class]);
+        WindowPollEvents(g_TestWindow);
+        object_setClass(window, windowClass);
+    });
+
+    NSMutableArray* added = [NSMutableArray arrayWithArray:m_Scene.windows];
+    [added removeObjectsInArray:windows];
+    ASSERT_EQ(1U, added.count);
+    UIWindow* reference = added.firstObject;
+    [m_Delegate sceneDidDisconnect:m_Scene];
+    EXPECT_EQ((void*)nil, (void*)reference.windowScene);
+    EXPECT_TRUE(WaitUntil(^BOOL { return observer->m_DisappearanceCount == 1; }));
+    [m_Delegate scene:m_Scene willConnectToSession:m_Scene.session options:g_ConnectionOptions];
+    [m_Delegate sceneDidBecomeActive:m_Scene];
+    EXPECT_TRUE(WaitUntil(^BOOL {
+        return observer->m_AppearanceCount == 2 && IsLandscapeViewReady(view, m_Delegate.window);
+    }));
+    unsigned int before = g_ResizeCount;
+    [view safeAreaInsetsDidChange];
+    WindowPollEvents(g_TestWindow);
+    EXPECT_EQ(before + 1U, g_ResizeCount);
+    [observer willMoveToParentViewController:nil];
+    [observer.view removeFromSuperview];
+    [observer removeFromParentViewController];
+}
+
+// A stale render view gets one more layout on the next poll. Inset-only recovery
+// must preserve the rendered frame, and a drawable resize must reach the same callback.
+TEST_F(iOSSceneApplication, CachedSafeAreaRefresh)
+{
+    BaseView* view = m_Controller.baseView;
+    ASSERT_TRUE(WaitUntil(^BOOL { return IsLandscapeViewReady(view, m_Delegate.window); }));
+    WindowPollEvents(g_TestWindow);
+    WithCachedInsets(view, ^{
+        CheckCachedInsets(view, false, 1);
+        CheckCachedInsets(view, false, 2);
+        CheckCachedInsets(view, true, 0);
+        CheckCachedInsets(view, true, 1);
+    });
+}
+#endif
+
 // The last valid legacy result must override the bundle on iOS 27 and earlier;
 // invalid masks and recursive queries must fall back without combining masks.
 TEST_F(iOSSceneApplication, ApplicationOrientationPrecedence)
@@ -695,7 +1217,24 @@ TEST_F(iOSSceneApplication, MarkedTextStyleLifetime)
 - (void)runTests:(NSTimer*)timer
 {
     g_TestsStarted = YES;
+#if defined(DM_TEST_IOS_ORIENTATION_LANDSCAPE)
+    g_TestWindow = WindowNew();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = g_TestGraphicsApi;
+    params.m_ResizeCallback = RecordResize;
+    if (!g_TestWindow || WindowOpen(g_TestWindow, &params) != WINDOW_RESULT_OK)
+    {
+        fprintf(stderr, "Failed to open the iOS test window.\n");
+        exit(1);
+    }
+
+    int result = jc_test_run_all();
+    WindowDelete(g_TestWindow);
+    exit(result);
+#else
     exit(jc_test_run_all());
+#endif
 }
 @end
 

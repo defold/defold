@@ -101,13 +101,13 @@ namespace dmPlatform
 
     bool GetSafeAreaiOS(HWindow window, WindowSafeArea* out)
     {
-        UIView* view = (UIView*)dmNativeGetiOSUIView();
-        if (!view || ![view respondsToSelector:@selector(safeAreaInsets)])
+        BaseView* view = (BaseView*)dmNativeGetiOSUIView();
+        if (![view respondsToSelector:@selector(readSafeAreaInsets)])
         {
             return false;
         }
 
-        UIEdgeInsets insets = view.safeAreaInsets;
+        UIEdgeInsets insets = [view readSafeAreaInsets];
         const uint32_t window_width = GetWindowWidth(window);
         const uint32_t window_height = GetWindowHeight(window);
 
