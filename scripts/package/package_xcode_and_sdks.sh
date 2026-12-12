@@ -85,6 +85,16 @@ function package_xcode() {
     mkdir -p $intermediate_folder/$inner_folder_name/Developer/Toolchains
     cp -R $XCODE/$_name $intermediate_folder/$inner_folder_name/Developer/Toolchains
 
+    # The macro plugins of the SDK frameworks (e.g. SwiftUIMacros for @State) live in the
+    # platform folders of Xcode, where swiftc doesn't look for an SDK outside of Xcode.app.
+    # Extender passes them with -plugin-path. Simulators use the plugins of the device platform.
+    for platform in iPhoneOS MacOSX; do
+        local plugins=Platforms/${platform}.platform/Developer/usr/lib/swift/host/plugins
+        echo "Copy ${platform} Swift macro plugins to $intermediate_folder/$inner_folder_name/Developer/$plugins"
+        mkdir -p $intermediate_folder/$inner_folder_name/Developer/$plugins
+        cp -R $XCODE_CONTENTS/Developer/$plugins/ $intermediate_folder/$inner_folder_name/Developer/$plugins
+    done
+
     link_name=${name}${version}.${namesuffix}
     ln -s $inner_folder_name/Developer/Toolchains/$_name $intermediate_folder/$link_name
 
