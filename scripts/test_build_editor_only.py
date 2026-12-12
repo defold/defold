@@ -22,6 +22,20 @@ class EditorOnlyTests(unittest.TestCase):
             'GITHUB_SHA': self.head, 'GITHUB_REF_NAME': 'editor/feature',
             'GITHUB_RUN_ID': '100', 'DM_ARCHIVE_DOMAIN': 'example.invalid'}))
 
+    # Skipping the selector job used to skip Bob, SDK and editor jobs on manual and release builds.
+    def test_full_build_keeps_selector_job(self):
+        import yaml
+
+        workflow = Path(__file__).resolve().parents[1] / '.github/workflows/main-ci.yml'
+        selector = yaml.safe_load(workflow.read_text())['jobs']['select-engine']
+        self.assertEqual("github.event_name != 'pull_request'", selector['if'])
+        steps = {step['id']: step for step in selector['steps'] if 'id' in step}
+        self.assertIn("github.event_name == 'push'", steps['history']['if'])
+        for branch in ('dev', 'beta', 'master'):
+            self.assertIn(f"github.ref_name != '{branch}'", steps['history']['if'])
+        self.assertTrue(steps['history']['continue-on-error'])
+        self.assertEqual("steps.history.outcome == 'success'", steps['select']['if'])
+
     # Only editor files may change, and both sides of renames must be checked.
     def test_change_filter(self):
         for paths, expected in (
