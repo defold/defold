@@ -8,17 +8,23 @@ legacy Waf merge task.
 
 import argparse
 import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'build_tools'))
+from sdk import ANDROID_NDK_API_VERSION
 
 
 def merge(output, required_inputs, optional_inputs):
     os.makedirs(os.path.dirname(output), exist_ok=True)
     inputs = list(required_inputs)
     inputs.extend(path for path in optional_inputs if os.path.exists(path))
+    api_version = ANDROID_NDK_API_VERSION.encode('ascii')
 
     with open(output, 'wb') as out_f:
         for path in inputs:
             with open(path, 'rb') as in_f:
-                out_f.write(in_f.read())
+                out_f.write(in_f.read().replace(b'@ANDROID_NDK_API_VERSION@', api_version))
 
 
 def main():

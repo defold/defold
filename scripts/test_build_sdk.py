@@ -593,6 +593,39 @@ class SdkInstallationTests(unittest.TestCase):
                         self.assertEqual(target == 'armv7-android' and host.endswith('-macos'), web_sdk in downloads)
 
 
+class AndroidNdkTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, ANDROID_SDK_ROOT=str(self.root)))
+        self.enterContext(mock.patch.object(build.sdk, 'ANDROID_NDK_VERSION', '30'))
+        self.enterContext(mock.patch.object(build.sdk, 'ANDROID_NDK_REVISION', '30.0.123'))
+
+    def install_ndk(self, name, revision):
+        ndk = self.root / name
+        ndk.mkdir(parents=True)
+        (ndk / 'source.properties').write_text(f'Pkg.Revision = {revision}\n')
+        return str(ndk)
+
+    # A renamed or outdated NDK must report its actual revision, path and required replacement.
+    def test_android_ndk_minimum(self):
+        for location, find in (
+                ('android-ndk-r30', lambda: build.sdk.get_android_ndk_path(self.root)),
+                ('ndk/30.0.123', lambda: build.sdk.get_android_local_ndk_path('arm64-android'))):
+            with self.subTest(location=location):
+                path = self.install_ndk(location, '29.1.456')
+                with self.assertRaises(build.sdk.SDKException) as error:
+                    find()
+                for expected in ('29.1.456', path, 'r30 or newer', 'ndk;30.0.123'):
+                    self.assertIn(expected, str(error.exception))
+
+    # Python preflight should select the same supported toolchain as CMake when multiple NDKs coexist.
+    def test_android_ndk_preference(self):
+        self.install_ndk('ndk/29.0.0', '29.0.0')
+        for revision in ('31.0.0', '30.1.0', '30.10.0', '30.0.123'):
+            expected = self.install_ndk('ndk/' + revision, revision)
+            self.assertEqual(expected, build.sdk.get_android_local_ndk_path('arm64-android'))
+
+
 class SdkCheckTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
@@ -1045,6 +1078,25 @@ message("DEFOLD_SDK_CHECK\\tProtoc\\t${_protoc_ver}\\t${_DEFOLD_PROTOC_REAL}")
 
 
 class PlatformSdkPackagingTests(unittest.TestCase):
+    # A new native minimum must reach every extension compiler when the engine SDK is generated.
+    def test_android_extension_compilers_use_the_engine_api_level(self):
+        import yaml
+
+        extender = Path(__file__).resolve().parents[1] / 'share' / 'extender'
+        api = '23'
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(build.sdk, 'ANDROID_NDK_API_VERSION', api):
+            output = Path(directory) / 'build.yml'
+            merge = runpy.run_path(str(extender / 'scripts' / 'merge_extender_config.py'))['merge']
+            merge(output, [extender / 'build_input.yml'], [])
+            platforms = yaml.safe_load(output.read_text())['platforms']
+
+        self.assertEqual(api, platforms['android']['env']['ANDROID_NDK_API_VERSION'])
+        self.assertEqual(api, platforms['android']['env']['NDK_VERSION'])
+        for platform in ('armv7-android', 'arm64-android', 'x86_64-android'):
+            with self.subTest(platform=platform):
+                compiler = build.sdk.get_android_clang_name(platform, api) + '++'
+                self.assertEqual('{{env.ANDROID_NDK_BIN_PATH}}/' + compiler, platforms[platform]['env']['NDK_CXX'])
+
     # Packaging drops build-time libraries from both roots without losing runtime or DDF dependencies.
     def test_sdk_excludes_build_time_libraries_and_preserves_runtime_tools(self):
         cases = (

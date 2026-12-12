@@ -62,6 +62,8 @@ import java.util.List;
 import android.content.pm.PackageInfo;
 
 public class DefoldActivity extends NativeActivity {
+    private static final int REQUEST_DEBUG_LOCAL_NETWORK = 0xdef0;
+
     // Must match values from sys.h
     private enum NetworkConnectivity {
         NETWORK_DISCONNECTED       (0),
@@ -275,6 +277,13 @@ public class DefoldActivity extends NativeActivity {
                 String ln = ai.metaData.getString(META_DATA_LIB_NAME);
                 if (ln != null) {
                     System.loadLibrary(ln);
+                }
+                // Android 17 gates the debug engine's mDNS announcements and editor connections.
+                if (savedInstanceState == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
+                        && getApplicationInfo().targetSdkVersion >= Build.VERSION_CODES.CINNAMON_BUN
+                        && ai.metaData.getBoolean("com.defold.request_debug_local_network")
+                        && checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[] { android.Manifest.permission.ACCESS_LOCAL_NETWORK }, REQUEST_DEBUG_LOCAL_NETWORK);
                 }
             }
         } catch (PackageManager.NameNotFoundException e) {

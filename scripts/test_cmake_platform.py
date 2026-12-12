@@ -877,6 +877,184 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/adapters.txt" "${symbols}\\n${libraries}
                     self.assertNotIn('X11-xcb', libraries)
                     self.assertNotIn('vulkan', libraries)
 
+    def write_android_ndk_project(self, root):
+        (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+set(DEFOLD_HOME "${CMAKE_CURRENT_SOURCE_DIR}")
+set(DEFOLD_SDK_ROOT "${DEFOLD_BUILD_HOME}/sdk")
+set(ENV{ANDROID_SDK_ROOT} "${DEFOLD_BUILD_HOME}/android-sdk")
+unset(ENV{ANDROID_HOME})
+set(ENV{HOME} "${DEFOLD_BUILD_HOME}")
+set(ENV{LOCALAPPDATA} "${DEFOLD_BUILD_HOME}")
+set(ENV{APPDATA} "${DEFOLD_BUILD_HOME}")
+set(TARGET_PLATFORM arm64-android)
+function(defold_log)
+endfunction()
+include(functions_sdk)
+include(sdk)
+project(android_ndk_selection LANGUAGES NONE)
+file(WRITE "${CMAKE_BINARY_DIR}/selected-ndk.txt" "${TEST_NDK_TOOLCHAIN}")
+if(SIMULATE_LEGACY_CACHE)
+    unset(DEFOLD_ANDROID_AUTO_TOOLCHAIN CACHE)
+    unset(SIMULATE_LEGACY_CACHE CACHE)
+endif()
+''')
+        (root / 'build_tools').mkdir()
+        jar = root / 'sdk/ext/share/java/android.jar'
+        jar.parent.mkdir(parents=True)
+        jar.touch()
+        d8 = root / 'android-sdk/build-tools/1.0.0' / ('d8.bat' if os.name == 'nt' else 'd8')
+        d8.parent.mkdir(parents=True)
+        d8.touch()
+        d8.chmod(0o755)
+
+    def write_android_ndk_pin(self, root, version):
+        (root / 'build_tools/sdk.py').write_text(
+            f"ANDROID_NDK_VERSION = '{version}'\n"
+            f"ANDROID_NDK_REVISION = '{version}.0.0'\n"
+            "ANDROID_BUILD_TOOLS_VERSION = '1.0.0'\n"
+            "ANDROID_SDK_PLATFORM = '1'\n"
+            "ANDROID_NDK_API_VERSION = '21'\n")
+
+    def write_android_toolchain(self, ndk, revision='30.0.0'):
+        toolchain = ndk / 'build/cmake/android.toolchain.cmake'
+        toolchain.parent.mkdir(parents=True)
+        (ndk / 'source.properties').write_text(f'Pkg.Revision = {revision}\n')
+        toolchain.write_text('set(TEST_NDK_TOOLCHAIN "${CMAKE_CURRENT_LIST_FILE}")\n')
+        return toolchain
+
+    # Report the installed revision even when the directory name looks current or a newer NDK is available.
+    def test_android_ndk_rejects_old_revision(self):
+        for override in (None, 'CMAKE_TOOLCHAIN_FILE', 'ANDROID_NDK', 'CMAKE_ANDROID_NDK'):
+            with self.subTest(override=override), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                self.write_android_ndk_project(root)
+                self.write_android_ndk_pin(root, 30)
+                ndk = root / 'android-sdk/ndk/30.0.0'
+                toolchain = self.write_android_toolchain(ndk, '29.1.123')
+                options = {}
+                if override:
+                    self.write_android_toolchain(root / 'sdk/ext/SDKs/android-ndk-r30')
+                    options[override] = (toolchain if override == 'CMAKE_TOOLCHAIN_FILE' else ndk).as_posix()
+                result = self.configure_project(root, **options)
+                self.assertNotEqual(0, result.returncode)
+                for expected in ('29.1.123', ndk.as_posix(), 'r30 or newer', 'ndk;30.0.0'):
+                    self.assertIn(expected, ' '.join(result.stdout.split()))
+
+    # A cached override must be checked again when a new engine version raises the minimum.
+    def test_android_ndk_rechecks_cached_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.write_android_ndk_project(root)
+            self.write_android_ndk_pin(root, 29)
+            ndk = root / 'standalone'
+            self.write_android_toolchain(ndk, '29.0.123')
+            result = self.configure_project(root, ANDROID_NDK=ndk.as_posix())
+            self.assertEqual(0, result.returncode, result.stdout)
+            self.write_android_ndk_pin(root, 30)
+            build = subprocess.run(['cmake', '--build', str(root / 'build')], capture_output=True, text=True)
+            self.assertNotEqual(0, build.returncode)
+            self.assertIn('29.0.123', build.stdout + build.stderr)
+            self.assertIn('r30 or newer', ' '.join((build.stdout + build.stderr).split()))
+
+    # An obsolete packaged NDK must not mask a compatible local update of the pinned major.
+    def test_android_ndk_skips_old_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.write_android_ndk_project(root)
+            self.write_android_ndk_pin(root, 30)
+            self.write_android_toolchain(root / 'sdk/ext/SDKs/android-ndk-r27', '27.0.0')
+            self.write_android_toolchain(root / 'android-sdk/ndk/31.0.0', '31.0.0')
+            update = self.write_android_toolchain(root / 'android-sdk/ndk/30.1.0', '30.1.0')
+            result = self.configure_project(root)
+            self.assertEqual(0, result.returncode, result.stdout)
+            self.assertEqual(update, Path((root / 'build/selected-ndk.txt').read_text()))
+
+    # The CI preflight must find the pinned NDK in either SDK layout when CMake runs with -P.
+    def test_android_ndk_lookup_in_script_mode(self):
+        modules = Path(__file__).resolve().parent / 'cmake'
+        for layout in ('sdk/ext/SDKs/android-ndk-r30', 'android-sdk/ndk/30.0.0'):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                self.write_android_ndk_project(root)
+                self.write_android_ndk_pin(root, 30)
+                toolchain = self.write_android_toolchain(root / layout)
+                script = root / 'check-ndk.cmake'
+                script.write_text('include(functions)\ninclude(sdk)\nmessage("${TEST_NDK_TOOLCHAIN}")\n')
+                result = subprocess.run([
+                    'cmake', f'-DCMAKE_MODULE_PATH={modules.as_posix()}', f'-DDEFOLD_HOME={root.as_posix()}',
+                    f'-DDEFOLD_SDK_ROOT={(root / "sdk").as_posix()}', '-DTARGET_PLATFORM=arm64-android',
+                    '-P', str(script)], env=dict(os.environ, ANDROID_SDK_ROOT=str(root / 'android-sdk')),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                self.assertEqual(0, result.returncode, result.stdout)
+                self.assertIn(toolchain.as_posix(), result.stdout)
+
+    # A pin change must stop an incremental build before it can reuse the previous compiler, including for old caches.
+    def test_android_ndk_pin_change_requires_fresh_configure(self):
+        for legacy_cache in (False, True):
+            with self.subTest(legacy_cache=legacy_cache), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                self.write_android_ndk_project(root)
+                self.write_android_ndk_pin(root, 27)
+                packages = root / 'sdk/ext/SDKs'
+                old = self.write_android_toolchain(packages / 'android-ndk-r27', '27.0.0')
+                new = self.write_android_toolchain(packages / 'android-ndk-r30')
+                configure = self.configure_project(root, SIMULATE_LEGACY_CACHE=legacy_cache)
+                self.assertEqual(0, configure.returncode, configure.stdout)
+                selected = root / 'build/selected-ndk.txt'
+                self.assertEqual(old, Path(selected.read_text()))
+                self.write_android_ndk_pin(root, 30)
+                build = subprocess.run(['cmake', '--build', str(root / 'build')], capture_output=True, text=True)
+                self.assertNotEqual(0, build.returncode)
+                diagnostic = build.stdout + build.stderr
+                for expected in (old.as_posix(), new.as_posix(), '--fresh'):
+                    self.assertIn(expected, diagnostic)
+                subprocess.check_output([*configure.args, '--fresh'], stderr=subprocess.STDOUT)
+                self.assertEqual(new, Path(selected.read_text()))
+
+    # Installing a previously missing pin must invalidate a fallback for both NDK layouts.
+    def test_android_ndk_install_invalidates_fallback(self):
+        for layout in ('sdk/ext/SDKs/android-ndk-r{}', 'android-sdk/ndk/{}.0.0'):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                self.write_android_ndk_project(root)
+                self.write_android_ndk_pin(root, 30)
+                old = self.write_android_toolchain(root / layout.format(31), '31.0.0')
+                configure = self.configure_project(root)
+                self.assertEqual(0, configure.returncode, configure.stdout)
+                self.assertEqual(old, Path((root / 'build/selected-ndk.txt').read_text()))
+                self.write_android_toolchain(root / layout.format(30))
+                build = subprocess.run(['cmake', '--build', str(root / 'build')], capture_output=True, text=True)
+                self.assertNotEqual(0, build.returncode)
+                self.assertIn('--fresh', build.stdout + build.stderr)
+
+    # Preserve supported explicit overrides, including those distinguishable in an older cache.
+    def test_android_ndk_override_survives_pin_change(self):
+        cases = (
+            ('CMAKE_TOOLCHAIN_FILE', 'sdk/ext/SDKs/android-ndk-r31', False),
+            ('ANDROID_NDK', 'sdk/ext/SDKs/android-ndk-r31', False),
+            ('CMAKE_ANDROID_NDK', 'sdk/ext/SDKs/android-ndk-r31', False),
+            ('ANDROID_NDK', 'standalone/android-ndk-r31', True),
+            ('CMAKE_ANDROID_NDK', 'sdk/ext/SDKs/android-ndk-r31', True),
+        )
+        for override, location, legacy_cache in cases:
+            with self.subTest(override=override, legacy_cache=legacy_cache), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                self.write_android_ndk_project(root)
+                self.write_android_ndk_pin(root, 27)
+                ndk = root / location
+                toolchain = self.write_android_toolchain(ndk, '31.0.0')
+                self.write_android_toolchain(root / 'sdk/ext/SDKs/android-ndk-r30')
+                explicit = toolchain if override == 'CMAKE_TOOLCHAIN_FILE' else ndk
+                configure = self.configure_project(root, SIMULATE_LEGACY_CACHE=legacy_cache,
+                                                   **{override: explicit.as_posix()})
+                self.assertEqual(0, configure.returncode, configure.stdout)
+                self.write_android_ndk_pin(root, 30)
+                build = subprocess.run(['cmake', '--build', str(root / 'build')], capture_output=True, text=True)
+                self.assertEqual(0, build.returncode, build.stdout + build.stderr)
+                self.assertEqual(toolchain, Path((root / 'build/selected-ndk.txt').read_text()))
+
     def configure_consumer(self, root, vulkan, opengl):
         # Generate the real platform/HID/graphics dependency graph with the host compiler.
         # No Android sources are compiled, so an NDK or populated SDK is unnecessary.

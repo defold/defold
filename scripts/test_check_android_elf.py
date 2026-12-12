@@ -1,8 +1,11 @@
 import contextlib
 import io
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 import check_android_elf
 
@@ -16,16 +19,56 @@ ALIGNED_HEADERS = '''
   GNU_RELRO      0x000700 0x0000000000004700 0x0000000000004700 0x0001e8 0x003900 R   0x1
 '''
 
+# Both segments end at 0x5000. The next writable LOAD starts on a separate page.
+ISOLATED_RELRO_HEADERS = ALIGNED_HEADERS.replace('0x003900', '0x000900')
+# Only RELRO ends at 0x5000. Its containing writable LOAD continues to 0x8000.
+SHARED_PAGE_HEADERS = ALIGNED_HEADERS.replace('0x003900 R ', '0x000900 R ')
+
 
 class AndroidElfTests(unittest.TestCase):
+    # Inspect the packaged bytes for both 64-bit ABIs, including libraries in AAB feature modules.
+    def test_packaged_libraries(self):
+        for suffix, prefix in [('.apk', ''), ('.aab', 'feature/')]:
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / ('game' + suffix)
+                members = [prefix + 'lib/arm64-v8a/libgame.so', prefix + 'lib/x86_64/libextension.so']
+                with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as package:
+                    package.writestr(members[0], b'good')
+                    package.writestr(members[1], b'bad')
+                    package.writestr(prefix + 'lib/armeabi-v7a/libgame.so', b'32-bit')
+                    package.writestr(prefix + 'assets/libgame.so', b'asset')
+                with mock.patch.object(check_android_elf, 'check_elf',
+                                       side_effect=lambda _, file: [] if file.read_bytes() == b'good' else ['unaligned']):
+                    self.assertEqual([(f'{path}!/{members[0]}', []), (f'{path}!/{members[1]}', ['unaligned'])],
+                                     list(check_android_elf.check_artifact('llvm-readelf', path)))
+
+    # A missing 64-bit ABI or a damaged package must fail the artifact check.
+    def test_empty_or_invalid_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'game.apk'
+            with zipfile.ZipFile(path, 'w') as package:
+                package.writestr('lib/armeabi-v7a/libgame.so', b'32-bit')
+            self.assertEqual([(path, ['No 64-bit Android libraries found'])],
+                             list(check_android_elf.check_artifact('llvm-readelf', path)))
+            path.write_bytes(b'broken')
+            self.assertTrue(list(check_android_elf.check_artifact('llvm-readelf', path))[0][1])
+
     # Accept a RELRO segment whose start is unaligned but whose end is 16 KB aligned.
     def test_aligned_headers(self):
         self.assertEqual([], check_android_elf.check_program_headers(ALIGNED_HEADERS))
 
-    # Catch the max-page-size-only regression even when every PT_LOAD is 16 KB aligned.
+    # An unaligned RELRO end is safe when its LOAD ends there and writable data uses another page.
+    def test_isolated_relro(self):
+        self.assertEqual([], check_android_elf.check_program_headers(ISOLATED_RELRO_HEADERS))
+
+    # Check every writable LOAD, even one listed after RELRO, before accepting an isolated end.
+    def test_another_writable_load_in_relro_tail_page(self):
+        output = ISOLATED_RELRO_HEADERS + 'LOAD 0x1200 0x5200 0x5200 0x10 0x10 RW 0x4000'
+        self.assertIn('GNU_RELRO end 0x5000', check_android_elf.check_program_headers(output)[0])
+
+    # Rounding RELRO up must not protect the remaining writable bytes of its own LOAD.
     def test_unaligned_relro_end(self):
-        output = ALIGNED_HEADERS.replace('0x003900', '0x000900')
-        errors = check_android_elf.check_program_headers(output)
+        errors = check_android_elf.check_program_headers(SHARED_PAGE_HEADERS)
         self.assertEqual(1, len(errors))
         self.assertIn('GNU_RELRO end 0x5000', errors[0])
 
@@ -61,7 +104,7 @@ class AndroidElfTests(unittest.TestCase):
     # The command must return failure and identify the offending artifact among multiple files.
     def test_cli_rejects_unaligned_artifact(self):
         results = [subprocess.CompletedProcess([], 0, ALIGNED_HEADERS, ''),
-                   subprocess.CompletedProcess([], 0, ALIGNED_HEADERS.replace('0x003900', '0x000900'), '')]
+                   subprocess.CompletedProcess([], 0, SHARED_PAGE_HEADERS, '')]
         stderr = io.StringIO()
         with mock.patch.object(check_android_elf.subprocess, 'run', side_effect=results) as run:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):

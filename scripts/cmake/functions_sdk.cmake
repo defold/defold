@@ -34,6 +34,8 @@ function(defold_set_from_sdk_py)
         message(FATAL_ERROR "defold_set_from_sdk_py: Not found: ${_SDK_PY}")
     endif()
 
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_SDK_PY}")
+
     # Extract the assignment line for the requested constant.
     # Handles values with or without quotes, ignores any trailing comments.
     file(STRINGS "${_SDK_PY}" _line REGEX "^[ \t]*${DSDK_SOURCE}[ \t]*=")
@@ -44,7 +46,7 @@ function(defold_set_from_sdk_py)
     # Remove prefix '<CONST> = ' and optional quotes; strip inline comments.
     # Example matches:
     #   VERSION_IPHONEOS_MIN="11.0"    -> 11.0
-    #   ANDROID_TARGET_API_LEVEL = 35  -> 35
+    #   ANDROID_SDK_PLATFORM = 35  -> 35
     string(REGEX REPLACE "^[ \t]*${DSDK_SOURCE}[ \t]*=[ \t]*['\"]?([^'\"#]+).*" "\\1" _value "${_line}")
     string(STRIP "${_value}" _value)
 
