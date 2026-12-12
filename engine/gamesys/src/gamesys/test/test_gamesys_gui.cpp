@@ -17,6 +17,7 @@
 #include "../geometry.h"
 #include <dlib/thread.h>
 #include <font/render/text_arc.h>
+#include <graphics/null/graphics_null_private.h>
 
 using namespace dmVMath;
 
@@ -426,6 +427,28 @@ TEST_F(GuiTest, GuiFlipbookAnim)
     }
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Nodes without a texture sample the GUI world's white texture, which is not a resource, so the resource reload
+// doesn't upload it again. Verifies that the world uploads it when the graphics context is restored. Guards
+// against solid-color box and pie nodes turning black or disappearing after a context restore.
+TEST_F(GuiTest, WhiteTextureGraphicsContextRestored)
+{
+    uint32_t component_type_index     = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("guic"));
+    dmGameSystem::GuiWorld* gui_world = (dmGameSystem::GuiWorld*) dmGameObject::GetWorld(m_Collection, component_type_index);
+    ASSERT_NE((dmGameSystem::GuiWorld*) 0, gui_world);
+
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*) m_GraphicsContext;
+    dmGraphics::NullTexture* white_texture = dmGraphics::GetAssetFromContainer<dmGraphics::NullTexture>(null_context->m_BaseContext.m_AssetHandleContainer, gui_world->m_WhiteTexture);
+    ASSERT_EQ(null_context->m_GpuGeneration, white_texture->m_GpuGeneration);
+
+    dmGraphics::InvalidateGraphicsHandles(m_GraphicsContext);
+    ASSERT_NE(null_context->m_GpuGeneration, white_texture->m_GpuGeneration);
+
+    dmGameObject::DispatchGraphicsContextRestored(m_Register);
+    ASSERT_EQ(null_context->m_GpuGeneration, white_texture->m_GpuGeneration);
+    ASSERT_EQ(2u, dmGraphics::GetTextureWidth(m_GraphicsContext, gui_world->m_WhiteTexture));
+    ASSERT_EQ(2u, dmGraphics::GetTextureHeight(m_GraphicsContext, gui_world->m_WhiteTexture));
 }
 
 // Tests the different types of textures (atlas, texture, dynamic)
