@@ -798,7 +798,19 @@ namespace dmPlatform
             }
             case WINDOW_STATE_SAMPLE_COUNT:
             {
-                return window->m_Samples;
+                NSOpenGLContext* context = window->m_Context;
+                if (!context)
+                {
+                    return window->m_Samples;
+                }
+
+                @autoreleasepool
+                {
+                    // Moving the window can switch OpenGL virtual screens after context creation.
+                    GLint samples = 0;
+                    [context.pixelFormat getValues:&samples forAttribute:NSOpenGLPFASamples forVirtualScreen:context.currentVirtualScreen];
+                    return samples > 1 ? samples : 1;
+                }
             }
             case WINDOW_STATE_FSAA_SAMPLES:
             {

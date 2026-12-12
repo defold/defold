@@ -735,7 +735,7 @@ TEST_F(CocoaWindowTest, FailedOpenThenReopen)
     }
 }
 
-// The driver can round an MSAA request. Report the default framebuffer's sample count and preserve the original request.
+// The driver can round the same MSAA request differently on each virtual screen. Check the live framebuffer after switching.
 TEST_F(CocoaWindowTest, OpenGLFramebufferSampleCount)
 {
     @autoreleasepool
@@ -746,11 +746,20 @@ TEST_F(CocoaWindowTest, OpenGLFramebufferSampleCount)
         {
             params.m_Samples = requests[i];
             ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-            GLint samples = 0;
-            glGetIntegerv(GL_SAMPLES, &samples);
-            ASSERT_EQ(GL_NO_ERROR, glGetError());
-            EXPECT_EQ(requests[i], WindowGetStateParam(window, WINDOW_STATE_FSAA_SAMPLES));
-            EXPECT_EQ((uint32_t)MAX(1, samples), WindowGetStateParam(window, WINDOW_STATE_SAMPLE_COUNT));
+            NSOpenGLContext* context = dmPlatform::GetOSXNSOpenGLContext(window);
+            const GLint screen_count = context.pixelFormat.numberOfVirtualScreens;
+            ASSERT_GT(screen_count, 0);
+            for (GLint screen = 0; screen < screen_count; ++screen)
+            {
+                context.currentVirtualScreen = screen;
+                ASSERT_EQ(screen, context.currentVirtualScreen);
+                GLint samples = 0;
+                glGetIntegerv(GL_SAMPLES, &samples);
+                ASSERT_EQ(GL_NO_ERROR, glGetError());
+                EXPECT_EQ(requests[i], WindowGetStateParam(window, WINDOW_STATE_FSAA_SAMPLES));
+                EXPECT_EQ((uint32_t)MAX(1, samples), WindowGetStateParam(window, WINDOW_STATE_SAMPLE_COUNT));
+            }
+
             dmPlatform::CloseWindow(window);
         }
     }
