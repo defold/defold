@@ -13,6 +13,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ci'))
 import editor_only
 
 
+def git(*args):
+    return subprocess.check_output(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid',
+                                    '-c', 'commit.gpgSign=false', *args], text=True).strip()
+
+
+def commit(filename, contents):
+    Path(filename).write_text(contents)
+    git('add', filename)
+    git('commit', '-qm', contents)
+    os.environ['GITHUB_SHA'] = git('rev-parse', 'HEAD')
+    return os.environ['GITHUB_SHA']
+
+
 class EditorOnlyTests(unittest.TestCase):
     head = 'a' * 40
     engine = 'b' * 40
@@ -97,17 +110,6 @@ class EditorOnlyTests(unittest.TestCase):
 
     # Exercise real Git trees for a new branch, a second push and a mixed push with an editor-only tip.
     def test_first_and_subsequent_pushes(self):
-        def git(*args):
-            return subprocess.check_output(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid',
-                                            '-c', 'commit.gpgSign=false', *args], text=True).strip()
-
-        def commit(filename, contents):
-            Path(filename).write_text(contents)
-            git('add', filename)
-            git('commit', '-qm', contents)
-            os.environ['GITHUB_SHA'] = git('rev-parse', 'HEAD')
-            return os.environ['GITHUB_SHA']
-
         with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
                 mock.patch.object(editor_only, 'has_verified_archive') as archive:
             git('init', '-q', '-b', 'dev')
@@ -129,6 +131,20 @@ class EditorOnlyTests(unittest.TestCase):
             archive.reset_mock()
             self.assertIsNone(editor_only.select_engine())
             archive.assert_called_once_with(mixed)
+
+    # A revert can leave an identical or incompatible intermediate tree above a usable base.
+    def test_reverts_preserve_older_compatible_ancestors(self):
+        for path in ('editor/README.md', 'VERSION'):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+                git('init', '-q', '-b', 'dev')
+                base = commit('VERSION', 'base')
+                Path('editor').mkdir()
+                commit('editor/README.md', 'first')
+                changed = commit(path, 'second')
+                git('revert', '--no-edit', 'HEAD')
+                head = git('rev-parse', 'HEAD')
+                expected = [changed, base] if path == 'editor/README.md' else [base]
+                self.assertEqual(expected, list(editor_only.compatible_ancestors(head)))
 
     # A merged dev build may be nearer than the first parent's base. Visit a shared base only once.
     def test_merge_and_history_boundary(self):

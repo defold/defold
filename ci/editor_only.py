@@ -43,10 +43,12 @@ def compatible_ancestors(head):
         sha = pending.popleft()
         # A missing entry is outside the checkout or already visited.
         older = parents.pop(sha, None)
-        if older is None or not only_editor_changes(sha, head):
+        if older is None:
             continue
-        yield sha
+        # A revert can make an older tree compatible again.
         pending.extend(older)
+        if only_editor_changes(sha, head):
+            yield sha
 
 
 def github(path, **params):
