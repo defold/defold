@@ -290,7 +290,8 @@ if(TARGET_PLATFORM MATCHES "-android$")
     foreach(function IN ITEMS AInputEvent_getDeviceId AInputEvent_getType AInputEvent_getSource
             AKeyEvent_getKeyCode AKeyEvent_getAction AKeyEvent_getFlags AKeyEvent_getMetaState
             AKeyEvent_getScanCode AKeyEvent_getRepeatCount AKeyEvent_getDownTime AKeyEvent_getEventTime
-            AMotionEvent_getAction AMotionEvent_getAxisValue)
+            AMotionEvent_getAction AMotionEvent_getAxisValue AMotionEvent_getPointerCount
+            AMotionEvent_getPointerId AMotionEvent_getX AMotionEvent_getY)
         target_link_options(test_platform_android_joystick PRIVATE "-Wl,--wrap=${function}")
     endforeach()
     defold_target_link_socket(test_platform_android_joystick "${TARGET_PLATFORM}" PRIVATE)
