@@ -45,8 +45,6 @@ namespace dmPhysics
         uint32_t                 m_Begin;
         uint32_t                 m_End;
         bool                     m_ContactPoints;
-        bool                     m_UseContactEvents;
-        dmArray<b2ContactData>   m_Scratch;
         dmArray<PreparedContact> m_Contacts;
         dmArray<ContactPoint>    m_Points;
     };
@@ -84,8 +82,6 @@ namespace dmPhysics
     , m_GetWorldTransformCallback(params.m_GetWorldTransformCallback)
     , m_SetWorldTransformCallback(params.m_SetWorldTransformCallback)
     , m_AllowDynamicTransforms(context->m_AllowDynamicTransforms)
-    , m_ExternalBox2DAccess(0)
-    , m_ContactEventsInitialized(0)
     {
         m_RayCastRequests.SetCapacity(context->m_RayCastLimit);
 
@@ -110,6 +106,7 @@ namespace dmPhysics
         m_WorldId = b2CreateWorld(&worldDef);
 
         m_Bodies.SetCapacity(32);
+        m_BodyIndices.SetCapacity(m_Bodies.Capacity());
     }
 
     struct HullSet
@@ -309,14 +306,11 @@ namespace dmPhysics
 
     void* GetWorldContext2D(HWorld2D world)
     {
-        // Raw Box2D callers can disable events or move sleeping bodies without generating events.
-        world->m_ExternalBox2DAccess = 1;
         return (void*)&world->m_WorldId;
     }
 
     void* GetCollisionObjectContext2D(HCollisionObject2D collision_object)
     {
-        ((Body*)collision_object)->m_World->m_ExternalBox2DAccess = 1;
         return (void*) collision_object;
     }
 
@@ -327,6 +321,12 @@ namespace dmPhysics
         // All contacts in this table belong to the same world.
         // Keep the index in the low bits to spread fresh IDs across power-of-two hash buckets.
         return ((uint64_t)values[2] << 32) | values[0];
+    }
+
+    // Native extensions can create bodies in this world with their own user data.
+    static bool IsCollisionObject(World2D* world, b2BodyId body_id)
+    {
+        return world->m_BodyIndices.Get(ToOpaqueHandle(body_id)) != 0;
     }
 
     static void AddTouchingContact(World2D* world, b2ContactId contact_id)
@@ -341,28 +341,8 @@ namespace dmPhysics
         world->m_TouchingContacts.Push(contact_id);
     }
 
-    static dmArray<b2ContactData>& GetContactsBuffer(HWorld2D world, b2BodyId id);
-
     static void UpdateContactEvents(World2D* world)
     {
-        if (!world->m_ContactEventsInitialized)
-        {
-            // A newly enabled listener also needs contacts that began while no listener was active.
-            for (uint32_t i = 0; i < world->m_Bodies.Size(); ++i)
-            {
-                b2BodyId body_id = world->m_Bodies[i]->m_BodyId;
-                dmArray<b2ContactData>& contacts = GetContactsBuffer(world, body_id);
-                for (uint32_t j = 0; j < contacts.Size(); ++j)
-                {
-                    if (B2_ID_EQUALS(body_id, b2Shape_GetBody(contacts[j].shapeIdA)))
-                    {
-                        AddTouchingContact(world, contacts[j].contactId);
-                    }
-                }
-            }
-            world->m_ContactEventsInitialized = 1;
-            return;
-        }
         b2ContactEvents events = b2World_GetContactEvents(world->m_WorldId);
         for (int i = 0; i < events.endCount; ++i)
         {
@@ -381,12 +361,14 @@ namespace dmPhysics
         }
         for (int i = 0; i < events.beginCount; ++i)
         {
-            b2ContactId contact_id = events.beginEvents[i].contactId;
-            if (!b2Contact_IsValid(contact_id))
+            const b2ContactBeginTouchEvent& event = events.beginEvents[i];
+            if (!b2Contact_IsValid(event.contactId) || !IsCollisionObject(world, b2Shape_GetBody(event.shapeIdA)) ||
+                !IsCollisionObject(world, b2Shape_GetBody(event.shapeIdB)))
             {
                 continue;
             }
-            AddTouchingContact(world, contact_id);
+
+            AddTouchingContact(world, event.contactId);
         }
     }
 
@@ -644,7 +626,7 @@ namespace dmPhysics
     static void SerialPostSolve(World2D* world, const StepWorldContext& step_context, CollisionCallback& collision_callback, ContactPointCallback contact_point_callback)
     {
         float inv_scale = world->m_Context->m_InvScale;
-        bool use_contact_events = step_context.m_ContactCallbacksReadOnly && !world->m_ExternalBox2DAccess;
+        bool use_contact_events = step_context.m_ContactCallbacksReadOnly;
 
         world->m_ContactBuffer.SetSize(0);
 
@@ -678,7 +660,8 @@ namespace dmPhysics
 
                 // Both bodies enumerate this contact with the same A/B orientation.
                 b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
-                if (!use_contact_events && !B2_ID_EQUALS(body_id, bodyIdA))
+                b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
+                if (!use_contact_events && (!B2_ID_EQUALS(body_id, bodyIdA) || !IsCollisionObject(world, bodyIdB)))
                 {
                     continue;
                 }
@@ -697,9 +680,9 @@ namespace dmPhysics
                 if (collision_callback)
                 {
                     if (!collision_callback(
-                            b2Shape_GetUserData(contact.shapeIdA),
+                            b2Body_GetUserData(bodyIdA),
                             b2Shape_GetFilter(contact.shapeIdA).categoryBits,
-                            b2Shape_GetUserData(contact.shapeIdB),
+                            b2Body_GetUserData(bodyIdB),
                             b2Shape_GetFilter(contact.shapeIdB).categoryBits,
                             step_context.m_CollisionUserData))
                     {
@@ -709,7 +692,6 @@ namespace dmPhysics
 
                 if (contact_point_callback)
                 {
-                    b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
                     b2Vec2 vel_a = b2Body_GetLinearVelocity(bodyIdA);
                     b2Vec2 vel_b = b2Body_GetLinearVelocity(bodyIdB);
                     b2Vec2 rv    = b2Sub(vel_b, vel_a);
@@ -758,16 +740,16 @@ namespace dmPhysics
             return;
         }
         PreparedContact prepared;
-        prepared.m_UserDataA = b2Shape_GetUserData(contact.shapeIdA);
-        prepared.m_UserDataB = b2Shape_GetUserData(contact.shapeIdB);
+        b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
+        b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
+        prepared.m_UserDataA = b2Body_GetUserData(bodyIdA);
+        prepared.m_UserDataB = b2Body_GetUserData(bodyIdB);
         prepared.m_GroupA = b2Shape_GetFilter(contact.shapeIdA).categoryBits;
         prepared.m_GroupB = b2Shape_GetFilter(contact.shapeIdB).categoryBits;
         prepared.m_PointBegin = chunk->m_Points.Size();
         prepared.m_PointCount = 0;
         if (chunk->m_ContactPoints)
         {
-            b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
-            b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
             b2Vec2 vel_a = b2Body_GetLinearVelocity(bodyIdA);
             b2Vec2 vel_b = b2Body_GetLinearVelocity(bodyIdB);
             b2Vec2 rv = b2Sub(vel_b, vel_a);
@@ -780,8 +762,8 @@ namespace dmPhysics
                 b2Pos position = b2OffsetPos(b2Body_GetWorldCenter(bodyIdA), point.anchorA);
                 FromB2(position, cp.m_PositionA, inv_scale);
                 cp.m_PositionB = cp.m_PositionA;
-                cp.m_UserDataA = b2Body_GetUserData(bodyIdA);
-                cp.m_UserDataB = b2Body_GetUserData(bodyIdB);
+                cp.m_UserDataA = prepared.m_UserDataA;
+                cp.m_UserDataB = prepared.m_UserDataB;
                 cp.m_Distance = -point.separation * inv_scale;
                 cp.m_AppliedImpulse = point.normalImpulse * inv_scale;
                 cp.m_MassA = b2Body_GetMass(bodyIdA);
@@ -809,47 +791,16 @@ namespace dmPhysics
         World2D* world = chunk->m_World;
         chunk->m_Contacts.SetSize(0);
         chunk->m_Points.SetSize(0);
-        if (chunk->m_UseContactEvents)
-        {
-            for (uint32_t i = chunk->m_Begin; i < chunk->m_End; ++i)
-            {
-                PrepareContact(chunk, b2Contact_GetData(world->m_TouchingContacts[i]));
-            }
-            return;
-        }
         for (uint32_t i = chunk->m_Begin; i < chunk->m_End; ++i)
         {
-            b2BodyId body_id = world->m_Bodies[i]->m_BodyId;
-            if (!b2Body_IsEnabled(body_id))
-            {
-                continue;
-            }
-            int count = b2Body_GetContactCapacity(body_id);
-            if ((int)chunk->m_Scratch.Capacity() < count)
-            {
-                chunk->m_Scratch.SetCapacity(dmMath::Max((uint32_t)count, chunk->m_Scratch.Capacity() * 2U));
-            }
-            count = b2Body_GetContactData(body_id, chunk->m_Scratch.Begin(), count);
-
-            chunk->m_Scratch.SetSize(count);
-            for (int j = 0; j < count; ++j)
-            {
-                b2ContactData& contact = chunk->m_Scratch[j];
-                b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
-                if (!B2_ID_EQUALS(body_id, bodyIdA))
-                {
-                    continue;
-                }
-                PrepareContact(chunk, contact);
-            }
+            PrepareContact(chunk, b2Contact_GetData(world->m_TouchingContacts[i]));
         }
     }
 
     // Only used when callbacks promise not to modify the world. Delivery remains on the calling thread.
     static void PreparedPostSolve(World2D* world, const StepWorldContext& step_context, CollisionCallback& collision_callback, ContactPointCallback contact_point_callback)
     {
-        bool use_contact_events = !world->m_ExternalBox2DAccess;
-        uint32_t count = use_contact_events ? world->m_TouchingContacts.Size() : world->m_Bodies.Size();
+        uint32_t count = world->m_TouchingContacts.Size();
         if (count == 0)
         {
             return;
@@ -868,7 +819,6 @@ namespace dmPhysics
             chunk->m_Begin = (uint32_t)((uint64_t)count * i / chunk_count);
             chunk->m_End = (uint32_t)((uint64_t)count * (i + 1) / chunk_count);
             chunk->m_ContactPoints = contact_point_callback != 0;
-            chunk->m_UseContactEvents = use_contact_events;
             tasks[i] = EnqueueBox2DTask(CollectContactChunk, chunk, world->m_TaskContext);
         }
         for (uint32_t i = 0; i < chunk_count; ++i)
@@ -912,7 +862,7 @@ namespace dmPhysics
         CollisionCallback collision_callback = step_context.m_CollisionCallback;
         ContactPointCallback contact_point_callback = step_context.m_ContactPointCallback;
         bool read_only = step_context.m_ContactCallbacksReadOnly || (!collision_callback && !contact_point_callback);
-        bool use_body_events = world->m_GetWorldTransformCallback && world->m_SetWorldTransformCallback && world->m_AllowDynamicTransforms && !world->m_ExternalBox2DAccess && read_only && dt > 0.0f;
+        bool use_body_events = world->m_GetWorldTransformCallback && world->m_SetWorldTransformCallback && world->m_AllowDynamicTransforms && read_only && dt > 0.0f;
         // Epsilon defining what transforms are considered noise and not
         // Values are picked by inspection, current rot value is roughly equivalent to 1 degree
         const float POS_EPSILON = 0.00005f * scale;
@@ -986,16 +936,8 @@ namespace dmPhysics
             }
             b2World_Step(world->m_WorldId, dt, step_context.m_Box2DSubStepCount);
 
-            if (!world->m_ExternalBox2DAccess && step_context.m_ContactCallbacksReadOnly && (collision_callback || contact_point_callback))
-            {
-                UpdateContactEvents(world);
-            }
-            else if (world->m_ContactEventsInitialized)
-            {
-                world->m_TouchingContacts.SetSize(0);
-                world->m_TouchingContactIndices.Clear();
-                world->m_ContactEventsInitialized = 0;
-            }
+            // Track native touch events before a listener is installed so it also sees ongoing contacts.
+            UpdateContactEvents(world);
 
             // Post-solve must happen after stepping
             if (collision_callback || contact_point_callback)
@@ -1015,16 +957,15 @@ namespace dmPhysics
             // Update transforms of dynamic bodies
             if (world->m_SetWorldTransformCallback)
             {
-                // Immediate callbacks can change transforms after stepping. Raw Box2D callers can
-                // also move sleeping bodies, which do not appear in the move events.
+                // Immediate callbacks can change transforms after stepping.
                 // Disabled dynamic transforms or ignored sleeping edits require the scan's correction.
-                if (use_body_events && !world->m_ExternalBox2DAccess)
+                if (use_body_events)
                 {
                     b2BodyEvents events = b2World_GetBodyEvents(world->m_WorldId);
                     for (int i = 0; i < events.moveCount; ++i)
                     {
                         const b2BodyMoveEvent& event = events.moveEvents[i];
-                        if (b2Body_GetType(event.bodyId) == b2_dynamicBody)
+                        if (b2Body_GetType(event.bodyId) == b2_dynamicBody && IsCollisionObject(world, event.bodyId))
                         {
                             SetDynamicTransform(world, event.userData, event.transform);
                         }
@@ -1112,11 +1053,19 @@ namespace dmPhysics
                                 continue;
                             }
 
+                            b2BodyId bodyIdB = b2Shape_GetBody(shapeIdB);
+                            if (!IsCollisionObject(world, bodyIdB))
+                            {
+                                continue;
+                            }
+
                             if (!collision_callback(
-                                b2Shape_GetUserData(shapeIdA), b2Shape_GetFilter(shapeIdA).categoryBits,
-                                b2Shape_GetUserData(shapeIdB), b2Shape_GetFilter(shapeIdB).categoryBits,
-                                step_context.m_CollisionUserData))
+                                    b2Body_GetUserData(body->m_BodyId), b2Shape_GetFilter(shapeIdA).categoryBits,
+                                    b2Body_GetUserData(bodyIdB), b2Shape_GetFilter(shapeIdB).categoryBits,
+                                    step_context.m_CollisionUserData))
+                            {
                                 collision_callback = 0;
+                            }
                         }
                     }
                 }
@@ -1143,10 +1092,17 @@ namespace dmPhysics
                     continue;
                 }
 
-                add_data.m_ObjectA   = ToOpaqueHandle(b2Shape_GetBody(shapeIdA));
-                add_data.m_UserDataA = b2Shape_GetUserData(shapeIdA);
-                add_data.m_ObjectB   = ToOpaqueHandle(b2Shape_GetBody(shapeIdB));
-                add_data.m_UserDataB = b2Shape_GetUserData(shapeIdB);
+                b2BodyId bodyIdA = b2Shape_GetBody(shapeIdA);
+                b2BodyId bodyIdB = b2Shape_GetBody(shapeIdB);
+                if (!IsCollisionObject(world, bodyIdA) || !IsCollisionObject(world, bodyIdB))
+                {
+                    continue;
+                }
+
+                add_data.m_ObjectA   = ToOpaqueHandle(bodyIdA);
+                add_data.m_UserDataA = b2Body_GetUserData(bodyIdA);
+                add_data.m_ObjectB   = ToOpaqueHandle(bodyIdB);
+                add_data.m_UserDataB = b2Body_GetUserData(bodyIdB);
                 add_data.m_GroupA    = b2Shape_GetFilter(shapeIdA).categoryBits;
                 add_data.m_GroupB    = b2Shape_GetFilter(shapeIdB).categoryBits;
                 OverlapCacheAdd(&world->m_TriggerOverlaps, add_data);
@@ -1934,7 +1890,6 @@ namespace dmPhysics
 
         Body* body         = new Body();
         body->m_BodyId     = bodyId;
-        body->m_World      = world;
         body->m_Shapes     = (ShapeData**) malloc(shape_count * sizeof(ShapeData*));
         body->m_ShapeCount = shape_count;
 
@@ -1997,9 +1952,11 @@ namespace dmPhysics
 
         if (world->m_Bodies.Full())
         {
-            world->m_Bodies.OffsetCapacity(32);
+            world->m_Bodies.SetCapacity(world->m_Bodies.Capacity() * 2);
+            world->m_BodyIndices.SetCapacity(world->m_Bodies.Capacity());
         }
 
+        world->m_BodyIndices.Put(ToOpaqueHandle(bodyId), world->m_Bodies.Size());
         world->m_Bodies.Push(body);
 
         UpdateMass2D(world, body, data.m_Mass);
@@ -2019,17 +1976,16 @@ namespace dmPhysics
         }
         free(body->m_Shapes);
 
-        b2DestroyBody(body->m_BodyId);
-        uint32_t num_bodies = world->m_Bodies.Size();
-        for (int i = 0; i < num_bodies; ++i)
+        uint64_t key = ToOpaqueHandle(body->m_BodyId);
+        uint32_t index = *world->m_BodyIndices.Get(key);
+        world->m_BodyIndices.Erase(key);
+        world->m_Bodies.EraseSwap(index);
+        if (index < world->m_Bodies.Size())
         {
-            Body* other = world->m_Bodies[i];
-            if (body == other)
-            {
-                world->m_Bodies.EraseSwap(i);
-                break;
-            }
+            world->m_BodyIndices.Put(ToOpaqueHandle(world->m_Bodies[index]->m_BodyId), index);
         }
+
+        b2DestroyBody(body->m_BodyId);
         delete body;
     }
 

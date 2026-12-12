@@ -19,16 +19,18 @@ function init(self)
         assert(not b2d.world.is_locked(self.world))
         assert(worker_callbacks == self.fixed_steps - 1)
 
-        local found_contact = false
+        local found_collision, found_contact = false, false
         for _, event in ipairs(events) do
-            if event.type == hash("contact_point_event") then
-                local a, b = event.a.id, event.b.id
-                assert((a == hash("/body") and b == hash("/floor")) or
-                       (b == hash("/body") and a == hash("/floor")))
+            local a, b = event.a.id, event.b.id
+            assert((a == hash("/body") and b == hash("/floor")) or
+                   (b == hash("/body") and a == hash("/floor")))
+            if event.type == hash("collision_event") then
+                found_collision = true
+            elseif event.type == hash("contact_point_event") then
                 found_contact = true
             end
         end
-        assert(found_contact)
+        assert(found_collision and found_contact)
         local previous = b2d.body.get_position(self.target)
         if self.target_x then
             assert(math.abs(previous.x - self.target_x - 1) < 0.001)

@@ -105,7 +105,6 @@ namespace dmPhysics
     struct Body
     {
         b2BodyId    m_BodyId;
-        HWorld2D    m_World;
         // Grids represent each layer as a separate body
         ShapeData** m_Shapes;
         uint8_t     m_ShapeCount;
@@ -144,6 +143,7 @@ namespace dmPhysics
         SetWorldTransformCallback   m_SetWorldTransformCallback;
 
         dmArray<Body*>              m_Bodies;
+        dmHashTable64<uint32_t>     m_BodyIndices;
         dmArray<ContactPair>        m_ContactBuffer;
         dmArray<b2ContactId>        m_TouchingContacts;
         dmHashTable64<uint32_t>     m_TouchingContactIndices;
@@ -154,9 +154,7 @@ namespace dmPhysics
         dmArray<b2ShapeId>          m_GetSensorOverlapsScratchBuffer;
 
         uint8_t                     m_AllowDynamicTransforms:1;
-        uint8_t                     m_ExternalBox2DAccess:1;
-        uint8_t                     m_ContactEventsInitialized:1;
-        uint8_t                     :5;
+        uint8_t                     :7;
     };
 
     struct Context2D

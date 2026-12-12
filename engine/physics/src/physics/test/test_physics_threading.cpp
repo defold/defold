@@ -478,7 +478,7 @@ static void CheckBufferedContacts(BufferedEventScene* scene, dmPhysics::StepWorl
     ASSERT_NEAR(step.m_ContactPointCallback ? applied_impulse : 0.0f, scene->m_Callbacks.m_AppliedImpulse, 0.00001f);
 }
 
-// Fresh contact IDs must spread across hash buckets so enabling a listener avoids quadratic insertion.
+// Fresh contact IDs must spread across hash buckets so recording begin events avoids quadratic insertion.
 TEST(Box2DThreading, BufferedContactKeysDistributeAcrossBuckets)
 {
     const uint32_t contact_count = 128;
@@ -801,44 +801,45 @@ TEST(Box2DThreading, SleepingTransformRoundoffUsesMoveEvents)
     }
 }
 
-// Exposing either raw handle must preserve contacts with events disabled and sleeping-body teleports.
-TEST(Box2DThreading, RawBox2DAccessPreservesScanBehavior)
+// Batched reporting must follow native touch events, including contacts created before a listener is installed.
+TEST(Box2DThreading, BufferedContactsHonorNativeEventFlags)
 {
     for (int workers = 0; workers <= 3; workers += 3)
     {
-        for (int world_access = 0; world_access < 2; ++world_access)
-        {
-            BufferedEventScene scene;
-            CreateBufferedEventScene(&scene, workers, false);
-            dmPhysics::StepWorldContext step;
-            step.m_DT = 0.0f;
-            step.m_Box2DSubStepCount = 4;
-            step.m_ContactCallbacksReadOnly = true;
-            step.m_CollisionCallback = Collision;
-            step.m_CollisionUserData = &scene.m_Callbacks;
-            CheckBufferedContacts(&scene, step);
-            if (world_access)
-            {
-                dmPhysics::GetWorldContext2D(scene.m_World);
-            }
-            else
-            {
-                dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[1]);
-            }
-            b2Body_EnableContactEvents(scene.m_Bodies[0].m_PhysicsBody, false);
-            b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, false);
-            dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], false);
-            dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], true);
-            CheckBufferedContacts(&scene, step);
-            ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
-            b2Body_SetAwake(scene.m_Bodies[1].m_PhysicsBody, false);
-            b2Vec2 position = { 4.0f, 0.0f };
-            b2Body_SetTransform(scene.m_Bodies[1].m_PhysicsBody, position, b2Rot_identity);
-            step.m_DT = 1.0f / 60.0f;
-            CheckBufferedContacts(&scene, step);
-            ASSERT_EQ(4.0f, scene.m_Bodies[1].m_Position.getX());
-            DeleteBufferedEventScene(&scene);
-        }
+        BufferedEventScene scene;
+        CreateBufferedEventScene(&scene, workers, false);
+        b2Body_EnableContactEvents(scene.m_Bodies[0].m_PhysicsBody, false);
+        b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, false);
+
+        dmPhysics::StepWorldContext step;
+        step.m_DT = 0.0f;
+        step.m_Box2DSubStepCount = 4;
+        step.m_CollisionCallback = Collision;
+        step.m_CollisionUserData = &scene.m_Callbacks;
+        step.m_ContactPointCallback = Contact;
+        step.m_ContactPointUserData = &scene.m_Callbacks;
+        CheckBufferedContacts(&scene, step);
+        ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
+
+        step.m_ContactCallbacksReadOnly = true;
+        scene.m_Callbacks.m_Collisions = 0;
+        scene.m_Callbacks.m_Contacts = 0;
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Collisions);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Contacts);
+
+        // Box2D applies the new event setting when it creates a contact.
+        b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, true);
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Collisions);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Contacts);
+
+        dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], false);
+        dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], true);
+        CheckBufferedContacts(&scene, step);
+        ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
+        ASSERT_GT(scene.m_Callbacks.m_Contacts, 0U);
+        DeleteBufferedEventScene(&scene);
     }
 }
 
