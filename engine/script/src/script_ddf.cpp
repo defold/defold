@@ -404,6 +404,8 @@ namespace dmScript
         }
         else
         {
+            // For non-message fields without an explicit default, use the type's
+            // unit value, e.g. 0 for numbers and "" for strings.
             UnityValueToDDF(L, f, buffer, data_start, data_end, pointer_base);
         }
     }
