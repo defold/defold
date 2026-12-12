@@ -157,6 +157,17 @@ lein test
 
 If you are using a repl, you can also run the tests by calling `(suite/suite)`.
 
+## Running without a display
+
+To run the editor without any windows, pass `--headless` and a project:
+
+```sh
+lein run --headless /path/to/game.project
+```
+
+The HTTP API is served on the port given with `--port PORT`, or on a free port when that port is unavailable or `--port` is omitted. The port in use and the auth token are written to `.internal/editor.port` and `.internal/editor.token` in the project directory.
+
+`/openapi.json` lists the available endpoints. Some editor features, such as scene previews and interactive dialogs, are unavailable in headless mode.
 
 ## Running Benchmarks
 Run the benchmarks:

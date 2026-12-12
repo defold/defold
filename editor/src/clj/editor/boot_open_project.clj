@@ -187,7 +187,13 @@
     (.setScene stage scene)
 
     (.setFullScreenExitKeyCombination stage KeyCombination/NO_MATCH)
-    (app-view/restore-window-dimensions stage prefs)
+    (if (system/defold-headless?)
+      ;; Fit JavaFX's 1000x1000 headless screen; larger restored desktop
+      ;; dimensions cause drawing exceptions.
+      (doto stage
+        (.setWidth 1000.0)
+        (.setHeight 1000.0))
+      (app-view/restore-window-dimensions stage prefs))
 
     (ui/show! stage localization)
     (targets/start)
@@ -258,19 +264,25 @@
                                   (doc/routes)
                                   (http-server.prefs/routes prefs)]))
           server-port (:port cli-options)
-          web-server (try
-                       (http-server/start! server-handler :port server-port)
-                       (catch Exception e
-                         (let [server (http-server/start! server-handler)]
-                           (notifications/show!
-                             (workspace/notifications workspace)
-                             {:type :warning
-                              :message (localization/message
-                                         "notification.web-server.port-fallback.warning"
-                                         {"requested" server-port
-                                          "reason" (.getMessage e)
-                                          "fallback" (http-server/port server)})})
-                           server)))
+
+          web-server
+          (try
+            (http-server/start! server-handler :port server-port)
+            (catch Exception e
+              (let [server (http-server/start! server-handler)
+                    warn-message (localization/message
+                                   "notification.web-server.port-fallback.warning"
+                                   {"requested" server-port
+                                    "reason" (.getMessage e)
+                                    "fallback" (http-server/port server)})]
+                (if (system/defold-headless?)
+                  (log/warn :message (localization warn-message))
+                  (notifications/show!
+                    (workspace/notifications workspace)
+                    {:type :warning
+                     :message warn-message}))
+                server)))
+
           port-file-content (str (http-server/port web-server))
           port-file (doto (io/file project-path ".internal" "editor.port")
                       (io/make-parents)

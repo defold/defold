@@ -36,13 +36,14 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.Collection;
-import java.util.List;
 
 public class Start extends Application {
 
     private static Logger logger = LoggerFactory.getLogger(Start.class);
 
-    private void kickLoading(Splash splash) {
+    private void kickLoading(Splash splash) throws ClassNotFoundException {
+        boolean headless = Boolean.getBoolean("defold.headless");
+        sequentiallyPreloadNonThreadSafeJavafxClasses();
         // Do this work in a different thread, or it will stop the splash screen from showing/animating.
         Thread kickThread = new Thread(() -> {
             try {
@@ -51,37 +52,48 @@ public class Start extends Application {
                 // The current hypothesis is that the splash is "onShown" before the loading has finished and rendering can start.
                 // Ocular inspection shows the splash as grey for a few frames (1-3?) before filled in with graphics. That grey-time also seems to differ between runs.
                 // This is an attempt to make the deadlock less likely to happen and hopefully avoid it altogether. No guarantees.
-                Thread.sleep(200);
+                if (!headless) {
+                    Thread.sleep(200);
+                }
                 ResourceUnpacker.unpackResources();
 
-                try {
-                    ClassLoader classLoader = ClassLoader.getSystemClassLoader();
-                    Class<?> glprofile = classLoader.loadClass("com.jogamp.opengl.GLProfile");
-                    Method init = glprofile.getMethod("initSingleton");
-                    init.invoke(null);
-                } catch (Throwable t) {
-                    t.printStackTrace();
-                    logger.error("failed to initialize GLProfile singleton", t);
+                if (!headless) {
+                    try {
+                        ClassLoader classLoader = ClassLoader.getSystemClassLoader();
+                        Class<?> glprofile = classLoader.loadClass("com.jogamp.opengl.GLProfile");
+                        Method init = glprofile.getMethod("initSingleton");
+                        init.invoke(null);
+                    } catch (Throwable t) {
+                        t.printStackTrace();
+                        logger.error("failed to initialize GLProfile singleton", t);
+                    }
                 }
 
                 // Boot the editor.
                 final EditorApplication app = new EditorApplication(Thread.currentThread().getContextClassLoader());
                 try {
                     app.waitForClojureNamespaces();
-                    Platform.runLater(() -> {
-                        try {
-                            List<String> params = getParameters().getRaw();
-                            app.run(params.toArray(new String[0]));
-                            splash.close();
-                        } catch (Throwable t) {
-                            t.printStackTrace();
-                            logger.error("failed to open editor", t);
-                        }
-                    });
+                    String[] args = getParameters().getRaw().toArray(new String[0]);
+                    if (headless) {
+                        app.run(args);
+                    } else {
+                        Platform.runLater(() -> {
+                            try {
+                                app.run(args);
+                                splash.close();
+                            } catch (Throwable t) {
+                                t.printStackTrace();
+                                logger.error("failed to open editor", t);
+                            }
+                        });
+                    }
                 } catch (Throwable t) {
                     t.printStackTrace();
                     final String message = t.getMessage();
                     logger.error(message, t);
+                    if (headless) {
+                        System.exit(1);
+                    }
                     Platform.runLater(() -> {
                         splash.setLaunchError(message);
                         splash.setErrorShowing(true);
@@ -90,6 +102,9 @@ public class Start extends Application {
             } catch (Throwable t) {
                 t.printStackTrace();
                 logger.error("failed to initialize bundled native libraries", t);
+                if (headless) {
+                    System.exit(1);
+                }
             }
         });
         kickThread.start();
@@ -125,7 +140,7 @@ public class Start extends Application {
      * Sequentially preloading these classes fixes a ConcurrentModificationException
      * originally reported in <a href="https://github.com/defold/defold/issues/10245">#10245</a>
      */
-    private void sequentiallyPreloadNonThreadSafeJavafxClasses() throws ClassNotFoundException {
+    private static void sequentiallyPreloadNonThreadSafeJavafxClasses() throws ClassNotFoundException {
         // The list was compiled using this GitHub search:
         // https://github.com/search?q=repo%3Aopenjdk%2Fjfx+%22new+EventType%22&type=code&p=3
 
@@ -177,14 +192,18 @@ public class Start extends Application {
 
     @Override
     public void start(Stage primaryStage) throws Exception {
-        try {
-            if (Desktop.getDesktop().isSupported(Desktop.Action.APP_ABOUT)) {
-                Desktop.getDesktop().setAboutHandler(null);
+        boolean headless = Boolean.getBoolean("defold.headless");
+
+        if (!headless) {
+            try {
+                if (Desktop.getDesktop().isSupported(Desktop.Action.APP_ABOUT)) {
+                    Desktop.getDesktop().setAboutHandler(null);
+                }
+            } catch (final UnsupportedOperationException e) {
+                logger.error("The os does not support: 'desktop.setAboutHandler'", e);
+            } catch (final SecurityException e) {
+                logger.error("There was a security exception for: 'desktop.setAboutHandler'", e);
             }
-        } catch (final UnsupportedOperationException e) {
-            logger.error("The os does not support: 'desktop.setAboutHandler'", e);
-        } catch (final SecurityException e) {
-            logger.error("There was a security exception for: 'desktop.setAboutHandler'", e);
         }
 
         try {
@@ -193,11 +212,17 @@ public class Start extends Application {
             // The proper fix would be an upgrade feature where users can upgrade and downgrade as desired.
             prunePackages();
 
+            if (headless) {
+                Runtime.getRuntime().addShutdownHook(new Thread(Shutdown::runShutdownActions, "headless-shutdown"));
+                Platform.setImplicitExit(false);
+                kickLoading(null);
+                return;
+            }
+
             final Splash splash = new Splash();
             splash.shownProperty().addListener((observable, oldValue, newValue) -> {
                 if (newValue) {
                     try {
-                        sequentiallyPreloadNonThreadSafeJavafxClasses();
                         kickLoading(splash);
                     } catch (Throwable t) {
                         t.printStackTrace();
@@ -220,6 +245,14 @@ public class Start extends Application {
 
     public static void main(String[] args) throws IOException {
         initializeLogging();
+        for (String argument : args) {
+            if ("--headless".equals(argument)) {
+                System.setProperty("defold.headless", "true");
+                System.setProperty("glass.platform", "headless");
+                System.setProperty("prism.order", "sw");
+                System.setProperty("java.awt.headless", "true");
+            }
+        }
         Start.launch(args);
 
         // JavaFX performs toolkit cleanup, including flushing the Windows clipboard,
