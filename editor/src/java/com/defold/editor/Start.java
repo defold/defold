@@ -241,11 +241,6 @@ public class Start extends Application {
     @Override
     public void stop() {
         Shutdown.runShutdownActions();
-
-        // NOTE: We force exit here as it seems like the shutdown process
-        // is waiting for all non-daemon threads to terminate, e.g. clojure agent thread
-        // TODO: See if we can shut down these threads gracefully and avoid this.
-        System.exit(0);
     }
 
     public static void main(String[] args) throws IOException {
@@ -259,6 +254,11 @@ public class Start extends Application {
             }
         }
         Start.launch(args);
+
+        // JavaFX performs toolkit cleanup, including flushing the Windows clipboard,
+        // after stop() returns. Wait for launch() to return before forcing the JVM
+        // to exit despite remaining non-daemon threads, such as Clojure agents.
+        System.exit(0);
     }
 
     private static void initializeLogging() throws IOException {

@@ -1567,6 +1567,33 @@ TEST_F(WindowTest, MouseLock)
     dmPlatform::DeleteWindow(window);
 }
 
+// Lua sees an applied resize even before the engine delivers a resize event.
+TEST(ScriptWindowTest, SizeBeforeResizeEvent)
+{
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_NULL;
+    params.m_Width = 640;
+    params.m_Height = 480;
+    dmGameSystem::ScriptLibContext context;
+    context.m_LuaState = luaL_newstate();
+    luaL_openlibs(context.m_LuaState);
+    context.m_Window = WindowNew();
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(context.m_Window, &params));
+    dmGameSystem::ScriptWindowRegister(context);
+    dmGameSystem::ScriptWindowOnWindowCreated(params.m_Width, params.m_Height);
+
+    EXPECT_TRUE(RunString(context.m_LuaState,
+                          "window.set_size(481, 311)\n"
+                          "local w, h = window.get_size()\n"
+                          "assert(w == 481 and h == 311)\n"));
+
+    dmGameSystem::ScriptWindowFinalize(context);
+    WindowClose(context.m_Window);
+    WindowDelete(context.m_Window);
+    lua_close(context.m_LuaState);
+}
+
 // Verifies the Lua API returns fresh, empty arrays on the null backend, with no synthetic safe-area regions.
 TEST(ScriptWindowTest, ReservedAreas)
 {
@@ -1704,6 +1731,66 @@ TEST_F(WindowTest, Events)
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
     // cleanup
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+
+    dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+}
+
+// Verifies that a non-function window.set_listener argument is rejected without destroying the
+// current callback, that nil clears the listener, and that a function replaces it.
+// Guards against the use-after-free regression caused by destroying the callback before validation.
+TEST_F(WindowTest, InvalidSetListenerKeepsExistingCallback)
+{
+    dmGameSystem::ScriptLibContext scriptlibcontext;
+    scriptlibcontext.m_Factory         = m_Factory;
+    scriptlibcontext.m_Register        = m_Register;
+    scriptlibcontext.m_LuaState        = dmScript::GetLuaState(m_ScriptContext);
+    scriptlibcontext.m_GraphicsContext = m_GraphicsContext;
+    scriptlibcontext.m_ScriptContext   = m_ScriptContext;
+
+    dmGameSystem::InitializeScriptLibs(scriptlibcontext);
+
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/window/window_invalid_listener.goc", dmHashString64("/window_invalid_listener"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmGameObject::AcquireInputFocus(m_Collection, go);
+
+    dmGameObject::InputAction input_action;
+    input_action.m_ActionId = dmHashString64("test_action");
+
+    dmGameSystem::OnWindowResized(321, 234);
+
+    input_action.m_Value = 1.0f;
+    dmGameObject::DispatchInput(m_Collection, &input_action, 1);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmGameSystem::OnWindowResized(321, 234);
+
+    input_action.m_Value = 2.0f;
+    dmGameObject::DispatchInput(m_Collection, &input_action, 1);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmGameSystem::OnWindowResized(321, 234);
+
+    input_action.m_Value = 0.0f;
+    dmGameObject::DispatchInput(m_Collection, &input_action, 1);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
@@ -2426,15 +2513,7 @@ TEST_P(CollectionFactoryTest, Test)
             // update until instances are created through test script (collectionfactory.load and create)
             // 1) load factory resource using collectionfactory.load
             // 2) create 4 instances (two collectionfactory.create calls with a collection prototype that containes 2 references to gameobjects)
-            dmhash_t last_object_id = i == 0 ? dmHashString64("/collection1/go") : dmHashString64("/collection3/go");
-            for(;;)
-            {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
-            }
+            WaitForTestsDone(10000, false, 0);
             ASSERT_EQ(0, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[0])));
             ASSERT_EQ(6, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[1])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[2])));
@@ -2513,15 +2592,7 @@ TEST_P(CollectionFactoryTest, Test)
 
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
-            dmhash_t last_object_id = dmHashString64("/collection6/go");
-            for(;;)
-            {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
-            }
+            WaitForTestsDone(10000, false, 0);
 
             // The factory holds the prototype resource
             ASSERT_EQ(3, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
@@ -2612,15 +2683,7 @@ TEST_P(CollectionFactoryTest, Test)
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
             // update until instances are created through test script (collectionfactory.load and create)
-            dmhash_t last_object_id = dmHashString64("/collection3/go");
-            for(;;)
-            {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
-            }
+            WaitForTestsDone(10000, false, 0);
 
             ASSERT_EQ(4, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[1])));

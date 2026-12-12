@@ -17,8 +17,98 @@
 #include <math.h>
 #include <string.h>
 
+#if defined(DM_PLATFORM_MACOS)
+#include <jc/ringbuffer.h>
+#endif
+
 namespace dmPlatform
 {
+    void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count)
+    {
+        if (params.m_ResizeCallback)
+        {
+            ++resize_count;
+            params.m_ResizeCallback(params.m_ResizeCallbackUserData, GetWindowWidth(window), GetWindowHeight(window));
+        }
+    }
+
+#if defined(DM_PLATFORM_MACOS)
+    struct WindowFocusEvent
+    {
+        WindowFocusState*    m_State;
+        FWindowFocusCallback m_Callback;
+        void*                m_UserData;
+        WindowPressedInput   m_Input;
+        bool                 m_Focused;
+    };
+
+    // Focus transfers span windows, but each native event thread has its own delivery order.
+    static thread_local jc::RingBuffer<WindowFocusEvent> g_PendingFocus;
+    static thread_local WindowFocusEvent* g_ReportingFocus;
+
+    WindowFocusState::~WindowFocusState()
+    {
+        if (g_ReportingFocus && g_ReportingFocus->m_State == this)
+        {
+            g_ReportingFocus->m_State = 0;
+        }
+
+        for (uint32_t i = g_PendingFocus.Size(); i > 0; --i)
+        {
+            if (g_PendingFocus[i - 1].m_State == this)
+            {
+                g_PendingFocus.Erase(i - 1);
+            }
+        }
+    }
+
+    void DispatchPendingWindowFocus()
+    {
+        if (g_ReportingFocus)
+        {
+            return;
+        }
+
+        while (!g_PendingFocus.Empty() && g_PendingFocus[0].m_State->m_DispatchEnabled)
+        {
+            // A callback may enqueue more events, close either window or poll again.
+            WindowFocusEvent event = g_PendingFocus.Pop();
+            g_ReportingFocus = &event;
+            event.m_State->m_ReportedInput = &event.m_Input;
+            event.m_Callback(event.m_UserData, event.m_Focused);
+            if (event.m_State)
+            {
+                event.m_State->m_ReportedInput = 0;
+            }
+
+            g_ReportingFocus = 0;
+        }
+    }
+
+    void WindowFocusChanged(WindowFocusState& state, const WindowCreateParams& params, bool focused, const WindowPressedInput& input)
+    {
+        if (params.m_FocusCallback && state.m_Focused != focused)
+        {
+            state.m_Focused = focused;
+            if (state.m_DispatchEnabled && g_PendingFocus.Empty() && !g_ReportingFocus)
+            {
+                params.m_FocusCallback(params.m_FocusCallbackUserData, focused);
+                return;
+            }
+
+            // Deliver startup callbacks after graphics initialization, with the input visible at the transition.
+            if (g_PendingFocus.Full())
+            {
+                g_PendingFocus.OffsetCapacity(4);
+            }
+
+            WindowFocusEvent event = { &state, params.m_FocusCallback, params.m_FocusCallbackUserData, input, focused };
+            g_PendingFocus.Push(event);
+        }
+    }
+
+#endif
+
     bool ConvertReservedArea(double left, double top, double right, double bottom,
                              double view_width, double view_height,
                              uint32_t window_width, uint32_t window_height, WindowReservedArea* out)

@@ -62,6 +62,8 @@
     (let [node-id (project/get-resource-node project "/label/test.label")]
       (test-util/with-prop [node-id :font nil]
         (is (nil? (g/node-value node-id :font-map)))
+        (is (false? (get-in (g/node-value node-id :_properties)
+                            [:properties :font-size :visible])))
         (let [text-layout (g/node-value node-id :text-layout)]
           (is (= 0 (:line-count text-layout)))
           (is (= 0 (:height text-layout))))
@@ -79,14 +81,85 @@
           (is (not (g/error? (g/node-value node-id :text-layout))))
           (is (not (g/error? (g/node-value node-id :build-targets)))))))))
 
-(deftest invalid-font-does-not-become-label-text-property-error-test
+;; Verifies that label build validation checks markup without evaluating the
+;; preview font map or depending on the lifetime of a scene-cached renderer.
+(deftest label-build-validation-does-not-evaluate-preview-font-map
+  (test-util/with-loaded-project
+    (let [label-node (project/get-resource-node project "/label/test.label")
+          evaluated-outputs (atom #{})
+
+          tracer
+          (fn trace-evaluation [state node-id output-type label]
+            (when (and (= :begin state) (= :output output-type))
+              (swap! evaluated-outputs conj (g/endpoint node-id label))))]
+      (g/clear-system-cache!)
+      (let [evaluation-context (g/make-evaluation-context {:tracer tracer})
+
+            build-targets
+            (build/resolve-node-dependencies label-node project evaluation-context)]
+        (is (vector? build-targets))
+        (is (contains? @evaluated-outputs (g/endpoint label-node :markup-error)))
+        (is (coll/not-any?
+              #(= :font-map (g/endpoint-label %))
+              @evaluated-outputs))))))
+
+;; A label build must still report fatal font errors when its validation uses
+;; style metadata. Dynamic fonts ship their source bytes without baking glyphs.
+(deftest label-build-rejects-invalid-dynamic-fonts
+  (test-util/with-scratch-project "test/resources/font_error_project"
+    (test-util/write-file-resource!
+      workspace
+      "/test.label"
+      {:font "/main/broken.font"
+       :material "/builtins/fonts/label-df.material"
+       :text "Game Over"
+       :size [128.0 32.0 0.0 0.0]})
+    (workspace/resource-sync! workspace)
+    (let [font-node (test-util/resource-node project "/main/broken.font")
+          label-node (test-util/resource-node project "/test.label")
+
+          valid-font
+          (workspace/find-resource workspace "/builtins/fonts/vera_mo_bd.ttf")]
+      (g/set-property! font-node :runtime true)
+      (testing "Malformed font source"
+        (let [font-resource (g/node-value font-node :font)
+              build-error (test-util/build-error! label-node)
+              causes (eduction (coll/tree-xf :causes :causes) [build-error])
+
+              source-error
+              (coll/first-where
+                #(= :invalid-content (get-in % [:user-data :type]))
+                causes)]
+          (is (g/error-fatal? source-error))
+          (is (= font-resource (get-in source-error [:user-data :resource])))))
+      (testing "Invalid font descriptor"
+        (g/transact
+          [(g/set-property font-node :font valid-font)
+           (g/set-property font-node :alpha -1.0)])
+        (let [build-error (test-util/build-error! label-node)
+              causes (eduction (coll/tree-xf :causes :causes) [build-error])
+              alpha-error (coll/first-where #(= :alpha (:_label %)) causes)]
+          (is (g/error-fatal? alpha-error))
+          (is (= font-node (:_node-id alpha-error))))))))
+
+;; A missing font should report its error on the font property and let the
+;; label display its property controls with the available style choices.
+(deftest label-properties-with-missing-font
   (test-util/with-loaded-project
     (let [node-id (project/get-resource-node project "/label/test.label")
           invalid-font (workspace/resolve-workspace-resource workspace "/fonts/unknown.font")]
       (test-util/with-prop [node-id :font invalid-font]
-        (is (g/error-fatal? (test-util/prop-error node-id :font)))
-        (is (nil? (g/node-value node-id :markup-error)))
-        (is (nil? (test-util/prop-error node-id :text)))))))
+        (let [node-properties (:properties (g/node-value node-id :_properties))]
+          (is (g/error-value? (g/node-value node-id :font-style-info)))
+          (is (g/error-fatal? (get-in node-properties [:font :error])))
+          (is (nil? (g/node-value node-id :markup-error)))
+          (is (nil? (get-in node-properties [:text :error])))
+          (is (false? (properties/visible? (:font-size node-properties))))
+          (is (true? (properties/read-only? (:outline node-properties))))
+          (is (true? (properties/read-only? (:shadow node-properties))))
+          (is (= {:type :choicebox
+                  :options [["" ""] ["default" "(default)"]]}
+                 (get-in node-properties [:style :edit-type]))))))))
 
 (deftest label-aabb-test
   (test-util/with-loaded-project

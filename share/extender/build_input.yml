@@ -83,6 +83,7 @@ context:
                 "physics_2d", "physics_2d.lib", "libphysics_2d.lib",
                 "physics_2d_defold", "physics_2d_defold.lib", "libphysics_2d_defold.lib",
                 "physics_3d", "physics_3d.lib", "libphysics_3d.lib",
+                "physics_3d_box3d", "physics_3d_box3d.lib", "libphysics_3d_box3d.lib",
                 "physics_null", "physics_null.lib", "libphysics_null.lib",
                 "platform", "platform.lib", "libplatform.lib",
                 "platform_vulkan", "platform_vulkan.lib", "libplatform_vulkan.lib",
@@ -110,6 +111,7 @@ context:
                 "script_box2d_defold", "script_box2d_defold.lib", "libscript_box2d_defold.lib",
                 "script_box2d_null", "script_box2d_null.lib", "libscript_box2d_null.lib",
                 "script_bullet3d", "script_bullet3d.lib", "libscript_bullet3d.lib",
+                "script_box3d", "script_box3d.lib", "libscript_box3d.lib",
                 "font", "font.lib", "libfont.lib",
                 "font_gen", "font_gen.lib", "libfont_gen.lib",
                 "font_gen_null", "font_gen_null.lib", "libfont_gen_null.lib",
@@ -130,6 +132,7 @@ context:
                 "BulletCollision", "libBulletCollision.lib",
                 "LinearMath", "libLinearMath.lib",
                 "box2d", "libbox2d.lib",
+                "box3d", "libbox3d", "libbox3d.lib", "box3d_nosimd",
                 "box2d_defold", "libbox2d_defold.lib",
                 "luajit-5.1", "libluajit.lib-5.1",
                 "glfw3", "libglfw3.lib",
@@ -138,7 +141,7 @@ context:
                 "vpx", "vpx.lib"]
     allowedSymbols: ["EnginePlatform", "LuaDebugger", "EngineRecord", "ScriptRecord", "DefaultSoundDevice", "NullSoundDevice", "AudioDecoderWav", "CrashExt", "AudioDecoderVorbis", "AudioDecoderOpus", "GraphicsAdapterWebGPU",
                     "ProfilerExt", "ProfilerBasic", "ProfilerJS", "ProfilerRemotery", "GraphicsAdapterOpenGL", "GraphicsAdapterOpenGLES", "GraphicsAdapterVulkan", "GraphicsAdapterMetal", "GraphicsAdapterNull",
-                    "LiveUpdateExt", "ScriptBox2DExt", "ScriptBullet3DExt", "ScriptImageExt", "ScriptModelExt", "ScriptTypesExt",
+                    "LiveUpdateExt", "ScriptBox2DExt", "ScriptBullet3DExt", "ScriptBox3DExt", "ScriptImageExt", "ScriptModelExt", "ScriptTypesExt",
                     "ScriptFont", "ResourceTypeFont", "ResourceTypeTTF",
                     "ResourceTypeOgg", "ResourceTypeWav", "ResourceTypeOpus", "ResourceTypeLight", "ComponentTypeLight",
                     "ResourceTypeGui", "ResourceTypeGuiScript", "ComponentTypeGui",
@@ -268,7 +271,7 @@ platforms:
         SYSROOT:                "{{env.PLATFORMSDK_DIR}}/MacOSX{{env.MACOS_VERSION}}.sdk"
     context:
         frameworks:     ["Foundation", "AppKit", "Cocoa", "Metal", "IOSurface", "IOKit", "GameController", "Carbon", "CoreVideo", "QuartzCore", "AVFoundation", "CFNetwork", "Security"]
-        engineLibs:     ["debugger", "engine", "engine_service", "platform_service", "zip", "profile", "profilerext", "profiler_remotery", "record_script", "record", "record_service", "gameobject", "datastore", "ddf", "font", "font_richtext", "font_render", "resource", "gamesys", "font_gen", "gamesys_gui", "gamesys_particle", "gamesys_model", "gamesys_rig", "script_box2d_defold", "script_bullet3d", "graphics_metal", "graphics_transcoder_basisu", "basis_transcoder", "physics", "BulletDynamics", "BulletCollision", "platform", "LinearMath", "box2d_defold", "render", "script", "luajit-5.1", "extension", "hid", "input", "particle", "rig", "dlib", "lz4", "image", "glfw3", "gui", "crashext", "sound", "liveupdate", "decoder_wav", "decoder_ogg_nosimd"]
+        engineLibs:     ["debugger", "engine", "engine_service", "platform_service", "zip", "profile", "profilerext", "profiler_remotery", "record_script", "record", "record_service", "gameobject", "datastore", "ddf", "font", "font_richtext", "font_render", "resource", "gamesys", "font_gen", "gamesys_gui", "gamesys_particle", "gamesys_model", "gamesys_rig", "script_box2d_defold", "script_bullet3d", "graphics_metal", "graphics_transcoder_basisu", "basis_transcoder", "physics", "BulletDynamics", "BulletCollision", "platform", "LinearMath", "box2d_defold", "render", "script", "luajit-5.1", "extension", "hid", "input", "particle", "rig", "dlib", "lz4", "image", "gui", "crashext", "sound", "liveupdate", "decoder_wav", "decoder_ogg_nosimd"]
         libPaths:       ["{{env.SYSROOT}}/usr/lib/swift", "{{env.PLATFORMSDK_DIR}}/XcodeDefault{{env.XCODE_VERSION}}.xctoolchain/usr/lib/swift-{{env.SWIFT_VERSION}}/macosx", "{{env.PLATFORMSDK_DIR}}/XcodeDefault{{env.XCODE_VERSION}}.xctoolchain/usr/lib/swift/macosx", "{{env.PLATFORMSDK_DIR}}/XcodeDefault{{env.XCODE_VERSION}}.xctoolchain/usr/lib/clang/{{env.XCODE_CLANG_VERSION}}/lib/darwin"]
         defines:        ["DM_PLATFORM_MACOS", "DM_PLATFORM_OSX", "GL_DO_NOT_WARN_IF_MULTI_GL_VERSION_HEADERS_INCLUDED", "DM_HAVE_PLATFORM_COMPUTE_SUPPORT"]
         systemIncludes: ["{{env.SYSROOT}}/usr/include/c++/v1"]

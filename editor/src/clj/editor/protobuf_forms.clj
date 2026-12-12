@@ -86,55 +86,65 @@
                            :columns [{:path [:input]
                                       :localization-key "input-binding.key-trigger.input"
                                       :type :choicebox
+                                      :sortable true
                                       :options (sort-by first (make-options key-values))
                                       :default (ffirst key-values)}
                                      {:path [:action]
                                       :localization-key "input-binding.key-trigger.action"
-                                      :type :string}]}
+                                      :type :string
+                                      :sortable true}]}
                           {:path [:mouse-trigger]
                            :localization-key "input-binding.mouse-trigger"
                            :type :table
                            :columns [{:path [:input]
                                       :localization-key "input-binding.mouse-trigger.input"
                                       :type :choicebox
+                                      :sortable true
                                       :options (sort-by first (make-options mouse-values))
                                       :default (ffirst mouse-values)}
                                      {:path [:action]
                                       :localization-key "input-binding.mouse-trigger.action"
-                                      :type :string}]}
+                                      :type :string
+                                      :sortable true}]}
                           {:path [:gamepad-trigger]
                            :localization-key "input-binding.gamepad-trigger"
                            :type :table
                            :columns [{:path [:input]
                                       :localization-key "input-binding.gamepad-trigger.input"
                                       :type :choicebox
+                                      :sortable true
                                       :options (sort-by first (make-options gamepad-values))
                                       :default (ffirst gamepad-values)}
                                      {:path [:action]
                                       :localization-key "input-binding.gamepad-trigger.action"
-                                      :type :string}]}
+                                      :type :string
+                                      :sortable true}]}
                           {:path [:touch-trigger]
                            :localization-key "input-binding.touch-trigger"
                            :type :table
                            :columns [{:path [:input]
                                       :localization-key "input-binding.touch-trigger.input"
                                       :type :choicebox
+                                      :sortable true
                                       :options (sort-by first (make-options touch-values))
                                       :default (ffirst touch-values)}
                                      {:path [:action]
                                       :localization-key "input-binding.touch-trigger.action"
-                                      :type :string}]}
+                                      :type :string
+                                      :sortable true}]}
                           {:path [:text-trigger]
                            :localization-key "input-binding.text-trigger"
                            :type :table
                            :columns [{:path [:input]
                                       :localization-key "input-binding.text-trigger.input"
                                       :type :choicebox
+                                      :sortable true
                                       :options (make-options text-values) ; Unsorted.
                                       :default (ffirst text-values)}
                                      {:path [:action]
                                       :localization-key "input-binding.text-trigger.action"
-                                      :type :string}]}]}]}))
+                                      :type :string
+                                      :sortable true}]}]}]}))
 
 (defn- gamepad-pb->form-pb [pb]
   (letfn [(mods->bools [modlist]
