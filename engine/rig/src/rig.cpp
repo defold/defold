@@ -1020,7 +1020,16 @@ namespace dmRig
         uint32_t bone_count = pose.Size();
         for (uint32_t bi = 0; bi < bone_count; ++bi)
         {
-            out_matrices[bi] = dmTransform::ToMatrix4(pose[bi].m_World);
+            const BonePose& bp = pose[bi];
+            if (bp.m_ParentIndex != INVALID_BONE_INDEX)
+            {
+                // Compose as matrices: a rotated child of a non-uniformly scaled parent is sheared, which a Transform cannot hold.
+                out_matrices[bi] = out_matrices[bp.m_ParentIndex] * dmTransform::ToMatrix4(bp.m_Local);
+            }
+            else
+            {
+                out_matrices[bi] = dmTransform::ToMatrix4(bp.m_World);
+            }
         }
     }
 
