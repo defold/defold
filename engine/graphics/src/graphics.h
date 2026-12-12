@@ -545,7 +545,7 @@ namespace dmGraphics
     bool IsRenderTargetReadbackFlipped();
 
     // A delayed capture can check the source before the frame's transient attachments are known.
-    ReadPixelsResult ValidateReadPixelsSource(HContext context, HRenderTarget target, bool check_transient);
+    ReadbackResult ValidateReadbackSource(HContext context, HRenderTarget target, bool check_transient);
 
     bool          IsContextFeatureSupported(HContext context, ContextFeature feature);
 

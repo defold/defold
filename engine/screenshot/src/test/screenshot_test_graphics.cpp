@@ -38,15 +38,15 @@ namespace dmScreenshotTest
     static dmGraphics::HRenderTarget g_TargetHandle;
 
     // Distinct sizes and channel values expose reads from the wrong target or row.
-    static dmGraphics::ReadPixelsResult ReadPixels(dmGraphics::HContext, dmGraphics::HRenderTarget target,
-                                                   const dmGraphics::ReadPixelsParams& region, void* buffer, uint32_t size)
+    static dmGraphics::ReadbackResult GetRenderTargetPixels(dmGraphics::HContext, dmGraphics::HRenderTarget target,
+                                                            const dmGraphics::ReadbackParams& region, void* buffer, uint32_t size)
     {
         uint32_t width = target ? g_Target.m_ColorTextureParams[0].m_Width : 5;
         uint32_t height = target ? g_Target.m_ColorTextureParams[0].m_Height : 3;
         if (g_ReadFailure || (target && target != g_TargetHandle) || region.m_X || region.m_Y ||
             region.m_Width != width || region.m_Height != height || size != width * height * 4)
         {
-            return dmGraphics::READ_PIXELS_RESULT_ERROR;
+            return dmGraphics::READBACK_RESULT_ERROR;
         }
 
         uint8_t* pixel = (uint8_t*)buffer;
@@ -59,7 +59,7 @@ namespace dmScreenshotTest
                 pixel[i] = (uint8_t)(seed >> 24);
             }
 
-            return dmGraphics::READ_PIXELS_RESULT_OK;
+            return dmGraphics::READBACK_RESULT_OK;
         }
 
         for (uint32_t row = 0; row < height; ++row)
@@ -73,7 +73,7 @@ namespace dmScreenshotTest
             }
         }
 
-        return dmGraphics::READ_PIXELS_RESULT_OK;
+        return dmGraphics::READBACK_RESULT_OK;
     }
 
     static bool IsSupported()
@@ -91,10 +91,10 @@ namespace dmScreenshotTest
         return g_Window;
     }
 
-    static dmGraphics::GraphicsAdapterFunctionTable Functions()
+    static dmGraphics::GraphicsAdapterFunctionTable RegisterFunctions()
     {
         dmGraphics::GraphicsAdapterFunctionTable table = {};
-        table.m_ReadPixels = ReadPixels;
+        table.m_GetRenderTargetPixels = GetRenderTargetPixels;
         table.m_GetWindow = GetWindow;
         return table;
     }
@@ -113,7 +113,7 @@ namespace dmScreenshotTest
 
         // Emulate Metal's opposite window and offscreen row orders on every test host.
         static dmGraphics::GraphicsAdapter adapter(dmGraphics::ADAPTER_FAMILY_METAL);
-        dmGraphics::RegisterGraphicsAdapter(&adapter, IsSupported, Functions, GetContext, 0);
+        dmGraphics::RegisterGraphicsAdapter(&adapter, IsSupported, RegisterFunctions, GetContext, 0);
         dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_METAL);
         dmGraphics::SetContextFeatureSupported(&g_Graphics, dmGraphics::CONTEXT_FEATURE_BACKBUFFER_READBACK);
 

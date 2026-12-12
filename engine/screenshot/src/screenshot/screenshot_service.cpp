@@ -70,7 +70,7 @@ namespace dmScreenshot
     static int32_atomic_t g_RetainedBytes;
     static const uint32_t MAX_RETAINED_BYTES = 256u * 1024u * 1024u;
 
-    static void Release(File* file)
+    static void ReleaseFile(File* file)
     {
         if (dmAtomicDecrement32(&file->m_References) == 1)
         {
@@ -97,7 +97,7 @@ namespace dmScreenshot
             fclose(download->m_Stream);
         }
 
-        Release(download->m_File);
+        ReleaseFile(download->m_File);
         delete download;
     }
 
@@ -136,7 +136,7 @@ namespace dmScreenshot
         SendJson(request, status, body, allow ? "Allow" : 0, allow);
     }
 
-    static void OnCapture(void* arg, CaptureResult& result)
+    static void OnCaptureComplete(void* arg, CaptureResult& result)
     {
         File* file = (File*)arg;
         file->m_Capture = result;
@@ -175,7 +175,7 @@ namespace dmScreenshot
             else
             {
                 state = "failed";
-                dmSnPrintf(details, sizeof(details), ",\"engine_frame\":%u,\"error\":\"%s\"", result.m_EngineFrame, ResultString(result.m_Result));
+                dmSnPrintf(details, sizeof(details), ",\"engine_frame\":%u,\"error\":\"%s\"", result.m_EngineFrame, GetResultString(result.m_Result));
             }
         }
 
@@ -187,7 +187,7 @@ namespace dmScreenshot
         SendJson(request, status, body, status == 202 ? "Location" : 0, url);
     }
 
-    static void Start(dmWebServer::Request* request, CaptureParams& params, bool raw)
+    static void StartCapture(dmWebServer::Request* request, CaptureParams& params, bool raw)
     {
         if (g_Files.Size() >= 128 || g_Sequence == UINT32_MAX)
         {
@@ -221,25 +221,25 @@ namespace dmScreenshot
 
         params.m_Output = raw ? OUTPUT_RGBA_BYTES : OUTPUT_PNG_FILE;
         params.m_ComputeHash = true;
-        Result result = Capture(params, OnCapture, file);
+        Result result = Capture(params, OnCaptureComplete, file);
         if (result != RESULT_OK)
         {
             delete file;
             if (result == RESULT_BUSY)
             {
-                Error(request, 409, "screenshot_pending", ResultString(result));
+                Error(request, 409, "screenshot_pending", GetResultString(result));
             }
             else if (result == RESULT_FRAME_PASSED)
             {
-                Error(request, 409, "frame_passed", ResultString(result));
+                Error(request, 409, "frame_passed", GetResultString(result));
             }
             else if (result == RESULT_INVALID_TARGET)
             {
-                Error(request, 404, "target_not_found", ResultString(result));
+                Error(request, 404, "target_not_found", GetResultString(result));
             }
             else
             {
-                Error(request, 501, "screenshot_unsupported", ResultString(result));
+                Error(request, 501, "screenshot_unsupported", GetResultString(result));
             }
 
             return;
@@ -377,7 +377,7 @@ namespace dmScreenshot
             }
         }
 
-        Start(request, params, raw);
+        StartCapture(request, params, raw);
     }
 
     static void FileRequest(dmWebServer::Request* request, uint32_t index, bool deleting)
@@ -392,14 +392,14 @@ namespace dmScreenshot
         if (deleting)
         {
             g_Files.EraseSwap(index);
-            Release(file);
+            ReleaseFile(file);
             dmWebServer::SetStatusCode(request, 204);
             return;
         }
 
         if (file->m_Capture.m_Result != RESULT_OK)
         {
-            Error(request, 409, "capture_failed", ResultString(file->m_Capture.m_Result));
+            Error(request, 409, "capture_failed", GetResultString(file->m_Capture.m_Result));
             return;
         }
 
@@ -477,7 +477,7 @@ namespace dmScreenshot
             char body[320];
             dmSnPrintf(body, sizeof(body), "{\"version\":1,\"instance_id\":\"%s\",\"supported\":%s,\"format\":\"png\",\"formats\":[\"png\",\"rgba8\"],"
                        "\"min_resolution_multiplier\":0.01,\"max_resolution_multiplier\":1.0,\"max_after_frames\":%u}",
-                       g_Instance, IsBackbufferSupported() ? "true" : "false", MAX_AFTER_FRAMES);
+                       g_Instance, IsBackbufferReadbackSupported() ? "true" : "false", MAX_AFTER_FRAMES);
             SendJson(request, 200, body);
             return;
         }
@@ -569,7 +569,7 @@ namespace dmScreenshot
             Finalize();
             for (uint32_t i = 0; i < g_Files.Size(); ++i)
             {
-                Release(g_Files[i]);
+                ReleaseFile(g_Files[i]);
             }
 
             g_Files.SetSize(0);

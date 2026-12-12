@@ -5347,20 +5347,20 @@ namespace dmGraphics
         g_DX12Context->m_CurrentTextures[unit] = 0x0;
     }
 
-    static ReadPixelsResult DX12ReadPixels(HContext _context, HRenderTarget source_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
+    static ReadbackResult DX12GetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
         DX12Context* context = (DX12Context*) _context;
         const HRenderTarget target = source_target == CURRENT_RENDER_TARGET_HANDLE ? context->m_CurrentRenderTarget : (source_target ? source_target : context->m_MainRenderTarget);
         DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, target);
         if (!rt || !rt->m_Base.m_TextureColor[0])
         {
-            return READ_PIXELS_RESULT_UNSUPPORTED;
+            return READBACK_RESULT_UNSUPPORTED;
         }
 
         DX12Texture* color = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColor[0]);
         if (!color || !color->m_Resource)
         {
-            return READ_PIXELS_RESULT_ERROR;
+            return READBACK_RESULT_ERROR;
         }
 
         const DXGI_FORMAT format = color->m_ResourceDesc.Format;
@@ -5368,12 +5368,12 @@ namespace dmGraphics
         const bool is_bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
         if (!is_rgba && !is_bgra)
         {
-            return READ_PIXELS_RESULT_UNSUPPORTED;
+            return READBACK_RESULT_UNSUPPORTED;
         }
 
         if ((uint64_t) params.m_X + params.m_Width > color->m_ResourceDesc.Width || (uint64_t) params.m_Y + params.m_Height > color->m_ResourceDesc.Height)
         {
-            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+            return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
         // Suspend the active pass while its color attachment is copied.
@@ -5411,7 +5411,7 @@ namespace dmGraphics
                 BeginRenderPass(context, context->m_CurrentRenderTarget);
             }
 
-            return READ_PIXELS_RESULT_ERROR;
+            return READBACK_RESULT_ERROR;
         }
 
         const D3D12_RESOURCE_STATES previous_state = color->m_ResourceStates[subresource];
@@ -5466,7 +5466,7 @@ namespace dmGraphics
             BeginRenderPass(context, context->m_CurrentRenderTarget);
         }
 
-        return SUCCEEDED(hr) ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_ERROR;
+        return SUCCEEDED(hr) ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
     }
 
     static void DX12SetViewport(HContext _context, int32_t x, int32_t y, int32_t width, int32_t height)

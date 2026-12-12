@@ -5695,7 +5695,7 @@ namespace dmGraphics
         return context->m_BaseContext.m_Limits.m_MaxTextureSize2D;
     }
 
-    static ReadPixelsResult MetalReadPixels(HContext _context, HRenderTarget source_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
+    static ReadbackResult MetalGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
         MetalContext* context = (MetalContext*) _context;
         assert(context);
@@ -5713,28 +5713,28 @@ namespace dmGraphics
             MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
             if (!rt || !rt->m_TextureColor[0])
             {
-                return READ_PIXELS_RESULT_ERROR;
+                return READBACK_RESULT_ERROR;
             }
 
             HTexture color_handle = rt->m_Base.m_TextureColorResolve[0] ? rt->m_Base.m_TextureColorResolve[0] : rt->m_TextureColor[0];
             MetalTexture* color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
             if (!color || !color->m_Texture)
             {
-                return READ_PIXELS_RESULT_ERROR;
+                return READBACK_RESULT_ERROR;
             }
 
             const MTL::PixelFormat format = color->m_Texture->pixelFormat();
             if (format != MTL::PixelFormatRGBA8Unorm && format != MTL::PixelFormatRGBA8Unorm_sRGB &&
                 format != MTL::PixelFormatBGRA8Unorm && format != MTL::PixelFormatBGRA8Unorm_sRGB)
             {
-                dmLogError("MetalReadPixels: expected an RGBA8/BGRA8 color attachment");
-                return READ_PIXELS_RESULT_UNSUPPORTED;
+                dmLogError("MetalGetRenderTargetPixels: expected an RGBA8/BGRA8 color attachment");
+                return READBACK_RESULT_UNSUPPORTED;
             }
 
             if (uint64_t(params.m_X) + params.m_Width > color->m_Texture->width() || uint64_t(params.m_Y) + params.m_Height > color->m_Texture->height())
             {
-                dmLogError("MetalReadPixels: region is outside the color attachment");
-                return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+                dmLogError("MetalGetRenderTargetPixels: region is outside the color attachment");
+                return READBACK_RESULT_INVALID_ARGUMENT;
             }
             source_slice = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
             source_texture = color->m_Texture;
@@ -5749,7 +5749,7 @@ namespace dmGraphics
         if (!readback_buffer)
         {
             source_texture->release();
-            return READ_PIXELS_RESULT_ERROR;
+            return READBACK_RESULT_ERROR;
         }
 
         FlushPendingRenderTargetClear(context, current);
@@ -5794,7 +5794,7 @@ namespace dmGraphics
                 }
                 readback_buffer->release();
                 source_texture->release();
-                return READ_PIXELS_RESULT_ERROR;
+                return READBACK_RESULT_ERROR;
             }
             blit->copyFromTexture(
                 source_texture,
@@ -5855,7 +5855,7 @@ namespace dmGraphics
             BeginRenderPass(context, current);
         }
 
-        return copied ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_ERROR;
+        return copied ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
     }
 
     static void MetalRunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)

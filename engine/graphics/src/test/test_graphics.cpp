@@ -3036,15 +3036,15 @@ TEST_F(dmGraphicsTest, TransientBackbufferReadback)
     transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
     SetRenderTarget(m_Context, 0, transient);
     Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
-    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, 0, false));
-    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, 0, true));
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, 0, false));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, 0, true));
     Flip(m_Context);
 
     BeginFrame(m_Context);
     Clear(m_Context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 1.0f, 0);
-    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, 0, true));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, 0, true));
     Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
-    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, 0, true));
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, 0, true));
     ASSERT_TRUE(m_Context->m_BeginFrame == begin_frame);
     ASSERT_EQ(0u, m_Context->m_DiscardedColor0Count);
     Flip(m_Context);
@@ -3082,14 +3082,14 @@ TEST_F(dmGraphicsTest, DiscardedColorDrawDispatch)
     ASSERT_TRUE(m_Context->m_Draw == draw);
     SetRenderTarget(m_Context, a, RenderTargetBindingParams());
     Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 0, 1);
-    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, a, true));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, a, true));
 
     uint16_t indices[] = { 0, 1, 2 };
     HIndexBuffer ib = NewIndexBuffer(m_Context, sizeof(indices), indices, BUFFER_USAGE_STATIC_DRAW);
     DrawElements(m_Context, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, ib, 1);
     DeleteIndexBuffer(ib);
-    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, a, true));
-    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, b, true));
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, a, true));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, b, true));
     ASSERT_TRUE(m_Context->m_Draw == draw);
     ASSERT_TRUE(m_Context->m_DrawElements == draw_elements);
     ASSERT_TRUE(m_Context->m_Clear == clear);
@@ -3116,23 +3116,23 @@ TEST_F(dmGraphicsTest, DiscardedColorReadbackPerFace)
     SetRenderTarget(m_Context, target, binding);
     binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_Z;
     SetRenderTarget(m_Context, target, binding);
-    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, target, false));
-    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, target, true));
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, target, false));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, target, true));
 
     SetRenderTarget(m_Context, target, RenderTargetBindingParams());
     Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
-    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, target, true));
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, target, true));
     binding.m_TransientBufferTypes = 0;
     SetRenderTarget(m_Context, target, binding);
     SetColorMask(m_Context, false, false, false, false);
     Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
-    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, target, true));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, target, true));
     SetColorMask(m_Context, true, true, true, true);
     Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
-    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, target, true));
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, target, true));
     binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_X;
     SetRenderTarget(m_Context, target, binding);
-    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, target, true));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, target, true));
     Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
     ASSERT_EQ(0u, m_Context->m_DiscardedColor0Count);
     SetRenderTarget(m_Context, 0, RenderTargetBindingParams());

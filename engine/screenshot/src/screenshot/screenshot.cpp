@@ -55,13 +55,13 @@ namespace dmScreenshot
         return dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_NONE ? 0 : dmGraphics::GetInstalledContext();
     }
 
-    bool IsBackbufferSupported()
+    bool IsBackbufferReadbackSupported()
     {
         dmGraphics::HContext context = GetGraphicsContext();
         return context && dmGraphics::IsContextFeatureSupported(context, dmGraphics::CONTEXT_FEATURE_BACKBUFFER_READBACK);
     }
 
-    static Result CheckSource(dmGraphics::HRenderTarget target, bool check_transient)
+    static Result ValidateCaptureSource(dmGraphics::HRenderTarget target, bool check_transient)
     {
         dmGraphics::HContext context = GetGraphicsContext();
         if (!context)
@@ -69,13 +69,13 @@ namespace dmScreenshot
             return RESULT_UNSUPPORTED;
         }
 
-        dmGraphics::ReadPixelsResult result = dmGraphics::ValidateReadPixelsSource(context, target, check_transient);
-        if (result == dmGraphics::READ_PIXELS_RESULT_INVALID_ARGUMENT)
+        dmGraphics::ReadbackResult result = dmGraphics::ValidateReadbackSource(context, target, check_transient);
+        if (result == dmGraphics::READBACK_RESULT_INVALID_ARGUMENT)
         {
             return RESULT_INVALID_TARGET;
         }
 
-        if (result != dmGraphics::READ_PIXELS_RESULT_OK || (target && dmGraphics::GetRenderTargetTextureType(context, target) != dmGraphics::TEXTURE_TYPE_2D))
+        if (result != dmGraphics::READBACK_RESULT_OK || (target && dmGraphics::GetRenderTargetTextureType(context, target) != dmGraphics::TEXTURE_TYPE_2D))
         {
             return RESULT_UNSUPPORTED;
         }
@@ -83,7 +83,7 @@ namespace dmScreenshot
         return RESULT_OK;
     }
 
-    const char* ResultString(Result result)
+    const char* GetResultString(Result result)
     {
         switch (result)
         {
@@ -161,7 +161,7 @@ namespace dmScreenshot
             return RESULT_BUSY;
         }
 
-        Result result = CheckSource(params.m_RenderTarget, false);
+        Result result = ValidateCaptureSource(params.m_RenderTarget, false);
         if (result != RESULT_OK)
         {
             return result;
@@ -286,7 +286,7 @@ namespace dmScreenshot
     static Result StartReadback(CaptureJob* job)
     {
         dmGraphics::HRenderTarget target = job->m_Params.m_RenderTarget;
-        Result result = CheckSource(target, true);
+        Result result = ValidateCaptureSource(target, true);
         if (result != RESULT_OK)
         {
             return result;
@@ -355,11 +355,11 @@ namespace dmScreenshot
             readback = job->m_ResizeSource;
         }
 
-        dmGraphics::ReadPixelsParams region = { 0, 0, job->m_SourceWidth, job->m_SourceHeight };
-        dmGraphics::ReadPixelsResult read = dmGraphics::ReadPixels(context, target, region, readback, source_bytes);
-        if (read != dmGraphics::READ_PIXELS_RESULT_OK)
+        dmGraphics::ReadbackParams region = { 0, 0, job->m_SourceWidth, job->m_SourceHeight };
+        dmGraphics::ReadbackResult read = dmGraphics::GetRenderTargetPixels(context, target, region, readback, source_bytes);
+        if (read != dmGraphics::READBACK_RESULT_OK)
         {
-            return read == dmGraphics::READ_PIXELS_RESULT_UNSUPPORTED ? RESULT_UNSUPPORTED : RESULT_READBACK_FAILED;
+            return read == dmGraphics::READBACK_RESULT_UNSUPPORTED ? RESULT_UNSUPPORTED : RESULT_READBACK_FAILED;
         }
 
         job->m_Worker = dmThread::New(ProcessPixels, 512 * 1024, job, "screenshot");
@@ -396,7 +396,7 @@ namespace dmScreenshot
         }
     }
 
-    static void Finish(bool notify)
+    static void FinishCapture(bool notify)
     {
         CaptureJob* job = g_Job;
         g_Job = 0;
@@ -434,14 +434,14 @@ namespace dmScreenshot
         delete job;
     }
 
-    bool CancelPendingBuffer()
+    bool CancelPendingBufferCapture()
     {
         if (!g_Job || g_Job->m_Params.m_Output != OUTPUT_RGBA_BUFFER || g_Job->m_Worker || dmAtomicLoadAcquire32(&g_Job->m_Done))
         {
             return false;
         }
 
-        Finish(false);
+        FinishCapture(false);
         return true;
     }
 
@@ -455,7 +455,7 @@ namespace dmScreenshot
 
         if (dmAtomicLoadAcquire32(&job->m_Done))
         {
-            Finish(true);
+            FinishCapture(true);
             return;
         }
 
@@ -471,7 +471,7 @@ namespace dmScreenshot
         {
             job->m_Capture.m_EngineFrame = frame;
             job->m_Capture.m_Result = RESULT_FRAME_MISSED;
-            Finish(true);
+            FinishCapture(true);
             return;
         }
 
@@ -483,7 +483,7 @@ namespace dmScreenshot
             {
                 job->m_Capture.m_EngineFrame = frame ? frame : completed_frame;
                 job->m_Capture.m_Result = RESULT_INVALID_TARGET;
-                Finish(true);
+                FinishCapture(true);
             }
         }
     }
@@ -492,7 +492,7 @@ namespace dmScreenshot
     {
         if (g_Job)
         {
-            Finish(false);
+            FinishCapture(false);
         }
     }
 

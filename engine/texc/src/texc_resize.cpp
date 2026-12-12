@@ -57,7 +57,7 @@ namespace dmTexc
         { DSIMD_VERSION_SCALAR, Scalar::ResizeRGBA8 }
     };
 
-    static const ResizeRGBA8Fn g_ResizeRGBA8 = SelectSimdKernels(g_ResizeBackends).m_Resize;
+    static const ResizeRGBA8Fn g_ResizeRGBA8 = GetSimdKernels(g_ResizeBackends).m_Resize;
 
     bool ResizeRGBA8(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height)
     {

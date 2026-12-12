@@ -59,7 +59,7 @@ namespace dmTexc
 #endif
             { DSIMD_VERSION_SCALAR, Scalar::PreMultiplyAlpha, Scalar::ConvertPreview, Scalar::ResizeRGBA32FPixels }
         };
-        const Kernels& selected = SelectSimdKernels(kernels);
+        const Kernels& selected = GetSimdKernels(kernels);
         g_PreMultiplyAlpha = selected.m_PreMultiply;
         g_ConvertPreview = selected.m_Preview;
         g_ResizeRGBA32FPixels = selected.m_ResizeHDR;

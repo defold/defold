@@ -3731,34 +3731,34 @@ namespace dmGraphics
         return g_functions.m_GetMaxTextureSize(context);
     }
 
-    static bool ValidateReadPixels(HContext context, const ReadPixelsParams& params, const void* buffer, uint32_t buffer_size)
+    static bool ValidateReadbackParams(HContext context, const ReadbackParams& params, const void* buffer, uint32_t buffer_size)
     {
         if (!context || !buffer || !params.m_Width || !params.m_Height || params.m_X < 0 || params.m_Y < 0 ||
             uint64_t(params.m_Width) * params.m_Height > buffer_size / 4)
         {
-            dmLogError("Invalid ReadPixels destination or region.");
+            dmLogError("Invalid pixel readback destination or region.");
             return false;
         }
 
         return true;
     }
 
-    ReadPixelsResult ValidateReadPixelsSource(HContext context, HRenderTarget render_target, bool check_transient)
+    ReadbackResult ValidateReadbackSource(HContext context, HRenderTarget render_target, bool check_transient)
     {
         if (!context)
         {
-            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+            return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
         if (!render_target)
         {
             const bool discarded = check_transient && context->m_BackbufferColor0Discarded;
-            return !discarded && IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK) ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_UNSUPPORTED;
+            return !discarded && IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK) ? READBACK_RESULT_OK : READBACK_RESULT_UNSUPPORTED;
         }
 
         if (render_target > MAX_ASSET_HANDLE_VALUE || GetAssetType(render_target) != ASSET_TYPE_RENDER_TARGET)
         {
-            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+            return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
         GraphicsContext* gc = (GraphicsContext*)context;
@@ -3766,7 +3766,7 @@ namespace dmGraphics
         const RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, render_target);
         if (!rt)
         {
-            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+            return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
         TextureFormat format = rt->m_ColorTextureParams[0].m_Format;
@@ -3774,34 +3774,34 @@ namespace dmGraphics
         if (!rt->m_StoreColor0 || !rt->m_TextureColor[0] || discarded ||
             (format != TEXTURE_FORMAT_RGBA && format != TEXTURE_FORMAT_BGRA8U))
         {
-            return READ_PIXELS_RESULT_UNSUPPORTED;
+            return READBACK_RESULT_UNSUPPORTED;
         }
 
-        return READ_PIXELS_RESULT_OK;
+        return READBACK_RESULT_OK;
     }
 
-    ReadPixelsResult ReadPixels(HContext context, HRenderTarget render_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
+    ReadbackResult GetRenderTargetPixels(HContext context, HRenderTarget render_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
-        if (!ValidateReadPixels(context, params, buffer, buffer_size))
+        if (!ValidateReadbackParams(context, params, buffer, buffer_size))
         {
-            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+            return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
-        ReadPixelsResult result = ValidateReadPixelsSource(context, render_target, true);
-        if (result != READ_PIXELS_RESULT_OK)
+        ReadbackResult result = ValidateReadbackSource(context, render_target, true);
+        if (result != READBACK_RESULT_OK)
         {
             return result;
         }
 
-        return g_functions.m_ReadPixels(context, render_target, params, buffer, buffer_size);
+        return g_functions.m_GetRenderTargetPixels(context, render_target, params, buffer, buffer_size);
     }
 
     void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
     {
-        ReadPixelsParams params = { x, y, width, height };
-        if (ValidateReadPixels(context, params, buffer, buffer_size))
+        ReadbackParams params = { x, y, width, height };
+        if (ValidateReadbackParams(context, params, buffer, buffer_size))
         {
-            g_functions.m_ReadPixels(context, CURRENT_RENDER_TARGET_HANDLE, params, buffer, buffer_size);
+            g_functions.m_GetRenderTargetPixels(context, CURRENT_RENDER_TARGET_HANDLE, params, buffer, buffer_size);
         }
     }
 

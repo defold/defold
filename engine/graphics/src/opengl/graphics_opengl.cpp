@@ -6165,7 +6165,7 @@ static void LogFrameBufferError(GLenum status)
         binding.m_TextureIdIndex = 0;
     }
 
-    static ReadPixelsResult OpenGLReadPixels(HContext _context, HRenderTarget source_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
+    static ReadbackResult OpenGLGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
         const HRenderTarget target = source_target == CURRENT_RENDER_TARGET_HANDLE ? context->m_CurrentRenderTarget : source_target;
@@ -6176,8 +6176,8 @@ static void LogFrameBufferError(GLenum status)
         if ((rt && !(rt->m_BufferTypeFlags & BUFFER_TYPE_COLOR0_BIT)) ||
             uint64_t(params.m_X) + params.m_Width > target_width || uint64_t(params.m_Y) + params.m_Height > target_height)
         {
-            dmLogError("OpenGLReadPixels: region is outside the color attachment");
-            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+            dmLogError("OpenGLGetRenderTargetPixels: region is outside the color attachment");
+            return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
         // Only errors from setting up and reading this framebuffer belong to this call.
@@ -6228,13 +6228,13 @@ static void LogFrameBufferError(GLenum status)
         if (error != GL_NO_ERROR)
         {
             LogGLError(error, __FUNCTION__, __LINE__);
-            return READ_PIXELS_RESULT_ERROR;
+            return READBACK_RESULT_ERROR;
         }
 
         SwizzleRGBAToBGRA(buffer, params.m_Width * params.m_Height);
         FlipPixelsVertically(buffer, params.m_Width, params.m_Height);
 
-        return READ_PIXELS_RESULT_OK;
+        return READBACK_RESULT_OK;
     }
 
     static void OpenGLEnableState(HContext _context, State state)

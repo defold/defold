@@ -27,7 +27,7 @@ namespace dmScreenshot
     static bool                       g_Initialized;
     static dmScript::LuaCallbackInfo* g_Callback;
 
-    static void ScriptComplete(void*, CaptureResult& capture)
+    static void OnCaptureComplete(void*, CaptureResult& capture)
     {
         dmScript::LuaCallbackInfo* callback = g_Callback;
         g_Callback = 0;
@@ -58,7 +58,7 @@ namespace dmScreenshot
             lua_setfield(L, -2, "height");
             if (capture.m_Result != RESULT_OK)
             {
-                lua_pushstring(L, ResultString(capture.m_Result));
+                lua_pushstring(L, GetResultString(capture.m_Result));
                 lua_setfield(L, -2, "error");
             }
 
@@ -162,12 +162,12 @@ namespace dmScreenshot
         }
 
         params.m_Output = params.m_Path ? OUTPUT_PNG_FILE : OUTPUT_RGBA_BUFFER;
-        Result result = Capture(params, ScriptComplete, 0);
+        Result result = Capture(params, OnCaptureComplete, 0);
         if (result != RESULT_OK)
         {
             dmScript::DestroyCallback(callback);
             lua_pushnil(L);
-            lua_pushstring(L, ResultString(result));
+            lua_pushstring(L, GetResultString(result));
             return 2;
         }
 
@@ -196,7 +196,7 @@ namespace dmScreenshot
     static dmExtension::Result UpdateScript(dmExtension::Params*)
     {
         // A buffer has no recipient once its script is deleted. File captures can still finish.
-        if (g_Callback && !dmScript::IsCallbackValid(g_Callback) && CancelPendingBuffer())
+        if (g_Callback && !dmScript::IsCallbackValid(g_Callback) && CancelPendingBufferCapture())
         {
             dmScript::DestroyCallback(g_Callback);
             g_Callback = 0;

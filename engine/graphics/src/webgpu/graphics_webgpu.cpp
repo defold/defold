@@ -4597,7 +4597,7 @@ static void WebGPUReadbackMapped(WGPUBufferMapAsyncStatus status, void* userdata
     readback->m_Done = true;
 }
 
-static ReadPixelsResult WebGPUReadPixels(HContext _context, HRenderTarget source_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
+static ReadbackResult WebGPUGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*) _context;
@@ -4619,29 +4619,29 @@ static ReadPixelsResult WebGPUReadPixels(HContext _context, HRenderTarget source
     WebGPUTexture* texture = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
     if (!texture)
     {
-        dmLogError("WebGPUReadPixels: no color attachment to read");
-        return READ_PIXELS_RESULT_UNSUPPORTED;
+        dmLogError("WebGPUGetRenderTargetPixels: no color attachment to read");
+        return READBACK_RESULT_UNSUPPORTED;
     }
 
     if (uint64_t(params.m_X) + params.m_Width > rt->m_Width ||
         uint64_t(params.m_Y) + params.m_Height > rt->m_Height)
     {
-        dmLogError("WebGPUReadPixels: region is outside the color attachment");
-        return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+        dmLogError("WebGPUGetRenderTargetPixels: region is outside the color attachment");
+        return READBACK_RESULT_INVALID_ARGUMENT;
     }
 
     if (!(wgpuTextureGetUsage(texture->m_Texture) & WGPUTextureUsage_CopySrc))
     {
-        dmLogError("WebGPUReadPixels: color attachment does not support copy-source usage");
-        return READ_PIXELS_RESULT_UNSUPPORTED;
+        dmLogError("WebGPUGetRenderTargetPixels: color attachment does not support copy-source usage");
+        return READBACK_RESULT_UNSUPPORTED;
     }
 
     const bool is_rgba = texture->m_Format == WGPUTextureFormat_RGBA8Unorm || texture->m_Format == WGPUTextureFormat_RGBA8UnormSrgb;
     const bool is_bgra = texture->m_Format == WGPUTextureFormat_BGRA8Unorm || texture->m_Format == WGPUTextureFormat_BGRA8UnormSrgb;
     if (!is_rgba && !is_bgra)
     {
-        dmLogError("WebGPUReadPixels: expected an RGBA8/BGRA8 color attachment");
-        return READ_PIXELS_RESULT_UNSUPPORTED;
+        dmLogError("WebGPUGetRenderTargetPixels: expected an RGBA8/BGRA8 color attachment");
+        return READBACK_RESULT_UNSUPPORTED;
     }
 
     // WebGPU copies pad each row to 256 bytes, even for narrow subregions.
@@ -4661,8 +4661,8 @@ static ReadPixelsResult WebGPUReadPixels(HContext _context, HRenderTarget source
     WGPUBuffer staging = wgpuDeviceCreateBuffer(context->m_Device, &desc);
     if (!staging)
     {
-        dmLogError("WebGPUReadPixels: failed to create staging buffer");
-        return READ_PIXELS_RESULT_ERROR;
+        dmLogError("WebGPUGetRenderTargetPixels: failed to create staging buffer");
+        return READBACK_RESULT_ERROR;
     }
 
     source.texture  = texture->m_Texture;
@@ -4720,7 +4720,7 @@ static ReadPixelsResult WebGPUReadPixels(HContext _context, HRenderTarget source
     }
     else
     {
-        dmLogError("WebGPUReadPixels: buffer mapping failed");
+        dmLogError("WebGPUGetRenderTargetPixels: buffer mapping failed");
     }
     if (readback.m_Success)
     {
@@ -4729,7 +4729,7 @@ static ReadPixelsResult WebGPUReadPixels(HContext _context, HRenderTarget source
     wgpuBufferRelease(staging);
     // Submission ended the pass and invalidated its cached bindings. The next
     // draw creates an encoder and reloads this target without clearing it.
-    return mapped ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_ERROR;
+    return mapped ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
 }
 
 static bool WebGPUIsRenderTargetTextureType(TextureType type)

@@ -1120,9 +1120,9 @@ static bool CheckStorageImageReadback(HContext context, HRenderTarget restore_ta
     VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(vk->m_BaseContext.m_AssetHandleContainer, color);
     TransitionImageLayoutWithCmdBuffer(&vk->m_LogicalDevice, vk->m_MainCommandBuffers[vk->m_CurrentFrameInFlight],
                                        texture, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, 0, 1);
-    ReadPixelsParams region = { 0, 0, 1, 1 };
+    ReadbackParams region = { 0, 0, 1, 1 };
     uint8_t pixel[4] = {};
-    bool valid = ReadPixels(context, target, region, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_OK &&
+    bool valid = GetRenderTargetPixels(context, target, region, pixel, sizeof(pixel)) == READBACK_RESULT_OK &&
                  texture->m_ImageLayout[0] == VK_IMAGE_LAYOUT_GENERAL &&
                  pixel[0] == 89 && pixel[1] == 61 && pixel[2] == 29 && pixel[3] == 255;
     DeleteRenderTarget(context, target);

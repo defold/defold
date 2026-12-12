@@ -83,9 +83,9 @@ namespace dmScreenshot
     // already released, so a callback may immediately request another capture.
     Result      Capture(const CaptureParams& params, FComplete complete, void* context);
     // Cancel a Lua buffer request before readback without invoking its completion callback.
-    bool        CancelPendingBuffer();
-    bool        IsBackbufferSupported();
-    const char* ResultString(Result result);
+    bool        CancelPendingBufferCapture();
+    bool        IsBackbufferReadbackSupported();
+    const char* GetResultString(Result result);
     uint32_t    GetCompletedFrameCount();
     void        PostRender();
     void        Update();

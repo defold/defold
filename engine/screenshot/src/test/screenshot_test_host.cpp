@@ -107,7 +107,7 @@ namespace dmScreenshotTestThread
 #endif
 }
 
-static void LuaCheck(dmWebServer::Request* request, const char* function)
+static void SendLuaResult(dmWebServer::Request* request, const char* function)
 {
     lua_getglobal(g_L, function);
     if (lua_pcall(g_L, 0, 1, 0))
@@ -162,31 +162,31 @@ static void TestHandler(void*, dmWebServer::Request* request)
     }
     else if (!strcmp(path, "/test/lua-start"))
     {
-        LuaCheck(request, "start_capture");
+        SendLuaResult(request, "start_capture");
     }
     else if (!strcmp(path, "/test/lua-raw"))
     {
-        LuaCheck(request, "start_raw");
+        SendLuaResult(request, "start_raw");
     }
     else if (!strcmp(path, "/test/lua-target"))
     {
-        LuaCheck(request, "start_target");
+        SendLuaResult(request, "start_target");
     }
     else if (!strcmp(path, "/test/lua-scaled"))
     {
-        LuaCheck(request, "start_scaled");
+        SendLuaResult(request, "start_scaled");
     }
     else if (!strcmp(path, "/test/lua-exact"))
     {
-        LuaCheck(request, "start_exact");
+        SendLuaResult(request, "start_exact");
     }
     else if (!strcmp(path, "/test/lua-frame"))
     {
-        LuaCheck(request, "capture_frame");
+        SendLuaResult(request, "capture_frame");
     }
     else if (!strcmp(path, "/test/lua-bytes"))
     {
-        LuaCheck(request, "capture_bytes");
+        SendLuaResult(request, "capture_bytes");
     }
     else if (!strcmp(path, "/test/resize"))
     {
@@ -215,7 +215,7 @@ static void TestHandler(void*, dmWebServer::Request* request)
     }
     else if (!strcmp(path, "/test/lua-state"))
     {
-        LuaCheck(request, "capture_state");
+        SendLuaResult(request, "capture_state");
     }
     else if (!strcmp(path, "/test/lua-invalid"))
     {
@@ -225,7 +225,7 @@ static void TestHandler(void*, dmWebServer::Request* request)
     }
     else if (!strcmp(path, "/test/lua-bad-path"))
     {
-        LuaCheck(request, "start_bad_path");
+        SendLuaResult(request, "start_bad_path");
     }
     else if (!strcmp(path, "/test/paths"))
     {

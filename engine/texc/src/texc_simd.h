@@ -22,7 +22,7 @@ namespace dmTexc
 {
     // Each table lists compiled backends in descending order, ending with scalar.
     template <typename T, size_t N>
-    static const T& SelectSimdKernels(const T (& kernels)[N])
+    static const T& GetSimdKernels(const T (& kernels)[N])
     {
         const dsimd_version_t version = SimdGetVersion();
         const bool x86 = (version >= DSIMD_VERSION_SSE2 && version <= DSIMD_VERSION_SSE42) || version >= DSIMD_VERSION_AVX2;

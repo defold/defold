@@ -6866,7 +6866,7 @@ namespace dmGraphics
         return context->m_PhysicalDevice.m_Properties.limits.maxImageDimension2D;
     }
 
-    static ReadPixelsResult VulkanReadPixels(HContext _context, HRenderTarget source_target, const ReadPixelsParams& params, void* buffer, uint32_t buffer_size)
+    static ReadbackResult VulkanGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
         VulkanContext* context = (VulkanContext*) _context;
 
@@ -6874,8 +6874,8 @@ namespace dmGraphics
         // and present. Readback must include the draws recorded in this frame.
         if (!context->m_FrameBegun)
         {
-            dmLogError("VulkanReadPixels requires an active frame before Flip.");
-            return READ_PIXELS_RESULT_ERROR;
+            dmLogError("VulkanGetRenderTargetPixels requires an active frame before Flip.");
+            return READBACK_RESULT_ERROR;
         }
 
         DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
@@ -6885,7 +6885,7 @@ namespace dmGraphics
         if (backbuffer && !IsContextFeatureSupported(_context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
         {
             dmLogError("Cannot read pixels from the Vulkan backbuffer because the swapchain does not support readback.");
-            return READ_PIXELS_RESULT_UNSUPPORTED;
+            return READBACK_RESULT_UNSUPPORTED;
         }
 
         uint32_t layer = 0;
@@ -6904,22 +6904,22 @@ namespace dmGraphics
         VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
         if (!texture)
         {
-            dmLogError("VulkanReadPixels: no color attachment to read");
-            return READ_PIXELS_RESULT_UNSUPPORTED;
+            dmLogError("VulkanGetRenderTargetPixels: no color attachment to read");
+            return READBACK_RESULT_UNSUPPORTED;
         }
 
         if (uint64_t(params.m_X) + params.m_Width > texture->m_Base.m_Width ||
             uint64_t(params.m_Y) + params.m_Height > texture->m_Base.m_Height)
         {
-            dmLogError("VulkanReadPixels: region is outside the color attachment");
-            return READ_PIXELS_RESULT_INVALID_ARGUMENT;
+            dmLogError("VulkanGetRenderTargetPixels: region is outside the color attachment");
+            return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
         const VkFormat format = GetReadPixelsFormat(texture->m_Format);
         if (format == VK_FORMAT_UNDEFINED)
         {
-            dmLogError("VulkanReadPixels: expected an RGBA8/BGRA8 color attachment");
-            return READ_PIXELS_RESULT_UNSUPPORTED;
+            dmLogError("VulkanGetRenderTargetPixels: expected an RGBA8/BGRA8 color attachment");
+            return READBACK_RESULT_UNSUPPORTED;
         }
 
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
@@ -6928,8 +6928,8 @@ namespace dmGraphics
                                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer);
         if (res != VK_SUCCESS)
         {
-            dmLogError("VulkanReadPixels: failed to allocate staging buffer (%s)", VkResultToStr(res));
-            return READ_PIXELS_RESULT_ERROR;
+            dmLogError("VulkanGetRenderTargetPixels: failed to allocate staging buffer (%s)", VkResultToStr(res));
+            return READBACK_RESULT_ERROR;
         }
 
         VkFenceCreateInfo fence_info = {};
@@ -6939,8 +6939,8 @@ namespace dmGraphics
         if (res != VK_SUCCESS)
         {
             DestroyDeviceBufferAllocation(vk_device, &stage_buffer.m_Allocation);
-            dmLogError("VulkanReadPixels: failed to create fence (%s)", VkResultToStr(res));
-            return READ_PIXELS_RESULT_ERROR;
+            dmLogError("VulkanGetRenderTargetPixels: failed to create fence (%s)", VkResultToStr(res));
+            return READBACK_RESULT_ERROR;
         }
 
         BeginPendingRenderTargetClear(context);
@@ -7053,7 +7053,7 @@ namespace dmGraphics
         }
         else
         {
-            dmLogError("VulkanReadPixels: failed to read staging buffer (%s)", VkResultToStr(res));
+            dmLogError("VulkanGetRenderTargetPixels: failed to read staging buffer (%s)", VkResultToStr(res));
         }
         DestroyDeviceBufferDeferred(context, &stage_buffer);
 
@@ -7070,8 +7070,8 @@ namespace dmGraphics
 
         if (res != VK_SUCCESS)
         {
-            dmLogError("VulkanReadPixels: failed to resume frame (%s)", VkResultToStr(res));
-            return READ_PIXELS_RESULT_ERROR;
+            dmLogError("VulkanGetRenderTargetPixels: failed to resume frame (%s)", VkResultToStr(res));
+            return READBACK_RESULT_ERROR;
         }
         context->m_CurrentPipeline = 0;
         context->m_ViewportChanged = 1;
@@ -7082,7 +7082,7 @@ namespace dmGraphics
             BeginRenderPass(context, currentt_rt_h);
         }
 
-        return copied ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_ERROR;
+        return copied ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
     }
 
     static HWindow VulkanGetWindow(HContext context)
