@@ -993,8 +993,7 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
     {
         if (context->m_CurrentVertexBuffers[i] && context->m_CurrentVertexDeclaration[i] && context->m_CurrentVertexDeclaration[i]->m_StreamCount)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentVertexDeclaration[i]->m_PipelineHash, sizeof(context->m_CurrentVertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentVertexDeclaration[i]->m_StepFunction, sizeof(context->m_CurrentVertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, context->m_CurrentVertexDeclaration[i]);
         }
     }
 
@@ -3138,8 +3137,9 @@ static uint32_t WebGPUGetMaxElementsIndices(HContext context)
     return -1;
 }
 
-static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+static HVertexDeclaration WebGPUNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
 {
+    TRACE_CALL;
     VertexDeclaration* vd = new VertexDeclaration();
     memset(vd, 0, sizeof(VertexDeclaration));
 
@@ -3164,36 +3164,15 @@ static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVer
         vd->m_Streams[i].m_Reserved0 = 0;
         memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
         vd->m_Stride += DM_ALIGN(stream.m_Size * GetTypeSize(stream.m_Type), 4);
-
-        dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-        dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-        dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
     }
-    return vd;
-}
-
-static HVertexDeclaration WebGPUNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
-{
-    TRACE_CALL;
-    HashState64 decl_hash_state;
-    dmHashInit64(&decl_hash_state, false);
-    VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-    dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-    vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
     vd->m_StepFunction = stream_declaration->m_StepFunction;
     return vd;
 }
 
 static HVertexDeclaration WebGPUNewVertexDeclarationStride(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
 {
-    TRACE_CALL;
-    HashState64 decl_hash_state;
-    dmHashInit64(&decl_hash_state, false);
-    VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-    dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-    vd->m_Stride       = stride;
-    vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-    vd->m_StepFunction = stream_declaration->m_StepFunction;
+    HVertexDeclaration vd = WebGPUNewVertexDeclaration(context, stream_declaration);
+    vd->m_Stride = stride;
     return vd;
 }
 
@@ -3224,47 +3203,12 @@ static void WebGPUEnableVertexDeclaration(HContext _context, HVertexDeclaration 
     WebGPUProgram* program         = (WebGPUProgram*)_program;
     VertexDeclaration* declaration = (VertexDeclaration*)_declaration;
 
-    // TODO: Instancing!
-
-    context->m_VertexDeclaration[binding_index]                = {};
-    context->m_VertexDeclaration[binding_index].m_Stride       = declaration->m_Stride;
-    context->m_VertexDeclaration[binding_index].m_StepFunction = declaration->m_StepFunction;
-    context->m_VertexDeclaration[binding_index].m_PipelineHash = declaration->m_PipelineHash;
-
-    context->m_EnabledVertexDeclarations[binding_index] = _declaration;
-    context->m_CurrentVertexDeclaration[binding_index]  = &context->m_VertexDeclaration[binding_index];
+    VertexDeclaration* resolved = &context->m_VertexDeclaration[binding_index];
+    ResolveVertexDeclaration(declaration, program->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                             context->m_VertexDeclarationStreams[binding_index], resolved);
+    context->m_EnabledVertexDeclarations[binding_index] = declaration;
+    context->m_CurrentVertexDeclaration[binding_index]  = resolved;
     context->m_CurrentVertexBufferOffsets[binding_index] = base_offset;
-
-    dmArray<VertexDeclaration::Stream>& streams = context->m_VertexDeclarationStreams[binding_index];
-    streams.EnsureSize(declaration->m_StreamCount);
-    memset(streams.Begin(), 0, sizeof(VertexDeclaration::Stream) * declaration->m_StreamCount);
-    context->m_VertexDeclaration[binding_index].m_Streams = streams.Begin();
-
-    uint32_t stream_ix = 0;
-    uint32_t num_inputs = program->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-    for (int i = 0; i < declaration->m_StreamCount; ++i)
-    {
-        for (int j = 0; j < num_inputs; ++j)
-        {
-            ShaderResourceBinding& input = program->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-            if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == declaration->m_Streams[i].m_NameHash)
-            {
-                VertexDeclaration::Stream& stream = context->m_VertexDeclaration[binding_index].m_Streams[stream_ix];
-                stream.m_NameHash  = input.m_NameHash;
-                stream.m_Location  = input.m_Binding;
-                stream.m_Type      = declaration->m_Streams[i].m_Type;
-                stream.m_Offset    = declaration->m_Streams[i].m_Offset;
-                stream.m_Size      = declaration->m_Streams[i].m_Size;
-                stream.m_Normalize = declaration->m_Streams[i].m_Normalize;
-                stream_ix++;
-
-                context->m_VertexDeclaration[binding_index].m_StreamCount++;
-                break;
-            }
-        }
-    }
 }
 
 static void WebGPUDisableVertexDeclaration(HContext _context, HVertexDeclaration declaration)
@@ -5040,6 +4984,8 @@ static HRenderTarget WebGPUNewRenderTarget(HContext _context, uint32_t buffer_ty
     // and the usable subset also depends on the requested attachment formats.
     rt->m_Base.m_SampleCount = ConformRenderTargetSampleCount(params.m_SampleCount, supported_sample_counts, "WebGPU");
     rt->m_Multisample        = rt->m_Base.m_SampleCount;
+    // TODO: WebGPU only provides resolveTarget for color attachments. To support sampled MSAA depth,
+    // add a shader pass that reads the depth samples and writes a single-sample depth texture.
     if (rt->m_Multisample > 1 && params.m_DepthTexture)
         return WebGPUFailRenderTargetCreation(_context, rt, "sampled multisampled depth attachments require a depth resolve path, which WebGPU does not provide.");
 

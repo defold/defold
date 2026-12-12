@@ -1008,6 +1008,53 @@ namespace dmGraphics
         dmHashUpdateBuffer32(state, vertex_declaration->m_Streams, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
     }
 
+    // Vulkan, Metal and WebGPU include buffer stride in the render pipeline.
+    void HashVertexDeclarationWithStride(HashState64* state, const VertexDeclaration* declaration)
+    {
+        dmHashUpdateBuffer64(state, &declaration->m_PipelineHash, sizeof(declaration->m_PipelineHash));
+        dmHashUpdateBuffer64(state, &declaration->m_Stride, sizeof(declaration->m_Stride));
+    }
+
+    void ResolveVertexDeclaration(const VertexDeclaration* declaration, const dmArray<ShaderResourceBinding>& inputs,
+                                  dmArray<VertexDeclaration::Stream>& streams, VertexDeclaration* resolved)
+    {
+        if (streams.Capacity() < declaration->m_StreamCount)
+        {
+            streams.SetCapacity(declaration->m_StreamCount);
+        }
+
+        streams.SetSize(0);
+
+        HashState64 state;
+        dmHashInit64(&state, false);
+        dmHashUpdateBuffer64(&state, &declaration->m_StepFunction, sizeof(declaration->m_StepFunction));
+        for (uint32_t i = 0; i < declaration->m_StreamCount; ++i)
+        {
+            const VertexDeclaration::Stream& source = declaration->m_Streams[i];
+            for (uint32_t j = 0; j < inputs.Size(); ++j)
+            {
+                const ShaderResourceBinding& input = inputs[j];
+                if ((input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX) && input.m_NameHash == source.m_NameHash)
+                {
+                    VertexDeclaration::Stream stream = source;
+                    stream.m_Location = input.m_Binding;
+                    streams.Push(stream);
+
+                    const uint32_t layout[] = { input.m_Binding, source.m_Offset, source.m_Size, (uint32_t) source.m_Type, source.m_Normalize };
+                    dmHashUpdateBuffer64(&state, layout, sizeof(layout));
+                    break;
+                }
+            }
+        }
+
+        *resolved = {};
+        resolved->m_Streams      = streams.Begin();
+        resolved->m_StreamCount  = streams.Size();
+        resolved->m_Stride       = declaration->m_Stride;
+        resolved->m_StepFunction = declaration->m_StepFunction;
+        resolved->m_PipelineHash = dmHashFinal64(&state);
+    }
+
     bool SetStreamOffset(HVertexDeclaration vertex_declaration, uint32_t stream_index, uint16_t offset)
     {
         if (stream_index >= vertex_declaration->m_StreamCount)
@@ -2758,13 +2805,25 @@ namespace dmGraphics
             uint32_t index = GetBufferTypeIndex(buffer_type);
             return rt->m_TextureColorResolve[index] ? rt->m_TextureColorResolve[index] : rt->m_TextureColor[index];
         }
-        else if (buffer_type == BUFFER_TYPE_DEPTH_BIT)
+        if (buffer_type == BUFFER_TYPE_DEPTH_BIT || buffer_type == BUFFER_TYPE_STENCIL_BIT)
         {
-            return rt->m_TextureDepth ? rt->m_TextureDepth : rt->m_TextureDepthStencil;
-        }
-        else if (buffer_type == BUFFER_TYPE_STENCIL_BIT)
-        {
-            return rt->m_TextureStencil ? rt->m_TextureStencil : rt->m_TextureDepthStencil;
+            HTexture texture = buffer_type == BUFFER_TYPE_DEPTH_BIT ? rt->m_TextureDepth : rt->m_TextureStencil;
+            if (texture)
+            {
+                return texture;
+            }
+            if (rt->m_SampleCount > 1 && rt->m_TextureDepthStencil)
+            {
+                // A backend may keep a multisampled attachment here solely for depth/stencil tests.
+                // Expose its handle only if shaders can sample it, read it as an input attachment,
+                // or access it as a storage image.
+                const Texture* attachment = GetAssetFromContainer<Texture>(gc->m_AssetHandleContainer, rt->m_TextureDepthStencil);
+                if (!attachment || !(attachment->m_UsageHintFlags & (TEXTURE_USAGE_FLAG_SAMPLE | TEXTURE_USAGE_FLAG_INPUT | TEXTURE_USAGE_FLAG_STORAGE)))
+                {
+                    return 0;
+                }
+            }
+            return rt->m_TextureDepthStencil;
         }
 
         return 0;
@@ -3068,7 +3127,20 @@ namespace dmGraphics
 
     HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
-        return g_functions.m_NewVertexDeclarationStride(context, stream_declaration, stride);
+        return NewVertexDeclaration(context, stream_declaration, stride, 0);
+    }
+
+    HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride, const uint32_t* stream_offsets)
+    {
+        HVertexDeclaration declaration = g_functions.m_NewVertexDeclarationStride(context, stream_declaration, stride);
+        if (declaration && stream_offsets)
+        {
+            for (uint32_t i = 0; i < declaration->m_StreamCount; ++i)
+            {
+                declaration->m_Streams[i].m_Offset = (uint16_t) stream_offsets[i];
+            }
+        }
+        return declaration;
     }
 
     void EnableVertexDeclaration(HContext context, HVertexDeclaration vertex_declaration, uint32_t binding_index, uint32_t base_offset, HProgram program)

@@ -645,13 +645,6 @@ namespace dmGraphics
         return 65536;
     }
 
-    static HVertexDeclaration NullNewVertexDeclarationStride(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
-    {
-        HVertexDeclaration vertex_declaration = NewVertexDeclaration(context, stream_declaration);
-        vertex_declaration->m_Stride = stride;
-        return vertex_declaration;
-    }
-
     static HVertexDeclaration NullNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
     {
         VertexDeclaration* vd = new VertexDeclaration;
@@ -679,6 +672,13 @@ namespace dmGraphics
             vd->m_StepFunction = stream_declaration->m_StepFunction;
         }
         return vd;
+    }
+
+    static HVertexDeclaration NullNewVertexDeclarationStride(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
+    {
+        HVertexDeclaration vertex_declaration = NullNewVertexDeclaration(context, stream_declaration);
+        vertex_declaration->m_Stride = stride;
+        return vertex_declaration;
     }
 
     static void EnableVertexStream(HContext _context, uint32_t binding_index, uint16_t stream, uint16_t size, Type type, uint16_t stride, const void* vertex_buffer)
