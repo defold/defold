@@ -554,8 +554,8 @@ namespace
         MeasureOperator(L, "go.animate + clear (URL)", animate, start_and_clear, url_target);
         MeasureOperator(L, "go.animate + clear (relative)", animate, start_and_clear, relative_target);
         const char* cancel = "local f, p = go.cancel_animations, hash('position.x')";
-        MeasureOperator(L, "go.cancel_animations (URL)", cancel, "f(target, p)", url_target);
-        MeasureOperator(L, "go.cancel_animations (relative)", cancel, "f(target, p)", relative_target);
+        MeasureOperator(L, "go.cancel_animations (URL) [no active animations]", cancel, "f(target, p)", url_target);
+        MeasureOperator(L, "go.cancel_animations (relative) [no active animations]", cancel, "f(target, p)", relative_target);
         MeasureMessageLoop(L, "go.set_parent (URLs)", "local f, child, parent = go.set_parent, msg.url('object'), msg.url('parent')", "f(child, parent)");
         MeasureMessageLoop(L, "go.set_parent (relative strings)", "local f, child, parent = go.set_parent, 'object', 'parent'", "f(child, parent)");
         MeasureMessageLoop(L, "go.set_parent (hashes)", "local f, child, parent = go.set_parent, hash('object'), hash('parent')", "f(child, parent)");
@@ -837,10 +837,9 @@ namespace
         MeasureOperator(L, "sys.serialize (16 numeric keys)", serialize, "f(t)",
                         "local t = {}; for i = 1, 16 do t[i] = i end; local expected = sys.serialize(t)");
         MeasureChangingSerialization(L, "sys.serialize (16 keys, changing)", "local t = {}; for i = 1, 16 do t[i] = i end", ALLOCATION_ITERATIONS);
-        // 255 numbers occupy 4092 bytes, just inside the stack buffer.
+        // This array serializes to 4092 bytes, just under 4 KiB.
         MeasureChangingSerialization(L, "sys.serialize (255 numbers, changing)", "local t = {}; for i = 1, 255 do t[i] = i end", 2048);
-        // Grow from 256 to 511 numbers once per sample. Collect between samples so the
-        // largest weakly cached buffer from the previous batch cannot hide reallocations.
+        // Each sample starts after a full collection and serializes arrays of 256 to 511 numbers.
         MeasureOperatorLoop(L, "sys.serialize (growing array)",
                             "local t, serialize, warmup = {}, sys.serialize, true\n"
                             "for i = 1, 255 do t[i] = i end\n"
