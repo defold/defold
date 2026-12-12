@@ -19,8 +19,9 @@
 
 extern "C"
 {
-#include "../native/internal.h"
-#include "../native/android/android_joystick.h"
+#include "../mobile_shared/window_mobile_private.h"
+#include "../android/android_util.h"
+#include "../android/window_joystick.h"
     int32_t                   dmNativeAndroidHandleInput(struct android_app* app, AInputEvent* event);
     extern struct InputEvent* g_AppInputEvents;
     extern int                g_MaxAppInputEvents;
@@ -34,6 +35,7 @@ struct TestInputEvent
     int   m_Source;
     int   m_Action;
     int   m_KeyCode;
+    int   m_PointerCount;
     float m_Axes[48];
 };
 
@@ -59,6 +61,7 @@ extern "C" int32_t __wrap_AKeyEvent_getKeyCode(const AInputEvent* event)
 }
 extern "C" int32_t __wrap_AKeyEvent_getAction(const AInputEvent* event)
 {
+    EXPECT_EQ(AINPUT_EVENT_TYPE_KEY, AInputEvent_getType(event));
     return ((const TestInputEvent*)event)->m_Action;
 }
 extern "C" int32_t __wrap_AKeyEvent_getFlags(const AInputEvent*)
@@ -92,6 +95,26 @@ extern "C" int32_t __wrap_AMotionEvent_getAction(const AInputEvent* event)
 extern "C" float __wrap_AMotionEvent_getAxisValue(const AInputEvent* event, int32_t axis, size_t)
 {
     return ((const TestInputEvent*)event)->m_Axes[axis];
+}
+
+extern "C" size_t __wrap_AMotionEvent_getPointerCount(const AInputEvent* event)
+{
+    return ((const TestInputEvent*)event)->m_PointerCount;
+}
+
+extern "C" int32_t __wrap_AMotionEvent_getPointerId(const AInputEvent*, size_t index)
+{
+    return 3 + index;
+}
+
+extern "C" float __wrap_AMotionEvent_getX(const AInputEvent*, size_t index)
+{
+    return 10 + index;
+}
+
+extern "C" float __wrap_AMotionEvent_getY(const AInputEvent*, size_t index)
+{
+    return 20 + index;
 }
 
 class AndroidJoystickTest : public jc_test_base_class
@@ -205,6 +228,83 @@ TEST_F(AndroidJoystickTest, GamepadKeysAreHandled)
     ASSERT_EQ(0, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
 }
 
+// Controller motion may share a pointer id with a finger but must never move it.
+TEST_F(AndroidJoystickTest, ControllerMotionSkipsTouchQueue)
+{
+    m_Event.m_Type = AINPUT_EVENT_TYPE_MOTION;
+    m_Event.m_Source = AINPUT_SOURCE_JOYSTICK;
+    m_Event.m_Action = AMOTION_EVENT_ACTION_MOVE;
+    m_Event.m_PointerCount = 1;
+    m_Event.m_Axes[AMOTION_EVENT_AXIS_X] = 0.25f;
+    m_Event.m_Axes[AMOTION_EVENT_AXIS_HAT_X] = 1.0f;
+    ASSERT_EQ(1, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+    ASSERT_EQ(0.25f, dmNativeJoy[0].Axis[0]);
+    ASSERT_EQ(NATIVE_HAT_RIGHT, dmNativeJoy[0].Hats);
+    ASSERT_EQ(0, g_NumAppInputEvents);
+
+    m_Event.m_Source = AINPUT_SOURCE_DPAD;
+    m_Event.m_Axes[AMOTION_EVENT_AXIS_HAT_X] = -1.0f;
+    ASSERT_EQ(1, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+    ASSERT_EQ(NATIVE_HAT_LEFT, dmNativeJoy[0].Hats);
+    ASSERT_EQ(0, g_NumAppInputEvents);
+}
+
+// A multi-touch move must overwrite the event type in every reused queue slot.
+TEST_F(AndroidJoystickTest, MoveQueuesEveryPointer)
+{
+    m_Event.m_Type = AINPUT_EVENT_TYPE_KEY;
+    m_Event.m_Source = AINPUT_SOURCE_KEYBOARD;
+    m_Event.m_KeyCode = AKEYCODE_ESCAPE;
+    ASSERT_EQ(1, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+    ASSERT_EQ(1, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+    g_NumAppInputEvents = 0;
+
+    m_Event.m_Type = AINPUT_EVENT_TYPE_MOTION;
+    m_Event.m_Source = AINPUT_SOURCE_TOUCHSCREEN;
+    m_Event.m_Action = AMOTION_EVENT_ACTION_MOVE;
+    m_Event.m_PointerCount = 2;
+    ASSERT_EQ(1, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+    ASSERT_EQ(2, g_NumAppInputEvents);
+    for (int i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(AINPUT_EVENT_TYPE_MOTION, g_AppInputEvents[i].m_Type);
+        ASSERT_EQ(10 + i, g_AppInputEvents[i].m_X);
+        ASSERT_EQ(20 + i, g_AppInputEvents[i].m_Y);
+    }
+
+    ASSERT_NE(g_AppInputEvents[0].m_Ref, g_AppInputEvents[1].m_Ref);
+
+    m_Event.m_Action = AMOTION_EVENT_ACTION_POINTER_UP | (1 << AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+    ASSERT_EQ(1, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+    ASSERT_EQ(3, g_NumAppInputEvents);
+    ASSERT_EQ(g_AppInputEvents[1].m_Ref, g_AppInputEvents[2].m_Ref);
+}
+
+// Cancelling a gesture releases the emulated mouse even if another finger owns it.
+TEST_F(AndroidJoystickTest, CancelReleasesEmulatedMouse)
+{
+    dmNativeClearInput();
+    dmNativeWin.opened = 1;
+    InputEvent event = {};
+    event.m_Type = AINPUT_EVENT_TYPE_MOTION;
+    event.m_Source = AINPUT_SOURCE_TOUCHSCREEN;
+    event.m_Action = AMOTION_EVENT_ACTION_DOWN;
+    event.m_Ref = &m_Event;
+    dmNativeAndroidDispatchInput(0, 0, &event);
+    EXPECT_EQ(1, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
+
+    event.m_Action = AMOTION_EVENT_ACTION_POINTER_DOWN;
+    event.m_Ref = &event;
+    dmNativeAndroidDispatchInput(0, 0, &event);
+    EXPECT_EQ(&dmNativeInput.Touch[0], dmNativeInput.MouseEmulationTouch);
+    event.m_Action = AMOTION_EVENT_ACTION_CANCEL;
+    dmNativeAndroidDispatchInput(0, 0, &event);
+    EXPECT_EQ(0, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
+    EXPECT_FALSE(dmNativeInput.MouseEmulationTouch);
+    dmNativeWin.opened = 0;
+    dmNativeClearInput();
+}
+
 // Verifies Android Back/Menu aliases are available to SDL mappings without changing legacy button state.
 TEST_F(AndroidJoystickTest, ButtonAliases)
 {
@@ -287,13 +387,13 @@ TEST_F(AndroidJoystickTest, AxisLayouts)
     dmPlatform::SetAndroidJoystickLayoutLegacy(0, false);
     float values[8] = {};
     ASSERT_EQ(6, dmNativeOSGetJoystickParam(0, NATIVE_AXES));
-    dmNativeOSGetJoystickPos(0, values, 8);
+    ASSERT_EQ(6, dmNativeOSGetJoystickPos(0, values, 8));
     const float sdl[] = { 0.25f, -0.5f, -1.0f, 0.5f, 0.75f, -0.25f };
     for (int i = 0; i < 6; ++i)
         ASSERT_EQ(sdl[i], values[i]);
     dmPlatform::SetAndroidJoystickLayoutLegacy(0, true);
     ASSERT_EQ(8, dmNativeOSGetJoystickParam(0, NATIVE_AXES));
-    dmNativeOSGetJoystickPos(0, values, 8);
+    ASSERT_EQ(8, dmNativeOSGetJoystickPos(0, values, 8));
     const float legacy[] = { 0.25f, -0.5f, 0.75f, -0.25f, 0.4f, 0.8f, 0.0f, 0.0f };
     for (int i = 0; i < 8; ++i)
         ASSERT_EQ(legacy[i], values[i]);

@@ -9,17 +9,21 @@ system polls it for events and reads the resulting input state.
 
 | Implementation guide | Native window or surface |
 | --- | --- |
+| [Android](src/android/README.md) | NativeActivity, the Android looper, and replaceable native window surfaces |
+| [iOS](src/ios/README.md) | A UIKit window scene, rendering view, and display link |
 | [Linux](src/linux/README.md) | X11 or Wayland, selected when the window handle is created |
 | [macOS](src/macos/README.md) | An AppKit window and content view on the main thread |
+| [Web](src/web/README.md) | An HTML canvas and DOM event handlers connected to WebAssembly |
 | [Windows](src/win32/README.md) | An HWND, its message queue, and the selected graphics API |
 
 ## From the API to the window
 
 The SDK exposes an opaque `HWindow` and C functions in `<dmsdk/platform/window.h>`.
 The C entry points forward to the engine's C++ `dmPlatform` interface. Each backend
-defines the state behind the handle. Android, iOS and web build their existing native sources into the platform library.
+defines the state behind the handle. Android and iOS share their window lifecycle
+and input handling. Web implements the same engine interface for the browser canvas.
 [SDK header](src/dmsdk/platform/window.h) · [C entry points](src/window.cpp) ·
-[Engine interface](src/window.hpp) · [Mobile and web implementation](src/native/README.md)
+[Engine interface](src/window.hpp) · [Shared mobile implementation](src/mobile_shared/README.md)
 
 1. Call `WindowNew` and check that it returned a handle. Initialize
    `WindowCreateParams` with `WindowCreateParamsInitialize`, select the graphics

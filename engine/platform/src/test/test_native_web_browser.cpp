@@ -110,10 +110,47 @@ extern "C"
         g_Window = 0;
     }
 
+    EMSCRIPTEN_KEEPALIVE void TestSetSize(uint32_t width, uint32_t height)
+    {
+        dmPlatform::SetWindowSize(g_Window, width, height);
+    }
+
     EMSCRIPTEN_KEEPALIVE void TestFrame()
     {
         dmPlatform::PollEvents(g_Window);
         dmPlatform::SwapBuffers(g_Window);
+    }
+
+    EMSCRIPTEN_KEEPALIVE int TestTouchPhase()
+    {
+        WindowTouchData touch;
+        return dmPlatform::GetTouchData(g_Window, &touch, 1) ? (int)touch.m_Phase : -1;
+    }
+
+    EMSCRIPTEN_KEEPALIVE int TestGamepadPresent()
+    {
+        return dmPlatform::GetDeviceState(g_Window, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0);
+    }
+
+    EMSCRIPTEN_KEEPALIVE void TestGamepad(int buttons_first)
+    {
+        float axes[2] = {};
+        uint8_t buttons[2] = {};
+        uint32_t button_count = 0;
+        if (buttons_first)
+        {
+            button_count = dmPlatform::GetJoystickButtons(g_Window, 0, buttons, 2);
+        }
+
+        uint32_t axis_count = dmPlatform::GetJoystickAxes(g_Window, 0, axes, 2);
+        if (!buttons_first)
+        {
+            button_count = dmPlatform::GetJoystickButtons(g_Window, 0, buttons, 2);
+        }
+
+        EM_ASM({
+            Module['testGamepad'] = ({ axes: $0, buttons: $1, y: $2, pressed: $3 });
+        }, axis_count, button_count, axes[1], buttons[1]);
     }
 
     EMSCRIPTEN_KEEPALIVE int TestRender()
@@ -143,10 +180,15 @@ extern "C"
            g_Window ? dmPlatform::GetWindowWidth(g_Window) : 0,
            g_Window ? dmPlatform::GetWindowHeight(g_Window) : 0,
            g_Window ? dmPlatform::GetDisplayScaleFactor(g_Window) : 0.0f,
-           g_Window ? dmPlatform::GetKey(g_Window, 'A') : 0,
+           g_Window ? dmPlatform::GetKey(g_Window, dmPlatform::PLATFORM_KEY_A) : 0,
            g_Window ? dmPlatform::GetMouseButton(g_Window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT) : 0,
            x, y, g_Window ? dmPlatform::GetDeviceState(g_Window, WINDOW_DEVICE_STATE_CURSOR_LOCK) : 0,
            g_ResizeCount, g_FocusCount, g_CloseCount, g_CharCount, g_LastChar, g_Focused);
+        EM_ASM({
+            Module['testState'].semicolon = $0;
+            Module['testState'].space = $1;
+        }, g_Window ? dmPlatform::GetKey(g_Window, dmPlatform::PLATFORM_KEY_SEMICOLON) : 0,
+           g_Window ? dmPlatform::GetKey(g_Window, dmPlatform::PLATFORM_KEY_SPACE) : 0);
     }
 
     EMSCRIPTEN_KEEPALIVE void TestFullscreen()

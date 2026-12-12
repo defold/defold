@@ -25,7 +25,7 @@
 
 extern "C"
 {
-#include "internal.h"
+#include "mobile_shared/window_mobile_private.h"
 }
 
 // CMake links this test with --wrap=<symbol>, redirecting calls from the real
@@ -174,6 +174,34 @@ TEST_F(AndroidGamepadTest, AutomaticAxes)
         ASSERT_EQ(axes[i], m_Gamepad->m_Packet.m_Axis[i]);
 }
 
+// The final raw packet must release held Android controls without losing the disconnect event.
+TEST_F(AndroidGamepadTest, DisconnectReleasesControls)
+{
+    SelectAutomaticMapping();
+    dmNativeJoy[0].Button[0] = 1;
+    dmNativeJoy[0].Hats = NATIVE_HAT_RIGHT;
+    dmNativeJoy[0].Axis[0] = 0.75f;
+    dmNativeJoy[0].Axis[NATIVE_ANDROID_GAMEPAD_NUMAXIS + 4] = 1.0f;
+    dmHID::Update(m_Context);
+    dmHID::GamepadPacket packet;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    ASSERT_TRUE(dmHID::GetGamepadButton(&packet, 0));
+    ASSERT_EQ(NATIVE_HAT_RIGHT, packet.m_Hat[0]);
+    ASSERT_EQ(0.75f, packet.m_Axis[0]);
+    ASSERT_EQ(1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER]);
+
+    dmNativeJoy[0].State = 0;
+    dmHID::SetGamepadConnectionStatus(m_Context, m_Gamepad, false);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    ASSERT_TRUE(packet.m_GamepadDisconnected);
+    EXPECT_FALSE(dmHID::GetGamepadButton(&packet, 0));
+    EXPECT_EQ(0, packet.m_Hat[0]);
+    EXPECT_EQ(0.0f, packet.m_Axis[0]);
+    EXPECT_EQ(-1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER]);
+    EXPECT_EQ(-1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER]);
+}
+
 // Verifies sparse capabilities omit absent controls and map a TV remote's Back button to B alone.
 TEST_F(AndroidGamepadTest, SparseCapabilities)
 {
@@ -211,6 +239,9 @@ TEST_F(AndroidGamepadTest, GuideSDKVersion)
 TEST_F(AndroidGamepadTest, PhysicalMapping)
 {
     SelectAutomaticMapping();
+    dmNativeJoy[0].Hats = NATIVE_HAT_UP;
+    dmHID::Update(m_Context);
+    ASSERT_EQ(NATIVE_HAT_UP, m_Gamepad->m_Packet.m_Hat[0]);
     dmHID::SetGamepadMapping(m_Context, m_Gamepad, "0500da4ac82d00001b300000ffff3f00,Test,a:b9,lefttrigger:a4,righttrigger:a5,");
     dmNativeJoy[0].NumButtons = 19;
     dmNativeJoy[0].Button[4] = 1;
@@ -221,8 +252,10 @@ TEST_F(AndroidGamepadTest, PhysicalMapping)
     ASSERT_TRUE(dmHID::GetGamepadButton(&m_Gamepad->m_Packet, 18));
     ASSERT_EQ(-1.0f, m_Gamepad->m_Packet.m_Axis[4]);
     ASSERT_EQ(0U, m_Gamepad->m_HatCount);
+    ASSERT_EQ(0U, m_Gamepad->m_Packet.m_Hat[0]);
     SelectAutomaticMapping();
     dmHID::Update(m_Context);
+    ASSERT_EQ(NATIVE_HAT_UP, m_Gamepad->m_Packet.m_Hat[0]);
     ASSERT_TRUE(dmHID::GetGamepadButton(&m_Gamepad->m_Packet, dmHID::GAMEPAD_MAPPED_BUTTON_LEFT_SHOULDER));
     ASSERT_FALSE(dmHID::GetGamepadButton(&m_Gamepad->m_Packet, 18));
 }
