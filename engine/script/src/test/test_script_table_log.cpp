@@ -119,6 +119,7 @@ TEST_F(PushTableLoggerTest, CountMatchesFormattedTrace)
         PushTableLogCount(m_Logger, count);
         ASSERT_EQ(expected.m_Size, m_Logger.m_Size);
         ASSERT_EQ(expected.m_Cursor, m_Logger.m_Cursor);
+        // Check both the formatted count and the earlier characters that still fit in the log.
         ASSERT_EQ(0, memcmp(expected.m_Log, m_Logger.m_Log, sizeof(expected.m_Log)));
     }
 }
