@@ -53,7 +53,7 @@ class BuildStartupTests(unittest.TestCase):
                 check_call.assert_not_called()
 
     # Bob and the editor must obtain the engine outputs directly and initialize the Defold environment on cache hits.
-    @unittest.skipIf(os.name == 'nt', 'Cached engine dependencies are installed in a Linux shell')
+    @unittest.skipUnless(shutil.which('bash'), 'CI bootstraps the build environment with Bash')
     def test_cached_engine_dependencies_bootstrap_environment(self):
         import yaml
 
@@ -62,9 +62,13 @@ class BuildStartupTests(unittest.TestCase):
         jobs = workflow['jobs']
         step = next(step for step in jobs['build-bob']['steps']
                     if step.get('name') == 'Install cached engine dependencies')
-        for job in ('build-bob', 'test-bob', 'build-editor', 'test-editor-linux'):
+        for job in ('build-bob', 'test-bob', 'build-editor', 'test-editor-linux', 'test-editor-windows'):
             self.assertIn('bld-eng', jobs[job]['needs'], job)
             self.assertIn(step, jobs[job]['steps'], job)
+        for host, platform in (('Linux', 'x86_64-linux'), ('Windows', 'x86_64-win32')):
+            for name in ('key', 'path'):
+                output = jobs['bld-eng']['outputs'][f'{host}-ext-cache-{name}']
+                self.assertIn(f"matrix.platform == '{platform}'", output)
         with tempfile.TemporaryDirectory(prefix='cached environment ') as directory:
             root = Path(directory)
             (root / 'ci').mkdir()
