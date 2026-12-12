@@ -1921,8 +1921,9 @@ static void WebGPUCreateDefaultTextures(WebGPUContext* context)
     default_texture_creation_params.m_Type      = TEXTURE_TYPE_2D_ARRAY;
     context->m_DefaultTexture2DArray            = WebGPUNewTextureInternal(default_texture_creation_params);
     context->m_DefaultTexture2DArray->m_Sampler = sampler;
+    default_texture_params.m_Format             = TEXTURE_FORMAT_RGBA;
+    WebGPUSetTextureInternal(context->m_DefaultTexture2DArray, default_texture_params);
 
-    default_texture_params.m_Format                 = TEXTURE_FORMAT_RGBA;
     default_texture_creation_params.m_Type          = TEXTURE_TYPE_IMAGE_2D;
     default_texture_creation_params.m_UsageHintBits = TEXTURE_USAGE_FLAG_STORAGE | TEXTURE_USAGE_FLAG_SAMPLE;
     context->m_DefaultStorageImage2D                = WebGPUNewTextureInternal(default_texture_creation_params);

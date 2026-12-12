@@ -31,6 +31,12 @@ static const char* FRAGMENT_SOURCE =
     "  return textureLoad(color, vec2<i32>(0, 0), 0);\n"
     "}\n";
 
+static const char* ARRAY_FRAGMENT_SOURCE =
+    "@group(0) @binding(0) var color: texture_2d_array<f32>;\n"
+    "@fragment fn main() -> @location(0) vec4<f32> {\n"
+    "  return textureLoad(color, vec2<i32>(0, 0), 0, 0);\n"
+    "}\n";
+
 static const char* UNIFORM_FRAGMENT_SOURCE =
     "struct Colors { color: vec4<f32>, tint: vec4<f32>, };\n"
     "@group(0) @binding(0) var<uniform> colors: Colors;\n"
@@ -391,6 +397,71 @@ TEST_F(WebGPUDeviceLossTest, ResourcesDrawOnTheRestoredDevice)
 
     UploadTexture(texture, red);
     ASSERT_TRUE(WebGPUIsTextureBindable(GetTexture(m_Context, texture)));
+    DrawPixel(rt, program, texture, bgra);
+    ASSERT_EQ(0u, bgra[0]);
+    ASSERT_EQ(0u, bgra[1]);
+    ASSERT_EQ(255u, bgra[2]);
+    ASSERT_EQ(255u, bgra[3]);
+    AssertNoValidationErrors();
+
+    WebGPUDeleteTexture(m_GraphicsContext, texture);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+    DeleteRenderTarget(rt);
+}
+
+// A texture array of the lost device is replaced by the default texture array until it is uploaded again.
+// Guards against the default texture array having no view, which asserted or bound nothing on the restored device.
+TEST_F(WebGPUDeviceLossTest, StaleTextureArrayDrawsDefault)
+{
+    if (!m_HasDevice)
+    {
+        SKIP();
+    }
+
+    dmGraphics::ShaderDesc::Shader shaders[2] = { m_Shaders[0], m_Shaders[1] };
+    shaders[1].m_Source.m_Data  = (uint8_t*) ARRAY_FRAGMENT_SOURCE;
+    shaders[1].m_Source.m_Count = strlen(ARRAY_FRAGMENT_SOURCE);
+    dmGraphics::ShaderDesc::ResourceBinding array_texture = m_Texture;
+    array_texture.m_Type.m_Type.m_ShaderType = dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D_ARRAY;
+    dmGraphics::ShaderDesc desc = m_ShaderDesc;
+    desc.m_Shaders.m_Data             = shaders;
+    desc.m_Reflection.m_Textures.m_Data = &array_texture;
+
+    const uint8_t red[4] = { 255, 0, 0, 255 };
+    dmGraphics::HRenderTarget rt = NewRenderTarget();
+    dmGraphics::HProgram program = WebGPUNewProgram(m_GraphicsContext, &desc, 0, 0);
+    ASSERT_NE((dmGraphics::HProgram)0, program);
+
+    dmGraphics::TextureCreationParams creation_params;
+    creation_params.m_Type   = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+    creation_params.m_Width  = 1;
+    creation_params.m_Height = 1;
+    dmGraphics::HTexture texture = WebGPUNewTexture(m_GraphicsContext, creation_params);
+    dmGraphics::TextureParams params;
+    params.m_Data       = red;
+    params.m_Width      = 1;
+    params.m_Height     = 1;
+    params.m_LayerCount = 1;
+    params.m_Format     = dmGraphics::TEXTURE_FORMAT_RGBA;
+    WebGPUSetTexture(m_GraphicsContext, texture, params);
+
+    uint8_t bgra[4] = {};
+    DrawPixel(rt, program, texture, bgra);
+    ASSERT_EQ(255u, bgra[2]);
+
+    LoseAndRestoreDevice();
+    PushValidationScope();
+    WebGPURecreateGraphicsHandles(m_GraphicsContext);
+    ASSERT_TRUE(dmGraphics::ReloadProgram(m_GraphicsContext, program, &desc, 0, 0));
+    ASSERT_FALSE(WebGPUIsTextureBindable(GetTexture(m_Context, texture)));
+    ASSERT_TRUE(WebGPUIsTextureBindable(m_Context->m_DefaultTexture2DArray));
+    DrawPixel(rt, program, texture, bgra);
+    ASSERT_EQ(0u, bgra[0]);
+    ASSERT_EQ(0u, bgra[1]);
+    ASSERT_EQ(0u, bgra[2]);
+    ASSERT_EQ(0u, bgra[3]);
+
+    WebGPUSetTexture(m_GraphicsContext, texture, params);
     DrawPixel(rt, program, texture, bgra);
     ASSERT_EQ(0u, bgra[0]);
     ASSERT_EQ(0u, bgra[1]);
