@@ -216,16 +216,13 @@ var LibraryDefoldPlatform = {
           var canvasX = coord[0];
           var canvasY = coord[1];
           DefoldPlatform.fillTouch(touch.identifier, canvasX, canvasY, phase);
-          if (touch.identifier == DefoldPlatform.mouseTouchId) {
-              DefoldPlatform.mouseTouchId = null;
-              DefoldPlatform.buttons &= ~(1 << 0);
-              DefoldPlatform.mouseLeftButtonFromTouch = false;
-            }
+          if (touch.identifier === DefoldPlatform.mouseTouchId) {
+            DefoldPlatform.mouseTouchId = null;
+          }
         }
 
-        if (event.touches.length == 0){
-            DefoldPlatform.buttons &= ~(1 << 0);
-            DefoldPlatform.mouseLeftButtonFromTouch = false;
+        if (event.touches.length === 0) {
+          DefoldPlatform.mouseTouchId = null;
         }
 
         DefoldPlatform.resumeAudio();
@@ -270,7 +267,7 @@ var LibraryDefoldPlatform = {
           coord = DefoldPlatform.convertCoordinatesFromMonitorToWebGLPixels(touch.clientX, touch.clientY);
           canvasX = coord[0];
           canvasY = coord[1];
-          if (touch.identifier == DefoldPlatform.mouseTouchId) {
+          if (touch.identifier === DefoldPlatform.mouseTouchId) {
             Browser.mouseX = canvasX;
             Browser.mouseY = canvasY;
             DefoldPlatform.mousePositionFromTouch = true;
@@ -296,10 +293,8 @@ var LibraryDefoldPlatform = {
           coord = DefoldPlatform.convertCoordinatesFromMonitorToWebGLPixels(touch.clientX, touch.clientY);
           canvasX = coord[0];
           canvasY = coord[1];
-          if (i == 0 && DefoldPlatform.mouseTouchId == null) {
+          if (i === 0 && DefoldPlatform.mouseTouchId === null) {
             DefoldPlatform.mouseTouchId = touch.identifier;
-            DefoldPlatform.buttons |= (1 << 0);
-            DefoldPlatform.mouseLeftButtonFromTouch = true;
             Browser.mouseX = canvasX;
             Browser.mouseY = canvasY;
             DefoldPlatform.mousePositionFromTouch = true;
@@ -320,7 +315,6 @@ var LibraryDefoldPlatform = {
       DefoldPlatform.isCanvasActive(event);
       DefoldPlatform.onMousemove(event);
       DefoldPlatform.buttons |= (DefoldPlatform.buttonMasks[event.button] || 0);
-      if (event.button === 0) DefoldPlatform.mouseLeftButtonFromTouch = false;
       DefoldPlatform.resumeAudio();
     },
 
@@ -328,7 +322,6 @@ var LibraryDefoldPlatform = {
       if (!DefoldPlatform.isCanvasActive(event)) return;
       DefoldPlatform.onMousemove(event);
       DefoldPlatform.buttons &= ~(DefoldPlatform.buttonMasks[event.button] || 0);
-      if (event.button === 0) DefoldPlatform.mouseLeftButtonFromTouch = false;
       DefoldPlatform.resumeAudio();
     },
 
@@ -347,10 +340,7 @@ var LibraryDefoldPlatform = {
     onFocusChanged: function(focused) {
       DefoldPlatform.params[2] = focused;
       if (!focused) {
-        DefoldPlatform.keys.fill(0);
-        DefoldPlatform.buttons = 0;
-        DefoldPlatform.mouseTouchId = null;
-        DefoldPlatform.mouseLeftButtonFromTouch = false;
+        DefoldPlatform.resetInput();
       }
       if (DefoldPlatform.callbacks.focus) {
         {{{ makeDynCall('vi', 'DefoldPlatform.callbacks.focus') }}}(focused);
@@ -608,7 +598,7 @@ var LibraryDefoldPlatform = {
       platform.keys.fill(0);
       platform.buttons = 0;
       platform.mouseTouchId = null;
-      platform.mouseLeftButtonFromTouch = platform.mousePositionFromTouch = false;
+      platform.mousePositionFromTouch = false;
     }
   },
 
@@ -727,9 +717,13 @@ var LibraryDefoldPlatform = {
 
   dmNativeGetKey: function(key) { return DefoldPlatform.keys[key] || 0; },
   dmNativeGetMouseButton: function(button) {
+    if (button === 0 && DefoldPlatform.mouseTouchId !== null) return true;
     return button >= 0 && button < 8 && !!(DefoldPlatform.buttons & (1 << button));
   },
-  dmNativeIsMouseLeftButtonFromTouch: function() { return DefoldPlatform.mouseLeftButtonFromTouch; },
+  dmNativeIsMouseLeftButtonFromTouch: function() {
+    // A physical drag keeps its source even if the primary touch changes.
+    return DefoldPlatform.mouseTouchId !== null && !(DefoldPlatform.buttons & 1);
+  },
   dmNativeIsMousePositionFromTouch: function() { return DefoldPlatform.mousePositionFromTouch; },
   dmNativeGetMousePos: function(x, y) {
     if (x) setValue(x, Browser.mouseX, 'i32');
