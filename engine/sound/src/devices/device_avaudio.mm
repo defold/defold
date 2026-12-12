@@ -409,9 +409,9 @@ namespace dmDeviceAVAudio
         AVAudioDevice* device = (AVAudioDevice*)_device;
         if (!device->m_Started || !DeviceAVAudioReconfigureIfNeeded(device))
         {
-            // Start() cannot return an error. Give Queue() one slot to report
-            // RESULT_DEVICE_LOST so the sound system reopens the device.
-            return 1;
+            // Mixing a buffer for a failed device would advance playback before Queue() rejects it.
+            dmSound::RequestDeviceReset();
+            return 0;
         }
         DM_MUTEX_SCOPED_LOCK(device->m_Mutex);
         uint32_t free_count = device->m_FreeBuffers.Size();

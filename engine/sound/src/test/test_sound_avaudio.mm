@@ -17,8 +17,11 @@
 #include <assert.h>
 
 #include <dlib/array.h>
+#include <jc_test/jc_test.h>
 
 #include "../sound.h"
+#include "../sound_private.h"
+#include "test/mono_tone_440_48000_12000.wav.embed.h"
 
 #import <TargetConditionals.h>
 #import <AVFoundation/AVFoundation.h>
@@ -63,6 +66,7 @@ namespace
     static bool             g_FakePlayerPlaying         = false;
     static bool             g_FailPlayerStart           = false;
     static uint32_t         g_PlayerStartFailures       = 0;
+    static bool             g_QueuedNonSilentAudio      = false;
     static float            g_FakeOutputVolume          = 1.0f;
 
     static MethodPatch PatchMethod(Class cls, SEL selector, IMP replacement)
@@ -163,6 +167,26 @@ namespace
         return g_FakePlayerPlaying ? YES : NO;
     }
 
+    static void TestScheduleBuffer(id self, SEL selector, AVAudioPCMBuffer* buffer, AVAudioNodeCompletionHandler completion)
+    {
+        const float* samples = buffer.floatChannelData[0];
+        for (uint32_t i = 0; i < buffer.frameLength; ++i)
+        {
+            if (samples[i] != 0.0f)
+            {
+                g_QueuedNonSilentAudio = true;
+                break;
+            }
+        }
+
+        completion();
+    }
+
+    static void TestScheduleDrainBuffer(id self, SEL selector, AVAudioPCMBuffer* buffer, AVAudioPlayerNodeCompletionCallbackType type, AVAudioPlayerNodeCompletionHandler completion)
+    {
+        completion(type);
+    }
+
     static void TestSetRenderingAlgorithm(id self, SEL selector, AVAudio3DMixingRenderingAlgorithm algorithm)
     {
     }
@@ -197,6 +221,8 @@ namespace
             AddPatch([AVAudioPlayerNode class], @selector(stop), (IMP)TestPlayerStop);
             AddPatch([AVAudioPlayerNode class], @selector(reset), (IMP)TestNoop);
             AddPatch([AVAudioPlayerNode class], @selector(isPlaying), (IMP)TestPlayerIsPlaying);
+            AddPatch([AVAudioPlayerNode class], @selector(scheduleBuffer:completionHandler:), (IMP)TestScheduleBuffer);
+            AddPatch([AVAudioPlayerNode class], @selector(scheduleBuffer:completionCallbackType:completionHandler:), (IMP)TestScheduleDrainBuffer);
             AddPatch([AVAudioPlayerNode class], @selector(setRenderingAlgorithm:), (IMP)TestSetRenderingAlgorithm);
 
             AddPatch([AVAudioMixerNode class], @selector(init), (IMP)TestInit);
@@ -221,6 +247,7 @@ namespace
             g_FakePlayerPlaying = false;
             g_FailPlayerStart = false;
             g_PlayerStartFailures = 0;
+            g_QueuedNonSilentAudio = false;
             g_FakeOutputVolume = 1.0f;
         }
 
@@ -238,6 +265,7 @@ namespace
             g_FakePlayerPlaying = false;
             g_FailPlayerStart = false;
             g_PlayerStartFailures = 0;
+            g_QueuedNonSilentAudio = false;
             g_FakeOutputVolume = 1.0f;
         }
 
@@ -330,7 +358,7 @@ static int TestAVAudioStartFailure(AVAudioStartFailure failure)
     }
 
     uint32_t free_slots = device_type->m_FreeBufferSlots(device);
-    if (free_slots != 1 || av_device->m_Started || g_FakeEngineRunning || g_FakePlayerPlaying || g_FakeOutputVolume != 1.0f)
+    if (free_slots != 0 || av_device->m_Started || g_FakeEngineRunning || g_FakePlayerPlaying || g_FakeOutputVolume != 1.0f)
     {
         device_type->m_Close(device);
         return -1;
@@ -356,6 +384,47 @@ extern "C" int dmSoundTestAVAudioHandlesMissingIOCycle(bool reconfigure)
     }
 
     return 0;
+}
+
+extern "C" void dmSoundTestAVAudioFailedStartPreservesShortSound()
+{
+    if (@available(macOS 27.0, iOS 27.0, *))
+    {
+        FakeAVAudioRuntimeScope fake_avaudio_runtime;
+        dmSound::InitializeParams params;
+        params.m_UseThread = false;
+        params.m_FrameCount = 512;
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+
+        dmSound::HSoundData data;
+        dmSound::HSoundInstance instance;
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundData(MONO_TONE_440_48000_12000_WAV, MONO_TONE_440_48000_12000_WAV_SIZE, dmSound::SOUND_DATA_TYPE_WAV, &data, 0));
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(data, &instance));
+
+        // The last 10 ms fit in one buffer, so one discarded mix would lose the entire sound.
+        const uint32_t start_frame = 12000 - 480;
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetStartFrame(instance, start_frame));
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(instance));
+        g_FailPlayerStart = true;
+        EXPECT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        EXPECT_EQ(1u, g_PlayerStartFailures);
+        EXPECT_EQ((int64_t)start_frame, dmSound::GetInternalPos(instance));
+        EXPECT_TRUE(dmSound::IsPlaying(instance));
+        EXPECT_FALSE(g_QueuedNonSilentAudio);
+
+        g_FailPlayerStart = false;
+        EXPECT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        EXPECT_TRUE(g_QueuedNonSilentAudio);
+        EXPECT_FALSE(dmSound::IsPlaying(instance));
+
+        EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
+        EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+        EXPECT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+    }
+    else
+    {
+        SKIP();
+    }
 }
 
 #endif // defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_IOS)

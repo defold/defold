@@ -357,8 +357,9 @@ static bool MakeOpusWithLargeTags(const uint8_t* src, uint32_t src_size, dmArray
 }
 
 #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_IOS)
-extern "C" int dmSoundTestAVAudioReconfigureHandlesEngineStoppedAfterRestart();
-extern "C" int dmSoundTestAVAudioHandlesMissingIOCycle(bool reconfigure);
+extern "C" int  dmSoundTestAVAudioReconfigureHandlesEngineStoppedAfterRestart();
+extern "C" int  dmSoundTestAVAudioHandlesMissingIOCycle(bool reconfigure);
+extern "C" void dmSoundTestAVAudioFailedStartPreservesShortSound();
 #endif
 #if defined(DM_PLATFORM_IOS)
 extern "C" int dmSoundTestConfigureIOSAudioSessionForPlayback();
@@ -3399,7 +3400,7 @@ TEST(SoundAVAudio, ReconfigureHandlesEngineStoppedAfterRestart)
     ASSERT_EQ(1, result);
 }
 
-// Verify a missing I/O cycle after wake reports device loss without a second play attempt (#14027).
+// Verify a missing I/O cycle after wake blocks mixing without a second play attempt (#14027).
 TEST(SoundAVAudio, ReconfigureHandlesMissingIOCycle)
 {
     int result = dmSoundTestAVAudioHandlesMissingIOCycle(true);
@@ -3421,6 +3422,12 @@ TEST(SoundAVAudio, StartHandlesMissingIOCycle)
     }
 
     ASSERT_EQ(1, result);
+}
+
+// Verify the mixer preserves a short sound across a failed start and queues it on the next update.
+TEST(SoundAVAudio, FailedStartPreservesShortSound)
+{
+    dmSoundTestAVAudioFailedStartPreservesShortSound();
 }
 #endif
 
