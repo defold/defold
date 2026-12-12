@@ -756,6 +756,89 @@ TEST_F(VulkanInitializationTest, TextureCreationFailuresReleaseOnlyCreatedResour
     ReleaseHandle(device);
 }
 
+static uint32_t g_UploadFenceQueries;
+static VkQueue g_UploadQueue;
+static VkFence g_UploadFence;
+static VkResult g_UploadQueueWaitResult;
+
+static VkResult VKAPI_CALL EndUploadCommandBuffer(VkCommandBuffer)
+{
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL SubmitUpload(VkQueue queue, uint32_t, const VkSubmitInfo*, VkFence fence)
+{
+    g_UploadQueue = queue;
+    g_UploadFence = fence;
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL FailUploadFenceWait(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t)
+{
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+static VkResult VKAPI_CALL FailFirstUploadFenceQuery(VkDevice, VkFence)
+{
+    // Let a regression that polls repeatedly finish and fail the query-count assertion.
+    return ++g_UploadFenceQueries == 1 ? VK_ERROR_OUT_OF_HOST_MEMORY : VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL WaitForUploadQueue(VkQueue queue)
+{
+    EXPECT_EQ(g_UploadQueue, queue);
+    EXPECT_TRUE(g_LiveHandles[(uintptr_t)g_UploadFence]);
+    if (g_UploadQueueWaitResult == VK_SUCCESS)
+    {
+        g_UploadFence = VK_NULL_HANDLE;
+    }
+
+    return g_UploadQueueWaitResult;
+}
+
+static VkResult VKAPI_CALL LoseDeviceDuringUpload(VkDevice)
+{
+    EXPECT_TRUE(g_LiveHandles[(uintptr_t)g_UploadFence]);
+    g_UploadFence = VK_NULL_HANDLE;
+    return VK_ERROR_DEVICE_LOST;
+}
+
+static void VKAPI_CALL FreeUploadCommands(VkDevice, VkCommandPool, uint32_t count, const VkCommandBuffer* commands)
+{
+    ASSERT_EQ(VK_NULL_HANDLE, g_UploadFence);
+    ASSERT_EQ(1u, count);
+    ReleaseHandle(commands[0]);
+}
+
+// After fence errors, submitted commands must survive until the queue finishes or the device reports loss.
+TEST_F(VulkanInitializationTest, UploadFenceErrorsPreserveSubmittedCommands)
+{
+    dmGraphics::LogicalDevice device = {};
+    device.m_Device = NewHandle<VkDevice>();
+    device.m_CommandPool = NewHandle<VkCommandPool>();
+    device.m_GraphicsQueue = NewHandle<VkQueue>();
+    device.m_QueueMutex = dmMutex::New();
+    vkEndCommandBuffer = EndUploadCommandBuffer;
+    vkCreateFence = CreateDeviceResource<VkFenceCreateInfo, VkFence>;
+    vkQueueSubmit = SubmitUpload;
+    vkWaitForFences = FailUploadFenceWait;
+    vkGetFenceStatus = FailFirstUploadFenceQuery;
+    vkQueueWaitIdle = WaitForUploadQueue;
+    vkFreeCommandBuffers = FreeUploadCommands;
+    g_UploadQueueWaitResult = VK_SUCCESS;
+    g_UploadFenceQueries = 0;
+    EXPECT_EQ(VK_SUCCESS, dmGraphics::EndSingleTimeCommands(&device, device.m_CommandPool, NewHandle<VkCommandBuffer>()));
+    EXPECT_EQ(1u, g_UploadFenceQueries);
+
+    vkDeviceWaitIdle = LoseDeviceDuringUpload;
+    g_UploadQueueWaitResult = VK_ERROR_OUT_OF_HOST_MEMORY;
+    g_UploadFenceQueries = 0;
+    EXPECT_EQ(VK_ERROR_DEVICE_LOST, dmGraphics::EndSingleTimeCommands(&device, device.m_CommandPool, NewHandle<VkCommandBuffer>()));
+    EXPECT_EQ(1u, g_UploadFenceQueries);
+    ReleaseHandle(device.m_GraphicsQueue);
+    dmGraphics::DestroyLogicalDevice(&device);
+}
+
 // A device whose command-pool setup failed has no queue mutex and must still be releasable.
 TEST_F(VulkanInitializationTest, PartialLogicalDevice)
 {
