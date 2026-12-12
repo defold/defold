@@ -2461,6 +2461,45 @@ static void StepWhileRenderPaused(dmEngine::HEngine engine)
     }
 }
 
+// The debug renderer program (draw_line, physics debug) is created from shader data embedded in the engine, not
+// from a resource, so the resource reload doesn't visit it. Verifies that the reload restores it. Guards against
+// debug geometry losing its shader after a context restore.
+TEST_F(EngineTest, DebugRendererProgramRestored)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    bool initialized = InitBuiltinRenderScriptTestEngine(engine);
+
+    bool has_program = false;
+    bool stale_after_loss = false;
+    bool valid_after_reload = false;
+    if (initialized)
+    {
+        dmRender::HMaterial material = engine->m_RenderContext->m_DebugRenderer.m_TypeData[0].m_RenderObject.m_Material;
+        dmGraphics::NullProgram* program = material ? (dmGraphics::NullProgram*) dmRender::GetMaterialProgram(material) : 0;
+        has_program = program != 0;
+        if (has_program)
+        {
+            dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
+            graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+            dmEngine::Step(engine);
+            stale_after_loss = program->m_GpuGeneration != graphics->m_GpuGeneration;
+
+            // The builtin render script starts the reload on the restore
+            graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+            dmEngine::Step(engine);
+            valid_after_reload = program->m_GpuGeneration == graphics->m_GpuGeneration;
+        }
+    }
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    ASSERT_TRUE(initialized);
+    ASSERT_TRUE(has_program);
+    ASSERT_TRUE(stale_after_loss);
+    ASSERT_TRUE(valid_after_reload);
+}
+
 // The builtin render script handles the context events. Verifies that a game using it resumes rendering after
 // a context loss and restore. Guards against the builtin render script leaving rendering paused for good,
 // since nothing recreated the resources.

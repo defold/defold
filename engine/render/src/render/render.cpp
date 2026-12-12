@@ -2323,6 +2323,7 @@ namespace dmRender
         // re-uploads need the compressed-texture formats back, and the VAO regeneration below routes
         // through an extension on WebGL1) and regenerates the global VAO.
         dmGraphics::RecreateGraphicsHandles(context->m_GraphicsContext);
+        RestoreDebugRenderer(context);
 
         // The context is safe to use from here on — tell the engine (which forwards to the component
         // worlds and to extensions owning private GPU state) before the resource worklist starts

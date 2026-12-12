@@ -163,6 +163,9 @@ namespace dmRender
         dmRender::HRenderContext        m_RenderContext;
         dmGraphics::HVertexBuffer       m_VertexBuffer;
         dmGraphics::HVertexDeclaration  m_VertexDeclaration;
+        // Embedded in the engine, kept to reload the program after a lost graphics context
+        const void*                     m_ShaderProgramDesc;
+        uint32_t                        m_ShaderProgramDescSize;
         uint32_t                        m_MaxVertexCount;
         uint32_t                        m_RenderBatchVersion;
         uint32_t                        m_UploadedVertexCount;
