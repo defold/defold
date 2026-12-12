@@ -49,9 +49,7 @@ if(_engine_profiler_js_runner)
   add_custom_target(run_test_resource_profiler_js
     COMMAND ${_engine_profiler_js_command}
     USES_TERMINAL VERBATIM)
-  defold_add_to_run_tests(run_test_resource_profiler_js
-    COMMAND ${_engine_profiler_js_command})
-  defold_register_sequential_test_command(resource_profiler_js
+  defold_add_to_run_tests(run_test_resource_profiler_js SEQUENTIAL_NAME resource_profiler_js
     COMMAND ${_engine_profiler_js_command})
 else()
   message(WARNING "Bun or Node.js not found; run_test_resource_profiler_js is unavailable")
@@ -107,6 +105,7 @@ set(ENGINE_TEST_CONTENT_SETTINGS
   "datastore.ini"
   "debugger.ini"
   "issue-12703.ini"
+  "physics/box3d_body_transform.ini"
   "render_script.ini"
   "script_modules.ini"
   "camera_acquire_input_focus.ini"
@@ -204,12 +203,23 @@ add_custom_target(run_test_engine_test_content
   DEPENDS engine_test_content
   VERBATIM)
 # The runner uses only temporary projects and its own native-tool directory.
-defold_add_to_run_tests(run_test_engine_test_content RUN_GROUP bob_test_content
+defold_add_to_run_tests(run_test_engine_test_content RUN_GROUP bob_test_content SEQUENTIAL_NAME engine_test_content
   COMMAND ${_test_content_batch_command}
   DEPENDS engine_test_content)
-defold_register_sequential_test_command(engine_test_content
-  COMMAND ${_test_content_batch_command}
-  DEPENDS engine_test_content)
+
+if(DEFOLD_WITH_BOX3D AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
+  set(_box3d_content "${ENGINE_TEST_RUNTIME_ROOT}/build/default")
+  # Exercise the same clamped scale in the simulation and the Lua body API.
+  set(_box3d_transform_command "$<TARGET_FILE:dmengine_headless>"
+    "--config=resource.uri=${_box3d_content}"
+    --config=bootstrap.main_collection=/physics/box3d_body_transform.collectionc
+    --config=physics.type=3D --config=physics.scale=0.005 --config=physics.use_fixed_timestep=1
+    "${_box3d_content}/game.projectc")
+  add_custom_target(run_test_box3d_body_transform COMMAND ${_box3d_transform_command}
+    DEPENDS dmengine_headless engine_test_content VERBATIM)
+  defold_add_to_run_tests(run_test_box3d_body_transform SEQUENTIAL_NAME box3d_body_transform
+    COMMAND ${_box3d_transform_command} DEPENDS dmengine_headless engine_test_content)
+endif()
 
 if(TARGET_PLATFORM STREQUAL HOST_PLATFORM)
   foreach(_engine_variant IN ITEMS dmengine dmengine_release)
@@ -229,10 +239,7 @@ if(TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     add_dependencies(build_tests ${_engine_variant} engine_test_content)
     # Match the other GPU tests: local desktops and Linux CI with a display.
     if(NOT WITH_MSAN AND (NOT DEFINED ENV{GITHUB_ACTIONS} OR TARGET_PLATFORM MATCHES "linux$"))
-      defold_add_to_run_tests(run_test_script_modules_${_engine_variant}
-        COMMAND ${_script_modules_command}
-        DEPENDS ${_engine_variant} engine_test_content)
-      defold_register_sequential_test_command(script_modules_${_engine_variant}
+      defold_add_to_run_tests(run_test_script_modules_${_engine_variant} SEQUENTIAL_NAME script_modules_${_engine_variant}
         COMMAND ${_script_modules_command}
         DEPENDS ${_engine_variant} engine_test_content)
     endif()
@@ -256,10 +263,19 @@ if(TARGET debugger AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     DEPENDS dmengine_release dmengine_headless)
 
   # Exercise custom GUI and native physics userdata as well as the headless APIs.
-  set(ENGINE_DAP_EXPORTS_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_dap_debuggee_instances.cpp")
-  defold_create_exported_symbols_file("${ENGINE_DAP_EXPORTS_CPP}" "${ENGINE_HEADLESS_SYMBOLS};ScriptBox2DExt;ScriptBullet3DExt;DAPGuiNode")
-  engine_add_binary(dap_debuggee_instances ${ENGINE_MAIN_SOURCES} "${ENGINE_DAP_EXPORTS_CPP}" "${CMAKE_CURRENT_LIST_DIR}/debugger/test_debugger_gui.cpp")
-  engine_configure_executable(dap_debuggee_instances headless engine engine_service null "${ENGINE_PROFILE_LIBS}" "${ENGINE_PROFILE_SYMBOLS}")
+  block()
+    if(DEFOLD_WITH_BOX3D)
+      # The inspection fixture creates and inspects Bullet shapes and constraints.
+      set(DEFOLD_WITH_BOX3D OFF)
+      list(REMOVE_ITEM ENGINE_HEADLESS_SYMBOLS ScriptBox3DExt)
+      defold_get_gamesys_libraries(ENGINE_GAMESYS_LIBS)
+      defold_get_physics_libraries(ENGINE_PHYSICS_LIBS)
+    endif()
+    set(ENGINE_DAP_EXPORTS_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_dap_debuggee_instances.cpp")
+    defold_create_exported_symbols_file("${ENGINE_DAP_EXPORTS_CPP}" "${ENGINE_HEADLESS_SYMBOLS};ScriptBox2DExt;ScriptBullet3DExt;DAPGuiNode")
+    engine_add_binary(dap_debuggee_instances ${ENGINE_MAIN_SOURCES} "${ENGINE_DAP_EXPORTS_CPP}" "${CMAKE_CURRENT_LIST_DIR}/debugger/test_debugger_gui.cpp")
+    engine_configure_executable(dap_debuggee_instances headless engine engine_service null "${ENGINE_PROFILE_LIBS}" "${ENGINE_PROFILE_SYMBOLS}")
+  endblock()
   set_target_properties(dap_debuggee_instances PROPERTIES EXCLUDE_FROM_ALL TRUE)
   set(ENGINE_DAP_TEST_COMMAND
     "${Python3_EXECUTABLE}" "${DEFOLD_HOME}/engine/debugger/src/test/test_dap.py"
@@ -305,11 +321,13 @@ target_include_directories(test_engine PRIVATE
   "${ENGINE_ROOT}"
   "${ENGINE_PROTO_DIR}"
   "${DEFOLD_HOME}/engine/dlib/src"
+  "${DEFOLD_HOME}/engine/platform/src/service"
   "${DEFOLD_HOME}/engine/resource/src"
   "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(test_engine PRIVATE CONTENT_ROOT="${ENGINE_TEST_CONTENT_ROOT}")
 defold_target_link_libraries(test_engine "${TARGET_PLATFORM}" testmain resource_test graphics_test)
 engine_configure_executable(test_engine test engine engine_service null "profile_null;profilerext_null" "ProfilerExt")
+defold_test_run_on_pthread(test_engine)
 defold_register_test_target(test_engine ON "${ENGINE_TEST_ENGINE_ROOT}"
   STAGE_FILES
     "build/src/test" "build/src/test")

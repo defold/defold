@@ -23,6 +23,23 @@ import cross_build
 
 
 class BuildStartupTests(unittest.TestCase):
+    # Existing CI and local commands must overlap an adjacent SDK install with package setup on any platform.
+    def test_cli_combines_sdk_and_package_setup(self):
+        required_env = dict.fromkeys(('DEFOLD_HOME', 'DYNAMO_HOME', 'PYTHONPATH', 'JAVA_HOME'), 'test')
+        for platform, command in (('x86_64-win32', 'install_ext_packages'), ('arm64-linux', 'install_ext')):
+            with self.subTest(platform=platform, command=command), \
+                    mock.patch.object(build, 'Configuration') as configuration, \
+                    mock.patch.object(build.build_private, 'set_target_platform'), \
+                    mock.patch.object(build.s3, 'init_boto_data_path'), \
+                    mock.patch.dict(os.environ, required_env), \
+                    mock.patch.object(sys, 'argv', ['build.py', f'--platform={platform}', 'distclean', 'install_sdk', command]):
+                build._main()
+
+            commands = configuration.return_value
+            commands.distclean.assert_called_once_with()
+            commands.install_sdk.assert_not_called()
+            getattr(commands, command).assert_called_once_with(install_sdk=True)
+
     # Hosts with a bundled strip tool must reach Bob's fallback without installing or checking LLVM first.
     def test_ci_setup_does_not_require_llvm_strip_on_macos_or_windows(self):
         for system in ('Darwin', 'Windows'):
@@ -1036,25 +1053,25 @@ class PlatformSdkPackagingTests(unittest.TestCase):
               'libspirv-cross-msl.a', 'libabsl_cord.a', 'libabsl_cordz_info.a', 'libdxcompiler.so',
               'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.so', 'libogg.so', 'liboggz.so',
               'libspirv-cross-c.a', 'libspirv-cross-reflect.a', 'libjni.a', 'liblauncherutil.a',
-              'libtestmain.a', 'libtest_script.a', 'libutf8_range.a', 'libutf8_validity.a'),
+              'libtestmain.a', 'libtest_script.a', 'libtremolo.a', 'libutf8_range.a', 'libutf8_validity.a'),
              ('libengine.a', 'libbasis_transcoder.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
-              'libdecoder_ogg.a', 'libtremolo.a', 'libopus.a')),
+              'libdecoder_ogg.a', 'libdecoder_ogg_nosimd.a', 'libopus.a')),
             ('arm64-macos',
              ('libprotoc.a', 'libprotobuf.a', 'libbasis_encoder.a', 'libtexc.a',
               'libspirv-cross-msl.a', 'libabsl_cord.a', 'libabsl_cordz_info.a', 'libdxcompiler.dylib',
-              'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.dylib', 'libogg.dylib', 'liboggz.dylib',
+              'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.dylib', 'libogg.dylib', 'liboggz.dylib', 'libglfw3.a',
               'libspirv-cross-c.a', 'libspirv-cross-reflect.a', 'libjni.a', 'liblauncherutil.a',
-              'libtestmain.a', 'libtest_script.a', 'libutf8_range.a', 'libutf8_validity.a'),
+              'libtestmain.a', 'libtest_script.a', 'libtremolo.a', 'libutf8_range.a', 'libutf8_validity.a'),
              ('libengine.a', 'libbasis_transcoder.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
-              'libdecoder_ogg.a', 'libtremolo.a', 'libopus.a')),
+              'libdecoder_ogg.a', 'libdecoder_ogg_nosimd.a', 'libopus.a')),
             ('x86_64-win32',
              ('libprotoc.lib', 'libprotobuf.lib', 'basis_encoder.lib', 'texc.lib',
               'libspirv-cross-msl.lib', 'absl_cord.lib', 'absl_cordz_info.lib', 'dxcompiler.lib', 'dxcompiler.dll',
               'dlib_noasan.lib', 'graphics_null_noasan.lib', 'dlib_shared.dll', 'dlib_shared.lib',
               'libogg.dll', 'liboggz.dll', 'ogg.lib', 'oggz.lib', 'libspirv-cross-c.lib', 'libspirv-cross-reflect.lib',
-              'jni.lib', 'launcherutil.lib', 'testmain.lib', 'test_script.lib', 'utf8_range.lib', 'utf8_validity.lib'),
+              'jni.lib', 'launcherutil.lib', 'testmain.lib', 'test_script.lib', 'libtremolo.lib', 'utf8_range.lib', 'utf8_validity.lib'),
              ('engine.lib', 'basis_transcoder.lib', 'model_ddf.lib', 'dlib.lib', 'graphics_null.lib',
-              'decoder_ogg.lib', 'libtremolo.lib', 'libopus.lib')),
+              'decoder_ogg.lib', 'decoder_ogg_nosimd.lib', 'libopus.lib')),
         )
         for platform, excluded_libraries, required_libraries in cases:
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
@@ -1068,6 +1085,9 @@ class PlatformSdkPackagingTests(unittest.TestCase):
                 if platform == 'x86_64-linux':
                     required.add('share/java/bob-light.jar')
                 excluded = set()
+                if platform.endswith("-macos"):
+                    excluded.update({"ext/include/glfw/glfw3.h", "ext/include/glfw/glfw3native.h",
+                                     "sdk/include/platform/platform_window_glfw3.h", "sdk/include/platform/platform_window_glfw3_private.h"})
                 for libdir in ('lib', 'ext/lib'):
                     required.update(f'{libdir}/{platform}/{name}' for name in required_libraries)
                     excluded.update(f'{libdir}/{platform}/{name}' for name in excluded_libraries)

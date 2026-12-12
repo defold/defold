@@ -179,6 +179,7 @@ namespace dmGraphics
         m_BaseContext.m_PrintDeviceInfo         = params.m_PrintDeviceInfo;
         m_UseValidationLayers     = params.m_UseValidationLayers;
         m_BaseContext.m_Window                  = params.m_Window;
+        m_BaseContext.m_DisableDepthStencil     = params.m_DisableDepthStencil;
         m_BaseContext.m_Width                   = params.m_Width;
         m_BaseContext.m_Height                  = params.m_Height;
         m_SwapInterval            = params.m_SwapInterval;
@@ -675,7 +676,7 @@ namespace dmGraphics
         vk_render_pass_begin_info.renderArea.offset.x = 0;
         vk_render_pass_begin_info.renderArea.offset.y = 0;
         vk_render_pass_begin_info.renderArea.extent   = rt->m_Extent;
-        vk_render_pass_begin_info.clearValueCount     = brt->m_ColorAttachmentCount + 1;
+        vk_render_pass_begin_info.clearValueCount     = brt->m_ColorAttachmentCount + (is_main_rt && context->m_BaseContext.m_DisableDepthStencil ? 0 : 1);
         vk_render_pass_begin_info.pClearValues        = vk_clear_values;
 
         vkCmdBeginRenderPass(context->m_MainCommandBuffers[context->m_CurrentFrameInFlight], &vk_render_pass_begin_info, VK_SUBPASS_CONTENTS_INLINE);
@@ -695,6 +696,7 @@ namespace dmGraphics
         }
 
         context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
         context->m_RenderTargetBound = 1;
 
         // We need to update the current frame stamp for all attachments and framebuffer, since they are part of the render pass
@@ -854,6 +856,11 @@ namespace dmGraphics
 
     static VkResult CreateMainDepthStencilTexture(VulkanContext* context)
     {
+        if (context->m_BaseContext.m_DisableDepthStencil)
+        {
+            return VK_SUCCESS;
+        }
+
         VkFormat format;
         VkImageTiling tiling;
         GetDepthStencilAttachmentFormat(context->m_PhysicalDevice.m_Device, BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT, false, &format, &tiling);
@@ -881,24 +888,18 @@ namespace dmGraphics
             // that's why we create a single depth buffer at the start and reuse it.
             // Same thing goes for the resolve buffer if we are rendering with
             // multisampling enabled.
-            VkImageView& vk_image_view_swap      = swapChain->m_ImageViews[i];
-            VkImageView& vk_image_view_depth     = depth_stencil_texture->m_Handle.m_ImageView;
-            VkImageView& vk_image_view_resolve   = swapChain->m_ResolveTexture->m_Handle.m_ImageView;
-            VkImageView  vk_image_attachments[3];
-            uint8_t num_attachments;
+            VkImageView swap_view = swapChain->m_ImageViews[i];
+            VkImageView vk_image_attachments[3];
+            uint8_t num_attachments = 0;
+            vk_image_attachments[num_attachments++] = swapChain->HasMultiSampling() ? swapChain->m_ResolveTexture->m_Handle.m_ImageView : swap_view;
+            if (depth_stencil_texture->m_Handle.m_ImageView)
+            {
+                vk_image_attachments[num_attachments++] = depth_stencil_texture->m_Handle.m_ImageView;
+            }
 
             if (swapChain->HasMultiSampling())
             {
-                vk_image_attachments[0] = vk_image_view_resolve;
-                vk_image_attachments[1] = vk_image_view_depth;
-                vk_image_attachments[2] = vk_image_view_swap;
-                num_attachments = 3;
-            }
-            else
-            {
-                vk_image_attachments[0] = vk_image_view_swap;
-                vk_image_attachments[1] = vk_image_view_depth;
-                num_attachments = 2;
+                vk_image_attachments[num_attachments++] = swap_view;
             }
 
             VkFramebuffer framebuffer;
@@ -927,6 +928,30 @@ namespace dmGraphics
         return VK_SUCCESS;
     }
 
+    static VkFormat GetReadPixelsFormat(VkFormat format)
+    {
+        if (format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB)
+        {
+            return VK_FORMAT_R8G8B8A8_UNORM;
+        }
+
+        if (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB)
+        {
+            return VK_FORMAT_B8G8R8A8_UNORM;
+        }
+
+        return VK_FORMAT_UNDEFINED;
+    }
+
+    static void SetBackbufferReadbackSupport(GraphicsContext* context, VkImageUsageFlags usage, VkFormat format)
+    {
+        context->m_ContextFeatureSupport &= ~(1u << CONTEXT_FEATURE_BACKBUFFER_READBACK);
+        if ((usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && GetReadPixelsFormat(format) != VK_FORMAT_UNDEFINED)
+        {
+            SetContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK);
+        }
+    }
+
     static VkResult SetupMainRenderTarget(VulkanContext* context)
     {
         // Initialize the dummy rendertarget for the main framebuffer
@@ -951,6 +976,8 @@ namespace dmGraphics
         RenderTarget* brt              = &rt->m_Base;
         brt->m_ColorAttachmentCount    = 1;
 
+        SetBackbufferReadbackSupport(&context->m_BaseContext, context->m_SwapChainCapabilities.m_SurfaceCapabilities.supportedUsageFlags,
+                                     context->m_SwapChain->m_SurfaceFormat.format);
         return VK_SUCCESS;
     }
 
@@ -963,7 +990,7 @@ namespace dmGraphics
             return VK_SUCCESS;
         }
 
-        // Create main render pass with two attachments
+        // Create the main render pass
         RenderPassAttachment  attachments[3];
         RenderPassAttachment* attachment_resolve = 0;
 
@@ -977,11 +1004,16 @@ namespace dmGraphics
         attachments[0].m_StoreOp            = VK_ATTACHMENT_STORE_OP_STORE;
 
         // Depth/stencil attachment
-        attachments[1].m_Format             = context->m_MainTextureDepthStencil.m_Format;
-        attachments[1].m_ImageLayoutInitial = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        attachments[1].m_ImageLayout        = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        attachments[1].m_LoadOp             = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachments[1].m_StoreOp            = VK_ATTACHMENT_STORE_OP_STORE;
+        RenderPassAttachment* attachment_depth = 0;
+        if (!context->m_BaseContext.m_DisableDepthStencil)
+        {
+            attachment_depth = &attachments[1];
+            attachment_depth->m_Format             = context->m_MainTextureDepthStencil.m_Format;
+            attachment_depth->m_ImageLayoutInitial = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            attachment_depth->m_ImageLayout        = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            attachment_depth->m_LoadOp             = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            attachment_depth->m_StoreOp            = VK_ATTACHMENT_STORE_OP_STORE;
+        }
 
         // Optional resolve attachment (for MSAA)
         if (context->m_SwapChain->HasMultiSampling())
@@ -996,7 +1028,7 @@ namespace dmGraphics
         }
 
         VkRenderPass clear_pass = VK_NULL_HANDLE;
-        VkResult res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, &attachments[1], attachment_resolve, &clear_pass);
+        VkResult res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &clear_pass);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -1009,8 +1041,11 @@ namespace dmGraphics
         attachments[0].m_ImageLayoutInitial = attachments[0].m_ImageLayout;
         attachments[0].m_LoadOp             = VK_ATTACHMENT_LOAD_OP_LOAD;
 
-        attachments[1].m_LoadOp             = VK_ATTACHMENT_LOAD_OP_LOAD;
-        attachments[1].m_ImageLayoutInitial = attachments[1].m_ImageLayout;
+        if (attachment_depth)
+        {
+            attachment_depth->m_LoadOp             = VK_ATTACHMENT_LOAD_OP_LOAD;
+            attachment_depth->m_ImageLayoutInitial = attachment_depth->m_ImageLayout;
+        }
 
         if (context->m_SwapChain->HasMultiSampling())
         {
@@ -1020,7 +1055,7 @@ namespace dmGraphics
         }
 
         VkRenderPass load_pass = VK_NULL_HANDLE;
-        res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, &attachments[1], attachment_resolve, &load_pass);
+        res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &load_pass);
         if (res != VK_SUCCESS)
         {
             DestroyRenderPass(vk_device, clear_pass);
@@ -2084,6 +2119,7 @@ namespace dmGraphics
             requested.height = context->m_BaseContext.m_Height;
         }
         const bool want_vsync   = context->m_SwapInterval != 0;
+        const uint32_t buffer_flags = context->m_BaseContext.m_DisableDepthStencil ? BUFFER_TYPE_COLOR0_BIT : (BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT);
         VkSampleCountFlagBits vk_closest_multisample_flag;
 
         res = CreateVulkanLogicalDevice(context->m_Instance, context->m_WindowSurface, true, true, context->m_UseValidationLayers,
@@ -2096,7 +2132,7 @@ namespace dmGraphics
         context->m_LogicalDevice    = logical_device;
         context->m_WaitForPresent   = (PFN_vkWaitForPresentKHR) vkGetDeviceProcAddr(logical_device.m_Device, "vkWaitForPresentKHR");
         SetupVulkanAdapterInfo(context);
-        vk_closest_multisample_flag = GetClosestSampleCountFlag(&context->m_PhysicalDevice, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
+        vk_closest_multisample_flag = GetClosestSampleCountFlag(&context->m_PhysicalDevice, buffer_flags, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
 
         // Create swap chain
         InitializeVulkanTexture(&context->m_ResolveTexture);
@@ -2203,15 +2239,16 @@ namespace dmGraphics
         }
     #endif
 
-        // GLFW 3.4 doesn't support static linking with vulkan,
-        // instead we need to pass in the function that loads symbol for any
-        // platform that is using GLFW.
-    #if (defined(__MACH__) && !defined(DM_PLATFORM_IOS)) || defined(DM_PLATFORM_LINUX)
+    #if defined(DM_PLATFORM_LINUX)
         dmPlatform::VulkanSetLoader(vkGetInstanceProcAddr);
     #endif
 
         uint16_t extensionNameCount = 0;
         const char** extensionNames = GetExtensionNames(&extensionNameCount);
+        if (!extensionNameCount)
+        {
+            return false;
+        }
 
     #ifdef DM_VULKAN_VALIDATION
         dmArray<const char*> support_probe_extension_names;
@@ -2280,6 +2317,11 @@ namespace dmGraphics
 
             uint16_t extension_names_count;
             const char** extension_names = GetExtensionNames(&extension_names_count);
+            if (!extension_names_count)
+            {
+                return 0;
+            }
+
             uint16_t validation_layers_count;
             const char** validation_layers = GetValidationLayers(&validation_layers_count, params.m_UseValidationLayers);
             uint16_t validation_layers_ext_count;
@@ -2659,7 +2701,7 @@ namespace dmGraphics
         float a = ((float)alpha)/255.0f;
 
         const bool is_main_rt = current_rt->m_Base.m_Id == DM_RENDERTARGET_BACKBUFFER_ID;
-        const bool has_depth_stencil = is_main_rt || current_rt->m_TextureDepthStencil != 0;
+        const bool has_depth_stencil = is_main_rt ? !context->m_BaseContext.m_DisableDepthStencil : current_rt->m_TextureDepthStencil != 0;
         VkImageAspectFlags clear_aspects = 0;
         bool clear_all_depth_stencil = false;
         if ((flags & (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT)) && has_depth_stencil)
@@ -5628,6 +5670,7 @@ namespace dmGraphics
         }
 
         context->m_CurrentRenderTarget = new_rt;
+        context->m_BaseContext.m_OffscreenTargetBound = new_rt != context->m_MainRenderTarget;
         rt->m_ResumePass              = 0;
         rt->m_Base.m_CubeMapFace       = params.m_CubeMapFace;
         context->m_ViewportChanged     = 1;
@@ -6128,6 +6171,15 @@ namespace dmGraphics
         command_resource.m_CommandBuffer.m_CommandPool = context->m_LogicalDevice.m_CommandPool;
 
         texture_out->m_PendingUpload = DestroyFenceResourcesDeferred(context, pending_upload);
+    }
+
+    static bool VulkanIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+    {
+        VulkanContext* context = (VulkanContext*)_context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        const VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
+               (!tex->m_Destroyed && tex->m_Handle.m_Image != VK_NULL_HANDLE && params.m_MipMap < tex->m_Handle.m_MipMapCount);
     }
 
     static void VulkanSetTextureInternal(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
@@ -6807,6 +6859,12 @@ namespace dmGraphics
         DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
 
         const bool backbuffer = context->m_CurrentRenderTarget == context->m_MainRenderTarget;
+        if (backbuffer && !IsContextFeatureSupported(_context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+        {
+            dmLogError("Cannot read pixels from the Vulkan backbuffer because the swapchain does not support readback.");
+            return;
+        }
+
         uint32_t layer = 0;
         HTexture color_handle = context->m_CurrentSwapchainTexture;
         if (!backbuffer)
@@ -6834,9 +6892,8 @@ namespace dmGraphics
             return;
         }
 
-        const bool is_rgba = texture->m_Format == VK_FORMAT_R8G8B8A8_UNORM || texture->m_Format == VK_FORMAT_R8G8B8A8_SRGB;
-        const bool is_bgra = texture->m_Format == VK_FORMAT_B8G8R8A8_UNORM || texture->m_Format == VK_FORMAT_B8G8R8A8_SRGB;
-        if (!is_rgba && !is_bgra)
+        const VkFormat format = GetReadPixelsFormat(texture->m_Format);
+        if (format == VK_FORMAT_UNDEFINED)
         {
             dmLogError("VulkanReadPixels: expected an RGBA8/BGRA8 color attachment");
             return;
@@ -6957,7 +7014,7 @@ namespace dmGraphics
         memcpy(buffer, stage_buffer.m_Allocation.m_MappedDataPtr, width * height * 4);
 
         // Match OpenGLReadPixels: callers receive BGRA regardless of attachment format.
-        if (is_rgba)
+        if (format == VK_FORMAT_R8G8B8A8_UNORM)
         {
             SwizzleRGBAToBGRA(buffer, width * height);
         }

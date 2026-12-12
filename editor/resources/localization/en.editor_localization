@@ -304,6 +304,7 @@ dialog.quit-defold.title = Quit Defold?
 dialog.quit-defold.header = Unsaved changes exist, are you sure you want to quit?
 dialog.quit-defold.button.cancel = Cancel and Keep Working
 dialog.quit-defold.button.quit = Quit Without Saving
+dialog.quit-defold.button.save-and-quit = Save and Quit
 
 # Project directory unavailable dialog
 
@@ -1252,7 +1253,7 @@ property.url.tooltip = The read-only runtime address derived from the hierarchy 
 property.appmanifest.physics-2d = Physics 2D
 property.appmanifest.physics-2d.tooltip = Select the Box2D implementation to include, or **None** to remove 2D physics and reduce the engine size. Box2D 3 may behave differently from the legacy implementation, so existing projects may need physics adjustments.
 property.appmanifest.physics-3d = Physics 3D
-property.appmanifest.physics-3d.tooltip = Include the Bullet 3D physics engine. Disable this when the project does not use 3D physics to reduce the engine size.
+property.appmanifest.physics-3d.tooltip = Select the 3D physics engine to include. Bullet is the default. Select **None** to exclude 3D physics.
 property.appmanifest.rig+model = Rig + Model
 property.appmanifest.rig+model.tooltip = Choose whether to include both model rendering and rig animation, rig functionality only, or neither. Excluding unused functionality reduces the engine size.
 property.appmanifest.exclude-record = Exclude Record
@@ -2392,6 +2393,8 @@ form.label.project.graphics.max_debug_vertices = Max Debug Vertices
 form.help.project.graphics.max_debug_vertices = Number of vertices reserved for debug rendering, including physics shapes. Debug geometry beyond this capacity is omitted and a warning is logged. The setting is ignored in release builds.
 form.label.project.graphics.texture_profiles = Texture Profiles
 form.help.project.graphics.texture_profiles = Texture profiles file used when building texture resources. Its ordered path rules select compression format, mipmap generation, and maximum texture size for each resource.
+form.label.project.graphics.depth_stencil_enable = Enable Depth and Stencil Buffers
+form.help.project.graphics.depth_stencil_enable = Allocates depth and stencil buffers for the main framebuffer. Disable this for games that draw to the screen without depth testing or GUI stencil clipping. Offscreen render targets use their own attachments.
 form.label.project.graphics.verify_graphics_calls = Verify Graphics Calls
 form.help.project.graphics.verify_graphics_calls = Enables backend-specific graphics API error checks in debug builds. A detected error normally triggers an assertion or debugger break and may also be logged. The checks can reduce performance and are not equally available on every backend.
 form.label.project.graphics.opengl_version_hint = OpenGL Version Hint
@@ -2438,7 +2441,7 @@ form.help.project.physics = Physics settings
 form.label.project.physics.max_collision_object_count = Max Collision Object Count
 form.help.project.physics.max_collision_object_count = Maximum number of collision-object components available in each physics world. Increase this if runtime spawning can exceed the limit; higher values reserve more memory.
 form.label.project.physics.type = Type
-form.help.project.physics.type = Selects the physics engine and dimensionality: **2D** uses Box2D, while **3D** uses Bullet. This affects supported shapes, joints, and simulation behavior.
+form.help.project.physics.type = Selects **2D** or **3D** physics. The app manifest controls which physics engine is included for each dimension.
 form.label.project.physics.use_fixed_timestep = Use Fixed Timestep
 form.help.project.physics.use_fixed_timestep = Updates physics at a fixed, frame-rate-independent interval for a more stable simulation. Use `fixed_update(self, dt)` for physics-related script logic; **Fixed Update Frequency** controls the interval. Recommended for new projects.
 form.label.project.physics.debug = Debug
@@ -2743,8 +2746,6 @@ form.title.liveupdate.liveupdate.publickey = Select Manifest Public Key
 form.label.liveupdate.liveupdate.privatekey = Private Key
 form.help.liveupdate.liveupdate.privatekey = Deprecated. Manifest private keys are no longer used and this setting causes a fatal project error. It formerly selected the PKCS #8 DER-encoded RSA private key paired with the public verification key to sign a Live Update manifest. Private keys must be kept secret.
 form.title.liveupdate.liveupdate.privatekey = Select Manifest Private Key
-form.label.liveupdate.liveupdate.supported-versions = Supported Engine Versions
-form.help.liveupdate.liveupdate.supported-versions = Additional engine version strings that may mount this Live Update manifest. Enter them as a comma-separated list. The build engine version is always included. Mounting fails with `ENGINE_VERSION_MISMATCH` when the running engine matches none of them.
 
 form.label.material = Material
 form.label.material.programs = Programs

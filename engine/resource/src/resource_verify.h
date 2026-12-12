@@ -25,8 +25,6 @@ namespace dmResource
 {
     typedef struct Manifest* HManifest;
 
-    Result VerifyManifestSupportedEngineVersion(const dmResource::HManifest manifest);
-
     Result VerifyResource(const dmResource::HManifest manifest, const uint8_t* expected, uint32_t expected_length, const uint8_t* data, uint32_t data_length);
 
     Result VerifyResourcesBundled(dmResourceArchive::HArchiveIndexContainer base_archive, const Manifest* manifest);

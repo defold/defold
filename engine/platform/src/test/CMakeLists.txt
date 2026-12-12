@@ -37,6 +37,13 @@ defold_target_link_socket(test_platform "${TARGET_PLATFORM}" PRIVATE)
 
 add_dependencies(test_platform platform_null)
 
+if(PLATFORM_USE_COCOA)
+    target_sources(test_platform PRIVATE test_window_egl.cpp)
+endif()
+if(PLATFORM_USE_COCOA)
+    defold_target_link_opengl(test_platform "${TARGET_PLATFORM}" PRIVATE)
+endif()
+
 # Exercise the vendor fallbacks with a backend that supplies no density or client-size queries.
 defold_add_executable(test_platform_vendor
     "${CMAKE_CURRENT_LIST_DIR}/test_platform.cpp"
@@ -47,11 +54,14 @@ defold_target_link_libraries(test_platform_vendor "${TARGET_PLATFORM}" dlib prof
 defold_target_link_socket(test_platform_vendor "${TARGET_PLATFORM}" PRIVATE)
 defold_register_test_target(test_platform_vendor ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
-if(PLATFORM_USE_GLFW3)
+if(PLATFORM_USE_COCOA OR PLATFORM_USE_GLFW3)
     target_sources(test_platform PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/test_window_state.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../window_state.cpp")
 
+endif()
+
+if(PLATFORM_USE_GLFW3)
     # Exercise the real persistence code with deterministic Win32 DPI transitions.
     defold_add_executable(test_window_placement_dpi
         "${CMAKE_CURRENT_LIST_DIR}/test_window_placement_dpi.cpp"
@@ -62,7 +72,10 @@ if(PLATFORM_USE_GLFW3)
     defold_target_link_socket(test_window_placement_dpi "${TARGET_PLATFORM}" PRIVATE)
     defold_register_test_target(test_window_placement_dpi ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
-    defold_add_executable(test_window_placement "${CMAKE_CURRENT_LIST_DIR}/test_window_placement.cpp")
+endif()
+
+if(PLATFORM_USE_GLFW3)
+    defold_add_executable(test_window_placement "${CMAKE_CURRENT_LIST_DIR}/test_window_placement_glfw.cpp")
     defold_target_link_libraries(test_window_placement "${TARGET_PLATFORM}" dlib profile_null testmain platform)
     defold_target_link_opengl(test_window_placement "${TARGET_PLATFORM}" PRIVATE)
     defold_target_link_glfw(test_window_placement "${TARGET_PLATFORM}" PRIVATE)
@@ -74,6 +87,53 @@ if(PLATFORM_USE_GLFW3)
     endif()
     # Requires a desktop session; the geometry/codec tests above also run headless.
     defold_register_test_target(test_window_placement FALSE)
+endif()
+
+if(PLATFORM_USE_COCOA)
+    defold_add_executable(test_window_placement "${CMAKE_CURRENT_LIST_DIR}/test_window_placement.cpp")
+    defold_target_link_libraries(test_window_placement "${TARGET_PLATFORM}" dlib profile_null testmain platform)
+    defold_target_link_opengl(test_window_placement "${TARGET_PLATFORM}" PRIVATE)
+
+    defold_target_link_socket(test_window_placement "${TARGET_PLATFORM}" PRIVATE)
+    if(TARGET_PLATFORM_OS STREQUAL "macos")
+        target_sources(test_window_placement PRIVATE test_window_placement_cocoa.mm test_window_cocoa.mm)
+        target_compile_options(test_window_placement PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fno-rtti>")
+        target_link_libraries(test_window_placement PRIVATE "-framework Cocoa" "-framework IOKit" "-framework CoreVideo" "-framework CoreGraphics")
+    endif()
+    # Requires a desktop session; the geometry/codec tests above also run headless.
+    defold_register_test_target(test_window_placement FALSE)
+endif()
+
+if(PLATFORM_USE_COCOA)
+    defold_add_executable(test_window_default_menu_cocoa test_window_default_menu_cocoa.mm)
+    set_target_properties(test_window_default_menu_cocoa PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/test_window_default_menu.plist.in")
+    defold_target_link_libraries(test_window_default_menu_cocoa "${TARGET_PLATFORM}" platform dlib profile_null)
+    defold_register_test_target(test_window_default_menu_cocoa FALSE)
+
+    defold_add_executable(test_window_joystick_cocoa test_window_joystick_cocoa.mm)
+    defold_target_link_libraries(test_window_joystick_cocoa "${TARGET_PLATFORM}" platform dlib profile_null)
+    defold_register_test_target(test_window_joystick_cocoa FALSE)
+
+    if(CMAKE_HOST_APPLE)
+        execute_process(COMMAND xcrun --find ibtool OUTPUT_VARIABLE _ibtool
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(EXISTS "${_ibtool}")
+            # Unbundled test executables also search their own directory for MainMenu.nib.
+            set(_test_menu_dir "${CMAKE_CURRENT_BINARY_DIR}/menu_fixture")
+            set(_test_menu_nib "${_test_menu_dir}/MainMenu.nib")
+            add_custom_command(OUTPUT "${_test_menu_nib}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${_test_menu_dir}"
+                COMMAND "${_ibtool}" --compile "${_test_menu_nib}" "${CMAKE_CURRENT_SOURCE_DIR}/test_window_menu.xib"
+                DEPENDS test_window_menu.xib VERBATIM)
+            set_source_files_properties("${_test_menu_nib}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+            defold_add_executable(test_window_menu_cocoa test_window_menu_cocoa.mm "${_test_menu_nib}")
+            set_target_properties(test_window_menu_cocoa PROPERTIES MACOSX_BUNDLE TRUE)
+            defold_target_link_libraries(test_window_menu_cocoa "${TARGET_PLATFORM}" platform dlib profile_null)
+            defold_register_test_target(test_window_menu_cocoa FALSE)
+        endif()
+    endif()
 endif()
 
 # Register into global build_tests and run_tests with working directory set to engine/input
@@ -176,6 +236,13 @@ if(TARGET_PLATFORM MATCHES "^(arm64-ios|arm64_sim-ios)$")
 endif()
 
 if(TARGET_PLATFORM MATCHES "-android$")
+    defold_add_executable(test_platform_android_egl_config "${CMAKE_CURRENT_LIST_DIR}/test_platform_android_egl_config.c")
+    target_include_directories(test_platform_android_egl_config PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../native"
+        "${CMAKE_CURRENT_LIST_DIR}/../native/android")
+    defold_target_link_libraries(test_platform_android_egl_config "${TARGET_PLATFORM}" platform)
+    defold_register_test_target(test_platform_android_egl_config ON "${CMAKE_CURRENT_LIST_DIR}/../..")
+
     defold_add_executable(test_platform_android_joystick
         "${CMAKE_CURRENT_LIST_DIR}/test_platform_android_joystick.cpp")
     target_include_directories(test_platform_android_joystick PRIVATE
@@ -246,8 +313,17 @@ if (NOT (TARGET_PLATFORM MATCHES "wasm-web|wasm_pthread-web|x86_64-xbone"))
     )
 
     defold_target_link_opengl(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
-    defold_target_link_glfw(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
+
     defold_target_link_platform(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
+    get_target_property(_window_libraries test_platform_app LINK_LIBRARIES)
+    if((PLATFORM_USE_COCOA) AND "platform_vulkan" IN_LIST _window_libraries)
+        target_compile_definitions(test_platform_app PRIVATE DM_TEST_PLATFORM_VULKAN)
+        if(PLATFORM_USE_COCOA)
+            target_sources(test_platform_app PRIVATE test_window_vulkan_cocoa.mm)
+            target_compile_options(test_platform_app PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fno-rtti>")
+        endif()
+    endif()
+    defold_target_link_glfw(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
     defold_target_link_socket(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
 
     add_dependencies(test_platform_app platform)

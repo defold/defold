@@ -31,6 +31,7 @@ local function handle_state(self)
 
     if state == "load" then
         assert(collectionfactory.get_status("/go#collectionfactory") == collectionfactory.STATUS_LOADED)
+        tests_done = false
         self.loading = true
         collectionfactory.load("/go#collectionfactory", load_complete)
     elseif state == "unload" then
@@ -39,6 +40,7 @@ local function handle_state(self)
     elseif state == "load_prototype" then
         assert(prototype_path ~= nil)
         collectionfactory.set_prototype("/go#collectionfactory", prototype_path)
+        tests_done = false
         self.loading = true
         collectionfactory.load("/go#collectionfactory", load_complete)
     elseif state == "unload_prototype" then
@@ -117,6 +119,9 @@ function load_complete(self, url, result)
         for _, id in pairs(ids1) do table.insert(self.ids, id) end
         for _, id in pairs(ids2) do table.insert(self.ids, id) end
         for _, id in pairs(ids3) do table.insert(self.ids, id) end
+        local last_go = ids3[hash("/go")]
+        assert(last_go and go.exists(last_go))
+        tests_done = true
     end
     self.loading = false
     next_state(self)

@@ -12,9 +12,9 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#if !defined(DM_NO_THREAD_SUPPORT)
+// A pthread module needs real mutexes even when tests disable engine workers.
+#if defined(__EMSCRIPTEN_PTHREADS__) || !defined(DM_DISABLE_THREADS)
 
-// We have thread support
 #include "mutex_posix.cpp"
 
 #else

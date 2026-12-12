@@ -109,26 +109,21 @@ foreach(_opus IN LISTS SOUND_TEST_OPUS)
 endforeach()
 defold_add_library(embedded_opus STATIC ${SOUND_TEST_OPUS_EMBEDS})
 
+defold_get_sound_libraries(_sound_test_mixer _sound_test_vorbis_lib)
 set(SOUND_TEST_LIBS
   testmain
   dlib
   profile_null
-  sound
+  ${_sound_test_mixer}
   embedded_wavs
   embedded_oggs
   embedded_opus
   opus
   decoder_wav
-  decoder_ogg
+  ${_sound_test_vorbis_lib}
   decoder_opus)
 
-set(SOUND_TEST_EXPORTS DefaultSoundDevice AudioDecoderWav AudioDecoderStbVorbis AudioDecoderOpus)
-if(NOT TARGET_PLATFORM_OS STREQUAL "win32" AND
-   NOT TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web|arm64-nx64|x86_64-ps4|x86_64-ps5|x86_64-xbone)$")
-  list(APPEND SOUND_TEST_EXPORTS AudioDecoderTremolo)
-  list(APPEND SOUND_TEST_LIBS tremolo)
-  set(SOUND_TEST_HAS_TREMOLO ON)
-endif()
+set(SOUND_TEST_EXPORTS DefaultSoundDevice AudioDecoderWav AudioDecoderVorbis AudioDecoderOpus)
 
 set(SOUND_RUN_TESTS ON)
 if(TARGET_PLATFORM MATCHES "linux$" AND NOT EXISTS "/dev/snd/controlC0")
@@ -142,7 +137,10 @@ function(sound_configure_test target run_test)
     "${SOUND_TEST_ROOT}"
     "${SOUND_TEST_GEN_DIR}")
   defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${SOUND_TEST_LIBS})
-  defold_target_link_graphics(${target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  # The Wasm runner only exercises the device-free sound tests.
+  if(NOT TARGET_PLATFORM MATCHES "web$")
+    defold_target_link_graphics(${target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  endif()
   defold_target_link_socket(${target} "${TARGET_PLATFORM}" PRIVATE)
   defold_target_link_libraries_web(${target} "${TARGET_PLATFORM}" library_sound.js library_sys.js)
   if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
@@ -163,23 +161,35 @@ function(sound_configure_test target run_test)
     RUN_GROUP sound RUN_PRIORITY ${_run_priority})
 endfunction()
 
-if(SOUND_TEST_HAS_TREMOLO)
-  set(_sound_perf_export_file "${SOUND_TEST_GEN_DIR}/test_sound_perf_exported_symbols.cpp")
-  defold_create_exported_symbols_file("${_sound_perf_export_file}" "${SOUND_TEST_EXPORTS}")
-  defold_add_executable(test_sound_perf "${SOUND_TEST_ROOT}/test_sound_perf.cpp" "${_sound_perf_export_file}")
-  sound_configure_test(test_sound_perf OFF)
+set(_sound_perf_export_file "${SOUND_TEST_GEN_DIR}/test_sound_perf_exported_symbols.cpp")
+defold_create_exported_symbols_file("${_sound_perf_export_file}" "${SOUND_TEST_EXPORTS};NullSoundDevice")
+defold_add_executable(test_sound_perf "${SOUND_TEST_ROOT}/test_sound_perf.cpp"
+  "${SOUND_SRC_DIR}/devices/device_null.cpp" "${_sound_perf_export_file}")
+if(TARGET_PLATFORM MATCHES "web$")
+  _defold_configure_wasm_test(test_sound_perf)
 endif()
+sound_configure_test(test_sound_perf OFF)
 
 set(_sound_export_file "${SOUND_TEST_GEN_DIR}/test_sound_exported_symbols.cpp")
 set(_sound_exports ${SOUND_TEST_EXPORTS} LoopBackDevice)
 defold_create_exported_symbols_file("${_sound_export_file}" "${_sound_exports}")
-set(_sound_test_sources "${SOUND_TEST_ROOT}/test_sound.cpp")
+set(_sound_test_sources "${SOUND_TEST_ROOT}/test_sound.cpp" "${SOUND_TEST_ROOT}/stb_vorbis/stb_vorbis.c")
 if(TARGET_PLATFORM MATCHES "^(x86_64-macos|arm64-macos|arm64-ios|arm64_sim-ios)$")
   list(APPEND _sound_test_sources "${SOUND_TEST_ROOT}/test_sound_avaudio.mm")
 endif()
 defold_add_executable(test_sound ${_sound_test_sources} "${_sound_export_file}")
-sound_apply_simd_flags(test_sound OFF)
+if(_sound_test_mixer STREQUAL sound_nosimd)
+  sound_apply_simd_flags(test_sound ON)
+else()
+  sound_apply_simd_flags(test_sound OFF)
+endif()
 sound_configure_test(test_sound ${SOUND_RUN_TESTS})
+
+defold_add_executable(test_sound_buffers "${SOUND_TEST_ROOT}/test_sound_buffers.cpp")
+sound_apply_simd_flags(test_sound_buffers OFF)
+defold_target_link_libraries(test_sound_buffers "${TARGET_PLATFORM}" sound dlib profile_null)
+defold_target_link_libraries_web(test_sound_buffers "${TARGET_PLATFORM}" library_sound.js library_sys.js)
+defold_register_test_target(test_sound_buffers ON "${SOUND_ROOT}")
 
 if(TARGET_PLATFORM_OS STREQUAL "win32")
   set(_sound_wasapi_export_file "${SOUND_TEST_GEN_DIR}/test_sound_wasapi_exported_symbols.cpp")
@@ -211,7 +221,7 @@ defold_register_test_target(test_sound_null OFF "${SOUND_ROOT}")
 if(TARGET_PLATFORM MATCHES "linux$")
   set(_sound_openal_export_file "${SOUND_TEST_GEN_DIR}/test_sound_openal_exported_symbols.cpp")
   defold_create_exported_symbols_file("${_sound_openal_export_file}" "${SOUND_TEST_EXPORTS}")
-  defold_add_executable(test_sound_openal "${SOUND_TEST_ROOT}/test_sound.cpp" "${_sound_openal_export_file}")
+  defold_add_executable(test_sound_openal ${_sound_test_sources} "${SOUND_TEST_ROOT}/test_sound_openal.cpp" "${_sound_openal_export_file}")
   target_compile_definitions(test_sound_openal PRIVATE DM_TEST_SOUND_USE_OPENAL)
   target_link_libraries(test_sound_openal PRIVATE sound_openal)
   sound_configure_test(test_sound_openal OFF)
@@ -231,3 +241,40 @@ if(TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web)$")
     message(WARNING "Bun or Node.js not found; run_test_library_sound_js is unavailable")
   endif()
 endif()
+
+# Audio kernels do not require a sound device. Test native widths and audio unrolling.
+set(_sound_dsp_test_isa SSE3)
+if(TARGET_PLATFORM MATCHES "web$")
+  set(_sound_dsp_test_isa WASM)
+elseif(TARGET_PLATFORM MATCHES "^(arm64|arm64_sim|armv7)-")
+  set(_sound_dsp_test_isa NEON)
+endif()
+sound_add_dsp_kernel(sound_dsp_test128 "${SOUND_TEST_ROOT}/test_sound_dsp_simd128.cpp" ${_sound_dsp_test_isa})
+set(_sound_dsp_test_objects $<TARGET_OBJECTS:sound_dsp_test128>)
+if(TARGET_PLATFORM MATCHES "^x86_64-(linux|macos|win32)$")
+  sound_add_dsp_kernel(sound_dsp_test256 "${SOUND_TEST_ROOT}/test_sound_dsp_simd256.cpp" AVX2)
+  sound_add_dsp_kernel(sound_dsp_test512 "${SOUND_TEST_ROOT}/test_sound_dsp_simd512.cpp" AVX512)
+  list(APPEND _sound_dsp_test_objects $<TARGET_OBJECTS:sound_dsp_test256> $<TARGET_OBJECTS:sound_dsp_test512>)
+endif()
+defold_add_executable(test_sound_dsp "${SOUND_TEST_ROOT}/test_sound_dsp.cpp" ${_sound_dsp_test_objects})
+sound_apply_simd_flags(test_sound_dsp OFF)
+defold_target_link_libraries(test_sound_dsp "${TARGET_PLATFORM}" sound dlib profile_null)
+if(TARGET_PLATFORM MATCHES "web$")
+  target_link_options(test_sound_dsp PRIVATE -msimd128
+    "SHELL:--pre-js \"${DEFOLD_HOME}/engine/dlib/src/test/test_simd_wasm.js\"")
+endif()
+defold_register_test_target(test_sound_dsp ON "${SOUND_ROOT}")
+
+sound_add_dsp_kernel(sound_dsp_scalar_test128 "${SOUND_TEST_ROOT}/test_sound_dsp_simd128.cpp" SCALAR)
+defold_add_executable(test_sound_dsp_scalar
+  "${SOUND_TEST_ROOT}/test_sound_dsp.cpp" ${SOUND_DSP_SOURCES} $<TARGET_OBJECTS:sound_dsp_scalar_test128>)
+target_include_directories(test_sound_dsp_scalar PRIVATE "${DEFOLD_HOME}/engine/dlib/src")
+defold_target_simd_x86_isa(test_sound_dsp_scalar SSE2)
+defold_target_link_libraries(test_sound_dsp_scalar "${TARGET_PLATFORM}" dlib profile_null)
+if(TARGET_PLATFORM MATCHES "web$")
+  target_compile_options(test_sound_dsp_scalar PRIVATE -mno-simd128)
+  target_link_options(test_sound_dsp_scalar PRIVATE -mno-simd128)
+elseif(TARGET_PLATFORM STREQUAL "armv7-android")
+  target_compile_options(test_sound_dsp_scalar PRIVATE -mfpu=vfpv3-d16)
+endif()
+defold_register_test_target(test_sound_dsp_scalar ON "${SOUND_ROOT}")
