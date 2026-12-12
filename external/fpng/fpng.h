@@ -3,12 +3,6 @@
 
 #include <stdlib.h>
 #include <stdint.h>
-#include <vector>
-
-#ifndef FPNG_TRAIN_HUFFMAN_TABLES
-	// Set to 1 when using the -t (training) option in fpng_test to generate new opaque/alpha Huffman tables for the single pass encoder.
-	#define FPNG_TRAIN_HUFFMAN_TABLES (0)
-#endif
 
 namespace dmScreenshotFpng
 {
@@ -30,21 +24,10 @@ namespace dmScreenshotFpng
 	const uint32_t FPNG_ADLER32_INIT = 1;
 	uint32_t fpng_adler32(const void* pData, size_t size, uint32_t adler = FPNG_ADLER32_INIT);
 
-	// ---- Compression
-	enum
-	{
-		// Enables computing custom Huffman tables for each file, instead of using the custom global tables.
-		// Results in roughly 6% smaller files on average, but compression is around 40% slower.
-		FPNG_ENCODE_SLOWER = 1,
+	// Worst-case PNG size including scratch space for one filtered RGBA8 row. Zero on overflow.
+	uint32_t fpng_get_buffer_size(uint32_t w, uint32_t h);
 
-		// Only use raw Deflate blocks (no compression at all). Intended for testing.
-		FPNG_FORCE_UNCOMPRESSED = 2,
-	};
-
-	// Fast PNG encoding. The resulting file can be decoded using a standard PNG decoder.
-	// pImage: pointer to RGB or RGBA image pixels, R first in memory, B/A last.
-	// w/h - image dimensions. Image's row pitch in bytes must is w*num_chans.
-	// num_chans must be 3 or 4.
-	bool fpng_encode_image_to_memory(const void* pImage, uint32_t w, uint32_t h, uint32_t num_chans, std::vector<uint8_t>& out_buf, uint32_t flags = 0);
+	// Returns the encoded PNG length in the caller's buffer, or zero on failure.
+	uint32_t fpng_encode_image_to_memory(const uint8_t* pixels, uint32_t w, uint32_t h, uint8_t* out_buf, uint32_t capacity);
 
 } // namespace dmScreenshotFpng

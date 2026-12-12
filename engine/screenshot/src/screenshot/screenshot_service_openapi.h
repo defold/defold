@@ -182,7 +182,7 @@ namespace dmScreenshot
                   "instance_id": {"type": "string"},
                   "capture_id": {"type": "integer", "minimum": 1, "maximum": 4294967295},
                   "accepted_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Completed engine frame count when the request was accepted."},
-                  "engine_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Frame at readback, or the requested frame if rendering was skipped. Present on completion or failure. Wraps at 32 bits."},
+                  "engine_frame": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Frame at readback. Before readback, failures report the requested exact frame or the completed frame count for a relative delay. Wraps at 32 bits."},
                   "status_url": {"type": "string"},
                   "format": {"type": "string", "enum": ["png", "rgba8"]},
                   "state": {"type": "string", "enum": ["pending", "complete", "failed"]},

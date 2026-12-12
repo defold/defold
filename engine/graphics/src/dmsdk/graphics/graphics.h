@@ -1306,6 +1306,7 @@ namespace dmGraphics
      * Reads the first color attachment, or the window when render_target is zero.
      * An explicit offscreen source must have a stored RGBA8/BGRA8 first color attachment.
      * A transient or discarded attachment returns READ_PIXELS_RESULT_UNSUPPORTED.
+     * Rebinding it without a color clear or draw leaves it unreadable.
      * Uses the same region, byte layout and timing as reading the currently bound target.
      * Subsequent draws continue on the previously bound target.
      * @name ReadPixels

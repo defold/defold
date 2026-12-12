@@ -136,6 +136,8 @@ def test_capture(executable, fixture, directory):
         assert not host.request("GET", "/screenshot/capabilities")["supported"]
         host.request("GET", "/test/ready")
 
+        # A file capture still has a destination after its requesting script is gone.
+        (directory / "lua.png").unlink()
         assert host.request("GET", "/test/lua-start") == b"accepted"
         host.request("GET", "/test/lua-invalid")
         host.frame()
@@ -148,6 +150,7 @@ def test_capture(executable, fixture, directory):
                 break
             assert monotonic() < deadline
         assert host.request("GET", "/test/lua-state") == b"pending"
+        assert (directory / "lua.png").read_bytes() == data
         host.request("GET", "/test/ready")
         host.request("GET", "/test/read-failure")
         host.frame()
@@ -171,6 +174,53 @@ def test_capture(executable, fixture, directory):
     assert (directory / "lua.png").read_bytes() == data
 
 
+# A failed PNG allocation releases the slot and leaves existing files intact.
+def test_png_allocation_failure(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        host.request("GET", "/test/fail-png-allocation")
+        pending = host.capture()
+        host.frame()
+        failed = host.wait(pending["status_url"], "pending")
+        assert failed["state"] == "failed" and "Insufficient resources" in failed["error"]
+        assert "file" not in failed and not list(directory.iterdir())
+
+        path = directory / "lua.png"
+        path.write_bytes(b"previous")
+        host.request("GET", "/test/fail-png-allocation")
+        assert host.request("GET", "/test/lua-start") == b"accepted"
+        host.frame()
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"failed"
+        assert path.read_bytes() == b"previous"
+        retry = host.capture()
+        host.frame()
+        assert host.wait(retry["status_url"], "pending")["state"] == "complete"
+
+
+# Both the compressed encoder and the multi-block fallback must preserve every RGBA byte.
+def test_png_scanlines(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        target = "/scene.render_targetc"
+        for setup in ("/test/large-target", "/test/noisy-target"):
+            host.request("GET", setup)
+            pending = host.capture(render_target=target)
+            host.frame()
+            done = host.wait(pending["status_url"], "pending")
+            png = host.request("GET", done["file"]["url"], content_type="image/png")
+            assert sha256(png).hexdigest() == done["file"]["sha256"]
+            pending = host.capture(render_target=target, format="rgba8")
+            host.frame()
+            raw = host.wait(pending["status_url"], "pending")
+            pixels = host.request("GET", raw["file"]["url"])
+            if setup == "/test/noisy-target":
+                assert len(png) > len(pixels)
+            else:
+                assert len(png) < len(pixels)
+            with Image.open(BytesIO(png)) as image:
+                assert image.size == (done["width"], done["height"])
+                assert image.mode == "RGBA" and image.tobytes() == pixels
+
+
 # Verifies absolute frame scheduling for both APIs and guards against reading a later frame after a missed render.
 def test_exact_frame(executable, fixture, directory):
     with running(executable, fixture, directory) as host:
@@ -188,8 +238,15 @@ def test_exact_frame(executable, fixture, directory):
         # The host starts with 40 completed frames. Only the next frame and later are available.
         for past in (1, 40):
             assert host.capture(frame=past, expected=409)["error"]["code"] == "frame_passed"
+
+        # A deleted Lua buffer recipient frees the slot for HTTP before the next render.
+        assert host.request("GET", "/test/lua-exact") == b"accepted"
+        host.capture(frame=41, expected=409)
+        host.request("GET", "/test/lua-invalid")
         receipt = host.capture(frame=41)
         assert receipt["accepted_frame"] == 40
+        assert host.request("GET", "/test/lua-state") == b"pending"
+        host.request("GET", "/test/ready")
         host.frame()
         done = host.wait(receipt["status_url"], "pending")
         assert done["state"] == "complete" and done["engine_frame"] == 41
@@ -221,6 +278,17 @@ def test_exact_frame(executable, fixture, directory):
         host.frame()
         done = host.wait(retry["status_url"], "pending")
         assert done["state"] == "complete" and done["engine_frame"] == 2045
+
+        # A deleted source cannot recover. Fail without another render and release the shared slot.
+        pending = host.capture(frame=4294967295, render_target="/scene.render_targetc")
+        host.request("GET", "/test/delete-target")
+        failed = host.wait(pending["status_url"], "pending")
+        assert failed["state"] == "failed" and failed["engine_frame"] == 4294967295
+        assert "deleted" in failed["error"] and "file" not in failed
+        host.request("DELETE", f"/screenshot/files/{pending['capture_id']}", 204, instance=host.instance)
+        assert host.request("GET", "/test/lua-raw") == b"accepted"
+        host.frame()
+        assert host.wait("/test/lua-state", b"pending") == b"complete"
 
 
 # Verifies capture-time scaling, including minimum dimensions, and ties receipts to readback frames.
@@ -386,7 +454,6 @@ def test_render_target(executable, fixture, directory):
 
         assert host.request("GET", "/test/lua-target") == b"accepted"
         host.request("GET", "/test/delete-target")
-        host.frame()
         assert host.wait("/test/lua-state", b"pending") == b"failed"
         host.capture(expected=404, render_target=target)
         assert host.request("GET", "/test/lua-bytes") == expected
@@ -406,6 +473,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         test_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_png_allocation_failure(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_png_scanlines(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_exact_frame(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:

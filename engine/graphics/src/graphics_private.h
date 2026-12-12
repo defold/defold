@@ -127,7 +127,7 @@ namespace dmGraphics
         uint8_t       m_IsBound;
         CubeMapFace   m_CubeMapFace;
         uint8_t       m_StoreColor0 : 1;
-        uint8_t       m_TransientColor0 : 1;
+        uint8_t       m_DiscardedColor0Faces : 6; // Bit zero for a 2D target.
     };
 
     static inline uint32_t GetDefaultSampleCount(uint32_t sample_count)
@@ -289,6 +289,7 @@ namespace dmGraphics
         dmMutex::HMutex                    m_AssetHandleContainerMutex;
         uint64_t                           m_TextureFormatSupport;
         uint64_t                           m_ProgramVersion;
+        HRenderTarget                      m_Color0RestoreTarget;
         TextureFilter                      m_DefaultTextureMinFilter;
         TextureFilter                      m_DefaultTextureMagFilter;
         uint32_t                           m_ContextFeatureSupport;
@@ -298,6 +299,8 @@ namespace dmGraphics
         uint32_t                           m_PrintDeviceInfo           : 1;
         uint32_t                           m_DisableDepthStencil       : 1;
         uint32_t                           m_OffscreenTargetBound      : 1;
+        uint32_t                           m_BackbufferColor0Transient : 1;
+        uint32_t                           m_BackbufferColor0Discarded : 1;
         uint32_t                           m_DepthStencilWarningIssued : 1;
     };
 

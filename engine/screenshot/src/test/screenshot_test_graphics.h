@@ -22,7 +22,7 @@ namespace dmScreenshotTest
     bool                      OpenGraphics();
     void                      CloseGraphics();
     dmGraphics::HRenderTarget GetTarget();
-    void                      ResizeTarget(uint32_t width, uint32_t height);
+    void                      ResizeTarget(uint32_t width, uint32_t height, bool noise = false);
     void                      SetTargetColor(bool attached, dmGraphics::TextureFormat format);
     void                      DeleteTarget();
     void                      SetReadback(bool supported, bool fail);

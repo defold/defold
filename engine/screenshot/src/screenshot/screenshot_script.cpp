@@ -193,6 +193,18 @@ namespace dmScreenshot
         return dmExtension::RESULT_OK;
     }
 
+    static dmExtension::Result UpdateScript(dmExtension::Params*)
+    {
+        // A buffer has no recipient once its script is deleted. File captures can still finish.
+        if (g_Callback && !dmScript::IsCallbackValid(g_Callback) && CancelPendingBuffer())
+        {
+            dmScript::DestroyCallback(g_Callback);
+            g_Callback = 0;
+        }
+
+        return dmExtension::RESULT_OK;
+    }
+
     static dmExtension::Result FinalizeScript(dmExtension::Params*)
     {
         g_Initialized = false;
@@ -220,6 +232,7 @@ namespace dmScreenshot
 static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
 {
     dmExtension::SetInitializeFn(extension, dmScreenshot::InitializeScript);
+    dmExtension::SetUpdateFn(extension, dmScreenshot::UpdateScript);
     dmExtension::SetFinalizeFn(extension, dmScreenshot::FinalizeScript);
     dmExtension::SetEventFn(extension, dmScreenshot::OnEvent);
     return dmExtension::RESULT_OK;

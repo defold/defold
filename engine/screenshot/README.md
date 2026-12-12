@@ -46,13 +46,15 @@ Choose one timing option, or omit both to capture at the next post-render callba
 - `frame` selects an exact engine frame from 1 to 4,294,967,295. For example, call `recorder.screenshot({ frame = 100 }, callback)` from `init()` to capture frame 100 on each test run. If 40 frames have finished, frame 41 is the earliest available. A request for frame 40 or earlier returns `nil, error`.
 - `after_frames` skips 0 to 600 rendered frames. The default is 0.
 
-An exact request fails with `EVENT_ERROR` if the engine skips rendering the requested frame. It never captures a later frame. Deleting the target while waiting also delivers `EVENT_ERROR`.
+An exact request fails with `EVENT_ERROR` if the engine skips rendering the requested frame. It never captures a later frame. If the target is deleted while a request is waiting, the next engine update reports the failure and releases the shared screenshot slot, even if rendering is paused.
+
+Deleting the requesting script suppresses its callback. If a buffer capture is still waiting for its frame, the next engine update cancels it and frees the slot for Lua and HTTP. File captures continue even after the script is deleted.
 
 `resolution_multiplier` scales both dimensions of the window or render target at capture time. It accepts numbers from 0.01 to 1.0 and defaults to 1.0. For example, 0.5 turns a 1920 × 1080 frame into a 960 × 540 image. Each dimension rounds to the nearest pixel with a minimum of one. The returned `width` and `height` describe the output PNG or RGBA8 buffer.
 
 The worker uses the same Lanczos4 filter as the texture compiler. Resizing requires a source width and height of at most 16,384 pixels each. Full-size captures skip the filter and this limit.
 
-`result.engine_frame` identifies the frame at readback, or the requested frame if rendering was skipped. The first frame is 1. The callback can arrive several frames later.
+`result.engine_frame` identifies the frame at readback. If an exact request fails before readback, it reports the requested frame. If a target is deleted during a relative delay, it reports the completed frame count when the engine detects the deletion. The first rendered frame is 1. The callback can arrive several frames later.
 
 Lua and HTTP share one screenshot slot. `recorder.screenshot()` returns `nil, error` if the slot is busy, the source is unsupported, or engine shutdown has begun. An accepted request returns `true` and invokes the callback once during engine update, provided the initiating script still exists and the engine is running. `EVENT_SCREENSHOT_READY` includes `width` and `height`, plus `path` for files or `buffer` and `type = image.TYPE_RGBA` for memory. `EVENT_SCREENSHOT_SAVED` is an alias for the same success event. `EVENT_ERROR` includes an `error` string.
 
@@ -82,6 +84,6 @@ Send the `instance_id` as the `X-Screenshot-Instance` header on POST and DELETE.
 | `screenshot_script` | The `ScriptScreenshot` extension, which adds functions and events to the shared `recorder` Lua table. |
 | `screenshot_service` | The `EngineScreenshot` extension, HTTP routes, OpenAPI metadata, receipts and file ownership. |
 
-The capture extension runs after post-render drawing and before presentation. The worker resizes the pixels when requested, then swaps red and blue using the graphics readback helper. The screenshot library embeds the RGBA8 resize code shared with `texc`. It works with **Exclude Image** enabled. For file output it encodes top-down RGBA using the Automation Bridge's in-memory fpng writer. The capture limit is 67,108,864 pixels. Shutdown cancels a pending frame and joins an active encoder before releasing capture state. See the [encoder provenance](../../external/fpng/README.md).
+The capture extension runs after post-render drawing and before presentation. The worker resizes the pixels when requested, then swaps red and blue using the graphics readback helper. The screenshot library embeds the RGBA8 resize code shared with `texc`. It works with **Exclude Image** enabled. For PNG output, the worker allocates space for the largest possible encoded file and one filtered row. If allocation fails, the capture reports an error and leaves any existing file intact. The capture limit is 67,108,864 pixels. Shutdown cancels a pending frame and joins an active encoder before releasing capture state. See the [encoder provenance](../../external/fpng/README.md).
 
 The `run_test_screenshot` CMake target exercises Lua and HTTP against a controlled window and a separately sized render target. It compares Lua and HTTP bytes with an independently decoded PNG and checks target resizing, deletion, callback timing and ownership.

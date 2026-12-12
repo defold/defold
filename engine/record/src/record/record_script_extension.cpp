@@ -87,7 +87,7 @@ namespace dmRecord
      * @member path? [type:string] PNG output path, when supplied to [ref:recorder.screenshot].
      * @member buffer? [type:buffer_data] Pixel buffer for a successful in-memory capture. Its `data` stream has four UINT8 components in RGBA order, tightly packed with the top row first.
      * @member type? [type:image.TYPE] [ref:image.TYPE_RGBA] for a successful in-memory capture.
-     * @member engine_frame [type:integer] Frame at readback, or the requested frame if rendering was skipped. Starts at 1 and wraps at 32 bits.
+     * @member engine_frame [type:integer] Frame at readback. Before readback, failures report the requested exact frame or the completed frame count for a relative delay. Wraps at 32 bits.
      * @member width [type:integer] Output width in pixels after scaling, or 0 if unavailable.
      * @member height [type:integer] Output height in pixels after scaling, or 0 if unavailable.
      * @member error? [type:string] Failure reason for [ref:recorder.EVENT_ERROR].
@@ -99,7 +99,8 @@ namespace dmRecord
      * Completion runs in engine update when the PNG or pixel buffer is ready, or capture fails.
      * An already completed `frame` returns nil and an error. If rendering skips a requested
      * frame, the callback receives [ref:recorder.EVENT_ERROR] and no screenshot.
-     * Deleting the calling script suppresses the callback. The caller owns the file or buffer.
+     * Deleting the calling script suppresses the callback and cancels a buffer request
+     * still waiting for its frame. File captures continue. The caller owns the file or buffer.
      * Once engine shutdown begins, new requests return nil and an error.
      * @name recorder.screenshot
      * @param options [type:recorder.screenshot_options] screenshot options

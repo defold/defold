@@ -3073,6 +3073,7 @@ namespace dmGraphics
     void BeginFrame(HContext context)
     {
         g_functions.m_BeginFrame(context);
+        context->m_BackbufferColor0Transient = 0;
     }
 
     void Flip(HContext context)
@@ -3101,6 +3102,40 @@ namespace dmGraphics
         return flags;
     }
 
+    // Rebinding a discarded attachment does not restore its pixels. Only the first
+    // color write in a stored pass needs to look up the target again.
+    static inline void MarkColor0Written(HContext context, bool clear)
+    {
+        const bool restore = context->m_OffscreenTargetBound ? context->m_Color0RestoreTarget != 0 :
+                             context->m_BackbufferColor0Discarded && !context->m_BackbufferColor0Transient;
+        if (!restore)
+        {
+            return;
+        }
+
+        // OpenGL applies the color write mask to clears as well as draws.
+        const AdapterFamily family = GetInstalledAdapterFamily();
+        if ((!clear || family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES) && !GetPipelineState(context).m_WriteColorMask)
+        {
+            return;
+        }
+
+        if (!context->m_OffscreenTargetBound)
+        {
+            context->m_BackbufferColor0Discarded = 0;
+            return;
+        }
+
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+        RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, context->m_Color0RestoreTarget);
+        if (rt)
+        {
+            rt->m_DiscardedColor0Faces &= ~(1u << rt->m_CubeMapFace);
+        }
+
+        context->m_Color0RestoreTarget = 0;
+    }
+
     void Clear(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
         if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound)
@@ -3113,6 +3148,10 @@ namespace dmGraphics
         }
 
         g_functions.m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
+        if (flags & BUFFER_TYPE_COLOR0_BIT)
+        {
+            MarkColor0Written(context, true);
+        }
     }
 
     HVertexBuffer NewVertexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
@@ -3238,11 +3277,19 @@ namespace dmGraphics
     void DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
     {
         g_functions.m_DrawElements(context, prim_type, first, count, type, index_buffer, instance_count);
+        if (count)
+        {
+            MarkColor0Written(context, false);
+        }
     }
 
     void Draw(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
     {
         g_functions.m_Draw(context, prim_type, first, count, instance_count);
+        if (count)
+        {
+            MarkColor0Written(context, false);
+        }
     }
 
     void DispatchCompute(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z)
@@ -3459,7 +3506,7 @@ namespace dmGraphics
             RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, target);
             // Some adapters pack color handles, so slot zero alone cannot identify COLOR0.
             rt->m_StoreColor0 = (buffer_type_flags & BUFFER_TYPE_COLOR0_BIT) && normalized_params.m_ColorBufferStoreOps[0] != ATTACHMENT_OP_DONT_CARE;
-            rt->m_TransientColor0 = 0;
+            rt->m_DiscardedColor0Faces = 0;
         }
 
         return target;
@@ -3467,6 +3514,11 @@ namespace dmGraphics
 
     void DeleteRenderTarget(HContext context, HRenderTarget render_target)
     {
+        if (render_target == context->m_Color0RestoreTarget)
+        {
+            context->m_Color0RestoreTarget = 0;
+        }
+
         g_functions.m_DeleteRenderTarget(context, render_target);
     }
 
@@ -3478,6 +3530,8 @@ namespace dmGraphics
             return;
         }
 
+        const bool transient = (params.m_TransientBufferTypes & BUFFER_TYPE_COLOR0_BIT) != 0;
+        HRenderTarget restore_target = 0;
         if (render_target || params.m_CubeMapFace != CUBEMAP_FACE_POSITIVE_X)
         {
             GraphicsContext* gc = (GraphicsContext*)context;
@@ -3491,8 +3545,23 @@ namespace dmGraphics
 
             if (rt)
             {
-                rt->m_TransientColor0 = (params.m_TransientBufferTypes & BUFFER_TYPE_COLOR0_BIT) != 0;
+                const uint32_t face_bit = 1u << params.m_CubeMapFace;
+                if (transient)
+                {
+                    rt->m_DiscardedColor0Faces |= face_bit;
+                }
+                else if (rt->m_DiscardedColor0Faces & face_bit)
+                {
+                    restore_target = render_target;
+                }
             }
+        }
+
+        context->m_Color0RestoreTarget = restore_target;
+        context->m_BackbufferColor0Transient = !render_target && transient;
+        if (context->m_BackbufferColor0Transient)
+        {
+            context->m_BackbufferColor0Discarded = 1;
         }
 
         RenderTargetBindingParams binding = params;
@@ -3596,7 +3665,8 @@ namespace dmGraphics
 
         if (!render_target)
         {
-            return IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK) ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_UNSUPPORTED;
+            const bool discarded = check_transient && context->m_BackbufferColor0Discarded;
+            return !discarded && IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK) ? READ_PIXELS_RESULT_OK : READ_PIXELS_RESULT_UNSUPPORTED;
         }
 
         if (render_target > MAX_ASSET_HANDLE_VALUE || GetAssetType(render_target) != ASSET_TYPE_RENDER_TARGET)
@@ -3613,7 +3683,8 @@ namespace dmGraphics
         }
 
         TextureFormat format = rt->m_ColorTextureParams[0].m_Format;
-        if (!rt->m_StoreColor0 || !rt->m_TextureColor[0] || (check_transient && rt->m_TransientColor0) ||
+        const bool discarded = check_transient && (rt->m_DiscardedColor0Faces & (1u << rt->m_CubeMapFace));
+        if (!rt->m_StoreColor0 || !rt->m_TextureColor[0] || discarded ||
             (format != TEXTURE_FORMAT_RGBA && format != TEXTURE_FORMAT_BGRA8U))
         {
             return READ_PIXELS_RESULT_UNSUPPORTED;

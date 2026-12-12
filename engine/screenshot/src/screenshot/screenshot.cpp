@@ -63,19 +63,19 @@ namespace dmScreenshot
 
     static Result CheckSource(dmGraphics::HRenderTarget target, bool check_transient)
     {
-        if (!target)
+        dmGraphics::HContext context = GetGraphicsContext();
+        if (!context)
         {
-            return IsBackbufferSupported() ? RESULT_OK : RESULT_UNSUPPORTED;
+            return RESULT_UNSUPPORTED;
         }
 
-        dmGraphics::HContext context = GetGraphicsContext();
         dmGraphics::ReadPixelsResult result = dmGraphics::ValidateReadPixelsSource(context, target, check_transient);
         if (result == dmGraphics::READ_PIXELS_RESULT_INVALID_ARGUMENT)
         {
             return RESULT_INVALID_TARGET;
         }
 
-        if (result != dmGraphics::READ_PIXELS_RESULT_OK || dmGraphics::GetRenderTargetTextureType(context, target) != dmGraphics::TEXTURE_TYPE_2D)
+        if (result != dmGraphics::READ_PIXELS_RESULT_OK || (target && dmGraphics::GetRenderTargetTextureType(context, target) != dmGraphics::TEXTURE_TYPE_2D))
         {
             return RESULT_UNSUPPORTED;
         }
@@ -206,6 +206,16 @@ namespace dmScreenshot
         return false;
     }
 
+#if defined(DM_SCREENSHOT_TEST)
+    void* AllocatePngBuffer(size_t size);
+#else
+    static void* AllocatePngBuffer(size_t size)
+    {
+        return malloc(size);
+    }
+
+#endif
+
     static void ProcessPixels(void* arg)
     {
         CaptureJob* job = (CaptureJob*)arg;
@@ -232,22 +242,30 @@ namespace dmScreenshot
 
         dmGraphics::SwizzleRGBAToBGRA(capture.m_Bytes, capture.m_Width * capture.m_Height);
         const uint8_t* data = capture.m_Bytes;
-        std::vector<uint8_t> png;
+        uint8_t* png = 0;
         if (capture.m_Path)
         {
-            dmScreenshotFpng::fpng_init();
-            if (!dmScreenshotFpng::fpng_encode_image_to_memory(data, capture.m_Width, capture.m_Height, 4, png))
+            // Reserve the stored-block fallback and a single filter row before encoding.
+            const uint32_t capacity = dmScreenshotFpng::fpng_get_buffer_size(capture.m_Width, capture.m_Height);
+            png = capacity ? (uint8_t*)AllocatePngBuffer(capacity) : 0;
+            if (!png)
             {
-                capture.m_Result = RESULT_ENCODE_FAILED;
-            }
-            else if (!WriteFile(capture.m_Path, png.data(), png.size()))
-            {
-                capture.m_Result = RESULT_WRITE_FAILED;
+                capture.m_Result = RESULT_OUT_OF_MEMORY;
             }
             else
             {
-                data = png.data();
-                capture.m_Size = (uint32_t)png.size();
+                dmScreenshotFpng::fpng_init();
+                capture.m_Size = dmScreenshotFpng::fpng_encode_image_to_memory(data, capture.m_Width, capture.m_Height, png, capacity);
+                if (!capture.m_Size)
+                {
+                    capture.m_Result = RESULT_ENCODE_FAILED;
+                }
+                else if (!WriteFile(capture.m_Path, png, capture.m_Size))
+                {
+                    capture.m_Result = RESULT_WRITE_FAILED;
+                }
+
+                data = png;
             }
         }
 
@@ -261,6 +279,7 @@ namespace dmScreenshot
             }
         }
 
+        free(png);
         dmAtomicStoreRelease32(&job->m_Done, 1);
     }
 
@@ -415,6 +434,17 @@ namespace dmScreenshot
         delete job;
     }
 
+    bool CancelPendingBuffer()
+    {
+        if (!g_Job || g_Job->m_Params.m_Output != OUTPUT_RGBA_BUFFER || g_Job->m_Worker || dmAtomicLoadAcquire32(&g_Job->m_Done))
+        {
+            return false;
+        }
+
+        Finish(false);
+        return true;
+    }
+
     void Update()
     {
         CaptureJob* job = g_Job;
@@ -426,15 +456,33 @@ namespace dmScreenshot
         if (dmAtomicLoadAcquire32(&job->m_Done))
         {
             Finish(true);
+            return;
         }
-        else if (job->m_Params.m_Frame && !job->m_Worker)
+
+        if (job->m_Worker)
         {
-            // The engine advances even when rendering is skipped. Never substitute a later frame.
-            const uint32_t completed_frame = GetCompletedFrameCount();
-            if (completed_frame >= job->m_Params.m_Frame || completed_frame < job->m_AcceptedFrame)
+            return;
+        }
+
+        // The engine advances even when rendering is skipped. Never substitute a later frame.
+        const uint32_t completed_frame = GetCompletedFrameCount();
+        const uint32_t frame = job->m_Params.m_Frame;
+        if (frame && (completed_frame >= frame || completed_frame < job->m_AcceptedFrame))
+        {
+            job->m_Capture.m_EngineFrame = frame;
+            job->m_Capture.m_Result = RESULT_FRAME_MISSED;
+            Finish(true);
+            return;
+        }
+
+        // A deleted handle cannot become valid again while we wait for the requested frame.
+        if (job->m_Params.m_RenderTarget)
+        {
+            dmGraphics::HContext context = GetGraphicsContext();
+            if (!context || !dmGraphics::IsAssetHandleValid(context, job->m_Params.m_RenderTarget))
             {
-                job->m_Capture.m_EngineFrame = job->m_Params.m_Frame;
-                job->m_Capture.m_Result = RESULT_FRAME_MISSED;
+                job->m_Capture.m_EngineFrame = frame ? frame : completed_frame;
+                job->m_Capture.m_Result = RESULT_INVALID_TARGET;
                 Finish(true);
             }
         }

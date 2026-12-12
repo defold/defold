@@ -708,6 +708,19 @@ TEST_F(RecordScriptTest, CaptureAfterExtensionRendering)
 #endif
 
 #if defined(DM_TEST_SCREENSHOT)
+// Deleting the only recipient of a pending buffer must release the callback and slot without rendering.
+TEST_F(RecordScriptTest, DeletedScreenshotRecipient)
+{
+    ASSERT_TRUE(Run("assert(recorder.screenshot({frame=4294967295}, callback))"));
+    m_Instance->m_Valid = false;
+    m_Instance->m_Id = dmScript::GenerateUniqueScriptId();
+    UpdateExtension();
+    EXPECT_EQ(m_Refs, dmScript::GetLuaRefCount());
+
+    m_Instance->m_Valid = true;
+    EXPECT_TRUE(Run("assert(#events == 0); assert(recorder.screenshot({}, callback))"));
+}
+
 // Shutdown must cancel a pending screenshot and reject new requests from script finalizers.
 TEST_F(RecordScriptTest, ScreenshotDuringShutdown)
 {

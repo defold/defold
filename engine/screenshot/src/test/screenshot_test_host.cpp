@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <dlib/atomic.h>
 #include <dlib/buffer.h>
 #include <dlib/configfile.h>
 #include <dlib/context_registry.h>
@@ -30,6 +31,7 @@
 #include <screenshot/screenshot_service.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern "C" void ResourceProviderFile();
@@ -45,6 +47,16 @@ static bool g_Valid = true;
 static int g_InstanceContext;
 // Start mid-run to distinguish the engine's frame count from the number of capture requests.
 static uint32_t g_CompletedFrames = 40;
+static int32_atomic_t g_FailPngAllocation;
+
+namespace dmScreenshot
+{
+    void* AllocatePngBuffer(size_t size)
+    {
+        return dmAtomicStore32(&g_FailPngAllocation, 0) ? 0 : malloc(size);
+    }
+
+}
 
 // Only the capture worker uses these thread functions in the test host.
 // Holding the gate makes its PNG depend on shutdown joining the worker.
@@ -130,6 +142,10 @@ static void TestHandler(void*, dmWebServer::Request* request)
     {
         dmScreenshotTest::SetReadback(true, true);
     }
+    else if (!strcmp(path, "/test/fail-png-allocation"))
+    {
+        dmAtomicStore32(&g_FailPngAllocation, 1);
+    }
     else if (!strcmp(path, "/test/ready"))
     {
         g_Valid = true;
@@ -180,6 +196,11 @@ static void TestHandler(void*, dmWebServer::Request* request)
     {
         dmScreenshotTest::ResizeTarget(2048, 1024);
     }
+    else if (!strcmp(path, "/test/noisy-target"))
+    {
+        // A 217-byte scanline puts a filter byte at the end of the first stored Deflate block.
+        dmScreenshotTest::ResizeTarget(54, 700, true);
+    }
     else if (!strcmp(path, "/test/resize-limit"))
     {
         dmScreenshotTest::ResizeTarget(16384, 1);
@@ -199,6 +220,8 @@ static void TestHandler(void*, dmWebServer::Request* request)
     else if (!strcmp(path, "/test/lua-invalid"))
     {
         g_Valid = false;
+        // Let extensions observe deletion before the next request, without rendering a frame.
+        dmExtension::Update(&g_Params, 0.0f, 0.0f);
     }
     else if (!strcmp(path, "/test/lua-bad-path"))
     {
@@ -233,7 +256,8 @@ static int GetInstanceContext(lua_State* L)
 
 static int GetInstanceId(lua_State* L)
 {
-    lua_pushinteger(L, 1);
+    // IsCallbackValid checks the script ID before SetupCallback checks instance validity.
+    lua_pushinteger(L, g_Valid ? 1 : 0);
     return 1;
 }
 

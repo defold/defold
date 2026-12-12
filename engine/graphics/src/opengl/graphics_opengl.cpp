@@ -2291,6 +2291,8 @@ static void LogFrameBufferError(GLenum status)
         }
         else
         {
+            // The previous window binding's discard hint applied to the previous backbuffer.
+            context->m_FrameBufferInvalidateBits = 0;
             glBindFramebuffer(GL_FRAMEBUFFER, dmPlatform::OpenGLGetDefaultFramebufferId());
         }
     }

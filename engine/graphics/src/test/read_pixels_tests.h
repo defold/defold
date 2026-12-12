@@ -88,6 +88,42 @@ static bool CheckScissoredResolve(dmGraphics::HContext context, dmGraphics::HRen
 
 #endif
 
+// Discarded window and offscreen colors stay unreadable across empty rebinds
+// until each receives a new stored color write.
+static bool CheckDiscardedColorReadback(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
+{
+    using namespace dmGraphics;
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    ReadPixelsParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = { 0xa5, 0xa5, 0xa5, 0xa5 };
+    bool valid = true;
+    SetRenderTarget(context, target, transient);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 16, 0, 0, 255, 1.0f, 0);
+    valid &= ReadPixels(context, target, sample, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_UNSUPPORTED;
+    SetRenderTarget(context, 0, transient);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 32, 0, 0, 255, 1.0f, 0);
+    valid &= ReadPixels(context, 0, sample, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_UNSUPPORTED;
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    valid &= ReadPixels(context, 0, sample, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_UNSUPPORTED;
+    SetRenderTarget(context, 0, RenderTargetBindingParams());
+    valid &= ReadPixels(context, target, sample, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_UNSUPPORTED;
+    valid &= ReadPixels(context, 0, sample, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_UNSUPPORTED;
+    valid &= pixel[2] == 0xa5;
+
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 64, 0, 0, 255, 1.0f, 0);
+    if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+    {
+        valid &= ReadPixels(context, 0, sample, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_OK && pixel[2] == 64;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    valid &= ReadPixels(context, target, sample, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_UNSUPPORTED;
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 128, 0, 0, 255, 1.0f, 0);
+    valid &= ReadPixels(context, target, sample, pixel, sizeof(pixel)) == READ_PIXELS_RESULT_OK && pixel[2] == 128;
+    return valid;
+}
+
 // Verifies target selection, MSAA resolve, cube faces, BGRA packing and invalid
 // regions. The capture harness supplies an MRT draw; DX12 uses per-attachment clears.
 // The caller owns an active frame and supplies a target to restore afterwards.
@@ -209,10 +245,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             }
 
 #endif
-            RenderTargetBindingParams transient = {};
-            transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
-            SetRenderTarget(context, target, transient);
-            valid &= ReadPixels(context, target, sample, pixels, sizeof(pixels)) == READ_PIXELS_RESULT_UNSUPPORTED;
+            valid &= CheckDiscardedColorReadback(context, target);
             memset(pixels, 0xa5, sizeof(pixels));
         }
         // Expected validation errors must not fail the image runner. Common

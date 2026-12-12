@@ -3025,6 +3025,61 @@ TEST_F(ColorOnlyBackbufferTest, OffscreenDepthStencil)
     DeleteRenderTarget(m_Context, target);
 }
 
+// The next frame can store the window again, but a depth clear alone cannot restore its color.
+TEST_F(dmGraphicsTest, TransientBackbufferReadback)
+{
+    using namespace dmGraphics;
+    SetContextFeatureSupported(m_Context, CONTEXT_FEATURE_BACKBUFFER_READBACK);
+    BeginFrame(m_Context);
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(m_Context, 0, transient);
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, 0, false));
+    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, 0, true));
+    Flip(m_Context);
+
+    BeginFrame(m_Context);
+    Clear(m_Context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 1.0f, 0);
+    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, 0, true));
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, 0, true));
+    Flip(m_Context);
+}
+
+// A discarded cubemap face needs a color write of its own. Drawing another
+// face or a draw with all color channels masked must not restore it.
+TEST_F(dmGraphicsTest, DiscardedColorReadbackPerFace)
+{
+    using namespace dmGraphics;
+    RenderTargetCreationParams params = InitializeRenderTargetParams(2, 2);
+    params.m_TextureType = TEXTURE_TYPE_CUBE_MAP;
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    HRenderTarget target = NewRenderTarget(m_Context, BUFFER_TYPE_COLOR0_BIT, params);
+    ASSERT_NE((HRenderTarget)0, target);
+    RenderTargetBindingParams binding = {};
+    binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_Z;
+    binding.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(m_Context, target, binding);
+    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, target, false));
+    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, target, true));
+
+    SetRenderTarget(m_Context, target, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, target, true));
+    binding.m_TransientBufferTypes = 0;
+    SetRenderTarget(m_Context, target, binding);
+    SetColorMask(m_Context, false, false, false, false);
+    Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    ASSERT_EQ(READ_PIXELS_RESULT_UNSUPPORTED, ValidateReadPixelsSource(m_Context, target, true));
+    SetColorMask(m_Context, true, true, true, true);
+    Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    ASSERT_EQ(READ_PIXELS_RESULT_OK, ValidateReadPixelsSource(m_Context, target, true));
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    DeleteRenderTarget(m_Context, target);
+}
+
 TEST_F(dmGraphicsTest, TestRenderTargetSampleCountConformance)
 {
     const uint32_t supported = 1 | 2 | 4 | 8;

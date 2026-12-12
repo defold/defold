@@ -32,6 +32,7 @@ namespace dmScreenshotTest
     static dmGraphics::GraphicsContext g_Graphics;
     static HWindow g_Window;
     static bool g_ReadFailure;
+    static bool g_Noise;
 
     static dmGraphics::RenderTarget g_Target;
     static dmGraphics::HRenderTarget g_TargetHandle;
@@ -49,6 +50,18 @@ namespace dmScreenshotTest
         }
 
         uint8_t* pixel = (uint8_t*)buffer;
+        if (target && g_Noise)
+        {
+            uint32_t seed = 42;
+            for (uint32_t i = 0; i < size; ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                pixel[i] = (uint8_t)(seed >> 24);
+            }
+
+            return dmGraphics::READ_PIXELS_RESULT_OK;
+        }
+
         for (uint32_t row = 0; row < height; ++row)
         {
             for (uint32_t col = 0; col < width; ++col, pixel += 4)
@@ -116,8 +129,9 @@ namespace dmScreenshotTest
         return g_TargetHandle;
     }
 
-    void ResizeTarget(uint32_t width, uint32_t height)
+    void ResizeTarget(uint32_t width, uint32_t height, bool noise)
     {
+        g_Noise = noise;
         g_Target.m_ColorTextureParams[0].m_Width = width;
         g_Target.m_ColorTextureParams[0].m_Height = height;
     }
