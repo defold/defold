@@ -613,6 +613,37 @@ TEST_F(CocoaWindowTest, BorderlessFullscreenShortcutRestoresWindowedFrame)
     }
 }
 
+// With no saved frame, leaving fullscreen must stay on the primary display even if another display was active at launch.
+TEST_F(CocoaWindowTest, FreshFullscreenExitsOnPrimaryDisplay)
+{
+    @autoreleasepool
+    {
+        NSArray<NSScreen*>* screens = NSScreen.screens;
+        if (screens.count < 2)
+        {
+            SKIP();
+        }
+
+        params.m_Title = "";
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        NSWindow* other = dmPlatform::GetOSXNSWindow(window);
+        NSRect area = screens.lastObject.visibleFrame;
+        [other setFrameOrigin:NSMakePoint(NSMinX(area) + 35, NSMinY(area) + 45)];
+        dmPlatform::ShowWindow(window);
+        ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
+        ASSERT_EQ(screens.lastObject, other.screen);
+
+        params.m_Fullscreen = true;
+        HWindow fullscreen = dmPlatform::NewWindow();
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(fullscreen, params));
+        NSWindow* native = dmPlatform::GetOSXNSWindow(fullscreen);
+        EXPECT_TRUE(NSEqualRects(native.frame, screens.firstObject.frame));
+        [native toggleFullScreen:nil];
+        EXPECT_EQ(screens.firstObject, native.screen);
+        dmPlatform::DeleteWindow(fullscreen);
+    }
+}
+
 // Fullscreen must fill the display of the frame restored by AppKit and return to that frame on exit.
 TEST_F(CocoaWindowTest, BorderlessFullscreenRestoresSavedPlacement)
 {

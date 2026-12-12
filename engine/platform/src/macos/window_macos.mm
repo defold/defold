@@ -17,6 +17,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "../platform_window_osx.h"
 #include <dlib/log.h>
+#include <math.h>
 #include <string.h>
 #include <new>
 
@@ -509,7 +510,18 @@ namespace dmPlatform
             if (params.m_Fullscreen)
             {
                 NSScreen* screen = restored_frame ? native.screen : nil;
-                SetBorderlessFullscreen(window, true, screen ?: [NSScreen screens].firstObject);
+                screen = screen ?: NSScreen.screens.firstObject;
+                if (screen && native.screen != screen)
+                {
+                    // AppKit centers on the active display. A fresh fullscreen launch starts on the primary display.
+                    NSRect area = screen.visibleFrame;
+                    NSRect frame = native.frame;
+                    frame.origin.x = floor(NSMidX(area) - NSWidth(frame) / 2);
+                    frame.origin.y = floor(NSMidY(area) - NSHeight(frame) / 2);
+                    [native setFrameOrigin:[native constrainFrameRect:frame toScreen:screen].origin];
+                }
+
+                SetBorderlessFullscreen(window, true, screen);
             }
 
             UpdateWindowMetrics(window, false);
