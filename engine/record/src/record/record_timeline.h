@@ -17,7 +17,7 @@
 
 #include <stdint.h>
 
-namespace dmRecord
+namespace dmRecorder
 {
     // Framebuffer capture uses microseconds. Round the next boundary up so a
     // fractional interval (e.g. 60 fps) cannot capture twice at the same tick.
@@ -37,6 +37,6 @@ namespace dmRecord
     };
 
     AudioPacketRange GetAudioPacketRange(uint64_t origin, uint64_t time, uint32_t frames, uint32_t rate, uint64_t written, uint64_t limit);
-} // namespace dmRecord
+} // namespace dmRecorder
 
 #endif

@@ -6,8 +6,8 @@ platforms:
             # Keep platform_service from the debug engine library list; it uses platform_null.
             symbols: ["EnginePlatform"]
             libs: ["sound_null","graphics_null","hid_null","platform_null"]
-            excludeLibs: ["record", "record_script", "record_service", "openh264"]
-            excludeSymbols: ["ScriptRecord", "EngineRecord"]
+            excludeLibs: ["record", "record_script", "record_service", "openh264", "screenshot", "screenshot_script", "screenshot_service"]
+            excludeSymbols: ["ScriptRecord", "EngineRecord", "ScreenshotCapture", "ScriptScreenshot", "EngineScreenshot"]
 
     osx:
         context:

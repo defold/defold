@@ -40,9 +40,9 @@ TEST(RecordFile, HostPathEncoding)
     strcpy(expected, host);
 #endif
     char output[128];
-    ASSERT_TRUE(dmRecord::HostPathToUtf8(host, output, sizeof(output)));
+    ASSERT_TRUE(dmRecorder::HostPathToUtf8(host, output, sizeof(output)));
     ASSERT_STREQ(expected, output);
-    ASSERT_FALSE(dmRecord::HostPathToUtf8(host, output, (uint32_t)strlen(expected)));
+    ASSERT_FALSE(dmRecorder::HostPathToUtf8(host, output, (uint32_t)strlen(expected)));
     ASSERT_EQ(0, output[0]);
 }
 
@@ -51,7 +51,7 @@ TEST(RecordFile, UnicodeFileRoundtrip)
 {
     const char path[] = "record-file-\xc3\xa9-\xe5\xbd\x95\xe5\x83\x8f.tmp";
     const char contents[] = "recording data";
-    FILE* file = dmRecord::FileOpen(path, "wb");
+    FILE* file = dmRecorder::FileOpen(path, "wb");
     ASSERT_NE((FILE*)0, file);
     ASSERT_EQ(sizeof(contents), fwrite(contents, 1, sizeof(contents), file));
     ASSERT_EQ(0, fclose(file));
@@ -59,14 +59,14 @@ TEST(RecordFile, UnicodeFileRoundtrip)
     const wchar_t wide_path[] = L"record-file-\x00e9-\x5f55\x50cf.tmp";
     ASSERT_NE(INVALID_FILE_ATTRIBUTES, GetFileAttributesW(wide_path));
 #endif
-    file = dmRecord::FileOpen(path, "rb");
+    file = dmRecorder::FileOpen(path, "rb");
     ASSERT_NE((FILE*)0, file);
     char buffer[sizeof(contents)];
     ASSERT_EQ(sizeof(contents), fread(buffer, 1, sizeof(buffer), file));
     ASSERT_EQ(0, fclose(file));
     ASSERT_STREQ(contents, buffer);
-    ASSERT_EQ(0, dmRecord::FileRemove(path));
-    ASSERT_EQ((FILE*)0, dmRecord::FileOpen(path, "rb"));
+    ASSERT_EQ(0, dmRecorder::FileRemove(path));
+    ASSERT_EQ((FILE*)0, dmRecorder::FileOpen(path, "rb"));
 #if defined(_WIN32)
     ASSERT_EQ(INVALID_FILE_ATTRIBUTES, GetFileAttributesW(wide_path));
 #endif

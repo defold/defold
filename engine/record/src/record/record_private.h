@@ -18,7 +18,7 @@
 #include "record.h"
 #include <stddef.h>
 
-namespace dmRecord
+namespace dmRecorder
 {
     // Main-thread observers snapshot completed states before another caller can
     // replace the current operation. Observers must not call back into the recorder.
@@ -62,6 +62,6 @@ namespace dmRecord
     // Linux framebuffer capture, called on the render thread before Flip().
     // The null backend does nothing, including in headless Linux engines.
     void CaptureFrame();
-} // namespace dmRecord
+} // namespace dmRecorder
 
 #endif

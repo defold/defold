@@ -13,7 +13,6 @@
 // specific language governing permissions and limitations under the License.
 
 #include "texc_pixel.h"
-#include "texc_resize.h"
 #include "texc_private.h"
 #include <dlib/simd/simd_256.h>
 
@@ -82,43 +81,6 @@ namespace dmTexc
                 }
 
                 ConvertPreviewPixels_Simd128(source, destination, remaining);
-            }
-        }
-
-        bool ResizeRGBA8(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height)
-        {
-            return ResizeRGBA8WithKernels(source, source_width, source_height, destination, width, height, &g_ResizeKernels);
-        }
-
-        void AccumulateResizeRow(const float* source, float* destination, size_t count, float weight, bool add)
-        {
-            dsimd_float8_t vector_scale = Simd256Splat(weight);
-            dsimd_float4_t     scale = Simd128Splat(weight);
-            const size_t lanes = sizeof(dsimd_float8_t) / sizeof(float);
-            size_t i = 0;
-            if (add)
-            {
-                for (; i + lanes <= count; i += lanes)
-                {
-                    Simd256Store(destination + i, Simd256Add(Simd256Mul(Simd256Load(source + i), vector_scale), Simd256Load(destination + i)));
-                }
-
-                for (; i < count; i += 4)
-                {
-                    Simd128Store(destination + i, Simd128MulAdd(Simd128Load(source + i), scale, Simd128Load(destination + i)));
-                }
-            }
-            else
-            {
-                for (; i + lanes <= count; i += lanes)
-                {
-                    Simd256Store(destination + i, Simd256Mul(Simd256Load(source + i), vector_scale));
-                }
-
-                for (; i < count; i += 4)
-                {
-                    Simd128Store(destination + i, Simd128Mul(Simd128Load(source + i), scale));
-                }
             }
         }
 

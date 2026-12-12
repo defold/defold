@@ -20,6 +20,12 @@
 
 namespace dmTexc
 {
+    // Match the dimension range accepted by the BasisU resampler.
+    static const uint32_t MAX_RESIZE_DIMENSION = 16384;
+
+    // Caller owns non-overlapping RGBA8 buffers. Returns false for invalid dimensions or allocation failure.
+    bool ResizeRGBA8(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height);
+
     struct ResizeTap
     {
         float    m_Weight;
@@ -53,25 +59,31 @@ namespace dmTexc
     // Returns false for invalid dimensions or allocation failure.
     bool ResizeRGBA8WithKernels(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t, const ResizeKernels*);
 
+    typedef bool (*ResizeRGBA8Fn)(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
+
+    namespace Scalar
+    {
+        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
+    }
     namespace SSE3
     {
-        extern const ResizeKernels g_ResizeKernels;
+        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
     }
     namespace SSE42
     {
-        extern const ResizeKernels g_ResizeKernels;
+        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
     }
     namespace AVX2
     {
-        extern const ResizeKernels g_ResizeKernels;
+        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
     }
     namespace AVX512
     {
-        extern const ResizeKernels g_ResizeKernels;
+        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
     }
     namespace NEON
     {
-        extern const ResizeKernels g_ResizeKernels;
+        bool ResizeRGBA8(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
     }
 } // namespace dmTexc
 

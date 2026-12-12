@@ -5707,14 +5707,15 @@ namespace dmGraphics
         return context->m_BaseContext.m_Limits.m_MaxTextureSize2D;
     }
 
-    static void MetalReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static ReadbackResult MetalGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
         MetalContext* context = (MetalContext*) _context;
         assert(context);
 
         const uint32_t bytes_per_pixel = 4;
-        const uint32_t dst_row_size = width * bytes_per_pixel;
-        const HRenderTarget render_target = context->m_CurrentRenderTarget;
+        const uint32_t dst_row_size = params.m_Width * bytes_per_pixel;
+        const HRenderTarget current = context->m_CurrentRenderTarget;
+        const HRenderTarget render_target = source_target == CURRENT_RENDER_TARGET_HANDLE ? current : (source_target ? source_target : context->m_MainRenderTarget);
         MTL::Texture* source_texture = 0;
         uint32_t source_height = 0;
         uint32_t source_slice = 0;
@@ -5724,27 +5725,28 @@ namespace dmGraphics
             MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
             if (!rt || !rt->m_TextureColor[0])
             {
-                return;
+                return READBACK_RESULT_ERROR;
             }
 
             HTexture color_handle = rt->m_Base.m_TextureColorResolve[0] ? rt->m_Base.m_TextureColorResolve[0] : rt->m_TextureColor[0];
             MetalTexture* color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
             if (!color || !color->m_Texture)
             {
-                return;
+                return READBACK_RESULT_ERROR;
             }
 
             const MTL::PixelFormat format = color->m_Texture->pixelFormat();
             if (format != MTL::PixelFormatRGBA8Unorm && format != MTL::PixelFormatRGBA8Unorm_sRGB &&
                 format != MTL::PixelFormatBGRA8Unorm && format != MTL::PixelFormatBGRA8Unorm_sRGB)
             {
-                dmLogError("MetalReadPixels: expected an RGBA8/BGRA8 color attachment");
-                return;
+                dmLogError("MetalGetRenderTargetPixels: expected an RGBA8/BGRA8 color attachment");
+                return READBACK_RESULT_UNSUPPORTED;
             }
-            if (uint64_t(x) + width > color->m_Texture->width() || uint64_t(y) + height > color->m_Texture->height())
+
+            if (uint64_t(params.m_X) + params.m_Width > color->m_Texture->width() || uint64_t(params.m_Y) + params.m_Height > color->m_Texture->height())
             {
-                dmLogError("MetalReadPixels: region is outside the color attachment");
-                return;
+                dmLogError("MetalGetRenderTargetPixels: region is outside the color attachment");
+                return READBACK_RESULT_INVALID_ARGUMENT;
             }
             source_slice = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
             source_texture = color->m_Texture;
@@ -5753,22 +5755,22 @@ namespace dmGraphics
             source_is_backbuffer = rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID;
         }
 
-        FlushPendingRenderTargetClear(context, render_target);
+        const uint32_t src_row_size = AlignTo(dst_row_size, 256);
+        const size_t readback_size = (size_t)src_row_size * params.m_Height;
+        MTL::Buffer* readback_buffer = context->m_Device->newBuffer(readback_size, MTL::ResourceStorageModeShared);
+        if (!readback_buffer)
+        {
+            source_texture->release();
+            return READBACK_RESULT_ERROR;
+        }
+
+        FlushPendingRenderTargetClear(context, current);
         const bool was_rendering = context->m_RenderTargetBound != 0;
         if (was_rendering)
         {
             SuspendRenderPass(context);
         }
         const bool consumed_main_msaa = source_is_backbuffer && ResolveMainMSAAColor(context);
-
-        const uint32_t src_row_size = AlignTo(dst_row_size, 256);
-        const uint32_t readback_size = src_row_size * height;
-        MTL::Buffer* readback_buffer = context->m_Device->newBuffer(readback_size, MTL::ResourceStorageModeShared);
-        if (!readback_buffer)
-        {
-            source_texture->release();
-            return;
-        }
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
         MTL::CommandBuffer* command_buffer = frame.m_CommandBuffer;
@@ -5785,23 +5787,33 @@ namespace dmGraphics
             pool->release();
         }
 
+        bool copied = false;
         if (command_buffer)
         {
-            const uint32_t source_x = (uint32_t) x;
-            const uint32_t source_y = source_height - y - height;
+            const uint32_t source_x = (uint32_t) params.m_X;
+            const uint32_t source_y = source_height - params.m_Y - params.m_Height;
             MTL::BlitCommandEncoder* blit = command_buffer->blitCommandEncoder();
             if (!blit)
             {
+                if (!used_frame_command_buffer)
+                {
+                    command_buffer->release();
+                }
+
+                if (was_rendering && frame.m_CommandBuffer && !(consumed_main_msaa && current == render_target))
+                {
+                    BeginRenderPass(context, current);
+                }
                 readback_buffer->release();
                 source_texture->release();
-                return;
+                return READBACK_RESULT_ERROR;
             }
             blit->copyFromTexture(
                 source_texture,
                 source_slice,
                 0,
                 MTL::Origin::Make((NSUInteger)source_x, (NSUInteger)source_y, 0),
-                MTL::Size::Make(width, height, 1),
+                MTL::Size::Make(params.m_Width, params.m_Height, 1),
                 readback_buffer,
                 0,
                 src_row_size,
@@ -5811,18 +5823,22 @@ namespace dmGraphics
             command_buffer->commit();
             command_buffer->waitUntilCompleted();
 
-            uint8_t* dst = (uint8_t*) buffer;
-            const uint8_t* src = (const uint8_t*) readback_buffer->contents();
-            for (uint32_t row = 0; row < height; ++row)
+            copied = command_buffer->status() == MTL::CommandBufferStatusCompleted;
+            if (copied)
             {
-                memcpy(dst + row * dst_row_size, src + row * src_row_size, dst_row_size);
-            }
+                uint8_t* dst = (uint8_t*) buffer;
+                const uint8_t* src = (const uint8_t*) readback_buffer->contents();
+                for (uint32_t row = 0; row < params.m_Height; ++row)
+                {
+                    memcpy(dst + row * dst_row_size, src + row * src_row_size, dst_row_size);
+                }
 
-            // ReadPixels exposes BGRA even when an offscreen attachment is RGBA.
-            if (source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm ||
-                source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm_sRGB)
-            {
-                SwizzleRGBAToBGRA(buffer, width * height);
+                // ReadPixels exposes BGRA even when an offscreen attachment is RGBA.
+                if (source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm ||
+                    source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm_sRGB)
+                {
+                    SwizzleRGBAToBGRA(buffer, params.m_Width * params.m_Height);
+                }
             }
 
             if (used_frame_command_buffer)
@@ -5846,10 +5862,12 @@ namespace dmGraphics
         readback_buffer->release();
         source_texture->release();
 
-        if (was_rendering && frame.m_CommandBuffer && !consumed_main_msaa)
+        if (was_rendering && frame.m_CommandBuffer && !(consumed_main_msaa && current == render_target))
         {
-            BeginRenderPass(context, render_target);
+            BeginRenderPass(context, current);
         }
+
+        return copied ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
     }
 
     static void MetalRunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)

@@ -34,9 +34,14 @@ extern "C" void GraphicsAdapterNull();
 #endif
 
 extern "C" void ScriptRecord();
+#if defined(DM_TEST_SCREENSHOT)
+extern "C" void ScreenshotCapture();
+extern "C" void ScriptScreenshot();
+#include "screenshot_test_graphics.h"
+#endif
 
 static dmMutex::HMutex  g_Mutex;
-static dmRecord::Status g_NativeStatus;
+static dmRecorder::Status g_NativeStatus;
 static void*            g_NativeWindow = (void*)1;
 static bool             g_Unsupported;
 static bool             g_FailStart;
@@ -63,7 +68,7 @@ namespace dmGraphics
 }
 
 // Real Lua and recorder workers, with a deterministic backend that needs no display.
-namespace dmRecord
+namespace dmRecorder
 {
     bool IsSupported()
     {
@@ -191,7 +196,7 @@ protected:
     int                    m_Refs;
     dmExtension::AppParams m_AppParams;
     dmExtension::Params    m_Params;
-#if defined(DM_PLATFORM_LINUX)
+#if defined(DM_PLATFORM_LINUX) && !defined(DM_TEST_SCREENSHOT)
     HWindow              m_Window;
     dmGraphics::HContext m_GraphicsContext;
 #endif
@@ -203,6 +208,7 @@ protected:
         g_Unsupported = g_FailStart = g_FailStop = g_Resized = false;
 #if defined(DM_PLATFORM_LINUX)
         g_RenderedFrames = g_CapturedFrames = 0;
+#if !defined(DM_TEST_SCREENSHOT)
         WindowCreateParams window_params;
         WindowCreateParamsInitialize(&window_params);
         m_Window = WindowNew();
@@ -211,7 +217,8 @@ protected:
         graphics_params.m_Window = m_Window;
         m_GraphicsContext = dmGraphics::NewContext(graphics_params);
         ASSERT_NE((dmGraphics::HContext)0, m_GraphicsContext);
-        g_NativeWindow = (void*)m_GraphicsContext;
+#endif
+        g_NativeWindow = dmGraphics::GetInstalledContext();
 #endif
         ExtensionAppParamsInitialize(&m_AppParams);
         ExtensionParamsInitialize(&m_Params);
@@ -268,9 +275,11 @@ protected:
         g_Mutex = 0;
         m_Params.m_L = 0;
 #if defined(DM_PLATFORM_LINUX)
+#if !defined(DM_TEST_SCREENSHOT)
         dmGraphics::CloseWindow(m_GraphicsContext);
         dmGraphics::DeleteContext(m_GraphicsContext);
         WindowDelete(m_Window);
+#endif
         g_NativeWindow = 0;
 #endif
         // Late extension cleanup must be safe after Lua and capture resources are gone.
@@ -304,19 +313,19 @@ protected:
 
     void Complete(bool update = true)
     {
-        dmRecord::Status status;
+        dmRecorder::Status status;
         uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
         do
         {
-            dmRecord::GetStatus(&status);
+            dmRecorder::GetStatus(&status);
             if (update && !status.m_Pending)
             {
                 bool was_active = status.m_Active;
-                dmRecord::Update();
-                dmRecord::GetStatus(&status);
+                dmRecorder::Update();
+                dmRecorder::GetStatus(&status);
                 if (was_active && !status.m_Pending && !status.m_Active)
                 {
-                    dmRecord::Update();
+                    dmRecorder::Update();
                 }
             }
         } while (status.m_Pending && dmTime::GetMonotonicTime() < deadline);
@@ -354,8 +363,8 @@ TEST_F(RecordScriptTest, UpdateBeforeCallbacks)
     UpdateExtension();
     Complete(false);
     UpdateExtension();
-    dmRecord::Status status;
-    dmRecord::GetStatus(&status);
+    dmRecorder::Status status;
+    dmRecorder::GetStatus(&status);
     ASSERT_FALSE(status.m_Active);
     ASSERT_FALSE(status.m_Pending);
     ASSERT_TRUE(Run("assert(#events == 2 and events[1] == recorder.EVENT_STARTED and events[2] == recorder.EVENT_STOPPED)"));
@@ -520,13 +529,13 @@ TEST_F(RecordScriptTest, ExternalReplacement)
 {
     ASSERT_TRUE(Run("assert(recorder.start({path='lua.mp4'}, callback))"));
     Complete(false);
-    dmRecord::Status status;
-    ASSERT_TRUE(dmRecord::Stop(&status));
+    dmRecorder::Status status;
+    ASSERT_TRUE(dmRecorder::Stop(&status));
     Complete(false);
-    dmRecord::StartParams params;
+    dmRecorder::StartParams params;
     params.m_Window = g_NativeWindow;
     params.m_Path = "http.mp4";
-    ASSERT_TRUE(dmRecord::Start(&params, &status));
+    ASSERT_TRUE(dmRecorder::Start(&params, &status));
     Complete(false);
     UpdateExtension();
     ASSERT_TRUE(Run("assert(#events == 2 and events[2] == recorder.EVENT_STOPPED); "
@@ -616,8 +625,8 @@ TEST_F(RecordScriptTest, DeletedScript)
     m_Instance->m_Valid = false;
     m_Instance->m_Id = dmScript::GenerateUniqueScriptId();
     UpdateExtension();
-    dmRecord::Status status;
-    dmRecord::GetStatus(&status);
+    dmRecorder::Status status;
+    dmRecorder::GetStatus(&status);
     ASSERT_TRUE(status.m_Active);
     ASSERT_EQ(m_Refs, dmScript::GetLuaRefCount());
     ASSERT_TRUE(Run("assert(#events == 0); assert(recorder.stop())"));
@@ -698,18 +707,94 @@ TEST_F(RecordScriptTest, CaptureAfterExtensionRendering)
 }
 #endif
 
+#if defined(DM_TEST_SCREENSHOT)
+// Deleting the only recipient of a pending buffer must release the callback and slot without rendering.
+TEST_F(RecordScriptTest, DeletedScreenshotRecipient)
+{
+    ASSERT_TRUE(Run("assert(recorder.screenshot({frame=4294967295}, callback))"));
+    m_Instance->m_Valid = false;
+    m_Instance->m_Id = dmScript::GenerateUniqueScriptId();
+    UpdateExtension();
+    EXPECT_EQ(m_Refs, dmScript::GetLuaRefCount());
+
+    m_Instance->m_Valid = true;
+    EXPECT_TRUE(Run("assert(#events == 0); assert(recorder.screenshot({}, callback))"));
+}
+
+// Shutdown must cancel a pending screenshot and reject new requests from script finalizers.
+TEST_F(RecordScriptTest, ScreenshotDuringShutdown)
+{
+    ASSERT_TRUE(Run("assert(recorder.screenshot({}, callback))"));
+    EngineDelete();
+    EXPECT_TRUE(Run("local ok, err = recorder.screenshot({path='late.png'}, callback); "
+                    "assert(ok == nil and type(err) == 'string' and #events == 0)"));
+    ASSERT_EQ(m_Refs, dmScript::GetLuaRefCount());
+}
+
+// A completed screenshot leaves an active recording and its Lua callback intact.
+TEST_F(RecordScriptTest, ScreenshotDuringRecording)
+{
+    char path[96];
+    dmSnPrintf(path, sizeof(path), "test-record-screenshot-%llu.png", (unsigned long long)dmTime::GetMonotonicTime());
+    lua_pushstring(m_L, path);
+    lua_setglobal(m_L, "screenshot_path");
+    ASSERT_TRUE(Run("assert(recorder.start({path='capture.mp4'}, callback))"));
+    Complete();
+    UpdateExtension();
+    ASSERT_TRUE(Run("assert(events[1] == recorder.EVENT_STARTED); "
+                    "assert(recorder.screenshot({path=screenshot_path}, callback))"));
+    dmExtension::PostRender(&m_Params);
+    uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
+    do
+    {
+        UpdateExtension();
+        lua_getglobal(m_L, "events");
+        size_t events = lua_objlen(m_L, -1);
+        lua_pop(m_L, 1);
+        if (events == 2)
+        {
+            break;
+        }
+    } while (dmTime::GetMonotonicTime() < deadline);
+
+    ASSERT_TRUE(Run("assert(events[2] == recorder.EVENT_SCREENSHOT_SAVED and results[2].path == screenshot_path); "
+                    "local f = assert(io.open(screenshot_path, 'rb')); assert(f:read(8) == '\\137PNG\\r\\n\\26\\n'); "
+                    "f:close(); assert(os.remove(screenshot_path)); assert(recorder.stop())"));
+    Complete();
+    UpdateExtension();
+    ASSERT_TRUE(Run("assert(events[3] == recorder.EVENT_STOPPED and results[3].path == 'capture.mp4')"));
+}
+#endif
+
 int main(int argc, char** argv)
 {
     // Match engine/Extender registration: callbacks traverse the prepended list.
     ScriptRecord();
+#if defined(DM_TEST_SCREENSHOT)
+    ScreenshotCapture();
+    ScriptScreenshot();
+#endif
 #if defined(DM_PLATFORM_LINUX)
     RecordTestRenderer();
+#endif
+#if defined(DM_TEST_SCREENSHOT)
+    if (!dmScreenshotTest::OpenGraphics())
+    {
+        return 1;
+    }
+
+#elif defined(DM_PLATFORM_LINUX)
     GraphicsAdapterNull();
     if (dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_NULL) != dmGraphics::RESULT_OK)
     {
         return 1;
     }
+
 #endif
     jc_test_init(&argc, argv);
-    return jc_test_run_all();
+    int result = jc_test_run_all();
+#if defined(DM_TEST_SCREENSHOT)
+    dmScreenshotTest::CloseGraphics();
+#endif
+    return result;
 }

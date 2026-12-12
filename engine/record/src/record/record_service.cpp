@@ -34,7 +34,7 @@
 #include <unistd.h>
 #endif
 
-namespace dmRecord
+namespace dmRecorder
 {
     enum FileState
     {
@@ -625,4 +625,4 @@ namespace dmRecord
         g_Directory[0] = 0;
         g_InstanceId[0] = 0;
     }
-} // namespace dmRecord
+} // namespace dmRecorder

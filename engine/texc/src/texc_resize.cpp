@@ -24,12 +24,46 @@
 // specific language governing permissions and limitations under that license.
 
 #include "texc_resize.h"
+#include "texc_simd.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 namespace dmTexc
 {
+    // Keep the resize dispatch independent of the texture compiler's other operations.
+    struct ResizeBackend
+    {
+        dsimd_version_t m_Version;
+        ResizeRGBA8Fn   m_Resize;
+    };
+
+    static const ResizeBackend g_ResizeBackends[] = {
+#if defined(DM_TEXC_HAS_AVX512)
+        { DSIMD_VERSION_AVX512, AVX512::ResizeRGBA8 },
+#endif
+#if defined(DM_TEXC_HAS_AVX2)
+        { DSIMD_VERSION_AVX2, AVX2::ResizeRGBA8 },
+#endif
+#if defined(DM_TEXC_HAS_SSE42)
+        { DSIMD_VERSION_SSE42, SSE42::ResizeRGBA8 },
+#endif
+#if defined(DM_TEXC_HAS_SSE3)
+        { DSIMD_VERSION_SSE3, SSE3::ResizeRGBA8 },
+#endif
+#if defined(DM_TEXC_HAS_NEON)
+        { DSIMD_VERSION_NEON, NEON::ResizeRGBA8 },
+#endif
+        { DSIMD_VERSION_SCALAR, Scalar::ResizeRGBA8 }
+    };
+
+    static const ResizeRGBA8Fn g_ResizeRGBA8 = GetSimdKernels(g_ResizeBackends).m_Resize;
+
+    bool ResizeRGBA8(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height)
+    {
+        return g_ResizeRGBA8(source, source_width, source_height, destination, width, height);
+    }
+
     static double Sinc(double x)
     {
         x *= 3.14159265358979323846;
@@ -125,10 +159,13 @@ namespace dmTexc
 
     bool ResizeRGBA8WithKernels(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height, const ResizeKernels* kernels)
     {
-        // Match the dimension range accepted by the previous BasisU resampler.
         if (!source_width || !source_height || !width || !height ||
-            source_width > 16384 || source_height > 16384 || width > 16384 || height > 16384)
+            source_width > MAX_RESIZE_DIMENSION || source_height > MAX_RESIZE_DIMENSION ||
+            width > MAX_RESIZE_DIMENSION || height > MAX_RESIZE_DIMENSION)
+        {
             return false;
+        }
+
         if (source_width == width && source_height == height)
         {
             memcpy(destination, source, (size_t)width * height * 4);

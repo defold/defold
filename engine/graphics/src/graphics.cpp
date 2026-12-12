@@ -24,11 +24,13 @@
 #include <assert.h>
 
 #include <dlib/dalloca.h>
+#include <dlib/inline.h>
 #include <dlib/profile.h>
 #include <dlib/math.h>
 #include <dlib/image.h>
 
 #include <dmsdk/dlib/atomic.h>
+#include <dmsdk/dlib/endian.h>
 #include <dmsdk/dlib/static_assert.h>
 
 DM_PROPERTY_GROUP(rmtp_Graphics, "Graphics", 0);
@@ -331,9 +333,20 @@ namespace dmGraphics
     {
     }
 
+    static void SetColorWriteTracking(HContext context, bool track);
+
     HContext NewContext(const ContextParams& params)
     {
-        return g_functions.m_NewContext(params);
+        HContext context = g_functions.m_NewContext(params);
+        if (context)
+        {
+            context->m_Color0RestoreTarget = 0;
+            context->m_DiscardedColor0Count = 0;
+            context->m_BackbufferColor0Discarded = 0;
+            SetColorWriteTracking(context, false);
+        }
+
+        return context;
     }
 
     HContext GetInstalledContext()
@@ -3071,7 +3084,7 @@ namespace dmGraphics
 
     void BeginFrame(HContext context)
     {
-        g_functions.m_BeginFrame(context);
+        context->m_BeginFrame(context);
     }
 
     void Flip(HContext context)
@@ -3100,6 +3113,94 @@ namespace dmGraphics
         return flags;
     }
 
+    static void BeginFrameWithDiscardedColor(HContext context)
+    {
+        g_functions.m_BeginFrame(context);
+        // Some adapters rebind the window implicitly on Flip or BeginFrame.
+        // The previous window binding's transient hint ended with the frame.
+        if (!context->m_OffscreenTargetBound)
+        {
+            context->m_Color0RestoreTarget = 0;
+            SetColorWriteTracking(context, context->m_BackbufferColor0Discarded);
+        }
+    }
+
+    static void MarkColor0Written(HContext context, bool clear)
+    {
+        const bool restore = context->m_OffscreenTargetBound ? context->m_Color0RestoreTarget != 0 : context->m_BackbufferColor0Discarded;
+        if (!restore)
+        {
+            return;
+        }
+
+        // OpenGL applies the color write mask to clears as well as draws.
+        const AdapterFamily family = GetInstalledAdapterFamily();
+        if ((!clear || family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES) && !GetPipelineState(context).m_WriteColorMask)
+        {
+            return;
+        }
+
+        if (!context->m_OffscreenTargetBound)
+        {
+            context->m_BackbufferColor0Discarded = 0;
+            --context->m_DiscardedColor0Count;
+        }
+        else
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+            RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, context->m_Color0RestoreTarget);
+            if (rt)
+            {
+                rt->m_DiscardedColor0Faces &= ~(1u << rt->m_CubeMapFace);
+                if (!rt->m_DiscardedColor0Faces)
+                {
+                    --context->m_DiscardedColor0Count;
+                }
+            }
+        }
+
+        context->m_Color0RestoreTarget = 0;
+        SetColorWriteTracking(context, false);
+    }
+
+    static void DrawAndTrackColor(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
+    {
+        g_functions.m_Draw(context, prim_type, first, count, instance_count);
+        if (count)
+        {
+            MarkColor0Written(context, false);
+        }
+    }
+
+    static void DrawElementsAndTrackColor(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
+    {
+        g_functions.m_DrawElements(context, prim_type, first, count, type, index_buffer, instance_count);
+        if (count)
+        {
+            MarkColor0Written(context, false);
+        }
+    }
+
+    static void ClearAndTrackColor(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
+    {
+        g_functions.m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
+        if (flags & BUFFER_TYPE_COLOR0_BIT)
+        {
+            MarkColor0Written(context, true);
+        }
+    }
+
+    // Keep ordinary draws as direct adapter calls. Only a discarded attachment
+    // rebound for storage needs to observe the first subsequent color write.
+    static void SetColorWriteTracking(HContext context, bool track)
+    {
+        const bool track_frame = context->m_BackbufferColor0Discarded || context->m_Color0RestoreTarget;
+        context->m_BeginFrame   = track_frame ? BeginFrameWithDiscardedColor : g_functions.m_BeginFrame;
+        context->m_Draw         = track ? DrawAndTrackColor : g_functions.m_Draw;
+        context->m_DrawElements = track ? DrawElementsAndTrackColor : g_functions.m_DrawElements;
+        context->m_Clear        = track ? ClearAndTrackColor : g_functions.m_Clear;
+    }
+
     void Clear(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
         if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound)
@@ -3111,7 +3212,7 @@ namespace dmGraphics
             }
         }
 
-        g_functions.m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
+        context->m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
     }
 
     HVertexBuffer NewVertexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
@@ -3236,12 +3337,12 @@ namespace dmGraphics
 
     void DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
     {
-        g_functions.m_DrawElements(context, prim_type, first, count, type, index_buffer, instance_count);
+        context->m_DrawElements(context, prim_type, first, count, type, index_buffer, instance_count);
     }
 
     void Draw(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
     {
-        g_functions.m_Draw(context, prim_type, first, count, instance_count);
+        context->m_Draw(context, prim_type, first, count, instance_count);
     }
 
     void DispatchCompute(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z)
@@ -3450,36 +3551,113 @@ namespace dmGraphics
             return 0;
         }
 
-        return g_functions.m_NewRenderTarget(context, buffer_type_flags, normalized_params);
+        HRenderTarget target = g_functions.m_NewRenderTarget(context, buffer_type_flags, normalized_params);
+        if (target)
+        {
+            GraphicsContext* gc = (GraphicsContext*)context;
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
+            RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, target);
+            // Some adapters pack color handles, so slot zero alone cannot identify COLOR0.
+            rt->m_StoreColor0 = (buffer_type_flags & BUFFER_TYPE_COLOR0_BIT) && normalized_params.m_ColorBufferStoreOps[0] != ATTACHMENT_OP_DONT_CARE;
+            rt->m_DiscardedColor0Faces = 0;
+        }
+
+        return target;
     }
 
     void DeleteRenderTarget(HContext context, HRenderTarget render_target)
     {
+        if (!context->m_DiscardedColor0Count)
+        {
+            g_functions.m_DeleteRenderTarget(context, render_target);
+            return;
+        }
+
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+            RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, render_target);
+            if (rt && rt->m_DiscardedColor0Faces)
+            {
+                --context->m_DiscardedColor0Count;
+            }
+        }
+
+        // Deleting the bound target can implicitly switch back to the window.
+        const bool was_offscreen = context->m_OffscreenTargetBound;
         g_functions.m_DeleteRenderTarget(context, render_target);
+        if (render_target == context->m_Color0RestoreTarget || (was_offscreen && !context->m_OffscreenTargetBound))
+        {
+            context->m_Color0RestoreTarget = 0;
+            SetColorWriteTracking(context, context->m_BackbufferColor0Discarded);
+        }
+    }
+
+    static DM_NO_INLINE bool TrackRenderTargetBinding(HContext context, HRenderTarget render_target, CubeMapFace face, bool transient)
+    {
+        if (face < CUBEMAP_FACE_POSITIVE_X || face >= CUBEMAP_FACE_COUNT)
+        {
+            dmLogError("Invalid cubemap render-target face: %d.", face);
+            return false;
+        }
+
+        HRenderTarget restore_target = 0;
+        if (render_target || face != CUBEMAP_FACE_POSITIVE_X)
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+            RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, render_target);
+            if (face != CUBEMAP_FACE_POSITIVE_X && (!rt || rt->m_TextureType != TEXTURE_TYPE_CUBE_MAP))
+            {
+                dmLogError("A cubemap face can only be selected on a cubemap render target.");
+                return false;
+            }
+
+            if (rt && rt->m_StoreColor0)
+            {
+                const uint32_t face_bit = 1u << face;
+                if (transient)
+                {
+                    if (!rt->m_DiscardedColor0Faces)
+                    {
+                        ++context->m_DiscardedColor0Count;
+                    }
+                    rt->m_DiscardedColor0Faces |= face_bit;
+                }
+                else if (rt->m_DiscardedColor0Faces & face_bit)
+                {
+                    restore_target = render_target;
+                }
+            }
+        }
+        else if (transient && !context->m_BackbufferColor0Discarded)
+        {
+            context->m_BackbufferColor0Discarded = 1;
+            ++context->m_DiscardedColor0Count;
+        }
+
+        context->m_Color0RestoreTarget = restore_target;
+        SetColorWriteTracking(context, restore_target || (!render_target && !transient && context->m_BackbufferColor0Discarded));
+        return true;
     }
 
     void SetRenderTarget(HContext context, HRenderTarget render_target, const RenderTargetBindingParams& params)
     {
-        if (params.m_CubeMapFace < CUBEMAP_FACE_POSITIVE_X || params.m_CubeMapFace >= CUBEMAP_FACE_COUNT)
+        // Avoid another asset lookup and mutex on ordinary target changes.
+        const bool transient = (params.m_TransientBufferTypes & BUFFER_TYPE_COLOR0_BIT) != 0;
+        if ((context->m_DiscardedColor0Count || transient || params.m_CubeMapFace != CUBEMAP_FACE_POSITIVE_X) &&
+            !TrackRenderTargetBinding(context, render_target, params.m_CubeMapFace, transient))
         {
-            dmLogError("Invalid cubemap render-target face: %d.", params.m_CubeMapFace);
             return;
         }
 
-        if (params.m_CubeMapFace != CUBEMAP_FACE_POSITIVE_X &&
-            (!render_target || GetRenderTargetTextureType(context, render_target) != TEXTURE_TYPE_CUBE_MAP))
-        {
-            dmLogError("A cubemap face can only be selected on a cubemap render target.");
-            return;
-        }
-
-        RenderTargetBindingParams binding = params;
         if (context->m_DisableDepthStencil && !render_target)
         {
+            RenderTargetBindingParams binding = params;
             binding.m_TransientBufferTypes = FilterBackbufferFlags(context, binding.m_TransientBufferTypes);
+            g_functions.m_SetRenderTarget(context, render_target, binding);
+            return;
         }
 
-        g_functions.m_SetRenderTarget(context, render_target, binding);
+        g_functions.m_SetRenderTarget(context, render_target, params);
     }
 
     void SetRenderTargetSize(HContext context, HRenderTarget render_target, uint32_t width, uint32_t height)
@@ -3553,28 +3731,118 @@ namespace dmGraphics
         return g_functions.m_GetMaxTextureSize(context);
     }
 
-    void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static bool ValidateReadbackParams(HContext context, const ReadbackParams& params, const void* buffer, uint32_t buffer_size)
     {
-        // Validate before any adapter can submit work or modify the destination.
-        if (!buffer || !width || !height || x < 0 || y < 0 ||
-            uint64_t(width) * height > buffer_size / 4)
+        if (!context || !buffer || !params.m_Width || !params.m_Height || params.m_X < 0 || params.m_Y < 0 ||
+            uint64_t(params.m_Width) * params.m_Height > buffer_size / 4)
         {
-            dmLogError("ReadPixels: invalid destination or region");
-            return;
+            dmLogError("Invalid pixel readback destination or region.");
+            return false;
         }
 
-        g_functions.m_ReadPixels(context, x, y, width, height, buffer, buffer_size);
+        return true;
+    }
+
+    ReadbackResult ValidateReadbackSource(HContext context, HRenderTarget render_target, bool check_transient)
+    {
+        if (!context)
+        {
+            return READBACK_RESULT_INVALID_ARGUMENT;
+        }
+
+        if (!render_target)
+        {
+            const bool discarded = check_transient && context->m_BackbufferColor0Discarded;
+            return !discarded && IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK) ? READBACK_RESULT_OK : READBACK_RESULT_UNSUPPORTED;
+        }
+
+        if (render_target > MAX_ASSET_HANDLE_VALUE || GetAssetType(render_target) != ASSET_TYPE_RENDER_TARGET)
+        {
+            return READBACK_RESULT_INVALID_ARGUMENT;
+        }
+
+        GraphicsContext* gc = (GraphicsContext*)context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
+        const RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, render_target);
+        if (!rt)
+        {
+            return READBACK_RESULT_INVALID_ARGUMENT;
+        }
+
+        TextureFormat format = rt->m_ColorTextureParams[0].m_Format;
+        const bool discarded = check_transient && (rt->m_DiscardedColor0Faces & (1u << rt->m_CubeMapFace));
+        if (!rt->m_StoreColor0 || !rt->m_TextureColor[0] || discarded ||
+            (format != TEXTURE_FORMAT_RGBA && format != TEXTURE_FORMAT_BGRA8U))
+        {
+            return READBACK_RESULT_UNSUPPORTED;
+        }
+
+        return READBACK_RESULT_OK;
+    }
+
+    ReadbackResult GetRenderTargetPixels(HContext context, HRenderTarget render_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
+    {
+        if (!ValidateReadbackParams(context, params, buffer, buffer_size))
+        {
+            return READBACK_RESULT_INVALID_ARGUMENT;
+        }
+
+        ReadbackResult result = ValidateReadbackSource(context, render_target, true);
+        if (result != READBACK_RESULT_OK)
+        {
+            return result;
+        }
+
+        return g_functions.m_GetRenderTargetPixels(context, render_target, params, buffer, buffer_size);
+    }
+
+    void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    {
+        ReadbackParams params = { x, y, width, height };
+        if (ValidateReadbackParams(context, params, buffer, buffer_size))
+        {
+            g_functions.m_GetRenderTargetPixels(context, CURRENT_RENDER_TARGET_HANDLE, params, buffer, buffer_size);
+        }
+    }
+
+    // These backends invert the viewport for offscreen rendering.
+    bool IsRenderTargetReadbackFlipped()
+    {
+        AdapterFamily family = GetInstalledAdapterFamily();
+        return family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_VULKAN ||
+               family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_DIRECTX;
+    }
+
+    void FlipPixelsVertically(void* buffer, uint32_t width, uint32_t height)
+    {
+        uint8_t* pixels = (uint8_t*)buffer;
+        size_t row_size = (size_t)width * 4;
+        for (uint32_t y = 0; y < height / 2; ++y)
+        {
+            uint8_t* top = pixels + y * row_size;
+            uint8_t* bottom = pixels + (height - 1 - y) * row_size;
+            for (size_t x = 0; x < row_size; ++x)
+            {
+                uint8_t value = top[x];
+                top[x] = bottom[x];
+                bottom[x] = value;
+            }
+        }
     }
 
     void SwizzleRGBAToBGRA(void* buffer, uint32_t pixel_count)
     {
         uint8_t* pixels = (uint8_t*) buffer;
+        const uint32_t red_blue_mask = EndianToHost32(0xff00ff00u);
         for (uint32_t i = 0; i < pixel_count; ++i)
         {
-            uint8_t red = pixels[0];
-            pixels[0] = pixels[2];
-            pixels[2] = red;
-            pixels += 4;
+            // Whole-pixel loads allow vectorization even when the buffer is unaligned.
+            uint32_t pixel;
+            memcpy(&pixel, pixels, sizeof(pixel));
+            uint32_t red_blue = pixel & red_blue_mask;
+            pixel = (pixel & ~red_blue_mask) | (red_blue << 16) | (red_blue >> 16);
+            memcpy(pixels, &pixel, sizeof(pixel));
+            pixels += sizeof(pixel);
         }
     }
 

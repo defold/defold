@@ -18,7 +18,10 @@
 #include <string.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
-#include <dmsdk/graphics/graphics.h>
+#include "../graphics.h"
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+#include "../opengl/graphics_opengl_defines.h"
+#endif
 
 // Compare vertically offset crops, including both edges, with a full read.
 // This catches origin, row order, row pitch and writes beyond the requested size.
@@ -59,6 +62,68 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
     return true;
 }
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+// A scissored draw must not clip the MSAA resolve or lose the scissor state,
+// whether readback or a target switch triggers the resolve.
+static bool CheckScissoredResolve(dmGraphics::HContext context, dmGraphics::HRenderTarget target, bool unbind)
+{
+    using namespace dmGraphics;
+    const uint8_t red = unbind ? 97 : 41;
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, red, 0, 0, 255, 1.0f, 0);
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, 0, 0, 1, 1);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+    if (unbind)
+    {
+        SetRenderTarget(context, 0, RenderTargetBindingParams());
+    }
+
+    ReadbackParams outside = { 1, 1, 1, 1 };
+    uint8_t pixel[4];
+    const bool valid = GetRenderTargetPixels(context, target, outside, pixel, sizeof(pixel)) == READBACK_RESULT_OK &&
+                       pixel[2] == red && glIsEnabled(GL_SCISSOR_TEST);
+    DisableState(context, STATE_SCISSOR_TEST);
+    return valid;
+}
+
+#endif
+
+// Discarded window and offscreen colors stay unreadable across empty rebinds
+// until each receives a new stored color write.
+static bool CheckDiscardedColorReadback(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
+{
+    using namespace dmGraphics;
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = { 0xa5, 0xa5, 0xa5, 0xa5 };
+    bool valid = true;
+    SetRenderTarget(context, target, transient);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 16, 0, 0, 255, 1.0f, 0);
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    SetRenderTarget(context, 0, transient);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 32, 0, 0, 255, 1.0f, 0);
+    valid &= GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    valid &= GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    SetRenderTarget(context, 0, RenderTargetBindingParams());
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    valid &= GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    valid &= pixel[2] == 0xa5;
+
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 64, 0, 0, 255, 1.0f, 0);
+    if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+    {
+        valid &= GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 64;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 128, 0, 0, 255, 1.0f, 0);
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 128;
+    return valid;
+}
+
 // Verifies target selection, MSAA resolve, cube faces, BGRA packing and invalid
 // regions. The capture harness supplies an MRT draw; DX12 uses per-attachment clears.
 // The caller owns an active frame and supplies a target to restore afterwards.
@@ -67,6 +132,8 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
 {
     using namespace dmGraphics;
     const uint32_t size = 16;
+    const bool can_read_window = IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK);
+    const ReadbackResult window_result = can_read_window ? READBACK_RESULT_OK : READBACK_RESULT_UNSUPPORTED;
     bool valid = true;
     DisableState(context, STATE_SCISSOR_TEST);
     SetColorMask(context, true, true, true, true);
@@ -86,6 +153,19 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         params.m_ColorBufferParams[1] = params.m_ColorBufferParams[0];
         params.m_ColorBufferLoadOps[1] = ATTACHMENT_OP_LOAD;
         params.m_ColorBufferStoreOps[1] = ATTACHMENT_OP_STORE;
+        if (kind == 0 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_VULKAN)
+        {
+            // Vulkan packs a COLOR1-only target into slot zero. It still has no readable COLOR0.
+            HRenderTarget color1 = NewRenderTarget(context, BUFFER_TYPE_COLOR1_BIT, params);
+            if (!color1)
+            {
+                return false;
+            }
+
+            valid &= ValidateReadbackSource(context, color1, false) == READBACK_RESULT_UNSUPPORTED;
+            DeleteRenderTarget(context, color1);
+        }
+
         const uint32_t buffers = BUFFER_TYPE_COLOR0_BIT | (kind == 1 ? BUFFER_TYPE_COLOR1_BIT : 0);
         HRenderTarget target = NewRenderTarget(context, buffers, params);
         if (!target) return false;
@@ -94,7 +174,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         // from face zero even when readback interrupts and resumes a render pass.
         for (uint32_t face = 0; face < faces; ++face)
         {
-            RenderTargetBindingParams binding;
+            RenderTargetBindingParams binding = {};
             binding.m_CubeMapFace = (CubeMapFace) face;
             SetRenderTarget(context, target, binding);
             Clear(context, BUFFER_TYPE_COLOR0_BIT, 31 + face * 23, 73, 149, 255, 1.0f, 0);
@@ -108,7 +188,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         }
         for (uint32_t face = 0; face < faces; ++face)
         {
-            RenderTargetBindingParams binding;
+            RenderTargetBindingParams binding = {};
             binding.m_CubeMapFace = (CubeMapFace) face;
             SetRenderTarget(context, target, binding);
             uint8_t pixels[size * size * 4];
@@ -123,6 +203,51 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         }
         uint8_t pixels[size * size * 4];
         memset(pixels, 0xa5, sizeof(pixels));
+        if (kind < 2)
+        {
+            // A clear after reading an unbound target must still draw to the bound target.
+            ReadbackParams sample = { 0, 0, 1, 1 };
+            SetRenderTarget(context, 0, RenderTargetBindingParams());
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+            if (kind == 0 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
+            {
+                // Leave an unrelated GL_INVALID_ENUM pending before the valid read.
+                glEnable(0);
+            }
+
+#endif
+            valid &= GetRenderTargetPixels(context, target, sample, pixels, sizeof(pixels)) == READBACK_RESULT_OK;
+            valid &= pixels[0] == 11 && pixels[1] == 59 && pixels[2] == 197;
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 23, 67, 137, 255, 1.0f, 0);
+            SetRenderTarget(context, target, RenderTargetBindingParams());
+            valid &= GetRenderTargetPixels(context, 0, sample, pixels, sizeof(pixels)) == window_result;
+            if (can_read_window)
+            {
+                valid &= pixels[0] == 137 && pixels[1] == 67 && pixels[2] == 23;
+            }
+
+            ReadPixels(context, 0, 0, 1, 1, pixels, sizeof(pixels));
+            valid &= pixels[0] == 11 && pixels[1] == 59 && pixels[2] == 197;
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 51, 81, 91, 255, 1.0f, 0);
+            valid &= GetRenderTargetPixels(context, 0, sample, pixels, sizeof(pixels)) == window_result;
+            if (can_read_window)
+            {
+                valid &= pixels[0] == 137 && pixels[1] == 67 && pixels[2] == 23;
+            }
+
+            ReadPixels(context, 0, 0, 1, 1, pixels, sizeof(pixels));
+            valid &= pixels[0] == 91 && pixels[1] == 81 && pixels[2] == 51;
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+            if (kind == 1 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
+            {
+                valid &= CheckScissoredResolve(context, target, false);
+                valid &= CheckScissoredResolve(context, target, true);
+            }
+
+#endif
+            valid &= CheckDiscardedColorReadback(context, target);
+            memset(pixels, 0xa5, sizeof(pixels));
+        }
         // Expected validation errors must not fail the image runner. Common
         // argument validation only needs one target; bounds vary by adapter.
         const LogSeverity log_level = dmLogGetLevel();
@@ -143,6 +268,10 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         for (uint32_t i = 0; i < sizeof(pixels); ++i) valid &= pixels[i] == 0xa5;
         SetRenderTarget(context, restore_target, RenderTargetBindingParams());
         DeleteRenderTarget(context, target);
+        ReadbackParams sample = { 0, 0, 1, 1 };
+        valid &= GetRenderTargetPixels(context, target, sample, pixels, sizeof(pixels)) == READBACK_RESULT_INVALID_ARGUMENT;
+        valid &= GetRenderTargetPixels(context, ~(HRenderTarget)0, sample, pixels, sizeof(pixels)) == READBACK_RESULT_INVALID_ARGUMENT;
+        valid &= pixels[0] == 0xa5;
         if (!valid)
         {
             dmLogError("ReadPixels target checks failed for kind %u (2D=0, MSAA=1, cube=2)", kind);

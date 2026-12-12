@@ -19,7 +19,7 @@
 #include <dmsdk/dlib/webserver.h>
 #include <dmsdk/dlib/log.h>
 
-namespace dmRecord
+namespace dmRecorder
 {
     static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
     {
@@ -60,15 +60,15 @@ namespace dmRecord
         FinalizeService();
         return dmExtension::RESULT_OK;
     }
-} // namespace dmRecord
+} // namespace dmRecorder
 
 static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
 {
-    dmExtension::SetAppInitializeFn(extension, dmRecord::AppInitialize);
-    dmExtension::SetAppFinalizeFn(extension, dmRecord::AppFinalize);
-    dmExtension::SetInitializeFn(extension, dmRecord::Initialize);
-    dmExtension::SetFinalizeFn(extension, dmRecord::FinalizeExtension);
-    dmExtension::SetEventFn(extension, dmRecord::OnEvent);
+    dmExtension::SetAppInitializeFn(extension, dmRecorder::AppInitialize);
+    dmExtension::SetAppFinalizeFn(extension, dmRecorder::AppFinalize);
+    dmExtension::SetInitializeFn(extension, dmRecorder::Initialize);
+    dmExtension::SetFinalizeFn(extension, dmRecorder::FinalizeExtension);
+    dmExtension::SetEventFn(extension, dmRecorder::OnEvent);
     return dmExtension::RESULT_OK;
 }
 

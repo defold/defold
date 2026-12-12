@@ -17,7 +17,7 @@ texc_add_test(test_texc "${TEXC_TEST_DIR}/test_texc.cpp" "${TEXC_TEST_DIR}/test_
 texc_add_test(test_texc_image_ops "${TEXC_TEST_DIR}/test_texc_image_ops.cpp")
 
 # The in-repo SIMDe scalar subset also exercises AVX kernels through emulation.
-add_library(texc_resize_reference OBJECT EXCLUDE_FROM_ALL "${TEXC_SRC_DIR}/texc_simd_scalar.cpp")
+add_library(texc_resize_reference OBJECT EXCLUDE_FROM_ALL "${TEXC_SRC_DIR}/texc_resize_scalar.cpp")
 texc_disable_lto(texc_resize_reference)
 target_link_libraries(texc_resize_reference PRIVATE defold_sdk)
 target_include_directories(texc_resize_reference PRIVATE "${TEXC_SRC_DIR}" "${DEFOLD_HOME}/engine/dlib/src")
@@ -40,7 +40,8 @@ foreach(_width IN ITEMS 256 512)
   endif()
   string(TOUPPER "${_variant}" _namespace)
   set(_kernels texc_emulated${_width})
-  add_library(${_kernels} OBJECT EXCLUDE_FROM_ALL "${TEXC_SRC_DIR}/texc_simd_${_variant}.cpp" "${TEXC_SRC_DIR}/texc_simd_resize.cpp")
+  add_library(${_kernels} OBJECT EXCLUDE_FROM_ALL "${TEXC_SRC_DIR}/texc_simd_${_variant}.cpp"
+    "${TEXC_SRC_DIR}/texc_simd_resize.cpp" "${TEXC_SRC_DIR}/texc_simd_hdr.cpp")
   texc_disable_lto(${_kernels})
   target_link_libraries(${_kernels} PRIVATE defold_sdk)
   target_include_directories(${_kernels} PRIVATE "${DEFOLD_HOME}/engine/dlib/src")

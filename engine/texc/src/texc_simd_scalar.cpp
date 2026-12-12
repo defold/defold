@@ -13,16 +13,11 @@
 // specific language governing permissions and limitations under the License.
 
 #include "texc_private.h"
-#include "texc_resize.h"
 #include <dlib/math.h>
 
 namespace dmTexc
 {
-#if defined(DM_TEXC_TEST_REFERENCE)
-    namespace Reference
-#else
     namespace Scalar
-#endif
     {
         void PreMultiplyAlpha(uint8_t* data, uint32_t width, uint32_t height)
         {
@@ -60,59 +55,6 @@ namespace dmTexc
                     *(dst++) = a;
                 }
             }
-        }
-
-        static void ConvertRow(const uint8_t* source, float* destination, uint32_t width)
-        {
-            for (size_t i = 0; i < (size_t)width * 4; ++i)
-                destination[i] = source[i] * (1.0f / 255.0f);
-        }
-
-        static void FilterHorizontal(const float* source, float* destination, uint32_t width, const ResizeAxis* axis)
-        {
-            for (uint32_t x = 0; x < width; ++x)
-            {
-                const ResizeSpan* span = &axis->m_Spans[x];
-                float             sum[4] = { 0, 0, 0, 0 };
-                for (uint32_t i = 0; i < span->m_Count; ++i)
-                {
-                    const ResizeTap* tap = &axis->m_Taps[span->m_Offset + i];
-                    for (uint32_t c = 0; c < 4; ++c)
-                        sum[c] += source[(size_t)tap->m_Pixel * 4 + c] * tap->m_Weight;
-                }
-                memcpy(destination + (size_t)x * 4, sum, sizeof(sum));
-            }
-        }
-
-        static void AccumulateRow(const float* source, float* destination, size_t count, float weight, bool add)
-        {
-            if (add)
-            {
-                for (size_t i = 0; i < count; ++i)
-                    destination[i] += source[i] * weight;
-            }
-            else
-            {
-                for (size_t i = 0; i < count; ++i)
-                    destination[i] = source[i] * weight;
-            }
-        }
-
-        static void StoreRow(const float* source, uint8_t* destination, uint32_t width)
-        {
-            for (size_t i = 0; i < (size_t)width * 4; ++i)
-            {
-                float value = source[i];
-                value = value < 0.0f ? 0.0f : value;
-                value = value > 1.0f ? 1.0f : value;
-                destination[i] = (uint8_t)(value * 255.0f + 0.5f);
-            }
-        }
-
-        bool ResizeRGBA8(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height)
-        {
-            static const ResizeKernels kernels = { ConvertRow, FilterHorizontal, AccumulateRow, StoreRow };
-            return ResizeRGBA8WithKernels(source, source_width, source_height, destination, width, height, &kernels);
         }
 
         void ResizeRGBA32FPixels(const float* src, uint32_t source_width, uint32_t source_height, float* dst, uint32_t width, uint32_t height)

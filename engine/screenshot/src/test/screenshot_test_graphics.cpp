@@ -1,0 +1,170 @@
+// Copyright 2020-2026 The Defold Foundation
+// Copyright 2014-2020 King
+// Copyright 2009-2014 Ragnar Svensson, Christian Murray
+// Licensed under the Defold License version 1.0 (the "License"); you may not use
+// this file except in compliance with the License.
+//
+// You may obtain a copy of the License, together with FAQs at
+// https://www.defold.com/license
+//
+// Unless required by applicable law or agreed to in writing, software distributed
+// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+
+#include "screenshot_test_graphics.h"
+#include <engine.h>
+#include <graphics_adapter.h>
+#include <graphics_private.h>
+
+namespace dmEngine
+{
+    // The test host registers its completed frame counter in place of a full engine.
+    uint32_t GetFrameCount(HEngine engine)
+    {
+        return *(const uint32_t*)engine;
+    }
+
+}
+
+namespace dmScreenshotTest
+{
+    static dmGraphics::GraphicsContext g_Graphics;
+    static HWindow g_Window;
+    static bool g_ReadFailure;
+    static bool g_Noise;
+
+    static dmGraphics::RenderTarget g_Target;
+    static dmGraphics::HRenderTarget g_TargetHandle;
+
+    // Distinct sizes and channel values expose reads from the wrong target or row.
+    static dmGraphics::ReadbackResult GetRenderTargetPixels(dmGraphics::HContext, dmGraphics::HRenderTarget target,
+                                                            const dmGraphics::ReadbackParams& region, void* buffer, uint32_t size)
+    {
+        uint32_t width = target ? g_Target.m_ColorTextureParams[0].m_Width : 5;
+        uint32_t height = target ? g_Target.m_ColorTextureParams[0].m_Height : 3;
+        if (g_ReadFailure || (target && target != g_TargetHandle) || region.m_X || region.m_Y ||
+            region.m_Width != width || region.m_Height != height || size != width * height * 4)
+        {
+            return dmGraphics::READBACK_RESULT_ERROR;
+        }
+
+        uint8_t* pixel = (uint8_t*)buffer;
+        if (target && g_Noise)
+        {
+            uint32_t seed = 42;
+            for (uint32_t i = 0; i < size; ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                pixel[i] = (uint8_t)(seed >> 24);
+            }
+
+            return dmGraphics::READBACK_RESULT_OK;
+        }
+
+        for (uint32_t row = 0; row < height; ++row)
+        {
+            for (uint32_t col = 0; col < width; ++col, pixel += 4)
+            {
+                pixel[0] = target ? 91 : 44;
+                pixel[1] = (uint8_t)(20 + (target ? height - 1 - row : row));
+                pixel[2] = (uint8_t)(10 + col);
+                pixel[3] = 183;
+            }
+        }
+
+        return dmGraphics::READBACK_RESULT_OK;
+    }
+
+    static bool IsSupported()
+    {
+        return true;
+    }
+
+    static dmGraphics::HContext GetContext()
+    {
+        return &g_Graphics;
+    }
+
+    static HWindow GetWindow(dmGraphics::HContext)
+    {
+        return g_Window;
+    }
+
+    static dmGraphics::GraphicsAdapterFunctionTable RegisterFunctions()
+    {
+        dmGraphics::GraphicsAdapterFunctionTable table = {};
+        table.m_GetRenderTargetPixels = GetRenderTargetPixels;
+        table.m_GetWindow = GetWindow;
+        return table;
+    }
+
+    bool OpenGraphics()
+    {
+        WindowCreateParams window_params;
+        WindowCreateParamsInitialize(&window_params);
+        window_params.m_Width = 5;
+        window_params.m_Height = 3;
+        g_Window = WindowNew();
+        if (WindowOpen(g_Window, &window_params) != WINDOW_RESULT_OK)
+        {
+            return false;
+        }
+
+        // Emulate Metal's opposite window and offscreen row orders on every test host.
+        static dmGraphics::GraphicsAdapter adapter(dmGraphics::ADAPTER_FAMILY_METAL);
+        dmGraphics::RegisterGraphicsAdapter(&adapter, IsSupported, RegisterFunctions, GetContext, 0);
+        dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_METAL);
+        dmGraphics::SetContextFeatureSupported(&g_Graphics, dmGraphics::CONTEXT_FEATURE_BACKBUFFER_READBACK);
+
+        g_Target.m_ColorTextureParams[0].m_Width = 3;
+        g_Target.m_ColorTextureParams[0].m_Height = 2;
+        SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA);
+        g_TargetHandle = dmGraphics::StoreAssetInContainer(g_Graphics.m_AssetHandleContainer, &g_Target, dmGraphics::ASSET_TYPE_RENDER_TARGET);
+        return true;
+    }
+
+    dmGraphics::HRenderTarget GetTarget()
+    {
+        return g_TargetHandle;
+    }
+
+    void ResizeTarget(uint32_t width, uint32_t height, bool noise)
+    {
+        g_Noise = noise;
+        g_Target.m_ColorTextureParams[0].m_Width = width;
+        g_Target.m_ColorTextureParams[0].m_Height = height;
+    }
+
+    void SetTargetColor(bool attached, dmGraphics::TextureFormat format)
+    {
+        g_Target.m_StoreColor0 = attached;
+        g_Target.m_TextureColor[0] = attached ? 1 : 0;
+        g_Target.m_ColorTextureParams[0].m_Format = format;
+    }
+
+    void DeleteTarget()
+    {
+        g_Graphics.m_AssetHandleContainer.Release(dmGraphics::GetOpaqueHandle(g_TargetHandle));
+        g_TargetHandle = 0;
+    }
+
+    void SetReadback(bool supported, bool fail)
+    {
+        g_Graphics.m_ContextFeatureSupport = 0;
+        if (supported)
+        {
+            dmGraphics::SetContextFeatureSupported(&g_Graphics, dmGraphics::CONTEXT_FEATURE_BACKBUFFER_READBACK);
+        }
+
+        g_ReadFailure = fail;
+    }
+
+    void CloseGraphics()
+    {
+        DeleteTarget();
+        WindowClose(g_Window);
+        WindowDelete(g_Window);
+    }
+
+}
