@@ -34,6 +34,11 @@ namespace dmGui
         return 0;
     }
 
+    HScene LuaCheckScene(lua_State* L)
+    {
+        return 0;
+    }
+
     void LuaPushNode(lua_State* L, HScene scene, HNode node)
     {
     }
