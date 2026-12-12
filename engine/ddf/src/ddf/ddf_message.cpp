@@ -408,15 +408,20 @@ namespace dmDDF
         SetRepeatedBuffer(field, buf);
     }
 
-    Result DoResolvePointers(const Descriptor* desc, void* message)
+    static char* ResolveOffset(char* root, uint32_t root_size, uintptr_t offset)
+    {
+        return offset >= root_size ? root + offset : 0;
+    }
+
+    Result DoResolvePointers(const Descriptor* desc, char* message, char* root, uint32_t root_size)
     {
         for (int i = 0; i < desc->m_FieldCount; ++i)
         {
             const FieldDescriptor* field = &desc->m_Fields[i];
-            void* fieldptr = (void*)((uintptr_t)message + field->m_Offset);
+            char* fieldptr = message + field->m_Offset;
             if ((Type) field->m_Type == TYPE_MESSAGE)
             {
-                Result r = DoResolvePointers(field->m_MessageDescriptor, fieldptr);
+                Result r = DoResolvePointers(field->m_MessageDescriptor, fieldptr, root, root_size);
                 if (r != RESULT_OK) {
                     return r;
                 }
@@ -425,35 +430,23 @@ namespace dmDDF
             {
                 if (field->m_Label == LABEL_REPEATED) {
                     RepeatedField* repeated_field = (RepeatedField*) fieldptr;
-                    repeated_field->m_Array = ((uintptr_t)message + repeated_field->m_Array);
+                    repeated_field->m_Array = (uintptr_t)root + repeated_field->m_Array;
                     char** strings = (char**)repeated_field->m_Array;
                     for (uint32_t i = 0; i < repeated_field->m_ArrayCount; ++i, ++strings)
                     {
-                        uintptr_t offset = *(uintptr_t*)strings;
-                        if (offset >= desc->m_Size)
-                            *strings = (char*)message + offset;
-                        else
-                            *strings = 0;
+                        *strings = ResolveOffset(root, root_size, (uintptr_t)*strings);
                     }
                 }
                 else
                 {
                     const char** string_field = (const char**)fieldptr;
-                    uintptr_t offset = *(uintptr_t*)fieldptr;
-                    if (offset >= desc->m_Size)
-                        *string_field = (const char*)message + offset;
-                    else
-                        *string_field = 0;
+                    *string_field = ResolveOffset(root, root_size, (uintptr_t)*string_field);
                 }
             }
             else if ((Type) field->m_Type == TYPE_BYTES)
             {
                 const uint8_t** bytes_field = (const uint8_t**)fieldptr;
-                uintptr_t offset = *(uintptr_t*)fieldptr;
-                if (offset >= desc->m_Size)
-                    *bytes_field = (const uint8_t*)message + offset;
-                else
-                    *bytes_field = 0;
+                *bytes_field = (const uint8_t*)ResolveOffset(root, root_size, (uintptr_t)*bytes_field);
             }
 
         }

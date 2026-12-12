@@ -15,6 +15,7 @@
 #include "script.h"
 #include <dlib/hashtable.h>
 #include <dlib/align.h>
+#include <dlib/inline.h>
 #include <dlib/profile.h>
 #include <script/ddf_script.h>
 
@@ -226,7 +227,7 @@ namespace dmScript
 
             dmDDF::RepeatedField* repeated = (dmDDF::RepeatedField*) where;
             repeated->m_ArrayCount = n;
-            repeated->m_Array = (uintptr_t)*data_start - (uintptr_t)buffer;
+            repeated->m_Array = (uintptr_t)(*data_start - pointer_base);
 
             where = *data_start;
             *data_start += n * sz;
@@ -372,7 +373,7 @@ namespace dmScript
     }
 
     static void DoDefaultLuaTableToDDF(lua_State* L, const dmDDF::Descriptor* descriptor,
-                                       char* buffer, char** data_start, char** data_last)
+                                       char* buffer, char** data_start, char** data_last, char* pointer_base)
     {
         for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
         {
@@ -380,8 +381,32 @@ namespace dmScript
 
             if (f->m_DefaultValue)
             {
-                DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, buffer);
+                DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, pointer_base);
             }
+        }
+    }
+
+    // Keep missing-field handling inline when converting a partially filled table.
+    static DM_FORCE_INLINE void MissingFieldToDDF(lua_State* L, const dmDDF::FieldDescriptor* f,
+                                                  char* buffer, char** data_start, char** data_end, char* pointer_base)
+    {
+        if (f->m_Label != dmDDF::LABEL_OPTIONAL)
+        {
+            luaL_error(L, "Field %s not specified in table", f->m_Name);
+        }
+        else if (f->m_DefaultValue)
+        {
+            DefaultLuaValueToDDF(L, f, buffer, data_start, data_end, f->m_DefaultValue, pointer_base);
+        }
+        else if (f->m_Type == dmDDF::TYPE_MESSAGE)
+        {
+            DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, &buffer[f->m_Offset], data_start, data_end, pointer_base);
+        }
+        else
+        {
+            // For non-message fields without an explicit default, use the type's
+            // unit value, e.g. 0 for numbers and "" for strings.
+            UnityValueToDDF(L, f, buffer, data_start, data_end, pointer_base);
         }
     }
 
@@ -398,27 +423,7 @@ namespace dmScript
             lua_rawget(L, index);
             if (lua_isnil(L, -1))
             {
-                if (f->m_Label == dmDDF::LABEL_OPTIONAL)
-                {
-                    if (f->m_DefaultValue)
-                    {
-                        DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, pointer_base);
-                    }
-                    else if (f->m_Type == dmDDF::TYPE_MESSAGE)
-                    {
-                        DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, &buffer[f->m_Offset], data_start, data_last);
-                    }
-                    else
-                    {
-                        // No default value specified and the type != MESSAGE
-                        // Set appropriate unit value, e.g. 0 and empty string ""
-                        UnityValueToDDF(L, f, buffer, data_start, data_last, pointer_base);
-                    }
-                }
-                else
-                {
-                    luaL_error(L, "Field %s not specified in table", f->m_Name);
-                }
+                MissingFieldToDDF(L, f, buffer, data_start, data_last, pointer_base);
             }
             else
             {
@@ -428,21 +433,38 @@ namespace dmScript
         }
     }
 
-    uint32_t CheckDDF(lua_State* L, const dmDDF::Descriptor* descriptor, char* buffer, uint32_t buffer_size, int index)
+    static char* CheckDDFDataStart(lua_State* L, const dmDDF::Descriptor* descriptor, char* buffer, uint32_t buffer_size)
     {
-        if (index < 0)
-            index = lua_gettop(L) + 1 + index;
-        uint32_t size = descriptor->m_Size;
-
-        if (size > buffer_size)
+        if (descriptor->m_Size > buffer_size)
         {
             luaL_error(L, "sizeof(%s) > %d", descriptor->m_Name, buffer_size);
         }
 
-        char* data_start = buffer + size;
-        char* data_end = data_start + buffer_size - size;
+        return buffer + descriptor->m_Size;
+    }
 
+    uint32_t CheckDDF(lua_State* L, const dmDDF::Descriptor* descriptor, char* buffer, uint32_t buffer_size, int index)
+    {
+        if (index < 0)
+        {
+            index = lua_gettop(L) + 1 + index;
+        }
+
+        char* data_start = CheckDDFDataStart(L, descriptor, buffer, buffer_size);
+        char* data_end = buffer + buffer_size;
         DoLuaTableToDDF(L, descriptor, buffer, &data_start, &data_end, index, buffer);
+        return data_start - buffer;
+    }
+
+    uint32_t CheckDDFDefaults(lua_State* L, const dmDDF::Descriptor* descriptor, char* buffer, uint32_t buffer_size)
+    {
+        char* data_start = CheckDDFDataStart(L, descriptor, buffer, buffer_size);
+        char* data_end = buffer + buffer_size;
+        for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
+        {
+            MissingFieldToDDF(L, &descriptor->m_Fields[i], buffer, &data_start, &data_end, buffer);
+        }
+
         return data_start - buffer;
     }
 

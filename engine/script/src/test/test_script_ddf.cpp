@@ -368,6 +368,88 @@ TEST_F(ScriptDDFTest, OptionalNoDefaultValueToDDF)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+// An omitted table must encode the same scalar, string and nested defaults as an explicit empty table.
+TEST_F(ScriptDDFTest, OmittedTableDefaults)
+{
+    const dmDDF::Descriptor* descriptors[] = {
+        TestScript::DefaultValue::m_DDFDescriptor,
+        TestScript::OptionalNoDefaultValue::m_DDFDescriptor
+    };
+    char DM_ALIGNED(16) expected[128];
+    char DM_ALIGNED(16) actual[128];
+    int top = lua_gettop(L);
+    lua_newtable(L);
+
+    for (uint32_t i = 0; i < sizeof(descriptors) / sizeof(descriptors[0]); ++i)
+    {
+        memset(expected, 0xcc, sizeof(expected));
+        memset(actual, 0xcc, sizeof(actual));
+        uint32_t expected_size = dmScript::CheckDDF(L, descriptors[i], expected, sizeof(expected), -1);
+        uint32_t actual_size = dmScript::CheckDDFDefaults(L, descriptors[i], actual, sizeof(actual));
+        ASSERT_EQ(expected_size, actual_size);
+        ASSERT_EQ(0, memcmp(expected, actual, expected_size));
+    }
+
+    lua_pop(L, 1);
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+// A string default in an omitted submessage must decode relative to the root message.
+TEST_F(ScriptDDFTest, NestedStringDefaultToLua)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::DefaultValue::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0, sizeof(buffer));
+    dmScript::CheckDDFDefaults(L, descriptor, buffer, sizeof(buffer));
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "nested");
+    lua_getfield(L, -1, "string_value");
+    ASSERT_STREQ("nested default", lua_tostring(L, -1));
+    lua_pop(L, 3);
+}
+
+// Native receivers must resolve an omitted submessage's string default from the root of the message.
+TEST_F(ScriptDDFTest, ResolveNestedStringDefault)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::DefaultValue::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0, sizeof(buffer));
+    dmScript::CheckDDFDefaults(L, descriptor, buffer, sizeof(buffer));
+    const TestScript::DefaultValue* message = (const TestScript::DefaultValue*)buffer;
+    const uintptr_t string_offset = (uintptr_t)message->m_Nested.m_StringValue;
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    ASSERT_EQ((uintptr_t)buffer + string_offset, (uintptr_t)message->m_Nested.m_StringValue);
+    ASSERT_STREQ("nested default", message->m_Nested.m_StringValue);
+}
+
+// Lua and native receivers must resolve a repeated string array in a non-leading child from the message root.
+TEST_F(ScriptDDFTest, NestedRepeatedStrings)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::NestedStrings::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {id = 1, child = {names = {'alpha', 'beta'}}}"));
+    dmScript::CheckDDF(L, descriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "child");
+    lua_getfield(L, -1, "names");
+    ASSERT_EQ(2u, lua_objlen(L, -1));
+    lua_rawgeti(L, -1, 1);
+    lua_rawgeti(L, -2, 2);
+    ASSERT_STREQ("alpha", lua_tostring(L, -2));
+    ASSERT_STREQ("beta", lua_tostring(L, -1));
+    lua_pop(L, 5);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    const TestScript::NestedStrings* message = (const TestScript::NestedStrings*)buffer;
+    ASSERT_EQ(2u, message->m_Child.m_Names.m_Count);
+    ASSERT_STREQ("alpha", message->m_Child.m_Names.m_Data[0]);
+    ASSERT_STREQ("beta", message->m_Child.m_Names.m_Data[1]);
+}
+
 struct LuaDDFBufferOverflowParam
 {
     char*    m_Buf;
