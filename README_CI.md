@@ -24,6 +24,36 @@ Branch names still select release channels. Publication checks that all editor
 download bundles exist for that commit and channel before changing tags or channel
 pointers.
 
+## Editor-only pushes
+
+On every feature branch push, including the first, [`select-engine`](/ci/editor_only.py)
+looks for the nearest compatible full build in the last 50 commits of Git
+history. For example, a branch created from `dev` can reuse the engine built
+at the branch point even after `dev` advances. A later push can reuse a newer
+full build from the feature branch.
+
+CI compares the entire tree at the candidate commit with the pushed commit.
+Only changes to the listed editor sources, tests, resources, styling, bundle
+assets and READMEs qualify. Changes to shared build inputs or the editor
+extension documentation used by the engine trigger a full build.
+
+The candidate must have a successful **CI - Main** push in this repository
+with successful Bob build, Bob test and SDK jobs. Each archived input must
+resolve to the expected channel and carry the same GitHub run ID and attempt
+as that successful build. Missing metadata or files replaced by another run
+disqualify the candidate. CI excludes external contributions and stable
+builds. Stable Bob uses the production build server by default.
+
+When the archived inputs are available, CI builds, signs and tests the new
+editor with that commit's engine, Bob and SDK. The workflow summary shows the
+engine commit. All four desktop bundles are archived under the new editor
+commit. The editor and engine commit IDs can therefore differ.
+
+Missing history, an unavailable archive or an inconclusive check selects the
+full build. Release branches, manual builds and external contributions never
+use this shortcut. To force a full build on a feature branch, run **CI - Main**
+manually on that branch.
+
 ## Pull request release notes check
 
 The `Release notes` check passes when the PR has `skip release notes`. Otherwise, it

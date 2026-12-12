@@ -28,7 +28,13 @@ lein init <sha1>
 lein run
 ```
 
-*NOTE* To select a sha1 here, use one of the matching [Defold releases](https://github.com/defold/defold/releases). E.g. if you're on the dev branch, use the "alpha" release. if you're on the beta branch, use the "beta" release. And if you're using the master branch use the "stable" release.
+To reproduce an [editor-only CI build](../README_CI.md#editor-only-pushes),
+check out the editor commit and pass the **engine commit** from the workflow
+summary to `lein init <sha1>`. The engine and Bob can come from an earlier
+commit on the feature branch or a commit it inherited from another branch.
+
+For a release branch, use the matching [Defold release](https://github.com/defold/defold/releases).
+Use `alpha` for `dev`, `beta` for `beta` and `stable` for `master`.
 
 ## Build using local engine and tools
 These build steps build the engine and command line tools using the [engine build instructions](../README_BUILD.md).
