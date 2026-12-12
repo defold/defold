@@ -2362,12 +2362,16 @@ namespace dmRender
                 uint8_t bucket;
                 if (dmResource::GetResourceTypeGraphicsRestoreOrder(state->m_Factory, item.m_NameHash, &bucket))
                 {
-                    dmLogWarning("Skipped resource %s during context restore: it isn't in any mount. Mount the archive it was loaded from before render.reload_resources().", dmHashReverseSafe64(item.m_NameHash));
+                    char path[dmResource::RESOURCE_PATH_MAX];
+                    dmResource::GetLoadedResourcePath(state->m_Factory, item.m_NameHash, path, sizeof(path));
+                    dmLogWarning("Skipped resource %s during context restore: it isn't in any mount. Mount the archive it was loaded from before render.reload_resources().", path);
                 }
             }
             else if (r != dmResource::RESULT_OK)
             {
-                dmLogWarning("Failed to recreate resource %s during context restore (%d)", dmHashReverseSafe64(item.m_NameHash), r);
+                char path[dmResource::RESOURCE_PATH_MAX];
+                dmResource::GetLoadedResourcePath(state->m_Factory, item.m_NameHash, path, sizeof(path));
+                dmLogWarning("Failed to recreate resource %s during context restore (%d)", path, r);
             }
             state->m_Cursor++;
 

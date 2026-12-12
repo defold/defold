@@ -1078,7 +1078,6 @@ static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const cha
     }
     ResourceDescriptor descriptor = {};
     ResourceDescriptor* rd;
-    const char* restore_name = 0;
     {
         DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
         rd = factory->m_Resources->Get(path_hash);
@@ -1087,15 +1086,14 @@ static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const cha
             IncRef(factory, rd);
             descriptor = *rd;
         }
-        if (rd && context_restore)
-        {
-            // Best-effort name: authoritative path from the reload table if present (dev), otherwise the
-            // reverse-hashed string. Only used for logging and by the dev file provider; archive reads by hash.
-            const char** s = factory->m_ResourceHashToFilename ? factory->m_ResourceHashToFilename->Get(path_hash) : 0;
-            restore_name = s ? *s : dmHashReverseSafe64(path_hash);
-        }
         if (out_descriptor)
             *out_descriptor = rd;
+    }
+    // File and HTTP mounts read by path, also in release builds without the reload filename table
+    char restore_name[RESOURCE_PATH_MAX];
+    if (rd && context_restore)
+    {
+        GetLoadedResourcePath(factory, path_hash, restore_name, sizeof(restore_name));
     }
     if (!rd)
     {
@@ -1232,6 +1230,16 @@ Result ReloadResource(HFactory factory, const char* name, HResourceDescriptor* o
     }
 
     return result;
+}
+
+bool GetLoadedResourcePath(HFactory factory, dmhash_t name_hash, char* buffer, uint32_t buffer_size)
+{
+    if (GetResourceLoadPath(GetLoadContext(factory), name_hash, buffer, buffer_size))
+    {
+        return true;
+    }
+    dmStrlCpy(buffer, dmHashReverseSafe64(name_hash), buffer_size);
+    return false;
 }
 
 Result RecreateResource(HFactory factory, dmhash_t name_hash)

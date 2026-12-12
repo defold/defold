@@ -202,6 +202,51 @@ TEST(RecreateByHashTest, RecreateByHash)
     dmResource::DeleteFactory(factory);
 }
 
+static void WriteResourceFile(const char* path, const char* content)
+{
+    FILE* f = fopen(path, "wb");
+    ASSERT_NE((FILE*) 0, f);
+    fprintf(f, "%s", content);
+    fclose(f);
+}
+
+// A file mount reads by path. Verifies that a context restore finds the path of a loaded resource without the
+// reload filename table and the reverse hashes, as in release builds. Guards against restored resources
+// being looked up as "<unknown>" and skipped as missing from the mounts.
+TEST(RecreateByHashTest, RecreateFindsPathWithoutFilenameTable)
+{
+    dmHashEnableReverseHash(false);
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+    params.m_Flags = 0;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*) 0, factory);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "foo", 0, 0, &RecreateResourceCreate, 0, &RecreateResourceDestroy, &RecreateResourceRecreate));
+
+    const char* resource_name = "/__testrecreatepath__.foo";
+    char host_name[512];
+    const char* path = dmTestUtil::MakeHostPathf(host_name, sizeof(host_name), "%s/%s", TMP_DIR, resource_name);
+    WriteResourceFile(path, "123");
+
+    int* resource;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, resource_name, (void**) &resource));
+    const dmhash_t name_hash = dmHashString64(resource_name);
+    char loaded_path[dmResource::RESOURCE_PATH_MAX];
+    ASSERT_TRUE(dmResource::GetLoadedResourcePath(factory, name_hash, loaded_path, sizeof(loaded_path)));
+    ASSERT_STREQ(resource_name, loaded_path);
+
+    WriteResourceFile(path, "456");
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(factory, name_hash));
+    ASSERT_EQ(456, *resource);
+
+    ASSERT_FALSE(dmResource::GetLoadedResourcePath(factory, dmHashString64("/does/not/exist"), loaded_path, sizeof(loaded_path)));
+
+    dmSys::Unlink(path);
+    dmResource::Release(factory, resource);
+    dmResource::DeleteFactory(factory);
+    dmHashEnableReverseHash(true);
+}
+
 // Force-links and registers the resource providers referenced via exported symbols (the file
 // provider here), mirroring the other resource provider tests.
 extern "C" void dmExportedSymbols();

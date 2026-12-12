@@ -1623,6 +1623,18 @@ namespace dmResource
         DestroyUnusedNodes(context, index);
     }
 
+    bool GetResourceLoadPath(LoadContext* context, dmhash_t path, char* buffer, uint32_t buffer_size)
+    {
+        if (!context)
+            return false;
+        DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
+        uint32_t* found = context->m_ByPath.Get(path);
+        if (!found)
+            return false;
+        dmStrlCpy(buffer, GetLoadNode(context, *found)->m_Path, buffer_size);
+        return true;
+    }
+
     RecreateContext* BeginResourceRecreate(LoadContext* context, dmhash_t path)
     {
         DM_MUTEX_SCOPED_LOCK(context->m_Mutex);

@@ -258,6 +258,17 @@ namespace dmResource
     Result RecreateResource(HFactory factory, dmhash_t name_hash);
 
     /**
+     * Get the canonical path of an already loaded resource. Works without the hash->filename table
+     * (RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT), so also in release builds.
+     * @param factory Resource factory
+     * @param name_hash Hashed canonical name of the resource
+     * @param buffer (out) The path, or the reverse hashed name if the loader has no path for it
+     * @param buffer_size Size of the buffer
+     * @return true if the loader has the path of the resource
+     */
+    bool GetLoadedResourcePath(HFactory factory, dmhash_t name_hash, char* buffer, uint32_t buffer_size);
+
+    /**
      * Get the registered type's extension hash for an already loaded resource, addressed by its name hash.
      * Useful for classifying resources during iteration without depending on concrete resource types.
      * @param factory Resource factory

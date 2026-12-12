@@ -160,6 +160,8 @@ namespace dmResource
     void CommitResourceRecreate(RecreateContext* recreate, Result result, const ResourceDescriptor* descriptor);
     void EndResourceRecreate(RecreateContext* recreate);
     Result RecordResourceLoadGet(LoadContext* context, dmhash_t path);
+    // The canonical path of a resource the loader has a node for, also without the reload filename table
+    bool GetResourceLoadPath(LoadContext* context, dmhash_t path, char* buffer, uint32_t buffer_size);
     Result LoadResourceSync(HFactory factory, const char* path, HResourceType type, const void* data, uint32_t size, uint32_t file_size, bool provided, void** resource);
 
     // load with default internal buffer and its management, returns buffer ptr in 'buffer'
