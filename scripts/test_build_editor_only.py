@@ -16,6 +16,9 @@ import editor_only
 class EditorOnlyTests(unittest.TestCase):
     head = 'a' * 40
     engine = 'b' * 40
+    push = {'id': 99, 'run_attempt': 1, 'head_sha': engine, 'head_branch': 'dev',
+            'head_repository': {'full_name': 'defold/defold'}}
+    passed = [{'name': name, 'conclusion': 'success'} for name in ('build-bob', 'test-bob', 'build-sdk')]
 
     def setUp(self):
         self.enterContext(mock.patch.dict(os.environ, {
@@ -64,13 +67,10 @@ class EditorOnlyTests(unittest.TestCase):
 
     # A previous build can be on the current branch, dev or another feature branch.
     def test_full_build_by_commit(self):
-        passed = [{'name': name, 'conclusion': 'success'} for name in ('build-bob', 'test-bob', 'build-sdk')]
-        run = {'id': 99, 'head_sha': self.engine, 'head_branch': 'dev',
-               'head_repository': {'full_name': 'defold/defold'}}
-        for branch in ('dev', 'editor/feature', 'another-feature'):
-            responses = [{'workflow_runs': [dict(run, head_branch=branch)]}, {'jobs': passed}]
+        for branch, channel in [('dev', 'alpha'), ('beta', 'beta'), ('editor/feature', 'dev'), ('another-feature', 'dev')]:
+            responses = [{'workflow_runs': [dict(self.push, head_branch=branch)]}, {'jobs': self.passed}]
             with self.subTest(branch=branch), mock.patch.object(editor_only, 'github', side_effect=responses) as api:
-                self.assertTrue(editor_only.has_full_build(self.engine))
+                self.assertEqual(channel, editor_only.full_build_channel(self.engine, '99/1'))
                 self.assertEqual([
                     mock.call('actions/workflows/main-ci.yml/runs', head_sha=self.engine, event='push',
                               status='success', per_page=20),
@@ -78,15 +78,22 @@ class EditorOnlyTests(unittest.TestCase):
 
     # An unrelated, external, stable or incomplete build must never supply engine artifacts.
     def test_ineligible_runs(self):
-        run = {'id': 99, 'head_sha': self.engine, 'head_branch': 'dev',
-               'head_repository': {'full_name': 'defold/defold'}}
+        run = self.push
         runs = [dict(run, id=100), dict(run, id=101), dict(run, head_sha=self.head),
                 dict(run, head_branch='contrib/123'), dict(run, head_branch='master'),
                 dict(run, head_repository={'full_name': 'someone/defold'}), run]
         jobs = [{'name': name, 'conclusion': 'success'} for name in ('build-bob', 'test-bob')]
         jobs.append({'name': 'build-sdk', 'conclusion': 'skipped'})
         with mock.patch.object(editor_only, 'github', side_effect=[{'workflow_runs': runs}, {'jobs': jobs}]):
-            self.assertFalse(editor_only.has_full_build(self.engine))
+            self.assertIsNone(editor_only.full_build_channel(self.engine, '99/1'))
+
+    # A successful push of the same commit cannot vouch for a different run or attempt.
+    def test_unverified_producer(self):
+        for producer in ('98/1', '99/2'):
+            responses = [{'workflow_runs': [self.push]}, {'jobs': self.passed}]
+            with self.subTest(producer=producer), mock.patch.object(editor_only, 'github', side_effect=responses) as api:
+                self.assertIsNone(editor_only.full_build_channel(self.engine, producer))
+                self.assertEqual(1, api.call_count)
 
     # Exercise real Git trees for a new branch, a second push and a mixed push with an editor-only tip.
     def test_first_and_subsequent_pushes(self):
@@ -102,8 +109,7 @@ class EditorOnlyTests(unittest.TestCase):
             return os.environ['GITHUB_SHA']
 
         with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
-                mock.patch.object(editor_only, 'archive_available') as archive, \
-                mock.patch.object(editor_only, 'has_full_build', return_value=True) as built:
+                mock.patch.object(editor_only, 'has_verified_archive') as archive:
             git('init', '-q', '-b', 'dev')
             base = commit('VERSION', 'base')
             git('switch', '-qc', 'editor/feature')
@@ -111,7 +117,7 @@ class EditorOnlyTests(unittest.TestCase):
             first = commit('editor/README.md', 'first')
             archive.side_effect = lambda sha: sha == base
             self.assertEqual(base, editor_only.select_engine())
-            built.assert_called_once_with(base)
+            archive.assert_called_once_with(base)
 
             commit('editor/README.md', 'second')
             self.assertEqual(base, editor_only.select_engine())
@@ -133,29 +139,51 @@ class EditorOnlyTests(unittest.TestCase):
                 mock.patch.object(editor_only, 'only_editor_changes', return_value=True):
             self.assertEqual([left, right, self.engine], list(editor_only.compatible_ancestors(self.head)))
 
+    def archive_response(self, request, channel='alpha', producer='99/1'):
+        self.assertEqual('HEAD', request.get_method())
+        response = mock.Mock(status=200, headers={'Content-Length': '4096'})
+        if producer:
+            response.headers['x-amz-meta-github-run'] = producer
+        response.geturl.return_value = request.full_url.replace('/archive/', f'/archive/{channel}/')
+        return contextlib.nullcontext(response)
+
     # An expired launcher, Bob JAR or SDK must invalidate the archive before editor jobs start.
     def test_archive_check(self):
         for missing in ('', 'bob/bob.jar', 'engine/defoldsdk.zip', 'engine/x86_64-win32/launcher.exe'):
             def open_url(request, timeout):
-                self.assertEqual('HEAD', request.get_method())
                 if request.full_url.endswith('/' + missing):
                     raise editor_only.HTTPError(request.full_url, 404, 'Not found', {}, None)
-                response = mock.MagicMock()
-                response.status = 200
-                response.geturl.return_value = request.full_url
-                response.headers = {'Content-Length': '4096'}
-                return contextlib.nullcontext(response)
+                return self.archive_response(request)
 
-            with self.subTest(missing=missing), mock.patch.object(editor_only, 'urlopen', open_url):
-                self.assertEqual(not missing, editor_only.archive_available(self.engine))
+            responses = [{'workflow_runs': [self.push]}, {'jobs': self.passed}]
+            with self.subTest(missing=missing), mock.patch.object(editor_only, 'urlopen', open_url), \
+                    mock.patch.object(editor_only, 'github', side_effect=responses) as api:
+                self.assertEqual(not missing, editor_only.has_verified_archive(self.engine))
+                if missing == 'bob/bob.jar':
+                    api.assert_not_called()
 
-    # Bob from a stable archive would switch the feature editor to the production build server.
-    def test_stable_redirect(self):
-        response = mock.Mock(status=200, headers={'Content-Length': '4096'})
-        response.geturl.return_value = f'https://example.invalid/archive/stable/{self.engine}/bob/bob.jar'
-        with mock.patch.object(editor_only, 'urlopen', return_value=contextlib.nullcontext(response)) as open_url:
-            self.assertFalse(editor_only.archive_available(self.engine))
-            self.assertEqual(1, open_url.call_count)
+    # A partial rebuild can overwrite just the engine, even without changing the channel.
+    def test_reject_replaced_or_unidentified_archive_inputs(self):
+        for path, channel, producer in (
+            ('bob/bob.jar', 'stable', '99/1'),
+            ('bob/bob.jar', 'alpha', None),
+            ('engine/x86_64-macos/dmengine', 'dev', '99/1'),
+            ('engine/x86_64-macos/dmengine', 'alpha', '98/1'),
+            ('engine/defoldsdk.zip', 'alpha', '99/2'),
+            ('engine/share/ref-doc.zip', 'alpha', None),
+        ):
+            def open_url(request, timeout):
+                if request.full_url.endswith('/' + path):
+                    return self.archive_response(request, channel, producer)
+                return self.archive_response(request)
+
+            responses = [{'workflow_runs': [self.push]}, {'jobs': self.passed}]
+            with self.subTest(path=path, channel=channel, producer=producer), \
+                    mock.patch.object(editor_only, 'urlopen', side_effect=open_url) as http, \
+                    mock.patch.object(editor_only, 'github', side_effect=responses):
+                self.assertFalse(editor_only.has_verified_archive(self.engine))
+                if path == 'bob/bob.jar':
+                    self.assertEqual(1, http.call_count)
 
     # API and network errors must leave the engine SHA unset so a full build runs.
     def test_lookup_failure(self):

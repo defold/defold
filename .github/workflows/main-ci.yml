@@ -110,7 +110,8 @@ jobs:
         with:
           ref: *build_sha
           fetch-depth: 50
-          sparse-checkout: /ci/editor_only.py
+          # The selector uses ci.py's branch-to-channel mapping.
+          sparse-checkout: /ci/
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Check for an editor-only push

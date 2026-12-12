@@ -38,9 +38,11 @@ assets and READMEs qualify. Changes to shared build inputs or the editor
 extension documentation used by the engine trigger a full build.
 
 The candidate must have a successful **CI - Main** push in this repository
-with successful Bob build, Bob test and SDK jobs. CI verifies the archived
-files and excludes external contributions and stable builds. Stable Bob uses
-the production build server by default.
+with successful Bob build, Bob test and SDK jobs. Each archived input must
+resolve to the expected channel and carry the same GitHub run ID and attempt
+as that successful build. Missing metadata or files replaced by another run
+disqualify the candidate. CI excludes external contributions and stable
+builds. Stable Bob uses the production build server by default.
 
 When the archived inputs are available, CI builds, signs and tests the new
 editor with that commit's engine, Bob and SDK. The workflow summary shows the
