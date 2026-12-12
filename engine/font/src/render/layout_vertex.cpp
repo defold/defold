@@ -141,7 +141,7 @@ static uint8_t GetGlyphLayerMask(const FontLayoutVertexConfig& config, const Tex
 
 static bool IsRenderableGlyph(const FontLayoutVertexConfig& config, const TextGlyph& glyph)
 {
-    if (glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT || dmUtf8::IsWhiteSpace(glyph.m_Codepoint))
+    if (glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT || TextLayoutIsEmptyWhitespace(glyph))
     {
         return false;
     }
@@ -573,7 +573,7 @@ void FontPrepareSpatialGradientBounds(const FontLayoutVertexConfig& config)
         for (uint32_t i = line.m_Index; i < line.m_Index + line.m_Length; ++i)
         {
             const TextGlyph& glyph = layout->m_Glyphs[i];
-            if ((glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT) || dmUtf8::IsWhiteSpace(glyph.m_Codepoint))
+            if ((glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT) || TextLayoutIsEmptyWhitespace(glyph))
             {
                 continue;
             }
@@ -1129,7 +1129,7 @@ uint32_t FontCreateLayoutVertices(const FontLayoutVertexConfig&  config,
                 continue;
             }
 
-            if (dmUtf8::IsWhiteSpace(text_glyph.m_Codepoint))
+            if (TextLayoutIsEmptyWhitespace(text_glyph))
             {
                 continue;
             }

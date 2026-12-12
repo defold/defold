@@ -454,8 +454,9 @@ static TextResult TextLayoutLegacyCreateInternal(HFontCollection collection,
         }
 
         FontResult r = FontGetGlyph(font, c, &options, &font_glyph);
+        const bool  use_fallback = FONT_RESULT_OK != r && CHAR_FALLBACK;
 
-        if (FONT_RESULT_OK != r && CHAR_FALLBACK)
+        if (use_fallback)
         {
             r = FontGetGlyph(font, CHAR_FALLBACK, &options, &font_glyph);
         }
@@ -469,7 +470,9 @@ static TextResult TextLayoutLegacyCreateInternal(HFontCollection collection,
             {
                 g.m_Codepoint = font_glyph.m_Codepoint;   // may be the correct one, or the fallback one
             }
+
             g.m_GlyphIndex = font_glyph.m_GlyphIndex;
+            g.m_Flags |= use_fallback ? TEXT_GLYPH_FLAG_FALLBACK : 0;
             g.m_Width = font_glyph.m_Width * scale;
             g.m_Height = font_glyph.m_Height * scale;
             g.m_Advance = font_glyph.m_Advance * scale;
