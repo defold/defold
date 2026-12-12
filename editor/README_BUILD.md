@@ -107,8 +107,10 @@ Linux ZIP/tar.gz and Windows ZIP files are written to `target/editor/`. Linux's
 outer ZIP and tar.gz are compressed concurrently by two workers after signing;
 both must finish before the next platform reuses the staging directory. Windows
 signing can run on Linux with `--codesign` and the existing Google Cloud signing
-options. Signature detection requires `osslsigncode` on the build host
-(`sudo apt-get install osslsigncode` on Ubuntu or `brew install osslsigncode` on macOS).
+options. Signature detection requires `osslsigncode` on the build host.
+On Ubuntu 24.04 the packaged version (2.8) crashes on unsigned files. Use the
+[2.16 Linux binary](https://github.com/mtrojnar/osslsigncode/releases/tag/2.16)
+on your `PATH` as in CI. On macOS, use `brew install osslsigncode`.
 Windows signing also signs unsigned DLLs and executables inside packaged
 JARs, including nested JARs, while preserving existing embedded signatures.
 Presence checks use `osslsigncode extract-signature`; they do not validate signature

@@ -1,6 +1,6 @@
 # Docker
 
-This Docker container let's you build Defold in Linux environment targeting different platforms through Clang.
+The Defold builder uses Ubuntu 24.04 and Clang, matching the Linux CI environment.
 
 Currently supported platforms:
 
@@ -16,7 +16,9 @@ Currently supported platforms:
   defold$ ./scripts/docker/build.sh
 ```
 
-It builds multi-platform container (for x86_64 and arm64). If you need only x86_64 version you can run script with `NO_ARM64`:
+The script builds `builder/ubuntu:24.04` for x86_64 and arm64 and also tags it as
+`builder/ubuntu:latest`. Rebuild the image before using `run.sh` after an Ubuntu upgrade.
+For x86_64 only, set `NO_ARM64`.
 
 ```sh
   defold$ NO_ARM64=1 ./scripts/docker/build.sh

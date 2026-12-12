@@ -141,25 +141,25 @@ jobs:
             codesign: true
           - name: "bld-eng-web (wasm-web)"
             platform: wasm-web
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
             timeout: 45
             engine_args: "--skip-builtins --skip-docs --skip-tests"
             emsdk: true
           - name: "bld-eng-web (wasm_pthread-web)"
             platform: wasm_pthread-web
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
             timeout: 45
             engine_args: "--skip-builtins --skip-docs --skip-tests"
             emsdk: true
           - name: "bld-eng-android (armv7-android, true)"
             platform: armv7-android
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
             timeout: 60
             engine_args: "--skip-tests --skip-builtins --skip-docs"
             android: true
           - name: "bld-eng-android (arm64-android, true)"
             platform: arm64-android
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
             timeout: 60
             engine_args: "--skip-tests --skip-builtins --skip-docs"
             android: true
@@ -167,14 +167,14 @@ jobs:
           # hardware accelerated emulator, see 'Build engine and run tests on emulator'.
           - name: "bld-eng-android (x86_64-android)"
             platform: x86_64-android
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
             timeout: 60
             engine_args: "--skip-builtins --skip-docs"
             android: true
             emulator: true
           - name: "bld-eng-linux-x64 (x86_64-linux)"
             platform: x86_64-linux
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
             timeout: 30
             engine_args: "--skip-docs --skip-builtins"
             dotnet: true
@@ -182,7 +182,7 @@ jobs:
           # ARM64 produces the shared docs, builtins, and font image report once.
           - name: "bld-eng-linux-arm64 (arm64-linux)"
             platform: arm64-linux
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
             timeout: 30
             engine_args: ""
             docs: true
@@ -614,7 +614,7 @@ jobs:
     name: Build Reports
     needs: [bld-eng]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CHECKOUT_PATHS: "/ci/build_report_summary.cjs"
     permissions:
@@ -639,7 +639,7 @@ jobs:
   bld-eng-private:
     # Share one runner and one change check across all console dispatches.
     name: "Dispatch private console builds"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: read
@@ -683,7 +683,7 @@ jobs:
 
   build-bob:
     needs: [bld-eng]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     if: &if_bob_enabled (github.event_name != 'repository_dispatch') || ((github.event_name == 'repository_dispatch') && (github.event.client_payload.skip_bob != true))
     timeout-minutes: 15
     steps:
@@ -761,7 +761,7 @@ jobs:
 
   test-bob:
     needs: [bld-eng, build-bob]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     if: *if_bob_enabled
     timeout-minutes: 15
     steps:
@@ -796,7 +796,7 @@ jobs:
 
   build-sdk:
     needs: [bld-eng]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     # Only the combined SDK is published to S3; platform SDKs are temporary artifacts.
     if: *if_sdk_enabled
     timeout-minutes: 10
@@ -832,7 +832,7 @@ jobs:
   cleanup-sdk-artifacts:
     # A failed SDK job retains its inputs for retries until the seven-day expiry.
     needs: [build-sdk]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       actions: write
     timeout-minutes: 5
@@ -859,7 +859,7 @@ jobs:
   # ---- BUILD EDITOR ------------------
 
   gen-release-notes:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     if: github.event_name != 'pull_request'
     timeout-minutes: 30
     steps:
@@ -911,7 +911,7 @@ jobs:
     # to the Mac job as tar archives, preserving executable modes and symlinks.
     name: "build-editor"
     needs: [bld-eng, build-bob, gen-release-notes]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     if: (github.event_name != 'repository_dispatch') || ((github.event_name == 'repository_dispatch') && (github.event.client_payload.skip_editor != true))
     timeout-minutes: 60
     defaults:
@@ -949,8 +949,19 @@ jobs:
       - *step_clang_on_miss
       - name: "Install dependencies"
         env:
-          APT_SETUP: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libglw1-mesa-dev osslsigncode
+          APT_SETUP: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libglw1-mesa-dev
         run: *retry_apt_setup
+      - name: "Install osslsigncode for Windows editor signing"
+        if: env.OPTION_CODESIGN != ''
+        working-directory: ${{ runner.temp }}
+        # Ubuntu 24.04's osslsigncode 2.8 crashes when extracting a signature from an unsigned PE file.
+        run: |
+          version=2.16
+          tool="osslsigncode-$version-linux-amd64"
+          curl -fsSL --retry 2 -o "$tool.tar.gz" "https://github.com/mtrojnar/osslsigncode/releases/download/$version/$tool.tar.gz"
+          echo "109c711ac07fc2ce1e3756d6247d92bbf23e55c4aa809a4b34cca3c4f2913fc6  $tool.tar.gz" | sha256sum -c -
+          tar -xzf "$tool.tar.gz" "$tool/osslsigncode"
+          echo "$RUNNER_TEMP/$tool" >> "$GITHUB_PATH"
       - *step_build_ext_on_miss
       - &step_download_bob
         name: "Download bob jar"
@@ -1080,7 +1091,7 @@ jobs:
 
   test-editor-linux:
     needs: [build-bob, build-sdk]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     # build-sdk is skipped for a contrib build, which would skip this job as well. Every
     # other reason for build-sdk not succeeding - including a skip_sdk dispatch - still
     # skips this job, as it did before.
@@ -1156,7 +1167,7 @@ jobs:
 
   release:
     needs: [build-editor, finalize-editor-macos, test-editor-linux, test-editor-windows, test-bob]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     # Each release branch publishes to its own channel: master -> stable, beta -> beta,
     # dev -> alpha. Serialize the entire publication per channel, including tags and S3
     # pointers, without interrupting a release already in progress.

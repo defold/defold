@@ -40,7 +40,7 @@ jobs:
   # ---- MIRROR A REVIEWED PULL REQUEST INTO contrib/pr-<n> ------------------
   mirror:
     if: github.event.action == 'labeled' && github.event.label.name == 'ok to test'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -179,7 +179,7 @@ jobs:
   # ---- REVOKE THE LABEL WHEN NEW COMMITS ARRIVE ------------------
   revoke:
     if: github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'ok to test')
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -199,7 +199,7 @@ jobs:
   # ---- CLEAN UP WHEN THE PULL REQUEST IS CLOSED ------------------
   cleanup:
     if: github.event.action == 'closed'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write

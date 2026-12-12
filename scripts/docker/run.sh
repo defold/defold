@@ -18,4 +18,4 @@ if [ ! -z "${DM_DOCKER_BUILD_PLATFORM}" ]; then
     DOCKER_PLATFORM="--platform ${DM_DOCKER_BUILD_PLATFORM}"
 fi
 
-docker run --rm --name ubuntu --hostname=ubuntu -t -i -v ${DIR}:/home/builder ${DOCKER_PLATFORM} ${USE_PATH_MAPPINGS} ${USE_ENV} -v ${SCRIPT_DIR}/bashrc:/home/builder/.bashrc builder/ubuntu
+docker run --rm --name ubuntu --hostname=ubuntu -t -i -v ${DIR}:/home/builder ${DOCKER_PLATFORM} ${USE_PATH_MAPPINGS} ${USE_ENV} -v ${SCRIPT_DIR}/bashrc:/home/builder/.bashrc builder/ubuntu:24.04
