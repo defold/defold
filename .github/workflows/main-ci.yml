@@ -80,10 +80,11 @@ jobs:
   # differ has to be written out in full.
   #
   #   &if_bob_enabled &if_sdk_enabled &should_release &build_sha &step_validate_build_commit
-  #   &step_checkout &step_dcache_key &step_cache_dcache &step_cache_lein &step_python &step_java &step_cmake &step_linux_clang &step_build_external
+  #   &step_checkout &step_dcache_key &step_cache_dcache &step_cache_lein &step_python &step_java
+  #   &cmake_action &cmake_inputs &external_inputs
   #   &step_download_bob &step_download_dynamo_home &step_download_engine_share &step_chmod_dynamo_home
   #   &step_remove_bob_maven &step_stop_gradle &step_notify
-  #   &step_restore_engine_cache &step_install_cached_ext &step_cmake_on_miss &step_clang_on_miss &step_build_ext_on_miss
+  #   &step_restore_engine_cache &host_ext_path &step_install_cached_ext &step_cmake_on_miss &step_clang_on_miss &step_build_ext_on_miss
   #
   # Each is defined at its first use; grep for '&<name>' to find it.
 
@@ -190,9 +191,11 @@ jobs:
     if: github.event_name != 'pull_request' && ((github.event_name != 'repository_dispatch') || ((github.event_name == 'repository_dispatch') && (github.event.client_payload.skip_engine != true)))
     timeout-minutes: ${{ matrix.timeout }}
     outputs:
-      # Only Linux x86-64 sets these; empty outputs from other matrix rows are ignored.
-      linux-ext-cache-key: ${{ matrix.platform == 'x86_64-linux' && steps.ext-deps.outputs.host-cache-key || '' }}
-      linux-ext-cache-path: ${{ matrix.platform == 'x86_64-linux' && steps.ext-deps.outputs.host-cache-path || '' }}
+      # Each native host publishes its own exact key. Empty matrix outputs are ignored.
+      Linux-ext-cache-key: ${{ matrix.platform == 'x86_64-linux' && steps.ext-deps.outputs.host-cache-key || '' }}
+      Linux-ext-cache-path: ${{ matrix.platform == 'x86_64-linux' && steps.ext-deps.outputs.host-cache-path || '' }}
+      Windows-ext-cache-key: ${{ matrix.platform == 'x86_64-win32' && steps.ext-deps.outputs.host-cache-key || '' }}
+      Windows-ext-cache-path: ${{ matrix.platform == 'x86_64-win32' && steps.ext-deps.outputs.host-cache-path || '' }}
     # The Windows steps all declared shell: bash already.
     defaults:
       run:
@@ -311,8 +314,7 @@ jobs:
             com.dynamo.cr/com.dynamo.cr.bob/gradle/wrapper/gradle-wrapper.properties
             com.dynamo.cr/com.dynamo.cr.bob.test/*.gradle
             com.dynamo.cr/com.dynamo.cr.bob.test/gradle/wrapper/gradle-wrapper.properties
-      - &step_cmake
-        name: "Install CMake"
+      - name: "Install CMake"
         uses: &cmake_action lukka/get-cmake@f86dd60acae0d132056913e248bdabf0e0580b7a # v4.4.5
         with: &cmake_inputs
           # This action stores its CMake and Ninja download in the Actions cache by
@@ -398,8 +400,7 @@ jobs:
           echo "::warning::APT download failed. Retrying in 10 seconds."
           sleep 10
           bash -eo pipefail -c "$APT_SETUP"
-      - &step_linux_clang
-        name: "Set up Linux Clang"
+      - name: "Set up Linux Clang"
         if: runner.os == 'Linux'
         # Use the same compiler path for engine, Bob, and editor cache keys.
         env: &linux_clang_setup
@@ -412,8 +413,7 @@ jobs:
             fi
             echo "/usr/lib/llvm-${LLVM_MAJOR}/bin" >> "$GITHUB_PATH"
         run: *retry_apt_setup
-      - &step_build_external
-        name: "Build external dependencies"
+      - name: "Build external dependencies"
         id: ext-deps
         uses: ./.github/actions/build-external
         with: &external_inputs
@@ -694,24 +694,27 @@ jobs:
       - &step_restore_engine_cache
         name: "Restore engine dependency cache"
         id: engine-ext-cache
-        if: needs.bld-eng.outputs.linux-ext-cache-key != ''
+        if: needs.bld-eng.outputs[format('{0}-ext-cache-key', runner.os)] != ''
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ needs.bld-eng.outputs.linux-ext-cache-key }}
+          key: ${{ needs.bld-eng.outputs[format('{0}-ext-cache-key', runner.os)] }}
           # Cache versions include the path, so use the producer's original staging path.
-          path: ${{ needs.bld-eng.outputs.linux-ext-cache-path }}
+          path: &host_ext_path ${{ needs.bld-eng.outputs[format('{0}-ext-cache-path', runner.os)] }}
       - &step_install_cached_ext
         name: "Install cached engine dependencies"
         if: steps.engine-ext-cache.outputs.cache-hit == 'true'
         env:
-          EXT_CACHE_PATH: ${{ needs.bld-eng.outputs.linux-ext-cache-path }}
+          EXT_CACHE_PATH: *host_ext_path
         run: |
           # Cache hits bypass ci/ci.sh, which normally initializes the Defold shell.
+          # Keep the original Bash search path for Windows, as ci/ci.sh does.
+          original_path="$PATH"
           python scripts/build.py --save-env-path=ci/env.sh save_env
           source ci/env.sh
+          export PATH="$PATH:$original_path"
           python scripts/build.py distclean install_ext_packages
-          cp -a "$EXT_CACHE_PATH/." tmp/dynamo_home/ext/
+          python -c "import os, shutil; shutil.copytree(os.environ['EXT_CACHE_PATH'], 'tmp/dynamo_home/ext', dirs_exist_ok=True)"
       - &step_cmake_on_miss
         name: "Install CMake on cache miss"
         if: &if_ext_cache_miss steps.engine-ext-cache.outputs.cache-hit != 'true'
@@ -1119,7 +1122,7 @@ jobs:
       - *step_notify
 
   test-editor-windows:
-    needs: [build-bob, build-sdk]
+    needs: [bld-eng, build-bob, build-sdk]
     runs-on: windows-2025-vs2026
     if: ${{ !cancelled() && needs.build-bob.result == 'success' && (needs.build-sdk.result == 'success' || (startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/'))) && ((github.event_name != 'repository_dispatch') || ((github.event_name == 'repository_dispatch') && (github.event.client_payload.skip_editor != true))) }}
     timeout-minutes: 60
@@ -1138,10 +1141,12 @@ jobs:
       - *step_cache_dcache
       - *step_cache_lein
       - *step_java
-      - *step_cmake
+      - *step_restore_engine_cache
+      - *step_install_cached_ext
+      - *step_cmake_on_miss
       - name: "Install dependencies"
         run: "ci/ci.sh install"
-      - *step_build_external
+      - *step_build_ext_on_miss
       - *step_download_bob
       - *step_download_dynamo_home
       - *step_download_engine_share
