@@ -1,0 +1,17 @@
+image: "/collision_object/tilegrid_stale_collision.png"
+tile_width: 16
+tile_height: 16
+tile_margin: 0
+tile_spacing: 0
+collision: "/collision_object/tilegrid_stale_collision_collision.png"
+material_tag: "tile"
+convex_hulls {
+  index: 0
+  count: 4
+  collision_group: "tile"
+}
+convex_hulls {
+  index: 0
+  count: 0
+  collision_group: ""
+}

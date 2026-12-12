@@ -1,0 +1,41 @@
+tests_done = false
+
+local TILE_GROUP = hash("tile")
+local OTHER_GROUP = hash("other")
+
+local function cast_tile()
+    return physics.raycast(vmath.vector3(8, -4, 0), vmath.vector3(8, 20, 0), { TILE_GROUP })
+end
+
+function init(self)
+    self.frame = 0
+end
+
+function update(self, dt)
+    if tests_done then
+        return
+    end
+
+    self.frame = self.frame + 1
+
+    if self.frame == 2 then
+        assert(tilemap.get_tile("#tilemap", "layer", 1, 1) == 1)
+        assert(cast_tile() ~= nil)
+        assert(physics.raycast(vmath.vector3(8, -4, 0), vmath.vector3(8, 20, 0), { OTHER_GROUP }) == nil)
+        assert(tilemap.set_tile("#tilemap", "layer", 1, 1, 2))
+        assert(tilemap.get_tile("#tilemap", "layer", 1, 1) == 2)
+    elseif self.frame == 3 then
+        assert(tilemap.get_tile("#tilemap", "layer", 1, 1) == 2)
+        assert(cast_tile() == nil)
+        assert(tilemap.set_tile("#tilemap", "layer", 1, 1, 1, tilemap.ROTATE_90))
+        assert(tilemap.get_tile("#tilemap", "layer", 1, 1) == 1)
+    elseif self.frame == 4 then
+        assert(cast_tile() ~= nil)
+        assert(tilemap.set_tile("#tilemap", "layer", 1, 1, 0))
+        assert(tilemap.get_tile("#tilemap", "layer", 1, 1) == 0)
+    elseif self.frame == 5 then
+        assert(tilemap.get_tile("#tilemap", "layer", 1, 1) == 0)
+        assert(cast_tile() == nil)
+        tests_done = true
+    end
+end

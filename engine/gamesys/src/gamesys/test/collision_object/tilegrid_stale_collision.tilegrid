@@ -1,0 +1,12 @@
+tile_set: "/collision_object/tilegrid_stale_collision.tileset"
+layers {
+    id: "layer"
+    z: 0.0
+    is_visible: 1
+    cell {
+        x: 0
+        y: 0
+        tile: 0
+    }
+}
+material: "/collision_object/tile_tile_map.material"
