@@ -59,6 +59,17 @@ void dmNativeInputMouseClick(int button, int action)
     }
 }
 
+void dmNativeCancelMouseTouch(void)
+{
+    // Mobile cancellation ends the entire gesture, even when a different finger was cancelled.
+    if (dmNativeInput.MouseEmulationTouch)
+    {
+        dmNativeInput.MouseEmulationTouch = 0;
+        dmNativeInput.pendingPresses &= ~(1u << NATIVE_MOUSE_BUTTON_LEFT);
+        dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_RELEASE);
+    }
+}
+
 int dmNativeGetMouseButton(int button)
 {
     if (!dmNativeWin.opened || (unsigned)button > NATIVE_MOUSE_BUTTON_LAST)

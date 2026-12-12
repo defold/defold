@@ -280,6 +280,31 @@ TEST_F(AndroidJoystickTest, MoveQueuesEveryPointer)
     ASSERT_EQ(g_AppInputEvents[1].m_Ref, g_AppInputEvents[2].m_Ref);
 }
 
+// Cancelling a gesture releases the emulated mouse even if another finger owns it.
+TEST_F(AndroidJoystickTest, CancelReleasesEmulatedMouse)
+{
+    dmNativeClearInput();
+    dmNativeWin.opened = 1;
+    InputEvent event = {};
+    event.m_Type = AINPUT_EVENT_TYPE_MOTION;
+    event.m_Source = AINPUT_SOURCE_TOUCHSCREEN;
+    event.m_Action = AMOTION_EVENT_ACTION_DOWN;
+    event.m_Ref = &m_Event;
+    dmNativeAndroidDispatchInput(0, 0, &event);
+    EXPECT_EQ(1, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
+
+    event.m_Action = AMOTION_EVENT_ACTION_POINTER_DOWN;
+    event.m_Ref = &event;
+    dmNativeAndroidDispatchInput(0, 0, &event);
+    EXPECT_EQ(&dmNativeInput.Touch[0], dmNativeInput.MouseEmulationTouch);
+    event.m_Action = AMOTION_EVENT_ACTION_CANCEL;
+    dmNativeAndroidDispatchInput(0, 0, &event);
+    EXPECT_EQ(0, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
+    EXPECT_FALSE(dmNativeInput.MouseEmulationTouch);
+    dmNativeWin.opened = 0;
+    dmNativeClearInput();
+}
+
 // Verifies Android Back/Menu aliases are available to SDL mappings without changing legacy button state.
 TEST_F(AndroidJoystickTest, ButtonAliases)
 {

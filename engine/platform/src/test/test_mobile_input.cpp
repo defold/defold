@@ -78,6 +78,18 @@ TEST_F(MobileInput, ReleaseAfterPoll)
     ASSERT_EQ(0, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
 }
 
+// Cancelling before the first poll must not manufacture a tap or release another button.
+TEST_F(MobileInput, CancelBeforePoll)
+{
+    dmNativeInput.MouseEmulationTouch = &dmNativeInput.Touch[0];
+    dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_PRESS);
+    dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_RIGHT, NATIVE_PRESS);
+    dmNativeCancelMouseTouch();
+    ASSERT_FALSE(dmNativeInput.MouseEmulationTouch);
+    ASSERT_EQ(0, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
+    ASSERT_EQ(1, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_RIGHT));
+}
+
 static int g_TextCount;
 static void OnCharacter(void* user_data, int codepoint)
 {
