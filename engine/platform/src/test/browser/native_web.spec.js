@@ -182,6 +182,26 @@ test("gamepad teardown works on disconnect and window close", async ({ page }) =
     expect((await state(page)).opened).toBe(0);
 });
 
+// A controller replaced in the background must report its full layout on the first read.
+test("the first gamepad read uses the replacement controller's capabilities", async ({ page }) => {
+    await page.evaluate(() => {
+        Module.pad = { id: "small", axes: [0], buttons: [{ pressed: false }] };
+        Object.defineProperty(navigator, "getGamepads", { value: () => [Module.pad] });
+    });
+    await openWindow(page);
+    for (const buttonsFirst of [0, 1]) {
+        const sample = await page.evaluate(buttonsFirst => {
+            const small = Module.pad;
+            Module.pad = { id: "large", axes: [0, -0.5, 1], buttons: [{ pressed: false }, { pressed: true }, { pressed: false }] };
+            Module._TestGamepad(buttonsFirst);
+            Module.pad = small;
+            window.dispatchEvent(new Event("gamepadconnected"));
+            return Module.testGamepad;
+        }, buttonsFirst);
+        expect(sample).toEqual({ axes: 2, buttons: 2, y: -0.5, pressed: 1 });
+    }
+});
+
 // A programmatic resize must notify once, including the next frame's canvas-size check.
 test("setting the window size delivers one resize callback", async ({ page }) => {
     await openWindow(page);

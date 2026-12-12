@@ -778,7 +778,7 @@ var LibraryDefoldPlatform = {
     DefoldPlatform.refreshJoysticks();
     var known = DefoldPlatform.joys[slot];
     var count = known ? Math.min(capacity, known.sample.axes.length) : 0;
-    for (var i = 0; i < capacity; ++i) setValue(output + 4 * i, i < count ? known.sample.axes[i] : 0, 'float');
+    for (var i = 0; i < count; ++i) setValue(output + 4 * i, known.sample.axes[i], 'float');
     return count;
   },
 
@@ -786,7 +786,7 @@ var LibraryDefoldPlatform = {
     DefoldPlatform.refreshJoysticks();
     var known = DefoldPlatform.joys[slot];
     var count = known ? Math.min(capacity, known.sample.buttons.length) : 0;
-    for (var i = 0; i < capacity; ++i) setValue(output + i, i < count && known.sample.buttons[i].pressed, 'i8');
+    for (var i = 0; i < count; ++i) setValue(output + i, known.sample.buttons[i].pressed, 'i8');
     return count;
   },
 
