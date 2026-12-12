@@ -465,7 +465,8 @@ namespace dmDDF
 
     Result ResolvePointers(const Descriptor* desc, void* message)
     {
-        return DoResolvePointers(desc, message);
+        char* root = (char*)message;
+        return DoResolvePointers(desc, root, root, desc->m_Size);
     }
 
     Result SaveMessage(const void* message, const Descriptor* desc, void* context, SaveFunction save_function)

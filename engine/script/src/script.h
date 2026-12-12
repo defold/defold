@@ -241,6 +241,9 @@ namespace dmScript
      */
     uint32_t CheckDDF(lua_State* L, const dmDDF::Descriptor* descriptor, char* buffer, uint32_t buffer_size, int index);
 
+    // Encode an omitted message table, applying defaults and checking for missing mandatory fields.
+    uint32_t CheckDDFDefaults(lua_State* L, const dmDDF::Descriptor* descriptor, char* buffer, uint32_t buffer_size);
+
     /**
      * Push DDF message to Lua stack
      * @param L Lua state

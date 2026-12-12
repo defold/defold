@@ -551,17 +551,26 @@ namespace dmScript
             {
                 return luaL_error(L, "The message is too large to be sent (%d bytes, max is %d).", desc->m_Size, MAX_MESSAGE_DATA_SIZE);
             }
-            if (top > 2)
+
+            if (desc->m_FieldCount == 0)
             {
-                luaL_checktype(L, 3, LUA_TTABLE);
-                lua_pushvalue(L, 3);
+                if (top > 2)
+                {
+                    luaL_checktype(L, 3, LUA_TTABLE);
+                }
+
+                // Empty DDF structs can still occupy a byte in the native message.
+                data_size = desc->m_Size;
+                memset(data, 0, data_size);
+            }
+            else if (top > 2)
+            {
+                data_size = dmScript::CheckDDF(L, desc, data, MAX_MESSAGE_DATA_SIZE, 3);
             }
             else
             {
-                lua_newtable(L);
+                data_size = dmScript::CheckDDFDefaults(L, desc, data, MAX_MESSAGE_DATA_SIZE);
             }
-            data_size = dmScript::CheckDDF(L, desc, data, MAX_MESSAGE_DATA_SIZE, -1);
-            lua_pop(L, 1);
         }
         else if (top > 2)
         {

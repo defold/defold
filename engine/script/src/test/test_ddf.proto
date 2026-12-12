@@ -50,11 +50,17 @@ message Msg
 
 message DefaultValue
 {
+    message Nested
+    {
+        optional string string_value = 1 [ default = "nested default" ];
+    }
+
     optional uint32 uint_value = 1 [ default = 10 ];
     optional string string_value = 2  [ default = "test" ];
     optional dmMath.Quat quat_value = 3;
     optional Enum enum_value = 4 [ default = ENUM_VAL1 ];
     optional bool bool_value = 5 [ default = true ];
+    optional Nested nested = 6;
 }
 
 message OptionalNoDefaultValue
