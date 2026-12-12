@@ -30,8 +30,6 @@
 /**
  * OpenSL ES audio device
  *
- * - Mix-rate is hard-coded to 44100 but should probably match hardware mix-rate
- *   in order to reduce latency
  * - SL_ENGINEOPTION_THREADSAFE is set to false. Hence, all api-calls to OpenSL must
  *   be performed from a single thread.
  * - Error checking isn't complete and we assume that basic
@@ -209,6 +207,21 @@ namespace dmDeviceOpenSL
         return (int)sample_rate;
     }
 
+    static void AllocateBuffers(OpenSLDevice* opensl, const dmSound::OpenDeviceParams* params)
+    {
+        const uint32_t frame_count = params->m_FrameCount ? params->m_FrameCount : dmSound::GetDefaultFrameCount(opensl->m_MixRate);
+        const uint32_t buffer_size = frame_count * sizeof(int16_t) * 2;
+        opensl->m_Free.SetSize(params->m_BufferCount);
+        opensl->m_Ready.SetSize(params->m_BufferCount);
+        opensl->m_Playing.SetSize(params->m_BufferCount);
+
+        for (uint32_t i = 0; i < params->m_BufferCount; ++i)
+        {
+            Buffer buffer(malloc(buffer_size), frame_count);
+            opensl->m_Free.Push(buffer);
+        }
+    }
+
     dmSound::Result DeviceOpenSLOpen(const dmSound::OpenDeviceParams* params, dmSound::HDevice* device)
     {
         assert(params);
@@ -235,16 +248,7 @@ namespace dmDeviceOpenSL
 
         OpenSLDevice* opensl = 0;
 
-        // Actual initalization starts here.
-
-        const int rate = GetSampleRate();
-        const int samples_per_second = rate * 1000;
-
-        uint32_t frame_count = params->m_FrameCount;
-        if (frame_count == 0)
-        {
-            frame_count = dmSound::GetDefaultFrameCount(samples_per_second);
-        }
+        const uint32_t rate_hz = GetSampleRate();
 
         SLresult res = slCreateEngine(&sl, 1, options, 0, NULL, NULL);
         if (CheckAndPrintError(res))
@@ -273,7 +277,7 @@ namespace dmDeviceOpenSL
         SLDataFormat_PCM format;
         format.formatType = SL_DATAFORMAT_PCM;
         format.numChannels = 2;
-        format.samplesPerSec = samples_per_second;
+        format.samplesPerSec = rate_hz * 1000; // OpenSL ES expects millihertz.
         format.bitsPerSample = 16;
         // TODO: Correct?
         format.containerSize = 16;
@@ -317,17 +321,8 @@ namespace dmDeviceOpenSL
             goto cleanup_player;
 
         opensl = new OpenSLDevice;
-        opensl->m_MixRate = rate;
-
-        opensl->m_Free.SetSize(params->m_BufferCount);
-        opensl->m_Ready.SetSize(params->m_BufferCount);
-        opensl->m_Playing.SetSize(params->m_BufferCount);
-
-        for (uint32_t i = 0; i < params->m_BufferCount; ++i) {
-            uint32_t n = frame_count * sizeof(uint16_t) * 2;
-            Buffer b(malloc(n), frame_count);
-            opensl->m_Free.Push(b);
-        }
+        opensl->m_MixRate = rate_hz;
+        AllocateBuffers(opensl, params);
 
         opensl->m_SL = sl;
         opensl->m_Engine = engine;

@@ -18,6 +18,36 @@
 // Exercise private allocation and decoder layout without adding a runtime test API.
 #include "../sound.cpp"
 
+#if defined(DM_PLATFORM_ANDROID)
+#include "../devices/device_opensl.cpp"
+
+static void CheckOpenSLBuffers(uint32_t rate_hz, uint32_t requested_frames, uint32_t expected_frames)
+{
+    dmSound::OpenDeviceParams params;
+    params.m_BufferCount = SOUND_OUTBUFFER_COUNT;
+    params.m_FrameCount = requested_frames;
+    dmDeviceOpenSL::OpenSLDevice device;
+    device.m_MixRate = rate_hz;
+    dmDeviceOpenSL::AllocateBuffers(&device, &params);
+
+    EXPECT_EQ(params.m_BufferCount, device.m_Free.Size());
+    while (device.m_Free.Size() > 0)
+    {
+        dmDeviceOpenSL::Buffer buffer = device.m_Free.Pop();
+        EXPECT_EQ(expected_frames, buffer.m_FrameCount);
+        free(buffer.m_Buffer);
+    }
+}
+
+// Using OpenSL's millihertz for default sizing inflated buffers. Explicit frame counts must still take precedence.
+TEST(SoundBuffers, OpenSLFrameCount)
+{
+    CheckOpenSLBuffers(48000, 0, 1024);
+    CheckOpenSLBuffers(44100, 0, 768);
+    CheckOpenSLBuffers(48000, 256, 256);
+}
+#endif
+
 // Verifies 512-bit alignment and preserved contents when audio buffers grow or shrink.
 TEST(SoundBuffers, AllocationAndGrowth)
 {
