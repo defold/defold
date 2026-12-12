@@ -108,7 +108,7 @@ private:
     Callback m_Callback;
 };
 
-namespace dmRecord
+namespace dmRecorder
 {
     // Resolve newer recording APIs on demand. Stock debug engines retain their
     // existing Windows baseline even when these optional DLLs are unavailable.
@@ -1477,6 +1477,6 @@ namespace dmRecord
             StopNative(&status);
         }
     }
-} // namespace dmRecord
+} // namespace dmRecorder
 
 #endif

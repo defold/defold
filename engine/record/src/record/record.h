@@ -17,7 +17,7 @@
 
 #include <stdint.h>
 
-namespace dmRecord
+namespace dmRecorder
 {
     // One recording per process. Public operations run on the main thread;
     // capture startup, shutdown and native resource ownership stay on one worker.
@@ -72,6 +72,6 @@ namespace dmRecord
     // Joins outstanding operations, finalizes an active MP4 and restores the window.
     // Call before destroying the native window. Does not delete the output file.
     void Finalize();
-} // namespace dmRecord
+} // namespace dmRecorder
 
 #endif

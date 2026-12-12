@@ -40,7 +40,7 @@
  * @language Lua
  */
 
-namespace dmRecord
+namespace dmRecorder
 {
     /*# recording events
      * @enum
@@ -115,10 +115,6 @@ namespace dmRecord
      * if not ok then print(err) end
      * ```
      */
-
-    using dmRecorder::EVENT_ERROR;
-    using dmRecorder::EVENT_STARTED;
-    using dmRecorder::EVENT_STOPPED;
 
     static void*                      g_Window;
     static bool                       g_Initialized;
@@ -310,7 +306,7 @@ namespace dmRecord
         return 1;
     }
 
-    static void Invoke(dmScript::LuaCallbackInfo* callback, dmRecorder::Event event, const Status* status)
+    static void Invoke(dmScript::LuaCallbackInfo* callback, RecordEvent event, const Status* status)
     {
         lua_State* L = dmScript::GetCallbackLuaContext(callback);
         DM_LUA_STACK_CHECK(L, 0);
@@ -451,12 +447,12 @@ namespace dmRecord
 
 static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
 {
-    dmExtension::SetAppInitializeFn(extension, dmRecord::AppInitialize);
-    dmExtension::SetAppFinalizeFn(extension, dmRecord::AppFinalize);
-    dmExtension::SetInitializeFn(extension, dmRecord::Initialize);
-    dmExtension::SetFinalizeFn(extension, dmRecord::FinalizeExtension);
-    dmExtension::SetUpdateFn(extension, dmRecord::UpdateExtension);
-    dmExtension::SetEventFn(extension, dmRecord::OnEvent);
+    dmExtension::SetAppInitializeFn(extension, dmRecorder::AppInitialize);
+    dmExtension::SetAppFinalizeFn(extension, dmRecorder::AppFinalize);
+    dmExtension::SetInitializeFn(extension, dmRecorder::Initialize);
+    dmExtension::SetFinalizeFn(extension, dmRecorder::FinalizeExtension);
+    dmExtension::SetUpdateFn(extension, dmRecorder::UpdateExtension);
+    dmExtension::SetEventFn(extension, dmRecorder::OnEvent);
     return dmExtension::RESULT_OK;
 }
 

@@ -41,7 +41,7 @@ extern "C" void ScriptScreenshot();
 #endif
 
 static dmMutex::HMutex  g_Mutex;
-static dmRecord::Status g_NativeStatus;
+static dmRecorder::Status g_NativeStatus;
 static void*            g_NativeWindow = (void*)1;
 static bool             g_Unsupported;
 static bool             g_FailStart;
@@ -68,7 +68,7 @@ namespace dmGraphics
 }
 
 // Real Lua and recorder workers, with a deterministic backend that needs no display.
-namespace dmRecord
+namespace dmRecorder
 {
     bool IsSupported()
     {
@@ -313,19 +313,19 @@ protected:
 
     void Complete(bool update = true)
     {
-        dmRecord::Status status;
+        dmRecorder::Status status;
         uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
         do
         {
-            dmRecord::GetStatus(&status);
+            dmRecorder::GetStatus(&status);
             if (update && !status.m_Pending)
             {
                 bool was_active = status.m_Active;
-                dmRecord::Update();
-                dmRecord::GetStatus(&status);
+                dmRecorder::Update();
+                dmRecorder::GetStatus(&status);
                 if (was_active && !status.m_Pending && !status.m_Active)
                 {
-                    dmRecord::Update();
+                    dmRecorder::Update();
                 }
             }
         } while (status.m_Pending && dmTime::GetMonotonicTime() < deadline);
@@ -363,8 +363,8 @@ TEST_F(RecordScriptTest, UpdateBeforeCallbacks)
     UpdateExtension();
     Complete(false);
     UpdateExtension();
-    dmRecord::Status status;
-    dmRecord::GetStatus(&status);
+    dmRecorder::Status status;
+    dmRecorder::GetStatus(&status);
     ASSERT_FALSE(status.m_Active);
     ASSERT_FALSE(status.m_Pending);
     ASSERT_TRUE(Run("assert(#events == 2 and events[1] == recorder.EVENT_STARTED and events[2] == recorder.EVENT_STOPPED)"));
@@ -529,13 +529,13 @@ TEST_F(RecordScriptTest, ExternalReplacement)
 {
     ASSERT_TRUE(Run("assert(recorder.start({path='lua.mp4'}, callback))"));
     Complete(false);
-    dmRecord::Status status;
-    ASSERT_TRUE(dmRecord::Stop(&status));
+    dmRecorder::Status status;
+    ASSERT_TRUE(dmRecorder::Stop(&status));
     Complete(false);
-    dmRecord::StartParams params;
+    dmRecorder::StartParams params;
     params.m_Window = g_NativeWindow;
     params.m_Path = "http.mp4";
-    ASSERT_TRUE(dmRecord::Start(&params, &status));
+    ASSERT_TRUE(dmRecorder::Start(&params, &status));
     Complete(false);
     UpdateExtension();
     ASSERT_TRUE(Run("assert(#events == 2 and events[2] == recorder.EVENT_STOPPED); "
@@ -625,8 +625,8 @@ TEST_F(RecordScriptTest, DeletedScript)
     m_Instance->m_Valid = false;
     m_Instance->m_Id = dmScript::GenerateUniqueScriptId();
     UpdateExtension();
-    dmRecord::Status status;
-    dmRecord::GetStatus(&status);
+    dmRecorder::Status status;
+    dmRecorder::GetStatus(&status);
     ASSERT_TRUE(status.m_Active);
     ASSERT_EQ(m_Refs, dmScript::GetLuaRefCount());
     ASSERT_TRUE(Run("assert(#events == 0); assert(recorder.stop())"));

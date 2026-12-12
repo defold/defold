@@ -41,7 +41,8 @@ namespace dmScreenshot
         RESULT_RESIZE_LIMIT,
         RESULT_ENCODE_FAILED,
         RESULT_WRITE_FAILED,
-        RESULT_OUT_OF_MEMORY
+        RESULT_OUT_OF_MEMORY,
+        RESULT_COUNT
     };
 
     enum Output

@@ -16,10 +16,12 @@
 #include "fpng.h"
 #include "texc_resize.h"
 
+#include <dlib/array.h>
 #include <dlib/atomic.h>
 #include <dlib/crypt.h>
 #include <dlib/dstrings.h>
 #include <dlib/math.h>
+#include <dlib/static_assert.h>
 #include <dlib/sys.h>
 #include <dlib/thread.h>
 #include <dlib/time.h>
@@ -85,59 +87,24 @@ namespace dmScreenshot
 
     const char* GetResultString(Result result)
     {
-        switch (result)
-        {
-            case RESULT_OK:
-            {
-                return "OK";
-            }
-            case RESULT_BUSY:
-            {
-                return "A screenshot is already pending";
-            }
-            case RESULT_UNSUPPORTED:
-            {
-                return "The selected source does not support screenshot readback";
-            }
-            case RESULT_INVALID_ARGUMENT:
-            {
-                return "Invalid screenshot options";
-            }
-            case RESULT_INVALID_TARGET:
-            {
-                return "Invalid or deleted screenshot render target";
-            }
-            case RESULT_FRAME_PASSED:
-            {
-                return "The requested screenshot frame has already passed";
-            }
-            case RESULT_FRAME_MISSED:
-            {
-                return "The requested frame finished without a screenshot readback";
-            }
-            case RESULT_READBACK_FAILED:
-            {
-                return "Failed to read the screenshot pixels";
-            }
-            case RESULT_RESIZE_LIMIT:
-            {
-                return "Cannot resize screenshots with a source width or height above 16384 pixels";
-            }
-            case RESULT_ENCODE_FAILED:
-            {
-                return "Failed to encode the PNG";
-            }
-            case RESULT_WRITE_FAILED:
-            {
-                return "Failed to write the screenshot file";
-            }
-            case RESULT_OUT_OF_MEMORY:
-            {
-                return "Insufficient resources for screenshot capture";
-            }
-        }
+        static const char* const messages[] = {
+            "OK",
+            "A screenshot is already pending",
+            "The selected source does not support screenshot readback",
+            "Invalid screenshot options",
+            "Invalid or deleted screenshot render target",
+            "The requested screenshot frame has already passed",
+            "The requested frame finished without a screenshot readback",
+            "Failed to read the screenshot pixels",
+            "Cannot resize screenshots with a source width or height above 16384 pixels",
+            "Failed to encode the PNG",
+            "Failed to write the screenshot file",
+            "Insufficient resources for screenshot capture",
+        };
+        DM_STATIC_ASSERT(DM_ARRAY_SIZE(messages) == RESULT_COUNT, ScreenshotResultMessageCount);
 
-        return "Unknown screenshot error";
+        const uint32_t index = (uint32_t)result;
+        return index < RESULT_COUNT ? messages[index] : "Unknown screenshot error";
     }
 
     Result Capture(const CaptureParams& params, FComplete complete, void* context)

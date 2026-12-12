@@ -17,7 +17,7 @@
 
 #include <stdio.h>
 
-namespace dmRecord
+namespace dmRecorder
 {
     FILE* FileOpen(const char* path, const char* mode);
     int FileRemove(const char* path);

@@ -18,7 +18,7 @@
 namespace dmRecorder
 {
     // Lua event values are shared by the independently linked recorder modules.
-    enum Event
+    enum RecordEvent
     {
         EVENT_STARTED          = 1,
         EVENT_STOPPED          = 2,
