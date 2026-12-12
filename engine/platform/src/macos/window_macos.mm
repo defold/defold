@@ -28,6 +28,7 @@
 {
     @public
     HWindow handle;
+    BOOL    inCloseRequest;
 }
 @end
 
@@ -545,7 +546,8 @@ namespace dmPlatform
     {
         NSWindow* native = window->m_Window;
         DMWindowDelegate* delegate = window->m_Delegate;
-        if (!delegate || native.delegate != delegate)
+        // A modal dialog in the close callback can dispatch another Close or Quit.
+        if (!delegate || native.delegate != delegate || delegate->inCloseRequest)
         {
             return;
         }
@@ -553,12 +555,14 @@ namespace dmPlatform
         // The callback can close, reopen or delete the handle. Only close the original window.
         [native retain];
         [delegate retain];
+        delegate->inCloseRequest = YES;
         const WindowCreateParams& params = window->m_Params;
         if ((!params.m_CloseCallback || params.m_CloseCallback(params.m_CloseCallbackUserData)) && native.delegate == delegate)
         {
             CloseWindow(window);
         }
 
+        delegate->inCloseRequest = NO;
         [native release];
         [delegate release];
     }

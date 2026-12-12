@@ -395,6 +395,45 @@ TEST_F(CocoaWindowTest, VisibilityAutoreleasePools)
     }
 }
 
+struct NestedClose
+{
+    NSWindow* m_Window;
+    int       m_Calls;
+};
+
+static int VetoFirstClose(void* data)
+{
+    NestedClose* close = (NestedClose*)data;
+    if (++close->m_Calls == 1)
+    {
+        [close->m_Window performClose:nil];
+        [NSApp.delegate applicationShouldTerminate:NSApp];
+        return 0;
+    }
+
+    return 1;
+}
+
+// Close and Quit during a pending close must respect its veto and allow a later independent close.
+TEST_F(CocoaWindowTest, NestedCloseRespectsVeto)
+{
+    @autoreleasepool
+    {
+        NestedClose close = {};
+        params.m_CloseCallback = VetoFirstClose;
+        params.m_CloseCallbackUserData = &close;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        close.m_Window = dmPlatform::GetOSXNSWindow(window);
+        [close.m_Window performClose:nil];
+        EXPECT_EQ(1, close.m_Calls);
+        ASSERT_TRUE(dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
+
+        [close.m_Window performClose:nil];
+        EXPECT_EQ(2, close.m_Calls);
+        EXPECT_FALSE(dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
+    }
+}
+
 struct CloseAction
 {
     HWindow             window;
