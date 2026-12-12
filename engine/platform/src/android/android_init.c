@@ -851,6 +851,10 @@ static int32_t addInputEvents(const AInputEvent* event, struct InputEvent* out, 
 
     if (type == AINPUT_EVENT_TYPE_MOTION)
     {
+        if (gamepad_handled)
+        {
+            return 1;
+        }
         int32_t action = AMotionEvent_getAction(event);
         int32_t source = AInputEvent_getSource(event);
         // A move contains all pointers. Down and up identify one pointer by index.

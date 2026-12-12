@@ -61,6 +61,7 @@ extern "C" int32_t __wrap_AKeyEvent_getKeyCode(const AInputEvent* event)
 }
 extern "C" int32_t __wrap_AKeyEvent_getAction(const AInputEvent* event)
 {
+    EXPECT_EQ(AINPUT_EVENT_TYPE_KEY, AInputEvent_getType(event));
     return ((const TestInputEvent*)event)->m_Action;
 }
 extern "C" int32_t __wrap_AKeyEvent_getFlags(const AInputEvent*)
@@ -225,6 +226,27 @@ TEST_F(AndroidJoystickTest, GamepadKeysAreHandled)
     }
     m_Event.m_KeyCode = AKEYCODE_A;
     ASSERT_EQ(0, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+}
+
+// Controller motion may share a pointer id with a finger but must never move it.
+TEST_F(AndroidJoystickTest, ControllerMotionSkipsTouchQueue)
+{
+    m_Event.m_Type = AINPUT_EVENT_TYPE_MOTION;
+    m_Event.m_Source = AINPUT_SOURCE_JOYSTICK;
+    m_Event.m_Action = AMOTION_EVENT_ACTION_MOVE;
+    m_Event.m_PointerCount = 1;
+    m_Event.m_Axes[AMOTION_EVENT_AXIS_X] = 0.25f;
+    m_Event.m_Axes[AMOTION_EVENT_AXIS_HAT_X] = 1.0f;
+    ASSERT_EQ(1, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+    ASSERT_EQ(0.25f, dmNativeJoy[0].Axis[0]);
+    ASSERT_EQ(NATIVE_HAT_RIGHT, dmNativeJoy[0].Hats);
+    ASSERT_EQ(0, g_NumAppInputEvents);
+
+    m_Event.m_Source = AINPUT_SOURCE_DPAD;
+    m_Event.m_Axes[AMOTION_EVENT_AXIS_HAT_X] = -1.0f;
+    ASSERT_EQ(1, dmNativeAndroidHandleInput(0, (AInputEvent*)&m_Event));
+    ASSERT_EQ(NATIVE_HAT_LEFT, dmNativeJoy[0].Hats);
+    ASSERT_EQ(0, g_NumAppInputEvents);
 }
 
 // A multi-touch move must overwrite the event type in every reused queue slot.
