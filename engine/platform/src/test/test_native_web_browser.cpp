@@ -121,6 +121,12 @@ extern "C"
         dmPlatform::SwapBuffers(g_Window);
     }
 
+    EMSCRIPTEN_KEEPALIVE int TestTouchPhase()
+    {
+        WindowTouchData touch;
+        return dmPlatform::GetTouchData(g_Window, &touch, 1) ? (int)touch.m_Phase : -1;
+    }
+
     EMSCRIPTEN_KEEPALIVE int TestGamepadPresent()
     {
         return dmPlatform::GetDeviceState(g_Window, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0);
