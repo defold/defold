@@ -94,17 +94,18 @@ jobs:
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 3
+    timeout-minutes: 4
     outputs:
-      engine-sha: ${{ steps.select.outputs.engine-sha }}
+      engine-sha: ${{ steps.select.outcome == 'success' && steps.select.outputs.engine-sha || '' }}
     steps:
       - name: Checkout editor build selector and recent history
         id: history
         if: >-
-          github.event_name == 'push' && !github.event.created && !github.event.deleted &&
+          github.event_name == 'push' && !github.event.deleted &&
           startsWith(github.ref, 'refs/heads/') && !startsWith(github.ref, 'refs/heads/contrib/') &&
           github.ref_name != 'dev' && github.ref_name != 'beta' && github.ref_name != 'master'
         continue-on-error: true
+        timeout-minutes: 1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: *build_sha
@@ -115,6 +116,8 @@ jobs:
       - name: Check for an editor-only push
         id: select
         if: steps.history.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 ci/editor_only.py

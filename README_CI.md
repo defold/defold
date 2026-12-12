@@ -26,14 +26,21 @@ pointers.
 
 ## Editor-only pushes
 
-The first push to a feature branch builds everything. On subsequent pushes,
-[`select-engine`](/ci/editor_only.py) looks for the latest successful full push
-on that same branch. It checks up to 20 successful runs and 50 commits of
-history. It compares the new tree with the commit that built the engine,
-including any changes from intervening pushes. Only changes confined to the
-listed editor sources, tests, resources, styling, bundle assets and READMEs
-qualify. Changes to shared build inputs or the editor extension documentation
-used by the engine trigger a full build.
+On every feature branch push, including the first, [`select-engine`](/ci/editor_only.py)
+looks for the nearest compatible full build in the last 50 commits of Git
+history. For example, a branch created from `dev` can reuse the engine built
+at the branch point even after `dev` advances. A later push can reuse a newer
+full build from the feature branch.
+
+CI compares the entire tree at the candidate commit with the pushed commit.
+Only changes to the listed editor sources, tests, resources, styling, bundle
+assets and READMEs qualify. Changes to shared build inputs or the editor
+extension documentation used by the engine trigger a full build.
+
+The candidate must have a successful **CI - Main** push in this repository
+with successful Bob build, Bob test and SDK jobs. CI verifies the archived
+files and excludes external contributions and stable builds. Stable Bob uses
+the production build server by default.
 
 When the archived inputs are available, CI builds, signs and tests the new
 editor with that commit's engine, Bob and SDK. The workflow summary shows the
