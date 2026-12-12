@@ -597,6 +597,40 @@ TEST_F(LuaTableTest, SerializeLargeNestedTables)
                           "assert(sys.deserialize(sys.serialize({42}))[1] == 42)"));
 }
 
+// Small appends to a large table must not allocate a new serialization buffer on every call.
+TEST_F(LuaTableTest, SerializeGrowingTableReusesBuffer)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L,
+                               "local t = {string.rep('x', 8192)}\n"
+                               "return sys.serialize, function()\n"
+                               "  t[#t + 1] = #t\n"
+                               "  return sys.serialize(t)\n"
+                               "end"));
+    const int append = lua_gettop(L);
+    ASSERT_TRUE(lua_getupvalue(L, append - 1, 1) != 0);
+    const int cache = lua_gettop(L);
+    uint32_t allocations = 0;
+    lua_pushnil(L);
+    for (int i = 0; i < 32; ++i)
+    {
+        lua_pushvalue(L, append);
+        ASSERT_EQ(0, lua_pcall(L, 0, 0, 0));
+        lua_rawgeti(L, cache, 1);
+        ASSERT_TRUE(lua_isuserdata(L, -1));
+        if (!lua_rawequal(L, -1, -2))
+        {
+            ++allocations;
+        }
+
+        // Pin the weakly cached buffer until the next call so collection cannot affect the count.
+        lua_remove(L, -2);
+    }
+
+    EXPECT_LE(allocations, 2U);
+    lua_settop(L, top);
+}
+
 // The sizing fallback must reuse the Lua stack space released by the initial write.
 TEST_F(LuaTableTest, SerializeNestedTableWithLimitedStack)
 {

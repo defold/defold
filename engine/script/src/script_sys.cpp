@@ -39,6 +39,7 @@
 #include <dlib/socket.h>
 #include <dlib/path.h>
 #include <dlib/align.h>
+#include <dlib/math.h>
 #include <dlib/memory.h>
 #include <resource/resource.h>
 #include "script.h"
@@ -1432,15 +1433,24 @@ union SaveLoadBuffer
         for (;;)
         {
             table_size = CheckTableSize(L, 1);
-            const size_t capacity = (size_t)table_size + alignment - 1;
-            if (capacity < table_size)
+            const size_t required = (size_t)table_size + alignment - 1;
+            if (required < table_size)
             {
                 return luaL_error(L, "Could not allocate %d bytes for table serialization.", table_size);
             }
 
-            if (lua_objlen(L, -1) >= capacity)
+            const size_t cached = lua_objlen(L, -1);
+            if (cached >= required)
             {
                 break;
+            }
+
+            // Leave room for appends when replacing a buffer, with at most 64 KiB of extra space.
+            const size_t growth = dmMath::Min(cached / 2, (size_t)64 * 1024);
+            size_t capacity = required;
+            if (growth <= SIZE_MAX - cached)
+            {
+                capacity = dmMath::Max(required, cached + growth);
             }
 
             lua_pop(L, 1);
