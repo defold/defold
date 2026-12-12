@@ -242,6 +242,29 @@ add_subdirectory("${DEFOLD_HOME}/engine/resource/src/test" resource-tests)
                 self.assertIn(shared['id'], [dep['id'] for dep in target['dependencies']])
                 self.assertFalse(any(src['path'].endswith('.embed.cpp') for src in target['sources']))
 
+    # CI can set the initial count without overriding the local default or a CMake argument.
+    def test_native_test_worker_defaults(self):
+        for workers, expected in (('', 3), ('4', 4), ('0', None)):
+            with self.subTest(workers=workers), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(worker_count LANGUAGES NONE)
+set(ENV{DEFOLD_TEST_JOBS} "${TEST_WORKERS}")
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+file(WRITE "${CMAKE_BINARY_DIR}/workers" "${DEFOLD_TEST_JOBS}")
+''')
+                for override in ({}, {'DEFOLD_TEST_JOBS': 1}):
+                    result = self.configure_project(root, TEST_WORKERS=workers, **override)
+                    if not override and expected is None:
+                        self.assertNotEqual(0, result.returncode)
+                        self.assertIn('DEFOLD_TEST_JOBS must be a positive integer', result.stdout)
+                        continue
+                    self.assertEqual(0, result.returncode, result.stdout)
+                    self.assertEqual(str(override.get('DEFOLD_TEST_JOBS', expected)),
+                                     (root / 'build/workers').read_text())
+
     # Single/batched HTTP suites must use the same lock in focused and aggregate runs.
     def test_server_groups_match_direct_target_locks(self):
         for platform in ('arm64-macos', 'x86_64-linux', 'x86_64-win32'):

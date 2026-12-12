@@ -337,7 +337,10 @@ invocation. Folder outputs and extracted tools remain isolated. Other generators
 use one chain and one source copy to bound JVM memory use.
 
 Native desktop `run_tests` builds its prerequisites, then runs up to three test
-commands concurrently by default. Set
+commands concurrently by default. The `DEFOLD_TEST_JOBS` environment variable
+sets the initial worker count when configuring a fresh build. CI - Main uses
+four workers on arm64-macos and x86_64-linux. An explicit CMake setting takes
+precedence over the environment. Set
 `-DDEFOLD_TEST_JOBS=1` to serialize them, or choose another positive worker
 limit. Tests use the `shared` resource group by default. Independently runnable font,
 sound, texture-codec, gameobject and headless gamesys tests use separate groups.
