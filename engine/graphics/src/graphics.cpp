@@ -3327,8 +3327,9 @@ namespace dmGraphics
 
     bool ReloadProgram(HContext context, HProgram program, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
-        // DX12 constructs a replacement first, preserving the active program on a failed reload.
-        if (GetInstalledAdapterFamily() != ADAPTER_FAMILY_DIRECTX)
+        // DX12 and OpenGL construct a replacement first, preserving the active program on a failed reload.
+        AdapterFamily family = GetInstalledAdapterFamily();
+        if (family != ADAPTER_FAMILY_DIRECTX && family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES)
         {
             DestroyProgram((Program*) program);
         }
