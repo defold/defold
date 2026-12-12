@@ -3121,6 +3121,23 @@ function testMixedTouchAndMouseSources() {
     platform.onTouchMove(touchEvent(context, [primary]));
     assert.strictEqual(library.dmNativeIsMouseLeftButtonFromTouch(), false);
     assert.strictEqual(library.dmNativeIsMousePositionFromTouch(), true);
+
+    // Lifting the finger must not end a physical mouse drag.
+    platform.onTouchEnd(touchEvent(context, [primary], []));
+    assert.strictEqual(library.dmNativeGetMouseButton(0), true);
+    assert.strictEqual(library.dmNativeIsMouseLeftButtonFromTouch(), false);
+    platform.onMouseButtonUp(mouseEvent(context));
+    assert.strictEqual(library.dmNativeGetMouseButton(0), false);
+
+    // A real click takes precedence until its release, then the held touch resumes emulation.
+    platform.onMouseButtonDown(mouseEvent(context));
+    platform.onTouchStart(touchEvent(context, [primary]));
+    assert.strictEqual(library.dmNativeIsMouseLeftButtonFromTouch(), false);
+    platform.onMouseButtonUp(mouseEvent(context));
+    assert.strictEqual(library.dmNativeGetMouseButton(0), true);
+    assert.strictEqual(library.dmNativeIsMouseLeftButtonFromTouch(), true);
+    platform.onTouchCancel(touchEvent(context, [primary], []));
+    assert.strictEqual(library.dmNativeGetMouseButton(0), false);
 }
 
 // Each browser event must increase the engine wheel position for up and decrease it for down.
