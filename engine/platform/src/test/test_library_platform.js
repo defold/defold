@@ -225,16 +225,19 @@ function testGamepadCapabilitiesAndInput() {
     assert.deepStrictEqual(joystickParams.map(param => library.dmNativeGetJoystickParam(0, param)), [1, 2, 3, 0]);
     assert.deepStrictEqual(joystickParams.map(param => library.dmNativeGetJoystickParam(1, param)), [0, 0, 0, 0]);
 
-    assert.strictEqual(library.dmNativeGetJoystickPos(0, 0, library.dmNativeGetJoystickParam(0, joystickParams[1])), 2);
-    assert.strictEqual(library.dmNativeGetJoystickButtons(0, 8, library.dmNativeGetJoystickParam(0, joystickParams[2])), 3);
-    assert.deepStrictEqual([values[0], values[4], values[8], values[9], values[10]], [0.25, -0.5, 1, 0, 1]);
+    // Capacities can exceed the current sample. Only the returned entries should be written.
+    assert.strictEqual(library.dmNativeGetJoystickPos(0, 0, 3), 2);
+    assert.strictEqual(library.dmNativeGetJoystickButtons(0, 12, 4), 3);
+    assert.deepStrictEqual([values[0], values[4], values[12], values[13], values[14]], [0.25, -0.5, 1, 0, 1]);
+    assert.strictEqual(values[8], undefined);
+    assert.strictEqual(values[15], undefined);
 
     gamepads[0] = null;
     context.window.dispatchEvent({ type: "gamepaddisconnected" });
     assert.deepStrictEqual(events, [[0, 1], [0, 0]]);
     assert.deepStrictEqual(joystickParams.map(param => library.dmNativeGetJoystickParam(0, param)), [0, 0, 0, 0]);
     assert.strictEqual(library.dmNativeGetJoystickPos(0, 0, 2), 0);
-    assert.deepStrictEqual([values[0], values[4]], [0, 0]);
+    assert.deepStrictEqual([values[0], values[4]], [0.25, -0.5]);
 }
 
 // Browser gamepad indices can be sparse. Only connected devices in the native slot range reach HID.

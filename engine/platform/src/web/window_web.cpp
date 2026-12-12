@@ -14,7 +14,6 @@
 
 #include <EGL/egl.h>
 #include <dlib/log.h>
-#include <dlib/math.h>
 
 #include "platform_window_opengl.h"
 #include "window.hpp"
@@ -527,8 +526,7 @@ namespace dmPlatform
 
     uint32_t GetJoystickAxes(HWindow, uint32_t index, float* values, uint32_t capacity)
     {
-        uint32_t count = dmMath::Min((uint32_t)dmNativeGetJoystickParam(index, NATIVE_AXES), capacity);
-        return dmNativeGetJoystickPos(index, values, count);
+        return dmNativeGetJoystickPos(index, values, capacity);
     }
 
     uint32_t GetJoystickHats(HWindow, uint32_t, uint8_t*, uint32_t)
@@ -538,8 +536,7 @@ namespace dmPlatform
 
     uint32_t GetJoystickButtons(HWindow, uint32_t index, uint8_t* values, uint32_t capacity)
     {
-        uint32_t count = dmMath::Min((uint32_t)dmNativeGetJoystickParam(index, NATIVE_BUTTONS), capacity);
-        return dmNativeGetJoystickButtons(index, values, count);
+        return dmNativeGetJoystickButtons(index, values, capacity);
     }
 
     int32_t TriggerCloseCallback(HWindow window)
