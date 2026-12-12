@@ -66,8 +66,9 @@ namespace
     static bool             g_FakePlayerPlaying         = false;
     static bool             g_FailPlayerStart           = false;
     static uint32_t         g_PlayerStartFailures       = 0;
-    static bool             g_QueuedNonSilentAudio      = false;
+    static uint32_t         g_QueuedNonSilentBuffers    = 0;
     static float            g_FakeOutputVolume          = 1.0f;
+    static uint32_t (*g_FreeBufferSlots)(dmSound::HDevice device);
 
     static MethodPatch PatchMethod(Class cls, SEL selector, IMP replacement)
     {
@@ -174,7 +175,7 @@ namespace
         {
             if (samples[i] != 0.0f)
             {
-                g_QueuedNonSilentAudio = true;
+                ++g_QueuedNonSilentBuffers;
                 break;
             }
         }
@@ -247,7 +248,7 @@ namespace
             g_FakePlayerPlaying = false;
             g_FailPlayerStart = false;
             g_PlayerStartFailures = 0;
-            g_QueuedNonSilentAudio = false;
+            g_QueuedNonSilentBuffers = 0;
             g_FakeOutputVolume = 1.0f;
         }
 
@@ -265,7 +266,7 @@ namespace
             g_FakePlayerPlaying = false;
             g_FailPlayerStart = false;
             g_PlayerStartFailures = 0;
-            g_QueuedNonSilentAudio = false;
+            g_QueuedNonSilentBuffers = 0;
             g_FakeOutputVolume = 1.0f;
         }
 
@@ -280,6 +281,15 @@ namespace
         uint32_t         m_PatchCount;
         AVAudioMixerNode* m_FakeMixer;
     };
+
+    static uint32_t ReconfigureAfterSlotCheck(dmSound::HDevice device)
+    {
+        uint32_t slots = g_FreeBufferSlots(device);
+        TestAVAudioDevice* av_device = (TestAVAudioDevice*)device;
+        g_FailPlayerStart = true;
+        [[NSNotificationCenter defaultCenter] postNotificationName:AVAudioEngineConfigurationChangeNotification object:av_device->m_Engine];
+        return slots;
+    }
 
     static dmSound::DeviceType* FindSoundDevice(const char* name)
     {
@@ -386,7 +396,7 @@ extern "C" int dmSoundTestAVAudioHandlesMissingIOCycle(bool reconfigure)
     return 0;
 }
 
-extern "C" void dmSoundTestAVAudioFailedStartPreservesShortSound()
+extern "C" void dmSoundTestAVAudioPreservesShortSound(bool fail_on_queue)
 {
     if (@available(macOS 27.0, iOS 27.0, *))
     {
@@ -405,20 +415,49 @@ extern "C" void dmSoundTestAVAudioFailedStartPreservesShortSound()
         const uint32_t start_frame = 12000 - 480;
         ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetStartFrame(instance, start_frame));
         ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(instance));
-        g_FailPlayerStart = true;
-        EXPECT_EQ(dmSound::RESULT_OK, dmSound::Update());
-        EXPECT_EQ(1u, g_PlayerStartFailures);
-        EXPECT_EQ((int64_t)start_frame, dmSound::GetInternalPos(instance));
-        EXPECT_TRUE(dmSound::IsPlaying(instance));
-        EXPECT_FALSE(g_QueuedNonSilentAudio);
 
+        if (fail_on_queue)
+        {
+            dmSound::DeviceType* device_type = FindSoundDevice("default");
+            g_FreeBufferSlots = device_type->m_FreeBufferSlots;
+            device_type->m_FreeBufferSlots = ReconfigureAfterSlotCheck;
+            dmSound::Result result = dmSound::Update();
+            device_type->m_FreeBufferSlots = g_FreeBufferSlots;
+            g_FreeBufferSlots = 0;
+            EXPECT_EQ(dmSound::RESULT_DEVICE_LOST, result);
+            EXPECT_FALSE(dmSound::IsPlaying(instance));
+
+            // The component can release the finished sound before the device recovers.
+            EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
+            EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+        }
+        else
+        {
+            g_FailPlayerStart = true;
+            EXPECT_EQ(dmSound::RESULT_OK, dmSound::Update());
+            EXPECT_EQ((int64_t)start_frame, dmSound::GetInternalPos(instance));
+            EXPECT_TRUE(dmSound::IsPlaying(instance));
+        }
+
+        EXPECT_EQ(1u, g_PlayerStartFailures);
+        EXPECT_EQ(0u, g_QueuedNonSilentBuffers);
+
+        // A second failed start must leave the sound available for the next update.
+        EXPECT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        EXPECT_EQ(2u, g_PlayerStartFailures);
+        EXPECT_EQ(0u, g_QueuedNonSilentBuffers);
         g_FailPlayerStart = false;
         EXPECT_EQ(dmSound::RESULT_OK, dmSound::Update());
-        EXPECT_TRUE(g_QueuedNonSilentAudio);
-        EXPECT_FALSE(dmSound::IsPlaying(instance));
+        EXPECT_EQ(1u, g_QueuedNonSilentBuffers);
+        if (!fail_on_queue)
+        {
+            EXPECT_FALSE(dmSound::IsPlaying(instance));
+            EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
+            EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+        }
 
-        EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
-        EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(data));
+        EXPECT_EQ(dmSound::RESULT_NOTHING_TO_PLAY, dmSound::Update());
+        EXPECT_EQ(1u, g_QueuedNonSilentBuffers);
         EXPECT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
     }
     else

@@ -359,7 +359,7 @@ static bool MakeOpusWithLargeTags(const uint8_t* src, uint32_t src_size, dmArray
 #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_IOS)
 extern "C" int  dmSoundTestAVAudioReconfigureHandlesEngineStoppedAfterRestart();
 extern "C" int  dmSoundTestAVAudioHandlesMissingIOCycle(bool reconfigure);
-extern "C" void dmSoundTestAVAudioFailedStartPreservesShortSound();
+extern "C" void dmSoundTestAVAudioPreservesShortSound(bool fail_on_queue);
 #endif
 #if defined(DM_PLATFORM_IOS)
 extern "C" int dmSoundTestConfigureIOSAudioSessionForPlayback();
@@ -3424,10 +3424,16 @@ TEST(SoundAVAudio, StartHandlesMissingIOCycle)
     ASSERT_EQ(1, result);
 }
 
-// Verify the mixer preserves a short sound across a failed start and queues it on the next update.
+// Verify the mixer preserves a short sound across failed starts and queues it once on recovery.
 TEST(SoundAVAudio, FailedStartPreservesShortSound)
 {
-    dmSoundTestAVAudioFailedStartPreservesShortSound();
+    dmSoundTestAVAudioPreservesShortSound(false);
+}
+
+// Verify a configuration change after the slot check cannot discard the last mixed buffer (#14027).
+TEST(SoundAVAudio, FailedQueuePreservesShortSound)
+{
+    dmSoundTestAVAudioPreservesShortSound(true);
 }
 #endif
 

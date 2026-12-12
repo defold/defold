@@ -267,6 +267,7 @@ namespace dmSound
         uint32_t                m_DecoderTempOutputCapacity;
 
         void*                   m_OutBuffers[SOUND_OUTBUFFER_MAX_COUNT];
+        const void*             m_PendingOutBuffer; // Rejected output in m_OutBuffers, queued before the next mix
         uint16_t                m_OutBufferCount;
         uint16_t                m_NextOutBuffer;
         uint8_t                 m_UseFloatOutput : 1;
@@ -374,7 +375,10 @@ namespace dmSound
         }
 
         sound->m_FrameCount = sound->m_DeviceFrameCount;
-        sound->m_NextOutBuffer = 0;
+        if (!sound->m_PendingOutBuffer)
+        {
+            sound->m_NextOutBuffer = 0;
+        }
 
         return RESULT_OK;
     }
@@ -568,6 +572,7 @@ namespace dmSound
             sound->m_OutBuffers[i] = AllocBuffer(sound->m_DeviceFrameCount * (sound->m_UseFloatOutput ? sizeof(float) : sizeof(int16_t)) * SOUND_MAX_MIX_CHANNELS);
         }
         sound->m_NextOutBuffer = 0;
+        sound->m_PendingOutBuffer = 0;
 
         sound->m_GroupMap.SetCapacity(MAX_GROUPS * 2 + 1, MAX_GROUPS);
         for (uint32_t i = 0; i < MAX_GROUPS; ++i) {
@@ -2191,6 +2196,25 @@ namespace dmSound
         }
     }
 
+    static Result QueueBuffer(SoundSystem* sound, const void* samples, uint32_t frame_count)
+    {
+        DM_PROFILE("QueueBuffer");
+        Result result = sound->m_DeviceType->m_Queue(sound->m_Device, samples, frame_count);
+        if (result == RESULT_DEVICE_LOST || result == RESULT_INIT_ERROR)
+        {
+            // AVAudio can lose the device between checking slots and queueing. The mixer
+            // owns this buffer across resets. Variable-size devices may accept fewer frames.
+            if (result == RESULT_DEVICE_LOST && !sound->m_DeviceType->m_GetAvailableFrames)
+            {
+                sound->m_PendingOutBuffer = samples;
+            }
+
+            NotifyDeviceInvalidated();
+        }
+
+        return result;
+    }
+
     static Result UpdateInternal(SoundSystem* sound)
     {
         DM_PROFILE(__FUNCTION__);
@@ -2240,10 +2264,6 @@ namespace dmSound
         else if (sound->m_IsAudioInterrupted && !currentIsAudioInterrupted)
         {
             sound->m_IsAudioInterrupted = false;
-            if (active_instance_count == 0 && sound->m_IsDeviceStarted == false)
-            {
-                return RESULT_NOTHING_TO_PLAY;
-            }
         }
 
         if (sound->m_IsAudioInterrupted)
@@ -2252,12 +2272,8 @@ namespace dmSound
             return RESULT_OK;
         }
 
-        if (active_instance_count == 0 && sound->m_IsDeviceStarted == false)
-        {
-            return RESULT_NOTHING_TO_PLAY;
-        }
-
-        if (active_instance_count == 0)
+        // A short sound may already have finished and been deleted while its buffer is pending.
+        if (active_instance_count == 0 && !sound->m_PendingOutBuffer)
         {
             #if defined(__EMSCRIPTEN__)
             if (sound->m_IsDeviceStarted)
@@ -2306,6 +2322,22 @@ namespace dmSound
         }
 
         uint32_t free_slots = sound->m_DeviceType->m_FreeBufferSlots(sound->m_Device);
+        if (free_slots > 0 && sound->m_PendingOutBuffer)
+        {
+            Result result = QueueBuffer(sound, sound->m_PendingOutBuffer, sound->m_DeviceFrameCount);
+            if (result != RESULT_OK)
+            {
+                return result;
+            }
+
+            sound->m_PendingOutBuffer = 0;
+            --free_slots;
+            if (active_instance_count == 0)
+            {
+                return RESULT_OK;
+            }
+        }
+
         if (free_slots > 0)
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_SoundSystem->m_Mutex);
@@ -2351,19 +2383,12 @@ namespace dmSound
                 sound->m_NextOutBuffer = (sound->m_NextOutBuffer + 1) % sound->m_OutBufferCount;
             }
 
-            dmSound::Result queue_result;
-
             // DEF-2540: Make sure to keep feeding the sound device if audio is being generated,
             // if you don't you'll get more slots free, thus updating sound (redundantly) every call,
             // resulting in a huge performance hit. Also, you'll fast forward the sounds.
+            Result queue_result = QueueBuffer(sound, sound->m_OutBuffers[buffer_index], frame_count);
+            if (queue_result == RESULT_INIT_ERROR || queue_result == RESULT_DEVICE_LOST)
             {
-                DM_PROFILE("QueueBuffer");
-                queue_result = sound->m_DeviceType->m_Queue(sound->m_Device, sound->m_OutBuffers[buffer_index], frame_count);
-            }
-
-            if (queue_result == dmSound::RESULT_INIT_ERROR || queue_result == dmSound::RESULT_DEVICE_LOST)
-            {
-                NotifyDeviceInvalidated();
                 return queue_result;
             }
 
