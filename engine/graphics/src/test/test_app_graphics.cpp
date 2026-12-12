@@ -33,6 +33,10 @@
 #include "../webgpu/graphics_webgpu_private.h"
 #endif
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+#include "../opengl/graphics_opengl_defines.h"
+#endif
+
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
 #include "vulkan_depth_test.h"
 #endif
@@ -1866,6 +1870,159 @@ struct UniformBufferRestoreTest : ITest
     }
 };
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+// The simulated loss leaves GL errors behind
+static void DrainGLErrors()
+{
+    while (glGetError() != GL_NO_ERROR)
+    {
+    }
+}
+
+// Run with "opengl pipeline-state-restore". A restored context starts with the GL default state, so blending
+// enabled before the loss must be enabled again before the first draw after the restore. Guards against the
+// applied state cache skipping glEnable(GL_BLEND), which drew transparent objects opaque after a WebGL restore.
+struct PipelineStateRestoreTest : ITest
+{
+    dmGraphics::ShaderDesc         m_ShaderDesc;
+    dmGraphics::HProgram           m_Program;
+    dmGraphics::HVertexDeclaration m_VertexDeclaration;
+    dmGraphics::HVertexBuffer      m_VertexBuffer;
+    uint32_t                       m_FrameIndex;
+    bool                           m_Restored;
+
+    PipelineStateRestoreTest()
+    : m_ShaderDesc(), m_Program(0), m_VertexDeclaration(0), m_VertexBuffer(0), m_FrameIndex(0), m_Restored(false)
+    {
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Pipeline state restore test requires the OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        const char* vertex_source =
+            "#version 330\n"
+            "in vec2 pos;\n"
+            "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
+        const char* fragment_source =
+            "#version 330\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = vec4(1.0, 1.0, 1.0, 0.5); }\n";
+        AddShaderWithType(&m_ShaderDesc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) vertex_source, strlen(vertex_source));
+        AddShaderWithType(&m_ShaderDesc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) fragment_source, strlen(fragment_source));
+        AddShaderResource(&m_ShaderDesc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+
+        char error_buffer[1024] = {};
+        m_Program = dmGraphics::NewProgram(context, &m_ShaderDesc, error_buffer, sizeof(error_buffer));
+        if (!m_Program)
+        {
+            dmLogError("Pipeline state restore test program creation failed: %s", error_buffer);
+            engine->m_Failed = true;
+            return;
+        }
+
+        // The triangle covers the viewport
+        const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+        m_VertexBuffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+        dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
+        m_VertexDeclaration = dmGraphics::NewVertexDeclaration(context, streams);
+        dmGraphics::DeleteVertexStreamDeclaration(streams);
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::SetViewport(context, 0, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1.0f, 0);
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::EnableState(context, dmGraphics::STATE_BLEND);
+        dmGraphics::SetBlendFunc(context, dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+        dmGraphics::EnableProgram(context, m_Program);
+        dmGraphics::EnableVertexBuffer(context, m_VertexBuffer, 0);
+        dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, m_Program);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        dmGraphics::DisableVertexDeclaration(context, m_VertexDeclaration);
+        dmGraphics::DisableVertexBuffer(context, m_VertexBuffer);
+        dmGraphics::DisableProgram(context);
+
+        // Half of white blended over black
+        uint8_t pixel[4] = {};
+        dmGraphics::ReadPixels(context, dmGraphics::GetWindowWidth(context) / 2, dmGraphics::GetWindowHeight(context) / 2, 1, 1, pixel, sizeof(pixel));
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            if (pixel[i] < 120 || pixel[i] > 136)
+            {
+                dmLogError("Pipeline state restore frame %u%s: expected a blended 128, got %u,%u,%u,%u",
+                           m_FrameIndex, m_Restored ? " after restore" : "", pixel[0], pixel[1], pixel[2], pixel[3]);
+                engine->m_Failed = true;
+                break;
+            }
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        ++m_FrameIndex;
+        if (m_FrameIndex == 2)
+        {
+            dmGraphics::InvalidateGraphicsHandles(context);
+            dmGraphics::RecreateGraphicsHandles(context);
+            char error_buffer[1024] = {};
+            if (!dmGraphics::ReloadProgram(context, m_Program, &m_ShaderDesc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Pipeline state restore test program reload failed: %s", error_buffer);
+                engine->m_Failed = true;
+            }
+            const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+            dmGraphics::SetVertexBufferData(m_VertexBuffer, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+
+            // The live desktop context keeps its state, so reset it to the GL defaults as a restored context has it
+            glDisable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ZERO);
+            m_Restored = true;
+        }
+
+        if (engine->m_Failed || m_FrameIndex == 4)
+        {
+            if (!engine->m_Failed)
+            {
+                dmLogInfo("Pipeline state restore: blending applied again after a simulated context loss");
+            }
+            engine->m_Running = 0;
+        }
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_VertexDeclaration)
+        {
+            dmGraphics::DeleteVertexDeclaration(m_VertexDeclaration);
+        }
+        if (m_VertexBuffer)
+        {
+            dmGraphics::DeleteVertexBuffer(m_VertexBuffer);
+        }
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+        }
+        DeleteShaderDesc(&m_ShaderDesc);
+    }
+};
+
+#endif
+
 // Run with "opengl render-target-restore". Render targets of each attachment kind are drawn to and
 // shown on screen, before and after a simulated context loss, and a restore without a loss keeps
 // their content. Guards the render target restore, which runs the code that creates them.
@@ -3427,6 +3584,13 @@ static void* EngineCreate(int argc, char** argv)
         dmLogInfo("test_app_graphics: running UniformBufferRestoreTest");
         engine->m_Test = new UniformBufferRestoreTest();
     }
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+    else if (HasArgument("pipeline-state-restore"))
+    {
+        dmLogInfo("test_app_graphics: running PipelineStateRestoreTest");
+        engine->m_Test = new PipelineStateRestoreTest();
+    }
+#endif
     else if (HasArgument("render-target-restore"))
     {
         dmLogInfo("test_app_graphics: running RenderTargetRestoreTest");
@@ -3775,7 +3939,7 @@ int main(int argc, char **argv)
         return 1;
     jc_test_init(&argc, argv);
     int result = jc_test_run_all();
-    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore"))
+    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore"))
     {
         printf("GRAPHICS_BUFFER_REPLACEMENT_RESULT=%d\n", result);
         fflush(stdout);

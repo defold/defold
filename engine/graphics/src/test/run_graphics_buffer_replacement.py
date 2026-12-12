@@ -11,7 +11,8 @@ import sys
 
 MODES = (('buffer-replacement', ('metal', 'opengl')),
          ('uniform-buffer-restore', ('opengl',)),
-         ('render-target-restore', ('opengl',)))
+         ('render-target-restore', ('opengl',)),
+         ('pipeline-state-restore', ('opengl',)))
 
 
 def main(argv=None):

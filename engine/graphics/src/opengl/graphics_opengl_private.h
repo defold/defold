@@ -245,6 +245,8 @@ namespace dmGraphics
         uint32_t                m_RGB8ETC2Support                  : 1;
         uint32_t                m_3DTextureSupport                 : 1;
         uint32_t                m_BlendEquationMinMaxSupport       : 1;
+        // A restored context starts from the GL defaults, not from the last applied state
+        uint32_t                m_PipelineStateUnknown             : 1;
     };
 }
 #endif // __GRAPHICS_DEVICE_OPENGL__

@@ -999,7 +999,8 @@ static inline bool IsNativeContextLost()
             ps_dirty.m_StencilEnabled   = 0;
         }
 
-        #define HAS_CHANGED(name) (ps_applied.name != ps_dirty.name)
+        const bool apply_all = context->m_PipelineStateUnknown;
+        #define HAS_CHANGED(name) (apply_all || ps_applied.name != ps_dirty.name)
 
         // Enable/disable fixed pipeline states that are tracked in PipelineState
         if (HAS_CHANGED(m_DepthTestEnabled))
@@ -1165,7 +1166,7 @@ static inline bool IsNativeContextLost()
         }
 
         // Scissor rectangle
-        if (memcmp(context->m_ScissorRect, context->m_ScissorRectDirty, sizeof(context->m_ScissorRect)) != 0)
+        if (apply_all || memcmp(context->m_ScissorRect, context->m_ScissorRectDirty, sizeof(context->m_ScissorRect)) != 0)
         {
             glScissor((GLint) context->m_ScissorRectDirty[0],
                       (GLint) context->m_ScissorRectDirty[1],
@@ -1177,6 +1178,7 @@ static inline bool IsNativeContextLost()
         }
 
         ps_applied = ps_dirty;
+        context->m_PipelineStateUnknown = 0;
 
         #undef HAS_CHANGED
     }
@@ -6705,6 +6707,7 @@ static inline bool IsNativeContextLost()
         // recreate paths. Here we only restore objects the resource layer never touches, with the
         // code that creates them at initialization. A live VAO is kept by a reload without a loss.
         EnsureGLVertexArray(context, context->m_GlobalVAO);
+        context->m_PipelineStateUnknown = 1;
 
         // Render targets (and the attachment storage they own) are restored wholesale — runtime-created
         // ones have no resource recreate path, and their contents are transient. This runs before the
