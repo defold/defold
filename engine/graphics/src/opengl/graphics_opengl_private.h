@@ -157,6 +157,9 @@ namespace dmGraphics
         dmArray<OpenGLScratchUniformBuffer> m_UniformBuffers;
         dmArray<uint32_t>                  m_StorageBufferBindings;
         Type                                m_TextureUnitTypes[DM_MAX_TEXTURE_UNITS];
+        // The GL handles generation it was linked in. A program created while the context was lost is described from
+        // the shader reflection, and one invalidated with the context keeps its old reflection, until its reload.
+        uint32_t                            m_LinkedGeneration;
     };
 
     /*
@@ -214,6 +217,7 @@ namespace dmGraphics
         // Counter to keep track of various modifications. Used for cache flush etc
         // Version zero is never used
         uint32_t                m_ModificationVersion;
+        uint32_t                m_GLHandlesGeneration;
         uint32_t                m_IndexBufferFormatSupport;
         uint32_t                m_DepthBufferBits;
         uint32_t                m_FrameBufferInvalidateBits;

@@ -14,6 +14,7 @@
 
 // Creating a small app test for initializing an running a small graphics app
 
+#include <algorithm>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2114,6 +2115,205 @@ struct TextureSubUpdateRestoreTest : ITest
     }
 };
 
+// Run with "opengl program-created-while-lost". A program can't be compiled while the context is lost, but a
+// collection loaded then still creates its shaders and the materials built from them. Verifies that the program
+// is then described from the shader reflection with every uniform and attribute the linked program reports, that
+// it ignores constants and draws until its reload, as does a program the restore didn't reload, and that the reload
+// after the restore links it. Guards against proxy loads failing during a WebGL context loss, against materials
+// created then missing constants or samplers, and against draws with unrestored programs asserting on GL errors.
+struct ProgramCreatedWhileLostTest : ITest
+{
+    static void BuildShaderDesc(dmGraphics::ShaderDesc* desc, const char* fragment_source)
+    {
+        const char* vertex_source =
+            "#version 330\n"
+            "in vec2 pos;\n"
+            "in vec2 uv;\n"
+            "in vec4 unused_input;\n"
+            "out vec2 var_uv;\n"
+            "void main() { var_uv = uv; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+        AddShaderWithType(desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) vertex_source, strlen(vertex_source));
+        AddShaderWithType(desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) fragment_source, strlen(fragment_source));
+
+        dmGraphics::ShaderDesc::ResourceTypeInfo* light = AddShaderType(desc, "Light");
+        AddShaderTypeMember(desc, light, "color", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderTypeMember(desc, light, "params", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 16, 1);
+        dmGraphics::ShaderDesc::ResourceTypeInfo* block = AddShaderType(desc, "LostUniforms");
+        AddShaderTypeMember(desc, block, "tint", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderTypeMember(desc, block, "view", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4, 16, 1);
+        AddShaderTypeMember(desc, block, "lights", 0, 80, 2);
+
+        uint8_t vertex = dmGraphics::SHADER_STAGE_FLAG_VERTEX;
+        uint8_t fragment = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
+        AddShaderResource(desc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, vertex);
+        AddShaderResource(desc, "uv", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 1, 0, BINDING_TYPE_INPUT, vertex);
+        // The reflection keeps what the shader declares, the driver drops what it doesn't use
+        AddShaderResource(desc, "unused_input", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 2, 0, BINDING_TYPE_INPUT, vertex);
+        AddShaderResource(desc, "unused_tex", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D, -1, 3, 0, BINDING_TYPE_TEXTURE, 0, fragment);
+        AddShaderResource(desc, "unused_tex_separated", dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER, -1, 4, 0, BINDING_TYPE_TEXTURE, 0, fragment);
+        AddShaderResource(desc, "LostUniforms", (dmGraphics::ShaderDesc::ShaderDataType) -1, 1, 0, 0, BINDING_TYPE_UNIFORM_BUFFER, 144, fragment);
+        // The texture and the sampler apart, as the shader builder describes them for the backends that need it
+        AddShaderResource(desc, "tex", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D, -1, 1, 0, BINDING_TYPE_TEXTURE, 0, fragment);
+        AddShaderResource(desc, "tex_separated", dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER, -1, 2, 0, BINDING_TYPE_TEXTURE, 0, fragment);
+    }
+
+    static void Describe(dmGraphics::HProgram program, dmArray<uint64_t>& out)
+    {
+        uint32_t uniform_count = dmGraphics::GetUniformCount(program);
+        uint32_t attribute_count = dmGraphics::GetAttributeCount(program);
+        out.SetCapacity(uniform_count + attribute_count);
+        for (uint32_t i = 0; i < uniform_count; ++i)
+        {
+            dmGraphics::Uniform uniform;
+            dmGraphics::GetUniform(program, i, &uniform);
+            if (uniform.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION)
+            {
+                out.Push(uniform.m_NameHash ^ ((uint64_t) uniform.m_Type << 56) ^ ((uint64_t) uniform.m_Count << 48));
+            }
+        }
+        for (uint32_t i = 0; i < attribute_count; ++i)
+        {
+            dmhash_t name_hash;
+            dmGraphics::Type type;
+            uint32_t element_count, num_values;
+            int32_t location;
+            dmGraphics::GetAttribute(program, i, &name_hash, &type, &element_count, &num_values, &location);
+            out.Push(name_hash ^ ((uint64_t) type << 56) ^ ((uint64_t) element_count << 48) ^ 1);
+        }
+        std::sort(out.Begin(), out.End());
+    }
+
+    // Fails on the GL error of a uniform set or draw made without a linked program
+    static void DrawUnlinked(dmGraphics::HContext context, dmGraphics::HProgram program)
+    {
+        const dmVMath::Vector4 tint(1.0f);
+        dmGraphics::EnableProgram(context, program);
+        DrainGLErrors();
+        for (uint32_t i = 0; i < dmGraphics::GetUniformCount(program); ++i)
+        {
+            dmGraphics::Uniform uniform;
+            dmGraphics::GetUniform(program, i, &uniform);
+            if (uniform.m_Type == dmGraphics::TYPE_FLOAT_VEC4)
+            {
+                dmGraphics::SetConstantV4(context, &tint, 1, uniform.m_Location);
+            }
+        }
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        dmGraphics::DisableProgram(context);
+    }
+
+    static bool Equal(dmArray<uint64_t>& a, dmArray<uint64_t>& b)
+    {
+        return a.Size() == b.Size() && memcmp(a.Begin(), b.Begin(), a.Size() * sizeof(uint64_t)) == 0;
+    }
+
+    static bool Includes(dmArray<uint64_t>& a, dmArray<uint64_t>& b)
+    {
+        return std::includes(a.Begin(), a.End(), b.Begin(), b.End());
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Program created while lost test requires the OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        const char* fragment_source =
+            "#version 330\n"
+            "struct Light { vec4 color; vec4 params; };\n"
+            "layout(std140) uniform LostUniforms { vec4 tint; mat4 view; Light lights[2]; };\n"
+            "uniform sampler2D tex;\n"
+            "uniform sampler2D unused_tex;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = view * tint * texture(tex, var_uv) + lights[0].color + lights[1].params; }\n";
+        dmGraphics::ShaderDesc desc = {};
+        BuildShaderDesc(&desc, fragment_source);
+        // Nothing can be compiled while the context is lost, so the source must not be needed then
+        dmGraphics::ShaderDesc lost_desc = {};
+        BuildShaderDesc(&lost_desc, "not compiled while the context is lost");
+
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &lost_desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+        if (!linked || !placeholder)
+        {
+            dmLogError("Program created while lost: linked %d, placeholder %d: %s", linked != 0, placeholder != 0, error_buffer);
+            engine->m_Failed = true;
+        }
+        else
+        {
+            dmArray<uint64_t> linked_description, placeholder_description;
+            Describe(linked, linked_description);
+            Describe(placeholder, placeholder_description);
+            // What the driver dropped is left over in the placeholder, and the reload invalidates it
+            if (!Includes(placeholder_description, linked_description) || placeholder_description.Size() != linked_description.Size() + 2)
+            {
+                dmLogError("Program created while lost: %u uniforms and attributes described, the linked program has %u and 2 unused",
+                           placeholder_description.Size(), linked_description.Size());
+                engine->m_Failed = true;
+            }
+
+            // Rendering resumed without the reload draws with it
+            DrawUnlinked(context, placeholder);
+
+            dmGraphics::InvalidateGraphicsHandles(context);
+            dmGraphics::RecreateGraphicsHandles(context);
+            // A program the reload skipped, as it isn't in any mount, or failed to reload is drawn with too
+            DrawUnlinked(context, linked);
+            if (!dmGraphics::ReloadProgram(context, placeholder, &desc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Program created while lost: reload failed: %s", error_buffer);
+                engine->m_Failed = true;
+            }
+            dmArray<uint64_t> reloaded_description;
+            Describe(placeholder, reloaded_description);
+            if (!Equal(linked_description, reloaded_description))
+            {
+                dmLogError("Program created while lost: the reloaded program differs from the linked one");
+                engine->m_Failed = true;
+            }
+        }
+
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+
+        // A collection unloaded before the restore deletes its programs without a reload
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram unloaded = dmGraphics::NewProgram(context, &lost_desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+        if (unloaded)
+        {
+            dmGraphics::DeleteProgram(context, unloaded);
+        }
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        DeleteShaderDesc(&lost_desc);
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        if (!engine->m_Failed)
+        {
+            dmLogInfo("Program created while lost: described from the reflection, and linked by the reload");
+        }
+        engine->m_Running = 0;
+    }
+};
 #endif
 
 // Run with "opengl render-target-restore". Render targets of each attachment kind are drawn to and
@@ -3678,6 +3878,11 @@ static void* EngineCreate(int argc, char** argv)
         engine->m_Test = new UniformBufferRestoreTest();
     }
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+    else if (HasArgument("program-created-while-lost"))
+    {
+        dmLogInfo("test_app_graphics: running ProgramCreatedWhileLostTest");
+        engine->m_Test = new ProgramCreatedWhileLostTest();
+    }
     else if (HasArgument("texture-subupdate-restore"))
     {
         dmLogInfo("test_app_graphics: running TextureSubUpdateRestoreTest");
@@ -4037,7 +4242,7 @@ int main(int argc, char **argv)
         return 1;
     jc_test_init(&argc, argv);
     int result = jc_test_run_all();
-    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore") || HasArgument("texture-subupdate-restore"))
+    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore") || HasArgument("texture-subupdate-restore") || HasArgument("program-created-while-lost"))
     {
         printf("GRAPHICS_BUFFER_REPLACEMENT_RESULT=%d\n", result);
         fflush(stdout);

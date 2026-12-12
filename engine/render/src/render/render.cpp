@@ -2420,16 +2420,22 @@ namespace dmRender
         PlatformSetupContextEventCallback(context, callback);
     }
 
+    static void SetContextLost(RenderContext* render_context, bool lost)
+    {
+        dmAtomicStoreRelease32(&render_context->m_IsContextLost, lost ? 1 : 0);
+        dmGraphics::SetContextLost(render_context->m_GraphicsContext, lost);
+        if (render_context->m_GraphicsService)
+        {
+            SetGraphicsServiceContextLost(render_context->m_GraphicsService, lost);
+        }
+    }
+
     void OnContextEvent(void* context, RenderContextEvent event_type)
     {
         RenderContext* render_context = (RenderContext*)context;
         if (event_type == dmRender::CONTEXT_LOST)
         {
-            dmAtomicStoreRelease32(&render_context->m_IsContextLost, 1);
-            if (render_context->m_GraphicsService)
-            {
-                SetGraphicsServiceContextLost(render_context->m_GraphicsService, true);
-            }
+            SetContextLost(render_context, true);
 
             // A reload in flight recreates into the lost context; the restore starts a new one.
             CancelResourceReload(render_context);
@@ -2453,11 +2459,7 @@ namespace dmRender
             }
 
             // Allow resource rebuilding before drawing is explicitly resumed.
-            dmAtomicStoreRelease32(&render_context->m_IsContextLost, 0);
-            if (render_context->m_GraphicsService)
-            {
-                SetGraphicsServiceContextLost(render_context->m_GraphicsService, false);
-            }
+            SetContextLost(render_context, false);
         }
 
         if (render_context->m_Recording.m_CallbackInfo != 0x0)

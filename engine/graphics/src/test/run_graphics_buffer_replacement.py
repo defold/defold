@@ -13,7 +13,8 @@ MODES = (('buffer-replacement', ('metal', 'opengl')),
          ('uniform-buffer-restore', ('opengl',)),
          ('render-target-restore', ('opengl',)),
          ('pipeline-state-restore', ('opengl',)),
-         ('texture-subupdate-restore', ('opengl',)))
+         ('texture-subupdate-restore', ('opengl',)),
+         ('program-created-while-lost', ('opengl',)))
 
 
 def main(argv=None):

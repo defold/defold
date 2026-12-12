@@ -7477,6 +7477,49 @@ TEST_F(dmRenderTest, ExplicitUniformBuffersUseEffectiveMaterial)
     dmGraphics::DeleteProgram(m_GraphicsContext, original_program);
 }
 
+static void BuildSamplerOrderShader(dmGraphics::ShaderDescBuilder& builder, bool cube_first)
+{
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+    if (cube_first)
+    {
+        builder.AddTexture("tex_cube", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER_CUBE);
+    }
+    builder.AddTexture("tex_2d", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    if (!cube_first)
+    {
+        builder.AddTexture("tex_cube", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER_CUBE);
+    }
+}
+
+// A program created while the graphics context is lost is described from the shader reflection, and lists its
+// samplers in another order than the program its reload links. Verifies that the reload types the material's
+// sampler units by name. Guards against textures failing to bind to a material created during a context loss.
+TEST_F(dmRenderTest, ReloadedProgramTypesSamplersByName)
+{
+    dmGraphics::ShaderDescBuilder created_builder, reloaded_builder;
+    BuildSamplerOrderShader(created_builder, true);
+    BuildSamplerOrderShader(reloaded_builder, false);
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, created_builder.Get(), 0, 0);
+    dmRender::HMaterial material = dmRender::NewMaterial(m_Context, program);
+    dmhash_t tex_2d = dmHashString64("tex_2d");
+    dmhash_t tex_cube = dmHashString64("tex_cube");
+    ASSERT_TRUE(dmRender::SetMaterialSampler(material, tex_2d, 0, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+    ASSERT_TRUE(dmRender::SetMaterialSampler(material, tex_cube, 1, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+
+    ASSERT_TRUE(dmGraphics::ReloadProgram(m_GraphicsContext, program, reloaded_builder.Get(), 0, 0));
+    dmRender::RenderObject ro;
+    dmRender::ApplyMaterialConstants(m_Context, material, &ro);
+
+    ASSERT_EQ(dmGraphics::TEXTURE_TYPE_2D, material->m_Samplers[0].m_Type);
+    ASSERT_EQ(dmGraphics::TEXTURE_TYPE_CUBE_MAP, material->m_Samplers[1].m_Type);
+    ASSERT_EQ(dmGraphics::FindUniformLocation(program, tex_2d), material->m_Samplers[0].m_Location);
+    ASSERT_EQ(dmGraphics::FindUniformLocation(program, tex_cube), material->m_Samplers[1].m_Location);
+
+    dmRender::DeleteMaterial(m_Context, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
 TEST_F(dmRenderTest, ConstantTypeTimeSetsTimeAndDt)
 {
     // Build a simple shader with a single vec4 uniform "time" backed by a uniform buffer.

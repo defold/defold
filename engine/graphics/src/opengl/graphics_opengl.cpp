@@ -3344,8 +3344,21 @@ static inline bool IsNativeContextLost()
         }
     }
 
-    static void DrawSetup(OpenGLContext* context)
+    // Rendering can be resumed after a restore without reloading the resources, and a reload can skip or fail
+    // on a program, which then has nothing to draw with
+    static inline bool IsUnlinkedProgramEnabled(OpenGLContext* context)
     {
+        return context->m_CurrentProgram && context->m_CurrentProgram->m_LinkedGeneration != context->m_GLHandlesGeneration;
+    }
+
+    // Returns false when there is nothing to draw with
+    static bool DrawSetup(OpenGLContext* context)
+    {
+        if (IsUnlinkedProgramEnabled(context))
+        {
+            return false;
+        }
+
         ApplyPipelineState(context);
 
         OpenGLProgram* program = context->m_CurrentProgram;
@@ -3512,6 +3525,7 @@ static inline bool IsNativeContextLost()
                 }
             }
         }
+        return true;
     }
 
     static void OpenGLStorageBufferBarrier(OpenGLContext* context)
@@ -3540,7 +3554,10 @@ static inline bool IsNativeContextLost()
         OpenGLBuffer* index_buffer = (OpenGLBuffer*) buffer;
         OpenGLContext* context = (OpenGLContext*) _context;
 
-        DrawSetup(context);
+        if (!DrawSetup(context))
+        {
+            return;
+        }
 
         glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER, GetGLHandle(context, index_buffer->m_Id));
         CHECK_GL_ERROR;
@@ -3565,7 +3582,10 @@ static inline bool IsNativeContextLost()
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
         assert(context);
 
-        DrawSetup(context);
+        if (!DrawSetup(context))
+        {
+            return;
+        }
 
         if (context->m_InstancingSupport)
         {
@@ -4429,6 +4449,93 @@ static inline bool IsNativeContextLost()
         return true;
     }
 
+    static GLenum GetOpenGLAttributeType(ShaderDesc::ShaderDataType type)
+    {
+        switch (type)
+        {
+            case ShaderDesc::SHADER_TYPE_INT:   return GL_INT;
+            case ShaderDesc::SHADER_TYPE_UINT:  return GL_UNSIGNED_INT;
+            case ShaderDesc::SHADER_TYPE_VEC2:  return GL_FLOAT_VEC2;
+            case ShaderDesc::SHADER_TYPE_VEC3:  return GL_FLOAT_VEC3;
+            case ShaderDesc::SHADER_TYPE_VEC4:  return GL_FLOAT_VEC4;
+            case ShaderDesc::SHADER_TYPE_MAT2:  return GL_FLOAT_MAT2;
+            case ShaderDesc::SHADER_TYPE_MAT3:  return GL_FLOAT_MAT3;
+            case ShaderDesc::SHADER_TYPE_MAT4:  return GL_FLOAT_MAT4;
+            default:                            return GL_FLOAT;
+        }
+    }
+
+    // The reflection describes textures and samplers apart, as some backends use them, while the GLSL program
+    // combines them into the sampler uniform named after the texture
+    static void CombinePlaceholderSamplers(OpenGLProgram* program)
+    {
+        dmArray<Uniform>& uniforms = program->m_BaseProgram.m_Uniforms;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < uniforms.Size(); ++i)
+        {
+            Uniform uniform = uniforms[i];
+            switch (uniform.m_Type)
+            {
+                case TYPE_SAMPLER:
+                    free(uniform.m_Name);
+                    continue;
+                case TYPE_TEXTURE_2D:       uniform.m_Type = TYPE_SAMPLER_2D; break;
+                case TYPE_TEXTURE_2D_ARRAY: uniform.m_Type = TYPE_SAMPLER_2D_ARRAY; break;
+                case TYPE_TEXTURE_CUBE:     uniform.m_Type = TYPE_SAMPLER_CUBE; break;
+                case TYPE_TEXTURE_3D:       uniform.m_Type = TYPE_SAMPLER_3D; break;
+                case TYPE_TEXTURE_3D_ARRAY: uniform.m_Type = TYPE_SAMPLER_3D_ARRAY; break;
+                default: break;
+            }
+            uniforms[count++] = uniform;
+        }
+        uniforms.SetSize(count);
+    }
+
+    static OpenGLShader* NewPlaceholderShader(OpenGLContext* context, ShaderDesc::Shader* ddf, ShaderStageFlag stage)
+    {
+        OpenGLShader* shader = new OpenGLShader();
+        shader->m_Id         = AddNewGLHandle(context, 0);
+        shader->m_Language   = ddf->m_Language;
+        shader->m_Stage      = stage;
+        return shader;
+    }
+
+    // A lost context can't compile or link, and WebGL hands out no objects then. The program is described from
+    // the shader reflection instead, so that materials created from it get all their constants, samplers and
+    // attributes. Its reload after the restore creates the GL objects and the actual uniform locations.
+    static void SetupPlaceholderProgram(OpenGLContext* context, OpenGLProgram* program, ShaderDesc::Shader* ddf_vp, ShaderDesc::Shader* ddf_fp)
+    {
+        IncreaseModificationVersion(context);
+
+        program->m_VertexShader     = NewPlaceholderShader(context, ddf_vp, SHADER_STAGE_FLAG_VERTEX);
+        program->m_FragmentShader   = NewPlaceholderShader(context, ddf_fp, SHADER_STAGE_FLAG_FRAGMENT);
+        program->m_Id               = AddNewGLHandle(context, 0);
+        program->m_Language         = ddf_vp->m_Language;
+        program->m_LinkedGeneration = context->m_GLHandlesGeneration - 1;
+
+        OpenGLShader* shaders[] = { program->m_VertexShader, program->m_FragmentShader };
+        ResourceBindingDesc bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT] = {};
+        CreateProgramResourceBindings(program, bindings, shaders, DM_ARRAY_SIZE(shaders));
+        BuildUniforms(&program->m_BaseProgram, false, true);
+        CombinePlaceholderSamplers(program);
+
+        const dmArray<ShaderResourceBinding>& inputs = program->m_BaseProgram.m_ShaderMeta.m_Inputs;
+        program->m_Attributes.SetCapacity(inputs.Size());
+        for (uint32_t i = 0; i < inputs.Size(); ++i)
+        {
+            if (!(inputs[i].m_StageFlags & SHADER_STAGE_FLAG_VERTEX))
+            {
+                continue;
+            }
+            OpenGLVertexAttribute attr = {};
+            attr.m_NameHash = inputs[i].m_NameHash;
+            attr.m_Location = -1;
+            attr.m_Count    = 1;
+            attr.m_Type     = GetOpenGLAttributeType(inputs[i].m_Type.m_ShaderType);
+            program->m_Attributes.Push(attr);
+        }
+    }
+
     static HProgram OpenGLNewProgram(HContext _context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
         ShaderDesc::Shader* ddf_vp = 0x0;
@@ -4465,13 +4572,18 @@ static inline bool IsNativeContextLost()
                 DeleteIncompleteProgram(context, program, 0, 0, compute_shader);
                 return 0;
             }
-            program->m_ComputeShader = compute_shader;
+            program->m_ComputeShader    = compute_shader;
+            program->m_LinkedGeneration = context->m_GLHandlesGeneration;
         #else
             if (error_buffer && error_buffer_size)
                 dmSnPrintf(error_buffer, error_buffer_size, "Compute Shaders are not supported for OpenGL on this platform.");
             DeleteIncompleteProgram(context, program, 0, 0, 0);
             return 0;
         #endif
+        }
+        else if (context->m_BaseContext.m_ContextLost || IsNativeContextLost())
+        {
+            SetupPlaceholderProgram(context, program, ddf_vp, ddf_fp);
         }
         else
         {
@@ -4494,8 +4606,9 @@ static inline bool IsNativeContextLost()
                 DeleteIncompleteProgram(context, program, vertex_shader, fragment_shader, 0);
                 return 0;
             }
-            program->m_VertexShader   = vertex_shader;
-            program->m_FragmentShader = fragment_shader;
+            program->m_VertexShader     = vertex_shader;
+            program->m_FragmentShader   = fragment_shader;
+            program->m_LinkedGeneration = context->m_GLHandlesGeneration;
         }
 
         return (HProgram) program;
@@ -4705,6 +4818,7 @@ static inline bool IsNativeContextLost()
         CreateProgramResourceBindings(program, bindings, active_shaders, shader_count);
         OpenGLBuildUniforms(context, program, active_shaders, shader_count);
         memset(program->m_TextureUnitTypes, 0, sizeof(program->m_TextureUnitTypes));
+        program->m_LinkedGeneration = context->m_GLHandlesGeneration;
         return true;
     }
 
@@ -4829,6 +4943,10 @@ static inline bool IsNativeContextLost()
     static void OpenGLSetConstantV4(HContext _context, const Vector4* data, int count, HUniformLocation base_location)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
+        if (IsUnlinkedProgramEnabled(context))
+        {
+            return;
+        }
         uint32_t block_member = UNIFORM_LOCATION_GET_OP2(base_location);
 
         if (block_member)
@@ -4851,6 +4969,10 @@ static inline bool IsNativeContextLost()
     static void OpenGLSetConstantM4(HContext _context, const Vector4* data, int count, HUniformLocation base_location)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
+        if (IsUnlinkedProgramEnabled(context))
+        {
+            return;
+        }
         uint32_t block_member = UNIFORM_LOCATION_GET_OP2(base_location);
 
         if (block_member)
@@ -4878,6 +5000,10 @@ static inline bool IsNativeContextLost()
         if (unit < 0 || unit >= DM_MAX_TEXTURE_UNITS)
         {
             dmLogError("Texture unit %d is out of range [0, %d).", unit, DM_MAX_TEXTURE_UNITS);
+            return;
+        }
+        if (IsUnlinkedProgramEnabled(context))
+        {
             return;
         }
 
@@ -6709,6 +6835,7 @@ static inline bool IsNativeContextLost()
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_GLHandlesData.m_Mutex);
         // Set all handles to 0. It indicates that handles not valid.
         memset(context->m_GLHandlesData.m_AllGLHandles.Begin(), 0, (context->m_GLHandlesData.m_AllGLHandles.End() - context->m_GLHandlesData.m_AllGLHandles.Begin()) * sizeof(uint32_t));
+        context->m_GLHandlesGeneration++;
     }
 
     static void OpenGLRecreateGraphicsHandles(HContext _context)

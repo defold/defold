@@ -384,9 +384,23 @@ namespace dmRender
         {
             dmGraphics::Uniform uniform_desc;
             dmGraphics::GetUniform(program, i, &uniform_desc);
-            if (uniform_desc.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION && IsUniformTypeSupported(uniform_desc.m_Type))
+            if (uniform_desc.m_Location == dmGraphics::INVALID_UNIFORM_LOCATION || !IsUniformTypeSupported(uniform_desc.m_Type))
             {
-                name_hash_to_location.Put(uniform_desc.m_NameHash, uniform_desc.m_Location);
+                continue;
+            }
+            name_hash_to_location.Put(uniform_desc.m_NameHash, uniform_desc.m_Location);
+
+            if (dmGraphics::IsTypeTextureType(uniform_desc.m_Type))
+            {
+                // The units were typed in the uniform order of the previous program, which can differ from this one
+                for (uint32_t j = 0; j < samplers.Size(); ++j)
+                {
+                    if (samplers[j].m_NameHash == uniform_desc.m_NameHash)
+                    {
+                        samplers[j].m_Type           = TypeToTextureType(uniform_desc.m_Type);
+                        samplers[j].m_UnitValueCount = uniform_desc.m_Count;
+                    }
+                }
             }
         }
 

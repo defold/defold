@@ -351,6 +351,19 @@ TEST_F(dmRenderScriptTest, ObjectsMadeWhileLostAreInvalidatedByRestore)
     dmGraphics::DeleteTexture(m_GraphicsContext, uploaded);
 }
 
+// A graphics adapter can't create GPU objects while the context is lost, and creates placeholders then. Verifies
+// that the render context tells the graphics context about the loss and the restore. Guards against programs
+// created during a loss failing, or being created as placeholders after the restore.
+TEST_F(dmRenderScriptTest, ContextEventsMarkGraphicsContextLost)
+{
+    ASSERT_FALSE(dmGraphics::IsContextLost(m_GraphicsContext));
+    dmRender::OnContextEvent((void*) m_Context, dmRender::CONTEXT_LOST);
+    ASSERT_TRUE(dmGraphics::IsContextLost(m_GraphicsContext));
+    dmRender::OnContextEvent((void*) m_Context, dmRender::CONTEXT_RESTORED);
+    ASSERT_FALSE(dmGraphics::IsContextLost(m_GraphicsContext));
+    dmRender::SetRenderPause(m_Context, 0u);
+}
+
 // Context events detected by the graphics adapter (a lost WebGPU device) reach the same handling as
 // the WebGL canvas events, and render.reload_resources() is refused until the restore. Guards against
 // an adapter-side loss not pausing rendering, and against recreating resources into a lost context.

@@ -354,6 +354,12 @@ namespace dmGraphics
     // Use to invalidate caches containing program-owned reflection or resolved binding locations.
     uint64_t GetProgramVersion(HProgram program);
 
+    // The render layer marks the context as lost between the platform's lost and restored events. A program
+    // created meanwhile can't be compiled; adapters that need a live context describe it from the shader
+    // reflection, and its reload after the restore creates the GPU objects.
+    void SetContextLost(HContext context, bool lost);
+    bool IsContextLost(HContext context);
+
     // Callback invoked for each resource binding in a program that matches the specified family.
     typedef void (*IterateProgramResourceBindingsCallback)(uint16_t set, uint16_t binding, const ShaderResourceTypeInfo* types, uint32_t num_types, uint32_t root_type_index, UniformBufferLayout* layout, void* user_data);
 
