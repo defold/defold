@@ -47,10 +47,12 @@
             [cljfx.mutator :as fx.mutator]
             [cljfx.prop :as fx.prop]
             [clojure.string :as string]
+            [dynamo.graph :as g]
             [editor.color-dropper :as color-dropper]
             [editor.editor-extensions.ui-docs :as ui-docs]
             [editor.error-reporting :as error-reporting]
             [editor.future :as future]
+            [editor.graph-observer :as graph-observer]
             [editor.localization :as localization]
             [editor.os :as os]
             [editor.prefs :as prefs]
@@ -61,6 +63,7 @@
   (:import [clojure.lang MultiFn]
            [com.defold.control ButtonWithCappedMinWidth ListCell ResizableImageView]
            [java.util Collection]
+           [java.util.concurrent CompletionException]
            [javafx.animation Animation KeyFrame KeyValue SequentialTransition Timeline TranslateTransition]
            [javafx.application Platform]
            [javafx.beans Observable]
@@ -73,7 +76,7 @@
            [javafx.scene Node Parent]
            [javafx.scene.control ChoiceBox ComboBoxBase Control ControlHelper ListView MenuButton ScrollPane Slider TextInputControl Tooltip]
            [javafx.scene.control.skin ScrollPaneSkin SliderSkin]
-           [javafx.scene.input KeyCode KeyEvent MouseEvent]
+           [javafx.scene.input DragEvent KeyCode KeyEvent MouseEvent]
            [javafx.scene.layout Region StackPane]
            [javafx.scene.paint Color]
            [javafx.scene.shape SVGPath]
@@ -81,6 +84,100 @@
            [javafx.util Callback Duration]))
 
 (set! *warn-on-reflection* true)
+
+(defn- read-endpoint [endpoint]
+  (g/maybe-node-value (g/endpoint-node-id endpoint)
+                      (g/endpoint-label endpoint)
+                      (ui/lifecycle-evaluation-context)))
+
+(defn- subscribe-graph-value! [endpoint value-ref]
+  (let [request-render!
+        #_{:clj-kondo/ignore [:unresolved-var]} fx.lifecycle/*request-render*]
+    (graph-observer/subscribe!
+      endpoint
+      (fn graph-value-changed [value]
+        (when-not (= @value-ref value)
+          (vreset! value-ref value)
+          (request-render!))))))
+
+(def ext-graph-value
+  "Supplies a graph :endpoint's value to :desc under :key (default :value).
+
+  The tree must provide a scope via ui/ext-with-evaluation-context. Reads
+  synchronously on mount or endpoint replacement. Subsequent changes from the
+  app-view observer request a render."
+  (reify fx.lifecycle/Lifecycle
+    (create [_ {:keys [endpoint desc key] :or {key :value}} opts]
+      (let [value (read-endpoint endpoint)
+            value-ref (volatile! value)
+            unsubscribe! (subscribe-graph-value! endpoint value-ref)]
+        (try
+          (with-meta
+            {:endpoint endpoint
+             :value-ref value-ref
+             :unsubscribe! unsubscribe!
+             :child (fx.lifecycle/create fx.lifecycle/dynamic
+                                         (some-> desc (assoc key value))
+                                         opts)}
+            ui/child-instance-meta)
+          (catch Throwable error
+            (unsubscribe!)
+            (throw error)))))
+    (advance [_ {:keys [endpoint value-ref child unsubscribe!] :as component}
+              {next-endpoint :endpoint :keys [desc key] :or {key :value}}
+              opts]
+      (let [endpoint-changed (not= endpoint next-endpoint)
+
+            value
+            (if endpoint-changed (read-endpoint next-endpoint) @value-ref)
+
+            ;; Queued renders can originate in the child with the same value.
+            next-child
+            (fx.lifecycle/advance fx.lifecycle/dynamic
+                                  child
+                                  (some-> desc (assoc key value))
+                                  opts)]
+        (if-not endpoint-changed
+          (assoc component :child next-child)
+          (let [unsubscribe-next!
+                (subscribe-graph-value! next-endpoint value-ref)]
+            (unsubscribe!)
+            (vreset! value-ref value)
+            (assoc component
+              :endpoint next-endpoint
+              :child next-child
+              :unsubscribe! unsubscribe-next!)))))
+    (delete [_ {:keys [unsubscribe! child]} opts]
+      (unsubscribe!)
+      (fx.lifecycle/delete fx.lifecycle/dynamic child opts))))
+
+(def ext-with-instances
+  "Owns a map of dynamic :inputs and supplies their instances to :desc.
+
+  The instances map is injected under :key (default :instances), including nil
+  values. Inputs advance before :desc and are deleted after it. A nil :desc
+  unmounts the child without unmounting the inputs."
+  (let [inputs-lifecycle (fx.lifecycle/map-of fx.lifecycle/dynamic)]
+    (reify fx.lifecycle/Lifecycle
+      (create [_ {:keys [inputs desc key] :or {key :instances}} opts]
+        (let [inputs (fx.lifecycle/create inputs-lifecycle inputs opts)]
+          (with-meta
+            {:inputs inputs
+             :child (fx.lifecycle/create fx.lifecycle/dynamic
+                                         (some-> desc (assoc key (fx.component/instance inputs)))
+                                         opts)}
+            ui/child-instance-meta)))
+      (advance [_ {:keys [child] :as component} {:keys [inputs desc key] :or {key :instances}} opts]
+        (let [inputs
+              (fx.lifecycle/advance inputs-lifecycle (:inputs component) inputs opts)]
+          (assoc component
+            :inputs inputs
+            :child (fx.lifecycle/advance fx.lifecycle/dynamic child
+                                         (some-> desc (assoc key (fx.component/instance inputs)))
+                                         opts))))
+      (delete [_ {:keys [inputs child]} opts]
+        (fx.lifecycle/delete fx.lifecycle/dynamic child opts)
+        (fx.lifecycle/delete inputs-lifecycle inputs opts)))))
 
 (defn event->window
   ^Window [^Event event]
@@ -272,6 +369,9 @@
                                        (- content-height viewport-height)))))))))
        fx.lifecycle/dynamic)}))
 
+(def ext-with-extra-props
+  (fx/make-ext-with-props {}))
+
 (def ext-with-anchor-pane-props
   (fx/make-ext-with-props fx.anchor-pane/props))
 
@@ -296,6 +396,21 @@
             {:ensure-visible child-desc}
             {})
    :desc scroll-pane-desc})
+
+(def ext-set-opts
+  "Merges `:opts` into the cljfx options used by the wrapped `:desc`."
+  (reify fx.lifecycle/Lifecycle
+    (create [_ {:keys [desc] child-opts :opts} opts]
+      (with-meta
+        {:child (fx.lifecycle/create fx.lifecycle/dynamic desc (merge opts child-opts))
+         :opts child-opts}
+        ui/child-instance-meta))
+    (advance [_ {:keys [child] :as component} {:keys [desc] child-opts :opts} opts]
+      (assoc component
+        :child (fx.lifecycle/advance fx.lifecycle/dynamic child desc (merge opts child-opts))
+        :opts child-opts))
+    (delete [_ {:keys [child] child-opts :opts} opts]
+      (fx.lifecycle/delete fx.lifecycle/dynamic child (merge opts child-opts)))))
 
 (def ext-map-event-handler
   "Extension lifecycle that injects a map-event handler into wrapped desc
@@ -327,6 +442,10 @@
     (fx.lifecycle/wrap-coerce fx.lifecycle/event-handler
                               fx.coerce/event-handler)))
 
+(def prop-filter-key-pressed (make-event-filter-prop KeyEvent/KEY_PRESSED))
+(def prop-filter-mouse-pressed (make-event-filter-prop MouseEvent/MOUSE_PRESSED))
+(def prop-filter-drag-over (make-event-filter-prop DragEvent/DRAG_OVER))
+
 (defn make-event-handler-prop
   "Creates a prop-config that will add event handler for specified `event-type`
 
@@ -338,6 +457,8 @@
                               #(.removeEventHandler ^Node %1 event-type %2))
     (fx.lifecycle/wrap-coerce fx.lifecycle/event-handler
                               fx.coerce/event-handler)))
+
+(def prop-handler-key-pressed (make-event-handler-prop KeyEvent/KEY_PRESSED))
 
 (def text-input-selection-prop
   "Prop-config that will set selection of a TextInputControl component
@@ -391,27 +512,6 @@
             (update :child #(fx.lifecycle/advance lifecycle % desc opts)))))
     (delete [_ component opts]
       (fx.lifecycle/delete lifecycle (:child component) opts))))
-
-(def ext-dedupe-identical-desc
-  "Extension lifecycle that skips advancing if new desc is identical to old one
-
-  Props:
-    :desc    wrapped description that is expected to frequently be identical
-             during advance"
-  (reify fx.lifecycle/Lifecycle
-    (create [_ {:keys [desc]} opts]
-      (with-meta
-        {:desc desc
-         :child (fx.lifecycle/create fx.lifecycle/dynamic desc opts)}
-        ui/child-instance-meta))
-    (advance [_ component {:keys [desc]} opts]
-      (if (identical? desc (:desc component))
-        component
-        (-> component
-            (assoc :desc desc)
-            (update :child #(fx.lifecycle/advance fx.lifecycle/dynamic % desc opts)))))
-    (delete [_ component opts]
-      (fx.lifecycle/delete fx.lifecycle/dynamic (:child component) opts))))
 
 (defn mount-renderer-and-await-result!
   "Mounts `renderer` and blocks current thread until `state-atom`'s value
@@ -472,31 +572,38 @@
     (mount-renderer-and-await-result! state-atom renderer)))
 
 (defn show-stateless-dialog-and-await-result!
-  "Creates a dialog, shows it and blocks the current thread until the dialog
-  delivers a result, then returns it
+  "Shows a dialog and blocks the current thread until it delivers a result.
 
   Args:
     desc-fn    required, 1-argument fn that receives a `result-fn` and returns
                an fx description of a dialog stage.
 
   The dialog completes by calling `result-fn` with the result value, which
-  closes the stage and makes this fn return that value."
+  closes the stage and makes this fn return that value.
+
+  If rendering fails, this fn closes the dialog and throws the exception."
   [desc-fn]
   (let [event-loop-key (Object.)
-        result-promise (promise)
-        result-fn (fn deliver-result! [x] (deliver result-promise x))
+        result-future (future/make)
+        result-fn (fn deliver-result! [x] (future/complete! result-future x))
         desc (desc-fn result-fn)
-        component (fx/create-component desc)]
+        opts {:fx.opt/error-handler #(future/fail! result-future %)}
+        component (fx/create-component desc opts)]
     (future/io
-      (error-reporting/catch-all!
-        (let [result @result-promise]
+      (try
+        (.join result-future)
+        (finally
           (fx/run-later
             (error-reporting/catch-all!
               (try
-                (fx/delete-component component)
+                (fx/delete-component component opts)
                 (finally
-                  (Platform/exitNestedEventLoop event-loop-key result))))))))
-    (Platform/enterNestedEventLoop event-loop-key)))
+                  (Platform/exitNestedEventLoop event-loop-key nil))))))))
+    (Platform/enterNestedEventLoop event-loop-key)
+    (try
+      (.join result-future)
+      (catch CompletionException e
+        (throw (.getCause e))))))
 
 (defn stage
   "Generic `:stage` that mirrors behavior of `editor.ui/make-stage`"
@@ -1654,21 +1761,25 @@
     {:content (fx.prop/make
                 (fx.mutator/adder-remover
                   (fn add-scroll-pane-content [^ScrollPane scroll-pane ^Region content]
-                    (let [^Region scroll-bar (.lookup scroll-pane ".ext-scroll-pane>.scroll-bar:horizontal")]
-                      (.setContent scroll-pane content)
-                      (.bind (.minHeightProperty content)
-                             (Bindings/createDoubleBinding
-                               (fn []
-                                 (cond-> (.getHeight scroll-pane)
-                                   (.isVisible scroll-bar)
-                                   (- (.getHeight scroll-bar))))
-                               (into-array
-                                 Observable
-                                 [(.heightProperty scroll-pane)
-                                  (.visibleProperty scroll-bar)
-                                  (.heightProperty scroll-bar)])))))
-                  (fn remove-scroll-pane-content [_ ^Region content]
-                    (.unbind (.minHeightProperty content))))
+                    (.setContent scroll-pane content)
+                    (when content
+                      (let [^Region scroll-bar
+                            (.lookup scroll-pane ".ext-scroll-pane>.scroll-bar:horizontal")]
+                        (.bind (.minHeightProperty content)
+                               (Bindings/createDoubleBinding
+                                 (fn []
+                                   (cond-> (.getHeight scroll-pane)
+                                     (.isVisible scroll-bar)
+                                     (- (.getHeight scroll-bar))))
+                                 (into-array
+                                   Observable
+                                   [(.heightProperty scroll-pane)
+                                    (.visibleProperty scroll-bar)
+                                    (.heightProperty scroll-bar)]))))))
+                  (fn remove-scroll-pane-content [^ScrollPane scroll-pane ^Region content]
+                    (when content
+                      (.unbind (.minHeightProperty content)))
+                    (.setContent scroll-pane nil)))
                 fx.lifecycle/dynamic)}))
 
 (def ^:private ext-with-scroll-pane-skin-props

@@ -101,10 +101,10 @@
 
 (g/defnode CljfxFormView
   (inherits view/WorkbenchView)
+  (output displayed-node-properties g/Any (g/constantly nil))
   (input form-data g/Any :substitute {})
   (property ui-state g/Any (default {:filter-term ""}))
   (property renderer g/Any)
-  (output sidebar-panes g/Any (g/constantly [:outline-pane]))
   (output form-view g/Any :cached produce-form-view))
 
 (node-types/register-node-type-name! CljfxFormView "form")
@@ -214,19 +214,14 @@
   - `:on-cancel` - a map event that will get notification if user cancels edit"
   :type)
 
-(def ^:private ext-with-key-pressed-props
-  (fx/make-ext-with-props
-    {:on-filter-key-pressed (fxui/make-event-filter-prop KeyEvent/KEY_PRESSED)
-     :on-key-pressed (fxui/make-event-handler-prop KeyEvent/KEY_PRESSED)}))
-
 (defmethod handle-event :cancel-on-escape [{:keys [on-cancel ^KeyEvent fx/event]}]
   (when (= KeyCode/ESCAPE (.getCode event))
     {:dispatch (assoc on-cancel :fx/event event)}))
 
 (defn- wrap-cancel-on-escape [desc on-cancel]
-  {:fx/type ext-with-key-pressed-props
-   :props {:on-filter-key-pressed {:event-type :cancel-on-escape
-                                   :on-cancel on-cancel}}
+  {:fx/type fxui/ext-with-extra-props
+   :props {fxui/prop-filter-key-pressed {:event-type :cancel-on-escape
+                                         :on-cancel on-cancel}}
    :desc desc})
 
 (defn- default-cell-input-view [field]
@@ -381,10 +376,10 @@
         {:dispatch (assoc on-commit :fx/event value)}))))
 
 (defn- wrap-commit-on-enter [desc on-commit state-path]
-  {:fx/type ext-with-key-pressed-props
-   :props {:on-key-pressed {:event-type :commit-on-enter
-                            :on-commit on-commit
-                            :state-path state-path}}
+  {:fx/type fxui/ext-with-extra-props
+   :props {fxui/prop-handler-key-pressed {:event-type :commit-on-enter
+                                          :on-commit on-commit
+                                          :state-path state-path}}
    :desc desc})
 
 (defmethod cell-input-view :vec4 [{:keys [on-cancel

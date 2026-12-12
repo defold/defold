@@ -604,9 +604,8 @@
             :fixed-cell-size 26
             :root {:fx/type fx/ext-recreate-on-key-changed
                    :key (if searching :search package-name)
-                   :desc {:fx/type fxui/ext-dedupe-identical-desc
-                          :desc (or root {:fx/type fx.tree-item/lifecycle
-                                          :expanded true})}}
+                   :desc (or root {:fx/type fx.tree-item/lifecycle
+                                   :expanded true})}
             :column-resize-policy TreeTableView/CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS
             :placeholder {:fx/type fxui/label
                           :text (if root (message "liveupdate.empty") "")}

@@ -1143,7 +1143,7 @@
                                                       :node-outline-key "Collision Object"
                                                       :label (localization/message "outline.collision-object")
                                                       :icon collision-object-icon
-                                                      :children (localization/annotate-as-sorted localization/natural-sort-by-label child-outlines)
+                                                      :children (localization/annotate-as-sorted localization/natural-sort-by child-outlines)
                                                       :child-reqs [{:node-type Shape
                                                                     :tx-attach-fn attach-shape-node}]}))
 
@@ -1247,7 +1247,7 @@
                                :user-data {:_node-id self :shape-type shape-type}})))
                (transient []))
              persistent!
-             (localization/annotate-as-sorted localization/natural-sort-by-label))))))
+             (localization/annotate-as-sorted localization/natural-sort-by))))))
 
 (ext-graph/register-property-getter!
   ::CollisionObjectNode
