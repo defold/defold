@@ -9,6 +9,7 @@ system polls it for events and reads the resulting input state.
 
 | Implementation guide | Native window or surface |
 | --- | --- |
+| [Linux](src/linux/README.md) | X11 or Wayland, selected when the window handle is created |
 | [macOS](src/macos/README.md) | An AppKit window and content view on the main thread |
 | [Windows](src/win32/README.md) | An HWND, its message queue, and the selected graphics API |
 

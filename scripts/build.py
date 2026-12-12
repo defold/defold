@@ -237,7 +237,6 @@ PACKAGES_LINUX_X86_64=[
     "spirv-tools-2026.4",
     "vulkan-v1.4.307",
     "lipo-4c7c275",
-    "glfw-3.4",
     "tint-20261113.214538",
     "sassc-5472db213ec223a67482df2226622be372921847",
     "astcenc-30aabb3",
@@ -254,7 +253,6 @@ PACKAGES_LINUX_ARM64=[
     "spirv-tools-2026.4",
     "vulkan-v1.4.307",
     "lipo-4c7c275",
-    "glfw-3.4",
     "tint-20261113.214538",
     "astcenc-30aabb3",
     "gltf-validator-2.0.0-dev.3.10"]
@@ -298,13 +296,14 @@ SDK_PIPELINE_TOOL_PLATFORMS = (
     'x86_64-win32'
 )
 
-# Build-time libraries that Extender does not need in either SDK library directory.
+# Build tools and retired backends omitted from both SDK library directories.
 # The protoc executable is packaged separately and must remain available for DDF generation.
 SDK_EXCLUDED_LIBS = {
     'astcenc',
     'basis_encoder',
     'draco_decoder',
     'dxcompiler',
+    'glfw3',
     'jni',
     'launcherutil',
     'meshoptimizer',
@@ -1356,7 +1355,7 @@ class Configuration(object):
             topfolder = 'defoldsdk'
 
             def is_header(path):
-                return file.endswith('.h') or file.endswith('.hpp')
+                return path.endswith(('.h', '.hpp')) and path not in ('platform_window_glfw3.h', 'platform_window_glfw3_private.h')
 
             # Includes
             includes = []
@@ -1404,9 +1403,7 @@ class Configuration(object):
             defold_home = os.path.normpath(os.path.join(self.dynamo_home, '..', '..'))
 
             def is_header(path):
-                if platform not in ('x86_64-linux', 'arm64-linux') and path in ('platform_window_glfw3.h', 'platform_window_glfw3_private.h'):
-                    return False
-                return path.endswith(('.h', '.hpp'))
+                return path.endswith(('.h', '.hpp')) and path not in ('platform_window_glfw3.h', 'platform_window_glfw3_private.h')
 
             # Includes
             includes = []
@@ -1474,8 +1471,6 @@ class Configuration(object):
                 basename = os.path.basename(path)
                 root, _ = os.path.splitext(basename)
                 lib_name = root[3:] if root.startswith('lib') else root
-                if lib_name == 'glfw3' and platform not in ('x86_64-linux', 'arm64-linux'):
-                    return False
                 if lib_name.endswith(('_noasan', '_shared')):
                     return False
                 # These dependency families belong to the protobuf and shader compilers.
@@ -1550,12 +1545,6 @@ class Configuration(object):
                 protodir = os.path.join(self.dynamo_home, d)
                 paths = _findfiles(protodir, ('.h','.hpp', '.hxx', '.idl'))
                 self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)
-
-            if platform in ('x86_64-linux', 'arm64-linux'):
-                self._add_files_to_zip(zip, [
-                    os.path.join(self.dynamo_home, 'ext/include/glfw/glfw3.h'),
-                    os.path.join(self.dynamo_home, 'ext/include/glfw/glfw3native.h')
-                ], self.dynamo_home, topfolder)
 
             # C# files
             for d in ['sdk/cs']:

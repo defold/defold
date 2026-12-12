@@ -44,7 +44,7 @@ namespace dmGraphics
     void     TestLoadVulkanFunctions(VkInstance instance);
     VkResult TestCreateInstance(VkInstance* instance, uint32_t api_version,
                                 const char** extensions, uint16_t extension_count, const char** layers, uint16_t layer_count,
-                                const char** layer_extensions, uint16_t layer_extension_count);
+                                const char** layer_extensions, uint16_t layer_extension_count, SwapChainPresentSync* present_sync = 0);
 }
 
 // Exercise the real context lifetime and teardown using deterministic failures,
@@ -79,6 +79,14 @@ static bool g_ExpectPortabilityEnumeration;
 static const uint32_t NO_INITIALIZATION_FAILURE = UINT32_MAX;
 static uint32_t g_FailureStage;
 static uint32_t g_ResourceCreationAttempts;
+static VkResult g_PresentResult;
+static VkFence g_PresentFence;
+static VkSemaphore g_PresentSemaphore;
+static VkSwapchainKHR g_PresentSwapChain;
+static uint32_t g_PresentFenceWaits;
+#if defined(DM_PLATFORM_LINUX)
+static HWindow g_InstanceExtensionWindow;
+#endif
 static VkAttachmentDescription g_DepthStencilAttachments[4];
 static uint32_t g_CapturedRenderPassCount;
 
@@ -134,6 +142,28 @@ static void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallback
 static VkResult VKAPI_CALL DeviceWaitIdle(VkDevice device)
 {
     EXPECT_TRUE(g_LiveHandles[(uintptr_t) device]);
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL PresentWithFence(VkQueue, const VkPresentInfoKHR* info)
+{
+    const VkSwapchainPresentFenceInfoEXT* fences = (const VkSwapchainPresentFenceInfoEXT*)info->pNext;
+    EXPECT_EQ(VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT, fences->sType);
+    EXPECT_EQ(1u, fences->swapchainCount);
+    EXPECT_EQ(1u, info->waitSemaphoreCount);
+    g_PresentFence = fences->pFences[0];
+    g_PresentSemaphore = info->pWaitSemaphores[0];
+    g_PresentSwapChain = info->pSwapchains[0];
+    return g_PresentResult;
+}
+
+static VkResult VKAPI_CALL WaitForPresentFence(VkDevice, uint32_t count, const VkFence* fences, VkBool32, uint64_t)
+{
+    EXPECT_EQ(1u, count);
+    EXPECT_EQ(g_PresentFence, fences[0]);
+    EXPECT_TRUE(g_LiveHandles[(uintptr_t)g_PresentSemaphore]);
+    EXPECT_TRUE(g_LiveHandles[(uintptr_t)g_PresentSwapChain]);
+    ++g_PresentFenceWaits;
     return VK_SUCCESS;
 }
 
@@ -227,6 +257,20 @@ namespace dmPlatform
     {
     }
 
+#if defined(DM_PLATFORM_LINUX)
+    const char** VulkanGetRequiredInstanceExtensions(HWindow window, uint32_t* count)
+    {
+        g_InstanceExtensionWindow = window;
+        return VulkanGetRequiredInstanceExtensions(count);
+    }
+
+    bool VulkanIsSurfaceUnmapped(HWindow)
+    {
+        return false;
+    }
+
+#endif
+
 }
 
 namespace dmGraphics
@@ -246,7 +290,7 @@ namespace dmGraphics
     }
 
     VkResult TestCreateInstance(VkInstance* instance, uint32_t, const char** extensions, uint16_t count,
-                                const char**, uint16_t, const char**, uint16_t)
+                                const char**, uint16_t, const char**, uint16_t, SwapChainPresentSync*)
     {
         const uint16_t expected_count = g_ExpectPortabilityEnumeration ? 3 : 2;
         EXPECT_EQ(expected_count, count);
@@ -264,8 +308,12 @@ namespace dmGraphics
         return VK_SUCCESS;
     }
 
-    VkResult CreateWindowSurface(HWindow, VkInstance, VkSurfaceKHR* surface, bool, void**)
+    VkResult CreateWindowSurface(HWindow window, VkInstance, VkSurfaceKHR* surface, bool, void**)
     {
+#if defined(DM_PLATFORM_LINUX)
+        // The instance must enable the extension for this surface's window.
+        EXPECT_EQ(window, g_InstanceExtensionWindow);
+#endif
         if (g_FailureStage == 0)
         {
             // A failed platform factory may overwrite the output with an invalid handle.
@@ -285,8 +333,7 @@ namespace dmGraphics
             return InitializeVulkan(hcontext);
         }
 
-        // Model failure after only some swap-chain and rendering resources exist.
-        // Every live handle is tracked, including gaps in partially filled arrays.
+        // Track the swap-chain and rendering resources, including gaps in partially filled arrays.
         VulkanContext* context = (VulkanContext*) hcontext;
         context->m_WindowSurface = NewHandle<VkSurfaceKHR>();
         context->m_LogicalDevice.m_Device = NewHandle<VkDevice>();
@@ -328,12 +375,12 @@ namespace dmGraphics
             // Poison unused capacity so cleanup cannot accidentally rely on zeroed allocator memory.
             context->m_SwapChain->m_ImageViews.SetCapacity(2);
             context->m_SwapChain->m_ImageViews.SetSize(2);
-            context->m_SwapChain->m_RenderFinishedSemaphores.SetCapacity(2);
-            context->m_SwapChain->m_RenderFinishedSemaphores.SetSize(2);
+            context->m_SwapChain->m_ImageSync.SetCapacity(2);
+            context->m_SwapChain->m_ImageSync.SetSize(2);
             for (uint32_t i = 0; i < 2; ++i)
             {
                 context->m_SwapChain->m_ImageViews[i] = (VkImageView) (uintptr_t) 63;
-                context->m_SwapChain->m_RenderFinishedSemaphores[i] = (VkSemaphore) (uintptr_t) 63;
+                memset(&context->m_SwapChain->m_ImageSync[i], 0xff, sizeof(SwapChainImageSync));
             }
 
             uint32_t width = 640, height = 480;
@@ -353,10 +400,21 @@ namespace dmGraphics
         context->m_SwapChain->m_ImageViews.SetSize(2);
         context->m_SwapChain->m_ImageViews[0] = NewHandle<VkImageView>();
         context->m_SwapChain->m_ImageViews[1] = VK_NULL_HANDLE;
-        context->m_SwapChain->m_RenderFinishedSemaphores.SetCapacity(2);
-        context->m_SwapChain->m_RenderFinishedSemaphores.SetSize(2);
-        context->m_SwapChain->m_RenderFinishedSemaphores[0] = NewHandle<VkSemaphore>();
-        context->m_SwapChain->m_RenderFinishedSemaphores[1] = VK_NULL_HANDLE;
+        SwapChain* chain = context->m_SwapChain;
+        chain->m_ImageSync.SetCapacity(2);
+        SwapChainImageSync first = {};
+        first.m_RenderFinished = NewHandle<VkSemaphore>();
+        SwapChainImageSync second = {};
+        chain->m_ImageSync.Push(first);
+        chain->m_ImageSync.Push(second);
+        if (g_FailureStage == 5)
+        {
+            chain->m_ImageSync[0].m_PresentFence = NewHandle<VkFence>();
+            chain->m_ImageSync[1].m_PresentFence = NewHandle<VkFence>();
+            chain->m_ImageIndex = 0;
+            EXPECT_EQ(g_PresentResult, chain->Present(&context->m_LogicalDevice, VK_NULL_HANDLE));
+        }
+
         context->m_ResolveTexture.m_Handle.m_Image = NewHandle<VkImage>();
         context->m_ResolveTexture.m_DeviceBuffer.m_Allocation.m_Handle.m_Memory = NewHandle<VkDeviceMemory>();
         return g_FailureStage == NO_INITIALIZATION_FAILURE;
@@ -383,6 +441,9 @@ class VulkanInitializationTest : public jc_test_base_class
         g_ExpectPortabilityEnumeration = false;
         g_FailureStage = 0;
         g_ResourceCreationAttempts = 0;
+#if defined(DM_PLATFORM_LINUX)
+        g_InstanceExtensionWindow = 0;
+#endif
         vkDestroyInstance = DestroyInstance;
         vkDestroySurfaceKHR = DestroySurface;
         vkDestroyDevice = DestroyDevice;
@@ -754,6 +815,30 @@ TEST_F(VulkanInitializationTest, TextureCreationFailuresReleaseOnlyCreatedResour
     vkCreateImageView = FailCreateDeviceResource<VkImageViewCreateInfo, VkImageView>;
     CheckTextureCreationFailure(device, &texture);
     ReleaseHandle(device);
+}
+
+// Teardown must wait for accepted and out-of-date presents before freeing their resources, and skip fences never submitted.
+TEST_F(VulkanInitializationTest, RetirePresentationFences)
+{
+    g_FailureStage = 5;
+    vkQueuePresentKHR = PresentWithFence;
+    vkWaitForFences = WaitForPresentFence;
+    const VkResult results[] = { VK_SUCCESS, VK_ERROR_OUT_OF_DATE_KHR, VK_ERROR_OUT_OF_HOST_MEMORY };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(results); ++i)
+    {
+        g_PresentResult = results[i];
+        g_PresentFenceWaits = 0;
+        // Each failed startup constructs and tears down a swapchain with one presentation.
+        ASSERT_EQ((dmGraphics::HContext)0, dmGraphics::VulkanNewContext(m_Params));
+        EXPECT_EQ(results[i] == VK_ERROR_OUT_OF_HOST_MEMORY ? 0u : 1u, g_PresentFenceWaits);
+        // All mock handles must be released before their small backing table is reused.
+        for (uint32_t j = 1; j <= g_HandleCount; ++j)
+        {
+            ASSERT_FALSE(g_LiveHandles[j]);
+        }
+
+        g_HandleCount = 0;
+    }
 }
 
 // A device whose command-pool setup failed has no queue mutex and must still be releasable.
