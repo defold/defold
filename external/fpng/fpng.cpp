@@ -90,8 +90,13 @@
 	#error __BYTE_ORDER undefined. Compile with -D__BYTE_ORDER=1234 for little endian or -D__BYTE_ORDER=4321 for big endian.
 #endif
 
+// DEFOLD
+// Keep the engine's fpng symbols separate from those in native extensions.
+// Screenshots always use the one-pass RGBA8 encoder with precomputed Huffman
+// tables, so we omit the RGB encoder, table training and per-image table generation.
 namespace dmScreenshotFpng
 {
+// END DEFOLD
 	static const uint8_t FPNG_FDEC_VERSION = 0;
 	static const uint32_t FPNG_MAX_SUPPORTED_DIM = 1 << 24;
 
@@ -533,8 +538,10 @@ namespace dmScreenshotFpng
 	} \
 } while(0)
 
-	// Emit filter byte zero and raw pixels directly into stored Deflate blocks.
-	// A block boundary can fall anywhere in a scanline, including just after its filter.
+	// DEFOLD
+	// If compression runs out of space, write stored Deflate blocks directly from
+	// the original pixels. Insert each row's zero filter byte as we go to avoid
+	// allocating a second copy of the image.
 	static uint32_t write_raw_block(const uint8_t* pSrc, uint32_t bpl, uint32_t h, uint8_t* pDst, uint32_t dst_buf_size)
 	{
 		const uint32_t src_len = bpl * h;
@@ -566,6 +573,7 @@ namespace dmScreenshotFpng
 			pDst[dst_ofs + 3] = (~block_size) & 0xFF;
 			pDst[dst_ofs + 4] = ((~block_size) >> 8) & 0xFF;
 
+			// Carry row_offset across blocks since a block can end just after the filter byte.
 			uint8_t* block = pDst + dst_ofs + 5;
 			uint32_t offset = 0;
 			while (offset < block_size)
@@ -602,7 +610,11 @@ namespace dmScreenshotFpng
 
 		return dst_ofs;
 	}
+	// END DEFOLD
 
+	// DEFOLD
+	// Reuse pSrc for one filtered row and update Adler-32 before overwriting it.
+	// This leaves the original pixels in pImg available for the stored-block fallback.
 	static uint32_t pixel_deflate_dyn_4_rle_one_pass(
 		const uint8_t* pImg, uint32_t w, uint32_t h, uint8_t* pSrc,
 		uint8_t* pDst, uint32_t dst_buf_size)
@@ -620,7 +632,7 @@ namespace dmScreenshotFpng
 		uint32_t src_adler32 = FPNG_ADLER32_INIT;
 		for (uint32_t y = 0; y < h; y++)
 		{
-			// Filter one row at a time and keep the original pixels for the stored-block fallback.
+			// Use PNG filter None for the first row and Up for the remaining rows.
 			const uint32_t stride = w * 4;
 			const uint8_t* row = pImg + y * stride;
 			pSrc[0] = y ? 2 : 0;
@@ -636,6 +648,7 @@ namespace dmScreenshotFpng
 
 			uint32_t src_ofs = 0;
 			const uint32_t end_src_ofs = bpl;
+			// END DEFOLD
 
 			const uint32_t filter_lit = pSrc[src_ofs++];
 			PUT_BITS_CZ(g_dyn_huff_4_codes[filter_lit].m_code, g_dyn_huff_4_codes[filter_lit].m_code_size);
@@ -745,6 +758,9 @@ do_literals:
 		return dst_ofs;
 	}
 
+	// DEFOLD
+	// Size the caller's allocation for the uncompressed fallback plus one scratch
+	// row. Compute in 64 bits so we can reject sizes that exceed the 32-bit API.
 	static const uint32_t PNG_HEADER_SIZE = 58;
 	static const uint32_t PNG_FOOTER_SIZE = 16;
 
@@ -760,7 +776,11 @@ do_literals:
 		const uint64_t size = PNG_HEADER_SIZE + stored_size + PNG_FOOTER_SIZE + row_size;
 		return size <= UINT32_MAX ? (uint32_t)size : 0;
 	}
+	// END DEFOLD
 
+	// DEFOLD
+	// Reserve the last row_size bytes for filtering. Both encoders write into
+	// the same IDAT space and leave room for the PNG footer without reallocating.
 	uint32_t fpng_encode_image_to_memory(const uint8_t* pixels, uint32_t w, uint32_t h, uint8_t* out_buf, uint32_t capacity)
 	{
 		const uint32_t required = fpng_get_buffer_size(w, h);
@@ -777,7 +797,7 @@ do_literals:
 		if (!idat_len)
 			return 0;
 
-		// Write real PNG header, fdEC chunk, and the beginning of the IDAT chunk
+		// Use all 32 bits of each IHDR field to avoid truncating dimensions above 65535.
 		{
 			uint8_t pnghdr[58] = {
 				0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,   // PNG sig
@@ -810,6 +830,7 @@ do_literals:
 		memcpy(footer + 4, "\0\0\0\0\x49\x45\x4e\x44\xae\x42\x60\x82", 12);
 		return PNG_HEADER_SIZE + idat_len + PNG_FOOTER_SIZE;
 	}
+	// END DEFOLD
 
 } // namespace dmScreenshotFpng
 
