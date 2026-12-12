@@ -55,7 +55,7 @@ typedef struct
     NativeTouch Touch[NATIVE_MAX_TOUCH];
     uint8_t     keys[NATIVE_KEY_LAST + 1];
     uint8_t     heldButtons;
-    uint8_t     releasedButtons;
+    uint8_t     pendingPresses;
     int         MousePosX, MousePosY;
     int         MouseLeftButtonFromTouch, MousePositionFromTouch;
     float       AccX, AccY, AccZ;
