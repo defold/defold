@@ -29,11 +29,6 @@ add_library(vkquality SHARED
 target_include_directories(vkquality PRIVATE "${VKQUALITY_CPP_DIR}")
 target_compile_features(vkquality PRIVATE cxx_std_17)
 target_compile_options(vkquality PRIVATE -Os -Wall)
-if(TARGET_PLATFORM STREQUAL "armv7-android")
-  target_link_options(vkquality PRIVATE -Wl,-z,max-page-size=16384)
-elseif(ANDROID_NDK_MAJOR LESS 28)
-  target_link_options(vkquality PRIVATE -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
-endif()
 target_link_libraries(vkquality PRIVATE android EGL GLESv3 log dl)
 defold_validate_android_elf(vkquality)
 

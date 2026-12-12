@@ -593,6 +593,39 @@ class SdkInstallationTests(unittest.TestCase):
                         self.assertEqual(target == 'armv7-android' and host.endswith('-macos'), web_sdk in downloads)
 
 
+class AndroidNdkTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, ANDROID_SDK_ROOT=str(self.root)))
+        self.enterContext(mock.patch.object(build.sdk, 'ANDROID_NDK_VERSION', '30'))
+        self.enterContext(mock.patch.object(build.sdk, 'ANDROID_NDK_REVISION', '30.0.123'))
+
+    def install_ndk(self, name, revision):
+        ndk = self.root / name
+        ndk.mkdir(parents=True)
+        (ndk / 'source.properties').write_text(f'Pkg.Revision = {revision}\n')
+        return str(ndk)
+
+    # A renamed or outdated NDK must report its actual revision, path and required replacement.
+    def test_android_ndk_minimum(self):
+        for location, find in (
+                ('android-ndk-r30', lambda: build.sdk.get_android_ndk_path(self.root)),
+                ('ndk/30.0.123', lambda: build.sdk.get_android_local_ndk_path('arm64-android'))):
+            with self.subTest(location=location):
+                path = self.install_ndk(location, '29.1.456')
+                with self.assertRaises(build.sdk.SDKException) as error:
+                    find()
+                for expected in ('29.1.456', path, 'r30 or newer', 'ndk;30.0.123'):
+                    self.assertIn(expected, str(error.exception))
+
+    # Python preflight should select the same supported toolchain as CMake when multiple NDKs coexist.
+    def test_android_ndk_preference(self):
+        self.install_ndk('ndk/29.0.0', '29.0.0')
+        for revision in ('31.0.0', '30.1.0', '30.10.0', '30.0.123'):
+            expected = self.install_ndk('ndk/' + revision, revision)
+            self.assertEqual(expected, build.sdk.get_android_local_ndk_path('arm64-android'))
+
+
 class SdkCheckTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))

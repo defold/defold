@@ -3,6 +3,9 @@ name: Package Android SDKs
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   package:
     strategy:

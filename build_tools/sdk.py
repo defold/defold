@@ -16,6 +16,7 @@ import json
 import shutil
 import subprocess
 from collections import defaultdict
+from pathlib import Path
 
 DYNAMO_HOME=os.environ.get('DYNAMO_HOME', os.path.join(os.getcwd(), 'tmp', 'dynamo_home'))
 
@@ -56,7 +57,7 @@ VERSION_LINUX_CLANG="20.1.8"
 ## **********************************************************************************************
 # Android
 
-ANDROID_NDK_VERSION = '30'
+ANDROID_NDK_VERSION = '30'  # The packaged NDK major is also the minimum for local builds.
 ANDROID_NDK_REVISION = '30.0.16248370'
 # SDK Manager platform, including the minor release. The app target is an integer in meta.properties.
 ANDROID_SDK_PLATFORM = '37.2'
@@ -221,11 +222,38 @@ def get_android_sdk_path(root):
         raise SDKException(f"Path {path} not found")
     return path
 
+def _select_android_ndk(paths, root):
+    # Match sdk_android.cmake, including renamed installations and side-by-side updates.
+    minimum = int(_get_version_major_prefix(ANDROID_NDK_VERSION))
+    candidates = []
+    reason = f"No Android NDK found in {root}."
+    for path in paths:
+        if not path.is_dir():
+            continue
+        properties = path / 'source.properties'
+        try:
+            contents = properties.read_text(encoding='utf-8')
+        except OSError as error:
+            reason = f"Cannot read {properties}: {error.strerror}."
+            continue
+        match = re.search(r'^Pkg\.Revision\s*=\s*(\d+\.\d+\.\d+)', contents, re.MULTILINE)
+        if not match:
+            reason = f"Cannot determine the Android NDK revision from {properties}."
+            continue
+        revision = match.group(1)
+        version = _parse_folder_version(revision)
+        candidates.append((revision == ANDROID_NDK_REVISION, version[0] == minimum, version, path))
+
+    if candidates:
+        _, _, version, path = max(candidates)
+        if version[0] >= minimum:
+            return str(path)
+        reason = f"Found Android NDK {'.'.join(map(str, version))} at {path}."
+    raise SDKException(f'{reason} Defold requires Android NDK r{minimum} or newer. '
+                       f'Install it with sdkmanager "ndk;{ANDROID_NDK_REVISION}" or select a supported NDK.')
+
 def get_android_ndk_path(root):
-    path = os.path.join(root, "android-ndk-r%s" % ANDROID_NDK_VERSION)
-    if not os.path.exists(path):
-        raise SDKException(f"Path {path} not found")
-    return path
+    return _select_android_ndk(Path(root).glob('android-ndk-*'), root)
 
 def get_android_build_tools_path(root):
     sdkfolder = get_android_sdk_path(root)
@@ -243,17 +271,17 @@ def get_android_jar_path(root):
 
 
 def get_android_local_sdk_path(verbose=False):
-    path = os.environ.get('ANDROID_HOME', None)
+    path = os.environ.get('ANDROID_SDK_ROOT') or os.environ.get('ANDROID_HOME')
     if path is None:
-        log_verbose(verbose, f"  No ANDROID_HOME detected")
+        log_verbose(verbose, "  No ANDROID_SDK_ROOT or ANDROID_HOME detected")
 
         # on macOS, it doesn't set an environment variable
         if sys.platform == 'darwin':
-            path = os.path.expanduser('~/Library/android/sdk')
+            path = os.path.expanduser('~/Library/Android/sdk')
         elif sys.platform == 'win32':
             path = os.path.expandvars('${LOCALAPPDATA}/Android/Sdk')
         elif sys.platform == 'linux':
-            path = os.path.expandvars('~/Android/Sdk')
+            path = os.path.expanduser('~/Android/Sdk')
 
         if path is not None:
             path = os.path.normpath(path)
@@ -265,30 +293,8 @@ def get_android_local_sdk_path(verbose=False):
     raise SDKException(f"Path {path} not found")
 
 def get_android_local_ndk_path(platform, verbose=False):
-    sdk_root = get_android_local_sdk_path(verbose)
-    ndk_root = os.path.join(sdk_root, 'ndk')
-    if not os.path.exists(ndk_root):
-        raise SDKException(f"  Failed to find {ndk_root}")
-
-    pinned = os.path.join(ndk_root, ANDROID_NDK_REVISION)
-    if os.path.isdir(pinned):
-        return pinned
-
-    preferred_major = _get_version_major_prefix(ANDROID_NDK_VERSION) + '.'
-    ndk_versions = [x for x in os.listdir(ndk_root)]
-
-    preferred_versions = [x for x in ndk_versions if x.startswith(preferred_major)]
-
-    version = None
-    if len(preferred_versions) > 0:
-        version = _get_latest_version_from_list(preferred_versions)
-
-    if not version:
-        version = _get_latest_version_from_folders(ndk_root)
-
-    if not version:
-        raise SDKException(f"  No ndk versions installed in {ndk_root}")
-    return os.path.join(ndk_root, version)
+    sdk_root = Path(get_android_local_sdk_path(verbose))
+    return _select_android_ndk([*sdk_root.glob('ndk/*'), sdk_root / 'ndk-bundle'], sdk_root)
 
 def get_android_local_build_tools_path(platform):
     path = get_android_local_sdk_path()

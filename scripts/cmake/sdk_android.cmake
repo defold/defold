@@ -6,7 +6,6 @@ defold_log("sdk_android.cmake:")
 # 3) Local Android SDK (Android Studio) via ANDROID_SDK_ROOT / ANDROID_HOME
 # 4) Well-known default SDK locations on host OS
 
-set(_ANDROID_TOOLCHAINS "")
 if(CMAKE_TOOLCHAIN_FILE)
     set(_ANDROID_EXPLICIT_TOOLCHAIN "${CMAKE_TOOLCHAIN_FILE}")
 elseif(ANDROID_NDK)
@@ -28,106 +27,98 @@ endif()
 if(_ANDROID_EXPLICIT_TOOLCHAIN STREQUAL _previous_auto_toolchain)
     unset(_ANDROID_EXPLICIT_TOOLCHAIN)
 endif()
+
+# Check the installed revision before loading the toolchain. A directory can be
+# renamed, and an older packaged NDK must not hide a supported local installation.
+string(REGEX MATCH "^[0-9]+" _ndk_min_major "${SDK_VERSION_ANDROID_NDK}")
+function(_defold_android_select_ndk)
+    set(_best_priority 0)
+    foreach(_toolchain IN LISTS ARGN)
+        get_filename_component(_root "${_toolchain}" DIRECTORY)
+        string(REGEX REPLACE "/build/cmake$" "" _root "${_root}")
+        set(_properties "${_root}/source.properties")
+        set(_revision_line "")
+        if(EXISTS "${_properties}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_properties}")
+            file(STRINGS "${_properties}" _revision_line REGEX "^Pkg[.]Revision[ \t]*=" LIMIT_COUNT 1)
+        endif()
+        if(NOT _revision_line MATCHES "=[ \t]*(([0-9]+)[.][0-9]+[.][0-9]+)")
+            set(_ndk_error "Cannot determine the Android NDK revision from ${_properties}." PARENT_SCOPE)
+            continue()
+        endif()
+        set(_revision "${CMAKE_MATCH_1}")
+        set(_major "${CMAKE_MATCH_2}")
+        if(_major LESS _ndk_min_major)
+            set(_ndk_error "Found Android NDK ${_revision} at ${_root}." PARENT_SCOPE)
+            continue()
+        endif()
+
+        # Prefer the exact pin, then the latest update of that major, then newer NDKs.
+        if(_revision STREQUAL SDK_VERSION_ANDROID_NDK_REVISION)
+            set(_priority 3)
+        elseif(_major EQUAL _ndk_min_major)
+            set(_priority 2)
+        else()
+            set(_priority 1)
+        endif()
+        if(_priority GREATER _best_priority OR
+                (_priority EQUAL _best_priority AND _revision VERSION_GREATER _best_revision))
+            set(_best_priority "${_priority}")
+            set(_best_revision "${_revision}")
+            set(_ANDROID_TOOLCHAIN_FILE "${_toolchain}" PARENT_SCOPE)
+            set(_ANDROID_NDK_ROOT "${_root}" PARENT_SCOPE)
+        endif()
+    endforeach()
+endfunction()
+
 if(_ANDROID_EXPLICIT_TOOLCHAIN)
     if(NOT EXISTS "${_ANDROID_EXPLICIT_TOOLCHAIN}")
         message(FATAL_ERROR "sdk_android: Android toolchain not found: ${_ANDROID_EXPLICIT_TOOLCHAIN}")
     endif()
-    list(APPEND _ANDROID_TOOLCHAINS "${_ANDROID_EXPLICIT_TOOLCHAIN}")
-endif()
-
-# Only generated builds need to reconfigure when the pinned NDK is installed.
-# The SDK preflight runs this lookup in CMake script mode.
-get_property(_android_cmake_role GLOBAL PROPERTY CMAKE_ROLE)
-if(_android_cmake_role STREQUAL "PROJECT")
-    set(_ndk_glob_options CONFIGURE_DEPENDS)
-endif()
-
-# Packaged NDK under DEFOLD_SDK_ROOT
-if(NOT _ANDROID_TOOLCHAINS AND DEFINED DEFOLD_SDK_ROOT)
-    set(_SDKS_DIR "${DEFOLD_SDK_ROOT}/ext/SDKs")
-    file(GLOB _pinned_toolchain ${_ndk_glob_options}
-        "${_SDKS_DIR}/android-ndk-r${SDK_VERSION_ANDROID_NDK}/build/cmake/android.toolchain.cmake")
-    if(_pinned_toolchain)
-        list(APPEND _ANDROID_TOOLCHAINS "${_pinned_toolchain}")
-    elseif(EXISTS "${_SDKS_DIR}")
-        set(_NDK_TOOLCHAIN_CANDIDATES
-            "${_SDKS_DIR}/android-ndk-*/build/cmake/android.toolchain.cmake"
-            "${_SDKS_DIR}/android-ndk-*/android.toolchain.cmake"
-        )
-        foreach(_pat IN LISTS _NDK_TOOLCHAIN_CANDIDATES)
-            file(GLOB _matches ${_pat})
-            if(_matches)
-                list(APPEND _ANDROID_TOOLCHAINS ${_matches})
-            endif()
-        endforeach()
-        if(NOT _ANDROID_TOOLCHAINS)
-            message(DEBUG "sdk_android: No packaged Android NDK toolchain found in ${_SDKS_DIR}")
-        endif()
-    else()
-        message(DEBUG "sdk_android: SDKs directory not found: ${_SDKS_DIR}")
+    _defold_android_select_ndk("${_ANDROID_EXPLICIT_TOOLCHAIN}")
+else()
+    # The preflight uses script mode, where CONFIGURE_DEPENDS is unavailable.
+    get_property(_android_cmake_role GLOBAL PROPERTY CMAKE_ROLE)
+    if(_android_cmake_role STREQUAL "PROJECT")
+        set(_ndk_glob_options CONFIGURE_DEPENDS)
     endif()
-elseif(NOT DEFINED DEFOLD_SDK_ROOT)
-    message(DEBUG "sdk_android: DEFOLD_SDK_ROOT not set; skipping packaged NDK detection")
-endif()
 
-# Helper: add toolchains from an Android SDK path
-function(_defold_android_sdk_add_toolchains SDK_PATH)
-    if(NOT SDK_PATH)
-        return()
+    if(DEFINED DEFOLD_SDK_ROOT)
+        set(_sdks_dir "${DEFOLD_SDK_ROOT}/ext/SDKs")
+        file(GLOB _toolchains ${_ndk_glob_options}
+            "${_sdks_dir}/android-ndk-*/build/cmake/android.toolchain.cmake"
+            "${_sdks_dir}/android-ndk-*/android.toolchain.cmake")
+        _defold_android_select_ndk(${_toolchains})
     endif()
-    file(GLOB _pinned_toolchain ${_ndk_glob_options}
-        "${SDK_PATH}/ndk/${SDK_VERSION_ANDROID_NDK_REVISION}/build/cmake/android.toolchain.cmake")
-    if(_pinned_toolchain)
-        set(_ANDROID_TOOLCHAINS "${_pinned_toolchain}" PARENT_SCOPE)
-        return()
-    endif()
-    file(GLOB _ndk_roots
-        "${SDK_PATH}/ndk/*"
-        "${SDK_PATH}/ndk-bundle"
-    )
-    foreach(_ndk IN LISTS _ndk_roots)
-        if(EXISTS "${_ndk}/build/cmake/android.toolchain.cmake")
-            list(APPEND _ANDROID_TOOLCHAINS "${_ndk}/build/cmake/android.toolchain.cmake")
-        elseif(EXISTS "${_ndk}/android.toolchain.cmake")
-            list(APPEND _ANDROID_TOOLCHAINS "${_ndk}/android.toolchain.cmake")
-        endif()
-    endforeach()
-    set(_ANDROID_TOOLCHAINS "${_ANDROID_TOOLCHAINS}" PARENT_SCOPE)
-endfunction()
 
-# Local Android SDK via env vars
-if(NOT _ANDROID_TOOLCHAINS)
-    if(DEFINED ENV{ANDROID_SDK_ROOT})
-        _defold_android_sdk_add_toolchains("$ENV{ANDROID_SDK_ROOT}")
-    elseif(DEFINED ENV{ANDROID_HOME})
-        _defold_android_sdk_add_toolchains("$ENV{ANDROID_HOME}")
-    endif()
-endif()
-
-# Well-known default SDK roots
-if(NOT _ANDROID_TOOLCHAINS)
+    set(_sdk_paths "$ENV{ANDROID_SDK_ROOT}" "$ENV{ANDROID_HOME}")
     if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
-        _defold_android_sdk_add_toolchains("$ENV{HOME}/Library/Android/sdk")
+        list(APPEND _sdk_paths "$ENV{HOME}/Library/Android/sdk")
     elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-        _defold_android_sdk_add_toolchains("$ENV{HOME}/Android/Sdk")
+        list(APPEND _sdk_paths "$ENV{HOME}/Android/Sdk")
     elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
-        if(DEFINED ENV{LOCALAPPDATA})
-            _defold_android_sdk_add_toolchains("$ENV{LOCALAPPDATA}/Android/Sdk")
-        endif()
-        if(DEFINED ENV{APPDATA})
-            _defold_android_sdk_add_toolchains("$ENV{APPDATA}/Android/Sdk")
-        endif()
+        list(APPEND _sdk_paths "$ENV{LOCALAPPDATA}/Android/Sdk" "$ENV{APPDATA}/Android/Sdk")
     endif()
-endif()
+    list(REMOVE_DUPLICATES _sdk_paths)
+    foreach(_sdk_path IN LISTS _sdk_paths)
+        if(_ANDROID_TOOLCHAIN_FILE)
+            break()
+        endif()
+        if(NOT _sdk_path)
+            continue()
+        endif()
+        file(GLOB _toolchains ${_ndk_glob_options}
+            "${_sdk_path}/ndk/*/build/cmake/android.toolchain.cmake"
+            "${_sdk_path}/ndk/*/android.toolchain.cmake"
+            "${_sdk_path}/ndk-bundle/build/cmake/android.toolchain.cmake"
+            "${_sdk_path}/ndk-bundle/android.toolchain.cmake")
+        _defold_android_select_ndk(${_toolchains})
+    endforeach()
 
-# Pick the most recent toolchain file
-if(_ANDROID_TOOLCHAINS)
-    list(SORT _ANDROID_TOOLCHAINS COMPARE NATURAL)
-    list(REVERSE _ANDROID_TOOLCHAINS)
-    list(GET _ANDROID_TOOLCHAINS 0 _ANDROID_TOOLCHAIN_FILE)
-elseif(_legacy_toolchain AND EXISTS "${_legacy_toolchain}")
     # A standalone NDK supplied to an older build can be outside every discovery location.
-    set(_ANDROID_TOOLCHAIN_FILE "${_legacy_toolchain}")
+    if(NOT _ANDROID_TOOLCHAIN_FILE AND _legacy_toolchain AND EXISTS "${_legacy_toolchain}")
+        _defold_android_select_ndk("${_legacy_toolchain}")
+    endif()
 endif()
 
 if(EXISTS "${_ANDROID_TOOLCHAIN_FILE}")
@@ -147,22 +138,7 @@ if(EXISTS "${_ANDROID_TOOLCHAIN_FILE}")
             "Android NDK toolchain selected by Defold (empty for explicit overrides)")
     endif()
 
-    get_filename_component(_toolchain_dir "${_ANDROID_TOOLCHAIN_FILE}" DIRECTORY)
-    # Typical path: <ndk_root>/build/cmake/android.toolchain.cmake
-    # NDK root is either parent (android.toolchain.cmake in root) or grandparent (build/cmake/...)
-    get_filename_component(_ndk_parent "${_toolchain_dir}" DIRECTORY)
-    if(EXISTS "${_ndk_parent}/source.properties")
-        set(_ANDROID_NDK_ROOT "${_ndk_parent}")
-    else()
-        get_filename_component(_ndk_grandparent "${_ndk_parent}" DIRECTORY)
-        set(_ANDROID_NDK_ROOT "${_ndk_grandparent}")
-    endif()
-
-    if(_SDKS_DIR AND _ANDROID_TOOLCHAIN_FILE MATCHES "^${_SDKS_DIR}.*")
-    defold_log("sdk_android: Using packaged Android NDK: ${_ANDROID_NDK_ROOT}")
-    else()
-    defold_log("sdk_android: Using local Android SDK NDK: ${_ANDROID_NDK_ROOT}")
-    endif()
+    defold_log("sdk_android: Using Android NDK: ${_ANDROID_NDK_ROOT}")
     defold_log("sdk_android: Toolchain file: ${_ANDROID_TOOLCHAIN_FILE}")
 
     if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
@@ -170,7 +146,12 @@ if(EXISTS "${_ANDROID_TOOLCHAIN_FILE}")
     endif()
     set(ANDROID_NDK "${_ANDROID_NDK_ROOT}" CACHE PATH "Android NDK root" FORCE)
 else()
-    message(FATAL_ERROR "sdk_android: Failed to find android.toolchain.cmake in packaged or local Android SDKs")
+    if(NOT _ndk_error)
+        set(_ndk_error "No Android NDK toolchain found in packaged or local Android SDKs.")
+    endif()
+    message(FATAL_ERROR "${_ndk_error} "
+        "Defold requires Android NDK r${_ndk_min_major} or newer. "
+        "Install it with sdkmanager \"ndk;${SDK_VERSION_ANDROID_NDK_REVISION}\" or select a supported NDK.")
 endif()
 
 

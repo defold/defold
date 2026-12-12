@@ -18,7 +18,9 @@ For the easiest build setup, you can install [Android Studio](https://developer.
 Once installed, you need to also install the NDK.
 Open "Settings" -> "Languages & Frameworks" -> "Android SDK". From the "SDK Tools" tab choose "NDK (Side by side)".
 
-For a local installation, the build prefers the configured Build Tools version and the pinned NDK revision, followed by the newest installed NDK matching its major version. If either is unavailable, it looks for another installed version. The compile platform and the shared native minimum, `ANDROID_NDK_API_VERSION`, are defined in [sdk.py](build_tools/sdk.py). Defold includes this minimum in the SDK used to build native extensions.
+Building the engine and VkQuality requires **NDK r30 or newer**. The build checks `Pkg.Revision` in the NDK's `source.properties`, including for explicit CMake overrides. It prefers the pinned revision, then the latest update of the same major version, then a newer NDK. If CMake reports a toolchain change, rerun the original configure command with `--fresh`.
+
+The compile platform, preferred Build Tools version and shared native minimum, `ANDROID_NDK_API_VERSION`, are defined in [sdk.py](build_tools/sdk.py). Defold includes this minimum in the SDK used to build native extensions.
 
 #### Version specific builds
 
@@ -122,7 +124,7 @@ The [Android platform backend](engine/platform/src/native/android/) handles the 
 
 ### Editor discovery on Android 17
 
-Defold compiles against Android 37.2. New games target API 37 and require API 21. An explicit `android.target_sdk_version` in `game.project` takes precedence.
+Defold compiles against Android 37.2. New games target API 37 and require API 21. You can set `android.target_sdk_version` in `game.project` to API 21 or higher.
 
 On Android 17 and later, a debug game targeting API 37 or higher asks for local network access at startup. Grant it so the editor can discover the game and hot reload over Wi-Fi. After a denial, the game can still run and you can grant the permission in the device's app settings.
 

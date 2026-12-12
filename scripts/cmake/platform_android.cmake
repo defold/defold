@@ -40,11 +40,6 @@ else()
     target_link_options(defold_sdk INTERFACE -Wl,--fix-cortex-a8)
 endif()
 
-# Locally selected NDKs before r28 need explicit 16 KB support.
-if(ANDROID_NDK_MAJOR LESS 28 AND TARGET_PLATFORM MATCHES "^(arm64|x86_64)-android$")
-    target_link_options(defold_sdk INTERFACE -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
-endif()
-
 # Add NDK helper include paths if available
 if(_DEFOLD_ANDROID_NDK)
     target_include_directories(defold_sdk SYSTEM INTERFACE
