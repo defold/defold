@@ -16,6 +16,7 @@
 #define DM_GAMESYS_FACTORY_H
 
 #include <gameobject/component.h>
+#include <gameobject/gameobject.h>
 #include <dmsdk/gamesys/components/comp_factory.h>
 
 namespace dmGameSystem
@@ -30,17 +31,32 @@ namespace dmGameSystem
     dmGameObject::PropertyResult    CompFactoryGetProperty(const dmGameObject::ComponentGetPropertyParams& params, dmGameObject::PropertyDesc& out_value);
     void*                           CompFactoryGetComponent(const dmGameObject::ComponentGetParams& params);
 
-    dmResource::HFactory CompFactoryGetResourceFactory(HFactoryWorld world);
-    dmGameObject::HPrototype CompFactoryGetPrototype(HFactoryWorld world, HFactoryComponent component);
-    const char*         CompFactoryGetPrototypePath(HFactoryWorld world, HFactoryComponent component);
+    enum CompFactoryResult
+    {
+        COMP_FACTORY_RESULT_OK,
+        COMP_FACTORY_RESULT_LOAD_ERROR,
+        COMP_FACTORY_RESULT_LOAD_CANCELLED,
+        COMP_FACTORY_RESULT_UNLOAD_WHILE_LOADING,
+        COMP_FACTORY_RESULT_STATIC_PROTOTYPE,
+        COMP_FACTORY_RESULT_PROTOTYPE_WHILE_LOADING,
+        COMP_FACTORY_RESULT_INVALID_PROTOTYPE_EXT,
+        COMP_FACTORY_RESULT_PROTOTYPE_LOAD_ERROR,
+    };
 
-    bool                CompFactoryLoad(HFactoryWorld world, HFactoryComponent component, int callback_ref, int self_ref, int url_ref);
-    bool                CompFactoryUnload(HFactoryWorld world, HFactoryComponent component);
+    struct FactoryLoadRequest
+    {
+        void  (*m_Callback)(void* user_data, CompFactoryResult result);
+        void* m_UserData;
+    };
 
-    void                CompFactorySetResource(HFactoryWorld world, HFactoryComponent component, HFactoryResource resource);
-    HFactoryResource    CompFactoryGetResource(HFactoryWorld world, HFactoryComponent component);
-    HFactoryResource    CompFactoryGetDefaultResource(HFactoryWorld world, HFactoryComponent component);
-    HFactoryResource    CompFactoryGetCustomResource(HFactoryWorld world, HFactoryComponent component);
+    dmGameObject::ComponentLookupResult CompFactoryResolve(dmGameObject::HCollection collection, const dmMessage::URL& receiver,
+                                                           HFactoryWorld* out_world, HFactoryComponent* out_component, const char** out_actual_type);
+    // On success the component copies the request. The caller keeps the user data alive until the callback runs.
+    // Destruction reports LOAD_CANCELLED and rejects new loads. A failed start does not invoke the callback.
+    CompFactoryResult CompFactoryLoad(HFactoryWorld world, HFactoryComponent component, const FactoryLoadRequest& request);
+    CompFactoryResult CompFactoryUnload(HFactoryWorld world, HFactoryComponent component);
+    // A null path restores the prototype from the factory resource.
+    CompFactoryResult CompFactorySetPrototype(HFactoryWorld world, HFactoryComponent component, const char* path);
 
 }
 

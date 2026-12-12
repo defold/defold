@@ -591,15 +591,108 @@ TEST_F(ScriptTest, RecreateModuleDependencies)
     }
 }
 
+// Go targets use the assigned owner ID both before and after script init caches its URL.
 TEST_F(ScriptTest, TestURL)
 {
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/url.goc");
     ASSERT_NE(0, go);
 
+    uint32_t component_type;
+    dmGameObject::HComponent component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("script"), &component_type, &component, 0));
+    dmGameObject::ScriptInstance* script = (dmGameObject::ScriptInstance*)component;
+    ASSERT_EQ(dmScript::SCRIPT_INSTANCE_TYPE_GAMEOBJECT, script->m_ScriptInstance.m_Type);
+    ASSERT_EQ(0, dmScript::GetURL(&script->m_ScriptInstance).m_Socket);
+    const dmMessage::URL initial_url = dmGameObject::GetComponentURL(m_Collection, go, script->m_ComponentIndex);
+    ASSERT_EQ(dmGameObject::GetMessageSocket(m_Collection), initial_url.m_Socket);
+    ASSERT_EQ(dmGameObject::UNNAMED_IDENTIFIER, initial_url.m_Path);
+    ASSERT_EQ(dmHashString64("script"), initial_url.m_Fragment);
+
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go, "test_id"));
 
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, script->m_InstanceReference);
+    dmScript::SetInstance(L);
+    dmScript::URLResolveParams params;
+    ASSERT_EQ(go, dmGameObject::PushScriptInstance(L, &params, 0));
+    ASSERT_EQ(script, lua_touserdata(L, -1));
+    lua_pop(L, 1);
+    ASSERT_EQ(dmGameObject::GetIdentifier(go), params.m_Sender.m_Path);
+    ASSERT_EQ(0, luaL_dostring(L, "assert(msg.url() == msg.url('collection:test_id#script'))\n"
+                               "assert(go.exists() and go.exists('#script') and go.exists('test_id'))"));
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const dmMessage::URL& url = dmScript::GetURL(&script->m_ScriptInstance);
+    ASSERT_EQ(dmGameObject::GetMessageSocket(m_Collection), url.m_Socket);
+    ASSERT_EQ(dmGameObject::GetIdentifier(go), url.m_Path);
+    ASSERT_EQ(dmHashString64("script"), url.m_Fragment);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+}
+
+// An unnamed script caches its URL at init and resolves its new socket if the collection reattaches after final.
+TEST_F(ScriptTest, FinalizedUnnamedScriptUsesReattachedSocket)
+{
+    ASSERT_NE(0, dmGameObject::New(m_Collection, "/null.goc"));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    const dmGameObject::ScriptInstance* script = GetScriptWorld(m_Collection)->m_Instances[0];
+    const dmMessage::URL& url = dmScript::GetURL(&script->m_ScriptInstance);
+    ASSERT_EQ(dmGameObject::GetMessageSocket(m_Collection), url.m_Socket);
+    ASSERT_EQ(dmGameObject::UNNAMED_IDENTIFIER, url.m_Path);
+    ASSERT_EQ(dmHashString64("script"), url.m_Fragment);
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+
+    dmGameObject::Collection* collection = dmGameObject::GetCollectionFromHandle(m_Collection);
+    dmGameObject::DetachCollection(collection, false);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::AttachCollection(collection, "reattached"));
+
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, script->m_InstanceReference);
+    dmScript::SetInstance(L);
+    EXPECT_EQ(0, luaL_dostring(L, "assert(msg.url() == msg.url('reattached:__unnamed__#script'))"));
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+}
+
+static int LuaLookupScriptComponent(lua_State* L)
+{
+    dmGameObject::HCollection collection = luaL_checkinteger(L, 2);
+    dmGameObject::HComponent component;
+    dmGameObject::GetComponentFromLua(L, 1, collection, "scriptc", &component, 0, 0);
+    return 0;
+}
+
+// A Lua caller cannot use an explicitly supplied collection to access another collection's component.
+TEST_F(ScriptTest, GetComponentFromLuaRejectsForeignCollection)
+{
+    dmGameObject::HCollection other = dmGameObject::NewCollection("other", m_Factory, m_Register, 4, 0);
+    dmGameObject::HInstance caller = dmGameObject::New(m_Collection, "/null.goc");
+    dmGameObject::HInstance target = dmGameObject::New(other, "/null.goc");
+    ASSERT_NE(0, caller);
+    ASSERT_NE(0, target);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, caller, "/caller"));
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(other, target, "/target"));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_TRUE(dmGameObject::Init(other));
+
+    dmMessage::URL receiver = dmGameObject::GetComponentURL(other, target, 0);
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameObject::GetComponentFromURL(other, receiver, "scriptc", 0, 0, 0));
+
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, GetScriptWorld(m_Collection)->m_Instances[0]->m_InstanceReference);
+    dmScript::SetInstance(L);
+    lua_pushcfunction(L, LuaLookupScriptComponent);
+    dmScript::PushURL(L, receiver);
+    lua_pushinteger(L, other);
+    ASSERT_EQ(LUA_ERRRUN, lua_pcall(L, 2, 0, 0));
+    ASSERT_STREQ("function called can only access instances within the same collection.", lua_tostring(L, -1));
+    lua_pop(L, 1);
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmGameObject::DeleteCollection(other);
 }
 
 TEST_F(ScriptTest, TestURLNilId)

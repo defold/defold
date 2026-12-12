@@ -42,6 +42,8 @@ namespace dmLuaDDF
 
 namespace dmScript
 {
+    struct ScriptInstance;
+
     typedef struct ScriptWorld* HScriptWorld;
     typedef struct ScriptExtension* HScriptExtension;
 
@@ -595,6 +597,43 @@ namespace dmScript
      * @return type_key the hash key for the user data meta table, 0 if type is not set
      */
     uint32_t GetUserType(lua_State* L, int user_data_index);
+
+    enum URLResolveResult
+    {
+        URL_RESOLVE_OK,
+        URL_RESOLVE_NO_SENDER,
+        URL_RESOLVE_INVALID_TYPE,
+        URL_RESOLVE_INVALID_SOCKET,
+        URL_RESOLVE_SOCKET_NOT_FOUND,
+    };
+
+    // Borrows the path from hash or URL userdata, or returns null for other types.
+    // For URL userdata, out_url also points to the original URL. Both pointers
+    // remain valid while the argument is on the Lua stack.
+    const dmhash_t* ToURLPath(lua_State* L, int index, const dmMessage::URL** out_url);
+    // Both output URLs are written on success. A sender is required.
+    URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, dmMessage::URL* sender);
+    // Raises the Lua error for the target argument, or returns zero on success.
+    int RaiseURLResolveError(lua_State* L, int index, URLResolveResult result);
+
+    // Resolve a Lua target using the caller's native sender and path resolver.
+    // The path is a borrowed slice of the URL and may end at a fragment delimiter.
+    typedef void (*URLPathResolver)(void* user_data, const char* path, uint32_t path_size, dmhash_t* out_hash);
+    struct URLResolveParams
+    {
+        dmMessage::URL  m_Sender;
+        URLPathResolver m_ResolvePath;
+        union
+        {
+            void* m_UserData;      // Context for a native path resolver.
+            int   m_InstanceIndex; // Absolute stack index for Lua path resolution, or zero if the caller has no URL.
+        };
+    };
+    // Pass the caller's absolute stack index and its GetUserType result. Keep it on the stack while resolving targets.
+    void GetLuaURLResolveParams(lua_State* L, int instance_index, uint32_t user_type, URLResolveParams* params);
+    // Resolve a target without fetching the caller again or raising a Lua argument error.
+    URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params);
+    void             ResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params);
 
     /**
      * Validates type of user data and returns pointer to it.
