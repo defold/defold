@@ -88,6 +88,11 @@ class BuildStartupTests(unittest.TestCase):
             cache = root / 'cache'
             cache.mkdir()
             (cache / 'cached-tool').write_text('restored')
+            # A directory added by save_env must not select a different Python.
+            shadow = root / 'tmp/dynamo_home/bin/python'
+            shadow.parent.mkdir(parents=True)
+            shadow.write_text('#!/bin/sh\nexit 49\n')
+            shadow.chmod(0o755)
             env = os.environ.copy()
             for name in ('DEFOLD_HOME', 'DYNAMO_HOME', 'PYTHONPATH', 'JAVA_HOME'):
                 env.pop(name, None)
