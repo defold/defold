@@ -24,7 +24,6 @@ import java.nio.charset.StandardCharsets;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 
 import com.dynamo.bob.*;
 import com.dynamo.bob.fs.DefaultFileSystem;
@@ -424,17 +423,35 @@ public class ShaderProgramBuilder extends Builder {
         return resourceBindingBuilder;
     }
 
-    static private void ResolveSamplerIndices(ArrayList<Shaderc.ShaderResource> textures, HashMap<Integer, Integer> idToTextureIndexMap) {
-        for (int i=0; i < textures.size(); i++) {
-            Shaderc.ShaderResource texture = textures.get(i);
+    static private int findTextureIndex(ShaderDesc.ShaderReflection.Builder builder, String name, int begin, int end) {
+        for (int i = begin; i < end; i++) {
+            ShaderDesc.ResourceBinding texture = builder.getTextures(i);
+            if (texture.getType().getShaderType() != ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER && texture.getName().equals(name)) {
+                return i;
+            }
+        }
+        return -1;
+    }
 
-            if (texture.type.baseType != Shaderc.BaseType.BASE_TYPE_SAMPLER) {
-                String constructedSamplerName = texture.name + "_separated";
-
-                for (Shaderc.ShaderResource other : textures) {
-                    if (other.name.equals(constructedSamplerName)) {
-                        idToTextureIndexMap.put(other.id, i);
-                    }
+    // A split sampler pairs with the texture in its own stage. A texture used by both stages can be kept only in the
+    // vertex reflection while its sampler remains in the fragment reflection, so fall back to the whole merged list.
+    static private void resolveSamplerTextureIndices(ShaderDesc.ShaderReflection.Builder builder, ArrayList<Integer> stageTextureStarts) {
+        final String samplerSuffix = "_separated";
+        for (int stage = 0; stage + 1 < stageTextureStarts.size(); stage++) {
+            int stageBegin = stageTextureStarts.get(stage);
+            int stageEnd = stageTextureStarts.get(stage + 1);
+            for (int i = stageBegin; i < stageEnd; i++) {
+                String samplerName = builder.getTextures(i).getName();
+                if (!samplerName.endsWith(samplerSuffix)) {
+                    continue;
+                }
+                String textureName = samplerName.substring(0, samplerName.length() - samplerSuffix.length());
+                int textureIndex = findTextureIndex(builder, textureName, stageBegin, stageEnd);
+                if (textureIndex < 0) {
+                    textureIndex = findTextureIndex(builder, textureName, 0, builder.getTexturesCount());
+                }
+                if (textureIndex >= 0) {
+                    builder.getTexturesBuilder(i).setSamplerTextureIndex(textureIndex);
                 }
             }
         }
@@ -442,10 +459,14 @@ public class ShaderProgramBuilder extends Builder {
 
     static private ShaderDesc.ShaderReflection.Builder makeShaderReflectionBuilder(ArrayList<SPIRVReflector> reflectors) throws CompileExceptionError {
         ShaderDesc.ShaderReflection.Builder builder = ShaderDesc.ShaderReflection.newBuilder();
+        ArrayList<Integer> stageTextureStarts = new ArrayList<>();
 
         for (SPIRVReflector reflector : reflectors) {
+            stageTextureStarts.add(builder.getTexturesCount());
             fillShaderReflectionBuilder(builder, reflector);
         }
+        stageTextureStarts.add(builder.getTexturesCount());
+        resolveSamplerTextureIndices(builder, stageTextureStarts);
         return builder;
     }
 
@@ -458,11 +479,6 @@ public class ShaderProgramBuilder extends Builder {
         ArrayList<Shaderc.ResourceTypeInfo> types   = reflector.getTypes();
 
         int typeMemberOffset = builder.getTypesCount();
-        // Each stage's sampler indices refer to its own texture list, which is appended to the merged list.
-        int textureIndexOffset = builder.getTexturesCount();
-
-        HashMap<Integer, Integer> idToTextureIndex = new HashMap<>();
-        ResolveSamplerIndices(textures, idToTextureIndex);
 
         for (Shaderc.ShaderResource input : inputs) {
             ShaderDesc.ResourceBinding.Builder resourceBindingBuilder = SPIRVResourceToResourceBindingBuilder(input, typeMemberOffset);
@@ -488,12 +504,6 @@ public class ShaderProgramBuilder extends Builder {
 
         for (Shaderc.ShaderResource texture : textures) {
             ShaderDesc.ResourceBinding.Builder resourceBindingBuilder = SPIRVResourceToResourceBindingBuilder(texture, typeMemberOffset);
-
-            Integer textureIndex = idToTextureIndex.get(texture.id);
-            if (textureIndex != null) {
-                resourceBindingBuilder.setSamplerTextureIndex(textureIndexOffset + textureIndex);
-            }
-
             builder.addTextures(resourceBindingBuilder);
         }
 
