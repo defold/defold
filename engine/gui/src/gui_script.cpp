@@ -1282,22 +1282,17 @@ namespace dmGui
                 }
                 else
                 {
-                    Vector4* v4 = dmScript::ToVector4(L, 3);
-
-                    if (v4)
+                    const float* components = property_var.m_V4;
+                    if (property_var.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR4)
                     {
-                        Vector4* new_value = dmScript::ToVector4(L, 3);
-                        dmGui::SetNodeProperty(scene, hnode, pd->m_Property, *new_value);
+                        dmGui::SetNodeProperty(scene, hnode, pd->m_Property, Vector4(components[0], components[1], components[2], components[3]));
                         return 0;
                     }
 
-                    Vector3* v3 = dmScript::ToVector3(L, 3);
-
-                    if (v3)
+                    if (property_var.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR3)
                     {
-                        Vector3* new_value = dmScript::ToVector3(L, 3);
                         Vector4 current_value = dmGui::GetNodeProperty(scene, hnode, pd->m_Property);
-                        current_value.setXYZ(*new_value);
+                        current_value.setXYZ(Vector3(components[0], components[1], components[2]));
                         dmGui::SetNodeProperty(scene, hnode, pd->m_Property, current_value);
                         return 0;
                     }
@@ -3692,13 +3687,8 @@ namespace dmGui
     static int LuaGetVisible(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 1);
-        HNode hnode;
-        InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
-        (void) n;
-
-        Scene* scene = LuaCheckScene(L);
-        lua_pushboolean(L, dmGui::GetNodeVisible(scene, hnode));
-
+        InternalNode* n = LuaCheckNodeInternal(L, 1, 0);
+        lua_pushboolean(L, n->m_Node.m_IsVisible);
         return 1;
     }
 
@@ -3712,16 +3702,8 @@ namespace dmGui
     static int LuaSetVisible(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 0);
-        HNode hnode;
-        InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
-        (void) n;
-
-        int visible = lua_toboolean(L, 2);
-
-        Scene* scene = LuaCheckScene(L);
-
-        dmGui::SetNodeVisible(scene, hnode, visible != 0);
-
+        InternalNode* n = LuaCheckNodeInternal(L, 1, 0);
+        n->m_Node.m_IsVisible = lua_toboolean(L, 2) != 0;
         return 0;
     }
 
@@ -4402,8 +4384,7 @@ namespace dmGui
 #define LUASET(name, property) \
         int LuaSet##name(lua_State* L)\
         {\
-            HNode hnode;\
-            InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);\
+            InternalNode* n = LuaCheckNodeInternal(L, 1, 0);\
             if (n->m_Node.m_IsBone) {\
                 return 0;\
             }\
@@ -4411,9 +4392,7 @@ namespace dmGui
             Vector3* v3;\
             if ((v3 = dmScript::ToVector3(L, 2)))\
             {\
-                Scene* scene = GetScene(L);\
-                Vector4 original = dmGui::GetNodeProperty(scene, hnode, property);\
-                v = Vector4(*v3, original.getW());\
+                v = Vector4(*v3, n->m_Node.m_Properties[property].getW());\
             }\
             else\
                 v = *dmScript::CheckVector4(L, 2);\

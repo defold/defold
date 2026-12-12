@@ -1881,6 +1881,38 @@ TEST_F(dmGuiTest, ScriptGetSet)
     ASSERT_EQ(dmGui::RESULT_OK, r);
 }
 
+// A vector3 write must preserve the fourth component of each individual node property.
+TEST_F(dmGuiTest, Vector3SettersPreserveFourthComponent)
+{
+    dmGui::HNode node = dmGui::NewNode(m_Scene, Point3(0.0f), Vector3(1.0f), dmGui::NODE_TYPE_TEXT, 0);
+    dmGui::SetNodeId(m_Scene, node, "text");
+    const dmGui::Property properties[] = {
+        dmGui::PROPERTY_POSITION, dmGui::PROPERTY_SCALE, dmGui::PROPERTY_COLOR, dmGui::PROPERTY_OUTLINE, dmGui::PROPERTY_SHADOW
+    };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(properties); ++i)
+    {
+        dmGui::SetNodeProperty(m_Scene, node, properties[i], Vector4(0, 0, 0, (i + 1) * 0.125f));
+    }
+
+    const char* source =
+        "function init(self)\n"
+        "  local node, value = gui.get_node('text'), vmath.vector3(1, 2, 3)\n"
+        "  for _, set in ipairs({gui.set_position, gui.set_scale, gui.set_color, gui.set_outline, gui.set_shadow}) do\n"
+        "    set(node, value)\n"
+        "  end\n"
+        "end";
+    ASSERT_TRUE(SetScript(m_Script, source));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::InitScene(m_Scene));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(properties); ++i)
+    {
+        Vector4 value = dmGui::GetNodeProperty(m_Scene, node, properties[i]);
+        EXPECT_EQ(1.0f, (float)value.getX());
+        EXPECT_EQ(2.0f, (float)value.getY());
+        EXPECT_EQ(3.0f, (float)value.getZ());
+        EXPECT_EQ((i + 1) * 0.125f, (float)value.getW());
+    }
+}
+
 TEST_F(dmGuiTest, ScriptInput)
 {
     const char* s = "function update(self)\n"

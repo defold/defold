@@ -128,7 +128,13 @@ namespace dmGameObject
             lua_pushnil(L);
         }
 
-        lua_createtable(L, 0, 16);
+        const bool has_value = action.m_ActionId != 0 && !action.m_HasText;
+        const bool has_touch = action.m_Count > 0 && !action.m_HasText && !action.m_GamepadConnected;
+        // Reserve the fields emitted below, including the input source and connection GUIDs.
+        const int field_count = 1 + 4 * has_value + 8 * action.m_PositionSet + 3 * action.m_AccelerationSet
+                                + 3 * action.m_IsGamepad + 3 * action.m_GamepadConnected + 3 * action.m_HasGamepadPacket
+                                + has_touch + action.m_HasText;
+        lua_createtable(L, 0, field_count);
 
         int action_table = lua_gettop(L);
 
@@ -180,9 +186,8 @@ namespace dmGameObject
             lua_createtable(L, dmHID::MAX_GAMEPAD_AXIS_COUNT, 0);
             for (int i = 0; i < dmHID::MAX_GAMEPAD_AXIS_COUNT; ++i)
             {
-                lua_pushinteger(L, (lua_Integer) (i + 1));
                 lua_pushnumber(L, gamepadPacket.m_Axis[i]);
-                lua_settable(L, -3);
+                lua_rawseti(L, -2, i + 1);
             }
 
             lua_settable(L, -3);
@@ -191,9 +196,8 @@ namespace dmGameObject
             lua_createtable(L, dmHID::MAX_GAMEPAD_BUTTON_COUNT, 0);
             for (int i = 0; i < dmHID::MAX_GAMEPAD_BUTTON_COUNT; ++i)
             {
-                lua_pushinteger(L, (lua_Integer) (i + 1));
                 lua_pushnumber(L, dmHID::GetGamepadButton(&gamepadPacket, i));
-                lua_settable(L, -3);
+                lua_rawseti(L, -2, i + 1);
             }
 
             lua_settable(L, -3);
@@ -202,7 +206,6 @@ namespace dmGameObject
             lua_createtable(L, dmHID::MAX_GAMEPAD_HAT_COUNT, 0);
             for (int i = 0; i < dmHID::MAX_GAMEPAD_HAT_COUNT; ++i)
             {
-                lua_pushinteger(L, (lua_Integer) (i + 1));
                 uint8_t hat_value;
                 if (dmHID::GetGamepadHat(&gamepadPacket, i, &hat_value))
                 {
@@ -213,13 +216,13 @@ namespace dmGameObject
                     lua_pushnumber(L, 0);
                 }
 
-                lua_settable(L, -3);
+                lua_rawseti(L, -2, i + 1);
             }
 
             lua_settable(L, -3);
         }
 
-        if (action.m_ActionId != 0 && !action.m_HasText)
+        if (has_value)
         {
             lua_pushliteral(L, "value");
             lua_pushnumber(L, action.m_Value);
@@ -288,7 +291,7 @@ namespace dmGameObject
             lua_settable(L, action_table);
         }
 
-        if (action.m_Count > 0 && !action.m_HasText && !action.m_GamepadConnected)
+        if (has_touch)
         {
             int tc = action.m_Count;
             lua_pushliteral(L, "touch");
@@ -297,8 +300,7 @@ namespace dmGameObject
             {
                 const dmHID::Touch& t = action.m_Touch[i];
 
-                lua_pushinteger(L, (lua_Integer) (i + 1));
-                lua_createtable(L, 0, 6);
+                lua_createtable(L, 0, 12);
 
                 lua_pushliteral(L, "id");
                 lua_pushinteger(L, (lua_Integer) t.m_Id);
@@ -348,7 +350,7 @@ namespace dmGameObject
                 lua_pushnumber(L, (lua_Integer) t.m_ScreenDY);
                 lua_rawset(L, -3);
 
-                lua_settable(L, -3);
+                lua_rawseti(L, -2, i + 1);
             }
 
             lua_settable(L, -3);

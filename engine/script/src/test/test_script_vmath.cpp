@@ -28,6 +28,23 @@ class ScriptVmathTest : public dmScriptTest::ScriptTest
 {
 };
 
+// Verifies that generic userdata dispatch rejects NaN in each type supported by length_sqr.
+TEST_F(ScriptVmathTest, TestLengthSqrRejectsNaN)
+{
+    const char* script =
+        "local nan = 0 / 0\n"
+        "local values = {\n"
+        "    vmath.vector3(nan, 0, 0),\n"
+        "    vmath.vector4(0, 0, 0, nan),\n"
+        "    vmath.quat(0, nan, 0, 1),\n"
+        "}\n"
+        "for _, value in ipairs(values) do\n"
+        "    local ok, err = pcall(vmath.length_sqr, value)\n"
+        "    assert(not ok and err:find('not numbers', 1, true), tostring(err))\n"
+        "end\n";
+    ASSERT_TRUE(RunString(L, script));
+}
+
 TEST_F(ScriptVmathTest, TestNumber)
 {
     ASSERT_TRUE(RunFile(L, "test_number.luac"));
