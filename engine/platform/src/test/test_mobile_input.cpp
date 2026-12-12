@@ -68,6 +68,16 @@ TEST_F(MobileInput, TapBetweenPolls)
     ASSERT_EQ(1, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_RIGHT));
 }
 
+// Once a press was observed, releasing the button must not add another frame of dragging.
+TEST_F(MobileInput, ReleaseAfterPoll)
+{
+    dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_PRESS);
+    ASSERT_EQ(1, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
+    ASSERT_EQ(1, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
+    dmNativeInputMouseClick(NATIVE_MOUSE_BUTTON_LEFT, NATIVE_RELEASE);
+    ASSERT_EQ(0, dmNativeGetMouseButton(NATIVE_MOUSE_BUTTON_LEFT));
+}
+
 static int g_TextCount;
 static void OnCharacter(void* user_data, int codepoint)
 {
