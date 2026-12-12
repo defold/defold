@@ -923,8 +923,10 @@ TEST_F(CocoaWindowTest, StandaloneFrameAutosave)
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         dmPlatform::ShowWindow(window);
         dmPlatform::SetWindowSize(window, 381, 247);
-        dmPlatform::SetWindowPosition(window, 85, 111);
         NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        // Keep both opens on the same display so AppKit does not remap the saved frame between screens.
+        NSRect area = native.screen.visibleFrame;
+        [native setFrameTopLeftPoint:NSMakePoint(NSMinX(area) + 85, NSMaxY(area) - 111)];
         NSRect saved = native.frame;
         ASSERT_TRUE([native.frameAutosaveName isEqualToString:title]);
         dmPlatform::CloseWindow(window);
