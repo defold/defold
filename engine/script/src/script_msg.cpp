@@ -845,7 +845,7 @@ namespace dmScript
         return URL_RESOLVE_OK;
     }
 
-    static URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params)
+    URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params)
     {
         if (params.m_ResolvePath)
         {

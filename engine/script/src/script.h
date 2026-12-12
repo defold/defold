@@ -631,7 +631,9 @@ namespace dmScript
     };
     // Pass the caller's absolute stack index and its GetUserType result. Keep it on the stack while resolving targets.
     void GetLuaURLResolveParams(lua_State* L, int instance_index, uint32_t user_type, URLResolveParams* params);
-    void ResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params);
+    // Resolve a target without fetching the caller again or raising a Lua argument error.
+    URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params);
+    void             ResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params);
 
     /**
      * Validates type of user data and returns pointer to it.

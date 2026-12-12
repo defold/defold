@@ -102,6 +102,7 @@ end
 
 function load_complete(self, url, result)
     assert(result == true)
+    local caller = msg.url()
     if state(self) == "load_recursive_prototype" then
         self.recursive_ids = {}
         local ids = collectionfactory.create(url)
@@ -118,6 +119,7 @@ function load_complete(self, url, result)
         for _, id in pairs(ids2) do table.insert(self.ids, id) end
         for _, id in pairs(ids3) do table.insert(self.ids, id) end
     end
+    assert(msg.url() == caller)
     self.loading = false
     next_state(self)
 end

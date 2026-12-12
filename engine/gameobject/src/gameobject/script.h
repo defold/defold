@@ -54,6 +54,8 @@ namespace dmGameObject
      * @param world world associated when specified
      */
     void GetComponentFromLua(lua_State* L, int index, HCollection hcollection, const char* component_ext, dmGameObject::HComponent* out_user_data, dmMessage::URL* out_url, dmGameObject::HComponentWorld* world);
+    // Resolve a component in the caller's collection and leave self on the stack for a callback or spawn.
+    HGameObject PushComponentCaller(lua_State* L, int index, const char* component_ext, HComponent* out_component, dmMessage::URL* url, HComponentWorld* out_world);
     // Raise the existing Lua diagnostic for a native component lookup failure.
     int RaiseComponentLookupError(lua_State* L, int index, ComponentLookupResult result, const dmMessage::URL& receiver,
                                   const char* component_ext, const char* actual_type);
@@ -66,7 +68,8 @@ namespace dmGameObject
      */
     HInstance GetInstanceFromLua(lua_State* L);
 
-    // Push the current Lua self and return its owner. out_script receives the game object script, or null for other script types.
+    // Push the current Lua self and raise a Lua error if it has no owning game object.
+    // out_script receives the game object script, or null for other script types.
     HInstance PushScriptInstance(lua_State* L, dmScript::URLResolveParams* out_params, HScriptInstance* out_script);
 
     // The caller must keep the Lua userdata alive while holding the script instance.

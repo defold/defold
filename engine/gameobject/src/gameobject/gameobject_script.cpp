@@ -682,18 +682,10 @@ namespace dmGameObject
         return 0;
     }
 
-    void GetComponentFromLua(lua_State* L, int index, HCollection hcollection, const char* component_ext, dmGameObject::HComponent* out_component, dmMessage::URL* url, dmGameObject::HComponentWorld* out_world)
+    static void CheckComponentFromURL(lua_State* L, int index, HCollection hcollection, dmMessage::HSocket sender_socket, const dmMessage::URL& receiver,
+                                      const char* component_ext, HComponent* out_component, dmMessage::URL* url, HComponentWorld* out_world)
     {
-        dmMessage::URL sender;
-        dmMessage::URL receiver;
-        dmScript::URLResolveResult resolve_result = dmScript::TryResolveURL(L, index, &receiver, &sender);
-        if (resolve_result != dmScript::URL_RESOLVE_OK)
-        {
-            dmScript::RaiseURLResolveError(L, index, resolve_result);
-            return;
-        }
-
-        if (sender.m_Socket != receiver.m_Socket)
+        if (sender_socket != receiver.m_Socket)
         {
             RaiseComponentLookupError(L, index, COMPONENT_LOOKUP_WRONG_COLLECTION, receiver, component_ext, 0);
             return;
@@ -719,6 +711,40 @@ namespace dmGameObject
         {
             *url = receiver;
         }
+    }
+
+    void GetComponentFromLua(lua_State* L, int index, HCollection hcollection, const char* component_ext, dmGameObject::HComponent* out_component, dmMessage::URL* url, dmGameObject::HComponentWorld* out_world)
+    {
+        dmMessage::URL sender;
+        dmMessage::URL receiver;
+        dmScript::URLResolveResult resolve_result = dmScript::TryResolveURL(L, index, &receiver, &sender);
+        if (resolve_result != dmScript::URL_RESOLVE_OK)
+        {
+            dmScript::RaiseURLResolveError(L, index, resolve_result);
+            return;
+        }
+
+        CheckComponentFromURL(L, index, hcollection, sender.m_Socket, receiver, component_ext, out_component, url, out_world);
+    }
+
+    HGameObject PushComponentCaller(lua_State* L, int index, const char* component_ext, HComponent* out_component, dmMessage::URL* url, HComponentWorld* out_world)
+    {
+        // Anchor the target before pushing self, including negative indices and omitted arguments.
+        lua_pushvalue(L, index);
+        dmScript::URLResolveParams caller;
+        HGameObject instance = PushScriptInstance(L, &caller, 0);
+        dmMessage::URL receiver;
+        dmScript::URLResolveResult result = dmScript::TryResolveURL(L, -2, &receiver, caller);
+        if (result != dmScript::URL_RESOLVE_OK)
+        {
+            lua_pop(L, 2);
+            dmScript::RaiseURLResolveError(L, index, result);
+            return 0;
+        }
+
+        CheckComponentFromURL(L, -2, GetCollection(instance), caller.m_Sender.m_Socket, receiver, component_ext, out_component, url, out_world);
+        lua_remove(L, -2);
+        return instance;
     }
 
     static HGameObject PushScriptInstance(lua_State* L, uint32_t script_instance_type_hash, dmScript::URLResolveParams* out_params, HScriptInstance* out_script)
@@ -791,7 +817,14 @@ namespace dmGameObject
 
     HInstance PushScriptInstance(lua_State* L, dmScript::URLResolveParams* out_params, HScriptInstance* out_script)
     {
-        return PushScriptInstance(L, 0, out_params, out_script);
+        HInstance instance = PushScriptInstance(L, 0, out_params, out_script);
+        if (!instance)
+        {
+            lua_pop(L, 1);
+            luaL_error(L, "no instance could be found in the current script environment");
+        }
+
+        return instance;
     }
 
     HInstance GetInstanceFromLua(lua_State* L, uint32_t script_instance_type_hash)

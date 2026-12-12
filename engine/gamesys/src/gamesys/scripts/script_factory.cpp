@@ -72,7 +72,7 @@ namespace dmGameSystem
         }
 
         dmScript::URLResolveParams caller;
-        target->m_SenderInstance = dmScript::PushScriptInstance(L, &caller, out_script);
+        target->m_SenderInstance = dmGameObject::PushScriptInstance(L, &caller, out_script);
         target->m_Collection = dmGameObject::GetCollection(target->m_SenderInstance);
         dmScript::ResolveURL(L, 1, &target->m_Receiver, caller);
         if (caller.m_Sender.m_Socket != target->m_Receiver.m_Socket)

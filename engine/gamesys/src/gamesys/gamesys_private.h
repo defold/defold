@@ -28,10 +28,6 @@
 namespace dmScript
 {
     struct LuaCallbackInfo;
-    struct URLResolveParams;
-
-    // Push the current Lua self and raise an error if it has no owning game object.
-    dmGameObject::HGameObject PushScriptInstance(lua_State* L, URLResolveParams* out_params, dmGameObject::HScriptInstance* out_script);
 }
 
 namespace dmGameSystem
