@@ -965,6 +965,8 @@ jobs:
       (needs.build-bob.result == 'success' || needs.select-engine.outputs.engine-sha != '') &&
       (github.event_name != 'repository_dispatch' || github.event.client_payload.skip_editor != true)
     env: &editor_env
+      # These jobs use Leiningen and a prebuilt Bob. Only the engine and Bob jobs run Gradle.
+      SKIP_GRADLE_CACHE: 'true'
       # Keep the editor checkout at BUILD_SHA. Only the engine inputs use the older SHA.
       EDITOR_ENGINE: ${{ needs.select-engine.outputs.engine-sha || ((startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && 'dynamo-home' || 'archived') }}
     timeout-minutes: 60
