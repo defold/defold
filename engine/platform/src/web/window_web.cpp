@@ -96,6 +96,11 @@ namespace dmPlatform
         return free_touch;
     }
 
+    static bool IsActiveTouch(const NativeTouch* touch)
+    {
+        return touch->Phase == NATIVE_PHASE_BEGAN || touch->Phase == NATIVE_PHASE_MOVED || touch->Phase == NATIVE_PHASE_STATIONARY;
+    }
+
     static void UpdateTouch(NativeTouch* touch, int x, int y, int phase)
     {
         // Ignore updates received before a touch begins.
@@ -105,21 +110,8 @@ namespace dmPlatform
             return;
         }
 
-        int previous_phase = touch->Phase;
-        int new_phase = phase;
-        if (phase == NATIVE_PHASE_CANCELLED)
-        {
-            new_phase = NATIVE_PHASE_ENDED;
-        }
-
-        // If previous phase was TAPPED, we need to return early since we currently cannot buffer actions/phases.
-        if (previous_phase == NATIVE_PHASE_TAPPED)
-        {
-            return;
-        }
-
-        // A move after a release belongs to no active touch.
-        if (previous_phase == NATIVE_PHASE_ENDED && new_phase == NATIVE_PHASE_MOVED)
+        // A late browser event must not revive an ended or cancelled gesture.
+        if (!IsActiveTouch(touch))
         {
             return;
         }
@@ -133,13 +125,13 @@ namespace dmPlatform
 
         // If a touch begins and moves in one frame,
         // just update the coordinates but leave the phase as began.
-        if (previous_phase == NATIVE_PHASE_BEGAN && new_phase == NATIVE_PHASE_MOVED)
+        if (touch->Phase == NATIVE_PHASE_BEGAN && phase == NATIVE_PHASE_MOVED)
         {
             return;
         }
 
         // Report a same-frame tap as a press, then a release on the following read.
-        if (previous_phase == NATIVE_PHASE_BEGAN && new_phase == NATIVE_PHASE_ENDED)
+        if (touch->Phase == NATIVE_PHASE_BEGAN && phase == NATIVE_PHASE_ENDED)
         {
             touch->Phase = NATIVE_PHASE_TAPPED;
             return;
@@ -192,6 +184,18 @@ namespace dmPlatform
 
     static void OnFocus(int focused)
     {
+        // The canvas may never receive touchend after losing focus.
+        if (!focused)
+        {
+            for (int i = 0; i < NATIVE_MAX_TOUCH; ++i)
+            {
+                NativeTouch* touch = &g_Window->m_Touches[i];
+                if (IsActiveTouch(touch))
+                {
+                    touch->Phase = NATIVE_PHASE_CANCELLED;
+                }
+            }
+        }
         const WindowCreateParams& params = g_Window->m_Params;
         if (g_Window->m_Opened && params.m_FocusCallback)
         {

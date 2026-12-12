@@ -139,6 +139,20 @@ TEST_F(NativeWebTouchTest, TapPreservesMovement)
     ASSERT_EQ(0, dmPlatform::GetTouchData(m_Window, touches, NATIVE_MAX_TOUCH));
 }
 
+// A gesture cancelled before the first frame must never become a tap or resume on a late move.
+TEST_F(NativeWebTouchTest, CancelBeforePoll)
+{
+    WindowTouchData touch;
+    SendTouch(0, 100, 100, NATIVE_PHASE_BEGAN);
+    SendTouch(0, 105, 110, NATIVE_PHASE_CANCELLED);
+    SendTouch(0, 150, 150, NATIVE_PHASE_MOVED);
+    ASSERT_EQ(1, dmPlatform::GetTouchData(m_Window, &touch, 1));
+    ASSERT_EQ(NATIVE_PHASE_CANCELLED, touch.m_Phase);
+    ASSERT_EQ(105, touch.m_X);
+    ASSERT_EQ(110, touch.m_Y);
+    ASSERT_EQ(0, dmPlatform::GetTouchData(m_Window, &touch, 1));
+}
+
 int main(int argc, char** argv)
 {
     jc_test_init(&argc, argv);
