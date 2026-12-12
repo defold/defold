@@ -1,4 +1,5 @@
 /window/display_density.go
 /window/mouse_lock.go
+/window/soft_keyboard.go
 /window/window_events.go
 /window/window_invalid_listener.go
