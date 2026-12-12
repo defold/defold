@@ -138,6 +138,27 @@ TEST_F(ScriptUserTypeTest, TestIsUserType)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+// Verifies that type lookup handles an index below the top and preserves the stack for untyped values.
+TEST_F(ScriptUserTypeTest, TestUserTypeAtStackIndex)
+{
+    const int top = lua_gettop(L);
+    UserType* object = NewUserType(L);
+    PushUserType(L, object);
+    lua_pushlightuserdata(L, object);
+    lua_newuserdata(L, 1);
+
+    EXPECT_EQ(USERTYPE_HASH, dmScript::GetUserType(L, top + 1));
+    EXPECT_EQ(USERTYPE_HASH, dmScript::GetUserType(L, -3));
+    EXPECT_EQ(0u, dmScript::GetUserType(L, -2));
+    EXPECT_EQ(0u, dmScript::GetUserType(L, -1));
+    EXPECT_EQ(top + 3, lua_gettop(L));
+
+    lua_pop(L, 2);
+    PopUserType(L);
+    DeleteUserType(L, object);
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
 TEST_F(ScriptUserTypeTest, TestCheckUserType)
 {
     int top = lua_gettop(L);

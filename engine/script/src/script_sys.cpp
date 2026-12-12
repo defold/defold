@@ -1412,20 +1412,48 @@ union SaveLoadBuffer
     static int Sys_Serialize(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 1);
-        luaL_checktype(L, 1, LUA_TTABLE);
 
-        uint32_t table_size = CheckTableSize(L, 1);
-        char* buffer = Sys_SetupTableSerializationBuffer(table_size);
-        if (!buffer)
+        char DM_ALIGNED(16) scratch[SERIALIZE_SCRATCH_SIZE];
+        uint32_t used = TryWriteTable(L, scratch, sizeof(scratch), 1);
+        if (used)
         {
-            return luaL_error(L, "Could not allocate %d bytes for table serialization.", table_size);
+            lua_pushlstring(L, scratch, used);
+            return 1;
         }
 
-        uint32_t n_used = CheckTable(L, buffer, table_size, 1);
-        lua_pushlstring(L, (const char*)buffer, n_used);
-        Sys_FreeTableSerializationBuffer(buffer);
-        return 1;
+        const int cache = lua_upvalueindex(1);
+        lua_rawgeti(L, cache, 1);
+        // Only this call may use the buffer until lua_pushlstring has copied it.
+        lua_pushnil(L);
+        lua_rawseti(L, cache, 1);
 
+        const size_t alignment = 16;
+        uint32_t table_size;
+        for (;;)
+        {
+            table_size = CheckTableSize(L, 1);
+            const size_t capacity = (size_t)table_size + alignment - 1;
+            if (capacity < table_size)
+            {
+                return luaL_error(L, "Could not allocate %d bytes for table serialization.", table_size);
+            }
+
+            if (lua_objlen(L, -1) >= capacity)
+            {
+                break;
+            }
+
+            lua_pop(L, 1);
+            // Allocating userdata can run a finalizer that changes the table. Measure it again before writing.
+            lua_newuserdata(L, capacity);
+        }
+
+        char* buffer = (char*)DM_ALIGN(lua_touserdata(L, -1), alignment);
+        used = CheckTable(L, buffer, table_size, 1);
+        lua_pushlstring(L, buffer, used);
+        lua_insert(L, -2);
+        lua_rawseti(L, cache, 1);
+        return 1;
     }
 
     /*# deserializes buffer into a lua table
@@ -1478,7 +1506,6 @@ union SaveLoadBuffer
         {"reboot", Sys_Reboot},
         {"set_update_frequency", Sys_SetUpdateFrequency},
         {"set_vsync_swap_interval", Sys_SetVsyncSwapInterval},
-        {"serialize", Sys_Serialize},
         {"deserialize", Sys_Deserialize},
 
         {0, 0}
@@ -1493,6 +1520,15 @@ union SaveLoadBuffer
 
         lua_pushvalue(L, LUA_GLOBALSINDEX);
         luaL_register(L, LIB_NAME, ScriptSys_methods);
+
+        // A weak value lets the collector reclaim the idle serialization buffer.
+        lua_createtable(L, 1, 0);
+        lua_newtable(L);
+        lua_pushliteral(L, "v");
+        lua_setfield(L, -2, "__mode");
+        lua_setmetatable(L, -2);
+        lua_pushcclosure(L, Sys_Serialize, 1);
+        lua_setfield(L, -2, "serialize");
 
 #define SETCONSTANT(name, val) \
         lua_pushnumber(L, (lua_Number) val); \
