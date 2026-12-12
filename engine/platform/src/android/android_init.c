@@ -844,60 +844,35 @@ static uint32_t countInputEvents(struct android_app* app, const AInputEvent* eve
     return count;
 }
 
-static int32_t addInputEvents(struct android_app* app, const AInputEvent* event, struct InputEvent* out, int* out_count, int max_out_count)
+static int32_t addInputEvents(const AInputEvent* event, struct InputEvent* out, int* out_count, uint32_t event_count)
 {
-    out->m_Type = AInputEvent_getType(event);
-
+    int32_t type = AInputEvent_getType(event);
     int gamepad_handled = dmNativeAndroidUpdateJoystick(event);
 
-    if (out->m_Type == AINPUT_EVENT_TYPE_MOTION)
+    if (type == AINPUT_EVENT_TYPE_MOTION)
     {
-        // touch_handling
         int32_t action = AMotionEvent_getAction(event);
-        int32_t pointer_index = (action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
-        int32_t pointer_id = AMotionEvent_getPointerId(event, pointer_index);
-        int32_t action_action = action & AMOTION_EVENT_ACTION_MASK;
-
-        switch (action_action)
+        int32_t source = AInputEvent_getSource(event);
+        // A move contains all pointers. Down and up identify one pointer by index.
+        uint32_t first = (action & AMOTION_EVENT_ACTION_MASK) == AMOTION_EVENT_ACTION_MOVE ? 0 :
+                         (action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+        for (uint32_t i = 0; i < event_count; ++i)
         {
-            case AMOTION_EVENT_ACTION_DOWN:
-            case AMOTION_EVENT_ACTION_UP:
-            case AMOTION_EVENT_ACTION_POINTER_DOWN:
-            case AMOTION_EVENT_ACTION_POINTER_UP:
-            case AMOTION_EVENT_ACTION_CANCEL:
-                out->m_Action = action;
-                out->m_Source = AInputEvent_getSource(event);
-                out->m_Ref = pointerIdToRef(pointer_id);
-                out->m_X = AMotionEvent_getX(event, pointer_index);
-                out->m_Y = AMotionEvent_getY(event, pointer_index);
-                (*out_count)++;
-                out++;
-                break;
-            case AMOTION_EVENT_ACTION_MOVE:
-                {
-                    // these events contain updates for all pointers.
-                    int i, max = AMotionEvent_getPointerCount(event);
-                    for (i=0;i<max;i++)
-                    {
-                        if ((*out_count) < max_out_count)
-                        {
-                            out->m_Action = action;
-                            out->m_Source = AInputEvent_getSource(event);
-                            out->m_X = AMotionEvent_getX(event, i);
-                            out->m_Y = AMotionEvent_getY(event, i);
-                            out->m_Ref = pointerIdToRef(AMotionEvent_getPointerId(event, i));
-                            (*out_count)++;
-                            out++;
-                        }
-                    }
-                }
-                break;
+            uint32_t index = first + i;
+            out->m_Type = type;
+            out->m_Action = action;
+            out->m_Source = source;
+            out->m_Ref = pointerIdToRef(AMotionEvent_getPointerId(event, index));
+            out->m_X = AMotionEvent_getX(event, index);
+            out->m_Y = AMotionEvent_getY(event, index);
+            (*out_count)++;
+            out++;
         }
-
         return 1;
     }
-    else if (out->m_Type == AINPUT_EVENT_TYPE_KEY)
+    else if (type == AINPUT_EVENT_TYPE_KEY)
     {
+        out->m_Type = type;
         out->m_Code = AKeyEvent_getKeyCode(event);
         out->m_Action = AKeyEvent_getAction(event);
         out->m_Flags = AKeyEvent_getFlags(event);
@@ -1097,7 +1072,7 @@ int32_t dmNativeAndroidHandleInput(struct android_app* app, AInputEvent* event)
 
         struct InputEvent ignored_event;
         int ignored_event_count = 0;
-        return addInputEvents(app, event, &ignored_event, &ignored_event_count, 1);
+        return addInputEvents(event, &ignored_event, &ignored_event_count, 0);
     }
 
     int input_added = 0;
@@ -1109,7 +1084,7 @@ int32_t dmNativeAndroidHandleInput(struct android_app* app, AInputEvent* event)
         if (required_capacity <= (uint32_t) g_MaxAppInputEvents)
         {
             // This will let the engine thread know (engine_main)
-            ret = addInputEvents(app, event, &g_AppInputEvents[g_NumAppInputEvents], &g_NumAppInputEvents, g_MaxAppInputEvents);
+            ret = addInputEvents(event, &g_AppInputEvents[g_NumAppInputEvents], &g_NumAppInputEvents, all_event_count);
             input_added = 1;
         }
 
