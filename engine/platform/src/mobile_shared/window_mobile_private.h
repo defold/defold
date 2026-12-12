@@ -59,7 +59,7 @@ typedef struct
     int         MousePosX, MousePosY;
     int         MouseLeftButtonFromTouch, MousePositionFromTouch;
     float       AccX, AccY, AccZ;
-    void*       MouseEmulationTouch;
+    NativeTouch* MouseEmulationTouch;
 } NativeInput;
 
 typedef struct
@@ -97,6 +97,7 @@ void dmNativeInputKey(int key, int action);
 void dmNativeInputChar(int character, int action);
 void dmNativeSetMarkedText(char* text);
 void dmNativeInputMouseClick(int button, int action);
+void dmNativeCancelMouseTouch(void);
 
 int   dmNativeHasRequiredGLESVersion(void);
 int   dmNativeOSInit(void);
