@@ -214,7 +214,8 @@ TEST_F(ComponentTest, Box2DApiTest)
                          "/collision_object/box2d_test.goc", "/box2d_test");
 }
 
-// Verify tilemap.set_tile updates both the visible tile and grid collision when replacing, re-adding, and clearing tiles; guards the stale Box2D v3 cell-shape regression from #14021.
+// Verify tilemap.set_tile updates both the visible tile and grid collision when replacing, re-adding, and clearing tiles.
+// Guards the stale Box2D v3 cell-shape regression from #14021.
 TEST_F(ComponentTest, TileGridSetTileCollisionUpdate)
 {
     RunPhysicsScriptTest(m_Factory, m_Collection, &m_UpdateContext, m_ScriptContext,
