@@ -37,9 +37,6 @@ namespace dmScript
 #define SCRIPT_LIB_NAME "msg"
 #define SCRIPT_TYPE_NAME_URL "url"
 
-    static uint32_t SCRIPT_URL_TYPE_HASH = 0;
-
-
     /*# Messaging API documentation
      *
      * Functions for passing messages and constructing URL objects.
@@ -280,8 +277,8 @@ namespace dmScript
 
     static int URL_eq(lua_State *L)
     {
-        dmMessage::URL* url1 = (dmMessage::URL*)ToUserType(L, 1, SCRIPT_URL_TYPE_HASH);
-        dmMessage::URL* url2 = (dmMessage::URL*)ToUserType(L, 2, SCRIPT_URL_TYPE_HASH);
+        dmMessage::URL* url1 = (dmMessage::URL*)ToUserType(L, 1, TYPE_HASHES[SCRIPT_TYPE_URL]);
+        dmMessage::URL* url2 = (dmMessage::URL*)ToUserType(L, 2, TYPE_HASHES[SCRIPT_TYPE_URL]);
         lua_pushboolean(L, url1 && url2 && url1->m_Socket == url2->m_Socket && url1->m_Path == url2->m_Path && url1->m_Fragment == url2->m_Fragment);
         return 1;
     }
@@ -601,7 +598,7 @@ namespace dmScript
     {
         int top = lua_gettop(L);
 
-        SCRIPT_URL_TYPE_HASH = dmScript::RegisterUserType(L, SCRIPT_TYPE_NAME_URL, URL_methods, URL_meta);
+        TYPE_HASHES[SCRIPT_TYPE_URL] = dmScript::RegisterUserType(L, SCRIPT_TYPE_NAME_URL, URL_methods, URL_meta);
 
         luaL_register(L, SCRIPT_LIB_NAME, ScriptMsg_methods);
         lua_pop(L, 1);
@@ -619,17 +616,17 @@ namespace dmScript
 
     bool IsURL(lua_State *L, int index)
     {
-        return dmScript::GetUserType(L, index) == SCRIPT_URL_TYPE_HASH;
+        return dmScript::GetUserType(L, index) == TYPE_HASHES[SCRIPT_TYPE_URL];
     }
 
     dmMessage::URL* ToURL(lua_State* L, int index)
     {
-        return (dmMessage::URL*)dmScript::ToUserType(L, index, SCRIPT_URL_TYPE_HASH);
+        return (dmMessage::URL*)dmScript::ToUserType(L, index, TYPE_HASHES[SCRIPT_TYPE_URL]);
     }
 
     dmMessage::URL* CheckURL(lua_State* L, int index)
     {
-        return (dmMessage::URL*)dmScript::CheckUserType(L, index, SCRIPT_URL_TYPE_HASH, 0);
+        return (dmMessage::URL*)dmScript::CheckUserType(L, index, TYPE_HASHES[SCRIPT_TYPE_URL], 0);
     }
 
     bool GetURL(lua_State* L, dmMessage::URL* out_url)
@@ -752,7 +749,7 @@ namespace dmScript
             return (const dmhash_t*)lua_touserdata(L, index);
         }
 
-        if (type == SCRIPT_URL_TYPE_HASH)
+        if (type == TYPE_HASHES[SCRIPT_TYPE_URL])
         {
             *out_url = (const dmMessage::URL*)lua_touserdata(L, index);
             return &(*out_url)->m_Path;

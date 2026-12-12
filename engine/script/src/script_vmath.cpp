@@ -212,18 +212,6 @@ namespace dmScript
 #define MAX_CHARS_PER_QUAT    10 + 1 + (MAX_CHARS_PER_FLOAT * 4) + (2 * 3) + 1   // vmath.quat(x, y, z, w)
 #define MAX_CHARS_PER_MATRIX4 13 + 1 + (MAX_CHARS_PER_FLOAT * 16) + (2 * 15) + 1 // vmath.matrix4(m00, m01, ..., m33)
 
-    enum ScriptUserType
-    {
-        SCRIPT_TYPE_VECTOR3,
-        SCRIPT_TYPE_VECTOR4,
-        SCRIPT_TYPE_QUAT,
-        SCRIPT_TYPE_MATRIX4,
-        SCRIPT_TYPE_VECTOR,
-        SCRIPT_TYPE_UNKNOWN,
-    };
-
-    uint32_t TYPE_HASHES[SCRIPT_TYPE_UNKNOWN];
-
     static inline bool CheckVector3Components(Vector3* v)
     {
         return !isnan(v->getX()) && !isnan(v->getY()) && !isnan(v->getZ());

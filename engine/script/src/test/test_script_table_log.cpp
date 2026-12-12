@@ -103,24 +103,24 @@ TEST_F(PushTableLoggerTest, AddStringAndPrint)
     ASSERT_STREQ("ABCDE", m_Result);
 }
 
-TEST_F(PushTableLoggerTest, FormatAndPrint)
+// Count tracing must retain the signed decimal representation across ring-buffer wraps.
+TEST_F(PushTableLoggerTest, CountMatchesFormattedTrace)
 {
-    PushTableLogPrint(m_Logger, m_Result);
-    ASSERT_STREQ("", m_Result);
-
-    PushTableLogString(m_Logger, "A");
-    PushTableLogPrint(m_Logger, m_Result);
-    ASSERT_STREQ("A", m_Result);
-
-    char t_fmt1[] = "B%dC";
-    int t_data1 = 1234567890;
-    char t_str1[128];
-    dmSnPrintf(t_str1, sizeof(t_str1), t_fmt1, t_data1);
-
-    PushTableLogFormat(m_Logger, t_fmt1, t_data1);
-    PushTableLogPrint(m_Logger, m_Result);
-    ASSERT_EQ('A', m_Result[0]); // 'A' should still be first char
-    ASSERT_STREQ(t_str1, m_Result+1); // Formated string should be the rest of the string.
+    dmScript::PushTableLogger expected;
+    const uint32_t counts[] = { 0, 1, 9, 10, 99, 100, 1000, 0x7fffffffU, 0x80000000U, 0xffffffffU };
+    uint32_t random = 42;
+    for (uint32_t i = 0; i < 10000; ++i)
+    {
+        random = random * 1664525U + 1013904223U;
+        uint32_t count = i < DM_ARRAY_SIZE(counts) ? counts[i] : random;
+        char text[16];
+        dmSnPrintf(text, sizeof(text), "{%d|", (int32_t)count);
+        PushTableLogString(expected, text);
+        PushTableLogCount(m_Logger, count);
+        ASSERT_EQ(expected.m_Size, m_Logger.m_Size);
+        ASSERT_EQ(expected.m_Cursor, m_Logger.m_Cursor);
+        ASSERT_EQ(0, memcmp(expected.m_Log, m_Logger.m_Log, sizeof(expected.m_Log)));
+    }
 }
 
 static const char g_GuardStr[] = "GUARD";
