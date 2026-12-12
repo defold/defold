@@ -1156,6 +1156,15 @@ jobs:
       - *step_dcache_key
       - *step_cache_dcache
       - *step_cache_lein
+      - &step_cache_editor_libraries
+        name: "Cache editor test extension downloads"
+        # The key step runs only for trusted builds. Library.fetch still
+        # validates each archive and checks its ETag with the source.
+        if: steps.dcache-key.outputs.editor-libraries-key != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: "${{ runner.os }}-editor-libraries-${{ steps.dcache-key.outputs.editor-libraries-key }}"
+          path: ${{ steps.dcache-key.outputs.editor-libraries-paths }}
       - *step_java
       - *step_restore_engine_cache
       - *step_install_cached_ext
@@ -1201,6 +1210,7 @@ jobs:
       - *step_dcache_key
       - *step_cache_dcache
       - *step_cache_lein
+      - *step_cache_editor_libraries
       - *step_java
       - *step_restore_engine_cache
       - *step_install_cached_ext

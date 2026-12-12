@@ -26,6 +26,12 @@ EDITOR_VERSIONS = {
 }
 
 
+def without_comments(source):
+    # Remove line comments while preserving quoted strings, including URLs.
+    return re.sub(r'"(?:\\.|[^"\\])*"|;[^\n]*',
+                  lambda match: "" if match[0].startswith(";") else match[0], source)
+
+
 def dependency_versions(read_text):
     # Parse declarations without importing sdk.py or executing build/editor code.
     sdk = ast.parse(read_text("build_tools/sdk.py"))
@@ -40,10 +46,7 @@ def dependency_versions(read_text):
         versions[name] = values[0]
 
     for name, (path, pattern) in EDITOR_VERSIONS.items():
-        # Remove line comments while preserving quoted strings, including URLs.
-        source = re.sub(r'"(?:\\.|[^"\\])*"|;[^\n]*',
-                        lambda match: "" if match[0].startswith(";") else match[0],
-                        read_text(path))
+        source = without_comments(read_text(path))
         values = re.findall(pattern, source)
         if len(values) != 1:
             raise ValueError(f"Expected one version declaration for {name} in {path}")
@@ -56,6 +59,22 @@ def cache_key(read_text):
     return f"{CACHE_NAMESPACE}-{hashlib.sha256(versions.encode('utf-8')).hexdigest()}"
 
 
+def editor_library_paths(project):
+    # Library.cacheKey names each download by SHA-1 of the URI followed by
+    # the server's ETag. The shared test directory also holds local fixtures
+    # and metadata, so select only public extension release archives.
+    urls = re.findall(r'"-Ddefold\.extension\.[\w.-]+\.url='
+                      r'(https://github\.com/defold/extension-[\w-]+/archive/refs/tags/[\w.-]+\.zip)"',
+                      without_comments(project))
+    return [f"editor/tmp/lib/{hashlib.sha1(url.encode('utf-8')).hexdigest()}-*.zip"
+            for url in sorted(set(urls))]
+
+
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent.parent
     print(f"key={cache_key(lambda path: (root / path).read_text(encoding='utf-8'))}")
+    paths = editor_library_paths((root / "editor/project.clj").read_text(encoding="utf-8"))
+    if paths:
+        downloads = "\n".join(paths)
+        print(f"editor-libraries-key={hashlib.sha256(downloads.encode('utf-8')).hexdigest()}")
+        print(f"editor-libraries-paths<<END_PATHS\n{downloads}\nEND_PATHS")
