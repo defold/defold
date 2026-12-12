@@ -126,6 +126,27 @@ extern "C"
         return dmPlatform::GetDeviceState(g_Window, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0);
     }
 
+    EMSCRIPTEN_KEEPALIVE void TestGamepad(int buttons_first)
+    {
+        float axes[2] = {};
+        uint8_t buttons[2] = {};
+        uint32_t button_count = 0;
+        if (buttons_first)
+        {
+            button_count = dmPlatform::GetJoystickButtons(g_Window, 0, buttons, 2);
+        }
+
+        uint32_t axis_count = dmPlatform::GetJoystickAxes(g_Window, 0, axes, 2);
+        if (!buttons_first)
+        {
+            button_count = dmPlatform::GetJoystickButtons(g_Window, 0, buttons, 2);
+        }
+
+        EM_ASM({
+            Module['testGamepad'] = ({ axes: $0, buttons: $1, y: $2, pressed: $3 });
+        }, axis_count, button_count, axes[1], buttons[1]);
+    }
+
     EMSCRIPTEN_KEEPALIVE int TestRender()
     {
         if (!glGetString(GL_VERSION))
