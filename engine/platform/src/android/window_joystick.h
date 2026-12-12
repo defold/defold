@@ -34,7 +34,7 @@ static inline void dmNativeAndroidCreateJoystickDeviceGuid(unsigned short vendor
     }
 }
 
-// Return nonzero for a handled gamepad key to suppress Android navigation fallback events.
+// Handled keys suppress Android navigation fallback. Handled motion bypasses the touch queue.
 int dmNativeAndroidUpdateJoystick(const AInputEvent* event);
 void dmNativeAndroidDiscoverJoysticks();
 void dmNativeAndroidSetJoystickLayoutLegacy(int joy, int legacy);

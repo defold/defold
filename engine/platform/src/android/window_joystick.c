@@ -320,28 +320,24 @@ int dmNativeAndroidUpdateJoystick(const AInputEvent* event)
 {
     const int32_t source = AInputEvent_getSource(event);
     const int32_t type = AInputEvent_getType(event);
-    const int32_t action = AKeyEvent_getAction(event);
 
-    if ((source & AINPUT_SOURCE_GAMEPAD) != 0)
+    if (type == AINPUT_EVENT_TYPE_KEY && (source & AINPUT_SOURCE_CLASS_BUTTON))
     {
-        if (type == AINPUT_EVENT_TYPE_KEY)
-        {
-            return dmNativeAndroidUpdateButton(event);
-        }
+        // Only mapped keys from a known controller are handled.
+        return dmNativeAndroidUpdateButton(event);
     }
-    else if ((source & AINPUT_SOURCE_JOYSTICK) != 0)
+    if (type == AINPUT_EVENT_TYPE_MOTION && (AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK) == AMOTION_EVENT_ACTION_MOVE)
     {
-        if ((type == AINPUT_EVENT_TYPE_MOTION) && ((action & AMOTION_EVENT_ACTION_MASK) == AMOTION_EVENT_ACTION_MOVE))
+        if ((source & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK)
         {
             dmNativeAndroidUpdateAxis(event);
             dmNativeAndroidUpdateDpad(event);
+            return 1;
         }
-    }
-    else if ((source & AINPUT_SOURCE_DPAD) != 0)
-    {
-        if ((type == AINPUT_EVENT_TYPE_MOTION) && ((action & AMOTION_EVENT_ACTION_MASK) == AMOTION_EVENT_ACTION_MOVE))
+        if ((source & AINPUT_SOURCE_DPAD) == AINPUT_SOURCE_DPAD)
         {
             dmNativeAndroidUpdateDpad(event);
+            return 1;
         }
     }
     return 0;
