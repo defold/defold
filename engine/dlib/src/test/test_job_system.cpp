@@ -251,6 +251,7 @@ TEST_P(dmJobSystemTest, RetireJobsWithoutCallbacks)
     ASSERT_EQ(1u, jobs.m_CallbackResult);
 }
 
+// Every job reports its result through the owner thread's update.
 TEST_P(dmJobSystemTest, PushJobsMultipleThreads)
 {
     int num_jobs = m_NumThreads * 3;
@@ -266,7 +267,7 @@ TEST_P(dmJobSystemTest, PushJobsMultipleThreads)
         PushJob(ProcessSimple, CallbackSimple, (void*) &contexts[i], (void*) &datas[i]);
     }
 
-    uint64_t stop_time = dmTime::GetMonotonicTime() + 2 * 1*1e6; // 1 second
+    const uint64_t stop_time = dmTime::GetMonotonicTime() + 2000000;
     bool tests_done = false;
     while (dmTime::GetMonotonicTime() < stop_time && !tests_done)
     {
@@ -277,8 +278,6 @@ TEST_P(dmJobSystemTest, PushJobsMultipleThreads)
         {
             tests_done &= datas[i];
         }
-
-        dmTime::Sleep(20*1000);
     }
 
     if (!tests_done)
@@ -327,6 +326,7 @@ static void CallbackCancel(HJobContext ctx, HJob job, JobSystemStatus status, vo
     dmAtomicAdd32(&context->m_NumFinishedOk, status == JOBSYSTEM_STATUS_FINISHED ? 1 : 0);
 }
 
+// A job cancels the other two jobs before they run. All three callbacks must arrive.
 TEST_P(dmJobSystemTest, CancelJobs)
 {
     if (m_NumThreads > 1)
@@ -360,15 +360,10 @@ TEST_P(dmJobSystemTest, CancelJobs)
     JobSystemPushJob(m_JobSystem, job2);
     JobSystemPushJob(m_JobSystem, job3);
 
-    bool tests_done = false;
-    uint64_t stop_time = dmTime::GetMonotonicTime() + 500000;
-    while (dmTime::GetMonotonicTime() < stop_time && !tests_done)
+    const uint64_t stop_time = dmTime::GetMonotonicTime() + 500000;
+    while (cancelctx.m_NumFinished != 3 && dmTime::GetMonotonicTime() < stop_time)
     {
         JobSystemUpdate(m_JobSystem, 500);
-
-        tests_done = cancelctx.m_NumFinished == 3;
-
-        dmTime::Sleep(20*1000);
     }
 
     ASSERT_EQ(1, cancelctx.m_NumProcessed);
@@ -406,7 +401,7 @@ static void CallbackSortedDependencyJobs(HJobContext ctx, HJob hjob, JobSystemSt
     (*count_finished)++;
 }
 
-// Make sure they all children are processed before their parents
+// All children must be processed and finish before their parents.
 TEST_P(dmJobSystemTest, SortedDependencyJobs)
 {
     const uint32_t      job_count = 7;
@@ -453,30 +448,17 @@ TEST_P(dmJobSystemTest, SortedDependencyJobs)
         ASSERT_EQ(JOBSYSTEM_RESULT_OK, result);
     }
 
-    bool tests_done = false;
-    bool timeout = false;
-    uint64_t max_time = 1000000;
-    uint64_t stop_time = dmTime::GetMonotonicTime() + max_time;
-    while (!tests_done)
+    // With no workers, only an update can make progress on the next dependency.
+    const uint64_t stop_time = dmTime::GetMonotonicTime() + 1000000;
+    while (count_finished != job_count && dmTime::GetMonotonicTime() < stop_time)
     {
-        if (dmTime::GetMonotonicTime() >= stop_time)
-        {
-            timeout = true;
-            break;
-        }
-
         JobSystemUpdate(m_JobSystem, 500);
-
-        tests_done = count_finished == job_count;
-
-        dmTime::Sleep(20*1000);
     }
 
-    if (timeout)
-    {
-        dmLogError("Test timed out after %u ms", (uint32_t)max_time / 1000);
-    }
-
+    const bool timeout = count_finished != job_count;
+    // Join workers before their stack-backed job data leaves scope on timeout.
+    JobSystemDestroy(m_JobSystem);
+    m_JobSystem = 0;
     ASSERT_FALSE(timeout);
 
     // Make sure all children are processed before their parents
@@ -498,7 +480,6 @@ TEST_P(dmJobSystemTest, SortedDependencyJobs)
 
     ASSERT_LT(items[1].m_FinishingOrder, items[3].m_FinishingOrder);
     ASSERT_LT(items[5].m_FinishingOrder, items[3].m_FinishingOrder);
-
 
     ASSERT_EQ(job_count, count_finished);
 }
