@@ -358,6 +358,7 @@ static bool MakeOpusWithLargeTags(const uint8_t* src, uint32_t src_size, dmArray
 
 #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_IOS)
 extern "C" int dmSoundTestAVAudioReconfigureHandlesEngineStoppedAfterRestart();
+extern "C" int dmSoundTestAVAudioHandlesMissingIOCycle(bool reconfigure);
 #endif
 #if defined(DM_PLATFORM_IOS)
 extern "C" int dmSoundTestConfigureIOSAudioSessionForPlayback();
@@ -3395,6 +3396,30 @@ TEST(SoundAVAudio, ReconfigureHandlesEngineStoppedAfterRestart)
     {
         SKIP();
     }
+    ASSERT_EQ(1, result);
+}
+
+// Verify a missing I/O cycle after wake reports device loss without a second play attempt (#14027).
+TEST(SoundAVAudio, ReconfigureHandlesMissingIOCycle)
+{
+    int result = dmSoundTestAVAudioHandlesMissingIOCycle(true);
+    if (result == 0)
+    {
+        SKIP();
+    }
+
+    ASSERT_EQ(1, result);
+}
+
+// Verify a newly opened device can report the same failure if I/O has not resumed yet.
+TEST(SoundAVAudio, StartHandlesMissingIOCycle)
+{
+    int result = dmSoundTestAVAudioHandlesMissingIOCycle(false);
+    if (result == 0)
+    {
+        SKIP();
+    }
+
     ASSERT_EQ(1, result);
 }
 #endif

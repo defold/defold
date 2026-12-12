@@ -17,7 +17,6 @@
 #include <assert.h>
 
 #include <dlib/array.h>
-#include <dlib/mutex.h>
 
 #include "../sound.h"
 
@@ -34,8 +33,7 @@ namespace dmSound
 
 namespace
 {
-    // Layout mirror of dmDeviceAVAudio::AVAudioDevice. The test needs to mark
-    // the backend as pending reconfigure while still calling through DeviceType.
+    // Mirror the prefix of dmDeviceAVAudio::AVAudioDevice through m_Started.
     struct TestAVAudioDevice
     {
         AVAudioEngine*              m_Engine;
@@ -48,12 +46,6 @@ namespace
         uint32_t                    m_BufferCount;
         uint32_t                    m_MaxBufferCount;
         bool                        m_Started;
-        dmMutex::HMutex             m_Mutex;
-        id                          m_EngineConfigObserver;
-#if TARGET_OS_IPHONE
-        id                          m_SessionRouteObserver;
-#endif
-        bool                        m_PendingReconfigure;
     };
 
     struct MethodPatch
@@ -69,6 +61,8 @@ namespace
     static bool             g_EngineStoppedAfterRestart = false;
     static bool             g_FakeEngineRunning         = false;
     static bool             g_FakePlayerPlaying         = false;
+    static bool             g_FailPlayerStart           = false;
+    static uint32_t         g_PlayerStartFailures       = 0;
     static float            g_FakeOutputVolume          = 1.0f;
 
     static MethodPatch PatchMethod(Class cls, SEL selector, IMP replacement)
@@ -141,6 +135,24 @@ namespace
         g_FakePlayerPlaying = true;
     }
 
+    static BOOL TestPlayerPlayAndReturnError(id self, SEL selector, NSError** error)
+    {
+        if (g_FailPlayerStart && g_FakeEngineRunning)
+        {
+            if (!error)
+            {
+                [NSException raise:@"com.apple.coreaudio.avfaudio" format:@"player did not see an IO cycle."];
+            }
+
+            *error = [NSError errorWithDomain:@"com.apple.coreaudio.avfaudio" code:kAudioUnitErr_CannotDoInCurrentContext userInfo:nil];
+            ++g_PlayerStartFailures;
+            return NO;
+        }
+
+        TestPlayerPlay(self, selector);
+        return YES;
+    }
+
     static void TestPlayerStop(id self, SEL selector)
     {
         g_FakePlayerPlaying = false;
@@ -177,6 +189,11 @@ namespace
             AddPatch([AVAudioPlayerNode class], @selector(init), (IMP)TestInit);
             AddPatch([AVAudioPlayerNode class], @selector(dealloc), (IMP)TestDealloc);
             AddPatch([AVAudioPlayerNode class], @selector(play), (IMP)TestPlayerPlay);
+            if (@available(macOS 27.0, iOS 27.0, *))
+            {
+                AddPatch([AVAudioPlayerNode class], @selector(playAndReturnError:), (IMP)TestPlayerPlayAndReturnError);
+            }
+
             AddPatch([AVAudioPlayerNode class], @selector(stop), (IMP)TestPlayerStop);
             AddPatch([AVAudioPlayerNode class], @selector(reset), (IMP)TestNoop);
             AddPatch([AVAudioPlayerNode class], @selector(isPlaying), (IMP)TestPlayerIsPlaying);
@@ -202,6 +219,8 @@ namespace
             g_EngineStoppedAfterRestart = false;
             g_FakeEngineRunning = false;
             g_FakePlayerPlaying = false;
+            g_FailPlayerStart = false;
+            g_PlayerStartFailures = 0;
             g_FakeOutputVolume = 1.0f;
         }
 
@@ -217,6 +236,8 @@ namespace
             g_EngineStoppedAfterRestart = false;
             g_FakeEngineRunning = false;
             g_FakePlayerPlaying = false;
+            g_FailPlayerStart = false;
+            g_PlayerStartFailures = 0;
             g_FakeOutputVolume = 1.0f;
         }
 
@@ -264,7 +285,14 @@ extern "C" int dmSoundTestConfigureIOSAudioSessionForPlayback()
 }
 #endif
 
-extern "C" int dmSoundTestAVAudioReconfigureHandlesEngineStoppedAfterRestart()
+enum AVAudioStartFailure
+{
+    ENGINE_STOPPED_AFTER_RESTART,
+    MISSING_IO_ON_RESTART,
+    MISSING_IO_ON_START
+};
+
+static int TestAVAudioStartFailure(AVAudioStartFailure failure)
 {
     FakeAVAudioRuntimeScope fake_avaudio_runtime;
 
@@ -286,32 +314,48 @@ extern "C" int dmSoundTestAVAudioReconfigureHandlesEngineStoppedAfterRestart()
     }
 
     TestAVAudioDevice* av_device = (TestAVAudioDevice*)device;
+    g_FailPlayerStart = failure == MISSING_IO_ON_START;
     device_type->m_DeviceStart(device);
-    if (!av_device->m_Started)
+    if (failure != MISSING_IO_ON_START)
     {
-        device_type->m_Close(device);
-        return 0;
+        if (!av_device->m_Started)
+        {
+            device_type->m_Close(device);
+            return -1;
+        }
+
+        g_StopEngineAfterStart = failure == ENGINE_STOPPED_AFTER_RESTART ? av_device->m_Engine : nil;
+        g_FailPlayerStart = failure == MISSING_IO_ON_RESTART;
+        [[NSNotificationCenter defaultCenter] postNotificationName:AVAudioEngineConfigurationChangeNotification object:av_device->m_Engine];
     }
 
+    uint32_t free_slots = device_type->m_FreeBufferSlots(device);
+    if (free_slots != 1 || av_device->m_Started || g_FakeEngineRunning || g_FakePlayerPlaying || g_FakeOutputVolume != 1.0f)
     {
-        DM_MUTEX_SCOPED_LOCK(av_device->m_Mutex);
-        // Drive DeviceAVAudioFreeBufferSlots through the same reconfigure path
-        // as the sound thread stack reported in #12516.
-        av_device->m_PendingReconfigure = true;
+        device_type->m_Close(device);
+        return -1;
     }
 
+    int16_t samples[512 * 2] = {};
+    dmSound::Result queue_result = device_type->m_Queue(device, samples, params.m_FrameCount);
+    bool expected_failure = failure == ENGINE_STOPPED_AFTER_RESTART ? g_EngineStoppedAfterRestart : g_PlayerStartFailures == 1;
+    device_type->m_Close(device);
+    return expected_failure && queue_result == dmSound::RESULT_DEVICE_LOST ? 1 : -1;
+}
+
+extern "C" int dmSoundTestAVAudioReconfigureHandlesEngineStoppedAfterRestart()
+{
+    return TestAVAudioStartFailure(ENGINE_STOPPED_AFTER_RESTART);
+}
+
+extern "C" int dmSoundTestAVAudioHandlesMissingIOCycle(bool reconfigure)
+{
+    if (@available(macOS 27.0, iOS 27.0, *))
     {
-        g_StopEngineAfterStart = av_device->m_Engine;
-        g_EngineStoppedAfterRestart = false;
-        uint32_t free_slots = device_type->m_FreeBufferSlots(device);
-        int16_t samples[512 * 2];
-        memset(samples, 0, sizeof(samples));
-        dmSound::Result queue_result = device_type->m_Queue(device, samples, params.m_FrameCount);
-        g_StopEngineAfterStart = nil;
-        bool     failed     = !g_EngineStoppedAfterRestart || av_device->m_Started || free_slots == 0 || queue_result != dmSound::RESULT_DEVICE_LOST;
-        device_type->m_Close(device);
-        return failed ? -1 : 1;
+        return TestAVAudioStartFailure(reconfigure ? MISSING_IO_ON_RESTART : MISSING_IO_ON_START);
     }
+
+    return 0;
 }
 
 #endif // defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_IOS)

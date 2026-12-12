@@ -104,22 +104,38 @@ namespace dmDeviceAVAudio
         return buffer_count;
     }
 
-    static void DeviceAVAudioScheduleReconfigure(AVAudioDevice* device)
+    static bool DeviceAVAudioStartPlayback(AVAudioDevice* device, const char* context)
     {
-        DM_MUTEX_SCOPED_LOCK(device->m_Mutex);
-        device->m_PendingReconfigure = true;
-    }
-
-    static bool DeviceAVAudioPlayIfEngineRunning(AVAudioDevice* device, const char* context)
-    {
-        if (![device->m_Engine isRunning])
+        device->m_Started = false;
+        NSError* error = nil;
+        if (![device->m_Engine startAndReturnError:&error])
         {
-            dmLogWarning("Skipping AVAudioPlayerNode play while AVAudioEngine is stopped (%s).", context);
-            device->m_Started = false;
+            dmLogError("Failed to start AVAudioEngine during %s (error %ld).", context, (long)error.code);
             return false;
         }
 
-        [device->m_Player play];
+        if (![device->m_Engine isRunning])
+        {
+            dmLogWarning("Skipping AVAudioPlayerNode play while AVAudioEngine is stopped (%s).", context);
+            return false;
+        }
+
+        // After wake the engine can be running without the player seeing an I/O cycle.
+        // Pass an NSError pointer so AVFAudio can report this without raising an exception.
+        if (@available(macOS 27.0, iOS 27.0, *))
+        {
+            if (![device->m_Player playAndReturnError:&error])
+            {
+                dmLogWarning("Failed to start AVAudioPlayerNode during %s (error %ld). Reopening the audio device.", context, (long)error.code);
+                [device->m_Engine stop];
+                return false;
+            }
+        }
+        else
+        {
+            [device->m_Player play];
+        }
+
         device->m_Started = true;
         return true;
     }
@@ -181,22 +197,8 @@ namespace dmDeviceAVAudio
             }
         }
 
-        NSError* err = nil;
-        if (![device->m_Engine startAndReturnError:&err])
-        {
-            dmLogError("Failed to restart AVAudioEngine after reconfigure (%ld)", (long)err.code);
-            device->m_Started = false;
-            device->m_Engine.mainMixerNode.outputVolume = prevVol;
-            DeviceAVAudioScheduleReconfigure(device);
-            return false;
-        }
-
-        bool player_started = DeviceAVAudioPlayIfEngineRunning(device, "reconfigure");
+        bool player_started = DeviceAVAudioStartPlayback(device, "reconfiguration");
         device->m_Engine.mainMixerNode.outputVolume = prevVol;
-        if (!player_started)
-        {
-            DeviceAVAudioScheduleReconfigure(device);
-        }
         return player_started;
     }
 
@@ -352,8 +354,8 @@ namespace dmDeviceAVAudio
         assert(_device);
         AVAudioDevice* device = (AVAudioDevice*)_device;
 
-        // If a route/config change happened, reconfigure immediately and drop any leftover audio
-        if (!DeviceAVAudioReconfigureIfNeeded(device))
+        // Report a failed start or restart without blocking on another play attempt in the same update.
+        if (!device->m_Started || !DeviceAVAudioReconfigureIfNeeded(device))
         {
             return dmSound::RESULT_DEVICE_LOST;
         }
@@ -405,11 +407,10 @@ namespace dmDeviceAVAudio
     {
         assert(_device);
         AVAudioDevice* device = (AVAudioDevice*)_device;
-        // Apply pending reconfigure here as well, so the engine can resume pushing buffers
-        if (!DeviceAVAudioReconfigureIfNeeded(device))
+        if (!device->m_Started || !DeviceAVAudioReconfigureIfNeeded(device))
         {
-            // Surface the failed reconfigure through Queue(), which can return
-            // RESULT_DEVICE_LOST and let the sound system reset the device.
+            // Start() cannot return an error. Give Queue() one slot to report
+            // RESULT_DEVICE_LOST so the sound system reopens the device.
             return 1;
         }
         DM_MUTEX_SCOPED_LOCK(device->m_Mutex);
@@ -449,17 +450,7 @@ namespace dmDeviceAVAudio
         }
         if (!device->m_Started)
         {
-            NSError* error = nil;
-            if (![device->m_Engine startAndReturnError:&error])
-            {
-                dmLogError("Failed to start AVAudioEngine (%ld)", (long)error.code);
-                DeviceAVAudioScheduleReconfigure(device);
-                return;
-            }
-            if (!DeviceAVAudioPlayIfEngineRunning(device, "start"))
-            {
-                DeviceAVAudioScheduleReconfigure(device);
-            }
+            DeviceAVAudioStartPlayback(device, "startup");
         }
     }
 
