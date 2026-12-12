@@ -53,9 +53,18 @@ class BuildStartupTests(unittest.TestCase):
                 check_call.assert_not_called()
 
     # Bob and the editor must obtain the engine outputs directly and initialize the Defold environment on cache hits.
-    @unittest.skipUnless(shutil.which('bash'), 'CI bootstraps the build environment with Bash')
     def test_cached_engine_dependencies_bootstrap_environment(self):
         import yaml
+
+        if os.name == 'nt':
+            # A bare bash can start the WSL launcher from System32. Use the
+            # Git Bash installation that provided the CI shell's POSIX tools.
+            cygpath = shutil.which('cygpath')
+            bash = Path(cygpath).with_name('bash.exe') if cygpath else None
+        else:
+            bash = shutil.which('bash')
+        if not bash:
+            self.skipTest('CI bootstraps the build environment with Bash')
 
         repository = Path(__file__).resolve().parents[1]
         workflow = yaml.safe_load((repository / '.github/workflows/main-ci.yml').read_text())
@@ -86,7 +95,7 @@ class BuildStartupTests(unittest.TestCase):
             env['PATH'] = os.pathsep.join((str(Path(sys.executable).parent), env['PATH']))
             # Keep the real CLI startup checks, but replace destructive/expensive commands with a no-op.
             script = step['run'].replace('distclean install_ext_packages', 'wait_uploads')
-            result = subprocess.run(['bash', '-e', '-c', script], cwd=root, env=env,
+            result = subprocess.run([bash, '-e', '-c', script], cwd=root, env=env,
                                     capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertEqual('restored', (root / 'tmp/dynamo_home/ext/cached-tool').read_text())
