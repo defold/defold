@@ -23,6 +23,7 @@
 #include <dlib/context_registry.h>
 #include <dlib/dstrings.h>
 #include <dlib/testutil.h>
+#include <dlib/time.h>
 #include <hid/hid.h>
 #include <platform/window.hpp>
 
@@ -156,7 +157,8 @@ protected:
     void TearDown() override;
     void SetupComponentCreateContext(dmGameObject::ComponentTypeCreateCtx& component_create_ctx, dmGameObject::ComponentTypeCreateCtxImpl& component_create_ctx_impl);
 
-    void WaitForTestsDone(int update_count, bool render, bool* result);
+    // Omit the frame budget for asynchronous loads that depend on a worker.
+    void WaitForTestsDone(int update_count = 0, bool render = false, bool* result = 0);
 
     dmGameObject::UpdateContext m_UpdateContext;
     dmGameObject::HRegister m_Register;
@@ -894,8 +896,9 @@ void GamesysTest<T>::WaitForTestsDone(int update_count, bool render, bool* resul
 
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
     bool tests_done = false;
+    const uint64_t deadline = update_count ? 0 : dmTime::GetMonotonicTime() + 5000000;
     int count = update_count;
-    while (!tests_done && --count > 0)
+    while (!tests_done && (update_count ? --count > 0 : dmTime::GetMonotonicTime() < deadline))
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
@@ -914,17 +917,22 @@ void GamesysTest<T>::WaitForTestsDone(int update_count, bool render, bool* resul
         tests_done = lua_toboolean(L, -1);
         lua_pop(L, 1);
     }
-    if (count <= 0)
+    if (update_count)
     {
-        dmLogError("Waited %d frames for test to finish. Aborting.", update_count);
-    }
-    ASSERT_LT(0, count);
+        if (count <= 0)
+        {
+            dmLogError("Waited %d frames for test to finish. Aborting.", update_count);
+        }
 
-    if (!result)
-    {
-        ASSERT_TRUE(tests_done);
+        ASSERT_LT(0, count);
     }
-    else
+    else if (!tests_done)
+    {
+        dmLogError("Script did not set tests_done within 5 seconds.");
+    }
+
+    ASSERT_TRUE(tests_done);
+    if (result)
     {
         *result = tests_done;
     }

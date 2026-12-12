@@ -1800,8 +1800,20 @@ TEST_F(WindowTest, InvalidSetListenerKeepsExistingCallback)
     dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
 }
 
-/* Factory dynamic and static loading */
+// Pump asynchronous factory loads until the preloader returns a final result.
+static dmResource::Result WaitForFactoryPreload(dmResource::HPreloader preloader)
+{
+    const uint64_t deadline = dmTime::GetMonotonicTime() + 30000000;
+    dmResource::Result result;
+    do
+    {
+        result = dmResource::UpdatePreloader(preloader, 0, 0, 16 * 1000);
+    } while (result == dmResource::RESULT_PENDING && dmTime::GetMonotonicTime() < deadline);
 
+    return result;
+}
+
+// Exercise dynamic and static factories with and without preloading.
 TEST_P(FactoryTest, Test)
 {
     const char* resource_path[] = {
@@ -1864,16 +1876,7 @@ TEST_P(FactoryTest, Test)
     if(param.m_IsPreloaded)
     {
         go_pr = dmResource::NewPreloader(m_Factory, param.m_GOPath);
-        dmResource::Result r;
-        uint64_t stop_time = dmTime::GetMonotonicTime() + 30*10e6;
-        while (dmTime::GetMonotonicTime() < stop_time)
-        {
-            r = dmResource::UpdatePreloader(go_pr, 0, 0, 16*1000);
-            if (r != dmResource::RESULT_PENDING)
-                break;
-            dmTime::Sleep(16*1000);
-        }
-        ASSERT_EQ(dmResource::RESULT_OK, r);
+        ASSERT_EQ(dmResource::RESULT_OK, WaitForFactoryPreload(go_pr));
     }
 
     // Spawn the game object with the script we want to call
@@ -2284,16 +2287,7 @@ TEST_P(FactoryRecursivePrototypeTest, RecursivePrototype)
     if(param.m_IsPreloaded)
     {
         go_pr = dmResource::NewPreloader(m_Factory, param.m_GOPath);
-        dmResource::Result r;
-        uint64_t stop_time = dmTime::GetMonotonicTime() + 30*10e6;
-        while (dmTime::GetMonotonicTime() < stop_time)
-        {
-            r = dmResource::UpdatePreloader(go_pr, 0, 0, 16*1000);
-            if (r != dmResource::RESULT_PENDING)
-                break;
-            dmTime::Sleep(16*1000);
-        }
-        ASSERT_EQ(dmResource::RESULT_OK, r);
+        ASSERT_EQ(dmResource::RESULT_OK, WaitForFactoryPreload(go_pr));
     }
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
@@ -2370,16 +2364,7 @@ TEST_P(FactoryRecursivePrototypeTest, RecursivePrototypeCppCleanup)
     if(param.m_IsPreloaded)
     {
         go_pr = dmResource::NewPreloader(m_Factory, param.m_GOPath);
-        dmResource::Result r;
-        uint64_t stop_time = dmTime::GetMonotonicTime() + 30*10e6;
-        while (dmTime::GetMonotonicTime() < stop_time)
-        {
-            r = dmResource::UpdatePreloader(go_pr, 0, 0, 16*1000);
-            if (r != dmResource::RESULT_PENDING)
-                break;
-            dmTime::Sleep(16*1000);
-        }
-        ASSERT_EQ(dmResource::RESULT_OK, r);
+        ASSERT_EQ(dmResource::RESULT_OK, WaitForFactoryPreload(go_pr));
     }
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
@@ -2430,8 +2415,7 @@ TEST_P(FactoryRecursivePrototypeTest, RecursivePrototypeCppCleanup)
     dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
 }
 
-/* Collection factory dynamic and static loading */
-
+// Check reference counts at each stage of loading and unloading collection factories.
 TEST_P(CollectionFactoryTest, Test)
 {
     const char* resource_path[] = {
@@ -2475,16 +2459,7 @@ TEST_P(CollectionFactoryTest, Test)
     if(param.m_IsPreloaded)
     {
         go_pr = dmResource::NewPreloader(m_Factory, param.m_GOPath);
-        dmResource::Result r;
-        uint64_t stop_time = dmTime::GetMonotonicTime() + 30*10e6;
-        while (dmTime::GetMonotonicTime() < stop_time)
-        {
-            r = dmResource::UpdatePreloader(go_pr, 0, 0, 16*1000);
-            if (r != dmResource::RESULT_PENDING)
-                break;
-            dmTime::Sleep(16*1000);
-        }
-        ASSERT_EQ(dmResource::RESULT_OK, r);
+        ASSERT_EQ(dmResource::RESULT_OK, WaitForFactoryPreload(go_pr));
     }
 
     // Spawn the game object with the script we want to call
@@ -2513,7 +2488,7 @@ TEST_P(CollectionFactoryTest, Test)
             // update until instances are created through test script (collectionfactory.load and create)
             // 1) load factory resource using collectionfactory.load
             // 2) create 4 instances (two collectionfactory.create calls with a collection prototype that containes 2 references to gameobjects)
-            WaitForTestsDone(10000, false, 0);
+            WaitForTestsDone();
             ASSERT_EQ(0, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[0])));
             ASSERT_EQ(6, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[1])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[2])));
@@ -2592,7 +2567,7 @@ TEST_P(CollectionFactoryTest, Test)
 
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
-            WaitForTestsDone(10000, false, 0);
+            WaitForTestsDone();
 
             // The factory holds the prototype resource
             ASSERT_EQ(3, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
@@ -2683,7 +2658,7 @@ TEST_P(CollectionFactoryTest, Test)
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
             // update until instances are created through test script (collectionfactory.load and create)
-            WaitForTestsDone(10000, false, 0);
+            WaitForTestsDone();
 
             ASSERT_EQ(4, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[1])));
@@ -2749,16 +2724,7 @@ TEST_P(CollectionFactoryRecursivePrototypeTest, RecursivePrototype)
     if(param.m_IsPreloaded)
     {
         go_pr = dmResource::NewPreloader(m_Factory, param.m_GOPath);
-        dmResource::Result r;
-        uint64_t stop_time = dmTime::GetMonotonicTime() + 30*10e6;
-        while (dmTime::GetMonotonicTime() < stop_time)
-        {
-            r = dmResource::UpdatePreloader(go_pr, 0, 0, 16*1000);
-            if (r != dmResource::RESULT_PENDING)
-                break;
-            dmTime::Sleep(16*1000);
-        }
-        ASSERT_EQ(dmResource::RESULT_OK, r);
+        ASSERT_EQ(dmResource::RESULT_OK, WaitForFactoryPreload(go_pr));
     }
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
@@ -2838,16 +2804,7 @@ TEST_P(CollectionFactoryRecursivePrototypeTest, RecursivePrototypeCppCleanup)
     if(param.m_IsPreloaded)
     {
         go_pr = dmResource::NewPreloader(m_Factory, param.m_GOPath);
-        dmResource::Result r;
-        uint64_t stop_time = dmTime::GetMonotonicTime() + 30*10e6;
-        while (dmTime::GetMonotonicTime() < stop_time)
-        {
-            r = dmResource::UpdatePreloader(go_pr, 0, 0, 16*1000);
-            if (r != dmResource::RESULT_PENDING)
-                break;
-            dmTime::Sleep(16*1000);
-        }
-        ASSERT_EQ(dmResource::RESULT_OK, r);
+        ASSERT_EQ(dmResource::RESULT_OK, WaitForFactoryPreload(go_pr));
     }
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
