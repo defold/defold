@@ -602,7 +602,7 @@ jobs:
         run: "com.dynamo.cr/com.dynamo.cr.bob/gradlew --stop"
       - &step_notify
         name: "Notify if build status changed"
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         if: "failure() && !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && contains('|dev|beta|master|refs/heads/dev|refs/heads/beta|refs/heads/master|', format('|{0}|', github.event.client_payload.branch || github.ref))"
         with:
           webhook: "${{ env.SLACK_WEBHOOK }}"
@@ -671,7 +671,7 @@ jobs:
           XBOX_PRIVATE_REF: ${{ vars.XBOX_PRIVATE_REF }}
         run: python ci-check/ci/dispatch_private_builds.py
       - name: "Notify if build status changed"
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         if: "failure() && !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && contains('|dev|beta|master|refs/heads/dev|refs/heads/beta|refs/heads/master|', format('|{0}|', github.event.client_payload.branch || github.ref))"
         with:
           webhook: "${{ env.SLACK_WEBHOOK }}"
