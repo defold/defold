@@ -4793,6 +4793,63 @@ TEST_F(ModelTest, DynamicVertexAttributesGraphicsContextRestored)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// Draws a pass with each material, 0 for the model's own
+static void RenderCollectionWithMaterials(dmGameObject::HCollection collection, dmGameObject::UpdateContext* update_context, dmRender::HRenderContext render_context, dmRender::HMaterial first, dmRender::HMaterial second)
+{
+    ASSERT_TRUE(dmGameObject::Update(collection, update_context));
+    ASSERT_TRUE(dmGameObject::PostUpdate(collection));
+    dmRender::RenderListBegin(render_context);
+    dmGameObject::Render(collection);
+    dmRender::RenderListEnd(render_context);
+    dmRender::TestSetMaterial(render_context, first);
+    dmRender::DrawRenderList(render_context, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    dmRender::TestSetMaterial(render_context, second);
+    dmRender::DrawRenderList(render_context, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    dmRender::TestSetMaterial(render_context, 0);
+}
+
+// A model keeps a custom vertex attribute buffer per material it is drawn with, as with a shadow pass drawn with
+// render.enable_material() before the main pass. Verifies that a restored graphics context uploads the buffer of
+// the model's own material even when another material draws it first. Guards against models losing their custom
+// vertex attributes in the main pass after a context restore.
+TEST_F(ModelTest, DynamicVertexAttributesRestoredForEveryMaterial)
+{
+    dmGameSystem::MaterialResource* first_pass;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/builtins/materials/model_skinned.materialc", (void**)&first_pass));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/dynamic_vertex_attributes.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    RenderCollectionWithMaterials(m_Collection, &m_UpdateContext, m_RenderContext, 0, first_pass->m_Material);
+
+    uint32_t component_type;
+    dmGameObject::HComponent component;
+    dmGameObject::HComponentWorld world;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("model"), &component_type, &component, &world));
+    uint32_t initialized_count;
+    dmGameSystem::GetModelComponentAttributeRenderDataCount(component, &initialized_count);
+    ASSERT_EQ(2u, initialized_count);
+
+    dmGraphics::HVertexBuffer vx_buffer;
+    dmGraphics::HVertexDeclaration vx_decl;
+    dmGraphics::HVertexDeclaration inst_decl;
+    dmGameSystem::GetModelComponentAttributeRenderData(component, 0, &vx_buffer, &vx_decl, &inst_decl);
+    ASSERT_NE((dmGraphics::HVertexBuffer)0, vx_buffer);
+    const uint32_t size = dmGraphics::GetVertexBufferSize(vx_buffer);
+    uint8_t* expected = (uint8_t*)malloc(size);
+    memcpy(expected, dmGraphics::TestGetVertexBufferData(vx_buffer), size);
+    uint8_t* zeros = (uint8_t*)calloc(size, 1);
+    ASSERT_NE(0, memcmp(expected, zeros, size));
+    dmGraphics::SetVertexBufferData(vx_buffer, size, zeros, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+
+    dmGameObject::DispatchGraphicsContextRestored(m_Register);
+    RenderCollectionWithMaterials(m_Collection, &m_UpdateContext, m_RenderContext, first_pass->m_Material, 0);
+    ASSERT_EQ(0, memcmp(expected, dmGraphics::TestGetVertexBufferData(vx_buffer), size));
+
+    free(zeros);
+    free(expected);
+    dmResource::Release(m_Factory, first_pass);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 TEST_F(ModelTest, MeshAttributeRenderDataPurge)
 {
     dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/dynamic_vertex_attributes.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
