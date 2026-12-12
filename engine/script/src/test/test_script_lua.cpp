@@ -450,6 +450,27 @@ TEST_F(ScriptTestLua, TestErrorHandlerWithoutCachedTraceback)
     dmScript::DeleteContext(context);
 }
 
+// Sharing the cached error handler must preserve both stacks and report the
+// failing coroutine's traceback even when the main thread has no Lua frames.
+TEST_F(ScriptTestLua, CoroutineErrorWithCachedTraceback)
+{
+    const int top = lua_gettop(L);
+    ASSERT_TRUE(RunString(L, "sys.set_error_handler(function(kind, message, trace) coroutine_trace = trace end)"));
+
+    lua_State* coroutine = lua_newthread(L);
+    lua_pushinteger(coroutine, 42);
+    const char source[] = "error('coroutine failure')";
+    ASSERT_EQ(0, luaL_loadbuffer(coroutine, source, sizeof(source) - 1, "@coroutine_error.lua"));
+    ASSERT_EQ(LUA_ERRRUN, dmScript::PCall(coroutine, 0, LUA_MULTRET));
+    EXPECT_EQ(1, lua_gettop(coroutine));
+    EXPECT_EQ(42, lua_tointeger(coroutine, 1));
+    ASSERT_EQ(top + 1, lua_gettop(L));
+    EXPECT_EQ(coroutine, lua_tothread(L, -1));
+    ASSERT_TRUE(RunString(L, "assert(string.find(coroutine_trace, 'coroutine_error.lua', 1, true))"));
+    lua_pop(L, 1);
+    EXPECT_EQ(top, lua_gettop(L));
+}
+
 static int g_PreUnwindErrorCount;
 static bool g_PreUnwindErrorHasLocal;
 static bool g_PreUnwindErrorHasOriginalValue;
