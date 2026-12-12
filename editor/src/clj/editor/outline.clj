@@ -354,11 +354,15 @@
   (delete? item-iterators))
 
 (defn- descendant? [src-item item-iterator]
-  (if item-iterator
-    (if (= src-item (value item-iterator))
-      true
-      (recur src-item (parent item-iterator)))
-    false))
+  ;; Compare override roots, since the same node can appear in the outline
+  ;; several times when its owner resource is referenced more than once.
+  (let [src-node-id (g/override-root (:node-id src-item))]
+    (loop [item-iterator item-iterator]
+      (if item-iterator
+        (if (= src-node-id (g/override-root (:node-id (value item-iterator))))
+          true
+          (recur (parent item-iterator)))
+        false))))
 
 (defn drop? [project src-item-iterators item-iterator data]
   (and
