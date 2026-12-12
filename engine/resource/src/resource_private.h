@@ -154,9 +154,11 @@ namespace dmResource
     // Recreate owns callback scheduling until End. Commit replaces dependencies
     // on success and restores the previous graph on failure, under the factory
     // table lock before notifications, allowing pending PostCreate to proceed.
+    // With keep_dependencies, a successful commit also keeps the previous dependencies,
+    // for a recreate that keeps the resource's references (a graphics context restore).
     // End releases pins outside table locks. Begin returns null during PostCreate
     // or an ongoing recreation, including notifications and previous-resource destruction.
-    RecreateContext* BeginResourceRecreate(LoadContext* context, dmhash_t path);
+    RecreateContext* BeginResourceRecreate(LoadContext* context, dmhash_t path, bool keep_dependencies);
     void CommitResourceRecreate(RecreateContext* recreate, Result result, const ResourceDescriptor* descriptor);
     void EndResourceRecreate(RecreateContext* recreate);
     Result RecordResourceLoadGet(LoadContext* context, dmhash_t path);

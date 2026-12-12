@@ -1069,7 +1069,7 @@ static Result LoadResourceByHash(HFactory factory, dmhash_t name_hash, const cha
 // lost graphics context, so recreate functions may restore GPU objects in place.
 static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const char* filename, const void* data, uint32_t data_size, const void* message, HResourceDescriptor* out_descriptor, bool context_restore)
 {
-    RecreateContext* recreate = BeginResourceRecreate(GetLoadContext(factory), path_hash);
+    RecreateContext* recreate = BeginResourceRecreate(GetLoadContext(factory), path_hash, context_restore);
     if (!recreate)
     {
         if (out_descriptor)

@@ -169,6 +169,8 @@ namespace dmResource
         RecreateContext* m_Previous;
         dmArray<uint32_t> m_Dependencies;
         uint32_t m_FirstDependency;
+        // A graphics context restore keeps the resource and its references
+        bool m_KeepDependencies;
     };
 
     struct LoadContext
@@ -1635,7 +1637,7 @@ namespace dmResource
         return true;
     }
 
-    RecreateContext* BeginResourceRecreate(LoadContext* context, dmhash_t path)
+    RecreateContext* BeginResourceRecreate(LoadContext* context, dmhash_t path, bool keep_dependencies)
     {
         DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
         uint32_t caller = GetCaller(context);
@@ -1663,6 +1665,7 @@ namespace dmResource
         RecreateContext* recreate = new RecreateContext();
         recreate->m_Context = context;
         recreate->m_Node = INVALID_LOAD_INDEX;
+        recreate->m_KeepDependencies = keep_dependencies;
         context->m_UpdateOwner = caller;
         ++context->m_UpdateDepth;
         recreate->m_PreviousCreating = context->m_Creating;
@@ -1700,9 +1703,10 @@ namespace dmResource
                     bool keep = original;
                     if (result == RESULT_OK)
                     {
-                        keep = false;
+                        bool recorded = false;
                         for (uint32_t j = 0; j < recreate->m_Dependencies.Size(); ++j)
-                            keep = keep || recreate->m_Dependencies[j] == edge.m_Child;
+                            recorded = recorded || recreate->m_Dependencies[j] == edge.m_Child;
+                        keep = recorded || (original && recreate->m_KeepDependencies);
                     }
                     if (keep)
                         previous = i;

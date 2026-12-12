@@ -247,6 +247,161 @@ TEST(RecreateByHashTest, RecreateFindsPathWithoutFilenameTable)
     dmHashEnableReverseHash(true);
 }
 
+static const char* PRELOAD_CHILD_NAME = "/__testpreloadchild__.pch";
+static const char* PRELOAD_PARENT_NAME = "/__testpreloadparent__.ppa";
+static const char* RESTORE_CHILD_NAME = "/__testrestorechild__.chi";
+static const char* RESTORE_PARENT_NAME = "/__testrestoreparent__.par";
+static dmResource::Result g_ChildGetParentResult = dmResource::RESULT_OK;
+
+struct RestoreParent
+{
+    void* m_Child;
+};
+
+static dmResource::Result CreateParent(const dmResource::ResourceCreateParams* params, const char* child_name)
+{
+    void* child = 0;
+    dmResource::Result r = dmResource::Get(params->m_Factory, child_name, &child);
+    if (r == dmResource::RESULT_OK)
+    {
+        RestoreParent* parent = new RestoreParent();
+        parent->m_Child = child;
+        ResourceDescriptorSetResource(params->m_Resource, parent);
+    }
+    return r;
+}
+
+static dmResource::Result RestoreParentCreate(const dmResource::ResourceCreateParams* params)
+{
+    return CreateParent(params, RESTORE_CHILD_NAME);
+}
+
+static dmResource::Result PreloadParentCreate(const dmResource::ResourceCreateParams* params)
+{
+    return CreateParent(params, PRELOAD_CHILD_NAME);
+}
+
+static dmResource::Result RestoreParentDestroy(const dmResource::ResourceDestroyParams* params)
+{
+    RestoreParent* parent = (RestoreParent*) ResourceDescriptorGetResource(params->m_Resource);
+    dmResource::Release(params->m_Factory, parent->m_Child);
+    delete parent;
+    return dmResource::RESULT_OK;
+}
+
+// Restored in place, keeping the reference to the child, as the mesh and font types do
+static dmResource::Result RestoreParentRecreate(const dmResource::ResourceRecreateParams* params)
+{
+    return params->m_IsContextRestore ? dmResource::RESULT_OK : dmResource::RESULT_NOT_SUPPORTED;
+}
+
+static dmResource::Result RestoreChildRecreate(const dmResource::ResourceRecreateParams* params)
+{
+    void* parent = 0;
+    g_ChildGetParentResult = dmResource::Get(params->m_Factory, RESTORE_PARENT_NAME, &parent);
+    if (g_ChildGetParentResult == dmResource::RESULT_OK)
+    {
+        dmResource::Release(params->m_Factory, parent);
+    }
+    return RecreateResourceRecreate(params);
+}
+
+// A context restore keeps the resource and the references it holds, so the loader must keep its dependencies.
+// The dependency is observed through loop detection: the child can't take its parent while the parent depends
+// on it. Guards against a restore dropping the dependencies of resources restored in place, after which the
+// loader no longer propagated the failures and readiness of their dependencies.
+TEST(RecreateByHashTest, RestoreKeepsDependencies)
+{
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+    params.m_Flags = RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*) 0, factory);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "chi", 0, 0, &RecreateResourceCreate, 0, &RecreateResourceDestroy, &RestoreChildRecreate));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "par", 0, 0, &RestoreParentCreate, 0, &RestoreParentDestroy, &RestoreParentRecreate));
+
+    char child_host_name[512];
+    char parent_host_name[512];
+    const char* child_path = dmTestUtil::MakeHostPathf(child_host_name, sizeof(child_host_name), "%s/%s", TMP_DIR, RESTORE_CHILD_NAME);
+    const char* parent_path = dmTestUtil::MakeHostPathf(parent_host_name, sizeof(parent_host_name), "%s/%s", TMP_DIR, RESTORE_PARENT_NAME);
+    WriteResourceFile(child_path, "1");
+    WriteResourceFile(parent_path, "0");
+
+    void* parent = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, RESTORE_PARENT_NAME, &parent));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(factory, dmHashString64(RESTORE_PARENT_NAME)));
+
+    g_ChildGetParentResult = dmResource::RESULT_OK;
+    dmResource::ReloadResource(factory, RESTORE_CHILD_NAME, 0);
+    ASSERT_EQ(dmResource::RESULT_RESOURCE_LOOP_ERROR, g_ChildGetParentResult);
+
+    dmSys::Unlink(child_path);
+    dmSys::Unlink(parent_path);
+    dmResource::Release(factory, parent);
+    dmResource::DeleteFactory(factory);
+}
+
+static bool g_FailChildPostCreate = false;
+static uint32_t g_ChildPostCreateCount = 0;
+
+static dmResource::Result PreloadChildPostCreate(const dmResource::ResourcePostCreateParams* params)
+{
+    ++g_ChildPostCreateCount;
+    return g_FailChildPostCreate ? dmResource::RESULT_INVALID_DATA : dmResource::RESULT_PENDING;
+}
+
+static dmResource::Result PreloadParentPreload(const dmResource::ResourcePreloadParams* params)
+{
+    ResourcePreloadHint(params->m_HintInfo, PRELOAD_CHILD_NAME);
+    return dmResource::RESULT_OK;
+}
+
+// A context restore runs while a load is in flight, after the parent is created
+// and before its child finishes PostCreate. Verifies that the child's failure still fails the load. Guards against
+// the restore dropping the parent's dependencies, after which the load reported success.
+TEST(RecreateByHashTest, RestoreDuringPreloadKeepsChildFailure)
+{
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*) 0, factory);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "pch", 0, 0, &RecreateResourceCreate, &PreloadChildPostCreate, &RecreateResourceDestroy, &RecreateResourceRecreate));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "ppa", 0, &PreloadParentPreload, &PreloadParentCreate, 0, &RestoreParentDestroy, &RestoreParentRecreate));
+
+    char child_host_name[512];
+    char parent_host_name[512];
+    const char* child_path = dmTestUtil::MakeHostPathf(child_host_name, sizeof(child_host_name), "%s/%s", TMP_DIR, PRELOAD_CHILD_NAME);
+    const char* parent_path = dmTestUtil::MakeHostPathf(parent_host_name, sizeof(parent_host_name), "%s/%s", TMP_DIR, PRELOAD_PARENT_NAME);
+    WriteResourceFile(child_path, "1");
+    WriteResourceFile(parent_path, "0");
+
+    g_FailChildPostCreate = false;
+    g_ChildPostCreateCount = 0;
+    dmResource::HPreloader preloader = dmResource::NewPreloader(factory, PRELOAD_PARENT_NAME);
+    dmResource::Result r = dmResource::RESULT_PENDING;
+    const dmhash_t parent_hash = dmHashString64(PRELOAD_PARENT_NAME);
+    for (uint32_t i = 0; i < 1000 && r == dmResource::RESULT_PENDING && dmResource::GetResourceTypeExtensionHash(factory, parent_hash) == 0; ++i)
+    {
+        r = dmResource::UpdatePreloader(preloader, 0, 0, 1000);
+    }
+    ASSERT_EQ(dmResource::RESULT_PENDING, r);
+    ASSERT_NE((dmhash_t) 0, dmResource::GetResourceTypeExtensionHash(factory, parent_hash));
+    ASSERT_LT(0u, g_ChildPostCreateCount);
+
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(factory, parent_hash));
+    g_FailChildPostCreate = true;
+    for (uint32_t i = 0; i < 1000 && r == dmResource::RESULT_PENDING; ++i)
+    {
+        r = dmResource::UpdatePreloader(preloader, 0, 0, 1000);
+    }
+    ASSERT_EQ(dmResource::RESULT_INVALID_DATA, r);
+    dmResource::DeletePreloader(preloader);
+
+    dmSys::Unlink(child_path);
+    dmSys::Unlink(parent_path);
+    dmResource::DeleteFactory(factory);
+}
+
 // Force-links and registers the resource providers referenced via exported symbols (the file
 // provider here), mirroring the other resource provider tests.
 extern "C" void dmExportedSymbols();
