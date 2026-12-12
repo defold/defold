@@ -328,7 +328,10 @@ target_compile_definitions(test_engine PRIVATE CONTENT_ROOT="${ENGINE_TEST_CONTE
 defold_target_link_libraries(test_engine "${TARGET_PLATFORM}" testmain resource_test graphics_test)
 engine_configure_executable(test_engine test engine engine_service null "profile_null;profilerext_null" "ProfilerExt")
 defold_test_run_on_pthread(test_engine)
+# Start this long suite while other groups still have work. Keep the shared
+# lock so it cannot overlap tests that use the same ports or fixtures.
 defold_register_test_target(test_engine ON "${ENGINE_TEST_ENGINE_ROOT}"
+  RUN_PRIORITY 1
   STAGE_FILES
     "build/src/test" "build/src/test")
 if(DEFOLD_MSVC_IDE_SOLUTION)

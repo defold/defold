@@ -351,8 +351,9 @@ separate groups. Logging uses an ephemeral port and a build-local output file.
 Resource tests that modify shared fixtures remain in `shared`.
 The scheduler only starts a command when its group is free,
 so queued tests do not occupy worker slots.
-The long macOS sound suite has priority to overlap with shared tests. A group
-lock covers the entire command, including server startup and cleanup, and also
+The engine suite starts early within the shared group so independent tests can
+run alongside it. The macOS sound suite also has priority. A group lock covers
+the entire command, including server startup and cleanup, and also
 protects individually requested `run_*` targets. `RUN_GROUP <name>` opts a test
 into another group after checking its files, ports and devices are independent.
 `RUN_PRIORITY <integer>` gives long-running tests higher dispatch priority.
