@@ -1988,6 +1988,54 @@ TEST_F(dmRenderScriptTest, DerivedLimitsRecordFullCommandCapacity)
     }
 }
 
+// graphics.max_render_commands sets the capacity: a frame that fills it records, one more command drops the frame.
+TEST_F(dmRenderScriptTest, ConfiguredCommandCapacityBoundary)
+{
+    ASSERT_EQ(1024u, dmRender::RenderContextParams().m_CommandBufferSize);
+    ASSERT_EQ(1024u, m_Context->m_Recording.m_RenderScriptContext.m_CommandBufferSize);
+
+    const uint32_t command_capacity = 1100;
+    m_Context->m_Recording.m_RenderScriptContext.m_CommandBufferSize = command_capacity;
+    const uint32_t draw_counts[] = { command_capacity, command_capacity + 1 };
+    for (uint32_t count_index = 0; count_index < 2; ++count_index)
+    {
+        const uint32_t draw_count = draw_counts[count_index];
+        char script[512];
+        dmSnPrintf(script, sizeof(script),
+                   "function update(self)\n"
+                   "    local pred = render.predicate({'tag'})\n"
+                   "    for i = 1, %u do render.draw(pred) end\n"
+                   "end\n", draw_count);
+        dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
+        dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
+        ASSERT_EQ(command_capacity, instance->m_CommandCapacity);
+
+        dmRender::RenderFrameLimits limits;
+        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::CalculateRenderFrameLimits(m_Context, dmRender::RenderFrameLimits(), &limits));
+        dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+        ASSERT_NE((dmRender::HRenderFrameStorage)0, frame);
+        dmRender::BeginRenderFrame(frame, count_index + 1);
+        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(frame, dmRender::GetRenderFrameInfo(m_Context)));
+
+        const dmRender::RenderFrameResult expected = draw_count <= command_capacity ? dmRender::RENDER_FRAME_OK : dmRender::RENDER_FRAME_CAPACITY_EXCEEDED;
+        ASSERT_EQ(expected, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));
+        ASSERT_EQ(expected, dmRender::SealRenderFrame(frame));
+        if (expected == dmRender::RENDER_FRAME_OK)
+        {
+            const dmRender::RenderFrameView& view = *dmRender::GetRenderFrameView(frame);
+            ASSERT_NE((const dmRender::Command*)0, FindRecordedCommand(view, dmRender::COMMAND_TYPE_DRAW, command_capacity - 1));
+        }
+        else
+        {
+            ASSERT_EQ((const dmRender::RenderFrameView*)0, dmRender::GetRenderFrameView(frame));
+        }
+
+        dmRender::DeleteRenderFrame(frame);
+        dmRender::DeleteRenderScriptInstance(instance);
+        dmRender::DeleteRenderScript(m_Context, render_script);
+    }
+}
+
 // A full pass grows constants beyond 512 KiB while preserving all earlier camera and operand copies.
 // An odd-sized component prefix exercises alignment and the derived fixed-storage padding budget.
 TEST_F(dmRenderScriptTest, DerivedLimitsRecordFullOperandCapacity)
