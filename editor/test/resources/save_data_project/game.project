@@ -271,6 +271,7 @@ worker_count = 1
 [profiler]
 track_cpu = 1
 track_detailed_memory = 1
+peak_counters_output = both
 sleep_between_server_updates = 10
 performance_timeline_enabled = 0
 max_sample_count = 8192

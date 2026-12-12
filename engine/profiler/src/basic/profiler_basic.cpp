@@ -15,6 +15,7 @@
 #include <dmsdk/dlib/configfile.h>
 #include <dmsdk/extension/extension.h>
 #include "../profiler_private.h"
+#include "../profiler_report_private.h"
 
 #include "dlib/array.h"
 #include "dlib/atomic.h"
@@ -46,6 +47,7 @@ struct Property
 struct PropertyData
 {
     ProfilePropertyValue    m_Value;
+    ProfilePropertyValue    m_PeakValue;
     uint8_t                 m_Used : 1;
 };
 
@@ -337,6 +339,86 @@ static void PropertyInitialize()
     g_PropertyData[0].m_Used = 1; // used == 0, means we won't traverse it during display
 }
 
+static void UpdatePropertyPeak(Property* prop, PropertyData* data)
+{
+    switch (prop->m_Type)
+    {
+        case PROFILE_PROPERTY_TYPE_BOOL:
+        {
+            data->m_PeakValue.m_Bool = dmMath::Max(data->m_Value.m_Bool, data->m_PeakValue.m_Bool);
+            break;
+        }
+        case PROFILE_PROPERTY_TYPE_S32:
+        {
+            data->m_PeakValue.m_S32 = dmMath::Max(data->m_Value.m_S32, data->m_PeakValue.m_S32);
+            break;
+        }
+        case PROFILE_PROPERTY_TYPE_U32:
+        {
+            data->m_PeakValue.m_U32 = dmMath::Max(data->m_Value.m_U32, data->m_PeakValue.m_U32);
+            break;
+        }
+        case PROFILE_PROPERTY_TYPE_F32:
+        {
+            data->m_PeakValue.m_F32 = dmMath::Max(data->m_Value.m_F32, data->m_PeakValue.m_F32);
+            break;
+        }
+        case PROFILE_PROPERTY_TYPE_S64:
+        {
+            data->m_PeakValue.m_S64 = dmMath::Max(data->m_Value.m_S64, data->m_PeakValue.m_S64);
+            break;
+        }
+        case PROFILE_PROPERTY_TYPE_U64:
+        {
+            data->m_PeakValue.m_U64 = dmMath::Max(data->m_Value.m_U64, data->m_PeakValue.m_U64);
+            break;
+        }
+        case PROFILE_PROPERTY_TYPE_F64:
+        {
+            data->m_PeakValue.m_F64 = dmMath::Max(data->m_Value.m_F64, data->m_PeakValue.m_F64);
+            break;
+        }
+        default:
+        {
+            break;
+        }
+    }
+}
+
+// Each run starts with current and peak values reset to their declared defaults.
+static void ResetPropertyValues()
+{
+    DM_MUTEX_SCOPED_LOCK(g_Lock);
+    for (uint32_t i = 0; i < g_MaxPropertyCount; ++i)
+    {
+        g_PropertyData[i].m_Value = g_Properties[i].m_DefaultValue;
+        g_PropertyData[i].m_PeakValue = g_Properties[i].m_DefaultValue;
+    }
+}
+
+// Retain the completed run's peaks until app-finalize, even if another profiler finalized first.
+static uint32_t GetPropertyPeaks(dmProfiler::ProfilePropertyPeak* peaks, uint32_t capacity)
+{
+    DM_MUTEX_SCOPED_LOCK(g_Lock);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < g_MaxPropertyCount && count < capacity; ++i)
+    {
+        const Property* prop = &g_Properties[i];
+        if (!prop->m_Name || prop->m_Type == PROFILE_PROPERTY_TYPE_GROUP)
+        {
+            continue;
+        }
+
+        dmProfiler::ProfilePropertyPeak* peak = &peaks[count++];
+        peak->m_Name = prop->m_Name;
+        peak->m_Desc = prop->m_Description;
+        peak->m_Type = prop->m_Type;
+        peak->m_Value = g_PropertyData[i].m_PeakValue;
+    }
+
+    return count;
+}
+
 static void ResetProperties(ProfileContext* ctx)
 {
     for (uint32_t i = 0; i < g_MaxPropertyCount; ++i)
@@ -348,6 +430,7 @@ static void ResetProperties(ProfileContext* ctx)
         if ((prop->m_Flags & PROFILE_PROPERTY_FRAME_RESET) == PROFILE_PROPERTY_FRAME_RESET)
         {
             data->m_Value = prop->m_DefaultValue;
+            UpdatePropertyPeak(prop, data);
         }
     }
 }
@@ -913,6 +996,7 @@ static PropertyData* GetPropertyDataFromIdx(ProfileIdx idx)
 
 #define ALLOC_PROP_AND_CHECK() \
     PropertyInitialize(); \
+    DM_MUTEX_SCOPED_LOCK(g_Lock); \
     Property* prop = AllocateProperty(idx); \
     if (!prop) \
         return
@@ -962,6 +1046,8 @@ static void ProfileCreatePropertyBool(void* ctx, const char* name, const char* d
     SetupProperty(prop, idx, name, desc, flags, parent);
     prop->m_DefaultValue.m_Bool = (bool)value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_BOOL;
+    g_PropertyData[idx].m_Value = prop->m_DefaultValue;
+    g_PropertyData[idx].m_PeakValue = prop->m_DefaultValue;
 }
 
 static void ProfileCreatePropertyS32(void* ctx, const char* name, const char* desc, int32_t value, uint32_t flags, ProfileIdx idx, ProfileIdx parent)
@@ -970,6 +1056,8 @@ static void ProfileCreatePropertyS32(void* ctx, const char* name, const char* de
     SetupProperty(prop, idx, name, desc, flags, parent);
     prop->m_DefaultValue.m_S32 = value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_S32;
+    g_PropertyData[idx].m_Value = prop->m_DefaultValue;
+    g_PropertyData[idx].m_PeakValue = prop->m_DefaultValue;
 }
 
 static void ProfileCreatePropertyU32(void* ctx, const char* name, const char* desc, uint32_t value, uint32_t flags, ProfileIdx idx, ProfileIdx parent)
@@ -978,6 +1066,8 @@ static void ProfileCreatePropertyU32(void* ctx, const char* name, const char* de
     SetupProperty(prop, idx, name, desc, flags, parent);
     prop->m_DefaultValue.m_U32 = value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_U32;
+    g_PropertyData[idx].m_Value = prop->m_DefaultValue;
+    g_PropertyData[idx].m_PeakValue = prop->m_DefaultValue;
 }
 
 static void ProfileCreatePropertyF32(void* ctx, const char* name, const char* desc, float value, uint32_t flags, ProfileIdx idx, ProfileIdx     parent)
@@ -986,6 +1076,8 @@ static void ProfileCreatePropertyF32(void* ctx, const char* name, const char* de
     SetupProperty(prop, idx, name, desc, flags, parent);
     prop->m_DefaultValue.m_F32 = value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_F32;
+    g_PropertyData[idx].m_Value = prop->m_DefaultValue;
+    g_PropertyData[idx].m_PeakValue = prop->m_DefaultValue;
 }
 
 static void ProfileCreatePropertyS64(void* ctx, const char* name, const char* desc, int64_t value, uint32_t flags, ProfileIdx idx, ProfileIdx parent)
@@ -994,6 +1086,8 @@ static void ProfileCreatePropertyS64(void* ctx, const char* name, const char* de
     SetupProperty(prop, idx, name, desc, flags, parent);
     prop->m_DefaultValue.m_S64 = value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_S64;
+    g_PropertyData[idx].m_Value = prop->m_DefaultValue;
+    g_PropertyData[idx].m_PeakValue = prop->m_DefaultValue;
 }
 
 static void ProfileCreatePropertyU64(void* ctx, const char* name, const char* desc, uint64_t value, uint32_t flags, ProfileIdx idx, ProfileIdx parent)
@@ -1002,6 +1096,8 @@ static void ProfileCreatePropertyU64(void* ctx, const char* name, const char* de
     SetupProperty(prop, idx, name, desc, flags, parent);
     prop->m_DefaultValue.m_U64 = value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_U64;
+    g_PropertyData[idx].m_Value = prop->m_DefaultValue;
+    g_PropertyData[idx].m_PeakValue = prop->m_DefaultValue;
 }
 
 static void ProfileCreatePropertyF64(void* ctx, const char* name, const char* desc, double value, uint32_t flags, ProfileIdx idx, ProfileIdx parent)
@@ -1010,6 +1106,8 @@ static void ProfileCreatePropertyF64(void* ctx, const char* name, const char* de
     SetupProperty(prop, idx, name, desc, flags, parent);
     prop->m_DefaultValue.m_F64 = value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_F64;
+    g_PropertyData[idx].m_Value = prop->m_DefaultValue;
+    g_PropertyData[idx].m_PeakValue = prop->m_DefaultValue;
 }
 
 static void ProfilePropertySetBool(void* ctx, ProfileIdx idx, int v)
@@ -1018,6 +1116,7 @@ static void ProfilePropertySetBool(void* ctx, ProfileIdx idx, int v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_Bool = v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertySetS32(void* ctx, ProfileIdx idx, int32_t v)
@@ -1026,6 +1125,7 @@ static void ProfilePropertySetS32(void* ctx, ProfileIdx idx, int32_t v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_S32 = v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertySetU32(void* ctx, ProfileIdx idx, uint32_t v)
@@ -1034,6 +1134,7 @@ static void ProfilePropertySetU32(void* ctx, ProfileIdx idx, uint32_t v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_U32 = v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertySetF32(void* ctx, ProfileIdx idx, float v)
@@ -1042,6 +1143,7 @@ static void ProfilePropertySetF32(void* ctx, ProfileIdx idx, float v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_F32 = v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertySetS64(void* ctx, ProfileIdx idx, int64_t v)
@@ -1050,6 +1152,7 @@ static void ProfilePropertySetS64(void* ctx, ProfileIdx idx, int64_t v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_S64 = v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertySetU64(void* ctx, ProfileIdx idx, uint64_t v)
@@ -1058,6 +1161,7 @@ static void ProfilePropertySetU64(void* ctx, ProfileIdx idx, uint64_t v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_U64 = v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertySetF64(void* ctx, ProfileIdx idx, double v)
@@ -1066,6 +1170,7 @@ static void ProfilePropertySetF64(void* ctx, ProfileIdx idx, double v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_F64 = v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertyAddS32(void* ctx, ProfileIdx idx, int32_t v)
@@ -1073,6 +1178,7 @@ static void ProfilePropertyAddS32(void* ctx, ProfileIdx idx, int32_t v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_S32 += v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertyAddU32(void* ctx, ProfileIdx idx, uint32_t v)
@@ -1080,6 +1186,7 @@ static void ProfilePropertyAddU32(void* ctx, ProfileIdx idx, uint32_t v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_U32 += v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertyAddF32(void* ctx, ProfileIdx idx, float v)
@@ -1087,6 +1194,7 @@ static void ProfilePropertyAddF32(void* ctx, ProfileIdx idx, float v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_F32 += v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertyAddS64(void* ctx, ProfileIdx idx, int64_t v)
@@ -1094,6 +1202,7 @@ static void ProfilePropertyAddS64(void* ctx, ProfileIdx idx, int64_t v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_S64 += v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertyAddU64(void* ctx, ProfileIdx idx, uint64_t v)
@@ -1101,6 +1210,7 @@ static void ProfilePropertyAddU64(void* ctx, ProfileIdx idx, uint64_t v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_U64 += v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertyAddF64(void* ctx, ProfileIdx idx, double v)
@@ -1108,6 +1218,7 @@ static void ProfilePropertyAddF64(void* ctx, ProfileIdx idx, double v)
     GET_PROPDATA_AND_CHECK(idx);
     data->m_Value.m_F64 += v;
     data->m_Used = 1;
+    UpdatePropertyPeak(&g_Properties[idx], data);
 }
 
 static void ProfilePropertyReset(void* ctx, ProfileIdx idx)
@@ -1116,6 +1227,7 @@ static void ProfilePropertyReset(void* ctx, ProfileIdx idx)
     GET_PROPDATA_AND_CHECK(idx);
     Property* prop = GetPropertyFromIdx(idx);
     data->m_Value = prop->m_DefaultValue;
+    UpdatePropertyPeak(prop, data);
     data->m_Used = prop->m_Type == PROFILE_PROPERTY_TYPE_GROUP ? 1 : 0;
 }
 
@@ -1180,15 +1292,23 @@ static dmExtension::Result ProfilerBasic_AppInitialize(dmExtension::AppParams* p
     {
         ProfileRegisterProfiler(g_ProfilerName, &g_Listener);
     }
+
+    ResetPropertyValues();
     return dmExtension::RESULT_OK;
 }
 
 static dmExtension::Result ProfilerBasic_AppFinalize(dmExtension::AppParams* params)
 {
+    dmProfiler::ProfilePropertyPeak peaks[g_MaxPropertyCount];
+    uint32_t count = GetPropertyPeaks(peaks, DM_ARRAY_SIZE(peaks));
+    dmProfiler::WritePropertyPeakReport(params->m_ConfigFile, peaks, count);
     if (dmExtension::AppParamsGetAppExitCode(params) == dmExtension::APP_EXIT_CODE_EXIT)
     {
+        // Unregistering only removes the listener. The other profiler's app-finalize may run later.
+        DestroyListener(g_ProfileContext);
         ProfileUnregisterProfiler(g_ProfilerName);
     }
+
     return dmExtension::RESULT_OK;
 }
 

@@ -359,3 +359,34 @@ defold_register_test_target(test_engine_api ON "${ENGINE_TEST_ENGINE_ROOT}"
 if(DEFOLD_MSVC_IDE_SOLUTION)
   add_dependencies(run_test_engine_api engine_test_content)
 endif()
+
+# Exercise normal exit and reboot with the regular profiler and null graphics.
+set(PROFILE_REPORT_EXPORTS "${CMAKE_CURRENT_BINARY_DIR}/profile_report_exported_symbols.cpp")
+defold_create_exported_symbols_file("${PROFILE_REPORT_EXPORTS}" "${ENGINE_TEST_SYMBOLS};ProfilerBasic")
+defold_add_executable(test_profile_report
+  "${ENGINE_TEST_ROOT}/test_profile_report.cpp"
+  "${PROFILE_REPORT_EXPORTS}")
+add_dependencies(test_profile_report engine_test_content)
+target_include_directories(test_profile_report PRIVATE "${ENGINE_SRC_DIR}" "${ENGINE_PROTO_DIR}")
+target_compile_definitions(test_profile_report PRIVATE CONTENT_ROOT="${ENGINE_TEST_CONTENT_ROOT}")
+defold_target_link_libraries(test_profile_report "${TARGET_PLATFORM}" testmain)
+engine_configure_executable(test_profile_report test engine engine_service null "profile;profilerext" "ProfilerExt;ProfilerBasic")
+defold_register_test_target(test_profile_report ON "${ENGINE_TEST_ENGINE_ROOT}"
+  STAGE_FILES
+    "build/src/test" "build/src/test")
+
+# Model a release app manifest that explicitly includes the profiler libraries and symbols.
+set(PROFILE_REPORT_RELEASE_SYMBOLS ${ENGINE_TEST_SYMBOLS} ProfilerBasic)
+list(REMOVE_ITEM PROFILE_REPORT_RELEASE_SYMBOLS EnginePlatform)
+set(PROFILE_REPORT_RELEASE_EXPORTS "${CMAKE_CURRENT_BINARY_DIR}/profile_report_release_exported_symbols.cpp")
+defold_create_exported_symbols_file("${PROFILE_REPORT_RELEASE_EXPORTS}" "${PROFILE_REPORT_RELEASE_SYMBOLS}")
+defold_add_executable(test_profile_report_release
+  "${ENGINE_TEST_ROOT}/test_profile_report.cpp"
+  "${PROFILE_REPORT_RELEASE_EXPORTS}")
+add_dependencies(test_profile_report_release engine_test_content)
+target_compile_definitions(test_profile_report_release PRIVATE CONTENT_ROOT="${ENGINE_TEST_CONTENT_ROOT}")
+defold_target_link_libraries(test_profile_report_release "${TARGET_PLATFORM}" testmain)
+engine_configure_executable(test_profile_report_release release engine_release engine_service_null null "profile;profilerext" "ProfilerExt;ProfilerBasic")
+defold_register_test_target(test_profile_report_release ON "${ENGINE_TEST_ENGINE_ROOT}"
+  STAGE_FILES
+    "build/src/test" "build/src/test")
