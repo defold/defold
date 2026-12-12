@@ -43,18 +43,18 @@ void dmNativeInputMouseClick(int button, int action)
     }
 
     unsigned mask = 1u << button;
-    if (action == NATIVE_PRESS)
+    if (action == NATIVE_PRESS && !(dmNativeInput.heldButtons & mask))
     {
+        // Keep a press visible until polled, even if the tap ends in this frame.
+        dmNativeInput.pendingPresses |= mask;
         dmNativeInput.heldButtons |= mask;
         if (button == NATIVE_MOUSE_BUTTON_LEFT)
         {
             dmNativeInput.MouseLeftButtonFromTouch = dmNativeInput.MousePositionFromTouch;
         }
     }
-    else if (action == NATIVE_RELEASE && (dmNativeInput.heldButtons & mask))
+    else if (action == NATIVE_RELEASE)
     {
-        // Keep a tap visible until the next input poll, even if both events arrived this frame.
-        dmNativeInput.releasedButtons |= mask;
         dmNativeInput.heldButtons &= ~mask;
     }
 }
@@ -67,8 +67,8 @@ int dmNativeGetMouseButton(int button)
     }
 
     unsigned mask = 1u << button;
-    unsigned pressed = dmNativeInput.heldButtons | dmNativeInput.releasedButtons;
-    dmNativeInput.releasedButtons &= ~mask;
+    unsigned pressed = dmNativeInput.heldButtons | dmNativeInput.pendingPresses;
+    dmNativeInput.pendingPresses &= ~mask;
     return (pressed & mask) != 0;
 }
 
