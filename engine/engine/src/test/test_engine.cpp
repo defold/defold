@@ -2409,7 +2409,6 @@ TEST_F(EngineTest, GraphicsContextEvents)
     dmGameObject::ComponentType* script_type = 0;
     uint32_t count_after_loss = 0;
     uint32_t count_after_platform_restore = 0;
-    bool reload_started = false;
     HResourceType resource_type;
     if (initialized && dmResource::GetTypeFromExtension(engine->m_Factory, "scriptc", &resource_type) == dmResource::RESULT_OK)
     {
@@ -2424,11 +2423,10 @@ TEST_F(EngineTest, GraphicsContextEvents)
         graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
         dmEngine::Step(engine);
         count_after_loss = g_GraphicsContextEvents.m_Count;
+        // The builtin render script starts the reload on the restore
         graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
         dmEngine::Step(engine);
         count_after_platform_restore = g_GraphicsContextEvents.m_Count;
-
-        reload_started = dmRender::StartResourceReload(engine->m_RenderContext, 0, 0);
         g_ObserveGraphicsContextEvents = false;
     }
     GraphicsContextEventObservations events = g_GraphicsContextEvents;
@@ -2440,12 +2438,58 @@ TEST_F(EngineTest, GraphicsContextEvents)
     ASSERT_TRUE(events.m_PayloadValid);
     ASSERT_EQ(1u, count_after_loss);
     ASSERT_EQ(dmEngine::GRAPHICS_CONTEXT_EVENT_LOST, events.m_Types[0]);
-    ASSERT_EQ(1u, count_after_platform_restore);
-    ASSERT_TRUE(reload_started);
+    ASSERT_EQ(2u, count_after_platform_restore);
     ASSERT_EQ(2u, events.m_Count);
     ASSERT_EQ(dmEngine::GRAPHICS_CONTEXT_EVENT_RESTORED, events.m_Types[1]);
     ASSERT_LT(0u, events.m_ComponentRestores);
     ASSERT_EQ(1u, events.m_CountAtComponentRestore);
+}
+
+static bool InitBuiltinRenderScriptTestEngine(dmEngine::HEngine engine)
+{
+    char project_path[512];
+    MAKE_PATH(project_path, "/game.projectc");
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
+    return dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
+}
+
+static void StepWhileRenderPaused(dmEngine::HEngine engine)
+{
+    for (uint32_t i = 0; i < 100 && dmRender::IsRenderPaused(engine->m_RenderContext); ++i)
+    {
+        dmEngine::Step(engine);
+    }
+}
+
+// The builtin render script handles the context events. Verifies that a game using it resumes rendering after
+// a context loss and restore. Guards against the builtin render script leaving rendering paused for good,
+// since nothing recreated the resources.
+TEST_F(EngineTest, DefaultRenderScriptResumesAfterRestore)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    bool initialized = InitBuiltinRenderScriptTestEngine(engine);
+
+    bool paused_while_lost = false;
+    bool resumed = false;
+    if (initialized)
+    {
+        dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
+        graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+        dmEngine::Step(engine);
+        dmEngine::Step(engine);
+        paused_while_lost = dmRender::IsRenderPaused(engine->m_RenderContext);
+
+        graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+        StepWhileRenderPaused(engine);
+        resumed = !dmRender::IsRenderPaused(engine->m_RenderContext);
+    }
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    ASSERT_TRUE(initialized);
+    ASSERT_TRUE(paused_while_lost);
+    ASSERT_TRUE(resumed);
 }
 
 // Nothing is rendered while the graphics context is lost. Verifies that the render script still receives

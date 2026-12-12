@@ -176,6 +176,14 @@ function init(self)
     -- It will take precedence over any other camera, and not change from messages
     local camera_component = create_camera(state, "camera_component")
     update_state(state)
+
+    -- Rendering is paused while the graphics context is lost (for example a lost WebGL context on HTML5).
+    -- Recreate the graphics resources once it is restored, rendering resumes when they are all back.
+    render.set_listener(function(self, event_type)
+        if event_type == render.CONTEXT_EVENT_CONTEXT_RESTORED then
+            render.reload_resources(function(self) end)
+        end
+    end)
 end
 
 function update(self)
