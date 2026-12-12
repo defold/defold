@@ -121,6 +121,11 @@ extern "C"
         dmPlatform::SwapBuffers(g_Window);
     }
 
+    EMSCRIPTEN_KEEPALIVE int TestGamepadPresent()
+    {
+        return dmPlatform::GetDeviceState(g_Window, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0);
+    }
+
     EMSCRIPTEN_KEEPALIVE int TestRender()
     {
         if (!glGetString(GL_VERSION))

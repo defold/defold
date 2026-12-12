@@ -161,6 +161,27 @@ test("printable punctuation and space reach the engine", async ({ page }) => {
     }
 });
 
+// The standalone build must link the string allocation and cleanup used by the browser gamepad API.
+test("gamepad teardown works on disconnect and window close", async ({ page }) => {
+    await page.evaluate(() => {
+        Module.pads = [{ id: "USB Gamepad", mapping: "", axes: [], buttons: [] }];
+        Object.defineProperty(navigator, "getGamepads", { value: () => Module.pads });
+    });
+    await openWindow(page);
+    expect(await page.evaluate(() => {
+        const states = [Module._TestGamepadPresent()];
+        const pad = Module.pads.pop();
+        window.dispatchEvent(new Event("gamepaddisconnected"));
+        states.push(Module._TestGamepadPresent());
+        Module.pads.push(pad);
+        window.dispatchEvent(new Event("gamepadconnected"));
+        states.push(Module._TestGamepadPresent());
+        Module._TestClose();
+        return states;
+    })).toEqual([1, 0, 1]);
+    expect((await state(page)).opened).toBe(0);
+});
+
 // A programmatic resize must notify once, including the next frame's canvas-size check.
 test("setting the window size delivers one resize callback", async ({ page }) => {
     await openWindow(page);
