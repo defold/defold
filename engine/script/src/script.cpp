@@ -1693,7 +1693,8 @@ namespace dmScript
         lua_remove(L, err_index);
         if (result == LUA_ERRMEM)
         {
-            lua_pop(L, 1); // Pop the VM's memory error value.
+            // Lua skips BacktraceErrorHandler on OOM, leaving the VM's error value on top.
+            lua_pop(L, 1);
             dmLogError("Lua memory allocation error.");
         }
         else if (result != 0)
@@ -2163,11 +2164,24 @@ namespace dmScript
         // Store the active instance while keeping self as the first argument.
         lua_pushinteger(L, (lua_Integer)INSTANCE_NAME_HASH);
         lua_pushvalue(L, -2);
+        // [-6] old instance
+        // [-5] context table
+        // [-4] callback
+        // [-3] self
+        // [-2] INSTANCE_NAME_HASH
+        // [-1] self
+
         bool is_valid;
         if (has_globals_metatable)
         {
             lua_settable(L, LUA_GLOBALSINDEX);
             GetInstance(L);
+            // [-5] old instance
+            // [-4] context table
+            // [-3] callback
+            // [-2] self
+            // [-1] current instance
+
             is_valid = IsInstanceOnStackValid(L, 1);
         }
         else
@@ -2218,7 +2232,8 @@ namespace dmScript
         // [-2] callback
         // [-1] self
 
-        int number_of_arguments = 1; // self
+        // Count self plus any arguments pushed by fn.
+        int number_of_arguments = 1;
         if (fn)
         {
             int user_args_start = lua_gettop(L);
