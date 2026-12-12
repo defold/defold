@@ -39,7 +39,7 @@ struct dmWindow
     LinuxX11*                      m_X11;
     LinuxWayland*                  m_Wayland;
     LinuxGL*                       m_GL;
-    WindowPlacement*               m_Placement;
+    dmPlatform::WindowPlacement::Data* m_Placement;
     dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
     WindowCreateParams             m_Params;
     FWindowAddKeyboardCharCallback m_Char;
@@ -92,7 +92,7 @@ namespace dmPlatform
     bool     X11QueryPointer(HWindow window, int* x, int* y);
     void     X11ReadKeymap(Display* display, int16_t* keys);
     unsigned X11LookupCharacter(XKeyEvent* event);
-    void     X11Monitors(HWindow window, dmArray<dmWindowState::Monitor>& monitors);
+    void     X11Monitors(HWindow window, dmArray<WindowPlacement::Monitor>& monitors);
     void     X11FrameExtents(HWindow window, int* left, int* top, int* right, int* bottom);
     void     X11FlushPlacement(HWindow window);
     bool     LinuxPrepareGL(HWindow window, VisualID* visual);
