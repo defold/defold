@@ -81,6 +81,17 @@ message RepeatedContainer
     repeated RepeatedItem items = 1;
 }
 
+message NestedStrings
+{
+    message Child
+    {
+        repeated string names = 1;
+    }
+
+    required uint32 id = 1;
+    required Child child = 2;
+}
+
 message LuaDDFBufferOverflow
 {
     required uint32 uint_value = 1;
