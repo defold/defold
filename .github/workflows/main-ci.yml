@@ -87,13 +87,10 @@ jobs:
   #
   # Each is defined at its first use; grep for '&<name>' to find it.
 
-  # Only branch pushes can reuse a previous engine. A new branch needs its
-  # own build, and a manual dispatch always gives the caller a full rebuild.
+  # Full builds need a successful selector job even when there is no lookup.
+  # A skipped ancestor also skips Bob and the SDK after the engine matrix.
   select-engine:
-    if: >-
-      github.event_name == 'push' && !github.event.created && !github.event.deleted &&
-      startsWith(github.ref, 'refs/heads/') && !startsWith(github.ref, 'refs/heads/contrib/') &&
-      github.ref_name != 'dev' && github.ref_name != 'beta' && github.ref_name != 'master'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -103,6 +100,12 @@ jobs:
       engine-sha: ${{ steps.select.outputs.engine-sha }}
     steps:
       - name: Checkout editor build selector and recent history
+        id: history
+        if: >-
+          github.event_name == 'push' && !github.event.created && !github.event.deleted &&
+          startsWith(github.ref, 'refs/heads/') && !startsWith(github.ref, 'refs/heads/contrib/') &&
+          github.ref_name != 'dev' && github.ref_name != 'beta' && github.ref_name != 'master'
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: *build_sha
@@ -112,6 +115,7 @@ jobs:
           persist-credentials: false
       - name: Check for an editor-only push
         id: select
+        if: steps.history.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 ci/editor_only.py
