@@ -1321,17 +1321,19 @@ static void* AllocateLimitedTableDecode(void* user_data, void* ptr, size_t old_s
 static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t payload_size, size_t* peak)
 {
     int top = lua_gettop(L);
-    char DM_ALIGNED(16) buffer[sizeof(dmScript::TableHeader) + sizeof(count) + 8192];
+    const uint32_t count_offset = sizeof(dmScript::TableHeader);
+    char DM_ALIGNED(16) buffer[count_offset + sizeof(count) + 8192];
     memset(buffer, 0, sizeof(buffer));
     lua_newtable(L);
-    uint32_t header_size = dmScript::CheckTable(L, buffer, sizeof(buffer), -1);
+    const uint32_t header_size = dmScript::CheckTable(L, buffer, sizeof(buffer), -1);
     lua_pop(L, 1);
+    ASSERT_EQ(count_offset + sizeof(count), header_size);
 
     // Fail on the first key so only the initial table reservation depends on the count.
     const uint32_t key_size = sizeof(buffer);
     ASSERT_GE(payload_size, 2u + sizeof(key_size));
     ASSERT_LE(header_size + payload_size, sizeof(buffer));
-    memcpy(buffer + sizeof(dmScript::TableHeader), &count, sizeof(count));
+    memcpy(&buffer[count_offset], &count, sizeof(count));
     buffer[header_size] = LUA_TSTRING;
     buffer[header_size + 1] = LUA_TBOOLEAN;
     memcpy(buffer + header_size + 2, &key_size, sizeof(key_size));
