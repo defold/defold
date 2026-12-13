@@ -42,7 +42,6 @@ namespace dmLiveUpdate
  * @enum
  * @name liveupdate.LIVEUPDATE
  * @member liveupdate.LIVEUPDATE_BUNDLED_RESOURCE_MISMATCH Mismatch between between expected bundled resources and actual bundled resources. The manifest expects a resource to be in the bundle, but it was not found in the bundle. This is typically the case when a non-excluded resource was modified between publishing the bundle and publishing the manifest.
- * @member liveupdate.LIVEUPDATE_ENGINE_VERSION_MISMATCH Mismatch between running engine version and engine versions supported by manifest.
  * @member liveupdate.LIVEUPDATE_FORMAT_ERROR Failed to parse manifest data buffer. The manifest was probably produced by a different engine version.
  * @member liveupdate.LIVEUPDATE_INVAL Argument was invalid
  * @member liveupdate.LIVEUPDATE_INVALID_HEADER The handled resource is invalid.

@@ -31,13 +31,10 @@
 
 #if defined(DM_GRAPHICS_DAWN)
 #include "../webgpu/graphics_webgpu_private.h"
-#if defined(DM_PLATFORM_MACOS)
-#include <platform_window_glfw3_private.h>
-#endif
 #endif
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
-#include "../vulkan/graphics_vulkan_private.h"
+#include "vulkan_depth_test.h"
 #endif
 #include <dmsdk/graphics/graphics_vulkan.h>
 #include <platform/window.hpp>
@@ -223,8 +220,8 @@ struct EngineCtx
     HJobContext           m_JobContext;
 
     ITest* m_Test;
-    bool m_WindowClosed;
-    bool m_Failed;
+    bool   m_CloseRequested;
+    bool   m_Failed;
 
 } g_EngineCtx;
 
@@ -257,6 +254,7 @@ struct ClearBackbufferTest : ITest
 #if defined(DM_GRAPHICS_DAWN)
 #if defined(DM_PLATFORM_MACOS)
 bool WebGPUIsDisplaySyncEnabled();
+void WebGPUSetTestDrawableSize(HWindow window, uint32_t width, uint32_t height);
 #endif
 
 static void WebGPUTestErrorCallback(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void* userdata, void*)
@@ -443,9 +441,9 @@ struct WebGPURenderingTest : ClearBackbufferTest
 {
     dmGraphics::HProgram         m_Program;
 #if defined(DM_PLATFORM_MACOS)
-    // Screen coordinates are used to restore the native window after zero-size requests.
-    int32_t  m_ZeroSizeWindowWidth;
-    int32_t  m_ZeroSizeWindowHeight;
+    // Client dimensions are used to restore the native window after zero-size requests.
+    uint32_t m_ZeroSizeWindowWidth;
+    uint32_t m_ZeroSizeWindowHeight;
     uint32_t m_ZeroSizeLastSubmittedPass;
 #endif
 
@@ -486,7 +484,9 @@ struct WebGPURenderingTest : ClearBackbufferTest
             ASSERT_EQ(0u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
             ASSERT_EQ(0u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
             ASSERT_EQ((dmGraphics::HTexture)0, dmGraphics::WebGPUGetActiveSwapChainTexture(engine->m_GraphicsContext));
-            dmPlatform::SetWindowSize(engine->m_Window, engine->m_Window->m_WidthScreen, engine->m_Window->m_HeightScreen);
+            uint32_t width, height;
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &width, &height));
+            dmPlatform::SetWindowSize(engine->m_Window, width, height);
         }
 
 #endif
@@ -628,8 +628,7 @@ struct WebGPURenderingTest : ClearBackbufferTest
         {
             dmGraphics::WebGPUContext* webgpu = (dmGraphics::WebGPUContext*) context;
             ASSERT_NE((WGPUCommandEncoder) 0, webgpu->m_CommandEncoder);
-            m_ZeroSizeWindowWidth = engine->m_Window->m_WidthScreen;
-            m_ZeroSizeWindowHeight = engine->m_Window->m_HeightScreen;
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &m_ZeroSizeWindowWidth, &m_ZeroSizeWindowHeight));
             m_ZeroSizeLastSubmittedPass = webgpu->m_LastSubmittedRenderPass;
             dmGraphics::HTexture surface_texture = webgpu->m_MainRenderTarget->m_Multisample == 1 ? webgpu->m_MainRenderTarget->m_Base.m_TextureColor[0] : webgpu->m_MainRenderTarget->m_TextureResolve[0];
             dmGraphics::WebGPUTexture* texture = dmGraphics::GetAssetFromContainer<dmGraphics::WebGPUTexture>(webgpu->m_BaseContext.m_AssetHandleContainer, surface_texture);
@@ -637,8 +636,8 @@ struct WebGPURenderingTest : ClearBackbufferTest
             wgpuTextureDestroy(texture->m_Texture);
             dmPlatform::SetWindowSize(engine->m_Window, engine->m_WasRun == 6 ? m_ZeroSizeWindowWidth : 0, engine->m_WasRun == 8 ? m_ZeroSizeWindowHeight : 0);
             // macOS clamps zero-size requests; inject the reported size after drawing to exercise frame discard.
-            engine->m_Window->m_Width = engine->m_WasRun == 6 ? webgpu->m_MainRenderTarget->m_Width : 0;
-            engine->m_Window->m_Height = engine->m_WasRun == 8 ? webgpu->m_MainRenderTarget->m_Height : 0;
+            WebGPUSetTestDrawableSize(engine->m_Window, engine->m_WasRun == 6 ? webgpu->m_MainRenderTarget->m_Width : 0,
+                                      engine->m_WasRun == 8 ? webgpu->m_MainRenderTarget->m_Height : 0);
             if (HasArgument("zero-size-pulse"))
             {
                 dmPlatform::SetWindowSize(engine->m_Window, m_ZeroSizeWindowWidth, m_ZeroSizeWindowHeight);
@@ -1237,13 +1236,19 @@ struct DepthOnlyRenderTargetTest : ClearBackbufferTest
             return;
 
         dmGraphics::HContext context = engine->m_GraphicsContext;
-        for (uint32_t attachments = 0; attachments < 4; ++attachments)
+        uint32_t case_count = 4;
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN && !SupportsSampledPackedDepthStencil(context, 128))
+        {
+            case_count = 2; // The last two cases sample packed depth/stencil.
+        }
+#endif
+        for (uint32_t attachments = 0; attachments < case_count; ++attachments)
         {
             const bool color = (attachments & 1) != 0;
             const bool stencil = (attachments & 2) != 0;
             dmGraphics::RenderTargetCreationParams params = {};
             params.m_DepthTexture                         = 1;
-            params.m_StencilTexture                       = stencil;
             params.m_DepthBufferParams.m_Format           = dmGraphics::TEXTURE_FORMAT_DEPTH;
             params.m_DepthBufferParams.m_Width            = 64;
             params.m_DepthBufferParams.m_Height           = 32;
@@ -3006,8 +3011,9 @@ struct StorageBufferTest : ITest
 static int OnWindowClose(void* user_data)
 {
     EngineCtx* engine = (EngineCtx*) user_data;
-    engine->m_WindowClosed = 1;
-    return 1;
+    engine->m_CloseRequested = true;
+    // Keep the native window open until the graphics adapter has released its surface.
+    return 0;
 }
 
 static void* EngineCreate(int argc, char** argv)
@@ -3073,8 +3079,7 @@ static void* EngineCreate(int argc, char** argv)
 #if defined(DM_GRAPHICS_DAWN) && defined(DM_PLATFORM_MACOS)
     if (HasArgument("zero-size-startup") && dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_WEBGPU)
     {
-        engine->m_Window->m_Width = 0;
-        engine->m_Window->m_Height = 0;
+        WebGPUSetTestDrawableSize(engine->m_Window, 0, 0);
     }
 
 #endif
@@ -3241,6 +3246,10 @@ static void EngineDestroy(void* _engine)
     if (engine->m_JobContext)
         JobSystemDestroy(engine->m_JobContext);
 
+    dmPlatform::CloseWindow(engine->m_Window);
+    dmPlatform::DeleteWindow(engine->m_Window);
+    engine->m_Window = 0;
+
     engine->m_WasDestroyed++;
 }
 
@@ -3262,7 +3271,7 @@ static UpdateResult EngineUpdate(void* _engine)
 
     dmPlatform::PollEvents(engine->m_Window);
 
-    if (engine->m_WindowClosed)
+    if (engine->m_CloseRequested)
     {
         return RESULT_EXIT;
     }
@@ -3380,6 +3389,14 @@ static bool InstallAdapter(int argc, char **argv)
     return true;
 }
 
+// A close request must stop the test loop while keeping the native window available for graphics teardown.
+TEST(App, DeferWindowClose)
+{
+    EngineCtx engine = {};
+    ASSERT_EQ(0, OnWindowClose(&engine));
+    ASSERT_TRUE(engine.m_CloseRequested);
+}
+
 TEST(App, Run)
 {
     AppCtx ctx;
@@ -3412,6 +3429,7 @@ TEST(App, Run)
     ASSERT_EQ(1, g_EngineCtx.m_WasCreated);
     //ASSERT_EQ(200, g_EngineCtx.m_WasRun);
     ASSERT_EQ(1, g_EngineCtx.m_WasDestroyed);
+    ASSERT_EQ((HWindow)0, g_EngineCtx.m_Window);
     ASSERT_EQ(1, g_EngineCtx.m_WasResultCalled);
 }
 

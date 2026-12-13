@@ -167,32 +167,26 @@ PACKAGES_ALL=[
     "openal-1.1",
     "maven-3.0.1",
     "vecmath",
-    "tremolo-b0cb4d1",
     "defold-robot-0.7.0",
     "libunwind-395b27b68c5453222378bc5fe4dab4c6db89816a",
     "jctest-0.15",
     "vulkan-v1.4.307"]
 
-PACKAGES_HOST=[
-    "tremolo-b0cb4d1"]
+PACKAGES_HOST=[]
 
-PACKAGES_IOS_SIMULATOR=[
-    "tremolo-b0cb4d1"]
+PACKAGES_IOS_SIMULATOR=[]
 
 PACKAGES_IOS_64=[
-    "tremolo-b0cb4d1",
     "moltenvk-1474891"]
 
 PACKAGES_MACOS_X86_64=[
     "dxc-1.9.2609",
-    "tremolo-b0cb4d1",
     "spirv-cross-vulkan-sdk-1.4.363.0",
     "spirv-tools-2026.4",
     "glslang-16.6.0",
     "moltenvk-1474891",
     "lipo-4c7c275",
     "sassc-5472db213ec223a67482df2226622be372921847",
-    "glfw-3.4",
     "tint-20261113.214538",
     "astcenc-30aabb3",
     "gltf-validator-2.0.0-dev.3.10",
@@ -205,13 +199,11 @@ PACKAGES_MACOS_X86_64=[
 PACKAGES_MACOS_ARM64=[
     "dawn-67d4d6e",
     "dxc-1.9.2609",
-    "tremolo-b0cb4d1",
     "spirv-cross-vulkan-sdk-1.4.363.0",
     "spirv-tools-2026.4",
     "glslang-16.6.0",
     "moltenvk-1474891",
     "lipo-4c7c275",
-    "glfw-3.4",
     "tint-20261113.214538",
     "astcenc-30aabb3",
     "gltf-validator-2.0.0-dev.3.10",
@@ -245,7 +237,6 @@ PACKAGES_LINUX_X86_64=[
     "spirv-cross-vulkan-sdk-1.4.363.0",
     "spirv-tools-2026.4",
     "vulkan-v1.4.307",
-    "tremolo-b0cb4d1",
     "lipo-4c7c275",
     "glfw-3.4",
     "tint-20261113.214538",
@@ -263,7 +254,6 @@ PACKAGES_LINUX_ARM64=[
     "spirv-cross-vulkan-sdk-1.4.363.0",
     "spirv-tools-2026.4",
     "vulkan-v1.4.307",
-    "tremolo-b0cb4d1",
     "lipo-4c7c275",
     "glfw-3.4",
     "tint-20261113.214538",
@@ -272,15 +262,12 @@ PACKAGES_LINUX_ARM64=[
 
 # Android window backends build with the engine's platform library.
 PACKAGES_ANDROID=[
-    "tremolo-b0cb4d1",
     "vkquality-1.1-2642a0d"]
 
 PACKAGES_ANDROID_64=[
-    "tremolo-b0cb4d1",
     "vkquality-1.1-2642a0d"]
 
 PACKAGES_ANDROID_X86_64=[
-    "tremolo-b0cb4d1",
     "vkquality-1.1-2642a0d"]
 
 PACKAGES_EMSCRIPTEN=[
@@ -331,6 +318,7 @@ SDK_EXCLUDED_LIBS = {
     'test_script',
     'testmain',
     'texc',
+    'tremolo',
     'utf8_range',
     'utf8_validity',
 }
@@ -1210,10 +1198,11 @@ class Configuration(object):
     def _find_wasm_test_runner(self):
         node_candidate = self._get_emsdk_node_candidate()
         node_candidates = [node_candidate] if node_candidate else []
-        return wasm_runner.find_wasm_runner(node_candidates = node_candidates)
+        return wasm_runner.find_wasm_runner(node_candidates = node_candidates, platform = self.target_platform)
 
     def _format_wasm_runner_error(self, errors):
-        message = "Bun or Node.js is required to run wasm-web tests. Use --skip-tests to build without running tests."
+        runtime = 'Node.js' if self.target_platform == 'wasm_pthread-web' else 'Bun or Node.js'
+        message = "%s is required to run %s tests. Use --skip-tests to build without running tests." % (runtime, self.target_platform)
         if errors:
             message += "\nChecked runners:\n  " + "\n  ".join(errors)
         return message
@@ -1416,7 +1405,9 @@ class Configuration(object):
             defold_home = os.path.normpath(os.path.join(self.dynamo_home, '..', '..'))
 
             def is_header(path):
-                return file.endswith('.h') or file.endswith('.hpp')
+                if platform not in ('x86_64-linux', 'arm64-linux', 'x86_64-win32') and path in ('platform_window_glfw3.h', 'platform_window_glfw3_private.h'):
+                    return False
+                return path.endswith(('.h', '.hpp'))
 
             # Includes
             includes = []
@@ -1484,6 +1475,8 @@ class Configuration(object):
                 basename = os.path.basename(path)
                 root, _ = os.path.splitext(basename)
                 lib_name = root[3:] if root.startswith('lib') else root
+                if lib_name == 'glfw3' and platform not in ('x86_64-linux', 'arm64-linux', 'x86_64-win32'):
+                    return False
                 if lib_name.endswith(('_noasan', '_shared')):
                     return False
                 # These dependency families belong to the protobuf and shader compilers.
@@ -1554,15 +1547,16 @@ class Configuration(object):
                 self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)
 
             # third-party headers
-            for d in ['ext/include/vulkan', 'ext/include/vk_video']:
+            for d in ['ext/include/vulkan', 'ext/include/vk_video', 'ext/include/box3d']:
                 protodir = os.path.join(self.dynamo_home, d)
                 paths = _findfiles(protodir, ('.h','.hpp', '.hxx', '.idl'))
                 self._add_files_to_zip(zip, paths, self.dynamo_home, topfolder)
 
-            self._add_files_to_zip(zip, [
-                os.path.join(self.dynamo_home, 'ext/include/glfw/glfw3.h'),
-                os.path.join(self.dynamo_home, 'ext/include/glfw/glfw3native.h')
-            ], self.dynamo_home, topfolder)
+            if platform in ('x86_64-linux', 'arm64-linux', 'x86_64-win32'):
+                self._add_files_to_zip(zip, [
+                    os.path.join(self.dynamo_home, 'ext/include/glfw/glfw3.h'),
+                    os.path.join(self.dynamo_home, 'ext/include/glfw/glfw3native.h')
+                ], self.dynamo_home, topfolder)
 
             # C# files
             for d in ['sdk/cs']:

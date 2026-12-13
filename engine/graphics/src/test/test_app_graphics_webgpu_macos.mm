@@ -14,6 +14,7 @@
 
 #include "../graphics_native.h"
 
+#include <macos/window_macos.h>
 #include <AppKit/AppKit.h>
 #include <QuartzCore/CAMetalLayer.h>
 
@@ -22,4 +23,9 @@ bool WebGPUIsDisplaySyncEnabled()
     NSWindow* window = (NSWindow*)dmGraphics::GetNativeOSXNSWindow();
     CAMetalLayer* layer = (CAMetalLayer*)[[window contentView] layer];
     return [layer displaySyncEnabled];
+}
+
+void WebGPUSetTestDrawableSize(HWindow window, uint32_t width, uint32_t height)
+{
+    window->m_DrawableSize = NSMakeSize(width, height);
 }

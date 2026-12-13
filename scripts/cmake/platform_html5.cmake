@@ -99,6 +99,10 @@ list(APPEND _DEFOLD_EM_LINK_OPTS -sWASM=1 -sALLOW_MEMORY_GROWTH=1)
 
 if(_DEFOLD_WITH_PTHREAD)
   list(APPEND _DEFOLD_EM_LINK_OPTS -pthread)
+  if(NOT DM_DISABLE_THREADS)
+    # Startup can join the shared worker and both optional datastore workers before yielding to the browser.
+    list(APPEND _DEFOLD_EM_LINK_OPTS -sPTHREAD_POOL_SIZE=3)
+  endif()
 endif()
 
 if(WITH_ASAN AND TARGET_PLATFORM MATCHES "^wasm")

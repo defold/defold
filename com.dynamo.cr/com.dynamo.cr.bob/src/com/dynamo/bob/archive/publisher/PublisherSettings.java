@@ -77,15 +77,6 @@ public class PublisherSettings {
         return null;
     }
 
-    public void setSupportedVersions(String value) {
-        this.setValue("liveupdate", "supported-versions", value);
-    }
-
-    public String getSupportedVersions() {
-        String value = this.getValue("liveupdate", "supported-versions");
-        return value != null ? value : "";
-    }
-
     public void setMode(PublishMode value) {
         this.setValue("liveupdate", "mode", value.toString());
     }

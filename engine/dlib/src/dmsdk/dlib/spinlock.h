@@ -87,10 +87,11 @@ namespace dmSpinlock
     /*# macro for using a spinlock during a scope
      *
      * Will lock a Spinlock and automatically unlock it at the end of the scope.
+     * Web builds without pthreads omit the lock and skip evaluation of the argument.
      *
      * @macro
      * @name DM_SPINLOCK_SCOPED_LOCK
-     * @param mutex [type:dmSpinlock::Spinlock] Spinlock reference to lock.
+     * @param spinlock [type:dmSpinlock::Spinlock] Spinlock reference to lock.
      *
      */
 
@@ -112,6 +113,10 @@ namespace dmSpinlock
 
 #define SCOPED_SPINLOCK_PASTE(x, y) x ## y
 #define SCOPED_SPINLOCK_PASTE2(x, y) SCOPED_SPINLOCK_PASTE(x, y)
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#define DM_SPINLOCK_SCOPED_LOCK(spinlock)
+#else
 #define DM_SPINLOCK_SCOPED_LOCK(spinlock) dmSpinlock::ScopedLock SCOPED_SPINLOCK_PASTE2(lock, __LINE__)(spinlock);
+#endif
 
 #endif // DMSDK_SPINLOCK_H

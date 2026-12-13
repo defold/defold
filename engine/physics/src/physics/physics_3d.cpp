@@ -497,6 +497,11 @@ namespace dmPhysics
         void* m_IgnoredUserData;
     };
 
+    bool IsBox3DBackend()
+    {
+        return false;
+    }
+
     HContext3D NewContext3D(const NewContextParams& params)
     {
         if (params.m_Scale < MIN_SCALE || params.m_Scale > MAX_SCALE)

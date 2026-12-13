@@ -1,8 +1,6 @@
 // Installed during "install_ext"
 
-var Module = null
-
-if (typeof window === 'undefined') {
+if (typeof process === 'object' && process.versions && process.versions.node) {
 	// TODO: Remove global variables. Use the "module" pattern in js?
 	console.log("node.js detected")
 

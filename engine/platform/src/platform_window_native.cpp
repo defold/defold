@@ -705,11 +705,14 @@ namespace dmPlatform
         window->m_GamepadEventCallbackUserData = user_data;
     }
 
+#if !defined(ANDROID) && !defined(DM_PLATFORM_IOS)
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
         *count = 0;
         return 0;
     }
+
+#endif
 
     int32_t OpenGLGetDefaultFramebufferId()
     {

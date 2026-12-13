@@ -203,7 +203,7 @@ void dmNativeOSRestoreWindow( void )
 void dmNativeOSSwapBuffers( void )
 {
     dmNativeAndroidPlatformSwapBuffers();
-    spinlock_unlock(&dmNativeWinAndroid.m_RenderLock);
+    dmNativeAndroidEndFrame();
 }
 
 
@@ -232,6 +232,11 @@ void dmNativeOSRefreshWindowParams( void )
 void dmNativeAndroidBeginFrame()
 {
     spinlock_lock(&dmNativeWinAndroid.m_RenderLock);
+}
+
+void dmNativeAndroidEndFrame(void)
+{
+    spinlock_unlock(&dmNativeWinAndroid.m_RenderLock);
 }
 
 void dmNativeAndroidFlushEvents()

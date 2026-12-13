@@ -19,7 +19,7 @@
 #include <dlib/hashtable.h>
 #include <dlib/inline.h>
 #include <dlib/utf8.h>
-#include <simd/simd.h>
+#include <dlib/simd/simd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>

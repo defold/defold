@@ -43,12 +43,12 @@ extern "C"
 #include <lua/lualib.h>
 }
 
-namespace dmScript {
-    dmGameObject::HGameObject CheckGOInstance(lua_State* L) {
-        dmGameObject::HInstance instance = dmGameObject::GetInstanceFromLua(L);
-        if (instance == 0) {
-            luaL_error(L, "no instance could be found in the current script environment");
-        }
+namespace dmScript
+{
+    dmGameObject::HGameObject CheckGOInstance(lua_State* L)
+    {
+        dmGameObject::HInstance instance = dmGameObject::PushScriptInstance(L, 0, 0);
+        lua_pop(L, 1);
         return instance;
     }
 
@@ -85,9 +85,8 @@ namespace dmScript {
 
     void GetComponentFromLua(lua_State* L, int index, const char* component_type, dmGameObject::HComponentWorld* out_world, dmGameObject::HComponent* component, dmMessage::URL* url)
     {
-        dmGameObject::HInstance instance = CheckGOInstance(L);
-        dmGameObject::HCollection collection = dmGameObject::GetCollection(instance);
-        dmGameObject::GetComponentFromLua(L, index, collection, component_type, component, url, out_world);
+        dmGameObject::PushComponentCaller(L, index, component_type, component, url, out_world);
+        lua_pop(L, 1);
     }
 }
 

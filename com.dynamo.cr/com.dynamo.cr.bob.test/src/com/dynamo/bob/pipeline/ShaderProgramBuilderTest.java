@@ -214,6 +214,39 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // DX12 fallbacks need the SRV type from the compiled shader even when GLSL reflection
+    // groups integer or multisampled textures under the same general sampler type.
+    @Test
+    public void testSM6TextureViewMetadata() throws Exception {
+        String source = """
+                #version 450
+                #extension GL_EXT_samplerless_texture_functions : require
+                layout(binding=0) uniform usampler2D band;
+                layout(binding=1) uniform utexture2DArray layers;
+                layout(binding=2) uniform sampler2DMS depth;
+                layout(location=0) out vec4 color;
+                void main() {
+                    color = vec4(texelFetch(band, ivec2(0), 0)) +
+                            vec4(texelFetch(layers, ivec3(0), 0)) + texelFetch(depth, ivec2(0), 0);
+                }
+                """;
+        ShaderDesc shader = compileShaderWithCompiler(getProject().getShaderCompiler(Platform.X86_64Win32),
+            "dx12", "sm6-texture-view-metadata", source);
+        Map<Long, ShaderDesc.HLSLResourceMapping> mappings = new HashMap<>();
+        for (ShaderDesc.HLSLResourceMapping mapping : ShaderDesc.parseFrom(shader.toByteArray()).getShaders(0).getHlslResourceMappingList()) {
+            mappings.put(mapping.getNameHash(), mapping);
+        }
+        ShaderDesc.HLSLResourceMapping band = mappings.get(MurmurHash.hash64("band"));
+        ShaderDesc.HLSLResourceMapping layers = mappings.get(MurmurHash.hash64("layers"));
+        ShaderDesc.HLSLResourceMapping depth = mappings.get(MurmurHash.hash64("depth"));
+        assertEquals(4, band.getSrvDimension());   // D3D_SRV_DIMENSION_TEXTURE2D
+        assertEquals(5, layers.getSrvDimension()); // D3D_SRV_DIMENSION_TEXTURE2DARRAY
+        assertEquals(6, depth.getSrvDimension());  // D3D_SRV_DIMENSION_TEXTURE2DMS
+        assertEquals(4, band.getSrvReturnType());  // D3D_RETURN_TYPE_UINT
+        assertEquals(4, layers.getSrvReturnType());
+        assertEquals(5, depth.getSrvReturnType()); // D3D_RETURN_TYPE_FLOAT
+    }
+
     // Xbox's shared language selection uses SM6; the bolt-on supplies its final platform compiler.
     @Test
     public void testSM6XboxLanguageSelection() throws Exception {

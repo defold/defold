@@ -33,6 +33,7 @@
 #include <dlib/profile.h>
 #include <dmsdk/dlib/trig_lookup.h>
 
+#include <gameobject/gameobject_script_util.h>
 #include <script/script.h>
 #include <script/lua_source_ddf.h>
 
@@ -278,11 +279,6 @@ namespace dmGui
     TextMetrics::TextMetrics()
     {
         memset(this, 0, sizeof(TextMetrics));
-    }
-
-    InputAction::InputAction()
-    {
-        memset(this, 0, sizeof(InputAction));
     }
 
     bool IsNodeValid(HScene scene, HNode node)
@@ -660,11 +656,13 @@ namespace dmGui
         params->m_ScriptWorld        = 0x0;
     }
 
-    static void ResetScene(HScene scene) {
+    static void ResetScene(HScene scene)
+    {
         memset(scene, 0, sizeof(Scene));
-        scene->m_InstanceReference = LUA_NOREF;
-        scene->m_DataReference = LUA_NOREF;
-        scene->m_ContextTableReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_Base.m_Type = dmScript::SCRIPT_INSTANCE_TYPE_GUI;
+        scene->m_ScriptInstance.m_InstanceReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_DataReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_ContextTableReference = LUA_NOREF;
     }
 
     HScene NewScene(HContext context, const NewSceneParams* params)
@@ -684,16 +682,16 @@ namespace dmGui
         scenes.Push(scene);
 
         lua_pushvalue(L, -1);
-        scene->m_InstanceReference = dmScript::Ref( L, LUA_REGISTRYINDEX );
+        scene->m_ScriptInstance.m_InstanceReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         // Here we create a custom table to hold the references created by this gui scene
         // It is also the "Instance Context Table" used to by META_TABLE_SET_CONTEXT_VALUE
         // and META_TABLE_GET_CONTEXT_VALUE implementaion
         lua_newtable(L);
-        scene->m_ContextTableReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        scene->m_ScriptInstance.m_ContextTableReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         lua_newtable(L);
-        scene->m_DataReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        scene->m_ScriptInstance.m_DataReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         scene->m_Context = context;
         scene->m_Script = 0x0;
@@ -757,7 +755,7 @@ namespace dmGui
 
         ClearLayouts(scene);
 
-        luaL_getmetatable(L, GUI_SCRIPT_INSTANCE);
+        luaL_getmetatable(L, dmScript::SCRIPT_INSTANCE_NAME_GUI);
         lua_setmetatable(L, -2);
 
         dmScript::SetInstance(L);
@@ -803,7 +801,7 @@ namespace dmGui
     {
         lua_State*L = scene->m_Context->m_LuaState;
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
         dmScript::SetInstance(L);
         dmScript::FinalizeInstance(scene->m_ScriptWorld);
         lua_pushnil(L);
@@ -816,9 +814,9 @@ namespace dmGui
             FreeNodeMemory(scene, &nodes[i]);
         }
 
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_DataReference);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_DataReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
 
         dmArray<HScene>& scenes = scene->m_Context->m_Scenes;
         uint32_t scene_count = scenes.Size();
@@ -844,6 +842,11 @@ namespace dmGui
     void* GetSceneUserData(HScene scene)
     {
         return scene->m_UserData;
+    }
+
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene)
+    {
+        return &scene->m_ScriptInstance.m_Base;
     }
 
     static void UpdateTexture(HScene scene, dmhash_t texture_name_hash, HTextureSource texture_source, NodeTextureType texture_type)
@@ -2152,7 +2155,7 @@ namespace dmGui
 
     struct InputArgs
     {
-        const InputAction* m_Action;
+        const dmGameObject::InputAction* m_Action;
         bool m_Consumed;
     };
 
@@ -2174,7 +2177,7 @@ namespace dmGui
 
         if (lua_ref != LUA_NOREF)
         {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
             dmScript::SetInstance(L);
 
             if (custom_ref != LUA_NOREF) {
@@ -2197,7 +2200,7 @@ namespace dmGui
 
             assert(lua_isfunction(L, -1));
 
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
 
             uint32_t arg_count = 1;
             uint32_t ret_count = 0;
@@ -2246,227 +2249,7 @@ namespace dmGui
             case SCRIPT_FUNCTION_ONINPUT:
                 {
                     InputArgs* input_args = (InputArgs*)args;
-                    const InputAction* ia = input_args->m_Action;
-                    // 0 is reserved for pointer movement and accelerometer samples
-                    if (ia->m_ActionId != 0)
-                    {
-                        dmScript::PushHash(L, ia->m_ActionId);
-                    }
-                    else
-                    {
-                        lua_pushnil(L);
-                    }
-
-                    lua_newtable(L);
-
-                    dmScript::PushInputSource(L, ia->m_Source);
-                    lua_setfield(L, -2, "source");
-
-                    if (ia->m_IsGamepad) {
-                        lua_pushnumber(L, ia->m_GamepadIndex);
-                        lua_setfield(L, -2, "gamepad");
-
-                        lua_pushinteger(L, ia->m_UserID);
-                        lua_setfield(L, -2, "userid");
-
-                        lua_pushboolean(L, ia->m_GamepadUnknown);
-                        lua_setfield(L, -2, "gamepad_unknown");
-                    }
-
-                    if (ia->m_GamepadConnected)
-                    {
-                        lua_pushlstring(L, ia->m_Text, ia->m_TextCount);
-                        lua_setfield(L, -2, "gamepad_name");
-                    }
-
-                    if (ia->m_HasGamepadPacket)
-                    {
-                        dmHID::GamepadPacket gamepadPacket = ia->m_GamepadPacket;
-                        lua_pushliteral(L, "gamepad_axis");
-                        lua_createtable(L, dmHID::MAX_GAMEPAD_AXIS_COUNT, 0);
-                        for (int i = 0; i < dmHID::MAX_GAMEPAD_AXIS_COUNT; ++i)
-                        {
-                            lua_pushinteger(L, (lua_Integer) (i+1));
-                            lua_pushnumber(L, gamepadPacket.m_Axis[i]);
-                            lua_settable(L, -3);
-                        }
-                        lua_settable(L, -3);
-
-                        lua_pushliteral(L, "gamepad_buttons");
-                        lua_createtable(L, dmHID::MAX_GAMEPAD_AXIS_COUNT, 0);
-                        for (int i = 0; i < dmHID::MAX_GAMEPAD_AXIS_COUNT; ++i)
-                        {
-                            lua_pushinteger(L, (lua_Integer) (i+1));
-                            lua_pushnumber(L, dmHID::GetGamepadButton(&gamepadPacket, i));
-                            lua_settable(L, -3);
-                        }
-                        lua_settable(L, -3);
-
-                        lua_pushliteral(L, "gamepad_hats");
-                        lua_createtable(L, dmHID::MAX_GAMEPAD_HAT_COUNT, 0);
-                        for (int i = 0; i < dmHID::MAX_GAMEPAD_HAT_COUNT; ++i)
-                        {
-                            lua_pushinteger(L, (lua_Integer) (i+1));
-                            uint8_t hat_value;
-                            if (dmHID::GetGamepadHat(&gamepadPacket, i, &hat_value))
-                            {
-                                lua_pushnumber(L, hat_value);
-                            }
-                            else
-                            {
-                                lua_pushnumber(L, 0);
-                            }
-                            lua_settable(L, -3);
-                        }
-                        lua_settable(L, -3);
-                    }
-
-                    if (ia->m_ActionId != 0 && !ia->m_HasText)
-                    {
-                        lua_pushliteral(L, "value");
-                        lua_pushnumber(L, ia->m_Value);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "pressed");
-                        lua_pushboolean(L, ia->m_Pressed);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "released");
-                        lua_pushboolean(L, ia->m_Released);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "repeated");
-                        lua_pushboolean(L, ia->m_Repeated);
-                        lua_rawset(L, -3);
-                    }
-
-                    if (ia->m_PositionSet)
-                    {
-                        lua_pushliteral(L, "x");
-                        lua_pushnumber(L, ia->m_X);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "y");
-                        lua_pushnumber(L, ia->m_Y);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "dx");
-                        lua_pushnumber(L, ia->m_DX);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "dy");
-                        lua_pushnumber(L, ia->m_DY);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "screen_x");
-                        lua_pushnumber(L, ia->m_ScreenX);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "screen_y");
-                        lua_pushnumber(L, ia->m_ScreenY);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "screen_dx");
-                        lua_pushnumber(L, ia->m_ScreenDX);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "screen_dy");
-                        lua_pushnumber(L, ia->m_ScreenDY);
-                        lua_rawset(L, -3);
-                    }
-
-                    if (ia->m_AccelerationSet)
-                    {
-                        lua_pushliteral(L, "acc_x");
-                        lua_pushnumber(L, ia->m_AccX);
-                        lua_rawset(L,-3);
-
-                        lua_pushliteral(L, "acc_y");
-                        lua_pushnumber(L, ia->m_AccY);
-                        lua_rawset(L,-3);
-
-                        lua_pushliteral(L, "acc_z");
-                        lua_pushnumber(L, ia->m_AccZ);
-                        lua_rawset(L,-3);
-                    }
-
-                    if (ia->m_TouchCount > 0)
-                    {
-                        int tc = ia->m_TouchCount;
-                        lua_pushliteral(L, "touch");
-                        lua_createtable(L, tc, 0);
-                        for (int i = 0; i < tc; ++i)
-                        {
-                            const dmHID::Touch& t = ia->m_Touch[i];
-
-                            lua_pushinteger(L, (lua_Integer) (i+1));
-                            lua_createtable(L, 0, 6);
-
-                            lua_pushliteral(L, "id");
-                            lua_pushinteger(L, (lua_Integer) t.m_Id);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "tap_count");
-                            lua_pushinteger(L, (lua_Integer) t.m_TapCount);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "pressed");
-                            lua_pushboolean(L, t.m_Phase == dmHID::PHASE_BEGAN);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "released");
-                            lua_pushboolean(L, t.m_Phase == dmHID::PHASE_ENDED || t.m_Phase == dmHID::PHASE_CANCELLED);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "x");
-                            lua_pushinteger(L, (lua_Integer) t.m_X);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "y");
-                            lua_pushinteger(L, (lua_Integer) t.m_Y);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "screen_x");
-                            lua_pushnumber(L, (lua_Integer) t.m_ScreenX);
-                            lua_rawset(L, -3);
-
-                            lua_pushliteral(L, "screen_y");
-                            lua_pushnumber(L, (lua_Integer) t.m_ScreenY);
-                            lua_rawset(L, -3);
-
-                            lua_pushliteral(L, "dx");
-                            lua_pushinteger(L, (lua_Integer) t.m_DX);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "dy");
-                            lua_pushinteger(L, (lua_Integer) t.m_DY);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "screen_dx");
-                            lua_pushnumber(L, (lua_Integer) t.m_ScreenDX);
-                            lua_rawset(L, -3);
-
-                            lua_pushliteral(L, "screen_dy");
-                            lua_pushnumber(L, (lua_Integer) t.m_ScreenDY);
-                            lua_rawset(L, -3);
-
-                            lua_settable(L, -3);
-                        }
-                        lua_settable(L, -3);
-                    }
-
-                    if (ia->m_HasText)
-                    {
-                        lua_pushliteral(L, "text");
-                        if (ia->m_TextCount == 0) {
-                            lua_pushliteral(L, "");
-                        } else {
-                            lua_pushlstring(L, ia->m_Text, ia->m_TextCount);
-                        }
-
-                        lua_settable(L, -3);
-                    }
-
+                    dmGameObject::PushInputActionArgs(L, *input_args->m_Action);
                     arg_count += 2;
                 }
                 break;
@@ -2734,7 +2517,7 @@ namespace dmGui
         return r;
     }
 
-    Result DispatchInput(HScene scene, const InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
+    Result DispatchInput(HScene scene, const dmGameObject::InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
     {
         InputArgs args;
         for (uint32_t i = 0; i < input_action_count; ++i)
@@ -2763,7 +2546,7 @@ namespace dmGui
     Result SetSceneScript(HScene scene, HScript script)
     {
         scene->m_Script = script;
-        scene->m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
+        scene->m_ScriptInstance.m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
         return RESULT_OK;
     }
 
@@ -5294,7 +5077,7 @@ bail:
 
     int GetContextTableRef(HScene scene)
     {
-        return scene->m_ContextTableReference;
+        return scene->m_ScriptInstance.m_ContextTableReference;
     }
 
 }  // namespace dmGui

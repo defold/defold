@@ -72,9 +72,9 @@ namespace dmSoundCodec
         Result (*m_SkipInStream)(HDecodeStream, uint32_t bytes, uint32_t* skipped);
 
         /**
-         * Get samplerate and number of channels.
+         * Get samplerate and number of channels. RESULT_NO_DATA means the header is still loading.
          */
-        void (*m_GetStreamInfo)(HDecodeStream, struct Info* out);
+        Result (*m_GetStreamInfo)(HDecodeStream, struct Info* out);
 
         /**
          * Get internal cursor (for unit tests only)
