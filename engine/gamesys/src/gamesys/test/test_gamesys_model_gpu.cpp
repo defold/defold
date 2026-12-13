@@ -140,13 +140,12 @@ class ModelGpuTest : public ModelTest
                                                     dmHashString64("/model"), 0, Point3(0, 0, 0), Quat::identity(), Vector3(0.5f)));
     }
 
-    void CheckLayout(const char* path, bool indirect)
+    void CheckVisibleModels(uint32_t visible, uint32_t gpu_visible, bool depth_write, dmRender::SortOrder sort_order)
     {
-        SpawnModel(path);
         uint8_t cpu[64 * 64 * 4];
         uint8_t gpu[sizeof(cpu)];
-        DrawModels(false, true, 0, 1, cpu, false);
-        DrawModels(true, true, indirect ? 1 : 0, indirect ? 0 : 1, gpu, false);
+        DrawModels(false, depth_write, 0, visible, cpu, false, sort_order);
+        DrawModels(true, depth_write, gpu_visible, visible - gpu_visible, gpu, false, sort_order);
         ASSERT_EQ(0, memcmp(cpu, gpu, sizeof(cpu)));
         uint32_t colored = 0;
         for (uint32_t i = 0; i < sizeof(cpu); i += 4)
@@ -155,10 +154,9 @@ class ModelGpuTest : public ModelTest
         }
 
         ASSERT_GT(colored, 0u);
-        ASSERT_TRUE(dmGameObject::Final(m_Collection));
     }
 
-    void DrawModels(bool gpu, bool depth_write, uint32_t expected_gpu, uint32_t expected_cpu, uint8_t* pixels, bool prepass)
+    void DrawModels(bool gpu, bool depth_write, uint32_t expected_gpu, uint32_t expected_cpu, uint8_t* pixels, bool prepass, dmRender::SortOrder sort_order)
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
@@ -191,13 +189,13 @@ class ModelGpuTest : public ModelTest
             // Populate depth on the CPU path before compaction splits the encoder.
             context->m_GpuCullingContext.m_Program = 0;
             dmGraphics::SetColorMask(m_GraphicsContext, false, false, false, false);
-            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, &frustum, dmRender::SORT_NONE));
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, &frustum, sort_order));
             dmGraphics::SetColorMask(m_GraphicsContext, true, true, true, true);
             dmGraphics::SetDepthFunc(m_GraphicsContext, dmGraphics::COMPARE_FUNC_LESS);
             context->m_GpuCullingContext.m_Program = culling;
         }
 
-        dmRender::Result result = dmRender::DrawRenderList(m_RenderContext, 0, 0, &frustum, dmRender::SORT_NONE);
+        dmRender::Result result = dmRender::DrawRenderList(m_RenderContext, 0, 0, &frustum, sort_order);
         context->m_GpuCullingContext.m_Program = culling;
         ASSERT_EQ(dmRender::RESULT_OK, result);
         uint32_t                                  gpu_batches = 0;
@@ -263,34 +261,53 @@ TEST_F(ModelGpuTest, MaterialChangesAndCpuFallback)
             ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(instances[1], dmHashString64("model"), dmHashString64("material"), options, dmGameObject::PropertyVar(dmHashString64(path))));
         }
 
-        uint8_t cpu[64 * 64 * 4];
-        uint8_t gpu[sizeof(cpu)];
-        DrawModels(false, phase != 3, 0, 2, cpu, false);
         uint32_t gpu_visible = phase == 3 ? 0 : phase == 1 ? 1 : 2;
-        DrawModels(true, phase != 3, gpu_visible, 2 - gpu_visible, gpu, false);
-        ASSERT_EQ(0, memcmp(cpu, gpu, sizeof(cpu)));
-        uint32_t colored = 0;
-        for (uint32_t i = 0; i < sizeof(gpu); i += 4)
-        {
-            colored += gpu[i + 2] != 0;
-        }
-
-        ASSERT_GT(colored, 0u);
+        CheckVisibleModels(2, gpu_visible, phase != 3, dmRender::SORT_NONE);
     }
 
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Culling the differently tinted middle model must leave the two visible
+// models in one draw so the second model retains gl_InstanceIndex == 1.
+TEST_F(ModelGpuTest, HiddenBatchPreservesInstanceIndex)
+{
+    LoadMaterials(MODEL_GPU_SHADER_DIR "/gpu_culling.spc");
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* names[] = { "/left", "/hidden", "/right" };
+    const float positions[] = { -0.5f, 100.0f, 0.5f };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(positions); ++i)
+    {
+        dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/static_vertex_attributes.goc",
+                                                 dmHashString64(names[i]), 0, Point3(positions[i], 0, 0), Quat::identity(), Vector3(0.3f));
+        ASSERT_NE((dmGameObject::HInstance)0, instance);
+        if (i == 1)
+        {
+            dmGameObject::PropertyOptions options;
+            ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(instance, dmHashString64("model"), dmHashString64("tint"),
+                                                                                  options, dmGameObject::PropertyVar(Vector4(0.5f, 0.25f, 0, 1))));
+        }
+    }
+
+    CheckVisibleModels(2, 0, true, dmRender::SORT_NONE);
+    CheckVisibleModels(2, 2, true, dmRender::SORT_BACK_TO_FRONT);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
 // A native normal-only stream still reads its matrix after the unused world matrix.
 TEST_F(ModelGpuTest, NativeNormalOnly)
 {
-    CheckLayout(MODEL_GPU_SHADER_DIR "/gpu_normal.spc", true);
+    SpawnModel(MODEL_GPU_SHADER_DIR "/gpu_normal.spc");
+    CheckVisibleModels(1, 1, true, dmRender::SORT_NONE);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
 // Static meshes still need a defined zero animation vector from the CPU writer.
 TEST_F(ModelGpuTest, AnimationDataFallback)
 {
-    CheckLayout(MODEL_GPU_SHADER_DIR "/gpu_animation.spc", false);
+    SpawnModel(MODEL_GPU_SHADER_DIR "/gpu_animation.spc");
+    CheckVisibleModels(1, 0, true, dmRender::SORT_NONE);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
 // A memoryless depth request must preserve the prepass when compute splits Metal's encoder.
@@ -298,7 +315,7 @@ TEST_F(ModelGpuTest, DepthPrepass)
 {
     SpawnModel(MODEL_GPU_SHADER_DIR "/gpu_culling.spc");
     uint8_t pixels[64 * 64 * 4];
-    DrawModels(true, true, 1, 0, pixels, true);
+    DrawModels(true, true, 1, 0, pixels, true, dmRender::SORT_NONE);
     for (uint32_t i = 0; i < sizeof(pixels); i += 4)
     {
         ASSERT_EQ(0u, pixels[i + 2]);

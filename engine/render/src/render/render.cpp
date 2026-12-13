@@ -1872,6 +1872,75 @@ namespace dmRender
         return end;
     }
 
+    // With A, B, A in draw order, CPU culling can remove B and join both As.
+    // Separate indirect draws would restart gl_InstanceIndex at the second A.
+    static bool HasHiddenBatchGap(HRenderContext context, GpuRenderListCache* cache)
+    {
+        const dmArray<uint32_t>& indices = cache ? cache->m_Indices : context->m_RenderListScratch.m_SortBuffer;
+        if (indices.Size() < 3 || (cache && !cache->m_CheckBatchVisibility))
+        {
+            return false;
+        }
+
+        const RenderListEntry* entries = context->m_RenderList.Begin();
+        const dmIntersection::Frustum& frustum = context->m_GpuCullingContext.m_Frustum;
+        dmHashTable64<uint32_t>& ends = context->m_RenderListScratch.m_BatchEnds;
+        ends.Clear();
+
+        uint32_t visible_end = 0;
+        uint32_t batch = 0;
+        bool     check_visibility = false;
+        for (uint32_t start = 0; start < indices.Size();)
+        {
+            const RenderListEntry& entry = entries[indices[start]];
+            // Match GetBatchEnd using the full batch key and four bits of minor order.
+            uint64_t key = ((uint64_t)entry.m_Dispatch << 36) | ((uint64_t)entry.m_MinorOrder << 32) | entry.m_BatchKey;
+            const uint32_t* previous = ends.Get(key);
+
+            // A single visible item keeps the two draws separate. Its position
+            // also rules out any overlapping gap that contains it.
+            if (previous && *previous >= visible_end && *previous < start)
+            {
+                check_visibility = true;
+                uint32_t i = *previous;
+                while (i < start && !TestRenderItemBoundingVolume(frustum, context->m_PersistentRenderItems[indices[i]]))
+                {
+                    ++i;
+                }
+
+                if (i == start)
+                {
+                    return true;
+                }
+
+                visible_end = i + 1;
+            }
+
+            uint32_t end = cache ? cache->m_Batches[batch++].m_End : GetBatchEnd(entries, indices.Begin(), start, indices.Size());
+            if (ends.Full())
+            {
+                ends.OffsetCapacity(dmMath::Max(16u, ends.Capacity() / 2));
+            }
+
+            ends.Put(key, end);
+            if (entry.m_FrustumHash != FRUSTUM_HASH_GPU_CULLING)
+            {
+                // CPU culling has already removed all hidden CPU entries.
+                visible_end = end;
+            }
+
+            start = end;
+        }
+
+        if (cache)
+        {
+            // Contiguous batches stay contiguous until the list is rebuilt.
+            cache->m_CheckBatchVisibility = check_visibility;
+        }
+
+        return false;
+    }
+
     // An indirect batch uses a draw slot even when all its instances are culled.
     // If the list might overflow, let CPU culling remove invisible entries first.
     static bool FitsDrawBudget(HRenderContext context, const GpuRenderListCache* cache)
@@ -1930,6 +1999,7 @@ namespace dmRender
             start = end;
         }
 
+        cache.m_CheckBatchVisibility = cache.m_Batches.Size() >= 3;
         ++cache.m_Generation;
         cache.m_Prepared = true;
         DM_PROPERTY_ADD_U32(rmtp_GpuBatchCacheBuilds, 1);
@@ -2083,7 +2153,8 @@ namespace dmRender
             DM_PROPERTY_ADD_U32(rmtp_GpuBatchCacheHits, 1);
         }
 
-        if (indirect.m_DrawEnabled && !FitsDrawBudget(context, cache))
+        if (indirect.m_DrawEnabled && (!FitsDrawBudget(context, cache) ||
+                                       (frustum.m_NumPlanes && HasHiddenBatchGap(context, cache))))
         {
             indirect.m_DrawEnabled = false;
             cache = PrepareGpuRenderListCache(context, predicate, effective_sort_order);

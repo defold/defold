@@ -300,6 +300,7 @@ namespace dmRender
         dmArray<RenderListRange>     m_SortedRanges;
         dmArray<RenderListSpan>      m_Spans;
         dmArray<RenderListRange>     m_Ranges;
+        dmHashTable64<uint32_t>      m_BatchEnds;
     };
 
     struct RenderItemRange
@@ -505,6 +506,7 @@ namespace dmRender
         SortOrder                    m_SortOrder;
         bool                         m_Eligible;
         bool                         m_Prepared;
+        bool                         m_CheckBatchVisibility;
     };
 
     typedef struct GpuRenderBatch* HGpuRenderBatch;

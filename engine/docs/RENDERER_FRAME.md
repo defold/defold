@@ -109,7 +109,7 @@ The renderer embeds `engine/render/content/culling_instances.cp` and initializes
 
 GPU culling is limited to opaque depth-writing passes with a less, less-equal, greater or greater-equal depth test. Material overrides, blending and stencil tests use the CPU path. The renderer also falls back to CPU culling when GPU batches could exhaust the draw budget before visibility is known, or when storage buffers are unavailable.
 
-The renderer retains bounds and world matrices between frames and uploads changed values. Compute preserves instance order so shaders see the same `gl_InstanceIndex` as conventional instancing. Up to 128 candidates fit in one workgroup. Larger batches first generate visibility masks, then scan group counts and write visible instances in order. The draw consumes the resulting count without CPU readback.
+The renderer retains bounds and world matrices between frames and uploads changed values. If all batches between two matching draws are hidden, the renderer uses CPU culling for that pass so it can merge the visible instances. Within each draw, compute preserves instance order so shaders see the same `gl_InstanceIndex` as conventional instancing. Up to 128 candidates fit in one workgroup. Larger batches first generate visibility masks, then scan group counts and write visible instances in order. The draw consumes the resulting count without CPU readback.
 
 Shaders opt in to fetching matrices through visible IDs with `#define DM_USE_INSTANCE_TRANSFORM_BUFFER`. The optional `/builtins/materials/instance_transforms.glsl` helper supplies the standard transform lookup.
 

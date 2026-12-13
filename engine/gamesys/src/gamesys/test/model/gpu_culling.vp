@@ -16,4 +16,6 @@ void main()
 {
     gl_Position = view_proj * dm_instance_world() * position;
     color = tint;
+    // Expose changes to the instance index when a hidden draw separates two models.
+    color.b = float(gl_InstanceIndex & 1);
 }

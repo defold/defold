@@ -595,6 +595,60 @@ TEST_F(GpuIndirectTest, DrawBudgetKeepsVisibleBatch)
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
+// Only a fully hidden intervening batch can join two matching draws. Recheck
+// its visibility when reusing the candidate list and when mixing CPU and GPU items.
+TEST_F(GpuIndirectTest, InterleavedBatchVisibility)
+{
+    PreparedBatchCapture          capture = {};
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, CapturePreparedBatches, 0, &capture);
+    dmRender::HRenderItem         items[4];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Render, dispatch, i);
+        dmRender::SetOrder(m_Render, items[i], dmRender::RENDER_ORDER_BEFORE_WORLD, 0);
+        dmRender::SetBatchKey(m_Render, items[i], i == 1 || i == 2 ? 2 : 1);
+        dmRender::SetBoundingSphere(m_Render, items[i], Point3(i == 1 ? 10 : 0, 0, 0), 0.1f);
+        dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
+        dmRender::Enable(m_Render, items[i], true);
+    }
+
+    dmRender::FrustumOptions options;
+    options.m_Matrix = Matrix4::identity();
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    BeginPreparedFrame(m_Render, dispatch, 0);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+    ASSERT_EQ(4u, capture.m_GpuItems);
+    ASSERT_EQ(3u, capture.m_Batches);
+
+    dmRender::SetBoundingSphere(m_Render, items[2], Point3(10, 0, 0), 0.1f);
+    BeginPreparedFrame(m_Render, dispatch, 0);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+    ASSERT_EQ(0u, capture.m_GpuItems);
+    ASSERT_EQ(1u, capture.m_Batches);
+    ASSERT_EQ(2u, capture.m_Count);
+    ASSERT_EQ(0u, capture.m_Ids[0]);
+    ASSERT_EQ(3u, capture.m_Ids[1]);
+
+    dmRender::SetRenderItemGpuDriven(m_Render, items[2], false);
+    BeginPreparedFrame(m_Render, dispatch, 0);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+    ASSERT_EQ(1u, capture.m_Batches);
+    ASSERT_EQ(2u, capture.m_Count);
+
+    dmRender::SetBoundingSphere(m_Render, items[2], Point3(0, 0, 0), 0.1f);
+    BeginPreparedFrame(m_Render, dispatch, 0);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+    ASSERT_EQ(3u, capture.m_GpuItems);
+    ASSERT_EQ(4u, capture.m_Count);
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        dmRender::DeleteRenderItem(m_Render, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+
 // Verifies reused opaque candidate batches across camera/transform changes and
 // rebuilds for dispatch order, enable/delete/reuse, sort keys and GPU eligibility.
 TEST_F(GpuIndirectTest, PersistentCandidateBatches)
