@@ -138,7 +138,6 @@ namespace dmRender
      * @member constants? [type:constant_buffer] Constants used by the compute program. The values are copied when `render.dispatch_compute()` is called.
      */
 
-    #define RENDER_SCRIPT_INSTANCE "RenderScriptInstance"
     #define RENDER_SCRIPT "RenderScript"
 
     #define RENDER_SCRIPT_CONSTANTBUFFER "RenderScriptConstantBuffer"
@@ -160,7 +159,6 @@ namespace dmRender
     #define RENDER_SCRIPT_TEXTURE_TYPE_NAME "type"
 
     static uint32_t RENDER_SCRIPT_TYPE_HASH = 0;
-    static uint32_t RENDER_SCRIPT_INSTANCE_TYPE_HASH = 0;
     static uint32_t RENDER_SCRIPT_CONSTANTBUFFER_TYPE_HASH = 0;
     static uint32_t RENDER_SCRIPT_PREDICATE_TYPE_HASH = 0;
     static uint32_t RENDER_SCRIPT_CONSTANTBUFFER_ARRAY_TYPE_HASH = 0;
@@ -667,9 +665,17 @@ namespace dmRender
         {0, 0}
     };
 
-    static RenderScriptInstance* RenderScriptInstance_Check(lua_State *L, int index)
+    static RenderScriptInstance* AsRenderScriptInstance(void* userdata)
     {
-        return (RenderScriptInstance*)dmScript::CheckUserType(L, index, RENDER_SCRIPT_INSTANCE_TYPE_HASH, "You can only access render.* functions and values from a render script instance (.render_script file)");
+        RenderScriptInstance* instance = (RenderScriptInstance*)userdata;
+        assert(instance && instance->m_ScriptInstance.m_Type == dmScript::SCRIPT_INSTANCE_TYPE_RENDER);
+        return instance;
+    }
+
+    static RenderScriptInstance* RenderScriptInstance_Check(lua_State* L, int index)
+    {
+        void* userdata = dmScript::CheckUserType(L, index, dmScript::SCRIPT_INSTANCE_TYPE_RENDER, "You can only access render.* functions and values from a render script instance (.render_script file)");
+        return AsRenderScriptInstance(userdata);
     }
 
     static RenderScriptInstance* RenderScriptInstance_Check(lua_State *L)
@@ -728,16 +734,6 @@ namespace dmRender
         return 0;
     }
 
-    static int RenderScriptInstanceGetURL(lua_State* L)
-    {
-        RenderScriptInstance* i = (RenderScriptInstance*)lua_touserdata(L, 1);
-        dmMessage::URL url;
-        dmMessage::ResetURL(&url);
-        url.m_Socket = i->m_RenderContext->m_Socket;
-        dmScript::PushURL(L, url);
-        return 1;
-    }
-
     static int RenderScriptInstanceResolvePath(lua_State* L)
     {
         dmScript::PushHash(L, dmHashString64(luaL_checkstring(L, 2)));
@@ -746,7 +742,7 @@ namespace dmRender
 
     static int RenderScriptInstanceIsValid(lua_State* L)
     {
-        RenderScriptInstance* i = (RenderScriptInstance*)lua_touserdata(L, 1);
+        RenderScriptInstance* i = AsRenderScriptInstance(lua_touserdata(L, 1));
         lua_pushboolean(L, i != 0x0 && i->m_RenderContext != 0x0);
         return 1;
     }
@@ -757,7 +753,7 @@ namespace dmRender
 
         const int self_index = 1;
 
-        RenderScriptInstance* i = (RenderScriptInstance*)lua_touserdata(L, self_index);
+        RenderScriptInstance* i = AsRenderScriptInstance(lua_touserdata(L, self_index));
         lua_pushnumber(L, i ? i->m_ContextTableReference : LUA_NOREF);
 
         return 1;
@@ -767,7 +763,7 @@ namespace dmRender
     {
         DM_LUA_STACK_CHECK(L, 1);
 
-        RenderScriptInstance* i = (RenderScriptInstance*)lua_touserdata(L, 1);
+        RenderScriptInstance* i = AsRenderScriptInstance(lua_touserdata(L, 1));
         lua_pushnumber(L, i ? i->m_RenderScriptDataReference : LUA_NOREF);
 
         return 1;
@@ -775,7 +771,7 @@ namespace dmRender
 
     static int RenderScriptGetUniqueScriptId(lua_State* L)
     {
-        RenderScriptInstance* inst = (RenderScriptInstance*)lua_touserdata(L, 1);
+        RenderScriptInstance* inst = AsRenderScriptInstance(lua_touserdata(L, 1));
         lua_pushinteger(L, (lua_Integer)inst->m_UniqueScriptId);
         return 1;
     }
@@ -790,7 +786,6 @@ namespace dmRender
         {"__tostring",                                  RenderScriptInstance_tostring},
         {"__index",                                     RenderScriptInstance_index},
         {"__newindex",                                  RenderScriptInstance_newindex},
-        {dmScript::META_TABLE_GET_URL,                  RenderScriptInstanceGetURL},
         {dmScript::META_TABLE_RESOLVE_PATH,             RenderScriptInstanceResolvePath},
         {dmScript::META_TABLE_IS_VALID,                 RenderScriptInstanceIsValid},
         {dmScript::META_GET_INSTANCE_CONTEXT_TABLE_REF, RenderScriptGetInstanceContextTableRef},
@@ -3355,7 +3350,7 @@ namespace dmRender
 
         RENDER_SCRIPT_TYPE_HASH = dmScript::RegisterUserType(L, RENDER_SCRIPT, RenderScript_methods, RenderScript_meta);
 
-        RENDER_SCRIPT_INSTANCE_TYPE_HASH = dmScript::RegisterUserType(L, RENDER_SCRIPT_INSTANCE, RenderScriptInstance_methods, RenderScriptInstance_meta);
+        dmScript::RegisterUserType(L, dmScript::SCRIPT_INSTANCE_NAME_RENDER, RenderScriptInstance_methods, RenderScriptInstance_meta);
 
         RENDER_SCRIPT_CONSTANTBUFFER_TYPE_HASH = dmScript::RegisterUserType(L, RENDER_SCRIPT_CONSTANTBUFFER, RenderScriptConstantBuffer_methods, RenderScriptConstantBuffer_meta);
 
@@ -3536,6 +3531,7 @@ bail:
     static void ResetRenderScriptInstance(HRenderScriptInstance render_script_instance)
     {
         memset(render_script_instance, 0, sizeof(RenderScriptInstance));
+        render_script_instance->m_ScriptInstance.m_Type = dmScript::SCRIPT_INSTANCE_TYPE_RENDER;
         render_script_instance->m_InstanceReference = LUA_NOREF;
         render_script_instance->m_RenderScriptDataReference = LUA_NOREF;
         render_script_instance->m_ContextTableReference = LUA_NOREF;
@@ -3555,6 +3551,9 @@ bail:
         i->m_RenderScript = render_script;
         i->m_ScriptWorld = render_context->m_Recording.m_ScriptWorld;
         i->m_RenderContext = render_context;
+        dmMessage::URL url;
+        url.m_Socket = render_context->m_Socket;
+        dmScript::SetURL(&i->m_ScriptInstance, url);
         i->m_CommandCapacity = render_context->m_Recording.m_RenderScriptContext.m_CommandBufferSize;
         i->m_RenderResources.SetCapacity(16, 8);
 
@@ -3567,7 +3566,7 @@ bail:
         lua_newtable(L);
         i->m_ContextTableReference = dmScript::Ref( L, LUA_REGISTRYINDEX );
 
-        luaL_getmetatable(L, RENDER_SCRIPT_INSTANCE);
+        luaL_getmetatable(L, dmScript::SCRIPT_INSTANCE_NAME_RENDER);
         lua_setmetatable(L, -2);
 
         dmScript::SetInstance(L);

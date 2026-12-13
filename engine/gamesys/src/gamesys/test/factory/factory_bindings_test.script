@@ -1,0 +1,82 @@
+local function expect_error(message, fn, ...)
+    local ok, err = pcall(fn, ...)
+    assert(not ok, "expected error: " .. message)
+    assert(err:find(message, 1, true), err)
+end
+
+function init(self)
+    local static = msg.url("/target#factory")
+    local dynamic = msg.url("#dynamic")
+    local caller = msg.url()
+    local default_prototype = go.get(dynamic, "prototype")
+    local weak_callbacks = setmetatable({}, { __mode = "v" })
+
+    expect_error("Argument #2 is expected to be completion function.", factory.load, static, false)
+    expect_error("url expected", factory.get_status, {})
+    expect_error("Component expected to be of type", factory.get_status)
+    expect_error("Component expected to be of type", factory.unload, "#script")
+    expect_error("The component could not be found", factory.set_prototype, "#missing", nil)
+    expect_error("Instance /missing#factory not found", factory.get_status, "/missing#factory")
+    expect_error("within the same collection", factory.get_status, "other:/caller#dynamic")
+    expect_error("doesn't have dynamic prototype set", factory.set_prototype, static, nil)
+    expect_error("string expected", factory.set_prototype, dynamic, {})
+    expect_error("string expected", factory.set_prototype, dynamic)
+    expect_error("Only .goc resources are allowed", factory.set_prototype, dynamic, "/factory/empty.go")
+    expect_error("number expected", factory.create, static, nil, nil, { value = 1 }, {})
+    assert(go.get(dynamic, "prototype") == default_prototype)
+
+    local child_url
+    test_callback = function() child_url = msg.url() end
+    factory.set_prototype(dynamic, "/factory/test_comp.goc")
+    local child = assert(factory.create(dynamic))
+    assert(child_url.path == child and msg.url() == caller)
+    test_callback = nil
+    go.delete(child)
+
+    local custom = "/factory/empty.goc"
+    factory.set_prototype(dynamic, custom)
+    go.delete(assert(factory.create(dynamic)))
+    factory.set_prototype(dynamic, custom)
+    assert(factory.get_status(dynamic) == factory.STATUS_LOADED)
+    factory.set_prototype(dynamic, "/factory/factory_resource.goc")
+    assert(go.get(dynamic, "prototype") == default_prototype)
+
+    local function unexpected()
+        self.unexpected_callback = true
+        error("unexpected factory callback")
+    end
+    weak_callbacks[1] = unexpected
+    factory.load("/cancel#factory", unexpected)
+
+    local function loaded(callback_self, url, success)
+        assert(callback_self == self and msg.url() == caller)
+        assert(url == static and success and factory.get_status(url) == factory.STATUS_LOADED)
+        factory.load(url, function(next_self, next_url, next_success)
+            assert(next_self == self and msg.url() == caller)
+            assert(next_url == static and next_success)
+            collectgarbage()
+            assert(weak_callbacks[1] == nil)
+            self.static_done = true
+        end)
+    end
+    assert(coroutine.resume(coroutine.create(function() factory.load(static, loaded) end)))
+    assert(factory.get_status(static) == factory.STATUS_LOADING)
+    expect_error("Error loading factory resources", factory.load, static, unexpected)
+    factory.unload(static)
+
+    factory.set_prototype(dynamic, "/factory/missing.goc")
+    factory.load("#dynamic", function(callback_self, url, success)
+        assert(callback_self == self and url == dynamic and not success)
+        assert(factory.get_status(url) == factory.STATUS_UNLOADED)
+        factory.set_prototype(url, nil)
+        assert(go.get(url, "prototype") == default_prototype)
+        self.dynamic_done = true
+    end)
+    expect_error("Error unloading factory resources", factory.unload, dynamic)
+    expect_error("Cannot set prototype while factory is loading", factory.set_prototype, dynamic, nil)
+end
+
+function update(self, dt)
+    assert(not self.unexpected_callback)
+    tests_done = self.static_done and self.dynamic_done
+end

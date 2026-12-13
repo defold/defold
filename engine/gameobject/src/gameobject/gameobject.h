@@ -170,8 +170,23 @@ namespace dmGameObject
      */
     void DeleteAll(HCollection collection);
 
+    enum ComponentLookupResult
+    {
+        COMPONENT_LOOKUP_OK,
+        COMPONENT_LOOKUP_WRONG_COLLECTION,
+        COMPONENT_LOOKUP_INSTANCE_NOT_FOUND,
+        COMPONENT_LOOKUP_COMPONENT_NOT_FOUND,
+        COMPONENT_LOOKUP_UNKNOWN_TYPE,
+        COMPONENT_LOOKUP_WRONG_TYPE,
+    };
+
+    // Look up a resolved component URL in the supplied collection. The expected extension can be null.
+    // Writes the component and world on success. On a type mismatch, out_actual_type can receive the actual type name.
+    ComponentLookupResult GetComponentFromURL(HCollection collection, const dmMessage::URL& receiver,
+                                              const char* component_ext, HComponent* out_component, HComponentWorld* out_world, const char** out_actual_type);
+
     /**
-     * Set instance identifier. Must be unique within the collection.
+     * Set an identifier unique within the collection before the instance's first init.
      * @param collection Collection
      * @param instance Instance
      * @param identifier Identifier
@@ -201,6 +216,9 @@ namespace dmGameObject
      * @return RESULT_OK if the comopnent was found
      */
     Result GetComponentIndex(HInstance instance, dmhash_t component_id, uint16_t* component_index);
+
+    // Returns the current address of a live component in the supplied collection.
+    dmMessage::URL GetComponentURL(HCollection collection, HGameObject owner, uint16_t component_index);
 
     /**
      * Initializes all game object instances in the supplied collection.

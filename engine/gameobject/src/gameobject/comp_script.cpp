@@ -70,6 +70,19 @@ namespace dmGameObject
         }
     }
 
+    void CompScriptOnWorldReattached(HComponentWorld world, dmMessage::HSocket socket)
+    {
+        CompScriptWorld* script_world = (CompScriptWorld*)world;
+        for (uint32_t i = 0; i < script_world->m_Instances.Size(); ++i)
+        {
+            dmMessage::URL& url = script_world->m_Instances[i]->m_ScriptInstance.m_URL;
+            if (url.m_Socket)
+            {
+                url.m_Socket = socket;
+            }
+        }
+    }
+
     CreateResult CompScriptCreate(const ComponentCreateParams& params)
     {
         HScript script = (HScript)params.m_Resource;
@@ -187,6 +200,9 @@ namespace dmGameObject
     {
         HScriptInstance script_instance = (HScriptInstance)*params.m_UserData;
 
+        const dmMessage::URL url = GetComponentURL(params.m_Collection, params.m_Instance, script_instance->m_ComponentIndex);
+        dmScript::SetURL(&script_instance->m_ScriptInstance, url);
+
         RunScriptParams run_params;
         ScriptResult ret = RunScript(GetLuaState(params.m_Context), script_instance->m_Script, SCRIPT_FUNCTION_INIT, script_instance, run_params);
         if (ret == SCRIPT_RESULT_FAILED)
@@ -205,6 +221,8 @@ namespace dmGameObject
         int top = lua_gettop(L);
         (void)top;
         ScriptResult ret = RunScript(L, script_instance->m_Script, SCRIPT_FUNCTION_FINAL, script_instance, RunScriptParams());
+        // The collection can reattach under a different socket before the next init.
+        dmScript::SetURL(&script_instance->m_ScriptInstance, dmMessage::URL());
         assert(top == lua_gettop(L));
         if (ret == SCRIPT_RESULT_FAILED)
         {
