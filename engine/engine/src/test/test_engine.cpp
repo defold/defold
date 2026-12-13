@@ -2365,13 +2365,15 @@ TEST_F(EngineTest, OutOfBoundsPointerRelease)
     dmEngineFinalize();
 }
 
-struct BuiltinCameraProjectionParams
+enum BuiltinCameraProjectionSetup
 {
-    bool m_UseFixedProjection;
-    bool m_UpdateBeforeSelection;
+    CAMERA_FROM_DEFAULT,
+    CAMERA_FROM_PENDING_FIXED,
+    CAMERA_FROM_RENDERED_FIXED,
+    CAMERA_FROM_STRETCH_THEN_FIXED,
 };
 
-class BuiltinCameraProjectionTest : public EngineParamsTest<BuiltinCameraProjectionParams>
+class BuiltinCameraProjectionTest : public EngineParamsTest<BuiltinCameraProjectionSetup>
 {
 };
 
@@ -2394,10 +2396,16 @@ TEST_P(BuiltinCameraProjectionTest, WaitsForCameraProjection)
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
 
     dmVMath::Matrix4 previous = dmVMath::Matrix4::orthographic(0, 640, 0, 480, -1, 1);
-    if (GetParam().m_UseFixedProjection)
+    if (GetParam() == CAMERA_FROM_STRETCH_THEN_FIXED)
+    {
+        ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+        ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    }
+
+    if (GetParam() != CAMERA_FROM_DEFAULT)
     {
         ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("use_fixed_projection"), 0, 0, 0, 0, 0));
-        if (GetParam().m_UpdateBeforeSelection)
+        if (GetParam() == CAMERA_FROM_RENDERED_FIXED)
         {
             ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
             ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
@@ -2457,10 +2465,11 @@ TEST_P(BuiltinCameraProjectionTest, WaitsForCameraProjection)
     }
 }
 
-const BuiltinCameraProjectionParams builtin_camera_projection_params[] = {
-    { false, false },
-    { true, false },
-    { true, true },
+const BuiltinCameraProjectionSetup builtin_camera_projection_params[] = {
+    CAMERA_FROM_DEFAULT,
+    CAMERA_FROM_PENDING_FIXED,
+    CAMERA_FROM_RENDERED_FIXED,
+    CAMERA_FROM_STRETCH_THEN_FIXED,
 };
 INSTANTIATE_TEST_CASE_P(BuiltinCameraProjection, BuiltinCameraProjectionTest, jc_test_values_in(builtin_camera_projection_params));
 

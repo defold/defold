@@ -72,6 +72,7 @@ end
 
 local function init_camera(camera, projection_fn, near, far, zoom)
     camera.view = vmath.matrix4()
+    camera.proj = nil
     camera.near = near == nil and DEFAULT_NEAR or near
     camera.far = far == nil and DEFAULT_FAR or far
     camera.zoom = zoom == nil and DEFAULT_ZOOM or zoom
