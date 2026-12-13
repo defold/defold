@@ -708,6 +708,11 @@ namespace
             "  end\n"
             "  measure_color('gui.set color (vector3)', v3, preserved)\n"
             "  measure_color('gui.set color (vector4)', v4, v4)\n"
+            "  local rotation, q = hash('rotation'), vmath.quat_rotation_z(0.5)\n"
+            "  benchmark_gui_loop('gui.set rotation (quat)', function(n)\n"
+            "    for i = 1, n do set(node, rotation, q) end\n"
+            "    assert(gui.get_rotation(node) == q)\n"
+            "  end)\n"
             "end";
         dmLuaDDF::LuaSource lua_source = {};
         lua_source.m_Filename = "/bench.gui_script";
@@ -780,6 +785,10 @@ namespace
                         "local expected = vmath.quat_axis_angle(vmath.vector3(0, 1, 0), 0.5)");
         MeasureOperator(L, "vmath.quat_rotation_z", "local f = vmath.quat_rotation_z", "f(0.5)",
                         "local expected = vmath.quat_axis_angle(vmath.vector3(0, 0, 1), 0.5)");
+        MeasureOperator(L, "vmath.conj", "local f, q = vmath.conj, vmath.quat(1, 2, 3, 4)", "f(q)",
+                        "local expected = vmath.quat(-1, -2, -3, 4)");
+        MeasureOperator(L, "vmath.matrix4_rotation_x", "local f = vmath.matrix4_rotation_x", "f(0)",
+                        "local expected = vmath.matrix4()");
         MeasureOperator(L, "vmath.matrix4 (identity)", "local f = vmath.matrix4", "f()",
                         "local expected = vmath.matrix4_translation(vmath.vector3())");
         MeasureOperator(L, "vmath.cross (vector3)", "local f = vmath.cross; local a, b = vmath.vector3(1, 0, 0), vmath.vector3(0, 1, 0)",

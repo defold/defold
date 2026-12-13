@@ -1272,10 +1272,10 @@ namespace dmGui
             {
                 if (pd->m_Property == dmGui::PROPERTY_ROTATION)
                 {
-                    Quat* q = dmScript::ToQuat(L, 3);
-                    if (q)
+                    if (property_var.m_Type == dmGameObject::PROPERTY_TYPE_QUAT)
                     {
-                        dmGui::SetNodeProperty(scene, hnode, pd->m_Property, Vector4(*q));
+                        const float* components = property_var.m_V4;
+                        dmGui::SetNodeProperty(scene, hnode, pd->m_Property, Vector4(components[0], components[1], components[2], components[3]));
                         return 0;
                     }
                     return DM_LUA_ERROR("Unable to set property '%s', the value must be a vmath.quat", dmHashReverseSafe64(property_hash));

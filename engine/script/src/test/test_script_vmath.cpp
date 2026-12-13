@@ -45,6 +45,16 @@ TEST_F(ScriptVmathTest, TestLengthSqrRejectsNaN)
     ASSERT_TRUE(RunString(L, script));
 }
 
+// The cached result metatables must support quaternion and matrix operations on the returned values.
+TEST_F(ScriptVmathTest, ConjugateAndRotationResultTypes)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local q = vmath.quat(1, 2, 3, 4)\n"
+                          "assert(vmath.conj(vmath.conj(q)) == q)\n"
+                          "local v = vmath.matrix4_rotation_x(math.pi / 2) * vmath.vector4(0, 1, 0, 0)\n"
+                          "assert(math.abs(v.y) < 0.0001 and math.abs(v.z - 1) < 0.0001)"));
+}
+
 TEST_F(ScriptVmathTest, TestNumber)
 {
     ASSERT_TRUE(RunFile(L, "test_number.luac"));

@@ -1881,6 +1881,23 @@ TEST_F(dmGuiTest, ScriptGetSet)
     ASSERT_EQ(dmGui::RESULT_OK, r);
 }
 
+// gui.set must update Euler angles from the quaternion and reject a vector4 with the same components.
+TEST_F(dmGuiTest, SetRotationProperty)
+{
+    const char* source =
+        "function init(self)\n"
+        "  local node = gui.new_box_node(vmath.vector3(), vmath.vector3(1))\n"
+        "  local q = vmath.quat_rotation_z(math.rad(45))\n"
+        "  gui.set(node, 'rotation', q)\n"
+        "  assert(gui.get_rotation(node) == q)\n"
+        "  assert(math.abs(gui.get_euler(node).z - 45) < 0.001)\n"
+        "  local ok, err = pcall(gui.set, node, 'rotation', vmath.vector4(q.x, q.y, q.z, q.w))\n"
+        "  assert(not ok and err:find('must be a vmath.quat', 1, true))\n"
+        "end";
+    ASSERT_TRUE(SetScript(m_Script, source));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::InitScene(m_Scene));
+}
+
 // A vector3 write must preserve the fourth component of each individual node property.
 TEST_F(dmGuiTest, Vector3SettersPreserveFourthComponent)
 {

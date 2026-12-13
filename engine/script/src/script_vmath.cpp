@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "script.h"
+#include "script_private.h"
 
 #include <dmsdk/dlib/vmath.h>
 #include <assert.h>
@@ -256,7 +257,7 @@ namespace dmScript
             return SCRIPT_TYPE_UNKNOWN;
         }
 
-        const uint32_t type_hash = dmScript::GetUserType(L, index);
+        const uint32_t type_hash = dmScript::GetUserdataTypeHash(L, index);
         *userdata = lua_touserdata(L, index);
         if (type_hash == TYPE_HASHES[SCRIPT_TYPE_VECTOR3])
         {
@@ -1806,7 +1807,7 @@ namespace dmScript
      */
     static int Matrix4_RotationX(lua_State* L)
     {
-        PushMatrix4(L, Matrix4::rotationX((float) luaL_checknumber(L, 1)));
+        PushResult(L, Matrix4::rotationX((float)luaL_checknumber(L, 1)));
         return 1;
     }
 
@@ -2439,7 +2440,7 @@ namespace dmScript
     static int Conj(lua_State* L)
     {
         Quat* q = CheckQuat(L, 1);
-        PushQuat(L, dmVMath::Conjugate(*q));
+        PushResult(L, dmVMath::Conjugate(*q));
         return 1;
     }
 
@@ -2876,7 +2877,6 @@ namespace dmScript
         {"matrix4_perspective", Matrix4_Perspective},
         {"matrix4_quat", Matrix4_Quat},
         {"matrix4_axis_angle", Matrix4_AxisAngle},
-        {"matrix4_rotation_x", Matrix4_RotationX},
         {"matrix4_rotation_y", Matrix4_RotationY},
         {"matrix4_rotation_z", Matrix4_RotationZ},
         {"dot", Dot},
@@ -2885,7 +2885,6 @@ namespace dmScript
         {"normalize", Normalize},
         {"lerp", Lerp},
         {"slerp", Slerp},
-        {"conj", Conj},
         {"project", Project},
         {"inv", Inverse},
         {"ortho_inv", OrthoInverse},
@@ -2953,8 +2952,10 @@ namespace dmScript
             { "quat_rotation_x", Quat_RotationX, SCRIPT_TYPE_NAME_QUAT },
             { "quat_rotation_y", Quat_RotationY, SCRIPT_TYPE_NAME_QUAT },
             { "quat_rotation_z", Quat_RotationZ, SCRIPT_TYPE_NAME_QUAT },
+            { "conj", Conj, SCRIPT_TYPE_NAME_QUAT },
             { "cross", Cross, SCRIPT_TYPE_NAME_VECTOR3 },
             { "rotate", Rotate, SCRIPT_TYPE_NAME_VECTOR3 },
+            { "matrix4_rotation_x", Matrix4_RotationX, SCRIPT_TYPE_NAME_MATRIX4 },
             { "matrix4_translation", Matrix4_Translation, SCRIPT_TYPE_NAME_MATRIX4 },
         };
 

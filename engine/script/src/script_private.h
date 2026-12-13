@@ -106,6 +106,9 @@ namespace dmScript
 
     HContext GetScriptContext(lua_State* L);
 
+    // The caller has already checked that the value is full userdata.
+    uint32_t GetUserdataTypeHash(lua_State* L, int index);
+
     bool ResolvePath(lua_State* L, const char* path, uint32_t path_size, dmhash_t& out_hash);
     bool ResolvePath(lua_State* L, int instance_index, const char* path, uint32_t path_size, dmhash_t& out_hash);
 

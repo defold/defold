@@ -845,36 +845,38 @@ namespace dmScript
         return type_hash;
     }
 
+    uint32_t GetUserdataTypeHash(lua_State* L, int user_data_index)
+    {
+        // Stack shown for user_data_index == -1. The user data stays in its original slot.
+        // [-1] user data
+        if (!lua_getmetatable(L, user_data_index))
+        {
+            return 0;
+        }
+        // [-1] meta table
+        // [-2] user data
+
+        lua_pushinteger(L, SCRIPT_METATABLE_TYPE_HASH_KEY);
+        // [-1] SCRIPT_METATABLE_TYPE_HASH_KEY
+        // [-2] meta table
+        // [-3] user data
+
+        lua_rawget(L, -2);
+        // [-1] type hash
+        // [-2] meta table
+        // [-3] user data
+
+        const uint32_t type_hash = (uint32_t)lua_tointeger(L, -1);
+        lua_pop(L, 2);
+        // [-1] user data
+
+        return type_hash;
+    }
+
     uint32_t GetUserType(lua_State* L, int user_data_index)
     {
         DM_LUA_STACK_CHECK(L, 0);
-        lua_pushvalue(L, user_data_index);
-        // [-1] user data
-        lua_Integer type_hash = 0;
-        if (lua_type(L, -1) == LUA_TUSERDATA)
-        {
-            if (lua_getmetatable(L, -1))
-            {
-                // [-1] meta table
-                // [-2] user data
-
-                lua_pushinteger(L, SCRIPT_METATABLE_TYPE_HASH_KEY);
-                // [-1] SCRIPT_METATABLE_TYPE_HASH_KEY
-                // [-2] meta table
-                // [-3] user data
-
-                lua_rawget(L, -2);
-                // [-1] type hash
-                // [-2] meta table
-                // [-3] user data
-
-                type_hash = lua_tointeger(L, -1);
-                lua_pop(L, 2);
-                // [-1] user data
-            }
-        }
-        lua_pop(L, 1);
-        return (uint32_t)type_hash;
+        return lua_type(L, user_data_index) == LUA_TUSERDATA ? GetUserdataTypeHash(L, user_data_index) : 0;
     }
 
     void* ToUserType(lua_State* L, int user_data_index, uint32_t type_hash)
@@ -2182,14 +2184,14 @@ namespace dmScript
         if (has_globals_metatable)
         {
             lua_settable(L, LUA_GLOBALSINDEX);
-            GetInstance(L);
+            // IsValidInstance temporarily pushes the instance read back from globals.
             // [-5] old instance
             // [-4] context table
             // [-3] callback
             // [-2] self
             // [-1] current instance
 
-            is_valid = IsInstanceOnStackValid(L, 1);
+            is_valid = IsValidInstance(L);
         }
         else
         {
