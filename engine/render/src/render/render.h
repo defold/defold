@@ -497,6 +497,8 @@ namespace dmRender
     bool                            GetMaterialHasSkinnedMatrixCache(HMaterial material);
     bool                            GetMaterialHasMorphTargetsSampler(HMaterial material);
     bool                            GetMaterialHasMorphTargetWeightsAttribute(HMaterial material);
+    // True if a draw constant depends on the render object's world transform.
+    bool                            GetMaterialHasWorldConstants(HMaterial material);
 
     // Compute
     HComputeProgram                 NewComputeProgram(HRenderContext render_context, dmGraphics::HProgram program);

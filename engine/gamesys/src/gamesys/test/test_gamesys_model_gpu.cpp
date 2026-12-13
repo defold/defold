@@ -268,6 +268,21 @@ TEST_F(ModelGpuTest, MaterialChangesAndCpuFallback)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// A draw's world-view-projection must come from the first visible model even
+// when the shader also takes an instanced normal matrix.
+TEST_F(ModelGpuTest, CulledFirstWorldConstant)
+{
+    LoadMaterials(MODEL_GPU_SHADER_DIR "/gpu_normal.spc");
+    dmRender::SetMaterialProgramConstantType(m_Materials[0], dmHashString64("view_proj"), dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEWPROJ);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/model/static_vertex_attributes.goc",
+                                                dmHashString64("/hidden"), 0, Point3(100, 0, 0), Quat::identity(), Vector3(0.5f)));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/model/static_vertex_attributes.goc",
+                                                dmHashString64("/visible"), 0, Point3(0, 0, 0), Quat::identity(), Vector3(0.5f)));
+    CheckVisibleModels(1, 0, true, dmRender::SORT_NONE);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Culling the differently tinted middle model must leave the two visible
 // models in one draw so the second model retains gl_InstanceIndex == 1.
 TEST_F(ModelGpuTest, HiddenBatchPreservesInstanceIndex)

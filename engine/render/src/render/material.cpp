@@ -625,6 +625,32 @@ namespace dmRender
         return material->m_Constants.Size();
     }
 
+    bool GetMaterialHasWorldConstants(HMaterial material)
+    {
+        for (uint32_t i = 0; i < material->m_Constants.Size(); ++i)
+        {
+            switch (GetConstantType(material->m_Constants[i].m_Constant))
+            {
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLD:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEW:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEWPROJ:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_NORMAL:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLD_INVERSE:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEW_INVERSE:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEWPROJ_INVERSE:
+                {
+                    return true;
+                }
+                default:
+                {
+                    break;
+                }
+            }
+        }
+
+        return false;
+    }
+
     void SetMaterialProgramConstantType(HMaterial material, dmhash_t name_hash, dmRenderDDF::MaterialDesc::ConstantType type)
     {
         SetProgramConstantType(material->m_Constants, name_hash, type);

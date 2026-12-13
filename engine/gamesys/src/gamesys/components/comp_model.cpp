@@ -807,7 +807,10 @@ namespace dmGameSystem
         dmGraphics::VertexAttributeInfos infos;
         FillMaterialAttributeInfos(material, instance_declaration, &infos);
         InstanceTransformLayout layout;
-        return GetInstanceTransformLayout(infos, &layout) && layout.m_AnimationOffset < 0 && CanShareVertexData(infos);
+        // Per-draw world constants use the first visible model. GPU compaction
+        // selects that model only after the render object has been built.
+        return GetInstanceTransformLayout(infos, &layout) && layout.m_AnimationOffset < 0 &&
+               CanShareVertexData(infos) && !dmRender::GetMaterialHasWorldConstants(material);
     }
 
     static void SetRenderItemMaterial(ModelWorld* world, MeshRenderItem* render_item, dmRender::HMaterial material)
