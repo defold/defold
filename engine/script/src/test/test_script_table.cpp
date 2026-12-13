@@ -1301,12 +1301,14 @@ struct TableDecodeAllocationLimit
 {
     lua_Alloc m_Allocator;
     void*     m_UserData;
+    size_t    m_Peak;
     uint32_t  m_RejectedAllocations;
 };
 
 static void* AllocateLimitedTableDecode(void* user_data, void* ptr, size_t old_size, size_t new_size)
 {
     TableDecodeAllocationLimit* limit = (TableDecodeAllocationLimit*)user_data;
+    limit->m_Peak = dmMath::Max(limit->m_Peak, new_size);
     if (new_size > 1024 * 1024)
     {
         ++limit->m_RejectedAllocations;
@@ -1316,21 +1318,26 @@ static void* AllocateLimitedTableDecode(void* user_data, void* ptr, size_t old_s
     return limit->m_Allocator(limit->m_UserData, ptr, old_size, new_size);
 }
 
-// Verify that a corrupt entry count cannot trigger a large table preallocation.
-TEST_F(LuaTableTest, CorruptedTableCountDoesNotPreallocate)
+static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t payload_size, size_t* peak)
 {
     int top = lua_gettop(L);
+    char DM_ALIGNED(16) buffer[sizeof(dmScript::TableHeader) + sizeof(count) + 8192];
+    memset(buffer, 0, sizeof(buffer));
     lua_newtable(L);
-    lua_pushboolean(L, 1);
-    lua_setfield(L, -2, "field");
-    uint32_t buffer_used = dmScript::CheckTable(L, g_Buf, sizeof(g_Buf), -1);
+    uint32_t header_size = dmScript::CheckTable(L, buffer, sizeof(buffer), -1);
     lua_pop(L, 1);
 
-    uint32_t count = 1024 * 1024;
-    memcpy(g_Buf + sizeof(dmScript::TableHeader), &count, sizeof(count));
+    // Fail on the first key so only the initial table reservation depends on the count.
+    const uint32_t key_size = sizeof(buffer);
+    ASSERT_GE(payload_size, 2u + sizeof(key_size));
+    ASSERT_LE(header_size + payload_size, sizeof(buffer));
+    memcpy(buffer + sizeof(dmScript::TableHeader), &count, sizeof(count));
+    buffer[header_size] = LUA_TSTRING;
+    buffer[header_size + 1] = LUA_TBOOLEAN;
+    memcpy(buffer + header_size + 2, &key_size, sizeof(key_size));
     lua_pushcfunction(L, ParseTruncatedTable);
-    lua_pushlstring(L, g_Buf, buffer_used);
-    lua_pushnumber(L, buffer_used);
+    lua_pushlstring(L, buffer, header_size + payload_size);
+    lua_pushnumber(L, header_size + payload_size);
 
     TableDecodeAllocationLimit limit = {};
     limit.m_Allocator = lua_getallocf(L, &limit.m_UserData);
@@ -1342,6 +1349,31 @@ TEST_F(LuaTableTest, CorruptedTableCountDoesNotPreallocate)
     ASSERT_EQ(0u, limit.m_RejectedAllocations);
     lua_pop(L, 1);
     ASSERT_EQ(top, lua_gettop(L));
+    *peak = limit.m_Peak;
+}
+
+// An implausible count at the cap must not reserve more than a one-field control.
+TEST_F(LuaTableTest, TruncatedTableDoesNotPreallocate)
+{
+    size_t control = 0;
+    size_t truncated = 0;
+    size_t oversized = 0;
+    MeasureDecodeAllocation(L, 1, 6, &control);
+    MeasureDecodeAllocation(L, 1024, 6, &truncated);
+    MeasureDecodeAllocation(L, 1024 * 1024, 6, &oversized);
+    // Allow small differences in the formatted Lua errors across runtimes.
+    ASSERT_LE(truncated, 2 * control);
+    ASSERT_LE(oversized, 2 * control);
+}
+
+// Both counts fit the input byte budget. The hash reservation must stop at 1024 slots.
+TEST_F(LuaTableTest, LargeTablePreallocationIsCapped)
+{
+    size_t at_cap = 0;
+    size_t above_cap = 0;
+    MeasureDecodeAllocation(L, 1024, 8192, &at_cap);
+    MeasureDecodeAllocation(L, 4096, 8192, &above_cap);
+    ASSERT_LE(above_cap, at_cap);
 }
 
 TEST_F(LuaTableTest, CorruptedTables)

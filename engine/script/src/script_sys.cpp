@@ -1429,20 +1429,28 @@ union SaveLoadBuffer
         lua_rawseti(L, cache, 1);
 
         const size_t alignment = 16;
-        uint32_t table_size;
+        char* buffer;
         for (;;)
         {
-            table_size = CheckTableSize(L, 1);
-            const size_t required = (size_t)table_size + alignment - 1;
-            if (required < table_size)
+            char* storage = (char*)lua_touserdata(L, -1);
+            const size_t cached = storage ? lua_objlen(L, -1) : 0;
+            if (cached >= alignment)
             {
-                return luaL_error(L, "Could not allocate %d bytes for table serialization.", table_size);
+                buffer = (char*)DM_ALIGN(storage, alignment);
+                const size_t available = cached - (buffer - storage);
+                used = TryWriteTable(L, buffer, (uint32_t)dmMath::Min(available, (size_t)UINT32_MAX), 1);
+                if (used)
+                {
+                    break;
+                }
             }
 
-            const size_t cached = lua_objlen(L, -1);
-            if (cached >= required)
+            // A failed bounded write must lead to a larger buffer, even after alignment.
+            const uint32_t table_size = CheckTableSize(L, 1);
+            const size_t required = (size_t)table_size + (alignment - 1);
+            if (required < table_size || required <= cached)
             {
-                break;
+                return luaL_error(L, "Could not allocate %d bytes for table serialization.", table_size);
             }
 
             // Leave room for appends when replacing a buffer, with at most 64 KiB of extra space.
@@ -1454,12 +1462,10 @@ union SaveLoadBuffer
             }
 
             lua_pop(L, 1);
-            // Allocating userdata can run a finalizer that changes the table. Measure it again before writing.
+            // A finalizer can grow the table during allocation. Retry the bounded write.
             lua_newuserdata(L, capacity);
         }
 
-        char* buffer = (char*)DM_ALIGN(lua_touserdata(L, -1), alignment);
-        used = CheckTable(L, buffer, table_size, 1);
         lua_pushlstring(L, buffer, used);
         lua_insert(L, -2);
         lua_rawseti(L, cache, 1);
