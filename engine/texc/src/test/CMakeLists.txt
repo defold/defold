@@ -15,6 +15,7 @@ endfunction()
 texc_add_test(test_texc "${TEXC_TEST_DIR}/test_texc.cpp" "${TEXC_TEST_DIR}/test_texc_ktx2.cpp"
   "${TEXC_TEST_DIR}/test_texc_astc_failure.cpp" "${TEXC_TEST_DIR}/test_texc_buffer.cpp")
 texc_add_test(test_texc_image_ops "${TEXC_TEST_DIR}/test_texc_image_ops.cpp")
+texc_add_test(test_texc_static_init "${TEXC_TEST_DIR}/test_texc_static_init.cpp")
 
 # Link the standalone dispatch table and kernels without texc or any encoder.
 defold_add_executable(test_texc_resize "${TEXC_TEST_DIR}/test_texc_resize.cpp" ${TEXC_RESIZE_OBJECTS})

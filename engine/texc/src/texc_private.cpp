@@ -23,20 +23,29 @@
 
 namespace dmTexc
 {
-    // Select all operations together at library load, before native and JNI calls.
-    static const SimdKernels* const g_SimdKernels = GetTexcKernels();
+    // Select on first use so calls from other translation units' global initializers are safe.
+    static const SimdKernels* SelectedKernels()
+    {
+        static const SimdKernels* kernels = GetTexcKernels();
+        return kernels;
+    }
+
 #if defined(DM_TEXC_HAS_NEON)
-    static const bool g_UseNeon = g_SimdKernels->m_Version == DSIMD_VERSION_NEON;
+    static bool UseNeon()
+    {
+        return SelectedKernels()->m_Version == DSIMD_VERSION_NEON;
+    }
+
 #endif
 
     void PreMultiplyAlpha(uint8_t* data, uint32_t width, uint32_t height)
     {
-        g_SimdKernels->m_PreMultiply(data, width, height);
+        SelectedKernels()->m_PreMultiply(data, width, height);
     }
 
     bool ResizeRGBA8(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height)
     {
-        return g_SimdKernels->m_Resize(source, source_width, source_height, destination, width, height);
+        return SelectedKernels()->m_Resize(source, source_width, source_height, destination, width, height);
     }
 
 
@@ -83,7 +92,7 @@ namespace dmTexc
     void RGBA8888ToRGB565(const uint8_t* data, uint32_t width, uint32_t height, uint16_t* color_rgb)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (g_UseNeon)
+        if (UseNeon())
         {
             NEON::RGBA8888ToRGB565(data, width * height, color_rgb);
             return;
@@ -133,7 +142,7 @@ namespace dmTexc
     void RGBA8888ToRGBA4444(const uint8_t* data, uint32_t width, uint32_t height, uint16_t* color_rgba)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (g_UseNeon)
+        if (UseNeon())
         {
             NEON::RGBA8888ToRGBA4444(data, width * height, color_rgba);
             return;
@@ -232,7 +241,7 @@ namespace dmTexc
     void RGBA8888ToRGB888(const uint8_t* data, uint32_t width, uint32_t height, uint8_t* color_rgb)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (g_UseNeon)
+        if (UseNeon())
         {
             NEON::RGBA8888ToRGB888(data, width * height, color_rgb);
             return;
@@ -250,7 +259,7 @@ namespace dmTexc
     void FlipImageX_RGBA8888(uint32_t* data, uint32_t width, uint32_t height)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (g_UseNeon)
+        if (UseNeon())
         {
             NEON::FlipImageX((uint8_t*)data, width, height, 4);
             return;
@@ -285,7 +294,7 @@ namespace dmTexc
     void FlipImageX_RGBA32F(float* data, uint32_t width, uint32_t height)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (g_UseNeon)
+        if (UseNeon())
         {
             NEON::FlipImageX((uint8_t*)data, width, height, 16);
             return;
@@ -375,7 +384,7 @@ namespace dmTexc
             return 0;
         }
 
-        g_SimdKernels->m_ResizeHDR((const float*)image->m_Data, image->m_Width, image->m_Height, (float*)resized->m_Data, width, height);
+        SelectedKernels()->m_ResizeHDR((const float*)image->m_Data, image->m_Width, image->m_Height, (float*)resized->m_Data, width, height);
 
         return resized;
     }
@@ -489,7 +498,7 @@ namespace dmTexc
             uint16_t* dst = (uint16_t*)out_data;
             uint32_t component_count = input_data_size / sizeof(float);
 #if defined(DM_TEXC_HAS_NEON)
-            if (g_UseNeon)
+            if (UseNeon())
             {
                 NEON::FloatToHalf(src, component_count, dst);
                 return true;
@@ -511,7 +520,7 @@ namespace dmTexc
     // We merge all the required steps to optimize since this blocks the editor UI while this is generated
     void ConvertPremultiplyAndFlip_ABGR8888ToRGBA8888(const uint8_t* input_data, uint8_t* output_data, uint32_t width, uint32_t height)
     {
-        g_SimdKernels->m_Preview(input_data, output_data, width, height);
+        SelectedKernels()->m_Preview(input_data, output_data, width, height);
     }
 
     void DitherRGBA4444(uint8_t* data, uint32_t width, uint32_t height)
@@ -538,7 +547,7 @@ namespace dmTexc
     void DitherRGBx565(uint8_t* data, uint32_t width, uint32_t height)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (g_UseNeon)
+        if (UseNeon())
         {
             NEON::DitherRGBx565(data, width, height);
             return;
