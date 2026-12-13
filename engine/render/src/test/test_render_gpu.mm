@@ -1125,6 +1125,7 @@ TEST_F(GpuIndirectTest, PackedNormalMatrices)
         dmRender::Enable(m_Render, items[i], true);
     }
 
+    dmGraphics::HStorageBuffer previous_output = 0;
     const int32_t layouts[][3] = { { 100, 0, 64 }, { 100, 36, 0 }, { 36, -1, 0 } };
     for (uint32_t layout = 0; layout < DM_ARRAY_SIZE(layouts); ++layout)
     {
@@ -1136,6 +1137,13 @@ TEST_F(GpuIndirectTest, PackedNormalMatrices)
         object.m_VertexCount = 36;
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 2, stride, world_offset, normal_offset, 3));
         dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.m_Batches[0];
+        // Swapping the two matrix offsets changes the output, but the same storage still fits.
+        if (layout && layouts[layout - 1][0] == layouts[layout][0])
+        {
+            ASSERT_EQ(previous_output, batch->m_InstanceBuffer);
+        }
+
+        previous_output = batch->m_InstanceBuffer;
         uint32_t arguments[5];
         ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
         ASSERT_EQ(2u, arguments[1]);

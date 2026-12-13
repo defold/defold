@@ -48,6 +48,18 @@ namespace dmRender
                      BOUNDING_VOLUME_AABB == 2 && BOUNDING_VOLUME_OBB == 3,
                      Invalid_GpuCullingBounds_Types);
 
+    // Must match the workgroup size, scratch layout and passes in culling_instances.cp.
+    static const uint32_t GROUP_SIZE = 128;
+    static const uint32_t GROUP_WORDS = 5;
+    static const uint32_t ARGUMENT_WORDS = 5;
+
+    enum CullingPass
+    {
+        CULLING_PASS_TEST    = 0,
+        CULLING_PASS_SCAN    = 1,
+        CULLING_PASS_SCATTER = 2,
+    };
+
     void InitializeGpuIndirect(HRenderContext context, const RenderContextParams& params)
     {
         GpuCullingContext& gpu = context->m_GpuCullingContext;
@@ -64,10 +76,7 @@ namespace dmRender
         gpu.m_DrawEnabled = 0;
         gpu.m_StatisticsEnabled = params.m_GpuCullingStatistics;
         memset(&gpu.m_Frustum, 0, sizeof(gpu.m_Frustum));
-        gpu.m_PlanesLocation = dmGraphics::INVALID_UNIFORM_LOCATION;
-        gpu.m_ParamsLocation = dmGraphics::INVALID_UNIFORM_LOCATION;
-        gpu.m_InstanceParamsLocation = dmGraphics::INVALID_UNIFORM_LOCATION;
-        gpu.m_ViewLocation = dmGraphics::INVALID_UNIFORM_LOCATION;
+
         if (!params.m_GpuCullingEnabled ||
             !dmGraphics::IsContextFeatureSupported(context->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_COMPUTE_SHADER) ||
             !dmGraphics::IsContextFeatureSupported(context->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_STORAGE_BUFFER) ||
@@ -101,28 +110,10 @@ namespace dmRender
             return;
         }
 
-        for (uint32_t i = 0; i < dmGraphics::GetUniformCount(gpu.m_Program); ++i)
-        {
-            dmGraphics::Uniform uniform;
-            dmGraphics::GetUniform(gpu.m_Program, i, &uniform);
-            if (uniform.m_NameHash == dmHashString64("frustum_planes"))
-            {
-                gpu.m_PlanesLocation = uniform.m_Location;
-            }
-            else if (uniform.m_NameHash == dmHashString64("culling_params"))
-            {
-                gpu.m_ParamsLocation = uniform.m_Location;
-            }
-            else if (uniform.m_NameHash == dmHashString64("instance_params"))
-            {
-                gpu.m_InstanceParamsLocation = uniform.m_Location;
-            }
-            else if (uniform.m_NameHash == dmHashString64("view"))
-            {
-                gpu.m_ViewLocation = uniform.m_Location;
-            }
-        }
-
+        gpu.m_PlanesLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "frustum_planes");
+        gpu.m_ParamsLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "culling_params");
+        gpu.m_InstanceParamsLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "instance_params");
+        gpu.m_ViewLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "view");
         assert(gpu.m_PlanesLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
         assert(gpu.m_ParamsLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
         assert(gpu.m_InstanceParamsLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
@@ -206,6 +197,8 @@ namespace dmRender
 
             item.m_GpuSlot = gpu.m_RenderSlots.Size();
             gpu.m_RenderSlots.Push(slot);
+            MarkGpuBoundsDirty(context, slot);
+            MarkGpuWorldDirty(context, slot);
         }
         else
         {
@@ -222,12 +215,6 @@ namespace dmRender
             item.m_GpuSlot = ~0u;
         }
 
-        if (eligible)
-        {
-            MarkGpuBoundsDirty(context, slot);
-            MarkGpuWorldDirty(context, slot);
-        }
-
         ++gpu.m_SlotRevision;
         context->m_RenderItemDispatches[item.m_Dispatch]->m_GpuBatchRevision = ++gpu.m_BatchRevision;
         context->m_RenderList[slot].m_FrustumHash = FRUSTUM_HASH_UNINITIALIZED;
@@ -237,27 +224,6 @@ namespace dmRender
     {
         const PersistentRenderItem& item = context->m_PersistentRenderItems[(uint32_t)handle];
         return context->m_GpuCullingContext.m_DrawEnabled && item.m_GpuSlot != ~0u && item.m_BoundingVolumeType != BOUNDING_VOLUME_NONE;
-    }
-
-    static HGpuRenderBatch NewGpuRenderBatch()
-    {
-        GpuRenderBatch* batch = new GpuRenderBatch;
-        batch->m_FallbackBuffer = 0;
-        batch->m_ListCache = 0;
-        batch->m_CachedSlots = 0;
-        batch->m_ListGeneration = 0;
-        batch->m_SlotBuffer = 0;
-        batch->m_InstanceBuffer = 0;
-        batch->m_VisibleInstanceProgram = 0;
-        batch->m_ArgumentBuffer = 0;
-        batch->m_Readback = 0;
-        batch->m_StatisticsCandidates = 0;
-        batch->m_StatisticsVisible = 0;
-        batch->m_StatisticsFrame = 0;
-        batch->m_SlotRevision = 0;
-        batch->m_Computed = 0;
-        batch->m_StatisticsDirty = 0;
-        return batch;
     }
 
     static void DeleteGpuRenderBatch(HRenderContext context, HGpuRenderBatch batch)
@@ -387,7 +353,27 @@ namespace dmRender
         return true;
     }
 
-    static Result AddToRenderCpuBatch(HRenderContext context, RenderObject* object, HGpuRenderBatch batch, const uint32_t* slots, uint32_t count, uint32_t stride, int32_t world_offset, int32_t normal_offset, uint32_t normal_dimension)
+    static bool EnsureGpuBatchCapacity(HRenderContext context, HGpuRenderBatch batch, uint32_t count, uint32_t stride, uint32_t groups)
+    {
+        // Changing the offsets requires new outputs, but the same storage fits.
+        // A stride change can switch between matrices and compact instance IDs.
+        bool stride_changed = !batch->m_Computed || batch->m_Stride != stride;
+        if (!stride_changed && count <= batch->m_Slots.Size())
+        {
+            return true;
+        }
+
+        // The shader stores a count and four visibility words per group after the draw arguments.
+        const uint32_t scratch_words = groups > 1 ? groups * GROUP_WORDS : 0;
+        const uint32_t argument_bytes = (ARGUMENT_WORDS + scratch_words) * sizeof(uint32_t);
+        return ResizeStorageBuffer(context, &batch->m_SlotBuffer, (uint64_t)count * sizeof(uint32_t), false) &&
+               ResizeStorageBuffer(context, &batch->m_InstanceBuffer, (uint64_t)count * stride, stride_changed) &&
+               ResizeStorageBuffer(context, &batch->m_ArgumentBuffer, argument_bytes, false);
+    }
+
+    static Result AddToRenderCpuBatch(HRenderContext context, RenderObject* object, HGpuRenderBatch batch,
+                                      const uint32_t* slots, uint32_t count, uint32_t stride,
+                                      int32_t world_offset, int32_t normal_offset, uint32_t normal_dimension)
     {
         // GPU classification has already bypassed CPU visibility and packing.
         // Recover both here if a storage-buffer limit or allocation prevents compaction.
@@ -437,7 +423,8 @@ namespace dmRender
 
         if (!batch->m_FallbackBuffer)
         {
-            batch->m_FallbackBuffer = dmGraphics::NewVertexBuffer(context->m_GraphicsContext, visible * stride, instances.Begin(), dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+            batch->m_FallbackBuffer = dmGraphics::NewVertexBuffer(context->m_GraphicsContext, visible * stride,
+                                                                  instances.Begin(), dmGraphics::BUFFER_USAGE_STREAM_DRAW);
         }
         else
         {
@@ -593,7 +580,58 @@ namespace dmRender
         return false;
     }
 
-    Result AddToRender(HRenderContext context, RenderObject* object, const uint32_t* slots, uint32_t count, uint32_t stride, int32_t world_offset, int32_t normal_offset, uint32_t normal_dimension)
+    static void DispatchGpuCulling(HRenderContext context, HGpuRenderBatch batch, uint32_t groups)
+    {
+        dmGraphics::HContext graphics = context->m_GraphicsContext;
+        const GpuCullingContext& gpu = context->m_GpuCullingContext;
+        dmGraphics::EnableProgram(graphics, gpu.m_Program);
+        if (batch->m_Frustum.m_NumPlanes)
+        {
+            dmGraphics::SetConstantV4(graphics, batch->m_Frustum.m_Planes, batch->m_Frustum.m_NumPlanes, gpu.m_PlanesLocation);
+        }
+
+        Vector4 params((float)batch->m_Slots.Size(), (float)batch->m_Frustum.m_NumPlanes,
+                       batch->m_Stride / 4.0f, batch->m_WorldOffset / 4.0f);
+        Vector4 instance_params(batch->m_NormalOffset / 4.0f, batch->m_VisibleInstanceProgram ? 1.0f : 0.0f,
+                                (float)batch->m_NormalDimension, CULLING_PASS_TEST);
+        dmGraphics::SetConstantV4(graphics, &params, 1, gpu.m_ParamsLocation);
+        dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
+        dmGraphics::SetConstantM4(graphics, (const Vector4*)&batch->m_View, 1, gpu.m_ViewLocation);
+
+        // Borrow the compute bindings only for the duration of this dispatch.
+        dmGraphics::HStorageBuffer buffers[] = {
+            gpu.m_BoundsBuffer, gpu.m_WorldBuffer, batch->m_SlotBuffer, batch->m_InstanceBuffer, batch->m_ArgumentBuffer
+        };
+        dmGraphics::HStorageBuffer previous[DM_ARRAY_SIZE(buffers)];
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
+        {
+            previous[i] = dmGraphics::GetBoundStorageBuffer(graphics, 0, i);
+            dmGraphics::EnableStorageBuffer(graphics, buffers[i], 0, i);
+        }
+
+        dmGraphics::DispatchCompute(graphics, groups, 1, 1);
+        if (groups > 1)
+        {
+            // Scan group counts, then scatter visible instances in draw order.
+            instance_params.setW(CULLING_PASS_SCAN);
+            dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
+            dmGraphics::DispatchCompute(graphics, 1, 1, 1);
+            instance_params.setW(CULLING_PASS_SCATTER);
+            dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
+            dmGraphics::DispatchCompute(graphics, groups, 1, 1);
+        }
+
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
+        {
+            dmGraphics::EnableStorageBuffer(graphics, previous[i], 0, i);
+        }
+
+        dmGraphics::DisableProgram(graphics);
+        DM_PROPERTY_ADD_U32(rmtp_GpuIndirectPasses, groups > 1 ? 3 : 1);
+    }
+
+    Result AddToRender(HRenderContext context, RenderObject* object, const uint32_t* slots, uint32_t count,
+                       uint32_t stride, int32_t world_offset, int32_t normal_offset, uint32_t normal_dimension)
     {
         DM_PROFILE("GpuModelBatch");
         if (!context)
@@ -625,7 +663,7 @@ namespace dmRender
                 gpu.m_Batches.OffsetCapacity(dmMath::Max(16u, gpu.m_Batches.Capacity() / 2));
             }
 
-            gpu.m_Batches.Push(NewGpuRenderBatch());
+            gpu.m_Batches.Push(new GpuRenderBatch());
         }
 
         HGpuRenderBatch batch = gpu.m_Batches[index];
@@ -646,7 +684,7 @@ namespace dmRender
 
         if (batch->m_Readback)
         {
-            uint32_t arguments[5];
+            uint32_t arguments[ARGUMENT_WORDS];
             if (dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments))
             {
                 batch->m_StatisticsCandidates = batch->m_ReadbackCandidates;
@@ -663,16 +701,11 @@ namespace dmRender
                                   (!cached_membership && memcmp(batch->m_Slots.Begin(), slots, count * sizeof(uint32_t)));
         batch->m_ListCache = gpu.m_DrawCache;
         batch->m_ListGeneration = gpu.m_DrawCache ? gpu.m_DrawCache->m_Generation : 0;
-        batch->m_CachedSlots = slots;
-        bool layout_changed = !batch->m_Computed || batch->m_Stride != stride || batch->m_WorldOffset != world_offset || batch->m_NormalOffset != normal_offset || batch->m_NormalDimension != normal_dimension;
-        bool output_resized = !batch->m_InstanceBuffer || layout_changed || dmGraphics::GetStorageBufferSize(graphics, batch->m_InstanceBuffer) < (uint64_t)count * stride;
-        const uint32_t groups = (count + 127) / 128;
-        // The shader stores a count and four visibility words per group after the draw arguments.
-        const uint32_t argument_bytes = (groups > 1 ? 5 + groups * 5 : 5) * sizeof(uint32_t);
-        bool new_arguments = !batch->m_ArgumentBuffer || dmGraphics::GetStorageBufferSize(graphics, batch->m_ArgumentBuffer) < argument_bytes;
-        if (!ResizeStorageBuffer(context, &batch->m_SlotBuffer, (uint64_t)count * sizeof(uint32_t), false) ||
-            !ResizeStorageBuffer(context, &batch->m_InstanceBuffer, (uint64_t)count * stride, layout_changed) ||
-            !ResizeStorageBuffer(context, &batch->m_ArgumentBuffer, argument_bytes, false) ||
+        batch->m_CachedSlots = gpu.m_DrawCache ? slots : 0;
+
+        const uint32_t groups = (count + GROUP_SIZE - 1) / GROUP_SIZE;
+        dmGraphics::HStorageBuffer previous_arguments = batch->m_ArgumentBuffer;
+        if (!EnsureGpuBatchCapacity(context, batch, count, stride, groups) ||
             !UploadGpuInputs(context, &gpu.m_BoundsBuffer, gpu.m_Bounds, gpu.m_DirtyBoundsSlots) ||
             !UploadGpuInputs(context, &gpu.m_WorldBuffer, gpu.m_Worlds, gpu.m_DirtyWorldSlots))
         {
@@ -687,7 +720,6 @@ namespace dmRender
             return result;
         }
 
-        layout_changed |= output_resized;
         if (membership_changed)
         {
             if (batch->m_Slots.Capacity() < count)
@@ -716,7 +748,10 @@ namespace dmRender
         }
 
         uint32_t first_index = object->m_VertexStart / (object->m_IndexType == dmGraphics::TYPE_UNSIGNED_INT ? 4u : 2u);
-        bool arguments_changed = new_arguments || !batch->m_Computed || batch->m_IndexCount != object->m_VertexCount || batch->m_FirstIndex != first_index;
+        bool arguments_changed = !batch->m_Computed || batch->m_ArgumentBuffer != previous_arguments ||
+                                 batch->m_IndexCount != object->m_VertexCount || batch->m_FirstIndex != first_index;
+        bool layout_changed = batch->m_Stride != stride || batch->m_WorldOffset != world_offset ||
+                              batch->m_NormalOffset != normal_offset || batch->m_NormalDimension != normal_dimension;
         bool recompute = membership_changed || layout_changed || arguments_changed ||
                          batch->m_Frustum.m_NumPlanes != gpu.m_Frustum.m_NumPlanes ||
                          memcmp(batch->m_Frustum.m_Planes, gpu.m_Frustum.m_Planes, gpu.m_Frustum.m_NumPlanes * sizeof(Vector4)) != 0 ||
@@ -729,47 +764,10 @@ namespace dmRender
             // upload, which would submit the preceding command encoder on WebGPU.
             if (arguments_changed)
             {
-                uint32_t arguments[5] = { object->m_VertexCount, 0, first_index, 0, 0 };
+                uint32_t arguments[ARGUMENT_WORDS] = { object->m_VertexCount, 0, first_index, 0, 0 };
                 dmGraphics::SetStorageBufferSubData(graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments);
             }
 
-            dmGraphics::EnableProgram(graphics, gpu.m_Program);
-            if (gpu.m_Frustum.m_NumPlanes)
-            {
-                dmGraphics::SetConstantV4(graphics, gpu.m_Frustum.m_Planes, gpu.m_Frustum.m_NumPlanes, gpu.m_PlanesLocation);
-            }
-
-            Vector4 params((float)count, (float)gpu.m_Frustum.m_NumPlanes, stride / 4.0f, world_offset / 4.0f);
-            Vector4 instance_params(normal_offset / 4.0f, batch->m_VisibleInstanceProgram ? 1.0f : 0.0f, (float)normal_dimension, 0);
-            dmGraphics::SetConstantV4(graphics, &params, 1, gpu.m_ParamsLocation);
-            dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
-            dmGraphics::SetConstantM4(graphics, (const Vector4*)&context->m_View, 1, gpu.m_ViewLocation);
-            dmGraphics::HStorageBuffer buffers[] = { gpu.m_BoundsBuffer, gpu.m_WorldBuffer, batch->m_SlotBuffer, batch->m_InstanceBuffer, batch->m_ArgumentBuffer };
-            dmGraphics::HStorageBuffer previous[DM_ARRAY_SIZE(buffers)];
-            for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
-            {
-                previous[i] = dmGraphics::GetBoundStorageBuffer(graphics, 0, i);
-                dmGraphics::EnableStorageBuffer(graphics, buffers[i], 0, i);
-            }
-
-            dmGraphics::DispatchCompute(graphics, groups, 1, 1);
-            if (groups > 1)
-            {
-                // Scan group counts, then scatter visible instances in draw order.
-                instance_params.setW(1.0f);
-                dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
-                dmGraphics::DispatchCompute(graphics, 1, 1, 1);
-                instance_params.setW(2.0f);
-                dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
-                dmGraphics::DispatchCompute(graphics, groups, 1, 1);
-            }
-
-            for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
-            {
-                dmGraphics::EnableStorageBuffer(graphics, previous[i], 0, i);
-            }
-
-            dmGraphics::DisableProgram(graphics);
             batch->m_Frustum = gpu.m_Frustum;
             batch->m_View = context->m_View;
             batch->m_Stride = stride;
@@ -778,9 +776,9 @@ namespace dmRender
             batch->m_NormalDimension = normal_dimension;
             batch->m_IndexCount = object->m_VertexCount;
             batch->m_FirstIndex = first_index;
+            DispatchGpuCulling(context, batch, groups);
             batch->m_Computed = 1;
             batch->m_StatisticsDirty = 1;
-            DM_PROPERTY_ADD_U32(rmtp_GpuIndirectPasses, groups > 1 ? 3 : 1);
         }
 
         batch->m_Revision = gpu.m_Revision;
@@ -789,7 +787,7 @@ namespace dmRender
         // If a previous readback is pending, capture the newer result once ready.
         if (gpu.m_StatisticsEnabled && batch->m_StatisticsDirty && !batch->m_Readback)
         {
-            batch->m_Readback = dmGraphics::RequestStorageBufferReadback(graphics, batch->m_ArgumentBuffer, 0, 5 * sizeof(uint32_t));
+            batch->m_Readback = dmGraphics::RequestStorageBufferReadback(graphics, batch->m_ArgumentBuffer, 0, ARGUMENT_WORDS * sizeof(uint32_t));
             if (batch->m_Readback)
             {
                 batch->m_ReadbackCandidates = count;

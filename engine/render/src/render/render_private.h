@@ -544,21 +544,15 @@ namespace dmRender
 
     struct GpuCullingContext
     {
-        dmGraphics::HStorageBuffer   m_BoundsBuffer;
+        dmIntersection::Frustum      m_Frustum;
+        dmArray<dmVMath::Matrix4>    m_Worlds;
         dmArray<GpuCullingBounds>    m_Bounds;
         // Queues retain renderer slots until upload so slot moves resolve current ownership.
+        dmArray<uint32_t>            m_DirtyWorldSlots;
         dmArray<uint32_t>            m_DirtyBoundsSlots;
-        dmGraphics::HProgram         m_Program;
-        dmGraphics::HStorageBuffer   m_WorldBuffer;
-        dmGraphics::HUniformLocation m_PlanesLocation;
-        dmGraphics::HUniformLocation m_ParamsLocation;
-        dmGraphics::HUniformLocation m_InstanceParamsLocation;
-        dmGraphics::HUniformLocation m_ViewLocation;
-        dmArray<dmVMath::Matrix4>    m_Worlds;
         // Dense GPU slot -> renderer slot. Items retain the reverse mapping.
         dmArray<uint32_t>            m_RenderSlots;
         dmArray<uint32_t>            m_UploadSlots;
-        dmArray<uint32_t>            m_DirtyWorldSlots;
         // The context owns reusable outputs for GPU instance submissions.
         dmArray<HGpuRenderBatch>     m_Batches;
         // Indexed by render object, populated only up to the last indirect draw.
@@ -566,7 +560,13 @@ namespace dmRender
         dmArray<GpuRenderListCache*> m_DrawCaches;
         dmArray<GpuRenderListSource> m_DrawSources;
         GpuRenderListCache*          m_DrawCache;
-        dmIntersection::Frustum      m_Frustum;
+        dmGraphics::HStorageBuffer   m_WorldBuffer;
+        dmGraphics::HStorageBuffer   m_BoundsBuffer;
+        dmGraphics::HProgram         m_Program;
+        dmGraphics::HUniformLocation m_PlanesLocation;
+        dmGraphics::HUniformLocation m_ParamsLocation;
+        dmGraphics::HUniformLocation m_InstanceParamsLocation;
+        dmGraphics::HUniformLocation m_ViewLocation;
         uint64_t                     m_Revision;
         uint64_t                     m_SlotRevision;
         uint64_t                     m_BatchRevision;

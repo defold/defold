@@ -10,6 +10,11 @@ const uint BOUNDING_VOLUME_SPHERE = 1u;
 const uint BOUNDING_VOLUME_AABB = 2u;
 const uint BOUNDING_VOLUME_OBB = 3u;
 
+// Must match dmRender::CullingPass.
+const uint CULLING_PASS_TEST = 0u;
+const uint CULLING_PASS_SCAN = 1u;
+const uint CULLING_PASS_SCATTER = 2u;
+
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, binding = 0) readonly buffer Bounds
@@ -211,7 +216,7 @@ void main()
     uint bit = 1u << (lane % 32u);
     uint pass = uint(instance_params.w);
 
-    if (pass == 1u)
+    if (pass == CULLING_PASS_SCAN)
     {
         scan_counts((count + GROUP_SIZE - 1u) / GROUP_SIZE, lane);
         return;
@@ -222,14 +227,14 @@ void main()
     if (lane < 4u)
     {
         visibility[lane] = 0u;
-        if (pass == 2u)
+        if (pass == CULLING_PASS_SCATTER)
         {
             visibility[lane] = arguments[group + 1u + lane];
         }
     }
     barrier();
 
-    if (pass == 0u)
+    if (pass == CULLING_PASS_TEST)
     {
         if (index < count)
         {
@@ -281,7 +286,7 @@ void main()
     {
         destination += uint(bitCount(visibility[i]));
     }
-    if (pass == 2u)
+    if (pass == CULLING_PASS_SCATTER)
     {
         destination += arguments[group];
         slot = slots[index];
