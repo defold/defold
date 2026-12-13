@@ -23,6 +23,7 @@
 #include <dlib/hash.h>
 #include <dlib/log.h>
 #include <dlib/time.h>
+#include <script/script_instance.h>
 
 #define DEFAULT_URL "__default_url"
 
@@ -41,6 +42,20 @@ static int GetURLCallback(lua_State* L)
     assert(*user_data == 1);
     lua_getglobal(L, DEFAULT_URL);
     return 1;
+}
+
+static int CountGetURLCallback(lua_State* L)
+{
+    int* count = (int*) lua_touserdata(L, lua_upvalueindex(1));
+    ++(*count);
+    return GetURLCallback(L);
+}
+
+static int ClearInstanceAndGetURL(lua_State* L)
+{
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    return GetURLCallback(L);
 }
 
 static const luaL_reg META_TABLE[] =
@@ -90,6 +105,160 @@ protected:
     lua_State* L;
     dmMessage::URL m_DefaultURL;
 };
+
+// Only built-in userdata with the matching native type can provide a cached URL.
+TEST_F(ScriptMsgTest, RecognizesNativeScriptInstanceLayout)
+{
+    static const luaL_reg NO_METHODS[] = { { 0, 0 } };
+    const char* names[] = { dmScript::SCRIPT_INSTANCE_NAME_GAMEOBJECT, dmScript::SCRIPT_INSTANCE_NAME_GUI, dmScript::SCRIPT_INSTANCE_NAME_RENDER };
+    dmScript::RegisterUserType(L, "OtherTestUserdata", NO_METHODS, NO_METHODS);
+
+    dmScript::ScriptInstance* instance = (dmScript::ScriptInstance*)lua_newuserdata(L, sizeof(dmScript::ScriptInstance));
+    dmMessage::URL native_url = m_DefaultURL;
+    native_url.m_Path = dmHashString64("native_path");
+    lua_pushvalue(L, -1);
+    dmScript::SetInstance(L);
+
+    dmMessage::URL url;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(names); ++i)
+    {
+        instance->m_Type = dmScript::RegisterUserType(L, names[i], NO_METHODS, NO_METHODS);
+        dmScript::SetURL(instance, native_url);
+        luaL_getmetatable(L, "OtherTestUserdata");
+        lua_setmetatable(L, -2);
+        ASSERT_FALSE(dmScript::GetURL(L, &url));
+
+        luaL_getmetatable(L, names[i]);
+        lua_setmetatable(L, -2);
+        ASSERT_TRUE(dmScript::GetURL(L, &url));
+        ASSERT_EQ(native_url.m_Socket, url.m_Socket);
+        ASSERT_EQ(native_url.m_Path, url.m_Path);
+        ASSERT_EQ(native_url.m_Fragment, url.m_Fragment);
+
+        instance->m_Type = dmHashString32(names[(i + 1) % DM_ARRAY_SIZE(names)]);
+        ASSERT_FALSE(dmScript::GetURL(L, &url));
+    }
+
+    lua_pop(L, 1);
+}
+
+// A component lookup uses one sender read for local strings, cached URLs and hashes.
+TEST_F(ScriptMsgTest, TryResolveURLUsesOneSenderRead)
+{
+    int sender_reads = 0;
+    luaL_getmetatable(L, "ScriptMsgTest");
+    lua_pushlightuserdata(L, &sender_reads);
+    lua_pushcclosure(L, CountGetURLCallback, 1);
+    lua_setfield(L, -2, dmScript::META_TABLE_GET_URL);
+    lua_pop(L, 1);
+
+    dmMessage::URL receiver;
+    dmMessage::URL sender;
+    lua_pushstring(L, "/pfx#pfx_order_complete");
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    ASSERT_EQ(1, sender_reads);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("/pfx"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("pfx_order_complete"), receiver.m_Fragment);
+    ASSERT_EQ(m_DefaultURL.m_Socket, sender.m_Socket);
+    ASSERT_EQ(m_DefaultURL.m_Path, sender.m_Path);
+    ASSERT_EQ(m_DefaultURL.m_Fragment, sender.m_Fragment);
+    lua_pop(L, 1);
+
+    dmScript::PushURL(L, receiver);
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    ASSERT_EQ(2, sender_reads);
+    ASSERT_EQ(dmHashString64("/pfx"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("pfx_order_complete"), receiver.m_Fragment);
+    lua_pop(L, 1);
+
+    dmScript::PushHash(L, dmHashString64("/pfx"));
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    ASSERT_EQ(3, sender_reads);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("/pfx"), receiver.m_Path);
+    ASSERT_EQ(0, receiver.m_Fragment);
+    lua_pop(L, 1);
+
+    lua_pushstring(L, "default_socket:/pfx#pfx_order_complete");
+    ASSERT_EQ(0, dmScript::ResolveURL(L, -1, &receiver, 0));
+    ASSERT_EQ(3, sender_reads);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("/pfx"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("pfx_order_complete"), receiver.m_Fragment);
+    lua_pop(L, 1);
+}
+
+TEST_F(ScriptMsgTest, TryResolveURLUsesOriginalCallerForRelativePath)
+{
+    int top = lua_gettop(L);
+    dmMessage::URL receiver;
+    dmMessage::URL sender;
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, top + 1, &receiver, &sender));
+    ASSERT_EQ(m_DefaultURL.m_Fragment, receiver.m_Fragment);
+    ASSERT_EQ(top, lua_gettop(L));
+
+    luaL_getmetatable(L, "ScriptMsgTest");
+    lua_pushcfunction(L, ClearInstanceAndGetURL);
+    lua_setfield(L, -2, dmScript::META_TABLE_GET_URL);
+    lua_pop(L, 1);
+
+    lua_pushliteral(L, "child#factory");
+    ASSERT_EQ(dmScript::URL_RESOLVE_OK, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("child"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("factory"), receiver.m_Fragment);
+    ASSERT_EQ(m_DefaultURL.m_Path, sender.m_Path);
+    ASSERT_EQ(top + 1, lua_gettop(L));
+    lua_pop(L, 1);
+}
+
+// A caller kept on the stack resolves shorthand, relative paths and URL userdata after the current instance changes.
+TEST_F(ScriptMsgTest, ResolveURLWithStackCaller)
+{
+    dmScript::GetInstance(L);
+    int self = lua_gettop(L);
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmScript::URLResolveParams caller;
+    dmScript::GetLuaURLResolveParams(L, self, dmScript::GetUserType(L, self), &caller);
+
+    dmMessage::URL receiver;
+    lua_pushliteral(L, "#factory");
+    dmScript::ResolveURL(L, -1, &receiver, caller);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(m_DefaultURL.m_Path, receiver.m_Path);
+    ASSERT_EQ(dmHashString64("factory"), receiver.m_Fragment);
+    lua_pop(L, 1);
+
+    lua_pushliteral(L, "child#factory");
+    dmScript::ResolveURL(L, -1, &receiver, caller);
+    ASSERT_EQ(m_DefaultURL.m_Socket, receiver.m_Socket);
+    ASSERT_EQ(dmHashString64("child"), receiver.m_Path);
+    ASSERT_EQ(dmHashString64("factory"), receiver.m_Fragment);
+    lua_pop(L, 1);
+
+    dmScript::PushURL(L, m_DefaultURL);
+    dmScript::ResolveURL(L, -1, &receiver, caller);
+    ASSERT_EQ(m_DefaultURL.m_Fragment, receiver.m_Fragment);
+    lua_pop(L, 2);
+}
+
+// Native callers get explicit status for an unsupported value or missing sender.
+TEST_F(ScriptMsgTest, TryResolveURLReportsFailure)
+{
+    dmMessage::URL receiver;
+    dmMessage::URL sender;
+    lua_pushboolean(L, 0);
+    ASSERT_EQ(dmScript::URL_RESOLVE_INVALID_TYPE, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    lua_pop(L, 1);
+
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    lua_pushstring(L, "/pfx#pfx_order_complete");
+    ASSERT_EQ(dmScript::URL_RESOLVE_NO_SENDER, dmScript::TryResolveURL(L, -1, &receiver, &sender));
+    lua_pop(L, 1);
+}
 
 TEST_F(ScriptMsgTest, TestURLNewAndIndex)
 {
@@ -682,6 +851,31 @@ TEST_F(ScriptMsgTest, TestPost)
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::DeleteSocket(socket));
 
     ASSERT_EQ(top, lua_gettop(L));
+}
+
+static void CheckPostedURLPaths(dmMessage::Message* message, void*)
+{
+    EXPECT_EQ(dmHashString64("/target"), message->m_Receiver.m_Path);
+    EXPECT_EQ(dmHashString64("/sender"), message->m_Sender.m_Path);
+}
+
+// An extension may reuse the receiver userdata to return its sender URL. Each address must keep its own path.
+TEST_F(ScriptMsgTest, PostCopiesReceiverBeforeReadingSender)
+{
+    luaL_getmetatable(L, "ScriptMsgTest");
+    lua_setglobal(L, "instance_meta");
+    const char script[] =
+        "local target = msg.url('default_socket:/target')\n"
+        "local reads = 0\n"
+        "function instance_meta.__get_url()\n"
+        "    reads = reads + 1\n"
+        "    target.path = hash('/sender')\n"
+        "    return target\n"
+        "end\n"
+        "msg.post(target, 'probe')\n"
+        "assert(reads == 1)";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    EXPECT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedURLPaths, 0));
 }
 
 TEST_F(ScriptMsgTest, TestFailPost)

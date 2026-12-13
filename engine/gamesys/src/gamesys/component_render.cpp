@@ -22,6 +22,7 @@
 #include <gameobject/component.h>
 #include <render/render_command.h>
 #include <render/render_frame.h>
+#include <render/render_graphics_service.h>
 
 #include "component_render.h"
 #include "component_render_state_private.h"
@@ -47,6 +48,7 @@ namespace dmGameSystem
         dmRender::HRenderFrameQueue               m_Queue;
         // Active only during traversal, not while producer credit is merely reserved.
         dmRender::HRenderFrameStorage             m_ActiveFrame;
+        dmRender::RenderFramePreparation          m_FramePreparation;
     };
 
     // Game-owner association for one generational collection handle. Lifetime slots
@@ -72,10 +74,29 @@ namespace dmGameSystem
         {
             dmGraphics::BeginFrame(dmRender::GetGraphicsContext(context->m_RenderContext));
         }
-        dmRender::BeginRenderFrameConsumption(context->m_RenderContext, frame);
-        ConsumeComponentRenderFrame(context->m_StateContext, frame);
+        dmRender::BeginRenderFrameConsumption(context->m_RenderContext, frame, context->m_FramePreparation);
+        BeginComponentRenderFrameConsumption(context->m_StateContext, frame);
         dmRender::RenderListEnd(context->m_RenderContext);
         dmRender::ConsumeRenderCommands(context->m_RenderContext, frame);
+        // Per-draw END dispatches are not frame completion: they may run repeatedly
+        // or not at all. Clear borrowed inputs only after every recorded pass.
+        EndComponentRenderFrameConsumption(context->m_StateContext, frame);
+        dmRender::EndRenderFrameConsumption(context->m_RenderContext, context->m_FramePreparation);
+    }
+
+    static void ServiceFrame(void* user_context)
+    {
+        ComponentRenderContext* context = (ComponentRenderContext*)user_context;
+
+        // 1. Execute the deferred world deletion
+        ServiceComponentRenderState(context->m_StateContext);
+
+        // 2. Execute the pending graphics service tasks
+        dmRender::HGraphicsService service = context->m_RenderContext ? dmRender::GetGraphicsService(context->m_RenderContext) : 0;
+        if (service && dmRender::CanExecuteGraphics(context->m_RenderContext))
+        {
+            dmRender::PumpGraphicsService(service, 256);
+        }
     }
 
     static bool CreateFrameQueue(HComponentRenderContext context)
@@ -86,8 +107,8 @@ namespace dmGameSystem
         // Graphics-free contexts consume component inputs only.
         params.m_Consume = context->m_RenderContext ? ConsumeFrame : ConsumeComponentRenderFrame;
         params.m_ConsumeContext = context->m_RenderContext ? (void*)context : context->m_StateContext;
-        params.m_Service = ServiceComponentRenderState;
-        params.m_ServiceContext = context->m_StateContext;
+        params.m_Service = ServiceFrame;
+        params.m_ServiceContext = context;
         context->m_Queue = dmRender::NewRenderFrameQueue(params);
         if (!context->m_Queue)
         {
@@ -184,8 +205,10 @@ namespace dmGameSystem
         if (!type)
         {
             // Legacy callbacks can access live game worlds and persistent render
-            // items. They are compatibility-only, never admitted to overlap.
-            if (render && dmRender::GetRenderExecutionMode(owner->m_Execution) == dmRender::EXECUTION_MODE_THREADED)
+            // items. A consumer-owned list would discard their submissions, even
+            // inline; only the serialized legacy adapter can run them safely.
+            if (render && (dmRender::GetRenderExecutionMode(owner->m_Execution) == dmRender::EXECUTION_MODE_THREADED ||
+                           (owner->m_RenderContext && owner->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER)))
             {
                 dmLogError("Component %u has not migrated to owned render inputs.", component_index);
                 return dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
@@ -208,12 +231,20 @@ namespace dmGameSystem
         return result == dmRender::RENDER_FRAME_OK ? dmGameObject::UPDATE_RESULT_OK : dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
     }
 
-    HComponentRenderContext NewComponentRenderContext(dmGameObject::HRegister regist, dmRender::HRenderExecution execution, const dmRender::RenderFrameLimits& limits, dmRender::HRenderContext render_context)
+    HComponentRenderContext NewComponentRenderContext(dmGameObject::HRegister regist, dmRender::HRenderExecution execution, const dmRender::RenderFrameLimits& limits, dmRender::HRenderContext render_context, dmRender::RenderFramePreparation preparation)
     {
+        if (render_context && preparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY &&
+            dmRender::GetRenderExecutionMode(execution) == dmRender::EXECUTION_MODE_THREADED)
+        {
+            dmLogError("Cannot use legacy frame preparation because it requires inline execution.");
+            return 0;
+        }
+
         ComponentRenderContext* context = new ComponentRenderContext();
         context->m_Register = regist;
         context->m_Execution = execution;
         context->m_RenderContext = render_context;
+        context->m_FramePreparation = preparation;
         context->m_Limits = limits;
         context->m_NextWorldId = 1;
         context->m_StateContext = NewComponentRenderStateContext(execution);
@@ -251,7 +282,7 @@ namespace dmGameSystem
     {
         if (dmGameObject::HasComponentWorldCreationStarted(context->m_Register) ||
             !type.m_Capture || !type.m_RenderCallbacks.m_Initialize ||
-            !type.m_RenderCallbacks.m_Consume || !type.m_RenderCallbacks.m_Destroy)
+            !type.m_RenderCallbacks.m_Consume || !type.m_RenderCallbacks.m_EndFrame || !type.m_RenderCallbacks.m_Destroy)
         {
             return dmGameObject::RESULT_INVALID_OPERATION;
         }
@@ -406,6 +437,11 @@ namespace dmGameSystem
     dmRender::HRenderFrameStorage GetComponentRenderFrame(HComponentRenderContext context)
     {
         return context->m_Capture.m_Frame;
+    }
+
+    dmRender::RenderFramePreparation GetComponentRenderFramePreparation(HComponentRenderContext context)
+    {
+        return context->m_FramePreparation;
     }
 
     dmRender::RenderFrameResult SubmitComponentRenderFrame(HComponentRenderContext context)

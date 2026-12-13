@@ -752,6 +752,7 @@ namespace dmGameObject
                 params.m_MaxComponentInstances = max_components;
                 params.m_MaxInstances = max_instances;
                 params.m_World = &collection->m_ComponentWorlds[i];
+                params.m_Collection = collection->m_HCollection;
                 regist->m_ComponentTypes[i].m_NewWorldFunction(params);
             }
 
@@ -848,6 +849,19 @@ namespace dmGameObject
             }
         }
 
+        // Spawned components can be initialized even when the collection itself is inactive.
+        if (collection->m_InstanceIndices.Size())
+        {
+            for (uint32_t i = 0; i < collection->m_ComponentWorldsCreated; ++i)
+            {
+                FWorldReattached on_reattached = regist->m_ComponentTypes[i].m_OnWorldReattached;
+                if (on_reattached)
+                {
+                    on_reattached(collection->m_ComponentWorlds[i], collection->m_ComponentSocket);
+                }
+            }
+        }
+
         dmResource::RegisterResourceReloadedCallback(collection->m_Factory, ResourceReloadedCallback, collection);
 
         DM_MUTEX_SCOPED_LOCK(regist->m_Mutex);
@@ -863,27 +877,28 @@ namespace dmGameObject
     {
         HRegister regist = collection->m_Register;
 
-        dmMutex::Lock(regist->m_Mutex);
-        for (uint32_t i = 0; i < regist->m_Collections.Size(); ++i)
         {
-            // TODO This design is not really thought through, since it modifies the m_Collections
-            // member in a hidden context. Reported in DEF-54
-            if (regist->m_Collections[i] == collection)
+            DM_MUTEX_SCOPED_LOCK(regist->m_Mutex);
+            for (uint32_t i = 0; i < regist->m_Collections.Size(); ++i)
             {
-                // Resize m_Collections manually here instead of using EraseSwap.
-                // This is to keep m_Collections in their spawn order, otherwise we run the risk
-                // of deleting proxy collections before their parent/spawning which in turn is
-                // problematic since the "parent" are going to delete the proxy collections they spawned.
-                for (uint32_t j = i; j < regist->m_Collections.Size() - 1; ++j)
+                // TODO This design is not really thought through, since it modifies the m_Collections
+                // member in a hidden context. Reported in DEF-54
+                if (regist->m_Collections[i] == collection)
                 {
-                    regist->m_Collections[j] = regist->m_Collections[j+1];
+                    // Resize m_Collections manually here instead of using EraseSwap.
+                    // This is to keep m_Collections in their spawn order, otherwise we run the risk
+                    // of deleting proxy collections before their parent/spawning which in turn is
+                    // problematic since the "parent" are going to delete the proxy collections they spawned.
+                    for (uint32_t j = i; j < regist->m_Collections.Size() - 1; ++j)
+                    {
+                        regist->m_Collections[j] = regist->m_Collections[j + 1];
+                    }
+
+                    regist->m_Collections.SetSize(regist->m_Collections.Size() - 1);
+                    break;
                 }
-                regist->m_Collections.SetSize(regist->m_Collections.Size() - 1);
-                break;
             }
         }
-
-        dmMutex::Unlock(regist->m_Mutex);
 
         dmResource::UnregisterResourceReloadedCallback(collection->m_Factory, ResourceReloadedCallback, collection);
 
@@ -1469,22 +1484,19 @@ namespace dmGameObject
         if (!collection)
             return INVALID_INSTANCE_POOL_INDEX;
 
-        dmMutex::Lock(collection->m_Mutex);
+        DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
         uint32_t index = INVALID_INSTANCE_POOL_INDEX;
         if (collection->m_InstanceIdPool.Remaining() > 0)
         {
             index = collection->m_InstanceIdPool.Pop();
         }
-        dmMutex::Unlock(collection->m_Mutex);
-
         return index;
     }
 
     void ReleaseInstanceIndex(uint32_t index, Collection* collection)
     {
-        dmMutex::Lock(collection->m_Mutex);
+        DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
         collection->m_InstanceIdPool.Push(index);
-        dmMutex::Unlock(collection->m_Mutex);
     }
 
     void ReleaseInstanceIndex(uint32_t index, HCollection hcollection)
@@ -1512,11 +1524,12 @@ namespace dmGameObject
     static void GenerateUniqueCollectionInstanceId(Collection* collection, char* buf, uint32_t bufsize)
     {
         // global path
-        const char* id_format = "%scollection%d";
+        const char* id_format = "%s__collection%u";
         uint32_t index = 0;
-        dmMutex::Lock(collection->m_Mutex);
-        index = collection->m_GenCollectionInstanceCounter++;
-        dmMutex::Unlock(collection->m_Mutex);
+        {
+            DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
+            index = collection->m_GenCollectionInstanceCounter++;
+        }
         dmSnPrintf(buf, bufsize, id_format, ID_SEPARATOR, index);
     }
 
@@ -2648,17 +2661,22 @@ namespace dmGameObject
 
     dmhash_t GetAbsoluteIdentifier(Instance* instance, const char* identifier)
     {
+        return GetAbsoluteIdentifier(instance, identifier, strlen(identifier));
+    }
+
+    dmhash_t GetAbsoluteIdentifier(Instance* instance, const char* identifier, uint32_t length)
+    {
         // check for global id (/foo/bar)
         if (*identifier == *ID_SEPARATOR)
         {
-            return dmHashBuffer64(identifier, strlen(identifier));
+            return dmHashBuffer64(identifier, length);
         }
         else
         {
             // Make a copy of the state.
             HashState64 tmp_state;
             dmHashClone64(&tmp_state, &instance->m_CollectionPathHashState, false);
-            dmHashUpdateBuffer64(&tmp_state, identifier, strlen(identifier));
+            dmHashUpdateBuffer64(&tmp_state, identifier, length);
             return dmHashFinal64(&tmp_state);
         }
     }
@@ -2743,6 +2761,21 @@ namespace dmGameObject
         return RESULT_INVALID_INSTANCE;
     }
 
+    dmMessage::URL GetComponentURL(HCollection hcollection, HGameObject owner, uint16_t component_index)
+    {
+        Collection* collection = GetCollectionFromHandle(hcollection);
+        Instance* instance = GetInstanceFromHandle(collection, owner);
+        assert(instance);
+        const Prototype* prototype = GetPrototype(collection, instance);
+        assert(component_index < prototype->m_ComponentCount);
+
+        dmMessage::URL url;
+        url.m_Socket = collection->m_ComponentSocket;
+        url.m_Path = instance->m_Identifier;
+        url.m_Fragment = prototype->m_Components[component_index].m_Id;
+        return url;
+    }
+
     Result GetComponent(Collection* collection, Instance* instance, dmhash_t component_id, uint32_t* component_type, HComponent* out_component, HComponentWorld* out_world)
     {
         // TODO: We should probably not store user-data sparse.
@@ -2810,6 +2843,62 @@ namespace dmGameObject
         if (out_world)
             *out_world = 0;
         return RESULT_INVALID_INSTANCE;
+    }
+
+    ComponentLookupResult GetComponentFromURL(HCollection hcollection, const dmMessage::URL& receiver,
+                                              const char* component_ext, HComponent* out_component, HComponentWorld* out_world, const char** out_actual_type)
+    {
+        Collection* collection = GetCollectionFromHandle(hcollection);
+        if (!collection || receiver.m_Socket != collection->m_ComponentSocket)
+        {
+            return COMPONENT_LOOKUP_WRONG_COLLECTION;
+        }
+
+        Instance* instance = GetInstanceFromIdentifier(collection, receiver.m_Path);
+        if (!instance)
+        {
+            return COMPONENT_LOOKUP_INSTANCE_NOT_FOUND;
+        }
+
+        HComponent component;
+        HComponentWorld world;
+        uint32_t type_index;
+        if (GetComponent(collection, instance, receiver.m_Fragment, &type_index, &component, &world) != RESULT_OK)
+        {
+            return COMPONENT_LOOKUP_COMPONENT_NOT_FOUND;
+        }
+
+        if (component_ext)
+        {
+            HResourceType resource_type;
+            if (dmResource::GetTypeFromExtension(collection->m_Factory, component_ext, &resource_type) != dmResource::RESULT_OK)
+            {
+                return COMPONENT_LOOKUP_UNKNOWN_TYPE;
+            }
+
+            const ComponentType* type = &collection->m_Register->m_ComponentTypes[type_index];
+            if (type->m_ResourceType != resource_type)
+            {
+                if (out_actual_type)
+                {
+                    *out_actual_type = type->m_Name;
+                }
+
+                return COMPONENT_LOOKUP_WRONG_TYPE;
+            }
+        }
+
+        if (out_component)
+        {
+            *out_component = component;
+        }
+
+        if (out_world)
+        {
+            *out_world = world;
+        }
+
+        return COMPONENT_LOOKUP_OK;
     }
 
     void SetBone(Instance* instance, bool bone)
@@ -3218,6 +3307,8 @@ namespace dmGameObject
 
     static bool UpdateComponentFunction(Collection* collection, uint32_t component_type_count, UpdateFunctionType function_type, ComponentsUpdateParams& update_params)
     {
+        DM_PROFILE("UpdateComponentFunction");
+
         bool ret = true;
         for (uint32_t i = 0; i < component_type_count; ++i)
         {
@@ -3692,6 +3783,10 @@ namespace dmGameObject
         if (source.m_HasGamepadPacket)
         {
             action->m_GamepadPacket = source.m_GamepadPacket;
+            if (source.m_GamepadConnected)
+            {
+                memcpy(action->m_GamepadName, source.m_GamepadName, source.m_Count + 1);
+            }
         }
         else if (source.m_HasText)
         {
@@ -3701,6 +3796,7 @@ namespace dmGameObject
         {
             memcpy(action->m_Touch, source.m_Touch, source.m_Count * sizeof(dmHID::Touch));
         }
+
         if (source.m_GamepadConnected)
         {
             action->m_GamepadGuid = source.m_GamepadGuid;

@@ -23,6 +23,8 @@ namespace dmGameObject
 
     CreateResult CompScriptDeleteWorld(const ComponentDeleteWorldParams& params);
 
+    void CompScriptOnWorldReattached(HComponentWorld world, dmMessage::HSocket socket);
+
     CreateResult CompScriptCreate(const ComponentCreateParams& params);
 
     CreateResult CompScriptDestroy(const ComponentDestroyParams& params);

@@ -93,6 +93,7 @@ namespace dmGameSystem
         PHYSICS_ENGINE_NONE,
         PHYSICS_ENGINE_BOX2D,
         PHYSICS_ENGINE_BULLET3D,
+        PHYSICS_ENGINE_BOX3D,
     };
 
     struct CollisionWorld;
@@ -315,23 +316,31 @@ namespace dmGameSystem
     };
 
     /**
-     * Borrowed services for a game-system instance. The context owns its built-in
-     * component contexts and render bridge, not these services. Internal, not an SDK API.
+     * Services needed to create gamesys before scripting and extension initialization.
+     * The context borrows these services. Internal, not an SDK API.
      */
     struct ContextParams
     {
         dmResource::HFactory     m_Factory;
         dmGameObject::HRegister  m_Register;
         dmRender::HRenderContext m_RenderContext;
-        dmScript::HContext       m_ScriptContext;
-        dmInput::HContext        m_InputContext;
-        PhysicsContext*          m_PhysicsContext;
+    };
+
+    /** Services needed later, when registering built-in resource and component types. */
+    struct InitializeParams
+    {
+        dmConfigFile::HConfig m_Config;
+        dmScript::HContext    m_ScriptContext;
+        dmInput::HContext     m_InputContext;
+        PhysicsContext*       m_PhysicsContext;
     };
 
     /**
-     * Create game-system state on the game owner, before registering component types.
-     * Creates no production thread. A renderer allocates bounded complete-frame storage,
-     * including when no component opts into render-input capture yet.
+     * Create game-system state and connect resource loading to the graphics service.
+     * Call before extension initialization; scripting, input and physics are not needed
+     * yet. Creates frame storage but no production thread or built-in component types.
+     * Call Finalize and DeleteContext even if Initialize is never reached.
+     * The renderer must outlive the resource factory, including after Finalize.
      * @param params Borrowed services, kept alive through Finalize
      * @return New context, or null on render-bridge allocation failure
      */
@@ -343,10 +352,10 @@ namespace dmGameSystem
      * A failed initialization still requires Finalize and DeleteContext; the resource
      * factory and register retain any types already registered for normal shutdown.
      * @param context Game-system instance
-     * @param config Project configuration, read only during initialization
+     * @param params Later services used by built-in types; configuration is read only here
      * @return True on success, false on registration failure
      */
-    bool Initialize(HContext context, dmConfigFile::HConfig config);
+    bool Initialize(HContext context, const InitializeParams& params);
 
     /**
      * Register a component and optional render-input callbacks together, before worlds exist.
@@ -368,10 +377,25 @@ namespace dmGameSystem
     bool BeginFrame(HContext context);
 
     /**
-     * Capture components after final transforms/PreRender, before destructive PostUpdate.
-     * Requires successful BeginFrame. Does not submit or consume: SubmitRender completes
-     * the packet with script/default pass commands. Legacy components still render inline.
-     * Capture failures are logged and cancel that frame.
+     * Set the time and delta time for the frame being recorded. Call after simulation,
+     * before PreRender and component capture, following a successful BeginFrame.
+     * With captured inputs, the frame currently being rendered is left unchanged.
+     * Legacy inline rendering also updates the renderer's time and clears submitted lights.
+     * @param context Game-system instance with a renderer
+     * @param time Accumulated simulation time
+     * @param dt Simulation delta time
+     */
+    void BeginRender(HContext context, float time, float dt);
+
+    /**
+     * Capture component inputs after final transforms and PreRender, before PostUpdate
+     * can change or delete game data. Requires a successful BeginFrame. SubmitRender
+     * adds the render commands and submits the frame later; this call does neither.
+     *
+     * Legacy components still use their inline render callbacks, with the render list
+     * reset here before those callbacks run. For captured inputs, the render side builds
+     * the list later. Call once for the root collection; collection proxies include
+     * their child collections automatically. Capture failures are logged and cancel the frame.
      * @param context Game-system instance
      * @param collection Root collection to render
      * @return True on success, false on capture or consumer failure
@@ -395,6 +419,16 @@ namespace dmGameSystem
      * @return True on successful submission; errors are logged internally
      */
     bool SubmitRender(HContext context, dmRender::HRenderScriptInstance script, float dt, uint32_t clear_color);
+
+    /**
+     * Clean up legacy inline rendering after PostUpdate, before profiler and PostRender
+     * work. Clears render objects, debug and text data, even if recording failed or
+     * drawing was skipped.
+     * Does nothing for captured-input rendering: the render side cleans up after all
+     * render passes and component EndFrame callbacks have run.
+     * @param context Game-system instance with a renderer
+     */
+    void EndRender(HContext context);
 
     /**
      * Finish the frame after drawing, including frames where drawing was skipped. Performs

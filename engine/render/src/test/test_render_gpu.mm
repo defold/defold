@@ -283,11 +283,11 @@ class GpuIndirectTest : public jc_test_base_class
     void SetUp() override
     {
 #if defined(DM_TEST_GPU_VULKAN)
-        ASSERT_TRUE(dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_VULKAN));
+        ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_VULKAN));
 #elif defined(DM_TEST_GPU_WEBGPU)
-        ASSERT_TRUE(dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_WEBGPU));
+        ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_WEBGPU));
 #else
-        ASSERT_TRUE(dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_METAL));
+        ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_METAL));
 #endif
         WindowCreateParams window_params;
         WindowCreateParamsInitialize(&window_params);
@@ -303,7 +303,6 @@ class GpuIndirectTest : public jc_test_base_class
         window_params.m_Title = "GPU culling test";
         m_Window = dmPlatform::NewWindow();
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, window_params));
-        dmPlatform::ShowWindow(m_Window);
         dmGraphics::ContextParams graphics_params = {};
         JobSystemCreateParams     job_params = {};
         job_params.m_ThreadCount = 1;
@@ -1452,9 +1451,9 @@ TEST_F(GpuIndirectTest, NativeAllocationFailureFallback)
         ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(0));
         ASSERT_EQ(1u, object.m_InstanceCount);
         dmGraphics::DeviceBuffer* fallback = (dmGraphics::DeviceBuffer*)object.m_VertexBuffers[1];
-        ASSERT_EQ(VK_SUCCESS, fallback->MapMemory(dmGraphics::VulkanGetDevice(m_Graphics)));
-        ASSERT_EQ(0, memcmp(&world, fallback->m_MappedDataPtr, sizeof(world)));
-        fallback->UnmapMemory(dmGraphics::VulkanGetDevice(m_Graphics));
+        ASSERT_EQ(VK_SUCCESS, fallback->m_Allocation.MapMemory(dmGraphics::VulkanGetDevice(m_Graphics)));
+        ASSERT_EQ(0, memcmp(&world, fallback->m_Allocation.m_MappedDataPtr, sizeof(world)));
+        fallback->m_Allocation.UnmapMemory(dmGraphics::VulkanGetDevice(m_Graphics));
     }
 
     g_FailedBufferLength = 0;
@@ -1736,7 +1735,7 @@ TEST_F(GpuIndirectTest, LifecycleAndFallback)
     ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Render, item));
     dmRender::RenderListBegin(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_TRUE(m_Render->m_RenderListSortBuffer.Empty());
+    ASSERT_TRUE(m_Render->m_RenderListScratch.m_SortBuffer.Empty());
     ASSERT_EQ(2u, calls);
     dmRender::SubmitRenderListDispatch(m_Render, dispatch);
     dmRender::SetBoundingSphere(m_Render, item, Point3(0), 0.5f);

@@ -62,7 +62,7 @@ namespace
 
     static const dmRender::Command* FindRecordedCommand(const dmRender::RenderFrameView& frame, dmRender::CommandType type, uint32_t occurrence)
     {
-        for (uint32_t table_index = 0; table_index < frame.m_Statistics.m_TableCount; ++table_index)
+        for (uint32_t table_index = 0; table_index < frame.m_Usage.m_TableCount; ++table_index)
         {
             const dmRender::RenderFrameTable& table = frame.m_Tables[table_index];
             if (table.m_Type != dmRender::RENDER_COMMAND_TABLE_TYPE)
@@ -184,13 +184,19 @@ protected:
 
     void SetUp() override
     {
-        dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_NONE);
+        SetUp(false);
+    }
+
+    void SetUp(bool disable_depth_stencil)
+    {
+        dmGraphics::InstallAdapter();
 
         WindowCreateParams win_params;
         WindowCreateParamsInitialize(&win_params);
         win_params.m_Width = 20;
         win_params.m_Height = 10;
         win_params.m_ContextAlphabits = 8;
+        win_params.m_DisableDepthStencil = disable_depth_stencil;
 
         m_Window = dmPlatform::NewWindow();
         dmPlatform::OpenWindow(m_Window, win_params);
@@ -199,6 +205,7 @@ protected:
         graphics_context_params.m_Width = 20;
         graphics_context_params.m_Height = 10;
         graphics_context_params.m_Window = m_Window;
+        graphics_context_params.m_DisableDepthStencil = disable_depth_stencil;
 
         m_GraphicsContext = dmGraphics::NewContext(graphics_context_params);
 
@@ -1130,17 +1137,77 @@ TEST_F(dmRenderScriptTest, TestStencilBufferCleared)
 
 
     const char* script_stencil_clear =
-    "function update(self)\n"
-    "    render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0, 0, 0, 0), [graphics.BUFFER_TYPE_DEPTH_BIT] = 1, [graphics.BUFFER_TYPE_STENCIL_BIT] = 0})\n"
-    "end\n";
+        "function update(self)\n"
+        "    if self.cleared then return end\n"
+        "    render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0, 0, 0, 0), [graphics.BUFFER_TYPE_DEPTH_BIT] = 1, [graphics.BUFFER_TYPE_STENCIL_BIT] = 0})\n"
+        "    self.cleared = true\n"
+        "end\n";
     render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script_stencil_clear));
     render_script_instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
     ASSERT_EQ(0u, m_Context->m_StencilBufferCleared);
     ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(render_script_instance));
     ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(render_script_instance, 0.0f));
     ASSERT_EQ(1u, m_Context->m_StencilBufferCleared);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(render_script_instance, 0.0f));
+    ASSERT_EQ(0u, m_Context->m_StencilBufferCleared);
     dmRender::DeleteRenderScriptInstance(render_script_instance);
     dmRender::DeleteRenderScript(m_Context, render_script);
+}
+
+struct ColorOnlyRenderScriptTest : public dmRenderScriptTest
+{
+    void SetUp() override
+    {
+        dmRenderScriptTest::SetUp(true);
+    }
+
+};
+
+// The first GUI clipper clears stale offscreen stencil after the render script clears a color-only backbuffer.
+TEST_F(ColorOnlyRenderScriptTest, OffscreenGuiStencilClear)
+{
+    dmGraphics::RenderTargetCreationParams params = {};
+    params.m_StencilTexture = 1;
+    params.m_StencilBufferCreationParams.m_Width = params.m_StencilBufferParams.m_Width = 1;
+    params.m_StencilBufferCreationParams.m_Height = params.m_StencilBufferParams.m_Height = 1;
+    params.m_StencilBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_STENCIL;
+    dmGraphics::HRenderTarget target = dmGraphics::NewRenderTarget(m_GraphicsContext, dmGraphics::BUFFER_TYPE_STENCIL_BIT, params);
+    ASSERT_NE((dmGraphics::HRenderTarget)0, target);
+
+    const char* script =
+        "function update(self)\n"
+        "    render.set_render_target('offscreen')\n"
+        "    render.clear({[graphics.BUFFER_TYPE_STENCIL_BIT] = 7})\n"
+        "    render.set_render_target()\n"
+        "    render.clear({[graphics.BUFFER_TYPE_STENCIL_BIT] = 0})\n"
+        "    render.set_render_target('offscreen')\n"
+        "end";
+    dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
+    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
+    dmRender::AddRenderScriptInstanceRenderResource(instance, "offscreen", target, dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+
+    dmGraphics::HTexture texture = dmGraphics::GetRenderTargetTexture(m_GraphicsContext, target, dmGraphics::BUFFER_TYPE_STENCIL_BIT);
+    ASSERT_NE((dmGraphics::HTexture)0, texture);
+    const uint32_t* stencil = (const uint32_t*)dmGraphics::TestGetTextureData(m_GraphicsContext, texture);
+    ASSERT_NE((const uint32_t*)0, stencil);
+    ASSERT_EQ(7u, *stencil);
+
+    dmRender::SetMaterialTags(m_FontMaterial, 0, 0);
+    dmRender::RenderObject clipper;
+    clipper.m_Material = m_FontMaterial;
+    clipper.m_VertexCount = 3;
+    clipper.m_SetStencilTest = 1;
+    clipper.m_StencilTestParams.m_ClearBuffer = 1;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &clipper));
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+    EXPECT_EQ(0u, *stencil);
+
+    dmRender::ClearRenderObjects(m_Context);
+    dmRender::DeleteRenderScriptInstance(instance);
+    dmRender::DeleteRenderScript(m_Context, render_script);
+    dmGraphics::SetRenderTarget(m_GraphicsContext, 0, dmGraphics::RenderTargetBindingParams());
+    dmGraphics::DeleteRenderTarget(m_GraphicsContext, target);
 }
 
 TEST_F(dmRenderScriptTest, TestLuaTransform)
@@ -1670,7 +1737,7 @@ TEST_F(dmRenderScriptTest, TestLuaConstantBuffers_GCBeforeCommandParse)
 
     dmArray<dmRender::Command>& commands = render_script_instance->m_CommandBuffer;
     ASSERT_EQ(20u, commands.Size());
-    ASSERT_GT(dmRender::GetRenderFrameStatistics(render_script_instance->m_ScratchFrame).m_DynamicPayloadBytes, (uint64_t)0);
+    ASSERT_GT(dmRender::GetRenderFrameUsage(render_script_instance->m_ScratchFrame).m_DynamicPayloadBytes, (uint64_t)0);
 
     // Force a full garbage collection cycle from C++
     lua_State* L = m_Context->m_Recording.m_RenderScriptContext.m_LuaState;
@@ -1741,7 +1808,7 @@ TEST_F(dmRenderScriptTest, TestLuaConstantBuffers_SnapshotOnDraw)
     // A new lifecycle recording reuses the frame's retained storage.
     ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::InitRenderScriptInstance(render_script_instance));
     ASSERT_EQ(red_clone, (dmRender::HNamedConstantBuffer)commands[0].m_Operands[1]);
-    ASSERT_EQ(0u, dmRender::GetRenderFrameStatistics(render_script_instance->m_ScratchFrame).m_DynamicAllocationCount);
+    ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(render_script_instance->m_ScratchFrame).m_DynamicAllocationCount);
 
     dmRender::DeleteRenderScriptInstance(render_script_instance);
     dmRender::DeleteRenderScript(m_Context, render_script);
@@ -1771,7 +1838,7 @@ TEST_F(dmRenderScriptTest, TestLuaConstantBuffers_RejectedCommandsDoNotAllocateS
     render_script_instance->m_CommandCapacity = 1;
 
     ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_FAILED, dmRender::UpdateRenderScriptInstance(render_script_instance, 0.0f));
-    ASSERT_EQ((uint64_t)0, dmRender::GetRenderFrameStatistics(render_script_instance->m_ScratchFrame).m_DynamicPayloadCapacity);
+    ASSERT_EQ((uint64_t)0, dmRender::GetRenderFrameUsage(render_script_instance->m_ScratchFrame).m_DynamicPayloadCapacity);
 
     dmRender::DeleteRenderScriptInstance(render_script_instance);
     dmRender::DeleteRenderScript(m_Context, render_script);
@@ -1803,15 +1870,15 @@ TEST_F(dmRenderScriptTest, SynchronousCommandsUseFrameStorage)
         ASSERT_EQ(frame == 2 ? 1.0f : (float)frame, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
         if (frame == 2)
         {
-            ASSERT_EQ(0u, view.m_Statistics.m_TableCount);
+            ASSERT_EQ(0u, view.m_Usage.m_TableCount);
             ASSERT_EQ(0u, instance->m_CommandBuffer.Size());
         }
         else
         {
-            ASSERT_EQ(2u, view.m_Statistics.m_TableCount);
+            ASSERT_EQ(2u, view.m_Usage.m_TableCount);
             ASSERT_EQ(1u, view.m_Tables[0].m_Count);
             ASSERT_EQ((const void*)instance->m_CommandBuffer.Begin(), view.m_Tables[0].m_Data);
-            ASSERT_EQ((uint64_t)sizeof(Matrix4), view.m_Statistics.m_CopiedBytes);
+            ASSERT_EQ((uint64_t)sizeof(Matrix4), view.m_Usage.m_CopiedBytes);
             if (frame == 1)
             {
                 first_commands = view.m_Tables[0].m_Data;
@@ -1910,9 +1977,9 @@ TEST_F(dmRenderScriptTest, DerivedLimitsRecordFullCommandCapacity)
         ASSERT_NE((const dmRender::Command*)0, last_draw);
         ASSERT_EQ(dmRender::RENDER_COMMAND_CAMERA_NONE, last_draw->m_Operands[4]);
         ASSERT_EQ((const dmRender::Command*)0, FindRecordedCommand(view, dmRender::COMMAND_TYPE_DRAW, command_capacity));
-        ASSERT_EQ(command_capacity + 3, view.m_Statistics.m_TableCount);
-        ASSERT_EQ((uint64_t)0, view.m_Statistics.m_DynamicPayloadBytes);
-        ASSERT_EQ(0u, view.m_Statistics.m_DynamicAllocationCount);
+        ASSERT_EQ(command_capacity + 3, view.m_Usage.m_TableCount);
+        ASSERT_EQ((uint64_t)0, view.m_Usage.m_DynamicPayloadBytes);
+        ASSERT_EQ(0u, view.m_Usage.m_DynamicAllocationCount);
         ASSERT_EQ(0u, instance->m_CommandBuffer.Size());
 
         dmRender::DeleteRenderFrame(frame);
@@ -1977,9 +2044,9 @@ TEST_F(dmRenderScriptTest, DerivedLimitsRecordFullOperandCapacity)
     lua_gc(m_Context->m_Recording.m_RenderScriptContext.m_LuaState, LUA_GCCOLLECT, 0);
 
     const dmRender::RenderFrameView& view = *dmRender::GetRenderFrameView(frame);
-    ASSERT_EQ(4 * (command_capacity - 1) + 4, view.m_Statistics.m_TableCount);
-    ASSERT_GT(view.m_Statistics.m_DynamicPayloadBytes, (uint64_t)512 * 1024);
-    ASSERT_GT(view.m_Statistics.m_DynamicAllocationCount, 1u);
+    ASSERT_EQ(4 * (command_capacity - 1) + 4, view.m_Usage.m_TableCount);
+    ASSERT_GT(view.m_Usage.m_DynamicPayloadBytes, (uint64_t)512 * 1024);
+    ASSERT_GT(view.m_Usage.m_DynamicAllocationCount, 1u);
     ASSERT_EQ((const dmRender::Command*)0, FindRecordedCommand(view, dmRender::COMMAND_TYPE_DRAW, command_capacity - 1));
     const dmRender::Command* set_camera = FindRecordedCommand(view, dmRender::COMMAND_TYPE_SET_RENDER_CAMERA_SNAPSHOT, 0);
     ASSERT_NE((const dmRender::Command*)0, set_camera);
@@ -2040,25 +2107,25 @@ TEST_F(dmRenderScriptTest, CaughtTableOverflowCancelsAndReusesFrame)
     ASSERT_EQ(dmRender::RENDER_FRAME_CAPACITY_EXCEEDED, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));
     ASSERT_EQ(dmRender::RENDER_FRAME_CAPACITY_EXCEEDED, dmRender::SealRenderFrame(frame));
     ASSERT_EQ((const dmRender::RenderFrameView*)0, dmRender::GetRenderFrameView(frame));
-    ASSERT_EQ(limits.m_MaxTables, dmRender::GetRenderFrameStatistics(frame).m_TableCount);
-    ASSERT_GT(dmRender::GetRenderFrameStatistics(frame).m_DynamicPayloadBytes, (uint64_t)0);
-    ASSERT_LT(dmRender::GetRenderFrameStatistics(frame).m_PayloadBytes, limits.m_PayloadBytes);
+    ASSERT_EQ(limits.m_MaxTables, dmRender::GetRenderFrameUsage(frame).m_TableCount);
+    ASSERT_GT(dmRender::GetRenderFrameUsage(frame).m_DynamicPayloadBytes, (uint64_t)0);
+    ASSERT_LT(dmRender::GetRenderFrameUsage(frame).m_PayloadBytes, limits.m_PayloadBytes);
     ASSERT_EQ(0.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
     ASSERT_EQ(0u, instance->m_CommandBuffer.Size());
     ASSERT_EQ((dmRender::HRenderFrameStorage)0, instance->m_RecordingFrame);
     ASSERT_EQ(0u, released);
 
-    const uint64_t retained_capacity = dmRender::GetRenderFrameStatistics(frame).m_DynamicPayloadCapacity;
+    const uint64_t retained_capacity = dmRender::GetRenderFrameUsage(frame).m_DynamicPayloadCapacity;
     dmRender::ResetRenderFrame(frame);
     ASSERT_EQ(1u, released);
-    ASSERT_EQ((uint64_t)0, dmRender::GetRenderFrameStatistics(frame).m_DynamicPayloadBytes);
-    ASSERT_EQ(retained_capacity, dmRender::GetRenderFrameStatistics(frame).m_DynamicPayloadCapacity);
+    ASSERT_EQ((uint64_t)0, dmRender::GetRenderFrameUsage(frame).m_DynamicPayloadBytes);
+    ASSERT_EQ(retained_capacity, dmRender::GetRenderFrameUsage(frame).m_DynamicPayloadCapacity);
     dmRender::BeginRenderFrame(frame, 2);
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(frame, dmRender::GetRenderFrameInfo(m_Context)));
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SealRenderFrame(frame));
-    ASSERT_EQ(0u, dmRender::GetRenderFrameStatistics(frame).m_DynamicAllocationCount);
-    ASSERT_EQ(retained_capacity, dmRender::GetRenderFrameStatistics(frame).m_DynamicPayloadCapacity);
+    ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(frame).m_DynamicAllocationCount);
+    ASSERT_EQ(retained_capacity, dmRender::GetRenderFrameUsage(frame).m_DynamicPayloadCapacity);
     dmRender::ConsumeRenderCommands(m_Context, *dmRender::GetRenderFrameView(frame));
     ASSERT_EQ(9.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
 

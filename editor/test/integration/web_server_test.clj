@@ -45,6 +45,7 @@
             [util.http-server.types :as http-server.types]
             [util.path :as path])
   (:import [java.io BufferedReader ByteArrayInputStream ByteArrayOutputStream InputStreamReader OutputStream]
+           [java.lang ProcessHandle]
            [java.nio.charset StandardCharsets]
            [javafx.scene Scene]
            [javafx.scene.layout Region]
@@ -110,7 +111,7 @@
 
 (defn- get-written-response [response & http-client-args]
   (with-open [server (http-server/start! (http-server/router-handler {"/" {"GET" (constantly response)}}))]
-    (ignore-date @(apply http/request (http-server/url server) http-client-args))))
+    (ignore-date @(apply http/request (http-server/local-url server) http-client-args))))
 
 (defn- count-resource-bytes [resource]
   (let [baos (ByteArrayOutputStream.)
@@ -118,14 +119,20 @@
             (io/copy is baos))]
     (count (.toByteArray baos))))
 
+;; Verifies that the server URL preserves its explicit bind address and assigned
+;; port, and reaches the server without relying on machine hostname resolution.
 (deftest explicit-ipv4-bind-test
   (with-open [server (http-server/start!
                        (http-server/router-handler
                          {"/" {"GET" (constantly (http-server/response 200 "OK"))}})
                        :host "127.0.0.1")]
-    (let [response @(http/request (http-server/url server) :as :string)]
-      (is (= 200 (:status response)))
-      (is (= "OK" (:body response))))))
+    (let [port (http-server/port server)
+          url (http-server/url server)
+          expected-url (str "http://127.0.0.1:" port)]
+      (when (is (= expected-url url))
+        (let [response @(http/request url :as :string)]
+          (is (= 200 (:status response)))
+          (is (= "OK" (:body response))))))))
 
 (deftest response-write-test
   ;; file
@@ -388,6 +395,13 @@
               (is (= "text/html; charset=utf-8" (get headers "content-type")))
               (is (string/includes? body "Defold Editor HTTP Server"))
               (is (string/includes? body "/openapi.json")))
+            (let [{:keys [status headers body]} @(http/request (str url "/info") :as :string)
+                  json-body (json/read-str body)]
+              (is (= 200 status))
+              (is (= "application/json" (get headers "content-type")))
+              (is (= (.pid (ProcessHandle/current)) (get json-body "pid")))
+              (is (contains? json-body "project_title"))
+              (is (not (contains? json-body "targets"))))
             (let [{:keys [status headers body]} @(http/request (str url "/openapi.json") :as :string)]
               (is (= 200 status))
               (is (= "application/json" (get headers "content-type")))
@@ -398,6 +412,7 @@
                 (is (contains? (get json-body "paths") "/console"))
                 (is (contains? (get json-body "paths") "/console/stream"))
                 (is (contains? (get json-body "paths") "/preview/{path}"))
+                (is (get-in json-body ["paths" "/info" "get" "responses" "200"]))
                 (let [get-ref (get-in json-body ["paths" "/ref" "get"])
                       param-names (into #{} (map #(get % "name")) (get get-ref "parameters"))]
                   (is get-ref)

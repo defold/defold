@@ -26,9 +26,9 @@ namespace dmRender
     // render owners so call sites can assert that work runs on the correct thread.
     // Inline mode assigns both roles to the caller; threaded mode allows one distinct
     // render owner to bind. Graphics operations belong to that render owner as well.
-    // The render context creates and deletes it on the game owner. Standalone queues
-    // may own one directly. Destruction follows all users stopping and any separate
-    // render owner releasing its binding.
+    // The graphics service owns it across renderer and resource teardown;
+    // standalone render contexts/queues may own one directly. Destruction follows
+    // all users stopping and any separate render owner releasing its binding.
     //
     // This context creates no threads, schedules no jobs and stores no frames.
     // The separate frame queue and its executors build around this ownership contract:
@@ -53,8 +53,7 @@ namespace dmRender
 #else
         capabilities.m_BuildEnabled = false;
 #endif
-        // Do not change dlib's worker-pool policy as a side effect of render execution.
-#if !defined(DM_USE_SINGLE_THREAD) && (defined(DM_HAS_THREADS) || defined(__EMSCRIPTEN_PTHREADS__))
+#if defined(DM_HAS_THREADS)
         capabilities.m_ThreadsSupported = true;
 #else
         capabilities.m_ThreadsSupported = false;

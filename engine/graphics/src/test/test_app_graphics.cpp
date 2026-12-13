@@ -24,6 +24,7 @@
 #include <jc_test/jc_test.h>
 
 #include <dlib/log.h>
+#include <dlib/socket.h>
 #include <dlib/time.h>
 
 #include "test_app_graphics.h"
@@ -32,10 +33,10 @@
 #include "../webgpu/graphics_webgpu_private.h"
 #endif
 
-#include <dmsdk/graphics/graphics_vulkan.h>
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
-#include "../vulkan/graphics_vulkan_private.h"
+#include "vulkan_depth_test.h"
 #endif
+#include <dmsdk/graphics/graphics_vulkan.h>
 #include <platform/window.hpp>
 
 #include "test_app_graphics_assets.h"
@@ -219,8 +220,8 @@ struct EngineCtx
     HJobContext           m_JobContext;
 
     ITest* m_Test;
-    bool m_WindowClosed;
-    bool m_Failed;
+    bool   m_CloseRequested;
+    bool   m_Failed;
 
 } g_EngineCtx;
 
@@ -592,13 +593,82 @@ struct WebGPURenderingTest : ClearBackbufferTest
     }
 };
 
+// Verifies unchanged constants reserve fresh scratch storage after Flip, preventing later draws from overwriting them.
+struct WebGPUUniformFrameReuseTest : WebGPURenderingTest
+{
+    void Execute(EngineCtx* engine) override
+    {
+        ClearBackbufferTest::Execute(engine);
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::WebGPUContext* webgpu_context = (dmGraphics::WebGPUContext*)context;
+        dmGraphics::WebGPUProgram* program = (dmGraphics::WebGPUProgram*)m_Program;
+        const uint32_t width = dmGraphics::GetWindowWidth(context);
+        const uint32_t height = dmGraphics::GetWindowHeight(context);
+        if (engine->m_WasRun == 1)
+        {
+            dmGraphics::EnableProgram(context, m_Program);
+        }
+
+        ASSERT_EQ(program, webgpu_context->m_CurrentProgram);
+
+        dmGraphics::SetViewport(context, 0, 0, width / 2, height);
+        dmVMath::Vector4 red(1.0f, 0.0f, 0.0f, 1.0f);
+        dmGraphics::SetConstantV4(context, &red, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        if (engine->m_WasRun % 2)
+        {
+            // End with red at offset zero; the next frame starts with the same program and value.
+            return;
+        }
+
+        dmGraphics::WebGPUScratchUniformBuffer& scratch = webgpu_context->m_CurrentScratchUniforms;
+        ASSERT_EQ((size_t)0, scratch.m_Alloc);
+        const size_t first_used = scratch.m_Allocs[0]->m_Used;
+        const uint32_t first_group = program->m_BindGroupIndices[0];
+        dmGraphics::SetConstantV4(context, &red, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        ASSERT_EQ(first_used, scratch.m_Allocs[0]->m_Used);
+        ASSERT_EQ(first_group, program->m_BindGroupIndices[0]);
+
+        dmGraphics::SetViewport(context, width / 2, 0, width / 2, height);
+        dmVMath::Vector4 green(0.0f, 1.0f, 0.0f, 1.0f);
+        dmGraphics::SetConstantV4(context, &green, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+        // Submit both colors together: a reused offset would turn the earlier red draw green.
+        uint8_t left[4] = {};
+        uint8_t right[4] = {};
+        dmGraphics::ReadPixels(context, width / 4, height / 2, 1, 1, left, sizeof(left));
+        dmGraphics::ReadPixels(context, 3 * width / 4, height / 2, 1, 1, right, sizeof(right));
+        // ReadPixels returns BGRA; the window surface may mask alpha writes.
+        ASSERT_EQ(0u, left[0]);
+        ASSERT_EQ(0u, left[1]);
+        ASSERT_EQ(255u, left[2]);
+        ASSERT_EQ(0u, right[0]);
+        ASSERT_EQ(255u, right[1]);
+        ASSERT_EQ(0u, right[2]);
+#if defined(DM_GRAPHICS_WEBGPU2)
+        const size_t alignment = webgpu_context->m_DeviceLimits.minUniformBufferOffsetAlignment;
+#else
+        const size_t alignment = webgpu_context->m_DeviceLimits.limits.minUniformBufferOffsetAlignment;
+#endif
+        const size_t uniform_size = DM_ALIGN(sizeof(dmVMath::Vector4), alignment);
+        ASSERT_EQ(uniform_size, first_used);
+        ASSERT_EQ((size_t)0, scratch.m_Alloc);
+        ASSERT_EQ(2 * uniform_size, scratch.m_Allocs[0]->m_Used);
+        ASSERT_NE(first_group, program->m_BindGroupIndices[0]);
+    }
+
+};
+
 // Verifies pool compaction/reuse, colliding-key expiry, frame-counter wrap, and invalidation.
 struct WebGPUBindGroupLifetimeTest : WebGPURenderingTest
 {
-    uint32_t             m_HotGroupIndex;
-    WGPUBindGroup        m_HotGroup;
-    uint32_t             m_PoolCapacity;
-    dmGraphics::HProgram m_InactiveProgram;
+    uint32_t                   m_HotGroupIndex;
+    WGPUBindGroup              m_HotGroup;
+    uint32_t                   m_PoolCapacity;
+    dmGraphics::HProgram       m_InactiveProgram;
+    dmGraphics::HUniformBuffer m_HotUniformBuffer;
 
     void Initialize(EngineCtx* engine) override
     {
@@ -609,6 +679,7 @@ struct WebGPUBindGroupLifetimeTest : WebGPURenderingTest
         m_HotGroup = NULL;
         m_PoolCapacity = 0;
         m_InactiveProgram = 0;
+        m_HotUniformBuffer = 0;
     }
 
     void Execute(EngineCtx* engine) override
@@ -639,17 +710,28 @@ struct WebGPUBindGroupLifetimeTest : WebGPURenderingTest
             {
                 ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
                 ASSERT_EQ(dmGraphics::INVALID_BIND_GROUP_INDEX, program->m_BindGroupIndices[0]);
+                dmGraphics::DeleteUniformBuffer(context, m_HotUniformBuffer);
+                m_HotUniformBuffer = 0;
             }
+
             return;
+        }
+
+        if (engine->m_WasRun == 2)
+        {
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            // A persistent buffer keeps the hot group's descriptor stable across scratch resets.
+            // Its new group starts beyond slot zero, so cold-entry expiry must compact it.
+            dmGraphics::UniformBufferLayout layout = *(dmGraphics::UniformBufferLayout*)program->m_BaseProgram.m_ResourceBindings[0][0].m_BindingUserData;
+            m_HotUniformBuffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(dmVMath::Vector4));
+            dmVMath::Vector4 color(0.75f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetUniformBuffer(context, m_HotUniformBuffer, 0, sizeof(color), &color);
+            dmGraphics::EnableUniformBuffer(context, m_HotUniformBuffer, 0, 0);
         }
 
         dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
         if (engine->m_WasRun == 2)
         {
-            // Select a group beyond slot zero so cold-entry expiry must compact it.
-            dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
-            dmGraphics::SetConstantV4(context, &color, 1, m_Color);
-            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
             m_HotGroupIndex = program->m_BindGroupIndices[0];
             m_HotGroup = webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_BindGroup;
             m_PoolCapacity = webgpu_context->m_BindGroupPool->Capacity();
@@ -657,9 +739,14 @@ struct WebGPUBindGroupLifetimeTest : WebGPURenderingTest
         }
         else if (engine->m_WasRun <= 12)
         {
-            // No EnableProgram/SetConstant calls: the selected-group fast path must refresh age.
+            // The first draw selects the cached group again after Flip invalidates the selection.
             ASSERT_EQ(m_HotGroupIndex, program->m_BindGroupIndices[0]);
             ASSERT_EQ(m_HotGroup, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_BindGroup);
+            ASSERT_EQ(webgpu_context->m_BindGroupCacheFrame, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame);
+            // Age the selected group to verify that a second draw refreshes it through the fast path.
+            webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame = webgpu_context->m_BindGroupCacheFrame - 1;
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            ASSERT_EQ(m_HotGroupIndex, program->m_BindGroupIndices[0]);
             ASSERT_EQ(webgpu_context->m_BindGroupCacheFrame, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame);
             if (engine->m_WasRun == 9)
             {
@@ -735,6 +822,16 @@ struct WebGPUBindGroupLifetimeTest : WebGPURenderingTest
             dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
         }
     }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        WebGPURenderingTest::OnGraphicsClosing(engine);
+        if (m_HotUniformBuffer)
+        {
+            dmGraphics::DeleteUniformBuffer(engine->m_GraphicsContext, m_HotUniformBuffer);
+        }
+    }
+
 };
 
 // Verifies blend factors survive pipeline creation using pixel readback, guarding descriptor lifetimes.
@@ -992,13 +1089,19 @@ struct DepthOnlyRenderTargetTest : ClearBackbufferTest
             return;
 
         dmGraphics::HContext context = engine->m_GraphicsContext;
-        for (uint32_t attachments = 0; attachments < 4; ++attachments)
+        uint32_t case_count = 4;
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN && !SupportsSampledPackedDepthStencil(context, 128))
+        {
+            case_count = 2; // The last two cases sample packed depth/stencil.
+        }
+#endif
+        for (uint32_t attachments = 0; attachments < case_count; ++attachments)
         {
             const bool color = (attachments & 1) != 0;
             const bool stencil = (attachments & 2) != 0;
             dmGraphics::RenderTargetCreationParams params = {};
             params.m_DepthTexture                         = 1;
-            params.m_StencilTexture                       = stencil;
             params.m_DepthBufferParams.m_Format           = dmGraphics::TEXTURE_FORMAT_DEPTH;
             params.m_DepthBufferParams.m_Width            = 64;
             params.m_DepthBufferParams.m_Height           = 32;
@@ -2751,11 +2854,19 @@ struct StorageBufferTest : ITest
     }
 };
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+#include "test_vulkan_storage_buffer_upload.h"
+#include "test_texture_upload_pool.h"
+#include "test_vulkan_texture_resource_size.h"
+#endif
+#include "test_texture_upload_validation.h"
+
 static int OnWindowClose(void* user_data)
 {
     EngineCtx* engine = (EngineCtx*) user_data;
-    engine->m_WindowClosed = 1;
-    return 1;
+    engine->m_CloseRequested = true;
+    // Keep the native window open until the graphics adapter has released its surface.
+    return 0;
 }
 
 static void* EngineCreate(int argc, char** argv)
@@ -2837,7 +2948,27 @@ static void* EngineCreate(int argc, char** argv)
         engine->m_Failed = true;
     }
 
-    if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards") || HasArgument("ssbo-shared-stages"))
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+    if (HasArgument("ssbo-subdata"))
+    {
+        dmLogInfo("test_app_graphics: running VulkanStorageBufferSubDataTest");
+        engine->m_Test = new VulkanStorageBufferSubDataTest();
+    }
+    else if (HasArgument("texture-upload-pool"))
+    {
+        engine->m_Test = new VulkanTextureUploadPoolTest();
+    }
+    else if (HasArgument("texture-resource-size"))
+    {
+        engine->m_Test = new VulkanTextureResourceSizeTest();
+    }
+    else
+#endif
+    if (HasArgument("texture-upload-validation"))
+    {
+        engine->m_Test = new TextureUploadValidationTest();
+    }
+    else if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards") || HasArgument("ssbo-shared-stages"))
     {
         dmLogInfo("test_app_graphics: running StorageBufferTest%s", HasArgument("ssbo-hazards") ? " (GPU hazards)" : HasArgument("ssbo-updates") ? " (update ordering)" : "");
         engine->m_Test = new StorageBufferTest();
@@ -2909,6 +3040,11 @@ static void* EngineCreate(int argc, char** argv)
             dmLogInfo("test_app_graphics: running WebGPUBindGroupLifetimeTest");
             engine->m_Test = new WebGPUBindGroupLifetimeTest();
         }
+        else if (HasArgument("uniform-frame-reuse"))
+        {
+            dmLogInfo("test_app_graphics: running WebGPUUniformFrameReuseTest");
+            engine->m_Test = new WebGPUUniformFrameReuseTest();
+        }
         else if (HasArgument("webgpu-blending"))
         {
             dmLogInfo("test_app_graphics: running WebGPUBlendTest");
@@ -2956,6 +3092,10 @@ static void EngineDestroy(void* _engine)
     if (engine->m_JobContext)
         JobSystemDestroy(engine->m_JobContext);
 
+    dmPlatform::CloseWindow(engine->m_Window);
+    dmPlatform::DeleteWindow(engine->m_Window);
+    engine->m_Window = 0;
+
     engine->m_WasDestroyed++;
 }
 
@@ -2977,7 +3117,7 @@ static UpdateResult EngineUpdate(void* _engine)
 
     dmPlatform::PollEvents(engine->m_Window);
 
-    if (engine->m_WindowClosed)
+    if (engine->m_CloseRequested)
     {
         return RESULT_EXIT;
     }
@@ -3081,7 +3221,7 @@ static bool InstallAdapter(int argc, char **argv)
         }
     }
 
-    if (!dmGraphics::InstallAdapter(family))
+    if (dmGraphics::InstallAdapter(family) != dmGraphics::RESULT_OK)
     {
         dmLogError("Unable to install %s graphics adapter.", GetAdapterName(family));
         return false;
@@ -3093,6 +3233,14 @@ static bool InstallAdapter(int argc, char **argv)
         return false;
     }
     return true;
+}
+
+// A close request must stop the test loop while keeping the native window available for graphics teardown.
+TEST(App, DeferWindowClose)
+{
+    EngineCtx engine = {};
+    ASSERT_EQ(0, OnWindowClose(&engine));
+    ASSERT_TRUE(engine.m_CloseRequested);
 }
 
 TEST(App, Run)
@@ -3127,6 +3275,7 @@ TEST(App, Run)
     ASSERT_EQ(1, g_EngineCtx.m_WasCreated);
     //ASSERT_EQ(200, g_EngineCtx.m_WasRun);
     ASSERT_EQ(1, g_EngineCtx.m_WasDestroyed);
+    ASSERT_EQ((HWindow)0, g_EngineCtx.m_Window);
     ASSERT_EQ(1, g_EngineCtx.m_WasResultCalled);
 }
 
@@ -3134,6 +3283,12 @@ extern "C" void dmExportedSymbols();
 #if defined(DM_TEST_GRAPHICS_CAPTURE)
 int RunGraphicsCapture(int argc, char** argv);
 #endif
+
+static void FinalizeLogAndSockets()
+{
+    dmLog::LogFinalize();
+    dmSocket::Finalize();
+}
 
 int main(int argc, char **argv)
 {
@@ -3143,10 +3298,17 @@ int main(int argc, char **argv)
     dmHashEnableReverseHash(true);
 
     dmExportedSymbols();
+    // The debug logger opens a TCP socket.
+    dmSocket::Result socket_result = dmSocket::Initialize();
+    if (socket_result != dmSocket::RESULT_OK)
+    {
+        fprintf(stderr, "Failed to initialize sockets for the test logger: %s\n", dmSocket::ResultToString(socket_result));
+        return 1;
+    }
+
     dmLog::LogParams params;
     dmLog::LogInitialize(&params);
-    // Stop the log thread before process teardown destroys its locks.
-    atexit(dmLog::LogFinalize);
+    atexit(FinalizeLogAndSockets);
 
 #if defined(DM_TEST_GRAPHICS_CAPTURE)
     int capture_result = RunGraphicsCapture(argc, argv);

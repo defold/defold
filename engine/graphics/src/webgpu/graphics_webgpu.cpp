@@ -52,6 +52,22 @@
 using namespace dmGraphics;
 using namespace dmVMath;
 
+static const dmhash_t STENCIL_CLEAR_PIPELINE_HASH = dmHashString64("WebGPUStencilClear");
+static const uint32_t STENCIL_CLEAR_MASK = 0xff;
+static const uint32_t STENCIL_CLEAR_SAMPLE_MASK = 0xffffffff;
+static const uint32_t STENCIL_CLEAR_VERTEX_COUNT = 3;
+
+// Generate a full-target triangle from vertex_index so the draw can leave
+// the existing vertex buffers and bind groups in place.
+static const char STENCIL_CLEAR_SHADER_SOURCE[] =
+    "@vertex fn clear_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {\n"
+    "    let p = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));\n"
+    "    return vec4<f32>(p * 2.0 - vec2<f32>(1.0), 0.0, 1.0);\n"
+    "}\n"
+    "@fragment fn clear_fragment() -> @location(0) vec4<f32> { return vec4<f32>(0.0); }\n";
+static const char STENCIL_CLEAR_VERTEX_ENTRY_POINT[] = "clear_vertex";
+static const char STENCIL_CLEAR_FRAGMENT_ENTRY_POINT[] = "clear_fragment";
+
 static const WGPUAddressMode g_webgpu_address_mode[] = {
     WGPUAddressMode_ClampToEdge,
     WGPUAddressMode_ClampToEdge,
@@ -165,11 +181,11 @@ static WGPUSampler WebGPUGetOrCreateSampler(WebGPUContext* context, TextureFilte
     switch (minfilter)
     {
         case TEXTURE_FILTER_NEAREST:
-            desc.magFilter   = WGPUFilterMode_Nearest;
+            desc.minFilter   = WGPUFilterMode_Nearest;
             desc.lodMaxClamp = 0.25f;
             break;
         case TEXTURE_FILTER_LINEAR:
-            desc.magFilter   = WGPUFilterMode_Linear;
+            desc.minFilter   = WGPUFilterMode_Linear;
             desc.lodMaxClamp = 0.25f;
             break;
         case TEXTURE_FILTER_NEAREST_MIPMAP_NEAREST:
@@ -248,6 +264,14 @@ static WebGPUTexture* WebGPUNewTextureInternal(const TextureCreationParams& para
 static void WebGPUSetTextureParamsInternal(WebGPUTexture* texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy)
 {
     TRACE_CALL;
+    // A sampler2D reads depth through an unfilterable-float binding.
+    if (texture->m_Base.m_Format == TEXTURE_FORMAT_DEPTH)
+    {
+        minfilter = TEXTURE_FILTER_NEAREST;
+        magfilter = TEXTURE_FILTER_NEAREST;
+        max_anisotropy = 1.0f;
+    }
+
     texture->m_Sampler = WebGPUGetOrCreateSampler(g_WebGPUContext, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
 }
 
@@ -900,11 +924,17 @@ static inline uint16_t WebGPUGetVertexAttributeCount(const VertexDeclaration::St
     }
 }
 
+static WebGPUProgramLayout& WebGPUGetProgramLayout(WebGPUProgram* program)
+{
+    return program->m_Layouts[program->m_LayoutIndex];
+}
+
 static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* context)
 {
     HashState64 pipeline_hash_state;
     dmHashInit64(&pipeline_hash_state, false);
-    dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentProgram->m_Hash, sizeof(context->m_CurrentProgram->m_Hash));
+    const WebGPUProgramLayout& layout = WebGPUGetProgramLayout(context->m_CurrentProgram);
+    dmHashUpdateBuffer64(&pipeline_hash_state, &layout.m_Hash, sizeof(layout.m_Hash));
 
     const uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
     if (WGPUComputePipeline* cached_pipeline = context->m_ComputePipelineCache.Get(pipeline_hash))
@@ -917,7 +947,7 @@ static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* conte
 #endif
 
     // layout
-    desc.layout = context->m_CurrentProgram->m_PipelineLayout;
+    desc.layout = layout.m_PipelineLayout;
 
     // shader
 #if defined(DM_GRAPHICS_WEBGPU2)
@@ -935,13 +965,24 @@ static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* conte
     return pipeline;
 }
 
+static void WebGPUCacheRenderPipeline(WebGPUContext* context, uint64_t hash, WGPURenderPipeline pipeline)
+{
+    if (context->m_RenderPipelineCache.Full())
+    {
+        context->m_RenderPipelineCache.SetCapacity(32, context->m_RenderPipelineCache.Capacity() + 4);
+    }
+
+    context->m_RenderPipelineCache.Put(hash, pipeline);
+}
+
 static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context)
 {
     const bool use_flipped_vertex_entry_point = context->m_CurrentRenderPass.m_Target->m_Base.m_Id != DM_RENDERTARGET_BACKBUFFER_ID;
 
     HashState64 pipeline_hash_state;
     dmHashInit64(&pipeline_hash_state, false);
-    dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentProgram->m_Hash, sizeof(context->m_CurrentProgram->m_Hash));
+    const WebGPUProgramLayout& layout = WebGPUGetProgramLayout(context->m_CurrentProgram);
+    dmHashUpdateBuffer64(&pipeline_hash_state, &layout.m_Hash, sizeof(layout.m_Hash));
     dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentPipelineState, sizeof(context->m_CurrentPipelineState));
     dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentRenderPass.m_Target, sizeof(context->m_CurrentRenderPass.m_Target));
     dmHashUpdateBuffer64(&pipeline_hash_state, &use_flipped_vertex_entry_point, sizeof(use_flipped_vertex_entry_point));
@@ -961,8 +1002,7 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
     {
         if (context->m_CurrentVertexBuffers[i] && context->m_CurrentVertexDeclaration[i] && context->m_CurrentVertexDeclaration[i]->m_StreamCount)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentVertexDeclaration[i]->m_PipelineHash, sizeof(context->m_CurrentVertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentVertexDeclaration[i]->m_StepFunction, sizeof(context->m_CurrentVertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, context->m_CurrentVertexDeclaration[i]);
         }
     }
 
@@ -981,7 +1021,7 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
     desc.multisample.mask  = 0xFFFFFFFF;
 
     // layout
-    desc.layout = context->m_CurrentProgram->m_PipelineLayout;
+    desc.layout = layout.m_PipelineLayout;
 
     // vertex
     const char* vertex_entry_point = use_flipped_vertex_entry_point && context->m_CurrentProgram->m_VertexModule->m_FlippedEntryPoint
@@ -1197,9 +1237,7 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
         desc.fragment             = &fragment_desc;
     }
     WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(context->m_Device, &desc);
-    if (context->m_RenderPipelineCache.Full())
-        context->m_RenderPipelineCache.SetCapacity(32, context->m_RenderPipelineCache.Capacity() + 4);
-    context->m_RenderPipelineCache.Put(pipeline_hash, pipeline);
+    WebGPUCacheRenderPipeline(context, pipeline_hash, pipeline);
     return pipeline;
 }
 
@@ -1279,7 +1317,12 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         else if (context->m_MainRenderTarget->m_Multisample != 1)
             context->m_MainRenderTarget->m_Multisample = 4; // only 1 and 4 are supported
         context->m_MainRenderTarget->m_Base.m_SampleCount = context->m_MainRenderTarget->m_Multisample;
-        context->m_MainRenderTarget->m_BufferTypeFlags = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+        context->m_MainRenderTarget->m_BufferTypeFlags = BUFFER_TYPE_COLOR0_BIT;
+        if (!context->m_BaseContext.m_DisableDepthStencil)
+        {
+            context->m_MainRenderTarget->m_BufferTypeFlags |= BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+        }
+
         context->m_MainRenderTarget->m_Base.m_ColorAttachmentCount       = 1;
         context->m_MainRenderTarget->m_ColorBufferTypes[0] = BUFFER_TYPE_COLOR0_BIT;
         context->m_MainRenderTarget->m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
@@ -1334,6 +1377,12 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         textureResolve->m_Base.m_Height = 0;
         textureResolve->m_Format = context->m_Format;
     }
+
+    if (context->m_BaseContext.m_DisableDepthStencil)
+    {
+        return;
+    }
+
     // depthstencil
     WebGPUTexture* textureDepthStencil = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
     if (textureDepthStencil)
@@ -1497,8 +1546,11 @@ static void instanceRequestAdapterCallback(WGPURequestAdapterStatus status, WGPU
             features[descriptor.requiredFeatureCount++] = WGPUFeatureName_TextureCompressionETC2;
         if (wgpuAdapterHasFeature(context->m_Adapter, WGPUFeatureName_TextureCompressionASTC))
             features[descriptor.requiredFeatureCount++] = WGPUFeatureName_TextureCompressionASTC;
-        if (wgpuAdapterHasFeature(context->m_Adapter, WGPUFeatureName_Float32Filterable))
+        context->m_Float32Filterable = wgpuAdapterHasFeature(context->m_Adapter, WGPUFeatureName_Float32Filterable);
+        if (context->m_Float32Filterable)
+        {
             features[descriptor.requiredFeatureCount++] = WGPUFeatureName_Float32Filterable;
+        }
 #if defined(DM_GRAPHICS_WEBGPU_WAGYU_USE_DEPTHSTENCIL)
         WGPUWagyuDeviceDescriptor wagyuDescriptor = WGPU_WAGYU_DEVICE_DESCRIPTOR_INIT;
         wagyuDescriptor.wantsIndirectRendering = WGPUOptionalBool_True;
@@ -1533,6 +1585,7 @@ static bool InitializeWebGPUContext(WebGPUContext* context, const ContextParams&
 {
     TRACE_CALL;
     context->m_BaseContext.m_Window = params.m_Window;
+    context->m_BaseContext.m_DisableDepthStencil = params.m_DisableDepthStencil;
     assert(dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED));
     context->m_OriginalWidth   = params.m_Width;
     context->m_OriginalHeight  = params.m_Height;
@@ -1549,6 +1602,7 @@ static bool InitializeWebGPUContext(WebGPUContext* context, const ContextParams&
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_TEXTURE_ARRAY);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_COMPUTE_SHADER);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_STORAGE_BUFFER);
+    SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_UNIFORM_BUFFER);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INDIRECT_DRAW);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INSTANCING);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_BLEND_EQUATION_MIN_MAX);
@@ -1784,9 +1838,21 @@ static void WebGPUDestroyTexture(WebGPUTexture* texture)
     delete texture;
 }
 
+static void WebGPUDetachStencilClearPipelineRequest(WebGPUContext* context)
+{
+    // The callback can outlive the context. Detach the context so completion
+    // can release a late pipeline and delete the request safely.
+    if (context->m_StencilClearPipelineRequest)
+    {
+        context->m_StencilClearPipelineRequest->m_Context = 0;
+        context->m_StencilClearPipelineRequest = 0;
+    }
+}
+
 static void WebGPUDestroyContext(WebGPUContext* context)
 {
     TRACE_CALL;
+    WebGPUDetachStencilClearPipelineRequest(context);
     WebGPUInvalidateBindGroups(context);
     delete context->m_BindGroupPool;
     context->m_BindGroupPool = NULL;
@@ -2244,10 +2310,234 @@ static void WebGPUBeginRenderPass(WebGPUContext* context, uint32_t clear_flags, 
     }
 }
 
+#if defined(DM_GRAPHICS_WEBGPU2)
+static void WebGPUStencilClearPipelineReady(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline pipeline, WGPUStringView message, void* userdata, void*)
+#else
+static void WebGPUStencilClearPipelineReady(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline pipeline, const char* message, void* userdata)
+#endif
+{
+    WebGPUStencilClearPipelineRequest* request = (WebGPUStencilClearPipelineRequest*)userdata;
+    WebGPUContext* context = request->m_Context;
+    if (pipeline && (!context || status != WGPUCreatePipelineAsyncStatus_Success))
+    {
+        wgpuRenderPipelineRelease(pipeline);
+        pipeline = 0;
+    }
+
+    if (context)
+    {
+        context->m_StencilClearPipelineRequest = 0;
+        // A cached null keeps this format on the load-op clear path and
+        // avoids resubmitting a rejected descriptor.
+        WebGPUCacheRenderPipeline(context, request->m_PipelineHash, pipeline);
+        if (!pipeline)
+        {
+#if defined(DM_GRAPHICS_WEBGPU2)
+            const char* reason = message.data;
+            const int length = message.data ? (int)message.length : 0;
+#else
+            const char* reason = message;
+            const int length = message ? (int)strlen(message) : 0;
+#endif
+            dmLogWarning("Failed to create the WebGPU stencil clear pipeline (%d): %.*s. Using an attachment clear.",
+                         (int)status, reason ? length : 7, reason ? reason : "unknown");
+        }
+    }
+
+    delete request;
+}
+
+static void WebGPUCreateStencilClearPipeline(WebGPUContext* context, uint64_t pipeline_hash, WGPUTextureFormat depth_stencil_format, uint32_t sample_count)
+{
+#if defined(DM_GRAPHICS_WEBGPU2)
+    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code.data = STENCIL_CLEAR_SHADER_SOURCE;
+    wgsl.code.length = sizeof(STENCIL_CLEAR_SHADER_SOURCE) - 1;
+
+    WGPUShaderModuleDescriptor shader_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+
+    WGPURenderPipelineDescriptor pipeline_desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pipeline_desc.vertex.entryPoint.data = STENCIL_CLEAR_VERTEX_ENTRY_POINT;
+    pipeline_desc.vertex.entryPoint.length = sizeof(STENCIL_CLEAR_VERTEX_ENTRY_POINT) - 1;
+
+    WGPUDepthStencilState depth_stencil = WGPU_DEPTH_STENCIL_STATE_INIT;
+    depth_stencil.depthWriteEnabled = WGPUOptionalBool_False;
+
+    WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+    fragment.entryPoint.data = STENCIL_CLEAR_FRAGMENT_ENTRY_POINT;
+    fragment.entryPoint.length = sizeof(STENCIL_CLEAR_FRAGMENT_ENTRY_POINT) - 1;
+
+    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+#else
+    WGPUShaderModuleWGSLDescriptor wgsl = {};
+    wgsl.chain.sType = WGPUSType_ShaderModuleWGSLDescriptor;
+    wgsl.code = STENCIL_CLEAR_SHADER_SOURCE;
+
+    WGPUShaderModuleDescriptor shader_desc = {};
+
+    WGPURenderPipelineDescriptor pipeline_desc = {};
+    pipeline_desc.vertex.entryPoint = STENCIL_CLEAR_VERTEX_ENTRY_POINT;
+
+    WGPUDepthStencilState depth_stencil = {};
+    depth_stencil.depthWriteEnabled = false;
+
+    WGPUFragmentState fragment = {};
+    fragment.entryPoint = STENCIL_CLEAR_FRAGMENT_ENTRY_POINT;
+
+    WGPUColorTargetState color = {};
+#endif
+    shader_desc.nextInChain = &wgsl.chain;
+    WGPUShaderModule shader = wgpuDeviceCreateShaderModule(context->m_Device, &shader_desc);
+    if (!shader)
+    {
+        // Cache the failure so later clears skip creation and use the attachment clear.
+        WebGPUCacheRenderPipeline(context, pipeline_hash, 0);
+        return;
+    }
+
+    // Force both tests to pass so REPLACE writes the stencil reference across
+    // all eight bits, regardless of the current draw state.
+    depth_stencil.format = depth_stencil_format;
+    depth_stencil.depthCompare = WGPUCompareFunction_Always;
+    depth_stencil.stencilFront.compare = WGPUCompareFunction_Always;
+    depth_stencil.stencilFront.failOp = WGPUStencilOperation_Keep;
+    depth_stencil.stencilFront.depthFailOp = WGPUStencilOperation_Keep;
+    depth_stencil.stencilFront.passOp = WGPUStencilOperation_Replace;
+    depth_stencil.stencilBack = depth_stencil.stencilFront;
+    depth_stencil.stencilReadMask = STENCIL_CLEAR_MASK;
+    depth_stencil.stencilWriteMask = STENCIL_CLEAR_MASK;
+
+    // The color attachment format must match the pass even with writes disabled.
+    color.format = context->m_Format;
+    color.writeMask = WGPUColorWriteMask_None;
+    fragment.module = shader;
+    fragment.targetCount = 1;
+    fragment.targets = &color;
+
+    pipeline_desc.vertex.module = shader;
+    pipeline_desc.fragment = &fragment;
+    pipeline_desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    pipeline_desc.primitive.frontFace = WGPUFrontFace_CCW;
+    pipeline_desc.primitive.cullMode = WGPUCullMode_None;
+    pipeline_desc.depthStencil = &depth_stencil;
+    pipeline_desc.multisample.count = sample_count;
+    pipeline_desc.multisample.mask = STENCIL_CLEAR_SAMPLE_MASK;
+
+    // Synchronous creation can return an invalid pipeline handle. The async
+    // result determines whether to cache a usable pipeline or use load-op clears.
+    WebGPUStencilClearPipelineRequest* request = new WebGPUStencilClearPipelineRequest;
+    request->m_Context = context;
+    request->m_PipelineHash = pipeline_hash;
+    context->m_StencilClearPipelineRequest = request;
+#if defined(DM_GRAPHICS_WEBGPU2)
+    WGPUCreateRenderPipelineAsyncCallbackInfo callback = WGPU_CREATE_RENDER_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+    callback.mode = WGPUCallbackMode_WaitAnyOnly;
+    callback.callback = WebGPUStencilClearPipelineReady;
+    callback.userdata1 = request;
+    request->m_Future = wgpuDeviceCreateRenderPipelineAsync(context->m_Device, &pipeline_desc, callback);
+#else
+    wgpuDeviceCreateRenderPipelineAsync(context->m_Device, &pipeline_desc, WebGPUStencilClearPipelineReady, request);
+#endif
+    wgpuShaderModuleRelease(shader);
+}
+
+static WGPURenderPipeline WebGPUGetOrCreateStencilClearPipeline(WebGPUContext* context, WGPUTextureFormat depth_stencil_format, uint32_t sample_count)
+{
+    // Share the draw pipeline cache. The tag identifies the clear pipeline
+    // and the formats and sample count match the active pass attachments.
+    const uint64_t key[] = { STENCIL_CLEAR_PIPELINE_HASH, context->m_Format, depth_stencil_format, sample_count };
+    const uint64_t pipeline_hash = dmHashBufferNoReverse64(key, sizeof(key));
+    if (WGPURenderPipeline* pipeline = context->m_RenderPipelineCache.Get(pipeline_hash))
+    {
+        return *pipeline;
+    }
+
+    if (!context->m_StencilClearPipelineRequest)
+    {
+        WebGPUCreateStencilClearPipeline(context, pipeline_hash, depth_stencil_format, sample_count);
+    }
+
+#if defined(DM_GRAPHICS_WEBGPU2)
+    else
+    {
+        // Poll completion with a zero timeout so clears can use the load-op
+        // path while the pipeline compiles.
+        WGPUFutureWaitInfo wait = { context->m_StencilClearPipelineRequest->m_Future, 0 };
+        if (wgpuInstanceWaitAny(context->m_Instance, 1, &wait, 0) == WGPUWaitStatus_Success)
+        {
+            if (WGPURenderPipeline* pipeline = context->m_RenderPipelineCache.Get(pipeline_hash))
+            {
+                return *pipeline;
+            }
+        }
+    }
+#endif
+    return 0;
+}
+
+static bool WebGPUClearStencilInPass(WebGPUContext* context, uint32_t stencil)
+{
+    WebGPURenderPass& pass = context->m_CurrentRenderPass;
+    WebGPURenderTarget* target = pass.m_Target;
+    // The pipeline uses the backbuffer color format. The active pass must
+    // still belong to the selected render target.
+    if (!pass.m_Encoder || target != context->m_CurrentRenderTarget || target != context->m_MainRenderTarget ||
+        !(target->m_BufferTypeFlags & BUFFER_TYPE_STENCIL_BIT) || !target->m_TextureDepthStencil)
+    {
+        return false;
+    }
+
+    // WebGPU validates texture usages across the whole pass. Retain the
+    // boundary so a texture can switch between sampling and storage writes.
+    if (pass.m_UsesStorageTexture)
+    {
+        return false;
+    }
+
+    WebGPUTexture* texture = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, target->m_TextureDepthStencil);
+    if (!texture->m_TextureView)
+    {
+        return false;
+    }
+
+    WGPURenderPipeline pipeline = WebGPUGetOrCreateStencilClearPipeline(context, texture->m_Format, target->m_Multisample);
+    if (!pipeline)
+    {
+        // Creation is pending or failed. WebGPUClear starts a new pass
+        // with a stencil attachment clear in either case.
+        return false;
+    }
+
+    // Record the binding so the next draw can rebind its own pipeline.
+    if (pass.m_Pipeline != pipeline)
+    {
+        wgpuRenderPassEncoderSetPipeline(pass.m_Encoder, pipeline);
+        pass.m_Pipeline = pipeline;
+    }
+
+    // Match the coverage of an attachment clear by overriding the viewport
+    // and scissor on the encoder. The engine's saved draw state stays intact.
+    wgpuRenderPassEncoderSetViewport(pass.m_Encoder, 0.0f, 0.0f, (float)target->m_Width, (float)target->m_Height, 0.0f, 1.0f);
+    wgpuRenderPassEncoderSetScissorRect(pass.m_Encoder, 0, 0, target->m_Width, target->m_Height);
+    wgpuRenderPassEncoderSetStencilReference(pass.m_Encoder, stencil & STENCIL_CLEAR_MASK);
+    wgpuRenderPassEncoderDraw(pass.m_Encoder, STENCIL_CLEAR_VERTEX_COUNT, 1, 0, 0);
+    // WebGPUBeginRenderPass reapplies the viewport and scissor when dirty and
+    // sets the draw's stencil reference each time.
+    context->m_ViewportChanged = 1;
+    return true;
+}
+
 static void WebGPUClear(HContext _context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*)_context;
+    // Attachment load ops apply at pass start. A stencil-only draw inside the
+    // active pass avoids closing it and reloading the color and depth attachments.
+    if (flags == BUFFER_TYPE_STENCIL_BIT && WebGPUClearStencilInPass(context, stencil))
+    {
+        return;
+    }
+
     WebGPUEndRenderPass(context);
     // WebGL alpha:false behaves as an RGB default framebuffer. Initialize the
     // otherwise real WebGPU surface alpha channel to opaque before suppressing
@@ -2363,7 +2653,9 @@ static void WebGPUBeginFrame(HContext _context)
             textureColor->m_Base.m_Width       = (uint16_t) dmMath::Min(currentWidth, 0xFFFFu);
             textureColor->m_Base.m_Height      = (uint16_t) dmMath::Min(currentHeight, 0xFFFFu);
 #if defined(DM_GRAPHICS_WEBGPU_WAGYU_USE_DEPTHSTENCIL)
-            if (WGPUTexture currentDepthStencilTexture = wgpuWagyuSurfaceGetCurrentDepthStencilTexture(context->m_Surface)) {
+            WGPUTexture currentDepthStencilTexture = textureDepthStencil ? wgpuWagyuSurfaceGetCurrentDepthStencilTexture(context->m_Surface) : NULL;
+            if (currentDepthStencilTexture)
+            {
                 WGPUTextureFormat currentDepthStencilFormat = wgpuTextureGetFormat(currentDepthStencilTexture);
                 WGPUTextureView currentDepthStencilTextureView;
                 {
@@ -2405,20 +2697,25 @@ static void WebGPUBeginFrame(HContext _context)
             textureResolve->m_Base.m_Width       = (uint16_t) dmMath::Min(currentWidth, 0xFFFFu);
             textureResolve->m_Base.m_Height      = (uint16_t) dmMath::Min(currentHeight, 0xFFFFu);
         }
-        if (textureDepthStencil->m_Base.m_Width != currentWidth || textureDepthStencil->m_Base.m_Height != currentHeight) {
-            if (textureDepthStencil->m_Texture) {
+
+        if (textureDepthStencil && (textureDepthStencil->m_Base.m_Width != currentWidth || textureDepthStencil->m_Base.m_Height != currentHeight))
+        {
+            if (textureDepthStencil->m_Texture)
+            {
                 wgpuTextureRelease(textureDepthStencil->m_Texture);
                 textureDepthStencil->m_Texture = NULL;
                 assert(textureDepthStencil->m_TextureView);
                 wgpuTextureViewRelease(textureDepthStencil->m_TextureView);
                 textureDepthStencil->m_TextureView = NULL;
             }
+
             textureDepthStencil->m_Base.m_Width  = (uint16_t) dmMath::Min(currentWidth, 0xFFFFu);
             textureDepthStencil->m_Base.m_Height = (uint16_t) dmMath::Min(currentHeight, 0xFFFFu);
             WebGPURealizeTexture(textureDepthStencil, WGPUTextureFormat_Depth24PlusStencil8, 1, context->m_MainRenderTarget->m_Multisample, WGPUTextureUsage_RenderAttachment);
         }
     }
     context->m_CurrentRenderTarget = context->m_MainRenderTarget;
+    context->m_BaseContext.m_OffscreenTargetBound = 0;
     context->m_ApplyRenderTargetLoadOps = 1;
 }
 
@@ -2474,7 +2771,17 @@ static void WebGPUFlip(HContext _context)
             {
                 context->m_CurrentScratchUniforms.m_Allocs[a]->m_Used = 0;
             }
+
             context->m_CurrentScratchUniforms.m_Alloc = 0;
+            // The next frame reuses these offsets. Even unchanged constants
+            // must reserve and upload their data before another draw uses them.
+            if (context->m_CurrentProgram)
+            {
+                for (uint32_t set = 0; set < context->m_CurrentProgram->m_BaseProgram.m_MaxSet; ++set)
+                {
+                    context->m_CurrentProgram->m_BindGroupIndices[set] = INVALID_BIND_GROUP_INDEX;
+                }
+            }
         }
     }
 #if defined(__EMSCRIPTEN__)
@@ -2866,8 +3173,9 @@ static uint32_t WebGPUGetMaxElementsIndices(HContext context)
     return -1;
 }
 
-static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+static HVertexDeclaration WebGPUNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
 {
+    TRACE_CALL;
     VertexDeclaration* vd = new VertexDeclaration();
     memset(vd, 0, sizeof(VertexDeclaration));
 
@@ -2892,36 +3200,15 @@ static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVer
         vd->m_Streams[i].m_Reserved0 = 0;
         memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
         vd->m_Stride += DM_ALIGN(stream.m_Size * GetTypeSize(stream.m_Type), 4);
-
-        dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-        dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-        dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
     }
-    return vd;
-}
-
-static HVertexDeclaration WebGPUNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
-{
-    TRACE_CALL;
-    HashState64 decl_hash_state;
-    dmHashInit64(&decl_hash_state, false);
-    VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-    dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-    vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
     vd->m_StepFunction = stream_declaration->m_StepFunction;
     return vd;
 }
 
 static HVertexDeclaration WebGPUNewVertexDeclarationStride(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
 {
-    TRACE_CALL;
-    HashState64 decl_hash_state;
-    dmHashInit64(&decl_hash_state, false);
-    VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-    dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-    vd->m_Stride       = stride;
-    vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-    vd->m_StepFunction = stream_declaration->m_StepFunction;
+    HVertexDeclaration vd = WebGPUNewVertexDeclaration(context, stream_declaration);
+    vd->m_Stride = stride;
     return vd;
 }
 
@@ -2952,47 +3239,12 @@ static void WebGPUEnableVertexDeclaration(HContext _context, HVertexDeclaration 
     WebGPUProgram* program         = (WebGPUProgram*)_program;
     VertexDeclaration* declaration = (VertexDeclaration*)_declaration;
 
-    // TODO: Instancing!
-
-    context->m_VertexDeclaration[binding_index]                = {};
-    context->m_VertexDeclaration[binding_index].m_Stride       = declaration->m_Stride;
-    context->m_VertexDeclaration[binding_index].m_StepFunction = declaration->m_StepFunction;
-    context->m_VertexDeclaration[binding_index].m_PipelineHash = declaration->m_PipelineHash;
-
-    context->m_EnabledVertexDeclarations[binding_index] = _declaration;
-    context->m_CurrentVertexDeclaration[binding_index]  = &context->m_VertexDeclaration[binding_index];
+    VertexDeclaration* resolved = &context->m_VertexDeclaration[binding_index];
+    ResolveVertexDeclaration(declaration, program->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                             context->m_VertexDeclarationStreams[binding_index], resolved);
+    context->m_EnabledVertexDeclarations[binding_index] = declaration;
+    context->m_CurrentVertexDeclaration[binding_index]  = resolved;
     context->m_CurrentVertexBufferOffsets[binding_index] = base_offset;
-
-    dmArray<VertexDeclaration::Stream>& streams = context->m_VertexDeclarationStreams[binding_index];
-    streams.EnsureSize(declaration->m_StreamCount);
-    memset(streams.Begin(), 0, sizeof(VertexDeclaration::Stream) * declaration->m_StreamCount);
-    context->m_VertexDeclaration[binding_index].m_Streams = streams.Begin();
-
-    uint32_t stream_ix = 0;
-    uint32_t num_inputs = program->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-    for (int i = 0; i < declaration->m_StreamCount; ++i)
-    {
-        for (int j = 0; j < num_inputs; ++j)
-        {
-            ShaderResourceBinding& input = program->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-            if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == declaration->m_Streams[i].m_NameHash)
-            {
-                VertexDeclaration::Stream& stream = context->m_VertexDeclaration[binding_index].m_Streams[stream_ix];
-                stream.m_NameHash  = input.m_NameHash;
-                stream.m_Location  = input.m_Binding;
-                stream.m_Type      = declaration->m_Streams[i].m_Type;
-                stream.m_Offset    = declaration->m_Streams[i].m_Offset;
-                stream.m_Size      = declaration->m_Streams[i].m_Size;
-                stream.m_Normalize = declaration->m_Streams[i].m_Normalize;
-                stream_ix++;
-
-                context->m_VertexDeclaration[binding_index].m_StreamCount++;
-                break;
-            }
-        }
-    }
 }
 
 static void WebGPUDisableVertexDeclaration(HContext _context, HVertexDeclaration declaration)
@@ -3028,11 +3280,329 @@ static ProgramResourceBinding* WebGPUGetAssociatedTextureBinding(WebGPUProgram* 
     return &program->m_BaseProgram.m_ResourceBindings[texture_resource.m_Set][texture_resource.m_Binding];
 }
 
+#if defined(DM_GRAPHICS_WEBGPU2)
+static inline WGPUShaderStage GetShaderStageFlags(uint8_t flag_bits)
+#else
+static inline WGPUShaderStageFlags GetShaderStageFlags(uint8_t flag_bits)
+#endif
+{
+#if defined(DM_GRAPHICS_WEBGPU2)
+    WGPUShaderStage bits = 0;
+#else
+    WGPUShaderStageFlags bits = 0;
+#endif
+    if (flag_bits & SHADER_STAGE_FLAG_VERTEX)
+    {
+        bits |= WGPUShaderStage_Vertex;
+    }
+    if (flag_bits & SHADER_STAGE_FLAG_FRAGMENT)
+    {
+        bits |= WGPUShaderStage_Fragment;
+    }
+    if (flag_bits & SHADER_STAGE_FLAG_COMPUTE)
+    {
+        bits |= WGPUShaderStage_Compute;
+    }
+    return bits;
+}
+
+static void WebGPUBuildBindGroupLayoutEntries(const dmArray<ShaderResourceBinding>& resources, WGPUBindGroupLayoutEntry bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT])
+{
+    for (uint32_t i = 0; i < resources.Size(); ++i)
+    {
+        const ShaderResourceBinding& res = resources[i];
+        WGPUBindGroupLayoutEntry& binding = bindings[res.m_Set][res.m_Binding];
+
+        if (binding.visibility == WGPUShaderStage_None)
+        {
+            binding.binding = res.m_Binding;
+
+            switch (res.m_BindingFamily)
+            {
+                case BINDING_FAMILY_TEXTURE:
+                {
+                    switch (res.m_Type.m_ShaderType)
+                    {
+                        case ShaderDesc::SHADER_TYPE_SAMPLER:
+                        {
+                            if (res.m_StageFlags & WGPUShaderStage_Compute)
+                            {
+                                binding.sampler.type = WGPUSamplerBindingType_NonFiltering;
+                            }
+                            else
+                            {
+                                binding.sampler.type = WGPUSamplerBindingType_Filtering;
+                            }
+
+                            break;
+                        }
+                        case ShaderDesc::SHADER_TYPE_TEXTURE_CUBE:
+                        {
+                            binding.texture.viewDimension = WGPUTextureViewDimension_Cube;
+                            if (res.m_StageFlags & WGPUShaderStage_Compute)
+                            {
+                                binding.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+                            }
+                            else
+                            {
+                                binding.texture.sampleType = WGPUTextureSampleType_Float;
+                            }
+
+                            break;
+                        }
+                        case ShaderDesc::SHADER_TYPE_IMAGE2D:
+                        case ShaderDesc::SHADER_TYPE_UIMAGE2D:
+                        {
+                            binding.storageTexture.access        = WGPUStorageTextureAccess_WriteOnly;
+                            binding.storageTexture.format        = WGPUTextureFormat_RGBA32Float; // ###
+                            binding.storageTexture.viewDimension = WGPUTextureViewDimension_2D;
+                            break;
+                        }
+                        case ShaderDesc::SHADER_TYPE_TEXTURE2D_ARRAY:
+                        {
+                            binding.texture.viewDimension = WGPUTextureViewDimension_2DArray;
+                            if (res.m_StageFlags & WGPUShaderStage_Compute)
+                            {
+                                binding.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+                            }
+                            else
+                            {
+                                binding.texture.sampleType = WGPUTextureSampleType_Float;
+                            }
+
+                            break;
+                        }
+                        case ShaderDesc::SHADER_TYPE_UTEXTURE2D:
+                        {
+                            binding.texture.sampleType = WGPUTextureSampleType_Uint;
+                            break;
+                        }
+                        default:
+                        {
+                            if (res.m_StageFlags & WGPUShaderStage_Compute)
+                            {
+                                binding.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+                            }
+                            else
+                            {
+                                binding.texture.sampleType = WGPUTextureSampleType_Float;
+                            }
+
+                            break;
+                        }
+                    }
+
+                    break;
+                }
+                case BINDING_FAMILY_STORAGE_BUFFER:
+                {
+                    binding.buffer.type = res.m_AccessFlags == SHADER_RESOURCE_ACCESS_READ
+                        ? WGPUBufferBindingType_ReadOnlyStorage
+                        : WGPUBufferBindingType_Storage;
+
+                    break;
+                }
+                case BINDING_FAMILY_UNIFORM_BUFFER:
+                {
+                    binding.buffer.type          = WGPUBufferBindingType_Uniform;
+                    break;
+                }
+                case BINDING_FAMILY_GENERIC:
+                {
+                    break;
+                }
+            }
+
+        }
+
+        binding.visibility |= GetShaderStageFlags(res.m_StageFlags);
+    }
+}
+
+static void WebGPUBuildBindGroupLayoutEntries(const ShaderMeta& meta, WGPUBindGroupLayoutEntry bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT])
+{
+    WebGPUBuildBindGroupLayoutEntries(meta.m_UniformBuffers, bindings);
+    WebGPUBuildBindGroupLayoutEntries(meta.m_StorageBuffers, bindings);
+    WebGPUBuildBindGroupLayoutEntries(meta.m_Textures, bindings);
+}
+
+static void WebGPUCreateProgramLayout(WebGPUContext* context, WebGPUProgram* program, WGPUBindGroupLayoutEntry bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT], WebGPUProgramLayout& layout)
+{
+    // create bind group layout
+    for (int set = 0; set < program->m_BaseProgram.m_MaxSet; ++set)
+    {
+#if defined(DM_GRAPHICS_WEBGPU2)
+        WGPUBindGroupLayoutDescriptor desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+#else
+        WGPUBindGroupLayoutDescriptor desc = {};
+#endif
+        WGPUBindGroupLayoutEntry entries[MAX_BINDINGS_PER_SET_COUNT];
+        desc.entries = entries;
+        for (int binding = 0; binding < MAX_BINDINGS_PER_SET_COUNT; ++binding)
+        {
+            if (bindings[set][binding].visibility != WGPUShaderStage_None)
+            {
+                entries[desc.entryCount++] = bindings[set][binding];
+            }
+        }
+
+        layout.m_BindGroupLayouts[set] = wgpuDeviceCreateBindGroupLayout(context->m_Device, &desc);
+    }
+
+    // create pipeline layout
+    {
+#if defined(DM_GRAPHICS_WEBGPU2)
+        WGPUPipelineLayoutDescriptor desc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+#else
+        WGPUPipelineLayoutDescriptor desc = {};
+#endif
+        desc.bindGroupLayouts             = layout.m_BindGroupLayouts;
+        desc.bindGroupLayoutCount         = program->m_BaseProgram.m_MaxSet;
+        layout.m_PipelineLayout           = wgpuDeviceCreatePipelineLayout(context->m_Device, &desc);
+    }
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void WebGPUCreateProgramLayoutVariant(WebGPUContext* context, WebGPUProgram* program, const uint32_t unfilterable_bindings[MAX_SET_COUNT])
+{
+    WebGPUProgramLayout layout = {};
+    memcpy(layout.m_UnfilterableBindings, unfilterable_bindings, sizeof(layout.m_UnfilterableBindings));
+    HashState64 hash;
+    dmHashInit64(&hash, false);
+    dmHashUpdateBuffer64(&hash, &program->m_Hash, sizeof(program->m_Hash));
+    dmHashUpdateBuffer64(&hash, unfilterable_bindings, sizeof(layout.m_UnfilterableBindings));
+    layout.m_Hash = dmHashFinal64(&hash);
+
+    WGPUBindGroupLayoutEntry bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT] = {};
+    // Rebuilding descriptors must preserve SetSampler's texture-unit mapping
+    // and the program's uniform layout and data.
+    WebGPUBuildBindGroupLayoutEntries(program->m_BaseProgram.m_ShaderMeta, bindings);
+    for (uint32_t set = 0; set < program->m_BaseProgram.m_MaxSet; ++set)
+    {
+        for (uint32_t binding = 0; binding < MAX_BINDINGS_PER_SET_COUNT; ++binding)
+        {
+            if (unfilterable_bindings[set] & (1u << binding))
+            {
+                WGPUBindGroupLayoutEntry& entry = bindings[set][binding];
+                const ShaderResourceBinding& resource = *program->m_BaseProgram.m_ResourceBindings[set][binding].m_Res;
+                if (resource.m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER)
+                {
+                    entry.sampler.type = WGPUSamplerBindingType_NonFiltering;
+                }
+                else
+                {
+                    entry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+                }
+            }
+        }
+    }
+
+    WebGPUCreateProgramLayout(context, program, bindings, layout);
+    program->m_Layouts.OffsetCapacity(1);
+    program->m_Layouts.Push(layout);
+}
+
+// Texture formats are only known after binding. Cache compatible layouts so
+// depth and float32 bone data can coexist with normally filtered color textures.
+static void WebGPUUpdateTextureBindingLayouts(WebGPUContext* context)
+{
+    WebGPUProgram* program = context->m_CurrentProgram;
+    uint32_t unfilterable_bindings[MAX_SET_COUNT] = {};
+    const dmArray<ShaderResourceBinding>& resources = program->m_BaseProgram.m_ShaderMeta.m_Textures;
+    for (uint32_t i = 0; i < resources.Size(); ++i)
+    {
+        const ShaderResourceBinding& resource = resources[i];
+        // Compute layouts already use non-filtering bindings.
+        if (resource.m_StageFlags & SHADER_STAGE_FLAG_COMPUTE)
+        {
+            continue;
+        }
+
+        ProgramResourceBinding* binding = WebGPUGetAssociatedTextureBinding(program,
+                                                                            &program->m_BaseProgram.m_ResourceBindings[resource.m_Set][resource.m_Binding]);
+        switch (binding->m_Res->m_Type.m_ShaderType)
+        {
+            case ShaderDesc::SHADER_TYPE_IMAGE2D:
+            case ShaderDesc::SHADER_TYPE_UIMAGE2D:
+            case ShaderDesc::SHADER_TYPE_UTEXTURE2D:
+            {
+                // Storage images and integer textures have no sampler support.
+                // Preserve their declared storage/integer binding types.
+                continue;
+            }
+            default:
+            {
+                break;
+            }
+        }
+
+        WebGPUTexture* texture = context->m_CurrentTextureUnits[binding->m_TextureUnit];
+        if (!texture)
+        {
+            continue;
+        }
+
+        const bool float32_color = texture->m_Format == WGPUTextureFormat_R32Float ||
+                                   texture->m_Format == WGPUTextureFormat_RG32Float ||
+                                   texture->m_Format == WGPUTextureFormat_RGBA32Float;
+        if (texture->m_Base.m_Format == TEXTURE_FORMAT_DEPTH || (float32_color && !context->m_Float32Filterable))
+        {
+            unfilterable_bindings[resource.m_Set] |= 1u << resource.m_Binding;
+        }
+    }
+
+    if (memcmp(WebGPUGetProgramLayout(program).m_UnfilterableBindings, unfilterable_bindings, sizeof(unfilterable_bindings)) == 0)
+    {
+        return;
+    }
+
+    uint32_t layout_index = 0;
+    for (; layout_index < program->m_Layouts.Size(); ++layout_index)
+    {
+        if (memcmp(program->m_Layouts[layout_index].m_UnfilterableBindings, unfilterable_bindings, sizeof(unfilterable_bindings)) == 0)
+        {
+            break;
+        }
+    }
+
+    if (layout_index == program->m_Layouts.Size())
+    {
+        WebGPUCreateProgramLayoutVariant(context, program, unfilterable_bindings);
+    }
+
+    program->m_LayoutIndex = layout_index;
+    for (uint32_t set = 0; set < program->m_BaseProgram.m_MaxSet; ++set)
+    {
+        program->m_BindGroupIndices[set] = INVALID_BIND_GROUP_INDEX;
+    }
+}
+
+static void WebGPUHashBindGroupEntry(HashState64* state, const WGPUBindGroupEntry& entry)
+{
+    // Hash fields explicitly: descriptor padding can change when a group is selected again after Flip.
+    const uint64_t key[] = {
+        (uintptr_t)entry.nextInChain,
+        entry.binding,
+        (uintptr_t)entry.buffer,
+        entry.offset,
+        entry.size,
+        (uintptr_t)entry.sampler,
+        (uintptr_t)entry.textureView,
+    };
+    dmHashUpdateBuffer64(state, key, sizeof(key));
+}
+
 static void WebGPUUpdateBindGroups(WebGPUContext* context)
 {
+    WebGPUUpdateTextureBindingLayouts(context);
+    const WebGPUProgramLayout& layout = WebGPUGetProgramLayout(context->m_CurrentProgram);
     for (int set = 0; set < context->m_CurrentProgram->m_BaseProgram.m_MaxSet; ++set)
     {
-        if (!context->m_CurrentProgram->m_BindGroupLayouts[set])
+        if (!layout.m_BindGroupLayouts[set])
         {
             continue;
         }
@@ -3045,7 +3615,7 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
         HashState64 bindgroup_hash_state;
         dmHashInit64(&bindgroup_hash_state, false);
         dmHashUpdateBuffer64(&bindgroup_hash_state, &set, sizeof(set));
-        dmHashUpdateBuffer64(&bindgroup_hash_state, &context->m_CurrentProgram->m_Hash, sizeof(context->m_CurrentProgram->m_Hash));
+        dmHashUpdateBuffer64(&bindgroup_hash_state, &layout.m_Hash, sizeof(layout.m_Hash));
 
 #if defined(DM_GRAPHICS_WEBGPU2)
         WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
@@ -3053,6 +3623,7 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
         WGPUBindGroupDescriptor desc = {};
 #endif
         WGPUBindGroupEntry entries[MAX_BINDINGS_PER_SET_COUNT];
+        bool uses_storage_texture = false;
         for (int binding = 0; binding < context->m_CurrentProgram->m_BaseProgram.m_MaxBinding; ++binding)
         {
             ProgramResourceBinding& pgm_res = context->m_CurrentProgram->m_BaseProgram.m_ResourceBindings[set][binding];
@@ -3107,6 +3678,8 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
                     {
                         assert(texture->m_TextureView);
                         entries[desc.entryCount].textureView = texture->m_TextureView;
+                        // A sampled texture can also be bound for storage writes later.
+                        uses_storage_texture |= (texture->m_UsageFlags & WGPUTextureUsage_StorageBinding) != 0;
                     }
                     break;
                 }
@@ -3191,10 +3764,13 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
                     break;
                 }
                 case BINDING_FAMILY_GENERIC:
+                {
                     assert(false);
                     break;
+                }
             }
-            dmHashUpdateBuffer64(&bindgroup_hash_state, entries + desc.entryCount, sizeof(entries[desc.entryCount]));
+
+            WebGPUHashBindGroupEntry(&bindgroup_hash_state, entries[desc.entryCount]);
             ++desc.entryCount;
         }
 
@@ -3207,7 +3783,7 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
         else
         {
             desc.entries            = entries;
-            desc.layout             = context->m_CurrentProgram->m_BindGroupLayouts[set];
+            desc.layout             = layout.m_BindGroupLayouts[set];
             if (context->m_BindGroupPool->Full())
             {
                 context->m_BindGroupPool->SetCapacity(context->m_BindGroupPool->Capacity() * 2);
@@ -3216,6 +3792,7 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
             WebGPUBindGroup* bindgroup = &context->m_BindGroupPool->Get(group_index);
             bindgroup->m_BindGroup = wgpuDeviceCreateBindGroup(context->m_Device, &desc);
             bindgroup->m_LastUsedFrame = context->m_BindGroupCacheFrame;
+            bindgroup->m_UsesStorageTexture = uses_storage_texture;
             if (context->m_BindGroupCache.Full())
             {
                 // Scale the bucket count with capacity instead of rehashing into 32 buckets.
@@ -3331,11 +3908,13 @@ static void WebGPUSetupRenderPipeline(WebGPUContext* context, WebGPUBuffer* inde
         const uint32_t group_index = context->m_CurrentProgram->m_BindGroupIndices[set];
         if (group_index != INVALID_BIND_GROUP_INDEX)
         {
-            WGPUBindGroup bindgroup = context->m_BindGroupPool->Get(group_index).m_BindGroup;
-            if (bindgroup != context->m_CurrentRenderPass.m_BindGroups[set])
+            const WebGPUBindGroup& group = context->m_BindGroupPool->Get(group_index);
+            if (group.m_BindGroup != context->m_CurrentRenderPass.m_BindGroups[set])
             {
-                wgpuRenderPassEncoderSetBindGroup(context->m_CurrentRenderPass.m_Encoder, set, bindgroup, 0, 0);
-                context->m_CurrentRenderPass.m_BindGroups[set] = bindgroup;
+                wgpuRenderPassEncoderSetBindGroup(context->m_CurrentRenderPass.m_Encoder, set, group.m_BindGroup, 0, 0);
+                context->m_CurrentRenderPass.m_BindGroups[set] = group.m_BindGroup;
+                // Usages from previous bindings remain until the pass ends.
+                context->m_CurrentRenderPass.m_UsesStorageTexture |= group.m_UsesStorageTexture;
             }
         }
     }
@@ -3458,91 +4037,42 @@ static void WebGPUDestroyShader(WebGPUShaderModule* shader)
     shader->m_FlippedEntryPoint = NULL;
 }
 
-#if defined(DM_GRAPHICS_WEBGPU2)
-static inline WGPUShaderStage GetShaderStageFlags(uint8_t flag_bits)
-#else
-static inline WGPUShaderStageFlags GetShaderStageFlags(uint8_t flag_bits)
-#endif
-{
-#if defined(DM_GRAPHICS_WEBGPU2)
-    WGPUShaderStage bits = 0;
-#else
-    WGPUShaderStageFlags bits = 0;
-#endif
-    if (flag_bits & SHADER_STAGE_FLAG_VERTEX)
-    {
-        bits |= WGPUShaderStage_Vertex;
-    }
-    if (flag_bits & SHADER_STAGE_FLAG_FRAGMENT)
-    {
-        bits |= WGPUShaderStage_Fragment;
-    }
-    if (flag_bits & SHADER_STAGE_FLAG_COMPUTE)
-    {
-        bits |= WGPUShaderStage_Compute;
-    }
-    return bits;
-}
-
-static void WebGPUUpdateBindGroupLayouts(WebGPUContext* context, WebGPUProgram* program, dmArray<ShaderResourceBinding>& resources, dmArray<ShaderResourceTypeInfo>& stage_type_infos, WGPUBindGroupLayoutEntry bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT], ProgramResourceBindingsInfo& info)
+static void WebGPUInitializeProgramResources(WebGPUContext* context, WebGPUProgram* program, ProgramResourceBindingsInfo& info)
 {
     TRACE_CALL;
-    for (int i = 0; i < resources.Size(); ++i)
+    ShaderMeta& meta = program->m_BaseProgram.m_ShaderMeta;
+    program->m_BaseProgram.m_UniformBufferLayouts.SetSize(0);
+    program->m_BaseProgram.m_UniformBufferLayouts.SetCapacity(meta.m_UniformBuffers.Capacity());
+
+#if defined(DM_GRAPHICS_WEBGPU2)
+    const uint32_t ubo_alignment = context->m_DeviceLimits.minUniformBufferOffsetAlignment;
+#else
+    const uint32_t ubo_alignment = context->m_DeviceLimits.limits.minUniformBufferOffsetAlignment;
+#endif
+    uint32_t initialized_bindings[MAX_SET_COUNT] = {};
+    dmArray<ShaderResourceBinding>* resources[] = { &meta.m_UniformBuffers, &meta.m_StorageBuffers, &meta.m_Textures };
+    for (uint32_t list = 0; list < DM_ARRAY_SIZE(resources); ++list)
     {
-        ShaderResourceBinding& res = resources[i];
-        assert(res.m_Set < MAX_SET_COUNT);
-        assert(res.m_Binding < MAX_BINDINGS_PER_SET_COUNT);
-        WGPUBindGroupLayoutEntry& binding = bindings[res.m_Set][res.m_Binding];
-
-        if (binding.visibility == WGPUShaderStage_None)
+        for (uint32_t i = 0; i < resources[list]->Size(); ++i)
         {
-            binding.binding = res.m_Binding;
+            ShaderResourceBinding& res = (*resources[list])[i];
+            assert(res.m_Set < MAX_SET_COUNT);
+            assert(res.m_Binding < MAX_BINDINGS_PER_SET_COUNT);
+            const uint32_t binding_bit = 1u << res.m_Binding;
+            if (initialized_bindings[res.m_Set] & binding_bit)
+            {
+                continue;
+            }
 
-            ProgramResourceBinding& program_resource_binding = program->m_BaseProgram.m_ResourceBindings[res.m_Set][res.m_Binding];
-            program_resource_binding.m_Res                   = &res;
-            program_resource_binding.m_TypeInfos             = &stage_type_infos;
+            initialized_bindings[res.m_Set] |= binding_bit;
 
+            ProgramResourceBinding& binding = program->m_BaseProgram.m_ResourceBindings[res.m_Set][res.m_Binding];
+            binding.m_Res = &res;
+            binding.m_TypeInfos = &meta.m_TypeInfos;
             switch (res.m_BindingFamily)
             {
                 case BINDING_FAMILY_TEXTURE:
-                    switch (res.m_Type.m_ShaderType)
-                    {
-                        case ShaderDesc::SHADER_TYPE_SAMPLER:
-                            if (res.m_StageFlags & WGPUShaderStage_Compute)
-                                binding.sampler.type = WGPUSamplerBindingType_NonFiltering;
-                            else
-                                binding.sampler.type = WGPUSamplerBindingType_Filtering;
-                            break;
-                        case ShaderDesc::SHADER_TYPE_TEXTURE_CUBE:
-                            binding.texture.viewDimension = WGPUTextureViewDimension_Cube;
-                            if (res.m_StageFlags & WGPUShaderStage_Compute)
-                                binding.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
-                            else
-                                binding.texture.sampleType = WGPUTextureSampleType_Float;
-                            break;
-                        case ShaderDesc::SHADER_TYPE_IMAGE2D:
-                        case ShaderDesc::SHADER_TYPE_UIMAGE2D:
-                            binding.storageTexture.access        = WGPUStorageTextureAccess_WriteOnly;
-                            binding.storageTexture.format        = WGPUTextureFormat_RGBA32Float; // ###
-                            binding.storageTexture.viewDimension = WGPUTextureViewDimension_2D;
-                            break;
-                        case ShaderDesc::SHADER_TYPE_TEXTURE2D_ARRAY:
-                            binding.texture.viewDimension = WGPUTextureViewDimension_2DArray;
-                            if (res.m_StageFlags & WGPUShaderStage_Compute)
-                                binding.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
-                            else
-                                binding.texture.sampleType = WGPUTextureSampleType_Float;
-                            break;
-                        case ShaderDesc::SHADER_TYPE_UTEXTURE2D:
-                            binding.texture.sampleType = WGPUTextureSampleType_Uint;
-                            break;
-                        default:
-                            if (res.m_StageFlags & WGPUShaderStage_Compute)
-                                binding.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
-                            else
-                                binding.texture.sampleType = WGPUTextureSampleType_Float;
-                            break;
-                    }
+                {
                     if (res.m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER)
                     {
                         // Resolve the sampler to its associated texture unit
@@ -3551,70 +4081,47 @@ static void WebGPUUpdateBindGroupLayouts(WebGPUContext* context, WebGPUProgram* 
                     }
                     else
                     {
-                        program_resource_binding.m_TextureUnit = info.m_TextureCount;
-                        info.m_TextureCount++;
+                        binding.m_TextureUnit = info.m_TextureCount++;
                     }
-                    break;
-                case BINDING_FAMILY_STORAGE_BUFFER: {
-                    binding.buffer.type = res.m_AccessFlags == SHADER_RESOURCE_ACCESS_READ
-                        ? WGPUBufferBindingType_ReadOnlyStorage
-                        : WGPUBufferBindingType_Storage;
 
-                    program_resource_binding.m_StorageBufferUnit = info.m_StorageBufferCount;
-                    info.m_StorageBufferCount++;
                     break;
                 }
-                case BINDING_FAMILY_UNIFORM_BUFFER: {
-#if defined(DM_GRAPHICS_WEBGPU2)
-                    const uint32_t ubo_alignment = context->m_DeviceLimits.minUniformBufferOffsetAlignment;
-#else
-                    const uint32_t ubo_alignment = context->m_DeviceLimits.limits.minUniformBufferOffsetAlignment;
-#endif
-                    binding.buffer.type          = WGPUBufferBindingType_Uniform;
-
+                case BINDING_FAMILY_STORAGE_BUFFER:
+                {
+                    binding.m_StorageBufferUnit = info.m_StorageBufferCount++;
+                    break;
+                }
+                case BINDING_FAMILY_UNIFORM_BUFFER:
+                {
                     assert(res.m_Type.m_UseTypeIndex);
-                    program_resource_binding.m_UniformBufferOffset = info.m_UniformDataSize;
-                    program_resource_binding.m_BindingUserData     = AddUniformBufferLayout(&program->m_BaseProgram, &res, stage_type_infos.Begin(), stage_type_infos.Size());
-
+                    binding.m_UniformBufferOffset = info.m_UniformDataSize;
+                    binding.m_BindingUserData = AddUniformBufferLayout(&program->m_BaseProgram, &res, meta.m_TypeInfos.Begin(), meta.m_TypeInfos.Size());
                     info.m_UniformBufferCount++;
-                    info.m_UniformDataSize        += res.m_BindingInfo.m_BlockSize;
+                    info.m_UniformDataSize += res.m_BindingInfo.m_BlockSize;
                     info.m_UniformDataSizeAligned += DM_ALIGN(res.m_BindingInfo.m_BlockSize, ubo_alignment);
                     break;
                 }
                 case BINDING_FAMILY_GENERIC:
+                {
                     break;
+                }
             }
 
-            info.m_MaxSet     = dmMath::Max(info.m_MaxSet, (uint32_t)(res.m_Set + 1));
+            info.m_MaxSet = dmMath::Max(info.m_MaxSet, (uint32_t)(res.m_Set + 1));
             info.m_MaxBinding = dmMath::Max(info.m_MaxBinding, (uint32_t)(res.m_Binding + 1));
         }
-
-        binding.visibility |= GetShaderStageFlags(res.m_StageFlags);
     }
-}
-
-static void WebGPUUpdateBindGroupLayouts(WebGPUContext* context, WebGPUProgram* program, WGPUBindGroupLayoutEntry bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT], ProgramResourceBindingsInfo& info)
-{
-    TRACE_CALL;
-    program->m_BaseProgram.m_UniformBufferLayouts.SetSize(0);
-    program->m_BaseProgram.m_UniformBufferLayouts.SetCapacity(program->m_BaseProgram.m_ShaderMeta.m_UniformBuffers.Capacity());
-
-    WebGPUUpdateBindGroupLayouts(context, program, program->m_BaseProgram.m_ShaderMeta.m_UniformBuffers, program->m_BaseProgram.m_ShaderMeta.m_TypeInfos, bindings, info);
-    WebGPUUpdateBindGroupLayouts(context, program, program->m_BaseProgram.m_ShaderMeta.m_StorageBuffers, program->m_BaseProgram.m_ShaderMeta.m_TypeInfos, bindings, info);
-    WebGPUUpdateBindGroupLayouts(context, program, program->m_BaseProgram.m_ShaderMeta.m_Textures, program->m_BaseProgram.m_ShaderMeta.m_TypeInfos, bindings, info);
 }
 
 static void WebGPUUpdateProgramLayouts(WebGPUContext* context, WebGPUProgram* program)
 {
     TRACE_CALL;
 
-    // update layouts
-    ProgramResourceBindingsInfo binding_info                                     = {};
+    ProgramResourceBindingsInfo binding_info = {};
     WGPUBindGroupLayoutEntry bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT] = {};
+    WebGPUInitializeProgramResources(context, program, binding_info);
+    WebGPUBuildBindGroupLayoutEntries(program->m_BaseProgram.m_ShaderMeta, bindings);
 
-    WebGPUUpdateBindGroupLayouts(context, program, bindings, binding_info);
-
-    // fill in program
     program->m_UniformData = new uint8_t[binding_info.m_UniformDataSize];
     memset(program->m_UniformData, 0, binding_info.m_UniformDataSize);
     program->m_UniformDataSizeAligned = binding_info.m_UniformDataSizeAligned;
@@ -3625,35 +4132,12 @@ static void WebGPUUpdateProgramLayouts(WebGPUContext* context, WebGPUProgram* pr
     program->m_BaseProgram.m_MaxSet     = binding_info.m_MaxSet;
     program->m_BaseProgram.m_MaxBinding = binding_info.m_MaxBinding;
 
-    // create bind group layout
-    for (int set = 0; set < program->m_BaseProgram.m_MaxSet; ++set)
-    {
-#if defined(DM_GRAPHICS_WEBGPU2)
-        WGPUBindGroupLayoutDescriptor desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-#else
-        WGPUBindGroupLayoutDescriptor desc = {};
-#endif
-        WGPUBindGroupLayoutEntry entries[MAX_BINDINGS_PER_SET_COUNT];
-        desc.entries = entries;
-        for (int binding = 0; binding < MAX_BINDINGS_PER_SET_COUNT; ++binding)
-        {
-            if (bindings[set][binding].visibility != WGPUShaderStage_None)
-                entries[desc.entryCount++] = bindings[set][binding];
-        }
-        program->m_BindGroupLayouts[set] = wgpuDeviceCreateBindGroupLayout(context->m_Device, &desc);
-    }
-
-    // create pipeline layout
-    {
-#if defined(DM_GRAPHICS_WEBGPU2)
-        WGPUPipelineLayoutDescriptor desc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-#else
-        WGPUPipelineLayoutDescriptor desc = {};
-#endif
-        desc.bindGroupLayouts             = program->m_BindGroupLayouts;
-        desc.bindGroupLayoutCount         = binding_info.m_MaxSet;
-        program->m_PipelineLayout         = wgpuDeviceCreatePipelineLayout(context->m_Device, &desc);
-    }
+    WebGPUProgramLayout layout = {};
+    layout.m_Hash = program->m_Hash;
+    WebGPUCreateProgramLayout(context, program, bindings, layout);
+    program->m_Layouts.SetCapacity(1);
+    program->m_Layouts.Push(layout);
+    program->m_LayoutIndex = 0;
 
     BuildUniforms(&program->m_BaseProgram);
 }
@@ -3755,21 +4239,31 @@ static void WebGPUDestroyProgram(WebGPUContext* context, WebGPUProgram* program)
         delete[] program->m_UniformData;
         program->m_UniformData = NULL;
     }
-    for (size_t i = 0; i < MAX_SET_COUNT; ++i)
+
+    for (uint32_t layout_index = 0; layout_index < program->m_Layouts.Size(); ++layout_index)
     {
-        if (program->m_BindGroupLayouts[i])
+        WebGPUProgramLayout& layout = program->m_Layouts[layout_index];
+        for (uint32_t set = 0; set < MAX_SET_COUNT; ++set)
         {
-            wgpuBindGroupLayoutRelease(program->m_BindGroupLayouts[i]);
-            program->m_BindGroupLayouts[i] = NULL;
+            if (layout.m_BindGroupLayouts[set])
+            {
+                wgpuBindGroupLayoutRelease(layout.m_BindGroupLayouts[set]);
+            }
         }
+
+        if (layout.m_PipelineLayout)
+        {
+            wgpuPipelineLayoutRelease(layout.m_PipelineLayout);
+        }
+    }
+
+    program->m_Layouts.SetSize(0);
+    program->m_LayoutIndex = 0;
+    for (uint32_t set = 0; set < MAX_SET_COUNT; ++set)
+    {
         // Bind groups are owned and released by the context's pool/cache. Programs only
         // keep borrowed indices to the currently selected cached groups.
-        program->m_BindGroupIndices[i] = INVALID_BIND_GROUP_INDEX;
-    }
-    if (program->m_PipelineLayout)
-    {
-        wgpuPipelineLayoutRelease(program->m_PipelineLayout);
-        program->m_PipelineLayout = NULL;
+        program->m_BindGroupIndices[set] = INVALID_BIND_GROUP_INDEX;
     }
 }
 
@@ -3932,7 +4426,7 @@ static void WebGPUSetConstantV4(HContext _context, const Vector4* data, int coun
     const ProgramResourceBinding& pgm_res = context->m_CurrentProgram->m_BaseProgram.m_ResourceBindings[set][binding];
     uint8_t* write_ptr = context->m_CurrentProgram->m_UniformData + pgm_res.m_UniformBufferOffset + buffer_offset;
 
-    if (memcpy(write_ptr, (uint8_t*) data, sizeof(dmVMath::Vector4) * count))
+    if (memcmp(write_ptr, (uint8_t*)data, sizeof(dmVMath::Vector4) * count))
     {
         memcpy(write_ptr, (uint8_t*)data, sizeof(dmVMath::Vector4) * count);
         context->m_CurrentProgram->m_BindGroupIndices[set] = INVALID_BIND_GROUP_INDEX;
@@ -4061,6 +4555,15 @@ static void WebGPUSetTextureParams(HContext context, HTexture _texture, TextureF
     TRACE_CALL;
     WebGPUTexture* texture = GetAssetFromContainer<WebGPUTexture>(g_WebGPUContext->m_BaseContext.m_AssetHandleContainer, _texture);
     WebGPUSetTextureParamsInternal(texture, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
+}
+
+static bool WebGPUIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+{
+    WebGPUContext* context = (WebGPUContext*)_context;
+    DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+    const WebGPUTexture* tex = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+    return (!params.m_SubUpdate && params.m_MipMap == 0) ||
+           (tex->m_Texture && params.m_MipMap < wgpuTextureGetMipLevelCount(tex->m_Texture));
 }
 
 static void WebGPUSetTexture(HContext context, HTexture _texture, const TextureParams& params)
@@ -4666,6 +5169,8 @@ static HRenderTarget WebGPUNewRenderTarget(HContext _context, uint32_t buffer_ty
     // and the usable subset also depends on the requested attachment formats.
     rt->m_Base.m_SampleCount = ConformRenderTargetSampleCount(params.m_SampleCount, supported_sample_counts, "WebGPU");
     rt->m_Multisample        = rt->m_Base.m_SampleCount;
+    // TODO: WebGPU only provides resolveTarget for color attachments. To support sampled MSAA depth,
+    // add a shader pass that reads the depth samples and writes a single-sample depth texture.
     if (rt->m_Multisample > 1 && params.m_DepthTexture)
         return WebGPUFailRenderTargetCreation(_context, rt, "sampled multisampled depth attachments require a depth resolve path, which WebGPU does not provide.");
 
@@ -4887,6 +5392,7 @@ static void WebGPUDeleteRenderTarget(HContext context, HRenderTarget _rt)
     if (webgpu_context->m_CurrentRenderTarget == rt)
     {
         webgpu_context->m_CurrentRenderTarget = webgpu_context->m_MainRenderTarget;
+        webgpu_context->m_BaseContext.m_OffscreenTargetBound = 0;
         webgpu_context->m_ViewportChanged = 1;
         webgpu_context->m_ApplyRenderTargetLoadOps = 1;
     }
@@ -4914,6 +5420,7 @@ static void WebGPUSetRenderTarget(HContext _context, HRenderTarget _rt, const Re
     next_target->m_Base.m_CubeMapFace = params.m_CubeMapFace;
     context->m_ViewportChanged = 1;
     context->m_CurrentRenderTarget = next_target;
+    context->m_BaseContext.m_OffscreenTargetBound = next_target != context->m_MainRenderTarget;
     context->m_CurrentRenderTarget->m_TransientBufferTypes = params.m_TransientBufferTypes;
     if (starts_new_activation)
         context->m_ApplyRenderTargetLoadOps = 1;
@@ -5344,7 +5851,10 @@ static const char* WebGPUGetSupportedExtension(HContext context, uint32_t index)
 
 void WebGPUCleanupRenderPipelineCache(WebGPUContext* context, const uint64_t* key, WGPURenderPipeline* value)
 {
-    wgpuRenderPipelineRelease(*value);
+    if (*value)
+    {
+        wgpuRenderPipelineRelease(*value);
+    }
 }
 
 void WebGPUCleanupComputePipelineCache(WebGPUContext* context, const uint64_t* key, WGPUComputePipeline* value)
@@ -5364,6 +5874,7 @@ static void WebGPUCloseWindow(HContext _context)
     WebGPUContext* context = (WebGPUContext*)_context;
     if (dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED))
     {
+        WebGPUDetachStencilClearPipelineRequest(context);
         context->m_RenderPipelineCache.Iterate(WebGPUCleanupRenderPipelineCache, context);
         context->m_ComputePipelineCache.Iterate(WebGPUCleanupComputePipelineCache, context);
         WebGPUInvalidateBindGroups(context);

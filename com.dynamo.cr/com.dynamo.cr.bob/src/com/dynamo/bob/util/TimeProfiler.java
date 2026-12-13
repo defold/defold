@@ -19,6 +19,9 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOUtils;
 import org.codehaus.jackson.JsonFactory;
 import org.codehaus.jackson.JsonGenerator;
+import org.codehaus.jackson.SerializableString;
+import org.codehaus.jackson.io.CharacterEscapes;
+import org.codehaus.jackson.io.SerializedString;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -26,10 +29,14 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -39,7 +46,39 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class TimeProfiler {
 
+    public enum ReportFormat { JSON, HTML }
+
     private static final String FILENAME_POSTFIX = "_time";
+
+    private static final CharacterEscapes HTML_SCRIPT_ESCAPES = new CharacterEscapes() {
+        private final int[] escapes = CharacterEscapes.standardAsciiEscapesForJSON();
+        {
+            escapes['<'] = ESCAPE_STANDARD;
+            escapes['>'] = ESCAPE_STANDARD;
+            escapes['&'] = ESCAPE_STANDARD;
+        }
+
+        @Override
+        public int[] getEscapeCodesForAscii() {
+            return escapes;
+        }
+
+        @Override
+        public SerializableString getEscapeSequence(int ch) {
+            return switch (ch) {
+                case 0x2028 -> new SerializedString("\\u2028");
+                case 0x2029 -> new SerializedString("\\u2029");
+                default -> null;
+            };
+        }
+    };
+
+    public static Path outputPath(Path report) {
+        String name = report.getFileName().toString();
+        String extension = FilenameUtils.getExtension(name);
+        String suffix = extension.isEmpty() ? "" : "." + extension;
+        return report.resolveSibling(FilenameUtils.getBaseName(name) + FILENAME_POSTFIX + suffix);
+    }
 
     /**
      * Helper class that contains profiling data and represents a linked list of scopes hierarchy.
@@ -82,7 +121,7 @@ public class TimeProfiler {
     private static final Map<Long, ProfilingScope> rootScopes = new ConcurrentHashMap<>();
     private static long mainThreadId;
     private static final Map<Long, ProfilingScope> currentScopes = new ConcurrentHashMap<>();
-    private static List<File> reportFiles;
+    private static Map<Path, ReportFormat> reportFiles;
 
     private static long time() {
         return System.currentTimeMillis();
@@ -111,22 +150,25 @@ public class TimeProfiler {
         generator.writeEndObject();
     }
 
-    private static void generateJSON(BufferedWriter writer) throws IOException {
+    private static void generateJSON(BufferedWriter writer, boolean inlineHtml) throws IOException {
         JsonGenerator generator = null;
         try {
             generator = (new JsonFactory()).createJsonGenerator(writer);
+            if (inlineHtml) {
+                generator.setCharacterEscapes(HTML_SCRIPT_ESCAPES);
+            }
             generator.useDefaultPrettyPrinter();
             generator.writeStartObject();
             generator.writeFieldName("data");
             generator.writeStartArray();
 
-            // Ensure the main thread root comes first
-            if (rootScopes.containsKey(mainThreadId)) {
-                generateJsonRecursively(generator, rootScopes.get(mainThreadId));
-                rootScopes.remove(mainThreadId);
-            }
-
             List<ProfilingScope> sortedScopes = new ArrayList<>(rootScopes.values());
+            ProfilingScope mainScope = rootScopes.get(mainThreadId);
+            if (mainScope != null) {
+                // Put the main thread first in every output without consuming its scope.
+                generateJsonRecursively(generator, mainScope);
+                sortedScopes.remove(mainScope);
+            }
             Collections.sort(sortedScopes, Comparator.comparing((ProfilingScope scope) -> (String)scope.data.get("name")));
             for (ProfilingScope scope : sortedScopes) {
                 generateJsonRecursively(generator, scope);
@@ -157,75 +199,59 @@ public class TimeProfiler {
     }
 
     public static String[] getHtmlContent() throws IOException {
-        InputStream templateStream = Bob.class.getResourceAsStream("/lib/time_report_template.html");
-        try {
+        try (InputStream templateStream = Bob.class.getResourceAsStream("/lib/time_report_template.html")) {
+            if (templateStream == null) {
+                throw new IOException("Missing time report template");
+            }
             StringWriter writer = new StringWriter();
-            IOUtils.copy(templateStream, writer);
+            IOUtils.copy(templateStream, writer, StandardCharsets.UTF_8);
             String templateString = writer.toString();
-            String token = "{{json-data}}";
+            String token = "{{{json-data}}}";
             int tokenIndex = templateString.indexOf(token);
-            String beforeToken = templateString.substring(0, tokenIndex - 1);
-            String afterToken = templateString.substring(tokenIndex + token.length()+1);
+            if (tokenIndex < 0) {
+                throw new IOException("Missing data marker in time report template");
+            }
+            String beforeToken = templateString.substring(0, tokenIndex);
+            String afterToken = templateString.substring(tokenIndex + token.length());
             return new String[]{beforeToken, afterToken};
-        } catch (IOException e) {
-            throw new IOException("Error while reading time report template: " + e);
-        }
-        finally {
-            IOUtils.closeQuietly(templateStream);
         }
     }
 
     public static void createReport() {
-        if (reportFiles == null) {
-            return;
-        }
         long reportStartTime = time();
-
-        for (Map.Entry<Long, ProfilingScope> entry : rootScopes.entrySet()) {
-            ProfilingScope rootScope = entry.getValue();
-            rootScope.endTime = reportStartTime;
-        }
-
-        // Close all unclosed scopes
-        for (ProfilingScope scope : currentScopes.values()) {
-            while (scope != null && scope.endTime == 0) {
-                scope.addData("forceFinishedScope", true);
-                scope.addData("color", "#FF0000");
-                scope.endTime = time();
-                scope = scope.parent;
-            }
-        }
-
         try {
-            // save report files, add '_time' to the given filenames
-            // foo.json -> foo_time.json
-            for (File reportFile : reportFiles) {
-                String reportFileName = reportFile.getName();
-                String extension = "." + FilenameUtils.getExtension(reportFileName);
-                String finalReportFileName = reportFileName.replace(extension, FILENAME_POSTFIX + extension);
-                File finalReportFile = new File(reportFile.getParent(), finalReportFileName);
-                File parentDir = finalReportFile.getParentFile();
-                if (parentDir != null && !parentDir.exists()) {
-                    if (!parentDir.mkdirs()) {
-                        System.out.println("Failed to create directories: " + parentDir);
-                    }
+            if (reportFiles == null) {
+                return;
+            }
+
+            for (ProfilingScope rootScope : rootScopes.values()) {
+                rootScope.endTime = reportStartTime;
+            }
+
+            // Close all unclosed scopes
+            for (ProfilingScope scope : currentScopes.values()) {
+                while (scope != null && scope.endTime == 0) {
+                    scope.addData("forceFinishedScope", true);
+                    scope.addData("color", "#FF0000");
+                    scope.endTime = time();
+                    scope = scope.parent;
                 }
+            }
+
+            for (var report : reportFiles.entrySet()) {
+                Path destination = outputPath(report.getKey()).toAbsolutePath();
+                Files.createDirectories(destination.getParent());
                 int bufferSize = 8 * 1024 * 1024; // 8 MB in bytes
-                try (BufferedWriter writer = new BufferedWriter(new FileWriter(finalReportFile), bufferSize)) {
-                    if (extension.equals(".json")) {
-                        generateJSON(writer);
-                    } else if (extension.equals(".html")) {
-                        String[] htmlContent = getHtmlContent();
-                        writer.write(htmlContent[0]);
-                        writer.flush();
-                        generateJSON(writer);
-                        writer.flush();
-                        writer.write(htmlContent[1]);
-                    } else {
-                        System.err.println("Report file " + reportFileName + "has unsupported extension");
+                try (BufferedWriter writer = new BufferedWriter(new FileWriter(destination.toFile(), StandardCharsets.UTF_8), bufferSize)) {
+                    switch (report.getValue()) {
+                        case JSON -> generateJSON(writer, false);
+                        case HTML -> {
+                            String[] htmlContent = getHtmlContent();
+                            writer.write(htmlContent[0]);
+                            generateJSON(writer, true);
+                            writer.write(htmlContent[1]);
+                        }
                     }
-                    writer.flush();
-                    IOUtils.closeQuietly(writer);
                 }
             }
         } catch (Exception e) {
@@ -264,11 +290,24 @@ public class TimeProfiler {
         return profilingScope;
     }
 
+    /** Initializes profiling for callers that specify the format through a .json or .html filename. */
     public static void init(List<File> reportFiles) throws IOException {
+        Map<Path, ReportFormat> formats = new LinkedHashMap<>();
+        for (File file : reportFiles) {
+            switch (FilenameUtils.getExtension(file.getName())) {
+                case "json" -> formats.put(file.toPath(), ReportFormat.JSON);
+                case "html" -> formats.put(file.toPath(), ReportFormat.HTML);
+                default -> System.err.println("Unsupported time report extension for " + file);
+            }
+        }
+        init(formats);
+    }
+
+    public static void init(Map<Path, ReportFormat> reportFiles) {
         if (TimeProfiler.reportFiles != null) {
             throw new RuntimeException("TimeProfiler.init() called while profiling was already in progress");
         }
-        TimeProfiler.reportFiles = reportFiles;
+        TimeProfiler.reportFiles = new LinkedHashMap<>(reportFiles);
 
         long startTime = time();
         buildTime = startTime;

@@ -1,5 +1,52 @@
 set(GRAPHICS_TEST_SRC_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
+# Adapter selection uses registered test adapters and a test-owned platform shim.
+defold_add_executable(test_graphics_adapter
+  "${GRAPHICS_TEST_SRC_DIR}/test_graphics_adapter.cpp"
+  "${GRAPHICS_SRC_DIR}/graphics.cpp")
+target_compile_definitions(test_graphics_adapter PRIVATE DM_GRAPHICS_NULL)
+target_include_directories(test_graphics_adapter PRIVATE "${GRAPHICS_SRC_DIR}")
+foreach(_headers_target graphics_sdk_headers platform_sdk_headers)
+  if(TARGET ${_headers_target})
+    add_dependencies(test_graphics_adapter ${_headers_target})
+  endif()
+endforeach()
+defold_target_link_libraries(test_graphics_adapter "${TARGET_PLATFORM}"
+  testmain graphics_proto ddf dlib image profile_null)
+defold_target_link_socket(test_graphics_adapter "${TARGET_PLATFORM}" PRIVATE)
+defold_register_test_target(test_graphics_adapter ON "${GRAPHICS_TEST_SRC_DIR}")
+
+# The SDK builds graphics_vulkan even when Vulkan is disabled for the engine.
+# Match defold_target_link_graphics so this test gets the Vulkan platform dependencies.
+if(WITH_VULKAN AND TARGET graphics_vulkan AND NOT CMAKE_CROSSCOMPILING AND TARGET_PLATFORM MATCHES "^(x86_64-win32|x86_64-linux|arm64-linux|x86_64-macos|arm64-macos)$")
+  set(_reuse_generated "${CMAKE_CURRENT_BINARY_DIR}/buffer_reuse_generated")
+  find_program(_reuse_glslang NAMES glslang glslangValidator
+    HINTS "${DEFOLD_SDK_ROOT}/ext/bin/${HOST_PLATFORM}" REQUIRED)
+  defold_create_exported_symbols_file("${_reuse_generated}/exports.cpp" "GraphicsAdapterVulkan")
+  defold_add_executable(test_vulkan_buffer_reuse
+    "${GRAPHICS_TEST_SRC_DIR}/test_vulkan_buffer_reuse.cpp" "${_reuse_generated}/exports.cpp")
+  foreach(_stage vert frag)
+    set(_source "${GRAPHICS_TEST_SRC_DIR}/buffer_reuse.${_stage}")
+    set(_spirv "${_reuse_generated}/buffer_reuse.${_stage}.spv")
+    add_custom_command(OUTPUT "${_spirv}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_reuse_generated}"
+      COMMAND "${_reuse_glslang}" -V -S "${_stage}" "${_source}" -o "${_spirv}"
+      DEPENDS "${_source}" "${_reuse_glslang}" VERBATIM)
+    defold_embed_to_header(INPUT "${_spirv}"
+      OUTPUT_HEADER "${_reuse_generated}/buffer_reuse_${_stage}.h"
+      OUTPUT_CPP "${_reuse_generated}/buffer_reuse_${_stage}.cpp"
+      SYMBOL "buffer_reuse_${_stage}" OUT_HEADER_VAR _header OUT_CPP_VAR _cpp)
+    target_sources(test_vulkan_buffer_reuse PRIVATE "${_header}" "${_cpp}")
+  endforeach()
+  target_include_directories(test_vulkan_buffer_reuse PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}" "${_reuse_generated}")
+  defold_target_link_libraries(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" testmain ddf dlib profile_null graphics_vulkan graphics_transcoder_null)
+  defold_target_link_platform(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_glfw(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_graphics(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_socket(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" PRIVATE)
+  defold_register_test_target(test_vulkan_buffer_reuse OFF)
+endif()
+
 if(WITH_ASAN AND TARGET_PLATFORM MATCHES "linux$" AND NOT CMAKE_CROSSCOMPILING)
   defold_add_library(test_graphics_sanitizers_driver MODULE "${GRAPHICS_TEST_SRC_DIR}/graphics_test_driver.cpp")
   defold_target_skip_sanitizer(test_graphics_sanitizers_driver)
@@ -24,6 +71,35 @@ if(WITH_ASAN AND TARGET_PLATFORM MATCHES "linux$" AND NOT CMAKE_CROSSCOMPILING)
     COMMAND ${_graphics_sanitizer_command} DEPENDS test_graphics_sanitizers)
   defold_register_sequential_test_command(graphics_sanitizers
     COMMAND ${_graphics_sanitizer_command} DEPENDS test_graphics_sanitizers)
+endif()
+
+# The runtime loader tests use injected library calls and require neither Vulkan nor a display.
+if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(linux|macos)$")
+  defold_add_executable(test_graphics_vulkan_loader "${GRAPHICS_TEST_SRC_DIR}/test_graphics_vulkan_loader.cpp")
+  defold_register_test_target(test_graphics_vulkan_loader ON)
+endif()
+
+# Inject Vulkan entry points so startup failure/cleanup tests do not require a GPU.
+if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(linux|macos)$")
+  defold_add_executable(test_graphics_vulkan_initialization
+    "${GRAPHICS_TEST_SRC_DIR}/test_graphics_vulkan_initialization.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_default.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_device.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_context.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_swap_chain.cpp"
+    "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_dynamic.cpp")
+  target_compile_definitions(test_graphics_vulkan_initialization PRIVATE VK_NO_PROTOTYPES)
+  if(WITH_VULKAN_VALIDATION)
+    target_compile_definitions(test_graphics_vulkan_initialization PRIVATE DM_VULKAN_VALIDATION=1)
+  endif()
+  target_include_directories(test_graphics_vulkan_initialization PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
+  defold_target_link_libraries(test_graphics_vulkan_initialization "${TARGET_PLATFORM}"
+    testmain graphics_null graphics_transcoder_null platform_null ddf dlib profile_null)
+  defold_target_link_socket(test_graphics_vulkan_initialization "${TARGET_PLATFORM}" PRIVATE)
+  if(TARGET_PLATFORM MATCHES "linux$")
+    target_link_libraries(test_graphics_vulkan_initialization PRIVATE dl)
+  endif()
+  defold_register_test_target(test_graphics_vulkan_initialization ON)
 endif()
 
 defold_create_exported_symbols_file(
@@ -52,6 +128,7 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
   target_link_libraries(test_graphics PRIVATE Threads::Threads dl)
 endif()
 defold_register_test_target(test_graphics ON "${GRAPHICS_TEST_SRC_DIR}")
+defold_test_run_on_pthread(test_graphics)
 
 # Needs the real basis transcoder (test_graphics above links the null one, where Transcode is a stub)
 defold_add_executable(test_transcoder
@@ -74,6 +151,22 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
 endif()
 defold_register_test_target(test_transcoder ON "${GRAPHICS_TEST_SRC_DIR}")
 
+# Installed dlib archives need their TLS backend when linking the native window tests.
+set(_window_test_libraries testmain ddf dlib profile_null "$<$<NOT:$<TARGET_EXISTS:dlib>>:dmbedtls>")
+
+if(TARGET graphics AND TARGET_PLATFORM_OS MATCHES "^(macos|win32|linux)$")
+  defold_add_executable(test_graphics_opengl_close "${GRAPHICS_TEST_SRC_DIR}/test_graphics_opengl_close.cpp")
+  target_include_directories(test_graphics_opengl_close PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
+  defold_target_link_libraries(test_graphics_opengl_close "${TARGET_PLATFORM}"
+    ${_window_test_libraries} graphics graphics_transcoder_null)
+  defold_target_link_platform(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_glfw(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_opengl(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_socket(test_graphics_opengl_close "${TARGET_PLATFORM}" PRIVATE)
+  option(DEFOLD_RUN_OPENGL_CLOSE_TEST "Run the window-backed OpenGL teardown test in run_tests" OFF)
+  defold_register_test_target(test_graphics_opengl_close ${DEFOLD_RUN_OPENGL_CLOSE_TEST})
+endif()
+
 # Headless WARP tests; require the Windows Graphics Tools debug layer.
 if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
   include(shaderc_dxc)
@@ -95,10 +188,24 @@ if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
   defold_register_test_target(test_graphics_dx12 ${DEFOLD_RUN_DX12_TESTS})
 endif()
 
-# Real Windows windows and swap chains, with independent targets for each adapter.
+# Window-backed resize tests, with independent targets for each adapter.
+set(_resize_backends)
+set(_run_resize_default OFF)
+set(_resize_test_environment)
 if(TARGET_PLATFORM STREQUAL "x86_64-win32")
-  option(DEFOLD_RUN_WINDOW_RESIZE_TESTS "Run window-backed DX12/Vulkan resize tests in run_tests" OFF)
-  foreach(_resize_backend dx12 vulkan)
+  set(_resize_backends dx12 vulkan)
+elseif(WITH_VULKAN AND NOT CMAKE_CROSSCOMPILING AND TARGET_PLATFORM MATCHES "^(x86_64|arm64)-linux$")
+  set(_resize_backends vulkan)
+  if(NOT WITH_MSAN)
+    set(_run_resize_default ON)
+  endif()
+  if(WITH_ASAN)
+    set(_resize_test_environment VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1)
+  endif()
+endif()
+if(_resize_backends)
+  option(DEFOLD_RUN_WINDOW_RESIZE_TESTS "Run window-backed DX12/Vulkan resize tests in run_tests" ${_run_resize_default})
+  foreach(_resize_backend IN LISTS _resize_backends)
     if(TARGET graphics_${_resize_backend})
       set(_resize_target test_graphics_window_resize_${_resize_backend})
       defold_add_executable(${_resize_target} "${GRAPHICS_TEST_SRC_DIR}/test_graphics_window_resize.cpp")
@@ -106,8 +213,11 @@ if(TARGET_PLATFORM STREQUAL "x86_64-win32")
       if(_resize_backend STREQUAL "dx12")
         target_compile_definitions(${_resize_target} PRIVATE DM_TEST_WINDOW_DX12=1)
         target_link_libraries(${_resize_target} PRIVATE d3d12 dxgi d3dcompiler)
-      else()
+      elseif(TARGET_PLATFORM STREQUAL "x86_64-win32")
         target_link_libraries(${_resize_target} PRIVATE vulkan-1)
+      else()
+        defold_target_link_platform(${_resize_target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
+        defold_target_link_graphics(${_resize_target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
       endif()
       # SDK adapters exist even when WITH_DX12/WITH_VULKAN are off. Link the
       # tested adapter explicitly, including its headers and platform dependency.
@@ -115,7 +225,8 @@ if(TARGET_PLATFORM STREQUAL "x86_64-win32")
         testmain ddf dlib profile_null graphics_${_resize_backend} graphics_transcoder_null)
       defold_target_link_glfw(${_resize_target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
       defold_target_link_socket(${_resize_target} "${TARGET_PLATFORM}" PRIVATE)
-      defold_register_test_target(${_resize_target} ${DEFOLD_RUN_WINDOW_RESIZE_TESTS})
+      defold_register_test_target(${_resize_target} ${DEFOLD_RUN_WINDOW_RESIZE_TESTS}
+        RUN_GROUP graphics ENVIRONMENT ${_resize_test_environment})
     endif()
   endforeach()
 endif()
@@ -126,28 +237,38 @@ if(WITH_METAL AND TARGET graphics_metal)
   defold_target_link_libraries(test_graphics_metal "${TARGET_PLATFORM}"
     testmain ddf dlib profile_null platform_null graphics_metal graphics_transcoder_null)
   defold_target_link_graphics(test_graphics_metal "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  add_dependencies(test_graphics_metal graphics_test_sdk_headers)
   if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos)$")
     target_link_libraries(test_graphics_metal PRIVATE "-framework IOKit")
   endif()
   defold_register_test_target(test_graphics_metal OFF)
 endif()
 
-# Headless descriptor-lifetime checks; WITH_ASAN makes expired stack descriptors fail reliably.
+# Headless adapter checks; WITH_ASAN makes expired stack descriptors fail reliably.
 # wasm ASan builds run this with the existing nightly test suite.
 if(TARGET graphics_webgpu AND
     (TARGET_PLATFORM STREQUAL "arm64-macos" OR (WITH_ASAN AND TARGET_PLATFORM STREQUAL "wasm-web")))
-  defold_add_executable(test_graphics_webgpu_pipeline
-    "${GRAPHICS_TEST_SRC_DIR}/test_graphics_webgpu_pipeline.cpp")
-  target_include_directories(test_graphics_webgpu_pipeline PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
-  defold_target_link_libraries(test_graphics_webgpu_pipeline "${TARGET_PLATFORM}"
-    testmain ddf dlib profile_null graphics_webgpu graphics_transcoder_null)
-  defold_target_link_platform(test_graphics_webgpu_pipeline "${TARGET_PLATFORM}" SCOPE PRIVATE)
-  defold_target_link_glfw(test_graphics_webgpu_pipeline "${TARGET_PLATFORM}" SCOPE PRIVATE)
-  defold_target_link_socket(test_graphics_webgpu_pipeline "${TARGET_PLATFORM}" PRIVATE)
-  defold_register_test_target(test_graphics_webgpu_pipeline ON "${GRAPHICS_TEST_SRC_DIR}")
+  foreach(_webgpu_test test_graphics_webgpu_pipeline test_graphics_webgpu_constants test_graphics_webgpu_textures)
+    defold_add_executable(${_webgpu_test} "${GRAPHICS_TEST_SRC_DIR}/${_webgpu_test}.cpp")
+    target_include_directories(${_webgpu_test} PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
+    defold_target_link_libraries(${_webgpu_test} "${TARGET_PLATFORM}"
+      testmain ddf dlib profile_null graphics_webgpu graphics_transcoder_null)
+    defold_target_link_platform(${_webgpu_test} "${TARGET_PLATFORM}" SCOPE PRIVATE)
+    defold_target_link_glfw(${_webgpu_test} "${TARGET_PLATFORM}" SCOPE PRIVATE)
+    defold_target_link_socket(${_webgpu_test} "${TARGET_PLATFORM}" PRIVATE)
+    if(TARGET_PLATFORM STREQUAL "wasm-web" AND _webgpu_test STREQUAL "test_graphics_webgpu_textures")
+      target_link_options(${_webgpu_test} PRIVATE -sUSE_WEBGPU=1)
+    endif()
+    defold_register_test_target(${_webgpu_test} ON "${GRAPHICS_TEST_SRC_DIR}")
+  endforeach()
 endif()
 
 if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
+  # These GPU tests select OpenGL on Windows and do not yet support DX12.
+  set(_graphics_app_saved_opengl "${WITH_OPENGL}")
+  if(TARGET_PLATFORM STREQUAL "x86_64-win32")
+    set(WITH_OPENGL ON)
+  endif()
   defold_get_graphics_symbols(_graphics_app_symbols "${TARGET_PLATFORM}")
 
   if(_graphics_app_symbols)
@@ -171,6 +292,7 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
       dlib
       profile_null)
     defold_target_link_graphics(test_app_graphics "${TARGET_PLATFORM}" SCOPE PRIVATE)
+    set(WITH_OPENGL "${_graphics_app_saved_opengl}")
     defold_target_link_platform(test_app_graphics "${TARGET_PLATFORM}" SCOPE PRIVATE)
     defold_target_link_socket(test_app_graphics "${TARGET_PLATFORM}" PRIVATE)
     if("GraphicsAdapterDX12" IN_LIST _graphics_app_symbols)
@@ -213,6 +335,38 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
       # Follow fontviewer: generate aligned embedded assets in the build directory.
       set(_graphics_capture_generated "${CMAKE_CURRENT_BINARY_DIR}/graphics_capture_generated")
       set(_graphics_capture_shaders vp fp cube.fp vp.msl fp.msl cube.fp.msl vp.wgsl fp.wgsl cube.fp.wgsl texture.fp texture.fp.msl texture.fp.wgsl mrt.fp mrt.fp.msl mrt.fp.wgsl)
+      if("GraphicsAdapterDX12" IN_LIST _graphics_app_symbols)
+        set(_graphics_bob "${DEFOLD_SDK_ROOT}/share/java/bob-light.jar")
+        # Bob identifies shader stages by their .vp and .fp extensions.
+        set(_graphics_vertex "${_graphics_capture_generated}/capture.vp")
+        configure_file("${GRAPHICS_TEST_SRC_DIR}/graphics_capture.vert" "${_graphics_vertex}" COPYONLY)
+        set(_graphics_dx12_inputs "${_graphics_vertex}")
+        set(_graphics_dx12_outputs)
+        set(_graphics_dx12_args)
+        foreach(_program IN ITEMS color cube texture mrt)
+          set(_fragment "${GRAPHICS_TEST_SRC_DIR}/graphics_capture.${_program}.frag")
+          if(_program STREQUAL "color")
+            set(_fragment "${GRAPHICS_TEST_SRC_DIR}/graphics_capture.frag")
+          endif()
+          set(_input "${_graphics_capture_generated}/${_program}.fp")
+          set(_output "${_graphics_capture_generated}/graphics_capture.${_program}.spc")
+          configure_file("${_fragment}" "${_input}" COPYONLY)
+          list(APPEND _graphics_dx12_inputs "${_input}")
+          list(APPEND _graphics_dx12_outputs "${_output}")
+          list(APPEND _graphics_dx12_args "${_graphics_vertex}" "${_input}" "${_output}" "${TARGET_PLATFORM}" "${_graphics_capture_generated}")
+          list(APPEND _graphics_capture_shaders "${_program}.spc")
+        endforeach()
+        add_custom_command(OUTPUT ${_graphics_dx12_outputs}
+          COMMAND "${CMAKE_COMMAND}" -E env "DYNAMO_HOME=${DEFOLD_SDK_ROOT}"
+            "${DEFOLD_JAVA_EXECUTABLE}" -cp "${_graphics_bob}" com.dynamo.bob.pipeline.ShaderProgramBuilder --batch ${_graphics_dx12_args}
+          DEPENDS "${_graphics_bob}" ${_graphics_dx12_inputs}
+          WORKING_DIRECTORY "${_graphics_capture_generated}"
+          COMMENT "Compiling DX12 capture shaders with Bob Light"
+          VERBATIM)
+        if(TARGET bob_light)
+          add_dependencies(test_app_graphics bob_light)
+        endif()
+      endif()
       if("GraphicsAdapterVulkan" IN_LIST _graphics_app_symbols)
         find_program(_graphics_glslang NAMES glslang glslangValidator
           HINTS "${DEFOLD_SDK_ROOT}/ext/bin/${HOST_PLATFORM}" REQUIRED)
@@ -231,8 +385,9 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           list(APPEND _graphics_capture_shaders "${_shader}.spv")
         endforeach()
       endif()
+      set(_graphics_capture_includes "")
       foreach(_shader IN LISTS _graphics_capture_shaders)
-        if(_shader MATCHES "\\.spv$")
+        if(_shader MATCHES "\\.(spv|spc)$")
           set(_source "${_graphics_capture_generated}/graphics_capture.${_shader}")
         else()
           set(_source "${GRAPHICS_TEST_SRC_DIR}/graphics_capture.${_shader}")
@@ -243,7 +398,9 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           OUTPUT_CPP "${_graphics_capture_generated}/graphics_capture.${_shader}.cpp"
           SYMBOL "capture_${_symbol}" OUT_HEADER_VAR _header OUT_CPP_VAR _cpp)
         target_sources(test_app_graphics PRIVATE "${_header}" "${_cpp}")
+        string(APPEND _graphics_capture_includes "#include \"graphics_capture.${_shader}.h\"\n")
       endforeach()
+      file(GENERATE OUTPUT "${_graphics_capture_generated}/graphics_capture_shaders.h" CONTENT "${_graphics_capture_includes}")
       target_include_directories(test_app_graphics PRIVATE "${_graphics_capture_generated}")
       target_sources(test_app_graphics PRIVATE "${GRAPHICS_TEST_SRC_DIR}/graphics_capture.cpp")
       set(_graphics_texture_dir "${GRAPHICS_TEST_SRC_DIR}/texture_formats")
@@ -270,9 +427,7 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           COMMAND ${_graphics_shader_tests}
           DEPENDS shaderc_standalone
           VERBATIM)
-        defold_add_to_run_tests(run_test_graphics_shaders RUN_GROUP graphics
-          COMMAND ${_graphics_shader_tests} DEPENDS shaderc_standalone)
-        defold_register_sequential_test_command(graphics_shaders
+        defold_add_to_run_tests(run_test_graphics_shaders RUN_GROUP graphics SEQUENTIAL_NAME graphics_shaders
           COMMAND ${_graphics_shader_tests} DEPENDS shaderc_standalone)
       endif()
       defold_test_run_settings(_graphics_runner _graphics_run_options graphics)
@@ -283,7 +438,7 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
       elseif(TARGET_PLATFORM MATCHES "linux$")
         set(_graphics_matrix vulkan)
       else()
-        set(_graphics_matrix opengl vulkan)
+        set(_graphics_matrix opengl vulkan dx12)
       endif()
       set(_graphics_available)
       foreach(_backend IN LISTS _graphics_matrix)
@@ -295,6 +450,8 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           set(_symbol GraphicsAdapterVulkan)
         elseif(_backend STREQUAL "webgpu")
           set(_symbol GraphicsAdapterWebGPU)
+        elseif(_backend STREQUAL "dx12")
+          set(_symbol GraphicsAdapterDX12)
         endif()
         if(_symbol IN_LIST _graphics_app_symbols)
           list(APPEND _graphics_available "${_backend}")
@@ -305,6 +462,43 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
         # Keep driver globals reachable and allocation stacks symbolized for
         # LeakSanitizer's exit check, which runs after vkDestroyInstance.
         list(APPEND _graphics_test_command "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
+      endif()
+      if("vulkan" IN_LIST _graphics_available AND NOT CMAKE_CROSSCOMPILING)
+        set(_graphics_subdata_command ${_graphics_test_command}
+          "$<TARGET_FILE:test_app_graphics>" vulkan ssbo-subdata)
+        add_custom_target(run_test_graphics_storage_buffer_subdata
+          COMMAND ${_graphics_runner} ${_graphics_subdata_command}
+          DEPENDS test_app_graphics ${_graphics_run_options}
+          COMMENT "Testing Vulkan storage-buffer sub-data uploads")
+        set(_graphics_texture_upload_command ${_graphics_test_command}
+          "$<TARGET_FILE:test_app_graphics>" vulkan texture-upload-pool)
+        add_custom_target(run_test_graphics_texture_upload_pool
+          COMMAND ${_graphics_runner} ${_graphics_texture_upload_command}
+          DEPENDS test_app_graphics ${_graphics_run_options}
+          COMMENT "Testing texture staging reuse with rendered readback")
+        set(_graphics_texture_size_command ${_graphics_test_command}
+          "$<TARGET_FILE:test_app_graphics>" vulkan texture-resource-size)
+        add_custom_target(run_test_graphics_texture_resource_size
+          COMMAND ${_graphics_runner} ${_graphics_texture_size_command}
+          DEPENDS test_app_graphics ${_graphics_run_options}
+          COMMENT "Testing full Vulkan texture allocation accounting")
+        # Match the hosted GPU-test policy; the manual target remains available.
+        if(NOT WITH_MSAN AND (NOT DEFINED ENV{GITHUB_ACTIONS} OR TARGET_PLATFORM MATCHES "linux$"))
+          defold_register_sequential_test_command(graphics_storage_buffer_subdata
+            COMMAND ${_graphics_subdata_command} DEPENDS test_app_graphics)
+          defold_register_sequential_test_command(graphics_texture_upload_pool
+            COMMAND ${_graphics_texture_upload_command} DEPENDS test_app_graphics)
+          defold_register_sequential_test_command(graphics_texture_resource_size
+            COMMAND ${_graphics_texture_size_command} DEPENDS test_app_graphics)
+          if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+            defold_add_to_run_tests(run_test_graphics_storage_buffer_subdata RUN_GROUP graphics
+              COMMAND ${_graphics_subdata_command} DEPENDS test_app_graphics)
+            defold_add_to_run_tests(run_test_graphics_texture_upload_pool RUN_GROUP graphics
+              COMMAND ${_graphics_texture_upload_command} DEPENDS test_app_graphics)
+            defold_add_to_run_tests(run_test_graphics_texture_resource_size RUN_GROUP graphics
+              COMMAND ${_graphics_texture_size_command} DEPENDS test_app_graphics)
+          endif()
+        endif()
       endif()
       set(_graphics_capture_env)
       if(NOT TARGET_PLATFORM STREQUAL "arm64_sim-ios")

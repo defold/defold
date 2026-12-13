@@ -16,6 +16,7 @@
 #define __GRAPHICS_DEVICE_OPENGL__
 
 #include <dlib/atomic.h>
+#include <dlib/hashtable.h>
 #include <dlib/math.h>
 #include <dlib/jobsystem.h>
 #include <dlib/mutex.h>
@@ -61,6 +62,7 @@ namespace dmGraphics
         HOpenglID*    m_TextureIds;
         OpenGLSampler m_Sampler;
         OpenGLSampler m_SamplerDirty;
+        uint16_t      m_AllocatedMipMapMask; // glTexImage defines each mip separately.
     };
 
     struct OpenGLTextureBinding
@@ -168,6 +170,12 @@ namespace dmGraphics
         dmArray<HOpenglID> m_FreeIndexes; /// contains indexes that can be reused in m_AllGLHandles
     };
 
+    struct OpenGLTextureUpload
+    {
+        HTexture      m_Texture;
+        TextureParams m_Params;
+    };
+
     struct OpenGLContext
     {
         OpenGLContext(const ContextParams& params);
@@ -180,6 +188,10 @@ namespace dmGraphics
         void*                   m_AuxContext;
         int32_atomic_t          m_AuxContextJobPending;
         int32_atomic_t          m_DeleteContextRequested;
+        int32_atomic_t          m_References; // Owner and uploads still using OpenGL on the worker.
+        bool                    m_DeletingContext;
+
+        dmHashTable64<OpenGLTextureUpload> m_PendingTextureUploads;
 
         OpenGLProgram*          m_CurrentProgram;
         OpenGLUniformBuffer*    m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];

@@ -2022,7 +2022,6 @@ form.label.liveupdate.liveupdate.publickey = 公钥
 form.title.liveupdate.liveupdate.publickey = 选择清单公钥
 form.label.liveupdate.liveupdate.privatekey = 私钥
 form.title.liveupdate.liveupdate.privatekey = 选择清单私钥
-form.label.liveupdate.liveupdate.supported-versions = 支持的引擎版本
 
 form.label.material = 材质
 form.label.material.name = 名称

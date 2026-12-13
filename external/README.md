@@ -35,7 +35,7 @@ For native Linux MemorySanitizer builds, run
 `./scripts/build.py build_ext -- --with-msan`. The normal dependency installation
 is kept for host tools and JNI. A second build under `external/build/<platform>-msan`
 installs instrumented libraries under `ext/msan/<platform>`, including a pinned
-LLVM 20 libc++/libc++abi runtime. ASTC, SPIRV-Cross, patched GLFW, and Tremolo are rebuilt
+LLVM 20 libc++/libc++abi runtime. ASTC, SPIRV-Cross, and patched GLFW are rebuilt
 from pinned downloads. LuaJIT and Protobuf's code generator remain host tools;
 the instrumented engine uses vanilla Lua. OpenH264 uses its instrumentable C++
 kernels. `clean_ext` also removes this platform's MSan build and installation.
@@ -96,7 +96,10 @@ non-SIMD libraries in the platform archive. `external/rebuild.sh` uses the same
 `build_external` command.
 
 Dawn is a desktop package built by `build_external`, with its revision pinned in
-`external/dawn/CMakeLists.txt`. The first build downloads its sources and
+`external/dawn/CMakeLists.txt`. It provides the native WebGPU runtime linked by
+the engine. The separate Tint executable built from `share/ext/tint` converts
+SPIR-V to WGSL for Bob; it does not replace the Dawn runtime package.
+The first build downloads its sources and
 dependencies and builds a static library with the native backend. Tests, samples,
 and command-line tools are disabled. Shader input is limited to WGSL, with only
 the MSL, SPIR-V, or HLSL output writer needed by the platform enabled. Sources
@@ -144,9 +147,10 @@ and compiles the library; later runs can reuse matching compiler results.
 ./scripts/build.py install_ext --platform=arm64-macos
 ```
 
-These commands produce `packages/dawn-6bab1bd-arm64-macos.tar.gz` and install
-the library to `ext/lib/arm64-macos/libwebgpu_dawn.a` and the headers to
-`ext/include/arm64-macos`. Dawn headers are scoped to each native platform so they
+These commands produce `packages/dawn-<revision>-arm64-macos.tar.gz`, where
+`<revision>` is the short hash pinned in [Dawn's CMake project](dawn/CMakeLists.txt).
+They install the library to `$DYNAMO_HOME/ext/lib/arm64-macos/libwebgpu_dawn.a` and the headers to
+`$DYNAMO_HOME/ext/include/arm64-macos`. Dawn headers are scoped to each native platform so they
 cannot shadow Emscripten's WebGPU headers. When updating an existing installation,
 remove the old shared `ext/include/webgpu` and `ext/include/dawn` directories
 before running `install_ext`.

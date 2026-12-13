@@ -218,6 +218,7 @@ max_characters = 4096
 max_font_batches = 128
 max_debug_vertices = 8192
 texture_profiles = /checked.texture_profiles
+depth_stencil_enable = 0
 verify_graphics_calls = 0
 webgl_version_hint = 1
 opengl_version_hint = 33
@@ -263,6 +264,10 @@ position_iterations = 2
 sub_step_count = 3
 worker_count = 3
 
+[box3d]
+sub_step_count = 3
+worker_count = 1
+
 [profiler]
 track_cpu = 1
 track_detailed_memory = 1
@@ -291,6 +296,9 @@ defold_min_version = 1.10.0
 [liveupdate]
 enabled = 1
 settings = /liveupdate.settings
+
+[archive]
+manifest = /packages.archivemanifest
 
 [native_extension]
 app_manifest = /checked.appmanifest

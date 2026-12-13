@@ -47,7 +47,8 @@ static void SetupDX12Context(const ContextParams& params, DX12Context* context)
         CONTEXT_FEATURE_3D_TEXTURES,
         CONTEXT_FEATURE_BLEND_EQUATION_MIN_MAX,
         CONTEXT_FEATURE_BC_ARRAY_TEXTURES,
-        CONTEXT_FEATURE_BACKBUFFER_READBACK
+        CONTEXT_FEATURE_BACKBUFFER_READBACK,
+        CONTEXT_FEATURE_UNIFORM_BUFFER
     };
 
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(features); ++i)
@@ -174,6 +175,11 @@ DX12Context* DX12NativeCreate(const struct ContextParams& params)
     IDXGISwapChain* swap_chain_tmp = 0;
     hr = factory->CreateSwapChain(context->m_CommandQueue, &swap_chain_desc, &swap_chain_tmp);
     CHECK_HR_ERROR(hr);
+
+    // Let the game handle Alt+Enter so DXGI keeps the swap chain windowed.
+    hr = factory->MakeWindowAssociation(swap_chain_desc.OutputWindow, DXGI_MWA_NO_ALT_ENTER);
+    CHECK_HR_ERROR(hr);
+
     hr = swap_chain_tmp->QueryInterface(IID_PPV_ARGS(&context->m_SwapChain));
     swap_chain_tmp->Release();
     CHECK_HR_ERROR(hr);

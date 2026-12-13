@@ -23,6 +23,7 @@
 
 #include <dlib/opaque_handle_container.h>
 #include <dlib/array.h>
+#include <dlib/atomic.h>
 #include <dlib/message.h>
 #include <dlib/hashtable.h>
 #include <dlib/index_pool.h>
@@ -79,6 +80,15 @@ namespace dmRender
         uint16_t m_ValueCount;
     };
 
+    struct MaterialUniformBufferBinding
+    {
+        dmGraphics::UniformBufferLayout m_Layout;
+        uint32_t                        m_Size;
+        uint16_t                        m_Set;
+        uint16_t                        m_Binding;
+        uint8_t                         m_Valid : 1;
+    };
+
     struct Material
     {
         Material()
@@ -87,19 +97,22 @@ namespace dmRender
             m_VertexSpace = dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL;
         }
 
-        dmRender::HRenderContext                    m_RenderContext;
-        dmGraphics::HProgram                        m_Program;
-        dmGraphics::HVertexDeclaration              m_VertexDeclarationShared;
-        dmGraphics::HVertexDeclaration              m_VertexDeclarationPerVertex;
-        dmGraphics::HVertexDeclaration              m_VertexDeclarationPerInstance;
-        dmGraphics::VertexAttributeInfoMetadata     m_VertexAttributeInfoMetadata;
         dmHashTable64<dmGraphics::HUniformLocation> m_NameHashToLocation;
+        dmHashTable64<MaterialUniformBufferBinding> m_UniformBufferBindings;
+        dmHashTable64<dmhash_t>                     m_ConstantUniformBuffers;
         dmArray<dmGraphics::VertexAttributeInfo>    m_VertexAttributeInfos;
         dmArray<MaterialAttribute>                  m_MaterialAttributes;
         dmArray<uint8_t>                            m_MaterialAttributeValues;
         dmArray<RenderConstant>                     m_Constants;
         dmArray<Sampler>                            m_Samplers;
+        dmGraphics::VertexAttributeInfoMetadata     m_VertexAttributeInfoMetadata;
         dmRenderDDF::MaterialDesc::PbrParameters    m_PbrParameters;
+        uint64_t                                    m_UniformBufferProgramVersion;
+        dmRender::HRenderContext                    m_RenderContext;
+        dmGraphics::HProgram                        m_Program;
+        dmGraphics::HVertexDeclaration              m_VertexDeclarationShared;
+        dmGraphics::HVertexDeclaration              m_VertexDeclarationPerVertex;
+        dmGraphics::HVertexDeclaration              m_VertexDeclarationPerInstance;
         uint32_t                                    m_TagListKey; // the key to use with GetMaterialTagList()
         dmRenderDDF::MaterialDesc::VertexSpace      m_VertexSpace;
         uint16_t                                    m_LightBufferSet;
@@ -233,7 +246,8 @@ namespace dmRender
         RenderListDispatchFn        m_DispatchFn;
         // Culls legacy entries and retained items without typed bounds. Null means visible.
         RenderListVisibilityFn      m_VisibilityFn;
-        // Borrowed callback data, normally the component world that owns the registration.
+        // Borrowed renderer state for captured components; legacy inline callers
+        // may still use a component world. Never read live game data during replay.
         void*                       m_UserData;
     };
 
@@ -272,6 +286,20 @@ namespace dmRender
         uint32_t            m_Count;
         uint32_t            m_TagListKey;
         HRenderItemDispatch m_Dispatch; // 0 for frame-local indices
+    };
+
+    // Render-owner working memory, reused across draws and frames. Tag spans/ranges
+    // describe this frame's submissions; sort values and indices are rebuilt for
+    // each view/predicate. These arrays never belong to recording or frame packets.
+    // Visibility is cached separately in the renderer's item entries, invalidated
+    // by bounds/transform edits and by new frame inputs for custom culling.
+    struct RenderListScratch
+    {
+        dmArray<RenderListSortValue> m_SortValues;
+        dmArray<uint32_t>            m_SortBuffer;
+        dmArray<RenderListRange>     m_SortedRanges;
+        dmArray<RenderListSpan>      m_Spans;
+        dmArray<RenderListRange>     m_Ranges;
     };
 
     struct RenderItemRange
@@ -414,6 +442,9 @@ namespace dmRender
         BOUNDING_VOLUME_OBB,
     };
 
+    // Renderer-owned bounds and transforms, indexed by the same slot as the draw
+    // entry. Snapshot consumers update these through the item setters. Central
+    // culling visits these arrays, not component worlds or game-side pools.
     struct PersistentRenderItem
     {
         dmVMath::Matrix4 m_WorldTransform;
@@ -582,10 +613,12 @@ namespace dmRender
     struct RenderContext
     {
         RenderRecordingContext      m_Recording;
+        RenderListScratch           m_RenderListScratch;
         DebugRenderer               m_DebugRenderer;
         GpuCullingContext           m_GpuCullingContext;
         TextContext                 m_TextContext;
         HRenderExecution            m_Execution;
+        HGraphicsService            m_GraphicsService;
         dmArray<RenderObject*>      m_RenderObjects;
 
         dmArray<RenderListEntry>    m_RenderList;
@@ -599,11 +632,6 @@ namespace dmRender
         bool                          m_TransientRenderListDirty;
         uint32_t                      m_FirstFreeRenderItem;
         dmArray<RenderListDispatch> m_RenderListDispatch;
-        dmArray<RenderListSortValue>m_RenderListSortValues;
-        dmArray<uint32_t>           m_RenderListSortBuffer;
-        dmArray<RenderListRange>    m_RenderListSortedRanges;
-        dmArray<RenderListSpan>     m_RenderListSpans;
-        dmArray<RenderListRange>    m_RenderListRanges;         // Maps tagmask to a range in the (sorted) render list
         dmArray<TextureBinding>     m_TextureBindTable;
 
         dmHashTable32<MaterialTagList>  m_MaterialTagLists;
@@ -635,6 +663,8 @@ namespace dmRender
 
         uint32_t                    m_LightBufferInfoWriteStart;
         uint32_t                    m_LightBufferDataWriteStart;
+        // Full type for atomic access between context events and the graphics owner.
+        int32_atomic_t              m_IsContextLost;
         uint16_t                    m_MaxLightCount;
         uint16_t                    m_LightBufferDirty             : 1;
         uint16_t                    m_OutOfResources                : 1;
@@ -643,6 +673,9 @@ namespace dmRender
         uint16_t                    m_UseAdjustedNDC               : 1;
         uint16_t                    m_CurrentRenderCameraUseFrustum : 1;
         uint16_t                    m_IsRenderPaused                : 1;
+        uint16_t                    m_RendererInitialized           : 1;
+        uint16_t                    m_OwnsGraphicsService           : 1;
+        uint16_t                    m_RunWhileIconified             : 1;
     };
 
     struct BufferedRenderBuffer
@@ -691,6 +724,12 @@ namespace dmRender
     void    ApplyComputeProgramConstants(HRenderContext render_context, HComputeProgram compute_program);
     int32_t GetComputeProgramSamplerIndex(HComputeProgram program, dmhash_t name_hash);
 
+    // Render object uniform buffers
+    bool ValidateRenderObjectUniformBuffers(HMaterial material, const RenderObject* render_object);
+    bool IsRenderObjectUniformBufferConstant(HMaterial material, const RenderObject* render_object, dmhash_t name_hash);
+    void EnableRenderObjectUniformBuffers(HRenderContext render_context, HMaterial material, const RenderObject* render_object);
+    void DisableRenderObjectUniformBuffers(HRenderContext render_context, const RenderObject* render_object);
+
     // Render constants
     void                 CopyNamedConstantBuffer(HNamedConstantBuffer destination, HNamedConstantBuffer source);
 
@@ -736,6 +775,10 @@ namespace dmRender
 
     // Restore logical text/debug order for equal sort keys, independent of persistent slot reuse.
     void SortRenderListBatchByUserData(const RenderListDispatchParams& params);
+
+    // Set the renderer's time and clear submitted lights at the start of a frame,
+    // on the render owner. Leaves the game's recording time unchanged.
+    void BeginRenderFrameExecution(HRenderContext context, float time, float dt);
 
     /*
     * Possible event_type see in dmRender::RenderContextEvent enum.

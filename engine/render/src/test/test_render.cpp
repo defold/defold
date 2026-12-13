@@ -44,6 +44,7 @@
 #include "render/font/fontmap_private.h"
 #include "render/font/font_renderer_private.h"
 #include "render/font/default/font_default_vertex.h"
+#include "render_consumer_benchmark.h"
 
 #include <font/font_glyphbank.h>
 
@@ -210,7 +211,7 @@ protected:
 
     void SetUp() override
     {
-        dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_NONE);
+        dmGraphics::InstallAdapter();
 
         WindowCreateParams win_params;
         WindowCreateParamsInitialize(&win_params);
@@ -1083,6 +1084,151 @@ TEST_F(dmRenderTest, TestEnableTextureByHash)
     dmGraphics::DeleteVertexDeclaration(vx_decl);
 }
 
+static const char* SPARSE_TEXTURE_SAMPLERS[] = {
+    "texture_sampler_0", "texture_sampler_1", "texture_sampler_2",
+    "texture_sampler_3", "texture_sampler_4", "scene_ao_texture"
+};
+
+static dmGraphics::HProgram MakeSparseTextureProgram(dmGraphics::HContext context, bool compute)
+{
+    const char* shader_src = "uniform sampler2D texture_sampler_0;\n"
+                             "uniform sampler2D texture_sampler_1;\n"
+                             "uniform sampler2D texture_sampler_2;\n"
+                             "uniform sampler2D texture_sampler_3;\n"
+                             "uniform sampler2D texture_sampler_4;\n"
+                             "uniform sampler2D scene_ao_texture;\n";
+    dmGraphics::ShaderDescBuilder builder;
+    if (compute)
+    {
+        builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_COMPUTE, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM430, shader_src, strlen(shader_src));
+    }
+    else
+    {
+        builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+        builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, shader_src, strlen(shader_src));
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(SPARSE_TEXTURE_SAMPLERS); ++i)
+    {
+        builder.AddTexture(SPARSE_TEXTURE_SAMPLERS[i], i, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    }
+
+    return dmGraphics::NewProgram(context, builder.Get(), 0, 0);
+}
+
+// Keeps scene AO at sampler 5 when optional material maps are absent, including material overrides and later unbinding.
+TEST_F(dmRenderTest, TestSparseNamedTextureBindings)
+{
+    dmGraphics::HProgram program = MakeSparseTextureProgram(m_GraphicsContext, false);
+    dmRender::HMaterial materials[] = {
+        dmRender::NewMaterial(m_Context, program), dmRender::NewMaterial(m_Context, program)
+    };
+    dmhash_t tag = dmHashString64("sparse_textures");
+    for (uint32_t material = 0; material < DM_ARRAY_SIZE(materials); ++material)
+    {
+        dmRender::SetMaterialTags(materials[material], 1, &tag);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(SPARSE_TEXTURE_SAMPLERS); ++i)
+        {
+            ASSERT_TRUE(dmRender::SetMaterialSampler(materials[material], dmHashString64(SPARSE_TEXTURE_SAMPLERS[i]), i,
+                                                     dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT,
+                                                     dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+        }
+    }
+
+    dmGraphics::HTexture material_textures[] = {
+        MakeDummyTexture(m_GraphicsContext), MakeDummyTexture(m_GraphicsContext), MakeDummyTexture(m_GraphicsContext)
+    };
+    dmRender::RenderObject object;
+    object.m_Material = materials[0];
+    object.m_VertexDeclaration = dmGraphics::NewVertexDeclaration(m_GraphicsContext, 0, 0);
+    object.m_VertexBuffer = dmGraphics::NewVertexBuffer(m_GraphicsContext, 0, 0, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    object.m_VertexCount = 1;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &object));
+
+    const dmhash_t ao_sampler = dmHashString64("scene_ao_texture");
+    for (uint32_t override_material = 0; override_material < 2; ++override_material)
+    {
+        m_Context->m_Material = override_material ? materials[1] : 0;
+        for (uint32_t use_material_maps = 0; use_material_maps < 2; ++use_material_maps)
+        {
+            for (uint32_t i = 0; i < DM_ARRAY_SIZE(material_textures); ++i)
+            {
+                object.m_Textures[i] = use_material_maps ? material_textures[i] : 0;
+            }
+
+            dmGraphics::HTexture ao_texture = MakeDummyTexture(m_GraphicsContext);
+            dmRender::SetTextureBindingByHash(m_Context, ao_sampler, ao_texture);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+            ASSERT_EQ(5, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, ao_texture, 0));
+            if (use_material_maps)
+            {
+                for (uint32_t i = 0; i < DM_ARRAY_SIZE(material_textures); ++i)
+                {
+                    ASSERT_EQ((int32_t) i, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, material_textures[i], 0));
+                }
+            }
+
+            // Mark the texture so a stale binding in the next draw is observable.
+            dmGraphics::EnableTexture(m_GraphicsContext, 15, 0, ao_texture);
+            dmGraphics::DisableTexture(m_GraphicsContext, 15, ao_texture);
+            dmRender::SetTextureBindingByHash(m_Context, ao_sampler, 0);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+            ASSERT_EQ(15, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, ao_texture, 0));
+            ASSERT_EQ(0u, m_Context->m_TextureBindTable.Size());
+            dmGraphics::DeleteTexture(m_GraphicsContext, ao_texture);
+        }
+    }
+
+    m_Context->m_Material = 0;
+    dmRender::ClearRenderObjects(m_Context);
+    dmGraphics::DeleteVertexBuffer(object.m_VertexBuffer);
+    dmGraphics::DeleteVertexDeclaration(object.m_VertexDeclaration);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(material_textures); ++i)
+    {
+        dmGraphics::DeleteTexture(m_GraphicsContext, material_textures[i]);
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(materials); ++i)
+    {
+        dmRender::DeleteMaterial(m_Context, materials[i]);
+    }
+
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
+// Compute dispatches preserve named sampler slots with gaps and stop using textures after unbinding.
+TEST_F(dmRenderTest, TestSparseComputeTextureBindings)
+{
+    dmGraphics::TestSetContextFeatures(m_GraphicsContext, 1 << dmGraphics::CONTEXT_FEATURE_COMPUTE_SHADER);
+    dmGraphics::HProgram program = MakeSparseTextureProgram(m_GraphicsContext, true);
+    dmRender::HComputeProgram compute_program = dmRender::NewComputeProgram(m_Context, program);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(SPARSE_TEXTURE_SAMPLERS); ++i)
+    {
+        ASSERT_TRUE(dmRender::SetComputeProgramSampler(compute_program, dmHashString64(SPARSE_TEXTURE_SAMPLERS[i]), i,
+                                                       dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT,
+                                                       dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+    }
+
+    m_Context->m_ComputeProgram = compute_program;
+    dmGraphics::HTexture texture = MakeDummyTexture(m_GraphicsContext);
+    const dmhash_t sampler = dmHashString64("scene_ao_texture");
+    dmRender::SetTextureBindingByHash(m_Context, sampler, texture);
+    dmRender::DispatchCompute(m_Context, 1, 1, 1, 0);
+    ASSERT_EQ(5, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, texture, 0));
+
+    dmGraphics::EnableTexture(m_GraphicsContext, 15, 0, texture);
+    dmGraphics::DisableTexture(m_GraphicsContext, 15, texture);
+    dmRender::SetTextureBindingByHash(m_Context, sampler, 0);
+    dmRender::DispatchCompute(m_Context, 1, 1, 1, 0);
+    ASSERT_EQ(15, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, texture, 0));
+    ASSERT_EQ(0u, m_Context->m_TextureBindTable.Size());
+
+    m_Context->m_ComputeProgram = 0;
+    dmGraphics::DeleteTexture(m_GraphicsContext, texture);
+    dmRender::DeleteComputeProgram(m_Context, compute_program);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
 TEST_F(dmRenderTest, TestRenderObjectMaxTextureBindings)
 {
     dmGraphics::ShaderDescBuilder shader_desc_builder;
@@ -1472,10 +1618,10 @@ TEST_F(dmRenderTest, PersistentRenderItemExplicitOrder)
         context->m_Material = pass ? material : 0;
         ASSERT_TRUE(dmRender::SetMaterial(m_Context, items[0], 0));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
-        ASSERT_EQ(3u, context->m_RenderListSortBuffer.Size());
-        ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[0]);
-        ASSERT_EQ((uint32_t)items[1], context->m_RenderListSortBuffer[1]);
-        ASSERT_EQ((uint32_t)items[0], context->m_RenderListSortBuffer[2]);
+        ASSERT_EQ(3u, context->m_RenderListScratch.m_SortBuffer.Size());
+        ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[0]);
+        ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer[1]);
+        ASSERT_EQ((uint32_t)items[0], context->m_RenderListScratch.m_SortBuffer[2]);
     }
     context->m_Material = 0;
     uint32_t recycled_slot = (uint32_t)items[2];
@@ -1528,20 +1674,20 @@ TEST_F(dmRenderTest, PersistentRenderItemLifecycle)
     ASSERT_TRUE(dmRender::Enable(m_Context, item, true));
     ASSERT_FALSE(context->m_RenderItemDispatches[dispatch]->m_RebuildCache);
     ASSERT_EQ(hash, context->m_RenderList[slot].m_FrustumHash);
-    ASSERT_EQ(1u, context->m_RenderListRanges.Size());
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_Ranges.Size());
 
     dmRender::RenderListBegin(m_Context);
     dmRender::SubmitRenderListDispatch(m_Context, dispatch);
     ASSERT_EQ(1u, context->m_RenderList.Size());
     ASSERT_EQ(1u, context->m_RenderListDispatch.Size());
-    ASSERT_EQ(hash, context->m_RenderList[slot].m_FrustumHash);
+    ASSERT_EQ(0u, context->m_RenderList[slot].m_FrustumHash);
     ASSERT_TRUE(dmRender::SetWorldTransform(m_Context, item, Matrix4::translation(Vector3(100, 0, 0.5f))));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(dmRender::VISIBILITY_NONE, context->m_RenderList[slot].m_Visibility);
     ASSERT_EQ(2u, drawn);
     ASSERT_TRUE(dmRender::Enable(m_Context, item, false));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
-    ASSERT_EQ(0u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(0u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_TRUE(dmRender::Enable(m_Context, item, false));
     ASSERT_FALSE(context->m_RenderItemDispatches[dispatch]->m_RebuildCache);
     ASSERT_EQ(100.0f, context->m_PersistentRenderItems[slot].m_WorldTransform.getTranslation().getX());
@@ -1632,7 +1778,7 @@ TEST_F(dmRenderTest, PersistentRenderItemsDuringTransientAllocation)
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(3u, visibility_count);
-    ASSERT_EQ(3u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(3u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_EQ(77u, context->m_RenderList[270].m_UserData);
     ASSERT_EQ(78u, context->m_RenderList[271].m_UserData);
     uint32_t hash = context->m_TransientRenderList[0].m_FrustumHash;
@@ -1647,7 +1793,7 @@ TEST_F(dmRenderTest, PersistentRenderItemsDuringTransientAllocation)
     dmRender::RenderListSubmit(m_Context, transient, transient + 1);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(4u, visibility_count);
-    ASSERT_EQ(4u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(4u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_EQ(77u, context->m_RenderList[271].m_UserData);
     ASSERT_EQ(78u, context->m_RenderList[272].m_UserData);
     ASSERT_EQ(88u, context->m_RenderList[273].m_UserData);
@@ -1698,7 +1844,7 @@ TEST_F(dmRenderTest, TransientRenderListSnapshotReuse)
     }
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
     ASSERT_EQ(0u, context->m_RenderList[0].m_FrustumHash);
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
 }
 
 // Slot zero stays invalid. Unloading worlds must leave their slots available without
@@ -1737,7 +1883,7 @@ TEST_F(dmRenderTest, PersistentRenderItemDispatchSlotReuse)
         dmRender::RenderListSubmit(m_Context, entries, entries + 2);
         dmRender::RenderListEnd(m_Context);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
-        ASSERT_EQ(3u, context->m_RenderListSortBuffer.Size());
+        ASSERT_EQ(3u, context->m_RenderListScratch.m_SortBuffer.Size());
         ASSERT_EQ(0u, context->m_RenderItemDispatches[survivor]->m_FrameDispatch);
         ASSERT_EQ(0u, context->m_RenderList[(uint32_t)item].m_Dispatch);
     }
@@ -1788,7 +1934,7 @@ TEST_F(dmRenderTest, PersistentRenderItemIdleWorlds)
     dmRender::RenderListSubmit(m_Context, entries, entries + 2);
     dmRender::RenderListEnd(m_Context);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
-    ASSERT_EQ(3u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(3u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_EQ(dispatches[513], context->m_PersistentRenderItems[(uint32_t)items[513]].m_Dispatch);
     ASSERT_EQ(0u, context->m_RenderList[(uint32_t)items[513]].m_Dispatch);
     for (uint32_t i = 0; i < 513; ++i)
@@ -1799,15 +1945,15 @@ TEST_F(dmRenderTest, PersistentRenderItemIdleWorlds)
     ASSERT_FALSE(context->m_RenderItemDispatches[dispatches[513]]->m_RebuildCache);
     // Mutating an idle world leaves the current draw's ranges valid.
     ASSERT_TRUE(dmRender::Enable(m_Context, items[1], false));
-    ASSERT_EQ(1u, context->m_RenderListRanges.Size());
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_Ranges.Size());
     dmRender::RenderListBegin(m_Context);
     dmRender::SubmitRenderListDispatch(m_Context, dispatches[513]);
     dmRender::SubmitRenderListDispatch(m_Context, dispatches[0]);
     dmRender::RenderListEnd(m_Context);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ((uint32_t)items[513], context->m_RenderListSortBuffer[0]);
-    ASSERT_EQ((uint32_t)items[0], context->m_RenderListSortBuffer[1]);
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ((uint32_t)items[513], context->m_RenderListScratch.m_SortBuffer[0]);
+    ASSERT_EQ((uint32_t)items[0], context->m_RenderListScratch.m_SortBuffer[1]);
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
     {
         ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[i]));
@@ -1889,7 +2035,7 @@ TEST_F(dmRenderTest, PersistentRenderItemInactiveVisibility)
     options.m_Matrix = Matrix4::orthographic(-10, 10, -10, 10, -10, 10);
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_EQ(1u, context->m_RenderItemDispatches[dispatch]->m_SortIndices.Size());
     ASSERT_TRUE(context->m_RenderItemDispatches[skipped]->m_SortIndices.Empty());
     ASSERT_TRUE(context->m_RenderItemDispatches[skipped]->m_RebuildCache);
@@ -1908,7 +2054,7 @@ TEST_F(dmRenderTest, PersistentRenderItemInactiveVisibility)
 }
 
 // Verifies world transforms are copied and retained, their translations drive
-// depth sorting, and only transform updates invalidate cached visibility.
+// depth sorting, and transform updates invalidate cached visibility within a frame.
 TEST_F(dmRenderTest, PersistentRenderItemTransform)
 {
     dmRender::RenderContext*      context = (dmRender::RenderContext*)m_Context;
@@ -1937,9 +2083,9 @@ TEST_F(dmRenderTest, PersistentRenderItemTransform)
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
     ASSERT_EQ(2u, visibility_count);
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ((uint32_t)second, context->m_RenderListSortBuffer[0]);
-    ASSERT_EQ((uint32_t)first, context->m_RenderListSortBuffer[1]);
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ((uint32_t)second, context->m_RenderListScratch.m_SortBuffer[0]);
+    ASSERT_EQ((uint32_t)first, context->m_RenderListScratch.m_SortBuffer[1]);
 
     ASSERT_TRUE(dmRender::SetBatchKey(m_Context, first, 0xaabbccddu));
     ASSERT_TRUE(dmRender::SetMaterial(m_Context, first, 0));
@@ -1953,19 +2099,19 @@ TEST_F(dmRenderTest, PersistentRenderItemTransform)
     ASSERT_FALSE(context->m_RenderItemDispatches[dispatch]->m_RebuildCache);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
     ASSERT_EQ(3u, visibility_count);
-    ASSERT_EQ((uint32_t)first, context->m_RenderListSortBuffer[0]);
-    ASSERT_EQ((uint32_t)second, context->m_RenderListSortBuffer[1]);
+    ASSERT_EQ((uint32_t)first, context->m_RenderListScratch.m_SortBuffer[0]);
+    ASSERT_EQ((uint32_t)second, context->m_RenderListScratch.m_SortBuffer[1]);
     dmRender::RenderListBegin(m_Context);
     dmRender::SubmitRenderListDispatch(m_Context, dispatch);
     dmRender::RenderListEnd(m_Context);
     AssertMatrixUniformData(world_transform, (const float*)&context->m_PersistentRenderItems[(uint32_t)first].m_WorldTransform);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
-    ASSERT_EQ(3u, visibility_count);
+    ASSERT_EQ(5u, visibility_count);
 
     // The same transform also lets callers notify a change to callback-owned bounds.
     ASSERT_TRUE(dmRender::SetWorldTransform(m_Context, first, world_transform));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
-    ASSERT_EQ(4u, visibility_count);
+    ASSERT_EQ(6u, visibility_count);
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, first));
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, second));
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
@@ -2002,9 +2148,9 @@ TEST_F(dmRenderTest, PersistentRenderItemBoundingVolumes)
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(0u, callback_entries);
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ((uint32_t)items[0], context->m_RenderListSortBuffer[0]);
-    ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[1]);
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ((uint32_t)items[0], context->m_RenderListScratch.m_SortBuffer[0]);
+    ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[1]);
     uint32_t hash = context->m_RenderList[0].m_FrustumHash;
     ASSERT_NE(0u, hash);
     ASSERT_TRUE(dmRender::SetBoundingSphere(m_Context, items[0], Point3(1.5f, 0, 0), 0.5f));
@@ -2019,15 +2165,15 @@ TEST_F(dmRenderTest, PersistentRenderItemBoundingVolumes)
     box_world = Matrix4::translation(Vector3(1.625f, 0, 0)) * Matrix4::rotationZ(M_PI * 0.5f) * Matrix4::scale(Vector3(3, 1, 1));
     ASSERT_TRUE(dmRender::SetWorldTransform(m_Context, items[2], box_world));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ((uint32_t)items[1], context->m_RenderListSortBuffer[0]);
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer[0]);
 
     // Replacing a world-space volume with an OBB now uses the retained transform.
     ASSERT_TRUE(dmRender::SetBoundingOBB(m_Context, items[1], local_min, local_max));
     ASSERT_TRUE(dmRender::SetBoundingAABB(m_Context, items[2], Vector3(-0.25f, -0.25f, -0.25f), Vector3(0.25f, 0.25f, 0.25f)));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[0]);
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[0]);
     ASSERT_EQ(0u, callback_entries);
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
         ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[i]));
@@ -2062,28 +2208,28 @@ TEST_F(dmRenderTest, PersistentRenderItemBoundingVolumeFallback)
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(1u, callback_entries);
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer[0]);
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer[0]);
     ASSERT_TRUE(dmRender::SetBoundingAABB(m_Context, item, Vector3(1), Vector3(-1)));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(2u, callback_entries);
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
     uint32_t hash = context->m_RenderList[(uint32_t)item].m_FrustumHash;
     ASSERT_TRUE(dmRender::SetBoundingAABB(m_Context, item, Vector3(1), Vector3(-1)));
     ASSERT_EQ(hash, context->m_RenderList[(uint32_t)item].m_FrustumHash);
 
     ASSERT_TRUE(dmRender::SetBoundingSphere(m_Context, item, Point3(100, 0, 0), 1));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, item));
     dmRender::HRenderItem replacement = dmRender::NewRenderItem(m_Context, dispatch, 99);
     ASSERT_TRUE(dmRender::SetMaterial(m_Context, replacement, 0));
     ASSERT_TRUE(dmRender::Enable(m_Context, replacement, true));
     AssertInvalidRenderItem(m_Context, item);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, replacement));
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
     dmRender::UnregisterRenderListDispatch(m_Context, idle);
@@ -2109,23 +2255,23 @@ TEST_F(dmRenderTest, PersistentRenderItemInvalidAABB)
     {
         ASSERT_TRUE(dmRender::SetBoundingOBB(m_Context, item, Vector3(-1), Vector3(1)));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-        ASSERT_EQ(0u, context->m_RenderListSortBuffer.Size());
+        ASSERT_EQ(0u, context->m_RenderListScratch.m_SortBuffer.Size());
         Vector3 min(-1);
         Vector3 max(1);
         min.setElem(axis, 2);
         ASSERT_TRUE(dmRender::SetBoundingAABB(m_Context, item, min, max));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-        ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
+        ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
         uint32_t hash = context->m_RenderList[(uint32_t)item].m_FrustumHash;
         ASSERT_TRUE(dmRender::SetBoundingAABB(m_Context, item, Vector3(10), Vector3(-10)));
         ASSERT_EQ(hash, context->m_RenderList[(uint32_t)item].m_FrustumHash);
     }
     ASSERT_TRUE(dmRender::SetBoundingAABB(m_Context, item, Vector3(100, 0, 0), Vector3(100, 0, 0)));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(0u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(0u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_TRUE(dmRender::SetBoundingAABB(m_Context, item, Vector3(0), Vector3(0)));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, item));
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
 }
@@ -2160,7 +2306,7 @@ TEST_F(dmRenderTest, PersistentRenderItemBoundingOBBAffineTransforms)
                 // +/-8 miss this frustum while centers at +/-6 intersect it.
                 bool visible = i > 0 && i < 8 && (!planes || !depth);
                 ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-                ASSERT_EQ(visible ? 1u : 0u, context->m_RenderListSortBuffer.Size());
+                ASSERT_EQ(visible ? 1u : 0u, context->m_RenderListScratch.m_SortBuffer.Size());
             }
         }
     }
@@ -2197,16 +2343,16 @@ TEST_F(dmRenderTest, PersistentRenderItemBatchKeys)
     dmRender::RenderListEnd(m_Context);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
     ASSERT_EQ(1u, batches);
-    ASSERT_EQ(3u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[0]);
-    ASSERT_EQ((uint32_t)items[1], context->m_RenderListSortBuffer[1]);
-    ASSERT_EQ((uint32_t)items[0], context->m_RenderListSortBuffer[2]);
+    ASSERT_EQ(3u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[0]);
+    ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer[1]);
+    ASSERT_EQ((uint32_t)items[0], context->m_RenderListScratch.m_SortBuffer[2]);
 
     batches = 0;
     // Equal low 24 bits share a sort key, but full batch keys must still match.
     ASSERT_TRUE(dmRender::SetBatchKey(m_Context, items[1], 0x01000007));
     ASSERT_FALSE(context->m_RenderItemDispatches[dispatch]->m_RebuildCache);
-    ASSERT_EQ(1u, context->m_RenderListRanges.Size());
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_Ranges.Size());
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
     ASSERT_EQ(3u, batches);
     ASSERT_TRUE(dmRender::SetBatchKey(m_Context, items[1], 7));
@@ -2218,14 +2364,14 @@ TEST_F(dmRenderTest, PersistentRenderItemBatchKeys)
     batches = 0;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_FRONT_TO_BACK));
     ASSERT_EQ(1u, batches);
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_TRUE(dmRender::SetBoundingAABB(m_Context, items[1], Vector3(1), Vector3(-1)));
     batches = 0;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
     ASSERT_EQ(1u, batches);
-    ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[0]);
-    ASSERT_EQ((uint32_t)items[1], context->m_RenderListSortBuffer[1]);
-    ASSERT_EQ((uint32_t)items[0], context->m_RenderListSortBuffer[2]);
+    ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[0]);
+    ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer[1]);
+    ASSERT_EQ((uint32_t)items[0], context->m_RenderListScratch.m_SortBuffer[2]);
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
         ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[i]));
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
@@ -2276,9 +2422,9 @@ TEST_F(dmRenderTest, PersistentRenderItemMaterialTagsPreserveOrder)
     dmRender::SubmitRenderListDispatch(m_Context, dispatch);
     dmRender::RenderListEnd(m_Context);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
-    ASSERT_EQ((uint32_t)items[0], context->m_RenderListSortBuffer[0]);
-    ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[1]);
-    ASSERT_EQ((uint32_t)items[1], context->m_RenderListSortBuffer[2]);
+    ASSERT_EQ((uint32_t)items[0], context->m_RenderListScratch.m_SortBuffer[0]);
+    ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[1]);
+    ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer[2]);
     ASSERT_TRUE(dmRender::SetMaterial(m_Context, items[0], regular));
     ASSERT_EQ(1u, context->m_RenderItemDispatches[dispatch]->m_NumChanges);
     ASSERT_FALSE(context->m_RenderItemDispatches[dispatch]->m_RebuildCache);
@@ -2286,27 +2432,27 @@ TEST_F(dmRenderTest, PersistentRenderItemMaterialTagsPreserveOrder)
     {
         context->m_Material = pass ? regular : instanced;
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
-        ASSERT_EQ((uint32_t)items[0], context->m_RenderListSortBuffer[0]);
-        ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[1]);
-        ASSERT_EQ((uint32_t)items[1], context->m_RenderListSortBuffer[2]);
+        ASSERT_EQ((uint32_t)items[0], context->m_RenderListScratch.m_SortBuffer[0]);
+        ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[1]);
+        ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer[2]);
     }
     context->m_Material = 0;
     dmRender::HPredicate predicate = dmRender::NewPredicate();
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddPredicateTag(predicate, tag));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, predicate, 0, 0, dmRender::SORT_FRONT_TO_BACK));
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[0]);
-    ASSERT_EQ((uint32_t)items[1], context->m_RenderListSortBuffer[1]);
+    ASSERT_EQ(2u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[0]);
+    ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer[1]);
     ASSERT_TRUE(dmRender::SetMaterial(m_Context, items[1], 0));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, predicate, 0, 0, dmRender::SORT_FRONT_TO_BACK));
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ((uint32_t)items[2], context->m_RenderListSortBuffer[0]);
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ((uint32_t)items[2], context->m_RenderListScratch.m_SortBuffer[0]);
     // Refresh tags even when the material handle itself stays unchanged.
     dmRender::SetMaterialTags(instanced, 0, 0);
     ASSERT_TRUE(dmRender::SetMaterial(m_Context, items[2], instanced));
     ASSERT_EQ(1u, context->m_RenderItemDispatches[dispatch]->m_NumChanges);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, predicate, 0, 0, dmRender::SORT_FRONT_TO_BACK));
-    ASSERT_EQ(0u, context->m_RenderListSortBuffer.Size());
+    ASSERT_EQ(0u, context->m_RenderListScratch.m_SortBuffer.Size());
     ASSERT_TRUE(dmRender::SetMaterial(m_Context, items[2], instanced));
     ASSERT_FALSE(context->m_RenderItemDispatches[dispatch]->m_RebuildCache);
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
@@ -2360,8 +2506,8 @@ TEST_F(dmRenderTest, PersistentRenderItems100K)
     ASSERT_EQ(storage, context->m_RenderList.Begin());
     ASSERT_EQ(capacity, context->m_RenderList.Capacity());
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ(99999u, context->m_RenderListSortBuffer[0]);
+    ASSERT_EQ(1u, context->m_RenderListScratch.m_SortBuffer.Size());
+    ASSERT_EQ(99999u, context->m_RenderListScratch.m_SortBuffer[0]);
     ASSERT_EQ(200001u, drawn);
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[99999]));
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
@@ -2390,12 +2536,153 @@ TEST_F(dmRenderTest, PersistentRenderItemDispatchSubmission)
         }
         dmRender::RenderListEnd(m_Context);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-        ASSERT_EQ(frame == 1 ? 0u : 1u, context->m_RenderListSortBuffer.Size());
-        ASSERT_EQ(1u, visibility_count);
+        ASSERT_EQ(frame == 1 ? 0u : 1u, context->m_RenderListScratch.m_SortBuffer.Size());
+        ASSERT_EQ(frame == 2 ? 2u : 1u, visibility_count);
         ASSERT_EQ(1u, context->m_PersistentRenderItems.Size());
         ASSERT_EQ(42u, context->m_RenderList[(uint32_t)item].m_UserData);
     }
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, item));
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+}
+
+struct CapturedVisibilityState
+{
+    Point3   m_Center;
+    uint32_t m_EntriesTested;
+};
+
+static void CapturedItemVisibility(const dmRender::RenderListVisibilityParams& params)
+{
+    CapturedVisibilityState* state = (CapturedVisibilityState*)params.m_UserData;
+    state->m_EntriesTested += params.m_NumEntries;
+    bool visible = dmIntersection::TestFrustumSphereSq(*params.m_Frustum, state->m_Center, 0.25f);
+    for (uint32_t i = 0; i < params.m_NumEntries; ++i)
+    {
+        params.m_Entries[i].m_Visibility = visible ? dmRender::VISIBILITY_FULL : dmRender::VISIBILITY_NONE;
+    }
+}
+
+// Callback-owned bounds may change with each captured frame even when no item
+// setter runs. Repeated passes cache within a frame; typed bounds keep their cache.
+TEST_F(dmRenderTest, PersistentRenderItemCallbackVisibilityRefreshesPerFrame)
+{
+    dmRender::RenderContext* context = (dmRender::RenderContext*)m_Context;
+    CapturedVisibilityState state;
+    state.m_Center = Point3(0, 0, 0);
+    state.m_EntriesTested = 0;
+
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, NoopDrawDispatch, CapturedItemVisibility, &state);
+    dmRender::HRenderItem items[3];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Context, dispatch, i);
+        ASSERT_TRUE(dmRender::SetMaterial(m_Context, items[i], 0));
+        ASSERT_TRUE(dmRender::SetWorldTransform(m_Context, items[i], Matrix4::identity()));
+        ASSERT_TRUE(dmRender::Enable(m_Context, items[i], i < 2));
+    }
+
+    ASSERT_TRUE(dmRender::SetBoundingSphere(m_Context, items[1], Point3(0, 0, 0), 0.5f));
+    context->m_RenderList[(uint32_t)items[2]].m_FrustumHash = 0x12345678;
+
+    dmRender::FrustumOptions frustum;
+    frustum.m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
+    frustum.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    uint32_t typed_hash = 0;
+
+    for (uint32_t frame = 0; frame < 3; ++frame)
+    {
+        state.m_Center = Point3(frame == 1 ? 100.0f : 0.0f, 0, 0);
+        dmRender::RenderListBegin(m_Context);
+        dmRender::SubmitRenderListDispatch(m_Context, dispatch);
+        dmRender::RenderListEnd(m_Context);
+
+        ASSERT_EQ(0u, context->m_RenderList[(uint32_t)items[0]].m_FrustumHash);
+        ASSERT_EQ(typed_hash, context->m_RenderList[(uint32_t)items[1]].m_FrustumHash);
+        ASSERT_EQ(0x12345678u, context->m_RenderList[(uint32_t)items[2]].m_FrustumHash);
+
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &frustum, dmRender::SORT_NONE));
+        ASSERT_EQ(frame + 1, state.m_EntriesTested);
+        ASSERT_EQ(frame == 1 ? 1u : 2u, context->m_RenderListScratch.m_SortBuffer.Size());
+        ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer.Back());
+        typed_hash = context->m_RenderList[(uint32_t)items[1]].m_FrustumHash;
+        ASSERT_NE(0u, typed_hash);
+
+        // Duplicate submission must not invalidate the current frame's cached visibility.
+        dmRender::SubmitRenderListDispatch(m_Context, dispatch);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &frustum, dmRender::SORT_NONE));
+        ASSERT_EQ(frame + 1, state.m_EntriesTested);
+        ASSERT_EQ(frame == 1 ? 1u : 2u, context->m_RenderListScratch.m_SortBuffer.Size());
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[i]));
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+}
+
+// Changing views must recompute visibility for both callback and typed bounds;
+// drawing without a frustum restores all items and an empty pass clears old output.
+TEST_F(dmRenderTest, PersistentRenderItemVisibilityFollowsEachPass)
+{
+    dmRender::RenderContext* context = (dmRender::RenderContext*)m_Context;
+    CapturedVisibilityState state;
+    state.m_Center = Point3(0, 0, 0);
+    state.m_EntriesTested = 0;
+
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, NoopDrawDispatch, CapturedItemVisibility, &state);
+    dmRender::HRenderItem items[2];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Context, dispatch, i);
+        ASSERT_TRUE(dmRender::SetMaterial(m_Context, items[i], 0));
+        ASSERT_TRUE(dmRender::SetWorldTransform(m_Context, items[i], Matrix4::identity()));
+        ASSERT_TRUE(dmRender::Enable(m_Context, items[i], true));
+    }
+
+    ASSERT_TRUE(dmRender::SetBoundingSphere(m_Context, items[1], Point3(10, 0, 0), 0.5f));
+
+    dmRender::FrustumOptions frusta[2];
+    frusta[0].m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
+    frusta[0].m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    frusta[1].m_Matrix = Matrix4::orthographic(9, 11, -1, 1, -1, 1);
+    frusta[1].m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    const uint32_t passes[] = { 0, 0, 1, 0, 2, 0, 1, 1 };
+    const uint32_t expected_tests[] = { 1, 1, 2, 3, 3, 4, 5, 5 };
+
+    dmRender::RenderListBegin(m_Context);
+    dmRender::SubmitRenderListDispatch(m_Context, dispatch);
+    dmRender::RenderListEnd(m_Context);
+
+    for (uint32_t pass = 0; pass < DM_ARRAY_SIZE(passes); ++pass)
+    {
+        uint32_t view = passes[pass];
+        const dmRender::FrustumOptions* frustum = view < 2 ? &frusta[view] : 0;
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, frustum, dmRender::SORT_NONE));
+        ASSERT_EQ(expected_tests[pass], state.m_EntriesTested);
+        ASSERT_EQ(view < 2 ? 1u : 2u, context->m_RenderListScratch.m_SortBuffer.Size());
+        ASSERT_EQ((uint32_t)items[view == 1 ? 1 : 0], context->m_RenderListScratch.m_SortBuffer[0]);
+        if (view == 2)
+        {
+            ASSERT_EQ((uint32_t)items[1], context->m_RenderListScratch.m_SortBuffer[1]);
+        }
+    }
+
+    // Seed previous pass output. This pass selects nothing and must not retain it.
+    dmRender::RenderObject previous_output;
+    context->m_RenderObjects.Push(&previous_output);
+    frusta[0].m_Matrix = Matrix4::orthographic(99, 101, -1, 1, -1, 1);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &frusta[0], dmRender::SORT_NONE));
+    ASSERT_EQ(6u, state.m_EntriesTested);
+    ASSERT_TRUE(context->m_RenderListScratch.m_SortBuffer.Empty());
+    ASSERT_TRUE(context->m_RenderObjects.Empty());
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[i]));
+    }
+
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
 }
 
@@ -2500,7 +2787,8 @@ static void TestDispatchOperations(const dmRender::RenderListDispatchParams& par
 
 // Verifies only dispatches with selected entries receive begin/end, including
 // predicate and frustum changes between draws for legacy and retained entries.
-// All begins must still precede interleaved batches, and all ends follow them.
+// Unmatched predicates must leave visibility untouched. All begins must still
+// precede interleaved batches, and all ends follow them.
 TEST_F(dmRenderTest, RenderListSkipsEmptyDispatches)
 {
     dmGraphics::ShaderDescBuilder shader;
@@ -2542,7 +2830,9 @@ TEST_F(dmRenderTest, RenderListSkipsEmptyDispatches)
         { 0,              &frustum,       { 2, 1, 0, 0 }, { 2, 1, 0, 0 } },
         { 0,              0,              { 2, 1, 1, 0 }, { 2, 1, 1, 0 } },
         { &predicates[2], 0,              { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+        { &predicates[2], &frustum,       { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
         { 0,              &empty_frustum, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+        { &predicates[0], &frustum,       { 2, 0, 0, 0 }, { 1, 0, 0, 0 } },
     };
 
     for (uint32_t retained = 0; retained < 2; ++retained)
@@ -2603,7 +2893,29 @@ TEST_F(dmRenderTest, RenderListSkipsEmptyDispatches)
             {
                 contexts[i].m_LastOperation = &last_operation;
             }
+
+            uint32_t visibility_hashes[DM_ARRAY_SIZE(items)];
+            dmRender::RenderContext* context = (dmRender::RenderContext*)m_Context;
+            if (draw.m_Predicate == &predicates[2])
+            {
+                for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+                {
+                    uint32_t index = retained ? (uint32_t)items[i] : context->m_PersistentRenderItems.Size() + i;
+                    visibility_hashes[i] = context->m_RenderList[index].m_FrustumHash;
+                }
+            }
+
             ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, draw.m_Predicate, 0, draw.m_Frustum, dmRender::SORT_BACK_TO_FRONT));
+            if (draw.m_Predicate == &predicates[2])
+            {
+                ASSERT_EQ(0u, context->m_RenderListScratch.m_SortBuffer.Size());
+                for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+                {
+                    uint32_t index = retained ? (uint32_t)items[i] : context->m_PersistentRenderItems.Size() + i;
+                    ASSERT_EQ(visibility_hashes[i], context->m_RenderList[index].m_FrustumHash);
+                }
+            }
+
             for (uint32_t i = 0; i < DM_ARRAY_SIZE(contexts); ++i)
             {
                 uint32_t expected_calls = draw.m_Entries[i] ? 1 : 0;
@@ -3351,9 +3663,9 @@ static void AssertRenderItemTagOrder(dmRender::HRenderContext render_context)
     for (uint32_t s = 0; s < DM_ARRAY_SIZE(sort_orders); ++s)
     {
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(render_context, 0, 0, 0, sort_orders[s]));
-        ASSERT_EQ(expected.Size(), context->m_RenderListSortBuffer.Size());
+        ASSERT_EQ(expected.Size(), context->m_RenderListScratch.m_SortBuffer.Size());
         for (uint32_t i = 0; i < expected.Size(); ++i)
-            ASSERT_EQ(expected[i], context->m_RenderListSortBuffer[i]);
+            ASSERT_EQ(expected[i], context->m_RenderListScratch.m_SortBuffer[i]);
     }
 }
 
@@ -3413,7 +3725,7 @@ TEST_F(dmRenderTest, PersistentRenderItemTagRangeMerge)
                 context->m_RenderList[i].m_TagListKey == dmRender::GetMaterialTagListKey(materials[0]))
                 ++expected_count;
         }
-        ASSERT_EQ(expected_count, context->m_RenderListSortBuffer.Size());
+        ASSERT_EQ(expected_count, context->m_RenderListScratch.m_SortBuffer.Size());
         dmRender::DeletePredicate(predicate);
         AssertRenderItemTagOrder(m_Context);
 
@@ -3650,7 +3962,7 @@ TEST_F(dmRenderTest, TestRenderListDrawSortStableOrder)
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
 
         dmRender::RenderContext* context = (dmRender::RenderContext*)m_Context;
-        ASSERT_EQ(count, context->m_RenderListSortBuffer.Size());
+        ASSERT_EQ(count, context->m_RenderListScratch.m_SortBuffer.Size());
         uint32_t index = 0;
         for (uint32_t order = 0; order < count / 2; ++order)
         {
@@ -3658,7 +3970,7 @@ TEST_F(dmRenderTest, TestRenderListDrawSortStableOrder)
             {
                 if (context->m_RenderList[i].m_Order == order)
                 {
-                    ASSERT_EQ(i, context->m_RenderListSortBuffer[index]);
+                    ASSERT_EQ(i, context->m_RenderListScratch.m_SortBuffer[index]);
                     ++index;
                 }
             }
@@ -4899,6 +5211,54 @@ TEST_F(VectorFontTest, AtlasGrowsBetweenFramesToFitVisibleGlyphs)
     ASSERT_EQ(0, memcmp(data->m_Bands.Begin(), dmGraphics::TestGetTextureData(m_GraphicsContext, bands), data->m_Bands.Size() * sizeof(uint32_t)));
 }
 
+// A band header texel must reach the glyph cache and the face vertices unchanged at any
+// position in the largest band atlas (4096 x 256 texels, so 20 bits).
+TEST_F(VectorFontTest, BandHeaderTexelsUseTwentyBits)
+{
+    m_SystemFontMap->m_VectorBitmapEffects = false;
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    m_SystemFontMap->m_SlugOverflowFrame = 0;
+    const float curve[] = { 0, 0, .5f, 1, 1, 0, 0, 0 };
+    FontGlyph   glyph = {};
+    glyph.m_Vector.m_Data = (const uint8_t*)curve;
+    glyph.m_Vector.m_DataSize = sizeof(curve);
+    glyph.m_Vector.m_CurveCount = 1;
+    const uint32_t max_texels = FONT_VECTOR_SLUG_WIDTH * FONT_VECTOR_SLUG_MAX_HEIGHT;
+    uint32_t       frame = 1;
+    // Each deferred reset doubles the atlas height until it reaches the maximum.
+    for (uint32_t i = 0; i < 16 && m_SystemFontMap->m_SlugData->m_MaxTexels < max_texels; ++i)
+    {
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+    }
+
+    FontVectorSlugData* data = m_SystemFontMap->m_SlugData;
+    ASSERT_EQ(max_texels, data->m_MaxTexels);
+    // The last header in row 15 still fits in 16 bits. The first header in row 16 does not.
+    // A header in row 255 sets all of bits 16-19. With the default 8 bands, a header block
+    // is 16 texels, so a header at the end of row 15 stays in that row.
+    const uint32_t texels[] = { 16 * FONT_VECTOR_SLUG_WIDTH - 16, 16 * FONT_VECTOR_SLUG_WIDTH, 255 * FONT_VECTOR_SLUG_WIDTH };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(texels); ++i)
+    {
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        data->m_Bands.SetSize(texels[i]);
+        dmRender::CacheGlyph* cached = dmRender::AddGlyphToCache(m_SystemFontMap, frame, 999, &glyph, 0);
+        ASSERT_NE((dmRender::CacheGlyph*)0, cached);
+        EXPECT_EQ(texels[i], cached->m_VectorCurveTexel);
+
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        data->m_Bands.SetSize(texels[i]);
+        dmRender::FontDefaultVertex vertices[6];
+        ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)texels[i], vertices[v].m_Position[2]);
+        }
+    }
+}
+
 // Inherited offsets scale with vector glyphs and decorations; explicit pixel offsets stay fixed.
 TEST_F(VectorFontTest, RichTextShadowOffsetsScaleWithGlyphsAndDecorations)
 {
@@ -5990,7 +6350,7 @@ TEST_F(dmRenderTextUploadTest, TextPassesWithoutVerticesDoNotUpload)
             const uint32_t buffer_index = m_Context->m_TextContext.m_VertexBuffer->m_BufferIndex;
             const uint32_t buffer_count = m_Context->m_TextContext.m_VertexBuffer->m_Buffers.Size();
             DrawPredicate(2);
-            ASSERT_EQ(1U, m_Context->m_RenderListSortBuffer.Size());
+            ASSERT_EQ(1U, m_Context->m_RenderListScratch.m_SortBuffer.Size());
             DrawPredicate(0);
             ASSERT_EQ(0U, m_Context->m_RenderObjects.Size());
             GetUploadTotals(&upload_count, &upload_bytes);
@@ -6885,6 +7245,176 @@ TEST(Constants, Constant)
     dmRender::DeleteConstant(constant);
 }
 
+static void BuildExplicitUniformBufferShader(dmGraphics::ShaderDescBuilder& builder, uint32_t binding)
+{
+    builder.AddTypeMember("color", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    dmGraphics::ShaderDesc::ResourceMember member = {};
+    member.m_Name = "pbr";
+    member.m_NameHash = dmHashString64(member.m_Name);
+    member.m_Type.m_UseTypeIndex = true;
+    member.m_Type.m_Type.m_TypeIndex = 0;
+    builder.AddTypeMemberWithMembers("PbrMaterial", &member, 1);
+    builder.AddUniformBuffer("PbrMaterial", binding, 1, sizeof(Vector4));
+    builder.AddTypeMember("unrelated", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    builder.AddUniformBuffer("Other", binding + 1, 2, sizeof(Vector4));
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+}
+
+// Explicit blocks, including bindings after empty slots, suppress constant overrides
+// and cannot leak into the next draw. Unbound blocks still accept named constants.
+TEST_F(dmRenderTest, ExplicitUniformBuffersSuppressConstantsAndClearBindings)
+{
+    dmGraphics::ShaderDescBuilder builder;
+    BuildExplicitUniformBufferShader(builder, 0);
+    builder.Get()->m_Reflection.m_UniformBuffers[0].m_InstanceName = "material";
+    builder.Get()->m_Reflection.m_UniformBuffers[0].m_InstanceNameHash = dmHashString64("material");
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, builder.Get(), 0, 0);
+    dmRender::HMaterial material = dmRender::NewMaterial(m_Context, program);
+    dmhash_t tag = dmHashString64("explicit_uniform_buffer");
+    dmRender::SetMaterialTags(material, 1, &tag);
+    dmhash_t pbr_name = dmHashString64("material.pbr.color");
+    dmhash_t other_name = dmHashString64("unrelated");
+    Vector4 material_value(1.0f), component_value(2.0f), draw_value(3.0f), immutable_value(4.0f), sentinel(5.0f);
+    dmRender::SetMaterialProgramConstant(material, pbr_name, &material_value, 1);
+    dmRender::SetMaterialProgramConstant(material, other_name, &material_value, 1);
+    dmRender::HNamedConstantBuffer component_constants = dmRender::NewNamedConstantBuffer();
+    dmRender::HNamedConstantBuffer draw_constants = dmRender::NewNamedConstantBuffer();
+    dmRender::SetNamedConstant(component_constants, pbr_name, &component_value, 1);
+    dmRender::SetNamedConstant(component_constants, other_name, &component_value, 1);
+    dmRender::SetNamedConstant(draw_constants, pbr_name, &draw_value, 1);
+    dmRender::SetNamedConstant(draw_constants, other_name, &draw_value, 1);
+
+    dmGraphics::UniformBufferBindingInfo info;
+    ASSERT_TRUE(dmGraphics::GetUniformBufferBinding(program, dmHashString64("PbrMaterial"), &info));
+    dmRender::UniformBufferBinding binding = { info.m_NameHash, dmGraphics::NewUniformBuffer(m_GraphicsContext, info.m_Layout, info.m_Size), info.m_Layout, info.m_Size };
+    dmGraphics::SetUniformBuffer(m_GraphicsContext, binding.m_Buffer, 0, sizeof(immutable_value), &immutable_value);
+    dmGraphics::HUniformLocation pbr_location = dmGraphics::FindUniformLocation(program, pbr_name);
+    dmGraphics::HUniformLocation other_location = dmGraphics::FindUniformLocation(program, other_name);
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, pbr_location);
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, other_location);
+    dmGraphics::EnableProgram(m_GraphicsContext, program);
+    dmGraphics::SetConstantV4(m_GraphicsContext, &sentinel, 1, pbr_location);
+    dmGraphics::DisableProgram(m_GraphicsContext);
+
+    dmRender::RenderObject ro;
+    ro.m_Material = material;
+    ro.m_VertexCount = 3;
+    ro.m_PrimitiveType = dmGraphics::PRIMITIVE_TRIANGLES;
+    ro.m_ConstantBuffer = component_constants;
+    ro.m_UniformBuffers[0] = &binding;
+    dmRender::AddToRender(m_Context, &ro);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, draw_constants));
+
+    Vector4 written;
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, pbr_location), sizeof(written));
+    ASSERT_VEC4(immutable_value, written);
+    memcpy(&written, dmGraphics::TestGetUniformData(program, pbr_location), sizeof(written));
+    ASSERT_VEC4(sentinel, written);
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, other_location), sizeof(written));
+    ASSERT_VEC4(draw_value, written);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 0));
+
+    // Bind both blocks with gaps in the array, including an empty first slot.
+    ASSERT_TRUE(dmGraphics::GetUniformBufferBinding(program, dmHashString64("Other"), &info));
+    dmRender::UniformBufferBinding other_binding = { info.m_NameHash, dmGraphics::NewUniformBuffer(m_GraphicsContext, info.m_Layout, info.m_Size), info.m_Layout, info.m_Size };
+    Vector4 other_value(7.0f);
+    dmGraphics::SetUniformBuffer(m_GraphicsContext, other_binding.m_Buffer, 0, sizeof(other_value), &other_value);
+    ro.m_UniformBuffers[0] = 0;
+    ro.m_UniformBuffers[1] = &binding;
+    ro.m_UniformBuffers[dmRender::RenderObject::MAX_UNIFORM_BUFFER_COUNT - 1] = &other_binding;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, draw_constants));
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, pbr_location), sizeof(written));
+    ASSERT_VEC4(immutable_value, written);
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, other_location), sizeof(written));
+    ASSERT_VEC4(other_value, written);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 0));
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 1));
+
+    // Validation must also visit bindings after empty slots.
+    other_binding.m_Layout ^= 1;
+    ASSERT_FALSE(dmRender::ValidateRenderObjectUniformBuffers(material, &ro));
+    other_binding.m_Layout ^= 1;
+    uint32_t context_features = dmGraphics::TestGetContextFeatures(m_GraphicsContext);
+    dmGraphics::TestSetContextFeatures(m_GraphicsContext, context_features & ~(1 << dmGraphics::CONTEXT_FEATURE_UNIFORM_BUFFER));
+    ASSERT_FALSE(dmRender::ValidateRenderObjectUniformBuffers(material, &ro));
+    dmGraphics::TestSetContextFeatures(m_GraphicsContext, context_features);
+
+    ro.m_UniformBuffers[1] = 0;
+    ro.m_UniformBuffers[dmRender::RenderObject::MAX_UNIFORM_BUFFER_COUNT - 1] = 0;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, draw_constants));
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, pbr_location), sizeof(written));
+    ASSERT_VEC4(draw_value, written);
+
+    dmRender::ClearRenderObjects(m_Context);
+    dmGraphics::DeleteUniformBuffer(m_GraphicsContext, other_binding.m_Buffer);
+    dmGraphics::DeleteUniformBuffer(m_GraphicsContext, binding.m_Buffer);
+    dmRender::DeleteNamedConstantBuffer(draw_constants);
+    dmRender::DeleteNamedConstantBuffer(component_constants);
+    dmRender::DeleteMaterial(m_Context, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
+// Effective materials and reloaded programs resolve their own slots; incompatible layouts never fall back to constants.
+TEST_F(dmRenderTest, ExplicitUniformBuffersUseEffectiveMaterial)
+{
+    dmGraphics::ShaderDescBuilder original_builder, override_builder;
+    BuildExplicitUniformBufferShader(original_builder, 0);
+    BuildExplicitUniformBufferShader(override_builder, 3);
+    dmGraphics::HProgram original_program = dmGraphics::NewProgram(m_GraphicsContext, original_builder.Get(), 0, 0);
+    dmGraphics::HProgram override_program = dmGraphics::NewProgram(m_GraphicsContext, override_builder.Get(), 0, 0);
+    dmRender::HMaterial original_material = dmRender::NewMaterial(m_Context, original_program);
+    dmRender::HMaterial override_material = dmRender::NewMaterial(m_Context, override_program);
+    dmhash_t tag = dmHashString64("explicit_uniform_buffer");
+    dmRender::SetMaterialTags(original_material, 1, &tag);
+    dmGraphics::UniformBufferBindingInfo info;
+    ASSERT_TRUE(dmGraphics::GetUniformBufferBinding(original_program, dmHashString64("PbrMaterial"), &info));
+    dmRender::UniformBufferBinding binding = { info.m_NameHash, dmGraphics::NewUniformBuffer(m_GraphicsContext, info.m_Layout, info.m_Size), info.m_Layout, info.m_Size };
+    Vector4 expected(6.0f);
+    dmGraphics::SetUniformBuffer(m_GraphicsContext, binding.m_Buffer, 0, sizeof(expected), &expected);
+
+    dmRender::RenderObject ro;
+    ro.m_Material = original_material;
+    ro.m_VertexCount = 3;
+    ro.m_PrimitiveType = dmGraphics::PRIMITIVE_TRIANGLES;
+    ro.m_UniformBuffers[0] = &binding;
+    m_Context->m_Material = override_material;
+    dmRender::AddToRender(m_Context, &ro);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+    ASSERT_TRUE(dmRender::IsRenderObjectUniformBufferConstant(override_material, &ro, dmHashString64("pbr.color")));
+    ASSERT_FALSE(dmRender::IsRenderObjectUniformBufferConstant(override_material, &ro, dmHashString64("unrelated")));
+    dmGraphics::HUniformLocation pbr_location = dmGraphics::FindUniformLocation(override_program, dmHashString64("pbr.color"));
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, pbr_location);
+    Vector4 written;
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, override_program, pbr_location), sizeof(written));
+    ASSERT_VEC4(expected, written);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 3));
+
+    binding.m_Layout ^= 1;
+    ASSERT_FALSE(dmRender::ValidateRenderObjectUniformBuffers(override_material, &ro));
+    binding.m_Layout ^= 1;
+    binding.m_NameHash = dmHashString64("MissingBlock");
+    ASSERT_FALSE(dmRender::ValidateRenderObjectUniformBuffers(override_material, &ro));
+
+    dmGraphics::ShaderDescBuilder reloaded_builder;
+    BuildExplicitUniformBufferShader(reloaded_builder, 6);
+    ASSERT_TRUE(dmGraphics::ReloadProgram(m_GraphicsContext, override_program, reloaded_builder.Get(), 0, 0));
+    binding.m_NameHash = info.m_NameHash;
+    ASSERT_TRUE(dmRender::ValidateRenderObjectUniformBuffers(override_material, &ro));
+    dmRender::EnableRenderObjectUniformBuffers(m_Context, override_material, &ro);
+    ASSERT_EQ(binding.m_Buffer, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 6));
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 3));
+    dmRender::DisableRenderObjectUniformBuffers(m_Context, &ro);
+
+    m_Context->m_Material = 0;
+    dmRender::ClearRenderObjects(m_Context);
+    dmGraphics::DeleteUniformBuffer(m_GraphicsContext, binding.m_Buffer);
+    dmRender::DeleteMaterial(m_Context, override_material);
+    dmRender::DeleteMaterial(m_Context, original_material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, override_program);
+    dmGraphics::DeleteProgram(m_GraphicsContext, original_program);
+}
+
 TEST_F(dmRenderTest, ConstantTypeTimeSetsTimeAndDt)
 {
     // Build a simple shader with a single vec4 uniform "time" backed by a uniform buffer.
@@ -7698,6 +8228,14 @@ int             main(int argc, char** argv)
 {
     dmExportedSymbols();
     TestMainPlatformInit();
+    for (int i = 1; i < argc; ++i)
+    {
+        if (strcmp(argv[i], "--render-consumer-benchmark") == 0)
+        {
+            return RunRenderConsumerBenchmark(argc, argv);
+        }
+    }
+
     jc_test_init(&argc, argv);
     return jc_test_run_all();
 }
