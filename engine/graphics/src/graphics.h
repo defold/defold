@@ -127,9 +127,10 @@ namespace dmGraphics
         BINDING_FAMILY_TEXTURE        = 3,
     };
 
-    // Translation table to translate RenderTargetAttachment to BufferType
+    // Caller-owned snapshot request, released with DeleteStorageBufferReadback.
     typedef struct AsyncBufferReadback* HAsyncBufferReadback;
 
+    // Translation table to translate RenderTargetAttachment to BufferType
     struct AttachmentToBufferType
     {
         BufferType m_AttachmentToBufferType[MAX_ATTACHMENT_COUNT];
@@ -499,7 +500,8 @@ namespace dmGraphics
 
     void     DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count);
     void     DispatchCompute(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z);
-    // Returns the buffer displaced by a temporary binding, or zero for an empty slot.
+
+    // Returns the currently bound buffer without changing the binding, or zero for an empty slot.
     HStorageBuffer GetBoundStorageBuffer(HContext context, uint32_t set, uint32_t binding);
     // Borrows the storage allocation as a vertex buffer. The storage owner retains
     // lifetime; do not delete or update this borrowed handle as a vertex buffer.
@@ -522,6 +524,7 @@ namespace dmGraphics
     // Returns true only once the snapshot is ready. Never waits; data must have
     // room for the request's byte count and stays owned by the caller.
     bool PollStorageBufferReadback(HAsyncBufferReadback request, void* data);
+    // Releases the request even if the snapshot is still pending.
     void DeleteStorageBufferReadback(HAsyncBufferReadback request);
 
     bool                 IsShaderLanguageSupported(HContext _context, ShaderDesc::Language language, ShaderDesc::ShaderType shader_type);

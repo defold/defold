@@ -74,9 +74,7 @@ namespace dmGraphics
 
         VulkanContext* m_Context;
         DeviceBuffer   m_Buffer;
-        uint64_t       m_SubmitSerial;
         uint32_t       m_Size;
-        uint8_t        m_Frame;
     };
 
     static VulkanTexture* VulkanNewTextureInternal(const TextureCreationParams& params);
@@ -221,9 +219,9 @@ namespace dmGraphics
         buffer->m_Allocation.m_Handle.m_LastUsedFrameSlot = context->m_CurrentFrameInFlight;
     }
 
-    // A recorded draw keeps this allocation busy until its frame fence signals.
+    // A recorded draw or readback keeps this allocation busy until its frame fence signals.
     // CPU writes before the draw can all use the same allocation.
-    static inline void TouchDrawBuffer(VulkanContext* context, DeviceBuffer* buffer)
+    static inline void MarkBufferInFlight(VulkanContext* context, DeviceBuffer* buffer)
     {
         TouchResource(context, buffer);
         buffer->m_Allocation.m_Handle.m_LastUsedSerial = context->m_FrameSerial;
@@ -363,7 +361,6 @@ namespace dmGraphics
 
         for(uint8_t i=0; i < frame_resource_count; i++)
         {
-            frame_resources_out[i].m_SubmitSerial = 0;
             if (vkCreateSemaphore(vk_device, &vk_create_semaphore_info, 0, &frame_resources_out[i].m_ImageAvailable) != VK_SUCCESS ||
                 vkCreateFence(vk_device, &vk_create_fence_info, 0, &frame_resources_out[i].m_SubmitFence) != VK_SUCCESS)
             {
@@ -2532,7 +2529,6 @@ namespace dmGraphics
         FrameResource& currentFrame = context->m_FrameResources[frameInFlight];
         // Only reset after a successful acquire. If we bail before submitting, the fence must stay signaled.
         vkResetFences(vk_device, 1, &currentFrame.m_SubmitFence);
-        ++currentFrame.m_SubmitSerial;
 
         FlushResourcesToDestroy(context, context->m_MainResourcesToDestroy[frameInFlight]);
 
@@ -4152,7 +4148,7 @@ namespace dmGraphics
         {
             if (context->m_CurrentVertexBuffer[i] && context->m_CurrentVertexDeclaration[i])
             {
-                TouchDrawBuffer(context, context->m_CurrentVertexBuffer[i]);
+                MarkBufferInFlight(context, context->m_CurrentVertexBuffer[i]);
                 vx_declarations[num_vx_buffers]   = context->m_CurrentVertexDeclaration[i];
                 vk_buffers[num_vx_buffers]        = context->m_CurrentVertexBuffer[i]->m_Allocation.m_Handle.m_Buffer;
                 vk_buffer_offsets[num_vx_buffers] = context->m_CurrentVertexBufferOffset[i];
@@ -4258,7 +4254,7 @@ namespace dmGraphics
                 vk_index_type = VK_INDEX_TYPE_UINT32;
             }
 
-            TouchDrawBuffer(context, indexBuffer);
+            MarkBufferInFlight(context, indexBuffer);
 
             vkCmdBindIndexBuffer(vk_command_buffer, indexBuffer->m_Allocation.m_Handle.m_Buffer, 0, vk_index_type);
         }
@@ -4317,9 +4313,7 @@ namespace dmGraphics
         }
 
         SuspendRenderPass(context);
-        request->m_Frame = context->m_CurrentFrameInFlight;
-        request->m_SubmitSerial = context->m_FrameResources[request->m_Frame].m_SubmitSerial;
-        TouchResource(context, &request->m_Buffer);
+        MarkBufferInFlight(context, &request->m_Buffer);
         DeviceBuffer* source = (DeviceBuffer*)storage_buffer;
         TouchResource(context, source);
         VkCommandBuffer commands = context->m_MainCommandBuffers[context->m_CurrentFrameInFlight];
@@ -4340,13 +4334,18 @@ namespace dmGraphics
     static bool VulkanPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
     {
         VulkanAsyncBufferReadback* request = (VulkanAsyncBufferReadback*)handle;
-        FrameResource&             frame = request->m_Context->m_FrameResources[request->m_Frame];
-        // Reusing this frame slot first waits for its previous submission. A
-        // reset fence therefore cannot make an older completed snapshot pending.
-        if (frame.m_SubmitSerial == request->m_SubmitSerial &&
-            vkGetFenceStatus(request->m_Context->m_LogicalDevice.m_Device, frame.m_SubmitFence) != VK_SUCCESS)
+        VulkanContext* context = request->m_Context;
+        const DeviceBufferAllocation::VulkanHandle& allocation = request->m_Buffer.m_Allocation.m_Handle;
+        // A reused slot has a new fence cycle. The completed serial still covers
+        // the earlier copy, so only query the fence for an outstanding frame.
+        if (allocation.m_LastUsedSerial > context->m_CompletedFrameSerial)
         {
-            return false;
+            uint8_t slot = allocation.m_LastUsedFrameSlot;
+            if (context->m_SubmittedFrameSerial[slot] != allocation.m_LastUsedSerial ||
+                vkGetFenceStatus(context->m_LogicalDevice.m_Device, context->m_FrameResources[slot].m_SubmitFence) != VK_SUCCESS)
+            {
+                return false;
+            }
         }
 
         memcpy(data, request->m_Buffer.m_Allocation.m_MappedDataPtr, request->m_Size);

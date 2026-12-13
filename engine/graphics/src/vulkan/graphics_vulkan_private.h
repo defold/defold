@@ -66,8 +66,8 @@ namespace dmGraphics
             VkDeviceMemory m_Memory;
             // TODO: Unify serial-based reuse and frame-slot-based deferred destruction
             // so both can use a single last-use representation.
-            // Serial of the last draw that bound this vertex or index allocation.
-            // The CPU can overwrite it once that frame has completed.
+            // Serial of the last draw or readback using this allocation.
+            // The CPU can access it once that frame has completed.
             uint64_t       m_LastUsedSerial;
             // Repeating frame slot (0, 1, 2), used to choose the deferred-deletion queue.
             uint8_t        m_LastUsedFrameSlot;
@@ -318,7 +318,6 @@ namespace dmGraphics
     {
         VkSemaphore m_ImageAvailable;
         VkFence     m_SubmitFence;
-        uint64_t    m_SubmitSerial;
     };
 
     struct RenderPassAttachment
