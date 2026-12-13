@@ -2137,6 +2137,7 @@ TEST_F(EngineTest, ZeroSizeInitialWindow)
 
     dmRender::HRenderCamera camera = dmRender::NewRenderCamera(engine->m_RenderContext);
     dmRender::RenderCameraData data = {};
+    data.m_Viewport = dmVMath::Vector4(0.0f, 0.0f, 1.0f, 1.0f);
     data.m_AutoAspectRatio = true;
     data.m_Fov = 0.75f;
     data.m_NearZ = 0.1f;
@@ -2940,6 +2941,7 @@ TEST_P(ZeroSizeCameraSelectionTest, CancelledSelection)
     dmRender::HRenderContext context = m_Engine->m_RenderContext;
     dmRender::HRenderCamera camera = dmRender::NewRenderCamera(context);
     dmRender::RenderCameraData data = {};
+    data.m_Viewport = dmVMath::Vector4(0.0f, 0.0f, 1.0f, 1.0f);
     data.m_Fov = 0.75f;
     data.m_NearZ = 0.1f;
     data.m_FarZ = 100.0f;
