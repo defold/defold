@@ -306,6 +306,15 @@ namespace dmDDF
         return 0;
     }
 
+    void Message::StoreRepeatedMessageOffset(LoadContext* load_context, const FieldDescriptor* field)
+    {
+        if (!m_DryRun)
+        {
+            RepeatedField* repeated = (RepeatedField*)GetBuffer(field->m_Offset);
+            repeated->m_Array = repeated->m_ArrayCount ? load_context->GetOffset((void*)repeated->m_Array) : 0;
+        }
+    }
+
     void Message::SetRepeatedBuffer(const FieldDescriptor* field, void* buffer)
     {
         assert((Label) field->m_Label == LABEL_REPEATED);
@@ -431,24 +440,43 @@ namespace dmDDF
             char* fieldptr = message + field->m_Offset;
             if ((Type) field->m_Type == TYPE_MESSAGE)
             {
-                if (field->m_Label != LABEL_REPEATED && !field->m_FullyDefinedType)
+                const Descriptor* child = field->m_MessageDescriptor;
+                uint32_t count = 1;
+                if (field->m_Label == LABEL_REPEATED)
+                {
+                    RepeatedField* repeated = (RepeatedField*)fieldptr;
+                    count = repeated->m_ArrayCount;
+                    fieldptr = count ? ResolveOffset(root, root_size, repeated->m_Array) : 0;
+                    if (count && !fieldptr)
+                    {
+                        return RESULT_WIRE_FORMAT_ERROR;
+                    }
+
+                    repeated->m_Array = (uintptr_t)fieldptr;
+                }
+                else if (!field->m_FullyDefinedType)
                 {
                     uintptr_t offset = *(uintptr_t*)fieldptr;
                     if (!offset)
                     {
                         continue;
                     }
-                    char* child = ResolveOffset(root, root_size, offset);
-                    if (!child)
+                    char* childptr = ResolveOffset(root, root_size, offset);
+                    if (!childptr)
                     {
                         return RESULT_WIRE_FORMAT_ERROR;
                     }
-                    *(uintptr_t*)fieldptr = (uintptr_t)child;
-                    fieldptr = child;
+                    *(uintptr_t*)fieldptr = (uintptr_t)childptr;
+                    fieldptr = childptr;
                 }
-                Result r = DoResolvePointers(field->m_MessageDescriptor, fieldptr, root, root_size);
-                if (r != RESULT_OK) {
-                    return r;
+
+                for (uint32_t j = 0; j < count; ++j, fieldptr += child->m_Size)
+                {
+                    Result r = DoResolvePointers(child, fieldptr, root, root_size);
+                    if (r != RESULT_OK)
+                    {
+                        return r;
+                    }
                 }
             }
             else if ((Type) field->m_Type == TYPE_STRING)

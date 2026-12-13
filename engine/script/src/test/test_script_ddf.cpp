@@ -260,6 +260,77 @@ TEST_F(ScriptDDFTest, RepeatedFieldDDFFromLua)
     delete[] buf;
 }
 
+static void CheckMovedRepeatedMessages(const void* source, uint32_t size)
+{
+    char DM_ALIGNED(16) copy[256];
+    ASSERT_GE(size, sizeof(TestScript::RepeatedContainer) + 2 * sizeof(TestScript::RepeatedItem));
+    ASSERT_LE(size, sizeof(copy));
+    memcpy(copy, source, size);
+    const TestScript::RepeatedContainer* msg = (const TestScript::RepeatedContainer*)copy;
+    const uintptr_t offset = (uintptr_t)msg->m_Items.m_Data;
+    ASSERT_GE(offset, sizeof(*msg));
+    ASSERT_LE(offset, size - 2 * sizeof(TestScript::RepeatedItem));
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(TestScript::RepeatedContainer::m_DDFDescriptor, copy));
+    ASSERT_EQ(2u, msg->m_Items.m_Count);
+    ASSERT_EQ((uintptr_t)(copy + offset), (uintptr_t)msg->m_Items.m_Data);
+    const char* expected[] = { "alpha", "beta" };
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        const char* value = msg->m_Items.m_Data[i].m_StringRequired;
+        ASSERT_GE((uintptr_t)value, (uintptr_t)copy);
+        ASSERT_LT((uintptr_t)value, (uintptr_t)(copy + size));
+        ASSERT_STREQ(expected[i], value);
+    }
+}
+
+// Lua encodes the array and each element's strings relative to the original message root.
+TEST_F(ScriptDDFTest, MoveRepeatedMessagesFromLua)
+{
+    char DM_ALIGNED(16) buffer[256];
+    memset(buffer, 0, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {items = {{string_required = 'alpha'}, {string_required = 'beta'}}}"));
+    uint32_t size = dmScript::CheckDDF(L, TestScript::RepeatedContainer::m_DDFDescriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+    CheckMovedRepeatedMessages(buffer, size);
+}
+
+// The native loader must replace its temporary array address before the buffer is moved.
+TEST_F(ScriptDDFTest, MoveRepeatedMessagesFromLoader)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::RepeatedContainer::m_DDFDescriptor;
+    TestScript::RepeatedItem items[2];
+    items[0].m_StringOptional = "";
+    items[0].m_StringRequired = "alpha";
+    items[1].m_StringOptional = "";
+    items[1].m_StringRequired = "beta";
+    TestScript::RepeatedContainer source;
+    source.m_Items.m_Count = 2;
+    source.m_Items.m_Data = items;
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&source, descriptor, bytes));
+    void* buffer = 0;
+    uint32_t size = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(bytes.Begin(), bytes.Size(), descriptor, &buffer, dmDDF::OPTION_OFFSET_POINTERS, &size));
+    CheckMovedRepeatedMessages(buffer, size);
+    dmDDF::FreeMessage(buffer);
+}
+
+// An empty array contains no child to visit, even if its offset is nonzero.
+TEST_F(ScriptDDFTest, ResolveEmptyRepeatedMessages)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::RepeatedContainer::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[64];
+    memset(buffer, 0, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {items = {}}"));
+    dmScript::CheckDDF(L, descriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    const TestScript::RepeatedContainer* msg = (const TestScript::RepeatedContainer*)buffer;
+    ASSERT_EQ(0u, msg->m_Items.m_Count);
+    ASSERT_EQ((uintptr_t)0, (uintptr_t)msg->m_Items.m_Data);
+}
+
 TEST_F(ScriptDDFTest, RepeatedFieldDDFToLua)
 {
     TestScript::RepeatedContainer* msg = new TestScript::RepeatedContainer;
