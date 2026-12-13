@@ -1794,6 +1794,25 @@ TEST_F(FactoryBindingsTest, CallerDeletedBeforeLoadCompletes)
     ASSERT_TRUE(RunString(L, "collectgarbage() assert(pending[1] == nil and not called)"));
 }
 
+// A load without a callback must fail before an untracked preloader can be created.
+TEST_F(FactoryBindingsTest, LoadRejectsMissingCallback)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmMessage::URL url;
+    url.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    url.m_Path = dmHashString64("/go");
+    url.m_Fragment = dmHashString64("factory");
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/factory/dynamic_factory_test.goc", url.m_Path));
+    dmGameSystem::HFactoryWorld world;
+    dmGameSystem::HFactoryComponent component;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(m_Collection, url, &world, &component, 0));
+    ASSERT_EQ(dmGameSystem::COMP_FACTORY_STATUS_UNLOADED, dmGameSystem::CompFactoryGetStatus(world, component));
+
+    dmGameSystem::FactoryLoadRequest request = {};
+    EXPECT_EQ(dmGameSystem::COMP_FACTORY_RESULT_LOAD_ERROR, dmGameSystem::CompFactoryLoad(world, component, request));
+    EXPECT_EQ(dmGameSystem::COMP_FACTORY_STATUS_UNLOADED, dmGameSystem::CompFactoryGetStatus(world, component));
+}
+
 struct FactoryLoadOnCancel
 {
     dmGameSystem::HFactoryWorld     m_World;
