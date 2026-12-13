@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "texc.h"
+#include "texc_resize.h"
 
 /**
  * Texture processing internal types
@@ -71,9 +72,19 @@ namespace dmTexc
     void                  L8A8ToRGBA8888(const uint8_t* data, uint32_t width, uint32_t height, uint8_t* color_rgba);
 
     typedef void (*PreMultiplyAlphaFn)(uint8_t*, uint32_t, uint32_t);
-    typedef bool (*ResizeRGBA8Fn)(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t);
     typedef void (*ConvertPreviewFn)(const uint8_t*, uint8_t*, uint32_t, uint32_t);
     typedef void (*ResizeRGBA32FPixelsFn)(const float*, uint32_t, uint32_t, float*, uint32_t, uint32_t);
+
+    struct SimdKernels
+    {
+        dsimd_version_t       m_Version;
+        PreMultiplyAlphaFn    m_PreMultiply;
+        ResizeRGBA8Fn         m_Resize;
+        ConvertPreviewFn      m_Preview;
+        ResizeRGBA32FPixelsFn m_ResizeHDR;
+    };
+
+    const SimdKernels* GetTexcKernels();
 
     namespace Scalar
     {

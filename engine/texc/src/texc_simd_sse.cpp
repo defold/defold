@@ -13,7 +13,6 @@
 // specific language governing permissions and limitations under the License.
 
 #include "texc_pixel.h"
-#include "texc_resize.h"
 #include "texc_private.h"
 
 namespace dmTexc
@@ -116,24 +115,5 @@ namespace dmTexc
             }
         }
 
-        bool ResizeRGBA8(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height)
-        {
-            return ResizeRGBA8WithKernels(source, source_width, source_height, destination, width, height, &g_ResizeKernels);
-        }
-
-        void AccumulateResizeRow(const float* source, float* destination, size_t count, float weight, bool add)
-        {
-            dsimd_float4_t scale = Simd128Splat(weight);
-            if (add)
-            {
-                for (size_t i = 0; i < count; i += 4)
-                    Simd128Store(destination + i, Simd128MulAdd(Simd128Load(source + i), scale, Simd128Load(destination + i)));
-            }
-            else
-            {
-                for (size_t i = 0; i < count; i += 4)
-                    Simd128Store(destination + i, Simd128Mul(Simd128Load(source + i), scale));
-            }
-        }
     }
 } // namespace dmTexc

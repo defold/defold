@@ -125,10 +125,13 @@ namespace dmTexc
 
     bool ResizeRGBA8WithKernels(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height, const ResizeKernels* kernels)
     {
-        // Match the dimension range accepted by the previous BasisU resampler.
         if (!source_width || !source_height || !width || !height ||
-            source_width > 16384 || source_height > 16384 || width > 16384 || height > 16384)
+            source_width > MAX_RESIZE_DIMENSION || source_height > MAX_RESIZE_DIMENSION ||
+            width > MAX_RESIZE_DIMENSION || height > MAX_RESIZE_DIMENSION)
+        {
             return false;
+        }
+
         if (source_width == width && source_height == height)
         {
             memcpy(destination, source, (size_t)width * height * 4);

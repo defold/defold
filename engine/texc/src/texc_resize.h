@@ -15,11 +15,21 @@
 #ifndef DM_TEXC_RESIZE_H
 #define DM_TEXC_RESIZE_H
 
+#include <dlib/simd/simd.h>
 #include <stddef.h>
 #include <stdint.h>
 
 namespace dmTexc
 {
+    static const uint32_t MAX_RESIZE_DIMENSION = 16384;
+
+    // Lanczos4 on non-overlapping RGBA8 buffers. All dimensions must be in [1, MAX_RESIZE_DIMENSION].
+    // Returns false if a dimension is invalid or scratch allocation fails.
+    typedef bool (*ResizeRGBA8Fn)(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height);
+
+    // Standalone consumers select once with SimdGetVersion() and retain the result.
+    ResizeRGBA8Fn GetResizeRGBA8Fn(dsimd_version_t version);
+
     struct ResizeTap
     {
         float    m_Weight;
@@ -52,27 +62,6 @@ namespace dmTexc
     // Owns coefficients and scratch storage; callers own non-overlapping input/output RGBA8 buffers.
     // Returns false for invalid dimensions or allocation failure.
     bool ResizeRGBA8WithKernels(const uint8_t*, uint32_t, uint32_t, uint8_t*, uint32_t, uint32_t, const ResizeKernels*);
-
-    namespace SSE3
-    {
-        extern const ResizeKernels g_ResizeKernels;
-    }
-    namespace SSE42
-    {
-        extern const ResizeKernels g_ResizeKernels;
-    }
-    namespace AVX2
-    {
-        extern const ResizeKernels g_ResizeKernels;
-    }
-    namespace AVX512
-    {
-        extern const ResizeKernels g_ResizeKernels;
-    }
-    namespace NEON
-    {
-        extern const ResizeKernels g_ResizeKernels;
-    }
 } // namespace dmTexc
 
 #endif // DM_TEXC_RESIZE_H
