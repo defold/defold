@@ -395,6 +395,43 @@ TEST_F(ScriptDDFTest, OmittedTableDefaults)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+static void CheckOmittedChildDefaults(char* buffer, uint32_t size)
+{
+    const TestScript::NestedDefaults* message = (const TestScript::NestedDefaults*)buffer;
+    ASSERT_EQ(0u, message->m_Child.m_Flag);
+    ASSERT_EQ(0u, message->m_Child.m_Values.m_Count);
+    ASSERT_EQ((uintptr_t)0, (uintptr_t)message->m_Child.m_Values.m_Data);
+    ASSERT_EQ(0u, message->m_Child.m_Data.m_Count);
+    ASSERT_EQ((uintptr_t)0, (uintptr_t)message->m_Child.m_Data.m_Data);
+    ASSERT_GE((uintptr_t)message->m_Child.m_Name, sizeof(*message));
+    ASSERT_LT((uintptr_t)message->m_Child.m_Name, size);
+    ASSERT_GE((uintptr_t)message->m_Child.m_Leaf.m_Title, sizeof(*message));
+    ASSERT_LT((uintptr_t)message->m_Child.m_Leaf.m_Title, size);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(TestScript::NestedDefaults::m_DDFDescriptor, buffer));
+    ASSERT_STREQ("", message->m_Child.m_Name);
+    ASSERT_STREQ("abc", message->m_Child.m_Leaf.m_Title);
+}
+
+// An omitted payload must initialize both implicit values and the nested string default.
+TEST_F(ScriptDDFTest, OmittedChildDefaults)
+{
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    uint32_t size = dmScript::CheckDDFDefaults(L, TestScript::NestedDefaults::m_DDFDescriptor, buffer, sizeof(buffer));
+    CheckOmittedChildDefaults(buffer, size);
+}
+
+// An explicit empty Lua table must supply the same values in nonzero storage.
+TEST_F(ScriptDDFTest, EmptyTableChildDefaults)
+{
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    lua_newtable(L);
+    uint32_t size = dmScript::CheckDDF(L, TestScript::NestedDefaults::m_DDFDescriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+    CheckOmittedChildDefaults(buffer, size);
+}
+
 // A string default in an omitted submessage must decode relative to the root message.
 TEST_F(ScriptDDFTest, NestedStringDefaultToLua)
 {

@@ -63,6 +63,26 @@ message DefaultValue
     optional Nested nested = 6;
 }
 
+message NestedDefaults
+{
+    message Leaf
+    {
+        optional string title = 1 [ default = "abc" ];
+    }
+
+    message Child
+    {
+        optional uint32 flag = 1;
+        optional string name = 2;
+        optional Leaf leaf = 3;
+        repeated string values = 4;
+        optional bytes data = 5;
+    }
+
+    optional uint32 id = 1;
+    optional Child child = 2;
+}
+
 message OptionalNoDefaultValue
 {
     optional uint32 uint_value = 1;

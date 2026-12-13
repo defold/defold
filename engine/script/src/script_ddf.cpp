@@ -431,9 +431,27 @@ namespace dmScript
         {
             const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
 
-            if (f->m_DefaultValue && f->m_OneOfIndex == DDF_NO_ONE_OF_INDEX)
+            // An omitted child has no repeated elements or selected oneof member.
+            if (f->m_Label != dmDDF::LABEL_OPTIONAL || f->m_OneOfIndex != DDF_NO_ONE_OF_INDEX)
+            {
+                continue;
+            }
+
+            if (f->m_DefaultValue)
             {
                 DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, pointer_base);
+            }
+            else if (f->m_Type == dmDDF::TYPE_MESSAGE)
+            {
+                if (f->m_FullyDefinedType)
+                {
+                    DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, &buffer[f->m_Offset], data_start, data_last, pointer_base);
+                }
+            }
+            // A cleared bytes field already represents an empty buffer.
+            else if (f->m_Type != dmDDF::TYPE_BYTES)
+            {
+                UnityValueToDDF(L, f, buffer, data_start, data_last, pointer_base);
             }
         }
     }
