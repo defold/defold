@@ -51,13 +51,9 @@ namespace dmDDF
             const FieldDescriptor* field_desc = &desc->m_Fields[i];
             Type type = (Type) field_desc->m_Type;
 
-            if (field_desc->m_OneOfIndex != DDF_NO_ONE_OF_INDEX)
+            if (!IsFieldSelected(desc, field_desc, message))
             {
-                assert(field_desc->m_OneOfIndex > 0);
-                uint32_t oneof_offset = desc->m_OneOfDataOffsets[field_desc->m_OneOfIndex - 1];
-                uint8_t oneof_member = message[oneof_offset];
-                if (oneof_member != field_desc->m_Number)
-                    continue;
+                continue;
             }
 
             uint32_t element_size;
@@ -164,16 +160,9 @@ namespace dmDDF
             FieldDescriptor* field_desc = &desc->m_Fields[i];
             Type type = (Type) field_desc->m_Type;
 
-            if (field_desc->m_OneOfIndex != DDF_NO_ONE_OF_INDEX)
+            if (!IsFieldSelected(desc, field_desc, message))
             {
-                // Resolve the oneof member for this field
-                assert(field_desc->m_OneOfIndex > 0);
-                uint32_t oneof_offset = desc->m_OneOfDataOffsets[field_desc->m_OneOfIndex-1];
-                uint8_t oneof_member  = message[oneof_offset];
-                if (oneof_member != field_desc->m_Number)
-                {
-                    continue;
-                }
+                continue;
             }
 
     #define DDF_SAVEMESSAGE_CASE(t, wt, func) \

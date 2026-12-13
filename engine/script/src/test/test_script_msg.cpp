@@ -920,6 +920,46 @@ TEST_F(ScriptMsgTest, PostCopiesReceiverBeforeReadingSender)
     EXPECT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedURLPaths, 0));
 }
 
+static void CheckPostedChoice(dmMessage::Message* message, void* context)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::MessageChoice::m_DDFDescriptor;
+    ASSERT_EQ(descriptor, (const dmDDF::Descriptor*)message->m_Descriptor);
+    const TestScript::MessageChoice* payload = (const TestScript::MessageChoice*)message->m_Data;
+    const uint32_t expected[] = { 1, 300, 3, 0, 0 };
+    uint32_t index = (*(uint32_t*)context)++;
+    ASSERT_LT(index, DM_ARRAY_SIZE(expected));
+    ASSERT_EQ(expected[index], payload->m_ValueOneOfIndex);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, message->m_Data));
+    if (payload->m_ValueOneOfIndex == 1)
+    {
+        EXPECT_EQ(7u, payload->m_Value.m_Number);
+    }
+    else if (payload->m_ValueOneOfIndex == 300)
+    {
+        ASSERT_GE((uintptr_t)payload->m_Value.m_Text, (uintptr_t)message->m_Data + descriptor->m_Size);
+        ASSERT_LE((uintptr_t)payload->m_Value.m_Text, (uintptr_t)message->m_Data + message->m_DataSize - 4);
+        EXPECT_STREQ("abc", payload->m_Value.m_Text);
+    }
+    else if (payload->m_ValueOneOfIndex == 3)
+    {
+        EXPECT_EQ(9u, payload->m_Value.m_Child.m_UintValue);
+    }
+}
+
+// Missing alternatives must not overwrite the posted value or change which member the receiver resolves.
+TEST_F(ScriptMsgTest, PostOneOf)
+{
+    const char* script =
+        "msg.post('.', 'message_choice', {number = 7})\n"
+        "msg.post('.', 'message_choice', {text = 'abc'})\n"
+        "msg.post('.', 'message_choice', {child = {uint_value = 9}})\n"
+        "msg.post('.', 'message_choice', {})\n"
+        "msg.post('.', 'message_choice')";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    uint32_t index = 0;
+    ASSERT_EQ(5u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedChoice, &index));
+}
+
 // Fieldless messages accept tables, while messages with fields still apply defaults and require mandatory values.
 TEST_F(ScriptMsgTest, TypedPostPayloads)
 {

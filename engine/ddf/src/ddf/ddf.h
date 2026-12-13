@@ -15,6 +15,7 @@
 #ifndef DM_DDF_H
 #define DM_DDF_H
 
+#include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <dmsdk/ddf/ddf.h>
@@ -71,12 +72,25 @@ namespace dmDDF
         uint32_t         m_Size;
         FieldDescriptor* m_Fields;
         uint8_t          m_FieldCount;  // TODO: Where to check < 255...?
-        // Offset of a uint8_t value that indicates which oneof member has been set
+        // Offsets of the uint32_t field numbers generated for each oneof. Zero means unset.
         uint32_t*        m_OneOfDataOffsets;
         uint8_t          m_OneOfDataOffsetsCount : 7;
         uint8_t          m_ContainsDynamicFields : 1;
         void*            m_NextDescriptor;
     };
+
+    // Members of a oneof share storage. Only the selected field describes the value in it.
+    static inline bool IsFieldSelected(const Descriptor* desc, const FieldDescriptor* field, const void* message)
+    {
+        if (field->m_OneOfIndex == DDF_NO_ONE_OF_INDEX)
+        {
+            return true;
+        }
+
+        assert(field->m_OneOfIndex <= desc->m_OneOfDataOffsetsCount);
+        uint32_t offset = desc->m_OneOfDataOffsets[field->m_OneOfIndex - 1];
+        return *(const uint32_t*)((const char*)message + offset) == field->m_Number;
+    }
 
     struct RepeatedField
     {

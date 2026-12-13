@@ -386,14 +386,24 @@ namespace dmScript
         }
     }
 
+    static inline void ClearMessageWithOneOf(const dmDDF::Descriptor* descriptor, char* buffer)
+    {
+        // Lua encodes into reused storage. An absent oneof has neither a value nor a selector.
+        if (descriptor->m_OneOfDataOffsetsCount)
+        {
+            memset(buffer, 0, descriptor->m_Size);
+        }
+    }
+
     static void DoDefaultLuaTableToDDF(lua_State* L, const dmDDF::Descriptor* descriptor,
                                        char* buffer, char** data_start, char** data_last, char* pointer_base)
     {
+        ClearMessageWithOneOf(descriptor, buffer);
         for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
         {
             const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
 
-            if (f->m_DefaultValue)
+            if (f->m_OneOfIndex == DDF_NO_ONE_OF_INDEX && f->m_DefaultValue)
             {
                 DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, pointer_base);
             }
@@ -404,6 +414,12 @@ namespace dmScript
     static DM_FORCE_INLINE void MissingFieldToDDF(lua_State* L, const dmDDF::FieldDescriptor* f,
                                                   char* buffer, char** data_start, char** data_end, char* pointer_base)
     {
+        // Writing a default for an inactive member would overwrite the selected value.
+        if (f->m_OneOfIndex != DDF_NO_ONE_OF_INDEX)
+        {
+            return;
+        }
+
         if (f->m_Label != dmDDF::LABEL_OPTIONAL)
         {
             luaL_error(L, "Field %s not specified in table", f->m_Name);
@@ -414,7 +430,15 @@ namespace dmScript
         }
         else if (f->m_Type == dmDDF::TYPE_MESSAGE)
         {
-            DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, &buffer[f->m_Offset], data_start, data_end, pointer_base);
+            char* child = &buffer[f->m_Offset];
+            if (f->m_FullyDefinedType)
+            {
+                DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, child, data_start, data_end, pointer_base);
+            }
+            else
+            {
+                memset(child, 0, sizeof(void*));
+            }
         }
         else
         {
@@ -428,6 +452,7 @@ namespace dmScript
                                 char* buffer, char** data_start, char** data_last, int index, char* pointer_base)
     {
         luaL_checktype(L, index, LUA_TTABLE);
+        ClearMessageWithOneOf(descriptor, buffer);
 
         for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
         {
@@ -442,6 +467,11 @@ namespace dmScript
             else
             {
                 LuaValueToDDF(L, f, buffer, data_start, data_last, pointer_base);
+                if (f->m_OneOfIndex != DDF_NO_ONE_OF_INDEX)
+                {
+                    uint32_t offset = descriptor->m_OneOfDataOffsets[f->m_OneOfIndex - 1];
+                    *(uint32_t*)(buffer + offset) = f->m_Number;
+                }
             }
             lua_pop(L, 1);
         }
@@ -474,6 +504,7 @@ namespace dmScript
     {
         char* data_start = CheckDDFDataStart(L, descriptor, buffer, buffer_size);
         char* data_end = buffer + buffer_size;
+        ClearMessageWithOneOf(descriptor, buffer);
         for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
         {
             MissingFieldToDDF(L, &descriptor->m_Fields[i], buffer, &data_start, &data_end, buffer);
@@ -482,7 +513,9 @@ namespace dmScript
         return data_start - buffer;
     }
 
-    void DDFToLuaValue(lua_State* L, const dmDDF::FieldDescriptor* f, const char* data, uintptr_t pointers_offset)
+    static void PushDDFFields(lua_State* L, const dmDDF::Descriptor* descriptor, const char* data, uintptr_t pointers_offset);
+
+    static void DDFToLuaValue(lua_State* L, const dmDDF::FieldDescriptor* f, const char* data, uintptr_t pointers_offset)
     {
         DM_PROFILE("DDFToLuaValue");
 
@@ -596,17 +629,7 @@ namespace dmScript
                     }
                     else
                     {
-
-                        uint32_t field_count = d->m_FieldCount;
-                        const dmDDF::FieldDescriptor* fields = d->m_Fields;
-
-                        lua_createtable(L, 0, field_count);
-                        for (uint32_t j = 0; j < field_count; ++j)
-                        {
-                            const dmDDF::FieldDescriptor* f2 = &fields[j];
-                            DDFToLuaValue(L, &fields[j], ptr, pointers_offset);
-                            lua_setfield(L, -2, f2->m_Name);
-                        }
+                        PushDDFFields(L, d, ptr, pointers_offset);
                     }
                 }
                 break;
@@ -623,24 +646,24 @@ namespace dmScript
         }
     }
 
+    static void PushDDFFields(lua_State* L, const dmDDF::Descriptor* descriptor, const char* data, uintptr_t pointers_offset)
+    {
+        lua_createtable(L, 0, descriptor->m_FieldCount);
+        for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
+        {
+            const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
+            if (dmDDF::IsFieldSelected(descriptor, f, data))
+            {
+                DDFToLuaValue(L, f, data, pointers_offset);
+                lua_setfield(L, -2, f->m_Name);
+            }
+        }
+    }
+
     void PushDDFNoDecoder(lua_State* L, const dmDDF::Descriptor* d, const char* data, bool pointers_are_offsets)
     {
         DM_PROFILE("PushDDFNoDecoder");
-        uintptr_t pointers_offset = 0;
-        if (pointers_are_offsets)
-            pointers_offset = (uintptr_t) data;
-
-        uint32_t field_count = d->m_FieldCount;
-        const dmDDF::FieldDescriptor* fields = d->m_Fields;
-
-        lua_createtable(L, 0, field_count);
-        for (uint32_t i = 0; i < field_count; ++i)
-        {
-            const dmDDF::FieldDescriptor* f = &fields[i];
-
-            DDFToLuaValue(L, &fields[i], data, pointers_offset);
-            lua_setfield(L, -2, f->m_Name);
-        }
+        PushDDFFields(L, d, data, pointers_are_offsets ? (uintptr_t)data : 0);
     }
 
     void PushDDF(lua_State* L, const dmDDF::Descriptor* d, const char* data)

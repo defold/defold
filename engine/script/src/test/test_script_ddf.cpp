@@ -451,6 +451,52 @@ TEST_F(ScriptDDFTest, NestedRepeatedStrings)
     ASSERT_STREQ("beta", message->m_Child.m_Names.m_Data[1]);
 }
 
+// The native writer and reader must preserve the full field number of a oneof member above 255.
+TEST_F(ScriptDDFTest, CopyOneOf)
+{
+    TestScript::MessageChoice source;
+    source.m_ValueOneOfIndex = 300;
+    source.m_Value.m_Text = "abc";
+    void* copy = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::CopyMessage(&source, TestScript::MessageChoice::m_DDFDescriptor, &copy));
+    const TestScript::MessageChoice* message = (const TestScript::MessageChoice*)copy;
+    EXPECT_EQ(300u, message->m_ValueOneOfIndex);
+    EXPECT_STREQ("abc", message->m_Value.m_Text);
+    dmDDF::FreeMessage(copy);
+}
+
+// Lua must see only the selected alternative, including when a nested oneof is omitted in reused storage.
+TEST_F(ScriptDDFTest, NestedOneOfToLua)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::ChoiceContainer::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {choice = {text = 'abc'}}"));
+    dmScript::CheckDDF(L, descriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "choice");
+    lua_getfield(L, -1, "text");
+    ASSERT_STREQ("abc", lua_tostring(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "number");
+    ASSERT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "child");
+    ASSERT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 3);
+
+    ASSERT_EQ(descriptor->m_Size, dmScript::CheckDDFDefaults(L, descriptor, buffer, sizeof(buffer)));
+    const TestScript::ChoiceContainer* message = (const TestScript::ChoiceContainer*)buffer;
+    ASSERT_EQ(0u, message->m_Choice.m_ValueOneOfIndex);
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "choice");
+    lua_pushnil(L);
+    ASSERT_EQ(0, lua_next(L, -2));
+    lua_pop(L, 2);
+}
+
 struct LuaDDFBufferOverflowParam
 {
     char*    m_Buf;

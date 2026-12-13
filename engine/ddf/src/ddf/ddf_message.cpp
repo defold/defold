@@ -247,7 +247,7 @@ namespace dmDDF
         if (!m_DryRun)
         {
             uint32_t data_offset = desc->m_OneOfDataOffsets[oneof_index_from_zero];
-            uint8_t* oneof_index = (uint8_t*) GetBuffer(data_offset);
+            uint32_t* oneof_index = (uint32_t*)GetBuffer(data_offset);
             *oneof_index = field->m_Number;
         }
     }
@@ -418,6 +418,11 @@ namespace dmDDF
         for (int i = 0; i < desc->m_FieldCount; ++i)
         {
             const FieldDescriptor* field = &desc->m_Fields[i];
+            if (!IsFieldSelected(desc, field, message))
+            {
+                continue;
+            }
+
             char* fieldptr = message + field->m_Offset;
             if ((Type) field->m_Type == TYPE_MESSAGE)
             {
