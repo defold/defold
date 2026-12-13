@@ -1740,6 +1740,38 @@ TEST_F(FactoryBindingsTest, ErrorsAndLoadCallbacks)
     WaitForTestsDone(10000, false, 0);
 }
 
+// Accessing self outside the protected callback must not trigger strict global reads or writes.
+TEST_F(FactoryBindingsTest, LoadCallbackBypassesGlobalMetatable)
+{
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    ASSERT_TRUE(RunString(L, "loaded = false\n"
+                          "function test_callback()\n"
+                          "    local caller = msg.url()\n"
+                          "    factory.load('#factory', function(self, url, success)\n"
+                          "        loaded = success and msg.url() == caller\n"
+                          "    end)\n"
+                          "end"));
+    dmGameObject::HInstance caller = dmGameObject::New(m_Collection, "/factory/test_comp.goc");
+    ASSERT_NE((dmGameObject::HInstance)0, caller);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, caller, dmHashString64("/caller")));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    // Update only the factory so the script's regular update does not set self.
+    void* world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("factoryc")));
+    dmGameObject::ComponentsUpdateParams params = { m_Collection, &m_UpdateContext, world, 0 };
+    dmGameObject::ComponentsUpdateResult result = {};
+    ASSERT_TRUE(RunString(L, "accessed = false\n"
+                          "local function unexpected() accessed = true end\n"
+                          "setmetatable(_G, { __index = unexpected, __newindex = unexpected })"));
+    EXPECT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameSystem::CompFactoryUpdate(params, result));
+    ASSERT_TRUE(RunString(L, "setmetatable(_G, nil)\n"
+                          "assert(not accessed)\n"
+                          "assert(loaded)"));
+    dmScript::GetInstanceRaw(L);
+    EXPECT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 1);
+}
+
 // Deleting the caller before completion skips its callback and releases its Lua references.
 TEST_F(FactoryBindingsTest, CallerDeletedBeforeLoadCompletes)
 {

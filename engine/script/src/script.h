@@ -123,10 +123,15 @@ namespace dmScript
     void GetGlobal(lua_State* L, uint32_t name_hash);
 
     /**
-     * Push the stored instance or nil without invoking __index. Internal lookup
-     * for debugger inspection; the public GetInstance keeps normal Lua lookup.
+     * Push the stored instance or nil without invoking __index. Used for debugger
+     * inspection and callback setup outside a protected Lua call.
      */
     void GetInstanceRaw(lua_State* L);
+
+    /**
+     * Pop and store the instance or nil without invoking __newindex.
+     */
+    void SetInstanceRaw(lua_State* L);
 
     /**
      * Callback used to resolve paths.

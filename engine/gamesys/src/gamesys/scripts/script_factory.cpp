@@ -153,11 +153,12 @@ namespace dmGameSystem
         DM_LUA_STACK_CHECK(L, 0);
         if (result != COMP_FACTORY_RESULT_LOAD_CANCELLED)
         {
-            dmScript::GetInstance(L);
+            // Use raw access to self so global metamethods cannot raise errors outside PCall.
+            dmScript::GetInstanceRaw(L);
             lua_rawgeti(L, LUA_REGISTRYINDEX, callback->m_FunctionRef);
             lua_rawgeti(L, LUA_REGISTRYINDEX, callback->m_SelfRef);
             lua_pushvalue(L, -1);
-            dmScript::SetInstance(L);
+            dmScript::SetInstanceRaw(L);
             bool valid = callback->m_GameObjectScript ? dmGameObject::IsScriptInstanceValid(callback->m_GameObjectScript) : dmScript::IsInstanceValid(L);
             if (valid)
             {
@@ -171,7 +172,7 @@ namespace dmGameSystem
                 dmLogError("Could not run factory.load complete callback because the instance has been deleted.");
             }
 
-            dmScript::SetInstance(L);
+            dmScript::SetInstanceRaw(L);
         }
 
         DestroyFactoryLuaCallback(callback);
