@@ -1695,7 +1695,6 @@ TEST_F(GpuIndirectTest, LifecycleAndFallback)
     dmRender::AddPredicateTag(other, dmHashString64("gui"));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, other, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(1u, calls);
-    dmRender::DeletePredicate(other);
     dmRender::SetBoundingAABB(m_Render, item, Vector3(0), Vector3(0));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Render, item));
@@ -1709,6 +1708,14 @@ TEST_F(GpuIndirectTest, LifecycleAndFallback)
     uint32_t args[5];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args), args));
     ASSERT_EQ(1u, args[1]);
+    // A draw with no matching range must discard the preceding pass's GPU state.
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, other, 0, &options, dmRender::SORT_NONE));
+    ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Render, item));
+    ASSERT_TRUE(m_Render->m_RenderObjects.Empty());
+    ASSERT_TRUE(m_Render->m_GpuCullingContext.m_RenderBatches.Empty());
+    dmRender::DeletePredicate(other);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+    ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Render, item));
     uint64_t revision = m_Render->m_GpuCullingContext.m_Revision;
     dmRender::SetWorldTransform(m_Render, item, Matrix4::identity());
     dmRender::SetBoundingAABB(m_Render, item, Vector3(0), Vector3(0));

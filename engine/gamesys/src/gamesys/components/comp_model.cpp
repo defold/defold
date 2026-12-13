@@ -796,18 +796,10 @@ namespace dmGameSystem
 
     // The compute pass can only generate transforms for indexed, static meshes.
     // All instances must share vertex data and require no other per-instance values.
-    static bool CanRenderGpuIndirect(ModelComponent* component, MeshRenderItem* item, dmRender::HMaterial material)
+    static bool CanRenderGpuIndirect(MeshRenderItem* item, dmRender::HMaterial material, dmGraphics::HVertexDeclaration instance_declaration)
     {
-        if (!item->m_Buffers->m_IndexBuffer ||
-            item->m_MorphTargetTexture || IsRenderItemSkinned(component, item) ||
-            item->m_DynamicVertexAttributeIndex != INVALID_DYNAMIC_ATTRIBUTE_INDEX ||
-            dmRender::GetMaterialVertexSpace(material) != dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL)
-        {
-            return false;
-        }
-
-        dmGraphics::HVertexDeclaration instance_declaration = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
-        if (!instance_declaration)
+        if (!item->m_Buffers->m_IndexBuffer || item->m_MorphTargetTexture || IsRenderItemSkinned(item->m_Component, item) ||
+            item->m_DynamicVertexAttributeIndex != INVALID_DYNAMIC_ATTRIBUTE_INDEX)
         {
             return false;
         }
@@ -823,11 +815,18 @@ namespace dmGameSystem
         dmRender::SetMaterial(world->m_RenderContext, render_item->m_RenderItem, material);
         // Group instanced models without depth sorting; geometry generation remains
         // a component decision, including render-script material overrides.
-        bool instanced = dmRender::GetMaterialVertexSpace(material) == dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL && dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
-        dmRender::SetOrder(world->m_RenderContext, render_item->m_RenderItem, instanced ? dmRender::RENDER_ORDER_BEFORE_WORLD : dmRender::RENDER_ORDER_WORLD, 0);
+        dmGraphics::HVertexDeclaration instance_declaration = 0;
+        if (dmRender::GetMaterialVertexSpace(material) == dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL)
+        {
+            instance_declaration = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
+        }
+
+        dmRender::SetOrder(world->m_RenderContext, render_item->m_RenderItem,
+                           instance_declaration ? dmRender::RENDER_ORDER_BEFORE_WORLD : dmRender::RENDER_ORDER_WORLD, 0);
         if (dmRender::IsGpuIndirectSupported(world->m_RenderContext))
         {
-            dmRender::SetRenderItemGpuDriven(world->m_RenderContext, render_item->m_RenderItem, CanRenderGpuIndirect(render_item->m_Component, render_item, material));
+            bool eligible = instance_declaration && CanRenderGpuIndirect(render_item, material, instance_declaration);
+            dmRender::SetRenderItemGpuDriven(world->m_RenderContext, render_item->m_RenderItem, eligible);
         }
     }
 
@@ -2122,7 +2121,8 @@ namespace dmGameSystem
 
             uint32_t stride = dmGraphics::GetVertexDeclarationStride(declaration);
             uint32_t normal_dimension = transform_layout.m_NormalOffset < 0 ? 0 : (transform_layout.m_NormalMatrixType == NORMAL_MATRIX_TYPE_MAT3 ? 3 : 4);
-            dmRender::AddToRender(render_context, &ro, begin, instance_count, stride, transform_layout.m_WorldOffset, transform_layout.m_NormalOffset, normal_dimension);
+            dmRender::AddToRender(render_context, &ro, begin, instance_count, stride,
+                                  transform_layout.m_WorldOffset, transform_layout.m_NormalOffset, normal_dimension);
         }
         else
         {

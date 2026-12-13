@@ -1431,7 +1431,9 @@ namespace dmRender
     // Select the CPU or GPU loop once per range. CPU fallback does not need a
     // GPU eligibility check per item; unchanged GPU candidates retain theirs.
     template <bool gpu_culling>
-    static void CullPersistentRenderItems(HRenderContext context, const RenderItemDispatch& dispatch, const uint32_t* indices, uint32_t num_indices, const dmIntersection::Frustum& frustum, uint32_t frustum_hash)
+    static void CullPersistentRenderItems(HRenderContext context, const RenderItemDispatch& dispatch,
+                                          const uint32_t* indices, uint32_t num_indices,
+                                          const dmIntersection::Frustum& frustum, uint32_t frustum_hash)
     {
         RenderListEntry* entries = context->m_RenderList.Begin();
         for (uint32_t i = 0; i < num_indices; ++i)
@@ -1481,6 +1483,18 @@ namespace dmRender
         }
     }
 
+    static bool MatchRenderListTags(HRenderContext context, uint32_t key, const Predicate* predicate)
+    {
+        if (!predicate || !predicate->m_TagCount)
+        {
+            return true;
+        }
+
+        MaterialTagList tags;
+        GetMaterialTagList(context, key, &tags);
+        return MatchMaterialTags(tags.m_Count, tags.m_Tags, predicate->m_TagCount, predicate->m_Tags);
+    }
+
     static void FrustumCulling(HRenderContext context, const dmIntersection::Frustum& frustum, uint32_t frustum_hash, HPredicate predicate)
     {
         DM_PROFILE("FrustumCulling");
@@ -1494,14 +1508,9 @@ namespace dmRender
             {
                 // Match the cached tag range before touching individual entries.
                 // A model's GPU visibility is not consumed by an unrelated pass.
-                if (filter)
+                if (filter && !MatchRenderListTags(context, dispatch.m_Ranges[r].m_TagListKey, predicate))
                 {
-                    MaterialTagList tags;
-                    GetMaterialTagList(context, dispatch.m_Ranges[r].m_TagListKey, &tags);
-                    if (!MatchMaterialTags(tags.m_Count, tags.m_Tags, predicate->m_TagCount, predicate->m_Tags))
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 uint32_t start = filter ? dispatch.m_Ranges[r].m_Start : 0;
@@ -1547,14 +1556,9 @@ namespace dmRender
             {
                 // Unculled GUI/text draws must not invalidate model visibility
                 // and GPU classification in unrelated cached tag ranges.
-                if (filter)
+                if (filter && !MatchRenderListTags(context, dispatch.m_Ranges[r].m_TagListKey, predicate))
                 {
-                    MaterialTagList tags;
-                    GetMaterialTagList(context, dispatch.m_Ranges[r].m_TagListKey, &tags);
-                    if (!MatchMaterialTags(tags.m_Count, tags.m_Tags, predicate->m_TagCount, predicate->m_Tags))
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 uint32_t start = filter ? dispatch.m_Ranges[r].m_Start : 0;
@@ -1734,18 +1738,6 @@ namespace dmRender
         }
     }
 
-    static bool MatchGpuDrawTags(HRenderContext context, uint32_t key, HPredicate predicate)
-    {
-        if (!predicate || !predicate->m_TagCount)
-        {
-            return true;
-        }
-
-        MaterialTagList tags;
-        GetMaterialTagList(context, key, &tags);
-        return MatchMaterialTags(tags.m_Count, tags.m_Tags, predicate->m_TagCount, predicate->m_Tags);
-    }
-
     static GpuRenderListCache* PrepareGpuRenderListCache(HRenderContext context, HPredicate predicate, SortOrder sort_order)
     {
         GpuCullingContext& gpu = context->m_GpuCullingContext;
@@ -1763,7 +1755,7 @@ namespace dmRender
                 GpuRenderListCache& cache = *gpu.m_DrawCaches[i];
                 for (uint32_t s = 0; s < cache.m_Sources.Size(); ++s)
                 {
-                    if (MatchGpuDrawTags(context, cache.m_Sources[s].m_TagListKey, predicate))
+                    if (MatchRenderListTags(context, cache.m_Sources[s].m_TagListKey, predicate))
                     {
                         cache.m_Prepared = false;
                         break;
@@ -1791,7 +1783,7 @@ namespace dmRender
         for (uint32_t r = 0; r < context->m_RenderListScratch.m_Ranges.Size(); ++r)
         {
             const RenderListRange& range = context->m_RenderListScratch.m_Ranges[r];
-            if (!MatchGpuDrawTags(context, range.m_TagListKey, predicate))
+            if (!MatchRenderListTags(context, range.m_TagListKey, predicate))
             {
                 continue;
             }
@@ -1943,8 +1935,19 @@ namespace dmRender
         DM_PROPERTY_ADD_U32(rmtp_GpuBatchCacheBuilds, 1);
     }
 
-    static bool PrepareSortedRenderList(HRenderContext context, HPredicate predicate, SortOrder sort_order, bool (& dispatch_used)[RENDERLIST_MAX_DISPATCHES])
+    static bool PrepareSortedRenderList(HRenderContext context, HPredicate predicate, SortOrder sort_order,
+                                        const dmIntersection::Frustum& frustum, uint32_t frustum_hash,
+                                        bool (& dispatch_used)[RENDERLIST_MAX_DISPATCHES])
     {
+        if (frustum.m_NumPlanes)
+        {
+            FrustumCulling(context, frustum, frustum_hash, predicate);
+        }
+        else
+        {
+            ResetRenderListVisibility(context, predicate);
+        }
+
         PrepareRenderList(context);
         uint32_t tag_count = 0;
         dmhash_t* tags = 0;
@@ -1983,15 +1986,32 @@ namespace dmRender
 
         for (uint32_t i = 0; i < context->m_RenderListScratch.m_Ranges.Size(); ++i)
         {
-            MaterialTagList taglist;
-            GetMaterialTagList(context, context->m_RenderListScratch.m_Ranges[i].m_TagListKey, &taglist);
-            if (MatchMaterialTags(taglist.m_Count, taglist.m_Tags, predicate->m_TagCount, predicate->m_Tags))
+            if (MatchRenderListTags(context, context->m_RenderListScratch.m_Ranges[i].m_TagListKey, predicate))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    // Restrict indirect draws to opaque, depth-writing passes. Other passes
+    // can depend on sorting between batches and per-object render state.
+    static bool CanDrawGpuInstances(HRenderContext context)
+    {
+        const GpuCullingContext& gpu = context->m_GpuCullingContext;
+        if (!gpu.m_Program || gpu.m_RenderSlots.Empty() || context->m_Material)
+        {
+            return false;
+        }
+
+        dmGraphics::PipelineState pipeline = dmGraphics::GetPipelineState(context->m_GraphicsContext);
+        bool depth_ordered = pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_LESS ||
+                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_LEQUAL ||
+                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_GREATER ||
+                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_GEQUAL;
+        return pipeline.m_DepthTestEnabled && pipeline.m_WriteDepth && depth_ordered &&
+               !pipeline.m_BlendEnabled && !pipeline.m_StencilEnabled;
     }
 
     // Build one view's draw order from renderer-owned items and the supplied pass
@@ -2009,60 +2029,40 @@ namespace dmRender
 
         // Predicates without matching tag ranges need no visibility or sort-buffer work.
         // Check after pending debug submissions have been included in the tag ranges.
+        GpuCullingContext& indirect = context->m_GpuCullingContext;
         if (!HasMatchingRenderListRange(context, predicate))
         {
+            indirect.m_DrawEnabled = false;
             context->m_RenderListScratch.m_SortBuffer.SetSize(0);
             return false;
         }
 
-        GpuCullingContext&       indirect = context->m_GpuCullingContext;
-        dmGraphics::PipelineState pipeline = dmGraphics::GetPipelineState(context->m_GraphicsContext);
-        // Restrict indirect draws to opaque, depth-writing passes. Other passes
-        // can depend on sorting between batches and per-object render state.
-        bool depth_ordered = pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_LESS ||
-                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_LEQUAL ||
-                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_GREATER ||
-                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_GEQUAL;
-        indirect.m_DrawEnabled = indirect.m_Program && !context->m_Material && !pipeline.m_BlendEnabled &&
-                                 pipeline.m_DepthTestEnabled && pipeline.m_WriteDepth && depth_ordered && !pipeline.m_StencilEnabled;
-        memset(&indirect.m_Frustum, 0, sizeof(indirect.m_Frustum));
-        uint32_t frustum_hash = 0;
-        SortOrder           effective_sort_order = (sort_order == SORT_UNSPECIFIED) ? SORT_BACK_TO_FRONT : sort_order;
+        indirect.m_DrawEnabled = CanDrawGpuInstances(context);
+        SortOrder effective_sort_order = (sort_order == SORT_UNSPECIFIED) ? SORT_BACK_TO_FRONT : sort_order;
         GpuRenderListCache* cache = PrepareGpuRenderListCache(context, predicate, effective_sort_order);
-        bool                cached = cache && cache->m_Prepared;
-        dmIntersection::Frustum frustum;
 
+        // CPU visibility and GPU compaction use the same planes for this draw.
+        dmIntersection::Frustum& frustum = indirect.m_Frustum;
+        frustum.m_NumPlanes = 0;
+        uint32_t frustum_hash = 0;
         if (frustum_matrix)
         {
             uint8_t frustum_key_buffer[sizeof(Matrix4) + sizeof(FrustumPlanes)];
             memcpy(frustum_key_buffer, frustum_matrix, sizeof(Matrix4));
             memcpy(frustum_key_buffer + sizeof(Matrix4), &frustum_num_planes, sizeof(frustum_num_planes));
             frustum_hash = dmHashBuffer32(frustum_key_buffer, (uint32_t)sizeof(frustum_key_buffer));
-            if (frustum_hash == FRUSTUM_HASH_GPU_CULLING)
+            // Neither sentinel represents the result of a CPU frustum test.
+            if (frustum_hash == FRUSTUM_HASH_GPU_CULLING || frustum_hash == FRUSTUM_HASH_UNINITIALIZED)
             {
-                --frustum_hash;
+                frustum_hash = 1;
             }
 
             dmIntersection::CreateFrustumFromMatrix(*frustum_matrix, true, (int) frustum_num_planes, frustum);
-            indirect.m_Frustum.m_NumPlanes = frustum.m_NumPlanes;
-            memcpy(indirect.m_Frustum.m_Planes, frustum.m_Planes, frustum.m_NumPlanes * sizeof(Vector4));
-            if (!cached)
-            {
-                FrustumCulling(context, frustum, frustum_hash, predicate);
-            }
-        }
-        else
-        {
-            // Reset the visibility
-            if (!cached)
-            {
-                ResetRenderListVisibility(context, predicate);
-            }
         }
 
-        if (!cached)
+        if (!cache || !cache->m_Prepared)
         {
-            if (!PrepareSortedRenderList(context, predicate, effective_sort_order, dispatch_used))
+            if (!PrepareSortedRenderList(context, predicate, effective_sort_order, frustum, frustum_hash, dispatch_used))
             {
                 return false;
             }
@@ -2083,21 +2083,12 @@ namespace dmRender
             DM_PROPERTY_ADD_U32(rmtp_GpuBatchCacheHits, 1);
         }
 
-        if (indirect.m_DrawEnabled && !indirect.m_RenderSlots.Empty() && !FitsDrawBudget(context, cache))
+        if (indirect.m_DrawEnabled && !FitsDrawBudget(context, cache))
         {
             indirect.m_DrawEnabled = false;
             cache = PrepareGpuRenderListCache(context, predicate, effective_sort_order);
-            if (frustum_matrix)
-            {
-                FrustumCulling(context, frustum, frustum_hash, predicate);
-            }
-            else
-            {
-                ResetRenderListVisibility(context, predicate);
-            }
-
             memset(dispatch_used, 0, sizeof(dispatch_used));
-            if (!PrepareSortedRenderList(context, predicate, effective_sort_order, dispatch_used))
+            if (!PrepareSortedRenderList(context, predicate, effective_sort_order, frustum, frustum_hash, dispatch_used))
             {
                 return false;
             }
@@ -2186,7 +2177,7 @@ namespace dmRender
         params.m_Buf = context->m_RenderList.Begin();
 
         // Make batches for matching dispatch, batch key & minor order
-        RenderListEntry *base = context->m_RenderList.Begin();
+        RenderListEntry* base = context->m_RenderList.Begin();
         uint32_t*        last = cache ? cache->m_Indices.Begin() : context->m_RenderListScratch.m_SortBuffer.Begin();
         uint32_t         count = cache ? cache->m_Indices.Size() : context->m_RenderListScratch.m_SortBuffer.Size();
 
