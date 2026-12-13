@@ -3284,6 +3284,7 @@ namespace dmGraphics
                 return 0;
             }
         }
+
         return NewProgram(context, ddf, error_buffer, error_buffer_size);
     }
 

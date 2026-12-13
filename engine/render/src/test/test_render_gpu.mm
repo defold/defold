@@ -2121,9 +2121,12 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
     dmGraphics::HProgram program = dmGraphics::NewProgram(m_Graphics, desc, error, sizeof(error));
     ASSERT_NE((dmGraphics::HProgram)0, program);
     dmhash_t world_attribute = dmHashString64("custom_world");
-    ASSERT_NE((dmGraphics::HProgram)0, dmGraphics::GetVisibleInstanceProgram(m_Graphics, program, world_attribute));
-    ASSERT_EQ((dmGraphics::HProgram)0, dmGraphics::GetVisibleInstanceProgram(m_Graphics, program, dmHashString64("different_attribute")));
     dmGraphics::HProgram companion = dmGraphics::GetVisibleInstanceProgram(m_Graphics, program, world_attribute);
+    ASSERT_NE((dmGraphics::HProgram)0, companion);
+    ASSERT_EQ((dmGraphics::HProgram)0, dmGraphics::GetVisibleInstanceProgram(m_Graphics, program, dmHashString64("different_attribute")));
+    uint64_t companion_version = dmGraphics::GetProgramVersion(companion);
+    ASSERT_NE(0u, companion_version);
+    ASSERT_NE(dmGraphics::GetProgramVersion(program), companion_version);
     for (uint32_t i = 0; i < dmGraphics::GetUniformCount(program); ++i)
     {
         dmGraphics::Uniform uniform;
@@ -2373,7 +2376,10 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
     ASSERT_EQ(64u, batch->m_Stride);
     desc->m_VisibleInstanceProgram.m_Count = companion_size;
     ASSERT_TRUE(dmGraphics::ReloadProgram(m_Graphics, program, desc, error, sizeof(error)));
-    ASSERT_NE((dmGraphics::HProgram)0, dmGraphics::GetVisibleInstanceProgram(m_Graphics, program, world_attribute));
+    companion = dmGraphics::GetVisibleInstanceProgram(m_Graphics, program, world_attribute);
+    ASSERT_NE((dmGraphics::HProgram)0, companion);
+    ASSERT_NE(companion_version, dmGraphics::GetProgramVersion(companion));
+    ASSERT_NE(dmGraphics::GetProgramVersion(program), dmGraphics::GetProgramVersion(companion));
     dmDDF::FreeMessage(desc);
     dmRender::ClearRenderObjects(m_Render);
     dmGraphics::SetRenderTarget(m_Graphics, 0, dmGraphics::RenderTargetBindingParams());
