@@ -2324,7 +2324,7 @@ TEST_F(DX12Test, StorageBufferReadbackSnapshots)
     DeleteStorageBuffer(GetContext(), source);
 }
 
-// Verifies compute-generated arguments and instance vertices, including zero instances and indexed draw offsets.
+// Verifies compute-generated draws, zero instances, indexed offsets and rebinding the direct index buffer.
 TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
 {
     TestProgram compute;
@@ -2352,17 +2352,20 @@ TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
 
     TestProgram draw;
     draw.AddShaderStage(
-        "struct Output {float4 position:SV_Position;float green:TEXCOORD0;};"
-        "Output main(uint id:SV_VertexID,float4 instance:TEXCOORD0){"
-        "float2 p[3]={float2(-0.4,-0.8),float2(-0.4,0.8),float2(0.4,0)};"
-        "Output o;o.position=float4(p[id]+float2(instance.x,0),0.5,1);"
-        "o.green=instance.y;return o;}",
+        "struct Output { float4 position : SV_Position; float green : TEXCOORD0; };\n"
+        "Output main(float2 position : TEXCOORD0, float4 instance : TEXCOORD1) {\n"
+        "    Output output;\n"
+        "    output.position = float4(position + float2(instance.x, 0), 0.5, 1);\n"
+        "    output.green = instance.y;\n"
+        "    return output;\n"
+        "}",
         ShaderDesc::SHADER_TYPE_VERTEX);
     draw.AddShaderStage(
         "float4 main(float4 p:SV_Position,float green:TEXCOORD0):SV_Target{return float4(0,green,0,1);}",
         ShaderDesc::SHADER_TYPE_FRAGMENT);
     draw.SetRootSignature("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)");
-    AddShaderResource(&draw.m_Desc, "instance", ShaderDesc::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, SHADER_STAGE_FLAG_VERTEX);
+    AddShaderResource(&draw.m_Desc, "position", ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, SHADER_STAGE_FLAG_VERTEX);
+    AddShaderResource(&draw.m_Desc, "instance", ShaderDesc::SHADER_TYPE_VEC4, 1, 0, BINDING_TYPE_INPUT, SHADER_STAGE_FLAG_VERTEX);
     HProgram draw_program = draw.CreateProgram(GetContext());
     ASSERT_NE((HProgram)0, draw_program);
 
@@ -2375,11 +2378,22 @@ TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
     HStorageBuffer instances = NewStorageBuffer(GetContext(), 48, 0, BUFFER_USAGE_DYNAMIC_DRAW);
     ASSERT_NE((HStorageBuffer)0, arguments);
     ASSERT_NE((HStorageBuffer)0, instances);
-    HVertexBuffer vertices = GetStorageBufferVertexView(GetContext(), instances);
-    ASSERT_NE((HVertexBuffer)0, vertices);
-    HVertexStreamDeclaration streams = NewVertexStreamDeclaration(GetContext(), VERTEX_STEP_FUNCTION_INSTANCE);
-    AddVertexStream(streams, "instance", 4, TYPE_FLOAT, false);
-    HVertexDeclaration declaration = NewVertexDeclaration(GetContext(), streams);
+
+    // BaseVertexLocation offsets vertex fetches, while SV_VertexID would still be 3, 4, 5.
+    const float positions[] = { -0.4f, -0.8f, -0.4f, 0.8f, 0.4f, 0.0f };
+    HVertexBuffer position_buffer = NewVertexBuffer(GetContext(), sizeof(positions), positions, BUFFER_USAGE_STATIC_DRAW);
+    HVertexStreamDeclaration position_streams = NewVertexStreamDeclaration(GetContext());
+    AddVertexStream(position_streams, "position", 2, TYPE_FLOAT, false);
+    HVertexDeclaration position_decl = NewVertexDeclaration(GetContext(), position_streams);
+    DeleteVertexStreamDeclaration(position_streams);
+
+    HVertexBuffer instance_buffer = GetStorageBufferVertexView(GetContext(), instances);
+    ASSERT_NE((HVertexBuffer)0, instance_buffer);
+    HVertexStreamDeclaration instance_streams = NewVertexStreamDeclaration(GetContext(), VERTEX_STEP_FUNCTION_INSTANCE);
+    AddVertexStream(instance_streams, "instance", 4, TYPE_FLOAT, false);
+    HVertexDeclaration instance_decl = NewVertexDeclaration(GetContext(), instance_streams);
+    DeleteVertexStreamDeclaration(instance_streams);
+
     uint16_t direct_indices[] = { 0, 1, 2 };
     HIndexBuffer direct = NewIndexBuffer(GetContext(), sizeof(direct_indices), direct_indices, BUFFER_USAGE_STATIC_DRAW);
     const uint32_t     counts[] = { 2, 0, 1, 0 };
@@ -2400,8 +2414,10 @@ TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
             DisableStorageBuffer(GetContext(), instances);
 
             EnableProgram(GetContext(), draw_program);
-            EnableVertexBuffer(GetContext(), vertices, 0);
-            EnableVertexDeclaration(GetContext(), declaration, 0, 0, draw_program);
+            EnableVertexBuffer(GetContext(), position_buffer, 0);
+            EnableVertexBuffer(GetContext(), instance_buffer, 1);
+            EnableVertexDeclaration(GetContext(), position_decl, 0, 0, draw_program);
+            EnableVertexDeclaration(GetContext(), instance_decl, 1, 0, draw_program);
             // Bind A, draw indirectly with B, then rebind A. B starts with a degenerate triangle.
             DrawElements(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, direct, 2);
             Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 0, 1, 0);
@@ -2423,10 +2439,13 @@ TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
     }
 
     DeleteIndexBuffer(direct);
-    DisableVertexDeclaration(GetContext(), declaration);
-    DisableVertexBuffer(GetContext(), vertices);
-    DeleteVertexDeclaration(declaration);
-    DeleteVertexStreamDeclaration(streams);
+    DisableVertexDeclaration(GetContext(), position_decl);
+    DisableVertexDeclaration(GetContext(), instance_decl);
+    DisableVertexBuffer(GetContext(), position_buffer);
+    DisableVertexBuffer(GetContext(), instance_buffer);
+    DeleteVertexDeclaration(position_decl);
+    DeleteVertexDeclaration(instance_decl);
+    DeleteVertexBuffer(position_buffer);
     DeleteStorageBuffer(GetContext(), instances);
     DeleteStorageBuffer(GetContext(), arguments);
     DeleteProgram(GetContext(), draw_program);
