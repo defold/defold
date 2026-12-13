@@ -540,16 +540,18 @@ public class ShaderProgramBuilder extends Builder {
             return a.equals(b);
         }
 
-        ShaderDesc.ResourceTypeInfo left = parent.getTypes(a.getTypeIndex());
-        ShaderDesc.ResourceTypeInfo right = variant.getTypes(b.getTypeIndex());
-        if (left.getMembersCount() != right.getMembersCount()) {
+        ShaderDesc.ResourceTypeInfo parentType = parent.getTypes(a.getTypeIndex());
+        ShaderDesc.ResourceTypeInfo variantType = variant.getTypes(b.getTypeIndex());
+        if (parentType.getMembersCount() != variantType.getMembersCount()) {
             return false;
         }
-        for (int i = 0; i < left.getMembersCount(); ++i) {
-            ShaderDesc.ResourceMember x = left.getMembers(i);
-            ShaderDesc.ResourceMember y = right.getMembers(i);
-            if (x.getNameHash() != y.getNameHash() || x.getOffset() != y.getOffset() ||
-                x.getElementCount() != y.getElementCount() || !sameType(parent, x.getType(), variant, y.getType())) {
+
+        for (int i = 0; i < parentType.getMembersCount(); ++i) {
+            ShaderDesc.ResourceMember member = parentType.getMembers(i);
+            ShaderDesc.ResourceMember other = variantType.getMembers(i);
+            if (member.getNameHash() != other.getNameHash() || member.getOffset() != other.getOffset() ||
+                member.getElementCount() != other.getElementCount() ||
+                !sameType(parent, member.getType(), variant, other.getType())) {
                 return false;
             }
         }
@@ -561,11 +563,18 @@ public class ShaderProgramBuilder extends Builder {
         if (original.size() != bindings.size()) {
             return false;
         }
+
         for (int i = 0; i < original.size(); ++i) {
-            ShaderDesc.ResourceBinding a = original.get(i);
-            ShaderDesc.ResourceBinding b = bindings.get(i);
-            if (!sameType(parent, a.getType(), variant, b.getType()) ||
-                !a.toBuilder().clearId().build().equals(b.toBuilder().clearId().setType(a.getType()).build())) {
+            ShaderDesc.ResourceBinding binding = original.get(i);
+            ShaderDesc.ResourceBinding other = bindings.get(i);
+            if (!sameType(parent, binding.getType(), variant, other.getType())) {
+                return false;
+            }
+
+            // Compare all remaining binding metadata with the program-local IDs removed.
+            ShaderDesc.ResourceBinding expected = binding.toBuilder().clearId().build();
+            ShaderDesc.ResourceBinding actual = other.toBuilder().clearId().setType(binding.getType()).build();
+            if (!expected.equals(actual)) {
                 return false;
             }
         }
@@ -593,7 +602,8 @@ public class ShaderProgramBuilder extends Builder {
             sameBindings(parent, parent.getStorageBuffersList(), variant, storage);
     }
 
-    private static Shaderc.ShaderResource getVisibleInstanceAttribute(ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules, ShaderCompilePipeline pipeline) {
+    private static Shaderc.ShaderResource getVisibleInstanceAttribute(List<ShaderCompilePipeline.ShaderModuleDesc> modules,
+                                                                     ShaderCompilePipeline pipeline) {
         boolean declared = false;
         for (ShaderCompilePipeline.ShaderModuleDesc module : modules) {
             if (module.type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) {
@@ -635,8 +645,9 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     static void buildVisibleInstanceProgram(String resourcePath, ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules,
-        ShaderCompilePipeline.Options options, ShaderCompilePipeline pipeline, Iterable<ShaderDesc.Language> targets,
-        Set<ShaderDesc.ShaderType> shaderTypes, ShaderCompileResult result) throws IOException, CompileExceptionError {
+                                            ShaderCompilePipeline.Options options, ShaderCompilePipeline pipeline,
+                                            Iterable<ShaderDesc.Language> targets, Set<ShaderDesc.ShaderType> shaderTypes,
+                                            ShaderCompileResult result) throws IOException, CompileExceptionError {
         if (!shaderTypes.contains(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX)) {
             return;
         }
