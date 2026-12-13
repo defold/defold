@@ -2359,7 +2359,9 @@ bail:
 
         bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext) && IsDrawable(engine);
         bool supports_vsync = dmGraphics::IsContextFeatureSupported(engine->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_VSYNC);
-        if (do_render && supports_vsync)
+        // StepFrame sleeps while minimized unless simulation continues without Flip().
+        bool running_iconified = engine->m_RunWhileIconified && dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED);
+        if (do_render && supports_vsync && !running_iconified)
         {
             return 0;
         }
