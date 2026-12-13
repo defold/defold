@@ -2208,7 +2208,9 @@ bail:
                 bool window_size_valid = IsDrawable(engine);
                 if (do_render && !window_size_valid && engine->m_RenderScriptPrototype)
                 {
-                    dmRender::UpdateRenderScriptInstanceWithoutRendering(engine->m_RenderScriptPrototype->m_Instance, dt);
+                    dmRender::HRenderScriptInstance script = engine->m_RenderScriptPrototype->m_Instance;
+                    dmRender::DispatchRenderScriptInstance(script);
+                    dmRender::UpdateRenderScriptTimers(script, dt);
                 }
 
                 do_render = do_render && window_size_valid;
@@ -2258,7 +2260,7 @@ bail:
                     }
                     else if (!do_render && script)
                     {
-                        dmRender::UpdateRenderScriptInstanceWithoutRendering(script, dt);
+                        dmRender::UpdateRenderScriptTimers(script, dt);
                     }
                 }
 

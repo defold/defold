@@ -3809,11 +3809,10 @@ bail:
         return context.m_Result;
     }
 
-    void UpdateRenderScriptInstanceWithoutRendering(HRenderScriptInstance instance, float dt)
+    void UpdateRenderScriptTimers(HRenderScriptInstance instance, float dt)
     {
         const HRenderCamera previous_camera = instance->m_SelectedRenderCamera;
         const bool previous_use_frustum = instance->m_SelectedCameraUseFrustum;
-        DispatchRenderScriptInstance(instance);
         dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
         instance->m_SelectedRenderCamera = previous_camera;
         instance->m_SelectedCameraUseFrustum = previous_use_frustum;

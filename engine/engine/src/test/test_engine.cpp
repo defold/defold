@@ -2284,6 +2284,14 @@ TEST_F(EngineTest, ZeroSizeWindowResize)
     ASSERT_EQ(0u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
     ASSERT_EQ(0u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
     ASSERT_EQ(0u, g_Flipped);
+
+    // The notification posted while handling resize belongs to the next dispatch.
+    messages.m_Count = 0;
+    dmMessage::Dispatch(socket, CollectWindowResize, &messages);
+    ASSERT_EQ(1u, messages.m_Count);
+    ASSERT_EQ(0u, messages.m_Width);
+    ASSERT_EQ(0u, messages.m_Height);
+
     resize.m_Width = 320;
     resize.m_Height = 240;
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, resize_id, 0, descriptor, &resize, sizeof(resize), 0));

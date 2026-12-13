@@ -88,9 +88,9 @@ namespace dmRender
     void InitializeRenderScriptCameraContext(HRenderContext render_context, dmScript::HContext script_context);
     void FinalizeRenderScriptCameraContext(HRenderContext render_context);
 
-    // Dispatch messages and advance timers for a skipped frame. Drawing commands and
+    // Advance timers after message dispatch on a skipped frame. Drawing commands and
     // camera selection changes are discarded even if a callback restores the window.
-    void UpdateRenderScriptInstanceWithoutRendering(HRenderScriptInstance instance, float dt);
+    void UpdateRenderScriptTimers(HRenderScriptInstance instance, float dt);
 }
 
 #endif // DMRENDER_RENDER_SCRIPT_H
