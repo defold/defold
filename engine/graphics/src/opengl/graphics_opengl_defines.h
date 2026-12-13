@@ -649,6 +649,12 @@
 #define GL_READ_BUFFER                                   0x0C02
 #endif
 
+#ifndef GL_READ_FRAMEBUFFER_BINDING
+#define GL_READ_FRAMEBUFFER_BINDING                      0x8CAA
+#endif
+#ifndef GL_FRAMEBUFFER_BINDING
+#define GL_FRAMEBUFFER_BINDING                           0x8CA6
+#endif
 #ifndef GL_READ_FRAMEBUFFER
 #define GL_READ_FRAMEBUFFER                              0x8CA8
 #endif

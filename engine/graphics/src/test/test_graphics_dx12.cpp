@@ -228,6 +228,18 @@ struct DX12Test : public jc_test_base_class
         RequireHR(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
         m_Context = new DX12Context();
         g_DX12Context = m_Context;
+
+        // WARP creates the context without NewContext(), which normally initializes these callbacks.
+        const GraphicsAdapterFunctionTable functions = GetRegisteredAdapter(0)->m_RegisterCb();
+        GraphicsContext& base = m_Context->m_BaseContext;
+        base.m_BeginFrame = functions.m_BeginFrame;
+        base.m_Clear = functions.m_Clear;
+        base.m_Draw = functions.m_Draw;
+        base.m_DrawElements = functions.m_DrawElements;
+        base.m_Color0RestoreTarget = 0;
+        base.m_DiscardedColor0Count = 0;
+        base.m_BackbufferColor0Discarded = 0;
+
         RequireHR(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_Context->m_Device)));
         RequireHR(m_Context->m_Device->QueryInterface(IID_PPV_ARGS(&m_Info)));
         D3D12_MESSAGE_ID clear_warnings[] = {
@@ -2144,6 +2156,9 @@ TEST_F(DX12Test, SamplerModesAndFormatCapabilities)
 TEST_F(DX12Test, ReadPixelsTargetContract)
 {
     HRenderTarget target = CreateTestRenderTarget(16, 16, BUFFER_TYPE_COLOR0_BIT, 1);
+    // Use this color target as the default framebuffer for the headless WARP fixture.
+    m_Context->m_MainRenderTarget = target;
+    SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_BACKBUFFER_READBACK);
     SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
     ASSERT_TRUE(CheckReadPixelsTargets(GetContext(), target, 0, 0));
     DeleteRenderTarget(GetContext(), target);

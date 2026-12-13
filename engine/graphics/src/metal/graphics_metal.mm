@@ -184,9 +184,24 @@ namespace dmGraphics
         }
     }
 
-    static inline MTL::LoadAction MetalLoadAction(AttachmentOp op)
+    static MTL::LoadAction MetalColorLoadAction(const MetalContext* context, const MetalRenderTarget* rt, uint32_t index, bool memoryless)
     {
-        switch (op)
+        if (rt->m_HasPendingClearColor)
+        {
+            return MTL::LoadActionClear;
+        }
+
+        if (memoryless)
+        {
+            return MTL::LoadActionDontCare;
+        }
+
+        if (rt->m_ResumePass || (rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID && context->m_MainRTBegunThisFrame))
+        {
+            return MTL::LoadActionLoad;
+        }
+
+        switch (rt->m_ColorBufferLoadOps[index])
         {
             case ATTACHMENT_OP_LOAD:      return MTL::LoadActionLoad;
             case ATTACHMENT_OP_CLEAR:     return MTL::LoadActionClear;
@@ -1657,54 +1672,51 @@ namespace dmGraphics
         }
     }
 
-    static void EndRenderPass(MetalContext* context)
+    static void EndRenderPass(MetalContext* context, bool suspend = false)
     {
         MetalFrameResource& frame = GetCurrentFrameResource(context);
-
         if (!frame.m_RenderCommandEncoder)
+        {
             return;
+        }
+
+        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
+        if (rt)
+        {
+            if (rt->m_DeferredColorStores)
+            {
+                for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
+                {
+                    if (rt->m_DeferredColorStores & (1u << i))
+                    {
+                        frame.m_RenderCommandEncoder->setColorStoreAction(suspend ? MTL::StoreActionStore : MTL::StoreActionDontCare, i);
+                    }
+                }
+
+                rt->m_DeferredColorStores = 0;
+            }
+
+            rt->m_ResumePass = suspend;
+            rt->m_IsBound = 0;
+        }
 
         frame.m_RenderCommandEncoder->endEncoding();
         frame.m_RenderCommandEncoder->release();
         frame.m_RenderCommandEncoder = 0;
-
-        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
-
-        if (rt)
-        {
-            rt->m_IsBound = 0;
-        }
-
         context->m_RenderTargetBound = 0;
         ResetRenderEncoderStateCache(context);
     }
 
     static void SuspendRenderPass(MetalContext* context)
     {
-        MetalFrameResource& frame = GetCurrentFrameResource(context);
-        if (!frame.m_RenderCommandEncoder) return;
-        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
-        // Store policies are hints at logical pass boundaries. An internal
-        // synchronization/upload split must preserve non-memoryless attachments.
-        if (rt->m_Id != DM_RENDERTARGET_BACKBUFFER_ID)
-        {
-            for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
-            {
-                MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[i]);
-                if (texture && texture->m_Texture->storageMode() != MTL::StorageModeMemoryless)
-                    frame.m_RenderCommandEncoder->setColorStoreAction(rt->m_Base.m_SampleCount > 1 ?
-                        MTL::StoreActionStoreAndMultisampleResolve : MTL::StoreActionStore, i);
-            }
-        }
-        rt->m_ResumePass = 1;
-        EndRenderPass(context);
+        EndRenderPass(context, true);
     }
 
-    static bool ResolveMainMSAAColor(MetalContext* context)
+    static bool ResolveMainMSAAColor(MetalContext* context, bool preserve_samples)
     {
         if (!context->m_MainMSAAColorNeedsResolve)
         {
-            return false;
+            return true;
         }
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
@@ -1714,12 +1726,32 @@ namespace dmGraphics
             return false;
         }
 
-        // GPUs without combined MSAA store-and-resolve support need two passes.
-        // The rendering passes store the multisample texture, and this final
-        // pass loads and resolves it into the drawable.
+        // A resolve-only store may discard its input. Resolve a copy for readback
+        // so later window passes can still load the original samples.
+        MTL::Texture* samples = frame.m_MSAAColorTexture;
+        MTL::Texture* copy = 0;
+        if (preserve_samples)
+        {
+            copy = CreateMSAATexture(context, samples->width(), samples->height(), samples->pixelFormat(), samples->sampleCount());
+            if (!copy)
+            {
+                return false;
+            }
+
+            MTL::BlitCommandEncoder* blit = frame.m_CommandBuffer->blitCommandEncoder();
+            if (!blit)
+            {
+                copy->release();
+                return false;
+            }
+
+            blit->copyFromTexture(samples, copy);
+            blit->endEncoding();
+        }
+
         MTL::RenderPassDescriptor* rp_desc = MTL::RenderPassDescriptor::alloc()->init();
         MTL::RenderPassColorAttachmentDescriptor* color_attachment = rp_desc->colorAttachments()->object(0);
-        color_attachment->setTexture(frame.m_MSAAColorTexture);
+        color_attachment->setTexture(copy ? copy : samples);
         color_attachment->setResolveTexture(frame.m_Drawable->texture());
         color_attachment->setLoadAction(MTL::LoadActionLoad);
         color_attachment->setStoreAction(MTL::StoreActionMultisampleResolve);
@@ -1732,6 +1764,10 @@ namespace dmGraphics
         }
         pool->release();
         rp_desc->release();
+        if (copy)
+        {
+            copy->release();
+        }
 
         if (!encoder)
         {
@@ -1741,9 +1777,6 @@ namespace dmGraphics
         encoder->endEncoding();
         encoder->release();
         context->m_MainMSAAColorNeedsResolve = 0;
-        // MultisampleResolve may discard the multisample texture. A later pass
-        // must not try to load its previous contents.
-        context->m_MainRTBegunThisFrame = 0;
         return true;
     }
 
@@ -1793,21 +1826,13 @@ namespace dmGraphics
                 continue;
 
             MTL::RenderPassColorAttachmentDescriptor* colorAttachment = rpDesc->colorAttachments()->object(i);
-            MTL::LoadAction load_action = MetalLoadAction(rt->m_ColorBufferLoadOps[i]);
             const bool is_memoryless = tex->m_Texture->storageMode() == MTL::StorageModeMemoryless;
-            if (has_pending_color_clear)
-            {
-                load_action = MTL::LoadActionClear;
-            }
-            else if (is_memoryless)
-            {
-                load_action = MTL::LoadActionDontCare;
-            }
-            else if (rt->m_ResumePass || (is_main_rt && context->m_MainRTBegunThisFrame))
-            {
-                load_action = MTL::LoadActionLoad;
-            }
+            const MTL::LoadAction load_action = MetalColorLoadAction(context, rt, i, is_memoryless);
             colorAttachment->setLoadAction(load_action);
+            if (i == 0 && load_action == MTL::LoadActionClear && !has_pending_color_clear)
+            {
+                context->m_BaseContext.m_ImplicitColor0Clear = 1;
+            }
             colorAttachment->setClearColor(MTL::ClearColor(
                 rt->m_ColorAttachmentClearValue[i][0],
                 rt->m_ColorAttachmentClearValue[i][1],
@@ -1845,7 +1870,17 @@ namespace dmGraphics
                 colorAttachment->setTexture(tex->m_Texture);
                 if (rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP)
                     colorAttachment->setSlice(rt->m_Base.m_CubeMapFace);
-                colorAttachment->setStoreAction(is_memoryless || rt->m_ColorBufferStoreOps[i] == ATTACHMENT_OP_DONT_CARE ? MTL::StoreActionDontCare : MTL::StoreActionStore);
+                // A discard hint applies at the logical pass boundary. Only an
+                // unknown store action can be changed when readback splits a pass.
+                if (!is_memoryless && rt->m_ColorBufferStoreOps[i] == ATTACHMENT_OP_DONT_CARE)
+                {
+                    colorAttachment->setStoreAction(MTL::StoreActionUnknown);
+                    rt->m_DeferredColorStores |= 1u << i;
+                }
+                else
+                {
+                    colorAttachment->setStoreAction(is_memoryless ? MTL::StoreActionDontCare : MTL::StoreActionStore);
+                }
             }
         }
 
@@ -2082,7 +2117,7 @@ namespace dmGraphics
 
         // End the current render pass
         EndRenderPass(context);
-        ResolveMainMSAAColor(context);
+        ResolveMainMSAAColor(context, false);
 
         const uint32_t frame_index = context->m_CurrentFrameInFlight;
         MetalFrameResource& frame = context->m_FrameResources[frame_index];
@@ -2192,6 +2227,20 @@ namespace dmGraphics
         {
             if (MetalQueueRenderPassClear(current_rt, want_color, clear_depth, clear_stencil, clear_color, depth, stencil))
             {
+                // Readback validates discarded color before flushing a queued depth
+                // or stencil clear. Account for the same load action as BeginRenderPass.
+                GraphicsContext& base = context->m_BaseContext;
+                if (!current_rt->m_HasPendingClearColor && base.m_DiscardedColor0Count && current_rt->m_TextureColor[0])
+                {
+                    DM_MUTEX_SCOPED_LOCK(base.m_AssetHandleContainerMutex);
+                    MetalTexture* color = GetAssetFromContainer<MetalTexture>(base.m_AssetHandleContainer, current_rt->m_TextureColor[0]);
+                    if (color && color->m_Texture)
+                    {
+                        const bool memoryless = color->m_Texture->storageMode() == MTL::StorageModeMemoryless;
+                        base.m_ImplicitColor0Clear = MetalColorLoadAction(context, current_rt, 0, memoryless) == MTL::LoadActionClear;
+                    }
+                }
+
                 return;
             }
         }
@@ -4734,19 +4783,6 @@ namespace dmGraphics
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, rt, ASSET_TYPE_RENDER_TARGET);
     }
 
-    static void MetalDeleteRenderTarget(HContext _context, HRenderTarget render_target)
-    {
-        MetalContext* context = (MetalContext*) _context;
-        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
-        {
-            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-            context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
-        }
-
-        DeleteMetalRenderTargetTextures(_context, rt);
-        delete rt;
-    }
-
     static void MetalSetRenderTarget(HContext _context, HRenderTarget render_target, const RenderTargetBindingParams& params)
     {
         MetalContext* context = (MetalContext*) _context;
@@ -4776,6 +4812,25 @@ namespace dmGraphics
         context->m_BaseContext.m_OffscreenTargetBound = new_rt != context->m_MainRenderTarget;
         context->m_ViewportChanged = 1;
         context->m_ScissorChanged = 1;
+    }
+
+    static void MetalDeleteRenderTarget(HContext _context, HRenderTarget render_target)
+    {
+        MetalContext* context = (MetalContext*) _context;
+        if (context->m_CurrentRenderTarget == render_target)
+        {
+            // End the pass while its attachment store actions are still available.
+            MetalSetRenderTarget(_context, 0, RenderTargetBindingParams());
+        }
+
+        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+        }
+
+        DeleteMetalRenderTargetTextures(_context, rt);
+        delete rt;
     }
 
     static void MetalSetRenderTargetSize(HContext _context, HRenderTarget render_target, uint32_t width, uint32_t height)
@@ -5695,14 +5750,15 @@ namespace dmGraphics
         return context->m_BaseContext.m_Limits.m_MaxTextureSize2D;
     }
 
-    static void MetalReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static ReadbackResult MetalGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
         MetalContext* context = (MetalContext*) _context;
         assert(context);
 
         const uint32_t bytes_per_pixel = 4;
-        const uint32_t dst_row_size = width * bytes_per_pixel;
-        const HRenderTarget render_target = context->m_CurrentRenderTarget;
+        const uint32_t dst_row_size = params.m_Width * bytes_per_pixel;
+        const HRenderTarget current = context->m_CurrentRenderTarget;
+        const HRenderTarget render_target = source_target == CURRENT_RENDER_TARGET_HANDLE ? current : (source_target ? source_target : context->m_MainRenderTarget);
         MTL::Texture* source_texture = 0;
         uint32_t source_height = 0;
         uint32_t source_slice = 0;
@@ -5712,27 +5768,28 @@ namespace dmGraphics
             MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
             if (!rt || !rt->m_TextureColor[0])
             {
-                return;
+                return READBACK_RESULT_ERROR;
             }
 
             HTexture color_handle = rt->m_Base.m_TextureColorResolve[0] ? rt->m_Base.m_TextureColorResolve[0] : rt->m_TextureColor[0];
             MetalTexture* color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
             if (!color || !color->m_Texture)
             {
-                return;
+                return READBACK_RESULT_ERROR;
             }
 
             const MTL::PixelFormat format = color->m_Texture->pixelFormat();
             if (format != MTL::PixelFormatRGBA8Unorm && format != MTL::PixelFormatRGBA8Unorm_sRGB &&
                 format != MTL::PixelFormatBGRA8Unorm && format != MTL::PixelFormatBGRA8Unorm_sRGB)
             {
-                dmLogError("MetalReadPixels: expected an RGBA8/BGRA8 color attachment");
-                return;
+                dmLogError("MetalGetRenderTargetPixels: expected an RGBA8/BGRA8 color attachment");
+                return READBACK_RESULT_UNSUPPORTED;
             }
-            if (uint64_t(x) + width > color->m_Texture->width() || uint64_t(y) + height > color->m_Texture->height())
+
+            if (uint64_t(params.m_X) + params.m_Width > color->m_Texture->width() || uint64_t(params.m_Y) + params.m_Height > color->m_Texture->height())
             {
-                dmLogError("MetalReadPixels: region is outside the color attachment");
-                return;
+                dmLogError("MetalGetRenderTargetPixels: region is outside the color attachment");
+                return READBACK_RESULT_INVALID_ARGUMENT;
             }
             source_slice = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
             source_texture = color->m_Texture;
@@ -5741,23 +5798,21 @@ namespace dmGraphics
             source_is_backbuffer = rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID;
         }
 
-        FlushPendingRenderTargetClear(context, render_target);
+        const uint32_t src_row_size = AlignTo(dst_row_size, 256);
+        const size_t readback_size = (size_t)src_row_size * params.m_Height;
+        MTL::Buffer* readback_buffer = context->m_Device->newBuffer(readback_size, MTL::ResourceStorageModeShared);
+        if (!readback_buffer)
+        {
+            source_texture->release();
+            return READBACK_RESULT_ERROR;
+        }
+
+        FlushPendingRenderTargetClear(context, current);
         const bool was_rendering = context->m_RenderTargetBound != 0;
         if (was_rendering)
         {
             SuspendRenderPass(context);
         }
-        const bool consumed_main_msaa = source_is_backbuffer && ResolveMainMSAAColor(context);
-
-        const uint32_t src_row_size = AlignTo(dst_row_size, 256);
-        const uint32_t readback_size = src_row_size * height;
-        MTL::Buffer* readback_buffer = context->m_Device->newBuffer(readback_size, MTL::ResourceStorageModeShared);
-        if (!readback_buffer)
-        {
-            source_texture->release();
-            return;
-        }
-
         MetalFrameResource& frame = GetCurrentFrameResource(context);
         MTL::CommandBuffer* command_buffer = frame.m_CommandBuffer;
         const bool used_frame_command_buffer = command_buffer != 0;
@@ -5773,23 +5828,34 @@ namespace dmGraphics
             pool->release();
         }
 
+        bool copied = false;
         if (command_buffer)
         {
-            const uint32_t source_x = (uint32_t) x;
-            const uint32_t source_y = source_height - y - height;
-            MTL::BlitCommandEncoder* blit = command_buffer->blitCommandEncoder();
+            const uint32_t source_x = (uint32_t) params.m_X;
+            const uint32_t source_y = source_height - params.m_Y - params.m_Height;
+            const bool resolved = !source_is_backbuffer || ResolveMainMSAAColor(context, true);
+            MTL::BlitCommandEncoder* blit = resolved ? command_buffer->blitCommandEncoder() : 0;
             if (!blit)
             {
+                if (!used_frame_command_buffer)
+                {
+                    command_buffer->release();
+                }
+
+                if (was_rendering && frame.m_CommandBuffer)
+                {
+                    BeginRenderPass(context, current);
+                }
                 readback_buffer->release();
                 source_texture->release();
-                return;
+                return READBACK_RESULT_ERROR;
             }
             blit->copyFromTexture(
                 source_texture,
                 source_slice,
                 0,
                 MTL::Origin::Make((NSUInteger)source_x, (NSUInteger)source_y, 0),
-                MTL::Size::Make(width, height, 1),
+                MTL::Size::Make(params.m_Width, params.m_Height, 1),
                 readback_buffer,
                 0,
                 src_row_size,
@@ -5799,18 +5865,22 @@ namespace dmGraphics
             command_buffer->commit();
             command_buffer->waitUntilCompleted();
 
-            uint8_t* dst = (uint8_t*) buffer;
-            const uint8_t* src = (const uint8_t*) readback_buffer->contents();
-            for (uint32_t row = 0; row < height; ++row)
+            copied = command_buffer->status() == MTL::CommandBufferStatusCompleted;
+            if (copied)
             {
-                memcpy(dst + row * dst_row_size, src + row * src_row_size, dst_row_size);
-            }
+                uint8_t* dst = (uint8_t*) buffer;
+                const uint8_t* src = (const uint8_t*) readback_buffer->contents();
+                for (uint32_t row = 0; row < params.m_Height; ++row)
+                {
+                    memcpy(dst + row * dst_row_size, src + row * src_row_size, dst_row_size);
+                }
 
-            // ReadPixels exposes BGRA even when an offscreen attachment is RGBA.
-            if (source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm ||
-                source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm_sRGB)
-            {
-                SwizzleRGBAToBGRA(buffer, width * height);
+                // ReadPixels exposes BGRA even when an offscreen attachment is RGBA.
+                if (source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm ||
+                    source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm_sRGB)
+                {
+                    SwizzleRGBAToBGRA(buffer, params.m_Width * params.m_Height);
+                }
             }
 
             if (used_frame_command_buffer)
@@ -5834,10 +5904,12 @@ namespace dmGraphics
         readback_buffer->release();
         source_texture->release();
 
-        if (was_rendering && frame.m_CommandBuffer && !consumed_main_msaa)
+        if (was_rendering && frame.m_CommandBuffer)
         {
-            BeginRenderPass(context, render_target);
+            BeginRenderPass(context, current);
         }
+
+        return copied ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
     }
 
     static void MetalRunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)

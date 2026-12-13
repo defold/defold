@@ -163,6 +163,14 @@ TEST_F(MetalArgumentBufferTest, OversizedAllocationsGrowUnusedBuffers)
     dmPlatform::DeleteWindow(window);
 }
 
+// Truncating an offscreen ID to 16 bits would make target 65536 look like the backbuffer.
+TEST(MetalRenderTarget, PreservesFullId)
+{
+    const uint32_t id = UINT16_MAX + 1u;
+    dmGraphics::MetalRenderTarget target(id);
+    ASSERT_EQ(id, target.m_Id);
+}
+
 class MetalRenderTargetTest : public jc_test_base_class
 {
     public:
@@ -254,6 +262,171 @@ TEST_F(MetalRenderTargetTest, SparseAttachmentOperations)
         DeleteRenderTarget(context, handle);
     }
 }
+
+#if defined(DM_PLATFORM_MACOS)
+class MetalReadbackTest : public jc_test_base_class
+{
+    public:
+    NS::AutoreleasePool*      m_Pool;
+    HWindow                   m_Window;
+    HJobContext               m_JobContext;
+    dmGraphics::HContext      m_Context;
+    dmGraphics::HRenderTarget m_Target;
+
+    void SetUp() override
+    {
+        using namespace dmGraphics;
+        m_Pool = NS::AutoreleasePool::alloc()->init();
+        ASSERT_EQ(RESULT_OK, InstallAdapter(ADAPTER_FAMILY_METAL));
+        m_Window = dmPlatform::NewWindow();
+        WindowCreateParams window_params;
+        WindowCreateParamsInitialize(&window_params);
+        window_params.m_Width = window_params.m_Height = 8;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, window_params));
+        JobSystemCreateParams jobs = {};
+        jobs.m_ThreadCount = 1;
+        m_JobContext = JobSystemCreate(&jobs);
+        ContextParams context_params;
+        context_params.m_Window = m_Window;
+        context_params.m_JobContext = m_JobContext;
+        m_Context = NewContext(context_params);
+        ASSERT_NE((HContext)0, m_Context);
+
+        RenderTargetCreationParams params;
+        params.m_SampleCount = 1;
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            params.m_ColorBufferCreationParams[i].m_Width = params.m_ColorBufferParams[i].m_Width = 8;
+            params.m_ColorBufferCreationParams[i].m_Height = params.m_ColorBufferParams[i].m_Height = 8;
+            params.m_ColorBufferParams[i].m_Format = TEXTURE_FORMAT_RGBA;
+            params.m_ColorBufferLoadOps[i] = ATTACHMENT_OP_CLEAR;
+            params.m_ColorBufferStoreOps[i] = ATTACHMENT_OP_STORE;
+        }
+
+        // Suspending this pass must preserve both attachments until the final store.
+        params.m_ColorBufferStoreOps[1] = ATTACHMENT_OP_DONT_CARE;
+        params.m_ColorBufferClearValue[0][1] = 1.0f;
+        params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = 8;
+        params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = 8;
+        params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+        m_Target = NewRenderTarget(m_Context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_DEPTH_BIT, params);
+        ASSERT_NE((HRenderTarget)0, m_Target);
+    }
+
+    void TearDown() override
+    {
+        dmGraphics::SetRenderTarget(m_Context, 0, dmGraphics::RenderTargetBindingParams());
+        if (m_Target)
+        {
+            dmGraphics::DeleteRenderTarget(m_Context, m_Target);
+        }
+
+        dmGraphics::Flip(m_Context);
+        dmGraphics::DeleteContext(m_Context);
+        JobSystemDestroy(m_JobContext);
+        dmPlatform::CloseWindow(m_Window);
+        dmPlatform::DeleteWindow(m_Window);
+        m_Pool->release();
+    }
+
+};
+
+// Deleting a bound target must finish its deferred stores before releasing the target.
+TEST_F(MetalReadbackTest, DeleteActiveTarget)
+{
+    using namespace dmGraphics;
+    MetalContext* metal = (MetalContext*)m_Context;
+    BeginFrame(m_Context);
+    SetRenderTarget(m_Context, m_Target, RenderTargetBindingParams());
+    // Clearing only COLOR0 starts an encoder with a deferred store for COLOR1.
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    ASSERT_TRUE(metal->m_RenderTargetBound);
+    DeleteRenderTarget(m_Context, m_Target);
+    m_Target = 0;
+    EXPECT_FALSE(metal->m_RenderTargetBound);
+    EXPECT_FALSE(metal->m_BaseContext.m_OffscreenTargetBound);
+    EXPECT_EQ(metal->m_MainRenderTarget, metal->m_CurrentRenderTarget);
+}
+
+// Reading the window during an offscreen pass must preserve the window's MSAA samples for later rendering.
+TEST_F(MetalReadbackTest, FallbackMSAAReadbackPreservesWindow)
+{
+    using namespace dmGraphics;
+    MetalContext* metal = (MetalContext*)m_Context;
+    metal->m_CombinedMSAAStoreAndResolveSupport = 0;
+    metal->m_MSAASampleCount = 4;
+    // The null window reports no MSAA. Resize to allocate the forced multisample attachments.
+    dmPlatform::SetWindowSize(m_Window, 16, 16);
+    BeginFrame(m_Context);
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    SetRenderTarget(m_Context, m_Target, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    EXPECT_TRUE(metal->m_RenderTargetBound);
+    EXPECT_TRUE(metal->m_MainMSAAColorNeedsResolve);
+
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, 0, sample, pixel, sizeof(pixel)));
+    EXPECT_EQ(255, pixel[2]);
+    EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, m_Target, sample, pixel, sizeof(pixel)));
+    EXPECT_EQ(255, pixel[0]);
+
+    // Make a spurious load-action clear distinguishable from the stored red pixels.
+    MetalRenderTarget* window = GetAssetFromContainer<MetalRenderTarget>(metal->m_BaseContext.m_AssetHandleContainer, metal->m_MainRenderTarget);
+    window->m_ColorAttachmentClearValue[0][0] = 0.0f;
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 1.0f, 0);
+    EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, 0, sample, pixel, sizeof(pixel)));
+    EXPECT_EQ(255, pixel[2]);
+}
+
+// Both a deferred depth clear and a COLOR1-only draw can implicitly clear discarded COLOR0.
+TEST_F(MetalReadbackTest, ImplicitColorClearRestoresReadback)
+{
+    using namespace dmGraphics;
+    BeginFrame(m_Context);
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    const uint32_t flags[] = { BUFFER_TYPE_DEPTH_BIT, BUFFER_TYPE_COLOR1_BIT };
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        SetRenderTarget(m_Context, m_Target, transient);
+        Clear(m_Context, flags[i], 0, 0, 0, 0, 1.0f, 0);
+        EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(m_Context, m_Target, sample, pixel, sizeof(pixel)));
+        SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+        SetRenderTarget(m_Context, m_Target, RenderTargetBindingParams());
+        EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(m_Context, m_Target, sample, pixel, sizeof(pixel)));
+        Clear(m_Context, flags[i], 0, 0, 0, 0, 1.0f, 0);
+        EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, m_Target, sample, pixel, sizeof(pixel)));
+        EXPECT_EQ(255, pixel[1]);
+        SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    }
+}
+
+// A resumed window pass loads discarded color. Only the next frame's initial clear restores it.
+TEST_F(MetalReadbackTest, WindowLoadDoesNotRestoreDiscardedColor)
+{
+    using namespace dmGraphics;
+    BeginFrame(m_Context);
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(m_Context, 0, transient);
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    SetRenderTarget(m_Context, m_Target, RenderTargetBindingParams());
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 1.0f, 0);
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(m_Context, 0, sample, pixel, sizeof(pixel)));
+    Flip(m_Context);
+    BeginFrame(m_Context);
+    Clear(m_Context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 1.0f, 0);
+    EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, 0, sample, pixel, sizeof(pixel)));
+    EXPECT_EQ(255, pixel[2]);
+}
+#endif
 
 int main(int argc, char** argv)
 {

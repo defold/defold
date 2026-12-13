@@ -1061,7 +1061,8 @@ static void VKAPI_CALL DispatchAfterClear(VkCommandBuffer, uint32_t, uint32_t, u
     EXPECT_EQ(2u, g_ComputeClearCommandCount++);
 }
 
-// A compute dispatch must follow a deferred color/depth clear and leave the target ready to resume with LOAD.
+// A deferred color/depth clear must finish before dispatch, leaving the color texture
+// shader-readable and the render pass ready to resume with LOAD.
 TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
 {
     using namespace dmGraphics;
@@ -1077,11 +1078,16 @@ TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
     context.m_FrameBegun = 1;
     context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
     context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    VulkanTexture color;
+    InitializeVulkanTexture(&color);
+    color.m_Format = VK_FORMAT_R8G8B8A8_UNORM;
+    color.m_ImageLayout[0] = VK_IMAGE_LAYOUT_UNDEFINED;
     VulkanTexture depth;
     InitializeVulkanTexture(&depth);
     depth.m_Format = VK_FORMAT_D32_SFLOAT;
     VulkanRenderTarget target(1);
     target.m_Base.m_ColorAttachmentCount = 1;
+    target.m_Base.m_TextureColor[0] = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &color, ASSET_TYPE_TEXTURE);
     target.m_TextureDepthStencil = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &depth, ASSET_TYPE_TEXTURE);
     target.m_Handle.m_RenderPassClearColorDepth = NewHandle<VkRenderPass>();
     context.m_CurrentRenderTarget = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &target, ASSET_TYPE_RENDER_TARGET);
@@ -1098,6 +1104,7 @@ TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
     VulkanDispatchCompute((HContext) &context, 1, 1, 1);
     g_VulkanContext = 0;
     EXPECT_EQ(3u, g_ComputeClearCommandCount);
+    EXPECT_EQ(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color.m_ImageLayout[0]);
     EXPECT_TRUE(target.m_ResumePass);
     EXPECT_FALSE(target.m_Base.m_IsBound);
 

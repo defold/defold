@@ -4597,11 +4597,15 @@ static void WebGPUReadbackMapped(WGPUBufferMapAsyncStatus status, void* userdata
     readback->m_Done = true;
 }
 
-static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+static ReadbackResult WebGPUGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*) _context;
-    WebGPURenderTarget* rt = context->m_CurrentRenderTarget;
+    WebGPURenderTarget* rt = source_target == CURRENT_RENDER_TARGET_HANDLE ? context->m_CurrentRenderTarget : context->m_MainRenderTarget;
+    if (source_target && source_target != CURRENT_RENDER_TARGET_HANDLE)
+    {
+        rt = GetAssetFromContainer<WebGPURenderTarget>(context->m_BaseContext.m_AssetHandleContainer, source_target);
+    }
     HTexture color_handle = 0;
     if (rt)
     {
@@ -4615,34 +4619,34 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
     WebGPUTexture* texture = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
     if (!texture)
     {
-        dmLogError("WebGPUReadPixels: no color attachment to read");
-        return;
+        dmLogError("WebGPUGetRenderTargetPixels: no color attachment to read");
+        return READBACK_RESULT_UNSUPPORTED;
     }
 
-    if (uint64_t(x) + width > rt->m_Width ||
-        uint64_t(y) + height > rt->m_Height)
+    if (uint64_t(params.m_X) + params.m_Width > rt->m_Width ||
+        uint64_t(params.m_Y) + params.m_Height > rt->m_Height)
     {
-        dmLogError("WebGPUReadPixels: region is outside the color attachment");
-        return;
+        dmLogError("WebGPUGetRenderTargetPixels: region is outside the color attachment");
+        return READBACK_RESULT_INVALID_ARGUMENT;
     }
 
     if (!(wgpuTextureGetUsage(texture->m_Texture) & WGPUTextureUsage_CopySrc))
     {
-        dmLogError("WebGPUReadPixels: color attachment does not support copy-source usage");
-        return;
+        dmLogError("WebGPUGetRenderTargetPixels: color attachment does not support copy-source usage");
+        return READBACK_RESULT_UNSUPPORTED;
     }
 
     const bool is_rgba = texture->m_Format == WGPUTextureFormat_RGBA8Unorm || texture->m_Format == WGPUTextureFormat_RGBA8UnormSrgb;
     const bool is_bgra = texture->m_Format == WGPUTextureFormat_BGRA8Unorm || texture->m_Format == WGPUTextureFormat_BGRA8UnormSrgb;
     if (!is_rgba && !is_bgra)
     {
-        dmLogError("WebGPUReadPixels: expected an RGBA8/BGRA8 color attachment");
-        return;
+        dmLogError("WebGPUGetRenderTargetPixels: expected an RGBA8/BGRA8 color attachment");
+        return READBACK_RESULT_UNSUPPORTED;
     }
 
     // WebGPU copies pad each row to 256 bytes, even for narrow subregions.
-    const uint32_t row_pitch = (width * 4 + 255) & ~255u;
-    const uint64_t size = uint64_t(row_pitch) * height;
+    const uint32_t row_pitch = (params.m_Width * 4 + 255) & ~255u;
+    const uint64_t size = uint64_t(row_pitch) * params.m_Height;
 #if defined(DM_GRAPHICS_WEBGPU2)
     WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
     WGPUTexelCopyTextureInfo source = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -4655,19 +4659,24 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
     desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
     desc.size  = size;
     WGPUBuffer staging = wgpuDeviceCreateBuffer(context->m_Device, &desc);
+    if (!staging)
+    {
+        dmLogError("WebGPUGetRenderTargetPixels: failed to create staging buffer");
+        return READBACK_RESULT_ERROR;
+    }
 
     source.texture  = texture->m_Texture;
-    source.origin.x = x;
-    source.origin.y = rt->m_Height - y - height;
+    source.origin.x = params.m_X;
+    source.origin.y = rt->m_Height - params.m_Y - params.m_Height;
     source.origin.z = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
     source.aspect   = WGPUTextureAspect_All;
 
     destination.buffer              = staging;
     destination.layout.bytesPerRow  = row_pitch;
-    destination.layout.rowsPerImage = height;
+    destination.layout.rowsPerImage = params.m_Height;
 
     // Submit pending rendering and the copy before mapping the staging buffer.
-    WGPUExtent3D extent = { width, height, 1 };
+    WGPUExtent3D extent = { params.m_Width, params.m_Height, 1 };
     WebGPUEndComputePass(context);
     WebGPUEndRenderPass(context);
     WebGPUCreateCommandEncoder(context);
@@ -4695,29 +4704,32 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
 #endif
     }
 
-    if (readback.m_Success)
+    const uint8_t* mapped = readback.m_Success ? (const uint8_t*) wgpuBufferGetConstMappedRange(staging, 0, size) : 0;
+    if (mapped)
     {
-        const uint8_t* mapped = (const uint8_t*) wgpuBufferGetConstMappedRange(staging, 0, size);
         uint8_t* pixels = (uint8_t*) buffer;
-        for (uint32_t row = 0; row < height; ++row)
+        for (uint32_t row = 0; row < params.m_Height; ++row)
         {
-            memcpy(pixels + row * width * 4, mapped + row * row_pitch, width * 4);
+            memcpy(pixels + row * params.m_Width * 4, mapped + row * row_pitch, params.m_Width * 4);
         }
 
         if (is_rgba)
         {
-            SwizzleRGBAToBGRA(buffer, width * height);
+            SwizzleRGBAToBGRA(buffer, params.m_Width * params.m_Height);
         }
-        wgpuBufferUnmap(staging);
     }
     else
     {
-        dmLogError("WebGPUReadPixels: buffer mapping failed");
+        dmLogError("WebGPUGetRenderTargetPixels: buffer mapping failed");
     }
-
+    if (readback.m_Success)
+    {
+        wgpuBufferUnmap(staging);
+    }
     wgpuBufferRelease(staging);
     // Submission ended the pass and invalidated its cached bindings. The next
     // draw creates an encoder and reloads this target without clearing it.
+    return mapped ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
 }
 
 static bool WebGPUIsRenderTargetTextureType(TextureType type)

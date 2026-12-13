@@ -524,6 +524,28 @@ namespace dmGraphics
 
         VkCommandBuffer command_buffer = context->m_MainCommandBuffers[context->m_CurrentFrameInFlight];
         vkCmdEndRenderPass(command_buffer);
+        // The render pass transitions these images implicitly. Keep the same layout
+        // state that explicit storage and transfer operations use.
+        if (context->m_CurrentRenderTarget == context->m_MainRenderTarget)
+        {
+            VulkanTexture* swapchain = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
+            swapchain->m_ImageLayout[0] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        }
+        else
+        {
+            for (uint32_t i = 0; i < current_rt->m_ColorAttachmentCount; ++i)
+            {
+                VulkanTexture* color = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, current_rt->m_TextureColor[i]);
+                HTexture resolve = current_rt->m_TextureColorResolve[i];
+                color->m_ImageLayout[0] = resolve ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                if (resolve)
+                {
+                    VulkanTexture* resolved = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, resolve);
+                    resolved->m_ImageLayout[0] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                }
+            }
+        }
+
         current_rt->m_IsBound = 0;
         context->m_RenderTargetBound = 0;
         return true;
@@ -6844,7 +6866,7 @@ namespace dmGraphics
         return context->m_PhysicalDevice.m_Properties.limits.maxImageDimension2D;
     }
 
-    static void VulkanReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static ReadbackResult VulkanGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
         VulkanContext* context = (VulkanContext*) _context;
 
@@ -6852,24 +6874,25 @@ namespace dmGraphics
         // and present. Readback must include the draws recorded in this frame.
         if (!context->m_FrameBegun)
         {
-            dmLogError("VulkanReadPixels requires an active frame before Flip.");
-            return;
+            dmLogError("VulkanGetRenderTargetPixels requires an active frame before Flip.");
+            return READBACK_RESULT_ERROR;
         }
 
         DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
 
-        const bool backbuffer = context->m_CurrentRenderTarget == context->m_MainRenderTarget;
+        const HRenderTarget target = source_target == CURRENT_RENDER_TARGET_HANDLE ? context->m_CurrentRenderTarget : source_target;
+        const bool backbuffer = !target || target == context->m_MainRenderTarget;
         if (backbuffer && !IsContextFeatureSupported(_context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
         {
             dmLogError("Cannot read pixels from the Vulkan backbuffer because the swapchain does not support readback.");
-            return;
+            return READBACK_RESULT_UNSUPPORTED;
         }
 
         uint32_t layer = 0;
         HTexture color_handle = context->m_CurrentSwapchainTexture;
         if (!backbuffer)
         {
-            VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
+            VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, target);
             layer = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
             color_handle = rt->m_Base.m_TextureColor[0];
             if (rt->m_Base.m_TextureColorResolve[0])
@@ -6881,22 +6904,43 @@ namespace dmGraphics
         VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
         if (!texture)
         {
-            dmLogError("VulkanReadPixels: no color attachment to read");
-            return;
+            dmLogError("VulkanGetRenderTargetPixels: no color attachment to read");
+            return READBACK_RESULT_UNSUPPORTED;
         }
 
-        if (uint64_t(x) + width > texture->m_Base.m_Width ||
-            uint64_t(y) + height > texture->m_Base.m_Height)
+        if (uint64_t(params.m_X) + params.m_Width > texture->m_Base.m_Width ||
+            uint64_t(params.m_Y) + params.m_Height > texture->m_Base.m_Height)
         {
-            dmLogError("VulkanReadPixels: region is outside the color attachment");
-            return;
+            dmLogError("VulkanGetRenderTargetPixels: region is outside the color attachment");
+            return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
         const VkFormat format = GetReadPixelsFormat(texture->m_Format);
         if (format == VK_FORMAT_UNDEFINED)
         {
-            dmLogError("VulkanReadPixels: expected an RGBA8/BGRA8 color attachment");
-            return;
+            dmLogError("VulkanGetRenderTargetPixels: expected an RGBA8/BGRA8 color attachment");
+            return READBACK_RESULT_UNSUPPORTED;
+        }
+
+        VkDevice vk_device = context->m_LogicalDevice.m_Device;
+        DeviceBuffer stage_buffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, vk_device, buffer_size,
+                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer);
+        if (res != VK_SUCCESS)
+        {
+            dmLogError("VulkanGetRenderTargetPixels: failed to allocate staging buffer (%s)", VkResultToStr(res));
+            return READBACK_RESULT_ERROR;
+        }
+
+        VkFenceCreateInfo fence_info = {};
+        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        VkFence fence = VK_NULL_HANDLE;
+        res = vkCreateFence(vk_device, &fence_info, 0, &fence);
+        if (res != VK_SUCCESS)
+        {
+            DestroyDeviceBufferAllocation(vk_device, &stage_buffer.m_Allocation);
+            dmLogError("VulkanGetRenderTargetPixels: failed to create fence (%s)", VkResultToStr(res));
+            return READBACK_RESULT_ERROR;
         }
 
         BeginPendingRenderTargetClear(context);
@@ -6912,28 +6956,18 @@ namespace dmGraphics
             SuspendRenderPass(context);
         }
 
-        // Create a temporary stage buffer that we can map to
-        DeviceBuffer stage_buffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-        VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device, buffer_size,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer);
-        CHECK_VK_ERROR(res);
-
         // Record the copy after pending draws, then submit and wait before
         // mapping. A separate copy submission would execute before those draws.
-        VkDevice vk_device = context->m_LogicalDevice.m_Device;
         FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameInFlight];
         VkCommandBuffer vk_command_buffer = context->m_MainCommandBuffers[context->m_CurrentFrameInFlight];
 
-        const VkImageLayout layout = backbuffer ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        const VkImageLayout source_layout = texture->m_ImageLayout[0];
 
-        // Render-pass final layouts are implicit and aren't tracked by the
-        // texture helper. Preserve the rendered contents and make color writes
-        // visible to the copy instead of transitioning from UNDEFINED.
         VkImageMemoryBarrier image_barrier = {};
         image_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         image_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
         image_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        image_barrier.oldLayout = backbuffer && !context->m_MainRTBegunThisFrame ? texture->m_ImageLayout[0] : layout;
+        image_barrier.oldLayout = source_layout;
         image_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         image_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         image_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -6947,10 +6981,10 @@ namespace dmGraphics
             0, 0, 0, 0, 0, 1, &image_barrier);
 
         VkBufferImageCopy vk_copy_region = {};
-        vk_copy_region.imageOffset.x               = x;
-        vk_copy_region.imageOffset.y               = texture->m_Base.m_Height - y - height;
-        vk_copy_region.imageExtent.width           = width;
-        vk_copy_region.imageExtent.height          = height;
+        vk_copy_region.imageOffset.x               = params.m_X;
+        vk_copy_region.imageOffset.y               = texture->m_Base.m_Height - params.m_Y - params.m_Height;
+        vk_copy_region.imageExtent.width           = params.m_Width;
+        vk_copy_region.imageExtent.height          = params.m_Height;
         vk_copy_region.imageExtent.depth           = 1;
         vk_copy_region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         vk_copy_region.imageSubresource.baseArrayLayer = layer;
@@ -6976,20 +7010,12 @@ namespace dmGraphics
         // Restore only the copied face. The generic helper tracks layouts per
         // mip and would transition layer zero instead of the selected cube face.
         image_barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        image_barrier.dstAccessMask = backbuffer ? 0 : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        image_barrier.dstAccessMask = backbuffer ? 0 : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
         image_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        image_barrier.newLayout = layout;
+        image_barrier.newLayout = backbuffer ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : source_layout;
         vkCmdPipelineBarrier(vk_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            0, 0, 0, 0, 0, 1, &image_barrier);
-        texture->m_ImageLayout[0] = layout;
-
-        res = vkEndCommandBuffer(vk_command_buffer);
-        CHECK_VK_ERROR(res);
-        VkFenceCreateInfo fence_info = {};
-        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        VkFence fence = VK_NULL_HANDLE;
-        res = vkCreateFence(vk_device, &fence_info, 0, &fence);
-        CHECK_VK_ERROR(res);
+                             0, 0, 0, 0, 0, 1, &image_barrier);
+        texture->m_ImageLayout[0] = image_barrier.newLayout;
 
         VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
         VkSubmitInfo submit_info = {};
@@ -6999,37 +7025,54 @@ namespace dmGraphics
         submit_info.pWaitDstStageMask = &wait_stage;
         submit_info.commandBufferCount = 1;
         submit_info.pCommandBuffers = &vk_command_buffer;
-        res = QueueSubmit(&context->m_LogicalDevice, 1, &submit_info, fence);
-        CHECK_VK_ERROR(res);
-        context->m_ImageAvailableConsumed = 1;
-
-        // Wait for the copy command to finish
-        res = vkWaitForFences(vk_device, 1, &fence, VK_TRUE, UINT64_MAX);
-        CHECK_VK_ERROR(res);
-        vkDestroyFence(vk_device, fence, NULL);
-
-        res = stage_buffer.m_Allocation.MapMemory(context->m_LogicalDevice.m_Device);
-        CHECK_VK_ERROR(res);
-
-        memcpy(buffer, stage_buffer.m_Allocation.m_MappedDataPtr, width * height * 4);
-
-        // Match OpenGLReadPixels: callers receive BGRA regardless of attachment format.
-        if (format == VK_FORMAT_R8G8B8A8_UNORM)
+        res = vkEndCommandBuffer(vk_command_buffer);
+        if (res == VK_SUCCESS)
         {
-            SwizzleRGBAToBGRA(buffer, width * height);
+            res = QueueSubmit(&context->m_LogicalDevice, 1, &submit_info, fence);
         }
 
+        if (res == VK_SUCCESS)
+        {
+            context->m_ImageAvailableConsumed = 1;
+            res = vkWaitForFences(vk_device, 1, &fence, VK_TRUE, UINT64_MAX);
+        }
+        vkDestroyFence(vk_device, fence, NULL);
+        if (res == VK_SUCCESS)
+        {
+            res = stage_buffer.m_Allocation.MapMemory(vk_device);
+        }
+
+        const bool copied = res == VK_SUCCESS;
+        if (copied)
+        {
+            memcpy(buffer, stage_buffer.m_Allocation.m_MappedDataPtr, params.m_Width * params.m_Height * 4);
+            if (format == VK_FORMAT_R8G8B8A8_UNORM)
+            {
+                SwizzleRGBAToBGRA(buffer, params.m_Width * params.m_Height);
+            }
+        }
+        else
+        {
+            dmLogError("VulkanGetRenderTargetPixels: failed to read staging buffer (%s)", VkResultToStr(res));
+        }
         DestroyDeviceBufferDeferred(context, &stage_buffer);
 
         // Continue the frame with a fresh command buffer. Flip must not wait on
         // the acquire semaphore again, and dynamic state needs to be rebound.
         res = vkResetCommandBuffer(vk_command_buffer, 0);
-        CHECK_VK_ERROR(res);
         VkCommandBufferBeginInfo begin_info = {};
         begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin_info.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
-        res = vkBeginCommandBuffer(vk_command_buffer, &begin_info);
-        CHECK_VK_ERROR(res);
+        if (res == VK_SUCCESS)
+        {
+            res = vkBeginCommandBuffer(vk_command_buffer, &begin_info);
+        }
+
+        if (res != VK_SUCCESS)
+        {
+            dmLogError("VulkanGetRenderTargetPixels: failed to resume frame (%s)", VkResultToStr(res));
+            return READBACK_RESULT_ERROR;
+        }
         context->m_CurrentPipeline = 0;
         context->m_ViewportChanged = 1;
         context->m_PolygonOffsetChanged = 1;
@@ -7038,6 +7081,8 @@ namespace dmGraphics
         {
             BeginRenderPass(context, currentt_rt_h);
         }
+
+        return copied ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
     }
 
     static HWindow VulkanGetWindow(HContext context)

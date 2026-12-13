@@ -100,7 +100,7 @@ struct EngineGraphicsTest : jc_test_base_class
         ++g_ActiveTest->m_ContextAttempts;
         g_ActiveTest->m_LastContextParams = params;
         bool fail = g_ActiveTest->m_Adapters[GetAdapterIndex()].m_FailContext;
-        g_ActiveTest->m_Context = fail ? 0 : (dmGraphics::HContext) g_ActiveTest;
+        g_ActiveTest->m_Context = fail ? 0 : &g_ActiveTest->m_GraphicsContext;
         return g_ActiveTest->m_Context;
     }
 
@@ -191,6 +191,8 @@ struct EngineGraphicsTest : jc_test_base_class
 
         return dmEngine::InitializeGraphics(m_ContextParams.m_Window, m_WindowParams, m_ContextParams, automatic);
     }
+
+    dmGraphics::GraphicsContext m_GraphicsContext;
 
     AdapterState              m_Adapters[ADAPTER_COUNT];
     AdapterIndex              m_AttemptedAdapters[ADAPTER_COUNT];

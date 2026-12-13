@@ -96,7 +96,7 @@ struct GraphicsAdapterTest : jc_test_base_class
 
     static dmGraphics::HContext NewContext(const dmGraphics::ContextParams&)
     {
-        g_ActiveTest->m_Context = (dmGraphics::HContext) g_ActiveTest;
+        g_ActiveTest->m_Context = &g_ActiveTest->m_GraphicsContext;
         return g_ActiveTest->m_Context;
     }
 
@@ -147,6 +147,8 @@ struct GraphicsAdapterTest : jc_test_base_class
         dmGraphics::Finalize();
         g_ActiveTest = 0;
     }
+
+    dmGraphics::GraphicsContext m_GraphicsContext;
 
     AdapterState         m_Adapters[ADAPTER_COUNT];
     dmGraphics::HContext m_Context;

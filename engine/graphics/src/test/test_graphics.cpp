@@ -3025,6 +3025,120 @@ TEST_F(ColorOnlyBackbufferTest, OffscreenDepthStencil)
     DeleteRenderTarget(m_Context, target);
 }
 
+// The next frame can store the window again, but a depth clear alone cannot restore its color.
+TEST_F(dmGraphicsTest, TransientBackbufferReadback)
+{
+    using namespace dmGraphics;
+    SetContextFeatureSupported(m_Context, CONTEXT_FEATURE_BACKBUFFER_READBACK);
+    const BeginFrameFn begin_frame = m_Context->m_BeginFrame;
+    BeginFrame(m_Context);
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(m_Context, 0, transient);
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, 0, false));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, 0, true));
+    Flip(m_Context);
+
+    BeginFrame(m_Context);
+    Clear(m_Context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 1.0f, 0);
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, 0, true));
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, 0, true));
+    ASSERT_TRUE(m_Context->m_BeginFrame == begin_frame);
+    ASSERT_EQ(0u, m_Context->m_DiscardedColor0Count);
+    Flip(m_Context);
+}
+
+// Ordinary bindings dispatch directly to the adapter. A discarded target only
+// needs write tracking until its first stored color write, even with other discards pending.
+TEST_F(dmGraphicsTest, DiscardedColorDrawDispatch)
+{
+    using namespace dmGraphics;
+    const DrawFn         draw          = m_Context->m_Draw;
+    const DrawElementsFn draw_elements = m_Context->m_DrawElements;
+    const ClearFn        clear         = m_Context->m_Clear;
+    RenderTargetCreationParams params = InitializeRenderTargetParams(2, 2);
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    HRenderTarget a = NewRenderTarget(m_Context, BUFFER_TYPE_COLOR0_BIT, params);
+    HRenderTarget b = NewRenderTarget(m_Context, BUFFER_TYPE_COLOR0_BIT, params);
+    ASSERT_NE((HRenderTarget)0, a);
+    ASSERT_NE((HRenderTarget)0, b);
+
+    RenderTargetBindingParams binding = {};
+    binding.m_TransientBufferTypes = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    SetRenderTarget(m_Context, a, binding);
+    ASSERT_TRUE(m_Context->m_Draw == draw);
+    ASSERT_TRUE(m_Context->m_DrawElements == draw_elements);
+    ASSERT_TRUE(m_Context->m_Clear == clear);
+
+    binding.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(m_Context, a, binding);
+    SetRenderTarget(m_Context, a, binding);
+    SetRenderTarget(m_Context, b, binding);
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    ASSERT_EQ(2u, m_Context->m_DiscardedColor0Count);
+    ASSERT_TRUE(m_Context->m_Draw == draw);
+    SetRenderTarget(m_Context, a, RenderTargetBindingParams());
+    Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 0, 1);
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, a, true));
+
+    uint16_t indices[] = { 0, 1, 2 };
+    HIndexBuffer ib = NewIndexBuffer(m_Context, sizeof(indices), indices, BUFFER_USAGE_STATIC_DRAW);
+    DrawElements(m_Context, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, ib, 1);
+    DeleteIndexBuffer(ib);
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, a, true));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, b, true));
+    ASSERT_TRUE(m_Context->m_Draw == draw);
+    ASSERT_TRUE(m_Context->m_DrawElements == draw_elements);
+    ASSERT_TRUE(m_Context->m_Clear == clear);
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    DeleteRenderTarget(m_Context, b);
+    ASSERT_EQ(0u, m_Context->m_DiscardedColor0Count);
+    DeleteRenderTarget(m_Context, a);
+}
+
+// A discarded cubemap face needs a color write of its own. Drawing another
+// face or a draw with all color channels masked must not restore it.
+TEST_F(dmGraphicsTest, DiscardedColorReadbackPerFace)
+{
+    using namespace dmGraphics;
+    RenderTargetCreationParams params = InitializeRenderTargetParams(2, 2);
+    params.m_TextureType = TEXTURE_TYPE_CUBE_MAP;
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    HRenderTarget target = NewRenderTarget(m_Context, BUFFER_TYPE_COLOR0_BIT, params);
+    ASSERT_NE((HRenderTarget)0, target);
+    RenderTargetBindingParams binding = {};
+    binding.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_X;
+    SetRenderTarget(m_Context, target, binding);
+    binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_Z;
+    SetRenderTarget(m_Context, target, binding);
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, target, false));
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, target, true));
+
+    SetRenderTarget(m_Context, target, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, target, true));
+    binding.m_TransientBufferTypes = 0;
+    SetRenderTarget(m_Context, target, binding);
+    SetColorMask(m_Context, false, false, false, false);
+    Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, target, true));
+    SetColorMask(m_Context, true, true, true, true);
+    Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, target, true));
+    binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_X;
+    SetRenderTarget(m_Context, target, binding);
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, target, true));
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ASSERT_EQ(0u, m_Context->m_DiscardedColor0Count);
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    DeleteRenderTarget(m_Context, target);
+}
+
 TEST_F(dmGraphicsTest, TestRenderTargetSampleCountConformance)
 {
     const uint32_t supported = 1 | 2 | 4 | 8;
@@ -3441,6 +3555,28 @@ TEST(Graphics, SwizzleRGBAToBGRA)
 
     dmGraphics::SwizzleRGBAToBGRA(pixels + 1, 0);
     ASSERT_EQ(0, memcmp(expected, pixels, sizeof(expected)));
+}
+
+// An unaligned odd-length readback swaps red and blue and preserves alpha and both guard bytes.
+TEST(Graphics, SwizzleRGBAToBGRAMultipleBlocks)
+{
+    const uint32_t count = 35;
+    uint8_t bytes[2 + count * 4];
+    for (uint32_t i = 0; i < sizeof(bytes); ++i)
+    {
+        bytes[i] = (uint8_t)i;
+    }
+
+    dmGraphics::SwizzleRGBAToBGRA(bytes + 1, count);
+    ASSERT_EQ(0, bytes[0]);
+    for (uint32_t i = 1; i < sizeof(bytes) - 1; i += 4)
+    {
+        ASSERT_EQ(i + 2, bytes[i]);
+        ASSERT_EQ(i + 1, bytes[i + 1]);
+        ASSERT_EQ(i, bytes[i + 2]);
+        ASSERT_EQ(i + 3, bytes[i + 3]);
+    }
+    ASSERT_EQ(sizeof(bytes) - 1, bytes[sizeof(bytes) - 1]);
 }
 
 TEST_F(dmGraphicsTest, TestTextureFormatBPP)
