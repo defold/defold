@@ -2239,15 +2239,16 @@ namespace dmGraphics
         }
     #endif
 
-        // GLFW 3.4 doesn't support static linking with vulkan,
-        // instead we need to pass in the function that loads symbol for any
-        // platform that is using GLFW.
-    #if (defined(__MACH__) && !defined(DM_PLATFORM_IOS)) || defined(DM_PLATFORM_LINUX)
+    #if defined(DM_PLATFORM_LINUX)
         dmPlatform::VulkanSetLoader(vkGetInstanceProcAddr);
     #endif
 
         uint16_t extensionNameCount = 0;
         const char** extensionNames = GetExtensionNames(&extensionNameCount);
+        if (!extensionNameCount)
+        {
+            return false;
+        }
 
     #ifdef DM_VULKAN_VALIDATION
         dmArray<const char*> support_probe_extension_names;
@@ -2316,6 +2317,11 @@ namespace dmGraphics
 
             uint16_t extension_names_count;
             const char** extension_names = GetExtensionNames(&extension_names_count);
+            if (!extension_names_count)
+            {
+                return 0;
+            }
+
             uint16_t validation_layers_count;
             const char** validation_layers = GetValidationLayers(&validation_layers_count, params.m_UseValidationLayers);
             uint16_t validation_layers_ext_count;

@@ -726,6 +726,13 @@ namespace dmScript
         // [-1] instance
     }
 
+    void SetInstanceRaw(lua_State* L)
+    {
+        lua_pushinteger(L, (lua_Integer)INSTANCE_NAME_HASH);
+        lua_insert(L, -2);
+        lua_rawset(L, LUA_GLOBALSINDEX);
+    }
+
     void SetInstance(lua_State* L)
     {
         // [-1] instance

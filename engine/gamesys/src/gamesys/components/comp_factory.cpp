@@ -307,6 +307,11 @@ namespace dmGameSystem
 
     CompFactoryResult CompFactoryLoad(HFactoryWorld world, HFactoryComponent component, const FactoryLoadRequest& request)
     {
+        if (!request.m_Callback)
+        {
+            return COMP_FACTORY_RESULT_LOAD_ERROR;
+        }
+
         if (CompFactoryIsLoading(world, component))
         {
             dmLogError("Trying to load factory prototype resource when already loading.");

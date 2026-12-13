@@ -39,6 +39,7 @@ namespace dmGraphics
     }
 
     bool     TestNativeInit(const ContextParams& params);
+    bool     TestLoadVulkanLibrary();
     bool     TestNativeInitializeContext(HContext context);
     void     TestLoadVulkanFunctions(VkInstance instance);
     VkResult TestCreateInstance(VkInstance* instance, uint32_t api_version,
@@ -54,6 +55,7 @@ namespace dmGraphics
 #define NativeBeginFrame TestNativeBeginFrame
 #define NativeCancelFrame TestNativeCancelFrame
 #define NativeInit TestNativeInit
+#define LoadVulkanLibrary TestLoadVulkanLibrary
 #define NativeInitializeContext TestNativeInitializeContext
 #define LoadVulkanFunctions TestLoadVulkanFunctions
 #define CreateInstance TestCreateInstance
@@ -62,6 +64,7 @@ namespace dmGraphics
 #undef NativeBeginFrame
 #undef NativeCancelFrame
 #undef NativeInit
+#undef LoadVulkanLibrary
 #undef NativeInitializeContext
 #undef LoadVulkanFunctions
 #undef CreateInstance
@@ -71,6 +74,9 @@ static uint32_t g_HandleCount;
 static uint32_t g_DestroyedInstances;
 static uint32_t g_DestroyedSurfaces;
 static uint32_t g_DestroyedDevices;
+static bool g_HasSurfaceExtensions;
+static bool g_ExpectPortabilityEnumeration;
+static const uint32_t NO_INITIALIZATION_FAILURE = UINT32_MAX;
 static uint32_t g_FailureStage;
 static uint32_t g_ResourceCreationAttempts;
 static VkAttachmentDescription g_DepthStencilAttachments[4];
@@ -212,8 +218,9 @@ namespace dmPlatform
 {
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
-        *count = 0;
-        return 0;
+        static const char* extensions[] = { VK_KHR_SURFACE_EXTENSION_NAME, "VK_EXT_test_surface" };
+        *count = g_HasSurfaceExtensions ? DM_ARRAY_SIZE(extensions) : 0;
+        return g_HasSurfaceExtensions ? extensions : 0;
     }
 
     void VulkanSetLoader(PFN_vkGetInstanceProcAddr)
@@ -229,13 +236,30 @@ namespace dmGraphics
         return true;
     }
 
+    bool TestLoadVulkanLibrary()
+    {
+        return true;
+    }
+
     void TestLoadVulkanFunctions(VkInstance)
     {
     }
 
-    VkResult TestCreateInstance(VkInstance* instance, uint32_t, const char**, uint16_t,
+    VkResult TestCreateInstance(VkInstance* instance, uint32_t, const char** extensions, uint16_t count,
                                 const char**, uint16_t, const char**, uint16_t)
     {
+        const uint16_t expected_count = g_ExpectPortabilityEnumeration ? 3 : 2;
+        EXPECT_EQ(expected_count, count);
+        if (count == expected_count)
+        {
+            EXPECT_STREQ(VK_KHR_SURFACE_EXTENSION_NAME, extensions[0]);
+            EXPECT_STREQ("VK_EXT_test_surface", extensions[1]);
+            if (g_ExpectPortabilityEnumeration)
+            {
+                EXPECT_STREQ(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, extensions[2]);
+            }
+        }
+
         *instance = NewHandle<VkInstance>();
         return VK_SUCCESS;
     }
@@ -293,7 +317,7 @@ namespace dmGraphics
         InitializeVulkanTexture(&context->m_ResolveTexture);
         context->m_SwapChain = new SwapChain(context->m_WindowSurface, VK_SAMPLE_COUNT_1_BIT,
                                              capabilities, queues, &context->m_ResolveTexture, 0);
-        if (g_FailureStage >= 3)
+        if (g_FailureStage == 3 || g_FailureStage == 4)
         {
             memset(&capabilities.m_SurfaceCapabilities, 0, sizeof(capabilities.m_SurfaceCapabilities));
             capabilities.m_SurfaceCapabilities.currentExtent.width = 640;
@@ -335,7 +359,7 @@ namespace dmGraphics
         context->m_SwapChain->m_RenderFinishedSemaphores[1] = VK_NULL_HANDLE;
         context->m_ResolveTexture.m_Handle.m_Image = NewHandle<VkImage>();
         context->m_ResolveTexture.m_DeviceBuffer.m_Allocation.m_Handle.m_Memory = NewHandle<VkDeviceMemory>();
-        return false;
+        return g_FailureStage == NO_INITIALIZATION_FAILURE;
     }
 
 }
@@ -355,6 +379,8 @@ class VulkanInitializationTest : public jc_test_base_class
         g_DestroyedInstances = 0;
         g_DestroyedSurfaces = 0;
         g_DestroyedDevices = 0;
+        g_HasSurfaceExtensions = true;
+        g_ExpectPortabilityEnumeration = false;
         g_FailureStage = 0;
         g_ResourceCreationAttempts = 0;
         vkDestroyInstance = DestroyInstance;
@@ -511,6 +537,30 @@ TEST(VulkanSwapChainTest, BackbufferReadbackSupport)
     ASSERT_FALSE(IsContextFeatureSupported(&context, CONTEXT_FEATURE_BACKBUFFER_READBACK));
 }
 
+// Without a presentation path, opening a graphics context must never allocate a Vulkan instance.
+TEST_F(VulkanInitializationTest, NoSurfaceExtensions)
+{
+    g_HasSurfaceExtensions = false;
+    EXPECT_EQ((dmGraphics::HContext)0, dmGraphics::VulkanNewContext(m_Params));
+    EXPECT_EQ(0u, g_HandleCount);
+}
+
+// The probe must only try to create an instance when the backend supplies its presentation extensions.
+TEST_F(VulkanInitializationTest, SupportProbeUsesSurfaceExtensions)
+{
+    g_HasSurfaceExtensions = false;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(0u, g_HandleCount);
+
+    // The test driver has no devices, but its instance must use the backend's extension list.
+    g_HasSurfaceExtensions = true;
+#ifdef DM_VULKAN_VALIDATION
+    g_ExpectPortabilityEnumeration = true;
+#endif
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(1u, g_DestroyedInstances);
+}
+
 // Repeated zero-extent frames must release the Android render lock, and an active frame must never acquire it twice.
 TEST_F(VulkanInitializationTest, NativeFrameLifetime)
 {
@@ -624,6 +674,21 @@ TEST_F(VulkanInitializationTest, PartialRenderingResources)
     ASSERT_EQ(1, g_DestroyedInstances);
     ASSERT_EQ(1, g_DestroyedSurfaces);
     ASSERT_EQ(1, g_DestroyedDevices);
+}
+
+// Accepting a native close before graphics shutdown must still release each Vulkan resource exactly once.
+TEST_F(VulkanInitializationTest, CloseAfterNativeWindow)
+{
+    g_FailureStage = NO_INITIALIZATION_FAILURE;
+    dmGraphics::HContext context = dmGraphics::VulkanNewContext(m_Params);
+    ASSERT_NE((dmGraphics::HContext)0, context);
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    dmGraphics::VulkanCloseWindow(context);
+    dmGraphics::VulkanCloseWindow(context);
+    EXPECT_EQ(1u, g_DestroyedDevices);
+    EXPECT_EQ(1u, g_DestroyedSurfaces);
+    EXPECT_EQ(1u, g_DestroyedInstances);
+    dmGraphics::VulkanDeleteContext(context);
 }
 
 // A failure partway through swap-chain allocation must not destroy uninitialized array entries.

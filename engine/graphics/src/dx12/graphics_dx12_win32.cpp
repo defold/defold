@@ -174,6 +174,11 @@ DX12Context* DX12NativeCreate(const struct ContextParams& params)
     IDXGISwapChain* swap_chain_tmp = 0;
     hr = factory->CreateSwapChain(context->m_CommandQueue, &swap_chain_desc, &swap_chain_tmp);
     CHECK_HR_ERROR(hr);
+
+    // Let the game handle Alt+Enter so DXGI keeps the swap chain windowed.
+    hr = factory->MakeWindowAssociation(swap_chain_desc.OutputWindow, DXGI_MWA_NO_ALT_ENTER);
+    CHECK_HR_ERROR(hr);
+
     hr = swap_chain_tmp->QueryInterface(IID_PPV_ARGS(&context->m_SwapChain));
     swap_chain_tmp->Release();
     CHECK_HR_ERROR(hr);

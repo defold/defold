@@ -45,6 +45,7 @@ namespace dmGameSystem
 
     struct FactoryLoadRequest
     {
+        // Required. The component uses the callback to identify a pending load.
         void  (*m_Callback)(void* user_data, CompFactoryResult result);
         void* m_UserData;
     };
