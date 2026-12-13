@@ -378,7 +378,6 @@ namespace dmRender
         // GPU classification has already bypassed CPU visibility and packing.
         // Recover both here if a storage-buffer limit or allocation prevents compaction.
         batch->m_Computed = 0;
-        batch->m_SlotRevision = 0;
         batch->m_VisibleInstanceProgram = 0;
         if ((uint64_t)count * stride > UINT32_MAX)
         {
@@ -562,12 +561,12 @@ namespace dmRender
             return false;
         }
 
-        if (batch.m_Slots.Size() == gpu.m_RenderSlots.Size())
+        if (batch.m_SlotRevision == gpu.m_SlotRevision && batch.m_Slots.Size() == gpu.m_RenderSlots.Size())
         {
             return true;
         }
 
-        // Only inspect membership after an edit with an unchanged camera and layout.
+        // Assigning or moving a dense slot also dirties the item's inputs.
         // An edit to one mesh must not invalidate every other batch.
         for (uint32_t i = 0; i < batch.m_Slots.Size(); ++i)
         {
@@ -697,8 +696,12 @@ namespace dmRender
 
         bool cached_membership = gpu.m_DrawCache && batch->m_ListCache == gpu.m_DrawCache &&
                                  batch->m_ListGeneration == gpu.m_DrawCache->m_Generation && batch->m_CachedSlots == slots;
-        bool membership_changed = batch->m_SlotRevision != gpu.m_SlotRevision || batch->m_Slots.Size() != count ||
-                                  (!cached_membership && memcmp(batch->m_Slots.Begin(), slots, count * sizeof(uint32_t)));
+        // A slot edit requires checking this batch even when a new camera
+        // would otherwise skip the input check and just rerun compaction.
+        bool slots_changed = batch->m_SlotRevision != gpu.m_SlotRevision;
+        bool membership_changed = !batch->m_Computed || batch->m_Slots.Size() != count ||
+                                  (!cached_membership && memcmp(batch->m_Slots.Begin(), slots, count * sizeof(uint32_t))) ||
+                                  (slots_changed && BatchInputsChanged(context, *batch));
         batch->m_ListCache = gpu.m_DrawCache;
         batch->m_ListGeneration = gpu.m_DrawCache ? gpu.m_DrawCache->m_Generation : 0;
         batch->m_CachedSlots = gpu.m_DrawCache ? slots : 0;
@@ -743,7 +746,6 @@ namespace dmRender
             }
 
             dmGraphics::SetStorageBufferSubData(graphics, batch->m_SlotBuffer, 0, count * sizeof(uint32_t), gpu.m_UploadSlots.Begin());
-            batch->m_SlotRevision = gpu.m_SlotRevision;
             DM_PROPERTY_ADD_U32(rmtp_GpuInstanceUploadedBytes, count * sizeof(uint32_t));
         }
 
@@ -756,7 +758,7 @@ namespace dmRender
                          batch->m_Frustum.m_NumPlanes != gpu.m_Frustum.m_NumPlanes ||
                          memcmp(batch->m_Frustum.m_Planes, gpu.m_Frustum.m_Planes, gpu.m_Frustum.m_NumPlanes * sizeof(Vector4)) != 0 ||
                          (normal_offset >= 0 && memcmp(&batch->m_View, &context->m_View, sizeof(Matrix4)) != 0) ||
-                         BatchInputsChanged(context, *batch);
+                         (!slots_changed && BatchInputsChanged(context, *batch));
         if (recompute)
         {
             DM_PROFILE("GpuModelCompaction");
@@ -782,6 +784,7 @@ namespace dmRender
         }
 
         batch->m_Revision = gpu.m_Revision;
+        batch->m_SlotRevision = gpu.m_SlotRevision;
         // Statistics are optional. Cached compaction keeps its previous snapshot
         // instead of splitting a render pass for another copy of the same count.
         // If a previous readback is pending, capture the newer result once ready.

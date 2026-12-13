@@ -2012,6 +2012,46 @@ TEST_F(GpuIndirectTest, LocalBoundsReuseWorldTransforms)
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
+// Appending or removing an unrelated last slot must reuse the computed draw.
+// A change to the batch itself must still produce a fresh visibility count.
+TEST_F(GpuIndirectTest, UnrelatedSlotChangesReuseCompaction)
+{
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
+    dmRender::HRenderItem item = dmRender::NewRenderItem(m_Render, dispatch, 0);
+    dmRender::HRenderItem other = dmRender::NewRenderItem(m_Render, dispatch, 1);
+    dmRender::SetBoundingOBB(m_Render, item, Vector3(-0.5f), Vector3(0.5f));
+    dmRender::SetRenderItemGpuDriven(m_Render, item, true);
+    dmRender::Enable(m_Render, item, true);
+    m_Render->m_GpuCullingContext.m_StatisticsEnabled = 1;
+
+    dmRender::RenderObject object;
+    object.m_VertexCount = 36;
+    uint32_t slot = (uint32_t)item;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
+    dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.m_Batches[0];
+    ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
+    CompleteFrame();
+    dmGraphics::BeginFrame(m_Graphics);
+
+    dmRender::ClearRenderObjects(m_Render);
+    dmRender::SetRenderItemGpuDriven(m_Render, other, true);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
+    EXPECT_EQ((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
+    ASSERT_EQ(1u, batch->m_StatisticsVisible);
+
+    dmRender::ClearRenderObjects(m_Render);
+    dmRender::DeleteRenderItem(m_Render, other);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
+    EXPECT_EQ((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
+
+    dmRender::ClearRenderObjects(m_Render);
+    dmRender::Enable(m_Render, item, false);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
+    ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
+    dmRender::DeleteRenderItem(m_Render, item);
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+
 // Verifies CPU-only items consume no GPU slots and dense-slot moves refresh
 // unchanged batch membership without corrupting earlier submitted GPU work.
 TEST_F(GpuIndirectTest, DenseModelSlotsAndRecycling)
