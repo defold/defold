@@ -217,7 +217,7 @@ namespace dmDDF
             }
         }
 
-        // Check for missing fields and finalize repeated messages.
+        // Check for missing fields and finalize repeated arrays.
         for (int i = 0; i < desc->m_FieldCount; ++i)
         {
             const FieldDescriptor* f = &desc->m_Fields[i];
@@ -235,10 +235,10 @@ namespace dmDDF
             {
                 DoLoadDefaultField(load_context, f, message);
             }
-            else if (f->m_Label == LABEL_REPEATED && f->m_Type == TYPE_MESSAGE && (load_context->GetOptions() & OPTION_OFFSET_POINTERS))
+            else if (f->m_Label == LABEL_REPEATED && (load_context->GetOptions() & OPTION_OFFSET_POINTERS))
             {
-                // AddMessage needs the array address until all elements have been read.
-                message->StoreRepeatedMessageOffset(load_context, f);
+                // Keep the array address until all elements have been read.
+                message->StoreRepeatedOffset(load_context, f);
             }
         }
 

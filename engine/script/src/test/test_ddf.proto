@@ -81,6 +81,17 @@ message RepeatedContainer
     repeated RepeatedItem items = 1;
 }
 
+message RepeatedScores
+{
+    message Player
+    {
+        repeated uint32 scores = 1;
+        repeated string labels = 2;
+    }
+
+    repeated Player players = 1;
+}
+
 message NestedStrings
 {
     message Child
@@ -135,6 +146,11 @@ message ChoiceEnvelope
     }
 
     optional Content content = 1;
+}
+
+message RepeatedChoices
+{
+    repeated MessageChoice items = 1;
 }
 
 message LuaDDFBufferOverflow
