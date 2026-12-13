@@ -27,7 +27,7 @@
 #define MINIMP4_IMPLEMENTATION
 #include <minimp4.h>
 
-namespace dmRecord
+namespace dmRecorder
 {
     const uint32_t FRAME_QUEUE_SIZE = 3;
     const uint32_t MAX_CAPTURE_PIXELS = 4096 * 4096;
@@ -570,4 +570,4 @@ namespace dmRecord
         dmMutex::Delete(recording->m_Mutex);
         memset(recording, 0, sizeof(*recording));
     }
-} // namespace dmRecord
+} // namespace dmRecorder
