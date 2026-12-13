@@ -188,10 +188,10 @@ namespace dmRender
         uint32_t                        m_MaxDebugVertexCount;
         /// Enable the renderer's embedded model-culling program on supported
         /// contexts. Unsupported contexts retain CPU culling and ordinary draws.
-        bool                            m_GpuCullingEnabled;
+        uint8_t                         m_GpuCullingEnabled;
         /// Collect asynchronous GPU visibility statistics when compaction changes.
         /// Disabled by default; indirect rendering does not require readback.
-        bool                            m_GpuCullingStatistics;
+        uint8_t                         m_GpuCullingStatistics;
         /// Request threaded rendering. Defaults to false; subject to renderer capabilities.
         bool                            m_UseThread;
     };

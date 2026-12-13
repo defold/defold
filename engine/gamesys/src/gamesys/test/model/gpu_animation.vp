@@ -1,0 +1,19 @@
+#version 430
+
+in highp vec4 position;
+in highp mat4 custom_world;
+in highp vec4 animation_data;
+
+uniform Constants
+{
+    highp mat4 view_proj;
+    lowp vec4 tint;
+};
+
+out lowp vec4 color;
+
+void main()
+{
+    gl_Position = view_proj * (custom_world * position + animation_data);
+    color = tint;
+}

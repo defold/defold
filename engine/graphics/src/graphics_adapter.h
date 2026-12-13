@@ -146,7 +146,8 @@ namespace dmGraphics
     typedef void (*EnableStorageBufferFn)(HContext context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set);
     typedef void (*DisableStorageBufferFn)(HContext context, HStorageBuffer storage_buffer);
 
-    typedef HVertexBuffer (*GetStorageBufferVertexBufferFn)(HContext context, HStorageBuffer buffer);
+    typedef HStorageBuffer (*GetBoundStorageBufferFn)(HContext context, uint32_t set, uint32_t binding);
+    typedef HVertexBuffer (*GetStorageBufferVertexViewFn)(HContext context, HStorageBuffer buffer);
     typedef void (*DrawElementsIndirectFn)(HContext context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset);
     typedef HAsyncBufferReadback (*RequestStorageBufferReadbackFn)(HContext context, HStorageBuffer buffer, uint32_t offset, uint32_t size);
     typedef bool (*PollStorageBufferReadbackFn)(HAsyncBufferReadback request, void* data);
@@ -248,7 +249,8 @@ namespace dmGraphics
         GetStorageBufferSizeFn m_GetStorageBufferSize;
         EnableStorageBufferFn m_EnableStorageBuffer;
         DisableStorageBufferFn m_DisableStorageBuffer;
-        GetStorageBufferVertexBufferFn m_GetStorageBufferVertexBuffer;
+        GetBoundStorageBufferFn m_GetBoundStorageBuffer;
+        GetStorageBufferVertexViewFn m_GetStorageBufferVertexView;
         DrawElementsIndirectFn m_DrawElementsIndirect;
         RequestStorageBufferReadbackFn m_RequestStorageBufferReadback;
         PollStorageBufferReadbackFn m_PollStorageBufferReadback;
@@ -258,6 +260,17 @@ namespace dmGraphics
 
     #define DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, fn_name) \
         tbl.m_##fn_name = adapter_name##fn_name
+    #define DM_REGISTER_OPTIONAL_GRAPHICS_FUNCTION(tbl, fn_name) \
+        tbl.m_##fn_name = 0
+
+    #define DM_REGISTER_INDIRECT_DRAW_FUNCTIONS(tbl, adapter_name) \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetBoundStorageBuffer); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetStorageBufferVertexView); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DrawElementsIndirect); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, RequestStorageBufferReadback); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, PollStorageBufferReadback); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DeleteStorageBufferReadback)
+
     #define DM_REGISTER_GRAPHICS_FUNCTION_TABLE(tbl, adapter_name) \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, NewContext); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DeleteContext); \
@@ -353,11 +366,12 @@ namespace dmGraphics
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetStorageBufferSize); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, EnableStorageBuffer); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DisableStorageBuffer); \
-        tbl.m_GetStorageBufferVertexBuffer = 0; \
-        tbl.m_DrawElementsIndirect = 0; \
-        tbl.m_RequestStorageBufferReadback = 0; \
-        tbl.m_PollStorageBufferReadback = 0; \
-        tbl.m_DeleteStorageBufferReadback = 0;
+        DM_REGISTER_OPTIONAL_GRAPHICS_FUNCTION(tbl, GetBoundStorageBuffer); \
+        DM_REGISTER_OPTIONAL_GRAPHICS_FUNCTION(tbl, GetStorageBufferVertexView); \
+        DM_REGISTER_OPTIONAL_GRAPHICS_FUNCTION(tbl, DrawElementsIndirect); \
+        DM_REGISTER_OPTIONAL_GRAPHICS_FUNCTION(tbl, RequestStorageBufferReadback); \
+        DM_REGISTER_OPTIONAL_GRAPHICS_FUNCTION(tbl, PollStorageBufferReadback); \
+        DM_REGISTER_OPTIONAL_GRAPHICS_FUNCTION(tbl, DeleteStorageBufferReadback)
 }
 
 #endif

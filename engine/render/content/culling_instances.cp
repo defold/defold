@@ -1,5 +1,9 @@
 #version 430
 
+// Test each candidate slot's bounds against the frustum using its world transform.
+// Write visible slots or packed instance matrices and the indirect draw's instance
+// count. The renderer supplies the other four indexed draw arguments.
+
 // Must match dmRender::BoundingVolumeType.
 const uint BOUNDING_VOLUME_NONE = 0u;
 const uint BOUNDING_VOLUME_SPHERE = 1u;
@@ -40,7 +44,7 @@ layout(std140, binding = 5) uniform Constants
     // and world matrix word offset (negative when the layout omits it).
     vec4 culling_params;
     // Normal matrix word offset (negative when absent), visible-ID output flag,
-    // normal matrix dimension (3 or 4), and one unused component.
+    // normal matrix dimension (3 or 4), and compaction pass.
     vec4 instance_params;
     mat4 view;
 };
@@ -106,24 +110,8 @@ bool visible(uint offset, uint type, mat4 world)
     return true;
 }
 
-void main()
+mat4 read_world(uint slot)
 {
-    uint index = gl_GlobalInvocationID.x;
-    if (index >= uint(culling_params.x))
-    {
-        return;
-    }
-
-    uint slot = slots[index];
-    // Each bounds record occupies eight words, matching GpuCullingBounds.
-    uint offset = slot * 8;
-    uint type = bounds_words[offset];
-    if (type == BOUNDING_VOLUME_NONE)
-    {
-        return;
-    }
-
-    // The same persistent transform supplies OBB culling and instance output.
     mat4 world;
     for (uint column = 0; column < 4; ++column)
     {
@@ -132,15 +120,12 @@ void main()
             world[column][row] = world_words[slot * 16 + column * 4 + row];
         }
     }
+    return world;
+}
 
-    if (!visible(offset, type, world))
-    {
-        return;
-    }
-
-    // Opaque batches may compact in any order; blending uses the CPU path.
-    // arguments[1] is the instance count in the indexed indirect draw command.
-    uint destination = atomicAdd(arguments[1], 1) * uint(culling_params.z);
+void write_instance(uint slot, mat4 world, uint index)
+{
+    uint destination = index * uint(culling_params.z);
 
     // Visible-ID shaders fetch persistent transforms, so only the slot is output.
     if (instance_params.y > 0.0)
@@ -168,4 +153,139 @@ void main()
             instance_words[destination + uint(instance_params.x) + i] = floatBitsToUint(normal[i / dimension][i % dimension]);
         }
     }
+}
+
+// Each workgroup stores a count and a 128-bit visibility mask after the five
+// indirect arguments. A single group needs no scratch storage or extra dispatch.
+const uint GROUP_SIZE = 128u;
+const uint GROUP_WORDS = 5u;
+const uint ARGUMENT_WORDS = 5u;
+shared uint visibility[4];
+shared uint totals[128];
+
+// One workgroup converts counts to exclusive offsets. Each lane owns a contiguous
+// range of groups, so the scan costs linear work even for very large batches.
+void scan_counts(uint groups, uint lane)
+{
+    uint length = (groups + GROUP_SIZE - 1u) / GROUP_SIZE;
+    uint begin = lane * length;
+    uint end = min(begin + length, groups);
+    uint sum = 0u;
+    for (uint i = begin; i < end; ++i)
+    {
+        sum += arguments[ARGUMENT_WORDS + i * GROUP_WORDS];
+    }
+    totals[lane] = sum;
+    barrier();
+
+    if (lane == 0u)
+    {
+        uint count = 0u;
+        for (uint i = 0u; i < GROUP_SIZE; ++i)
+        {
+            uint value = totals[i];
+            totals[i] = count;
+            count += value;
+        }
+        arguments[1] = count;
+    }
+    barrier();
+
+    uint offset = totals[lane];
+    for (uint i = begin; i < end; ++i)
+    {
+        uint word = ARGUMENT_WORDS + i * GROUP_WORDS;
+        uint value = arguments[word];
+        arguments[word] = offset;
+        offset += value;
+    }
+}
+
+void main()
+{
+    uint count = uint(culling_params.x);
+    uint lane = gl_LocalInvocationID.x;
+    uint index = gl_GlobalInvocationID.x;
+    uint group = ARGUMENT_WORDS + gl_WorkGroupID.x * GROUP_WORDS;
+    uint word = lane / 32u;
+    uint bit = 1u << (lane % 32u);
+    uint pass = uint(instance_params.w);
+
+    if (pass == 1u)
+    {
+        scan_counts((count + GROUP_SIZE - 1u) / GROUP_SIZE, lane);
+        return;
+    }
+
+    uint slot = 0u;
+    mat4 world;
+    if (lane < 4u)
+    {
+        visibility[lane] = 0u;
+        if (pass == 2u)
+        {
+            visibility[lane] = arguments[group + 1u + lane];
+        }
+    }
+    barrier();
+
+    if (pass == 0u)
+    {
+        if (index < count)
+        {
+            slot = slots[index];
+            uint offset = slot * 8u;
+            uint type = bounds_words[offset];
+            world = read_world(slot);
+            if (type != BOUNDING_VOLUME_NONE && visible(offset, type, world))
+            {
+                atomicOr(visibility[word], bit);
+            }
+        }
+        barrier();
+
+        if (lane == 0u)
+        {
+            uint total = 0u;
+            for (uint i = 0u; i < 4u; ++i)
+            {
+                total += uint(bitCount(visibility[i]));
+            }
+            if (count > GROUP_SIZE)
+            {
+                arguments[group] = total;
+            }
+            else
+            {
+                arguments[1] = total;
+            }
+        }
+        if (count > GROUP_SIZE)
+        {
+            if (lane < 4u)
+            {
+                arguments[group + 1u + lane] = visibility[lane];
+            }
+            return;
+        }
+    }
+
+    if ((visibility[word] & bit) == 0u)
+    {
+        return;
+    }
+
+    // Count visible predecessors, preserving the CPU's gl_InstanceIndex order.
+    uint destination = uint(bitCount(visibility[word] & (bit - 1u)));
+    for (uint i = 0u; i < word; ++i)
+    {
+        destination += uint(bitCount(visibility[i]));
+    }
+    if (pass == 2u)
+    {
+        destination += arguments[group];
+        slot = slots[index];
+        world = read_world(slot);
+    }
+    write_instance(slot, world, destination);
 }

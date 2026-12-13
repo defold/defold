@@ -1178,6 +1178,7 @@ TEST_F(dmGraphicsTest, OrdinaryReadOnlyStorageBuffers)
         storage[i].m_Type.m_Type.m_TypeIndex = 0;
         storage[i].m_Bindinginfo.m_BlockSize = 16;
     }
+
     shader.Get()->m_Reflection.m_StorageBuffers.m_Data = storage;
     shader.Get()->m_Reflection.m_StorageBuffers.m_Count = DM_ARRAY_SIZE(storage);
     for (uint32_t mode = 0; mode < 2; ++mode)
@@ -1192,6 +1193,7 @@ TEST_F(dmGraphicsTest, OrdinaryReadOnlyStorageBuffers)
             storage[i].m_StageFlags |= dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
         }
     }
+
     graphics->m_Limits.m_MaxStorageBuffersPerStage = previous_limit;
 }
 

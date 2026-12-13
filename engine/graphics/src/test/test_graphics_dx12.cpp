@@ -1740,6 +1740,7 @@ TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
     {
         compute.m_Desc.m_Reflection.m_StorageBuffers.m_Data[i].m_ResourceAccessFlags = SHADER_RESOURCE_ACCESS_READ | SHADER_RESOURCE_ACCESS_WRITE;
     }
+
     HProgram compute_program = compute.CreateProgram(GetContext());
     ASSERT_NE((HProgram)0, compute_program);
 
@@ -1768,12 +1769,14 @@ TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
     HStorageBuffer instances = NewStorageBuffer(GetContext(), 48, 0, BUFFER_USAGE_DYNAMIC_DRAW);
     ASSERT_NE((HStorageBuffer)0, arguments);
     ASSERT_NE((HStorageBuffer)0, instances);
-    HVertexBuffer vertices = GetStorageBufferVertexBuffer(GetContext(), instances);
+    HVertexBuffer vertices = GetStorageBufferVertexView(GetContext(), instances);
     ASSERT_NE((HVertexBuffer)0, vertices);
     HVertexStreamDeclaration streams = NewVertexStreamDeclaration(GetContext(), VERTEX_STEP_FUNCTION_INSTANCE);
     AddVertexStream(streams, "instance", 4, TYPE_FLOAT, false);
     HVertexDeclaration declaration = NewVertexDeclaration(GetContext(), streams);
-    const uint32_t     counts[] = { 2, 0, 1 };
+    uint16_t direct_indices[] = { 0, 1, 2 };
+    HIndexBuffer direct = NewIndexBuffer(GetContext(), sizeof(direct_indices), direct_indices, BUFFER_USAGE_STATIC_DRAW);
+    const uint32_t     counts[] = { 2, 0, 1, 0 };
     const Type         types[] = { TYPE_UNSIGNED_SHORT, TYPE_UNSIGNED_INT };
     for (uint32_t t = 0; t < DM_ARRAY_SIZE(types); ++t)
     {
@@ -1793,16 +1796,27 @@ TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
             EnableProgram(GetContext(), draw_program);
             EnableVertexBuffer(GetContext(), vertices, 0);
             EnableVertexDeclaration(GetContext(), declaration, 0, 0, draw_program);
+            // Bind A, draw indirectly with B, then rebind A. B starts with a degenerate triangle.
+            DrawElements(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, direct, 2);
             Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 0, 1, 0);
             DrawElementsIndirect(GetContext(), PRIMITIVE_TRIANGLES, types[t], indices, arguments, 16);
+            bool rebind = c == DM_ARRAY_SIZE(counts) - 1;
+            if (rebind)
+            {
+                DrawElements(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, direct, 2);
+            }
+
             uint8_t pixels[8 * 4 * 4] = {};
             ReadPixels(GetContext(), 0, 0, 8, 4, pixels, sizeof(pixels));
-            ASSERT_NEAR(counts[c] > 0 ? 64 : 0, pixels[(1 * 8 + 1) * 4 + 1], 1);
+            ASSERT_NEAR((counts[c] || rebind) ? 64 : 0, pixels[(1 * 8 + 1) * 4 + 1], 1);
             ASSERT_NEAR(counts[c] > 1 ? 191 : 0, pixels[(1 * 8 + 5) * 4 + 1], 1);
             SubmitAndWait();
         }
+
         DeleteIndexBuffer(indices);
     }
+
+    DeleteIndexBuffer(direct);
     DisableVertexDeclaration(GetContext(), declaration);
     DisableVertexBuffer(GetContext(), vertices);
     DeleteVertexDeclaration(declaration);

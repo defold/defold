@@ -28,13 +28,15 @@ Each component type will calculate this visibility based, allowing each type to 
 
 ### GPU model culling
 
-GPU frustum culling and indexed indirect drawing are enabled by default for eligible instanced models. Set `render.gpu_culling = 0` in `game.project` to disable them. Metal, Vulkan, WebGPU and DirectX 12 support this path when the device provides compute shaders, storage buffers and indirect drawing; unsupported graphics contexts use CPU culling.
+GPU frustum culling and indexed indirect drawing are enabled by default for eligible instanced models. Set `render.gpu_culling = 0` in `game.project` to disable them. Metal, Vulkan, WebGPU and DirectX 12 support this path on devices with compute shaders, storage buffers and indirect drawing.
 
-The renderer embeds `engine/render/content/culling_instances.cp` and initializes it in `render_gpu_culling.cpp`. The engine passes the enable setting to the render context.
+The renderer embeds `engine/render/content/culling_instances.cp` and initializes it in `render_gpu_culling.cpp`. Eligible models use indexed geometry, local vertex space and instance attributes containing only world or normal matrices. Skinned models, morph targets, animation data and dynamic vertex attributes use CPU culling.
 
-Eligible models use indexed geometry, local vertex space and an instance layout containing world and/or normal matrices. Skinned models, morph targets and dynamic vertex attributes retain CPU culling. The renderer also uses the CPU path for material overrides, blending, stencil tests, disabled depth testing or depth writes, and depth comparisons other than less/less-equal/greater/greater-equal. These passes require instance order, which GPU compaction does not preserve. Storage-buffer allocation failures or device limits fall back to CPU culling and conventional instancing.
+GPU culling is limited to opaque depth-writing passes with a less, less-equal, greater or greater-equal depth test. Material overrides, blending and stencil tests use the CPU path. The renderer also falls back to CPU culling when GPU batches could exhaust the draw budget before visibility is known, or when storage buffers are unavailable.
 
-GPU batches retain bounds and world matrices between frames and upload changed values. Compute compacts visible instances, and indirect drawing consumes their count without CPU readback. Shaders opt in to fetching matrices through visible IDs with `#define DM_USE_INSTANCE_TRANSFORM_BUFFER`. The optional `/builtins/materials/instance_transforms.glsl` helper supplies the standard transform lookup:
+The renderer retains bounds and world matrices between frames and uploads changed values. Compute preserves instance order so shaders see the same `gl_InstanceIndex` as conventional instancing. Up to 128 candidates fit in one workgroup. Larger batches first generate visibility masks, then scan group counts and write visible instances in order. The draw consumes the resulting count without CPU readback.
+
+Shaders opt in to fetching matrices through visible IDs with `#define DM_USE_INSTANCE_TRANSFORM_BUFFER`. The optional `/builtins/materials/instance_transforms.glsl` helper supplies the standard transform lookup.
 
 ```glsl
 #version 430
@@ -48,9 +50,11 @@ void main()
 }
 ```
 
-The include declares an ordinary `mtx_world` instance attribute for conventional drawing. When `DM_USE_INSTANCE_TRANSFORM_BUFFER` is defined, Bob compiles a second variant with `DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER` defined, which fetches the persistent matrix using the compacted visible ID on Metal, Vulkan and WebGPU. The compiler checks the opt-in define, not the include path; the same code can be included from another file or written inline. DirectX 12 uses matrix compaction. The material must mark `mtx_world` as an instanced world matrix. Define `DM_INSTANCE_WORLD_ATTRIBUTE` before the include to use a custom attribute name. Other instanced shaders and layouts continue to use matrix compaction; their SPIR-V is not rewritten.
+The include declares an ordinary `mtx_world` instance attribute for conventional drawing. Both Bob and the editor compile the optional variant with `DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER` for Metal, Vulkan and WebGPU. The material must mark `mtx_world` as an instanced world matrix. Define `DM_INSTANCE_WORLD_ATTRIBUTE` before the include to use a custom attribute name.
 
-The renderer retains optional asynchronous visibility statistics, with collection disabled by default and no project setting to enable it. Counts can describe an earlier completed frame; rendering does not wait for or depend on the readbacks.
+The variant reserves descriptor set 3 for transforms and visible IDs. If the original shader uses this set or the variant changes material bindings or uniform layouts, the renderer uses matrix compaction with the original shader. DirectX 12 also uses matrix compaction.
+
+The renderer retains optional asynchronous visibility statistics, with collection disabled by default and no project setting to enable it. Counts can describe an earlier completed frame. Rendering never waits for the readbacks.
 
 ## Batching
 

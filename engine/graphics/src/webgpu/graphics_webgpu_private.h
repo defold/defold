@@ -73,11 +73,18 @@ namespace dmGraphics
 
     struct WebGPUStorageBuffer
     {
+        WebGPUStorageBuffer()
+        : m_VertexBuffer(WGPUBufferUsage_Vertex)
+        , m_LastRenderPass(0)
+        , m_RenderPassAccess(0)
+        {
+        }
+
         StorageBuffer m_Base;
         WGPUBuffer    m_Buffer;
-        WebGPUBuffer  m_VertexBuffer = WebGPUBuffer(WGPUBufferUsage_Vertex);
-        uint64_t      m_LastRenderPass = 0;
-        uint8_t       m_RenderPassAccess = 0;
+        WebGPUBuffer  m_VertexBuffer;
+        uint64_t      m_LastRenderPass;
+        uint8_t       m_RenderPassAccess;
     };
 
     struct WebGPUShaderModule

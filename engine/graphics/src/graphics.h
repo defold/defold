@@ -127,6 +127,8 @@ namespace dmGraphics
     };
 
     // Translation table to translate RenderTargetAttachment to BufferType
+    typedef struct AsyncBufferReadback* HAsyncBufferReadback;
+
     struct AttachmentToBufferType
     {
         BufferType m_AttachmentToBufferType[MAX_ATTACHMENT_COUNT];
@@ -469,9 +471,11 @@ namespace dmGraphics
 
     void     DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count);
     void     DispatchCompute(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z);
+    // Returns the buffer displaced by a temporary binding, or zero for an empty slot.
+    HStorageBuffer GetBoundStorageBuffer(HContext context, uint32_t set, uint32_t binding);
     // Borrows the storage allocation as a vertex buffer. The storage owner retains
     // lifetime; do not delete or update this borrowed handle as a vertex buffer.
-    HVertexBuffer GetStorageBufferVertexBuffer(HContext context, HStorageBuffer buffer);
+    HVertexBuffer GetStorageBufferVertexView(HContext context, HStorageBuffer buffer);
     // Arguments are five 32-bit words: index count, instance count, first index,
     // signed base vertex, base instance. Requires CONTEXT_FEATURE_INDIRECT_DRAW.
     void DrawElementsIndirect(HContext context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset);
@@ -482,7 +486,6 @@ namespace dmGraphics
     // invalidate the returned handle. Unused companions allocate no GPU program.
     HProgram GetVisibleInstanceProgram(HContext context, HProgram program, dmhash_t world_attribute);
 
-    typedef struct AsyncBufferReadback* HAsyncBufferReadback;
     // Encodes a snapshot copy in the current frame without submitting or waiting.
     // Offset and size must be multiples of four bytes, and size must be nonzero.
     // Returns zero for unsupported requests, invalid ranges or allocation failure.

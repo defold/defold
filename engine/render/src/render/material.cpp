@@ -327,6 +327,7 @@ namespace dmRender
         {
             return 0;
         }
+
         const dmArray<dmGraphics::VertexAttributeInfo>& attributes = material->m_VertexAttributeInfos;
         for (uint32_t i = 0; i < attributes.Size(); ++i)
         {
@@ -337,6 +338,7 @@ namespace dmRender
                 return dmGraphics::GetVisibleInstanceProgram(GetGraphicsContext(material->m_RenderContext), material->m_Program, attribute.m_NameHash);
             }
         }
+
         return 0;
     }
 
@@ -359,6 +361,7 @@ namespace dmRender
         CreateAttributes(graphics_context, m);
         CreateVertexDeclarations(graphics_context, m);
         CreateConstants(graphics_context, m);
+        GetMaterialVisibleInstanceProgram(m);
 
         bool has_light_buffer;
         uint16_t light_buffer_set;

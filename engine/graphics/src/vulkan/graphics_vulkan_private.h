@@ -51,6 +51,9 @@ namespace dmGraphics
         : m_Base()
         , m_MappedDataPtr(0)
         , m_Usage(0)
+        , m_StorageWriteAccess(0)
+        , m_StorageWriteStages(0)
+        , m_StorageReadStages(0)
         , m_Destroyed(0)
         {
             memset(&m_Handle, 0, sizeof(m_Handle));
@@ -59,6 +62,9 @@ namespace dmGraphics
         : m_Base()
         , m_MappedDataPtr(0)
         , m_Usage(usage)
+        , m_StorageWriteAccess(0)
+        , m_StorageWriteStages(0)
+        , m_StorageReadStages(0)
         , m_Destroyed(0)
         {
             memset(&m_Handle, 0, sizeof(m_Handle));
@@ -75,8 +81,9 @@ namespace dmGraphics
         void*              m_MappedDataPtr;
         VulkanHandle       m_Handle;
         VkBufferUsageFlags m_Usage;
-        VkAccessFlags      m_StorageAccess = 0;
-        VkPipelineStageFlags m_StorageStages = 0;
+        VkAccessFlags        m_StorageWriteAccess;
+        VkPipelineStageFlags m_StorageWriteStages;
+        VkPipelineStageFlags m_StorageReadStages;
         uint32_t           m_Destroyed  : 1;
 
         VkResult MapMemory(VkDevice vk_device, uint32_t offset = 0, uint32_t size = 0);

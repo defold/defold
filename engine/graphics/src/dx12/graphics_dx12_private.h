@@ -88,13 +88,13 @@ namespace dmGraphics
 
     struct DX12DeviceBuffer
     {
-        Buffer          m_Base;
-        ID3D12Resource* m_Resource;
-        uint8_t*        m_MappedDataPtr;
-        uint32_t        m_DataSize;  // Valid/uploaded bytes
-        uint32_t        m_Capacity;  // Allocated resource size in bytes
+        Buffer                m_Base;
+        ID3D12Resource*       m_Resource;
+        uint8_t*              m_MappedDataPtr;
         D3D12_RESOURCE_STATES m_ResourceState;
-        uint32_t        m_Destroyed : 1;
+        uint32_t              m_DataSize;  // Valid/uploaded bytes
+        uint32_t              m_Capacity;  // Allocated resource size in bytes
+        uint32_t              m_Destroyed : 1;
     };
 
     struct DX12UniformBuffer

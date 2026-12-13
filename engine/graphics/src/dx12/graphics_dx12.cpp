@@ -2228,7 +2228,7 @@ namespace dmGraphics
         }
     }
 
-    static HRESULT CreateDeviceBuffer(DX12Context* context, DX12DeviceBuffer* device_buffer, uint32_t size, D3D12_RESOURCE_FLAGS resource_flags = D3D12_RESOURCE_FLAG_NONE)
+    static HRESULT CreateDeviceBuffer(DX12Context* context, DX12DeviceBuffer* device_buffer, uint32_t size, D3D12_RESOURCE_FLAGS resource_flags)
     {
         assert(device_buffer->m_Resource == 0x0);
 
@@ -2413,14 +2413,14 @@ namespace dmGraphics
         // deferred release on every SetBufferData when sizes are stable across frames.
         if (device_buffer->m_Destroyed || device_buffer->m_Resource == 0x0)
         {
-            HRESULT hr = CreateDeviceBuffer(context, device_buffer, data_size);
+            HRESULT hr = CreateDeviceBuffer(context, device_buffer, data_size, D3D12_RESOURCE_FLAG_NONE);
             CHECK_HR_ERROR(hr);
             state_before_copy = D3D12_RESOURCE_STATE_COMMON;
         }
         else if (device_buffer->m_Capacity < data_size)
         {
             DestroyResourceDeferred(context->m_FrameResources[context->m_CurrentFrameIndex], device_buffer);
-            HRESULT hr = CreateDeviceBuffer(context, device_buffer, data_size);
+            HRESULT hr = CreateDeviceBuffer(context, device_buffer, data_size, D3D12_RESOURCE_FLAG_NONE);
             CHECK_HR_ERROR(hr);
             state_before_copy = D3D12_RESOURCE_STATE_COMMON;
         }
@@ -2569,8 +2569,10 @@ namespace dmGraphics
 
         buffer->m_BaseStorageBuffer.m_Size  = size;
         buffer->m_BaseStorageBuffer.m_Usage = buffer_usage;
-        if (FAILED(CreateDeviceBuffer(context, &buffer->m_DeviceBuffer, size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)))
+        HRESULT hr = CreateDeviceBuffer(context, &buffer->m_DeviceBuffer, size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        if (FAILED(hr))
         {
+            dmLogOnceError("DX12 failed to allocate a %u-byte storage buffer (HRESULT 0x%08x).", size, (unsigned int)hr);
             delete buffer;
             return 0;
         }
@@ -2616,8 +2618,10 @@ namespace dmGraphics
         if (buffer->m_DeviceBuffer.m_Resource == 0 || buffer->m_DeviceBuffer.m_Capacity < size)
         {
             DX12DeviceBuffer replacement = {};
-            if (FAILED(CreateDeviceBuffer(context, &replacement, size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)))
+            HRESULT hr = CreateDeviceBuffer(context, &replacement, size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            if (FAILED(hr))
             {
+                dmLogOnceError("DX12 failed to resize a %u-byte storage buffer (HRESULT 0x%08x).", size, (unsigned int)hr);
                 return;
             }
             DestroyResourceDeferred(context->m_FrameResources[context->m_CurrentFrameIndex], &buffer->m_DeviceBuffer);
@@ -2643,10 +2647,16 @@ namespace dmGraphics
         return ((DX12StorageBuffer*) storage_buffer)->m_BaseStorageBuffer.m_Size;
     }
 
-    static HVertexBuffer DX12GetStorageBufferVertexBuffer(HContext, HStorageBuffer storage_buffer)
+    static HVertexBuffer DX12GetStorageBufferVertexView(HContext, HStorageBuffer storage_buffer)
     {
-        // The borrowed vertex handle shares the allocation and its resource state.
+        // Bind the same device allocation as a vertex stream. All views share its resource state.
         return (HVertexBuffer)(&((DX12StorageBuffer*)storage_buffer)->m_DeviceBuffer);
+    }
+
+    static HStorageBuffer DX12GetBoundStorageBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        DX12Context* context = (DX12Context*)_context;
+        return (HStorageBuffer)context->m_CurrentStorageBuffers[set][binding];
     }
 
     static void DX12EnableStorageBuffer(HContext _context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set)
@@ -3255,6 +3265,7 @@ namespace dmGraphics
                         {
                             input_layout.OffsetCapacity(32);
                         }
+
                         // Later bindings override mesh attributes with instance attributes.
                         // D3D12 requires unique semantic/index pairs in the input layout.
                         uint32_t element = 0;
@@ -3267,6 +3278,7 @@ namespace dmGraphics
                                 break;
                             }
                         }
+
                         if (element == input_layout.Size())
                         {
                             input_layout.Push(desc);
@@ -3560,10 +3572,12 @@ namespace dmGraphics
         {
             state |= buffer->m_ResourceState;
         }
+
         if (buffer->m_ResourceState == state)
         {
             return;
         }
+
         context->m_CommandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::Transition(buffer->m_Resource, buffer->m_ResourceState, state));
         buffer->m_ResourceState = state;
     }
@@ -3631,6 +3645,7 @@ namespace dmGraphics
                     {
                         context->m_CommandList->ResourceBarrier(1, &CD3DX12_RESOURCE_BARRIER::UAV(buffer->m_DeviceBuffer.m_Resource));
                     }
+
                     TransitionDeviceBuffer(context, &buffer->m_DeviceBuffer, target_state);
 
                     frame_resources.m_ScratchBuffer.AllocateStorageBuffer(context, pipeline_type, buffer, read_only, root_index);
@@ -3823,6 +3838,21 @@ namespace dmGraphics
             }
     }
 
+    static void BindIndexBuffer(DX12Context* context, HIndexBuffer index_buffer, Type type)
+    {
+        DX12IndexBuffer* ix_buffer   = (DX12IndexBuffer*) index_buffer;
+        D3D12_INDEX_BUFFER_VIEW view = {};
+        view.BufferLocation          = ix_buffer->m_DeviceBuffer.m_Resource->GetGPUVirtualAddress();
+        view.SizeInBytes             = ix_buffer->m_DeviceBuffer.m_Base.m_Size;
+        view.Format                  = type == dmGraphics::TYPE_UNSIGNED_SHORT ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
+
+        if (memcmp(&context->m_DrawState.m_IndexView, &view, sizeof(view)))
+        {
+            context->m_DrawState.m_IndexView = view;
+            context->m_CommandList->IASetIndexBuffer(&view);
+        }
+    }
+
     static void DX12DrawElements(HContext _context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
     {
         DM_PROFILE(__FUNCTION__);
@@ -3834,18 +3864,8 @@ namespace dmGraphics
         if (!DrawSetup(context, prim_type))
             return;
 
-        DX12IndexBuffer* ix_buffer   = (DX12IndexBuffer*) index_buffer;
-        D3D12_INDEX_BUFFER_VIEW view = {};
-        view.BufferLocation          = ix_buffer->m_DeviceBuffer.m_Resource->GetGPUVirtualAddress();
-        view.SizeInBytes             = ix_buffer->m_DeviceBuffer.m_Base.m_Size;
-        view.Format                  = type == dmGraphics::TYPE_UNSIGNED_SHORT ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
-        uint32_t index_offset        = first / (type == TYPE_UNSIGNED_SHORT ? 2 : 4);
-
-        if (memcmp(&context->m_DrawState.m_IndexView, &view, sizeof(view)))
-        {
-            context->m_DrawState.m_IndexView = view;
-            context->m_CommandList->IASetIndexBuffer(&view);
-        }
+        BindIndexBuffer(context, index_buffer, type);
+        uint32_t index_offset = first / (type == TYPE_UNSIGNED_SHORT ? 2 : 4);
         context->m_CommandList->DrawIndexedInstanced(count, dmMath::Max((uint32_t) 1, instance_count), index_offset, 0, 0);
         SynchronizeShaderWrites(context);
     }
@@ -3870,9 +3890,9 @@ namespace dmGraphics
             signature.NumArgumentDescs = 1;
             signature.pArgumentDescs = &argument;
             HRESULT hr = context->m_Device->CreateCommandSignature(&signature, NULL, DM_IID_PPV_ARGS(&context->m_DrawIndexedSignature));
-            CHECK_HR_ERROR(hr);
             if (FAILED(hr))
             {
+                dmLogOnceError("DX12 skipped an indirect draw. Could not create the command signature (HRESULT 0x%08x).", (unsigned int)hr);
                 return;
             }
         }
@@ -3882,15 +3902,11 @@ namespace dmGraphics
 
         if (!DrawSetup(context, primitive))
         {
+            dmLogOnceError("DX12 skipped an indirect draw because pipeline setup failed.");
             return;
         }
 
-        DX12IndexBuffer*        index_buffer = (DX12IndexBuffer*)indices;
-        D3D12_INDEX_BUFFER_VIEW view = {};
-        view.BufferLocation = index_buffer->m_DeviceBuffer.m_Resource->GetGPUVirtualAddress();
-        view.SizeInBytes = index_buffer->m_DeviceBuffer.m_Base.m_Size;
-        view.Format = index_type == TYPE_UNSIGNED_SHORT ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
-        context->m_CommandList->IASetIndexBuffer(&view);
+        BindIndexBuffer(context, indices, index_type);
         context->m_CommandList->ExecuteIndirect(context->m_DrawIndexedSignature, 1, argument_buffer.m_Resource, offset, NULL, 0);
         SynchronizeShaderWrites(context);
     }
@@ -3921,6 +3937,7 @@ namespace dmGraphics
             delete request;
             return 0;
         }
+
         DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
         request->m_Context = context;
         request->m_Fence = frame.m_Fence;
@@ -3940,12 +3957,14 @@ namespace dmGraphics
         {
             return false;
         }
+
         void*       mapped = 0;
         D3D12_RANGE read_range = { 0, request->m_Size };
         if (FAILED(request->m_Buffer.m_Resource->Map(0, &read_range, &mapped)))
         {
             return false;
         }
+
         memcpy(data, mapped, request->m_Size);
         D3D12_RANGE written_range = { 0, 0 };
         request->m_Buffer.m_Resource->Unmap(0, &written_range);
@@ -5619,11 +5638,7 @@ namespace dmGraphics
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, DX12);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, DX12, SetSwapInterval);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, DX12, GetStorageBufferVertexBuffer);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, DX12, DrawElementsIndirect);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, DX12, RequestStorageBufferReadback);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, DX12, PollStorageBufferReadback);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, DX12, DeleteStorageBufferReadback);
+        DM_REGISTER_INDIRECT_DRAW_FUNCTIONS(fn_table, DX12);
         return fn_table;
     }
 }

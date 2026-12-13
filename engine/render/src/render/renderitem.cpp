@@ -78,7 +78,7 @@ namespace dmRender
         registration->m_NumChanges = 0;
         registration->m_FrameDispatch = RENDERLIST_INVALID_DISPATCH;
         registration->m_RebuildCache = true;
-        registration->m_GpuBatchRevision = ++context->m_GpuIndirect.m_BatchRevision;
+        registration->m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
         context->m_RenderItemDispatches[index] = registration;
         return index;
     }
@@ -117,7 +117,7 @@ namespace dmRender
 
     static void RecordRenderItemCacheChange(HRenderContext context, RenderItemDispatch& dispatch, uint32_t index)
     {
-        dispatch.m_GpuBatchRevision = ++context->m_GpuIndirect.m_BatchRevision;
+        dispatch.m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
         if (dispatch.m_FrameDispatch != RENDERLIST_INVALID_DISPATCH)
             context->m_RenderListRanges.SetSize(0);
         if (dispatch.m_RebuildCache)
@@ -187,6 +187,7 @@ namespace dmRender
         {
             return false;
         }
+
         bool changed = item->m_GpuSlot != ~0u && memcmp(&item->m_WorldTransform, &world_transform, sizeof(world_transform)) != 0;
         item->m_WorldTransform = world_transform;
         if (changed)
@@ -211,7 +212,7 @@ namespace dmRender
         {
             if ((item->m_BoundingVolumeType == BOUNDING_VOLUME_NONE) != (type == BOUNDING_VOLUME_NONE))
             {
-                context->m_RenderItemDispatches[item->m_Dispatch]->m_GpuBatchRevision = ++context->m_GpuIndirect.m_BatchRevision;
+                context->m_RenderItemDispatches[item->m_Dispatch]->m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
             }
             item->m_BoundingVolumeType = type;
             memcpy(item->m_Bounds, bounds, sizeof(item->m_Bounds));
@@ -255,11 +256,12 @@ namespace dmRender
         {
             return false;
         }
+
         RenderListEntry& entry = context->m_RenderList[(uint32_t)handle];
         if (entry.m_BatchKey != key)
         {
             entry.m_BatchKey = key;
-            context->m_RenderItemDispatches[item->m_Dispatch]->m_GpuBatchRevision = ++context->m_GpuIndirect.m_BatchRevision;
+            context->m_RenderItemDispatches[item->m_Dispatch]->m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
         }
         return true;
     }
@@ -292,7 +294,7 @@ namespace dmRender
         {
             entry.m_MajorOrder = render_order;
             entry.m_Order = order;
-            context->m_RenderItemDispatches[item->m_Dispatch]->m_GpuBatchRevision = ++context->m_GpuIndirect.m_BatchRevision;
+            context->m_RenderItemDispatches[item->m_Dispatch]->m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
         }
         return true;
     }
@@ -339,12 +341,12 @@ namespace dmRender
         {
             Enable(context, handle, false);
         }
+
         if (item->m_GpuSlot != ~0u)
         {
             SetRenderItemGpuDriven(context, handle, false);
         }
         item->m_Alive = 0;
-        MarkGpuBoundsDirty(context, (uint32_t)handle);
         if (++item->m_Generation == 0)
             ++item->m_Generation;
         item->m_NextFree = context->m_FirstFreeRenderItem;

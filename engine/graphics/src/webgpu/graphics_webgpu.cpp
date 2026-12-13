@@ -2711,6 +2711,12 @@ static uint32_t WebGPUGetStorageBufferSize(HContext _context, HStorageBuffer sto
     return ((WebGPUStorageBuffer*) storage_buffer)->m_Base.m_Size;
 }
 
+static HStorageBuffer WebGPUGetBoundStorageBuffer(HContext _context, uint32_t set, uint32_t binding)
+{
+    WebGPUContext* context = (WebGPUContext*)_context;
+    return (HStorageBuffer)context->m_CurrentStorageBuffers[set][binding];
+}
+
 static void WebGPUEnableStorageBuffer(HContext _context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set)
 {
     assert(set < MAX_SET_COUNT && binding < MAX_BINDINGS_PER_SET_COUNT);
@@ -3346,7 +3352,7 @@ static void WebGPUDrawElements(HContext _context, PrimitiveType prim_type, uint3
     wgpuRenderPassEncoderDrawIndexed(context->m_CurrentRenderPass.m_Encoder, count, dmMath::Max(1u, instance_count), first / (type == TYPE_UNSIGNED_SHORT ? 2 : 4), 0, 0);
 }
 
-static HVertexBuffer WebGPUGetStorageBufferVertexBuffer(HContext context, HStorageBuffer storage_buffer)
+static HVertexBuffer WebGPUGetStorageBufferVertexView(HContext context, HStorageBuffer storage_buffer)
 {
     WebGPUStorageBuffer* buffer = (WebGPUStorageBuffer*)storage_buffer;
     buffer->m_VertexBuffer.m_Buffer = buffer->m_Buffer;
@@ -3363,6 +3369,7 @@ static void WebGPUDrawElementsIndirect(HContext _context, PrimitiveType primitiv
     {
         WebGPUEndRenderPass(context);
     }
+
     context->m_CurrentPipelineState.m_PrimtiveType = primitive;
     WebGPUSetupRenderPipeline(context, (WebGPUBuffer*)indices, index_type);
     buffer->m_LastRenderPass = context->m_RenderPasses;
@@ -4318,6 +4325,7 @@ static bool WebGPUPollStorageBufferReadback(HAsyncBufferReadback handle, void* d
     {
         return false;
     }
+
     if (!request->m_MapStarted)
     {
         request->m_MapStarted = true;
@@ -4332,6 +4340,7 @@ static bool WebGPUPollStorageBufferReadback(HAsyncBufferReadback handle, void* d
         wgpuBufferMapAsync(request->m_Buffer, WGPUMapMode_Read, 0, request->m_Size, WebGPUAsyncReadbackMapped, request);
 #endif
     }
+
 #if !defined(__EMSCRIPTEN__)
     wgpuInstanceProcessEvents(request->m_Context->m_Instance);
 #endif
@@ -4339,6 +4348,7 @@ static bool WebGPUPollStorageBufferReadback(HAsyncBufferReadback handle, void* d
     {
         return false;
     }
+
     memcpy(data, wgpuBufferGetConstMappedRange(request->m_Buffer, 0, request->m_Size), request->m_Size);
     return true;
 }
@@ -4350,6 +4360,7 @@ static void WebGPUDeleteStorageBufferReadback(HAsyncBufferReadback handle)
     {
         wgpuBufferUnmap(request->m_Buffer);
     }
+
     // A pending mapping callback retains the request even if its owner deletes it.
     WebGPUReleaseReadback(request);
 }
@@ -5445,11 +5456,7 @@ static GraphicsAdapterFunctionTable WebGPURegisterFunctionTable()
 {
     GraphicsAdapterFunctionTable fn_table = {};
     DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, WebGPU);
-    DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, GetStorageBufferVertexBuffer);
-    DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, DrawElementsIndirect);
-    DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, RequestStorageBufferReadback);
-    DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, PollStorageBufferReadback);
-    DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, DeleteStorageBufferReadback);
+    DM_REGISTER_INDIRECT_DRAW_FUNCTIONS(fn_table, WebGPU);
 #if defined(DM_GRAPHICS_DAWN)
     DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, SetSwapInterval);
 #endif

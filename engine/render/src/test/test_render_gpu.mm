@@ -56,6 +56,7 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL TestVkCreateBuffer(VkDevice device, co
         ++g_FailedBufferAllocations;
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
+
     VkResult result = vkCreateBuffer(device, info, allocator, buffer);
     g_NextVulkanMemoryAllocation = fail && result == VK_SUCCESS;
     return result;
@@ -69,6 +70,7 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL TestVkAllocateMemory(VkDevice device, 
         ++g_FailedBufferAllocations;
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
+
     return vkAllocateMemory(device, info, allocator, memory);
 }
 
@@ -80,8 +82,10 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL TestVkMapMemory(VkDevice device, VkDev
         ++g_FailedMemoryMappings;
         return VK_ERROR_MEMORY_MAP_FAILED;
     }
+
     return vkMapMemory(device, memory, offset, size, flags, data);
 }
+
 #elif !defined(DM_TEST_GPU_WEBGPU)
 static Method     g_BufferAllocationMethod;
 static IMP        g_BufferAllocationImplementation;
@@ -95,6 +99,7 @@ static id         FailMetalBufferAllocation(id device, SEL selector, NSUInteger 
         ++g_FailedBufferAllocations;
         return nil;
     }
+
     return ((id (*)(id, SEL, NSUInteger, NSUInteger)) g_BufferAllocationImplementation)(device, selector, length, options);
 }
 
@@ -104,6 +109,7 @@ static void RestoreMetalBufferAllocation()
     {
         method_setImplementation(g_BufferAllocationMethod, g_BufferAllocationImplementation);
     }
+
     g_BufferAllocationMethod = 0;
 }
 
@@ -115,13 +121,16 @@ static void FailMetalBufferLength(MTL::Device* device, NSUInteger length)
         g_BufferAllocationImplementation = method_setImplementation(g_BufferAllocationMethod, (IMP)FailMetalBufferAllocation);
         g_FailedBufferAllocations = 0;
     }
+
     g_FailedBufferLength = length;
 }
+
 #endif
 
 static void NoopDispatch(const dmRender::RenderListDispatchParams& params)
 {
 }
+
 static void LegacyVisibility(const dmRender::RenderListVisibilityParams& params)
 {
     uint32_t* calls = (uint32_t*)params.m_UserData;
@@ -148,6 +157,7 @@ static void CaptureGpuBatches(const dmRender::RenderListDispatchParams& params)
     {
         return;
     }
+
     GpuBatchCapture* capture = (GpuBatchCapture*)params.m_UserData;
     bool             gpu = dmRender::IsRenderItemGpuDriven(params.m_Context, capture->m_Items[params.m_Buf[*params.m_Begin].m_UserData]);
     ++capture->m_Batches;
@@ -192,10 +202,12 @@ static void CapturePreparedBatches(const dmRender::RenderListDispatchParams& par
     {
         memset(capture, 0, sizeof(*capture));
     }
+
     if (params.m_Operation != dmRender::RENDER_LIST_OPERATION_BATCH)
     {
         return;
     }
+
     ++capture->m_Batches;
     for (const uint32_t* i = params.m_Begin; i != params.m_End; ++i)
     {
@@ -213,6 +225,7 @@ static void BeginPreparedFrame(dmRender::HRenderContext context, dmRender::HRend
     {
         dmRender::SubmitRenderListDispatch(context, first);
     }
+
     dmRender::SubmitRenderListDispatch(context, dispatch);
 }
 
@@ -221,6 +234,7 @@ static void QueueWorkDone(WGPUQueueWorkDoneStatus status, WGPUStringView message
 {
     *(bool*)userdata = status == WGPUQueueWorkDoneStatus_Success;
 }
+
 #endif
 
 struct OrderedPixelBatch
@@ -236,12 +250,14 @@ static void DrawOrderedPixelBatch(const dmRender::RenderListDispatchParams& para
     {
         return;
     }
+
     OrderedPixelBatch* batch = (OrderedPixelBatch*)params.m_UserData;
     batch->m_Gpu = params.m_Buf[*params.m_Begin].m_FrustumHash == dmRender::FRUSTUM_HASH_GPU_CULLING;
     if (batch->m_Gpu)
     {
         return;
     }
+
     Matrix4  worlds[2];
     uint32_t count = params.m_End - params.m_Begin;
     ASSERT_EQ(2u, count);
@@ -249,6 +265,7 @@ static void DrawOrderedPixelBatch(const dmRender::RenderListDispatchParams& para
     {
         worlds[i] = params.m_Context->m_PersistentRenderItems[params.m_Begin[i]].m_WorldTransform;
     }
+
     dmGraphics::SetVertexBufferData(batch->m_Instances, sizeof(worlds), worlds, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
     batch->m_Object.m_InstanceCount = count;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(params.m_Context, &batch->m_Object));
@@ -320,6 +337,7 @@ class GpuIndirectTest : public jc_test_base_class
         dmRender::RenderListBegin(m_Render);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, 0, dmRender::SORT_NONE));
     }
+
     void CompleteFrame()
     {
 #if defined(DM_TEST_GPU_VULKAN)
@@ -359,8 +377,10 @@ class GpuIndirectTest : public jc_test_base_class
             {
                 return false;
             }
+
             wgpuInstanceProcessEvents(dmGraphics::WebGPUGetInstance(m_Graphics));
         }
+
         return true;
 #else
         return dmGraphics::PollStorageBufferReadback(snapshot, data);
@@ -397,6 +417,7 @@ class GpuIndirectTest : public jc_test_base_class
 #endif
         dmPlatform::DeleteWindow(m_Window);
     }
+
 };
 
 // Verifies tag ranges do not invoke unrelated callbacks and mixed GPU/CPU items
@@ -444,9 +465,11 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
         {
             dmRender::SetBoundingSphere(m_Render, capture.m_Items[i], Point3(i == 0 ? 100 : 0, 0, 0), 0.1f);
         }
+
         dmRender::SetRenderItemGpuDriven(m_Render, capture.m_Items[i], i == 0 || i == 2 || i == 3);
         dmRender::Enable(m_Render, capture.m_Items[i], true);
     }
+
     dmRender::SubmitRenderListDispatch(m_Render, dispatch);
     dmRender::FrustumOptions options;
     options.m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
@@ -512,8 +535,8 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
     ASSERT_EQ(3u, capture.m_CpuItems);
     ASSERT_FALSE(capture.m_MixedBatch);
 
-    dmGraphics::HProgram program = m_Render->m_GpuIndirect.m_Program;
-    m_Render->m_GpuIndirect.m_Program = 0;
+    dmGraphics::HProgram program = m_Render->m_GpuCullingContext.m_Program;
+    m_Render->m_GpuCullingContext.m_Program = 0;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
     uint32_t visibility_calls = capture.m_VisibilityCalls;
     capture.m_Batches = capture.m_GpuItems = capture.m_CpuItems = 0;
@@ -523,16 +546,54 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
     ASSERT_EQ(1u, capture.m_Batches);
     ASSERT_EQ(0u, capture.m_GpuItems);
     ASSERT_EQ(3u, capture.m_CpuItems);
-    m_Render->m_GpuIndirect.m_Program = program;
+    m_Render->m_GpuCullingContext.m_Program = program;
     for (uint32_t i = 0; i < 6; ++i)
     {
         dmRender::DeleteRenderItem(m_Render, capture.m_Items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
     dmRender::DeletePredicate(model_predicate);
     dmRender::DeletePredicate(sprite_predicate);
     dmRender::DeletePredicate(gui_predicate);
     dmGraphics::DeleteProgram(m_Graphics, material_program);
+}
+
+// An empty indirect draw must not displace the only visible mesh.
+TEST_F(GpuIndirectTest, DrawBudgetKeepsVisibleBatch)
+{
+    PreparedBatchCapture capture = {};
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, CapturePreparedBatches, 0, &capture);
+    dmRender::HRenderItem items[2];
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Render, dispatch, i);
+        dmRender::SetOrder(m_Render, items[i], dmRender::RENDER_ORDER_BEFORE_WORLD, 0);
+        dmRender::SetBatchKey(m_Render, items[i], i);
+        dmRender::SetBoundingSphere(m_Render, items[i], Point3(i ? 0 : 100, 0, 0), 0.1f);
+        dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
+        dmRender::Enable(m_Render, items[i], true);
+    }
+
+    dmRender::FrustumOptions options;
+    options.m_Matrix = Matrix4::identity();
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    for (uint32_t capacity = 2; capacity > 0; --capacity)
+    {
+        m_Render->m_RenderObjects.SetCapacity(capacity);
+        BeginPreparedFrame(m_Render, dispatch, 0);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+        ASSERT_EQ(capacity, capture.m_Count);
+        ASSERT_EQ(capacity == 2 ? 2u : 0u, capture.m_GpuItems);
+        ASSERT_EQ(1u, capture.m_Ids[capture.m_Count - 1]);
+    }
+
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmRender::DeleteRenderItem(m_Render, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
 // Verifies reused opaque candidate batches across camera/transform changes and
@@ -552,6 +613,7 @@ TEST_F(GpuIndirectTest, PersistentCandidateBatches)
         dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
         dmRender::Enable(m_Render, items[i], true);
     }
+
     dmRender::FrustumOptions options;
     options.m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
@@ -560,7 +622,7 @@ TEST_F(GpuIndirectTest, PersistentCandidateBatches)
     ASSERT_EQ(6u, capture.m_Count);
     ASSERT_EQ(6u, capture.m_GpuItems);
     ASSERT_EQ(3u, capture.m_Batches);
-    dmRender::GpuRenderListCache* cache = m_Render->m_GpuIndirect.m_DrawCaches[0];
+    dmRender::GpuRenderListCache* cache = m_Render->m_GpuCullingContext.m_DrawCaches[0];
     ASSERT_TRUE(cache->m_Prepared);
     uint64_t generation = cache->m_Generation;
 
@@ -604,6 +666,7 @@ TEST_F(GpuIndirectTest, PersistentCandidateBatches)
     {
         ASSERT_EQ(expected[i], capture.m_Ids[i]);
     }
+
     generation = cache->m_Generation;
 
     dmRender::SetOrder(m_Render, items[0], dmRender::RENDER_ORDER_BEFORE_WORLD, 1);
@@ -645,6 +708,7 @@ TEST_F(GpuIndirectTest, PersistentCandidateBatches)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, other);
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
@@ -692,13 +756,14 @@ TEST_F(GpuIndirectTest, CachedPredicatesAndFallback)
         dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
         dmRender::Enable(m_Render, items[i], true);
     }
+
     dmRender::FrustumOptions options;
     options.m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(4u, capture.m_GpuItems);
-    dmRender::GpuRenderListCache* cache = m_Render->m_GpuIndirect.m_DrawCaches[0];
+    dmRender::GpuRenderListCache* cache = m_Render->m_GpuCullingContext.m_DrawCaches[0];
     uint64_t                      generation = cache->m_Generation;
 
     BeginPreparedFrame(m_Render, dispatch, 0);
@@ -766,6 +831,7 @@ TEST_F(GpuIndirectTest, CachedPredicatesAndFallback)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     dmRender::DeleteRenderItem(m_Render, unrelated_item);
     dmRender::UnregisterRenderListDispatch(m_Render, unrelated);
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
@@ -795,8 +861,9 @@ TEST_F(GpuIndirectTest, RendererOwnedBatchBuffers)
         objects[i].m_IndexType = dmGraphics::TYPE_UNSIGNED_INT;
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &objects[i], slots + i, 1, 64, 0, -1, 0));
     }
-    ASSERT_EQ(2u, m_Render->m_GpuIndirect.m_Batches.Size());
-    dmRender::HGpuRenderBatch batches[2] = { m_Render->m_GpuIndirect.m_RenderBatches[0], m_Render->m_GpuIndirect.m_RenderBatches[1] };
+
+    ASSERT_EQ(2u, m_Render->m_GpuCullingContext.m_Batches.Size());
+    dmRender::HGpuRenderBatch batches[2] = { m_Render->m_GpuCullingContext.m_RenderBatches[0], m_Render->m_GpuCullingContext.m_RenderBatches[1] };
     ASSERT_NE(batches[0], batches[1]);
     ASSERT_NE(batches[0]->m_InstanceBuffer, batches[1]->m_InstanceBuffer);
     ASSERT_NE(batches[0]->m_ArgumentBuffer, batches[1]->m_ArgumentBuffer);
@@ -807,21 +874,48 @@ TEST_F(GpuIndirectTest, RendererOwnedBatchBuffers)
         ASSERT_TRUE(ReadBuffer(m_Graphics, outputs[i], 0, sizeof(actual), &actual));
         ASSERT_EQ(0, memcmp(&actual, &worlds[i], sizeof(actual)));
     }
+
+    // Interleaving CPU draws must neither reuse stale batches nor shift GPU ownership.
     dmRender::ClearRenderObjects(m_Render);
+    dmRender::RenderObject direct[2];
     for (uint32_t i = 0; i < 2; ++i)
     {
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &direct[i]));
+        ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(2 * i));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &objects[i], slots + 1 - i, 1, 64, 0, -1, 0));
-        ASSERT_EQ(batches[i], m_Render->m_GpuIndirect.m_RenderBatches[i]);
+        ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(2 * i));
+        ASSERT_EQ(batches[i], m_Render->m_GpuCullingContext.GetRenderBatch(2 * i + 1));
         ASSERT_EQ(outputs[i], batches[i]->m_InstanceBuffer);
         Matrix4 actual;
         ASSERT_TRUE(ReadBuffer(m_Graphics, outputs[i], 0, sizeof(actual), &actual));
         ASSERT_EQ(0, memcmp(&actual, &worlds[1 - i], sizeof(actual)));
     }
-    ASSERT_EQ(2u, m_Render->m_GpuIndirect.m_Batches.Size());
+
+    // A transform change must only refresh the affected batch's visibility snapshot.
+    m_Render->m_GpuCullingContext.m_StatisticsEnabled = 1;
+    dmRender::ClearRenderObjects(m_Render);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &objects[i], slots + 1 - i, 1, 64, 0, -1, 0));
+        ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batches[i]->m_Readback);
+    }
+
+    CompleteFrame();
+    dmGraphics::BeginFrame(m_Graphics);
+    dmRender::ClearRenderObjects(m_Render);
+    dmRender::SetWorldTransform(m_Render, items[0], Matrix4::translation(Vector3(0.5f, 0, 0)));
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &objects[i], slots + 1 - i, 1, 64, 0, -1, 0));
+        ASSERT_EQ(i == 1, batches[i]->m_Readback != 0);
+    }
+
+    ASSERT_EQ(2u, m_Render->m_GpuCullingContext.m_Batches.Size());
     for (uint32_t i = 0; i < 2; ++i)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
@@ -829,7 +923,7 @@ TEST_F(GpuIndirectTest, RendererOwnedBatchBuffers)
 // guards against omitted workgroups, stale instance data and duplicate instances.
 TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
 {
-    m_Render->m_GpuIndirect.m_StatisticsEnabled = 1;
+    m_Render->m_GpuCullingContext.m_StatisticsEnabled = 1;
     const uint32_t                count = 389;
     dmRender::HRenderItem         items[count];
     uint32_t                      slots[count];
@@ -857,10 +951,12 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
         {
             dmRender::SetBoundingOBB(m_Render, items[i], Vector3(-0.2f), Vector3(0.2f));
         }
+
         dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
         ASSERT_TRUE(dmRender::SetWorldTransform(m_Render, items[i], worlds[i]));
         ASSERT_TRUE(dmRender::Enable(m_Render, items[i], true));
     }
+
     // Exact plane contact remains visible; point bounds are valid volumes.
     dmRender::SetBoundingSphere(m_Render, items[0], Point3(1.5f, 0, 0), 0.5f);
     dmRender::SetBoundingSphere(m_Render, items[1], Point3(1.5001f, 0, 0), 0.5f);
@@ -907,13 +1003,15 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
             ASSERT_TRUE(dmRender::SetWorldTransform(m_Render, items[11], worlds[11]));
             ASSERT_TRUE(dmRender::Enable(m_Render, items[11], true));
         }
+
         dmRender::ClearRenderObjects(m_Render);
-        dmGraphics::HProgram program = m_Render->m_GpuIndirect.m_Program;
-        m_Render->m_GpuIndirect.m_Program = 0;
+        dmGraphics::HProgram program = m_Render->m_GpuCullingContext.m_Program;
+        m_Render->m_GpuCullingContext.m_Program = 0;
         for (uint32_t i = 0; i < count; ++i)
         {
             m_Render->m_RenderList[slots[i]].m_FrustumHash = dmRender::FRUSTUM_HASH_UNINITIALIZED;
         }
+
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, frustum_options, dmRender::SORT_NONE));
         bool     expected[count];
         uint32_t expected_count = 0;
@@ -922,10 +1020,11 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
             expected[i] = (phase < 4 || i != 10) && m_Render->m_RenderList[slots[i]].m_Visibility == dmRender::VISIBILITY_FULL;
             expected_count += expected[i];
         }
-        m_Render->m_GpuIndirect.m_Program = program;
+
+        m_Render->m_GpuCullingContext.m_Program = program;
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, frustum_options, dmRender::SORT_NONE));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, count, 128, 0, 64, 4));
-        batch = m_Render->m_GpuIndirect.m_Batches[0];
+        batch = m_Render->m_GpuCullingContext.m_Batches[0];
         uint32_t arguments[5];
         ASSERT_FALSE(dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments));
         ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
@@ -936,23 +1035,18 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
         ASSERT_EQ(6u, arguments[2]);
         Matrix4 instances[count * 2];
         ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_InstanceBuffer, 0, sizeof(instances), instances));
-        bool seen[count] = {};
+        // Compare with the conventional draw order across workgroup boundaries.
+        uint32_t match = 0;
         for (uint32_t j = 0; j < expected_count; ++j)
         {
-            uint32_t match = count;
-            for (uint32_t i = 0; i < count; ++i)
+            while (match < count && !expected[match])
             {
-                if (memcmp(&worlds[i], &instances[j * 2], sizeof(Matrix4)) == 0)
-                {
-                    match = i;
-                    break;
-                }
+                ++match;
             }
-            ASSERT_NE(count, match);
-            ASSERT_TRUE(expected[match]);
-            ASSERT_FALSE(seen[match]);
-            seen[match] = true;
-            Matrix4 normal = transpose(inverse(view * worlds[match]));
+
+            ASSERT_LT(match, count);
+            ASSERT_EQ(0, memcmp(&worlds[match], &instances[j * 2], sizeof(Matrix4)));
+            Matrix4 normal = transpose(inverse(view * worlds[match++]));
             for (uint32_t c = 0; c < 4; ++c)
             {
                 for (uint32_t r = 0; r < 4; ++r)
@@ -961,15 +1055,17 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
                 }
             }
         }
+
         dmRender::ClearRenderObjects(m_Render);
         dmGraphics::HStorageBuffer instances_buffer = batch->m_InstanceBuffer;
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, frustum_options, dmRender::SORT_NONE));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, count, 128, 0, 64, 4));
-        batch = m_Render->m_GpuIndirect.m_Batches[0];
+        batch = m_Render->m_GpuCullingContext.m_Batches[0];
         ASSERT_EQ(instances_buffer, batch->m_InstanceBuffer);
-        ASSERT_EQ(0u, m_Render->m_GpuCulling.m_DirtySlots.Size());
-        ASSERT_EQ(0u, m_Render->m_GpuIndirect.m_DirtyWorldSlots.Size());
+        ASSERT_EQ(0u, m_Render->m_GpuCullingContext.m_DirtyBoundsSlots.Size());
+        ASSERT_EQ(0u, m_Render->m_GpuCullingContext.m_DirtyWorldSlots.Size());
     }
+
     // Changing only the view still refreshes normal matrices, and changing the
     // indexed subrange cannot reuse stale indirect arguments.
     dmRender::ClearRenderObjects(m_Render);
@@ -978,7 +1074,7 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
     object.m_VertexStart = 20;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, count, 128, 0, 64, 4));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     uint32_t arguments[5];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
     ASSERT_EQ(10u, arguments[2]);
@@ -993,6 +1089,7 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
             ASSERT_NEAR(normal.getElem(c, r), instance[1].getElem(c, r), 0.0001f);
         }
     }
+
     dmRender::ClearRenderObjects(m_Render);
     dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_BLEND);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
@@ -1002,6 +1099,7 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
     {
         ASSERT_TRUE(dmRender::DeleteRenderItem(m_Render, items[i]));
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
@@ -1027,6 +1125,7 @@ TEST_F(GpuIndirectTest, PackedNormalMatrices)
         dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
         dmRender::Enable(m_Render, items[i], true);
     }
+
     const int32_t layouts[][3] = { { 100, 0, 64 }, { 100, 36, 0 }, { 36, -1, 0 } };
     for (uint32_t layout = 0; layout < DM_ARRAY_SIZE(layouts); ++layout)
     {
@@ -1037,7 +1136,7 @@ TEST_F(GpuIndirectTest, PackedNormalMatrices)
         dmRender::RenderObject object;
         object.m_VertexCount = 36;
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 2, stride, world_offset, normal_offset, 3));
-        dmRender::HGpuRenderBatch batch = m_Render->m_GpuIndirect.m_Batches[0];
+        dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.m_Batches[0];
         uint32_t arguments[5];
         ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
         ASSERT_EQ(2u, arguments[1]);
@@ -1057,6 +1156,7 @@ TEST_F(GpuIndirectTest, PackedNormalMatrices)
                     match = j;
                 }
             }
+
             ASSERT_NE(2u, match);
             ASSERT_FALSE(seen[match]);
             seen[match] = true;
@@ -1064,6 +1164,7 @@ TEST_F(GpuIndirectTest, PackedNormalMatrices)
             {
                 ASSERT_EQ(0, memcmp(instance + world_offset, &worlds[match], sizeof(Matrix4)));
             }
+
             Matrix4 expected = transpose(inverse(view * worlds[match]));
             for (uint32_t column = 0; column < 3; ++column)
             {
@@ -1074,10 +1175,12 @@ TEST_F(GpuIndirectTest, PackedNormalMatrices)
             }
         }
     }
+
     for (uint32_t i = 0; i < 2; ++i)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
@@ -1085,7 +1188,7 @@ TEST_F(GpuIndirectTest, PackedNormalMatrices)
 // statistics catch up after a pending copy, without copying cached counts again.
 TEST_F(GpuIndirectTest, OptionalVisibilityStatistics)
 {
-    ASSERT_FALSE(m_Render->m_GpuIndirect.m_StatisticsEnabled);
+    ASSERT_FALSE(m_Render->m_GpuCullingContext.m_StatisticsEnabled);
     dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
     dmRender::RenderListBegin(m_Render);
     dmRender::HRenderItem item = dmRender::NewRenderItem(m_Render, dispatch, 0);
@@ -1099,31 +1202,31 @@ TEST_F(GpuIndirectTest, OptionalVisibilityStatistics)
     dmRender::RenderObject    object;
     object.m_VertexCount = 36;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_EQ((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
     uint32_t arguments[5];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
     ASSERT_EQ(1u, arguments[1]);
 
-    m_Render->m_GpuIndirect.m_StatisticsEnabled = 1;
+    m_Render->m_GpuCullingContext.m_StatisticsEnabled = 1;
     dmRender::SetWorldTransform(m_Render, item, Matrix4::translation(Vector3(1, 0, 0)));
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
     ASSERT_FALSE(dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments));
     dmGraphics::HAsyncBufferReadback first = batch->m_Readback;
     dmRender::Enable(m_Render, item, false);
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_EQ(first, batch->m_Readback);
     ASSERT_TRUE(batch->m_StatisticsDirty);
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
     ASSERT_EQ(0u, arguments[1]);
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
     ASSERT_FALSE(batch->m_StatisticsDirty);
     ASSERT_EQ(1u, batch->m_StatisticsCandidates);
@@ -1132,7 +1235,7 @@ TEST_F(GpuIndirectTest, OptionalVisibilityStatistics)
     dmGraphics::BeginFrame(m_Graphics);
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_EQ((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
     ASSERT_EQ(0u, batch->m_StatisticsVisible);
     dmRender::DeleteRenderItem(m_Render, item);
@@ -1151,6 +1254,7 @@ TEST_F(GpuIndirectTest, ReadbackRequestValidation)
     {
         ASSERT_EQ((dmGraphics::HAsyncBufferReadback)0, dmGraphics::RequestStorageBufferReadback(m_Graphics, buffer, requests[i][0], requests[i][1]));
     }
+
     uint32_t result[2];
     ASSERT_TRUE(ReadBuffer(m_Graphics, buffer, sizeof(uint32_t), sizeof(result), result));
     ASSERT_EQ(7u, result[0]);
@@ -1180,11 +1284,11 @@ TEST_F(GpuIndirectTest, OptionalStatisticsAllocationFailure)
 #endif
     for (uint32_t failure = 0; failure < failure_count; ++failure)
     {
-        m_Render->m_GpuIndirect.m_StatisticsEnabled = 0;
+        m_Render->m_GpuCullingContext.m_StatisticsEnabled = 0;
         dmRender::SetWorldTransform(m_Render, item, Matrix4::translation(Vector3(0.1f * (failure + 1), 0, 0)));
         dmRender::ClearRenderObjects(m_Render);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-        dmRender::HGpuRenderBatch batch = m_Render->m_GpuIndirect.m_Batches[0];
+        dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.m_Batches[0];
         ASSERT_TRUE(batch->m_StatisticsDirty);
         ASSERT_EQ((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
 
@@ -1198,10 +1302,10 @@ TEST_F(GpuIndirectTest, OptionalStatisticsAllocationFailure)
         dmGraphics::MetalContext* metal = (dmGraphics::MetalContext*)m_Graphics;
         FailMetalBufferLength(metal->m_Device, 5 * sizeof(uint32_t));
 #endif
-        m_Render->m_GpuIndirect.m_StatisticsEnabled = 1;
+        m_Render->m_GpuCullingContext.m_StatisticsEnabled = 1;
         dmRender::ClearRenderObjects(m_Render);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-        ASSERT_EQ(batch, m_Render->m_GpuIndirect.m_RenderBatches.Back());
+        ASSERT_EQ(batch, m_Render->m_GpuCullingContext.m_RenderBatches.Back());
         ASSERT_EQ((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
         ASSERT_TRUE(batch->m_StatisticsDirty);
 #if defined(DM_TEST_GPU_VULKAN)
@@ -1215,7 +1319,7 @@ TEST_F(GpuIndirectTest, OptionalStatisticsAllocationFailure)
 
         dmRender::ClearRenderObjects(m_Render);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-        ASSERT_EQ(batch, m_Render->m_GpuIndirect.m_RenderBatches.Back());
+        ASSERT_EQ(batch, m_Render->m_GpuCullingContext.m_RenderBatches.Back());
         ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
         ASSERT_FALSE(batch->m_StatisticsDirty);
         CompleteFrame();
@@ -1225,6 +1329,7 @@ TEST_F(GpuIndirectTest, OptionalStatisticsAllocationFailure)
         ASSERT_EQ(36u, arguments[0]);
         ASSERT_EQ(1u, arguments[1]);
     }
+
     dmRender::DeleteRenderItem(m_Render, item);
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
@@ -1278,10 +1383,12 @@ TEST_F(GpuIndirectTest, ReadbackLifetimeAndFrameReuse)
         {
             dmGraphics::SetStorageBufferSubData(m_Graphics, buffer, 0, sizeof(after), values);
         }
+
         frames[frame] = dmGraphics::RequestStorageBufferReadback(m_Graphics, buffer, 0, sizeof(after));
         dmGraphics::Flip(m_Graphics);
         dmGraphics::BeginFrame(m_Graphics);
     }
+
     CompleteFrame();
     dmGraphics::BeginFrame(m_Graphics);
     for (uint32_t frame = 0; frame < DM_ARRAY_SIZE(frames); ++frame)
@@ -1290,6 +1397,7 @@ TEST_F(GpuIndirectTest, ReadbackLifetimeAndFrameReuse)
         ASSERT_EQ(frame, result[1]);
         dmGraphics::DeleteStorageBufferReadback(frames[frame]);
     }
+
     ASSERT_TRUE(ReadSnapshot(snapshot, result));
     ASSERT_EQ(0, memcmp(before, result, sizeof(before)));
     ASSERT_TRUE(ReadBuffer(m_Graphics, buffer, 0, sizeof(result), result));
@@ -1317,13 +1425,14 @@ TEST_F(GpuIndirectTest, NativeAllocationFailureFallback)
         dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
         dmRender::Enable(m_Render, items[i], true);
     }
-    dmIntersection::CreateFrustumFromMatrix(Matrix4::identity(), true, 6, m_Render->m_GpuIndirect.m_Frustum);
+
+    dmIntersection::CreateFrustumFromMatrix(Matrix4::identity(), true, 6, m_Render->m_GpuCullingContext.m_Frustum);
     dmRender::HGpuRenderBatch batch = 0;
     dmRender::RenderObject    object;
     object.m_VertexCount = 3;
     object.m_IndexType = dmGraphics::TYPE_UNSIGNED_SHORT;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     dmGraphics::HStorageBuffer       old_membership = batch->m_SlotBuffer;
     dmGraphics::HAsyncBufferReadback snapshot = dmGraphics::RequestStorageBufferReadback(m_Graphics, batch->m_ArgumentBuffer, 0, 5 * sizeof(uint32_t));
     for (uint32_t failure = 0; failure < 2; ++failure)
@@ -1336,17 +1445,18 @@ TEST_F(GpuIndirectTest, NativeAllocationFailureFallback)
         ASSERT_EQ((dmGraphics::HStorageBuffer)0, dmGraphics::NewStorageBuffer(m_Graphics, sizeof(data), data, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW));
         dmRender::ClearRenderObjects(m_Render);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 2, 64, 0, -1, 0));
-        batch = m_Render->m_GpuIndirect.m_Batches[0];
+        batch = m_Render->m_GpuCullingContext.m_Batches[0];
         ASSERT_EQ(3u, g_FailedBufferAllocations);
         ASSERT_EQ(old_membership, batch->m_SlotBuffer);
         ASSERT_EQ(4u, dmGraphics::GetStorageBufferSize(m_Graphics, old_membership));
-        ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuIndirect.m_RenderBatches.Back());
+        ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(0));
         ASSERT_EQ(1u, object.m_InstanceCount);
         dmGraphics::DeviceBuffer* fallback = (dmGraphics::DeviceBuffer*)object.m_VertexBuffers[1];
         ASSERT_EQ(VK_SUCCESS, fallback->MapMemory(dmGraphics::VulkanGetDevice(m_Graphics)));
         ASSERT_EQ(0, memcmp(&world, fallback->m_MappedDataPtr, sizeof(world)));
         fallback->UnmapMemory(dmGraphics::VulkanGetDevice(m_Graphics));
     }
+
     g_FailedBufferLength = 0;
     uint32_t arguments[5];
     ASSERT_TRUE(ReadBuffer(m_Graphics, old_membership, 0, sizeof(uint32_t), arguments));
@@ -1356,14 +1466,15 @@ TEST_F(GpuIndirectTest, NativeAllocationFailureFallback)
     dmGraphics::DeleteStorageBufferReadback(snapshot);
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 2, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
-    ASSERT_NE((dmRender::HGpuRenderBatch)0, m_Render->m_GpuIndirect.m_RenderBatches.Back());
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
+    ASSERT_NE((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.m_RenderBatches.Back());
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
     ASSERT_EQ(1u, arguments[1]);
     for (uint32_t i = 0; i < 2; ++i)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 #elif !defined(DM_TEST_GPU_WEBGPU)
@@ -1385,13 +1496,14 @@ TEST_F(GpuIndirectTest, NativeAllocationFailureFallback)
         dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
         dmRender::Enable(m_Render, items[i], true);
     }
-    dmIntersection::CreateFrustumFromMatrix(Matrix4::identity(), true, 6, m_Render->m_GpuIndirect.m_Frustum);
+
+    dmIntersection::CreateFrustumFromMatrix(Matrix4::identity(), true, 6, m_Render->m_GpuCullingContext.m_Frustum);
     dmRender::HGpuRenderBatch batch = 0;
     dmRender::RenderObject    object;
     object.m_VertexCount = 3;
     object.m_IndexType = dmGraphics::TYPE_UNSIGNED_SHORT;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     dmGraphics::HStorageBuffer       old_membership = batch->m_SlotBuffer;
     dmGraphics::MetalStorageBuffer*  native = (dmGraphics::MetalStorageBuffer*)old_membership;
     MTL::Buffer*                     allocation = native->m_DeviceBuffer.m_Buffer;
@@ -1401,9 +1513,9 @@ TEST_F(GpuIndirectTest, NativeAllocationFailureFallback)
     ASSERT_EQ((dmGraphics::HStorageBuffer)0, dmGraphics::NewStorageBuffer(m_Graphics, 8, 0, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW));
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 2, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_EQ(old_membership, batch->m_SlotBuffer);
-    ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuIndirect.m_RenderBatches.Back());
+    ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(0));
     ASSERT_EQ(1u, object.m_InstanceCount);
     dmGraphics::MetalDeviceBuffer* fallback = (dmGraphics::MetalDeviceBuffer*)object.m_VertexBuffers[1];
     ASSERT_EQ(0, memcmp(&world, fallback->m_Buffer->contents(), sizeof(world)));
@@ -1424,6 +1536,7 @@ TEST_F(GpuIndirectTest, NativeAllocationFailureFallback)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 #endif
@@ -1432,6 +1545,8 @@ TEST_F(GpuIndirectTest, NativeAllocationFailureFallback)
 // instances, and that a storage buffer can be consumed directly as vertex data.
 TEST_F(GpuIndirectTest, IndirectDrawPixels)
 {
+    // Both the statistics copy and the indirect draw must see the compute shader's writes.
+    m_Render->m_GpuCullingContext.m_StatisticsEnabled = 1;
     FILE* file = fopen(DEBUG_SHADER_FILE, "rb");
     ASSERT_NE((FILE*)0, file);
     fseek(file, 0, SEEK_END);
@@ -1457,10 +1572,11 @@ TEST_F(GpuIndirectTest, IndirectDrawPixels)
             location = uniform.m_Location;
         }
     }
+
     float                      vertices[] = { -0.8f, -0.8f, 0, 1, 1, 0, 0, 1, 0.8f, -0.8f, 0, 1, 1, 0, 0, 1, 0, 0.8f, 0, 1, 1, 0, 0, 1 };
     uint16_t                   indices[] = { 99, 99, 0, 1, 2 };
     dmGraphics::HStorageBuffer vertex_storage = dmGraphics::NewStorageBuffer(m_Graphics, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
-    dmGraphics::HVertexBuffer  vertex_buffer = dmGraphics::GetStorageBufferVertexBuffer(m_Graphics, vertex_storage);
+    dmGraphics::HVertexBuffer  vertex_buffer = dmGraphics::GetStorageBufferVertexView(m_Graphics, vertex_storage);
     uint32_t                   indices32[] = { 99, 99, 0, 1, 2 };
     dmGraphics::HIndexBuffer   index_buffers[] = {
         dmGraphics::NewIndexBuffer(m_Graphics, sizeof(indices), indices, dmGraphics::BUFFER_USAGE_STATIC_DRAW),
@@ -1505,7 +1621,8 @@ TEST_F(GpuIndirectTest, IndirectDrawPixels)
             ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
             uint32_t slot = (uint32_t)item;
             ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-            batch = m_Render->m_GpuIndirect.m_Batches[0];
+            batch = m_Render->m_GpuCullingContext.m_Batches[0];
+            ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
             dmGraphics::RenderTargetBindingParams binding = {};
             dmGraphics::SetRenderTarget(m_Graphics, target, binding);
             dmGraphics::SetViewport(m_Graphics, 0, 0, 64, 64);
@@ -1534,6 +1651,7 @@ TEST_F(GpuIndirectTest, IndirectDrawPixels)
             dmGraphics::SetRenderTarget(m_Graphics, 0, binding);
         }
     }
+
     dmRender::ClearRenderObjects(m_Render);
     dmRender::HMaterial override_material = dmRender::NewMaterial(m_Render, program);
     m_Render->m_Material = override_material;
@@ -1588,24 +1706,24 @@ TEST_F(GpuIndirectTest, LifecycleAndFallback)
     object.m_IndexType = dmGraphics::TYPE_UNSIGNED_INT;
     uint32_t slot = (uint32_t)item;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     uint32_t args[5];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args), args));
     ASSERT_EQ(1u, args[1]);
-    uint64_t revision = m_Render->m_GpuIndirect.m_Revision;
+    uint64_t revision = m_Render->m_GpuCullingContext.m_Revision;
     dmRender::SetWorldTransform(m_Render, item, Matrix4::identity());
     dmRender::SetBoundingAABB(m_Render, item, Vector3(0), Vector3(0));
-    ASSERT_EQ(revision, m_Render->m_GpuIndirect.m_Revision);
-    ASSERT_TRUE(m_Render->m_GpuCulling.m_DirtySlots.Empty());
-    ASSERT_TRUE(m_Render->m_GpuIndirect.m_DirtyWorldSlots.Empty());
+    ASSERT_EQ(revision, m_Render->m_GpuCullingContext.m_Revision);
+    ASSERT_TRUE(m_Render->m_GpuCullingContext.m_DirtyBoundsSlots.Empty());
+    ASSERT_TRUE(m_Render->m_GpuCullingContext.m_DirtyWorldSlots.Empty());
     // Snapshot the earlier output before a later pass changes the same inputs.
     dmGraphics::HAsyncBufferReadback before = dmGraphics::RequestStorageBufferReadback(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args));
     dmRender::SetBoundingAABB(m_Render, item, Vector3(100), Vector3(100));
     dmRender::SetBoundingAABB(m_Render, item, Vector3(200), Vector3(200));
-    ASSERT_EQ(1u, m_Render->m_GpuCulling.m_DirtySlots.Size());
+    ASSERT_EQ(1u, m_Render->m_GpuCullingContext.m_DirtyBoundsSlots.Size());
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args), args));
     ASSERT_EQ(0u, args[1]);
     ASSERT_TRUE(ReadSnapshot(before, args));
@@ -1624,7 +1742,7 @@ TEST_F(GpuIndirectTest, LifecycleAndFallback)
     dmRender::SetBoundingSphere(m_Render, item, Point3(0), 0.5f);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     before = dmGraphics::RequestStorageBufferReadback(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args));
     dmRender::HRenderItem grown[300];
     uint32_t              slots[300];
@@ -1638,9 +1756,10 @@ TEST_F(GpuIndirectTest, LifecycleAndFallback)
         dmRender::SetRenderItemGpuDriven(m_Render, grown[i], true);
         dmRender::Enable(m_Render, grown[i], true);
     }
+
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 300, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args), args));
     ASSERT_EQ(300u, args[1]);
     ASSERT_TRUE(ReadSnapshot(before, args));
@@ -1650,6 +1769,7 @@ TEST_F(GpuIndirectTest, LifecycleAndFallback)
     {
         dmRender::DeleteRenderItem(m_Render, grown[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
@@ -1657,10 +1777,20 @@ TEST_F(GpuIndirectTest, LifecycleAndFallback)
 // update both transformed OBBs and instance matrices without stale visibility.
 TEST_F(GpuIndirectTest, ScatteredBoundsAndTransforms)
 {
-    const uint32_t        count = 389;
-    dmRender::HRenderItem items[count];
-    uint32_t              slots[count];
-    Matrix4               worlds[count];
+    // More than 128 workgroups makes each scan lane own multiple groups.
+    const uint32_t count = 128 * 128 + 5;
+    dmArray<dmRender::HRenderItem> items;
+    dmArray<uint32_t> slots;
+    dmArray<Matrix4> worlds;
+    dmArray<Matrix4> instances;
+    items.SetCapacity(count);
+    items.SetSize(count);
+    slots.SetCapacity(count);
+    slots.SetSize(count);
+    worlds.SetCapacity(count);
+    worlds.SetSize(count);
+    instances.SetCapacity(count);
+    instances.SetSize(count);
     dmRender::RenderListBegin(m_Render);
     dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
     for (uint32_t i = 0; i < count; ++i)
@@ -1674,9 +1804,10 @@ TEST_F(GpuIndirectTest, ScatteredBoundsAndTransforms)
         dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
         dmRender::Enable(m_Render, items[i], true);
     }
+
     dmRender::SubmitRenderListDispatch(m_Render, dispatch);
     dmRender::FrustumOptions options;
-    options.m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
+    options.m_Matrix = Matrix4::orthographic(-20, 20, -1, 1, -1, 1);
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     dmRender::HGpuRenderBatch batch = 0;
     dmRender::RenderObject    object;
@@ -1694,29 +1825,29 @@ TEST_F(GpuIndirectTest, ScatteredBoundsAndTransforms)
                 dmRender::SetWorldTransform(m_Render, items[i], worlds[i]);
             }
         }
+
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
-        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, count, 64, 0, -1, 0));
-        batch = m_Render->m_GpuIndirect.m_Batches[0];
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots.Begin(), count, 64, 0, -1, 0));
+        batch = m_Render->m_GpuCullingContext.m_Batches[0];
         ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args), args));
         uint32_t visible = phase ? count - (count + 3) / 4 : count;
         ASSERT_EQ(visible, args[1]);
-        Matrix4 instances[count];
-        ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_InstanceBuffer, 0, sizeof(instances), instances));
-        bool seen[count] = {};
-        for (uint32_t i = 0; i < visible; ++i)
+        ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_InstanceBuffer, 0, count * sizeof(Matrix4), instances.Begin()));
+        uint32_t output = 0;
+        for (uint32_t i = 0; i < count; ++i)
         {
-            uint32_t slot = (uint32_t)(instances[i].getTranslation().getX() * 1000.0f + 0.5f);
-            ASSERT_LT(slot, count);
-            ASSERT_FALSE(seen[slot]);
-            ASSERT_TRUE(!phase || slot % 4 != 0);
-            ASSERT_EQ(0, memcmp(&worlds[slot], &instances[i], sizeof(Matrix4)));
-            seen[slot] = true;
+            if (!phase || i % 4 != 0)
+            {
+                ASSERT_EQ(0, memcmp(&worlds[i], &instances[output++], sizeof(Matrix4)));
+            }
         }
     }
+
     for (uint32_t i = 0; i < count; ++i)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
@@ -1762,18 +1893,19 @@ TEST_F(GpuIndirectTest, LocalBoundsReuseWorldTransforms)
         ASSERT_TRUE(dmRender::SetWorldTransform(m_Render, item, worlds[phase]));
         if (phase)
         {
-            ASSERT_TRUE(m_Render->m_GpuCulling.m_DirtySlots.Empty());
-            ASSERT_EQ(1u, m_Render->m_GpuIndirect.m_DirtyWorldSlots.Size());
+            ASSERT_TRUE(m_Render->m_GpuCullingContext.m_DirtyBoundsSlots.Empty());
+            ASSERT_EQ(1u, m_Render->m_GpuCullingContext.m_DirtyWorldSlots.Size());
         }
+
         ASSERT_EQ(expected[phase], dmIntersection::TestFrustumOBB(frustum, worlds[phase], min, max));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-        batch = m_Render->m_GpuIndirect.m_Batches[0];
+        batch = m_Render->m_GpuCullingContext.m_Batches[0];
         ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args), args));
         ASSERT_EQ(expected[phase] ? 1u : 0u, args[1]);
         dmRender::GpuCullingBounds bounds;
         uint32_t                   gpu_slot = m_Render->m_PersistentRenderItems[slot].m_GpuSlot;
-        ASSERT_TRUE(ReadBuffer(m_Graphics, m_Render->m_GpuCulling.m_BoundsBuffer, gpu_slot * sizeof(bounds), sizeof(bounds), &bounds));
+        ASSERT_TRUE(ReadBuffer(m_Graphics, m_Render->m_GpuCullingContext.m_BoundsBuffer, gpu_slot * sizeof(bounds), sizeof(bounds), &bounds));
         if (phase == 0)
         {
             initial = bounds;
@@ -1789,6 +1921,7 @@ TEST_F(GpuIndirectTest, LocalBoundsReuseWorldTransforms)
         {
             ASSERT_EQ(0, memcmp(&initial, &bounds, sizeof(bounds)));
         }
+
         if (expected[phase])
         {
             Matrix4 instance;
@@ -1796,14 +1929,15 @@ TEST_F(GpuIndirectTest, LocalBoundsReuseWorldTransforms)
             ASSERT_EQ(0, memcmp(&worlds[phase], &instance, sizeof(instance)));
         }
     }
+
     // Changing the local shape still updates bounds and invalidates compaction.
     dmRender::ClearRenderObjects(m_Render);
     dmRender::SetBoundingOBB(m_Render, item, Vector3(-100.25f, -0.25f, -0.25f), Vector3(-99.75f, 0.25f, 0.25f));
-    ASSERT_EQ(1u, m_Render->m_GpuCulling.m_DirtySlots.Size());
-    ASSERT_TRUE(m_Render->m_GpuIndirect.m_DirtyWorldSlots.Empty());
+    ASSERT_EQ(1u, m_Render->m_GpuCullingContext.m_DirtyBoundsSlots.Size());
+    ASSERT_TRUE(m_Render->m_GpuCullingContext.m_DirtyWorldSlots.Empty());
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args), args));
     ASSERT_EQ(1u, args[1]);
     dmRender::DeleteRenderItem(m_Render, item);
@@ -1830,6 +1964,7 @@ TEST_F(GpuIndirectTest, DenseModelSlotsAndRecycling)
             dmRender::SetMaterial(m_Render, cpu[i * gap + j], 0);
             dmRender::Enable(m_Render, cpu[i * gap + j], true);
         }
+
         items[i] = dmRender::NewRenderItem(m_Render, dispatch, 0);
         slots[i] = (uint32_t)items[i];
         worlds[i] = Matrix4::translation(Vector3(i * 0.1f, 0, 0));
@@ -1841,6 +1976,7 @@ TEST_F(GpuIndirectTest, DenseModelSlotsAndRecycling)
         ASSERT_EQ(i, m_Render->m_PersistentRenderItems[slots[i]].m_GpuSlot);
         ASSERT_NE(i, slots[i]);
     }
+
     dmRender::SubmitRenderListDispatch(m_Render, dispatch);
     dmRender::FrustumOptions options;
     options.m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
@@ -1852,31 +1988,32 @@ TEST_F(GpuIndirectTest, DenseModelSlotsAndRecycling)
     object.m_IndexType = dmGraphics::TYPE_UNSIGNED_INT;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, count, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
-    ASSERT_EQ(count, m_Render->m_GpuIndirect.m_RenderSlots.Size());
-    ASSERT_EQ(count, m_Render->m_GpuIndirect.m_Worlds.Size());
-    ASSERT_EQ(count, m_Render->m_GpuCulling.m_Bounds.Size());
-    ASSERT_LT(dmGraphics::GetStorageBufferSize(m_Graphics, m_Render->m_GpuIndirect.m_WorldBuffer), m_Render->m_PersistentRenderItems.Size() * sizeof(Matrix4));
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
+    ASSERT_EQ(count, m_Render->m_GpuCullingContext.m_RenderSlots.Size());
+    ASSERT_EQ(count, m_Render->m_GpuCullingContext.m_Worlds.Size());
+    ASSERT_EQ(count, m_Render->m_GpuCullingContext.m_Bounds.Size());
+    ASSERT_LT(dmGraphics::GetStorageBufferSize(m_Graphics, m_Render->m_GpuCullingContext.m_WorldBuffer), m_Render->m_PersistentRenderItems.Size() * sizeof(Matrix4));
     uint32_t mapping[count];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_SlotBuffer, 0, sizeof(mapping), mapping));
     for (uint32_t i = 0; i < count; ++i)
     {
         ASSERT_EQ(i, mapping[i]);
     }
+
     uint32_t args[5];
     ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(args), args));
     ASSERT_EQ(count, args[1]);
 
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slots[count - 1], 1, 64, 0, -1, 0));
-    single = m_Render->m_GpuIndirect.m_Batches[0];
+    single = m_Render->m_GpuCullingContext.m_Batches[0];
     dmGraphics::HAsyncBufferReadback previous = dmGraphics::RequestStorageBufferReadback(m_Graphics, single->m_InstanceBuffer, 0, sizeof(Matrix4));
-    uint64_t                         slot_revision = m_Render->m_GpuIndirect.m_SlotRevision;
+    uint64_t                         slot_revision = m_Render->m_GpuCullingContext.m_SlotRevision;
     dmRender::HRenderItem            deleted = items[0];
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Render, deleted));
     items[0] = 0;
     ASSERT_EQ(0u, m_Render->m_PersistentRenderItems[slots[count - 1]].m_GpuSlot);
-    ASSERT_NE(slot_revision, m_Render->m_GpuIndirect.m_SlotRevision);
+    ASSERT_NE(slot_revision, m_Render->m_GpuCullingContext.m_SlotRevision);
     cpu[count * gap] = dmRender::NewRenderItem(m_Render, dispatch, 0);
     ASSERT_EQ(slots[0], (uint32_t)cpu[count * gap]);
     ASSERT_NE(deleted, cpu[count * gap]);
@@ -1888,7 +2025,7 @@ TEST_F(GpuIndirectTest, DenseModelSlotsAndRecycling)
     dmRender::SetWorldTransform(m_Render, items[count - 1], moved);
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slots[count - 1], 1, 64, 0, -1, 0));
-    single = m_Render->m_GpuIndirect.m_Batches[0];
+    single = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_TRUE(ReadBuffer(m_Graphics, single->m_SlotBuffer, 0, sizeof(uint32_t), mapping));
     ASSERT_EQ(0u, mapping[0]);
     Matrix4 instance;
@@ -1897,9 +2034,9 @@ TEST_F(GpuIndirectTest, DenseModelSlotsAndRecycling)
     ASSERT_TRUE(ReadSnapshot(previous, &instance));
     ASSERT_EQ(0, memcmp(&worlds[count - 1], &instance, sizeof(instance)));
     dmGraphics::DeleteStorageBufferReadback(previous);
-    ASSERT_EQ(count - 1, m_Render->m_GpuIndirect.m_Worlds.Size());
-    ASSERT_TRUE(m_Render->m_GpuIndirect.m_DirtyWorldSlots.Empty());
-    ASSERT_TRUE(m_Render->m_GpuCulling.m_DirtySlots.Empty());
+    ASSERT_EQ(count - 1, m_Render->m_GpuCullingContext.m_Worlds.Size());
+    ASSERT_TRUE(m_Render->m_GpuCullingContext.m_DirtyWorldSlots.Empty());
+    ASSERT_TRUE(m_Render->m_GpuCullingContext.m_DirtyBoundsSlots.Empty());
 
     // Reuse the renderer slot as a GPU model, then move the surviving model
     // again through an eligibility change without changing its batch list.
@@ -1910,7 +2047,7 @@ TEST_F(GpuIndirectTest, DenseModelSlotsAndRecycling)
     ASSERT_EQ(count - 1, m_Render->m_PersistentRenderItems[slots[count - 1]].m_GpuSlot);
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slots[count - 1], 1, 64, 0, -1, 0));
-    single = m_Render->m_GpuIndirect.m_Batches[0];
+    single = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_TRUE(ReadBuffer(m_Graphics, single->m_SlotBuffer, 0, sizeof(uint32_t), mapping));
     ASSERT_EQ(count - 1, mapping[0]);
     ASSERT_TRUE(ReadBuffer(m_Graphics, single->m_InstanceBuffer, 0, sizeof(instance), &instance));
@@ -1918,25 +2055,27 @@ TEST_F(GpuIndirectTest, DenseModelSlotsAndRecycling)
     dmRender::Enable(m_Render, items[count - 1], false);
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slots[count - 1], 1, 64, 0, -1, 0));
-    single = m_Render->m_GpuIndirect.m_Batches[0];
+    single = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_TRUE(ReadBuffer(m_Graphics, single->m_ArgumentBuffer, 0, sizeof(args), args));
     ASSERT_EQ(0u, args[1]);
-    ASSERT_EQ(count, m_Render->m_GpuIndirect.m_RenderSlots.Size());
+    ASSERT_EQ(count, m_Render->m_GpuCullingContext.m_RenderSlots.Size());
     dmRender::Enable(m_Render, items[count - 1], true);
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slots[count - 1], 1, 64, 0, -1, 0));
-    single = m_Render->m_GpuIndirect.m_Batches[0];
+    single = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_TRUE(ReadBuffer(m_Graphics, single->m_ArgumentBuffer, 0, sizeof(args), args));
     ASSERT_EQ(1u, args[1]);
     for (uint32_t i = 1; i < count; ++i)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     for (uint32_t i = 0; i <= count * gap; ++i)
     {
         dmRender::DeleteRenderItem(m_Render, cpu[i]);
     }
-    ASSERT_TRUE(m_Render->m_GpuIndirect.m_RenderSlots.Empty());
+
+    ASSERT_TRUE(m_Render->m_GpuCullingContext.m_RenderSlots.Empty());
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
@@ -1992,6 +2131,7 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
         dmGraphics::GetUniform(program, i, &uniform);
         ASSERT_EQ(uniform.m_Location, dmGraphics::FindUniformLocation(companion, uniform.m_NameHash));
     }
+
     dmRender::HMaterial material = dmRender::NewMaterial(m_Render, program);
     dmRender::SetMaterialTags(material, 0, 0);
     dmGraphics::VertexAttribute attribute = {};
@@ -2022,6 +2162,7 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
     {
         targets[i] = dmGraphics::NewRenderTarget(m_Graphics, dmGraphics::BUFFER_TYPE_COLOR0_BIT, target_params);
     }
+
     dmRender::RenderListBegin(m_Render);
     dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
     dmRender::HRenderItem         items[3];
@@ -2040,12 +2181,13 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
         dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
         dmRender::Enable(m_Render, items[i], true);
     }
+
     dmRender::SubmitRenderListDispatch(m_Render, dispatch);
     dmRender::HGpuRenderBatch batch = 0;
     dmRender::RenderObject    object;
     object.m_Material = material;
     object.m_PrimitiveType = dmGraphics::PRIMITIVE_TRIANGLES;
-    object.m_VertexBuffers[0] = dmGraphics::GetStorageBufferVertexBuffer(m_Graphics, vertex_storage);
+    object.m_VertexBuffers[0] = dmGraphics::GetStorageBufferVertexView(m_Graphics, vertex_storage);
     object.m_VertexDeclarations[0] = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_VERTEX);
     object.m_IndexBuffer = index_buffer;
     object.m_IndexType = dmGraphics::TYPE_UNSIGNED_SHORT;
@@ -2059,6 +2201,12 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
     dmGraphics::SetColorMask(m_Graphics, true, true, true, true);
     dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_DEPTH_TEST);
     dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_CULL_FACE);
+    // Retain application bindings even when the same buffer occupies several slots.
+    dmGraphics::HStorageBuffer application = dmGraphics::NewStorageBuffer(m_Graphics, 64, 0, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    dmGraphics::EnableStorageBuffer(m_Graphics, application, 0, 0);
+    dmGraphics::EnableStorageBuffer(m_Graphics, application, 0, 4);
+    dmGraphics::EnableStorageBuffer(m_Graphics, application, 3, 0);
+    dmGraphics::EnableStorageBuffer(m_Graphics, application, 3, 1);
     // Encode both GPU draws before waiting: the second changes the shared world
     // buffer, dense mapping, and the reused visible-ID buffer after the first draw.
     for (uint32_t phase = 0; phase < 2; ++phase)
@@ -2069,19 +2217,25 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
             dmRender::SetWorldTransform(m_Render, items[1], worlds[1][1]);
             dmRender::SetWorldTransform(m_Render, items[2], worlds[1][0]);
         }
+
         dmRender::ClearRenderObjects(m_Render);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots + phase, 3 - phase, phase ? 64 : 128, 0, -1, 0));
-        batch = m_Render->m_GpuIndirect.m_Batches[0];
+        batch = m_Render->m_GpuCullingContext.m_Batches[0];
         ASSERT_NE((dmGraphics::HProgram)0, batch->m_VisibleInstanceProgram);
         ASSERT_EQ(4u, batch->m_Stride);
         ASSERT_EQ(12u, dmGraphics::GetStorageBufferSize(m_Graphics, batch->m_InstanceBuffer));
         dmGraphics::SetRenderTarget(m_Graphics, targets[phase], dmGraphics::RenderTargetBindingParams());
         dmGraphics::Clear(m_Graphics, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1, 0);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Render, 0, 0));
+        ASSERT_EQ(application, dmGraphics::GetBoundStorageBuffer(m_Graphics, 0, 0));
+        ASSERT_EQ(application, dmGraphics::GetBoundStorageBuffer(m_Graphics, 0, 4));
+        ASSERT_EQ(application, dmGraphics::GetBoundStorageBuffer(m_Graphics, 3, 0));
+        ASSERT_EQ(application, dmGraphics::GetBoundStorageBuffer(m_Graphics, 3, 1));
         snapshots[phase] = dmGraphics::RequestStorageBufferReadback(m_Graphics, batch->m_InstanceBuffer, 0, 8);
         counts[phase] = dmGraphics::RequestStorageBufferReadback(m_Graphics, batch->m_ArgumentBuffer, 0, 20);
     }
+
     CompleteFrame();
     dmGraphics::BeginFrame(m_Graphics);
     uint8_t actual[64 * 64 * 4], expected[64 * 64 * 4];
@@ -2091,18 +2245,16 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
         ASSERT_TRUE(ReadSnapshot(snapshots[phase], ids));
         ASSERT_TRUE(ReadSnapshot(counts[phase], arguments));
         ASSERT_EQ(2u, arguments[1]);
-        ASSERT_NE(ids[0], ids[1]);
-        Matrix4 matrices[2];
-        for (uint32_t i = 0; i < 2; ++i)
-        {
-            ASSERT_LT(ids[i], 2u);
-            matrices[i] = worlds[phase][ids[i]];
-        }
+        // Removing the first model moves the last model to dense slot 0.
+        // The conventional draw still visits model 1 before model 2.
+        ASSERT_EQ(phase, ids[0]);
+        ASSERT_EQ(1u - phase, ids[1]);
+        Matrix4 matrices[2] = { worlds[phase][phase], worlds[phase][1 - phase] };
         dmGraphics::SetRenderTarget(m_Graphics, targets[phase], dmGraphics::RenderTargetBindingParams());
         dmGraphics::ReadPixels(m_Graphics, 0, 0, 64, 64, actual, sizeof(actual));
         dmGraphics::HStorageBuffer instances = dmGraphics::NewStorageBuffer(m_Graphics, sizeof(matrices), matrices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
         dmRender::RenderObject     reference = object;
-        reference.m_VertexBuffers[1] = dmGraphics::GetStorageBufferVertexBuffer(m_Graphics, instances);
+        reference.m_VertexBuffers[1] = dmGraphics::GetStorageBufferVertexView(m_Graphics, instances);
         reference.m_VertexDeclarations[1] = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
         reference.m_InstanceCount = 2;
         dmRender::ClearRenderObjects(m_Render);
@@ -2117,11 +2269,16 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
         {
             colored += actual[i + 2] != 0;
         }
+
         ASSERT_GT(colored, 0u);
         dmGraphics::DeleteStorageBuffer(m_Graphics, instances);
         dmGraphics::DeleteStorageBufferReadback(snapshots[phase]);
         dmGraphics::DeleteStorageBufferReadback(counts[phase]);
     }
+
+    dmGraphics::DisableStorageBuffer(m_Graphics, application);
+    dmGraphics::DeleteStorageBuffer(m_Graphics, application);
+
     // Two overlapping instances have different colors through gl_InstanceIndex.
     // Compare each ordered pass against the same draw with GPU culling disabled.
     OrderedPixelBatch ordered;
@@ -2141,6 +2298,7 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
         dmRender::SetRenderItemGpuDriven(m_Render, ordered_items[i], true);
         dmRender::Enable(m_Render, ordered_items[i], true);
     }
+
     target_params.m_DepthBufferCreationParams.m_Width = target_params.m_DepthBufferParams.m_Width = 64;
     target_params.m_DepthBufferCreationParams.m_Height = target_params.m_DepthBufferParams.m_Height = 64;
     target_params.m_DepthBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_DEPTH;
@@ -2158,20 +2316,23 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
         {
             dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_DEPTH_TEST);
         }
+
         if (state == 1)
         {
             dmGraphics::SetDepthMask(m_Graphics, false);
         }
+
         if (state == 2)
         {
             dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_STENCIL_TEST);
             dmGraphics::SetStencilFunc(m_Graphics, dmGraphics::COMPARE_FUNC_ALWAYS, 1, 0xff);
             dmGraphics::SetStencilOp(m_Graphics, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_REPLACE);
         }
-        dmGraphics::HProgram culling_program = m_Render->m_GpuIndirect.m_Program;
+
+        dmGraphics::HProgram culling_program = m_Render->m_GpuCullingContext.m_Program;
         for (uint32_t control = 0; control < 2; ++control)
         {
-            m_Render->m_GpuIndirect.m_Program = control ? culling_program : 0;
+            m_Render->m_GpuCullingContext.m_Program = control ? culling_program : 0;
             dmRender::RenderListBegin(m_Render);
             dmRender::SubmitRenderListDispatch(m_Render, ordered_dispatch);
             ordered.m_Gpu = true;
@@ -2182,9 +2343,11 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
             ASSERT_EQ(1u, m_Render->m_RenderObjects.Size());
             dmGraphics::ReadPixels(m_Graphics, 0, 0, 64, 64, control ? actual : expected, sizeof(actual));
         }
+
         ASSERT_EQ(0, memcmp(actual, expected, sizeof(actual)));
         ASSERT_EQ(255u, actual[(32 * 64 + 32) * 4 + 2]);
     }
+
     dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_STENCIL_TEST);
     dmGraphics::SetDepthMask(m_Graphics, true);
     dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_DEPTH_TEST);
@@ -2194,6 +2357,7 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
     {
         dmRender::DeleteRenderItem(m_Render, ordered_items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, ordered_dispatch);
     dmGraphics::DeleteVertexBuffer(ordered.m_Instances);
 
@@ -2205,7 +2369,7 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
     ASSERT_EQ((dmGraphics::HProgram)0, dmGraphics::GetVisibleInstanceProgram(m_Graphics, program, world_attribute));
     dmRender::ClearRenderObjects(m_Render);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots + 1, 2, 64, 0, -1, 0));
-    batch = m_Render->m_GpuIndirect.m_Batches[0];
+    batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_EQ((dmGraphics::HProgram)0, batch->m_VisibleInstanceProgram);
     ASSERT_EQ(64u, batch->m_Stride);
     desc->m_VisibleInstanceProgram.m_Count = companion_size;
@@ -2230,6 +2394,16 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
 extern "C" void dmExportedSymbols();
 int main(int argc, char** argv)
 {
+#if !defined(DM_TEST_GPU_VULKAN) && !defined(DM_TEST_GPU_WEBGPU)
+    MTL::Device* device = MTL::CreateSystemDefaultDevice();
+    if (!device)
+    {
+        printf("Skipping native GPU culling tests. No Metal device available.\n");
+        return 0;
+    }
+
+    device->release();
+#endif
     dmExportedSymbols();
     TestMainPlatformInit();
     jc_test_init(&argc, argv);

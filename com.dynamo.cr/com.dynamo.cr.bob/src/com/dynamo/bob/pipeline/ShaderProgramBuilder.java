@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -262,7 +263,8 @@ public class ShaderProgramBuilder extends Builder {
             shaderDescBuilder.setComputeProgram(shaderCompileresult.computeProgram);
         }
 
-        if (shaderCompileresult.visibleInstanceProgram != null) {
+        if (shaderCompileresult.visibleInstanceProgram != null &&
+            hasCompatibleBindings(shaderDescBuilder.getReflection(), shaderCompileresult.visibleInstanceProgram.getReflection())) {
             shaderDescBuilder.setVisibleInstanceProgram(shaderCompileresult.visibleInstanceProgram.toByteString());
             shaderDescBuilder.setVisibleInstanceAttribute(shaderCompileresult.visibleInstanceAttribute);
         }
@@ -530,6 +532,67 @@ public class ShaderProgramBuilder extends Builder {
         }
     }
 
+    // Type indices and SPIR-V IDs are local to each program. Compare the actual
+    // layouts because the companion reuses the parent material's uniform locations.
+    private static boolean sameType(ShaderDesc.ShaderReflection parent, ShaderDesc.ResourceType a,
+                                    ShaderDesc.ShaderReflection variant, ShaderDesc.ResourceType b) {
+        if (!a.getUseTypeIndex() || !b.getUseTypeIndex()) {
+            return a.equals(b);
+        }
+
+        ShaderDesc.ResourceTypeInfo left = parent.getTypes(a.getTypeIndex());
+        ShaderDesc.ResourceTypeInfo right = variant.getTypes(b.getTypeIndex());
+        if (left.getMembersCount() != right.getMembersCount()) {
+            return false;
+        }
+        for (int i = 0; i < left.getMembersCount(); ++i) {
+            ShaderDesc.ResourceMember x = left.getMembers(i);
+            ShaderDesc.ResourceMember y = right.getMembers(i);
+            if (x.getNameHash() != y.getNameHash() || x.getOffset() != y.getOffset() ||
+                x.getElementCount() != y.getElementCount() || !sameType(parent, x.getType(), variant, y.getType())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameBindings(ShaderDesc.ShaderReflection parent, List<ShaderDesc.ResourceBinding> original,
+                                        ShaderDesc.ShaderReflection variant, List<ShaderDesc.ResourceBinding> bindings) {
+        if (original.size() != bindings.size()) {
+            return false;
+        }
+        for (int i = 0; i < original.size(); ++i) {
+            ShaderDesc.ResourceBinding a = original.get(i);
+            ShaderDesc.ResourceBinding b = bindings.get(i);
+            if (!sameType(parent, a.getType(), variant, b.getType()) ||
+                !a.toBuilder().clearId().build().equals(b.toBuilder().clearId().setType(a.getType()).build())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasCompatibleBindings(ShaderDesc.ShaderReflection parent, ShaderDesc.ShaderReflection variant) {
+        ArrayList<ShaderDesc.ResourceBinding> storage = new ArrayList<>();
+        boolean transforms = false;
+        boolean ids = false;
+        for (ShaderDesc.ResourceBinding buffer : variant.getStorageBuffersList()) {
+            if (buffer.getSet() != VISIBLE_INSTANCE_DESCRIPTOR_SET) {
+                storage.add(buffer);
+            } else if (buffer.getBinding() == 0) {
+                transforms = true;
+            } else if (buffer.getBinding() == 1) {
+                ids = true;
+            } else {
+                return false;
+            }
+        }
+        return transforms && ids &&
+            sameBindings(parent, parent.getUniformBuffersList(), variant, variant.getUniformBuffersList()) &&
+            sameBindings(parent, parent.getTexturesList(), variant, variant.getTexturesList()) &&
+            sameBindings(parent, parent.getStorageBuffersList(), variant, storage);
+    }
+
     private static Shaderc.ShaderResource getVisibleInstanceAttribute(ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules, ShaderCompilePipeline pipeline) {
         boolean declared = false;
         for (ShaderCompilePipeline.ShaderModuleDesc module : modules) {
@@ -561,6 +624,8 @@ public class ShaderProgramBuilder extends Builder {
             resources.addAll(reflector.getSsbos());
             resources.addAll(reflector.getTextures());
             for (Shaderc.ShaderResource resource : resources) {
+                // The renderer binds transforms and IDs in set 3. Keep the original
+                // program if the material already owns that descriptor set.
                 if (resource.set == VISIBLE_INSTANCE_DESCRIPTOR_SET) {
                     return null;
                 }
@@ -570,8 +635,24 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     static void buildVisibleInstanceProgram(String resourcePath, ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules,
-        ShaderCompilePipeline.Options options, ShaderCompilePipeline pipeline, ArrayList<ShaderDesc.Language> languages,
+        ShaderCompilePipeline.Options options, ShaderCompilePipeline pipeline, Iterable<ShaderDesc.Language> targets,
         Set<ShaderDesc.ShaderType> shaderTypes, ShaderCompileResult result) throws IOException, CompileExceptionError {
+        if (!shaderTypes.contains(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX)) {
+            return;
+        }
+
+        ArrayList<ShaderDesc.Language> languages = new ArrayList<>();
+        for (ShaderDesc.Language language : targets) {
+            // HLSL needs a separate merged root signature. DX12 uses matrix compaction.
+            if (language == ShaderDesc.Language.LANGUAGE_MSL_22 || language == ShaderDesc.Language.LANGUAGE_SPIRV ||
+                language == ShaderDesc.Language.LANGUAGE_WGSL) {
+                languages.add(language);
+            }
+        }
+        if (languages.isEmpty()) {
+            return;
+        }
+
         Shaderc.ShaderResource matrixInput = getVisibleInstanceAttribute(modules, pipeline);
         if (matrixInput == null) {
             return;

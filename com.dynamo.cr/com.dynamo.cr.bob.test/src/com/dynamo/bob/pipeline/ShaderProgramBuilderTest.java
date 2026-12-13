@@ -240,11 +240,21 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         Path include = root.resolve("storage.glsl");
         try {
             Files.writeString(include, "const uint RESULT = 1u;\n", StandardCharsets.UTF_8);
-            Files.writeString(input, "#version 430\n" +
-                "#include \"storage.glsl\"\n" +
-                "layout(local_size_x = 128) in;\n" +
-                "layout(std430, binding = 0) writeonly buffer Results { uint values[]; };\n" +
-                "void main() { values[gl_GlobalInvocationID.x] = RESULT; }\n", StandardCharsets.UTF_8);
+            Files.writeString(input, """
+                #version 430
+                #include "storage.glsl"
+
+                layout(local_size_x = 128) in;
+                layout(std430, binding = 0) writeonly buffer Results
+                {
+                    uint values[];
+                };
+
+                void main()
+                {
+                    values[gl_GlobalInvocationID.x] = RESULT;
+                }
+                """, StandardCharsets.UTF_8);
             ShaderProgramBuilder.main(new String[] {
                 input.toString(), output.toString(), Platform.getHostPlatform().getPair(), root.toString()
             });
@@ -264,6 +274,71 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    private static final String INSTANCE_FRAGMENT_SHADER = """
+        #version 140
+        out vec4 color;
+
+        void main()
+        {
+            color = vec4(1.0);
+        }
+        """;
+
+    // Both build entry points must reject variants that move material constants.
+    @Test
+    public void testVisibleInstanceEditorAndBobLayouts() throws Exception {
+        getProject().mount(new ClassLoaderResourceScanner());
+        String helper = new String(getProject().getResource("/builtins/materials/instance_transforms.glsl").getContent(), StandardCharsets.UTF_8);
+        ShaderCompilePipeline.ShaderModuleDesc vertex = new ShaderCompilePipeline.ShaderModuleDesc();
+        vertex.type = ShaderDesc.ShaderType.SHADER_TYPE_VERTEX;
+        vertex.resourcePath = "/layout.vp";
+        ShaderCompilePipeline.ShaderModuleDesc fragment = new ShaderCompilePipeline.ShaderModuleDesc();
+        fragment.type = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
+        fragment.resourcePath = "/layout.fp";
+        fragment.source = """
+            #version 430
+            out vec4 color;
+
+            void main()
+            {
+                color = vec4(1.0);
+            }
+            """;
+        ShaderCompilePipeline.ShaderModuleDesc[] modules = { vertex, fragment };
+        ShaderDesc.Language[] languages = { ShaderDesc.Language.LANGUAGE_MSL_22 };
+        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.Arm64MacOS);
+        for (boolean compatible : new boolean[] { true, false }) {
+            vertex.source = """
+                #version 430
+                #define DM_USE_INSTANCE_TRANSFORM_BUFFER
+                %s
+                in vec4 position;
+                uniform Constants
+                {
+                #if defined(DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER) && %d
+                    vec4 local_scale;
+                    vec4 local_offset;
+                #else
+                    vec4 local_offset;
+                    vec4 local_scale;
+                #endif
+                };
+
+                void main()
+                {
+                    gl_Position = dm_instance_world() * (position * local_scale + local_offset);
+                }
+                """.formatted(helper, compatible ? 0 : 1);
+            ShaderDesc bob = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
+                compiler.compile(new ArrayList<>(Arrays.asList(modules)), "/layout.spc", new IShaderCompiler.CompileOptions())).shaderDesc;
+            ShaderDesc editor = ShaderProgramBuilderEditor.makeShaderDescWithVariants("/layout.spc", modules, languages, 0,
+                Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP).shaderDesc;
+            assertEquals(compatible, bob.hasVisibleInstanceProgram());
+            assertEquals(compatible, editor.hasVisibleInstanceProgram());
+            assertEquals(bob.getVisibleInstanceAttribute(), editor.getVisibleInstanceAttribute());
+        }
+    }
+
     // Explicitly opted-in shaders retain their uniform bindings and custom matrix
     // names; layouts with another matrix keep the matrix-compaction fallback.
     @Test
@@ -276,16 +351,22 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             #define DM_INSTANCE_WORLD_ATTRIBUTE custom_world
             #include "/builtins/materials/instance_transforms.glsl"
             in vec4 position;
-            uniform Matrices { mat4 view_proj; };
+            uniform Matrices
+            {
+                mat4 view_proj;
+            };
             out vec4 tint;
 
-            vec4 helper() {
+            vec4 helper()
+            {
                 return dm_instance_world()[3];
             }
 
-            void main() {
+            void main()
+            {
                 tint = vec4(1.0);
-                if (position.x < 0.0) {
+                if (position.x < 0.0)
+                {
                     tint.x = 0.5;
                 }
                 gl_Position = view_proj * (dm_instance_world() * position + helper() * 0.01);
@@ -295,7 +376,11 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             #version 140
             in vec4 tint;
             out vec4 color;
-            void main() { color = tint; }
+
+            void main()
+            {
+                color = tint;
+            }
             """;
         ShaderDesc desc = addAndBuildShaderDescs(
             new String[] {"/visible.vp", "/visible.fp"}, new String[] {vertex, fragment}, "/visible.shbundle");
@@ -339,22 +424,21 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             #version 140
             in vec4 position;
             in mat4 world;
-            void main() { gl_Position = world * position; }
-            """;
-        String fragment = """
-            #version 140
-            out vec4 color;
-            void main() { color = vec4(1.0); }
+
+            void main()
+            {
+                gl_Position = world * position;
+            }
             """;
         ShaderDesc desc = addAndBuildShaderDescs(
-            new String[] {"/ordinary.vp", "/ordinary.fp"}, new String[] {vertex, fragment}, "/ordinary.shbundle");
+            new String[] {"/ordinary.vp", "/ordinary.fp"}, new String[] {vertex, INSTANCE_FRAGMENT_SHADER}, "/ordinary.shbundle");
         assertFalse(desc.hasVisibleInstanceProgram());
         assertEquals(0, desc.getReflection().getStorageBuffersCount());
         assertTrue(desc.getReflection().getInputsList().stream().anyMatch(input -> input.getName().equals("world")));
 
         String declared = vertex.replace("#version 140\n", "#version 140\n#define DM_USE_INSTANCE_TRANSFORM_BUFFER\n");
         ShaderDesc unchanged = addAndBuildShaderDescs(
-            new String[] {"/unchanged.vp", "/unchanged.fp"}, new String[] {declared, fragment}, "/unchanged.shbundle");
+            new String[] {"/unchanged.vp", "/unchanged.fp"}, new String[] {declared, INSTANCE_FRAGMENT_SHADER}, "/unchanged.shbundle");
         assertFalse(unchanged.hasVisibleInstanceProgram());
         assertTrue(unchanged.getReflection().getInputsList().stream().anyMatch(input -> input.getName().equals("world")));
     }
@@ -372,21 +456,20 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             #version 430
             #include "/custom_instance_transforms.glsl"
             in vec4 position;
-            void main() { gl_Position = dm_instance_world() * position; }
-            """;
-        String fragment = """
-            #version 140
-            out vec4 color;
-            void main() { color = vec4(1.0); }
+
+            void main()
+            {
+                gl_Position = dm_instance_world() * position;
+            }
             """;
         ShaderDesc included = addAndBuildShaderDescs(
-            new String[] {"/custom.vp", "/custom.fp"}, new String[] {vertex, fragment}, "/custom.shbundle");
+            new String[] {"/custom.vp", "/custom.fp"}, new String[] {vertex, INSTANCE_FRAGMENT_SHADER}, "/custom.shbundle");
         assertTrue(included.hasVisibleInstanceProgram());
         assertEquals(MurmurHash.hash64("mtx_world"), included.getVisibleInstanceAttribute());
 
         String inline = vertex.replace("#include \"/custom_instance_transforms.glsl\"", helper);
         ShaderDesc inlined = addAndBuildShaderDescs(
-            new String[] {"/inline.vp", "/inline.fp"}, new String[] {inline, fragment}, "/inline.shbundle");
+            new String[] {"/inline.vp", "/inline.fp"}, new String[] {inline, INSTANCE_FRAGMENT_SHADER}, "/inline.shbundle");
         assertTrue(inlined.hasVisibleInstanceProgram());
         assertEquals(included.getVisibleInstanceAttribute(), inlined.getVisibleInstanceAttribute());
         ShaderDesc variant = ShaderDesc.parseFrom(inlined.getVisibleInstanceProgram());
@@ -403,12 +486,11 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             #version 430
             #include "/builtins/materials/instance_transforms.glsl"
             in vec4 position;
-            void main() { gl_Position = dm_instance_world() * position; }
-            """;
-        String fragment = """
-            #version 140
-            out vec4 color;
-            void main() { color = vec4(1.0); }
+
+            void main()
+            {
+                gl_Position = dm_instance_world() * position;
+            }
             """;
         String[] directives = {
             "",
@@ -421,7 +503,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             String name = "/inactive_" + i;
             String source = vertex.replace("#version 430\n", "#version 430\n" + directives[i]);
             ShaderDesc desc = addAndBuildShaderDescs(
-                new String[] {name + ".vp", name + ".fp"}, new String[] {source, fragment}, name + ".shbundle");
+                new String[] {name + ".vp", name + ".fp"}, new String[] {source, INSTANCE_FRAGMENT_SHADER}, name + ".shbundle");
             assertFalse(desc.hasVisibleInstanceProgram());
             assertEquals(0, desc.getReflection().getStorageBuffersCount());
             assertTrue(desc.getReflection().getInputsList().stream().anyMatch(input -> input.getName().equals("mtx_world")));
@@ -439,13 +521,15 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             #define DM_USE_INSTANCE_TRANSFORM_BUFFER
             #include "/builtins/materials/instance_transforms.glsl"
             in vec4 position;
-            uniform Matrices { mat4 view_proj; };
-            void main() { gl_Position = view_proj * dm_instance_world() * position; }
-            """;
-        String fragment = """
-            #version 140
-            out vec4 color;
-            void main() { color = vec4(1.0); }
+            uniform Matrices
+            {
+                mat4 view_proj;
+            };
+
+            void main()
+            {
+                gl_Position = view_proj * dm_instance_world() * position;
+            }
             """;
         IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
         options.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_SPIRV);
@@ -453,7 +537,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
             new String[] {"/visible_backends.vp", "/visible_backends.fp"}, options);
         ShaderDesc desc = addAndBuildShaderDescs(
-            modules, new String[] {vertex, fragment}, "/visible_backends.shbundle");
+            modules, new String[] {vertex, INSTANCE_FRAGMENT_SHADER}, "/visible_backends.shbundle");
         assertTrue(desc.hasVisibleInstanceProgram());
         ShaderDesc companion = ShaderDesc.parseFrom(desc.getVisibleInstanceProgram());
         checkOnlyExpectedLanguages(companion,
@@ -489,10 +573,15 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             #define DM_USE_INSTANCE_TRANSFORM_BUFFER
             #include "/builtins/materials/instance_transforms.glsl"
             layout(location = 0) in vec4 position;
-            layout(set = 2, binding = 7) uniform Common { mat4 view_proj; vec4 tint; };
+            layout(set = 2, binding = 7) uniform Common
+            {
+                mat4 view_proj;
+                vec4 tint;
+            };
             layout(set = 0, binding = 4) uniform sampler2D vertex_image;
             layout(location = 0) out vec2 uv;
-            void main() {
+            void main()
+            {
                 uv = position.xy;
                 gl_Position = view_proj * dm_instance_world() * position + texture(vertex_image, uv);
             }
@@ -502,8 +591,16 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             layout(location = 0) in vec2 uv;
             layout(location = 0) out vec4 color;
             layout(set = 1, binding = 3) uniform sampler2D image;
-            layout(set = 2, binding = 7) uniform Common { mat4 view_proj; vec4 tint; };
-            void main() { color = texture(image, uv) * tint; }
+            layout(set = 2, binding = 7) uniform Common
+            {
+                mat4 view_proj;
+                vec4 tint;
+            };
+
+            void main()
+            {
+                color = texture(image, uv) * tint;
+            }
             """;
         ShaderDesc desc = addAndBuildShaderDescs(
             new String[] {"/bindings.vp", "/bindings.fp"}, new String[] {vertex, fragment}, "/bindings.shbundle");

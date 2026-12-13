@@ -313,6 +313,10 @@ namespace dmRender
         // ranges directly, so unchanged item indices do not need copying each frame.
         dmArray<RenderItemRange> m_Ranges;
 
+        // Change this when the list of GPU batches changes, even if the item count
+        // stays the same. Moving an item only updates its transform buffer.
+        uint64_t m_GpuBatchRevision;
+
         // Pending enabled-membership/tag edits, deduplicated by slot. Each record keeps
         // the tag key from before its first edit so an old cached entry can be found,
         // including after deletion or slot reuse. Small edits patch the caches in place.
@@ -328,11 +332,6 @@ namespace dmRender
         // Initially true; also set when the pending-edit queue overflows. Transform,
         // bounds and camera changes do not require rebuilding this membership/tag cache.
         bool m_RebuildCache;
-        // Invalidates cached GPU batch lists after membership, batch-key, ordering or
-        // eligibility changes, even if the source array address and count stay the same.
-        // Context-wide values distinguish reused dispatch handles. Transform and bounds
-        // uploads use separate dirty tracking, so unchanged batches can be reused.
-        uint64_t m_GpuBatchRevision;
     };
 
     struct MaterialTagList
@@ -418,6 +417,8 @@ namespace dmRender
     struct PersistentRenderItem
     {
         dmVMath::Matrix4 m_WorldTransform;
+        // Last transform or bounds edit. Each camera's batch checks this independently.
+        uint64_t m_GpuRevision;
         // Sphere: center xyz and radius squared. Boxes: min xyz and max xyz.
         float    m_Bounds[6];
         uint32_t m_Generation;
@@ -445,22 +446,14 @@ namespace dmRender
         float    m_Data[7];
     };
 
-    struct GpuCullingContext
-    {
-        dmGraphics::HStorageBuffer m_BoundsBuffer;
-        dmArray<GpuCullingBounds>  m_Bounds;
-        // Dirty queues retain renderer slots until upload so moves/reuse resolve current ownership.
-        dmArray<uint32_t>          m_DirtySlots;
-    };
-
     struct GpuRenderListSource
     {
+        uint64_t            m_Revision;
         const uint32_t*     m_Indices;
         uint32_t            m_Count;
         uint32_t            m_TagListKey;
         HRenderItemDispatch m_Dispatch;
         HRenderListDispatch m_FrameDispatch;
-        uint64_t            m_Revision;
     };
 
     struct GpuRenderListBatch
@@ -487,6 +480,8 @@ namespace dmRender
 
     struct GpuRenderBatch
     {
+        dmIntersection::Frustum          m_Frustum;
+        dmVMath::Matrix4                 m_View;
         // Membership uses renderer slots; the GPU buffer stores dense model slots.
         dmArray<uint32_t>                m_Slots;
         dmGraphics::HVertexBuffer        m_FallbackBuffer;
@@ -495,19 +490,17 @@ namespace dmRender
         dmGraphics::HProgram             m_VisibleInstanceProgram;
         dmGraphics::HStorageBuffer       m_ArgumentBuffer;
         dmGraphics::HAsyncBufferReadback m_Readback;
-        uint32_t                         m_ReadbackCandidates;
-        uint32_t                         m_ReadbackFrame;
-        uint32_t                         m_StatisticsFrame;
-        uint32_t                         m_StatisticsCandidates;
-        uint32_t                         m_StatisticsVisible;
-        dmIntersection::Frustum          m_Frustum;
-        dmVMath::Matrix4                 m_View;
         uint64_t                         m_Revision;
         uint64_t                         m_SlotRevision;
         // Borrows the renderer's immutable candidate list during this draw.
         const GpuRenderListCache*        m_ListCache;
         const uint32_t*                  m_CachedSlots;
         uint64_t                         m_ListGeneration;
+        uint32_t                         m_ReadbackCandidates;
+        uint32_t                         m_ReadbackFrame;
+        uint32_t                         m_StatisticsFrame;
+        uint32_t                         m_StatisticsCandidates;
+        uint32_t                         m_StatisticsVisible;
         uint32_t                         m_Stride;
         int32_t                          m_WorldOffset;
         int32_t                          m_NormalOffset;
@@ -518,8 +511,12 @@ namespace dmRender
         uint8_t                          m_NormalDimension;
     };
 
-    struct GpuIndirectContext
+    struct GpuCullingContext
     {
+        dmGraphics::HStorageBuffer   m_BoundsBuffer;
+        dmArray<GpuCullingBounds>    m_Bounds;
+        // Queues retain renderer slots until upload so slot moves resolve current ownership.
+        dmArray<uint32_t>            m_DirtyBoundsSlots;
         dmGraphics::HProgram         m_Program;
         dmGraphics::HStorageBuffer   m_WorldBuffer;
         dmGraphics::HUniformLocation m_PlanesLocation;
@@ -531,9 +528,9 @@ namespace dmRender
         dmArray<uint32_t>            m_RenderSlots;
         dmArray<uint32_t>            m_UploadSlots;
         dmArray<uint32_t>            m_DirtyWorldSlots;
-        // The context owns reusable outputs for GPU instance submissions. The
-        // per-render-object list below borrows the active batch, or null.
+        // The context owns reusable outputs for GPU instance submissions.
         dmArray<HGpuRenderBatch>     m_Batches;
+        // Indexed by render object, populated only up to the last indirect draw.
         dmArray<HGpuRenderBatch>     m_RenderBatches;
         dmArray<GpuRenderListCache*> m_DrawCaches;
         dmArray<GpuRenderListSource> m_DrawSources;
@@ -547,6 +544,11 @@ namespace dmRender
         uint32_t                     m_Frame;
         uint8_t                      m_DrawEnabled;
         uint8_t                      m_StatisticsEnabled;
+
+        HGpuRenderBatch GetRenderBatch(uint32_t index) const
+        {
+            return index < m_RenderBatches.Size() ? m_RenderBatches[index] : 0;
+        }
     };
 
     // Borrows the parent program's companion for a world-instance material.
@@ -581,8 +583,7 @@ namespace dmRender
     {
         RenderRecordingContext      m_Recording;
         DebugRenderer               m_DebugRenderer;
-        GpuCullingContext           m_GpuCulling;
-        GpuIndirectContext          m_GpuIndirect;
+        GpuCullingContext           m_GpuCullingContext;
         TextContext                 m_TextContext;
         HRenderExecution            m_Execution;
         dmArray<RenderObject*>      m_RenderObjects;

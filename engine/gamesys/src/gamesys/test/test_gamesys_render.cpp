@@ -2624,10 +2624,12 @@ TEST_F(ModelTest, ComponentPoolGrowthAndReuse)
         dmGameObject::HComponentWorld world;
         ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(instances[i], dmHashString64(i == 0 ? "fox" : "model"), &type, &components[i], &world));
     }
+
     for (uint32_t i = 1; i < population; i += 2)
     {
         dmGameObject::Delete(collection, instances[i], false);
     }
+
     ASSERT_TRUE(dmGameObject::PostUpdate(collection));
     for (uint32_t i = 1; i < population; i += 2)
     {
@@ -2644,8 +2646,10 @@ TEST_F(ModelTest, ComponentPoolGrowthAndReuse)
         {
             reused |= component == components[j];
         }
+
         ASSERT_TRUE(reused);
     }
+
     for (uint32_t i = 0; i < population; i += 2)
     {
         uint32_t                      type;
@@ -2654,6 +2658,7 @@ TEST_F(ModelTest, ComponentPoolGrowthAndReuse)
         ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(instances[i], dmHashString64(i == 0 ? "fox" : "model"), &type, &component, &world));
         ASSERT_EQ(components[i], component);
     }
+
     ASSERT_TRUE(UpdateAndWaitUntilDone(m_Scriptlibcontext, collection, &m_UpdateContext, false, "play_anim_done", 5));
     RenderCollection(m_RenderContext, collection);
     ASSERT_TRUE(dmGameObject::Final(collection));

@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "test_gamesys_private.h"
+#include "../../../../graphics/src/metal/Metal.hpp"
 #include <dlib/math.h>
 #include <render/render_private.h>
 
@@ -52,11 +53,28 @@ class ModelGpuTest : public ModelTest
         ModelTest::SetUp();
         ASSERT_EQ(dmGraphics::ADAPTER_FAMILY_METAL, dmGraphics::GetInstalledAdapterFamily());
 
+        dmRender::SetViewMatrix(m_RenderContext, Matrix4::identity());
+        dmRender::SetProjectionMatrix(m_RenderContext, Matrix4::orthographic(-2, 2, -2, 2, -10, 10));
+        dmGraphics::RenderTargetCreationParams target = {};
+        target.m_ColorBufferCreationParams[0].m_Width = target.m_ColorBufferParams[0].m_Width = 64;
+        target.m_ColorBufferCreationParams[0].m_Height = target.m_ColorBufferParams[0].m_Height = 64;
+        target.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+        target.m_ColorBufferStoreOps[0] = dmGraphics::ATTACHMENT_OP_STORE;
+        target.m_DepthBufferCreationParams.m_Width = target.m_DepthBufferParams.m_Width = 64;
+        target.m_DepthBufferCreationParams.m_Height = target.m_DepthBufferParams.m_Height = 64;
+        target.m_DepthBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_DEPTH;
+        target.m_DepthBufferCreationParams.m_UsageHintBits = dmGraphics::TEXTURE_USAGE_FLAG_MEMORYLESS;
+        m_Target = dmGraphics::NewRenderTarget(m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT, target);
+        ASSERT_NE((dmGraphics::HRenderTarget)0, m_Target);
+    }
+
+    void LoadMaterials(const char* path)
+    {
         dmArray<uint8_t> bytes;
         ASSERT_TRUE(dmRender::IsGpuIndirectSupported(m_RenderContext));
 
         dmGraphics::ShaderDesc* desc = 0;
-        LoadShaderBytes(MODEL_GPU_SHADER_FILE, bytes);
+        LoadShaderBytes(path, bytes);
         ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(bytes.Begin(), bytes.Size(), &desc));
         char error[512] = {};
         m_Program = dmGraphics::NewProgram(m_GraphicsContext, desc, error, sizeof(error));
@@ -83,18 +101,6 @@ class ModelGpuTest : public ModelTest
             dmRender::SetMaterialProgramConstant(m_Materials[i], dmHashString64("tint"), &tint, 1);
             m_Resources[i]->m_Material = m_Materials[i];
         }
-        dmRender::SetViewMatrix(m_RenderContext, Matrix4::identity());
-        dmRender::SetProjectionMatrix(m_RenderContext, Matrix4::orthographic(-2, 2, -2, 2, -10, 10));
-        dmGraphics::RenderTargetCreationParams target = {};
-        target.m_ColorBufferCreationParams[0].m_Width = target.m_ColorBufferParams[0].m_Width = 64;
-        target.m_ColorBufferCreationParams[0].m_Height = target.m_ColorBufferParams[0].m_Height = 64;
-        target.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
-        target.m_ColorBufferStoreOps[0] = dmGraphics::ATTACHMENT_OP_STORE;
-        target.m_DepthBufferCreationParams.m_Width = target.m_DepthBufferParams.m_Width = 64;
-        target.m_DepthBufferCreationParams.m_Height = target.m_DepthBufferParams.m_Height = 64;
-        target.m_DepthBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_DEPTH;
-        m_Target = dmGraphics::NewRenderTarget(m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT, target);
-        ASSERT_NE((dmGraphics::HRenderTarget)0, m_Target);
     }
 
     void TearDown() override
@@ -103,6 +109,7 @@ class ModelGpuTest : public ModelTest
         {
             dmGraphics::DeleteRenderTarget(m_GraphicsContext, m_Target);
         }
+
         for (uint32_t i = 0; i < 2; ++i)
         {
             if (m_Resources[i])
@@ -110,19 +117,48 @@ class ModelGpuTest : public ModelTest
                 m_Resources[i]->m_Material = m_OriginalMaterials[i];
                 dmResource::Release(m_Factory, m_Resources[i]);
             }
+
             if (m_Materials[i])
             {
                 dmRender::DeleteMaterial(m_RenderContext, m_Materials[i]);
             }
         }
+
         if (m_Program)
         {
             dmGraphics::DeleteProgram(m_GraphicsContext, m_Program);
         }
+
         ModelTest::TearDown();
     }
 
-    void DrawModels(bool gpu, bool depth_write, uint32_t expected_gpu, uint32_t expected_cpu, uint8_t* pixels)
+    void SpawnModel(const char* shader)
+    {
+        LoadMaterials(shader);
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/model/static_vertex_attributes.goc",
+                                                    dmHashString64("/model"), 0, Point3(0, 0, 0), Quat::identity(), Vector3(0.5f)));
+    }
+
+    void CheckLayout(const char* path, bool indirect)
+    {
+        SpawnModel(path);
+        uint8_t cpu[64 * 64 * 4];
+        uint8_t gpu[sizeof(cpu)];
+        DrawModels(false, true, 0, 1, cpu, false);
+        DrawModels(true, true, indirect ? 1 : 0, indirect ? 0 : 1, gpu, false);
+        ASSERT_EQ(0, memcmp(cpu, gpu, sizeof(cpu)));
+        uint32_t colored = 0;
+        for (uint32_t i = 0; i < sizeof(cpu); i += 4)
+        {
+            colored += cpu[i + 2] != 0;
+        }
+
+        ASSERT_GT(colored, 0u);
+        ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    }
+
+    void DrawModels(bool gpu, bool depth_write, uint32_t expected_gpu, uint32_t expected_cpu, uint8_t* pixels, bool prepass)
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
@@ -141,16 +177,28 @@ class ModelGpuTest : public ModelTest
         dmGameObject::Render(m_Collection);
         dmRender::RenderListEnd(m_RenderContext);
         dmRender::RenderContext* context = (dmRender::RenderContext*)m_RenderContext;
-        dmGraphics::HProgram     culling = context->m_GpuIndirect.m_Program;
+        dmGraphics::HProgram     culling = context->m_GpuCullingContext.m_Program;
         if (!gpu)
         {
-            context->m_GpuIndirect.m_Program = 0;
+            context->m_GpuCullingContext.m_Program = 0;
         }
+
         dmRender::FrustumOptions frustum;
         frustum.m_Matrix = Matrix4::orthographic(-2, 2, -2, 2, -10, 10);
         frustum.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+        if (prepass)
+        {
+            // Populate depth on the CPU path before compaction splits the encoder.
+            context->m_GpuCullingContext.m_Program = 0;
+            dmGraphics::SetColorMask(m_GraphicsContext, false, false, false, false);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, &frustum, dmRender::SORT_NONE));
+            dmGraphics::SetColorMask(m_GraphicsContext, true, true, true, true);
+            dmGraphics::SetDepthFunc(m_GraphicsContext, dmGraphics::COMPARE_FUNC_LESS);
+            context->m_GpuCullingContext.m_Program = culling;
+        }
+
         dmRender::Result result = dmRender::DrawRenderList(m_RenderContext, 0, 0, &frustum, dmRender::SORT_NONE);
-        context->m_GpuIndirect.m_Program = culling;
+        context->m_GpuCullingContext.m_Program = culling;
         ASSERT_EQ(dmRender::RESULT_OK, result);
         uint32_t                                  gpu_batches = 0;
         uint32_t                                  cpu_instances = 0;
@@ -158,7 +206,7 @@ class ModelGpuTest : public ModelTest
         snapshots.SetCapacity(context->m_RenderObjects.Size());
         for (uint32_t i = 0; i < context->m_RenderObjects.Size(); ++i)
         {
-            dmRender::HGpuRenderBatch batch = context->m_GpuIndirect.m_RenderBatches[i];
+            dmRender::HGpuRenderBatch batch = context->m_GpuCullingContext.GetRenderBatch(i);
             if (batch)
             {
                 ++gpu_batches;
@@ -169,6 +217,7 @@ class ModelGpuTest : public ModelTest
                 cpu_instances += dmMath::Max(1u, context->m_RenderObjects[i]->m_InstanceCount);
             }
         }
+
         dmGraphics::ReadPixels(m_GraphicsContext, 0, 0, 64, 64, pixels, 64 * 64 * 4);
         dmGraphics::SetRenderTarget(m_GraphicsContext, 0, dmGraphics::RenderTargetBindingParams());
         // ReadPixels completed the draw and the earlier argument snapshot.
@@ -180,18 +229,21 @@ class ModelGpuTest : public ModelTest
             gpu_instances += arguments[1];
             dmGraphics::DeleteStorageBufferReadback(snapshots[i]);
         }
+
         dmGraphics::Flip(m_GraphicsContext);
         dmRender::ClearRenderObjects(m_RenderContext);
         ASSERT_EQ(expected_gpu != 0, gpu_batches != 0);
         ASSERT_EQ(expected_gpu, gpu_instances);
         ASSERT_EQ(expected_cpu, cpu_instances);
     }
+
 };
 
 // Real model components must choose indirect draws only for eligible layouts,
 // refresh that choice after material changes, and match CPU-culling pixels.
 TEST_F(ModelGpuTest, MaterialChangesAndCpuFallback)
 {
+    LoadMaterials(MODEL_GPU_SHADER_DIR "/gpu_culling.spc");
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
     dmGameObject::HInstance instances[3];
     for (uint32_t i = 0; i < 3; ++i)
@@ -201,6 +253,7 @@ TEST_F(ModelGpuTest, MaterialChangesAndCpuFallback)
         instances[i] = Spawn(m_Factory, m_Collection, "/model/static_vertex_attributes.goc", dmHashString64(id), 0, Point3(i == 2 ? 100.0f : i - 0.5f, 0, 0), Quat::identity(), Vector3(0.3f));
         ASSERT_NE((dmGameObject::HInstance)0, instances[i]);
     }
+
     for (uint32_t phase = 0; phase < 4; ++phase)
     {
         if (phase == 1 || phase == 2)
@@ -209,19 +262,48 @@ TEST_F(ModelGpuTest, MaterialChangesAndCpuFallback)
             dmGameObject::PropertyOptions options;
             ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(instances[1], dmHashString64("model"), dmHashString64("material"), options, dmGameObject::PropertyVar(dmHashString64(path))));
         }
+
         uint8_t cpu[64 * 64 * 4];
         uint8_t gpu[sizeof(cpu)];
-        DrawModels(false, phase != 3, 0, 2, cpu);
+        DrawModels(false, phase != 3, 0, 2, cpu, false);
         uint32_t gpu_visible = phase == 3 ? 0 : phase == 1 ? 1 : 2;
-        DrawModels(true, phase != 3, gpu_visible, 2 - gpu_visible, gpu);
+        DrawModels(true, phase != 3, gpu_visible, 2 - gpu_visible, gpu, false);
         ASSERT_EQ(0, memcmp(cpu, gpu, sizeof(cpu)));
         uint32_t colored = 0;
         for (uint32_t i = 0; i < sizeof(gpu); i += 4)
         {
             colored += gpu[i + 2] != 0;
         }
+
         ASSERT_GT(colored, 0u);
     }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A native normal-only stream still reads its matrix after the unused world matrix.
+TEST_F(ModelGpuTest, NativeNormalOnly)
+{
+    CheckLayout(MODEL_GPU_SHADER_DIR "/gpu_normal.spc", true);
+}
+
+// Static meshes still need a defined zero animation vector from the CPU writer.
+TEST_F(ModelGpuTest, AnimationDataFallback)
+{
+    CheckLayout(MODEL_GPU_SHADER_DIR "/gpu_animation.spc", false);
+}
+
+// A memoryless depth request must preserve the prepass when compute splits Metal's encoder.
+TEST_F(ModelGpuTest, DepthPrepass)
+{
+    SpawnModel(MODEL_GPU_SHADER_DIR "/gpu_culling.spc");
+    uint8_t pixels[64 * 64 * 4];
+    DrawModels(true, true, 1, 0, pixels, true);
+    for (uint32_t i = 0; i < sizeof(pixels); i += 4)
+    {
+        ASSERT_EQ(0u, pixels[i + 2]);
+    }
+
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -229,6 +311,14 @@ extern "C" void dmExportedSymbols();
 
 int main(int argc, char** argv)
 {
+    MTL::Device* device = MTL::CreateSystemDefaultDevice();
+    if (!device)
+    {
+        printf("Skipping native GPU culling tests. No Metal device available.\n");
+        return 0;
+    }
+
+    device->release();
     dmExportedSymbols();
     TestMainPlatformInit();
     dmDDF::RegisterAllTypes();

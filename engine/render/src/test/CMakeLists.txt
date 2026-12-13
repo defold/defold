@@ -129,7 +129,12 @@ if(TARGET_PLATFORM MATCHES "^(arm64|x86_64)-macos$" AND "engine" IN_LIST DEFOLD_
     defold_target_link_socket(${_gpu_target} "${TARGET_PLATFORM}" PRIVATE)
     defold_target_link_app(${_gpu_target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
     defold_target_link_glfw(${_gpu_target} "${TARGET_PLATFORM}" PRIVATE)
-    defold_register_test_target(${_gpu_target} OFF)
+    # Exercise the native pixel and fallback cases once on macOS.
+    if(_gpu_backend STREQUAL "metal")
+      defold_register_test_target(${_gpu_target} ON)
+    else()
+      defold_register_test_target(${_gpu_target} OFF)
+    endif()
   endforeach()
 endif()
 target_sources(test_render_frame_queue PRIVATE "${RENDER_TEST_ROOT}/render_frame_benchmark.cpp")

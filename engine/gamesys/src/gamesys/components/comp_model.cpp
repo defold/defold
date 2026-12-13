@@ -63,6 +63,7 @@ namespace dmGameSystem
     using namespace dmGameSystemDDF;
 
     static const char* MODEL_MAX_COUNT_KEY = "model.max_count";
+    // Allocate components in contiguous blocks as the world grows. Existing pointers stay valid.
     static const uint32_t MODEL_COMPONENT_CHUNK_SIZE = 64;
 
     static const uint16_t ATTRIBUTE_RENDER_DATA_INDEX_UNUSED   = 0xffff;
@@ -730,7 +731,102 @@ namespace dmGameSystem
         }
     }
 
-    static bool CanRenderGpuIndirect(ModelWorld* world, ModelComponent* component, MeshRenderItem* item, dmRender::HMaterial material);
+    // Resolve instance layouts once per batch, including tightly packed mat3
+    // normals. Other attributes continue through the generic attribute writer.
+    static bool GetInstanceTransformLayout(const dmGraphics::VertexAttributeInfos& infos, InstanceTransformLayout* layout)
+    {
+        layout->m_WorldOffset = -1;
+        layout->m_NormalOffset = -1;
+        layout->m_AnimationOffset = -1;
+        layout->m_NormalMatrixType = NORMAL_MATRIX_TYPE_MAT4;
+        layout->m_Stride = 0;
+        for (uint32_t i = 0; i < infos.m_NumInfos; ++i)
+        {
+            const dmGraphics::VertexAttributeInfo& info = infos.m_Infos[i];
+            if (info.m_StepFunction != dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE)
+            {
+                continue;
+            }
+
+            if (info.m_DataType != dmGraphics::VertexAttribute::TYPE_FLOAT)
+            {
+                return false;
+            }
+
+            if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX &&
+                info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4 && layout->m_WorldOffset < 0)
+            {
+                layout->m_WorldOffset = layout->m_Stride;
+            }
+            else if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_NORMAL_MATRIX &&
+                     (info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ||
+                      info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4) &&
+                     layout->m_NormalOffset < 0)
+            {
+                layout->m_NormalOffset = layout->m_Stride;
+                layout->m_NormalMatrixType = info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ? NORMAL_MATRIX_TYPE_MAT3 : NORMAL_MATRIX_TYPE_MAT4;
+            }
+            else if (info.m_NameHash == dmRender::VERTEX_STREAM_ANIMATION_DATA &&
+                     info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4 && layout->m_AnimationOffset < 0)
+            {
+                layout->m_AnimationOffset = layout->m_Stride;
+            }
+            else
+            {
+                return false;
+            }
+
+            layout->m_Stride += dmGraphics::VectorTypeToElementCount(info.m_VectorType) * sizeof(float);
+        }
+
+        return layout->m_Stride != 0;
+    }
+
+    // Vertex matrices and morph weights depend on the individual instance.
+    static bool CanShareVertexData(const dmGraphics::VertexAttributeInfos& infos)
+    {
+        for (uint32_t i = 0; i < infos.m_NumInfos; ++i)
+        {
+            const dmGraphics::VertexAttributeInfo& info = infos.m_Infos[i];
+            if (info.m_StepFunction != dmGraphics::VERTEX_STEP_FUNCTION_VERTEX)
+            {
+                continue;
+            }
+
+            if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX ||
+                info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_NORMAL_MATRIX ||
+                info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_MORPH_TARGET_WEIGHTS)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // The compute pass can only generate transforms for indexed, static meshes.
+    // All instances must share vertex data and require no other per-instance values.
+    static bool CanRenderGpuIndirect(ModelComponent* component, MeshRenderItem* item, dmRender::HMaterial material)
+    {
+        if (!item->m_Buffers->m_IndexBuffer ||
+            item->m_MorphTargetTexture || IsRenderItemSkinned(component, item) ||
+            item->m_DynamicVertexAttributeIndex != INVALID_DYNAMIC_ATTRIBUTE_INDEX ||
+            dmRender::GetMaterialVertexSpace(material) != dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL)
+        {
+            return false;
+        }
+
+        dmGraphics::HVertexDeclaration instance_declaration = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
+        if (!instance_declaration)
+        {
+            return false;
+        }
+
+        dmGraphics::VertexAttributeInfos infos;
+        FillMaterialAttributeInfos(material, instance_declaration, &infos);
+        InstanceTransformLayout layout;
+        return GetInstanceTransformLayout(infos, &layout) && layout.m_AnimationOffset < 0 && CanShareVertexData(infos);
+    }
 
     static void SetRenderItemMaterial(ModelWorld* world, MeshRenderItem* render_item, dmRender::HMaterial material)
     {
@@ -741,7 +837,7 @@ namespace dmGameSystem
         dmRender::SetOrder(world->m_RenderContext, render_item->m_RenderItem, instanced ? dmRender::RENDER_ORDER_BEFORE_WORLD : dmRender::RENDER_ORDER_WORLD, 0);
         if (dmRender::IsGpuIndirectSupported(world->m_RenderContext))
         {
-            dmRender::SetRenderItemGpuDriven(world->m_RenderContext, render_item->m_RenderItem, CanRenderGpuIndirect(world, render_item->m_Component, render_item, material));
+            dmRender::SetRenderItemGpuDriven(world->m_RenderContext, render_item->m_RenderItem, CanRenderGpuIndirect(render_item->m_Component, render_item, material));
         }
     }
 
@@ -1398,8 +1494,10 @@ namespace dmGameSystem
                 world->m_Components.Free(index, true);
                 return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
             }
+
             world->m_ComponentChunks.Push(chunk);
         }
+
         ModelComponent* component = new (world->m_ComponentChunks[chunk_index] + index % MODEL_COMPONENT_CHUNK_SIZE) ModelComponent;
         memset(component, 0, sizeof(ModelComponent));
         world->m_Components.Set(index, component);
@@ -1725,82 +1823,6 @@ namespace dmGameSystem
         return dmVMath::Vector4(0.0f);
     }
 
-    // Resolve instance layouts once per batch, including tightly packed mat3
-    // normals. Other attributes continue through the generic attribute writer.
-    static bool GetInstanceTransformLayout(const dmGraphics::VertexAttributeInfos& infos, InstanceTransformLayout* layout)
-    {
-        layout->m_WorldOffset = -1;
-        layout->m_NormalOffset = -1;
-        layout->m_AnimationOffset = -1;
-        layout->m_NormalMatrixType = NORMAL_MATRIX_TYPE_MAT4;
-        layout->m_Stride = 0;
-        for (uint32_t i = 0; i < infos.m_NumInfos; ++i)
-        {
-            const dmGraphics::VertexAttributeInfo& info = infos.m_Infos[i];
-            if (info.m_StepFunction != dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE)
-                continue;
-
-            if (info.m_DataType != dmGraphics::VertexAttribute::TYPE_FLOAT)
-                return false;
-
-            if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX &&
-                info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4 && layout->m_WorldOffset < 0)
-                layout->m_WorldOffset = layout->m_Stride;
-            else if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_NORMAL_MATRIX &&
-                     (info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ||
-                      info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4) &&
-                     layout->m_NormalOffset < 0)
-            {
-                layout->m_NormalOffset = layout->m_Stride;
-                layout->m_NormalMatrixType = info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ? NORMAL_MATRIX_TYPE_MAT3 : NORMAL_MATRIX_TYPE_MAT4;
-            }
-            else if (info.m_NameHash == dmRender::VERTEX_STREAM_ANIMATION_DATA &&
-                     info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4 && layout->m_AnimationOffset < 0)
-                layout->m_AnimationOffset = layout->m_Stride;
-            else
-                return false;
-
-            layout->m_Stride += dmGraphics::VectorTypeToElementCount(info.m_VectorType) * sizeof(float);
-        }
-        return layout->m_Stride != 0;
-    }
-
-    // Vertex matrices and morph weights depend on the individual instance.
-    static bool CanShareVertexData(const dmGraphics::VertexAttributeInfos& infos)
-    {
-        for (uint32_t i = 0; i < infos.m_NumInfos; ++i)
-        {
-            const dmGraphics::VertexAttributeInfo& info = infos.m_Infos[i];
-            if (info.m_StepFunction != dmGraphics::VERTEX_STEP_FUNCTION_VERTEX)
-                continue;
-            if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX ||
-                info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_NORMAL_MATRIX ||
-                info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_MORPH_TARGET_WEIGHTS)
-                return false;
-        }
-        return true;
-    }
-
-    static bool CanRenderGpuIndirect(ModelWorld* world, ModelComponent* component, MeshRenderItem* item, dmRender::HMaterial material)
-    {
-        if (!dmRender::IsGpuIndirectSupported(world->m_RenderContext) || !item->m_Buffers->m_IndexBuffer ||
-            item->m_MorphTargetTexture || IsRenderItemSkinned(component, item) ||
-            item->m_DynamicVertexAttributeIndex != INVALID_DYNAMIC_ATTRIBUTE_INDEX ||
-            dmRender::GetMaterialVertexSpace(material) != dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL)
-        {
-            return false;
-        }
-        dmGraphics::HVertexDeclaration instance_declaration = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
-        if (!instance_declaration)
-        {
-            return false;
-        }
-        dmGraphics::VertexAttributeInfos infos;
-        FillMaterialAttributeInfos(material, instance_declaration, &infos);
-        InstanceTransformLayout layout;
-        return GetInstanceTransformLayout(infos, &layout) && CanShareVertexData(infos);
-    }
-
     static uint32_t GetMeshBufferSize(const ModelResourceBuffers* buffers)
     {
         uint32_t stride = buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_SKINNED ? sizeof(dmRig::RigModelSkinnedVertex) : sizeof(dmRig::RigModelVertex);
@@ -2075,7 +2097,24 @@ namespace dmGameSystem
 
         if (gpu_driven)
         {
-            uint32_t stride = dmGraphics::GetVertexDeclarationStride(ro.m_VertexDeclarations[VX_DECL_INSTANCE_BUFFER]);
+            dmGraphics::HVertexDeclaration declaration = ro.m_VertexDeclarations[VX_DECL_INSTANCE_BUFFER];
+            if (declaration == inst_decl_base)
+            {
+                // The native stream reserves both matrices even if the shader reads only one.
+                if (transform_layout.m_WorldOffset >= 0)
+                {
+                    transform_layout.m_WorldOffset = offsetof(ModelInstanceData, m_WorldTransform);
+                }
+
+                if (transform_layout.m_NormalOffset >= 0)
+                {
+                    transform_layout.m_NormalOffset = offsetof(ModelInstanceData, m_NormalTransform);
+                }
+
+                transform_layout.m_NormalMatrixType = NORMAL_MATRIX_TYPE_MAT4;
+            }
+
+            uint32_t stride = dmGraphics::GetVertexDeclarationStride(declaration);
             uint32_t normal_dimension = transform_layout.m_NormalOffset < 0 ? 0 : (transform_layout.m_NormalMatrixType == NORMAL_MATRIX_TYPE_MAT3 ? 3 : 4);
             dmRender::AddToRender(render_context, &ro, begin, instance_count, stride, transform_layout.m_WorldOffset, transform_layout.m_NormalOffset, normal_dimension);
         }

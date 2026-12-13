@@ -625,6 +625,7 @@ namespace dmGraphics
         {
             memcpy(dst, data, size);
         }
+
         return true;
     }
 
@@ -2472,6 +2473,12 @@ namespace dmGraphics
     static uint32_t MetalGetStorageBufferSize(HContext _context, HStorageBuffer storage_buffer)
     {
         return ((MetalStorageBuffer*) storage_buffer)->m_Base.m_Size;
+    }
+
+    static HStorageBuffer MetalGetBoundStorageBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        MetalContext* context = (MetalContext*)_context;
+        return context->m_CurrentStorageBuffers[set][binding].m_Buffer;
     }
 
     static void MetalEnableStorageBuffer(HContext _context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set)
@@ -5906,7 +5913,7 @@ namespace dmGraphics
         }
     }
 
-    static HVertexBuffer MetalGetStorageBufferVertexBuffer(HContext context, HStorageBuffer buffer)
+    static HVertexBuffer MetalGetStorageBufferVertexView(HContext context, HStorageBuffer buffer)
     {
         return (HVertexBuffer) & ((MetalStorageBuffer*)buffer)->m_DeviceBuffer;
     }
@@ -5932,6 +5939,7 @@ namespace dmGraphics
             pool->release();
             return 0;
         }
+
         SuspendRenderPass(context);
         request->m_CommandBuffer = GetCurrentFrameResource(context).m_CommandBuffer;
         request->m_CommandBuffer->retain();
@@ -5950,6 +5958,7 @@ namespace dmGraphics
         {
             return false;
         }
+
         memcpy(data, request->m_Buffer->contents(), request->m_Size);
         return true;
     }
@@ -6036,11 +6045,7 @@ namespace dmGraphics
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, Metal);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Metal, SetSwapInterval);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Metal, GetStorageBufferVertexBuffer);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Metal, DrawElementsIndirect);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Metal, RequestStorageBufferReadback);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Metal, PollStorageBufferReadback);
-        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Metal, DeleteStorageBufferReadback);
+        DM_REGISTER_INDIRECT_DRAW_FUNCTIONS(fn_table, Metal);
         return fn_table;
     }
 }

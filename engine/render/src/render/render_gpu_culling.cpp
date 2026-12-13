@@ -50,7 +50,7 @@ namespace dmRender
 
     void InitializeGpuIndirect(HRenderContext context, const RenderContextParams& params)
     {
-        GpuIndirectContext& gpu = context->m_GpuIndirect;
+        GpuCullingContext& gpu = context->m_GpuCullingContext;
         gpu.m_Program = 0;
         gpu.m_WorldBuffer = 0;
         gpu.m_Revision = 1;
@@ -60,7 +60,7 @@ namespace dmRender
         gpu.m_BatchCursor = 0;
         gpu.m_DrawCache = 0;
         gpu.m_Frame = 0;
-        context->m_GpuCulling.m_BoundsBuffer = 0;
+        gpu.m_BoundsBuffer = 0;
         gpu.m_DrawEnabled = 0;
         gpu.m_StatisticsEnabled = params.m_GpuCullingStatistics;
         memset(&gpu.m_Frustum, 0, sizeof(gpu.m_Frustum));
@@ -75,12 +75,14 @@ namespace dmRender
         {
             return;
         }
+
         dmGraphics::ShaderDesc* desc = 0;
         if (dmDDF::LoadMessage(CULLING_INSTANCES_SPC, CULLING_INSTANCES_SPC_SIZE, &desc) != dmDDF::RESULT_OK)
         {
             dmLogWarning("Unable to load the embedded GPU culling program.");
             return;
         }
+
         // The built-in culling program has only a compute stage.
         dmGraphics::GraphicsContextLimits limits;
         dmGraphics::GetGraphicsContextLimits(context->m_GraphicsContext, limits);
@@ -89,6 +91,7 @@ namespace dmRender
             dmDDF::FreeMessage(desc);
             return;
         }
+
         char error[512] = {};
         gpu.m_Program = dmGraphics::NewProgram(context->m_GraphicsContext, desc, error, sizeof(error));
         dmDDF::FreeMessage(desc);
@@ -97,6 +100,7 @@ namespace dmRender
             dmLogWarning("Model GPU compaction unavailable: %s", error);
             return;
         }
+
         for (uint32_t i = 0; i < dmGraphics::GetUniformCount(gpu.m_Program); ++i)
         {
             dmGraphics::Uniform uniform;
@@ -118,6 +122,7 @@ namespace dmRender
                 gpu.m_ViewLocation = uniform.m_Location;
             }
         }
+
         assert(gpu.m_PlanesLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
         assert(gpu.m_ParamsLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
         assert(gpu.m_InstanceParamsLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
@@ -129,23 +134,27 @@ namespace dmRender
 
     void FinalizeGpuIndirect(HRenderContext context)
     {
-        GpuIndirectContext& gpu = context->m_GpuIndirect;
+        GpuCullingContext& gpu = context->m_GpuCullingContext;
         for (uint32_t i = 0; i < gpu.m_Batches.Size(); ++i)
         {
             DeleteGpuRenderBatch(context, gpu.m_Batches[i]);
         }
+
         for (uint32_t i = 0; i < gpu.m_DrawCaches.Size(); ++i)
         {
             delete gpu.m_DrawCaches[i];
         }
-        if (context->m_GpuCulling.m_BoundsBuffer)
+
+        if (gpu.m_BoundsBuffer)
         {
-            dmGraphics::DeleteStorageBuffer(context->m_GraphicsContext, context->m_GpuCulling.m_BoundsBuffer);
+            dmGraphics::DeleteStorageBuffer(context->m_GraphicsContext, gpu.m_BoundsBuffer);
         }
+
         if (gpu.m_WorldBuffer)
         {
             dmGraphics::DeleteStorageBuffer(context->m_GraphicsContext, gpu.m_WorldBuffer);
         }
+
         if (gpu.m_Program)
         {
             dmGraphics::DeleteProgram(context->m_GraphicsContext, gpu.m_Program);
@@ -154,24 +163,26 @@ namespace dmRender
 
     bool IsGpuIndirectSupported(HRenderContext context)
     {
-        return context->m_GpuIndirect.m_Program != 0;
+        return context->m_GpuCullingContext.m_Program != 0;
     }
 
     void MarkGpuWorldDirty(HRenderContext context, uint32_t slot)
     {
         PersistentRenderItem& item = context->m_PersistentRenderItems[slot];
-        if (!context->m_GpuIndirect.m_Program || item.m_GpuSlot == ~0u || item.m_GpuWorldDirty)
+        if (!context->m_GpuCullingContext.m_Program || item.m_GpuSlot == ~0u || item.m_GpuWorldDirty)
         {
             return;
         }
-        dmArray<uint32_t>& dirty = context->m_GpuIndirect.m_DirtyWorldSlots;
+
+        dmArray<uint32_t>& dirty = context->m_GpuCullingContext.m_DirtyWorldSlots;
         if (dirty.Full())
         {
             dirty.OffsetCapacity(dmMath::Max(256u, dirty.Capacity() / 2));
         }
+
         dirty.Push(slot);
         item.m_GpuWorldDirty = 1;
-        ++context->m_GpuIndirect.m_Revision;
+        item.m_GpuRevision = ++context->m_GpuCullingContext.m_Revision;
     }
 
     void SetRenderItemGpuDriven(HRenderContext context, HRenderItem handle, bool eligible)
@@ -184,13 +195,15 @@ namespace dmRender
         {
             return;
         }
-        GpuIndirectContext& gpu = context->m_GpuIndirect;
+
+        GpuCullingContext& gpu = context->m_GpuCullingContext;
         if (eligible)
         {
             if (gpu.m_RenderSlots.Full())
             {
                 gpu.m_RenderSlots.OffsetCapacity(dmMath::Max(256u, gpu.m_RenderSlots.Capacity() / 2));
             }
+
             item.m_GpuSlot = gpu.m_RenderSlots.Size();
             gpu.m_RenderSlots.Push(slot);
         }
@@ -205,23 +218,25 @@ namespace dmRender
                 MarkGpuBoundsDirty(context, moved);
                 MarkGpuWorldDirty(context, moved);
             }
+
             item.m_GpuSlot = ~0u;
         }
+
         if (eligible)
         {
             MarkGpuBoundsDirty(context, slot);
             MarkGpuWorldDirty(context, slot);
         }
+
         ++gpu.m_SlotRevision;
         context->m_RenderItemDispatches[item.m_Dispatch]->m_GpuBatchRevision = ++gpu.m_BatchRevision;
-        ++gpu.m_Revision;
         context->m_RenderList[slot].m_FrustumHash = FRUSTUM_HASH_UNINITIALIZED;
     }
 
     bool IsRenderItemGpuDriven(HRenderContext context, HRenderItem handle)
     {
         const PersistentRenderItem& item = context->m_PersistentRenderItems[(uint32_t)handle];
-        return context->m_GpuIndirect.m_DrawEnabled && item.m_GpuSlot != ~0u && item.m_BoundingVolumeType != BOUNDING_VOLUME_NONE;
+        return context->m_GpuCullingContext.m_DrawEnabled && item.m_GpuSlot != ~0u && item.m_BoundingVolumeType != BOUNDING_VOLUME_NONE;
     }
 
     static HGpuRenderBatch NewGpuRenderBatch()
@@ -251,40 +266,47 @@ namespace dmRender
         {
             dmGraphics::DeleteVertexBuffer(batch->m_FallbackBuffer);
         }
+
         if (batch->m_SlotBuffer)
         {
             dmGraphics::DeleteStorageBuffer(context->m_GraphicsContext, batch->m_SlotBuffer);
         }
+
         if (batch->m_InstanceBuffer)
         {
             dmGraphics::DeleteStorageBuffer(context->m_GraphicsContext, batch->m_InstanceBuffer);
         }
+
         if (batch->m_ArgumentBuffer)
         {
             dmGraphics::DeleteStorageBuffer(context->m_GraphicsContext, batch->m_ArgumentBuffer);
         }
+
         if (batch->m_Readback)
         {
             dmGraphics::DeleteStorageBufferReadback(batch->m_Readback);
         }
+
         delete batch;
     }
 
     void MarkGpuBoundsDirty(HRenderContext context, uint32_t slot)
     {
         PersistentRenderItem& item = context->m_PersistentRenderItems[slot];
-        if (!context->m_GpuIndirect.m_Program || item.m_GpuSlot == ~0u || item.m_GpuBoundsDirty)
+        if (!context->m_GpuCullingContext.m_Program || item.m_GpuSlot == ~0u || item.m_GpuBoundsDirty)
         {
             return;
         }
-        dmArray<uint32_t>& dirty = context->m_GpuCulling.m_DirtySlots;
+
+        dmArray<uint32_t>& dirty = context->m_GpuCullingContext.m_DirtyBoundsSlots;
         if (dirty.Full())
         {
             dirty.OffsetCapacity(dmMath::Max(256u, dirty.Capacity() / 2));
         }
+
         dirty.Push(slot);
         item.m_GpuBoundsDirty = 1;
-        ++context->m_GpuIndirect.m_Revision;
+        item.m_GpuRevision = ++context->m_GpuCullingContext.m_Revision;
     }
 
     static void PackBounds(const PersistentRenderItem& item, GpuCullingBounds* bounds)
@@ -294,16 +316,19 @@ namespace dmRender
         {
             return;
         }
+
         bounds->m_Type = item.m_BoundingVolumeType;
         if (item.m_BoundingVolumeType == BOUNDING_VOLUME_SPHERE)
         {
             memcpy(bounds->m_Data, item.m_Bounds, 4 * sizeof(float));
             return;
         }
+
         if (item.m_BoundingVolumeType == BOUNDING_VOLUME_NONE)
         {
             return;
         }
+
         const float* b = item.m_Bounds;
         Vector3      min(b[0], b[1], b[2]);
         Vector3      max(b[3], b[4], b[5]);
@@ -328,16 +353,8 @@ namespace dmRender
                 return true;
             }
         }
-        return false;
-    }
 
-    static void UploadBoundsRange(HRenderContext context, uint32_t first, uint32_t count)
-    {
-        GpuCullingContext& gpu = context->m_GpuCulling;
-        uint32_t           bytes = count * sizeof(GpuCullingBounds);
-        dmGraphics::SetStorageBufferSubData(context->m_GraphicsContext, gpu.m_BoundsBuffer, first * sizeof(GpuCullingBounds), bytes, gpu.m_Bounds.Begin() + first);
-        DM_PROPERTY_ADD_U32(rmtp_GpuBoundsUploadedBytes, bytes);
-        DM_PROPERTY_ADD_U32(rmtp_GpuBoundsUploads, 1);
+        return false;
     }
 
     // Keep the previous allocation usable until its replacement succeeds.
@@ -347,20 +364,24 @@ namespace dmRender
         {
             return false;
         }
+
         dmGraphics::HContext graphics = context->m_GraphicsContext;
         if (*buffer && !replace && dmGraphics::GetStorageBufferSize(graphics, *buffer) >= size)
         {
             return true;
         }
+
         dmGraphics::HStorageBuffer replacement = dmGraphics::NewStorageBuffer(graphics, (uint32_t)size, 0, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
         if (!replacement)
         {
             return false;
         }
+
         if (*buffer)
         {
             dmGraphics::DeleteStorageBuffer(graphics, *buffer);
         }
+
         *buffer = replacement;
         DM_PROPERTY_ADD_U32(rmtp_GpuBufferResizes, 1);
         return true;
@@ -377,6 +398,7 @@ namespace dmRender
         {
             return RESULT_OUT_OF_RESOURCES;
         }
+
         dmArray<uint8_t> instances;
         instances.SetCapacity(count * stride);
         instances.SetSize(count * stride);
@@ -384,16 +406,18 @@ namespace dmRender
         for (uint32_t i = 0; i < count; ++i)
         {
             const PersistentRenderItem& item = context->m_PersistentRenderItems[slots[i]];
-            if (context->m_GpuIndirect.m_Frustum.m_NumPlanes && !TestRenderItemBoundingVolume(context->m_GpuIndirect.m_Frustum, item))
+            if (context->m_GpuCullingContext.m_Frustum.m_NumPlanes && !TestRenderItemBoundingVolume(context->m_GpuCullingContext.m_Frustum, item))
             {
                 continue;
             }
+
             uint8_t* instance = instances.Begin() + visible++ * stride;
             memset(instance, 0, stride);
             if (world_offset >= 0)
             {
                 memcpy(instance + world_offset, &item.m_WorldTransform, sizeof(Matrix4));
             }
+
             if (normal_offset >= 0)
             {
                 Matrix4 normal = GetNormalMatrix(context, item.m_WorldTransform);
@@ -405,10 +429,12 @@ namespace dmRender
                 }
             }
         }
+
         if (!visible)
         {
             return RESULT_OK;
         }
+
         if (!batch->m_FallbackBuffer)
         {
             batch->m_FallbackBuffer = dmGraphics::NewVertexBuffer(context->m_GraphicsContext, visible * stride, instances.Begin(), dmGraphics::BUFFER_USAGE_STREAM_DRAW);
@@ -417,148 +443,154 @@ namespace dmRender
         {
             dmGraphics::SetVertexBufferData(batch->m_FallbackBuffer, visible * stride, instances.Begin(), dmGraphics::BUFFER_USAGE_STREAM_DRAW);
         }
+
         if (!batch->m_FallbackBuffer)
         {
             return RESULT_OUT_OF_RESOURCES;
         }
+
         object->m_VertexBuffers[1] = batch->m_FallbackBuffer;
         object->m_VertexBufferOffsets[1] = 0;
         object->m_InstanceCount = visible;
         return AddToRender(context, object);
     }
 
-    static bool UploadGpuCullingBounds(HRenderContext context)
+    // Both queues refer to renderer slots until upload. The dense GPU slot can
+    // change when an item is removed, so resolve it only after the last edit.
+    static void UpdateGpuInput(PersistentRenderItem& item, dmArray<GpuCullingBounds>& bounds)
     {
-        GpuCullingContext& gpu = context->m_GpuCulling;
-        uint32_t           slots = context->m_GpuIndirect.m_RenderSlots.Size();
-        if (gpu.m_Bounds.Capacity() < context->m_GpuIndirect.m_RenderSlots.Capacity())
+        item.m_GpuBoundsDirty = 0;
+        if (item.m_GpuSlot != ~0u)
         {
-            gpu.m_Bounds.SetCapacity(context->m_GpuIndirect.m_RenderSlots.Capacity());
+            PackBounds(item, &bounds[item.m_GpuSlot]);
         }
-        gpu.m_Bounds.SetSize(slots);
+    }
+
+    static void UpdateGpuInput(PersistentRenderItem& item, dmArray<Matrix4>& worlds)
+    {
+        item.m_GpuWorldDirty = 0;
+        if (item.m_GpuSlot != ~0u)
+        {
+            worlds[item.m_GpuSlot] = item.m_WorldTransform;
+        }
+    }
+
+    template <typename T>
+    static bool UploadGpuInputs(HRenderContext context, dmGraphics::HStorageBuffer* buffer, dmArray<T>& data, dmArray<uint32_t>& dirty)
+    {
+        const dmArray<uint32_t>& slots = context->m_GpuCullingContext.m_RenderSlots;
+        if (dirty.Empty() && *buffer && data.Size() == slots.Size())
+        {
+            return true;
+        }
+
+        DM_PROFILE("GpuInstanceUpload");
+        if (data.Capacity() < slots.Capacity())
+        {
+            data.SetCapacity(slots.Capacity());
+        }
+
+        data.SetSize(slots.Size());
+
         dmGraphics::HContext graphics = context->m_GraphicsContext;
-        uint64_t             capacity = (uint64_t)gpu.m_Bounds.Capacity() * sizeof(GpuCullingBounds);
-        bool                 resized = !gpu.m_BoundsBuffer || dmGraphics::GetStorageBufferSize(graphics, gpu.m_BoundsBuffer) < capacity;
-        if (!ResizeStorageBuffer(context, &gpu.m_BoundsBuffer, capacity, false))
+        uint64_t capacity = (uint64_t)data.Capacity() * sizeof(T);
+        bool resized = !*buffer || dmGraphics::GetStorageBufferSize(graphics, *buffer) < capacity;
+        if (resized && !ResizeStorageBuffer(context, buffer, capacity, false))
         {
             return false;
         }
-        uint32_t dirty_count = 0;
-        for (uint32_t i = 0; i < gpu.m_DirtySlots.Size(); ++i)
+
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < dirty.Size(); ++i)
         {
-            PersistentRenderItem& item = context->m_PersistentRenderItems[gpu.m_DirtySlots[i]];
-            item.m_GpuBoundsDirty = 0;
-            if (item.m_GpuSlot == ~0u)
+            PersistentRenderItem& item = context->m_PersistentRenderItems[dirty[i]];
+            UpdateGpuInput(item, data);
+            if (item.m_GpuSlot != ~0u)
             {
-                continue;
+                dirty[count++] = item.m_GpuSlot;
             }
-            PackBounds(item, &gpu.m_Bounds[item.m_GpuSlot]);
-            gpu.m_DirtySlots[dirty_count++] = item.m_GpuSlot;
         }
-        gpu.m_DirtySlots.SetSize(dirty_count);
-        if (resized || gpu.m_DirtySlots.Size() > slots / 2)
+
+        dirty.SetSize(count);
+
+        bool full = resized || count > slots.Size() / 2;
+        if (!full && count == 0)
         {
-            UploadBoundsRange(context, 0, slots);
+            return true;
+        }
+
+        if (!full && count > 1)
+        {
+            std::sort(dirty.Begin(), dirty.End());
+        }
+
+        uint32_t bytes = 0;
+        uint32_t uploads = 0;
+        if (full || UseDirtySpan(dirty))
+        {
+            uint32_t first = full ? 0 : dirty[0];
+            uint32_t end = full ? slots.Size() : dirty.Back() + 1;
+            bytes = (end - first) * sizeof(T);
+            dmGraphics::SetStorageBufferSubData(graphics, *buffer, first * sizeof(T), bytes, data.Begin() + first);
+            uploads = 1;
         }
         else
         {
-            if (gpu.m_DirtySlots.Size() > 1)
+            for (uint32_t i = 0; i < count;)
             {
-                std::sort(gpu.m_DirtySlots.Begin(), gpu.m_DirtySlots.End());
-            }
-            if (UseDirtySpan(gpu.m_DirtySlots))
-            {
-                uint32_t first = gpu.m_DirtySlots[0];
-                UploadBoundsRange(context, first, gpu.m_DirtySlots.Back() - first + 1);
-            }
-            else
-            {
-                for (uint32_t i = 0; i < gpu.m_DirtySlots.Size();)
+                uint32_t first = dirty[i++];
+                uint32_t end = first + 1;
+                // A one-record gap costs less than a separate staging upload.
+                while (i < count && dirty[i] <= end + 1)
                 {
-                    uint32_t first = gpu.m_DirtySlots[i++];
-                    uint32_t end = first + 1;
-                    // Merge a one-record gap to bound small-upload overhead.
-                    while (i < gpu.m_DirtySlots.Size() && gpu.m_DirtySlots[i] <= end + 1)
-                    {
-                        end = gpu.m_DirtySlots[i++] + 1;
-                    }
-                    UploadBoundsRange(context, first, end - first);
+                    end = dirty[i++] + 1;
                 }
+
+                uint32_t size = (end - first) * sizeof(T);
+                dmGraphics::SetStorageBufferSubData(graphics, *buffer, first * sizeof(T), size, data.Begin() + first);
+                bytes += size;
+                ++uploads;
             }
         }
-        gpu.m_DirtySlots.SetSize(0);
+
+        dirty.SetSize(0);
+        if (buffer == &context->m_GpuCullingContext.m_BoundsBuffer)
+        {
+            DM_PROPERTY_ADD_U32(rmtp_GpuBoundsUploadedBytes, bytes);
+            DM_PROPERTY_ADD_U32(rmtp_GpuBoundsUploads, uploads);
+        }
+        else
+        {
+            DM_PROPERTY_ADD_U32(rmtp_GpuInstanceUploadedBytes, bytes);
+        }
+
         return true;
     }
 
-    static bool UploadWorlds(HRenderContext context)
+    static bool BatchInputsChanged(HRenderContext context, const GpuRenderBatch& batch)
     {
-        DM_PROFILE("GpuInstanceUpload");
-        GpuIndirectContext&  gpu = context->m_GpuIndirect;
-        dmGraphics::HContext graphics = context->m_GraphicsContext;
-        uint32_t             slots = gpu.m_RenderSlots.Size();
-        if (gpu.m_Worlds.Capacity() < gpu.m_RenderSlots.Capacity())
-        {
-            gpu.m_Worlds.SetCapacity(gpu.m_RenderSlots.Capacity());
-        }
-        gpu.m_Worlds.SetSize(slots);
-        uint64_t capacity = (uint64_t)gpu.m_Worlds.Capacity() * sizeof(Matrix4);
-        bool     resized = !gpu.m_WorldBuffer || dmGraphics::GetStorageBufferSize(graphics, gpu.m_WorldBuffer) < capacity;
-        if (!ResizeStorageBuffer(context, &gpu.m_WorldBuffer, capacity, false))
+        const GpuCullingContext& gpu = context->m_GpuCullingContext;
+        if (batch.m_Revision == gpu.m_Revision)
         {
             return false;
         }
-        uint32_t dirty_count = 0;
-        for (uint32_t i = 0; i < gpu.m_DirtyWorldSlots.Size(); ++i)
+
+        if (batch.m_Slots.Size() == gpu.m_RenderSlots.Size())
         {
-            PersistentRenderItem& item = context->m_PersistentRenderItems[gpu.m_DirtyWorldSlots[i]];
-            item.m_GpuWorldDirty = 0;
-            if (item.m_GpuSlot == ~0u)
-            {
-                continue;
-            }
-            gpu.m_Worlds[item.m_GpuSlot] = item.m_WorldTransform;
-            gpu.m_DirtyWorldSlots[dirty_count++] = item.m_GpuSlot;
+            return true;
         }
-        gpu.m_DirtyWorldSlots.SetSize(dirty_count);
-        dmArray<uint32_t>& dirty = gpu.m_DirtyWorldSlots;
-        uint32_t           bytes = 0;
-        if (resized || dirty.Size() > slots / 2)
+
+        // Only inspect membership after an edit with an unchanged camera and layout.
+        // An edit to one mesh must not invalidate every other batch.
+        for (uint32_t i = 0; i < batch.m_Slots.Size(); ++i)
         {
-            bytes = slots * sizeof(Matrix4);
-            dmGraphics::SetStorageBufferSubData(graphics, gpu.m_WorldBuffer, 0, bytes, gpu.m_Worlds.Begin());
-        }
-        else
-        {
-            if (dirty.Size() > 1)
+            if (context->m_PersistentRenderItems[batch.m_Slots[i]].m_GpuRevision > batch.m_Revision)
             {
-                std::sort(dirty.Begin(), dirty.End());
-            }
-            if (UseDirtySpan(dirty))
-            {
-                uint32_t first = dirty[0];
-                bytes = (dirty.Back() - first + 1) * sizeof(Matrix4);
-                dmGraphics::SetStorageBufferSubData(graphics, gpu.m_WorldBuffer, first * sizeof(Matrix4), bytes, gpu.m_Worlds.Begin() + first);
-            }
-            else
-            {
-                for (uint32_t i = 0; i < dirty.Size();)
-                {
-                    uint32_t first = dirty[i++];
-                    uint32_t end = first + 1;
-                    // Merge a one-record gap to bound small-upload overhead.
-                    while (i < dirty.Size() && dirty[i] <= end + 1)
-                    {
-                        end = dirty[i++] + 1;
-                    }
-                    uint32_t size = (end - first) * sizeof(Matrix4);
-                    dmGraphics::SetStorageBufferSubData(graphics, gpu.m_WorldBuffer, first * sizeof(Matrix4), size, gpu.m_Worlds.Begin() + first);
-                    bytes += size;
-                }
+                return true;
             }
         }
-        dirty.SetSize(0);
-        DM_PROPERTY_ADD_U32(rmtp_GpuInstanceUploadedBytes, bytes);
-        return true;
+
+        return false;
     }
 
     Result AddToRender(HRenderContext context, RenderObject* object, const uint32_t* slots, uint32_t count, uint32_t stride, int32_t world_offset, int32_t normal_offset, uint32_t normal_dimension)
@@ -568,17 +600,21 @@ namespace dmRender
         {
             return RESULT_INVALID_CONTEXT;
         }
+
         assert(stride && stride % sizeof(float) == 0);
         assert(normal_offset < 0 || normal_dimension == 3 || normal_dimension == 4);
         if (count == 0)
         {
             return RESULT_OK;
         }
+
         if (context->m_RenderObjects.Full())
         {
-            return RESULT_OUT_OF_RESOURCES;
+            // Use the ordinary draw limit warning and result.
+            return AddToRender(context, object);
         }
-        GpuIndirectContext& gpu = context->m_GpuIndirect;
+
+        GpuCullingContext& gpu = context->m_GpuCullingContext;
         // Each queued instance draw needs distinct outputs. Ordinary draws do
         // not advance this cursor, so CPU batching does not churn GPU caches.
         uint32_t index = gpu.m_BatchCursor;
@@ -586,10 +622,12 @@ namespace dmRender
         {
             if (gpu.m_Batches.Full())
             {
-                gpu.m_Batches.OffsetCapacity(16);
+                gpu.m_Batches.OffsetCapacity(dmMath::Max(16u, gpu.m_Batches.Capacity() / 2));
             }
+
             gpu.m_Batches.Push(NewGpuRenderBatch());
         }
+
         HGpuRenderBatch batch = gpu.m_Batches[index];
         dmGraphics::HContext graphics = context->m_GraphicsContext;
         uint32_t             instance_stride = stride;
@@ -599,11 +637,13 @@ namespace dmRender
         {
             batch->m_VisibleInstanceProgram = GetMaterialVisibleInstanceProgram(object->m_Material);
         }
+
         if (batch->m_VisibleInstanceProgram)
         {
             stride = sizeof(uint32_t);
             world_offset = -1;
         }
+
         if (batch->m_Readback)
         {
             uint32_t arguments[5];
@@ -616,6 +656,7 @@ namespace dmRender
                 batch->m_Readback = 0;
             }
         }
+
         bool cached_membership = gpu.m_DrawCache && batch->m_ListCache == gpu.m_DrawCache &&
                                  batch->m_ListGeneration == gpu.m_DrawCache->m_Generation && batch->m_CachedSlots == slots;
         bool membership_changed = batch->m_SlotRevision != gpu.m_SlotRevision || batch->m_Slots.Size() != count ||
@@ -625,10 +666,15 @@ namespace dmRender
         batch->m_CachedSlots = slots;
         bool layout_changed = !batch->m_Computed || batch->m_Stride != stride || batch->m_WorldOffset != world_offset || batch->m_NormalOffset != normal_offset || batch->m_NormalDimension != normal_dimension;
         bool output_resized = !batch->m_InstanceBuffer || layout_changed || dmGraphics::GetStorageBufferSize(graphics, batch->m_InstanceBuffer) < (uint64_t)count * stride;
+        const uint32_t groups = (count + 127) / 128;
+        // The shader stores a count and four visibility words per group after the draw arguments.
+        const uint32_t argument_bytes = (groups > 1 ? 5 + groups * 5 : 5) * sizeof(uint32_t);
+        bool new_arguments = !batch->m_ArgumentBuffer || dmGraphics::GetStorageBufferSize(graphics, batch->m_ArgumentBuffer) < argument_bytes;
         if (!ResizeStorageBuffer(context, &batch->m_SlotBuffer, (uint64_t)count * sizeof(uint32_t), false) ||
             !ResizeStorageBuffer(context, &batch->m_InstanceBuffer, (uint64_t)count * stride, layout_changed) ||
-            !ResizeStorageBuffer(context, &batch->m_ArgumentBuffer, 5 * sizeof(uint32_t), false) ||
-            !UploadGpuCullingBounds(context) || !UploadWorlds(context))
+            !ResizeStorageBuffer(context, &batch->m_ArgumentBuffer, argument_bytes, false) ||
+            !UploadGpuInputs(context, &gpu.m_BoundsBuffer, gpu.m_Bounds, gpu.m_DirtyBoundsSlots) ||
+            !UploadGpuInputs(context, &gpu.m_WorldBuffer, gpu.m_Worlds, gpu.m_DirtyWorldSlots))
         {
             uint32_t previous_count = context->m_RenderObjects.Size();
             Result result = AddToRenderCpuBatch(context, object, batch, slots, count, instance_stride, instance_world_offset, normal_offset, normal_dimension);
@@ -637,8 +683,10 @@ namespace dmRender
             {
                 ++gpu.m_BatchCursor;
             }
+
             return result;
         }
+
         layout_changed |= output_resized;
         if (membership_changed)
         {
@@ -646,12 +694,14 @@ namespace dmRender
             {
                 batch->m_Slots.SetCapacity(count);
             }
+
             batch->m_Slots.SetSize(count);
             memcpy(batch->m_Slots.Begin(), slots, count * sizeof(uint32_t));
             if (gpu.m_UploadSlots.Capacity() < count)
             {
                 gpu.m_UploadSlots.SetCapacity(count);
             }
+
             gpu.m_UploadSlots.SetSize(count);
             for (uint32_t i = 0; i < count; ++i)
             {
@@ -659,43 +709,69 @@ namespace dmRender
                 assert(slot != ~0u);
                 gpu.m_UploadSlots[i] = slot;
             }
+
             dmGraphics::SetStorageBufferSubData(graphics, batch->m_SlotBuffer, 0, count * sizeof(uint32_t), gpu.m_UploadSlots.Begin());
             batch->m_SlotRevision = gpu.m_SlotRevision;
             DM_PROPERTY_ADD_U32(rmtp_GpuInstanceUploadedBytes, count * sizeof(uint32_t));
         }
+
         uint32_t first_index = object->m_VertexStart / (object->m_IndexType == dmGraphics::TYPE_UNSIGNED_INT ? 4u : 2u);
-        bool     recompute = !batch->m_Computed || membership_changed || layout_changed || batch->m_Revision != gpu.m_Revision ||
-                             batch->m_Frustum.m_NumPlanes != gpu.m_Frustum.m_NumPlanes ||
-                             memcmp(batch->m_Frustum.m_Planes, gpu.m_Frustum.m_Planes, gpu.m_Frustum.m_NumPlanes * sizeof(Vector4)) != 0 || (normal_offset >= 0 && memcmp(&batch->m_View, &context->m_View, sizeof(Matrix4)) != 0) || batch->m_IndexCount != object->m_VertexCount || batch->m_FirstIndex != first_index;
+        bool arguments_changed = new_arguments || !batch->m_Computed || batch->m_IndexCount != object->m_VertexCount || batch->m_FirstIndex != first_index;
+        bool recompute = membership_changed || layout_changed || arguments_changed ||
+                         batch->m_Frustum.m_NumPlanes != gpu.m_Frustum.m_NumPlanes ||
+                         memcmp(batch->m_Frustum.m_Planes, gpu.m_Frustum.m_Planes, gpu.m_Frustum.m_NumPlanes * sizeof(Vector4)) != 0 ||
+                         (normal_offset >= 0 && memcmp(&batch->m_View, &context->m_View, sizeof(Matrix4)) != 0) ||
+                         BatchInputsChanged(context, *batch);
         if (recompute)
         {
             DM_PROFILE("GpuModelCompaction");
-            uint32_t arguments[5] = { object->m_VertexCount, 0, first_index, 0, 0 };
-            dmGraphics::SetStorageBufferSubData(graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments);
+            // Compute overwrites the instance count. Avoid resetting it via a CPU
+            // upload, which would submit the preceding command encoder on WebGPU.
+            if (arguments_changed)
+            {
+                uint32_t arguments[5] = { object->m_VertexCount, 0, first_index, 0, 0 };
+                dmGraphics::SetStorageBufferSubData(graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments);
+            }
+
             dmGraphics::EnableProgram(graphics, gpu.m_Program);
             if (gpu.m_Frustum.m_NumPlanes)
             {
                 dmGraphics::SetConstantV4(graphics, gpu.m_Frustum.m_Planes, gpu.m_Frustum.m_NumPlanes, gpu.m_PlanesLocation);
             }
+
             Vector4 params((float)count, (float)gpu.m_Frustum.m_NumPlanes, stride / 4.0f, world_offset / 4.0f);
             Vector4 instance_params(normal_offset / 4.0f, batch->m_VisibleInstanceProgram ? 1.0f : 0.0f, (float)normal_dimension, 0);
             dmGraphics::SetConstantV4(graphics, &params, 1, gpu.m_ParamsLocation);
             dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
             dmGraphics::SetConstantM4(graphics, (const Vector4*)&context->m_View, 1, gpu.m_ViewLocation);
-            dmGraphics::HStorageBuffer buffers[] = { context->m_GpuCulling.m_BoundsBuffer, gpu.m_WorldBuffer, batch->m_SlotBuffer, batch->m_InstanceBuffer, batch->m_ArgumentBuffer };
-            for (uint32_t i = 0; i < 5; ++i)
+            dmGraphics::HStorageBuffer buffers[] = { gpu.m_BoundsBuffer, gpu.m_WorldBuffer, batch->m_SlotBuffer, batch->m_InstanceBuffer, batch->m_ArgumentBuffer };
+            dmGraphics::HStorageBuffer previous[DM_ARRAY_SIZE(buffers)];
+            for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
             {
+                previous[i] = dmGraphics::GetBoundStorageBuffer(graphics, 0, i);
                 dmGraphics::EnableStorageBuffer(graphics, buffers[i], 0, i);
             }
-            dmGraphics::DispatchCompute(graphics, (count + 127) / 128, 1, 1);
-            for (uint32_t i = 0; i < 5; ++i)
+
+            dmGraphics::DispatchCompute(graphics, groups, 1, 1);
+            if (groups > 1)
             {
-                dmGraphics::DisableStorageBuffer(graphics, buffers[i]);
+                // Scan group counts, then scatter visible instances in draw order.
+                instance_params.setW(1.0f);
+                dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
+                dmGraphics::DispatchCompute(graphics, 1, 1, 1);
+                instance_params.setW(2.0f);
+                dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
+                dmGraphics::DispatchCompute(graphics, groups, 1, 1);
             }
+
+            for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
+            {
+                dmGraphics::EnableStorageBuffer(graphics, previous[i], 0, i);
+            }
+
             dmGraphics::DisableProgram(graphics);
             batch->m_Frustum = gpu.m_Frustum;
             batch->m_View = context->m_View;
-            batch->m_Revision = gpu.m_Revision;
             batch->m_Stride = stride;
             batch->m_WorldOffset = world_offset;
             batch->m_NormalOffset = normal_offset;
@@ -704,8 +780,10 @@ namespace dmRender
             batch->m_FirstIndex = first_index;
             batch->m_Computed = 1;
             batch->m_StatisticsDirty = 1;
-            DM_PROPERTY_ADD_U32(rmtp_GpuIndirectPasses, 1);
+            DM_PROPERTY_ADD_U32(rmtp_GpuIndirectPasses, groups > 1 ? 3 : 1);
         }
+
+        batch->m_Revision = gpu.m_Revision;
         // Statistics are optional. Cached compaction keeps its previous snapshot
         // instead of splitting a render pass for another copy of the same count.
         // If a previous readback is pending, capture the newer result once ready.
@@ -720,19 +798,34 @@ namespace dmRender
                 DM_PROPERTY_ADD_U32(rmtp_GpuIndirectStatsRequests, 1);
             }
         }
-        object->m_VertexBuffers[1] = batch->m_VisibleInstanceProgram ? 0 : dmGraphics::GetStorageBufferVertexBuffer(graphics, batch->m_InstanceBuffer);
+
+        object->m_VertexBuffers[1] = batch->m_VisibleInstanceProgram ? 0 : dmGraphics::GetStorageBufferVertexView(graphics, batch->m_InstanceBuffer);
         if (batch->m_VisibleInstanceProgram)
         {
             object->m_VertexDeclarations[1] = 0;
         }
+
         DM_PROPERTY_ADD_U32(rmtp_GpuInstanceOutputCapacityBytes, dmGraphics::GetStorageBufferSize(graphics, batch->m_InstanceBuffer));
         object->m_VertexBufferOffsets[1] = 0;
         Result result = AddToRender(context, object);
         if (result == RESULT_OK)
         {
-            gpu.m_RenderBatches.Back() = batch;
+            // Only indirect draws need a batch. Leave gaps for preceding CPU draws.
+            uint32_t render_index = context->m_RenderObjects.Size() - 1;
+            if (gpu.m_RenderBatches.Capacity() <= render_index)
+            {
+                gpu.m_RenderBatches.SetCapacity(context->m_RenderObjects.Capacity());
+            }
+
+            while (gpu.m_RenderBatches.Size() < render_index)
+            {
+                gpu.m_RenderBatches.Push(0);
+            }
+
+            gpu.m_RenderBatches.Push(batch);
             ++gpu.m_BatchCursor;
         }
+
         DM_PROPERTY_ADD_U32(rmtp_GpuIndirectDraws, 1);
         DM_PROPERTY_ADD_U32(rmtp_GpuIndirectCandidates, count);
         DM_PROPERTY_ADD_U32(rmtp_GpuIndirectVisible, batch->m_StatisticsVisible);
@@ -743,6 +836,8 @@ namespace dmRender
         {
             DM_PROPERTY_SET_U32(rmtp_GpuIndirectStatsAge, gpu.m_Frame - batch->m_StatisticsFrame);
         }
+
         return result;
     }
+
 } // namespace dmRender

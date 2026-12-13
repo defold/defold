@@ -243,11 +243,7 @@ function(gamesys_configure_common_test target)
   # Keep them together because resource reload tests modify staged files.
   # HTTP tests register separately and retain the shared server group.
   if(NOT GS_TEST_BENCHMARK)
-    set(_run_by_default ON)
-    if(GS_TEST_METAL)
-      set(_run_by_default OFF)
-    endif()
-    defold_register_test_target(${target} ${_run_by_default} "${GS_TEST_RUN_DIR}"
+    defold_register_test_target(${target} ON "${GS_TEST_RUN_DIR}"
       RUN_GROUP gamesys
       RUNTIME_DEPENDS gamesys_test_content
       STAGE_FILES
@@ -318,20 +314,24 @@ defold_add_executable(test_gamesys_profile
 gamesys_configure_common_test(test_gamesys_profile PROFILE)
 
 if(TARGET graphics_metal AND "engine" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS AND TARGET_PLATFORM MATCHES "^(arm64|x86_64)-macos$")
-  set(_model_gpu_shader "${CMAKE_CURRENT_BINARY_DIR}/model_gpu.spc")
   cmake_path(CONVERT "${_GS_BOB_CLASSPATH_LIST};${DEFOLD_HOME}/engine/engine/content"
     TO_NATIVE_PATH_LIST _model_gpu_bob_classpath)
-  add_custom_command(
-    OUTPUT "${_model_gpu_shader}"
-    COMMAND "${Java_JAVA_EXECUTABLE}" ${DEFOLD_JAVA_RUNTIME_FLAGS_LIST} -cp "${_model_gpu_bob_classpath}"
-      com.dynamo.bob.pipeline.ShaderProgramBuilder
-      "${GS_TEST_ROOT}/model/gpu_culling.vp" "${GS_TEST_ROOT}/model/gpu_culling.fp"
-      "${_model_gpu_shader}" "${TARGET_PLATFORM}" "${GS_TEST_ROOT}"
-    DEPENDS "${GS_TEST_ROOT}/model/gpu_culling.vp" "${GS_TEST_ROOT}/model/gpu_culling.fp"
-      "${DEFOLD_HOME}/engine/engine/content/builtins/materials/instance_transforms.glsl"
-      "${_GS_BOB_LIGHT}" ${_GS_BOB_PLUGIN_JARS}
-    VERBATIM)
-  add_custom_target(gamesys_model_gpu_shader DEPENDS "${_model_gpu_shader}")
+  set(_model_gpu_shaders)
+  foreach(_shader IN ITEMS gpu_culling gpu_normal gpu_animation)
+    set(_model_gpu_shader "${CMAKE_CURRENT_BINARY_DIR}/${_shader}.spc")
+    add_custom_command(
+      OUTPUT "${_model_gpu_shader}"
+      COMMAND "${Java_JAVA_EXECUTABLE}" ${DEFOLD_JAVA_RUNTIME_FLAGS_LIST} -cp "${_model_gpu_bob_classpath}"
+        com.dynamo.bob.pipeline.ShaderProgramBuilder
+        "${GS_TEST_ROOT}/model/${_shader}.vp" "${GS_TEST_ROOT}/model/gpu_culling.fp"
+        "${_model_gpu_shader}" "${TARGET_PLATFORM}" "${GS_TEST_ROOT}"
+      DEPENDS "${GS_TEST_ROOT}/model/${_shader}.vp" "${GS_TEST_ROOT}/model/gpu_culling.fp"
+        "${DEFOLD_HOME}/engine/engine/content/builtins/materials/instance_transforms.glsl"
+        "${_GS_BOB_LIGHT}" ${_GS_BOB_PLUGIN_JARS}
+      VERBATIM)
+    list(APPEND _model_gpu_shaders "${_model_gpu_shader}")
+  endforeach()
+  add_custom_target(gamesys_model_gpu_shader DEPENDS ${_model_gpu_shaders})
   defold_create_exported_symbols_file("${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_model_gpu.cpp"
     "${_TEST1_SYMBOLS};GraphicsAdapterMetal")
   defold_add_executable(test_gamesys_model_gpu
@@ -339,7 +339,7 @@ if(TARGET graphics_metal AND "engine" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS AND TA
     "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_model_gpu.cpp" ${_EMBED_HEADERS} ${_EMBED_CPP})
   gamesys_configure_common_test(test_gamesys_model_gpu METAL)
   target_compile_definitions(test_gamesys_model_gpu PRIVATE
-    MODEL_GPU_SHADER_FILE="${_model_gpu_shader}")
+    MODEL_GPU_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
   add_dependencies(test_gamesys_model_gpu gamesys_model_gpu_shader gamesys_test_data_model)
 endif()
 
