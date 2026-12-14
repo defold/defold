@@ -878,7 +878,7 @@ static VkResult VKAPI_CALL CountStagingCreations(VkDevice device, const VkBuffer
     return g_CreateBuffer(device, info, allocator, buffer);
 }
 
-// A small storage upload before a large vertex upload must not force a new staging block every frame.
+// Each frame slot should reuse staging for both fixed sizes and a vertex upload that varies by four bytes.
 TEST_F(VulkanWindowResizeTest, StagingReuseAfterWorkloadChange)
 {
     VulkanContext* context = (VulkanContext*) m_Context;
@@ -891,9 +891,13 @@ TEST_F(VulkanWindowResizeTest, StagingReuseAfterWorkloadChange)
 
     g_CreateBuffer = vkCreateBuffer;
     vkCreateBuffer = CountStagingCreations;
-    // Warm each slot with one large block, change the workload, then allow one rebuild per slot.
-    for (uint32_t pass = 0; pass < 5; ++pass)
+    // Warm each slot with one large block, then add the smaller upload and let the pool stabilize.
+    // Alternate sizes per pass so every frame slot sees both sizes, regardless of the slot count.
+    const uint32_t first_growth_pass = 5;
+    for (uint32_t pass = 0; pass < first_growth_pass + 4; ++pass)
     {
+        const bool larger = pass >= first_growth_pass && (pass - first_growth_pass) % 2 == 0;
+        const uint32_t upload_size = vertex_size + (larger ? 4 : 0);
         g_StagingCreations = 0;
         for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
         {
@@ -911,7 +915,8 @@ TEST_F(VulkanWindowResizeTest, StagingReuseAfterWorkloadChange)
                 SetStorageBufferSubData(m_Context, storage, 0, storage_size, 0);
             }
 
-            SetVertexBufferData(vertices, vertex_size, 0, BUFFER_USAGE_STATIC_DRAW);
+            SetVertexBufferData(vertices, upload_size, 0, BUFFER_USAGE_STATIC_DRAW);
+            EXPECT_EQ(upload_size, GetVertexBufferSize(vertices));
             Flip(m_Context);
         }
 
@@ -920,7 +925,8 @@ TEST_F(VulkanWindowResizeTest, StagingReuseAfterWorkloadChange)
             EXPECT_EQ((uint32_t) context->m_NumFramesInFlight, g_StagingCreations);
         }
 
-        if (pass >= 3)
+        // The first larger upload may grow each slot once. Both sizes must fit thereafter.
+        if (pass >= 3 && pass != first_growth_pass)
         {
             EXPECT_EQ(0u, g_StagingCreations);
         }

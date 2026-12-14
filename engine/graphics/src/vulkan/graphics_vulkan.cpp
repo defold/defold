@@ -230,6 +230,12 @@ namespace dmGraphics
 
     static const uint32_t BUFFER_UPLOAD_MIN_BLOCK_SIZE = 256 * 1024;
 
+    static uint64_t GetBufferUploadCacheBudget(uint64_t used, uint64_t cache_limit)
+    {
+        // Allow room for geometric growth while streaming. Quiet slots shrink to the idle budget.
+        return dmMath::Clamp(2 * used, BUFFER_UPLOAD_IDLE_BUDGET, cache_limit);
+    }
+
     static void ResetBufferUploadPool(VkDevice device, BufferUploadPool* pool, uint64_t cache_limit)
     {
         uint64_t used = 0;
@@ -246,9 +252,7 @@ namespace dmGraphics
             }
         }
 
-        // Allow room for geometric block growth when streaming every frame. A quiet
-        // frame slot shrinks to the idle budget the next time its fence is retired.
-        const uint64_t budget = dmMath::Clamp(2 * used, BUFFER_UPLOAD_IDLE_BUDGET, cache_limit);
+        const uint64_t budget = GetBufferUploadCacheBudget(used, cache_limit);
         // If the uploads fit but their blocks do not, rebuild from the next requests.
         // Keeping an oversized first block can force the same later allocation every frame.
         const bool rebuild = required_capacity <= budget && active_capacity > budget;
@@ -3238,6 +3242,8 @@ namespace dmGraphics
     {
         BufferUploadBlock* block = 0;
         BufferUploadBlock* unused = 0;
+        uint64_t used = size;
+        uint64_t active_bytes = 0;
         for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
         {
             BufferUploadBlock* candidate = &pool->m_Blocks[i];
@@ -3250,6 +3256,11 @@ namespace dmGraphics
             {
                 unused = candidate;
             }
+            else
+            {
+                used += candidate->m_Cursor;
+                active_bytes += candidate->m_Allocation.m_AllocationSize;
+            }
         }
         if (!block)
         {
@@ -3259,11 +3270,14 @@ namespace dmGraphics
             VkDevice device = context->m_LogicalDevice.m_Device;
             if (unused)
             {
-                uint32_t old_capacity = unused->m_Allocation.m_Capacity;
-                // Keep geometric growth below DeviceBuffer's 31-bit size limit.
-                if (old_capacity <= 0x3fffffff)
+                // Doubling past the retention budget forces a rebuild when this slot retires,
+                // even if the requested bytes fit. Grow just enough in that case.
+                const uint64_t cache_limit = pool == &context->m_SynchronousBufferUploadPool
+                    ? BUFFER_UPLOAD_IDLE_BUDGET : BUFFER_UPLOAD_FRAME_CACHE_LIMIT;
+                const uint64_t doubled = (uint64_t) unused->m_Allocation.m_Capacity * 2;
+                if (active_bytes + doubled <= GetBufferUploadCacheBudget(used, cache_limit))
                 {
-                    capacity = dmMath::Max(capacity, old_capacity * 2);
+                    capacity = dmMath::Max(capacity, (uint32_t) doubled);
                 }
                 DestroyDeviceBufferAllocation(device, &unused->m_Allocation);
                 block = unused;
@@ -4425,30 +4439,41 @@ namespace dmGraphics
 
     static bool DrawSetup(VulkanContext* context, VkCommandBuffer vk_command_buffer, ScratchBuffer* scratchBuffer, DeviceBuffer* indexBuffer, Type indexBufferType)
     {
-        PrepareProgramStorageBuffers(context, vk_command_buffer, STORAGE_BUFFER_GRAPHICS_STAGES);
-        VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
-        BeginRenderPass(context, context->m_CurrentRenderTarget);
+        // A buffer created empty can still lack a native allocation after a failed first upload.
+        // Check all participating buffers before recording commands or tracking draw usage.
+        if (indexBuffer && indexBuffer->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE)
+        {
+            return false;
+        }
 
-        VulkanProgram* program_ptr = context->m_CurrentProgram;
-        VkDevice vk_device   = context->m_LogicalDevice.m_Device;
-
-        VkBuffer vk_buffers[MAX_VERTEX_BUFFERS]                = {};
+        DeviceBuffer* vertex_buffers[MAX_VERTEX_BUFFERS]       = {};
         VkDeviceSize vk_buffer_offsets[MAX_VERTEX_BUFFERS]     = {};
         VertexDeclaration* vx_declarations[MAX_VERTEX_BUFFERS] = {};
         uint32_t num_vx_buffers                                = 0;
 
         for (int i = 0; i < MAX_VERTEX_BUFFERS; ++i)
         {
-            if (context->m_CurrentVertexBuffer[i] && context->m_CurrentVertexDeclaration[i])
+            DeviceBuffer* buffer = context->m_CurrentVertexBuffer[i];
+            if (buffer && context->m_CurrentVertexDeclaration[i])
             {
-                TouchDrawBuffer(context, context->m_CurrentVertexBuffer[i]);
+                if (buffer->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE)
+                {
+                    return false;
+                }
+
                 vx_declarations[num_vx_buffers]   = context->m_CurrentVertexDeclaration[i];
-                vk_buffers[num_vx_buffers]        = context->m_CurrentVertexBuffer[i]->m_Allocation.m_Handle.m_Buffer;
+                vertex_buffers[num_vx_buffers]    = buffer;
                 vk_buffer_offsets[num_vx_buffers] = context->m_CurrentVertexBufferOffset[i];
                 num_vx_buffers++;
             }
         }
 
+        PrepareProgramStorageBuffers(context, vk_command_buffer, STORAGE_BUFFER_GRAPHICS_STAGES);
+        VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
+        BeginRenderPass(context, context->m_CurrentRenderTarget);
+
+        VulkanProgram* program_ptr = context->m_CurrentProgram;
+        VkDevice vk_device   = context->m_LogicalDevice.m_Device;
         PrepareScatchBuffer(context, scratchBuffer, program_ptr);
 
         // Write the uniform data to the descriptors
@@ -4552,6 +4577,12 @@ namespace dmGraphics
             vkCmdBindIndexBuffer(vk_command_buffer, indexBuffer->m_Allocation.m_Handle.m_Buffer, 0, vk_index_type);
         }
 
+        VkBuffer vk_buffers[MAX_VERTEX_BUFFERS];
+        for (uint32_t i = 0; i < num_vx_buffers; ++i)
+        {
+            TouchDrawBuffer(context, vertex_buffers[i]);
+            vk_buffers[i] = vertex_buffers[i]->m_Allocation.m_Handle.m_Buffer;
+        }
         vkCmdBindVertexBuffers(vk_command_buffer, 0, num_vx_buffers, vk_buffers, vk_buffer_offsets);
         return true;
     }

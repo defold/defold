@@ -457,7 +457,7 @@ TEST_F(VulkanInitializationTest, RetriesMainRenderPassFormatChange)
     ReleaseHandle(context.m_LogicalDevice.m_Device);
 }
 
-static VkResult VKAPI_CALL CreateFormatChangePipeline(VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo*,
+static VkResult VKAPI_CALL CreateTestGraphicsPipeline(VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo*,
                                                       const VkAllocationCallbacks*, VkPipeline* pipeline)
 {
     *pipeline = NewHandle<VkPipeline>();
@@ -480,7 +480,7 @@ TEST_F(VulkanInitializationTest, BackbufferPipelinesUseRenderPassFormat)
     decl.m_Streams = &stream;
     VertexDeclaration* declaration = &decl;
     const PipelineState state = GetDefaultPipelineState();
-    vkCreateGraphicsPipelines = CreateFormatChangePipeline;
+    vkCreateGraphicsPipelines = CreateTestGraphicsPipeline;
 
     const VkFormat formats[] = { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM };
     VkPipeline pipelines[DM_ARRAY_SIZE(formats)];
@@ -701,7 +701,7 @@ static void VKAPI_CALL GetStagingRequirements(VkDevice, VkBuffer, VkMemoryRequir
 static void VKAPI_CALL GetStagingMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* properties)
 {
     properties->memoryTypeCount = 1;
-    properties->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    properties->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 }
 
 static VkResult VKAPI_CALL BindStagingMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize)
@@ -720,6 +720,17 @@ static void VKAPI_CALL UnmapStagingMemory(VkDevice, VkDeviceMemory)
 {
 }
 
+static void SetUpBufferAllocationMocks()
+{
+    vkDestroyBuffer = DestroyDeviceResource<VkBuffer>;
+    vkGetBufferMemoryRequirements = GetStagingRequirements;
+    vkGetPhysicalDeviceMemoryProperties = GetStagingMemoryProperties;
+    vkAllocateMemory = CreateDeviceResource<VkMemoryAllocateInfo, VkDeviceMemory>;
+    vkBindBufferMemory = BindStagingMemory;
+    vkMapMemory = MapStagingMemory;
+    vkUnmapMemory = UnmapStagingMemory;
+}
+
 // Failed Vulkan calls write invalid handles. Retrying the same staging block must never destroy those outputs.
 TEST_F(VulkanInitializationTest, FailedStagingAllocationCanRetry)
 {
@@ -728,12 +739,7 @@ TEST_F(VulkanInitializationTest, FailedStagingAllocationCanRetry)
     context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
     context.m_BaseContext.m_VerifyGraphicsCalls = 0;
     g_VulkanContext = &context;
-    vkDestroyBuffer = DestroyDeviceResource<VkBuffer>;
-    vkGetBufferMemoryRequirements = GetStagingRequirements;
-    vkGetPhysicalDeviceMemoryProperties = GetStagingMemoryProperties;
-    vkBindBufferMemory = BindStagingMemory;
-    vkMapMemory = MapStagingMemory;
-    vkUnmapMemory = UnmapStagingMemory;
+    SetUpBufferAllocationMocks();
     BufferUploadPool* pool = &context.m_PendingBufferUploadPool;
     uint32_t offset;
 
@@ -1050,7 +1056,7 @@ static void VKAPI_CALL BeginDepthPass(VkCommandBuffer, const VkRenderPassBeginIn
     g_DepthClearValue = info->pClearValues[0].depthStencil;
 }
 
-static void VKAPI_CALL EndDepthPass(VkCommandBuffer)
+static void VKAPI_CALL EndTestPass(VkCommandBuffer)
 {
 }
 
@@ -1070,7 +1076,7 @@ TEST_F(VulkanInitializationTest, ClearWithoutColorAttachments)
     vkCreateRenderPass = CaptureRenderPass;
     vkCreateFramebuffer = CreateDeviceResource<VkFramebufferCreateInfo, VkFramebuffer>;
     vkCmdBeginRenderPass = BeginDepthPass;
-    vkCmdEndRenderPass = EndDepthPass;
+    vkCmdEndRenderPass = EndTestPass;
     vkCmdClearAttachments = ClearDepthAttachments;
 
     VulkanContext context(m_Params, VK_NULL_HANDLE);
@@ -1131,7 +1137,7 @@ static VkResult VKAPI_CALL CreateTestComputePipeline(VkDevice, VkPipelineCache, 
     return VK_SUCCESS;
 }
 
-static void VKAPI_CALL BindComputePipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline)
+static void VKAPI_CALL BindTestPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline)
 {
 }
 
@@ -1149,7 +1155,7 @@ TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
     vkCmdEndRenderPass = EndComputeClear;
     vkCreateComputePipelines = CreateTestComputePipeline;
     vkDestroyPipeline = DestroyDeviceResource<VkPipeline>;
-    vkCmdBindPipeline = BindComputePipeline;
+    vkCmdBindPipeline = BindTestPipeline;
     vkCmdDispatch = DispatchAfterClear;
 
     VulkanContext context(m_Params, VK_NULL_HANDLE);
@@ -1184,6 +1190,137 @@ TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
     ReleaseHandle(context.m_LogicalDevice.m_Device);
     ReleaseHandle(target.m_Handle.m_RenderPassClearColorDepth);
     dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
+}
+
+static VkResult VKAPI_CALL FailStagingBufferCreation(VkDevice device, const VkBufferCreateInfo* info,
+                                                     const VkAllocationCallbacks* allocator, VkBuffer* buffer)
+{
+    if (info->usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+    {
+        ++g_ResourceCreationAttempts;
+        return FailCreateDeviceResource(device, info, allocator, buffer);
+    }
+
+    return CreateDeviceResource(device, info, allocator, buffer);
+}
+
+static void VKAPI_CALL CopyGeometry(VkCommandBuffer, VkBuffer source, VkBuffer destination, uint32_t, const VkBufferCopy*)
+{
+    EXPECT_NE(VK_NULL_HANDLE, source);
+    EXPECT_NE(VK_NULL_HANDLE, destination);
+}
+
+static void VKAPI_CALL GeometryBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags,
+                                       VkDependencyFlags, uint32_t, const VkMemoryBarrier*,
+                                       uint32_t count, const VkBufferMemoryBarrier* barriers, uint32_t, const VkImageMemoryBarrier*)
+{
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        EXPECT_NE(VK_NULL_HANDLE, barriers[i].buffer);
+    }
+}
+
+static void VKAPI_CALL BeginTestPass(VkCommandBuffer, const VkRenderPassBeginInfo*, VkSubpassContents)
+{
+}
+
+static void VKAPI_CALL BindTestVertices(VkCommandBuffer, uint32_t, uint32_t count, const VkBuffer* buffers, const VkDeviceSize*)
+{
+    ASSERT_EQ(1u, count);
+    EXPECT_NE(VK_NULL_HANDLE, buffers[0]);
+}
+
+static void VKAPI_CALL BindTestIndices(VkCommandBuffer, VkBuffer buffer, VkDeviceSize, VkIndexType)
+{
+    EXPECT_NE(VK_NULL_HANDLE, buffer);
+}
+
+static uint32_t g_DrawCount;
+
+static void VKAPI_CALL CountDraw(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t)
+{
+    ++g_DrawCount;
+}
+
+static void VKAPI_CALL CountIndexedDraw(VkCommandBuffer, uint32_t, uint32_t, uint32_t, int32_t, uint32_t)
+{
+    ++g_DrawCount;
+}
+
+// A failed first upload must skip draws until each participating buffer has a native allocation.
+TEST_F(VulkanInitializationTest, DrawAfterFailedFirstBufferUpload)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    HContext handle = (HContext) &context;
+    g_VulkanContext = &context;
+    context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    context.m_BaseContext.m_VerifyGraphicsCalls = 0;
+    context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
+    ResourcesToDestroyList resources;
+    context.m_MainResourcesToDestroy[0] = &resources;
+    VulkanRenderTarget target(1);
+    target.m_Base.m_SampleCount = 1;
+    context.m_CurrentRenderTarget = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &target, ASSET_TYPE_RENDER_TARGET);
+    VulkanProgram program;
+    context.m_CurrentProgram = &program;
+    context.m_PipelineState = GetDefaultPipelineState();
+    uint32_t dynamic_offset = 0;
+    context.m_DynamicOffsetBuffer = &dynamic_offset;
+    context.m_FrameBegun = 1;
+    SetUpBufferAllocationMocks();
+    vkCreateBuffer = FailStagingBufferCreation;
+    vkCmdCopyBuffer = CopyGeometry;
+    vkCmdPipelineBarrier = GeometryBarrier;
+    vkCmdBeginRenderPass = BeginTestPass;
+    vkCmdEndRenderPass = EndTestPass;
+    vkCreateGraphicsPipelines = CreateTestGraphicsPipeline;
+    vkDestroyPipeline = DestroyDeviceResource<VkPipeline>;
+    vkCmdBindPipeline = BindTestPipeline;
+    vkCmdBindVertexBuffers = BindTestVertices;
+    vkCmdBindIndexBuffer = BindTestIndices;
+    vkCmdDraw = CountDraw;
+    vkCmdDrawIndexed = CountIndexedDraw;
+    g_DrawCount = 0;
+
+    HVertexBuffer vertices = VulkanNewVertexBuffer(handle, 0, 0, BUFFER_USAGE_STATIC_DRAW);
+    HIndexBuffer indices = VulkanNewIndexBuffer(handle, 0, 0, BUFFER_USAGE_STATIC_DRAW);
+    VertexDeclaration::Stream stream = {};
+    stream.m_Size = 1;
+    stream.m_Type = TYPE_FLOAT;
+    VertexDeclaration decl = {};
+    decl.m_StreamCount = 1;
+    decl.m_Streams = &stream;
+    context.m_CurrentVertexDeclaration[0] = &decl;
+    VulkanEnableVertexBuffer(handle, vertices, 0);
+    VulkanSetVertexBufferData(vertices, 12, 0, BUFFER_USAGE_STATIC_DRAW);
+    VulkanSetIndexBufferData(indices, 6, 0, BUFFER_USAGE_STATIC_DRAW);
+    EXPECT_EQ(2u, g_ResourceCreationAttempts);
+    VulkanDraw(handle, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, indices, 1);
+    EXPECT_EQ(0u, g_DrawCount);
+    EXPECT_FALSE(context.m_RenderTargetBound);
+
+    // Retrying only the vertex upload makes a regular draw valid while the index buffer is still empty.
+    vkCreateBuffer = CreateDeviceResource<VkBufferCreateInfo, VkBuffer>;
+    VulkanSetVertexBufferData(vertices, 12, 0, BUFFER_USAGE_STATIC_DRAW);
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, indices, 1);
+    EXPECT_EQ(0u, g_DrawCount);
+    EXPECT_FALSE(context.m_RenderTargetBound);
+    VulkanDraw(handle, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    EXPECT_EQ(1u, g_DrawCount);
+    VulkanSetIndexBufferData(indices, 6, 0, BUFFER_USAGE_STATIC_DRAW);
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, indices, 1);
+    EXPECT_EQ(2u, g_DrawCount);
+
+    VulkanDeleteVertexBuffer(vertices);
+    VulkanDeleteIndexBuffer(indices);
+    FlushResourcesToDestroy(&context, &resources);
+    context.m_PipelineCache.Iterate(DestroyPipelineCacheCb, &context);
+    DestroyBufferUploadPool(context.m_LogicalDevice.m_Device, &context.m_BufferUploadPools[0]);
+    ReleaseHandle(context.m_LogicalDevice.m_Device);
+    dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
+    g_VulkanContext = 0;
 }
 
 int main(int argc, char** argv)
