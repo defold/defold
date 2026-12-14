@@ -1,4 +1,4 @@
-"""Exercise the Linux launcher and relaunch from another working directory."""
+"""Exercise the Linux launcher's JVM environment and relaunch behavior."""
 
 import os
 from pathlib import Path
@@ -67,6 +67,35 @@ class LauncherTest(unittest.TestCase):
     # A relative PATH entry must be resolved before a subsequent cwd change.
     def test_relative_path_entry(self):
         self.check_relaunch("Defold", os.path.relpath(self.install, self.working))
+
+    # Java must see UTF-8 in an ASCII or invalid locale while preserving other working settings.
+    def test_filename_locale(self):
+        (self.install / "Java Stub").write_text(
+            "#!/bin/sh\n"
+            "locale charmap\n"
+            'echo "LC_ALL=$LC_ALL LC_CTYPE=$LC_CTYPE"\n')
+        env = {key: value for key, value in os.environ.items()
+               if key != "LANG" and not key.startswith("LC_")}
+        for utf8 in ("C.UTF-8", "en_US.UTF-8"):
+            probe = subprocess.run(["locale", "charmap"], env={**env, "LC_ALL": utf8},
+                                   capture_output=True, text=True)
+            if probe.stdout.strip() == "UTF-8":
+                break
+        else:
+            self.skipTest("Requires an installed UTF-8 fallback locale")
+        for variables, lc_all, lc_ctype in (
+                ({}, "", utf8),
+                ({"LANG": utf8, "LC_ALL": "C"}, utf8, ""),
+                ({"LANG": "missing_Defold_locale"}, utf8, ""),
+                ({"LANG": utf8, "LC_MESSAGES": "missing_Defold_locale"}, utf8, ""),
+                ({"LANG": utf8, "LC_CTYPE": "POSIX"}, "", utf8),
+                ({"LANG": utf8, "LC_CTYPE": "missing_Defold_locale"}, "", utf8),
+                ({"LANG": utf8}, "", "")):
+            with self.subTest(variables=variables):
+                output = subprocess.check_output([self.launcher], cwd=self.working, env={**env, **variables},
+                                                 stderr=subprocess.STDOUT, text=True, timeout=15).splitlines()
+                self.assertIn("UTF-8", output)
+                self.assertIn(f"LC_ALL={lc_all} LC_CTYPE={lc_ctype}", output)
 
 
 if __name__ == "__main__":

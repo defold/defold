@@ -45,6 +45,8 @@
 #endif
 
 #ifdef __linux__
+#include <langinfo.h>
+#include <locale.h>
 #include <sys/auxv.h>
 #include <sys/sysinfo.h>
 #endif
@@ -53,6 +55,86 @@
 #define RESOURCES_PATH_KEY ("bootstrap.resourcespath")
 #define LAUNCHER_PATH_KEY ("bootstrap.launcherpath")
 #define MAX_ARGS_SIZE (10 * DMPATH_MAX_PATH)
+
+#ifdef __linux__
+// Checks whether libc can load all requested categories into a temporary locale.
+// An empty name uses the environment's locale settings. When the mask includes
+// LC_CTYPE, its encoding must support characters beyond ASCII because OpenJDK
+// uses that encoding to convert between Java strings and Linux filenames.
+static bool IsUsableLocale(int categories, const char* name)
+{
+    locale_t locale = newlocale(categories, name, 0);
+    if (!locale)
+    {
+        return false;
+    }
+
+    const char* codeset = nl_langinfo_l(CODESET, locale);
+    // These names all identify 7-bit ASCII. ANSI_X3.4-1968 is the historical
+    // standard name reported by glibc's C locale. US-ASCII is the preferred
+    // MIME charset name, and ASCII is the common short name.
+    bool ascii = strcmp(codeset, "ANSI_X3.4-1968") == 0 ||
+                 strcmp(codeset, "US-ASCII") == 0 ||
+                 strcmp(codeset, "ASCII") == 0;
+    freelocale(locale);
+    return !(categories & LC_CTYPE_MASK) || !ascii;
+}
+
+// Returns the name of the environment variable to override for the JVM.
+// Prefer LC_CTYPE to preserve the user's other locale settings. LC_ALL is
+// needed when it already overrides LC_CTYPE or another category, such as
+// LC_MESSAGES, would prevent OpenJDK from loading the locale.
+static const char* GetFallbackLocaleVariable()
+{
+    const char* lc_all = getenv("LC_ALL");
+    if (lc_all != NULL && lc_all[0] != '\0')
+    {
+        return "LC_ALL";
+    }
+
+    const int categories_except_ctype = LC_ALL_MASK & ~LC_CTYPE_MASK;
+    if (IsUsableLocale(categories_except_ctype, ""))
+    {
+        return "LC_CTYPE";
+    }
+
+    return "LC_ALL";
+}
+
+static bool TrySetLocaleVariable(const char* variable, const char* locale_name)
+{
+    // setenv accepts any string, so verify the locale is usable before setting it.
+    return IsUsableLocale(LC_ALL_MASK, locale_name) && setenv(variable, locale_name, 1) == 0;
+}
+
+// Prepares the Linux editor JVM's environment for non-ASCII filenames.
+// If the inherited locale is invalid or ASCII-only, try C.UTF-8 followed by
+// en_US.UTF-8. Set LC_CTYPE when possible to preserve other locale settings,
+// or LC_ALL when necessary. If both attempts fail, warn and continue startup.
+static void ConfigureJavaFilenameLocale()
+{
+    // OpenJDK loads all locale categories before reading the filename encoding.
+    if (IsUsableLocale(LC_ALL_MASK, ""))
+    {
+        return;
+    }
+
+    const char* variable = GetFallbackLocaleVariable();
+    if (TrySetLocaleVariable(variable, "C.UTF-8"))
+    {
+        return;
+    }
+
+    // Some systems have the US English UTF-8 locale installed even when C.UTF-8 is unavailable.
+    if (TrySetLocaleVariable(variable, "en_US.UTF-8"))
+    {
+        return;
+    }
+
+    dmLogWarning("Failed to configure a UTF-8 locale for editor filenames. Select an installed UTF-8 locale or install 'C.UTF-8'.");
+}
+
+#endif
 
 // setenv does not exist in Windows. Make a wrapper for putenv for consistent API.
 #ifdef _WIN32
@@ -407,6 +489,8 @@ int main(int argc, char **argv) {
     // The updater may close our output pipes while exiting. Failed startup
     // log writes must not terminate the launcher before it starts the JVM.
     signal(SIGPIPE, SIG_IGN);
+#elif defined(__linux__)
+    ConfigureJavaFilenameLocale();
 #endif
     dmLogInfo("Launcher version %s", DEFOLD_SHA1);
     int ret = Launch(argc, argv);
