@@ -18,8 +18,9 @@ run the generator CLI checks. Linux x64 also runs the viewer color check,
 and Linux ARM64 runs the full OpenGL image matrix. Windows x64 also renders
 two Vector cases on DirectX 12 using WARP. The benchmarks are built when requested.
 
-The Windows checks use the built-in shader compiled by Bob. They verify visible
-faces, outlines and shadows for both runtime glyphs and a compiled glyph bank.
+The Windows checks use the built-in shader compiled by Bob. They verify glyph
+face coverage across the line, outlines and shadows for both runtime glyphs
+and a compiled glyph bank. Only the DX12 test targets build the compiled shader.
 The `cmake-logs-x86_64-win32` artifact includes the PNGs and capture metadata.
 To repeat the checks locally, run the following targets from the repository root.
 

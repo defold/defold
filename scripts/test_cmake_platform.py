@@ -563,18 +563,24 @@ file(WRITE "${CMAKE_BINARY_DIR}/fontc.cpp" "")
 add_library(fontc_shared SHARED "${CMAKE_BINARY_DIR}/fontc.cpp")
 add_library(basis_transcoder INTERFACE)
 add_library(defold_sdk INTERFACE)
+if(TARGET_PLATFORM STREQUAL "x86_64-win32")
+  add_library(graphics_dx12 INTERFACE)
+endif()
 add_custom_target(build_tests)
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
 include(features)
 add_subdirectory("${DEFOLD_HOME}/engine/font/src/test" font-tests)
+defold_finalize_sequential_run_tests()
 ''')
                 result = self.configure_project(root, TARGET_PLATFORM=platform, SKIP_FONT_IMAGES=skip_images)
                 self.assertEqual(0, result.returncode, result.stdout)
 
+                def build_commands(*targets):
+                    return subprocess.check_output(['ninja', '-t', 'commands', *targets], cwd=build, text=True).replace('\\', '/')
+
                 def built_tools(*targets):
-                    commands = subprocess.check_output(['ninja', '-t', 'commands', *targets], cwd=build, text=True)
-                    commands = commands.replace('\\', '/')
+                    commands = build_commands(*targets)
                     return {tool for tool in tools if f'CMakeFiles/{tool}.dir/' in commands}
 
                 self.assertEqual(expected_tools, built_tools('all', 'build_tests'))
@@ -589,6 +595,21 @@ add_subdirectory("${DEFOLD_HOME}/engine/font/src/test" font-tests)
                     self.assertEqual(generators, built_tools(images))
                     self.assertEqual({'fontviewer'}, built_tools(viewer))
                     self.assertEqual(benchmarks, built_tools(*sorted(benchmarks)))
+
+                    # The DX12 shader must be built for both manual and aggregate
+                    # WARP tests without making the OpenGL generators depend on it.
+                    warp = {'run_test_font_dx12_ttf_vector_multi_effects', 'run_test_font_dx12_ttf_vector_bank_multi_effects'}
+                    self.assertFalse(scheduled_checks & warp)
+                    self.assertNotIn('--platform-only', build_commands(cli, images))
+                    for target in warp:
+                        self.assertIn('--platform-only', build_commands(target))
+
+                    result = self.configure_project(root, TARGET_PLATFORM=platform, DEFOLD_RUN_DX12_TESTS='ON')
+                    self.assertEqual(0, result.returncode, result.stdout)
+                    manifest = json.loads(next(build.glob('defold_run_tests_*.json')).read_text())
+                    self.assertTrue(warp.issubset({test['name'] for test in manifest}))
+                    for target in ('build_tests', 'run_tests', 'run_tests_sequential'):
+                        self.assertIn('--platform-only', build_commands(target))
 
     # Host tools must compile and link for their own macOS minimum, even when the engine targets a newer OS.
     def test_macos_deployment_target_override(self):

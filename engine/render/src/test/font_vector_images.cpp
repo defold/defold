@@ -165,8 +165,10 @@ static void CreateVectorImageProgram(dmGraphics::HContext context, const char** 
         {
             printf("Vector shader: %s\n", error);
         }
+
         return;
     }
+
 #endif
     dmArray<char> vp, fp, slug, paint;
     LoadVectorImageFile("content/builtins/fonts/font-vector.vp", vp);
@@ -196,14 +198,22 @@ static void CreateVectorImageProgram(dmGraphics::HContext context, const char** 
     shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fragment.Begin(), strlen(fragment.Begin()));
     const char* inputs[] = { "position", "texcoord", "effect_params", "color", "texcoord0", "face_color", "outline_color", "effect" };
     for (uint32_t i = 0; i < 8; ++i)
+    {
         shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, inputs[i], i, i == 4 ? dmGraphics::ShaderDesc::SHADER_TYPE_VEC2 : dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    }
+
     shaders.AddTypeMember("view_proj", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4);
     shaders.AddUniform("vs_uniforms", 0, 0);
     for (uint32_t i = 0; i < sampler_count; ++i)
+    {
         shaders.AddTexture(samplers[i], i, i == 1 ? dmGraphics::ShaderDesc::SHADER_TYPE_UTEXTURE2D : dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    }
+
     program = dmGraphics::NewProgram(context, shaders.Get(), error, sizeof(error));
     if (!program)
+    {
         printf("Vector shader: %s\n", error);
+    }
 }
 
 static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext context, VectorImageResources& resources)
@@ -600,24 +610,35 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     uint32_t outline_pixels = 0;
     uint32_t shadow_pixels = 0;
     uint32_t front_pixels = 0;
-    uint32_t yellow_pixels = 0, gray_pixels = 0, upper_face_pixels = 0;
+    uint32_t yellow_pixels = 0, gray_pixels = 0;
+    uint32_t upper_face_pixels[4] = {};
     for (uint32_t i = 0; i < pixels.Size(); i += 4)
     {
         const uint8_t* pixel = &pixels[i];
         yellow_pixels += pixel[2] > 190 && pixel[1] > 140 && pixel[0] < 90;
         const bool white = pixel[2] > 200 && pixel[1] > 200 && pixel[0] > 200;
         gray_pixels += white;
-        upper_face_pixels += white && i < pixels.Size() / 2;
+        if (white && i < pixels.Size() / 2)
+        {
+            const uint32_t x = (i / 4) % width;
+            ++upper_face_pixels[x * DM_ARRAY_SIZE(upper_face_pixels) / width];
+        }
+
         outline_pixels += pixel[0] > pixel[1] + 16 && pixel[0] > pixel[2] + 16;
         shadow_pixels += pixel[1] > pixel[0] + 16 && pixel[1] > pixel[2] + 16;
         front_pixels += pixel[2] > pixel[0] + 16 && pixel[2] > pixel[1] + 16;
     }
-    // Outlines and shadows use the bitmap atlas. The white face uses integer
-    // bands and should appear in the upper half of the single-line capture.
+
+    // The bitmap outline and shadow can survive a broken integer band lookup.
+    // Both fonts normally have over 600 white face pixels in each quarter of the line.
     if (strstr(c.m_Name, "_multi_effects"))
     {
-        ASSERT_GT(upper_face_pixels, 0u);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(upper_face_pixels); ++i)
+        {
+            ASSERT_GE(upper_face_pixels[i], 500u);
+        }
     }
+
     if (color)
     {
         ASSERT_GT(yellow_pixels, 100u);
@@ -852,7 +873,10 @@ static void TestVectorRootEligibility(dmGraphics::HContext context)
 void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
 {
     if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL && strcmp(c.m_Name, "ttf_vector_multi_face_only") == 0)
+    {
         TestVectorRootEligibility(context);
+    }
+
     VectorImageResources    resources = {};
     dmScript::ContextParams script_params = {};
     script_params.m_GraphicsContext = context;

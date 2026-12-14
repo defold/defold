@@ -530,19 +530,21 @@ if(FONT_RENDERER_IS_DESKTOP AND NOT CMAKE_CROSSCOMPILING)
         "${_font_shaders}/font-vector-slug.glsl" "${_font_shaders}/font-vector-paint.glsl" "${_font_shaders}/font-effect.glsl"
       COMMENT "Compiling the vector font shader for DirectX 12"
       VERBATIM)
-    target_sources(test_font_bitmap_gen PRIVATE "${_font_vector_program}")
+    # Only WARP runs need the compiled shader. OpenGL reads GLSL sources directly.
+    add_custom_target(font_dx12_test_data DEPENDS "${_font_vector_program}")
+    set(_font_dx12_dependencies test_font_bitmap_gen font_dx12_test_data)
     target_compile_definitions(test_font_bitmap_gen PRIVATE DM_TEST_DX12_WARP DM_TEST_FONT_VECTOR_SHADER="${_font_vector_program}")
     if(DEFOLD_RUN_DX12_TESTS)
-      add_dependencies(build_tests test_font_bitmap_gen)
+      add_dependencies(build_tests ${_font_dx12_dependencies})
     endif()
     foreach(_case IN ITEMS ttf_vector_multi_effects ttf_vector_bank_multi_effects)
       set(_target "run_test_font_dx12_${_case}")
       set(_command "$<TARGET_FILE:test_font_bitmap_gen>" --dx12-warp --case "${_case}" --output "${_font_image_generated}/dx12")
       add_custom_target(${_target} COMMAND ${_font_test_runner} ${_command}
-        DEPENDS test_font_bitmap_gen WORKING_DIRECTORY "${FONT_ROOT}" ${_font_test_run_options} VERBATIM)
+        DEPENDS ${_font_dx12_dependencies} WORKING_DIRECTORY "${FONT_ROOT}" ${_font_test_run_options} VERBATIM)
       if(DEFOLD_RUN_DX12_TESTS)
         defold_add_to_run_tests(${_target} RUN_GROUP font SEQUENTIAL_NAME "${_target}"
-          COMMAND ${_command} WORKING_DIRECTORY "${FONT_ROOT}" DEPENDS test_font_bitmap_gen)
+          COMMAND ${_command} WORKING_DIRECTORY "${FONT_ROOT}" DEPENDS ${_font_dx12_dependencies})
       endif()
     endforeach()
   endif()

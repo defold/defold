@@ -1114,7 +1114,7 @@ static void PrintUsage(const char* executable)
     printf(
         "Usage: %s [--output folder] [--case matrix-case | manual options]\n"
 #if defined(DM_TEST_DX12_WARP)
-        "  --dx12-warp  Render a vector --case using DirectX 12 on WARP.\n"
+        "  --dx12-warp  Render a vector --case on WARP. Build the font_dx12_test_data target first.\n"
 #endif
         "No case/options: generate the complete supported matrix.\n"
         "Manual defaults: ttf_sdf, size 40, single layer, outline 4, opaque face/outline, no shadow.\n"
@@ -1140,6 +1140,7 @@ int main(int argc, char** argv)
             g_ImageAdapter = dmGraphics::ADAPTER_FAMILY_DIRECTX;
             continue;
         }
+
 #endif
         if (strcmp(option, "--help") == 0)
         {
@@ -1267,11 +1268,13 @@ int main(int argc, char** argv)
         fprintf(stderr, "Vector sources require --layers multi.\n");
         return 2;
     }
+
     if (g_ImageAdapter == dmGraphics::ADAPTER_FAMILY_DIRECTX && (!selected || !strstr(selected, "_vector_")))
     {
         fprintf(stderr, "--dx12-warp requires a vector --case.\n");
         return 2;
     }
+
     if (selected)
     {
         bool found = false;
