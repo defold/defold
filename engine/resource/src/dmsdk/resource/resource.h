@@ -624,6 +624,8 @@ typedef enum ResourceGraphicsRestoreOrder
  * `ResourceRecreateParams.m_IsContextRestore` set: the source bytes are unchanged, and the
  * implementation must restore its GPU objects in place, keeping every handle and sub-object
  * pointer stable (re-uploading content through the regular dmGraphics set/reload calls).
+ * Resources created from memory (ResourceCreateResource) have no file to read again and are
+ * skipped: their owner restores their content, for example on ENGINE_GRAPHICS_CONTEXT_EVENT_RESTORED.
  * @name ResourceTypeSetGraphicsRestoreOrder
  * @param type [type: HResourceType] The type
  * @param order [type: ResourceGraphicsRestoreOrder] Recreation bucket; lower orders run first

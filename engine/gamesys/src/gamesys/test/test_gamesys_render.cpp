@@ -2474,6 +2474,19 @@ static void CaptureSkippedRestoreWarning(LogSeverity severity, const char* domai
 // whose mount was removed after it was loaded is skipped with a warning that names it and the missing mount,
 // and that a resource released while the restore runs is skipped without a warning. Guards against a restore
 // that leaves resources empty without saying why, and against that warning for resources that no longer exist.
+static void* g_ReleaseOnRestore = 0;
+static dmResource::HFactory g_ReleaseOnRestoreFactory = 0;
+
+// Runs once the reload built its worklist and before it recreates any resource
+static void ReleaseOnRestore(void*, dmRender::RenderContextEvent event)
+{
+    if (event == dmRender::CONTEXT_RESTORED && g_ReleaseOnRestore)
+    {
+        dmResource::Release(g_ReleaseOnRestoreFactory, g_ReleaseOnRestore);
+        g_ReleaseOnRestore = 0;
+    }
+}
+
 TEST_F(ModelTest, ContextRestoreSkipsResourcesMissingFromMounts)
 {
     dmHashEnableReverseHash(true);
@@ -2496,6 +2509,10 @@ TEST_F(ModelTest, ContextRestoreSkipsResourcesMissingFromMounts)
     ASSERT_EQ(dmResource::RESULT_OK, dmResourceMounts::RemoveMount(mounts, archive));
     ASSERT_EQ(dmResourceProvider::RESULT_OK, dmResourceProvider::Unmount(archive));
 
+    g_ReleaseOnRestore = released;
+    g_ReleaseOnRestoreFactory = m_Factory;
+    dmRender::SetRenderContextEventListener(m_RenderContext, ReleaseOnRestore, 0);
+
     dmGraphics::NullContext* null_context = (dmGraphics::NullContext*)m_GraphicsContext;
     null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
     dmRender::UpdateContextEvents(m_RenderContext);
@@ -2507,7 +2524,6 @@ TEST_F(ModelTest, ContextRestoreSkipsResourcesMissingFromMounts)
     g_MissingMountWarnings = 0;
     dmLogRegisterListener(CaptureSkippedRestoreWarning);
     ASSERT_TRUE(dmRender::StartResourceReload(m_RenderContext, 0, 0));
-    dmResource::Release(m_Factory, released);
     for (uint32_t i = 0; i < 10000 && dmRender::IsRenderPaused(m_RenderContext); ++i)
     {
         dmRender::UpdateResourceReload(m_RenderContext, 0.0f);
@@ -2520,7 +2536,9 @@ TEST_F(ModelTest, ContextRestoreSkipsResourcesMissingFromMounts)
     }
 
     dmLogUnregisterListener(CaptureSkippedRestoreWarning);
+    dmRender::SetRenderContextEventListener(m_RenderContext, 0, 0);
 
+    ASSERT_EQ((void*)0, g_ReleaseOnRestore);
     ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
     ASSERT_EQ(1u, g_MissingMountWarnings);
     ASSERT_EQ(1u, g_SkippedRestoreWarnings);
