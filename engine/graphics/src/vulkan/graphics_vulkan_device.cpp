@@ -354,25 +354,11 @@ namespace dmGraphics
         delete[] vk_device_list;
     }
 
-    static uint32_t CountMemoryPropertyFlags(VkMemoryPropertyFlags flags)
-    {
-        uint32_t count = 0;
-        while (flags)
-        {
-            flags &= flags - 1;
-            ++count;
-        }
-
-        return count;
-    }
-
     bool GetMemoryTypeIndex(const VkPhysicalDeviceMemoryProperties& properties, uint32_t type_filter,
                             VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out,
-                            VkMemoryPropertyFlags preferred_flags, VkMemoryPropertyFlags avoided_flags)
+                            VkMemoryPropertyFlags avoided_flags)
     {
-        uint32_t best_index = VK_MAX_MEMORY_TYPES;
-        uint32_t best_preferred = 0;
-        uint32_t best_avoided = 0;
+        uint32_t fallback = VK_MAX_MEMORY_TYPES;
         for (uint32_t i = 0; i < properties.memoryTypeCount; ++i)
         {
             VkMemoryPropertyFlags flags = properties.memoryTypes[i].propertyFlags;
@@ -381,33 +367,34 @@ namespace dmGraphics
                 continue;
             }
 
-            uint32_t preferred = CountMemoryPropertyFlags(flags & preferred_flags);
-            uint32_t avoided = CountMemoryPropertyFlags(flags & avoided_flags);
-            if (best_index == VK_MAX_MEMORY_TYPES || preferred > best_preferred ||
-                (preferred == best_preferred && avoided < best_avoided))
+            if (!(flags & avoided_flags))
             {
-                best_index = i;
-                best_preferred = preferred;
-                best_avoided = avoided;
+                *memory_index_out = i;
+                return true;
+            }
+
+            if (fallback == VK_MAX_MEMORY_TYPES)
+            {
+                fallback = i;
             }
         }
 
-        if (best_index == VK_MAX_MEMORY_TYPES)
+        if (fallback == VK_MAX_MEMORY_TYPES)
         {
             return false;
         }
 
-        *memory_index_out = best_index;
+        *memory_index_out = fallback;
         return true;
     }
 
     bool GetMemoryTypeIndex(VkPhysicalDevice vk_physical_device, uint32_t type_filter,
                             VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out,
-                            VkMemoryPropertyFlags preferred_flags, VkMemoryPropertyFlags avoided_flags)
+                            VkMemoryPropertyFlags avoided_flags)
     {
         VkPhysicalDeviceMemoryProperties properties;
         vkGetPhysicalDeviceMemoryProperties(vk_physical_device, &properties);
-        return GetMemoryTypeIndex(properties, type_filter, required_flags, memory_index_out, preferred_flags, avoided_flags);
+        return GetMemoryTypeIndex(properties, type_filter, required_flags, memory_index_out, avoided_flags);
     }
 
     // Tiling is related to how an image is laid out in memory, either in 'optimal' or 'linear' fashion.
@@ -835,11 +822,10 @@ namespace dmGraphics
     }
 
     VkResult CreateDeviceBuffer(VkPhysicalDevice vk_physical_device, VkDevice vk_device,
-                                VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut,
-                                VkMemoryPropertyFlags preferred_flags, VkMemoryPropertyFlags avoided_flags)
+                                VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut)
     {
         VkResult result = CreateDeviceBufferAllocation(vk_physical_device, vk_device, vk_size,
-                                                       vk_memory_flags, bufferOut->m_Usage, &bufferOut->m_Allocation, preferred_flags, avoided_flags);
+                                                       vk_memory_flags, bufferOut->m_Usage, &bufferOut->m_Allocation, 0);
         if (result == VK_SUCCESS)
         {
             bufferOut->m_Base.m_Size = (uint32_t) vk_size;
@@ -850,7 +836,7 @@ namespace dmGraphics
 
     VkResult CreateDeviceBufferAllocation(VkPhysicalDevice vk_physical_device, VkDevice vk_device,
                                           VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* bufferOut,
-                                          VkMemoryPropertyFlags preferred_flags, VkMemoryPropertyFlags avoided_flags)
+                                          VkMemoryPropertyFlags avoided_flags)
     {
         assert(vk_size < 0x80000000); // Preserve the existing buffer size limit.
 
@@ -885,7 +871,7 @@ namespace dmGraphics
         vk_memory_alloc_info.memoryTypeIndex = 0;
 
         uint32_t memory_type_index = 0;
-        if (!GetMemoryTypeIndex(vk_physical_device, vk_buffer_memory_req.memoryTypeBits, vk_memory_flags, &memory_type_index, preferred_flags, avoided_flags))
+        if (!GetMemoryTypeIndex(vk_physical_device, vk_buffer_memory_req.memoryTypeBits, vk_memory_flags, &memory_type_index, avoided_flags))
         {
             res = VK_ERROR_INITIALIZATION_FAILED;
             goto bail;
@@ -935,7 +921,7 @@ bail:
         // Note: While scratch buffer creates and initializes the device buffer for
         //       backing, it does not reset it or tear it down.
         VkResult res = CreateDeviceBuffer(vk_physical_device, vk_device, bufferSize,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &scratchBufferOut->m_DeviceBuffer, 0, 0);
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &scratchBufferOut->m_DeviceBuffer);
         if (res != VK_SUCCESS)
         {
             return res;

@@ -784,8 +784,7 @@ static void TestMappedAndStagedTransitions(Fixture& fixture)
 
 extern "C" void dmExportedSymbols();
 
-// Rank compatible memory types by caller intent without weakening required flags,
-// assuming a discrete heap layout, or changing driver order when scores tie.
+// Avoiding a memory property must preserve driver order and allow shared memory as a fallback.
 static void TestMemoryTypeSelection()
 {
     const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -799,23 +798,18 @@ static void TestMemoryTypeSelection()
     properties.memoryTypes[3].propertyFlags = host | local;
     uint32_t selected = 99;
     Require(GetMemoryTypeIndex(properties, 15, host, &selected) && selected == 0, "default preserves driver order");
-    Require(GetMemoryTypeIndex(properties, 15, host, &selected, local) && selected == 3, "prefer mappable device-local memory");
-    Require(GetMemoryTypeIndex(properties, 7, host, &selected, local) && selected == 0, "incompatible preferred type is ignored");
-    Require(GetMemoryTypeIndex(properties, 15, host, &selected, cached) && selected == 2, "prefer cached memory for readback");
-    Require(GetMemoryTypeIndex(properties, 15, local, &selected, 0, host) && selected == 1, "reserve mappable VRAM when it is unnecessary");
+    Require(GetMemoryTypeIndex(properties, 15, local, &selected, host) && selected == 1, "reserve mappable VRAM when it is unnecessary");
     properties.memoryTypes[0].propertyFlags = host | local;
-    properties.memoryTypes[3].propertyFlags = host;
-    Require(GetMemoryTypeIndex(properties, 15, host, &selected, 0, local) && selected == 2, "staging preference works regardless of memory type order");
-    Require(GetMemoryTypeIndex(properties, 1, host, &selected, 0, local) && selected == 0, "UMA can use shared memory despite a soft avoidance");
+    Require(GetMemoryTypeIndex(properties, 15, host, &selected, local) && selected == 2, "staging skips shared memory when possible");
+    Require(GetMemoryTypeIndex(properties, 9, host, &selected, local) && selected == 0, "UMA fallback preserves driver order");
+    Require(GetMemoryTypeIndex(properties, 8, host, &selected, local) && selected == 3, "fallback respects the type filter");
     selected = 99;
-    Require(!GetMemoryTypeIndex(properties, 2, host, &selected, local) && selected == 99, "preferences cannot weaken requirements");
+    Require(!GetMemoryTypeIndex(properties, 2, host, &selected, local) && selected == 99, "avoidance cannot weaken requirements");
     Require(!GetMemoryTypeIndex(properties, 0, host, &selected) && selected == 99, "no compatible type leaves output untouched");
     properties.memoryTypeCount = VK_MAX_MEMORY_TYPES;
     properties.memoryTypes[31].propertyFlags = host;
     Require(GetMemoryTypeIndex(properties, 1u << 31, host, &selected) && selected == 31, "highest memory type bit is supported");
-    properties.memoryTypes[2].propertyFlags = host | local | cached;
-    Require(GetMemoryTypeIndex(properties, 15, host, &selected, local | cached) && selected == 2, "all preferred properties outrank a partial match");
-    puts("PASS: memory type requirements, preferences, fallback and driver order");
+    puts("PASS: memory type requirements, avoidance, fallback and driver order");
 }
 
 int main(int argc, char** argv)
