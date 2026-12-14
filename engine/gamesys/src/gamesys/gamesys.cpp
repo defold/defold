@@ -119,6 +119,12 @@ namespace dmGameSystem
     const dmhash_t PROP_TILE_SOURCE = dmHashString64("tile_source");
     const dmhash_t PROP_ANIMATION   = dmHashString64("animation");
 
+    static bool IsRenderResourceDestroyOwner(void* context)
+    {
+        dmRender::HRenderExecution execution = dmRender::GetRenderExecution((dmRender::HRenderContext)context);
+        return dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_RENDER);
+    }
+
     dmResource::Result RegisterResourceTypes(dmResource::HFactory factory, dmRender::HRenderContext render_context, dmInput::HContext input_context, PhysicsContext* physics_context, ModelContext* model_context)
     {
         dmResource::Result e;
@@ -170,6 +176,20 @@ namespace dmGameSystem
         REGISTER_RESOURCE_TYPE("display_profilesc", render_context, 0, ResDisplayProfilesCreate, 0, ResDisplayProfilesDestroy, ResDisplayProfilesRecreate);
 
 #undef REGISTER_RESOURCE_TYPE
+
+        // Final release clears inherited bindings on the inline render owner.
+        const char* bound_types[] = { MATERIAL_EXT, "computec", RENDER_TARGET_EXT };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(bound_types); ++i)
+        {
+            HResourceType type;
+            e = dmResource::GetTypeFromExtension(factory, bound_types[i], &type);
+            if (e != dmResource::RESULT_OK)
+            {
+                return e;
+            }
+
+            dmResource::SetResourceDestroyOwner(type, IsRenderResourceDestroyOwner);
+        }
 
         return e;
     }

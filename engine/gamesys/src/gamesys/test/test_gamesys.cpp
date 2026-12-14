@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "test_gamesys_private.h"
+#include <dlib/thread.h>
 #include <render/render_ddf.h>
 #include <render/render_target_ddf.h>
 #include <gameobject/gameobject_script.h>
@@ -792,6 +793,72 @@ TEST_F(RenderResourceTest, ReloadAndDestroySharedPrototypePreserveBindings)
     EXPECT_EQ(expected_texture, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
     dmResource::Release(m_Factory, active);
     ASSERT_EQ((dmRender::HMaterial)0, dmRender::GetContextMaterial(m_RenderContext));
+    ASSERT_EQ((dmGraphics::HTexture)0, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
+}
+
+struct WorkerResourceRelease
+{
+    dmResource::HFactory m_Factory;
+    void*                m_Resource;
+};
+
+static void ReleaseResourceOnWorker(void* data)
+{
+    WorkerResourceRelease* release = (WorkerResourceRelease*)data;
+    dmResource::Release(release->m_Factory, release->m_Resource);
+}
+
+// A worker can drop the last material reference without touching bindings or deleting the program off-owner.
+TEST_F(RenderResourceTest, WorkerFinalMaterialRelease)
+{
+    if (!dmThread::PlatformHasThreadSupport())
+    {
+        SKIP();
+    }
+
+    const char* path = "/render/material_valid.materialc";
+    for (uint32_t bound = 0; bound < 2; ++bound)
+    {
+        dmGameSystem::MaterialResource* material = 0;
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+        void* program = (void*)dmRender::GetMaterialProgram(material->m_Material);
+        dmResource::IncRef(m_Factory, program);
+        dmRender::HMaterial binding = bound ? material->m_Material : 0;
+        dmRender::TestSetMaterial(m_RenderContext, binding);
+        WorkerResourceRelease release = { m_Factory, material };
+        dmThread::Join(dmThread::New(ReleaseResourceOnWorker, 0x20000, &release, "ReleaseMaterial"));
+        ASSERT_EQ(binding, dmRender::GetContextMaterial(m_RenderContext));
+        ASSERT_EQ(2u, dmResource::GetRefCount(m_Factory, program));
+        dmResource::UpdateFactory(m_Factory);
+        ASSERT_EQ((dmRender::HMaterial)0, dmRender::GetContextMaterial(m_RenderContext));
+        ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, program));
+        ASSERT_EQ((HResourceDescriptor)0, dmResource::FindByHash(m_Factory, dmHashString64(path)));
+        dmResource::Release(m_Factory, program);
+    }
+}
+
+// Reacquiring a target before owner cleanup keeps its attachment bindings and wrappers alive.
+TEST_F(RenderResourceTest, ReacquireTargetAfterWorkerRelease)
+{
+    if (!dmThread::PlatformHasThreadSupport())
+    {
+        SKIP();
+    }
+
+    const char* path = "/render/render_target_valid.render_targetc";
+    dmGameSystem::RenderTargetResource* target = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&target));
+    dmGraphics::HTexture texture = target->m_ColorAttachmentResources[0]->m_Texture;
+    dmRender::TestSetTextureBindingByUnit(m_RenderContext, 0, texture);
+    WorkerResourceRelease release = { m_Factory, target };
+    dmThread::Join(dmThread::New(ReleaseResourceOnWorker, 0x20000, &release, "ReleaseTarget"));
+    void* retained = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, &retained));
+    ASSERT_EQ((void*)target, retained);
+    dmResource::UpdateFactory(m_Factory);
+    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, retained));
+    ASSERT_EQ(texture, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
+    dmResource::Release(m_Factory, retained);
     ASSERT_EQ((dmGraphics::HTexture)0, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
 }
 

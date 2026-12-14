@@ -1359,6 +1359,33 @@ TEST(RecreateTest, SetResourceDestroysPreviousResourceAfterCallbacks)
     dmResource::DeleteFactory(factory);
 }
 
+static bool NotDestroyOwner(void*)
+{
+    return false;
+}
+
+// Factory shutdown must process the last deferred release even if there is no further update.
+TEST(RecreateTest, DeleteFactoryDrainsDeferredRelease)
+{
+    dmResource::NewFactoryParams params;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*)0, factory);
+    RecreateDestroyData data = {};
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "foo", &data, 0, RecreateResourceCreate, 0, CountRecreatedResourceDestroy, 0));
+    HResourceType type;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetTypeFromExtension(factory, "foo", &type));
+    dmResource::SetResourceDestroyOwner(type, NotDestroyOwner);
+    char bytes[] = "1";
+    void* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(factory, "/deferred.foo", bytes, sizeof(bytes), &resource));
+    dmResource::Release(factory, resource);
+    ASSERT_EQ(0u, data.m_Count);
+
+    dmResource::SetResourceDestroyOwner(type, 0);
+    dmResource::DeleteFactory(factory);
+    ASSERT_EQ(1u, data.m_Count);
+}
+
 enum MutationEventType
 {
     MUTATION_EVENT_TYPE_BEGIN,

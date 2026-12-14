@@ -88,6 +88,12 @@ stay bound across frames.
   binding stays valid for as long as someone still owns the underlying resource.
   The engine clears the binding when it destroys that resource.
 
+If a worker releases the last reference to a material, compute program or
+render target, the factory keeps that reference until its next update on the
+inline render owner. Another caller can acquire the same resource in the
+meantime. The owner also processes pending releases before resource types are
+deregistered and before the factory is destroyed.
+
 ### Render-target attachments
 
 A render prototype holds the resource for each named render target. When the

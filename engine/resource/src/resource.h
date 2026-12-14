@@ -200,6 +200,12 @@ namespace dmResource
      */
     void SetFactoryMutationCallbacks(HFactory factory, FResourceBeginMutation begin, FResourceEndMutation end, void* context);
 
+    // Optional type policy for final releases. The predicate runs under the factory
+    // lock with the type context and must only check ownership. Update and destroy
+    // the factory on the owner so it can release references transferred by workers.
+    typedef bool (*FResourceDestroyOwner)(void* context);
+    void SetResourceDestroyOwner(HResourceType type, FResourceDestroyOwner is_owner);
+
     /**
      * Delete a factory
      * @param factory Factory handle

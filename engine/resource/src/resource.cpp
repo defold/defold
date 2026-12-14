@@ -24,6 +24,7 @@
 #include <sys/param.h>
 #endif
 
+#include <dlib/atomic.h>
 #include <dlib/crypt.h>
 #include <dlib/dalloca.h>
 #include <dlib/dstrings.h>
@@ -92,6 +93,8 @@ struct ResourceFactory
     // with GetRaw (used for async threaded loading). Liveupdate, HttpClient, m_Buffer
     // m_BuiltinsManifest, m_Manifest
     dmMutex::HMutex                              m_LoadMutex;
+    dmArray<dmhash_t>                            m_DeferredReleases;
+    int32_atomic_t                               m_HasDeferredReleases;
 
     dmHttpCache::HCache                          m_HttpCache;
 
@@ -435,8 +438,31 @@ static void ResourceIteratorCallback(void*, const dmhash_t* id, ResourceDescript
     dmLogError("Resource: %s  ref count: %u", dmHashReverseSafe64(*id), resource->m_ReferenceCount);
 }
 
+void ReleaseDeferredResources(HFactory factory)
+{
+    // Avoid contending with loaders on ordinary frames without worker releases.
+    if (!dmAtomicLoadAcquire32(&factory->m_HasDeferredReleases))
+    {
+        return;
+    }
+
+    dmArray<dmhash_t> pending;
+    {
+        DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
+        pending.Swap(factory->m_DeferredReleases);
+        dmAtomicStoreRelease32(&factory->m_HasDeferredReleases, 0);
+    }
+
+    // Destruction may release dependencies. Never call it under the table lock.
+    for (uint32_t i = 0; i < pending.Size(); ++i)
+    {
+        ReleaseResourceReference(factory, pending[i]);
+    }
+}
+
 void DeleteFactory(HFactory factory)
 {
+    ReleaseDeferredResources(factory);
     DeleteLoadContext(factory->m_LoadContext);
     factory->m_LoadContext = 0;
     JobSystemDestroy(factory->m_PreloadJobContext);
@@ -537,6 +563,7 @@ static void Dispatch(dmMessage::Message* message, void* user_ptr)
 void UpdateFactory(HFactory factory)
 {
     DM_PROFILE(__FUNCTION__);
+    ReleaseDeferredResources(factory);
     dmMessage::Dispatch(factory->m_Socket, &Dispatch, factory);
     DM_PROPERTY_ADD_U32(rmtp_Resource, factory->m_Resources->Size());
 }
@@ -1413,6 +1440,20 @@ static void DoReleaseResource(HFactory factory, void* resource, dmhash_t hash)
         ResourceDescriptor* rd = factory->m_Resources->Get(hash);
         assert(rd && rd->m_ReferenceCount);
         resource = rd->m_Resource;
+        ResourceType* type = rd->m_ResourceType;
+        if (rd->m_ReferenceCount == 1 && type->m_IsDestroyOwner && !type->m_IsDestroyOwner(type->m_Context))
+        {
+            // Transfer the last reference without retiring the descriptor. A new
+            // Get can share it and a reload can replace its pointer before release.
+            if (factory->m_DeferredReleases.Full())
+            {
+                factory->m_DeferredReleases.OffsetCapacity(16);
+            }
+            factory->m_DeferredReleases.Push(hash);
+            dmAtomicStoreRelease32(&factory->m_HasDeferredReleases, 1);
+            return;
+        }
+
         if (--rd->m_ReferenceCount)
             return;
         if (RetainResourceLoadReference(factory->m_LoadContext, hash, resource))
