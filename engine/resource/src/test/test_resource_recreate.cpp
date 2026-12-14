@@ -30,6 +30,7 @@
 #include <dlib/log.h>
 #include <dlib/sys.h>
 #include <dlib/testutil.h>
+#include <dlib/time.h>
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
@@ -380,7 +381,11 @@ TEST(RecreateByHashTest, RestoreDuringPreloadKeepsChildFailure)
     dmResource::HPreloader preloader = dmResource::NewPreloader(factory, PRELOAD_PARENT_NAME);
     dmResource::Result r = dmResource::RESULT_PENDING;
     const dmhash_t parent_hash = dmHashString64(PRELOAD_PARENT_NAME);
-    for (uint32_t i = 0; i < 1000 && r == dmResource::RESULT_PENDING && dmResource::GetResourceTypeExtensionHash(factory, parent_hash) == 0; ++i)
+    // The files are loaded on another thread, so wait by time rather than by update count
+    uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
+    while (r == dmResource::RESULT_PENDING
+            && (dmResource::GetResourceTypeExtensionHash(factory, parent_hash) == 0 || g_ChildPostCreateCount == 0)
+            && dmTime::GetMonotonicTime() < deadline)
     {
         r = dmResource::UpdatePreloader(preloader, 0, 0, 1000);
     }
@@ -390,7 +395,8 @@ TEST(RecreateByHashTest, RestoreDuringPreloadKeepsChildFailure)
 
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(factory, parent_hash));
     g_FailChildPostCreate = true;
-    for (uint32_t i = 0; i < 1000 && r == dmResource::RESULT_PENDING; ++i)
+    deadline = dmTime::GetMonotonicTime() + 5000000;
+    while (r == dmResource::RESULT_PENDING && dmTime::GetMonotonicTime() < deadline)
     {
         r = dmResource::UpdatePreloader(preloader, 0, 0, 1000);
     }
