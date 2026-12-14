@@ -14,7 +14,8 @@ MODES = (('buffer-replacement', ('metal', 'opengl')),
          ('render-target-restore', ('opengl',)),
          ('pipeline-state-restore', ('opengl',)),
          ('texture-subupdate-restore', ('opengl',)),
-         ('program-created-while-lost', ('opengl',)))
+         ('program-created-while-lost', ('opengl',)),
+         ('program-reload-failure', ('opengl',)))
 
 
 def main(argv=None):

@@ -4614,213 +4614,6 @@ static inline bool IsNativeContextLost()
         return (HProgram) program;
     }
 
-    static bool TryCompileShader(GLuint shader, GLenum type, ShaderDesc::Shader* ddf_shader, const char* source_path, char* error_buffer, uint32_t error_buffer_size)
-    {
-        if (shader == 0)
-        {
-            SetShaderCreateError(type, ddf_shader, source_path, error_buffer, error_buffer_size);
-            return false;
-        }
-
-        GLint size = ddf_shader->m_Source.m_Count;
-        glShaderSource(shader, 1, (const GLchar**) &ddf_shader->m_Source.m_Data, &size);
-        CHECK_GL_ERROR;
-        glCompileShader(shader);
-        CHECK_GL_ERROR;
-
-        GLint status;
-        glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
-        if (status == 0)
-        {
-            GLint log_length = 0;
-            glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &log_length);
-            char* log = 0;
-            if (log_length > 0)
-            {
-                log = (char*) malloc(log_length + 1);
-                GLsizei written = 0;
-                glGetShaderInfoLog(shader, log_length, &written, log);
-                log[written] = 0;
-            }
-            SetShaderCompileError(type, ddf_shader, source_path, log, error_buffer, error_buffer_size);
-            free(log);
-            CHECK_GL_ERROR;
-            return false;
-        }
-
-        return true;
-    }
-
-    static bool TryLinkProgram(HContext context, GLuint* ids, int num_ids, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
-    {
-        GLuint tmp_program = glCreateProgram();
-        CHECK_GL_ERROR;
-        if (tmp_program == 0)
-        {
-            if (error_buffer && error_buffer_size)
-                dmSnPrintf(error_buffer, error_buffer_size, "Unable to create shader program.");
-            return false;
-        }
-
-        for (int i = 0; i < num_ids; ++i)
-        {
-            glAttachShader(tmp_program, ids[i]);
-            CHECK_GL_ERROR;
-        }
-
-        bool success = LinkProgram(context, tmp_program, ddf, error_buffer, error_buffer_size);
-        glDeleteProgram(tmp_program);
-
-        return success;
-    }
-
-    static bool ReloadShader(OpenGLContext* context, OpenGLShader* shader, ShaderDesc::Shader* ddf, GLenum type, const char* source_path, char* error_buffer, uint32_t error_buffer_size)
-    {
-        if (!shader || !ddf)
-        {
-            if (error_buffer && error_buffer_size)
-                dmSnPrintf(error_buffer, error_buffer_size, "Unable to reload %s shader: shader is missing.", GetShaderStageName(type));
-            return false;
-        }
-
-        GLuint tmp_shader = glCreateShader(type);
-        bool success = TryCompileShader(tmp_shader, type, ddf, source_path, error_buffer, error_buffer_size);
-        if (tmp_shader)
-            glDeleteShader(tmp_shader);
-        CHECK_GL_ERROR;
-
-        if (success)
-        {
-            GLuint id = GetGLHandle(context, shader->m_Id);
-            if (id == 0)
-            {
-                // Context was lost: regenerate the shader object into the same slot before recompiling.
-                id = glCreateShader(type);
-                SetGLHandle(context, shader->m_Id, id);
-            }
-            // Compile into the real object and verify the status: a silent failure here would only
-            // surface later as an unlinkable program (e.g. when the object's stage type does not
-            // match the source).
-            success = TryCompileShader(id, type, ddf, source_path, error_buffer, error_buffer_size);
-        }
-        return success;
-    }
-
-    // If the program's GL object was invalidated by a context loss, recreate it into the SAME handle
-    // slot and reattach the (already recompiled) shaders, so the engine-visible HProgram stays stable.
-    // Fragment data locations must be bound before linking, so they are set here for graphics programs.
-    static void EnsureGLProgram(OpenGLContext* context, OpenGLProgram* program, OpenGLShader** shaders, uint32_t num_shaders, bool bind_frag_data)
-    {
-        if (GetGLHandle(context, program->m_Id) != 0)
-        {
-            return;
-        }
-
-        GLuint p = glCreateProgram();
-        for (uint32_t i = 0; i < num_shaders; ++i)
-        {
-            glAttachShader(p, GetGLHandle(context, shaders[i]->m_Id));
-            CHECK_GL_ERROR;
-        }
-
-#ifndef GL_ES_VERSION_2_0
-        if (bind_frag_data)
-        {
-            char buf[64] = {0};
-            for (int i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
-            {
-                snprintf(buf, sizeof(buf), "%s_%d", BASE_OUTPUT_NAME, i);
-                glBindFragDataLocation(p, i, buf);
-            }
-        }
-#else
-        (void) bind_frag_data;
-#endif
-
-        SetGLHandle(context, program->m_Id, p);
-    }
-
-    static bool OpenGLReloadProgram(HContext _context, HProgram _program, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
-    {
-        ShaderDesc::Shader* ddf_vp = 0x0;
-        ShaderDesc::Shader* ddf_fp = 0x0;
-        ShaderDesc::Shader* ddf_cp = 0x0;
-
-        if (!GetShaderProgram(_context, ddf, &ddf_vp, &ddf_fp, &ddf_cp))
-        {
-            return 0;
-        }
-
-        OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLProgram* program = (OpenGLProgram*) _program;
-
-        // The shared ReloadProgram entry point destroys the previous reflection.
-        // Rebuild it together with the GL mapping before using the new shaders.
-        CreateShaderMeta(&ddf->m_Reflection, &program->m_BaseProgram);
-        if (!BuildStorageBufferBindings(context, program, error_buffer, error_buffer_size))
-            return false;
-
-        if (ddf_cp)
-        {
-            if (!ReloadShader(context, program->m_ComputeShader, ddf_cp, DMGRAPHICS_TYPE_COMPUTE_SHADER, ddf->m_ComputeProgram, error_buffer, error_buffer_size))
-            {
-                return false;
-            }
-
-            GLuint id = GetGLHandle(context, program->m_ComputeShader->m_Id);
-
-            if (!TryLinkProgram(_context, &id, 1, ddf, error_buffer, error_buffer_size))
-            {
-                return false;
-            }
-
-            OpenGLShader* compute_shaders[] = { program->m_ComputeShader };
-            EnsureGLProgram(context, program, compute_shaders, 1, false);
-
-            glLinkProgram(GetGLHandle(context, program->m_Id));
-            CHECK_GL_ERROR;
-        }
-        else
-        {
-            if (!ReloadShader(context, program->m_VertexShader, ddf_vp, GL_VERTEX_SHADER, ddf->m_VertexProgram, error_buffer, error_buffer_size))
-            {
-                return false;
-            }
-            if (!ReloadShader(context, program->m_FragmentShader, ddf_fp, GL_FRAGMENT_SHADER, ddf->m_FragmentProgram, error_buffer, error_buffer_size))
-            {
-                return false;
-            }
-
-            GLuint ids[] = {
-                GetGLHandle(context, program->m_VertexShader->m_Id),
-                GetGLHandle(context, program->m_FragmentShader->m_Id)
-            };
-
-            if (!TryLinkProgram(_context, ids, 2, ddf, error_buffer, error_buffer_size))
-            {
-                return false;
-            }
-
-            OpenGLShader* graphics_shaders[] = { program->m_VertexShader, program->m_FragmentShader };
-            EnsureGLProgram(context, program, graphics_shaders, 2, true);
-
-            glLinkProgram(GetGLHandle(context, program->m_Id));
-            CHECK_GL_ERROR;
-
-            BuildAttributes(program);
-        }
-
-        DeleteUniformBuffers(context, program);
-        OpenGLShader* shaders[] = { program->m_VertexShader, program->m_FragmentShader };
-        ResourceBindingDesc bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT] = {};
-        OpenGLShader** active_shaders = ddf_cp ? &program->m_ComputeShader : shaders;
-        const uint32_t shader_count = ddf_cp ? 1 : 2;
-        CreateProgramResourceBindings(program, bindings, active_shaders, shader_count);
-        OpenGLBuildUniforms(context, program, active_shaders, shader_count);
-        memset(program->m_TextureUnitTypes, 0, sizeof(program->m_TextureUnitTypes));
-        program->m_LinkedGeneration = context->m_GLHandlesGeneration;
-        return true;
-    }
 
     static void OpenGLDeleteProgram(HContext _context, HProgram program)
     {
@@ -4837,6 +4630,44 @@ static inline bool IsNativeContextLost()
         DeleteUniformBuffers(context, program_ptr);
 
         delete program_ptr;
+    }
+
+    // Builds the reloaded program apart and swaps it in only when it links, so a failed reload keeps the
+    // previous program drawing with its uniforms
+    static bool OpenGLReloadProgram(HContext _context, HProgram _program, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        OpenGLProgram* replacement = (OpenGLProgram*) OpenGLNewProgram(_context, ddf, error_buffer, error_buffer_size);
+        if (!replacement)
+        {
+            return false;
+        }
+
+        // The programs own their arrays and handles, swap them without copying the allocations
+        OpenGLProgram* program = (OpenGLProgram*) _program;
+        unsigned char previous[sizeof(OpenGLProgram)];
+        memcpy(previous, program, sizeof(previous));
+        memcpy(program, replacement, sizeof(previous));
+        memcpy(replacement, previous, sizeof(previous));
+
+        // The resource bindings point at the type info array embedded in the program they were built for
+        Program& base_program = program->m_BaseProgram;
+        for (uint32_t set = 0; set < base_program.m_MaxSet; ++set)
+        {
+            for (uint32_t binding = 0; binding < base_program.m_MaxBinding; ++binding)
+            {
+                ProgramResourceBinding& resource = base_program.m_ResourceBindings[set][binding];
+                if (resource.m_Res)
+                {
+                    resource.m_TypeInfos = &base_program.m_ShaderMeta.m_TypeInfos;
+                }
+            }
+        }
+
+        DestroyProgram(&replacement->m_BaseProgram);
+        OpenGLDeleteProgram(_context, (HProgram) replacement);
+        IncreaseModificationVersion(context);
+        return true;
     }
 
     static ShaderDesc::Language OpenGLGetProgramLanguage(HProgram program)

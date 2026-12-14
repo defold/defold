@@ -2314,6 +2314,82 @@ struct ProgramCreatedWhileLostTest : ITest
         engine->m_Running = 0;
     }
 };
+
+// Run with "opengl program-reload-failure". A hot reload can bring a shader the GL driver rejects. Verifies that the
+// failed reload keeps the program's uniforms and its GL program, so that materials using it keep their constants.
+// Guards against a rejected shader leaving every material of the program without constants and samplers.
+struct ProgramReloadFailureTest : ITest
+{
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        const char* fragment_source =
+            "#version 330\n"
+            "struct Light { vec4 color; vec4 params; };\n"
+            "layout(std140) uniform LostUniforms { vec4 tint; mat4 view; Light lights[2]; };\n"
+            "uniform sampler2D tex;\n"
+            "uniform sampler2D unused_tex;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = view * tint * texture(tex, var_uv) + lights[0].color + lights[1].params; }\n";
+        dmGraphics::ShaderDesc desc = {};
+        ProgramCreatedWhileLostTest::BuildShaderDesc(&desc, fragment_source);
+        dmGraphics::ShaderDesc rejected_desc = {};
+        ProgramCreatedWhileLostTest::BuildShaderDesc(&rejected_desc, "rejected by the driver");
+
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram program = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        if (!program)
+        {
+            dmLogError("Program reload failure: %s", error_buffer);
+            engine->m_Failed = true;
+        }
+        else
+        {
+            dmArray<uint64_t> before, after;
+            ProgramCreatedWhileLostTest::Describe(program, before);
+            if (dmGraphics::ReloadProgram(context, program, &rejected_desc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Program reload failure: the rejected shader was accepted");
+                engine->m_Failed = true;
+            }
+            ProgramCreatedWhileLostTest::Describe(program, after);
+            if (!ProgramCreatedWhileLostTest::Equal(before, after))
+            {
+                dmLogError("Program reload failure: %u uniforms and attributes left of %u", after.Size(), before.Size());
+                engine->m_Failed = true;
+            }
+
+            const dmVMath::Vector4 tint(1.0f);
+            dmGraphics::EnableProgram(context, program);
+            DrainGLErrors();
+            dmGraphics::HUniformLocation location = dmGraphics::FindUniformLocation(program, dmHashString64("tint"));
+            if (location == dmGraphics::INVALID_UNIFORM_LOCATION)
+            {
+                dmLogError("Program reload failure: the tint constant is gone");
+                engine->m_Failed = true;
+            }
+            else
+            {
+                dmGraphics::SetConstantV4(context, &tint, 1, location);
+            }
+            dmGraphics::DisableProgram(context);
+            dmGraphics::DeleteProgram(context, program);
+        }
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        DeleteShaderDesc(&rejected_desc);
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        if (!engine->m_Failed)
+        {
+            dmLogInfo("Program reload failure: the program kept its uniforms");
+        }
+        engine->m_Running = 0;
+    }
+};
 #endif
 
 // Run with "opengl render-target-restore". Render targets of each attachment kind are drawn to and
@@ -3878,6 +3954,11 @@ static void* EngineCreate(int argc, char** argv)
         engine->m_Test = new UniformBufferRestoreTest();
     }
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+    else if (HasArgument("program-reload-failure"))
+    {
+        dmLogInfo("test_app_graphics: running ProgramReloadFailureTest");
+        engine->m_Test = new ProgramReloadFailureTest();
+    }
     else if (HasArgument("program-created-while-lost"))
     {
         dmLogInfo("test_app_graphics: running ProgramCreatedWhileLostTest");
@@ -4242,7 +4323,7 @@ int main(int argc, char **argv)
         return 1;
     jc_test_init(&argc, argv);
     int result = jc_test_run_all();
-    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore") || HasArgument("texture-subupdate-restore") || HasArgument("program-created-while-lost"))
+    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore") || HasArgument("texture-subupdate-restore") || HasArgument("program-created-while-lost") || HasArgument("program-reload-failure"))
     {
         printf("GRAPHICS_BUFFER_REPLACEMENT_RESULT=%d\n", result);
         fflush(stdout);
