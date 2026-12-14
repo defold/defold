@@ -686,23 +686,24 @@ TEST_F(LuaTableTest, SerializePreservesSaveLoadBuffer)
     dmScript::Sys_FreeTableSerializationBuffer(buffer);
 }
 
-// A finalizer can grow the input table when sys.serialize allocates its workspace.
+// Growth beyond the first buffer's alignment padding must force sys.serialize to allocate and retry.
 TEST_F(LuaTableTest, SerializeTableGrownByFinalizer)
 {
     ASSERT_TRUE(RunString(L,
                           "collectgarbage('collect')\n"
                           "collectgarbage('stop')\n"
                           "local payload = string.rep('x', 5000)\n"
+                          "local extra = string.rep('y', 64)\n"
                           "local t = {payload}\n"
                           "local proxy = newproxy(true)\n"
-                          "getmetatable(proxy).__gc = function() t[2] = true end\n"
+                          "getmetatable(proxy).__gc = function() t[2] = extra end\n"
                           "proxy = nil\n"
                           "collectgarbage('setstepmul', 100000)\n"
                           "collectgarbage('restart')\n"
                           "local bytes = sys.serialize(t)\n"
-                          "assert(t[2] == true)\n"
+                          "assert(t[2] == extra)\n"
                           "local copy = sys.deserialize(bytes)\n"
-                          "assert(copy[1] == payload and copy[2] == true)"));
+                          "assert(copy[1] == payload and copy[2] == extra)"));
 }
 
 // Padding in serialized numbers and userdata must be independent of prior buffer contents.
