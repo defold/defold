@@ -1453,8 +1453,8 @@ union SaveLoadBuffer
                 return luaL_error(L, "Could not allocate %d bytes for table serialization.", table_size);
             }
 
-            // Leave room for appends when replacing a buffer, with at most 64 KiB of extra space.
-            const size_t growth = dmMath::Min(cached / 2, (size_t)64 * 1024);
+            // Grow by up to 50% so repeated 64 KiB appends and their metadata fit between allocations.
+            const size_t growth = dmMath::Min(cached / 2, (size_t)512 * 1024);
             size_t capacity = required;
             if (growth <= SIZE_MAX - cached)
             {

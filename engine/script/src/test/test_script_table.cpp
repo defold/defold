@@ -597,16 +597,10 @@ TEST_F(LuaTableTest, SerializeLargeNestedTables)
                           "assert(sys.deserialize(sys.serialize({42}))[1] == 42)"));
 }
 
-// Small appends to a large table must not allocate a new serialization buffer on every call.
-TEST_F(LuaTableTest, SerializeGrowingTableReusesBuffer)
+static void CheckSerializeBufferReuse(lua_State* L, const char* script, uint32_t max_allocations)
 {
     const int top = lua_gettop(L);
-    ASSERT_EQ(0, luaL_dostring(L,
-                               "local t = {string.rep('x', 8192)}\n"
-                               "return sys.serialize, function()\n"
-                               "  t[#t + 1] = #t\n"
-                               "  return sys.serialize(t)\n"
-                               "end"));
+    ASSERT_EQ(0, luaL_dostring(L, script));
     const int append = lua_gettop(L);
     ASSERT_TRUE(lua_getupvalue(L, append - 1, 1) != 0);
     const int cache = lua_gettop(L);
@@ -627,8 +621,31 @@ TEST_F(LuaTableTest, SerializeGrowingTableReusesBuffer)
         lua_remove(L, -2);
     }
 
-    EXPECT_LE(allocations, 2U);
+    EXPECT_LE(allocations, max_allocations);
     lua_settop(L, top);
+}
+
+// Small appends to a large table must not allocate a new serialization buffer on every call.
+TEST_F(LuaTableTest, SerializeGrowingTableReusesBuffer)
+{
+    CheckSerializeBufferReuse(L,
+                              "local t = {string.rep('x', 8192)}\n"
+                              "return sys.serialize, function()\n"
+                              "  t[#t + 1] = #t\n"
+                              "  return sys.serialize(t)\n"
+                              "end", 2U);
+}
+
+// A 64 KiB string plus its key and type tags used to exceed the growth limit on every append.
+TEST_F(LuaTableTest, SerializeLargeAppendsReuseBuffer)
+{
+    CheckSerializeBufferReuse(L,
+                              "local t = {string.rep('x', 256 * 1024)}\n"
+                              "local chunk = string.rep('y', 64 * 1024)\n"
+                              "return sys.serialize, function()\n"
+                              "  t[#t + 1] = chunk\n"
+                              "  return sys.serialize(t)\n"
+                              "end", 8U);
 }
 
 // The sizing fallback must reuse the Lua stack space released by the initial write.
