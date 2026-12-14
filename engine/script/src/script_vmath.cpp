@@ -470,11 +470,20 @@ namespace dmScript
     }
 
     template <typename T>
-    static void PushResult(lua_State* L, const T& result, int metatable_upvalue = 1)
+    static void PushResult(lua_State* L, const T& result)
     {
         T* userdata = (T*)lua_newuserdata(L, sizeof(T));
         *userdata = result;
-        lua_pushvalue(L, lua_upvalueindex(metatable_upvalue));
+        lua_pushvalue(L, lua_upvalueindex(1));
+        lua_setmetatable(L, -2);
+    }
+
+    template <typename T>
+    static void PushOperatorResult(lua_State* L, const T& result, int operand_index)
+    {
+        T* userdata = (T*)lua_newuserdata(L, sizeof(T));
+        *userdata = result;
+        lua_getmetatable(L, operand_index);
         lua_setmetatable(L, -2);
     }
 
@@ -482,7 +491,7 @@ namespace dmScript
     {
         Vector3* v1 = CheckVector3(L, 1);
         Vector3* v2 = CheckVector3(L, 2);
-        PushResult(L, *v1 + *v2);
+        PushOperatorResult(L, *v1 + *v2, 1);
         return 1;
     }
 
@@ -490,25 +499,24 @@ namespace dmScript
     {
         Vector3* v1 = CheckVector3(L, 1);
         Vector3* v2 = CheckVector3(L, 2);
-        PushResult(L, *v1 - *v2);
+        PushOperatorResult(L, *v1 - *v2, 1);
         return 1;
     }
 
     static int Vector3_mul(lua_State *L)
     {
         Vector3* v = ToVector3(L, 1);
-        float s;
         if (v != 0)
         {
-            s = (float) luaL_checknumber(L, 2);
+            float s = (float)luaL_checknumber(L, 2);
+            PushOperatorResult(L, *v * s, 1);
         }
         else
         {
-            s = (float) luaL_checknumber(L, 1);
+            float s = (float)luaL_checknumber(L, 1);
             v = CheckVector3(L, 2);
+            PushOperatorResult(L, *v * s, 2);
         }
-
-        PushResult(L, *v * s);
         return 1;
     }
 
@@ -516,14 +524,14 @@ namespace dmScript
     {
         Vector3* v = CheckVector3(L, 1);
         float s = (float) luaL_checknumber(L, 2);
-        PushResult(L, *v / s);
+        PushOperatorResult(L, *v / s, 1);
         return 1;
     }
 
     static int Vector3_unm(lua_State *L)
     {
         Vector3* v = (Vector3*)lua_touserdata(L, 1);
-        PushResult(L, -*v);
+        PushOperatorResult(L, -*v, 1);
         return 1;
     }
 
@@ -558,19 +566,14 @@ namespace dmScript
         {"__tostring",  Vector3_tostring},
         {"__index",     Vector3_index},
         {"__newindex",  Vector3_newindex},
+        {"__add", Vector3_add},
+        {"__sub", Vector3_sub},
+        {"__mul", Vector3_mul},
+        {"__div", Vector3_div},
+        {"__unm", Vector3_unm},
         {"__concat", Vector3_concat},
         {"__eq", Vector3_eq},
         {0,0}
-    };
-
-    static const luaL_reg Vector3_operators[] =
-    {
-        { "__add", Vector3_add },
-        { "__sub", Vector3_sub },
-        { "__mul", Vector3_mul },
-        { "__div", Vector3_div },
-        { "__unm", Vector3_unm },
-        { 0, 0 }
     };
 
     bool IsVector4(lua_State *L, int index)
@@ -653,7 +656,7 @@ namespace dmScript
     {
         Vector4* v1 = CheckVector4(L, 1);
         Vector4* v2 = CheckVector4(L, 2);
-        PushResult(L, *v1 + *v2);
+        PushOperatorResult(L, *v1 + *v2, 1);
         return 1;
     }
 
@@ -661,25 +664,24 @@ namespace dmScript
     {
         Vector4* v1 = CheckVector4(L, 1);
         Vector4* v2 = CheckVector4(L, 2);
-        PushResult(L, *v1 - *v2);
+        PushOperatorResult(L, *v1 - *v2, 1);
         return 1;
     }
 
     static int Vector4_mul(lua_State *L)
     {
         Vector4* v = ToVector4(L, 1);
-        float s;
         if (v != 0)
         {
-            s = (float) luaL_checknumber(L, 2);
+            float s = (float)luaL_checknumber(L, 2);
+            PushOperatorResult(L, *v * s, 1);
         }
         else
         {
-            s = (float) luaL_checknumber(L, 1);
+            float s = (float)luaL_checknumber(L, 1);
             v = CheckVector4(L, 2);
+            PushOperatorResult(L, *v * s, 2);
         }
-
-        PushResult(L, *v * s);
         return 1;
     }
 
@@ -687,14 +689,14 @@ namespace dmScript
     {
         Vector4* v = CheckVector4(L, 1);
         float s = (float) luaL_checknumber(L, 2);
-        PushResult(L, *v / s);
+        PushOperatorResult(L, *v / s, 1);
         return 1;
     }
 
     static int Vector4_unm(lua_State *L)
     {
         Vector4* v = (Vector4*)lua_touserdata(L, 1);
-        PushResult(L, -*v);
+        PushOperatorResult(L, -*v, 1);
         return 1;
     }
 
@@ -729,19 +731,14 @@ namespace dmScript
         {"__tostring",  Vector4_tostring},
         {"__index",     Vector4_index},
         {"__newindex",  Vector4_newindex},
+        {"__add",       Vector4_add},
+        {"__sub",       Vector4_sub},
+        {"__mul",       Vector4_mul},
+        {"__div",       Vector4_div},
+        {"__unm",       Vector4_unm},
         {"__concat",    Vector4_concat},
         {"__eq",        Vector4_eq},
         {0,0}
-    };
-
-    static const luaL_reg Vector4_operators[] =
-    {
-        { "__add", Vector4_add },
-        { "__sub", Vector4_sub },
-        { "__mul", Vector4_mul },
-        { "__div", Vector4_div },
-        { "__unm", Vector4_unm },
-        { 0, 0 }
     };
 
     bool IsQuat(lua_State *L, int index)
@@ -825,7 +822,7 @@ namespace dmScript
     {
         Quat* q1 = CheckQuat(L, 1);
         Quat* q2 = CheckQuat(L, 2);
-        PushResult(L, *q1 * *q2);
+        PushOperatorResult(L, *q1 * *q2, 1);
         return 1;
     }
 
@@ -860,15 +857,10 @@ namespace dmScript
         {"__tostring",  Quat_tostring},
         {"__index",     Quat_index},
         {"__newindex",  Quat_newindex},
+        {"__mul",       Quat_mul},
         {"__concat",    Quat_concat},
         {"__eq",        Quat_eq},
         {0,0}
-    };
-
-    static const luaL_reg Quat_operators[] =
-    {
-        { "__mul", Quat_mul },
-        { 0, 0 }
     };
 
     bool IsMatrix4(lua_State *L, int index)
@@ -956,7 +948,7 @@ namespace dmScript
         {
             float f = (float) lua_tonumber(L, 1);
             m1 = *CheckMatrix4(L, 2);
-            PushResult(L, m1 * f);
+            PushOperatorResult(L, m1 * f, 2);
         }
         else
         {
@@ -965,17 +957,17 @@ namespace dmScript
             if (type_hash == TYPE_HASHES[SCRIPT_TYPE_MATRIX4])
             {
                 const Matrix4* m2 = (const Matrix4*)lua_touserdata(L, 2);
-                PushResult(L, m1 * *m2);
+                PushOperatorResult(L, m1 * *m2, 1);
             }
             else if (type_hash == TYPE_HASHES[SCRIPT_TYPE_VECTOR4])
             {
                 const Vector4* v = (const Vector4*)lua_touserdata(L, 2);
-                PushResult(L, m1 * *v, 2);
+                PushOperatorResult(L, m1 * *v, 2);
             }
             else if (lua_isnumber(L, 2))
             {
                 float f = (float) luaL_checknumber(L, 2);
-                PushResult(L, m1 * f);
+                PushOperatorResult(L, m1 * f, 1);
             }
             else
             {
@@ -1025,6 +1017,7 @@ namespace dmScript
         {"__tostring",  Matrix4_tostring},
         {"__index",     Matrix4_index},
         {"__newindex",  Matrix4_newindex},
+        {"__mul",       Matrix4_mul},
         {"__concat",    Matrix4_concat},
         {"__eq",        Matrix4_eq},
         {0,0}
@@ -2908,36 +2901,19 @@ namespace dmScript
             const char* m_Name;
             const luaL_reg* m_Methods;
             const luaL_reg* m_Metatable;
-            const luaL_reg* m_Operators;
             uint32_t* m_TypeHash;
         } types[type_count] =
         {
-            { SCRIPT_TYPE_NAME_VECTOR, Vector_methods, Vector_meta, 0, &TYPE_HASHES[SCRIPT_TYPE_VECTOR] },
-            { SCRIPT_TYPE_NAME_VECTOR3, Vector3_methods, Vector3_meta, Vector3_operators, &TYPE_HASHES[SCRIPT_TYPE_VECTOR3] },
-            { SCRIPT_TYPE_NAME_VECTOR4, Vector4_methods, Vector4_meta, Vector4_operators, &TYPE_HASHES[SCRIPT_TYPE_VECTOR4] },
-            { SCRIPT_TYPE_NAME_QUAT, Quat_methods, Quat_meta, Quat_operators, &TYPE_HASHES[SCRIPT_TYPE_QUAT] },
-            { SCRIPT_TYPE_NAME_MATRIX4, Matrix4_methods, Matrix4_meta, 0, &TYPE_HASHES[SCRIPT_TYPE_MATRIX4] }
+            { SCRIPT_TYPE_NAME_VECTOR, Vector_methods, Vector_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR] },
+            { SCRIPT_TYPE_NAME_VECTOR3, Vector3_methods, Vector3_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR3] },
+            { SCRIPT_TYPE_NAME_VECTOR4, Vector4_methods, Vector4_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR4] },
+            { SCRIPT_TYPE_NAME_QUAT, Quat_methods, Quat_meta, &TYPE_HASHES[SCRIPT_TYPE_QUAT] },
+            { SCRIPT_TYPE_NAME_MATRIX4, Matrix4_methods, Matrix4_meta, &TYPE_HASHES[SCRIPT_TYPE_MATRIX4] }
         };
         for (uint32_t i = 0; i < type_count; ++i)
         {
             *types[i].m_TypeHash = dmScript::RegisterUserType(L, types[i].m_Name, types[i].m_Methods, types[i].m_Metatable);
-            if (types[i].m_Operators)
-            {
-                // Each operator closure holds the metatable of its result type.
-                luaL_getmetatable(L, types[i].m_Name);
-                lua_pushvalue(L, -1);
-                luaL_openlib(L, 0, types[i].m_Operators, 1);
-                lua_pop(L, 1);
-            }
         }
-
-        // Matrix multiplication can return matrix4 (upvalue 1) or vector4 (upvalue 2).
-        luaL_getmetatable(L, SCRIPT_TYPE_NAME_MATRIX4);
-        lua_pushvalue(L, -1);
-        luaL_getmetatable(L, SCRIPT_TYPE_NAME_VECTOR4);
-        lua_pushcclosure(L, Matrix4_mul, 2);
-        lua_setfield(L, -2, "__mul");
-        lua_pop(L, 1);
 
         static const struct
         {

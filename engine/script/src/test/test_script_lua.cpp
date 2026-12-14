@@ -417,6 +417,40 @@ TEST_F(ScriptTestLua, TestUserType) {
 #undef ASSERT_EQ_URL
 #undef ASSERT_NE_URL
 
+static int EmptyFunc(lua_State*)
+{
+    return 0;
+}
+
+static int GetLuaMemoryBytes(lua_State* L)
+{
+    return lua_gc(L, LUA_GCCOUNT, 0) * 1024 + lua_gc(L, LUA_GCCOUNTB, 0);
+}
+
+// Successful calls must reuse the cached traceback handler without allocating a closure per call.
+TEST_F(ScriptTestLua, PCallDoesNotAllocate)
+{
+    const int top = lua_gettop(L);
+    lua_pushcfunction(L, EmptyFunc);
+    lua_pushvalue(L, -1);
+    ASSERT_EQ(0, dmScript::PCall(L, 0, 0)); // Warm up the call stack.
+
+    lua_gc(L, LUA_GCSTOP, 0);
+    const int before = GetLuaMemoryBytes(L);
+    for (int i = 0; i < 128; ++i)
+    {
+        lua_pushvalue(L, -1);
+        EXPECT_EQ(0, dmScript::PCall(L, 0, 0));
+    }
+
+    const int after = GetLuaMemoryBytes(L);
+    lua_gc(L, LUA_GCRESTART, 0);
+    lua_pop(L, 1);
+
+    ASSERT_EQ(top, lua_gettop(L));
+    ASSERT_EQ(before, after);
+}
+
 static int FailingFunc(lua_State* L) {
     return luaL_error(L, "this function does not work");
 }

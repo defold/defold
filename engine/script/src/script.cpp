@@ -1087,19 +1087,18 @@ namespace dmScript
         return true;
     }
 
-    // The instance is at the top of the stack. Pop the requested entries with the result.
-    static bool IsInstanceOnStackValid(lua_State* L, int values_to_pop)
+    // Validate the instance at the top of the stack without consuming it.
+    static bool IsInstanceOnStackValid(lua_State* L)
     {
-        bool result = false;
-        if (GetMetaFunction(L, -1, META_TABLE_IS_VALID, sizeof(META_TABLE_IS_VALID) - 1))
+        if (!GetMetaFunction(L, -1, META_TABLE_IS_VALID, sizeof(META_TABLE_IS_VALID) - 1))
         {
-            lua_pushvalue(L, -2);
-            lua_call(L, 1, 1);
-            result = lua_toboolean(L, -1);
-            ++values_to_pop;
+            return false;
         }
 
-        lua_pop(L, values_to_pop);
+        lua_pushvalue(L, -2);
+        lua_call(L, 1, 1);
+        const bool result = lua_toboolean(L, -1);
+        lua_pop(L, 1);
         return result;
     }
 
@@ -1108,7 +1107,8 @@ namespace dmScript
         int top = lua_gettop(L);
         (void)top;
         GetInstance(L);
-        bool result = IsInstanceOnStackValid(L, 1);
+        const bool result = IsInstanceOnStackValid(L);
+        lua_pop(L, 1);
         assert(top == lua_gettop(L));
         return result;
     }
@@ -2184,19 +2184,13 @@ namespace dmScript
         if (has_globals_metatable)
         {
             lua_settable(L, LUA_GLOBALSINDEX);
-            // IsValidInstance temporarily pushes the instance read back from globals.
-            // [-5] old instance
-            // [-4] context table
-            // [-3] callback
-            // [-2] self
-            // [-1] current instance
-
+            // Validate the instance actually installed by the globals metatable.
             is_valid = IsValidInstance(L);
         }
         else
         {
             lua_rawset(L, LUA_GLOBALSINDEX);
-            is_valid = IsInstanceOnStackValid(L, 0);
+            is_valid = IsInstanceOnStackValid(L);
         }
 
         // [-4] old instance
