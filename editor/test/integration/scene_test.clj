@@ -344,6 +344,7 @@
            :parent-world-transform
            :render-fn
            :render-key
+           :select-batch-key
            :selected
            :tags
            :user-data

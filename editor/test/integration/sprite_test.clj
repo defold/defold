@@ -15,9 +15,24 @@
 (ns integration.sprite-test
   (:require [clojure.test :refer :all]
             [dynamo.graph :as g]
+            [editor.buffers :as buffers]
+            [editor.camera :as camera]
             [editor.defold-project :as project]
+            [editor.gl :as gl]
+            [editor.gl.pass :as pass]
+            [editor.gl.texture :as texture]
+            [editor.math :as math]
+            [editor.pose :as pose]
+            [editor.scene :as scene]
+            [editor.scene-cache :as scene-cache]
+            [editor.scene-picking :as scene-picking]
+            [editor.sprite :as sprite]
+            [editor.ui :as ui]
             [editor.workspace :as workspace]
-            [integration.test-util :as test-util]))
+            [integration.test-util :as test-util]
+            [support.gl-support :as gl-support])
+  (:import [com.jogamp.opengl DebugGL3 GL3]
+           [java.nio IntBuffer]))
 
 (deftest replacing-sprite-image-replaces-dep-build-targets
   (test-util/with-loaded-project
@@ -58,6 +73,127 @@
                                              :material
                                              [:renderable :user-data :shader]
                                              [:renderable :user-data :scene-infos 0 :gpu-texture]))))
+
+;; Instances of one sprite can share a selection batch, but a different
+;; primary texture must start a new batch for the alpha test.
+(deftest sprite-selection-batch-key-test
+  (test-util/with-loaded-project
+    (let [sprite-scene
+          (fn sprite-scene [path]
+            (g/valid-node-value (test-util/resource-node project path) :scene))
+
+          shared-sprite (sprite-scene "/sprite/atlas.sprite")
+
+          world-scene
+          (scene/produce-world-space-scene
+            {:scene {:node-id 0
+                     :children [(scene/claim-scene shared-sprite 1 "first")
+                                (scene/claim-scene shared-sprite 2 "second")
+                                (sprite-scene "/sprite/small_atlas.sprite")]}})
+
+          [first-sprite second-sprite other-sprite]
+          (get-in world-scene [:renderables pass/selection])]
+      (is (not= (:picking-id first-sprite) (:picking-id second-sprite)))
+      (is (some? (:select-batch-key first-sprite)))
+      (is (= (:select-batch-key first-sprite) (:select-batch-key second-sprite)))
+      (is (some? (:select-batch-key other-sprite)))
+      (is (not= (:select-batch-key first-sprite) (:select-batch-key other-sprite))))))
+
+(when (gl/supported?)
+
+  ;; Draw textureless sprites together, then overlapping sprites from two
+  ;; atlas pages in a second draw. Transparent pixels must pick through to
+  ;; the sprite behind them.
+  (deftest batched-sprite-picking-test
+    (ui/run-now
+      (gl-support/with-offscreen-gl
+        (let [draws (volatile! [])
+
+              traced-gl
+              (proxy [DebugGL3] [gl]
+                (glDrawArrays [mode start count]
+                  (vswap! draws conj [mode start count])
+                  (.glDrawArrays gl (int mode) (int start) (int count))))
+
+              make-page
+              (fn make-page [right-alpha]
+                (let [pixels (byte-array [0 0 0 -1 0 0 0 right-alpha])
+                      data (buffers/wrap-byte-array pixels :byte-order/native)]
+                  (texture/make-texture-request-data data 0 :rgba 2 1 false)))
+
+              gpu-texture
+              (texture/make-gpu-texture
+                ::paged-texture
+                [(make-page -1) (make-page 0)]
+                (vector-of :int 0 1)
+                {:min-filter gl/nearest :mag-filter gl/nearest})
+
+              make-sprite
+              (fn make-sprite [node-id x page-index]
+                (let [height (if (nil? page-index) 2.0 1.0)
+
+                      frame
+                      {:width 1.0
+                       :height height
+                       :page-index page-index
+                       :tex-coords [[0.0 0.0] [0.0 1.0] [1.0 1.0] [1.0 0.0]]}
+
+                      scene-infos
+                      (if (nil? page-index)
+                        []
+                        [{:gpu-texture gpu-texture :animation {:frames [frame]}}])
+
+                      sprite-scene
+                      (sprite/produce-scene
+                        {:_node-id node-id
+                         :size-mode :size-mode-auto
+                         :size [1.0 height 0.0]
+                         :scene-infos scene-infos})]
+                  (assoc sprite-scene :pose (pose/translation-pose x 0.0 0.0))))
+
+              scene-render-data
+              (scene/produce-scene-render-data
+                {:local-camera (camera/make-camera :orthographic)
+                 :scene {:node-id 0
+                         :children [(make-sprite 1 -0.5 nil)
+                                    (make-sprite 2 0.5 nil)
+                                    (make-sprite 3 -0.5 0)
+                                    {:node-id 6 :renderable {:passes [pass/selection]}}
+                                    (make-sprite 4 0.5 0)
+                                    (make-sprite 5 0.0 1)]}})
+
+              renderables
+              (get-in (scene/merge-render-datas {} {} scene-render-data)
+                      [:renderables pass/selection])
+
+              [back-left-id back-right-id left-id right-id front-id]
+              (mapv :picking-id renderables)
+
+              render-args
+              {:pass pass/selection
+               :view math/identity-mat4
+               :projection math/identity-mat4
+               :texture math/identity-mat4}
+
+              read-id
+              (fn read-id [x y]
+                (let [pixel (IntBuffer/allocate 1)]
+                  (.glReadPixels gl (int x) (int y) 1 1 GL3/GL_BGRA GL3/GL_UNSIGNED_BYTE pixel)
+                  (scene-picking/argb->picking-id (.get pixel 0))))]
+          (.glViewport gl 0 0 16 16)
+          (.glDisable gl GL3/GL_DITHER)
+          (gl/gl-clear gl 0.0 0.0 0.0 1.0)
+          (pass/prepare-gl pass/selection gl)
+          (try
+            (is (= 6 (count (get-in scene-render-data [:renderables pass/selection]))))
+            (is (= [[0 2] [2 5]]
+                   (scene/batch-render traced-gl render-args renderables :select-batch-key)))
+            (is (= [[GL3/GL_TRIANGLES 0 12] [GL3/GL_TRIANGLES 0 18]] @draws))
+            (is (= [back-left-id back-right-id] [(read-id 2 1) (read-id 14 1)]))
+            (is (= [left-id front-id right-id right-id] (mapv #(read-id % 8) [2 6 10 14])))
+            (is (= GL3/GL_NO_ERROR (.glGetError gl)))
+            (finally
+              (scene-cache/drop-context! traced-gl))))))))
 
 (deftest multi-textures
   (test-util/with-loaded-project

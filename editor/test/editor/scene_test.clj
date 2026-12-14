@@ -316,6 +316,50 @@
     (is (= [[0 2] [2 3] [3 4] [4 5] [5 6]]
            (scene/batch-render nil {} renderables :batch-key)))))
 
+;; Flattening shares equal compound selection keys but leaves scalar keys alone.
+(deftest scene-selection-batch-keys-test
+  (let [batch-keys [(String. "shared") (String. "shared")]
+
+        children
+        (mapv (fn [node-id batch-key]
+                {:node-id node-id
+                 :renderable {:passes [pass/selection]
+                              :batch-key batch-key
+                              :select-batch-key [:texture batch-key]}})
+              [1 2]
+              batch-keys)
+
+        scene {:node-id 3 :children children}
+
+        [first-renderable second-renderable :as renderables]
+        (get-in (flatten-scene scene nil) [:renderables pass/selection])]
+    (is (identical? (batch-keys 0) (:batch-key first-renderable)))
+    (is (identical? (batch-keys 1) (:batch-key second-renderable)))
+    (is (= [:texture "shared"] (:select-batch-key first-renderable)))
+    (is (identical? (:select-batch-key first-renderable)
+                    (:select-batch-key second-renderable)))
+    (is (= [[0 2]]
+           (scene/batch-render nil {} renderables :select-batch-key)))))
+
+;; A shared draw batch key must not merge instances in the selection pass
+;; when their renderer omits the selection batch key.
+(deftest claimed-scene-selection-batches-test
+  (let [source
+        {:node-id 1
+         :renderable {:passes [pass/selection]
+                      :batch-key 1}}
+
+        scene
+        {:node-id 2
+         :children [(scene/claim-scene source 3 "first")
+                    (scene/claim-scene source 4 "second")]}
+
+        renderables
+        (get-in (flatten-scene scene nil) [:renderables pass/selection])]
+    (is (= [3 4] (mapv :picking-node-id renderables)))
+    (is (= [[0 1] [1 2]]
+           (scene/batch-render nil {} renderables :select-batch-key)))))
+
 ;; Checks stable draw order for tied and missing keys when sorting a mixed pass.
 (deftest render-sort-stable-test
   (let [renderables

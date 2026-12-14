@@ -421,6 +421,14 @@
        (coll/sort-by key)
        (mapv val)))
 
+(defn- render-sort-for-pass [pass renderables]
+  ;; Game objects contribute selection bounds even when they draw nothing.
+  ;; Keep them in the scene, but don't let them split picking batches.
+  (render-sort
+    (if (types/selection? pass)
+      (e/filter :render-fn renderables)
+      renderables)))
+
 (defn- make-camera-inset-renderables [world-space-scene ^Camera camera]
   (let [view-matrix (c/camera-view-matrix camera)
         project (partial project-renderable view-matrix false)]
@@ -690,7 +698,8 @@
                                    :parent-world-transform parent-world-transform
                                    :selected selection-state
                                    :user-data user-data
-                                   :batch-key (cond-> (:batch-key renderable) coll? intern-batch-key)
+                                   :batch-key (intern-batch-key (:batch-key renderable))
+                                   :select-batch-key (intern-batch-key (:select-batch-key renderable))
                                    :aabb world-aabb)
                             (cond-> (or (:index renderable) (:topmost? renderable))
                               (assoc ::render-order (select-keys renderable [:index :topmost?]))))
@@ -791,8 +800,16 @@
 (defn- flatten-scene [scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths]
   (let [node-id->picking-id-atom (atom {})
         alloc-picking-id! (partial alloc-picking-id! node-id->picking-id-atom)
+
         ;; Share compound keys so batching can skip deep comparisons on redraw.
-        intern-batch-key (fn/memoize identity)
+        intern-compound-key (fn/memoize identity)
+
+        intern-batch-key
+        (fn intern-batch-key [batch-key]
+          (if (coll? batch-key)
+            (intern-compound-key batch-key)
+            batch-key))
+
         node-id-path []
         node-outline-key-path [(:node-id scene)]
         parent-world-rotation geom/NoRotation
@@ -1275,7 +1292,7 @@
             (let [pass-render-args (picking-render-args (pass->render-args pass) viewport picking-rect)
 
                   pass-renderables
-                  (-> (render-sort (get renderables pass))
+                  (-> (render-sort-for-pass pass (get renderables pass))
                       (assoc-updatable-states updatable-states))]
               (setup-pass gl pass)
               (batch-render gl pass-render-args pass-renderables :select-batch-key)))
@@ -1352,7 +1369,7 @@
           (coll/into-> all-renderables-by-pass {}
             (map (fn [[pass renderables]]
                    (pair pass
-                         (render-sort renderables)))))]
+                         (render-sort-for-pass pass renderables)))))]
       {:renderables sorted-renderables-by-pass
        :selected-renderables (:selected-renderables scene-render-data)})))
 

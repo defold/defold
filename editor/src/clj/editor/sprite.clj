@@ -89,10 +89,10 @@
       frame-data
       (:initial-frame-data user-data))))
 
-(defn- renderable-data [renderable]
+(defn- renderable-data [renderable vertex-attribute-bytes]
   (assoc (renderable-frame-data renderable)
     :world-transform (:world-transform renderable)
-    :vertex-attribute-bytes (get-in renderable [:user-data :vertex-attribute-bytes])))
+    :vertex-attribute-bytes vertex-attribute-bytes))
 
 (defn- conj-outline-slice9-quad! [buf line-data ^Matrix4d world-transform ^Point3d tmp-point ^float/1 color-floats]
   (doseq [[^double x ^double y] line-data]
@@ -137,7 +137,19 @@
 
 ; Rendering
 
-(def id-shader shaders/selection-uniform-paged-world-space)
+(def id-shader shaders/selection-attribute-paged-world-space)
+
+(defn- selection-gpu-texture [scene-infos]
+  (or (:gpu-texture (first scene-infos))
+      @texture/white-pixel))
+
+(def ^:private selection-vertex-description
+  (graphics.types/make-vertex-description
+    (coll/into-> (shader/attribute-reflection-infos id-shader) []
+      (map (fn [attribute]
+             (cond-> attribute
+               (= :id-color (:name-key attribute))
+               (assoc :data-type :type-unsigned-byte :normalize true)))))))
 
 (defn- count-vertices [renderable-datas]
   (transduce (map (comp count :position-data))
@@ -146,24 +158,39 @@
              renderable-datas))
 
 (defn render-sprites [^GL3 gl render-args renderables _count]
-  (let [first-renderable (first renderables)
-        user-data (:user-data first-renderable)
-        scene-infos (:scene-infos user-data)
-        pass (:pass render-args)
-        {:keys [blend-mode material-attribute-infos shader]} user-data
-        shader-attribute-reflection-infos (shader/attribute-reflection-infos shader)
-        combined-attribute-infos (graphics/combined-attribute-infos shader-attribute-reflection-infos material-attribute-infos :coordinate-space-world)
-        has-semantic-type-world-matrix (some #(= :semantic-type-world-matrix (:semantic-type %)) combined-attribute-infos)
-        has-semantic-type-normal-matrix (some #(= :semantic-type-normal-matrix (:semantic-type %)) combined-attribute-infos)
-        renderable-datas (mapv (fn [renderable]
-                                 (cond-> (renderable-data renderable)
-                                   has-semantic-type-world-matrix (assoc :has-semantic-type-world-matrix true)
-                                   has-semantic-type-normal-matrix (assoc :has-semantic-type-normal-matrix true)))
-                               renderables)
-        num-vertices (count-vertices renderable-datas)]
-    (condp = pass
+  (let [user-data (:user-data (first renderables))
+        scene-infos (:scene-infos user-data)]
+    (condp = (:pass render-args)
       pass/transparent
-      (let [vertex-description (graphics.types/make-vertex-description combined-attribute-infos)
+      (let [{:keys [blend-mode material-attribute-infos shader]} user-data
+
+            shader-attribute-reflection-infos
+            (shader/attribute-reflection-infos shader)
+
+            combined-attribute-infos
+            (graphics/combined-attribute-infos shader-attribute-reflection-infos material-attribute-infos :coordinate-space-world)
+
+            has-semantic-type-world-matrix
+            (coll/any? #(= :semantic-type-world-matrix (:semantic-type %))
+                       combined-attribute-infos)
+
+            has-semantic-type-normal-matrix
+            (coll/any? #(= :semantic-type-normal-matrix (:semantic-type %))
+                       combined-attribute-infos)
+
+            renderable-datas
+            (coll/into-> renderables []
+              (map (fn [renderable]
+                     (let [vertex-attribute-bytes
+                           (get-in renderable [:user-data :vertex-attribute-bytes])]
+                       (cond-> (renderable-data renderable vertex-attribute-bytes)
+                         has-semantic-type-world-matrix (assoc :has-semantic-type-world-matrix true)
+                         has-semantic-type-normal-matrix (assoc :has-semantic-type-normal-matrix true))))))
+
+            num-vertices (count-vertices renderable-datas)
+
+            vertex-description
+            (graphics.types/make-vertex-description combined-attribute-infos)
 
             vertex-binding
             (make-vertex-binding vertex-description put-vertex-buffer! num-vertices renderable-datas)]
@@ -179,13 +206,18 @@
             (gl/unbind gl gpu-texture render-args))))
 
       pass/selection
-      (let [gpu-texture (:gpu-texture (first scene-infos))
-            id-color (scene-picking/renderable-picking-id-uniform first-renderable)
-            render-args (assoc render-args :id-color id-color)
-            vertex-description (shaders/vertex-description id-shader)
+      (let [renderable-datas
+            (coll/into-> renderables []
+              (map (fn [{:keys [picking-id] :as renderable}]
+                     (let [vertex-attribute-bytes
+                           {:id-color (scene-picking/picking-id->rgba-bytes picking-id)}]
+                       (renderable-data renderable vertex-attribute-bytes)))))
+
+            num-vertices (count-vertices renderable-datas)
+            gpu-texture (selection-gpu-texture scene-infos)
 
             vertex-binding
-            (make-vertex-binding vertex-description put-vertex-buffer! num-vertices renderable-datas)]
+            (make-vertex-binding selection-vertex-description put-vertex-buffer! num-vertices renderable-datas)]
         (gl/with-gl-bindings gl render-args [id-shader vertex-binding gpu-texture]
           (shader/set-samplers-by-index id-shader gl 0 (:texture-units gpu-texture))
           (gl/gl-draw-arrays gl GL/GL_TRIANGLES 0 num-vertices))))))
@@ -261,7 +293,7 @@
              :aabb aabb
              :renderable {:render-fn render-sprites
                           :batch-key [(mapv :gpu-texture scene-infos) blend-mode material-shader]
-                          :select-batch-key _node-id
+                          :select-batch-key (selection-gpu-texture scene-infos)
                           :tags #{:sprite}
                           :user-data {:shader material-shader
                                       :scene-infos scene-infos
@@ -275,7 +307,6 @@
                          :renderable {:render-fn render-sprite-outlines
                                       :batch-key [outline-shader]
                                       :tags #{:sprite :outline}
-                                      :select-batch-key _node-id
                                       :user-data {:initial-frame-data initial-frame-data}
                                       :passes [pass/outline]}}]}
 
