@@ -403,32 +403,21 @@ namespace dmScript
 
     static inline void ClearMessageWithOneOf(const dmDDF::Descriptor* descriptor, char* buffer)
     {
-        // Lua encodes into reused storage. An absent oneof has neither a value nor a selector.
+        // Supplied children clear their own oneofs when encoded into reused storage.
         if (descriptor->m_OneOfDataOffsetsCount)
         {
             memset(buffer, 0, descriptor->m_Size);
-        }
-
-        for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
-        {
-            const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
-            if (f->m_Type == dmDDF::TYPE_MESSAGE && f->m_Label != dmDDF::LABEL_REPEATED &&
-                f->m_FullyDefinedType && f->m_OneOfIndex == DDF_NO_ONE_OF_INDEX)
-            {
-                ClearMessageWithOneOf(f->m_MessageDescriptor, buffer + f->m_Offset);
-            }
         }
     }
 
     static void DoDefaultLuaTableToDDF(lua_State* L, const dmDDF::Descriptor* descriptor,
                                        char* buffer, char** data_start, char** data_last, char* pointer_base)
     {
-        ClearMessageWithOneOf(descriptor, buffer);
         for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
         {
             const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
 
-            if (f->m_OneOfIndex == DDF_NO_ONE_OF_INDEX && f->m_DefaultValue)
+            if (f->m_DefaultValue && f->m_OneOfIndex == DDF_NO_ONE_OF_INDEX)
             {
                 DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, pointer_base);
             }
@@ -455,14 +444,12 @@ namespace dmScript
         }
         else if (f->m_Type == dmDDF::TYPE_MESSAGE)
         {
+            // Clear the entire inline subtree once, including empty arrays and absent pointers.
             char* child = &buffer[f->m_Offset];
+            memset(child, 0, f->m_FullyDefinedType ? f->m_MessageDescriptor->m_Size : sizeof(void*));
             if (f->m_FullyDefinedType)
             {
                 DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, child, data_start, data_end, pointer_base);
-            }
-            else
-            {
-                memset(child, 0, sizeof(void*));
             }
         }
         else

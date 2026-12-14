@@ -23,6 +23,7 @@
 
 #if defined(DM_BENCHMARK_GAMEOBJECT)
 #include <ddf/ddf.h>
+#include <ddf/ddf_math.h>
 #include <dlib/message.h>
 #include <gameobject/component.h>
 #include <gameobject/gameobject.h>
@@ -568,6 +569,10 @@ namespace
         const dmDDF::Descriptor* set_parent = dmGameObjectDDF::SetParent::m_DDFDescriptor;
         MeasurePost(L, "msg.post (set_parent, defaults)", "set_parent", set_parent, "nil", "f(target, id)");
         MeasurePost(L, "msg.post (set_parent, fields)", "set_parent", set_parent, "{keep_world_transform = 1}", "f(target, id, t)");
+        MeasurePost(L, "msg.post (transform, fields)", "transform", dmMath::Transform::m_DDFDescriptor,
+                    "{rotation = vmath.quat(), translation = vmath.vector3(), scale = vmath.vector3(1)}", "f(target, id, t)");
+        MeasurePost(L, "msg.post (component, fields)", "component_desc", dmGameObjectDDF::ComponentDesc::m_DDFDescriptor,
+                    "{id = 'sprite', component = 'foo', position = vmath.vector3(), rotation = vmath.quat(), properties = {}}", "f(target, id, t)");
         MeasurePost(L, "msg.post (custom, omitted)", "bench_custom", 0, "nil", "f(target, id)");
         return 0;
     }
