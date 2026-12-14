@@ -2161,6 +2161,7 @@ static WGPURenderPassEncoder RenderPassBegin(WebGPUContext* context, uint32_t cl
             colorAttachments[i].clearValue.g = 0.0;
             colorAttachments[i].clearValue.b = 0.0;
             colorAttachments[i].clearValue.a = 1.0;
+            context->m_BaseContext.m_ImplicitColor0Clear = 1;
         }
         else if (explicit_clear)
         {
@@ -2178,30 +2179,24 @@ static WGPURenderPassEncoder RenderPassBegin(WebGPUContext* context, uint32_t cl
         }
         else
         {
-            switch (context->m_CurrentRenderPass.m_Target->m_ColorBufferLoadOps[i])
+            const AttachmentOp load_op = context->m_CurrentRenderPass.m_Target->m_ColorBufferLoadOps[i];
+            if (load_op == ATTACHMENT_OP_LOAD)
             {
-            case ATTACHMENT_OP_DONT_CARE:
-                // WebGPU has no discard load op. Clearing discards the prior
-                // contents without relying on an invalid/undefined enum.
-                colorAttachments[i].loadOp       = WGPULoadOp_Clear;
-                colorAttachments[i].clearValue.r = context->m_CurrentRenderPass.m_Target->m_ColorBufferClearValue[i][0];
-                colorAttachments[i].clearValue.g = context->m_CurrentRenderPass.m_Target->m_ColorBufferClearValue[i][1];
-                colorAttachments[i].clearValue.b = context->m_CurrentRenderPass.m_Target->m_ColorBufferClearValue[i][2];
-                colorAttachments[i].clearValue.a = context->m_CurrentRenderPass.m_Target->m_ColorBufferClearValue[i][3];
-                break;
-            case ATTACHMENT_OP_LOAD:
                 colorAttachments[i].loadOp = WGPULoadOp_Load;
-                break;
-            case ATTACHMENT_OP_CLEAR:
+            }
+            else
+            {
+                // WebGPU also uses Clear for DONT_CARE. Only a requested clear defines pixels for readback.
+                if (load_op == ATTACHMENT_OP_CLEAR && color_buffer_type == BUFFER_TYPE_COLOR0_BIT)
+                {
+                    context->m_BaseContext.m_ImplicitColor0Clear = 1;
+                }
+
                 colorAttachments[i].loadOp       = WGPULoadOp_Clear;
                 colorAttachments[i].clearValue.r = context->m_CurrentRenderPass.m_Target->m_ColorBufferClearValue[i][0];
                 colorAttachments[i].clearValue.g = context->m_CurrentRenderPass.m_Target->m_ColorBufferClearValue[i][1];
                 colorAttachments[i].clearValue.b = context->m_CurrentRenderPass.m_Target->m_ColorBufferClearValue[i][2];
                 colorAttachments[i].clearValue.a = context->m_CurrentRenderPass.m_Target->m_ColorBufferClearValue[i][3];
-                break;
-            default:
-                colorAttachments[i].loadOp = WGPULoadOp_Clear;
-                break;
             }
         }
     }

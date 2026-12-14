@@ -331,6 +331,34 @@ class MetalReadbackTest : public jc_test_base_class
 
 };
 
+// Reading the window must resume an offscreen clear queued before the first draw.
+TEST_F(MetalReadbackTest, ResumePendingClearAfterWindowRead)
+{
+    using namespace dmGraphics;
+    MetalContext* metal = (MetalContext*)m_Context;
+    MetalRenderTarget* target = GetAssetFromContainer<MetalRenderTarget>(metal->m_BaseContext.m_AssetHandleContainer, m_Target);
+    target->m_ColorBufferLoadOps[0] = ATTACHMENT_OP_DONT_CARE;
+    BeginFrame(m_Context);
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    SetRenderTarget(m_Context, m_Target, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ASSERT_FALSE(metal->m_RenderTargetBound);
+
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    ASSERT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, 0, sample, pixel, sizeof(pixel)));
+    EXPECT_EQ(255, pixel[0]);
+    EXPECT_TRUE(metal->m_RenderTargetBound);
+    EXPECT_EQ(m_Target, metal->m_CurrentRenderTarget);
+
+    // A partial clear draws to COLOR1. It must leave the red COLOR0 pixels intact.
+    Clear(m_Context, BUFFER_TYPE_COLOR1_BIT, 0, 255, 0, 255, 1.0f, 0);
+    ReadPixels(m_Context, 0, 0, 1, 1, pixel, sizeof(pixel));
+    EXPECT_EQ(0, pixel[0]);
+    EXPECT_EQ(0, pixel[1]);
+    EXPECT_EQ(255, pixel[2]);
+}
+
 // Deleting a bound target must finish its deferred stores before releasing the target.
 TEST_F(MetalReadbackTest, DeleteActiveTarget)
 {

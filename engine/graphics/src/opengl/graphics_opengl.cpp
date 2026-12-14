@@ -6165,6 +6165,51 @@ static void LogFrameBufferError(GLenum status)
         binding.m_TextureIdIndex = 0;
     }
 
+    static GLenum ReadPackedPixels(const OpenGLContext* context, const ReadbackParams& params, void* buffer)
+    {
+        // GLES 2 only supports alignment. Every RGBA8 row is a multiple of four bytes.
+        const GLenum names[] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS };
+        const GLint packed[] = { 4, 0, 0, 0 };
+        const uint32_t count = context->m_IsGles3Version ? DM_ARRAY_SIZE(names) : 1;
+        GLint previous[DM_ARRAY_SIZE(names)] = {};
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            glGetIntegerv(names[i], &previous[i]);
+            if (previous[i] != packed[i])
+            {
+                glPixelStorei(names[i], packed[i]);
+            }
+        }
+
+        // A bound pixel pack buffer makes GL interpret the destination pointer as a byte offset.
+        GLint pack_buffer = 0;
+        if (context->m_IsGles3Version)
+        {
+            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buffer);
+            if (pack_buffer)
+            {
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            }
+        }
+
+        glReadPixels(params.m_X, params.m_Y, params.m_Width, params.m_Height, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
+        const GLenum error = glGetError();
+        if (pack_buffer)
+        {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, pack_buffer);
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            if (previous[i] != packed[i])
+            {
+                glPixelStorei(names[i], previous[i]);
+            }
+        }
+
+        return error;
+    }
+
     static ReadbackResult OpenGLGetRenderTargetPixels(HContext _context, HRenderTarget source_target, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -6213,9 +6258,7 @@ static void LogFrameBufferError(GLenum status)
             PFN_glReadBuffer(GL_COLOR_ATTACHMENT0);
         }
 
-        // RGBA/UNSIGNED_BYTE is also supported on OpenGL ES, unlike BGRA.
-        glReadPixels(params.m_X, params.m_Y, params.m_Width, params.m_Height, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
-        const GLenum error = glGetError();
+        const GLenum error = ReadPackedPixels(context, params, buffer);
         if (separate && rt)
         {
             PFN_glReadBuffer(previous_attachment);

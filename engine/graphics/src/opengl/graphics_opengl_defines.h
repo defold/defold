@@ -645,6 +645,23 @@
 #define GL_UNIFORM_BLOCK_INDEX                           0x8A3A
 #endif
 
+// GLES 2 headers omit these pixel pack enums. Use them only on desktop GL and GLES 3.
+#ifndef GL_PACK_ROW_LENGTH
+#define GL_PACK_ROW_LENGTH                               0x0D02
+#endif
+#ifndef GL_PACK_SKIP_ROWS
+#define GL_PACK_SKIP_ROWS                                0x0D03
+#endif
+#ifndef GL_PACK_SKIP_PIXELS
+#define GL_PACK_SKIP_PIXELS                              0x0D04
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER                             0x88EB
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER_BINDING
+#define GL_PIXEL_PACK_BUFFER_BINDING                     0x88ED
+#endif
+
 #ifndef GL_READ_BUFFER
 #define GL_READ_BUFFER                                   0x0C02
 #endif

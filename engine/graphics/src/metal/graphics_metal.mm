@@ -1992,9 +1992,10 @@ namespace dmGraphics
         rpDesc->release();
     }
 
-    static void FlushPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
+    static void BeginPendingRenderTargetClear(MetalContext* context)
     {
-        if (render_target == 0x0 || context->m_RenderTargetBound)
+        const HRenderTarget render_target = context->m_CurrentRenderTarget;
+        if (!render_target || context->m_RenderTargetBound)
         {
             return;
         }
@@ -2009,7 +2010,6 @@ namespace dmGraphics
         if (has_pending_clear)
         {
             BeginRenderPass(context, render_target);
-            EndRenderPass(context);
         }
     }
 
@@ -2113,7 +2113,7 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*) _context;
         assert(context->m_FrameBegun);
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         // End the current render pass
         EndRenderPass(context);
@@ -4799,7 +4799,7 @@ namespace dmGraphics
             return;
         }
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         if (context->m_RenderTargetBound)
         {
@@ -5807,7 +5807,8 @@ namespace dmGraphics
             return READBACK_RESULT_ERROR;
         }
 
-        FlushPendingRenderTargetClear(context, current);
+        // A queued clear is part of the current pass. Suspend it so the next draw loads its pixels.
+        BeginPendingRenderTargetClear(context);
         const bool was_rendering = context->m_RenderTargetBound != 0;
         if (was_rendering)
         {

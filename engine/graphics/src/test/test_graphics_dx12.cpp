@@ -1950,7 +1950,7 @@ TEST_F(DX12Test, DepthSamplingAndCubemapTargetResize)
             SetRenderTargetSize(GetContext(), cube, size, size);
         for (uint32_t face = 0; face < 6; ++face)
         {
-            RenderTargetBindingParams binding;
+            RenderTargetBindingParams binding = {};
             binding.m_CubeMapFace = (CubeMapFace)face;
             SetRenderTarget(GetContext(), cube, binding);
             Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 20 + face, 0, 0, 255, 1, 0);

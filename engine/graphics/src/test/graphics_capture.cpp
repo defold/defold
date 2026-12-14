@@ -1394,6 +1394,63 @@ static void DrawReadPixelsMRT(HContext context, uint32_t size, void* user_data)
     DisableProgram(context);
 }
 
+// With writes masked, only a load-action clear of COLOR0 restores discarded pixels.
+static bool CheckMaskedDrawReadback(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
+{
+    const uint32_t size = 16;
+    RenderTargetCreationParams params;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        params.m_ColorBufferCreationParams[i].m_Width = params.m_ColorBufferParams[i].m_Width = size;
+        params.m_ColorBufferCreationParams[i].m_Height = params.m_ColorBufferParams[i].m_Height = size;
+        params.m_ColorBufferParams[i].m_Format = TEXTURE_FORMAT_RGBA;
+        params.m_ColorBufferLoadOps[i] = ATTACHMENT_OP_CLEAR;
+        params.m_ColorBufferStoreOps[i] = ATTACHMENT_OP_STORE;
+        params.m_ColorBufferClearValue[i][1] = 1.0f;
+        params.m_ColorBufferClearValue[i][3] = 1.0f;
+    }
+
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    const AttachmentOp ops[] = { ATTACHMENT_OP_LOAD, ATTACHMENT_OP_DONT_CARE, ATTACHMENT_OP_CLEAR };
+    bool valid = true;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(ops); ++i)
+    {
+        params.m_ColorBufferLoadOps[0] = ops[i];
+        HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, params);
+        if (!target)
+        {
+            return false;
+        }
+
+        SetRenderTarget(context, target, transient);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, 0, 255, 0, 255, 1.0f, 0);
+        DrawReadPixelsMRT(context, size, mrt);
+        SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+        SetRenderTarget(context, target, RenderTargetBindingParams());
+        SetColorMask(context, false, false, false, false);
+        DrawReadPixelsMRT(context, size, mrt);
+        SetColorMask(context, true, true, true, true);
+
+        ReadbackParams sample = { 0, 0, 1, 1 };
+        uint8_t pixel[4] = {};
+        const ReadbackResult result = GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel));
+        const ReadbackResult expected = ops[i] == ATTACHMENT_OP_CLEAR ? READBACK_RESULT_OK : READBACK_RESULT_UNSUPPORTED;
+        const bool green = pixel[0] == 0 && pixel[1] == 255 && pixel[2] == 0 && pixel[3] == 255;
+        if (result != expected || (expected == READBACK_RESULT_OK && !green))
+        {
+            dmLogError("Masked draw with COLOR0 load op %d returned %d and BGRA (%u, %u, %u, %u)",
+                       ops[i], result, pixel[0], pixel[1], pixel[2], pixel[3]);
+            valid = false;
+        }
+
+        SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+        DeleteRenderTarget(context, target);
+    }
+
+    return valid;
+}
+
 // Verifies attachment-zero selection with distinct MRT colors, plus the shared
 // target, cube-face and continuation checks.
 static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResources& resources)
@@ -1409,6 +1466,11 @@ static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResourc
     };
     mrt.m_Vertices = NewVertexBuffer(context, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
     bool valid = CheckReadPixelsTargets(context, resources.m_Target, DrawReadPixelsMRT, &mrt);
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_METAL)
+    {
+        valid &= CheckMaskedDrawReadback(context, resources.m_Target, &mrt);
+    }
     DeleteVertexBuffer(mrt.m_Vertices);
     DeleteProgram(context, mrt.m_Program);
     return valid;

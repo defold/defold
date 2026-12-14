@@ -683,6 +683,11 @@ namespace dmGraphics
         {
             vk_render_pass = is_main_rt ? context->m_MainRenderPassLoad : rt->m_Handle.m_RenderPassLoad;
         }
+        else if (brt->m_ColorAttachmentCount && (is_main_rt || rt->m_ColorBufferLoadOps[0] == ATTACHMENT_OP_CLEAR))
+        {
+            // The default pass clears COLOR0 independently of the draw's color mask.
+            context->m_BaseContext.m_ImplicitColor0Clear = 1;
+        }
         const bool resumed = rt->m_ResumePass;
         rt->m_ResumePass = 0;
         rt->m_HasPendingClearColor = 0;
