@@ -1017,11 +1017,7 @@ TEST_F(ScriptMsgTest, TypedPostPayloads)
     ASSERT_EQ(10u, value);
 }
 
-static void DiscardUnexpectedMessage(dmMessage::Message*, void*)
-{
-}
-
-// Unsupported numeric defaults must fail in msg.post before a receiver attempts Lua decoding.
+// Unsupported numeric defaults and bytes must fail in msg.post before a receiver attempts Lua decoding.
 // A supplied child still needs its required field.
 TEST_F(ScriptMsgTest, RejectUnsupportedNativeDefaults)
 {
@@ -1039,7 +1035,7 @@ TEST_F(ScriptMsgTest, RejectUnsupportedNativeDefaults)
         "ok, err = pcall(msg.post, '.', 'native_defaults', {child = {}})\n"
         "assert(not ok and err:find('Field priority not specified in table', 1, true))";
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
-    ASSERT_EQ(0u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DiscardUnexpectedMessage, 0));
+    ASSERT_EQ(0u, dmMessage::Consume(m_DefaultURL.m_Socket));
 }
 
 static void CheckPostedNestedDefaults(dmMessage::Message* message, void* context)
