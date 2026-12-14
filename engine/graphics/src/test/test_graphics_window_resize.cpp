@@ -865,6 +865,72 @@ TEST_F(VulkanWindowResizeTest, DeferredFramesRespectTextureUploadFence)
     EXPECT_EQ(0u, g_Acquisitions);
 }
 
+static uint32_t g_StagingCreations;
+
+static VkResult VKAPI_CALL CountStagingCreations(VkDevice device, const VkBufferCreateInfo* info,
+                                                 const VkAllocationCallbacks* allocator, VkBuffer* buffer)
+{
+    if (info->usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+    {
+        ++g_StagingCreations;
+    }
+
+    return g_CreateBuffer(device, info, allocator, buffer);
+}
+
+// A small storage upload before a large vertex upload must not force a new staging block every frame.
+TEST_F(VulkanWindowResizeTest, StagingReuseAfterWorkloadChange)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    const uint32_t storage_size = 6 * 1024 * 1024;
+    const uint32_t vertex_size = 48 * 1024 * 1024;
+    HStorageBuffer storage = NewStorageBuffer(m_Context, storage_size, 0, BUFFER_USAGE_STATIC_DRAW);
+    HVertexBuffer vertices = NewVertexBuffer(m_Context, 0, 0, BUFFER_USAGE_STATIC_DRAW);
+    ASSERT_NE((HStorageBuffer) 0, storage);
+    ASSERT_NE((HVertexBuffer) 0, vertices);
+
+    g_CreateBuffer = vkCreateBuffer;
+    vkCreateBuffer = CountStagingCreations;
+    // Warm each slot with one large block, change the workload, then allow one rebuild per slot.
+    for (uint32_t pass = 0; pass < 5; ++pass)
+    {
+        g_StagingCreations = 0;
+        for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
+        {
+            BeginFrame(m_Context);
+            BufferUploadPool& pool = context->m_BufferUploadPools[context->m_CurrentFrameInFlight];
+            uint64_t retained = 0;
+            for (uint32_t j = 0; j < pool.m_Blocks.Size(); ++j)
+            {
+                retained += pool.m_Blocks[j].m_Allocation.m_AllocationSize;
+            }
+
+            EXPECT_LE(retained, BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
+            if (pass > 0)
+            {
+                SetStorageBufferSubData(m_Context, storage, 0, storage_size, 0);
+            }
+
+            SetVertexBufferData(vertices, vertex_size, 0, BUFFER_USAGE_STATIC_DRAW);
+            Flip(m_Context);
+        }
+
+        if (pass == 0)
+        {
+            EXPECT_EQ((uint32_t) context->m_NumFramesInFlight, g_StagingCreations);
+        }
+
+        if (pass >= 3)
+        {
+            EXPECT_EQ(0u, g_StagingCreations);
+        }
+    }
+
+    vkCreateBuffer = g_CreateBuffer;
+    DeleteVertexBuffer(vertices);
+    DeleteStorageBuffer(m_Context, storage);
+}
+
 static VkResult VKAPI_CALL FailVertexBufferCreation(VkDevice device, const VkBufferCreateInfo* info,
                                                     const VkAllocationCallbacks* allocator, VkBuffer* buffer)
 {

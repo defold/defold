@@ -228,23 +228,36 @@ namespace dmGraphics
         }
     }
 
+    static const uint32_t BUFFER_UPLOAD_MIN_BLOCK_SIZE = 256 * 1024;
+
     static void ResetBufferUploadPool(VkDevice device, BufferUploadPool* pool, uint64_t cache_limit)
     {
         uint64_t used = 0;
+        uint64_t active_capacity = 0;
+        uint64_t required_capacity = 0;
         for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
         {
-            used += pool->m_Blocks[i].m_Cursor;
+            const BufferUploadBlock& block = pool->m_Blocks[i];
+            if (block.m_Cursor)
+            {
+                used += block.m_Cursor;
+                active_capacity += block.m_Allocation.m_Capacity;
+                required_capacity += dmMath::Max(block.m_Cursor, BUFFER_UPLOAD_MIN_BLOCK_SIZE);
+            }
         }
 
         // Allow room for geometric block growth when streaming every frame. A quiet
         // frame slot shrinks to the idle budget the next time its fence is retired.
         const uint64_t budget = dmMath::Clamp(2 * used, BUFFER_UPLOAD_IDLE_BUDGET, cache_limit);
+        // If the uploads fit but their blocks do not, rebuild from the next requests.
+        // Keeping an oversized first block can force the same later allocation every frame.
+        const bool rebuild = required_capacity <= budget && active_capacity > budget;
         uint64_t retained = 0;
         uint32_t count = 0;
         for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
         {
             BufferUploadBlock& block = pool->m_Blocks[i];
-            if (retained + block.m_Allocation.m_AllocationSize > budget)
+            if (rebuild || retained + block.m_Allocation.m_AllocationSize > budget)
             {
                 DestroyDeviceBufferAllocation(device, &block.m_Allocation);
             }
@@ -3223,7 +3236,6 @@ namespace dmGraphics
     // the cursor so earlier copies keep their source bytes until the pool can be reused.
     static DeviceBufferAllocation* AllocateBufferUpload(VulkanContext* context, BufferUploadPool* pool, uint32_t size, uint32_t* offset)
     {
-        const uint32_t minimum_block_size = 256 * 1024;
         BufferUploadBlock* block = 0;
         BufferUploadBlock* unused = 0;
         for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
@@ -3243,7 +3255,7 @@ namespace dmGraphics
         {
             // Grow only unused storage: previous slices may already be referenced by
             // recorded copies. Excess blocks can be released when the pool retires.
-            uint32_t capacity = dmMath::Max(size, minimum_block_size);
+            uint32_t capacity = dmMath::Max(size, BUFFER_UPLOAD_MIN_BLOCK_SIZE);
             VkDevice device = context->m_LogicalDevice.m_Device;
             if (unused)
             {
