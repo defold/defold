@@ -63,6 +63,8 @@ namespace dmGraphics
         OpenGLSampler m_Sampler;
         OpenGLSampler m_SamplerDirty;
         uint16_t      m_AllocatedMipMapMask; // glTexImage defines each mip separately.
+        // Size of each level's last full upload (layers or depth in m_Extent), valid where the mask is set
+        struct LevelSize { uint16_t m_Width; uint16_t m_Height; uint16_t m_Extent; } m_AllocatedLevelSizes[16];
     };
 
     struct OpenGLTextureBinding

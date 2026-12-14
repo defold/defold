@@ -5205,6 +5205,9 @@ static inline bool IsNativeContextLost()
                 attachment_tex->m_Base.m_Width = rt->m_Base.m_DepthStencilTextureParams.m_Width;
                 attachment_tex->m_Base.m_Height = rt->m_Base.m_DepthStencilTextureParams.m_Height;
                 attachment_tex->m_AllocatedMipMapMask = 1;
+                attachment_tex->m_AllocatedLevelSizes[0].m_Width  = rt->m_Base.m_DepthStencilTextureParams.m_Width;
+                attachment_tex->m_AllocatedLevelSizes[0].m_Height = rt->m_Base.m_DepthStencilTextureParams.m_Height;
+                attachment_tex->m_AllocatedLevelSizes[0].m_Extent = 0;
                 glBindTexture(texture_target, 0);
             #ifdef GL_DEPTH_STENCIL_ATTACHMENT
                 GLenum attachments[] = { GL_DEPTH_STENCIL_ATTACHMENT };
@@ -5966,6 +5969,7 @@ static inline bool IsNativeContextLost()
 
         tex->m_Base.m_MipMapCount    = 0;
         tex->m_AllocatedMipMapMask   = 0;
+        memset(tex->m_AllocatedLevelSizes, 0, sizeof(tex->m_AllocatedLevelSizes));
         tex->m_Base.m_OriginalDepth  = params.m_OriginalDepth;
         tex->m_Base.m_Format         = TEXTURE_FORMAT_RGBA;
         dmAtomicStore32(&tex->m_Base.m_DataState, 0);
@@ -6231,12 +6235,45 @@ static inline bool IsNativeContextLost()
         return true;
     }
 
+    // The layers (array) or depth (3D) an upload covers, and where it starts
+    static uint32_t GetUploadExtent(const OpenGLTexture* tex, const TextureParams& params, uint32_t* offset)
+    {
+        TextureType type = tex->m_Base.m_Type;
+        if (type == TEXTURE_TYPE_2D_ARRAY || type == TEXTURE_TYPE_TEXTURE_2D_ARRAY)
+        {
+            *offset = params.m_Slice;
+            return params.m_LayerCount;
+        }
+        if (IsTextureType3D(type) || type == TEXTURE_TYPE_TEXTURE_3D)
+        {
+            *offset = params.m_Z;
+            return params.m_Depth;
+        }
+        *offset = 0;
+        return 0;
+    }
+
+    // A sub-update must stay within the storage of its level, which only a full upload of that level defines
+    static bool IsSubUpdateValid(OpenGLContext* context, const OpenGLTexture* tex, const TextureParams& params)
+    {
+        if (!HasTextureStorage(context, tex) || params.m_MipMap >= 16 || !(tex->m_AllocatedMipMapMask & (1u << params.m_MipMap)))
+        {
+            return false;
+        }
+        const OpenGLTexture::LevelSize& size = tex->m_AllocatedLevelSizes[params.m_MipMap];
+        uint32_t offset;
+        uint32_t extent = GetUploadExtent(tex, params, &offset);
+        return params.m_X <= size.m_Width && params.m_Width <= size.m_Width - params.m_X &&
+               params.m_Y <= size.m_Height && params.m_Height <= size.m_Height - params.m_Y &&
+               offset <= size.m_Extent && extent <= size.m_Extent - offset;
+    }
+
     static bool OpenGLIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
     {
         OpenGLContext* context = (OpenGLContext*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return !params.m_SubUpdate || (HasTextureStorage(context, tex) && (tex->m_AllocatedMipMapMask & (1u << params.m_MipMap)));
+        return !params.m_SubUpdate || IsSubUpdateValid(context, tex, params);
     }
 
     static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& params)
@@ -6254,9 +6291,9 @@ static inline bool IsNativeContextLost()
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
 
-        if (params.m_SubUpdate && !HasTextureStorage(context, tex))
+        if (params.m_SubUpdate && !IsSubUpdateValid(context, tex, params))
         {
-            dmLogWarning("Skipped a texture sub-update: the texture content was lost with the graphics context, upload the whole texture first");
+            dmLogWarning("Skipped a texture sub-update of mip level %u: the level isn't allocated (or its content was lost with the graphics context), upload the whole level first", (uint32_t)params.m_MipMap);
             return;
         }
 
@@ -6299,12 +6336,6 @@ static inline bool IsNativeContextLost()
         {
             if (params.m_MipMap == 0)
             {
-                // Old higher levels may no longer match the new base dimensions.
-                if (tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height)
-                {
-                    tex->m_AllocatedMipMapMask = 0;
-                }
-
                 tex->m_Base.m_Width  = params.m_Width;
                 tex->m_Base.m_Height = params.m_Height;
                 tex->m_Base.m_Depth  = params.m_Depth;
@@ -6560,6 +6591,11 @@ static inline bool IsNativeContextLost()
 
         if (!params.m_SubUpdate && params.m_MipMap < 16)
         {
+            uint32_t offset;
+            OpenGLTexture::LevelSize& size = tex->m_AllocatedLevelSizes[params.m_MipMap];
+            size.m_Width  = params.m_Width;
+            size.m_Height = params.m_Height;
+            size.m_Extent = GetUploadExtent(tex, params, &offset);
             tex->m_AllocatedMipMapMask |= 1u << params.m_MipMap;
         }
     }

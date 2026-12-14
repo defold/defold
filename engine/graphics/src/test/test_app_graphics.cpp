@@ -36,6 +36,7 @@
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
 #include "../opengl/graphics_opengl_defines.h"
+#include "../opengl/graphics_opengl_private.h"
 #endif
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
@@ -2023,9 +2024,10 @@ struct PipelineStateRestoreTest : ITest
 };
 
 // Run with "opengl texture-subupdate-restore". A texture whose GL object was lost with the context has no storage, so
-// a sub-update has nothing to write into until the whole texture is uploaded again. Verifies that such a sub-update is
-// rejected and skipped, and that it works again after a full upload. Guards against glTexSubImage2D failing with
-// GL_INVALID_OPERATION on a fresh texture after a WebGL restore.
+// a sub-update has nothing to write into until the mip level is uploaded again. Verifies that such a sub-update is
+// rejected and skipped, also for a mip level that the upload after the restore didn't allocate, and that it works again
+// after a full upload of the level. Guards against glTexSubImage2D failing with GL_INVALID_OPERATION on a fresh
+// texture after a WebGL restore.
 struct TextureSubUpdateRestoreTest : ITest
 {
     dmGraphics::HTexture m_Texture;
@@ -2034,14 +2036,16 @@ struct TextureSubUpdateRestoreTest : ITest
     {
     }
 
-    static dmGraphics::TextureParams MakeParams(const uint8_t* data, uint32_t size, bool sub_update)
+    static dmGraphics::TextureParams MakeParams(const uint8_t* data, uint32_t size, bool sub_update, uint8_t mip = 0)
     {
+        uint32_t level_size = 4 >> mip;
         dmGraphics::TextureParams params;
         params.m_Format    = dmGraphics::TEXTURE_FORMAT_RGBA;
         params.m_Data      = data;
         params.m_DataSize  = size;
-        params.m_Width     = sub_update ? 2 : 4;
-        params.m_Height    = sub_update ? 2 : 4;
+        params.m_MipMap    = mip;
+        params.m_Width     = sub_update ? level_size / 2 : level_size;
+        params.m_Height    = sub_update ? level_size / 2 : level_size;
         params.m_X         = sub_update ? 1 : 0;
         params.m_Y         = sub_update ? 1 : 0;
         params.m_SubUpdate = sub_update;
@@ -2074,14 +2078,19 @@ struct TextureSubUpdateRestoreTest : ITest
         creation_params.m_Height         = 4;
         creation_params.m_OriginalWidth  = 4;
         creation_params.m_OriginalHeight = 4;
+        creation_params.m_MipMapCount    = 2;
         m_Texture = dmGraphics::NewTexture(context, creation_params);
 
         uint8_t full[4 * 4 * 4] = {};
         uint8_t part[2 * 2 * 4] = {};
         dmGraphics::TextureParams full_params = MakeParams(full, sizeof(full), false);
         dmGraphics::TextureParams part_params = MakeParams(part, sizeof(part), true);
+        dmGraphics::TextureParams mip1_full_params = MakeParams(full, 2 * 2 * 4, false, 1);
+        dmGraphics::TextureParams mip1_part_params = MakeParams(part, 1 * 1 * 4, true, 1);
         dmGraphics::SetTexture(context, m_Texture, full_params);
+        dmGraphics::SetTexture(context, m_Texture, mip1_full_params);
         Check(engine, dmGraphics::IsTextureUploadValid(context, m_Texture, part_params), "sub-update rejected before the loss");
+        Check(engine, dmGraphics::IsTextureUploadValid(context, m_Texture, mip1_part_params), "mip 1 sub-update rejected before the loss");
 
         dmGraphics::InvalidateGraphicsHandles(context);
         dmGraphics::RecreateGraphicsHandles(context);
@@ -2095,6 +2104,15 @@ struct TextureSubUpdateRestoreTest : ITest
         Check(engine, dmGraphics::IsTextureUploadValid(context, m_Texture, part_params), "sub-update rejected after a full upload");
         dmGraphics::SetTexture(context, m_Texture, part_params);
         Check(engine, glGetError() == GL_NO_ERROR, "sub-update after a full upload raised a GL error");
+
+        // The upload of mip 0 recreated the GL object, but mip 1 has no storage until it is uploaded too
+        Check(engine, !dmGraphics::IsTextureUploadValid(context, m_Texture, mip1_part_params), "mip 1 sub-update accepted before mip 1 was uploaded");
+        dmGraphics::SetTexture(context, m_Texture, mip1_part_params);
+        Check(engine, glGetError() == GL_NO_ERROR, "mip 1 sub-update before mip 1 was uploaded raised a GL error");
+
+        dmGraphics::SetTexture(context, m_Texture, mip1_full_params);
+        dmGraphics::SetTexture(context, m_Texture, mip1_part_params);
+        Check(engine, glGetError() == GL_NO_ERROR, "mip 1 sub-update after a full upload of mip 1 raised a GL error");
     }
 
     void AfterFlip(EngineCtx* engine) override
@@ -2314,6 +2332,421 @@ struct ProgramCreatedWhileLostTest : ITest
         engine->m_Running = 0;
     }
 };
+
+// Run with "opengl texture-array-layer-change". Each mip level keeps the storage of its own last full upload, whatever
+// is uploaded to mip 0 later (more layers, more depth, a larger size, another layer count of a cube map, another
+// format) and in whatever order the levels are uploaded. Verifies that a sub-update outside a level's storage is
+// skipped without a GL error and that one inside it is applied. Guards against writes into storage GL doesn't have,
+// and against skipping valid sub-updates.
+struct TextureArrayLayerChangeTest : ITest
+{
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Type           = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        creation_params.m_Width          = 4;
+        creation_params.m_Height         = 4;
+        creation_params.m_OriginalWidth  = 4;
+        creation_params.m_OriginalHeight = 4;
+        creation_params.m_LayerCount     = 2;
+        creation_params.m_MipMapCount    = 2;
+        dmGraphics::HTexture texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t data[4 * 4 * 4 * 2] = {};
+        dmGraphics::TextureParams params;
+        params.m_Format     = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_Data       = data;
+        params.m_MinFilter  = dmGraphics::TEXTURE_FILTER_NEAREST;
+        params.m_MagFilter  = dmGraphics::TEXTURE_FILTER_NEAREST;
+        params.m_LayerCount = 1;
+        params.m_Width = params.m_Height = 4; params.m_DataSize = 4 * 4 * 4; params.m_MipMap = 0;
+        dmGraphics::SetTexture(context, texture, params);
+        params.m_Width = params.m_Height = 2; params.m_DataSize = 2 * 2 * 4; params.m_MipMap = 1;
+        dmGraphics::SetTexture(context, texture, params);
+
+        // Same size, one more layer
+        params.m_LayerCount = 2;
+        params.m_Width = params.m_Height = 4; params.m_DataSize = 4 * 4 * 4; params.m_MipMap = 0;
+        dmGraphics::SetTexture(context, texture, params);
+        DrainGLErrors();
+
+        params.m_SubUpdate  = true;
+        params.m_Slice      = 1;
+        params.m_LayerCount = 1;
+        params.m_Width = params.m_Height = 2; params.m_DataSize = 2 * 2 * 4; params.m_MipMap = 1;
+                dmGraphics::SetTexture(context, texture, params);
+        GLenum error = glGetError();
+        if (error != GL_NO_ERROR)
+        {
+            dmLogError("Texture array layer change: the sub-update of a new layer of mip 1 raised GL error 0x%x", error);
+            engine->m_Failed = true;
+        }
+        dmGraphics::DeleteTexture(context, texture);
+
+        // A cube map is created with 6 layers (res_texture), but resource.set_texture uploads mip 0 with a layer count
+        // of 1 at the same size: mip 1 keeps its storage, and its sub-update must not be skipped
+        for (uint32_t variant = 0; variant < 2; ++variant)
+        {
+            uint8_t reset_layers = variant == 0 ? 1 : 6;
+            dmGraphics::TextureCreationParams cube_creation;
+            cube_creation.m_Type           = dmGraphics::TEXTURE_TYPE_CUBE_MAP;
+            cube_creation.m_Width          = 4;
+            cube_creation.m_Height         = 4;
+            cube_creation.m_OriginalWidth  = 4;
+            cube_creation.m_OriginalHeight = 4;
+            cube_creation.m_LayerCount     = 6;
+            cube_creation.m_MipMapCount    = 2;
+            dmGraphics::HTexture cube = dmGraphics::NewTexture(context, cube_creation);
+
+            uint8_t zeros[4 * 4 * 4 * 6] = {};
+            dmGraphics::TextureParams cp;
+            cp.m_Format     = dmGraphics::TEXTURE_FORMAT_RGBA;
+            cp.m_Data       = zeros;
+            cp.m_MinFilter  = dmGraphics::TEXTURE_FILTER_NEAREST;
+            cp.m_MagFilter  = dmGraphics::TEXTURE_FILTER_NEAREST;
+            cp.m_LayerCount = 6;
+            cp.m_Width = cp.m_Height = 4; cp.m_DataSize = 4 * 4 * 4; cp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, cube, cp);
+            cp.m_Width = cp.m_Height = 2; cp.m_DataSize = 2 * 2 * 4; cp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, cube, cp);
+
+            cp.m_LayerCount = reset_layers;
+            cp.m_Width = cp.m_Height = 4; cp.m_DataSize = 4 * 4 * 4; cp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, cube, cp);
+
+            uint8_t red[2 * 2 * 4 * 6];
+            for (uint32_t p = 0; p < sizeof(red); p += 4)
+            {
+                red[p] = 255; red[p + 1] = 0; red[p + 2] = 0; red[p + 3] = 255;
+            }
+            cp.m_Data       = red;
+            cp.m_SubUpdate  = true;
+            cp.m_LayerCount = 1;
+            cp.m_X = cp.m_Y = 0;
+            cp.m_Width = cp.m_Height = 2; cp.m_DataSize = 2 * 2 * 4; cp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, cube, cp);
+            DrainGLErrors();
+
+            void* handle = 0;
+            dmGraphics::GetTextureHandle(cube, &handle);
+            GLuint fbo = 0;
+            GLint previous_fbo = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
+            glGenFramebuffers(1, &fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X, *(GLuint*) handle, 1);
+            uint8_t pixel[4] = {};
+            GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+            glBindFramebuffer(GL_FRAMEBUFFER, previous_fbo);
+            glDeleteFramebuffers(1, &fbo);
+            DrainGLErrors();
+            if (pixel[0] != 255)
+            {
+                dmLogError("Texture array layer change: the sub-update of mip 1 of a cube map was skipped after a same-size full upload of mip 0 with layer count %u (fbo status 0x%x)", reset_layers, status);
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(context, cube);
+        }
+
+        // A full upload of mip 0 of a 3D texture with more depth at the same width and height leaves mip 1 with the
+        // previous depth: a sub-update of a new slice of mip 1 must be skipped
+        {
+            dmGraphics::TextureCreationParams vol_creation;
+            vol_creation.m_Type           = dmGraphics::TEXTURE_TYPE_3D;
+            vol_creation.m_Width          = 4;
+            vol_creation.m_Height         = 4;
+            vol_creation.m_Depth          = 2;
+            vol_creation.m_OriginalWidth  = 4;
+            vol_creation.m_OriginalHeight = 4;
+            vol_creation.m_OriginalDepth  = 2;
+            vol_creation.m_MipMapCount    = 2;
+            dmGraphics::HTexture vol = dmGraphics::NewTexture(context, vol_creation);
+            uint8_t vdata[4 * 4 * 4 * 4] = {};
+            dmGraphics::TextureParams vp;
+            vp.m_Format    = dmGraphics::TEXTURE_FORMAT_RGBA;
+            vp.m_Data      = vdata;
+            vp.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+            vp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+            vp.m_Width = vp.m_Height = 4; vp.m_Depth = 2; vp.m_DataSize = 4 * 4 * 4; vp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, vol, vp);
+            vp.m_Width = vp.m_Height = 2; vp.m_Depth = 1; vp.m_DataSize = 2 * 2 * 4; vp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, vol, vp);
+            vp.m_Width = vp.m_Height = 4; vp.m_Depth = 4; vp.m_DataSize = 4 * 4 * 4; vp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, vol, vp);
+            DrainGLErrors();
+            vp.m_SubUpdate = true;
+            vp.m_X = vp.m_Y = 0; vp.m_Z = 1;
+            vp.m_Width = vp.m_Height = 2; vp.m_Depth = 1; vp.m_DataSize = 2 * 2 * 4; vp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, vol, vp);
+            GLenum verror = glGetError();
+            if (verror != GL_NO_ERROR)
+            {
+                dmLogError("Texture array layer change: the sub-update of a new slice of mip 1 of a 3D texture raised GL error 0x%x", verror);
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(context, vol);
+        }
+
+        // Each level keeps the storage of its own last full upload: a sub-update in another format and a new full
+        // upload of mip 0 don't take mip 1's storage away, and a larger mip 0 doesn't make mip 1 larger
+        {
+            dmGraphics::TextureCreationParams fc;
+            fc.m_Width = fc.m_Height = fc.m_OriginalWidth = fc.m_OriginalHeight = 4;
+            fc.m_MipMapCount = 2;
+            dmGraphics::HTexture ft = dmGraphics::NewTexture(context, fc);
+            uint8_t zeros[4 * 4 * 4] = {};
+            dmGraphics::TextureParams fp;
+            fp.m_Format    = dmGraphics::TEXTURE_FORMAT_RGBA;
+            fp.m_Data      = zeros;
+            fp.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+            fp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+            fp.m_Width = fp.m_Height = 4; fp.m_DataSize = 4 * 4 * 4; fp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, ft, fp);
+            fp.m_Width = fp.m_Height = 2; fp.m_DataSize = 2 * 2 * 4; fp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, ft, fp);
+            // Sub-update of mip 0 with RGB data (desktop GL converts it into the RGBA8 level)
+            uint8_t rgb[2 * 2 * 3] = {};
+            dmGraphics::TextureParams sp = fp;
+            sp.m_Format = dmGraphics::TEXTURE_FORMAT_RGB;
+            sp.m_Data = rgb; sp.m_DataSize = sizeof(rgb);
+            sp.m_SubUpdate = true; sp.m_X = sp.m_Y = 0;
+            sp.m_Width = sp.m_Height = 2; sp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, ft, sp);
+            GLenum sub_error = glGetError();
+
+            // Same size, same format as the allocation
+            fp.m_Width = fp.m_Height = 4; fp.m_DataSize = 4 * 4 * 4; fp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, ft, fp);
+            DrainGLErrors();
+
+            uint8_t red[2 * 2 * 4];
+            for (uint32_t p = 0; p < sizeof(red); p += 4)
+            {
+                red[p] = 255; red[p + 1] = 0; red[p + 2] = 0; red[p + 3] = 255;
+            }
+            dmGraphics::TextureParams mp = fp;
+            mp.m_Data = red; mp.m_DataSize = sizeof(red);
+            mp.m_SubUpdate = true; mp.m_X = mp.m_Y = 0;
+            mp.m_Width = mp.m_Height = 2; mp.m_MipMap = 1;
+            bool valid = dmGraphics::IsTextureUploadValid(context, ft, mp);
+            dmGraphics::SetTexture(context, ft, mp);
+            DrainGLErrors();
+
+            void* handle = 0;
+            dmGraphics::GetTextureHandle(ft, &handle);
+            GLint level1_width = 0;
+            glBindTexture(GL_TEXTURE_2D, *(GLuint*) handle);
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 1, GL_TEXTURE_WIDTH, &level1_width);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            GLuint fbo = 0;
+            GLint previous_fbo = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
+            glGenFramebuffers(1, &fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *(GLuint*) handle, 1);
+            uint8_t pixel[4] = {};
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+            glBindFramebuffer(GL_FRAMEBUFFER, previous_fbo);
+            glDeleteFramebuffers(1, &fbo);
+            DrainGLErrors();
+            if (sub_error == GL_NO_ERROR && level1_width == 2 && (!valid || pixel[0] != 255))
+            {
+                dmLogError("Texture array layer change: the sub-update of mip 1 was skipped after a sub-update in another format and a full upload of mip 0 (valid %d, pixel %u)", valid, pixel[0]);
+                engine->m_Failed = true;
+            }
+
+            fp.m_Width = fp.m_Height = 8; fp.m_DataSize = 8 * 8 * 4; fp.m_MipMap = 0;
+            uint8_t large[8 * 8 * 4] = {};
+            fp.m_Data = large;
+            dmGraphics::SetTexture(context, ft, fp);
+            DrainGLErrors();
+            uint8_t level1_data[4 * 4 * 4] = {};
+            mp.m_Data = level1_data; mp.m_DataSize = sizeof(level1_data);
+            mp.m_Width = mp.m_Height = 4;
+            if (dmGraphics::IsTextureUploadValid(context, ft, mp))
+            {
+                dmLogError("Texture array layer change: a 4x4 sub-update of mip 1 was accepted, but mip 1 was allocated at 2x2");
+                engine->m_Failed = true;
+            }
+            dmGraphics::SetTexture(context, ft, mp);
+            GLenum large_error = glGetError();
+            if (large_error != GL_NO_ERROR)
+            {
+                dmLogError("Texture array layer change: a sub-update of mip 1 beyond its 2x2 storage raised GL error 0x%x", large_error);
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(context, ft);
+        }
+
+        // Mips uploaded in any order, after a restore, and emulated arrays: mip 1 has storage of the right size, so its
+        // sub-update must be applied without a GL error
+        {
+            dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+            struct Case { const char* m_Label; dmGraphics::TextureType m_Type; dmGraphics::TextureFormat m_Format; uint32_t m_Layers; bool m_Emulated; bool m_Restore; bool m_Mip1First; };
+            const Case cases[] = {
+                { "2D array, mip 1 uploaded before mip 0",        dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, false, false, true },
+                { "3D, mip 1 uploaded before mip 0",              dmGraphics::TEXTURE_TYPE_3D,       dmGraphics::TEXTURE_FORMAT_RGBA, 2, false, false, true },
+                { "2D RGB, mip 1 uploaded before mip 0",          dmGraphics::TEXTURE_TYPE_2D,       dmGraphics::TEXTURE_FORMAT_RGB,  1, false, false, true },
+                { "2D RGBA, mip 1 uploaded before mip 0",         dmGraphics::TEXTURE_TYPE_2D,       dmGraphics::TEXTURE_FORMAT_RGBA, 1, false, false, true },
+                { "2D array, restore, mip 1 re-uploaded first",   dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, false, true,  true },
+                { "2D array, restore, mips in order",             dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, false, true,  false },
+                { "emulated 2D array (no texture arrays)",        dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, true,  false, false },
+                { "emulated 2D array, restore",                   dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, true,  true,  false },
+            };
+            for (uint32_t ci = 0; ci < DM_ARRAY_SIZE(cases); ++ci)
+            {
+                const Case& c = cases[ci];
+                uint32_t array_support = gl_context->m_TextureArraySupport;
+                if (c.m_Emulated)
+                {
+                    gl_context->m_TextureArraySupport = 0;
+                }
+                bool is_3d = c.m_Type == dmGraphics::TEXTURE_TYPE_3D;
+                bool is_array = c.m_Type == dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+                dmGraphics::TextureCreationParams tc;
+                tc.m_Type = c.m_Type;
+                tc.m_Width = tc.m_Height = tc.m_OriginalWidth = tc.m_OriginalHeight = 4;
+                tc.m_Depth = c.m_Layers; tc.m_OriginalDepth = c.m_Layers;
+                tc.m_LayerCount = c.m_Layers;
+                tc.m_MipMapCount = 2;
+                dmGraphics::HTexture t = dmGraphics::NewTexture(context, tc);
+                gl_context->m_TextureArraySupport = array_support;
+                uint32_t bpp = c.m_Format == dmGraphics::TEXTURE_FORMAT_RGB ? 3 : 4;
+                uint8_t zeros[4 * 4 * 4 * 2] = {};
+                dmGraphics::TextureParams tp;
+                tp.m_Format = c.m_Format; tp.m_Data = zeros;
+                tp.m_MinFilter = tp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+                tp.m_LayerCount = c.m_Layers;
+                tp.m_Depth = is_3d ? c.m_Layers : 1;
+                dmGraphics::TextureParams mip0 = tp; mip0.m_Width = mip0.m_Height = 4; mip0.m_DataSize = 4 * 4 * bpp; mip0.m_MipMap = 0;
+                dmGraphics::TextureParams mip1 = tp; mip1.m_Width = mip1.m_Height = 2; mip1.m_DataSize = 2 * 2 * bpp; mip1.m_MipMap = 1;
+                mip1.m_Depth = 1;
+                if (c.m_Restore)
+                {
+                    dmGraphics::SetTexture(context, t, mip0);
+                    dmGraphics::SetTexture(context, t, mip1);
+                    dmGraphics::InvalidateGraphicsHandles(context);
+                    dmGraphics::RecreateGraphicsHandles(context);
+                }
+                if (c.m_Mip1First)
+                {
+                    dmGraphics::SetTexture(context, t, mip1);
+                    dmGraphics::SetTexture(context, t, mip0);
+                }
+                else
+                {
+                    dmGraphics::SetTexture(context, t, mip0);
+                    dmGraphics::SetTexture(context, t, mip1);
+                }
+                DrainGLErrors();
+
+                uint8_t sub[2 * 2 * 4];
+                for (uint32_t p = 0; p < sizeof(sub); p += bpp)
+                {
+                    sub[p] = 255; sub[p + 1] = 0; sub[p + 2] = 0;
+                    if (bpp == 4)
+                    {
+                        sub[p + 3] = 255;
+                    }
+                }
+                dmGraphics::TextureParams sp = mip1;
+                sp.m_Data = sub; sp.m_DataSize = 2 * 2 * bpp;
+                sp.m_SubUpdate = true; sp.m_X = sp.m_Y = 0; sp.m_Z = 0; sp.m_Slice = 0;
+                sp.m_LayerCount = 1; sp.m_Depth = 1;
+                dmGraphics::SetTexture(context, t, sp);
+                GLenum error = glGetError();
+                DrainGLErrors();
+
+                void* handle = 0;
+                dmGraphics::GetTextureHandle(t, &handle);
+                GLenum target = is_3d ? GL_TEXTURE_3D : ((is_array && !c.m_Emulated) ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D);
+                GLint w1 = 0;
+                glBindTexture(target, *(GLuint*) handle);
+                glGetTexLevelParameteriv(target, 1, GL_TEXTURE_WIDTH, &w1);
+                glBindTexture(target, 0);
+                GLuint fbo = 0;
+                GLint previous_fbo = 0;
+                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
+                glGenFramebuffers(1, &fbo);
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                if (target == GL_TEXTURE_2D)
+                {
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *(GLuint*) handle, 1);
+                }
+                else
+                {
+                    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, *(GLuint*) handle, 1, 0);
+                }
+                uint8_t pixel[4] = {};
+                glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+                glBindFramebuffer(GL_FRAMEBUFFER, previous_fbo);
+                glDeleteFramebuffers(1, &fbo);
+                DrainGLErrors();
+                if (w1 == 2 && (pixel[0] != 255 || error != GL_NO_ERROR))
+                {
+                    dmLogError("Texture array layer change (%s): mip 1 has 2x2 storage but its sub-update was skipped (pixel %u) or raised GL error 0x%x", c.m_Label, pixel[0], error);
+                    engine->m_Failed = true;
+                }
+                dmGraphics::DeleteTexture(context, t);
+            }
+        }
+
+        // An offset near 2^32 must not wrap around in the check: the sub-update is far outside the level
+        {
+            dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+            struct Case { const char* m_Label; dmGraphics::TextureType m_Type; uint32_t m_X; uint32_t m_Slice; uint32_t m_Z; };
+            const Case cases[] = {
+                { "2D, x = 0xffffffff",           dmGraphics::TEXTURE_TYPE_2D,       0xffffffffu, 0, 0 },
+                { "2D array, slice = 0xffffffff", dmGraphics::TEXTURE_TYPE_2D_ARRAY, 0, 0xffffffffu, 0 },
+                { "3D, z = 0xffffffff",           dmGraphics::TEXTURE_TYPE_3D,       0, 0, 0xffffffffu },
+            };
+            for (uint32_t ci = 0; ci < DM_ARRAY_SIZE(cases); ++ci)
+            {
+                const Case& c = cases[ci];
+                dmGraphics::TextureCreationParams tc;
+                tc.m_Type = c.m_Type;
+                tc.m_Width = tc.m_Height = tc.m_OriginalWidth = tc.m_OriginalHeight = 4;
+                tc.m_Depth = tc.m_OriginalDepth = 2;
+                tc.m_LayerCount = 2;
+                dmGraphics::HTexture t = dmGraphics::NewTexture(context, tc);
+                uint8_t zeros[4 * 4 * 4 * 2] = {};
+                dmGraphics::TextureParams tp;
+                tp.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA; tp.m_Data = zeros;
+                tp.m_MinFilter = tp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+                tp.m_Width = tp.m_Height = 4; tp.m_Depth = 2; tp.m_LayerCount = 2; tp.m_DataSize = 4 * 4 * 4;
+                dmGraphics::SetTexture(context, t, tp);
+                DrainGLErrors();
+
+                uint8_t sub[2 * 2 * 4] = {};
+                dmGraphics::TextureParams sp = tp;
+                sp.m_Data = sub; sp.m_DataSize = sizeof(sub);
+                sp.m_SubUpdate = true;
+                sp.m_X = c.m_X; sp.m_Y = 0; sp.m_Slice = c.m_Slice; sp.m_Z = c.m_Z;
+                sp.m_Width = sp.m_Height = 2; sp.m_Depth = 1; sp.m_LayerCount = 1;
+                uint8_t verify = gl_context->m_BaseContext.m_VerifyGraphicsCalls;
+                gl_context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+                dmGraphics::SetTexture(context, t, sp);
+                GLenum error = glGetError();
+                gl_context->m_BaseContext.m_VerifyGraphicsCalls = verify;
+                DrainGLErrors();
+                if (error != GL_NO_ERROR)
+                {
+                    dmLogError("Texture array layer change (%s): a sub-update outside the level wasn't skipped and raised GL error 0x%x", c.m_Label, error);
+                    engine->m_Failed = true;
+                }
+                dmGraphics::DeleteTexture(context, t);
+            }
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        engine->m_Running = 0;
+    }
+};
+
 #endif
 
 // Run with "opengl render-target-restore". Render targets of each attachment kind are drawn to and
@@ -3883,6 +4316,10 @@ static void* EngineCreate(int argc, char** argv)
         dmLogInfo("test_app_graphics: running ProgramCreatedWhileLostTest");
         engine->m_Test = new ProgramCreatedWhileLostTest();
     }
+    else if (HasArgument("texture-array-layer-change"))
+    {
+        engine->m_Test = new TextureArrayLayerChangeTest();
+    }
     else if (HasArgument("texture-subupdate-restore"))
     {
         dmLogInfo("test_app_graphics: running TextureSubUpdateRestoreTest");
@@ -4242,7 +4679,7 @@ int main(int argc, char **argv)
         return 1;
     jc_test_init(&argc, argv);
     int result = jc_test_run_all();
-    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore") || HasArgument("texture-subupdate-restore") || HasArgument("program-created-while-lost"))
+    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore") || HasArgument("texture-subupdate-restore") || HasArgument("texture-array-layer-change") || HasArgument("program-created-while-lost"))
     {
         printf("GRAPHICS_BUFFER_REPLACEMENT_RESULT=%d\n", result);
         fflush(stdout);

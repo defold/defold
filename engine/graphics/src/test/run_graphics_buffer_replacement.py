@@ -14,6 +14,7 @@ MODES = (('buffer-replacement', ('metal', 'opengl')),
          ('render-target-restore', ('opengl',)),
          ('pipeline-state-restore', ('opengl',)),
          ('texture-subupdate-restore', ('opengl',)),
+         ('texture-array-layer-change', ('opengl',)),
          ('program-created-while-lost', ('opengl',)))
 
 
