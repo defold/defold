@@ -23,7 +23,7 @@ import com.dynamo.graphics.proto.Graphics;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.EnumSet;
 
 import static com.dynamo.bob.pipeline.ShaderProgramBuilder.buildResultsToShaderDescBuildResults;
 
@@ -122,7 +122,8 @@ public class ShaderProgramBuilderEditor {
         }
 
         try {
-            HashMap<Graphics.ShaderDesc.ShaderType, Boolean> shaderTypeKeys = new HashMap<>();
+            // Stage order (vertex, fragment) keeps the merged reflection deterministic.
+            EnumSet<Graphics.ShaderDesc.ShaderType> shaderTypes = EnumSet.noneOf(Graphics.ShaderDesc.ShaderType.class);
             ArrayList<ShaderProgramBuilder.ShaderBuildResult> shaderBuildResults = new ArrayList<>();
 
             for (Graphics.ShaderDesc.Language shaderLanguage : shaderLanguages) {
@@ -132,9 +133,7 @@ public class ShaderProgramBuilderEditor {
                         continue;
                     }
 
-                    if (!shaderTypeKeys.containsKey(shaderModule.type)) {
-                        shaderTypeKeys.put(shaderModule.type, true);
-                    }
+                    shaderTypes.add(shaderModule.type);
 
                     Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
                     byte[] source;
@@ -172,7 +171,7 @@ public class ShaderProgramBuilderEditor {
             ShaderProgramBuilder.ShaderCompileResult compileResult = new ShaderProgramBuilder.ShaderCompileResult();
             compileResult.setShaderSourcePaths(shaderModuleDescsArrayList);
 
-            for(Graphics.ShaderDesc.ShaderType type : shaderTypeKeys.keySet()) {
+            for (Graphics.ShaderDesc.ShaderType type : shaderTypes) {
                 SPIRVReflector reflector = pipeline.getReflectionData(type);
                 if (reflector != null) {
                     compileResult.reflectors.add(reflector);
