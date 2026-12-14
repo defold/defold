@@ -1082,6 +1082,63 @@ TEST_F(VulkanWindowResizeTest, FailedTextureUploadCanRetry)
     DrawFrame();
 }
 
+static void TextureUploadComplete(HTexture, void* user_data)
+{
+    *(bool*) user_data = true;
+}
+
+static bool UploadTextureAndWait(HContext context, HJobContext jobs, HTexture texture, const TextureParams& params)
+{
+    bool complete = false;
+    SetTextureAsync(context, texture, params, TextureUploadComplete, &complete);
+    // The main-thread callback runs after the worker releases its staging allocation.
+    const uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
+    while (!complete && dmTime::GetMonotonicTime() < deadline)
+    {
+        JobSystemUpdate(jobs, 0);
+    }
+
+    if (!complete)
+    {
+        // Drain the worker before restoring the submit hook or releasing the callback data.
+        VulkanStopAsyncProcessing((VulkanContext*) context);
+        JobSystemUpdate(jobs, 0);
+        return false;
+    }
+
+    return true;
+}
+
+// Failed worker submissions must restore the mip layout and finish the job so the same texture can be retried.
+TEST_F(VulkanWindowResizeTest, FailedAsyncTextureUploadCanRetry)
+{
+    VulkanContext* context = (VulkanContext*) m_Context;
+    ASSERT_TRUE(context->m_AsyncProcessingSupport);
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 1;
+    HTexture handle = NewTexture(m_Context, creation);
+    VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, handle);
+    const uint32_t pixel = 0xff00ff00;
+    TextureParams params;
+    params.m_Width = params.m_Height = 1;
+    params.m_Data = &pixel;
+    params.m_DataSize = sizeof(pixel);
+
+    PFN_vkQueueSubmit queue_submit = vkQueueSubmit;
+    vkQueueSubmit = FailQueueSubmit;
+    bool complete = UploadTextureAndWait(m_Context, m_Jobs, handle, params);
+    vkQueueSubmit = queue_submit;
+    ASSERT_TRUE(complete);
+    EXPECT_EQ(VK_IMAGE_LAYOUT_UNDEFINED, texture->m_ImageLayout[0]);
+    EXPECT_EQ(TEXTURE_STATUS_OK, GetTextureStatusFlags(m_Context, handle));
+
+    ASSERT_TRUE(UploadTextureAndWait(m_Context, m_Jobs, handle, params));
+    EXPECT_EQ(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, texture->m_ImageLayout[0]);
+    EXPECT_EQ(TEXTURE_STATUS_OK, GetTextureStatusFlags(m_Context, handle));
+    DeleteTexture(m_Context, handle);
+    DrawFrame();
+}
+
 // A failed pre-frame submission must leave the slot fence signaled and the queued copies available for retry.
 TEST_F(VulkanWindowResizeTest, FailedPendingUploadBatchCanRetry)
 {
