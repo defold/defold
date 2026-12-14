@@ -20,6 +20,7 @@
 #include <dlib/log.h>
 #include "../graphics.h"
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+#include <platform/window.hpp>
 #include "../opengl/graphics_opengl_defines.h"
 #endif
 
@@ -64,10 +65,18 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
 #if defined(GL_DOUBLEBUFFER)
-// A desktop window read must use the back buffer and restore the extension's read buffer.
+// Window reads must use the back buffer and preserve the caller's read buffer
+// even when the read and draw framebuffers differ.
 static bool CheckWindowReadBuffer(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
 {
     using namespace dmGraphics;
+    PFNGLBINDFRAMEBUFFERPROC bind_framebuffer = (PFNGLBINDFRAMEBUFFERPROC) dmPlatform::GetProcAddress(GetWindow(context), "glBindFramebuffer");
+    if (!bind_framebuffer)
+    {
+        dmLogError("Cannot test window readback because glBindFramebuffer is unavailable.");
+        return false;
+    }
+
     SetRenderTarget(context, 0, RenderTargetBindingParams());
     GLint previous = 0;
     glGetIntegerv(GL_READ_BUFFER, &previous);
@@ -81,8 +90,26 @@ static bool CheckWindowReadBuffer(dmGraphics::HContext context, dmGraphics::HRen
     {
         glReadBuffer(buffers[i]);
         SetRenderTarget(context, target, RenderTargetBindingParams());
+
+        // An extension can read the window while the engine draws offscreen.
+        bind_framebuffer(GL_READ_FRAMEBUFFER, 0);
+        GLint draw_framebuffer = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &draw_framebuffer);
+
         uint8_t pixel[4] = {};
         const ReadbackResult result = GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel));
+
+        GLint restored_read = 0;
+        GLint restored_draw = 0;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &restored_read);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &restored_draw);
+        if (restored_read != 0 || restored_draw != draw_framebuffer)
+        {
+            dmLogError("Window read restored read and draw framebuffers %d and %d. Expected 0 and %d.",
+                       restored_read, restored_draw, draw_framebuffer);
+            valid = false;
+        }
+
         SetRenderTarget(context, 0, RenderTargetBindingParams());
         GLint restored = 0;
         glGetIntegerv(GL_READ_BUFFER, &restored);

@@ -6234,6 +6234,7 @@ static void LogFrameBufferError(GLenum status)
         const bool select_read_buffer = separate && (rt || source_target == 0);
         GLenum read_buffer = GL_COLOR_ATTACHMENT0;
         GLint previous_read_framebuffer = 0;
+        GLint previous_draw_framebuffer = 0;
         if (bind_source)
         {
             glGetIntegerv(separate ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
@@ -6250,11 +6251,17 @@ static void LogFrameBufferError(GLenum status)
             }
 
             const GLuint framebuffer = rt ? GetGLHandle(context, multisampled ? rt->m_ResolveId : rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId();
-            glBindFramebuffer(read_target, framebuffer);
             // Only framebuffer zero uses GL_BACK. On iOS the window has its own FBO.
-            if (framebuffer == 0)
+            if (separate && framebuffer == 0)
             {
+                // NVIDIA on Windows can return black if an offscreen draw framebuffer stays bound.
+                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 read_buffer = GL_BACK;
+            }
+            else
+            {
+                glBindFramebuffer(read_target, framebuffer);
             }
         }
 
@@ -6275,6 +6282,12 @@ static void LogFrameBufferError(GLenum status)
         {
             glBindFramebuffer(read_target, previous_read_framebuffer);
         }
+
+        if (previous_draw_framebuffer)
+        {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
+        }
+
         if (error != GL_NO_ERROR)
         {
             LogGLError(error, __FUNCTION__, __LINE__);
