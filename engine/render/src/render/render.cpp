@@ -155,6 +155,7 @@ namespace dmRender
         context->m_Execution = execution;
         context->m_GraphicsService = service;
         context->m_RenderPauseReasons = 0;
+        context->m_ContextLostNotified = 0;
         context->m_RenderObjects.SetCapacity(params.m_MaxInstances);
         context->m_SystemFontMap = params.m_SystemFontMap;
         context->m_Recording.m_RenderScriptContext.m_CommandBufferSize = params.m_CommandBufferSize;
@@ -2339,10 +2340,12 @@ namespace dmRender
         // The context is safe to use from here on — tell the engine (which forwards to the component
         // worlds and to extensions owning private GPU state) before the resource worklist starts
         // re-uploading content.
-        if (context->m_ContextEventListener)
+        // A reload without a loss, or another one after the restore, restores nothing the listener saw lost
+        if (context->m_ContextEventListener && context->m_ContextLostNotified)
         {
             context->m_ContextEventListener(context->m_ContextEventListenerUserData, CONTEXT_RESTORED);
         }
+        context->m_ContextLostNotified = 0;
     }
 
     void UpdateResourceReload(HRenderContext context, float dt)
@@ -2456,11 +2459,13 @@ namespace dmRender
             CancelResourceReload(render_context);
             render_context->m_RenderPauseReasons |= RENDER_PAUSE_REASON_CONTEXT_LOST;
             dmGraphics::InvalidateGraphicsHandles(render_context->m_GraphicsContext);
-            if (render_context->m_ContextEventListener)
+            // A loss before the reload of the previous restore began repeats nothing to the native listener
+            if (render_context->m_ContextEventListener && !render_context->m_ContextLostNotified)
             {
                 render_context->m_ContextEventListener(render_context->m_ContextEventListenerUserData, CONTEXT_LOST);
             }
-            // NOTE: the matching CONTEXT_RESTORED is dispatched from StartResourceReload once the
+            render_context->m_ContextLostNotified = 1;
+            // NOTE: the matching CONTEXT_RESTORED is dispatched when the reload begins, once the
             // context is actually safe to use again, not at the raw platform restore event.
         }
         else if (event_type == dmRender::CONTEXT_RESTORED)

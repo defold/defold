@@ -186,7 +186,7 @@ namespace dmEngine
      * [icon:html5] or when the WebGPU device is lost. The lost notification is sent after rendering has
      * been paused. The restored notification is sent when `render.reload_resources()` starts, after the
      * context-level state has been restored and before the engine resources are recreated. A
-     * `render.reload_resources()` call without a preceding loss sends it as well.
+     * `render.reload_resources()` call without a preceding loss doesn't send it.
      * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
      * @struct
      * @name GraphicsContextEvent
@@ -310,7 +310,7 @@ namespace dmEngine
  * [icon:html5] or when the WebGPU device is lost. The lost notification is sent after rendering has
  * been paused. The restored notification is sent when `render.reload_resources()` starts, after the
  * context-level state has been restored and before the engine resources are recreated. A
- * `render.reload_resources()` call without a preceding loss sends it as well.
+ * `render.reload_resources()` call without a preceding loss doesn't send it.
  * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
  * @struct
  * @name EngineGraphicsContextEvent

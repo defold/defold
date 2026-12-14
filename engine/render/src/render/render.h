@@ -364,7 +364,8 @@ namespace dmRender
      * graphics handles invalidated. CONTEXT_RESTORED is dispatched at the point where the context
      * is safe to use again — after the context-level objects (extensions, VAO, render targets)
      * have been recreated at the start of a resource reload — NOT at the raw platform restore
-     * event (the GPU objects are still dead there).
+     * event (the GPU objects are still dead there). The two events alternate: a loss before the reload of the
+     * previous restore began is not reported again, and a reload without a loss reports no restore.
      */
     typedef void (*RenderContextEventListener)(void* user_data, RenderContextEvent event);
     void SetRenderContextEventListener(HRenderContext context, RenderContextEventListener listener, void* user_data);

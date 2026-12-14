@@ -558,6 +558,8 @@ namespace dmRender
         uint16_t                    m_RendererInitialized           : 1;
         uint16_t                    m_OwnsGraphicsService           : 1;
         uint16_t                    m_RunWhileIconified             : 1;
+        // CONTEXT_LOST was sent to the native listener and CONTEXT_RESTORED not yet, so that the two alternate
+        uint16_t                    m_ContextLostNotified           : 1;
     };
 
     struct BufferedRenderBuffer

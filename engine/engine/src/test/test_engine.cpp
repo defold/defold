@@ -2638,6 +2638,56 @@ static void RecordContextEvent(void* user_data, dmRender::RenderContextEvent eve
     recorder->m_Forward(recorder->m_ForwardUserData, event_type);
 }
 
+// A context can be lost again before the reload of its restore began, here twice while the window is hidden, and
+// a game can reload the resources without a loss. Verifies that the engine and the extensions get the lost and
+// restored events alternately, and that the reload cancelled by the second loss leaks no Lua references. Guards
+// against extensions seeing two losses in a row, or a restore of a context that wasn't lost, which would make them
+// recreate GPU objects that are still alive.
+TEST_F(EngineTest, ContextEventsAlternateOverRepeatedLoss)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    bool initialized = InitBuiltinRenderScriptTestEngine(engine);
+
+    int refs_before = 0;
+    int refs_after = 0;
+    bool resumed_when_shown = false;
+    memset(&g_ContextEventRecorder, 0, sizeof(g_ContextEventRecorder));
+    if (initialized)
+    {
+        dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
+        g_ContextEventRecorder.m_Forward         = engine->m_RenderContext->m_ContextEventListener;
+        g_ContextEventRecorder.m_ForwardUserData = engine->m_RenderContext->m_ContextEventListenerUserData;
+        dmRender::SetRenderContextEventListener(engine->m_RenderContext, RecordContextEvent, 0);
+
+        dmEngine::Step(engine);
+        refs_before = dmScript::GetLuaRefCount();
+        dmGraphics::IconifyWindow(engine->m_GraphicsContext);
+        for (int cycle = 0; cycle < 2; ++cycle)
+        {
+            graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+            dmEngine::Step(engine);
+            graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+            dmEngine::Step(engine);
+        }
+        dmPlatform::ShowWindow(engine->m_Window);
+        StepWhileRenderPaused(engine);
+        resumed_when_shown = !dmRender::IsRenderPaused(engine->m_RenderContext);
+
+        dmRender::StartResourceReload(engine->m_RenderContext, 0, 0);
+        StepWhileRenderPaused(engine);
+        refs_after = dmScript::GetLuaRefCount();
+        dmRender::SetRenderContextEventListener(engine->m_RenderContext, g_ContextEventRecorder.m_Forward, g_ContextEventRecorder.m_ForwardUserData);
+    }
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    ASSERT_TRUE(initialized);
+    ASSERT_TRUE(resumed_when_shown);
+    ASSERT_STREQ("LR", g_ContextEventRecorder.m_Sequence);
+    ASSERT_EQ(refs_before, refs_after);
+}
+
 // Nothing is rendered while the graphics context is lost. Verifies that the render script still receives
 // its messages in those frames. Guards against draw_debug_text messages piling up during the loss and
 // overflowing the text buffer in the first frame after the restore.
