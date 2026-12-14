@@ -68,7 +68,7 @@ finalization while the barrier is active.
 
 In legacy inline mode, a worker thread can reload a resource if its callbacks
 support running on that thread. The engine rejects attempts to register a
-component that captures render data while a worker reload is in progress. Once
+component that captures render data while any resource mutation is in progress. Once
 rendering uses captured data, the game owner must start resource changes and
 release the frame references.
 

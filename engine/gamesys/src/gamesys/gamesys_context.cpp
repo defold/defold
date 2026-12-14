@@ -39,7 +39,8 @@ namespace dmGameSystem
             {
                 return dmResource::RESULT_NOT_SUPPORTED;
             }
-            ++context->m_WorkerMutations;
+
+            ++context->m_ActiveMutations;
             return dmResource::RESULT_OK;
         }
 
@@ -52,7 +53,7 @@ namespace dmGameSystem
         if (!dmRender::IsRenderExecutionOwner(dmRender::GetRenderExecution(context->m_Params.m_RenderContext), dmRender::EXECUTION_OWNER_GAME))
         {
             DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
-            --context->m_WorkerMutations;
+            --context->m_ActiveMutations;
             return;
         }
         EndResourceMutation(context);
@@ -100,7 +101,7 @@ namespace dmGameSystem
     dmGameObject::Result RegisterComponentType(HContext context, const dmGameObject::ComponentType& type, const ComponentRenderType* render_type)
     {
         DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
-        if (render_type && context->m_WorkerMutations)
+        if (render_type && context->m_ActiveMutations)
         {
             return dmGameObject::RESULT_INVALID_OPERATION;
         }
@@ -120,7 +121,7 @@ namespace dmGameSystem
         return CheckRenderResult(BeginComponentRenderFrame(context->m_ComponentRenderContext), "begin");
     }
 
-    dmResource::Result BeginResourceMutation(HContext context)
+    static dmResource::Result BeginGameMutation(HContext context)
     {
         // Preserve synchronous setters in legacy inline callbacks, including render
         // scripts and PostUpdate. Captured components must opt into the barrier even
@@ -145,12 +146,33 @@ namespace dmGameSystem
         return dmResource::RESULT_OK;
     }
 
+    dmResource::Result BeginResourceMutation(HContext context)
+    {
+        // Keep the barrier policy stable through EndResourceMutation, including
+        // nested legacy reloads. Never hold the mutex while waiting for frames.
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+            ++context->m_ActiveMutations;
+        }
+        dmResource::Result result = BeginGameMutation(context);
+        if (result != dmResource::RESULT_OK)
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+            --context->m_ActiveMutations;
+        }
+
+        return result;
+    }
+
     void EndResourceMutation(HContext context)
     {
         if (context->m_ComponentRenderContext && RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
         {
             EndComponentRenderResourceMutation(context->m_ComponentRenderContext);
         }
+
+        DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
+        --context->m_ActiveMutations;
     }
 
     void BeginRender(HContext context, float time, float dt, bool present_inline)

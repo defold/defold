@@ -34,9 +34,9 @@ namespace dmGameSystem
         LabelContext               m_LabelContext;
         CollectionProxyContext     m_CollectionProxyContext;
         HComponentRenderContext    m_ComponentRenderContext;
-        // Check worker reloads under the same lock used to register captured components.
+        // Count active mutations under the same lock used to register captured components.
         dmMutex::HMutex            m_MutationMutex;
-        uint32_t                   m_WorkerMutations;
+        uint32_t                   m_ActiveMutations;
         uint8_t                    m_GraphicsFramePending : 1;
     };
 

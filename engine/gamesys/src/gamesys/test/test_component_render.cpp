@@ -1342,6 +1342,36 @@ TEST(ComponentRender, LegacyPreparationStillProtectsCapturedInputs)
     DeleteComponentRenderFixture(&fixture);
 }
 
+static dmResource::Result RegisterCaptureDuringRecreate(const dmResource::ResourceRecreateParams* params)
+{
+    ComponentRenderFixture* fixture = ((WorkerRecreation*)params->m_Context)->m_Fixture;
+    const dmGameObject::ComponentType& type = *(const dmGameObject::ComponentType*)params->m_Message;
+    dmGameSystem::ComponentRenderType render_type = MakeRenderType(&fixture->m_Probe);
+    EXPECT_EQ(dmGameObject::RESULT_INVALID_OPERATION, dmGameSystem::RegisterComponentType(fixture->m_Context, type, &render_type));
+    return dmResource::RESULT_OK;
+}
+
+// Registering the first capture type during game-thread recreation must not change the barrier mid-scope.
+TEST(ComponentRender, GameResourceRecreationWithLegacyGameFactory)
+{
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 0, false, true, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+    WorkerRecreation state = {};
+    state.m_Fixture = &fixture;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(fixture.m_Factory, "capturec", &state, 0,
+                                                              CreateWorkerResource, 0, DestroyUnusedResource, RegisterCaptureDuringRecreate));
+    uint32_t value = 0;
+    void* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(fixture.m_Factory, "/test.capturec", &value, sizeof(value), &resource));
+    dmGameObject::ComponentType type = MakeGameType(&fixture, 0, "captured_cpu");
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(fixture.m_Factory, dmHashString64("/test.capturec"), &type));
+
+    dmGameSystem::ComponentRenderType render_type = MakeRenderType(&fixture.m_Probe);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameSystem::RegisterComponentType(fixture.m_Context, type, &render_type));
+    dmResource::Release(fixture.m_Factory, resource);
+    DeleteComponentRenderFixture(&fixture);
+}
+
 // A legacy factory permits worker recreation. While the worker is active, it rejects
 // capture registration. After registration succeeds, recreation requires the game owner.
 TEST(ComponentRender, WorkerResourceRecreationWithLegacyGameFactory)
