@@ -3646,7 +3646,7 @@ bail:
         render_script_instance->m_RenderResources.Clear();
     }
 
-    static void RefreshRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t previous_resource, uint64_t resource,
+    static void RefreshRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t previous_resource,
                                               const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count)
     {
         // Reload currently updates renderer bindings directly on the game thread.
@@ -3656,11 +3656,11 @@ bail:
         assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_RENDER));
         if (type == RENDER_RESOURCE_TYPE_MATERIAL && (uint64_t)context->m_Material == previous_resource)
         {
-            context->m_Material = (HMaterial)resource;
+            context->m_Material = 0;
         }
         else if (type == RENDER_RESOURCE_TYPE_COMPUTE && (uint64_t)context->m_ComputeProgram == previous_resource)
         {
-            context->m_ComputeProgram = (HComputeProgram)resource;
+            context->m_ComputeProgram = 0;
         }
 
         for (uint32_t i = 0; i < context->m_TextureBindTable.Size(); ++i)
@@ -3681,24 +3681,15 @@ bail:
         }
     }
 
-    void RefreshRenderScriptInstanceRenderResource(HRenderScriptInstance instance, dmhash_t name_hash, uint64_t resource,
-                                                   const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count)
-    {
-        RenderResource* binding = instance->m_RenderResources.Get(name_hash);
-        RefreshRenderResourceBindings(instance->m_RenderContext, binding->m_Type, binding->GetHandle(), resource, previous_textures, textures, texture_count);
-        binding->m_Resource = resource;
-        binding->m_RenderTarget = 0;
-    }
-
     void RefreshRenderTargetTextureBindings(HRenderContext context, const dmGraphics::HTexture* previous, const dmGraphics::HTexture* textures, uint32_t count)
     {
-        RefreshRenderResourceBindings(context, RENDER_RESOURCE_TYPE_RENDER_TARGET, 0, 0, previous, textures, count);
+        RefreshRenderResourceBindings(context, RENDER_RESOURCE_TYPE_RENDER_TARGET, 0, previous, textures, count);
     }
 
     void ClearRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t resource,
                                      const dmGraphics::HTexture* textures, uint32_t texture_count)
     {
-        RefreshRenderResourceBindings(context, type, resource, 0, textures, 0, texture_count);
+        RefreshRenderResourceBindings(context, type, resource, textures, 0, texture_count);
     }
 
     RenderScriptResult RunScript(HRenderScriptInstance script_instance, RenderScriptFunction script_function, void* args)

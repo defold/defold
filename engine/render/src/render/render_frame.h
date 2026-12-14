@@ -104,21 +104,6 @@ namespace dmRender
     void RefreshRenderTargetTextureBindings(HRenderContext context, const dmGraphics::HTexture* previous, const dmGraphics::HTexture* textures, uint32_t count);
 
     /**
-     * Refresh a declared resource after replacement, including matching inherited
-     * material/compute and target-attachment texture bindings. Unrelated bindings stay
-     * unchanged. Call only with readers drained and both game/render ownership held;
-     * resource reload currently uses inline execution. Arrays may be null when count is zero.
-     * @param instance Script containing the registered resource name
-     * @param name_hash Registered resource name
-     * @param resource Replacement native/render handle
-     * @param previous_textures Old target attachment handles
-     * @param textures Replacement attachment handles; zero clears a removed attachment
-     * @param texture_count Number of corresponding attachment handles
-     */
-    void RefreshRenderScriptInstanceRenderResource(HRenderScriptInstance instance, dmhash_t name_hash, uint64_t resource,
-                                                   const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count);
-
-    /**
      * Clear matching inherited bindings immediately before destroying their resource.
      * Releasing one of several resource owners must leave these bindings intact.
      * Call only with readers drained and both game/render ownership held, as for refresh.

@@ -2196,66 +2196,9 @@ TEST_F(dmRenderScriptTest, SynchronousScratchSkipsResourceCapture)
     ASSERT_EQ(0u, probe.m_Releases);
 }
 
-// Dependency reload refreshes the named material and its inherited override, without replacing another override.
-TEST_F(dmRenderScriptTest, RefreshNamedMaterialPreservesInheritedBinding)
-{
-    const char* script = "function update(self) render.enable_material('changed') end\n";
-    dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
-    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
-    dmRender::HMaterial replacement = dmRender::NewMaterial(m_Context, m_FontProgram);
-    dmRender::HMaterial unrelated = dmRender::NewMaterial(m_Context, m_FontProgram);
-    dmRender::AddRenderScriptInstanceRenderResource(instance, "changed", (uint64_t)m_FontMaterial, dmRender::RENDER_RESOURCE_TYPE_MATERIAL);
-    dmRender::AddRenderScriptInstanceRenderResource(instance, "unrelated", (uint64_t)unrelated, dmRender::RENDER_RESOURCE_TYPE_MATERIAL);
-
-    m_Context->m_Material = m_FontMaterial;
-    dmRender::RefreshRenderScriptInstanceRenderResource(instance, dmHashString64("changed"), (uint64_t)replacement, 0, 0, 0);
-    ASSERT_EQ(replacement, dmRender::GetContextMaterial(m_Context));
-    ASSERT_EQ((uint64_t)replacement, instance->m_RenderResources.Get(dmHashString64("changed"))->m_Resource);
-    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
-    ASSERT_EQ(replacement, dmRender::GetContextMaterial(m_Context));
-
-    m_Context->m_Material = unrelated;
-    dmRender::RefreshRenderScriptInstanceRenderResource(instance, dmHashString64("changed"), (uint64_t)m_FontMaterial, 0, 0, 0);
-    ASSERT_EQ(unrelated, dmRender::GetContextMaterial(m_Context));
-    ASSERT_EQ((uint64_t)unrelated, instance->m_RenderResources.Get(dmHashString64("unrelated"))->m_Resource);
-    ASSERT_EQ((uint64_t)m_FontMaterial, instance->m_RenderResources.Get(dmHashString64("changed"))->m_Resource);
-
-    m_Context->m_Material = 0;
-    dmRender::DeleteMaterial(m_Context, replacement);
-    dmRender::DeleteMaterial(m_Context, unrelated);
-    dmRender::DeleteRenderScriptInstance(instance);
-    dmRender::DeleteRenderScript(m_Context, render_script);
-}
-
-// Compute replacement preserves an inherited match, but does not enable a program that was not selected.
-TEST_F(dmRenderScriptTest, RefreshNamedComputePreservesInheritedBinding)
-{
-    dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(""));
-    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
-    dmRender::HComputeProgram replacement = dmRender::NewComputeProgram(m_Context, m_ComputeProgram);
-    dmRender::AddRenderScriptInstanceRenderResource(instance, "compute", (uint64_t)m_Compute, dmRender::RENDER_RESOURCE_TYPE_COMPUTE);
-
-    m_Context->m_ComputeProgram = m_Compute;
-    dmRender::RefreshRenderScriptInstanceRenderResource(instance, dmHashString64("compute"), (uint64_t)replacement, 0, 0, 0);
-    ASSERT_EQ(replacement, m_Context->m_ComputeProgram);
-    ASSERT_EQ((uint64_t)replacement, instance->m_RenderResources.Get(dmHashString64("compute"))->m_Resource);
-
-    m_Context->m_ComputeProgram = 0;
-    dmRender::RefreshRenderScriptInstanceRenderResource(instance, dmHashString64("compute"), (uint64_t)m_Compute, 0, 0, 0);
-    ASSERT_EQ((dmRender::HComputeProgram)0, m_Context->m_ComputeProgram);
-    ASSERT_EQ((uint64_t)m_Compute, instance->m_RenderResources.Get(dmHashString64("compute"))->m_Resource);
-
-    dmRender::DeleteComputeProgram(m_Context, replacement);
-    dmRender::DeleteRenderScriptInstance(instance);
-    dmRender::DeleteRenderScript(m_Context, render_script);
-}
-
 // Target reload refreshes attachment aliases once, clears removed attachments and preserves unrelated textures.
 TEST_F(dmRenderScriptTest, RefreshTargetRemapsInheritedAttachmentTextures)
 {
-    dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(""));
-    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
-    dmRender::AddRenderScriptInstanceRenderResource(instance, "target", 100, dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET);
     const dmGraphics::HTexture previous[] = { 11, 22, 33, 0 };
     const dmGraphics::HTexture textures[] = { 22, 44, 0, 55 };
     dmRender::SetTextureBindingByUnit(m_Context, 0, previous[0]);
@@ -2266,8 +2209,7 @@ TEST_F(dmRenderScriptTest, RefreshTargetRemapsInheritedAttachmentTextures)
     m_Context->m_TextureBindTable[0].m_Samplerhash = dmHashString64("retained_sampler");
     m_Context->m_TextureBindTable[2].m_Samplerhash = dmHashString64("removed_sampler");
 
-    dmRender::RefreshRenderScriptInstanceRenderResource(instance, dmHashString64("target"), 200, previous, textures, DM_ARRAY_SIZE(textures));
-    ASSERT_EQ((uint64_t)200, instance->m_RenderResources.Get(dmHashString64("target"))->m_Resource);
+    dmRender::RefreshRenderTargetTextureBindings(m_Context, previous, textures, DM_ARRAY_SIZE(textures));
     ASSERT_EQ(textures[0], m_Context->m_TextureBindTable[0].m_Texture);
     ASSERT_EQ(dmHashString64("retained_sampler"), m_Context->m_TextureBindTable[0].m_Samplerhash);
     ASSERT_EQ(textures[1], m_Context->m_TextureBindTable[1].m_Texture);
@@ -2277,8 +2219,6 @@ TEST_F(dmRenderScriptTest, RefreshTargetRemapsInheritedAttachmentTextures)
     ASSERT_EQ((dmGraphics::HTexture)0, m_Context->m_TextureBindTable[4].m_Texture);
 
     m_Context->m_TextureBindTable.SetSize(0);
-    dmRender::DeleteRenderScriptInstance(instance);
-    dmRender::DeleteRenderScript(m_Context, render_script);
 }
 
 // Resource destruction clears only matching compute and texture bindings, preserving unrelated state.
