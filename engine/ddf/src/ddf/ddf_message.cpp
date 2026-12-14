@@ -174,8 +174,13 @@ namespace dmDDF
 
                 if (!m_DryRun)
                 {
-                    // Resolve the pointer in the dynamic area
-                    memcpy(msg_buf, &dynamic_ptr, sizeof(uintptr_t));
+                    uintptr_t child_location = (uintptr_t)dynamic_ptr;
+                    if (load_context->GetOptions() & OPTION_OFFSET_POINTERS)
+                    {
+                        child_location = load_context->GetOffset(dynamic_ptr);
+                    }
+
+                    memcpy(msg_buf, &child_location, sizeof(child_location));
                 }
 
                 msg_buf = (char*) dynamic_ptr;

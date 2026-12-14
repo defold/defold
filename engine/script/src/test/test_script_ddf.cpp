@@ -573,6 +573,50 @@ TEST_F(ScriptDDFTest, PointerChoiceDecodeAfterResolve)
     lua_pop(L, 3);
 }
 
+// Moving an offset-loaded message must preserve both a selected pointer child and an absent one.
+TEST_F(ScriptDDFTest, NativePointerChoiceDecodeAfterMove)
+{
+    const uint8_t encoded[] = { 0x0a, 0x05, 'h', 'e', 'l', 'l', 'o', 0x12, 0x02, 0x08, 0x07 };
+    const dmDDF::Descriptor* descriptor = TestScript::PointerEntry::m_DDFDescriptor;
+    void* loaded = 0;
+    uint32_t size = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(encoded, sizeof(encoded), descriptor, &loaded,
+                                                   dmDDF::OPTION_OFFSET_POINTERS, &size));
+    ASSERT_LE(size, 128u);
+    const TestScript::PointerEntry* entry = (const TestScript::PointerEntry*)loaded;
+    const uintptr_t child_offset = (uintptr_t)entry->m_Value;
+    char DM_ALIGNED(16) moved[128];
+    memcpy(moved, loaded, size);
+    dmDDF::FreeMessage(loaded);
+    ASSERT_GE(child_offset, descriptor->m_Size);
+    ASSERT_LT(child_offset, size);
+
+    dmScript::PushDDF(L, descriptor, moved, true);
+    lua_getfield(L, -1, "value");
+    lua_getfield(L, -1, "number");
+    ASSERT_EQ(7, lua_tointeger(L, -1));
+    lua_pop(L, 3);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, moved));
+    entry = (const TestScript::PointerEntry*)moved;
+    ASSERT_STREQ("hello", entry->m_Key);
+    ASSERT_EQ((uintptr_t)(moved + child_offset), (uintptr_t)entry->m_Value);
+    ASSERT_EQ(1u, entry->m_Value->m_KindOneOfIndex);
+    ASSERT_EQ(7u, entry->m_Value->m_Kind.m_Number);
+
+    const uint8_t without_child[] = { 0x0a, 0x01, 'A' };
+    loaded = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(without_child, sizeof(without_child), descriptor, &loaded,
+                                                   dmDDF::OPTION_OFFSET_POINTERS, &size));
+    ASSERT_LE(size, 128u);
+    memcpy(moved, loaded, size);
+    dmDDF::FreeMessage(loaded);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, moved));
+    entry = (const TestScript::PointerEntry*)moved;
+    ASSERT_STREQ("A", entry->m_Key);
+    ASSERT_EQ((void*)0, entry->m_Value);
+}
+
 // Reusing a buffer must clear a oneof nested below two omitted optional messages.
 TEST_F(ScriptDDFTest, ClearDeepOmittedChoice)
 {
