@@ -660,6 +660,43 @@ TEST_F(LuaTableTest, SerializeAppendsBeyondGrowthLimitReuseBuffer)
                               "end", 10U, 6U);
 }
 
+// Predictable growth must skip the partial write into the buffer that will be replaced.
+TEST_F(LuaTableTest, SerializePredictedGrowthSkipsPartialWrite)
+{
+    const int top = lua_gettop(L);
+    const size_t chunk_size = 2 * dmScript::SERIALIZE_SCRATCH_SIZE;
+    ASSERT_EQ(0, luaL_loadstring(L,
+                                 "local size = ...\n"
+                                 "local x = string.rep('x', size)\n"
+                                 "local y = string.rep('y', size)\n"
+                                 "return sys.serialize, {x}, {x, x}, {y, y, y}"));
+    lua_pushinteger(L, chunk_size);
+    ASSERT_EQ(0, lua_pcall(L, 1, 4, 0));
+    const int serialize = top + 1;
+    ASSERT_TRUE(lua_getupvalue(L, serialize, 1) != 0);
+    const int cache = lua_gettop(L);
+
+    // The first two calls establish a one-chunk increase. Pin each buffer so we can
+    // inspect the second one after the third call replaces it.
+    for (int i = 1; i <= 3; ++i)
+    {
+        lua_pushvalue(L, serialize);
+        lua_pushvalue(L, serialize + i);
+        ASSERT_EQ(0, lua_pcall(L, 1, 0, 0));
+        lua_rawgeti(L, cache, 1);
+        ASSERT_TRUE(lua_isuserdata(L, -1));
+        ASSERT_GT(lua_objlen(L, -1), chunk_size);
+    }
+
+    // Sample inside the first string, past both headers. A failed probe would
+    // overwrite the old buffer with 'y' before running out of space.
+    const char* previous = (const char*)lua_touserdata(L, -2);
+    const char* current = (const char*)lua_touserdata(L, -1);
+    EXPECT_EQ('x', previous[chunk_size / 2]);
+    EXPECT_EQ('y', current[chunk_size / 2]);
+    lua_settop(L, top);
+}
+
 // A predicted overflow must still reuse the cached buffer when the next table shrinks.
 TEST_F(LuaTableTest, SerializeShrinkingTableAfterLargeAppend)
 {
