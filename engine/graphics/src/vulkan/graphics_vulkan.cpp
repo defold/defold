@@ -3301,6 +3301,18 @@ namespace dmGraphics
         return &block->m_Allocation;
     }
 
+    static void WriteBufferUpload(void* destination, const void* data, uint32_t size)
+    {
+        if (data)
+        {
+            memcpy(destination, data, size);
+        }
+        else
+        {
+            memset(destination, 0, size);
+        }
+    }
+
     static bool UploadStorageBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data)
     {
         assert(offset + size <= buffer->m_Base.m_Size);
@@ -3330,15 +3342,7 @@ namespace dmGraphics
             return false;
         }
 
-        void* destination = (uint8_t*) staging->m_MappedDataPtr + staging_offset;
-        if (data)
-        {
-            memcpy(destination, data, size);
-        }
-        else
-        {
-            memset(destination, 0, size);
-        }
+        WriteBufferUpload((uint8_t*) staging->m_MappedDataPtr + staging_offset, data, size);
 
         SuspendRenderPass(context);
         VkCommandBuffer command_buffer = context->m_FrameBegun
@@ -3383,18 +3387,6 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*) _context;
         context->m_CurrentStorageBuffers[set][binding].m_Buffer = storage_buffer;
         context->m_CurrentStorageBuffers[set][binding].m_BufferOffset = 0;
-    }
-
-    static void WriteBufferUpload(void* destination, const void* data, uint32_t size)
-    {
-        if (data)
-        {
-            memcpy(destination, data, size);
-        }
-        else
-        {
-            memset(destination, 0, size);
-        }
     }
 
     static bool SetStagedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
@@ -3615,15 +3607,7 @@ namespace dmGraphics
             memcpy(mapped, previous, required_size);
         }
 
-        if (data)
-        {
-            memcpy(mapped + offset, data, size);
-        }
-        else
-        {
-            memset(mapped + offset, 0, size);
-        }
-
+        WriteBufferUpload(mapped + offset, data, size);
         buffer->m_Base.m_Size = required_size;
         return VK_SUCCESS;
     }
