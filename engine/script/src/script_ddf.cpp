@@ -534,7 +534,7 @@ namespace dmScript
         for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
         {
             const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
-            if (dmDDF::IsFieldSelected(descriptor, f, data))
+            if (f->m_OneOfIndex == DDF_NO_ONE_OF_INDEX || dmDDF::IsOneOfFieldSelected(descriptor, f, data))
             {
                 DDFToLuaValue(L, f, data, pointers_offset);
                 lua_setfield(L, -2, f->m_Name);

@@ -423,7 +423,7 @@ namespace dmDDF
         for (int i = 0; i < desc->m_FieldCount; ++i)
         {
             const FieldDescriptor* field = &desc->m_Fields[i];
-            if (!IsFieldSelected(desc, field, message))
+            if (field->m_OneOfIndex != DDF_NO_ONE_OF_INDEX && !IsOneOfFieldSelected(desc, field, message))
             {
                 continue;
             }

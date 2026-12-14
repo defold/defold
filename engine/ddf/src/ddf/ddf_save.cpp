@@ -51,7 +51,7 @@ namespace dmDDF
             const FieldDescriptor* field_desc = &desc->m_Fields[i];
             Type type = (Type) field_desc->m_Type;
 
-            if (!IsFieldSelected(desc, field_desc, message))
+            if (field_desc->m_OneOfIndex != DDF_NO_ONE_OF_INDEX && !IsOneOfFieldSelected(desc, field_desc, message))
             {
                 continue;
             }
@@ -160,7 +160,7 @@ namespace dmDDF
             FieldDescriptor* field_desc = &desc->m_Fields[i];
             Type type = (Type) field_desc->m_Type;
 
-            if (!IsFieldSelected(desc, field_desc, message))
+            if (field_desc->m_OneOfIndex != DDF_NO_ONE_OF_INDEX && !IsOneOfFieldSelected(desc, field_desc, message))
             {
                 continue;
             }

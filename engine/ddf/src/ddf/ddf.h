@@ -15,7 +15,6 @@
 #ifndef DM_DDF_H
 #define DM_DDF_H
 
-#include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <dmsdk/ddf/ddf.h>
@@ -79,19 +78,8 @@ namespace dmDDF
         void*            m_NextDescriptor;
     };
 
-    // Keep this check inline because sizing and saving visit every field.
-    // Only the selected oneof member describes the shared storage.
-    static inline bool IsFieldSelected(const Descriptor* desc, const FieldDescriptor* field, const void* message)
-    {
-        if (field->m_OneOfIndex == DDF_NO_ONE_OF_INDEX)
-        {
-            return true;
-        }
-
-        assert(field->m_OneOfIndex <= desc->m_OneOfDataOffsetsCount);
-        uint32_t offset = desc->m_OneOfDataOffsets[field->m_OneOfIndex - 1];
-        return *(const uint32_t*)((const char*)message + offset) == field->m_Number;
-    }
+    // Members of a oneof share storage. Only the selected member describes its value.
+    bool IsOneOfFieldSelected(const Descriptor* desc, const FieldDescriptor* field, const void* message);
 
     struct RepeatedField
     {
