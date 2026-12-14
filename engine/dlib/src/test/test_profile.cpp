@@ -72,6 +72,17 @@ static ProfileResult CountScopeEnd(void* ctx, const char*, uint64_t)
     return PROFILE_RESULT_OK;
 }
 
+static uint64_t g_PropertyReplayScopeHash;
+static ProfileResult g_PropertyReplayScopeBeginResult;
+
+static void BeginScopeDuringPropertyReplay(void*, const char*, const char*, ProfileIdx idx, ProfileIdx)
+{
+    if (idx == 0)
+    {
+        g_PropertyReplayScopeBeginResult = ProfileScopeBegin("setup", &g_PropertyReplayScopeHash);
+    }
+}
+
 struct ReinitializeScopeContext
 {
     dmMutex::HMutex                         m_Mutex;
@@ -132,6 +143,46 @@ TEST(dmProfile, RegisterListenerDuringScope)
     ASSERT_EQ(PROFILE_RESULT_OK, inner_begin);
     ASSERT_EQ(PROFILE_RESULT_OK, inner_end);
     ASSERT_EQ(PROFILE_RESULT_OK, outer_end);
+    ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Ends);
+    ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Ends);
+}
+
+// Verifies that a scope begun during property replay does not end on the
+// listener that was still disabled when the scope began.
+TEST(dmProfile, RegisterListenerDuringPropertyReplayScope)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    memset(&g_SecondScopeListenerCounts, 0, sizeof(g_SecondScopeListenerCounts));
+    g_PropertyReplayScopeHash = 0;
+    g_PropertyReplayScopeBeginResult = PROFILE_RESULT_NOT_INITIALIZED;
+
+    ProfileListener first = {};
+    first.m_Create = CreateFirstScopeListener;
+    first.m_ScopeBegin = CountScopeBegin;
+    first.m_ScopeEnd = CountScopeEnd;
+    ProfileListener second = {};
+    second.m_Create = CreateSecondScopeListener;
+    second.m_ScopeBegin = CountScopeBegin;
+    second.m_ScopeEnd = CountScopeEnd;
+    second.m_CreatePropertyGroup = BeginScopeDuringPropertyReplay;
+
+    ProfileInitialize();
+    ProfileRegisterProfiler("FirstScope", &first);
+    ProfileRegisterProfiler("SecondScope", &second);
+    ProfileResult setup_end = ProfileScopeEnd("setup", g_PropertyReplayScopeHash);
+    uint64_t later_hash = 0;
+    ProfileResult later_begin = ProfileScopeBegin("later", &later_hash);
+    ProfileResult later_end = ProfileScopeEnd("later", later_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("SecondScope");
+    ProfileUnregisterProfiler("FirstScope");
+
+    ASSERT_EQ(PROFILE_RESULT_OK, g_PropertyReplayScopeBeginResult);
+    ASSERT_EQ(PROFILE_RESULT_OK, setup_end);
+    ASSERT_EQ(PROFILE_RESULT_OK, later_begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, later_end);
     ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Begins);
     ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Ends);
     ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Begins);

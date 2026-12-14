@@ -198,6 +198,7 @@ void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
     profiler->m_Ctx = 0;
     ListenerRegistration* registration = new ListenerRegistration;
     registration->m_Listener = profiler;
+    registration->m_Epoch = 0;
 
     // Backend callback: do not hold g_ProfileLock here
     if (initialized)
@@ -219,13 +220,18 @@ void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
         }
 
         g_ProfileListeners = profiler;
-        registration->m_Epoch = ++g_ListenerEpoch;
         registration->m_Next = g_ListenerRegistrations;
         g_ListenerRegistrations = registration;
 
         if (initialized && profiler->m_Ctx != 0)
         {
             CreateListenerProperties(profiler);
+        }
+
+        // Property replay can begin scopes while this listener is disabled.
+        registration->m_Epoch = ++g_ListenerEpoch;
+        if (initialized && profiler->m_Ctx != 0)
+        {
             profiler->m_Disabled = false;
         }
     }
@@ -412,7 +418,8 @@ ProfileResult ProfileScopeBegin(const char* name, uint64_t* name_hash)
     ScopeStack* stack = GetOrCreateScopeStack();
     if (stack->m_BeginEpochs.Full())
     {
-        stack->m_BeginEpochs.OffsetCapacity(16);
+        uint32_t capacity = stack->m_BeginEpochs.Capacity();
+        stack->m_BeginEpochs.SetCapacity(capacity ? capacity * 2 : 16);
     }
 
     stack->m_BeginEpochs.Push(g_ListenerEpoch);
