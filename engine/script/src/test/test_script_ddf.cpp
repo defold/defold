@@ -401,8 +401,6 @@ static void CheckOmittedChildDefaults(char* buffer, uint32_t size)
     ASSERT_EQ(0u, message->m_Child.m_Flag);
     ASSERT_EQ(0u, message->m_Child.m_Values.m_Count);
     ASSERT_EQ((uintptr_t)0, (uintptr_t)message->m_Child.m_Values.m_Data);
-    ASSERT_EQ(0u, message->m_Child.m_Data.m_Count);
-    ASSERT_EQ((uintptr_t)0, (uintptr_t)message->m_Child.m_Data.m_Data);
     ASSERT_GE((uintptr_t)message->m_Child.m_Name, sizeof(*message));
     ASSERT_LT((uintptr_t)message->m_Child.m_Name, size);
     ASSERT_GE((uintptr_t)message->m_Child.m_Leaf.m_Title, sizeof(*message));
@@ -455,6 +453,31 @@ TEST_F(ScriptDDFTest, OmittedPointerChildToLua)
     lua_getfield(L, -1, "child");
     ASSERT_TRUE(lua_isnil(L, -1));
     lua_pop(L, 2);
+}
+
+// Native loading must leave an omitted forward-declared child absent after relocation.
+TEST_F(ScriptDDFTest, NativeOmittedPointerChild)
+{
+    const uint8_t encoded[] = { 0x08, 0x41 };
+    const dmDDF::Descriptor* descriptor = TestScript::PointerDefaultEnvelope::m_DDFDescriptor;
+    void* loaded = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(encoded, sizeof(encoded), descriptor, &loaded));
+    const TestScript::PointerDefaultEnvelope* message = (const TestScript::PointerDefaultEnvelope*)loaded;
+    ASSERT_EQ((void*)0, message->m_Child);
+    dmDDF::FreeMessage(loaded);
+
+    uint32_t size = 0;
+    loaded = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(encoded, sizeof(encoded), descriptor, &loaded,
+                                                   dmDDF::OPTION_OFFSET_POINTERS, &size));
+    ASSERT_LE(size, 128u);
+    char DM_ALIGNED(16) moved[128];
+    memcpy(moved, loaded, size);
+    dmDDF::FreeMessage(loaded);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, moved));
+    message = (const TestScript::PointerDefaultEnvelope*)moved;
+    ASSERT_EQ(65u, message->m_Id);
+    ASSERT_EQ((void*)0, message->m_Child);
 }
 
 // A supplied forward-declared child must decode through its stored offset and resolved pointer.

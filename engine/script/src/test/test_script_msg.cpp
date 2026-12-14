@@ -1024,14 +1024,46 @@ static void DiscardUnexpectedMessage(dmMessage::Message*, void*) {}
 TEST_F(ScriptMsgTest, RejectUnsupportedNativeDefaults)
 {
     const char* script =
-        "local ok, err = pcall(msg.post, '.', 'native_defaults')\n"
+        "local ok, err = pcall(msg.post, '.', 'settings')\n"
+        "assert(not ok and err:find('Unsupported type', 1, true))\n"
+        "ok, err = pcall(msg.post, '.', 'native_int64_defaults')\n"
+        "assert(not ok and err:find('Unsupported type', 1, true))\n"
+        "ok, err = pcall(msg.post, '.', 'native_defaults')\n"
         "assert(not ok and err:find('Unsupported type', 1, true))\n"
         "ok, err = pcall(msg.post, '.', 'native_defaults', {})\n"
         "assert(not ok and err:find('Unsupported type', 1, true))\n"
-        "local ok, err = pcall(msg.post, '.', 'native_defaults', {child = {}})\n"
+        "ok, err = pcall(msg.post, '.', 'unsupported_omitted_child')\n"
+        "assert(not ok and err:find('Unsupported type', 1, true))\n"
+        "ok, err = pcall(msg.post, '.', 'native_defaults', {child = {}})\n"
         "assert(not ok and err:find('Field priority not specified in table', 1, true))";
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
     ASSERT_EQ(0u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DiscardUnexpectedMessage, 0));
+}
+
+static void CheckPostedNestedDefaults(dmMessage::Message* message, void* context)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::NestedDefaults::m_DDFDescriptor;
+    ASSERT_EQ(descriptor, (const dmDDF::Descriptor*)message->m_Descriptor);
+    lua_State* L = (lua_State*)context;
+    dmScript::PushDDF(L, descriptor, (const char*)message->m_Data, true);
+    lua_getfield(L, -1, "child");
+    lua_getfield(L, -1, "leaf");
+    lua_getfield(L, -1, "title");
+    ASSERT_STREQ("abc", lua_tostring(L, -1));
+    lua_pop(L, 4);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, message->m_Data));
+    const TestScript::NestedDefaults* payload = (const TestScript::NestedDefaults*)message->m_Data;
+    ASSERT_EQ(0u, payload->m_Child.m_Values.m_Count);
+    ASSERT_STREQ("", payload->m_Child.m_Name);
+    ASSERT_STREQ("abc", payload->m_Child.m_Leaf.m_Title);
+}
+
+// Dispatch must preserve a supported nested default for both Lua decoding and native payload access.
+TEST_F(ScriptMsgTest, DispatchNestedDefaults)
+{
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'nested_defaults')"));
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedNestedDefaults, L));
 }
 
 TEST_F(ScriptMsgTest, TestFailPost)

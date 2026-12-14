@@ -76,7 +76,6 @@ message NestedDefaults
         optional string name = 2;
         optional Leaf leaf = 3;
         repeated string values = 4;
-        optional bytes data = 5;
     }
 
     optional uint32 id = 1;
@@ -96,6 +95,21 @@ message NativeDefaults
         required uint32 priority = 1 [ default = 12 ];
         optional double distance = 2;
         optional Settings settings = 3;
+    }
+
+    optional Child child = 1;
+}
+
+message NativeInt64Defaults
+{
+    optional int64 offset = 1 [ default = -9007199254740993 ];
+}
+
+message UnsupportedOmittedChild
+{
+    message Child
+    {
+        optional bytes data = 1;
     }
 
     optional Child child = 1;

@@ -452,6 +452,23 @@ namespace dmScript
                 // The subtree is already zeroed. Only implicit strings need additional storage.
                 UnityValueToDDF(L, f, buffer, data_start, data_last, pointer_base);
             }
+            else
+            {
+                switch (f->m_Type)
+                {
+                    case dmDDF::TYPE_INT32:
+                    case dmDDF::TYPE_UINT32:
+                    case dmDDF::TYPE_UINT64:
+                    case dmDDF::TYPE_BOOL:
+                    case dmDDF::TYPE_FLOAT:
+                    case dmDDF::TYPE_ENUM:
+                    case dmDDF::TYPE_MESSAGE:
+                        break;
+
+                    default:
+                        luaL_error(L, "Unsupported type %d in omitted field %s", f->m_Type, f->m_Name);
+                }
+            }
         }
     }
 
