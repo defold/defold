@@ -18,34 +18,86 @@
 #include "texc.h"
 #include "texc_private.h"
 #include "texc_pixel.h"
+#include <dlib/simd/simd.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
 
 namespace dmTexc
 {
-    // Select on first use so calls from other translation units' global initializers are safe.
-    static const SimdKernels* SelectedKernels()
-    {
-        static const SimdKernels* kernels = GetTexcKernels();
-        return kernels;
-    }
+    static PreMultiplyAlphaFn    g_PreMultiplyAlpha = Scalar::PreMultiplyAlpha;
+    static ResizeRGBA8Fn         g_ResizeRGBA8 = Scalar::ResizeRGBA8;
+    static ConvertPreviewFn      g_ConvertPreview = Scalar::ConvertPreview;
+    static ResizeRGBA32FPixelsFn g_ResizeRGBA32FPixels = Scalar::ResizeRGBA32FPixels;
 
 #if defined(DM_TEXC_HAS_NEON)
-    static bool UseNeon()
-    {
-        return SelectedKernels()->m_Version == DSIMD_VERSION_NEON;
-    }
-
+    static bool g_UseNeon = false;
 #endif
 
-    void PreMultiplyAlpha(uint8_t* data, uint32_t width, uint32_t height)
+    static int TexcSetupSimd()
     {
-        SelectedKernels()->m_PreMultiply(data, width, height);
+        struct Kernels
+        {
+            dsimd_version_t       m_Version;
+            PreMultiplyAlphaFn    m_PreMultiply;
+            ResizeRGBA8Fn         m_Resize;
+            ConvertPreviewFn      m_Preview;
+            ResizeRGBA32FPixelsFn m_ResizeHDR;
+        };
+        static const Kernels kernels[] = {
+#if defined(DM_TEXC_HAS_AVX512)
+            { DSIMD_VERSION_AVX512, AVX512::PreMultiplyAlpha, AVX512::ResizeRGBA8, AVX512::ConvertPreview, AVX512::ResizeRGBA32FPixels },
+#endif
+#if defined(DM_TEXC_HAS_AVX2)
+            { DSIMD_VERSION_AVX2, AVX2::PreMultiplyAlpha, AVX2::ResizeRGBA8, AVX2::ConvertPreview, AVX2::ResizeRGBA32FPixels },
+#endif
+#if defined(DM_TEXC_HAS_SSE42)
+            { DSIMD_VERSION_SSE42, SSE42::PreMultiplyAlpha, SSE42::ResizeRGBA8, SSE42::ConvertPreview, SSE42::ResizeRGBA32FPixels },
+#endif
+#if defined(DM_TEXC_HAS_SSE3)
+            { DSIMD_VERSION_SSE3, SSE3::PreMultiplyAlpha, SSE3::ResizeRGBA8, SSE3::ConvertPreview, SSE3::ResizeRGBA32FPixels },
+#endif
+#if defined(DM_TEXC_HAS_NEON)
+            { DSIMD_VERSION_NEON, NEON::PreMultiplyAlpha, NEON::ResizeRGBA8, NEON::ConvertPreview, NEON::ResizeRGBA32FPixels },
+#endif
+            { DSIMD_VERSION_SCALAR, Scalar::PreMultiplyAlpha, Scalar::ResizeRGBA8, Scalar::ConvertPreview, Scalar::ResizeRGBA32FPixels }
+        };
+        dsimd_version_t version = SimdGetVersion();
+
+        bool            x86 = (version >= DSIMD_VERSION_SSE2 && version <= DSIMD_VERSION_SSE42) || version >= DSIMD_VERSION_AVX2;
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(kernels); ++i)
+        {
+            const Kernels* selected = &kernels[i];
+            if (selected->m_Version == version || selected->m_Version == DSIMD_VERSION_SCALAR ||
+                (x86 && selected->m_Version != DSIMD_VERSION_NEON && selected->m_Version < version))
+            {
+                g_PreMultiplyAlpha = selected->m_PreMultiply;
+                g_ResizeRGBA8 = selected->m_Resize;
+                g_ConvertPreview = selected->m_Preview;
+                g_ResizeRGBA32FPixels = selected->m_ResizeHDR;
+                version = selected->m_Version;
+#if defined(DM_TEXC_HAS_NEON)
+                g_UseNeon = version == DSIMD_VERSION_NEON;
+#endif
+                break;
+            }
+        }
+        static const char* const names[] = { "Scalar", "SSE2", "SSE3", "SSSE3", "SSE4.1", "SSE4.2", "NEON", "Wasm SIMD128", "AVX2", "AVX-512 (F+BW)" };
+        // dmLog may not be initialized during library loading.
+        fprintf(stderr, "INFO:TEXC: Selected %s\n", names[version]);
+        return 0;
+    }
+
+    // Select once at library load, before JNI and native callers can enter texc.
+    static int g_TexcSetupSimd = TexcSetupSimd();
+
+    void       PreMultiplyAlpha(uint8_t* data, uint32_t width, uint32_t height)
+    {
+        g_PreMultiplyAlpha(data, width, height);
     }
 
     bool ResizeRGBA8(const uint8_t* source, uint32_t source_width, uint32_t source_height, uint8_t* destination, uint32_t width, uint32_t height)
     {
-        return SelectedKernels()->m_Resize(source, source_width, source_height, destination, width, height);
+        return g_ResizeRGBA8(source, source_width, source_height, destination, width, height);
     }
 
 
@@ -92,7 +144,7 @@ namespace dmTexc
     void RGBA8888ToRGB565(const uint8_t* data, uint32_t width, uint32_t height, uint16_t* color_rgb)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (UseNeon())
+        if (g_UseNeon)
         {
             NEON::RGBA8888ToRGB565(data, width * height, color_rgb);
             return;
@@ -142,7 +194,7 @@ namespace dmTexc
     void RGBA8888ToRGBA4444(const uint8_t* data, uint32_t width, uint32_t height, uint16_t* color_rgba)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (UseNeon())
+        if (g_UseNeon)
         {
             NEON::RGBA8888ToRGBA4444(data, width * height, color_rgba);
             return;
@@ -241,7 +293,7 @@ namespace dmTexc
     void RGBA8888ToRGB888(const uint8_t* data, uint32_t width, uint32_t height, uint8_t* color_rgb)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (UseNeon())
+        if (g_UseNeon)
         {
             NEON::RGBA8888ToRGB888(data, width * height, color_rgb);
             return;
@@ -259,7 +311,7 @@ namespace dmTexc
     void FlipImageX_RGBA8888(uint32_t* data, uint32_t width, uint32_t height)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (UseNeon())
+        if (g_UseNeon)
         {
             NEON::FlipImageX((uint8_t*)data, width, height, 4);
             return;
@@ -294,7 +346,7 @@ namespace dmTexc
     void FlipImageX_RGBA32F(float* data, uint32_t width, uint32_t height)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (UseNeon())
+        if (g_UseNeon)
         {
             NEON::FlipImageX((uint8_t*)data, width, height, 16);
             return;
@@ -384,7 +436,7 @@ namespace dmTexc
             return 0;
         }
 
-        SelectedKernels()->m_ResizeHDR((const float*)image->m_Data, image->m_Width, image->m_Height, (float*)resized->m_Data, width, height);
+        g_ResizeRGBA32FPixels((const float*)image->m_Data, image->m_Width, image->m_Height, (float*)resized->m_Data, width, height);
 
         return resized;
     }
@@ -498,7 +550,7 @@ namespace dmTexc
             uint16_t* dst = (uint16_t*)out_data;
             uint32_t component_count = input_data_size / sizeof(float);
 #if defined(DM_TEXC_HAS_NEON)
-            if (UseNeon())
+            if (g_UseNeon)
             {
                 NEON::FloatToHalf(src, component_count, dst);
                 return true;
@@ -520,7 +572,7 @@ namespace dmTexc
     // We merge all the required steps to optimize since this blocks the editor UI while this is generated
     void ConvertPremultiplyAndFlip_ABGR8888ToRGBA8888(const uint8_t* input_data, uint8_t* output_data, uint32_t width, uint32_t height)
     {
-        SelectedKernels()->m_Preview(input_data, output_data, width, height);
+        g_ConvertPreview(input_data, output_data, width, height);
     }
 
     void DitherRGBA4444(uint8_t* data, uint32_t width, uint32_t height)
@@ -547,7 +599,7 @@ namespace dmTexc
     void DitherRGBx565(uint8_t* data, uint32_t width, uint32_t height)
     {
 #if defined(DM_TEXC_HAS_NEON)
-        if (UseNeon())
+        if (g_UseNeon)
         {
             NEON::DitherRGBx565(data, width, height);
             return;
