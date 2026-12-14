@@ -17,7 +17,6 @@
 #include <string.h>
 #include <float.h>
 #include <math.h>
-#include <new>
 
 #include <dlib/array.h>
 #include <dlib/hash.h>
@@ -27,7 +26,6 @@
 #include <dlib/dstrings.h>
 #include <dlib/object_pool.h>
 #include <dlib/math.h>
-#include <dlib/memory.h>
 #include <dmsdk/dlib/vmath.h>
 #include <graphics/graphics.h>
 #include <rig/rig.h>
@@ -63,8 +61,6 @@ namespace dmGameSystem
     using namespace dmGameSystemDDF;
 
     static const char* MODEL_MAX_COUNT_KEY = "model.max_count";
-    // Allocate components in contiguous blocks as the world grows. Existing pointers stay valid.
-    static const uint32_t MODEL_COMPONENT_CHUNK_SIZE = 64;
 
     static const uint16_t ATTRIBUTE_RENDER_DATA_INDEX_UNUSED   = 0xffff;
     static const uint8_t ATTRIBUTE_RENDER_DATA_MAX_FRAME_TICKS = 30;
@@ -112,6 +108,8 @@ namespace dmGameSystem
     struct MeshRenderItem
     {
         dmVMath::Matrix4            m_World;
+        dmVMath::Vector3            m_AabbMin;
+        dmVMath::Vector3            m_AabbMax;
         struct ModelComponent*      m_Component;
         ModelResourceBuffers*       m_Buffers;
         dmRigDDF::Model*            m_Model;    // Used for world space materials
@@ -126,7 +124,6 @@ namespace dmGameSystem
         uint16_t                    m_AttributeRenderDataIndex;
         uint16_t                    m_DynamicVertexAttributeIndex;
         uint8_t                     m_LocalTransformIsIdentity : 1;
-        uint8_t                     m_RigidBoneParented : 1;
         uint8_t                     m_PerInstanceCustomAttributes  : 1;
         uint8_t                     m_DynamicVertexAttributesDirty : 1;
         uint8_t                     m_Enabled                      : 1;
@@ -144,30 +141,30 @@ namespace dmGameSystem
 
     struct ModelComponent
     {
-        TextureResource*                     m_Textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
-        dmTransform::Transform               m_Transform;
-        dmArray<MeshAttributeRenderData>     m_MeshAttributeRenderDatas;
-        dmArray<MeshRenderItem>              m_RenderItems;
+        dmGameObject::HInstance          m_Instance;
+        dmTransform::Transform           m_Transform;
+        ModelResource*                   m_Resource;
+        dmRig::HRigInstance              m_RigInstance;
+        dmArray<ModelAnimationCallbacks> m_AnimationCallbacks;
+        HComponentRenderConstants        m_RenderConstants;
+        TextureResource*                 m_Textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
+        /// Override material
+        MaterialResource*                m_Material;
         /// Node instances corresponding to the bones
-        dmArray<dmGameObject::HInstance>     m_NodeInstances;
+        dmArray<dmGameObject::HInstance> m_NodeInstances;
+        dmArray<MeshRenderItem>          m_RenderItems;
+        dmArray<MeshAttributeRenderData> m_MeshAttributeRenderDatas;
         /// Script morph weights - applied in ApplyMorphWeights.
-        dmArray<float>                       m_BlendWeightsOverride;
-        dmArray<ModelAnimationCallbacks>     m_AnimationCallbacks;
-
-        dmGameObject::HInstance              m_Instance;
-        HComponentRenderConstants            m_RenderConstants;
-        ModelResource*                       m_Resource;
-        dmRig::HRigInstance                  m_RigInstance;
-        MaterialResource*                    m_Material; // Override material
-
-        uint8_t                              m_Enabled : 1;
-        uint8_t                              m_DoRender : 1;
-        uint8_t                              m_AddedToUpdate : 1;
-        uint8_t                              m_ReHash : 1;
-        uint8_t                              m_RequiresBindPoseCaching : 1;
-        uint8_t                              m_BlendWeightsOverrideActive : 1;
-        uint8_t                              m_TransformIsIdentity : 1;
-        uint8_t                              m_RenderItemsDirty : 1;
+        dmArray<float>                   m_BlendWeightsOverride;
+        uint16_t                         m_ComponentIndex;
+        uint8_t                          m_Enabled : 1;
+        uint8_t                          m_DoRender : 1;
+        uint8_t                          m_AddedToUpdate : 1;
+        uint8_t                          m_ReHash : 1;
+        uint8_t                          m_RequiresBindPoseCaching : 1;
+        uint8_t                          m_BlendWeightsOverrideActive : 1;
+        uint8_t                          m_TransformIsIdentity : 1;
+        uint8_t                          m_RenderItemsDirty : 1;
     };
 
     struct ModelSkinnedAnimationData
@@ -189,8 +186,6 @@ namespace dmGameSystem
         dmRender::HRenderContext         m_RenderContext;
         dmRender::HRenderItemDispatch    m_RenderDispatch;
         dmObjectPool<ModelComponent*>    m_Components;
-        // Chunks own component storage; live component addresses never change.
-        dmArray<ModelComponent*>         m_ComponentChunks;
         dmArray<dmRender::RenderObject>  m_RenderObjects;
         DynamicAttributePool             m_DynamicVertexAttributePool;
         dmGraphics::HVertexDeclaration   m_VertexDeclaration;
@@ -265,7 +260,6 @@ namespace dmGameSystem
         world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentHeight = 0;
 
         world->m_Components.SetCapacity(comp_count);
-        world->m_ComponentChunks.SetCapacity((comp_count + MODEL_COMPONENT_CHUNK_SIZE - 1) / MODEL_COMPONENT_CHUNK_SIZE);
         world->m_RenderObjects.SetCapacity(comp_count);
         // position, normal, tangent, color, texcoord0, texcoord1 * sizeof(float)
         DM_STATIC_ASSERT( sizeof(dmRig::RigModelVertex) == ((3+3+4+4+2+2)*4), Invalid_Struct_Size);
@@ -405,11 +399,6 @@ namespace dmGameSystem
         delete [] world->m_VertexBufferDispatchCounts;
         delete [] world->m_VertexBuffers;
 
-        for (uint32_t i = 0; i < world->m_ComponentChunks.Size(); ++i)
-        {
-            dmMemory::AlignedFree(world->m_ComponentChunks[i]);
-        }
-
         delete world;
 
         return dmGameObject::CREATE_RESULT_OK;
@@ -483,6 +472,13 @@ namespace dmGameSystem
     static inline bool IsRenderItemSkinned(ModelComponent* component, const MeshRenderItem* render_item)
     {
         return component->m_RigInstance && render_item->m_Buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_SKINNED;
+    }
+
+    // True for a static mesh hung under a bone: world = bone_pose × node local. Skinned meshes omit the bone here since GPU skinning handles it.
+    // Otherwise static meshes parented under a bone would be transformed twice.
+    static inline bool IsRigidBoneParentedRenderItem(const MeshRenderItem& item)
+    {
+        return item.m_BoneIndex != dmRig::INVALID_BONE_INDEX && item.m_Buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_STATIC;
     }
 
     static bool IsIdentityTransform(const dmTransform::Transform& transform)
@@ -1382,6 +1378,8 @@ namespace dmGameSystem
             item.m_MorphModelId = resource->m_Meshes[i].m_MorphModelId;
             item.m_RenderConstants = 0;
             item.m_MaterialIndex = resource->m_Meshes[i].m_Mesh->m_MaterialIndex;
+            item.m_AabbMin = item.m_Mesh->m_AabbMin;
+            item.m_AabbMax = item.m_Mesh->m_AabbMax;
             item.m_Enabled = 1;
             item.m_BoneIndex = dmRig::INVALID_BONE_INDEX;
             item.m_AttributeRenderDataIndex = ATTRIBUTE_RENDER_DATA_INDEX_UNUSED;
@@ -1398,10 +1396,6 @@ namespace dmGameSystem
                 }
             }
 
-            // True for a static mesh hung under a bone: world = bone_pose × node local. Skinned meshes omit the bone here since GPU skinning handles it.
-            // Otherwise static meshes parented under a bone would be transformed twice.
-            item.m_RigidBoneParented = item.m_BoneIndex != dmRig::INVALID_BONE_INDEX && item.m_Buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_STATIC;
-
             dmRender::HMaterial material = GetComponentMaterial(component, component->m_Resource, item.m_MaterialIndex);
 
             if (HasCustomVertexAttributes(material))
@@ -1413,7 +1407,7 @@ namespace dmGameSystem
             component->m_RenderItems.Push(item);
             MeshRenderItem& render_item = component->m_RenderItems[i];
             render_item.m_RenderItem = dmRender::NewRenderItem(world->m_RenderContext, world->m_RenderDispatch, (uintptr_t)&render_item);
-            dmRender::SetBoundingOBB(world->m_RenderContext, render_item.m_RenderItem, render_item.m_Mesh->m_AabbMin, render_item.m_Mesh->m_AabbMax);
+            dmRender::SetBoundingOBB(world->m_RenderContext, render_item.m_RenderItem, render_item.m_AabbMin, render_item.m_AabbMax);
             SetRenderItemMaterial(world, &render_item, material);
             dmRender::Enable(world->m_RenderContext, render_item.m_RenderItem, component->m_DoRender && render_item.m_Enabled);
         }
@@ -1480,21 +1474,7 @@ namespace dmGameSystem
             return dmGameObject::CREATE_RESULT_TOO_MANY_COMPONENTS;
         }
         uint32_t index = world->m_Components.Alloc();
-        uint32_t chunk_index = index / MODEL_COMPONENT_CHUNK_SIZE;
-        if (chunk_index == world->m_ComponentChunks.Size())
-        {
-            uint32_t        count = dmMath::Min(MODEL_COMPONENT_CHUNK_SIZE, world->m_Components.Capacity() - chunk_index * MODEL_COMPONENT_CHUNK_SIZE);
-            ModelComponent* chunk;
-            if (dmMemory::AlignedMalloc((void**)&chunk, 128, count * sizeof(ModelComponent)) != dmMemory::RESULT_OK)
-            {
-                world->m_Components.Free(index, true);
-                return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
-            }
-
-            world->m_ComponentChunks.Push(chunk);
-        }
-
-        ModelComponent* component = new (world->m_ComponentChunks[chunk_index] + index % MODEL_COMPONENT_CHUNK_SIZE) ModelComponent;
+        ModelComponent* component = new ModelComponent;
         memset(component, 0, sizeof(ModelComponent));
         world->m_Components.Set(index, component);
         component->m_Instance = params.m_Instance;
@@ -1503,6 +1483,7 @@ namespace dmGameSystem
         ModelResource* resource = (ModelResource*)params.m_Resource;
         component->m_Resource = resource;
 
+        component->m_ComponentIndex = params.m_ComponentIndex;
         component->m_Enabled = 1;
         component->m_DoRender = 0;
         component->m_RenderConstants = 0;
@@ -1586,7 +1567,7 @@ namespace dmGameSystem
             FreeMaterialAttribute(world->m_DynamicVertexAttributePool, component->m_RenderItems[i].m_DynamicVertexAttributeIndex);
         }
 
-        component->~ModelComponent();
+        delete component;
         world->m_Components.Free(index, true);
     }
 
@@ -2683,7 +2664,7 @@ namespace dmGameSystem
             // For skinned models: bone hierarchy is applied in the vertex shader, not via bone_pose here.
             // For rigid meshes parented to a bone: apply bone_pose.m_World * node.local.
             // For non-skinned models without bone parent: m_Local contains node.world (flattened hierarchy).
-            if (item.m_RigidBoneParented)
+            if (IsRigidBoneParentedRenderItem(item))
             {
                 dmRig::BonePose bone_pose = (*pose)[item.m_BoneIndex];
                 mesh_world = component_world * (dmTransform::ToMatrix4(bone_pose.m_World) * dmTransform::ToMatrix4(model->m_Local));
@@ -3554,16 +3535,16 @@ namespace dmGameSystem
 
         dmVMath::Vector3 first_mesh_position = component->m_RenderItems[0].m_Model->m_Local.GetTranslation();
 
-        *out_min = first_mesh_position + component->m_RenderItems[0].m_Mesh->m_AabbMin;
-        *out_max = first_mesh_position + component->m_RenderItems[0].m_Mesh->m_AabbMax;
+        *out_min = first_mesh_position + component->m_RenderItems[0].m_AabbMin;
+        *out_max = first_mesh_position + component->m_RenderItems[0].m_AabbMax;
 
         for (uint32_t idx = 1; idx < mesh_count; ++idx)
         {
             const MeshRenderItem& item = component->m_RenderItems[idx];
             dmVMath::Vector3 mesh_position = component->m_RenderItems[idx].m_Model->m_Local.GetTranslation();
 
-            dmVMath::Vector3      transformed_min = mesh_position + item.m_Mesh->m_AabbMin;
-            dmVMath::Vector3      transformed_max = mesh_position + item.m_Mesh->m_AabbMax;
+            dmVMath::Vector3 transformed_min = mesh_position + item.m_AabbMin;
+            dmVMath::Vector3 transformed_max = mesh_position + item.m_AabbMax;
 
             for (uint32_t elem_idx = 0; elem_idx < 3; ++elem_idx)
             {
@@ -3580,8 +3561,8 @@ namespace dmGameSystem
             return;
         }
         MeshRenderItem& item = component->m_RenderItems[mesh_idx];
-        *out_min = item.m_Mesh->m_AabbMin;
-        *out_max = item.m_Mesh->m_AabbMax;
+        *out_min = item.m_AabbMin;
+        *out_max = item.m_AabbMax;
         *out_mesh_id = item.m_Model->m_Id;
     }
 
