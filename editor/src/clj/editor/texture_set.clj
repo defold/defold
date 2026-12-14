@@ -143,10 +143,11 @@
             (.asReadOnlyByteBuffer)
             (.order ByteOrder/LITTLE_ENDIAN)
             (.asFloatBuffer))]
-    ;; Animation frames store canonical quad UVs in Bob order,
-    ;; before animation flips.
-    ;; Apply the explicit flip flags when generating quad or slice-9
-    ;; vertex data.
+    ;; The four UVs correspond to the original image's bottom-left, top-left,
+    ;; top-right and bottom-right corners. If the atlas packer rotates the
+    ;; image 90 degrees clockwise, those corners map to the atlas rectangle's
+    ;; top-left, top-right, bottom-right and bottom-left corners, respectively.
+    ;; Apply animation flips when generating quad or slice-9 vertex data.
     (fn/memoize
       (fn frame-index->frame [frame-index]
         (let [geometry (geometries frame-index)
@@ -223,7 +224,8 @@
         vertices))
 
 ;; Affine from unit square (s,t) to atlas UV — same packing as engine ResolveAnimationData (mat3 column-major).
-;; quad-unflipped must match Bob's tex_coord order for the quad: unrotated BL,TL,TR,BR; rotated TL,TR,BR,BL.
+;; quad-unflipped lists the atlas rectangle's corners clockwise, starting at
+;; the bottom left for an unrotated image or the top left for a rotated image.
 ;; Animation flip is applied only to vertex UVs at runtime, not to this transform.
 (defn- tex-coords->texture-transform-2d [quad-unflipped atlas-rotated]
   (if atlas-rotated

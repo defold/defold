@@ -23,7 +23,9 @@
    0.0 1.0 0.0
    0.0 0.0 1.0])
 
-;; Expected transform for atlas sub-rect with Bob order BL,TL,TR,BR matching those UVs (engine column-major mat3).
+;; The unrotated atlas rectangle's UVs run clockwise from the bottom left.
+;; The engine's column-major mat3 maps the unit square to that rectangle,
+;; scaling by (0.4, 0.6) and translating by (0.1, 0.2).
 (def ^:private expected-transform-for-atlas-sub-rect
   [0.4 0.0 0.0
    0.0 0.6 0.0
@@ -54,7 +56,7 @@
     (is (:texture-transform out))
     (is (= 9 (count (:texture-transform out))))
     (is (vec= expected-transform-for-atlas-sub-rect (vec (:texture-transform out)))
-        "Frame texture transform matches engine (unflipped Bob corners).")))
+        "The frame transform uses the atlas corners before animation flips.")))
 
 ;; Slice-9 path must use frame tex-coords for transform, not identity.
 (deftest vertex-data-texture-transform-slice9-test
