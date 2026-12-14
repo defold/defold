@@ -1448,6 +1448,26 @@ TEST_F(DX12Test, LegacyShaderRequiresTextureBinding)
     DeleteRenderTarget(GetContext(), target);
 }
 
+// Verifies that render.clear's COLOR0 flag replaces stale pixels in every MRT color attachment.
+TEST_F(DX12Test, Color0ClearsAllMRTAttachments)
+{
+    const uint32_t colors = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_COLOR2_BIT | BUFFER_TYPE_COLOR3_BIT;
+    HRenderTarget target = CreateTestRenderTarget(1, 1, colors | BUFFER_TYPE_DEPTH_BIT);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    Clear(GetContext(), colors, 255, 255, 255, 255, 1, 0);
+    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, 17, 53, 97, 211, 1, 0);
+
+    dmArray<uint8_t> pixel;
+    const uint8_t expected[] = { 17, 53, 97, 211 };
+    for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+    {
+        ReadTexture(GetRenderTargetTexture(GetContext(), target, GetBufferTypeFromIndex(i)), 0, 0, pixel);
+        ASSERT_EQ(0, memcmp(expected, pixel.Begin(), sizeof(expected)));
+    }
+
+    DeleteRenderTarget(GetContext(), target);
+}
+
 // Verifies multisample MRT clears, resize and public readback preserve attachment colors.
 TEST_F(DX12Test, MultisampleMRTClearResizeAndPublicReadback)
 {
