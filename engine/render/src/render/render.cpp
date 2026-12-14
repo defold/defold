@@ -2419,6 +2419,8 @@ namespace dmRender
                 continue;
             }
 
+            // Two draws can share a material but use different instance inputs.
+            // Bob checks that both programs use the same material bindings.
             HGpuRenderBatch      gpu_batch = render_context->m_GpuCullingContext.GetRenderBatch(i);
             dmGraphics::HProgram material_program = gpu_batch && gpu_batch->m_VisibleInstanceProgram ? gpu_batch->m_VisibleInstanceProgram : GetMaterialProgram(material);
             if (active_program != material_program)
@@ -2489,6 +2491,8 @@ namespace dmRender
                 dmGraphics::HStorageBuffer previous_ids = 0;
                 if (gpu_batch->m_VisibleInstanceProgram)
                 {
+                    // Set 3 matches instance_transforms.glsl. Restore the previous
+                    // bindings after the draw so other shaders can use this set.
                     previous_worlds = dmGraphics::GetBoundStorageBuffer(context, 3, 0);
                     previous_ids = dmGraphics::GetBoundStorageBuffer(context, 3, 1);
                     dmGraphics::EnableStorageBuffer(context, render_context->m_GpuCullingContext.m_WorldBuffer, 3, 0);

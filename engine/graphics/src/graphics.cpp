@@ -3300,6 +3300,8 @@ namespace dmGraphics
             return;
         }
 
+        // The shader resource releases its ShaderDesc after loading. Keep a copy
+        // of the variant until a material requests it with a matching world matrix.
         VisibleInstanceProgram* companion = new VisibleInstanceProgram;
         companion->m_Program = 0;
         companion->m_Attribute = ddf->m_VisibleInstanceAttribute;
@@ -3349,6 +3351,8 @@ namespace dmGraphics
                 dmDDF::FreeMessage(variant);
             }
 
+            // Discard the bytes even on failure so we only try once per load.
+            // A null program selects matrix compaction on subsequent draws.
             delete[] companion->m_Bytes;
             companion->m_Bytes = 0;
         }

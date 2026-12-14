@@ -264,6 +264,8 @@ public class ShaderProgramBuilder extends Builder {
             shaderDescBuilder.setComputeProgram(shaderCompileresult.computeProgram);
         }
 
+        // The renderer switches programs without rebuilding the material. Check the
+        // bindings after merging the stages, since both can use the same resources.
         VisibleInstanceProgram variant = shaderCompileresult.visibleInstanceProgram;
         if (variant != null && hasCompatibleBindings(shaderDescBuilder.getReflection(), variant.shaderDesc().getReflection())) {
             shaderDescBuilder.setVisibleInstanceProgram(variant.shaderDesc().toByteString());
@@ -596,6 +598,8 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     private static boolean hasCompatibleBindings(ShaderDesc.ShaderReflection parent, ShaderDesc.ShaderReflection variant) {
+        // The renderer supplies the transforms and visible IDs in set 3.
+        // All material buffers must keep their original bindings and order.
         ArrayList<ShaderDesc.ResourceBinding> storage = new ArrayList<>();
         boolean transforms = false;
         boolean ids = false;
@@ -618,6 +622,8 @@ public class ShaderProgramBuilder extends Builder {
 
     private static Shaderc.ShaderResource getVisibleInstanceAttribute(List<ShaderCompilePipeline.ShaderModuleDesc> modules,
                                                                      ShaderCompilePipeline pipeline) {
+        // Scan the expanded source to skip a second compile for ordinary shaders.
+        // A match can be inside an inactive #if, so we also check the variant's inputs.
         boolean declared = false;
         for (ShaderCompilePipeline.ShaderModuleDesc module : modules) {
             if (module.type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) {
@@ -629,6 +635,9 @@ public class ShaderProgramBuilder extends Builder {
             return null;
         }
 
+        // Reflection gives us the input type and name. Only the material knows
+        // which input is the instanced world matrix. Require a single mat4 and
+        // save its name hash for the renderer to check against each material.
         Shaderc.ShaderResource matrixInput = null;
         for (Shaderc.ShaderResource input : pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX).getInputs()) {
             if (input.type.columnCount > 1) {
@@ -658,6 +667,11 @@ public class ShaderProgramBuilder extends Builder {
         return matrixInput;
     }
 
+    // Bob and the editor keep the original program for draws where the culling
+    // pass writes visible matrices to the instance vertex buffer. On supported
+    // targets, DM_USE_INSTANCE_TRANSFORM_BUFFER requests a second build with
+    // DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER. That vertex shader fetches each
+    // matrix by ID, so the culling pass writes just one uint per visible instance.
     static void buildVisibleInstanceProgram(String resourcePath, ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules,
                                             ShaderCompilePipeline.Options options, ShaderCompilePipeline pipeline,
                                             Iterable<ShaderDesc.Language> targets, Set<ShaderDesc.ShaderType> shaderTypes,
@@ -931,6 +945,7 @@ public class ShaderProgramBuilder extends Builder {
         }
 
         project.scanJavaClasses();
+        // Standalone engine builds also need to resolve includes from /builtins.
         project.mount(new ClassLoaderResourceScanner());
         if (batch) {
             for (int i = 1; i < args.length; i += 5) {
