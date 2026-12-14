@@ -875,6 +875,7 @@ TEST_F(ScriptMsgTest, TypedPostFieldErrors)
         "    assert(err:find(expected, 1, true), err)\n"
         "end\n"
         "check('sub_msg', {uint_value = 'oops'}, \"Field 'uint_value' expects a number, got string\")\n"
+        "check('vector3', {x = false}, \"Field 'x' expects a number, got boolean\")\n"
         "check('default_value', {enum_value = {}}, \"Field 'enum_value' expects a number, got table\")\n"
         "check('default_value', {nested = false}, \"Field 'nested' expects a table, got boolean\")\n"
         "check('default_value', {nested = {string_value = false}}, \"Field 'string_value' expects a string, got boolean\")\n"
@@ -888,6 +889,13 @@ TEST_F(ScriptMsgTest, TypedPostFieldErrors)
     uint32_t value = 0;
     ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
     ASSERT_EQ(42u, value);
+
+    // Failed numeric conversions and valid zeroes both return zero from the Lua API.
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'sub_msg', {uint_value = '0'})"));
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
+    ASSERT_EQ(0u, value);
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'vector3', {x = 0, y = '0', z = 1.5})"));
+    ASSERT_EQ(1u, dmMessage::Consume(m_DefaultURL.m_Socket));
 }
 
 // Untyped messages must accept explicit nil as well as an omitted payload.

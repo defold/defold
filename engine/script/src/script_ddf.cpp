@@ -182,12 +182,27 @@ namespace dmScript
         luaL_error(L, "Field '%s' expects a %s, got %s.", f->m_Name, expected, luaL_typename(L, -1));
     }
 
-    static void CheckNumberField(lua_State* L, const dmDDF::FieldDescriptor* f)
+    // As in luaL_checkinteger and luaL_checknumber, only zero can mean conversion failed.
+    static lua_Integer CheckIntegerField(lua_State* L, const dmDDF::FieldDescriptor* f)
     {
-        if (!lua_isnumber(L, -1))
+        lua_Integer value = lua_tointeger(L, -1);
+        if (value == 0 && !lua_isnumber(L, -1))
         {
             FieldTypeError(L, f, "number");
         }
+
+        return value;
+    }
+
+    static lua_Number CheckNumberField(lua_State* L, const dmDDF::FieldDescriptor* f)
+    {
+        lua_Number value = lua_tonumber(L, -1);
+        if (value == 0 && !lua_isnumber(L, -1))
+        {
+            FieldTypeError(L, f, "number");
+        }
+
+        return value;
     }
 
     static void CheckTableField(lua_State* L, const dmDDF::FieldDescriptor* f)
@@ -270,15 +285,13 @@ namespace dmScript
                 case dmDDF::TYPE_INT32:
                 case dmDDF::TYPE_ENUM:
                 {
-                    CheckNumberField(L, f);
-                    *((int32_t*)where) = (int32_t)lua_tointeger(L, -1);
+                    *((int32_t*)where) = (int32_t)CheckIntegerField(L, f);
                     break;
                 }
 
                 case dmDDF::TYPE_UINT32:
                 {
-                    CheckNumberField(L, f);
-                    *((uint32_t*)where) = (uint32_t)lua_tointeger(L, -1);
+                    *((uint32_t*)where) = (uint32_t)CheckIntegerField(L, f);
                     break;
                 }
 
@@ -302,8 +315,7 @@ namespace dmScript
 
                 case dmDDF::TYPE_FLOAT:
                 {
-                    CheckNumberField(L, f);
-                    *((float*)where) = (float)lua_tonumber(L, -1);
+                    *((float*)where) = (float)CheckNumberField(L, f);
                     break;
                 }
 
