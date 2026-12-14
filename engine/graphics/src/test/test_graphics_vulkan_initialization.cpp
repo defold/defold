@@ -691,6 +691,67 @@ TEST_F(VulkanInitializationTest, TextureCreationFailuresReleaseOnlyCreatedResour
     ReleaseHandle(device);
 }
 
+static void VKAPI_CALL GetStagingRequirements(VkDevice, VkBuffer, VkMemoryRequirements* requirements)
+{
+    requirements->size = 256 * 1024;
+    requirements->alignment = 1;
+    requirements->memoryTypeBits = 1;
+}
+
+static void VKAPI_CALL GetStagingMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* properties)
+{
+    properties->memoryTypeCount = 1;
+    properties->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+}
+
+static VkResult VKAPI_CALL BindStagingMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize)
+{
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL MapStagingMemory(VkDevice, VkDeviceMemory, VkDeviceSize, VkDeviceSize, VkMemoryMapFlags, void** data)
+{
+    static uint8_t staging[256 * 1024];
+    *data = staging;
+    return VK_SUCCESS;
+}
+
+static void VKAPI_CALL UnmapStagingMemory(VkDevice, VkDeviceMemory)
+{
+}
+
+// Failed Vulkan calls write invalid handles. Retrying the same staging block must never destroy those outputs.
+TEST_F(VulkanInitializationTest, FailedStagingAllocationCanRetry)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    context.m_BaseContext.m_VerifyGraphicsCalls = 0;
+    g_VulkanContext = &context;
+    vkDestroyBuffer = DestroyDeviceResource<VkBuffer>;
+    vkGetBufferMemoryRequirements = GetStagingRequirements;
+    vkGetPhysicalDeviceMemoryProperties = GetStagingMemoryProperties;
+    vkBindBufferMemory = BindStagingMemory;
+    vkMapMemory = MapStagingMemory;
+    vkUnmapMemory = UnmapStagingMemory;
+    BufferUploadPool* pool = &context.m_PendingBufferUploadPool;
+    uint32_t offset;
+
+    vkCreateBuffer = FailCreateDeviceResource<VkBufferCreateInfo, VkBuffer>;
+    EXPECT_EQ((DeviceBufferAllocation*) 0, AllocateBufferUpload(&context, pool, 16, &offset));
+    vkCreateBuffer = CreateDeviceResource<VkBufferCreateInfo, VkBuffer>;
+    vkAllocateMemory = FailCreateDeviceResource<VkMemoryAllocateInfo, VkDeviceMemory>;
+    EXPECT_EQ((DeviceBufferAllocation*) 0, AllocateBufferUpload(&context, pool, 16, &offset));
+    vkAllocateMemory = CreateDeviceResource<VkMemoryAllocateInfo, VkDeviceMemory>;
+    EXPECT_NE((DeviceBufferAllocation*) 0, AllocateBufferUpload(&context, pool, 16, &offset));
+    EXPECT_EQ(0u, offset);
+    EXPECT_EQ(1u, pool->m_Blocks.Size());
+
+    DestroyBufferUploadPool(context.m_LogicalDevice.m_Device, pool);
+    ReleaseHandle(context.m_LogicalDevice.m_Device);
+    g_VulkanContext = 0;
+}
+
 static uint32_t g_UploadFenceQueries;
 static VkQueue g_UploadQueue;
 static VkFence g_UploadFence;

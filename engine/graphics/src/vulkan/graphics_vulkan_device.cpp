@@ -862,11 +862,16 @@ namespace dmGraphics
         vk_buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         vk_buffer_create_info.usage       = usage;
 
-        VkResult res = vkCreateBuffer(vk_device, &vk_buffer_create_info, 0, &bufferOut->m_Handle.m_Buffer);
+        // Vulkan may overwrite output handles on failure. Only publish handles that we own.
+        VkBuffer buffer;
+        VkDeviceMemory memory;
+        VkResult res = vkCreateBuffer(vk_device, &vk_buffer_create_info, 0, &buffer);
         if (res != VK_SUCCESS)
         {
             return res;
         }
+
+        bufferOut->m_Handle.m_Buffer = buffer;
 
         // Allocate GPU memory to hold buffer
         VkMemoryRequirements vk_buffer_memory_req;
@@ -888,11 +893,13 @@ namespace dmGraphics
 
         vk_memory_alloc_info.memoryTypeIndex = memory_type_index;
 
-        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &bufferOut->m_Handle.m_Memory);
+        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &memory);
         if (res != VK_SUCCESS)
         {
             goto bail;
         }
+
+        bufferOut->m_Handle.m_Memory = memory;
 
         res = vkBindBufferMemory(vk_device, bufferOut->m_Handle.m_Buffer, bufferOut->m_Handle.m_Memory, 0);
         if (res != VK_SUCCESS)
