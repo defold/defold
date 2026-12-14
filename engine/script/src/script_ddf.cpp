@@ -463,10 +463,14 @@ namespace dmScript
                     case dmDDF::TYPE_FLOAT:
                     case dmDDF::TYPE_ENUM:
                     case dmDDF::TYPE_MESSAGE:
+                    {
                         break;
+                    }
 
                     default:
+                    {
                         luaL_error(L, "Unsupported type %d in omitted field %s", f->m_Type, f->m_Name);
+                    }
                 }
             }
         }
@@ -674,6 +678,7 @@ namespace dmScript
                             lua_pushnil(L);
                             break;
                         }
+
                         ptr = (const char*)(location + pointers_offset);
                     }
 

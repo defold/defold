@@ -511,6 +511,7 @@ static int CheckEmptyRequiredGrandchild(lua_State* L)
     {
         return lua_error(L);
     }
+
     dmScript::CheckDDF(L, TestScript::RequiredGrandchildDefaults::m_DDFDescriptor, buffer, 128, -1);
     return 0;
 }

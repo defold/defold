@@ -1017,7 +1017,9 @@ TEST_F(ScriptMsgTest, TypedPostPayloads)
     ASSERT_EQ(10u, value);
 }
 
-static void DiscardUnexpectedMessage(dmMessage::Message*, void*) {}
+static void DiscardUnexpectedMessage(dmMessage::Message*, void*)
+{
+}
 
 // Unsupported numeric defaults must fail in msg.post before a receiver attempts Lua decoding.
 // A supplied child still needs its required field.
