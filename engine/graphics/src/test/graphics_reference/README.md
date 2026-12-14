@@ -307,8 +307,13 @@ On Windows, build with the desired graphics adapters enabled, then run the
 Vulkan command above with `test_app_graphics.exe`. For DX12, build and run
 `test_graphics_dx12.exe` (CMake target `run_test_graphics_dx12`). Its shared
 `ReadPixelsTargetContract` check covers the same offscreen target cases; the
-existing line-rendering test also verifies subregion coordinates. The DX12
-suite uses WARP and requires the Windows Graphics Tools debug layer.
+existing line-rendering test also verifies subregion coordinates.
+
+Windows CI runs the DX12 suite on WARP. To include it in a local `run_tests`
+build, configure with `-DDEFOLD_RUN_DX12_TESTS=ON`. The suite enables the D3D12
+debug layer when Windows Graphics Tools is installed. Without it, only
+`FailedStartupUploadRestoresLayerStates` is skipped because it checks a
+specific validation error.
 
 These commands run from the directory containing the built executables, normally
 `engine/graphics/build/<platform>/src/test` for a default CMake build.

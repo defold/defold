@@ -167,7 +167,7 @@ if(TARGET graphics AND TARGET_PLATFORM_OS MATCHES "^(macos|win32|linux)$")
   defold_register_test_target(test_graphics_opengl_close ${DEFOLD_RUN_OPENGL_CLOSE_TEST})
 endif()
 
-# Headless WARP tests; require the Windows Graphics Tools debug layer.
+# WARP runs DirectX 12 on Windows CI without a hardware adapter.
 if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
   include(shaderc_dxc)
   shaderc_import_dxc()
@@ -184,7 +184,11 @@ if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
   target_link_libraries(test_graphics_dx12 PRIVATE d3d12 dxgi d3dcompiler shaderc_dxcompiler)
   shaderc_stage_dxc(test_graphics_dx12)
   defold_target_link_socket(test_graphics_dx12 "${TARGET_PLATFORM}" PRIVATE)
-  option(DEFOLD_RUN_DX12_TESTS "Run the WARP/debug-layer DX12 suite in run_tests" OFF)
+  set(_run_dx12_default OFF)
+  if(DEFINED ENV{GITHUB_ACTIONS})
+    set(_run_dx12_default ON)
+  endif()
+  option(DEFOLD_RUN_DX12_TESTS "Run the DirectX 12 WARP tests in run_tests" ${_run_dx12_default})
   defold_register_test_target(test_graphics_dx12 ${DEFOLD_RUN_DX12_TESTS})
 endif()
 
