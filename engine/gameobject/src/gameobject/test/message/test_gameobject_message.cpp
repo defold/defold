@@ -249,6 +249,23 @@ TEST_F(MessageTest, TestPostDDFTo)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 }
 
+// A rejected numeric default must not prevent a Lua receiver from reading a valid nested default.
+TEST_F(MessageTest, PostNestedDefaultsToScript)
+{
+    dmGameObject::HInstance instance = dmGameObject::New(m_Collection, "/test_onmessage.goc");
+    ASSERT_NE(0, instance);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, instance, "test_instance"));
+
+    dmMessage::URL receiver;
+    receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    receiver.m_Path = dmGameObject::GetIdentifier(instance);
+    receiver.m_Fragment = dmHashString64("script");
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("post_defaults"), 0, 0, 0, 0, 0));
+    EXPECT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    EXPECT_EQ(1u, dmMessage::Dispatch(m_Socket, DispatchCallback, this));
+    EXPECT_EQ(12u, m_MessageMap[POST_DDF_ID]);
+}
+
 TEST_F(MessageTest, TestTable)
 {
     dmGameObject::HInstance instance = dmGameObject::New(m_Collection, "/test_table.goc");
