@@ -566,8 +566,7 @@ add_library(fontc_shared SHARED "${CMAKE_BINARY_DIR}/fontc.cpp")
 add_library(basis_transcoder INTERFACE)
 add_library(defold_sdk INTERFACE)
 if(TARGET_PLATFORM STREQUAL "x86_64-win32")
-  add_library(graphics_dx12 INTERFACE)
-  set(DEFOLD_RUN_DX12_TESTS ON)
+  add_library(graphics_dx12_warp OBJECT "${CMAKE_BINARY_DIR}/fontc.cpp")
 endif()
 add_custom_target(build_tests)
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
@@ -591,16 +590,19 @@ add_subdirectory("${DEFOLD_HOME}/engine/font/src/test" font-tests)
                 self.assertIn('run_test_font', scheduled_checks)
 
                 commands = subprocess.check_output(['ninja', '-t', 'commands', images], cwd=build, text=True)
+                exports = (build / 'font-tests/font_image_generated/exports.cpp').read_text()
                 if platform == 'x86_64-win32':
+                    self.assertIn('GraphicsAdapterDX12', exports)
                     self.assertIn('--language HLSL_60', commands)
-                    self.assertIn('DM_TEST_DX12_WARP', commands)
+                    self.assertIn('graphics_dx12_warp.dir', commands)
                     self.assertEqual({generator}, built_tools(cli))
                     self.assertEqual(generators, built_tools(images))
                     self.assertEqual({'fontviewer'}, built_tools(viewer))
                     self.assertEqual(benchmarks, built_tools(*sorted(benchmarks)))
                 else:
                     self.assertIn('--language GLSL_SM330', commands)
-                    self.assertNotIn('DM_TEST_DX12_WARP', commands)
+                    self.assertIn('GraphicsAdapterOpenGL', exports)
+                    self.assertNotIn('graphics_dx12_warp.dir', commands)
 
     # Host tools must compile and link for their own macOS minimum, even when the engine targets a newer OS.
     def test_macos_deployment_target_override(self):

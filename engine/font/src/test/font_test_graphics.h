@@ -48,7 +48,16 @@ static inline dmGraphics::HProgram NewFontTestProgram(dmGraphics::HContext conte
     {
         dmLogError("Failed to create font program: %s", error);
     }
+
     return program;
+}
+
+static inline void SetFontTestProjection(dmGraphics::HContext context, dmGraphics::HProgram program, uint32_t width, uint32_t height)
+{
+    // Spatial paths cross z = 0. Center them in the [0, 1] clip depth shared by both adapters.
+    dmVMath::Matrix4 projection = dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024);
+    projection.setElem(3, 2, 0.5f);
+    dmGraphics::SetConstantM4(context, &projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
 }
 
 static inline void ReadFontTestPixels(dmGraphics::HContext context, uint32_t width, uint32_t height, dmArray<uint8_t>& pixels)

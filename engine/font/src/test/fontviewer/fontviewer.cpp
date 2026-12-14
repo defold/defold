@@ -191,9 +191,6 @@ struct Viewer
     , m_VectorFont(0)
     , m_LoadedFontDataSize(0)
     , m_VertexCount(0)
-    , m_ColorBackgroundVertexCount(0)
-    , m_ColorDecorationVertexCount(0)
-    , m_ColorDebugVertexCount(0)
     , m_CellWidth(1)
     , m_CellHeight(1)
     , m_CellMaxAscent(0)
@@ -317,9 +314,6 @@ struct Viewer
     FontViewerNuklearLayout          m_NuklearLayout;
     FontViewerProperties             m_Properties;
     uint32_t                         m_VertexCount;
-    uint32_t                         m_ColorBackgroundVertexCount;
-    uint32_t                         m_ColorDecorationVertexCount;
-    uint32_t                         m_ColorDebugVertexCount;
     uint16_t                         m_CellWidth;
     uint16_t                         m_CellHeight;
     int32_t                          m_CellMaxAscent;
@@ -2086,9 +2080,6 @@ static void ClearGeneratedFontData(Viewer* viewer)
     viewer->m_CellHeight = 1;
     viewer->m_CellMaxAscent = 0;
     viewer->m_VertexCount = 0;
-    viewer->m_ColorBackgroundVertexCount = 0;
-    viewer->m_ColorDecorationVertexCount = 0;
-    viewer->m_ColorDebugVertexCount = 0;
     viewer->m_HoveredLinkObject = 0xffffffff;
     viewer->m_PressedLinkObject = 0xffffffff;
 }
@@ -2696,7 +2687,6 @@ static void BuildDebugGeometry(Viewer* viewer, uint32_t main_face_start, uint32_
         }
     }
     BuildEditorSelectionGeometry(viewer);
-    viewer->m_ColorDebugVertexCount = viewer->m_ColorVertices.Size() - viewer->m_ColorBackgroundVertexCount - viewer->m_ColorDecorationVertexCount;
 }
 
 static void BuildNuklearData(Viewer* viewer, const FontViewerNuklearInput* input)
@@ -2804,13 +2794,10 @@ static bool PackExportLayout(Viewer* viewer)
     viewer->m_VertexCount = FontCreateLayoutVertices(config, metrics, viewer->m_Vertices.Begin(), viewer->m_Vertices.Size());
 
     viewer->m_ColorVertices.SetSize(0);
-    viewer->m_ColorBackgroundVertexCount = 0;
-    viewer->m_ColorDebugVertexCount = 0;
     viewer->m_SpriteVertices.SetSize(0);
     viewer->m_SpriteDraws.SetSize(0);
     PackLayoutDecorations(viewer, layout, viewer->m_LayoutXs[0], viewer->m_LayoutTops[0], viewer->m_LayoutWidths[0], viewer->m_LayoutClips[0]);
     PackLayoutObjects(viewer, layout, viewer->m_LayoutXs[0], viewer->m_LayoutTops[0], viewer->m_LayoutWidths[0], true);
-    viewer->m_ColorDecorationVertexCount = viewer->m_ColorVertices.Size() - viewer->m_ColorBackgroundVertexCount;
     return viewer->m_VertexCount == metrics.m_VertexCount;
 }
 
@@ -2833,8 +2820,6 @@ static bool PackAllLayouts(Viewer* viewer)
     const uint32_t main_layer_stride = CountVisibleGlyphs(viewer->m_Layouts[0]) * 6;
     uint32_t       vertex_start = 0;
     viewer->m_ColorVertices.SetSize(0);
-    viewer->m_ColorBackgroundVertexCount = 0;
-    viewer->m_ColorDecorationVertexCount = 0;
     viewer->m_SpriteVertices.SetSize(0);
     viewer->m_SpriteDraws.SetSize(0);
     for (uint32_t i = 0; i < viewer->m_Layouts.Size(); ++i)
@@ -2851,7 +2836,6 @@ static bool PackAllLayouts(Viewer* viewer)
         PackLayoutObjects(viewer, viewer->m_Layouts[i], viewer->m_LayoutXs[i], viewer->m_LayoutTops[i], viewer->m_LayoutWidths[i], i == 0);
         vertex_start += layer_stride * viewer->m_LayoutLayerCounts[i];
     }
-    viewer->m_ColorDecorationVertexCount = viewer->m_ColorVertices.Size() - viewer->m_ColorBackgroundVertexCount;
     BuildDebugGeometry(viewer, main_layer_stride * 2, main_layer_stride);
     return vertex_start == viewer->m_VertexCount;
 }
@@ -3625,13 +3609,6 @@ static void Draw(Viewer* viewer, void* capture_buffer, uint32_t capture_buffer_s
     dmGraphics::EnableState(viewer->m_Context, dmGraphics::STATE_BLEND);
     dmGraphics::SetBlendFunc(viewer->m_Context, dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
 
-    dmGraphics::EnableProgram(viewer->m_Context, viewer->m_ColorProgram);
-    dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer, 0);
-    dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration, 0, 0, viewer->m_ColorProgram);
-    dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, viewer->m_ColorBackgroundVertexCount, 1);
-    dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration);
-    dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer);
-
     if (!viewer->m_ExportMode)
     {
         DrawNuklear(viewer);
@@ -3640,32 +3617,32 @@ static void Draw(Viewer* viewer, void* capture_buffer, uint32_t capture_buffer_s
     DrawSprites(viewer);
 
     dmGraphics::SetBlendFunc(viewer->m_Context, dmGraphics::BLEND_FACTOR_ONE, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-    dmGraphics::EnableProgram(viewer->m_Context, viewer->m_Program);
-    const Matrix4 identity = Matrix4::identity();
-    dmGraphics::SetConstantM4(viewer->m_Context, (const Vector4*)&identity, 1, viewer->m_ViewProjLocation);
-    dmGraphics::EnableTexture(viewer->m_Context, 0, 0, viewer->m_Texture);
-    if (viewer->m_EffectCache)
+    FontUploadEffects(viewer->m_EffectCache);
+    if (viewer->m_VertexCount)
     {
-        FontUploadEffects(viewer->m_EffectCache);
+        dmGraphics::EnableProgram(viewer->m_Context, viewer->m_Program);
+        const Matrix4 identity = Matrix4::identity();
+        dmGraphics::SetConstantM4(viewer->m_Context, (const Vector4*)&identity, 1, viewer->m_ViewProjLocation);
+        dmGraphics::SetSampler(viewer->m_Context, dmGraphics::FindUniformLocation(viewer->m_Program, "texture_sampler"), 0);
+        dmGraphics::EnableTexture(viewer->m_Context, 0, 0, viewer->m_Texture);
         dmGraphics::SetSampler(viewer->m_Context, dmGraphics::FindUniformLocation(viewer->m_Program, "font_effects"), 1);
         dmGraphics::EnableTexture(viewer->m_Context, 1, 0, FontGetEffectTexture(viewer->m_EffectCache));
+        dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_VertexBuffer, 0);
+        dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_VertexDeclaration, 0, 0, viewer->m_Program);
+        dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, viewer->m_VertexCount, 1);
+        dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_VertexDeclaration);
+        dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_VertexBuffer);
     }
-    dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_VertexBuffer, 0);
-    dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_VertexDeclaration, 0, 0, viewer->m_Program);
-    dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, viewer->m_VertexCount, 1);
-    dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_VertexDeclaration);
-    dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_VertexBuffer);
 
     FontViewerVectorFontDraw(viewer->m_VectorFont, FontGetEffectTexture(viewer->m_EffectCache));
     dmGraphics::SetBlendFunc(viewer->m_Context, dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
 
-    if (viewer->m_ColorDecorationVertexCount || viewer->m_ColorDebugVertexCount)
+    if (!viewer->m_ColorVertices.Empty())
     {
         dmGraphics::EnableProgram(viewer->m_Context, viewer->m_ColorProgram);
         dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer, 0);
         dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration, 0, 0, viewer->m_ColorProgram);
-        dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, viewer->m_ColorBackgroundVertexCount,
-                         viewer->m_ColorDecorationVertexCount + viewer->m_ColorDebugVertexCount, 1);
+        dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, viewer->m_ColorVertices.Size(), 1);
         dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration);
         dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer);
     }

@@ -184,8 +184,15 @@ if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
   target_link_libraries(test_graphics_dx12 PRIVATE d3d12 dxgi d3dcompiler shaderc_dxcompiler)
   shaderc_stage_dxc(test_graphics_dx12)
   defold_target_link_socket(test_graphics_dx12 "${TARGET_PLATFORM}" PRIVATE)
-  option(DEFOLD_RUN_DX12_TESTS "Run the WARP/debug-layer DX12 suite in run_tests" "$ENV{GITHUB_ACTIONS}")
+  option(DEFOLD_RUN_DX12_TESTS "Run the DX12 graphics and font tests on WARP" "$ENV{GITHUB_ACTIONS}")
   defold_register_test_target(test_graphics_dx12 ${DEFOLD_RUN_DX12_TESTS})
+
+  if(DEFOLD_RUN_DX12_TESTS)
+    # Share the software adapter across rendering tests. Games still select hardware.
+    defold_add_library(graphics_dx12_warp OBJECT EXCLUDE_FROM_ALL "${GRAPHICS_SRC_DIR}/dx12/graphics_dx12_win32.cpp")
+    target_link_libraries(graphics_dx12_warp PRIVATE graphics_dx12)
+    target_compile_definitions(graphics_dx12_warp PRIVATE DM_TEST_DX12_WARP)
+  endif()
 endif()
 
 # Window-backed resize tests, with independent targets for each adapter.

@@ -26,7 +26,6 @@
 #include <font/fontcollection.h>
 #include <font/text_layout.h>
 #include <script/script.h>
-#include "render/render_private.h"
 #include "render/font/fontmap_private.h"
 #include "render/font/font_renderer_private.h"
 #include "render/font/default/font_default_vertex.h"
@@ -420,9 +419,7 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     }
     dmGraphics::SetBlendFunc(context, dmGraphics::BLEND_FACTOR_ONE, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     dmGraphics::EnableProgram(context, program);
-    dmRender::SetProjectionMatrix(render, dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024));
-    const dmVMath::Matrix4& projection = dmRender::GetViewProjectionMatrixForProgram(render);
-    dmGraphics::SetConstantM4(context, &projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
+    SetFontTestProjection(context, program, width, height);
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(samplers); ++i)
     {
         dmGraphics::SetSampler(context, dmGraphics::FindUniformLocation(program, samplers[i]), i);

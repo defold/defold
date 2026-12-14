@@ -13,7 +13,7 @@
 # CONDITIONS OF ANY KIND, either express or implied. See the License for the
 # specific language governing permissions and limitations under the License.
 
-"""Render fontviewer's rendering modes and COLR/Slug demo. Requires a desktop GL context and Pillow.
+"""Render fontviewer's rendering modes and COLR/Slug demo. Requires a desktop graphics context and Pillow.
 
 Usage: python3 src/test/test_fontviewer_color.py /path/to/fontviewer
 """
@@ -59,7 +59,10 @@ class ColorEmojiTest(unittest.TestCase):
     def render(self, text, size=48, frames=None, mode="vector", font=None):
         self.serial += 1
         output = pathlib.Path(self.directory.name) / f"{self.serial}.png"
-        command = [str(VIEWER), "-t", text, "-sz", str(size), "-o", str(output)]
+        # Windows narrow command-line arguments can lose emoji and other Unicode text.
+        source = output.with_suffix(".txt")
+        source.write_bytes(text.encode("utf-8"))
+        command = [str(VIEWER), "-tf", str(source), "-sz", str(size), "-o", str(output)]
         if font is not None:
             command += ["-f", str(ROOT / "engine/font/src/test/data" / font)]
         if mode is not None:

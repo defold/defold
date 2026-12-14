@@ -427,24 +427,16 @@ static uint32_t ResolveImageEffect(void*, const FontEffectRecord& record)
 // can draw both states through the same atlas, buffer and render target.
 static void CaptureFontImage(dmGraphics::HRenderTarget target, dmGraphics::HTexture texture,
                              dmGraphics::HVertexBuffer buffer, dmGraphics::HProgram program,
-                             uint32_t vertex_count, uint32_t width, uint32_t height, dmArray<uint8_t>& pixels, bool white_box = false)
+                             uint32_t vertex_count, uint32_t width, uint32_t height, dmArray<uint8_t>& pixels)
 {
     dmGraphics::BeginFrame(g_ImageContext);
     dmGraphics::SetRenderTarget(g_ImageContext, target, dmGraphics::RenderTargetBindingParams());
     dmGraphics::SetViewport(g_ImageContext, 0, 0, width, height);
     dmGraphics::Clear(g_ImageContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1, 0);
-    if (white_box)
-    {
-        dmGraphics::EnableState(g_ImageContext, dmGraphics::STATE_SCISSOR_TEST);
-        dmGraphics::SetScissor(g_ImageContext, 20, 20, 200, 100);
-        dmGraphics::Clear(g_ImageContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 255, 255, 255, 255, 1, 0);
-        dmGraphics::DisableState(g_ImageContext, dmGraphics::STATE_SCISSOR_TEST);
-    }
     dmGraphics::EnableState(g_ImageContext, dmGraphics::STATE_BLEND);
     dmGraphics::SetBlendFunc(g_ImageContext, dmGraphics::BLEND_FACTOR_ONE, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     dmGraphics::EnableProgram(g_ImageContext, program);
-    dmVMath::Matrix4 projection = dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024);
-    dmGraphics::SetConstantM4(g_ImageContext, (dmVMath::Vector4*)&projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
+    SetFontTestProjection(g_ImageContext, program, width, height);
     dmGraphics::SetSampler(g_ImageContext, dmGraphics::FindUniformLocation(program, "texture_sampler"), 0);
     dmGraphics::EnableTexture(g_ImageContext, 0, 0, texture);
     const dmGraphics::HUniformLocation effect_location = dmGraphics::FindUniformLocation(program, "font_effects");
@@ -527,11 +519,36 @@ static void TestFontAlignmentImage(const FontImageCase& c)
         ASSERT_LE(top + glyph.m_Bitmap.m_Height, 32u);
         CopyFontImageGlyph(glyph.m_Bitmap, data, false, left, top, 256, atlas);
     }
+
+    // Clear is not scissored on every backend. Draw the white 200x100 box
+    // behind the text using a solid decoration and the last unused atlas texel.
+    FontGlyphVertex vertices[6 + DM_ARRAY_SIZE(fixture.m_Vertices)];
+    memset(atlas.End() - 4, 255, 4);
+    FontDecorationVertexParams box = {};
+    box.m_TextureU = 255.5f / 256;
+    box.m_TextureV = 31.5f / 32;
+    box.m_X0 = 20;
+    box.m_X1 = 220;
+    box.m_Y0 = box.m_Y1 = 70;
+    box.m_Thickness = 100;
+    const dmVMath::Matrix4 identity = dmVMath::Matrix4::identity();
+    const uint32_t white[] = { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff };
+    FontVertexLayerParams layers = {};
+    layers.m_Transform = &identity;
+    layers.m_FaceColors = white;
+    layers.m_FaceVertices = vertices;
+    layers.m_LayerCount = 1;
+    layers.m_FaceOnly = true;
+    layers.m_SdfEdge = layers.m_SdfOutline = layers.m_SdfShadow = fixture.m_Config.m_SdfEdge;
+    layers.m_SdfSmoothing = fixture.m_Config.m_SdfSmoothing;
+    FontPackDecorationVertices(box, layers);
+    memcpy(vertices + 6, fixture.m_Vertices, sizeof(fixture.m_Vertices));
+
     dmGraphics::HTexture texture = CreateFontImageTexture(256, 32, atlas);
     dmGraphics::HRenderTarget target = CreateFontImageTarget(240, 140);
-    dmGraphics::HVertexBuffer buffer = dmGraphics::NewVertexBuffer(g_ImageContext, sizeof(fixture.m_Vertices), fixture.m_Vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    dmGraphics::HVertexBuffer buffer = dmGraphics::NewVertexBuffer(g_ImageContext, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
     dmArray<uint8_t> pixels;
-    CaptureFontImage(target, texture, buffer, g_ImagePrograms[0], 42, 240, 140, pixels, true);
+    CaptureFontImage(target, texture, buffer, g_ImagePrograms[0], DM_ARRAY_SIZE(vertices), 240, 140, pixels);
     char directory[1024];
     GetFontImageDirectory(directory, sizeof(directory));
     WriteFontImage(directory, c.m_Name, 240, 140, pixels);

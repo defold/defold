@@ -211,7 +211,7 @@ class ReportTest(unittest.TestCase):
         report.build_report([result], destination, {})
         stable.unlink()
         for page in (destination / 'index.html', next((destination / 'cases').glob('*/index.html'))):
-            contents = page.read_text()
+            contents = page.read_text(encoding="utf-8")
             self.assertEqual(3, contents.count('<img '))
             self.assertIn('<figcaption>Actual</figcaption>', contents)
             self.assertIn('<figcaption>Reference</figcaption>', contents)
@@ -240,7 +240,7 @@ class ReportTest(unittest.TestCase):
         report.build_report([result], output, {})
         case_page = next((output / 'cases').glob('*/index.html'))
         for page in (output / 'index.html', case_page):
-            html = page.read_text()
+            html = page.read_text(encoding="utf-8")
             self.assertEqual(3, html.count('class="zoomed" style="width: 512px"'))
             self.assertIn('image-rendering: pixelated', html)
             self.assertIn('Reference · native', html)
@@ -258,7 +258,7 @@ class ReportTest(unittest.TestCase):
         destination = self.root / 'quality-failure'
         report.build_report([result], destination, {})
         for path in (destination / 'index.html', next((destination / 'cases').glob('*/index.html'))):
-            page = path.read_text()
+            page = path.read_text(encoding="utf-8")
             self.assertEqual(3, page.count('<img '))
             self.assertIn('Independent coverage quality: FAIL', page)
             self.assertIn('Error (lower is better)', page)

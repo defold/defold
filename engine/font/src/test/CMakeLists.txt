@@ -26,17 +26,8 @@ add_custom_command(OUTPUT "${_alignment_fontc}" "${_alignment_bank}"
 add_custom_target(font_test_data DEPENDS "${_alignment_bank}")
 
 set(_font_image_generated "${CMAKE_CURRENT_BINARY_DIR}/font_image_generated")
-# Each native font test exports one adapter. Only test binaries use WARP.
-set(_font_adapter GraphicsAdapterOpenGL)
-set(_font_language GLSL_SM330)
-if(TARGET_PLATFORM STREQUAL "x86_64-win32" AND TARGET graphics_dx12 AND DEFOLD_RUN_DX12_TESTS)
-  set(_font_adapter GraphicsAdapterDX12)
-  set(_font_language HLSL_60)
-  set(_font_warp_source "${DEFOLD_HOME}/engine/graphics/src/dx12/graphics_dx12_win32.cpp")
-  set_source_files_properties("${_font_warp_source}" PROPERTIES COMPILE_DEFINITIONS DM_TEST_DX12_WARP)
-endif()
 set(_font_run_graphics OFF)
-if(NOT DEFINED ENV{GITHUB_ACTIONS} OR TARGET_PLATFORM MATCHES "linux$" OR _font_warp_source)
+if(NOT DEFINED ENV{GITHUB_ACTIONS} OR TARGET_PLATFORM MATCHES "linux$" OR TARGET graphics_dx12_warp)
   set(_font_run_graphics ON)
 endif()
 
@@ -145,8 +136,7 @@ if(FONT_RENDERER_IS_DESKTOP AND NOT CMAKE_CROSSCOMPILING)
   add_custom_target(generate_font_test_images COMMAND ${_font_test_runner} ${_font_image_command}
     DEPENDS run_test_font_images_python ${_font_image_generators}
     ${_font_test_run_options} COMMENT "Rendering the font-library image matrix")
-  # The main CI workflow delegates the image matrix to ARM64. Keep the
-  # generator/reporting unit tests and all other native font tests on x86.
+  # Linux CI runs the full matrix on ARM64 and the generator CLI checks on both architectures.
   set(_font_run_image_tests ON)
   if(WITH_MSAN OR "$ENV{DEFOLD_SKIP_FONT_IMAGE_TESTS}" STREQUAL "1")
     set(_font_run_image_tests OFF)
@@ -455,8 +445,17 @@ if(FONT_RENDERER_IS_DESKTOP AND NOT CMAKE_CROSSCOMPILING)
 endif()
 
 if(TARGET test_font_bitmap_gen OR TARGET fontviewer)
-  # Compile paired stages with Bob, including the same includes and reflection
-  # used by games. The selected adapter determines the required language.
+  # Export one adapter and compile the shader pairs for it with Bob.
+  set(_font_graphics font_test_shaders)
+  if(TARGET graphics_dx12_warp)
+    list(APPEND _font_graphics graphics_dx12_warp)
+    set(_font_adapter GraphicsAdapterDX12)
+    set(_font_language HLSL_60)
+  else()
+    set(_font_adapter GraphicsAdapterOpenGL)
+    set(_font_language GLSL_SM330)
+  endif()
+
   set(_shaders "${_font_image_generated}/${_font_language}")
   set(_builtin "${FONT_ROOT}/content/builtins/fonts")
   set(_fixture "${FONT_TEST_ROOT}/data/font_render")
@@ -496,13 +495,12 @@ if(TARGET test_font_bitmap_gen OR TARGET fontviewer)
     DEPENDS "${DEFOLD_BOB_LIGHT_JAR}" ${_font_shader_inputs}
       "${_builtin}/font-effect.glsl" "${_builtin}/font-vector-slug.glsl" "${_builtin}/font-vector-paint.glsl"
     COMMENT "Compiling font test shaders for ${_font_language}" VERBATIM)
-  add_library(font_test_shaders STATIC EXCLUDE_FROM_ALL ${_font_shader_sources})
-  target_link_libraries(font_test_shaders PRIVATE defold_sdk)
+  defold_add_library(font_test_shaders STATIC EXCLUDE_FROM_ALL ${_font_shader_sources})
   target_include_directories(font_test_shaders PUBLIC "${_shaders}" "${FONT_TEST_ROOT}")
   defold_create_exported_symbols_file("${_font_image_generated}/exports.cpp" "${_font_adapter}")
+  target_sources(font_test_shaders INTERFACE "${_font_image_generated}/exports.cpp")
   if(TARGET fontviewer)
-    target_sources(fontviewer PRIVATE "${_font_image_generated}/exports.cpp" ${_font_warp_source})
-    target_link_libraries(fontviewer PRIVATE font_test_shaders)
+    target_link_libraries(fontviewer PRIVATE ${_font_graphics})
   endif()
 endif()
 
@@ -511,8 +509,7 @@ if(TARGET test_font_bitmap_gen)
   font_configure_test(test_font_effects font)
   foreach(target IN ITEMS test_font_effects ${_font_image_generators})
     add_dependencies(${target} font_image_cases)
-    target_sources(${target} PRIVATE "${_font_image_generated}/exports.cpp" ${_font_warp_source})
-    target_link_libraries(${target} PRIVATE font_test_shaders)
+    target_link_libraries(${target} PRIVATE ${_font_graphics})
     target_include_directories(${target} PRIVATE "${_font_image_generated}")
     set(WITH_OPENGL ON)
     defold_target_link_graphics(${target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
