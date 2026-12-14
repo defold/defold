@@ -206,10 +206,12 @@ namespace dmScript
             {
                 return false;
             }
+
             if (index > 0xffff)
             {
                 luaL_error(L, "index out of bounds, max is %d", 0xffff);
             }
+
             uint16_t key = (uint16_t)index;
             memcpy(buffer, &key, sizeof(uint16_t));
             buffer += sizeof(uint16_t);
@@ -220,6 +222,7 @@ namespace dmScript
             {
                 luaL_error(L, "index out of bounds, max is %d", 0xffffffff);
             }
+
             uint32_t key = (uint32_t)index;
             return EncodeMSB(key, buffer, buffer_end);
         }
@@ -229,12 +232,17 @@ namespace dmScript
             {
                 return false;
             }
+
             if (index < 0)
+            {
                 index = -index;
+            }
+
             if (index > 0xffffffff)
             {
                 luaL_error(L, "index out of bounds, max is %d", 0xffffffff);
             }
+
             uint32_t key = LuaNumberToUint32Key(index);
             *buffer++ = (uint8_t)(key & 0xFF);
             *buffer++ = (uint8_t)((key >> 8) & 0xFF);
@@ -385,24 +393,24 @@ namespace dmScript
                 case LUA_TBOOLEAN:
                 {
                     size += 1;
+                    break;
                 }
-                break;
 
                 case LUA_TNUMBER:
                 {
                     int offset = parent_offset + size;
-                    int aligned_offset = (offset + sizeof(float)-1) & ~(sizeof(float)-1);
+                    int aligned_offset = (offset + sizeof(float) - 1) & ~(sizeof(float) - 1);
                     int align_size = aligned_offset - offset;
                     size += align_size;
                     size += sizeof(lua_Number);
+                    break;
                 }
-                break;
 
                 case LUA_TSTRING:
                 {
                     size += sizeof(uint32_t) + lua_objlen(L, -1);
+                    break;
                 }
-                break;
 
                 case LUA_TUSERDATA:
                 {
@@ -410,7 +418,7 @@ namespace dmScript
                     size += 1;
 
                     int offset = parent_offset + size;
-                    int aligned_offset = (offset + sizeof(float)-1) & ~(sizeof(float)-1);
+                    int aligned_offset = (offset + sizeof(float) - 1) & ~(sizeof(float) - 1);
                     int align_size = aligned_offset - offset;
                     size += align_size;
 
@@ -440,23 +448,27 @@ namespace dmScript
                     {
                         luaL_error(L, "unsupported value type in table: %s", lua_typename(L, value_type));
                     }
+
+                    break;
                 }
-                break;
 
                 case LUA_TTABLE:
                 {
                     luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
                     size += DoCheckTableSize(L, lua_gettop(L), parent_offset + size, &current);
+                    break;
                 }
-                break;
 
                 default:
+                {
                     luaL_error(L, "unsupported value type in table: %s", lua_typename(L, value_type));
                     break;
+                }
             }
 
             lua_pop(L, 1);
         }
+
         return size;
     }
 
@@ -538,7 +550,7 @@ namespace dmScript
                 header.m_Version = TABLE_VERSION_HASH_KEYS_ADDED;
                 (*buffer++) = (char) LUA_THASH;
                 (*buffer++) = (char) value_type;
-            
+
                 const uint32_t hash_size = sizeof(dmhash_t);
 
                 if (buffer_end - buffer < int32_t(hash_size))
@@ -558,15 +570,16 @@ namespace dmScript
                     {
                         return ValueExceedsBuffer(L, probe, buffer_size, key_type, count);
                     }
+
                     (*buffer++) = (char) lua_toboolean(L, -1);
+                    break;
                 }
-                break;
 
                 case LUA_TNUMBER:
                 {
                     // NOTE: We align lua_Number to sizeof(float) even if lua_Number probably is of double type
                     intptr_t offset = buffer - original_buffer;
-                    intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float)-1) & ~(sizeof(float)-1);
+                    intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float) - 1) & ~(sizeof(float) - 1);
                     intptr_t align_size = aligned_buffer - (intptr_t) offset;
 
                     if (buffer_end - buffer < align_size + (intptr_t)sizeof(lua_Number))
@@ -580,14 +593,14 @@ namespace dmScript
                     union
                     {
                         lua_Number x;
-                        char buf[sizeof(lua_Number)];
+                        char       buf[sizeof(lua_Number)];
                     };
 
                     x = lua_tonumber(L, -1);
                     memcpy(buffer, buf, sizeof(lua_Number));
                     buffer += sizeof(lua_Number);
+                    break;
                 }
-                break;
 
                 case LUA_TSTRING:
                 {
@@ -595,8 +608,9 @@ namespace dmScript
                     {
                         return 0;
                     }
+
+                    break;
                 }
-                break;
 
                 case LUA_TUSERDATA:
                 {
@@ -609,7 +623,7 @@ namespace dmScript
 
                     // NOTE: We align lua_Number to sizeof(float) even if lua_Number probably is of double type
                     intptr_t offset = buffer - original_buffer;
-                    intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float)-1) & ~(sizeof(float)-1);
+                    intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float) - 1) & ~(sizeof(float) - 1);
                     intptr_t align_size = aligned_buffer - (intptr_t) offset;
 
                     if (buffer_end - buffer < align_size)
@@ -721,8 +735,9 @@ namespace dmScript
                     {
                         luaL_error(L, "unsupported value type in table: %s", lua_typename(L, value_type));
                     }
+
+                    break;
                 }
-                break;
 
                 case LUA_TTABLE:
                 {
@@ -732,17 +747,21 @@ namespace dmScript
                     {
                         return 0;
                     }
+
                     buffer += n_used;
+                    break;
                 }
-                break;
 
                 default:
+                {
                     luaL_error(L, "unsupported value type in table: %s", lua_typename(L, value_type));
                     break;
+                }
             }
 
             lua_pop(L, 1);
         }
+
         memcpy(buffer_start, &count, sizeof(uint32_t));
 
         assert(top == lua_gettop(L));
@@ -752,7 +771,8 @@ namespace dmScript
     static uint32_t WriteTable(lua_State* L, char* buffer, uint32_t buffer_size, int index, bool probe)
     {
         assert((intptr_t)buffer % 16 == 0);
-        if (buffer_size > sizeof(TableHeader)) {
+        if (buffer_size > sizeof(TableHeader))
+        {
             char* original_buffer = buffer;
 
             TableHeader* header = (TableHeader*)buffer;
@@ -764,7 +784,9 @@ namespace dmScript
             index = CheckTableIndex(L, index);
             uint32_t used = DoCheckTable(L, *header, original_buffer, buffer, buffer_size, index, 0, probe);
             return used ? sizeof(TableHeader) + used : 0;
-        } else {
+        }
+        else
+        {
             luaL_error(L, "buffer (%d bytes) too small for header (%zu bytes)", buffer_size, sizeof(TableHeader));
             return 0;
         }
@@ -973,7 +995,7 @@ namespace dmScript
 
         for (uint32_t i = 0; i < count; ++i)
         {
-            CHECK_PUSHTABLE_OOB("key-value tags", logger, buffer+2, buffer_end, count, depth);
+            CHECK_PUSHTABLE_OOB("key-value tags", logger, buffer + 2, buffer_end, count, depth);
 
             char key_type = (*buffer++);
             char value_type = (*buffer++);
@@ -983,9 +1005,13 @@ namespace dmScript
                 PushTableLogString(logger, "KS");
 
                 if (header.m_Version <= 1)
+                {
                     buffer += LoadOldTSTRING(L, buffer, buffer_end, count, logger);
+                }
                 else
+                {
                     buffer += LoadTSTRING(L, buffer, buffer_end, count, logger);
+                }
 
                 CHECK_PUSHTABLE_OOB("key string", logger, buffer, buffer_end, count, depth);
             }
@@ -1016,8 +1042,8 @@ namespace dmScript
 
                     lua_pushboolean(L, *buffer++);
                     CHECK_PUSHTABLE_OOB("value bool", logger, buffer, buffer_end, count, depth);
+                    break;
                 }
-                break;
 
                 case LUA_TNUMBER:
                 {
@@ -1025,35 +1051,39 @@ namespace dmScript
 
                     // NOTE: We align lua_Number to sizeof(float) even if lua_Number probably is of double type
                     intptr_t offset = buffer - original_buffer;
-                    intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float)-1) & ~(sizeof(float)-1);
+                    intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float) - 1) & ~(sizeof(float) - 1);
                     intptr_t align_size = aligned_buffer - (intptr_t) offset;
                     buffer += align_size;
 
                     union
                     {
                         lua_Number x;
-                        char x_buf[sizeof(lua_Number)];
+                        char       x_buf[sizeof(lua_Number)];
                     };
                     memcpy(x_buf, buffer, sizeof(lua_Number));
                     lua_pushnumber(L, x);
                     buffer += sizeof(lua_Number);
 
                     CHECK_PUSHTABLE_OOB("value number", logger, buffer, buffer_end, count, depth);
+                    break;
                 }
-                break;
 
                 case LUA_TSTRING:
                 {
                     PushTableLogString(logger, "VS");
 
                     if (header.m_Version <= 1)
+                    {
                         buffer += LoadOldTSTRING(L, buffer, buffer_end, count, logger);
+                    }
                     else
+                    {
                         buffer += LoadTSTRING(L, buffer, buffer_end, count, logger);
+                    }
 
                     CHECK_PUSHTABLE_OOB("value string", logger, buffer, buffer_end, count, depth);
+                    break;
                 }
-                break;
 
                 case LUA_TUSERDATA:
                 {
@@ -1063,7 +1093,7 @@ namespace dmScript
 
                     // NOTE: We align lua_Number to sizeof(float) even if lua_Number probably is of double type
                     intptr_t offset = buffer - original_buffer;
-                    intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float)-1) & ~(sizeof(float)-1);
+                    intptr_t aligned_buffer = ((intptr_t) offset + sizeof(float) - 1) & ~(sizeof(float) - 1);
                     intptr_t align_size = aligned_buffer - (intptr_t) offset;
                     buffer += align_size;
                     // Sanity-check. At least 4 bytes alignment (de facto)
@@ -1105,8 +1135,13 @@ namespace dmScript
                         float* f = (float*) buffer;
                         dmVMath::Matrix4 m;
                         for (uint32_t i = 0; i < 4; ++i)
+                        {
                             for (uint32_t j = 0; j < 4; ++j)
+                            {
                                 m.setElem(i, j, f[i * 4 + j]);
+                            }
+                        }
+
                         dmScript::PushMatrix4(L, m);
                         buffer += sizeof(float) * 16;
                         CHECK_PUSHTABLE_OOB("udata mat4", logger, buffer, buffer_end, count, depth);
@@ -1137,20 +1172,23 @@ namespace dmScript
                     {
                         return luaL_error(L, "Table contains invalid UserData subtype (%d) at element #%d: %s", sub_type, i, buffer);
                     }
+
+                    break;
                 }
-                break;
                 case LUA_TTABLE:
                 {
                     luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
                     int n_consumed = DoPushTable(L, logger, header, original_buffer, buffer, buffer_end, depth + 1);
                     buffer += n_consumed;
                     CHECK_PUSHTABLE_OOB("table", logger, buffer, buffer_end, count, depth);
+                    break;
                 }
-                break;
 
                 default:
+                {
                     return luaL_error(L, "Table contains invalid value type (%s) at element #%d: %s", lua_typename(L, value_type), i, buffer);
                     break;
+                }
             }
 
             if (i == 0 && hash_hint > 1)
