@@ -2135,10 +2135,15 @@ struct TextureSubUpdateRestoreTest : ITest
 
 // Run with "opengl program-created-while-lost". A program can't be compiled while the context is lost, but a
 // collection loaded then still creates its shaders and the materials built from them. Verifies that the program
-// is then described from the shader reflection with every uniform and attribute the linked program reports, that
-// it ignores constants and draws until its reload, as does a program the restore didn't reload, and that the reload
-// after the restore links it. Guards against proxy loads failing during a WebGL context loss, against materials
-// created then missing constants or samplers, and against draws with unrestored programs asserting on GL errors.
+// is then described from the shader reflection with every uniform and attribute the linked program reports, under
+// the same names (also for a named uniform block, and for blocks declared as plain uniforms without uniform buffer
+// support, as on WebGL1), with the element count of a sampler array, and with a sampler per page for a texture
+// array in the shader variant for contexts without texture arrays (also with the longest names), that it ignores constants and draws until its reload, as does a
+// program the restore didn't reload, that the reload after the restore links it, and that a vertex declaration bound
+// to it before the reload gets the linked attribute locations. Guards against proxy loads failing during a WebGL
+// context loss, against materials created then missing constants or samplers or keeping constants the linked program
+// names differently, against draws with unrestored programs asserting on GL errors, and against vertex attributes
+// left unbound after the reload.
 struct ProgramCreatedWhileLostTest : ITest
 {
     static void BuildShaderDesc(dmGraphics::ShaderDesc* desc, const char* fragment_source)
@@ -2162,6 +2167,8 @@ struct ProgramCreatedWhileLostTest : ITest
         AddShaderTypeMember(desc, block, "tint", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
         AddShaderTypeMember(desc, block, "view", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4, 16, 1);
         AddShaderTypeMember(desc, block, "lights", 0, 80, 2);
+        dmGraphics::ShaderDesc::ResourceTypeInfo* named_block = AddShaderType(desc, "LostMaterial");
+        AddShaderTypeMember(desc, named_block, "shade", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
 
         uint8_t vertex = dmGraphics::SHADER_STAGE_FLAG_VERTEX;
         uint8_t fragment = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
@@ -2172,6 +2179,10 @@ struct ProgramCreatedWhileLostTest : ITest
         AddShaderResource(desc, "unused_tex", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D, -1, 3, 0, BINDING_TYPE_TEXTURE, 0, fragment);
         AddShaderResource(desc, "unused_tex_separated", dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER, -1, 4, 0, BINDING_TYPE_TEXTURE, 0, fragment);
         AddShaderResource(desc, "LostUniforms", (dmGraphics::ShaderDesc::ShaderDataType) -1, 1, 0, 0, BINDING_TYPE_UNIFORM_BUFFER, 144, fragment);
+        AddShaderResource(desc, "LostMaterial", (dmGraphics::ShaderDesc::ShaderDataType) -1, 2, 5, 0, BINDING_TYPE_UNIFORM_BUFFER, 16, fragment);
+        dmGraphics::ShaderDesc::ResourceBinding& named_binding = desc->m_Reflection.m_UniformBuffers[desc->m_Reflection.m_UniformBuffers.m_Count - 1];
+        named_binding.m_InstanceName     = "material";
+        named_binding.m_InstanceNameHash = dmHashString64("material");
         // The texture and the sampler apart, as the shader builder describes them for the backends that need it
         AddShaderResource(desc, "tex", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D, -1, 1, 0, BINDING_TYPE_TEXTURE, 0, fragment);
         AddShaderResource(desc, "tex_separated", dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER, -1, 2, 0, BINDING_TYPE_TEXTURE, 0, fragment);
@@ -2222,6 +2233,23 @@ struct ProgramCreatedWhileLostTest : ITest
         dmGraphics::DisableProgram(context);
     }
 
+    static int32_t GetAttributeLocation(dmGraphics::HProgram program, dmhash_t name)
+    {
+        for (uint32_t i = 0; i < dmGraphics::GetAttributeCount(program); ++i)
+        {
+            dmhash_t name_hash;
+            dmGraphics::Type type;
+            uint32_t element_count, num_values;
+            int32_t location;
+            dmGraphics::GetAttribute(program, i, &name_hash, &type, &element_count, &num_values, &location);
+            if (name_hash == name)
+            {
+                return location;
+            }
+        }
+        return -1;
+    }
+
     static bool Equal(dmArray<uint64_t>& a, dmArray<uint64_t>& b)
     {
         return a.Size() == b.Size() && memcmp(a.Begin(), b.Begin(), a.Size() * sizeof(uint64_t)) == 0;
@@ -2230,6 +2258,583 @@ struct ProgramCreatedWhileLostTest : ITest
     static bool Includes(dmArray<uint64_t>& a, dmArray<uint64_t>& b)
     {
         return std::includes(a.Begin(), a.End(), b.Begin(), b.End());
+    }
+
+    // Compares the placeholder with the linked program, also the uniforms the driver dropped are left over
+    static bool CheckDescription(dmGraphics::HProgram linked, dmGraphics::HProgram placeholder, const char* label)
+    {
+        dmArray<uint64_t> linked_description, placeholder_description;
+        Describe(linked, linked_description);
+        Describe(placeholder, placeholder_description);
+        if (!Includes(placeholder_description, linked_description) || placeholder_description.Size() != linked_description.Size() + 2)
+        {
+            dmLogError("Program created while lost (%s): %u uniforms and attributes described, the linked program has %u and 2 unused",
+                       label, placeholder_description.Size(), linked_description.Size());
+            return false;
+        }
+        return true;
+    }
+
+    // Without uniform buffers (WebGL1), the shader builder declares the uniform blocks as plain struct uniforms
+    static bool CheckPlainUniformNames(dmGraphics::HContext context)
+    {
+        const char* fragment_source =
+            "#version 330\n"
+            "struct Light { vec4 color; vec4 params; };\n"
+            "struct LostUniforms { vec4 tint; mat4 view; Light lights[2]; };\n"
+            "struct LostMaterial { vec4 shade; };\n"
+            "uniform LostUniforms _25;\n"
+            "uniform LostMaterial material;\n"
+            "uniform sampler2D tex;\n"
+            "uniform sampler2D unused_tex;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = _25.view * _25.tint * texture(tex, var_uv) + _25.lights[0].color + _25.lights[1].params + material.shade; }\n";
+        dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+        uint32_t is_gles3 = gl_context->m_IsGles3Version;
+        gl_context->m_IsGles3Version = 0;
+
+        dmGraphics::ShaderDesc desc = {};
+        BuildShaderDesc(&desc, fragment_source);
+        dmGraphics::ShaderDesc lost_desc = {};
+        BuildShaderDesc(&lost_desc, "not compiled while the context is lost");
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &lost_desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+
+        bool ok = linked && placeholder;
+        if (!ok)
+        {
+            dmLogError("Program created while lost (plain uniforms): linked %d, placeholder %d: %s", linked != 0, placeholder != 0, error_buffer);
+        }
+        else
+        {
+            ok = CheckDescription(linked, placeholder, "plain uniforms");
+        }
+
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+        gl_context->m_IsGles3Version = is_gles3;
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        DeleteShaderDesc(&lost_desc);
+        return ok;
+    }
+
+    // The placeholder describes the sampler uniforms like the linked program, and a material built from it finds its
+    // samplers again in the program the reload links
+    static bool CheckSamplers(dmGraphics::HContext context, const char* label, const char* linked_fragment, const char* variant_fragment,
+                                 const char** names, const dmGraphics::ShaderDesc::ShaderDataType* types, const uint32_t* element_counts, uint32_t count)
+    {
+        const char* vertex_source =
+            "#version 330\n"
+            "in vec2 pos;\n"
+            "out vec2 var_uv;\n"
+            "void main() { var_uv = pos; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+        dmGraphics::ShaderDesc desc = {};
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, (uint8_t*) vertex_source, strlen(vertex_source));
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, (uint8_t*) linked_fragment, strlen(linked_fragment));
+        if (variant_fragment)
+        {
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, (uint8_t*) variant_fragment, strlen(variant_fragment));
+            desc.m_Shaders.m_Data[desc.m_Shaders.m_Count - 1].m_VariantTextureArray = true;
+        }
+        AddShaderResource(&desc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            AddShaderResource(&desc, names[i], types[i], -1, i, 0, BINDING_TYPE_TEXTURE, 0, dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+            desc.m_Reflection.m_Textures.m_Data[desc.m_Reflection.m_Textures.m_Count - 1].m_ElementCount = element_counts[i];
+        }
+
+        dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+        uint32_t features = gl_context->m_BaseContext.m_ContextFeatureSupport;
+        if (variant_fragment)
+        {
+            // As on WebGL1: without texture arrays the texture-array fallback variant is selected
+            gl_context->m_BaseContext.m_ContextFeatureSupport &= ~(1 << dmGraphics::CONTEXT_FEATURE_TEXTURE_ARRAY);
+        }
+
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+
+        bool ok = linked && placeholder;
+        if (!ok)
+        {
+            dmLogError("Program created while lost (%s): linked %d placeholder %d: %s", label, linked != 0, placeholder != 0, error_buffer);
+        }
+        else
+        {
+            dmArray<uint64_t> linked_description, placeholder_description;
+            Describe(linked, linked_description);
+            Describe(placeholder, placeholder_description);
+            if (!Equal(linked_description, placeholder_description))
+            {
+                dmLogError("Program created while lost (%s): the placeholder describes the uniforms differently from the linked program", label);
+                ok = false;
+            }
+
+            // The samplers a material creates from the placeholder, looked up again after the reload links it
+            dmArray<dmhash_t> sampler_names;
+            sampler_names.SetCapacity(dmGraphics::GetUniformCount(placeholder));
+            for (uint32_t i = 0; i < dmGraphics::GetUniformCount(placeholder); ++i)
+            {
+                dmGraphics::Uniform uniform;
+                dmGraphics::GetUniform(placeholder, i, &uniform);
+                if (dmGraphics::IsTypeTextureType(uniform.m_Type))
+                {
+                    sampler_names.Push(uniform.m_NameHash);
+                }
+            }
+            if (!dmGraphics::ReloadProgram(context, placeholder, &desc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Program created while lost (%s): reload failed: %s", label, error_buffer);
+                ok = false;
+            }
+            for (uint32_t s = 0; s < sampler_names.Size(); ++s)
+            {
+                bool found = false;
+                for (uint32_t i = 0; i < dmGraphics::GetUniformCount(placeholder); ++i)
+                {
+                    dmGraphics::Uniform uniform;
+                    dmGraphics::GetUniform(placeholder, i, &uniform);
+                    found |= uniform.m_NameHash == sampler_names[s] && uniform.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION;
+                }
+                if (!found)
+                {
+                    dmLogError("Program created while lost (%s): sampler '%s' of the placeholder doesn't exist in the program its reload linked", label, dmHashReverseSafe64(sampler_names[s]));
+                    ok = false;
+                }
+            }
+        }
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+        gl_context->m_BaseContext.m_ContextFeatureSupport = features;
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        return ok;
+    }
+
+    static bool CheckSamplerUniforms(dmGraphics::HContext context)
+    {
+        typedef dmGraphics::ShaderDesc SD;
+        const char* array_fs =
+            "#version 330\n"
+            "uniform sampler2D arr[2];\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(arr[0], var_uv) + texture(arr[1], var_uv); }\n";
+        const char* array_names[] = { "arr", "arr_separated" };
+        SD::ShaderDataType array_types[] = { SD::SHADER_TYPE_TEXTURE2D, SD::SHADER_TYPE_SAMPLER };
+        uint32_t array_counts[] = { 2, 2 };
+        bool ok = CheckSamplers(context, "sampler array", array_fs, 0, array_names, array_types, array_counts, 2);
+
+        const char* base_fs =
+            "#version 330\n"
+            "uniform sampler2DArray tex;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(tex, vec3(var_uv, 0.0)); }\n";
+        // What ShaderUtil.VariantTextureArrayFallback.transform makes of it with max_page_count 2 (with "texture", as for GLSL 330)
+        const char* variant_fs =
+            "#version 330\n"
+            "uniform sampler2D tex_0;\n"
+            "uniform sampler2D tex_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "vec4 texture2DArray_tex(vec3 dm_texture_array_args) {\n"
+            "    int page_index = int(dm_texture_array_args.z + 0.5);\n"
+            "     if (page_index == 0) return texture(tex_0, dm_texture_array_args.st);\n"
+            "    else if (page_index == 1) return texture(tex_1, dm_texture_array_args.st);\n"
+            "   return vec4(0.0);\n"
+            "}\n"
+            "void main() { out_color = texture2DArray_tex(vec3(var_uv, 0.0)); }\n";
+        const char* names[] = { "tex", "tex_separated" };
+        SD::ShaderDataType types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY, SD::SHADER_TYPE_SAMPLER };
+        uint32_t counts[] = { 1, 1 };
+        ok = CheckSamplers(context, "texture array fallback (WebGL1)", base_fs, variant_fs, names, types, counts, 2) && ok;
+
+        // A sampler of the user named like a page of a texture array isn't a page
+        const char* page_like_fs =
+            "#version 330\n"
+            "uniform sampler2DArray a;\n"
+            "uniform sampler2D a_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(a, vec3(var_uv, 0.0)) + texture(a_1, var_uv); }\n";
+        const char* page_like_variant_fs =
+            "#version 330\n"
+            "uniform  sampler2D a_0;\n"
+            "vec4 texture2DArray_a(vec3 dm_texture_array_args) {\n"
+            "    int page_index = int(dm_texture_array_args.z + 0.5);\n"
+            "     if (page_index == 0) return texture(a_0, dm_texture_array_args.st);\n"
+            "   return vec4(0.0);\n"
+            "}\n"
+            "uniform sampler2D a_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture2DArray_a(vec3(var_uv, 0.0)) + texture(a_1, var_uv); }\n";
+        const char* page_like_names[] = { "a", "a_1" };
+        SD::ShaderDataType page_like_types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY, SD::SHADER_TYPE_TEXTURE2D };
+        uint32_t page_like_counts[] = { 1, 1 };
+        ok = CheckSamplers(context, "sampler named like a page", page_like_fs, page_like_variant_fs, page_like_names, page_like_types, page_like_counts, 2) && ok;
+
+        // A texture array named close to the longest identifier WebGL1 allows (256 characters with the page suffix)
+        char long_name[254];
+        memset(long_name, 'n', 253);
+        long_name[253] = 0;
+        char long_fs[1024];
+        snprintf(long_fs, sizeof(long_fs),
+            "#version 330\n"
+            "uniform sampler2DArray %s;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(%s, vec3(var_uv, 0.0)); }\n", long_name, long_name);
+        char long_variant_fs[2048];
+        snprintf(long_variant_fs, sizeof(long_variant_fs),
+            "#version 330\n"
+            "uniform sampler2D %s_0;\n"
+            "uniform sampler2D %s_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "vec4 texture2DArray_x(vec3 dm_texture_array_args) {\n"
+            "    int page_index = int(dm_texture_array_args.z + 0.5);\n"
+            "     if (page_index == 0) return texture(%s_0, dm_texture_array_args.st);\n"
+            "    else if (page_index == 1) return texture(%s_1, dm_texture_array_args.st);\n"
+            "   return vec4(0.0);\n"
+            "}\n"
+            "void main() { out_color = texture2DArray_x(vec3(var_uv, 0.0)); }\n", long_name, long_name, long_name, long_name);
+        const char* long_names[] = { long_name };
+        SD::ShaderDataType long_types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY };
+        uint32_t long_counts[] = { 1 };
+        return CheckSamplers(context, "long texture array name", long_fs, long_variant_fs, long_names, long_types, long_counts, 1) && ok;
+    }
+
+    // Without uniform buffers (WebGL1) bob declares a uniform block as a struct uniform in each stage
+    // that uses it. spirv-cross names an anonymous block's uniform after its id ("_12" in the vertex stage, "_15" in
+    // the fragment stage), so the linked program reports the member once per stage, and once per element of a block
+    // array. The sources are bob's GLES_SM100 output for
+    //   uniform shared_uniforms { vec4 tint; };   (declared in both stages)
+    //   uniform Blk { vec4 a; } inst[2];          (fragment stage)
+    // with only the version line and attribute/varying/gl_FragData spelled for desktop GL 3.3; the uniform
+    // declarations are verbatim. A material maps its n-th constant with a name to the n-th uniform with it
+    // (program_utils.cpp FindConstantUniformLocation), so each linked uniform needs a placeholder uniform.
+    static uint32_t CheckPlainBlockConstants(dmGraphics::HContext context, const char* label, dmGraphics::ShaderDesc* desc)
+    {
+        dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+        uint32_t is_gles3 = gl_context->m_IsGles3Version;
+        gl_context->m_IsGles3Version = 0;
+
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+        uint32_t failures = 0;
+        if (!linked || !placeholder)
+        {
+            dmLogError("Program created while lost (%s): linked %d placeholder %d: %s", label, linked != 0, placeholder != 0, error_buffer);
+            failures = 1;
+        }
+        else
+        {
+            // The constants a material creates from the placeholder (one per vec4/mat4 uniform)
+            dmArray<dmhash_t> constants;
+            constants.SetCapacity(dmGraphics::GetUniformCount(placeholder));
+            for (uint32_t i = 0; i < dmGraphics::GetUniformCount(placeholder); ++i)
+            {
+                dmGraphics::Uniform u;
+                dmGraphics::GetUniform(placeholder, i, &u);
+                if (u.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION && (u.m_Type == dmGraphics::TYPE_FLOAT_VEC4 || u.m_Type == dmGraphics::TYPE_FLOAT_MAT4))
+                {
+                    constants.Push(u.m_NameHash);
+                }
+            }
+            if (!dmGraphics::ReloadProgram(context, placeholder, desc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Program created while lost (%s): reload failed: %s", label, error_buffer);
+                failures++;
+            }
+            // Each uniform of the relinked program must be set by one of those constants
+            for (uint32_t i = 0; i < dmGraphics::GetUniformCount(placeholder); ++i)
+            {
+                dmGraphics::Uniform u;
+                dmGraphics::GetUniform(placeholder, i, &u);
+                if (u.m_Location == dmGraphics::INVALID_UNIFORM_LOCATION || (u.m_Type != dmGraphics::TYPE_FLOAT_VEC4 && u.m_Type != dmGraphics::TYPE_FLOAT_MAT4))
+                {
+                    continue;
+                }
+                uint32_t occurrence = 0;
+                for (uint32_t j = 0; j < i; ++j)
+                {
+                    dmGraphics::Uniform prev;
+                    dmGraphics::GetUniform(placeholder, j, &prev);
+                    if (prev.m_NameHash == u.m_NameHash && prev.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION &&
+                        (prev.m_Type == dmGraphics::TYPE_FLOAT_VEC4 || prev.m_Type == dmGraphics::TYPE_FLOAT_MAT4))
+                    {
+                        occurrence++;
+                    }
+                }
+                uint32_t named = 0;
+                for (uint32_t c = 0; c < constants.Size(); ++c)
+                {
+                    named += constants[c] == u.m_NameHash;
+                }
+                if (occurrence >= named)
+                {
+                    dmLogError("Program created while lost (%s): uniform '%s' (location %lld, occurrence %u) of the relinked program is set by no constant of a material created from the placeholder (it has %u constant(s) named so)",
+                               label, u.m_Name, (long long) u.m_Location, occurrence, named);
+                    failures++;
+                }
+            }
+        }
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+        gl_context->m_IsGles3Version = is_gles3;
+        DrainGLErrors();
+        return failures;
+    }
+
+    static bool CheckPlainBlockCopies(dmGraphics::HContext context)
+    {
+        typedef dmGraphics::ShaderDesc SD;
+        const char* vs =
+            "#version 330\n"
+            "\n"
+            "struct shared_uniforms\n"
+            "{\n"
+            "    vec4 tint;\n"
+            "};\n"
+            "\n"
+            "uniform shared_uniforms _12;\n"
+            "\n"
+            "out vec4 var_c;\n"
+            "in vec4 position;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    var_c = _12.tint;\n"
+            "    gl_Position = position;\n"
+            "}\n";
+        const char* fs =
+            "#version 330\n"
+            "precision mediump float;\n"
+            "out vec4 dm_FragData[1];\n"
+            "\n"
+            "struct shared_uniforms\n"
+            "{\n"
+            "    highp vec4 tint;\n"
+            "};\n"
+            "\n"
+            "uniform shared_uniforms _15;\n"
+            "\n"
+            "in highp vec4 var_c;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    dm_FragData[0] = var_c * _15.tint;\n"
+            "}\n";
+        SD desc = {};
+        AddShaderWithType(&desc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) vs, strlen(vs));
+        AddShaderWithType(&desc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) fs, strlen(fs));
+        // bob's reflection: one binding for both stages
+        SD::ResourceTypeInfo* t0 = AddShaderType(&desc, "shared_uniforms");
+        AddShaderTypeMember(&desc, t0, "tint", SD::SHADER_TYPE_VEC4, 0, 1);
+        SD::ResourceTypeInfo* t1 = AddShaderType(&desc, "shared_uniforms");
+        AddShaderTypeMember(&desc, t1, "tint", SD::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderResource(&desc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&desc, "shared_uniforms", (SD::ShaderDataType) -1, 0, 0, 0, BINDING_TYPE_UNIFORM_BUFFER, 16,
+                          dmGraphics::SHADER_STAGE_FLAG_VERTEX | dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+        uint32_t failures = CheckPlainBlockConstants(context, "uniform block in both stages", &desc);
+        DeleteShaderDesc(&desc);
+
+        const char* arr_vs =
+            "#version 330\n"
+            "\n"
+            "in vec4 position;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    gl_Position = position;\n"
+            "}\n";
+        const char* arr_fs =
+            "#version 330\n"
+            "precision mediump float;\n"
+            "out vec4 dm_FragData[1];\n"
+            "\n"
+            "struct Blk\n"
+            "{\n"
+            "    highp vec4 a;\n"
+            "};\n"
+            "\n"
+            "uniform Blk inst[2];\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    dm_FragData[0] = inst[0].a + inst[1].a;\n"
+            "}\n";
+        SD arr_desc = {};
+        AddShaderWithType(&arr_desc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) arr_vs, strlen(arr_vs));
+        AddShaderWithType(&arr_desc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) arr_fs, strlen(arr_fs));
+        SD::ResourceTypeInfo* blk = AddShaderType(&arr_desc, "Blk");
+        AddShaderTypeMember(&arr_desc, blk, "a", SD::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderResource(&arr_desc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&arr_desc, "Blk", (SD::ShaderDataType) -1, 0, 0, 1, BINDING_TYPE_UNIFORM_BUFFER, 16, dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+        SD::ResourceBinding& blk_binding = arr_desc.m_Reflection.m_UniformBuffers[arr_desc.m_Reflection.m_UniformBuffers.m_Count - 1];
+        blk_binding.m_InstanceName     = "inst";
+        blk_binding.m_InstanceNameHash = dmHashString64("inst");
+        blk_binding.m_ElementCount     = 2;
+        failures += CheckPlainBlockConstants(context, "uniform block array", &arr_desc);
+        DeleteShaderDesc(&arr_desc);
+
+        // bob's GLES_SM100 output for "uniform my__ubo { vec4 tint; };" and "uniform sample { vec4 tint; };" in both
+        // stages: the cross compiler renames the struct type (my_ubo, _sample), the reflection keeps the block name
+        const char* renamed[][2] = { { "my__ubo", "my_ubo" }, { "sample", "_sample" } };
+        for (uint32_t r = 0; r < DM_ARRAY_SIZE(renamed); ++r)
+        {
+            char rvs[512];
+            snprintf(rvs, sizeof(rvs),
+                "#version 330\n\nstruct %s\n{\n    vec4 tint;\n};\n\nuniform %s _12;\n\nout vec4 var_c;\nin vec4 position;\n\n"
+                "void main()\n{\n    var_c = _12.tint;\n    gl_Position = position;\n}\n", renamed[r][1], renamed[r][1]);
+            char rfs[512];
+            snprintf(rfs, sizeof(rfs),
+                "#version 330\nprecision mediump float;\nout vec4 dm_FragData[1];\n\nstruct %s\n{\n    highp vec4 tint;\n};\n\n"
+                "uniform %s _15;\n\nin highp vec4 var_c;\n\nvoid main()\n{\n    dm_FragData[0] = var_c * _15.tint;\n}\n", renamed[r][1], renamed[r][1]);
+            SD rdesc = {};
+            AddShaderWithType(&rdesc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) rvs, strlen(rvs));
+            AddShaderWithType(&rdesc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) rfs, strlen(rfs));
+            SD::ResourceTypeInfo* r0 = AddShaderType(&rdesc, renamed[r][0]);
+            AddShaderTypeMember(&rdesc, r0, "tint", SD::SHADER_TYPE_VEC4, 0, 1);
+            SD::ResourceTypeInfo* r1 = AddShaderType(&rdesc, renamed[r][0]);
+            AddShaderTypeMember(&rdesc, r1, "tint", SD::SHADER_TYPE_VEC4, 0, 1);
+            AddShaderResource(&rdesc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+            AddShaderResource(&rdesc, renamed[r][0], (SD::ShaderDataType) -1, 0, 0, 0, BINDING_TYPE_UNIFORM_BUFFER, 16,
+                              dmGraphics::SHADER_STAGE_FLAG_VERTEX | dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+            char rlabel[64];
+            snprintf(rlabel, sizeof(rlabel), "block type renamed to %s", renamed[r][1]);
+            failures += CheckPlainBlockConstants(context, rlabel, &rdesc);
+            DeleteShaderDesc(&rdesc);
+        }
+        return failures == 0;
+    }
+
+    // bob reflects an ivecN vertex input as SHADER_TYPE_INT (ShaderProgramBuilder.DataTypeToShaderDataType
+    // ignores the vector size of int types), and its GLES_SM100 output declares it as a float vecN attribute.
+    // The source is bob's GLES_SM100 output for
+    //   in ivec4 ids4; in ivec2 ids2; in int id1;
+    // with only the version line and attribute/varying/gl_FragData spelled for desktop GL 3.3. A material takes the
+    // element count of each attribute from the program when it is created (material.cpp CreateAttributes) and
+    // keeps it after the relink, so it must match the linked program.
+    static bool CheckPlainIntegerAttributes(dmGraphics::HContext context)
+    {
+        typedef dmGraphics::ShaderDesc SD;
+        const char* vs =
+            "#version 330\n"
+            "\n"
+            "out vec4 var_c;\n"
+            "in vec4 ids4;\n"
+            "in vec2 ids2;\n"
+            "in float id1;\n"
+            "in vec4 position;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    var_c = vec4(ivec4(ids4)) + vec4(vec2(ivec2(ids2)), float(int(id1)), 0.0);\n"
+            "    gl_Position = position;\n"
+            "}\n";
+        const char* fs =
+            "#version 330\n"
+            "precision mediump float;\n"
+            "out vec4 dm_FragData[1];\n"
+            "\n"
+            "in highp vec4 var_c;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    dm_FragData[0] = var_c;\n"
+            "}\n";
+        SD desc = {};
+        AddShaderWithType(&desc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) vs, strlen(vs));
+        AddShaderWithType(&desc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) fs, strlen(fs));
+        AddShaderResource(&desc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&desc, "ids4", SD::SHADER_TYPE_INT, 1, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&desc, "ids2", SD::SHADER_TYPE_INT, 2, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&desc, "id1", SD::SHADER_TYPE_INT, 3, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+
+        dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+        uint32_t is_gles3 = gl_context->m_IsGles3Version;
+        gl_context->m_IsGles3Version = 0;
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+        bool ok = linked && placeholder;
+        if (!ok)
+        {
+            dmLogError("Program created while lost (integer vector attributes): linked %d placeholder %d: %s", linked != 0, placeholder != 0, error_buffer);
+        }
+        for (uint32_t i = 0; linked && placeholder && i < dmGraphics::GetAttributeCount(linked); ++i)
+        {
+            dmhash_t name; dmGraphics::Type type; uint32_t elements, values; int32_t location;
+            dmGraphics::GetAttribute(linked, i, &name, &type, &elements, &values, &location);
+            bool found = false;
+            for (uint32_t j = 0; j < dmGraphics::GetAttributeCount(placeholder); ++j)
+            {
+                dmhash_t p_name; dmGraphics::Type p_type; uint32_t p_elements, p_values; int32_t p_location;
+                dmGraphics::GetAttribute(placeholder, j, &p_name, &p_type, &p_elements, &p_values, &p_location);
+                if (p_name != name)
+                {
+                    continue;
+                }
+                found = true;
+                if (p_elements != elements || p_type != type)
+                {
+                    dmLogError("Program created while lost (integer vector attributes): attribute '%s': the placeholder describes %u element(s) of type %d, the linked program %u of type %d",
+                               dmHashReverseSafe64(name), p_elements, (int) p_type, elements, (int) type);
+                    ok = false;
+                }
+            }
+            if (!found)
+            {
+                dmLogError("Program created while lost (integer vector attributes): attribute '%s' is missing in the placeholder", dmHashReverseSafe64(name));
+                ok = false;
+            }
+        }
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+        gl_context->m_IsGles3Version = is_gles3;
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        return ok;
     }
 
     void Initialize(EngineCtx* engine) override
@@ -2246,11 +2851,12 @@ struct ProgramCreatedWhileLostTest : ITest
             "#version 330\n"
             "struct Light { vec4 color; vec4 params; };\n"
             "layout(std140) uniform LostUniforms { vec4 tint; mat4 view; Light lights[2]; };\n"
+            "layout(std140) uniform LostMaterial { vec4 shade; } material;\n"
             "uniform sampler2D tex;\n"
             "uniform sampler2D unused_tex;\n"
             "in vec2 var_uv;\n"
             "out vec4 out_color;\n"
-            "void main() { out_color = view * tint * texture(tex, var_uv) + lights[0].color + lights[1].params; }\n";
+            "void main() { out_color = view * tint * texture(tex, var_uv) + lights[0].color + lights[1].params + material.shade; }\n";
         dmGraphics::ShaderDesc desc = {};
         BuildShaderDesc(&desc, fragment_source);
         // Nothing can be compiled while the context is lost, so the source must not be needed then
@@ -2269,14 +2875,10 @@ struct ProgramCreatedWhileLostTest : ITest
         }
         else
         {
-            dmArray<uint64_t> linked_description, placeholder_description;
+            dmArray<uint64_t> linked_description;
             Describe(linked, linked_description);
-            Describe(placeholder, placeholder_description);
-            // What the driver dropped is left over in the placeholder, and the reload invalidates it
-            if (!Includes(placeholder_description, linked_description) || placeholder_description.Size() != linked_description.Size() + 2)
+            if (!CheckDescription(linked, placeholder, "uniform buffers"))
             {
-                dmLogError("Program created while lost: %u uniforms and attributes described, the linked program has %u and 2 unused",
-                           placeholder_description.Size(), linked_description.Size());
                 engine->m_Failed = true;
             }
 
@@ -2287,11 +2889,43 @@ struct ProgramCreatedWhileLostTest : ITest
             dmGraphics::RecreateGraphicsHandles(context);
             // A program the reload skipped, as it isn't in any mount, or failed to reload is drawn with too
             DrawUnlinked(context, linked);
+
+            // A custom render script that resumed before the reload binds vertex declarations to it
+            const float vertices[] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f };
+            dmGraphics::HVertexBuffer vertex_buffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+            dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+            dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
+            dmGraphics::HVertexDeclaration vertex_declaration = dmGraphics::NewVertexDeclaration(context, streams);
+            dmGraphics::DeleteVertexStreamDeclaration(streams);
+            dmGraphics::EnableVertexBuffer(context, vertex_buffer, 0);
+            dmGraphics::EnableVertexDeclaration(context, vertex_declaration, 0, 0, placeholder);
+            dmGraphics::DisableVertexDeclaration(context, vertex_declaration);
+
             if (!dmGraphics::ReloadProgram(context, placeholder, &desc, error_buffer, sizeof(error_buffer)))
             {
                 dmLogError("Program created while lost: reload failed: %s", error_buffer);
                 engine->m_Failed = true;
             }
+
+            int32_t pos_location = GetAttributeLocation(placeholder, dmHashString64("pos"));
+            GLint pos_enabled = 0;
+            if (pos_location >= 0)
+            {
+                glDisableVertexAttribArray(pos_location);
+                dmGraphics::EnableVertexBuffer(context, vertex_buffer, 0);
+                dmGraphics::EnableVertexDeclaration(context, vertex_declaration, 0, 0, placeholder);
+                glGetVertexAttribiv(pos_location, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &pos_enabled);
+                dmGraphics::DisableVertexDeclaration(context, vertex_declaration);
+            }
+            dmGraphics::DisableVertexBuffer(context, vertex_buffer);
+            if (!pos_enabled)
+            {
+                dmLogError("Program created while lost: the vertex declaration bound before the reload didn't bind 'pos' (location %d) after it", pos_location);
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteVertexDeclaration(vertex_declaration);
+            dmGraphics::DeleteVertexBuffer(vertex_buffer);
+
             dmArray<uint64_t> reloaded_description;
             Describe(placeholder, reloaded_description);
             if (!Equal(linked_description, reloaded_description))
@@ -2321,6 +2955,82 @@ struct ProgramCreatedWhileLostTest : ITest
         DrainGLErrors();
         DeleteShaderDesc(&desc);
         DeleteShaderDesc(&lost_desc);
+
+        if (!CheckPlainUniformNames(context))
+        {
+            engine->m_Failed = true;
+        }
+        if (!CheckSamplerUniforms(context))
+        {
+            engine->m_Failed = true;
+        }
+        if (!CheckPlainBlockCopies(context))
+        {
+            engine->m_Failed = true;
+        }
+        {
+            // bob passes a legacy vertex shader through to GLSL ES 1.00 with its preprocessor blocks: an inactive
+            // branch may declare an attribute with another type first (on WebGL1 e.g. "#ifndef GL_ES")
+            typedef dmGraphics::ShaderDesc SD;
+            const char* vs =
+                "#version 330\n"
+                "#ifdef SOME_UNDEFINED_FLAG\n"
+                "in highp vec2 position;\n"
+                "#else\n"
+                "in highp vec4 position;\n"
+                "#endif\n"
+                "out vec4 var_c;\n"
+                "void main() { var_c = vec4(1.0); gl_Position = vec4(position.xy, 0.0, 1.0); }\n";
+            const char* fs =
+                "#version 330\n"
+                "in vec4 var_c;\n"
+                "out vec4 out_color;\n"
+                "void main() { out_color = var_c; }\n";
+            SD desc = {};
+            AddShaderWithType(&desc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) vs, strlen(vs));
+            AddShaderWithType(&desc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) fs, strlen(fs));
+            AddShaderResource(&desc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+            dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+            uint32_t is_gles3 = gl_context->m_IsGles3Version;
+            gl_context->m_IsGles3Version = 0;
+            char error_buffer[1024] = {};
+            dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+            dmGraphics::SetContextLost(context, true);
+            dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+            dmGraphics::SetContextLost(context, false);
+            if (!linked || !placeholder)
+            {
+                dmLogError("Program created while lost (attribute in a preprocessor block): linked %d placeholder %d: %s", linked != 0, placeholder != 0, error_buffer);
+                engine->m_Failed = true;
+            }
+            else
+            {
+                dmhash_t name; dmGraphics::Type type; uint32_t elements, values; int32_t location;
+                dmGraphics::GetAttribute(linked, 0, &name, &type, &elements, &values, &location);
+                dmhash_t p_name; dmGraphics::Type p_type; uint32_t p_elements, p_values; int32_t p_location;
+                dmGraphics::GetAttribute(placeholder, 0, &p_name, &p_type, &p_elements, &p_values, &p_location);
+                if (p_name != name || p_elements != elements || p_type != type)
+                {
+                    dmLogError("Program created while lost (attribute in a preprocessor block): the placeholder describes 'position' with %u element(s), the linked program with %u", p_elements, elements);
+                    engine->m_Failed = true;
+                }
+            }
+            if (linked)
+            {
+                dmGraphics::DeleteProgram(context, linked);
+            }
+            if (placeholder)
+            {
+                dmGraphics::DeleteProgram(context, placeholder);
+            }
+            gl_context->m_IsGles3Version = is_gles3;
+            DrainGLErrors();
+            DeleteShaderDesc(&desc);
+        }
+        if (!CheckPlainIntegerAttributes(context))
+        {
+            engine->m_Failed = true;
+        }
     }
 
     void AfterFlip(EngineCtx* engine) override

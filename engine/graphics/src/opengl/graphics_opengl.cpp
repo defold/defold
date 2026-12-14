@@ -4465,12 +4465,184 @@ static inline bool IsNativeContextLost()
         }
     }
 
+    // Offset of text in the source from the offset start, or -1
+    static int32_t FindText(const ShaderDesc::Shader* ddf, const char* text, uint32_t start)
+    {
+        const char* source = (const char*) ddf->m_Source.m_Data;
+        uint32_t source_size = ddf->m_Source.m_Count;
+        uint32_t text_size = strlen(text);
+        for (uint32_t i = start; i + text_size <= source_size; ++i)
+        {
+            if (memcmp(source + i, text, text_size) == 0)
+            {
+                return (int32_t) i;
+            }
+        }
+        return -1;
+    }
+
+    static bool ContainsText(const ShaderDesc::Shader* ddf, const char* text)
+    {
+        return FindText(ddf, text, 0) >= 0;
+    }
+
+    static bool IsIdentifierChar(char c)
+    {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    }
+
+    // Reads the identifier at offset, skipping spaces before it; returns its length
+    static uint32_t ReadIdentifier(const ShaderDesc::Shader* ddf, uint32_t* offset, const char** identifier)
+    {
+        const char* source = (const char*) ddf->m_Source.m_Data;
+        uint32_t source_size = ddf->m_Source.m_Count;
+        uint32_t i = *offset;
+        while (i < source_size && (source[i] == ' ' || source[i] == '\t'))
+        {
+            ++i;
+        }
+        uint32_t begin = i;
+        while (i < source_size && IsIdentifierChar(source[i]))
+        {
+            ++i;
+        }
+        *offset     = i;
+        *identifier = source + begin;
+        return i - begin;
+    }
+
+    // Without uniform buffers a block is a struct uniform of each stage that declares it, "uniform <Block> <name>;",
+    // and the stages share it only when they name it alike (a block without an instance name gets an id per stage)
+    static uint32_t CountPlainBlockUniforms(ShaderDesc::Shader* ddf_vp, ShaderDesc::Shader* ddf_fp, const char* block_name, uint8_t stage_flags)
+    {
+        dmArray<char> declaration;
+        declaration.SetCapacity(strlen(block_name) + 16);
+        declaration.SetSize(declaration.Capacity());
+        dmSnPrintf(declaration.Begin(), declaration.Size(), "uniform %s ", block_name);
+
+        const char* names[2] = {};
+        uint32_t name_sizes[2] = {};
+        uint32_t count = 0;
+        ShaderDesc::Shader* stages[] = { ddf_vp, ddf_fp };
+        const uint8_t stage_bits[] = { SHADER_STAGE_FLAG_VERTEX, SHADER_STAGE_FLAG_FRAGMENT };
+        for (uint32_t s = 0; s < DM_ARRAY_SIZE(stages); ++s)
+        {
+            if (!(stage_flags & stage_bits[s]))
+            {
+                continue;
+            }
+            // The cross compiler may rename the block type (e.g. "a__b", or a reserved word), so a stage that uses
+            // the block without a declaration found under its name counts as a copy of its own
+            int32_t found = FindText(stages[s], declaration.Begin(), 0);
+            const char* name = 0;
+            uint32_t name_size = 0;
+            if (found >= 0)
+            {
+                uint32_t offset = (uint32_t) found + strlen(declaration.Begin());
+                name_size = ReadIdentifier(stages[s], &offset, &name);
+            }
+            if (name_size == 0)
+            {
+                ++count;
+                continue;
+            }
+            bool known = false;
+            for (uint32_t n = 0; n < count; ++n)
+            {
+                known |= name_sizes[n] == name_size && memcmp(names[n], name, name_size) == 0;
+            }
+            if (!known)
+            {
+                names[count]      = name;
+                name_sizes[count] = name_size;
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    // The type declared for the vertex input name after the keyword ("attribute" or "in"), or 0
+    static GLenum FindDeclaredAttributeType(const ShaderDesc::Shader* ddf_vp, const char* keyword, const char* name)
+    {
+        static const struct { const char* m_Name; GLenum m_Type; } types[] = {
+            { "float", GL_FLOAT }, { "vec2", GL_FLOAT_VEC2 }, { "vec3", GL_FLOAT_VEC3 }, { "vec4", GL_FLOAT_VEC4 },
+            { "mat2", GL_FLOAT_MAT2 }, { "mat3", GL_FLOAT_MAT3 }, { "mat4", GL_FLOAT_MAT4 },
+        };
+        const char* source = (const char*) ddf_vp->m_Source.m_Data;
+        uint32_t name_size = strlen(name);
+        int32_t found = -1;
+        while ((found = FindText(ddf_vp, keyword, found + 1)) >= 0)
+        {
+            if (found > 0 && IsIdentifierChar(source[found - 1]))
+            {
+                continue;
+            }
+            uint32_t offset = (uint32_t) found + strlen(keyword);
+            const char* type;
+            uint32_t type_size = ReadIdentifier(ddf_vp, &offset, &type);
+            if ((type_size == 4 && memcmp(type, "lowp", 4) == 0) || (type_size == 7 && memcmp(type, "mediump", 7) == 0) ||
+                (type_size == 5 && memcmp(type, "highp", 5) == 0))
+            {
+                type_size = ReadIdentifier(ddf_vp, &offset, &type);
+            }
+            const char* attribute_name;
+            uint32_t attribute_name_size = ReadIdentifier(ddf_vp, &offset, &attribute_name);
+            if (attribute_name_size != name_size || memcmp(attribute_name, name, name_size) != 0)
+            {
+                continue;
+            }
+            for (uint32_t t = 0; t < DM_ARRAY_SIZE(types); ++t)
+            {
+                if (strlen(types[t].m_Name) == type_size && memcmp(types[t].m_Name, type, type_size) == 0)
+                {
+                    return types[t].m_Type;
+                }
+            }
+            return 0;
+        }
+        return 0;
+    }
+
+    // Without integer attributes the shaders declare "attribute <float type> <name>;", which the reflection doesn't
+    // describe for integer inputs ("in" where GLSL ES 1.00 is emulated with a later GLSL version)
+    static GLenum GetPlainAttributeType(const ShaderDesc::Shader* ddf_vp, const char* name, GLenum reflected_type)
+    {
+        GLenum type = FindDeclaredAttributeType(ddf_vp, "attribute ", name);
+        if (!type)
+        {
+            type = FindDeclaredAttributeType(ddf_vp, "in ", name);
+        }
+        return type ? type : reflected_type;
+    }
+
+    // Without texture array support the shader variant samples a sampler per page instead, in the function it
+    // generates for the array: "if (page_index == <page>) return texture2D(<name>_<page>, dm_texture_array_args.st);"
+    // (see VariantTextureArrayFallback in bob). A user sampler named like a page isn't sampled there.
+    static uint32_t GetTextureArrayFallbackPageCount(ShaderDesc::Shader* ddf_vp, ShaderDesc::Shader* ddf_fp, const char* name)
+    {
+        dmArray<char> lookup;
+        lookup.SetCapacity(strlen(name) + 48);
+        lookup.SetSize(lookup.Capacity());
+        uint32_t pages = 0;
+        for (;;)
+        {
+            dmSnPrintf(lookup.Begin(), lookup.Size(), "(%s_%u, dm_texture_array_args.st)", name, pages);
+            if (!(ddf_vp->m_VariantTextureArray && ContainsText(ddf_vp, lookup.Begin())) &&
+                !(ddf_fp->m_VariantTextureArray && ContainsText(ddf_fp, lookup.Begin())))
+            {
+                return pages;
+            }
+            ++pages;
+        }
+    }
+
     // The reflection describes textures and samplers apart, as some backends use them, while the GLSL program
     // combines them into the sampler uniform named after the texture
-    static void CombinePlaceholderSamplers(OpenGLProgram* program)
+    static void CombinePlaceholderSamplers(OpenGLProgram* program, ShaderDesc::Shader* ddf_vp, ShaderDesc::Shader* ddf_fp)
     {
         dmArray<Uniform>& uniforms = program->m_BaseProgram.m_Uniforms;
-        uint32_t count = 0;
+        dmArray<Uniform> combined;
+        combined.SetCapacity(uniforms.Size());
         for (uint32_t i = 0; i < uniforms.Size(); ++i)
         {
             Uniform uniform = uniforms[i];
@@ -4486,9 +4658,38 @@ static inline bool IsNativeContextLost()
                 case TYPE_TEXTURE_3D_ARRAY: uniform.m_Type = TYPE_SAMPLER_3D_ARRAY; break;
                 default: break;
             }
-            uniforms[count++] = uniform;
+
+            // A sampler array is one uniform with an element per texture
+            const ProgramResourceBinding& binding = program->m_BaseProgram.m_ResourceBindings[uniform.m_Location & 0xffff][(uniform.m_Location >> 16) & 0xffff];
+            if (binding.m_Res && binding.m_Res->m_BindingFamily == BINDING_FAMILY_TEXTURE)
+            {
+                uniform.m_Count = dmMath::Max((uint32_t) 1, (uint32_t) binding.m_Res->m_ElementCount);
+            }
+
+            uint32_t pages = uniform.m_Type == TYPE_SAMPLER_2D_ARRAY ? GetTextureArrayFallbackPageCount(ddf_vp, ddf_fp, uniform.m_Name) : 0;
+            if (pages == 0)
+            {
+                combined.OffsetCapacity(1);
+                combined.Push(uniform);
+                continue;
+            }
+
+            combined.OffsetCapacity(pages);
+            dmArray<char> page_name;
+            page_name.SetCapacity(strlen(uniform.m_Name) + 16);
+            page_name.SetSize(page_name.Capacity());
+            for (uint32_t page = 0; page < pages; ++page)
+            {
+                dmSnPrintf(page_name.Begin(), page_name.Size(), "%s_%u", uniform.m_Name, page);
+                Uniform page_uniform = uniform;
+                page_uniform.m_Name     = strdup(page_name.Begin());
+                page_uniform.m_NameHash = dmHashString64(page_name.Begin());
+                page_uniform.m_Type     = TYPE_SAMPLER_2D;
+                combined.Push(page_uniform);
+            }
+            free(uniform.m_Name);
         }
-        uniforms.SetSize(count);
+        uniforms.Swap(combined);
     }
 
     static OpenGLShader* NewPlaceholderShader(OpenGLContext* context, ShaderDesc::Shader* ddf, ShaderStageFlag stage)
@@ -4516,8 +4717,42 @@ static inline bool IsNativeContextLost()
         OpenGLShader* shaders[] = { program->m_VertexShader, program->m_FragmentShader };
         ResourceBindingDesc bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT] = {};
         CreateProgramResourceBindings(program, bindings, shaders, DM_ARRAY_SIZE(shaders));
-        BuildUniforms(&program->m_BaseProgram, false, true);
-        CombinePlaceholderSamplers(program);
+        // Named like the linked program names them, with the instance name of a named uniform block
+        BuildUniforms(&program->m_BaseProgram, true, true);
+        CombinePlaceholderSamplers(program, ddf_vp, ddf_fp);
+        if (!context->m_IsGles3Version)
+        {
+            // Without uniform buffers the shaders declare the blocks as plain uniforms, one per stage that names it
+            // differently and per array element, and the linked program reports their members by the name after the
+            // last '.'
+            dmArray<Uniform>& uniforms = program->m_BaseProgram.m_Uniforms;
+            uint32_t uniform_count = uniforms.Size();
+            for (uint32_t i = 0; i < uniform_count; ++i)
+            {
+                const ProgramResourceBinding& binding = program->m_BaseProgram.m_ResourceBindings[uniforms[i].m_Location & 0xffff][(uniforms[i].m_Location >> 16) & 0xffff];
+                if (!binding.m_Res || binding.m_Res->m_BindingFamily != BINDING_FAMILY_UNIFORM_BUFFER)
+                {
+                    continue;
+                }
+                uint32_t copies = dmMath::Max(1u, CountPlainBlockUniforms(ddf_vp, ddf_fp, binding.m_Res->m_Name, binding.m_Res->m_StageFlags)) *
+                                  dmMath::Max(1u, (uint32_t) binding.m_Res->m_ElementCount);
+                for (uint32_t c = 1; c < copies; ++c)
+                {
+                    Uniform copy = uniforms[i];
+                    copy.m_Name = strdup(uniforms[i].m_Name);
+                    uniforms.OffsetCapacity(1);
+                    uniforms.Push(copy);
+                }
+            }
+
+            for (uint32_t i = 0; i < uniforms.Size(); ++i)
+            {
+                char* name = strdup(GetBaseUniformName(uniforms[i].m_Name, strlen(uniforms[i].m_Name), true));
+                free(uniforms[i].m_Name);
+                uniforms[i].m_Name     = name;
+                uniforms[i].m_NameHash = dmHashString64(name);
+            }
+        }
 
         const dmArray<ShaderResourceBinding>& inputs = program->m_BaseProgram.m_ShaderMeta.m_Inputs;
         program->m_Attributes.SetCapacity(inputs.Size());
@@ -4532,6 +4767,10 @@ static inline bool IsNativeContextLost()
             attr.m_Location = -1;
             attr.m_Count    = 1;
             attr.m_Type     = GetOpenGLAttributeType(inputs[i].m_Type.m_ShaderType);
+            if (!context->m_IsGles3Version && (attr.m_Type == GL_INT || attr.m_Type == GL_UNSIGNED_INT))
+            {
+                attr.m_Type = GetPlainAttributeType(ddf_vp, inputs[i].m_Name, attr.m_Type);
+            }
             program->m_Attributes.Push(attr);
         }
     }
@@ -4819,6 +5058,8 @@ static inline bool IsNativeContextLost()
         OpenGLBuildUniforms(context, program, active_shaders, shader_count);
         memset(program->m_TextureUnitTypes, 0, sizeof(program->m_TextureUnitTypes));
         program->m_LinkedGeneration = context->m_GLHandlesGeneration;
+        // The program keeps its pointer, so vertex declarations bound to it must look up the new attribute locations
+        IncreaseModificationVersion(context);
         return true;
     }
 
