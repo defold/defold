@@ -432,6 +432,86 @@ TEST_F(ScriptDDFTest, EmptyTableChildDefaults)
     CheckOmittedChildDefaults(buffer, size);
 }
 
+// An omitted forward-declared child must decode as absent without reading the pointer slot as a message.
+TEST_F(ScriptDDFTest, OmittedPointerChildToLua)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::PointerDefaultEnvelope::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {id = 65}"));
+    dmScript::CheckDDF(L, descriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "id");
+    ASSERT_EQ(65, lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "child");
+    ASSERT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 2);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    dmScript::PushDDF(L, descriptor, buffer, false);
+    lua_getfield(L, -1, "child");
+    ASSERT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 2);
+}
+
+// A supplied forward-declared child must decode through its stored offset and resolved pointer.
+TEST_F(ScriptDDFTest, SuppliedPointerChildToLua)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::PointerDefaultEnvelope::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {id = 65, child = {title = 'xyz'}}"));
+    dmScript::CheckDDF(L, descriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "child");
+    lua_getfield(L, -1, "title");
+    ASSERT_STREQ("xyz", lua_tostring(L, -1));
+    lua_pop(L, 3);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    dmScript::PushDDF(L, descriptor, buffer, false);
+    lua_getfield(L, -1, "child");
+    lua_getfield(L, -1, "title");
+    ASSERT_STREQ("xyz", lua_tostring(L, -1));
+    lua_pop(L, 3);
+}
+
+static int CheckEmptyRequiredGrandchild(lua_State* L)
+{
+    char* buffer = (char*)lua_touserdata(L, 1);
+    if (luaL_dostring(L, "return {child = {}}"))
+    {
+        return lua_error(L);
+    }
+    dmScript::CheckDDF(L, TestScript::RequiredGrandchildDefaults::m_DDFDescriptor, buffer, 128, -1);
+    return 0;
+}
+
+// An omitted optional child must initialize a required inline grandchild's default.
+// Supplying the child still requires its grandchild field.
+TEST_F(ScriptDDFTest, OmittedRequiredGrandchildDefault)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::RequiredGrandchildDefaults::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    uint32_t size = dmScript::CheckDDFDefaults(L, descriptor, buffer, sizeof(buffer));
+    ASSERT_GT(size, descriptor->m_Size);
+    const TestScript::RequiredGrandchildDefaults* message = (const TestScript::RequiredGrandchildDefaults*)buffer;
+    ASSERT_GE((uintptr_t)message->m_Child.m_Leaf.m_Title, descriptor->m_Size);
+    ASSERT_LT((uintptr_t)message->m_Child.m_Leaf.m_Title, size);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    ASSERT_STREQ("abc", message->m_Child.m_Leaf.m_Title);
+
+    ASSERT_NE(0, lua_cpcall(L, CheckEmptyRequiredGrandchild, buffer));
+    ASSERT_TRUE(strstr(lua_tostring(L, -1), "Field leaf not specified in table") != 0);
+    lua_pop(L, 1);
+}
+
 // A string default in an omitted submessage must decode relative to the root message.
 TEST_F(ScriptDDFTest, NestedStringDefaultToLua)
 {

@@ -60,8 +60,6 @@ namespace dmScript
             }
             break;
 
-            case dmDDF::TYPE_DOUBLE:
-            case dmDDF::TYPE_INT64:
             case dmDDF::TYPE_UINT64:
             {
                 // Generated defaults have four-byte alignment even for 64-bit values.
@@ -445,7 +443,7 @@ namespace dmScript
             {
                 DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, pointer_base);
             }
-            else if (f->m_Type == dmDDF::TYPE_MESSAGE && f->m_Label == dmDDF::LABEL_OPTIONAL && f->m_FullyDefinedType)
+            else if (f->m_Type == dmDDF::TYPE_MESSAGE && f->m_FullyDefinedType)
             {
                 DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, &buffer[f->m_Offset], data_start, data_last, pointer_base);
             }
@@ -659,7 +657,6 @@ namespace dmScript
                             lua_pushnil(L);
                             break;
                         }
-
                         ptr = (const char*)(location + pointers_offset);
                     }
 

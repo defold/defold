@@ -101,6 +101,32 @@ message NativeDefaults
     optional Child child = 1;
 }
 
+message PointerDefaultEnvelope
+{
+    optional uint32 id = 1;
+    optional PointerDefaultChild child = 2;
+}
+
+message PointerDefaultChild
+{
+    optional string title = 1 [ default = "abc" ];
+}
+
+message RequiredGrandchildDefaults
+{
+    message Leaf
+    {
+        required string title = 1 [ default = "abc" ];
+    }
+
+    message Child
+    {
+        required Leaf leaf = 1;
+    }
+
+    optional Child child = 1;
+}
+
 message OptionalNoDefaultValue
 {
     optional uint32 uint_value = 1;

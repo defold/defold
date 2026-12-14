@@ -1017,27 +1017,21 @@ TEST_F(ScriptMsgTest, TypedPostPayloads)
     ASSERT_EQ(10u, value);
 }
 
-static void CheckNativeDefaults(dmMessage::Message* message, void*)
-{
-    ASSERT_EQ(TestScript::NativeDefaults::m_DDFDescriptor, (const dmDDF::Descriptor*)message->m_Descriptor);
-    const TestScript::NativeDefaults* payload = (const TestScript::NativeDefaults*)message->m_Data;
-    EXPECT_EQ(12u, payload->m_Child.m_Priority);
-    EXPECT_EQ(0.0, payload->m_Child.m_Distance);
-    EXPECT_EQ(1.25, payload->m_Child.m_Settings.m_Scale);
-    EXPECT_EQ(-INT64_C(9007199254740993), payload->m_Child.m_Settings.m_Offset);
-}
+static void DiscardUnexpectedMessage(dmMessage::Message*, void*) {}
 
-// An omitted child gets implicit and nested numeric defaults without losing int64 precision.
+// Unsupported numeric defaults must fail in msg.post before a receiver attempts Lua decoding.
 // A supplied child still needs its required field.
-TEST_F(ScriptMsgTest, OmittedNativeChild)
+TEST_F(ScriptMsgTest, RejectUnsupportedNativeDefaults)
 {
     const char* script =
-        "msg.post('.', 'native_defaults')\n"
-        "msg.post('.', 'native_defaults', {})\n"
+        "local ok, err = pcall(msg.post, '.', 'native_defaults')\n"
+        "assert(not ok and err:find('Unsupported type', 1, true))\n"
+        "ok, err = pcall(msg.post, '.', 'native_defaults', {})\n"
+        "assert(not ok and err:find('Unsupported type', 1, true))\n"
         "local ok, err = pcall(msg.post, '.', 'native_defaults', {child = {}})\n"
         "assert(not ok and err:find('Field priority not specified in table', 1, true))";
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
-    ASSERT_EQ(2u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckNativeDefaults, 0));
+    ASSERT_EQ(0u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DiscardUnexpectedMessage, 0));
 }
 
 TEST_F(ScriptMsgTest, TestFailPost)
