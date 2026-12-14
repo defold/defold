@@ -107,6 +107,36 @@ message ChoiceContainer
     optional MessageChoice choice = 1;
 }
 
+message PointerEntry
+{
+    required string key = 1;
+    optional PointerChoice value = 2;
+}
+
+message PointerChoice
+{
+    oneof kind
+    {
+        uint32 number = 1;
+        string text = 2;
+    }
+}
+
+message PointerChoiceContainer
+{
+    repeated PointerEntry entries = 1;
+}
+
+message ChoiceEnvelope
+{
+    message Content
+    {
+        optional ChoiceContainer container = 1;
+    }
+
+    optional Content content = 1;
+}
+
 message LuaDDFBufferOverflow
 {
     required uint32 uint_value = 1;

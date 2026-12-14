@@ -333,6 +333,18 @@ namespace dmScript
                 case dmDDF::TYPE_MESSAGE:
                 {
                     const dmDDF::Descriptor* d = f->m_MessageDescriptor;
+                    if (!array && !f->m_FullyDefinedType)
+                    {
+                        uintptr_t aligned = (uintptr_t)DM_ALIGN(*data_start, 16);
+                        if (aligned > (uintptr_t)*data_end || (uintptr_t)*data_end - aligned < d->m_Size)
+                        {
+                            luaL_error(L, "Message too large.");
+                        }
+                        *data_start = (char*)aligned;
+                        *(uintptr_t*)where = (uintptr_t)(*data_start - pointer_base);
+                        where = *data_start;
+                        *data_start += d->m_Size;
+                    }
                     const dmhash_t name_hash = d->m_NameHash;
                     const bool is_vector3 = name_hash == DDF_TYPE_NAME_HASH_VECTOR3;
                     if (is_vector3 || name_hash == DDF_TYPE_NAME_HASH_POINT3)
@@ -392,6 +404,15 @@ namespace dmScript
         if (descriptor->m_OneOfDataOffsetsCount)
         {
             memset(buffer, 0, descriptor->m_Size);
+        }
+        for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
+        {
+            const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
+            if (f->m_Type == dmDDF::TYPE_MESSAGE && f->m_Label != dmDDF::LABEL_REPEATED &&
+                f->m_FullyDefinedType && f->m_OneOfIndex == DDF_NO_ONE_OF_INDEX)
+            {
+                ClearMessageWithOneOf(f->m_MessageDescriptor, buffer + f->m_Offset);
+            }
         }
     }
 

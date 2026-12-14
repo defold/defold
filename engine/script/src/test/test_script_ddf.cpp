@@ -503,6 +503,59 @@ struct LuaDDFBufferOverflowParam
     uint32_t m_BufferSize;
 };
 
+struct PointerChoiceEncodeParam
+{
+    char*    m_Buffer;
+    uint32_t m_Capacity;
+};
+
+static int EncodePointerChoice(lua_State* L)
+{
+    PointerChoiceEncodeParam* param = (PointerChoiceEncodeParam*)lua_touserdata(L, 1);
+    if (luaL_dostring(L, "return {entries = {{key = 'hello', value = {number = 7}}}}"))
+    {
+        return lua_error(L);
+    }
+    dmScript::CheckDDF(L, TestScript::PointerChoiceContainer::m_DDFDescriptor, param->m_Buffer, param->m_Capacity, -1);
+    return 0;
+}
+
+// A forward-declared oneof child must fit inside the supplied buffer without overwriting its key.
+TEST_F(ScriptDDFTest, PointerChoiceStaysWithinCapacity)
+{
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    PointerChoiceEncodeParam param = { buffer, 39 };
+    ASSERT_NE(0, lua_cpcall(L, EncodePointerChoice, &param));
+    lua_pop(L, 1);
+    ASSERT_EQ(0x55, (uint8_t)buffer[39]);
+
+    param.m_Capacity = sizeof(buffer);
+    ASSERT_EQ(0, lua_cpcall(L, EncodePointerChoice, &param));
+    const TestScript::PointerChoiceContainer* message = (const TestScript::PointerChoiceContainer*)buffer;
+    ASSERT_EQ(1u, message->m_Entries.m_Count);
+    const TestScript::PointerEntry* entry = (const TestScript::PointerEntry*)(buffer + (uintptr_t)message->m_Entries.m_Data);
+    ASSERT_STREQ("hello", buffer + (uintptr_t)entry->m_Key);
+    const TestScript::PointerChoice* choice = (const TestScript::PointerChoice*)(buffer + (uintptr_t)entry->m_Value);
+    ASSERT_EQ(1u, choice->m_KindOneOfIndex);
+    ASSERT_EQ(7u, choice->m_Kind.m_Number);
+}
+
+// Reusing a buffer must clear a oneof nested below two omitted optional messages.
+TEST_F(ScriptDDFTest, ClearDeepOmittedChoice)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::ChoiceEnvelope::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {content = {container = {choice = {number = 7}}}}"));
+    dmScript::CheckDDF(L, descriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+    TestScript::ChoiceEnvelope* message = (TestScript::ChoiceEnvelope*)buffer;
+    ASSERT_EQ(1u, message->m_Content.m_Container.m_Choice.m_ValueOneOfIndex);
+    dmScript::CheckDDFDefaults(L, descriptor, buffer, sizeof(buffer));
+    ASSERT_EQ(0u, message->m_Content.m_Container.m_Choice.m_ValueOneOfIndex);
+}
+
 static int ProtectedLuaDDFBufferOverflow(lua_State *L)
 {
     LuaDDFBufferOverflowParam* p = (LuaDDFBufferOverflowParam*) lua_touserdata(L, 1);
