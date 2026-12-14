@@ -41,6 +41,7 @@ namespace dmScript
 
     static void DoLuaTableToDDF(lua_State* L, const dmDDF::Descriptor* descriptor,
                                 char* buffer, char** data_start, char** data_last, int index, char* pointer_base);
+    static void DDFToLuaValue(lua_State* L, const dmDDF::FieldDescriptor* f, const char* data, uintptr_t pointers_offset);
 
     static void DefaultLuaValueToDDF(lua_State* L, const dmDDF::FieldDescriptor* f,
                                      char* buffer, char** data_start, char** data_end, const char* default_value, char* pointer_base)
@@ -340,11 +341,13 @@ namespace dmScript
                         {
                             luaL_error(L, "Message too large.");
                         }
+
                         *data_start = (char*)aligned;
                         *(uintptr_t*)where = (uintptr_t)(*data_start - pointer_base);
                         where = *data_start;
                         *data_start += d->m_Size;
                     }
+
                     const dmhash_t name_hash = d->m_NameHash;
                     const bool is_vector3 = name_hash == DDF_TYPE_NAME_HASH_VECTOR3;
                     if (is_vector3 || name_hash == DDF_TYPE_NAME_HASH_POINT3)
@@ -405,6 +408,7 @@ namespace dmScript
         {
             memset(buffer, 0, descriptor->m_Size);
         }
+
         for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
         {
             const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
@@ -494,6 +498,7 @@ namespace dmScript
                     *(uint32_t*)(buffer + offset) = f->m_Number;
                 }
             }
+
             lua_pop(L, 1);
         }
     }
@@ -534,7 +539,19 @@ namespace dmScript
         return data_start - buffer;
     }
 
-    static void PushDDFFields(lua_State* L, const dmDDF::Descriptor* descriptor, const char* data, uintptr_t pointers_offset);
+    static void PushDDFFields(lua_State* L, const dmDDF::Descriptor* descriptor, const char* data, uintptr_t pointers_offset)
+    {
+        lua_createtable(L, 0, descriptor->m_FieldCount);
+        for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
+        {
+            const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
+            if (dmDDF::IsFieldSelected(descriptor, f, data))
+            {
+                DDFToLuaValue(L, f, data, pointers_offset);
+                lua_setfield(L, -2, f->m_Name);
+            }
+        }
+    }
 
     static void DDFToLuaValue(lua_State* L, const dmDDF::FieldDescriptor* f, const char* data, uintptr_t pointers_offset)
     {
@@ -663,20 +680,6 @@ namespace dmScript
             if (array)
             {
                 lua_rawseti(L, -2, i+1);
-            }
-        }
-    }
-
-    static void PushDDFFields(lua_State* L, const dmDDF::Descriptor* descriptor, const char* data, uintptr_t pointers_offset)
-    {
-        lua_createtable(L, 0, descriptor->m_FieldCount);
-        for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
-        {
-            const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
-            if (dmDDF::IsFieldSelected(descriptor, f, data))
-            {
-                DDFToLuaValue(L, f, data, pointers_offset);
-                lua_setfield(L, -2, f->m_Name);
             }
         }
     }
