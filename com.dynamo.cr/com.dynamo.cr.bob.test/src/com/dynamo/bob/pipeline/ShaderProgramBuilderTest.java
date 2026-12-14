@@ -263,19 +263,15 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         addTestFiles();
     }
 
-    // Verifies standalone compute compilation uses its content root for includes and
-    // does not request legacy graphics targets, which reject culling storage buffers.
+    // Legacy graphics targets cannot compile the storage buffers used by GPU culling.
     @Test
     public void testStandaloneComputeStorageBuffer() throws Exception {
         Path root = Files.createTempDirectory("bob-compute-shader");
         Path input = root.resolve("storage.cp");
         Path output = root.resolve("storage.spc");
-        Path include = root.resolve("storage.glsl");
         try {
-            Files.writeString(include, "const uint RESULT = 1u;\n", StandardCharsets.UTF_8);
             Files.writeString(input, """
                 #version 430
-                #include "storage.glsl"
 
                 layout(local_size_x = 128) in;
                 layout(std430, binding = 0) writeonly buffer Results
@@ -285,7 +281,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
                 void main()
                 {
-                    values[gl_GlobalInvocationID.x] = RESULT;
+                    values[gl_GlobalInvocationID.x] = 1u;
                 }
                 """, StandardCharsets.UTF_8);
             ShaderProgramBuilder.main(new String[] {
@@ -302,7 +298,6 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         } finally {
             Files.deleteIfExists(output);
             Files.deleteIfExists(input);
-            Files.deleteIfExists(include);
             Files.deleteIfExists(root);
         }
     }

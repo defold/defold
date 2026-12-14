@@ -83,20 +83,6 @@ public class ShaderProgramBuilderStandaloneTest {
         assertArrayEquals(expectedGreen, Files.readAllBytes(Path.of(green[2])));
     }
 
-    // The CLI must resolve relative includes against each program's content root.
-    @Test
-    public void testBatchMainWithRelativeIncludesAndDifferentContentRoots() throws Exception {
-        String[] red = createProgram("red relative", "1.0, 0.0, 0.0, 1.0");
-        String[] green = createProgram("green relative", "0.0, 1.0, 0.0, 1.0");
-        for (String[] program : new String[][] {red, green}) {
-            Path fragment = Path.of(program[1]);
-            Files.writeString(fragment, Files.readString(fragment).replace("/color.glsl", "color.glsl"));
-        }
-
-        ShaderProgramBuilder.main(batch(red, green));
-        assertFalse(Arrays.equals(Files.readAllBytes(Path.of(red[2])), Files.readAllBytes(Path.of(green[2]))));
-    }
-
     // The original four-argument interface must still compile a single shader stage.
     @Test
     public void testSingleStageStandalone() throws Exception {

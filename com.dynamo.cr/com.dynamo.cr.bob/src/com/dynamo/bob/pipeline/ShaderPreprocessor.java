@@ -147,7 +147,7 @@ public class ShaderPreprocessor {
             return includePath.substring(1);
         }
 
-        String rootDir = this.contentRoot != null ? this.contentRoot : this.project.getRootDirectory();
+        String rootDir = this.project.getRootDirectory();
 
         File rootDirFile    = new File(rootDir);
         File fromFileParent = new File(fromFilePath).getParentFile();
