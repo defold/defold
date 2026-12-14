@@ -657,6 +657,9 @@ TEST_F(LuaTableTest, SerializeNestedTableWithLimitedStack)
                                "for i = 1, 16 do t = {t} end\n"
                                "return sys.serialize(t), sys.serialize, t"));
 
+    // Keep the expected string on the stack but collect the weakly cached buffer to force sizing.
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
     // Each level needs two slots. Leave room for one traversal and the Lua API calls it makes.
     const int nargs = LUAI_MAXCSTACK - LUA_MINSTACK - 48;
     ASSERT_TRUE(lua_checkstack(L, nargs - 1));
