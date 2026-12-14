@@ -514,4 +514,36 @@ if(FONT_RENDERER_IS_DESKTOP AND NOT CMAKE_CROSSCOMPILING)
       target_link_libraries(${target} PRIVATE "-framework IOKit")
     endif()
   endforeach()
+
+  if(TARGET_PLATFORM STREQUAL "x86_64-win32" AND TARGET graphics_dx12)
+    # Compile the Win32 adapter with WARP only for this test executable. The
+    # engine and other graphics tests keep their normal hardware selection.
+    target_sources(test_font_bitmap_gen PRIVATE "${DEFOLD_HOME}/engine/graphics/src/dx12/graphics_dx12_win32.cpp")
+    set(_font_shaders "${FONT_ROOT}/content/builtins/fonts")
+    set(_font_vector_program "${_font_image_generated}/font-vector.spc")
+    add_custom_command(OUTPUT "${_font_vector_program}"
+      COMMAND "${CMAKE_COMMAND}" -E env "DYNAMO_HOME=${DEFOLD_SDK_ROOT}"
+        "${DEFOLD_JAVA_EXECUTABLE}" -cp "${DEFOLD_BOB_LIGHT_JAR}" com.dynamo.bob.pipeline.ShaderProgramBuilder --platform-only
+        "${_font_shaders}/font-vector.vp" "${_font_shaders}/font-vector.fp"
+        "${_font_vector_program}" "${TARGET_PLATFORM}" "${FONT_ROOT}/content"
+      DEPENDS "${DEFOLD_BOB_LIGHT_JAR}" "${_font_shaders}/font-vector.vp" "${_font_shaders}/font-vector.fp"
+        "${_font_shaders}/font-vector-slug.glsl" "${_font_shaders}/font-vector-paint.glsl" "${_font_shaders}/font-effect.glsl"
+      COMMENT "Compiling the vector font shader for DirectX 12"
+      VERBATIM)
+    target_sources(test_font_bitmap_gen PRIVATE "${_font_vector_program}")
+    target_compile_definitions(test_font_bitmap_gen PRIVATE DM_TEST_DX12_WARP DM_TEST_FONT_VECTOR_SHADER="${_font_vector_program}")
+    if(DEFOLD_RUN_DX12_TESTS)
+      add_dependencies(build_tests test_font_bitmap_gen)
+    endif()
+    foreach(_case IN ITEMS ttf_vector_multi_effects ttf_vector_bank_multi_effects)
+      set(_target "run_test_font_dx12_${_case}")
+      set(_command "$<TARGET_FILE:test_font_bitmap_gen>" --dx12-warp --case "${_case}" --output "${_font_image_generated}/dx12")
+      add_custom_target(${_target} COMMAND ${_font_test_runner} ${_command}
+        DEPENDS test_font_bitmap_gen WORKING_DIRECTORY "${FONT_ROOT}" ${_font_test_run_options} VERBATIM)
+      if(DEFOLD_RUN_DX12_TESTS)
+        defold_add_to_run_tests(${_target} RUN_GROUP font SEQUENTIAL_NAME "${_target}"
+          COMMAND ${_command} WORKING_DIRECTORY "${FONT_ROOT}" DEPENDS test_font_bitmap_gen)
+      endif()
+    endforeach()
+  endif()
 endif()

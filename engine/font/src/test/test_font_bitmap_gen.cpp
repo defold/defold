@@ -64,8 +64,12 @@ static bool        g_AlignmentPreview = false;
 #include <font_effect.h>
 #include <font_glyphbank.h>
 
-extern "C" void                       dmExportedSymbols();
+extern "C" void dmExportedSymbols();
+#if defined(DM_TEST_DX12_WARP)
+extern "C" void GraphicsAdapterDX12();
+#endif
 
+static dmGraphics::AdapterFamily     g_ImageAdapter = dmGraphics::ADAPTER_FAMILY_OPENGL;
 static FontEffectCache*               g_ImageEffects = 0;
 static uint32_t                       g_ImageFrame = 0;
 static HWindow                        g_ImageWindow = 0;
@@ -150,14 +154,18 @@ static void InitializeFontImages()
 #endif
     TestMainPlatformInit();
     dmExportedSymbols();
-    ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_OPENGL));
+#if defined(DM_TEST_DX12_WARP)
+    GraphicsAdapterDX12();
+#endif
+    ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(g_ImageAdapter));
+    ASSERT_EQ(g_ImageAdapter, dmGraphics::GetInstalledAdapterFamily());
     g_ImageWindow = dmPlatform::NewWindow();
     WindowCreateParams window;
     WindowCreateParamsInitialize(&window);
     window.m_Width = window.m_Height = 16;
     window.m_Title = "Font unit tests";
     window.m_Hidden = 1;
-    window.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+    window.m_GraphicsApi = g_ImageAdapter == dmGraphics::ADAPTER_FAMILY_DIRECTX ? WINDOW_GRAPHICS_API_DIRECTX : WINDOW_GRAPHICS_API_OPENGL;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(g_ImageWindow, window));
     dmGraphics::ContextParams params;
     params.m_Window = g_ImageWindow;
@@ -166,6 +174,12 @@ static void InitializeFontImages()
     ASSERT_NE((dmGraphics::HContext)0, g_ImageContext);
     ASSERT_TRUE(GraphicsTestRetainDriLibraries());
     dmGraphics::SetSwapInterval(g_ImageContext, 0);
+    if (g_ImageAdapter == dmGraphics::ADAPTER_FAMILY_DIRECTX)
+    {
+        // Vector cases create their own resources and load the compiled shader.
+        return;
+    }
+
     g_ImageDeclaration = FontCreateGlyphVertexDeclaration(g_ImageContext);
     g_ImageEffects = FontCreateEffectCache(g_ImageContext);
     const char* vertex_paths[] = { "content/builtins/fonts/font-df.vp", "src/test/data/font_render/font.vp", "src/test/data/font_render/font.vp" };
@@ -1099,6 +1113,9 @@ static void PrintUsage(const char* executable)
 {
     printf(
         "Usage: %s [--output folder] [--case matrix-case | manual options]\n"
+#if defined(DM_TEST_DX12_WARP)
+        "  --dx12-warp  Render a vector --case using DirectX 12 on WARP.\n"
+#endif
         "No case/options: generate the complete supported matrix.\n"
         "Manual defaults: ttf_sdf, size 40, single layer, outline 4, opaque face/outline, no shadow.\n"
         "  --source ttf_sdf|otf_sdf|ttf_bitmap|otf_bitmap|ttf_sdf_bank|otf_sdf_bank|ttf_bitmap_bank|otf_bitmap_bank|fnt|ttf_vector|otf_vector|ttf_vector_bank|otf_vector_bank\n"
@@ -1117,6 +1134,13 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i)
     {
         const char* option = argv[i];
+#if defined(DM_TEST_DX12_WARP)
+        if (strcmp(option, "--dx12-warp") == 0)
+        {
+            g_ImageAdapter = dmGraphics::ADAPTER_FAMILY_DIRECTX;
+            continue;
+        }
+#endif
         if (strcmp(option, "--help") == 0)
         {
             PrintUsage(argv[0]);
@@ -1241,6 +1265,11 @@ int main(int argc, char** argv)
     if (manual && strstr(g_ManualCase.m_Source, "vector") && !g_ManualCase.m_Multi)
     {
         fprintf(stderr, "Vector sources require --layers multi.\n");
+        return 2;
+    }
+    if (g_ImageAdapter == dmGraphics::ADAPTER_FAMILY_DIRECTX && (!selected || !strstr(selected, "_vector_")))
+    {
+        fprintf(stderr, "--dx12-warp requires a vector --case.\n");
         return 2;
     }
     if (selected)

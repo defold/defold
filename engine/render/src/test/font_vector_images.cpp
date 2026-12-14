@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <jc_test/jc_test.h>
+#include <ddf/ddf.h>
 #include <dlib/dstrings.h>
 #include <dlib/sys.h>
 #include <dlib/utf8.h>
@@ -24,6 +25,7 @@
 #include <font/fontcollection.h>
 #include <font/text_layout.h>
 #include <script/script.h>
+#include "render/render_private.h"
 #include "render/font/fontmap_private.h"
 #include "render/font/font_renderer_private.h"
 #include "render/font/default/font_default_vertex.h"
@@ -149,6 +151,61 @@ struct VectorImageResources
     VectorImageBank                m_Bank;
 };
 
+static void CreateVectorImageProgram(dmGraphics::HContext context, const char** samplers, uint32_t sampler_count, dmGraphics::HProgram& program)
+{
+    char error[1024] = {};
+#if defined(DM_TEST_DX12_WARP)
+    if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_DIRECTX)
+    {
+        dmGraphics::ShaderDesc* desc = 0;
+        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessageFromFile(DM_TEST_FONT_VECTOR_SHADER, dmGraphics::ShaderDesc::m_DDFDescriptor, (void**)&desc));
+        program = dmGraphics::NewProgram(context, desc, error, sizeof(error));
+        dmDDF::FreeMessage(desc);
+        if (!program)
+        {
+            printf("Vector shader: %s\n", error);
+        }
+        return;
+    }
+#endif
+    dmArray<char> vp, fp, slug, paint;
+    LoadVectorImageFile("content/builtins/fonts/font-vector.vp", vp);
+    LoadVectorImageFile("content/builtins/fonts/font-vector.fp", fp);
+    LoadVectorImageFile("content/builtins/fonts/font-vector-slug.glsl", slug);
+    LoadVectorImageFile("content/builtins/fonts/font-vector-paint.glsl", paint);
+    // Standalone GL has no shader include loader. Inline the production shader
+    // and lower its samplerless integer texture to an integer sampler,
+    // as shaderc/SPIRV-Cross does for this backend. Coverage code stays unchanged.
+    char* extension = strstr(fp.Begin(), "#extension");
+    ASSERT_NE((char*)0, extension);
+    memset(extension, ' ', strchr(extension, '\n') - extension);
+    char* texture_type = strstr(slug.Begin(), "utexture2D");
+    ASSERT_NE((char*)0, texture_type);
+    memcpy(texture_type, "usampler2D", 10);
+    char* include = strstr(fp.Begin(), "#include");
+    ASSERT_NE((char*)0, include);
+    char*         after_include = strchr(strstr(include + 1, "#include"), '\n');
+    dmArray<char> fragment;
+    fragment.SetCapacity(fp.Size() + slug.Size() + paint.Size());
+    fragment.SetSize(fragment.Capacity());
+    const uint32_t prefix = include - fp.Begin();
+    memcpy(fragment.Begin(), fp.Begin(), prefix);
+    dmSnPrintf(fragment.Begin() + prefix, fragment.Size() - prefix, "%s%s%s", slug.Begin(), paint.Begin(), after_include);
+    dmGraphics::ShaderDescBuilder shaders;
+    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, vp.Begin(), vp.Size() - 1);
+    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fragment.Begin(), strlen(fragment.Begin()));
+    const char* inputs[] = { "position", "texcoord", "effect_params", "color", "texcoord0", "face_color", "outline_color", "effect" };
+    for (uint32_t i = 0; i < 8; ++i)
+        shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, inputs[i], i, i == 4 ? dmGraphics::ShaderDesc::SHADER_TYPE_VEC2 : dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    shaders.AddTypeMember("view_proj", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4);
+    shaders.AddUniform("vs_uniforms", 0, 0);
+    for (uint32_t i = 0; i < sampler_count; ++i)
+        shaders.AddTexture(samplers[i], i, i == 1 ? dmGraphics::ShaderDesc::SHADER_TYPE_UTEXTURE2D : dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    program = dmGraphics::NewProgram(context, shaders.Get(), error, sizeof(error));
+    if (!program)
+        printf("Vector shader: %s\n", error);
+}
+
 static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext context, VectorImageResources& resources)
 {
     const bool  baked = strstr(c.m_Source, "_bank") != 0;
@@ -186,44 +243,9 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
         ASSERT_NE((HFont)0, font);
     }
 
-    dmArray<char> vp, fp, slug, paint;
-    LoadVectorImageFile("content/builtins/fonts/font-vector.vp", vp);
-    LoadVectorImageFile("content/builtins/fonts/font-vector.fp", fp);
-    LoadVectorImageFile("content/builtins/fonts/font-vector-slug.glsl", slug);
-    LoadVectorImageFile("content/builtins/fonts/font-vector-paint.glsl", paint);
-    // Standalone GL has no shader include loader. Inline the production shader
-    // and lower its samplerless integer texture to an integer sampler,
-    // as shaderc/SPIRV-Cross does for this backend. Coverage code stays unchanged.
-    char* extension = strstr(fp.Begin(), "#extension");
-    ASSERT_NE((char*)0, extension);
-    memset(extension, ' ', strchr(extension, '\n') - extension);
-    char* texture_type = strstr(slug.Begin(), "utexture2D");
-    ASSERT_NE((char*)0, texture_type);
-    memcpy(texture_type, "usampler2D", 10);
-    char* include = strstr(fp.Begin(), "#include");
-    ASSERT_NE((char*)0, include);
-    char*         after_include = strchr(strstr(include + 1, "#include"), '\n');
-    dmArray<char> fragment;
-    fragment.SetCapacity(fp.Size() + slug.Size() + paint.Size());
-    fragment.SetSize(fragment.Capacity());
-    const uint32_t prefix = include - fp.Begin();
-    memcpy(fragment.Begin(), fp.Begin(), prefix);
-    dmSnPrintf(fragment.Begin() + prefix, fragment.Size() - prefix, "%s%s%s", slug.Begin(), paint.Begin(), after_include);
-    dmGraphics::ShaderDescBuilder shaders;
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, vp.Begin(), vp.Size() - 1);
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fragment.Begin(), strlen(fragment.Begin()));
-    const char* inputs[] = { "position", "texcoord", "effect_params", "color", "texcoord0", "face_color", "outline_color", "effect" };
-    for (uint32_t i = 0; i < 8; ++i)
-        shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, inputs[i], i, i == 4 ? dmGraphics::ShaderDesc::SHADER_TYPE_VEC2 : dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddTypeMember("view_proj", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4);
-    shaders.AddUniform("vs_uniforms", 0, 0);
     const char* samplers[] = { "curve_texture", "band_texture", "effect_bitmap", "paint_texture", "font_effects" };
-    for (uint32_t i = 0; i < DM_ARRAY_SIZE(samplers); ++i)
-        shaders.AddTexture(samplers[i], i, i == 1 ? dmGraphics::ShaderDesc::SHADER_TYPE_UTEXTURE2D : dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    char                 error[1024] = {};
-    dmGraphics::HProgram program = resources.m_Program = dmGraphics::NewProgram(context, shaders.Get(), error, sizeof(error));
-    if (!program)
-        printf("Vector shader: %s\n", error);
+    CreateVectorImageProgram(context, samplers, DM_ARRAY_SIZE(samplers), resources.m_Program);
+    dmGraphics::HProgram program = resources.m_Program;
     ASSERT_NE((dmGraphics::HProgram)0, program);
 
     dmRender::HRenderContext render = resources.m_Render;
@@ -469,8 +491,9 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     }
     dmGraphics::SetBlendFunc(context, dmGraphics::BLEND_FACTOR_ONE, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     dmGraphics::EnableProgram(context, program);
-    dmVMath::Matrix4 projection = dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024);
-    dmGraphics::SetConstantM4(context, (dmVMath::Vector4*)&projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
+    dmRender::SetProjectionMatrix(render, dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024));
+    const dmVMath::Matrix4& projection = dmRender::GetViewProjectionMatrixForProgram(render);
+    dmGraphics::SetConstantM4(context, &projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(samplers); ++i)
     {
         dmGraphics::SetSampler(context, dmGraphics::FindUniformLocation(program, samplers[i]), i);
@@ -552,21 +575,48 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     dmGraphics::DisableProgram(context);
     dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
     dmGraphics::Flip(context);
+    const bool dx12 = dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_DIRECTX;
+    if (dx12)
+    {
+        // Normalize offscreen readback for the pixel checks and PNG without changing triangle winding.
+        const uint32_t stride = width * 4;
+        dmArray<uint8_t> row;
+        row.SetCapacity(stride);
+        row.SetSize(stride);
+        for (uint32_t y = 0; y < height / 2; ++y)
+        {
+            uint8_t* top = pixels.Begin() + y * stride;
+            uint8_t* bottom = pixels.Begin() + (height - 1 - y) * stride;
+            memcpy(row.Begin(), top, stride);
+            memcpy(top, bottom, stride);
+            memcpy(bottom, row.Begin(), stride);
+        }
+    }
+
+    const char* backend = dx12 ? "dx12" : "opengl";
     char metadata[512];
-    dmSnPrintf(metadata, sizeof(metadata), "{\"backend\":\"opengl\",\"renderer\":\"vector-slug\",\"generation\":\"%s\",\"glyphs\":%u,\"vertices\":%u,\"curve_count\":%u,\"outline_data\":%s,\"shadow_data\":%s,\"baked_size\":40,\"font_size\":%.9g}", baked ? "fontc-glyph-bank" : "runtime", TextLayoutGetGlyphCount(layout), count, map->m_SlugData->m_CurveCount, outline ? "true" : "false", shadow ? "true" : "false", c.m_Size);
+    dmSnPrintf(metadata, sizeof(metadata), "{\"backend\":\"%s\",\"renderer\":\"vector-slug\",\"generation\":\"%s\",\"glyphs\":%u,\"vertices\":%u,\"curve_count\":%u,\"outline_data\":%s,\"shadow_data\":%s,\"baked_size\":40,\"font_size\":%.9g}", backend, baked ? "fontc-glyph-bank" : "runtime", TextLayoutGetGlyphCount(layout), count, map->m_SlugData->m_CurveCount, outline ? "true" : "false", shadow ? "true" : "false", c.m_Size);
     // Inspect the actual BGRA readback, independently of optional baselines.
     uint32_t outline_pixels = 0;
     uint32_t shadow_pixels = 0;
     uint32_t front_pixels = 0;
-    uint32_t yellow_pixels = 0, gray_pixels = 0;
+    uint32_t yellow_pixels = 0, gray_pixels = 0, upper_face_pixels = 0;
     for (uint32_t i = 0; i < pixels.Size(); i += 4)
     {
         const uint8_t* pixel = &pixels[i];
         yellow_pixels += pixel[2] > 190 && pixel[1] > 140 && pixel[0] < 90;
-        gray_pixels += pixel[2] > 200 && pixel[1] > 200 && pixel[0] > 200;
+        const bool white = pixel[2] > 200 && pixel[1] > 200 && pixel[0] > 200;
+        gray_pixels += white;
+        upper_face_pixels += white && i < pixels.Size() / 2;
         outline_pixels += pixel[0] > pixel[1] + 16 && pixel[0] > pixel[2] + 16;
         shadow_pixels += pixel[1] > pixel[0] + 16 && pixel[1] > pixel[2] + 16;
         front_pixels += pixel[2] > pixel[0] + 16 && pixel[2] > pixel[1] + 16;
+    }
+    // Outlines and shadows use the bitmap atlas. The white face uses integer
+    // bands and should appear in the upper half of the single-line capture.
+    if (strstr(c.m_Name, "_multi_effects"))
+    {
+        ASSERT_GT(upper_face_pixels, 0u);
     }
     if (color)
     {
@@ -801,7 +851,7 @@ static void TestVectorRootEligibility(dmGraphics::HContext context)
 
 void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
 {
-    if (strcmp(c.m_Name, "ttf_vector_multi_face_only") == 0)
+    if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL && strcmp(c.m_Name, "ttf_vector_multi_face_only") == 0)
         TestVectorRootEligibility(context);
     VectorImageResources    resources = {};
     dmScript::ContextParams script_params = {};

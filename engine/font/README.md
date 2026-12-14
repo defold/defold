@@ -15,8 +15,20 @@ cmake --build engine/build/arm64-macos --target benchmark_text_layout benchmark_
 Replace `arm64-macos` with your configured platform. The test commands
 build the viewer or generators they need. In main CI, both Linux jobs
 run the generator CLI checks. Linux x64 also runs the viewer color check,
-and Linux ARM64 runs the full image matrix. The benchmarks are built
-when requested.
+and Linux ARM64 runs the full OpenGL image matrix. Windows x64 also renders
+two Vector cases on DirectX 12 using WARP. The benchmarks are built when requested.
+
+The Windows checks use the built-in shader compiled by Bob. They verify visible
+faces, outlines and shadows for both runtime glyphs and a compiled glyph bank.
+The `cmake-logs-x86_64-win32` artifact includes the PNGs and capture metadata.
+To repeat the checks locally, run the following targets from the repository root.
+
+```sh
+cmake --build engine/build/x86_64-win32 --target run_test_font_dx12_ttf_vector_multi_effects run_test_font_dx12_ttf_vector_bank_multi_effects
+```
+
+Configure with `-DDEFOLD_RUN_DX12_TESTS=ON` to include these checks and the
+DX12 graphics suite in a local `run_tests` build.
 
 ## Fontviewer rendering modes and color emojis
 

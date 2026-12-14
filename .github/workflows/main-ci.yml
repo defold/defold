@@ -522,6 +522,7 @@ jobs:
           path: |
             engine/**/logs/*.log
             external/**/logs/*.log
+            engine/font/build/${{ matrix.platform }}/src/test/font_image_generated/dx12
             engine/**/.ninja_log
             external/**/.ninja_log
             build_times.json
