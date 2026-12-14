@@ -352,6 +352,9 @@ struct DX12Test : public jc_test_base_class
         params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = width;
         params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = height;
         params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+        params.m_StencilBufferCreationParams = params.m_DepthBufferCreationParams;
+        params.m_StencilBufferParams = params.m_DepthBufferParams;
+        params.m_StencilBufferParams.m_Format = TEXTURE_FORMAT_STENCIL;
         return NewRenderTarget(GetContext(), flags, params);
     }
 
@@ -1801,6 +1804,43 @@ TEST_F(DX12Test, FrontAndBackCullingPreservesVertexWrites)
     ReadTexture(written, 0, 0, values);
     for (uint32_t i = 0; i < 3; ++i)
         ASSERT_EQ(i + 1, ((uint32_t*)values.Begin())[i]);
+    DeleteProgram(GetContext(), program);
+    DeleteRenderTarget(GetContext(), target);
+}
+
+// Verifies that a clear immediately after compute restores the backbuffer and both depth/stencil planes (#14036).
+TEST_F(DX12Test, ClearBackbufferAfterCompute)
+{
+    const uint32_t flags = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    HRenderTarget target = CreateTestRenderTarget(1, 1, flags);
+    DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, target);
+
+    // Use the target's descriptors for frame zero to exercise backbuffer transitions without a swap chain.
+    rt->m_Base.m_Id = DM_RENDERTARGET_BACKBUFFER_ID;
+    m_Context->m_MainRenderTarget = target;
+    m_Context->m_RtvDescriptorHeap = rt->m_ColorAttachmentDescriptorHeap;
+    m_Context->m_DsvDescriptorHeap = rt->m_DepthStencilDescriptorHeap;
+    SetRenderTarget(GetContext(), 0, RenderTargetBindingParams());
+
+    TestProgram compute;
+    compute.AddShaderStage("[numthreads(1,1,1)] void main() {}", ShaderDesc::SHADER_TYPE_COMPUTE);
+    compute.SetRootSignature("");
+    HProgram program = compute.CreateProgram(GetContext());
+    ASSERT_NE((HProgram)0, program);
+    EnableProgram(GetContext(), program);
+    DispatchCompute(GetContext(), 1, 1, 1);
+    DisableProgram(GetContext());
+    Clear(GetContext(), flags, 0, 0, 0, 0, 1, 0);
+    SubmitAndWait();
+
+    DX12Texture* depth_stencil = GetTextureData(rt->m_Base.m_TextureDepthStencil);
+    ASSERT_EQ(D3D12_RESOURCE_STATE_RENDER_TARGET, GetTextureData(rt->m_Base.m_TextureColor[0])->m_ResourceStates[0]);
+    ASSERT_EQ(2u, depth_stencil->m_ResourceStates.Size());
+    ASSERT_EQ(D3D12_RESOURCE_STATE_DEPTH_WRITE, depth_stencil->m_ResourceStates[0]);
+    ASSERT_EQ(D3D12_RESOURCE_STATE_DEPTH_WRITE, depth_stencil->m_ResourceStates[1]);
+
+    m_Context->m_RtvDescriptorHeap = 0;
+    m_Context->m_DsvDescriptorHeap = 0;
     DeleteProgram(GetContext(), program);
     DeleteRenderTarget(GetContext(), target);
 }
