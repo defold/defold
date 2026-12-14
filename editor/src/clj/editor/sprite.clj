@@ -82,12 +82,21 @@
      :line-data (:line-data primary-vertex-data)}))
 
 (defn- renderable-frame-data [{:keys [updatable user-data]}]
-  (let [{:keys [frame-data geometry-version]} (:state updatable)]
-    ;; Playback state can survive edits to the sprite or its texture set.
-    (if (and frame-data
-             (identical? geometry-version (:geometry-version updatable)))
-      frame-data
-      (:initial-frame-data user-data))))
+  (let [state (:state updatable)
+        frame (:frame state)]
+    (cond
+      (not (pos-int? frame))
+      (:initial-frame-data user-data)
+
+      ;; Playback state can survive edits to the sprite or its texture set.
+      (identical? (:geometry-version state) (:geometry-version updatable))
+      (:frame-data state)
+
+      ;; Sprites in a non-editable game object can share an updatable node ID.
+      ;; Only the frame index is shared across distinct sprite geometries.
+      :else
+      (let [{:keys [frame-index->frame-data]} updatable]
+        (frame-index->frame-data frame)))))
 
 (defn- renderable-data [renderable vertex-attribute-bytes]
   (assoc (renderable-frame-data renderable)
@@ -243,6 +252,16 @@
         {:node-id node-id
          :name "Sprite"
          :geometry-version geometry-version
+
+         ;; Reuse the receiving sprite's geometry across passes and redraws.
+         :frame-index->frame-data
+         (fn/memoize
+           {:limit 1}
+           (fn frame-index->frame-data [frame-index]
+             (if (< frame-index frame-count)
+               (make-frame-data animations size-mode size slice9 frame-index)
+               initial-frame-data)))
+
          :initial-state {:t 0 :frame 0}
          :update-fn (fn update-sprite [state {:keys [dt]}]
                       (let [new-state

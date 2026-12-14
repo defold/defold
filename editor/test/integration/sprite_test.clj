@@ -18,6 +18,7 @@
             [editor.buffers :as buffers]
             [editor.camera :as camera]
             [editor.defold-project :as project]
+            [editor.game-object-non-editable :as game-object-non-editable]
             [editor.gl :as gl]
             [editor.gl.pass :as pass]
             [editor.gl.texture :as texture]
@@ -26,12 +27,15 @@
             [editor.scene :as scene]
             [editor.scene-cache :as scene-cache]
             [editor.scene-picking :as scene-picking]
+            [editor.shaders :as shaders]
             [editor.sprite :as sprite]
             [editor.ui :as ui]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [support.gl-support :as gl-support])
   (:import [com.jogamp.opengl DebugGL3 GL3]
+           [editor.types Region]
+           [java.awt.image BufferedImage]
            [java.nio IntBuffer]))
 
 (deftest replacing-sprite-image-replaces-dep-build-targets
@@ -100,6 +104,96 @@
       (is (not= (:select-batch-key first-sprite) (:select-batch-key other-sprite))))))
 
 (when (gl/supported?)
+
+  ;; Distinct sprites in a non-editable game object can share an updatable
+  ;; node ID. Each must display its own frame when the shared index advances.
+  (deftest shared-sprite-playback-test
+    (ui/run-now
+      (let [make-page
+            (fn make-page [rgba]
+              (let [pixels (byte-array rgba)
+                    data (buffers/wrap-byte-array pixels :byte-order/native)]
+                (texture/make-texture-request-data data 0 :rgba 1 1 false)))
+
+            gpu-texture
+            (texture/make-gpu-texture
+              ::animation-pages
+              (mapv make-page [[-1 0 0 -1] [0 -1 0 -1] [0 0 -1 -1]])
+              (vector-of :int 0 1 2)
+              {:min-filter gl/nearest :mag-filter gl/nearest})
+
+            make-frame
+            (fn make-frame [page-index]
+              {:width 1.0
+               :height 1.0
+               :page-index page-index
+               :tex-coords [[0.0 0.0] [0.0 1.0] [1.0 1.0] [1.0 0.0]]})
+
+            make-sprite
+            (fn make-sprite [node-id pages]
+              (sprite/produce-scene
+                {:_node-id node-id
+                 :size-mode :size-mode-auto
+                 :size [1.0 1.0 0.0]
+                 :material-shader shaders/basic-texture-paged-world-space
+                 :blend-mode :blend-mode-alpha
+                 :scene-infos [{:gpu-texture gpu-texture
+                                :sampler "texture_sampler"
+                                :animation {:fps 1
+                                            :playback :playback-loop-forward
+                                            :frames (mapv make-frame pages)}}]}))
+
+            game-object
+            (game-object-non-editable/produce-scene
+              {:_node-id 3
+               :prototype-desc
+               {:components [{:id "left" :component "/left.sprite" :position [-0.5 0.0 0.0]}
+                             {:id "right" :component "/right.sprite" :position [0.5 0.0 0.0]}]}
+
+               :embedded-component-resource-data->scene-index {}
+               :embedded-component-scenes []
+               :referenced-component-proj-path->scene-index {"/left.sprite" 0 "/right.sprite" 1}
+               :referenced-component-scenes [(make-sprite 1 [0 1 2]) (make-sprite 2 [0 2])]})
+
+            world-scene (scene/produce-world-space-scene {:scene game-object})
+            sprites (get-in world-scene [:renderables pass/transparent])
+
+            {:keys [node-id initial-state update-fn]}
+            (:updatable (first sprites))
+
+            second-state (update-fn initial-state {:dt 1.0})
+            third-state (update-fn second-state {:dt 1.0})
+            viewport (Region. 0 16 0 16)
+
+            camera
+            (camera/make-camera :orthographic identity {:fov-x 2.0 :fov-y 2.0})
+
+            render-args
+            (scene/pass-render-args viewport camera pass/transparent)
+
+            drawable (gl/offscreen-drawable 16 16)
+
+            frame-colors
+            (fn frame-colors [state]
+              (let [^BufferedImage image
+                    (scene/produce-frame
+                      {:drawable drawable
+                       :viewport viewport
+                       :all-renderables {pass/transparent sprites}
+                       :pass->render-args {pass/transparent render-args}
+                       :updatable-states {node-id state}})]
+                (mapv #(bit-and 0xffffff (.getRGB image (int %) 8)) [4 12])))]
+        (try
+          (.display drawable)
+          (is (= [3 3] (mapv (comp :node-id :updatable) sprites)))
+          (is (= [0xff0000 0xff0000] (frame-colors initial-state)))
+          (is (= [0x00ff00 0x0000ff] (frame-colors second-state)))
+          (testing "a shared frame outside the shorter animation uses its first frame"
+            (is (= [0x0000ff 0xff0000] (frame-colors third-state))))
+          (finally
+            (gl/with-drawable-as-current drawable
+              (scene-cache/drop-context! gl))
+            (.destroy drawable))))))
 
   ;; Draw textureless sprites together, then overlapping sprites from two
   ;; atlas pages in a second draw. Transparent pixels must pick through to
