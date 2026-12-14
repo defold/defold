@@ -1449,25 +1449,32 @@ TEST_F(LuaTableTest, MixedTableDoesNotReserveAllKeysAsFields)
 TEST_F(LuaTableTest, MixedTableWithLeadingFieldsUsesArrayStorage)
 {
     // Both boolean fields occupy a multiple of four bytes, so moving them preserves number alignment.
+    // Measure a batch to keep one-off Lua allocations small relative to the 16-key case.
     ASSERT_TRUE(RunString(L,
                           "local header_size = #sys.serialize({})\n"
-                          "local t = {}\n"
-                          "for i = 1, 512 do t[i] = i end\n"
-                          "local numbers = sys.serialize(t):sub(header_size + 1)\n"
                           "local fields = sys.serialize({a = true, b = true}):sub(header_size + 1)\n"
-                          "t.a, t.b = true, true\n"
-                          "local header = sys.serialize(t):sub(1, header_size)\n"
-                          "local function retained(bytes)\n"
+                          "local function retained(bytes, n)\n"
+                          "  local copies = {}\n"
+                          "  for i = 1, 16 do copies[i] = false end\n"
                           "  collectgarbage('collect')\n"
                           "  local before = collectgarbage('count')\n"
-                          "  local copy = sys.deserialize(bytes)\n"
-                          "  local size = collectgarbage('count') - before\n"
+                          "  for i = 1, #copies do copies[i] = sys.deserialize(bytes) end\n"
+                          "  local size = (collectgarbage('count') - before) * 1024 / #copies\n"
+                          "  local copy = copies[1]\n"
                           "  assert(copy.a and copy.b)\n"
-                          "  for i = 1, 512 do assert(copy[i] == i) end\n"
+                          "  for i = 1, n do assert(copy[i] == i) end\n"
                           "  return size\n"
                           "end\n"
-                          "local control = retained(header .. numbers .. fields)\n"
-                          "assert(retained(header .. fields .. numbers) <= 2 * control)"));
+                          "for _, n in ipairs({16, 512}) do\n"
+                          "  local t = {}\n"
+                          "  for i = 1, n do t[i] = i end\n"
+                          "  local numbers = sys.serialize(t):sub(header_size + 1)\n"
+                          "  t.a, t.b = true, true\n"
+                          "  local header = sys.serialize(t):sub(1, header_size)\n"
+                          "  local control = retained(header .. numbers .. fields, n)\n"
+                          "  local mixed = retained(header .. fields .. numbers, n)\n"
+                          "  assert(mixed <= 2 * control, string.format('%d keys, %.0f vs %.0f bytes', n, mixed, control))\n"
+                          "end"));
 }
 
 TEST_F(LuaTableTest, CorruptedTables)
