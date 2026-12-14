@@ -253,7 +253,11 @@ namespace dmGraphics
         {
             D3D12_FEATURE_DATA_FORMAT_SUPPORT query = {};
             query.Format = GetDXGIFormatFromTextureFormat(formats[i]);
-            const UINT required = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+
+            // Integer textures support shader loads without filtered sampling.
+            const bool is_integer = formats[i] == TEXTURE_FORMAT_R32UI || formats[i] == TEXTURE_FORMAT_RGBA32UI;
+            const UINT shader_access = is_integer ? D3D12_FORMAT_SUPPORT1_SHADER_LOAD : D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+            const UINT required = D3D12_FORMAT_SUPPORT1_TEXTURE2D | shader_access;
 
             if (SUCCEEDED(context->m_Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &query, sizeof(query))) &&
                 (query.Support1 & required) == required)
