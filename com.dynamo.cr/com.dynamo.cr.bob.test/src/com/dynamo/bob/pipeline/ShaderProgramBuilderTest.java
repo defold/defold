@@ -363,6 +363,8 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP).shaderDesc;
             assertEquals(compatible, bob.hasVisibleInstanceProgram());
             assertEquals(compatible, editor.hasVisibleInstanceProgram());
+            assertEquals(compatible, bob.hasVisibleInstanceAttribute());
+            assertEquals(compatible, editor.hasVisibleInstanceAttribute());
             assertEquals(bob.getVisibleInstanceAttribute(), editor.getVisibleInstanceAttribute());
         }
     }

@@ -74,15 +74,17 @@ public class ShaderProgramBuilder extends Builder {
         public String[]   buildWarnings;
     }
 
+    private record VisibleInstanceProgram(ShaderDesc shaderDesc, long attributeNameHash) {
+    }
+
     static public class ShaderCompileResult {
         public ArrayList<ShaderBuildResult> shaderBuildResults;
         public ArrayList<SPIRVReflector>    reflectors = new ArrayList<>();
         public byte[]                       hlslRootSignature;
-        public ShaderDesc                   visibleInstanceProgram;
-        public long                         visibleInstanceAttribute;
         public String                       vertexProgram;
         public String                       fragmentProgram;
         public String                       computeProgram;
+        private VisibleInstanceProgram      visibleInstanceProgram;
 
         public void setShaderSourcePaths(ArrayList<ShaderCompilePipeline.ShaderModuleDesc> shaderModules) {
             for (ShaderCompilePipeline.ShaderModuleDesc shaderModule : shaderModules) {
@@ -262,10 +264,10 @@ public class ShaderProgramBuilder extends Builder {
             shaderDescBuilder.setComputeProgram(shaderCompileresult.computeProgram);
         }
 
-        if (shaderCompileresult.visibleInstanceProgram != null &&
-            hasCompatibleBindings(shaderDescBuilder.getReflection(), shaderCompileresult.visibleInstanceProgram.getReflection())) {
-            shaderDescBuilder.setVisibleInstanceProgram(shaderCompileresult.visibleInstanceProgram.toByteString());
-            shaderDescBuilder.setVisibleInstanceAttribute(shaderCompileresult.visibleInstanceAttribute);
+        VisibleInstanceProgram variant = shaderCompileresult.visibleInstanceProgram;
+        if (variant != null && hasCompatibleBindings(shaderDescBuilder.getReflection(), variant.shaderDesc().getReflection())) {
+            shaderDescBuilder.setVisibleInstanceProgram(variant.shaderDesc().toByteString());
+            shaderDescBuilder.setVisibleInstanceAttribute(variant.attributeNameHash());
         }
         shaderDescBuildResult.shaderDesc = shaderDescBuilder.build();
 
@@ -708,8 +710,10 @@ public class ShaderProgramBuilder extends Builder {
             for (ShaderDesc.ShaderType type : shaderTypes) {
                 variantResult.reflectors.add(variant.getReflectionData(type));
             }
-            result.visibleInstanceProgram = buildResultsToShaderDescBuildResults(variantResult).shaderDesc;
-            result.visibleInstanceAttribute = matrixInput.nameHash;
+            ShaderDesc variantDesc = buildResultsToShaderDescBuildResults(variantResult).shaderDesc;
+            if (variantDesc != null) {
+                result.visibleInstanceProgram = new VisibleInstanceProgram(variantDesc, matrixInput.nameHash);
+            }
         } finally {
             options.defines.remove(defineIndex);
             if (variant != null) {
