@@ -1924,11 +1924,14 @@ static void WebGPUCreateDefaultTextures(WebGPUContext* context)
     default_texture_params.m_Format             = TEXTURE_FORMAT_RGBA;
     WebGPUSetTextureInternal(context->m_DefaultTexture2DArray, default_texture_params);
 
+    // The format of the storage texture binding layouts
     default_texture_creation_params.m_Type          = TEXTURE_TYPE_IMAGE_2D;
     default_texture_creation_params.m_UsageHintBits = TEXTURE_USAGE_FLAG_STORAGE | TEXTURE_USAGE_FLAG_SAMPLE;
     context->m_DefaultStorageImage2D                = WebGPUNewTextureInternal(default_texture_creation_params);
     context->m_DefaultStorageImage2D->m_Sampler     = sampler;
+    default_texture_params.m_Format                 = TEXTURE_FORMAT_RGBA32F;
     WebGPUSetTextureInternal(context->m_DefaultStorageImage2D, default_texture_params);
+    default_texture_params.m_Format                 = TEXTURE_FORMAT_RGBA;
 
     default_texture_creation_params.m_Type          = TEXTURE_TYPE_CUBE_MAP;
     default_texture_creation_params.m_Depth         = 6;
