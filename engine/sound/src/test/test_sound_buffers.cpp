@@ -31,6 +31,7 @@ static void CheckOpenSLBuffers(uint32_t rate_hz, uint32_t requested_frames, uint
     dmDeviceOpenSL::AllocateBuffers(&device, &params);
 
     EXPECT_EQ(params.m_BufferCount, device.m_Free.Size());
+    EXPECT_EQ(expected_frames, dmDeviceOpenSL::DeviceOpenSLGetAvailableFrames(&device));
     while (device.m_Free.Size() > 0)
     {
         dmDeviceOpenSL::Buffer buffer = device.m_Free.Pop();
@@ -45,6 +46,81 @@ TEST(SoundBuffers, OpenSLFrameCount)
     CheckOpenSLBuffers(48000, 0, 1024);
     CheckOpenSLBuffers(44100, 0, 768);
     CheckOpenSLBuffers(48000, 256, 256);
+}
+
+static uint32_t g_OpenSLRate;
+static uint32_t g_MaxQueuedFrames;
+
+static dmSound::Result OpenTestOpenSL(const dmSound::OpenDeviceParams* params, dmSound::HDevice* out)
+{
+    dmDeviceOpenSL::OpenSLDevice* device = new dmDeviceOpenSL::OpenSLDevice;
+    device->m_MixRate = g_OpenSLRate;
+    device->m_Mutex = dmMutex::New();
+    dmDeviceOpenSL::AllocateBuffers(device, params);
+    *out = device;
+    return dmSound::RESULT_OK;
+}
+
+static void CloseTestOpenSL(dmSound::HDevice handle)
+{
+    dmDeviceOpenSL::OpenSLDevice* device = (dmDeviceOpenSL::OpenSLDevice*)handle;
+    while (device->m_Free.Size() > 0)
+    {
+        free(device->m_Free.Pop().m_Buffer);
+    }
+
+    dmMutex::Delete(device->m_Mutex);
+    delete device;
+}
+
+static void IgnoreOpenSLPlayback(dmSound::HDevice)
+{
+}
+
+static dmSound::Result CaptureOpenSLQueue(dmSound::HDevice, const void*, uint32_t frame_count)
+{
+    g_MaxQueuedFrames = dmMath::Max(g_MaxQueuedFrames, frame_count);
+    return dmSound::RESULT_OK;
+}
+
+static void CheckOpenSLReset(uint32_t initial_rate, uint32_t reset_rate, uint32_t requested_frames, uint32_t expected_frames)
+{
+    dmSound::InitializeParams params;
+    params.m_UseThread = false;
+    params.m_FrameCount = requested_frames;
+    g_OpenSLRate = initial_rate;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+
+    // Reserve one instance so Update mixes silence without needing a decoder.
+    uint16_t index = dmSound::g_SoundSystem->m_InstancesPool.Pop();
+    g_OpenSLRate = reset_rate;
+    g_MaxQueuedFrames = 0;
+    dmSound::RequestDeviceReset();
+    EXPECT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    EXPECT_EQ(reset_rate, dmSound::GetMixRate());
+    EXPECT_EQ(expected_frames, g_MaxQueuedFrames);
+    dmSound::g_SoundSystem->m_InstancesPool.Push(index);
+    EXPECT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+}
+
+// After a rate change, every submission must fit both the original mixer and the reopened OpenSL buffers.
+TEST(SoundBuffers, OpenSLResetFrameCount)
+{
+    // Keep the registered OpenSL capacity callbacks and replace the hardware calls.
+    dmDeviceOpenSL::DefaultSoundDevice();
+    dmSound::DeviceType device = *dmSound::g_FirstDevice;
+    device.m_Open = OpenTestOpenSL;
+    device.m_Close = CloseTestOpenSL;
+    device.m_DeviceStart = IgnoreOpenSLPlayback;
+    device.m_DeviceStop = IgnoreOpenSLPlayback;
+    device.m_Queue = CaptureOpenSLQueue;
+    dmSound::g_FirstDevice = &device;
+
+    CheckOpenSLReset(48000, 44100, 0, 768);
+    CheckOpenSLReset(44100, 48000, 0, 768);
+    CheckOpenSLReset(48000, 44100, 256, 256);
+    CheckOpenSLReset(44100, 48000, 256, 256);
+    dmSound::g_FirstDevice = device.m_Next;
 }
 #endif
 

@@ -42,7 +42,6 @@ namespace dmDeviceOpenSL
     {
         void*    m_Buffer;
         uint32_t m_FrameCount;
-        uint32_t m_FrameCapacity;
 
         Buffer()
         {
@@ -53,7 +52,6 @@ namespace dmDeviceOpenSL
         {
             m_Buffer = buffer;
             m_FrameCount = frame_count;
-            m_FrameCapacity = 0;
         }
 
         void Clear()
@@ -117,6 +115,7 @@ namespace dmDeviceOpenSL
     struct OpenSLDevice
     {
         uint32_t        m_MixRate;
+        uint32_t        m_FramesPerBuffer;
 
         Queue           m_Free;
         Queue           m_Playing;
@@ -140,6 +139,7 @@ namespace dmDeviceOpenSL
         OpenSLDevice()
         {
             m_MixRate = 0;
+            m_FramesPerBuffer = 0;
 
             m_SL = 0;
             m_Engine = 0;
@@ -211,6 +211,7 @@ namespace dmDeviceOpenSL
     {
         const uint32_t frame_count = params->m_FrameCount ? params->m_FrameCount : dmSound::GetDefaultFrameCount(opensl->m_MixRate);
         const uint32_t buffer_size = frame_count * sizeof(int16_t) * 2;
+        opensl->m_FramesPerBuffer = frame_count;
         opensl->m_Free.SetSize(params->m_BufferCount);
         opensl->m_Ready.SetSize(params->m_BufferCount);
         opensl->m_Playing.SetSize(params->m_BufferCount);
@@ -392,6 +393,7 @@ cleanup_sl:
         DM_MUTEX_SCOPED_LOCK(opensl->m_Mutex);
 
         assert(opensl->m_Free.Size() > 0);
+        assert(sample_count <= opensl->m_FramesPerBuffer);
         Buffer b = opensl->m_Free.Pop();
 
         memcpy(b.m_Buffer, (const int16_t*)samples, sample_count * sizeof(uint16_t) * 2);
@@ -413,6 +415,14 @@ cleanup_sl:
         DM_MUTEX_SCOPED_LOCK(opensl->m_Mutex);
 
         return opensl->m_Free.Size();
+    }
+
+    static uint32_t DeviceOpenSLGetAvailableFrames(dmSound::HDevice device)
+    {
+        assert(device);
+        // A sample rate change on reset can make these buffers smaller than the mixer's.
+        OpenSLDevice* opensl = (OpenSLDevice*)device;
+        return opensl->m_FramesPerBuffer;
     }
 
     void DeviceOpenSLDeviceInfo(dmSound::HDevice device, dmSound::DeviceInfo* info)
@@ -444,5 +454,6 @@ cleanup_sl:
     }
 
     DM_DECLARE_SOUND_DEVICE(DefaultSoundDevice, "default", DeviceOpenSLOpen, DeviceOpenSLClose, DeviceOpenSLQueue,
-                            DeviceOpenSLFreeBufferSlots, 0, DeviceOpenSLDeviceInfo, DeviceOpenSLStart, DeviceOpenSLStop);
+                            DeviceOpenSLFreeBufferSlots, DeviceOpenSLGetAvailableFrames, DeviceOpenSLDeviceInfo,
+                            DeviceOpenSLStart, DeviceOpenSLStop);
 }
