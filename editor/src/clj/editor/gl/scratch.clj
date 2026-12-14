@@ -32,6 +32,19 @@
 
 (defonce ^:private index-buffers (volatile! {}))
 
+(defn prepare-vertex-buffer!
+  "Prepares a scratch ByteBuffer for writing up to vertex-capacity vertices.
+
+  Reuses the buffer supplied by attribute-buffer if the vertices fit. Flip
+  the returned buffer after writing to upload only the vertices emitted."
+  ^ByteBuffer [^ByteBuffer buffer vertex-description vertex-capacity]
+  (let [byte-size (* (long (:size vertex-description)) (long vertex-capacity))]
+    (if (< (.capacity buffer) byte-size)
+      (buffers/new-byte-buffer byte-size :byte-order/native)
+      (doto buffer
+        (.clear)
+        (.limit byte-size)))))
+
 (defn attribute-buffer
   "Supplies scratch storage for the requested vertex layout to update-data-fn.
 

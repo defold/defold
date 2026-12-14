@@ -15,20 +15,25 @@
 (ns editor.light
   (:require [clojure.java.io :as io]
             [dynamo.graph :as g]
+            [editor.buffers :as buffers]
             [editor.camera :as camera]
             [editor.colors :as colors]
             [editor.data :as data]
             [editor.geom :as geom]
             [editor.gl :as gl]
+            [editor.gl.attribute :as attribute]
             [editor.gl.pass :as pass]
+            [editor.gl.scratch :as scratch]
             [editor.gl.shader :as shader]
             [editor.gl.texture :as texture]
             [editor.gl.vertex :as vtx]
             [editor.graph-util :as gu]
+            [editor.graphics.types :as graphics.types]
             [editor.image-util :as image-util]
             [editor.localization :as localization]
             [editor.math :as math]
             [editor.properties :as properties]
+            [editor.render-util :as render-util]
             [editor.scene-picking :as scene-picking]
             [editor.scene-shapes :as scene-shapes]
             [editor.scene-tools :as scene-tools]
@@ -38,6 +43,7 @@
             [util.array :as array]
             [util.coll :as coll])
   (:import [com.jogamp.opengl GL GL3]
+           [java.nio ByteBuffer]
            [javax.vecmath Matrix3d Matrix4d Point3d Quat4d Tuple3d Vector3d]))
 
 (set! *warn-on-reflection* true)
@@ -46,16 +52,6 @@
 (vtx/defvertex color-vtx
   (vec3 position)
   (vec4 color))
-
-(vtx/defvertex tex-color-vtx
-  (vec3 position)
-  (vec2 texcoord0)
-  (vec4 color))
-
-(vtx/defvertex selection-icon-vtx
-  (vec3 position)
-  (vec2 texcoord0)
-  (vec4 id-color))
 
 (def ^:private outline-shader shaders/basic-color-world-space)
 (def ^:private light-icon-shader shaders/basic-texture-color-world-space)
@@ -166,20 +162,6 @@
         br (billboard-point-from-axes c right up h (- h))]
     [bl tl tr br]))
 
-(defn- vbuf-push-quad!
-  [vbuf corners cr cg cb]
-  (let [cr (double cr)
-        cg (double cg)
-        cb (double cb)
-        [[blx bly blz] [tlx tly tlz] [trx try trz] [brx bry brz]] corners]
-    (-> vbuf
-        (conj! [blx bly blz 0.0 0.0 cr cg cb 1.0])
-        (conj! [tlx tly tlz 0.0 1.0 cr cg cb 1.0])
-        (conj! [trx try trz 1.0 1.0 cr cg cb 1.0])
-        (conj! [trx try trz 1.0 1.0 cr cg cb 1.0])
-        (conj! [brx bry brz 1.0 0.0 cr cg cb 1.0])
-        (conj! [blx bly blz 0.0 0.0 cr cg cb 1.0]))))
-
 ;; Same mesh as scene-tools/move-arrow-vertex-groups (translation move-x/y/z): cone + shaft along +X, length ~100 units.
 (def ^:private directional-arrow-vertex-groups (scene-tools/move-arrow-vertex-groups))
 
@@ -288,57 +270,90 @@
     Double/NaN))
 
 (defn- light-icon-render-color [renderable]
-  (or (colors/selection-color (:selected renderable))
-      (:color (:user-data renderable))))
+  (let [[red green blue]
+        (or (colors/selection-color (:selected renderable))
+            (:color (:user-data renderable)))]
+    (array/of-floats red green blue 1.0)))
 
 (defn- light-icon-picking-color [renderable]
-  (scene-picking/picking-id->color (:picking-id renderable)))
+  (scene-picking/picking-id->rgba-bytes (:picking-id renderable)))
 
-(defn- vbuf-push-light-icon-quads! [vbuf camera viewport renderables color-fn]
-  (persistent!
-    (reduce (fn [vbuf renderable]
-              (let [^Vector3d world-translation (:world-translation renderable)
-                    sf (light-gizmo-scale-factor camera viewport world-translation)
-                    h (* 2.0 sf light-icon-pixels)]
-                (if (and (finite-positive? sf)
-                         (finite-positive? h))
-                  (if-some [axes (billboard-axes world-translation camera)]
-                    (let [[^Vector3d right ^Vector3d up _] axes
-                          [cr cg cb] (color-fn renderable)
-                          corners (billboard-quad-corners world-translation right up h)]
-                      (vbuf-push-quad! vbuf corners cr cg cb))
-                    vbuf)
-                  vbuf)))
-            vbuf
-            renderables)))
+(defn- put-light-icon-vertex! [^ByteBuffer buffer [x y z] u v color]
+  (.putFloat buffer (float x))
+  (.putFloat buffer (float y))
+  (.putFloat buffer (float z))
+  (.putFloat buffer (float u))
+  (.putFloat buffer (float v))
+  (if (bytes? color)
+    (.put buffer ^bytes color)
+    (buffers/push-float-array! buffer color)))
+
+(defn- put-light-icon-vertices!
+  ^ByteBuffer [buffer vertex-description render-args renderables color-fn]
+  (let [{:keys [camera viewport]} render-args
+        vertex-capacity (* 6 (count renderables))
+
+        buffer
+        (scratch/prepare-vertex-buffer! buffer vertex-description vertex-capacity)]
+    (doseq [renderable renderables
+            :let [world-translation (:world-translation renderable)
+
+                  scale-factor
+                  (light-gizmo-scale-factor camera viewport world-translation)
+
+                  half-extent (* 2.0 scale-factor light-icon-pixels)]
+            :when (and (finite-positive? scale-factor)
+                       (finite-positive? half-extent))]
+      (when-let [[right up] (billboard-axes world-translation camera)]
+        (let [[bottom-left top-left top-right bottom-right]
+              (billboard-quad-corners world-translation right up half-extent)
+
+              color (color-fn renderable)]
+          (render-util/emit-quad!
+            buffer
+            (put-light-icon-vertex! bottom-left 0.0 0.0 color)
+            (put-light-icon-vertex! top-left 0.0 1.0 color)
+            (put-light-icon-vertex! top-right 1.0 1.0 color)
+            (put-light-icon-vertex! bottom-right 1.0 0.0 color)))))
+    (.flip buffer)))
+
+(defn- draw-light-icons! [^GL3 gl render-args renderables shader color-fn]
+  (let [vertex-description (shaders/vertex-description shader)
+
+        element-types
+        (graphics.types/vertex-description-element-types vertex-description)
+
+        attribute-buffer
+        (scratch/attribute-buffer element-types :stream put-light-icon-vertices!
+                                  vertex-description render-args renderables color-fn)
+
+        vertex-count (graphics.types/element-count attribute-buffer)]
+    (when (pos? vertex-count)
+      (let [vertex-binding
+            (attribute/make-interleaved-attribute-buffer-binding attribute-buffer (:attributes vertex-description))
+
+            icon-gpu-texture
+            (get-in renderables [0 :user-data :icon-gpu-texture])]
+        (gl/with-gl-bindings gl render-args [shader vertex-binding icon-gpu-texture]
+          (shader/set-samplers-by-index shader gl 0 (:texture-units icon-gpu-texture))
+          (gl/gl-draw-arrays gl GL/GL_TRIANGLES 0 vertex-count))))))
 
 (defn- render-light-icon-impl [^GL3 gl render-args renderables renderable-count]
-  (let [renderable-count (long renderable-count)]
-    (when (pos? renderable-count)
-      (let [camera (:camera render-args)
-            viewport (:viewport render-args)
-            icon-gpu-texture (:icon-gpu-texture (:user-data (first renderables)))]
-        (condp = (:pass render-args)
-          pass/transparent
-          (let [vbuf (vbuf-push-light-icon-quads! (->tex-color-vtx (* renderable-count 6)) camera viewport renderables light-icon-render-color)
-                vertex-binding (vtx/use-with ::light-icon vbuf light-icon-shader)]
-            (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_FILL)
-            (gl/gl-enable gl GL/GL_BLEND)
-            (.glBlendFunc gl GL/GL_SRC_ALPHA GL/GL_ONE_MINUS_SRC_ALPHA)
-            (try
-              (gl/with-gl-bindings gl render-args [light-icon-shader vertex-binding icon-gpu-texture]
-                (shader/set-samplers-by-index light-icon-shader gl 0 (:texture-units icon-gpu-texture))
-                (.glDrawArrays gl GL/GL_TRIANGLES 0 (count vbuf)))
-              (finally
-                (gl/gl-disable gl GL/GL_BLEND)
-                (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_FILL))))
+  (when (pos? (long renderable-count))
+    (condp = (:pass render-args)
+      pass/transparent
+      (do
+        (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_FILL)
+        (gl/gl-enable gl GL/GL_BLEND)
+        (.glBlendFunc gl GL/GL_SRC_ALPHA GL/GL_ONE_MINUS_SRC_ALPHA)
+        (try
+          (draw-light-icons! gl render-args renderables light-icon-shader light-icon-render-color)
+          (finally
+            (gl/gl-disable gl GL/GL_BLEND)
+            (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_FILL))))
 
-          pass/selection
-          (let [vbuf (vbuf-push-light-icon-quads! (->selection-icon-vtx (* renderable-count 6)) camera viewport renderables light-icon-picking-color)
-                vertex-binding (vtx/use-with ::light-icon-selection vbuf light-icon-selection-shader)]
-            (gl/with-gl-bindings gl render-args [light-icon-selection-shader vertex-binding icon-gpu-texture]
-              (shader/set-samplers-by-index light-icon-selection-shader gl 0 (:texture-units icon-gpu-texture))
-              (.glDrawArrays gl GL/GL_TRIANGLES 0 (count vbuf)))))))))
+      pass/selection
+      (draw-light-icons! gl render-args renderables light-icon-selection-shader light-icon-picking-color))))
 
 (defn- render-point-outline-impl [^GL3 gl render-args renderables renderable-count]
   (assert (= pass/outline (:pass render-args)))

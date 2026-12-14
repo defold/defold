@@ -286,11 +286,11 @@
 
         index-type (attribute/index-buffer-gl-type index-buffer)
         index-count (graphics.types/element-count index-buffer)
-        picking-id-float-array (scene-picking/picking-id->float-array picking-id)
+        picking-id-bytes (scene-picking/picking-id->rgba-bytes picking-id)
 
         selection-attribute-bindings
-        (-> (:selection-attribute-bindings user-data)
-            (update :id-color graphics.types/with-value picking-id-float-array))]
+        (update (:selection-attribute-bindings user-data)
+                :id-color graphics.types/with-value picking-id-bytes)]
 
     (gl/with-gl-bindings gl render-args [shaders/selection-instance-local-space selection-attribute-bindings index-buffer]
       ;; Legacy materials can use arbitrary sampler names and rely on unit zero.
@@ -700,6 +700,9 @@
     :batch-key ::selected-model-aabb-outline
     :render-fn render-selected-model-aabb-outline))
 
+(def ^:private selection-attribute-infos
+  (:attributes (shaders/vertex-description shaders/selection-instance-local-space)))
+
 (defn- make-mesh-scene [scene-node-id renderable-mesh]
   {:pre [(g/node-id? scene-node-id)]}
   (let [{:keys [aabb material-data material-index material-name renderable-buffers]} renderable-mesh
@@ -708,8 +711,9 @@
         attribute-reflection-infos (shader/attribute-reflection-infos shaders/mesh-preview-local-space)
         coordinate-space-info (graphics/coordinate-space-info attribute-reflection-infos)
         attribute-bindings (model-util/make-attribute-bindings scene-node-id attribute-reflection-infos semantic-type->attribute-buffers {})
-        selection-attribute-reflection-infos (shader/attribute-reflection-infos shaders/selection-instance-local-space)
-        selection-attribute-bindings (model-util/make-attribute-bindings scene-node-id selection-attribute-reflection-infos semantic-type->attribute-buffers {})
+
+        selection-attribute-bindings
+        (model-util/make-attribute-bindings scene-node-id selection-attribute-infos semantic-type->attribute-buffers {})
 
         user-data
         {:attribute-bindings attribute-bindings
@@ -813,13 +817,16 @@
                       attribute-bindings (model-util/make-attribute-bindings scene-node-id combined-attribute-infos semantic-type->attribute-buffers vertex-attribute-bytes)
 
                       ;; Match color overrides without changing the picking shader's local-space geometry.
-                      selection-attribute-infos
-                      (graphics/combined-attribute-infos (shader/attribute-reflection-infos shaders/selection-instance-local-space)
+                      combined-selection-attribute-infos
+                      (graphics/combined-attribute-infos selection-attribute-infos
                                                          (filterv #(= :color (:name-key %)) material-attribute-infos)
                                                          :coordinate-space-local)
 
                       selection-attribute-bindings
-                      (model-util/make-attribute-bindings scene-node-id selection-attribute-infos semantic-type->attribute-buffers (select-keys vertex-attribute-bytes [:color]))]
+                      (model-util/make-attribute-bindings scene-node-id
+                                                          combined-selection-attribute-infos
+                                                          semantic-type->attribute-buffers
+                                                          (select-keys vertex-attribute-bytes [:color]))]
                   (assoc user-data
                     :attribute-bindings attribute-bindings
                     :selection-attribute-bindings selection-attribute-bindings

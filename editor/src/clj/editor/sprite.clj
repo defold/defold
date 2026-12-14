@@ -101,24 +101,15 @@
     (buffers/push-vec3-floats! buf tmp-point)
     (buffers/push-float-array! buf color-floats)))
 
-(defn- prepare-vertex-buffer!
-  ^ByteBuffer [^ByteBuffer buf vertex-description vertex-count]
-  (let [byte-size (* (long (:size vertex-description)) (long vertex-count))]
-    (if (< (.capacity buf) byte-size)
-      (buffers/new-byte-buffer byte-size :byte-order/native)
-      (doto buf
-        (.clear)
-        (.limit byte-size)))))
-
 (defn- put-vertex-buffer!
   ^ByteBuffer [buf vertex-description vertex-count renderable-datas]
-  (doto (prepare-vertex-buffer! buf vertex-description vertex-count)
+  (doto (scratch/prepare-vertex-buffer! buf vertex-description vertex-count)
     (graphics/put-attribute-data! vertex-description renderable-datas)
     (.flip)))
 
 (defn- put-outline-vertex-buffer!
   ^ByteBuffer [buf vertex-description vertex-count renderables]
-  (let [buf (prepare-vertex-buffer! buf vertex-description vertex-count)
+  (let [buf (scratch/prepare-vertex-buffer! buf vertex-description vertex-count)
         tmp-point (Point3d.)]
     (doseq [renderable renderables]
       (let [color-floats (colors/renderable-outline-color-floats renderable)
@@ -142,14 +133,6 @@
 (defn- selection-gpu-texture [scene-infos]
   (or (:gpu-texture (first scene-infos))
       @texture/white-pixel))
-
-(def ^:private selection-vertex-description
-  (graphics.types/make-vertex-description
-    (coll/into-> (shader/attribute-reflection-infos id-shader) []
-      (map (fn [attribute]
-             (cond-> attribute
-               (= :id-color (:name-key attribute))
-               (assoc :data-type :type-unsigned-byte :normalize true)))))))
 
 (defn- count-vertices [renderable-datas]
   (transduce (map (comp count :position-data))
@@ -215,9 +198,10 @@
 
             num-vertices (count-vertices renderable-datas)
             gpu-texture (selection-gpu-texture scene-infos)
+            vertex-description (shaders/vertex-description id-shader)
 
             vertex-binding
-            (make-vertex-binding selection-vertex-description put-vertex-buffer! num-vertices renderable-datas)]
+            (make-vertex-binding vertex-description put-vertex-buffer! num-vertices renderable-datas)]
         (gl/with-gl-bindings gl render-args [id-shader vertex-binding gpu-texture]
           (shader/set-samplers-by-index id-shader gl 0 (:texture-units gpu-texture))
           (gl/gl-draw-arrays gl GL/GL_TRIANGLES 0 num-vertices))))))
