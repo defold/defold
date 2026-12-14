@@ -534,14 +534,11 @@ namespace dmRender
         uint32_t                         m_StatisticsFrame;
         uint32_t                         m_StatisticsCandidates;
         uint32_t                         m_StatisticsVisible;
-        uint32_t                         m_Stride;
-        int32_t                          m_WorldOffset;
-        int32_t                          m_NormalOffset;
+        InstanceTransformLayout          m_Layout;
         uint32_t                         m_IndexCount;
         uint32_t                         m_FirstIndex;
         uint8_t                          m_Computed;
         uint8_t                          m_StatisticsDirty;
-        uint8_t                          m_NormalDimension;
     };
 
     struct GpuCullingContext

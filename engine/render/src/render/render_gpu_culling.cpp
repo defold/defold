@@ -74,7 +74,7 @@ namespace dmRender
         gpu.m_Frame = 0;
         gpu.m_BoundsBuffer = 0;
         gpu.m_DrawEnabled = 0;
-        gpu.m_StatisticsEnabled = params.m_GpuCullingStatistics;
+        gpu.m_StatisticsEnabled = 0;
         memset(&gpu.m_Frustum, 0, sizeof(gpu.m_Frustum));
 
         if (!params.m_GpuCullingEnabled ||
@@ -157,23 +157,35 @@ namespace dmRender
         return context->m_GpuCullingContext.m_Program != 0;
     }
 
-    void MarkGpuWorldDirty(HRenderContext context, uint32_t slot)
+    static void QueueGpuUpload(HRenderContext context, dmArray<uint32_t>& dirty, uint32_t slot)
     {
-        PersistentRenderItem& item = context->m_PersistentRenderItems[slot];
-        if (!context->m_GpuCullingContext.m_Program || item.m_GpuSlot == ~0u || item.m_GpuWorldDirty)
-        {
-            return;
-        }
-
-        dmArray<uint32_t>& dirty = context->m_GpuCullingContext.m_DirtyWorldSlots;
         if (dirty.Full())
         {
             dirty.OffsetCapacity(dmMath::Max(256u, dirty.Capacity() / 2));
         }
 
         dirty.Push(slot);
-        item.m_GpuWorldDirty = 1;
-        item.m_GpuRevision = ++context->m_GpuCullingContext.m_Revision;
+        context->m_PersistentRenderItems[slot].m_GpuRevision = ++context->m_GpuCullingContext.m_Revision;
+    }
+
+    void MarkGpuWorldDirty(HRenderContext context, uint32_t slot)
+    {
+        PersistentRenderItem& item = context->m_PersistentRenderItems[slot];
+        if (item.m_GpuSlot != ~0u && !item.m_GpuWorldDirty)
+        {
+            QueueGpuUpload(context, context->m_GpuCullingContext.m_DirtyWorldSlots, slot);
+            item.m_GpuWorldDirty = 1;
+        }
+    }
+
+    void MarkGpuBoundsDirty(HRenderContext context, uint32_t slot)
+    {
+        PersistentRenderItem& item = context->m_PersistentRenderItems[slot];
+        if (item.m_GpuSlot != ~0u && !item.m_GpuBoundsDirty)
+        {
+            QueueGpuUpload(context, context->m_GpuCullingContext.m_DirtyBoundsSlots, slot);
+            item.m_GpuBoundsDirty = 1;
+        }
     }
 
     void SetRenderItemGpuDriven(HRenderContext context, HRenderItem handle, bool eligible)
@@ -220,12 +232,6 @@ namespace dmRender
         context->m_RenderList[slot].m_FrustumHash = FRUSTUM_HASH_UNINITIALIZED;
     }
 
-    bool IsRenderItemGpuDriven(HRenderContext context, HRenderItem handle)
-    {
-        const PersistentRenderItem& item = context->m_PersistentRenderItems[(uint32_t)handle];
-        return context->m_GpuCullingContext.m_DrawEnabled && item.m_GpuSlot != ~0u && item.m_BoundingVolumeType != BOUNDING_VOLUME_NONE;
-    }
-
     static void DeleteGpuRenderBatch(HRenderContext context, HGpuRenderBatch batch)
     {
         if (batch->m_FallbackBuffer)
@@ -254,25 +260,6 @@ namespace dmRender
         }
 
         delete batch;
-    }
-
-    void MarkGpuBoundsDirty(HRenderContext context, uint32_t slot)
-    {
-        PersistentRenderItem& item = context->m_PersistentRenderItems[slot];
-        if (!context->m_GpuCullingContext.m_Program || item.m_GpuSlot == ~0u || item.m_GpuBoundsDirty)
-        {
-            return;
-        }
-
-        dmArray<uint32_t>& dirty = context->m_GpuCullingContext.m_DirtyBoundsSlots;
-        if (dirty.Full())
-        {
-            dirty.OffsetCapacity(dmMath::Max(256u, dirty.Capacity() / 2));
-        }
-
-        dirty.Push(slot);
-        item.m_GpuBoundsDirty = 1;
-        item.m_GpuRevision = ++context->m_GpuCullingContext.m_Revision;
     }
 
     static void PackBounds(const PersistentRenderItem& item, GpuCullingBounds* bounds)
@@ -357,7 +344,7 @@ namespace dmRender
     {
         // Changing the offsets requires new outputs, but the same storage fits.
         // A stride change can switch between matrices and compact instance IDs.
-        bool stride_changed = !batch->m_Computed || batch->m_Stride != stride;
+        bool stride_changed = !batch->m_Computed || batch->m_Layout.m_Stride != stride;
         if (!stride_changed && count <= batch->m_Slots.Size())
         {
             return true;
@@ -372,13 +359,13 @@ namespace dmRender
     }
 
     static Result AddToRenderCpuBatch(HRenderContext context, RenderObject* object, HGpuRenderBatch batch,
-                                      const uint32_t* slots, uint32_t count, uint32_t stride,
-                                      int32_t world_offset, int32_t normal_offset, uint32_t normal_dimension)
+                                      const uint32_t* slots, uint32_t count, const InstanceTransformLayout& layout)
     {
         // GPU classification has already bypassed CPU visibility and packing.
         // Recover both here if a storage-buffer limit or allocation prevents compaction.
         batch->m_Computed = 0;
         batch->m_VisibleInstanceProgram = 0;
+        const uint32_t stride = layout.m_Stride;
         if ((uint64_t)count * stride > UINT32_MAX)
         {
             return RESULT_OUT_OF_RESOURCES;
@@ -398,19 +385,19 @@ namespace dmRender
 
             uint8_t* instance = instances.Begin() + visible++ * stride;
             memset(instance, 0, stride);
-            if (world_offset >= 0)
+            if (layout.m_WorldOffset >= 0)
             {
-                memcpy(instance + world_offset, &item.m_WorldTransform, sizeof(Matrix4));
+                memcpy(instance + layout.m_WorldOffset, &item.m_WorldTransform, sizeof(Matrix4));
             }
 
-            if (normal_offset >= 0)
+            if (layout.m_NormalOffset >= 0)
             {
                 Matrix4 normal = GetNormalMatrix(context, item.m_WorldTransform);
                 const float* normal_values = (const float*)&normal;
-                size_t column_size = normal_dimension * sizeof(float);
-                for (uint32_t column = 0; column < normal_dimension; ++column)
+                size_t column_size = layout.m_NormalDimension * sizeof(float);
+                for (uint32_t column = 0; column < layout.m_NormalDimension; ++column)
                 {
-                    memcpy(instance + normal_offset + column * column_size, normal_values + column * 4, column_size);
+                    memcpy(instance + layout.m_NormalOffset + column * column_size, normal_values + column * 4, column_size);
                 }
             }
         }
@@ -589,10 +576,11 @@ namespace dmRender
             dmGraphics::SetConstantV4(graphics, batch->m_Frustum.m_Planes, batch->m_Frustum.m_NumPlanes, gpu.m_PlanesLocation);
         }
 
+        const InstanceTransformLayout& layout = batch->m_Layout;
         Vector4 params((float)batch->m_Slots.Size(), (float)batch->m_Frustum.m_NumPlanes,
-                       batch->m_Stride / 4.0f, batch->m_WorldOffset / 4.0f);
-        Vector4 instance_params(batch->m_NormalOffset / 4.0f, batch->m_VisibleInstanceProgram ? 1.0f : 0.0f,
-                                (float)batch->m_NormalDimension, CULLING_PASS_TEST);
+                       layout.m_Stride / 4.0f, layout.m_WorldOffset / 4.0f);
+        Vector4 instance_params(layout.m_NormalOffset / 4.0f, batch->m_VisibleInstanceProgram ? 1.0f : 0.0f,
+                                (float)layout.m_NormalDimension, CULLING_PASS_TEST);
         dmGraphics::SetConstantV4(graphics, &params, 1, gpu.m_ParamsLocation);
         dmGraphics::SetConstantV4(graphics, &instance_params, 1, gpu.m_InstanceParamsLocation);
         dmGraphics::SetConstantM4(graphics, (const Vector4*)&batch->m_View, 1, gpu.m_ViewLocation);
@@ -630,7 +618,7 @@ namespace dmRender
     }
 
     Result AddToRender(HRenderContext context, RenderObject* object, const uint32_t* slots, uint32_t count,
-                       uint32_t stride, int32_t world_offset, int32_t normal_offset, uint32_t normal_dimension)
+                       const InstanceTransformLayout& layout)
     {
         DM_PROFILE("GpuModelBatch");
         if (!context)
@@ -638,8 +626,8 @@ namespace dmRender
             return RESULT_INVALID_CONTEXT;
         }
 
-        assert(stride && stride % sizeof(float) == 0);
-        assert(normal_offset < 0 || normal_dimension == 3 || normal_dimension == 4);
+        assert(layout.m_Stride && layout.m_Stride % sizeof(float) == 0);
+        assert(layout.m_NormalOffset < 0 || layout.m_NormalDimension == 3 || layout.m_NormalDimension == 4);
         if (count == 0)
         {
             return RESULT_OK;
@@ -667,18 +655,18 @@ namespace dmRender
 
         HGpuRenderBatch batch = gpu.m_Batches[index];
         dmGraphics::HContext graphics = context->m_GraphicsContext;
-        uint32_t             instance_stride = stride;
-        int32_t              instance_world_offset = world_offset;
+        // Keep the material's matrix layout for CPU fallback even when the GPU writes only IDs.
+        InstanceTransformLayout output_layout = layout;
         batch->m_VisibleInstanceProgram = 0;
-        if (object->m_Material && world_offset >= 0 && normal_offset < 0)
+        if (object->m_Material && layout.m_WorldOffset >= 0 && layout.m_NormalOffset < 0)
         {
             batch->m_VisibleInstanceProgram = GetMaterialVisibleInstanceProgram(object->m_Material);
         }
 
         if (batch->m_VisibleInstanceProgram)
         {
-            stride = sizeof(uint32_t);
-            world_offset = -1;
+            output_layout.m_Stride = sizeof(uint32_t);
+            output_layout.m_WorldOffset = -1;
         }
 
         if (batch->m_Readback)
@@ -708,12 +696,12 @@ namespace dmRender
 
         const uint32_t groups = (count + GROUP_SIZE - 1) / GROUP_SIZE;
         dmGraphics::HStorageBuffer previous_arguments = batch->m_ArgumentBuffer;
-        if (!EnsureGpuBatchCapacity(context, batch, count, stride, groups) ||
+        if (!EnsureGpuBatchCapacity(context, batch, count, output_layout.m_Stride, groups) ||
             !UploadGpuInputs(context, &gpu.m_BoundsBuffer, gpu.m_Bounds, gpu.m_DirtyBoundsSlots) ||
             !UploadGpuInputs(context, &gpu.m_WorldBuffer, gpu.m_Worlds, gpu.m_DirtyWorldSlots))
         {
             uint32_t previous_count = context->m_RenderObjects.Size();
-            Result result = AddToRenderCpuBatch(context, object, batch, slots, count, instance_stride, instance_world_offset, normal_offset, normal_dimension);
+            Result result = AddToRenderCpuBatch(context, object, batch, slots, count, layout);
             // An entirely culled or failed fallback has no queued buffer user.
             if (context->m_RenderObjects.Size() != previous_count)
             {
@@ -752,12 +740,11 @@ namespace dmRender
         uint32_t first_index = object->m_VertexStart / (object->m_IndexType == dmGraphics::TYPE_UNSIGNED_INT ? 4u : 2u);
         bool arguments_changed = !batch->m_Computed || batch->m_ArgumentBuffer != previous_arguments ||
                                  batch->m_IndexCount != object->m_VertexCount || batch->m_FirstIndex != first_index;
-        bool layout_changed = batch->m_Stride != stride || batch->m_WorldOffset != world_offset ||
-                              batch->m_NormalOffset != normal_offset || batch->m_NormalDimension != normal_dimension;
+        bool layout_changed = memcmp(&batch->m_Layout, &output_layout, sizeof(output_layout)) != 0;
         bool recompute = membership_changed || layout_changed || arguments_changed ||
                          batch->m_Frustum.m_NumPlanes != gpu.m_Frustum.m_NumPlanes ||
                          memcmp(batch->m_Frustum.m_Planes, gpu.m_Frustum.m_Planes, gpu.m_Frustum.m_NumPlanes * sizeof(Vector4)) != 0 ||
-                         (normal_offset >= 0 && memcmp(&batch->m_View, &context->m_View, sizeof(Matrix4)) != 0) ||
+                         (layout.m_NormalOffset >= 0 && memcmp(&batch->m_View, &context->m_View, sizeof(Matrix4)) != 0) ||
                          (!slots_changed && BatchInputsChanged(context, *batch));
         if (recompute)
         {
@@ -772,10 +759,7 @@ namespace dmRender
 
             batch->m_Frustum = gpu.m_Frustum;
             batch->m_View = context->m_View;
-            batch->m_Stride = stride;
-            batch->m_WorldOffset = world_offset;
-            batch->m_NormalOffset = normal_offset;
-            batch->m_NormalDimension = normal_dimension;
+            batch->m_Layout = output_layout;
             batch->m_IndexCount = object->m_VertexCount;
             batch->m_FirstIndex = first_index;
             DispatchGpuCulling(context, batch, groups);

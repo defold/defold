@@ -132,7 +132,6 @@ namespace dmRender
     , m_CommandBufferSize(1024)
     , m_MaxDebugVertexCount(0)
     , m_GpuCullingEnabled(true)
-    , m_GpuCullingStatistics(false)
     , m_UseThread(false)
     {
 
@@ -1428,6 +1427,11 @@ namespace dmRender
         return item.m_GpuSlot != ~0u && item.m_BoundingVolumeType != BOUNDING_VOLUME_NONE;
     }
 
+    bool IsRenderItemGpuDriven(HRenderContext context, HRenderItem handle)
+    {
+        return IsGpuRenderItem(context, (uint32_t)handle);
+    }
+
     // Select the CPU or GPU loop once per range. CPU fallback does not need a
     // GPU eligibility check per item; unchanged GPU candidates retain theirs.
     template <bool gpu_culling>
@@ -1738,34 +1742,28 @@ namespace dmRender
         }
     }
 
+    // A CPU draw can replace cached entries' visibility. Reclassify overlapping
+    // candidates before their next GPU draw.
+    static void InvalidateGpuRenderListCaches(HRenderContext context, HPredicate predicate)
+    {
+        GpuCullingContext& gpu = context->m_GpuCullingContext;
+        for (uint32_t i = 0; i < gpu.m_DrawCaches.Size(); ++i)
+        {
+            GpuRenderListCache& cache = *gpu.m_DrawCaches[i];
+            for (uint32_t s = 0; s < cache.m_Sources.Size(); ++s)
+            {
+                if (MatchRenderListTags(context, cache.m_Sources[s].m_TagListKey, predicate))
+                {
+                    cache.m_Prepared = false;
+                    break;
+                }
+            }
+        }
+    }
+
     static GpuRenderListCache* PrepareGpuRenderListCache(HRenderContext context, HPredicate predicate, SortOrder sort_order)
     {
         GpuCullingContext& gpu = context->m_GpuCullingContext;
-        if (gpu.m_RenderSlots.Empty())
-        {
-            return 0;
-        }
-
-        if (!gpu.m_DrawEnabled)
-        {
-            // A blended or overridden draw can replace the cached entries' CPU
-            // visibility. Reclassify overlapping candidates before their next GPU draw.
-            for (uint32_t i = 0; i < gpu.m_DrawCaches.Size(); ++i)
-            {
-                GpuRenderListCache& cache = *gpu.m_DrawCaches[i];
-                for (uint32_t s = 0; s < cache.m_Sources.Size(); ++s)
-                {
-                    if (MatchRenderListTags(context, cache.m_Sources[s].m_TagListKey, predicate))
-                    {
-                        cache.m_Prepared = false;
-                        break;
-                    }
-                }
-            }
-
-            return 0;
-        }
-
         uint32_t cursor = gpu.m_DrawCursor++;
         if (cursor == gpu.m_DrawCaches.Size())
         {
@@ -2109,7 +2107,15 @@ namespace dmRender
 
         indirect.m_DrawEnabled = CanDrawGpuInstances(context);
         SortOrder effective_sort_order = (sort_order == SORT_UNSPECIFIED) ? SORT_BACK_TO_FRONT : sort_order;
-        GpuRenderListCache* cache = PrepareGpuRenderListCache(context, predicate, effective_sort_order);
+        GpuRenderListCache* cache = 0;
+        if (indirect.m_DrawEnabled)
+        {
+            cache = PrepareGpuRenderListCache(context, predicate, effective_sort_order);
+        }
+        else if (!indirect.m_RenderSlots.Empty())
+        {
+            InvalidateGpuRenderListCaches(context, predicate);
+        }
 
         // CPU visibility and GPU compaction use the same planes for this draw.
         dmIntersection::Frustum& frustum = indirect.m_Frustum;
@@ -2157,7 +2163,8 @@ namespace dmRender
                                        (frustum.m_NumPlanes && HasHiddenBatchGap(context, cache))))
         {
             indirect.m_DrawEnabled = false;
-            cache = PrepareGpuRenderListCache(context, predicate, effective_sort_order);
+            InvalidateGpuRenderListCaches(context, predicate);
+            cache = 0;
             memset(dispatch_used, 0, sizeof(dispatch_used));
             if (!PrepareSortedRenderList(context, predicate, effective_sort_order, frustum, frustum_hash, dispatch_used))
             {

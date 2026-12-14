@@ -77,23 +77,6 @@ namespace dmGameSystem
         dmVMath::Vector4  m_AnimationData;
     };
 
-    enum NormalMatrixType
-    {
-        NORMAL_MATRIX_TYPE_MAT3,
-        NORMAL_MATRIX_TYPE_MAT4,
-    };
-
-    struct InstanceTransformLayout
-    {
-        // Byte offsets in the instance stream; -1 when the attribute is absent.
-        int32_t  m_WorldOffset;
-        int32_t  m_NormalOffset;
-        int32_t  m_AnimationOffset;
-        // Stride in bytes; matrix type is used only when m_NormalOffset >= 0.
-        uint16_t m_Stride : 15;
-        uint16_t m_NormalMatrixType : 1;
-    };
-
     struct MeshAttributeRenderData
     {
         dmGraphics::HVertexBuffer      m_VertexBuffer;
@@ -719,13 +702,14 @@ namespace dmGameSystem
 
     // Resolve instance layouts once per batch, including tightly packed mat3
     // normals. Other attributes continue through the generic attribute writer.
-    static bool GetInstanceTransformLayout(const dmGraphics::VertexAttributeInfos& infos, InstanceTransformLayout* layout)
+    static bool GetInstanceTransformLayout(const dmGraphics::VertexAttributeInfos& infos,
+                                           dmRender::InstanceTransformLayout* layout, int32_t* animation_offset)
     {
         layout->m_WorldOffset = -1;
         layout->m_NormalOffset = -1;
-        layout->m_AnimationOffset = -1;
-        layout->m_NormalMatrixType = NORMAL_MATRIX_TYPE_MAT4;
+        layout->m_NormalDimension = 0;
         layout->m_Stride = 0;
+        *animation_offset = -1;
         for (uint32_t i = 0; i < infos.m_NumInfos; ++i)
         {
             const dmGraphics::VertexAttributeInfo& info = infos.m_Infos[i];
@@ -750,12 +734,12 @@ namespace dmGameSystem
                      layout->m_NormalOffset < 0)
             {
                 layout->m_NormalOffset = layout->m_Stride;
-                layout->m_NormalMatrixType = info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ? NORMAL_MATRIX_TYPE_MAT3 : NORMAL_MATRIX_TYPE_MAT4;
+                layout->m_NormalDimension = info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ? 3 : 4;
             }
             else if (info.m_NameHash == dmRender::VERTEX_STREAM_ANIMATION_DATA &&
-                     info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4 && layout->m_AnimationOffset < 0)
+                     info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4 && *animation_offset < 0)
             {
-                layout->m_AnimationOffset = layout->m_Stride;
+                *animation_offset = layout->m_Stride;
             }
             else
             {
@@ -802,10 +786,11 @@ namespace dmGameSystem
 
         dmGraphics::VertexAttributeInfos infos;
         FillMaterialAttributeInfos(material, instance_declaration, &infos);
-        InstanceTransformLayout layout;
+        dmRender::InstanceTransformLayout layout;
+        int32_t animation_offset;
         // Per-draw world constants use the first visible model. GPU compaction
         // selects that model only after the render object has been built.
-        return GetInstanceTransformLayout(infos, &layout) && layout.m_AnimationOffset < 0 &&
+        return GetInstanceTransformLayout(infos, &layout, &animation_offset) && animation_offset < 0 &&
                CanShareVertexData(infos) && !dmRender::GetMaterialHasWorldConstants(material);
     }
 
@@ -1851,9 +1836,10 @@ namespace dmGameSystem
         dmGraphics::VertexAttributeInfos material_infos;
         dmGraphics::VertexAttributeInfos* attribute_infos = 0;
         FillMaterialAttributeInfos(render_material, inst_decl, &material_infos);
-        InstanceTransformLayout  transform_layout;
-        const bool               use_transform_layout = GetInstanceTransformLayout(material_infos, &transform_layout);
-        const bool               share_batch_vertex_data = use_transform_layout && CanShareVertexData(material_infos);
+        dmRender::InstanceTransformLayout transform_layout;
+        int32_t animation_offset;
+        const bool use_transform_layout = GetInstanceTransformLayout(material_infos, &transform_layout, &animation_offset);
+        const bool share_batch_vertex_data = use_transform_layout && CanShareVertexData(material_infos);
 
         uint8_t animation_attribute_index = dmRender::INVALID_MATERIAL_ATTRIBUTE_INDEX;
         if (!use_transform_layout)
@@ -1986,7 +1972,7 @@ namespace dmGameSystem
                     if (transform_layout.m_NormalOffset >= 0)
                     {
                         dmVMath::Matrix4 normal_matrix = dmRender::GetNormalMatrix(render_context, instance_render_item->m_World);
-                        if (transform_layout.m_NormalMatrixType == NORMAL_MATRIX_TYPE_MAT3)
+                        if (transform_layout.m_NormalDimension == 3)
                         {
                             // SIMD matrix columns have four floats; vertex mat3 columns have three.
                             const float* normal = (const float*)&normal_matrix;
@@ -1996,10 +1982,11 @@ namespace dmGameSystem
                         else
                             memcpy(instance_write_ptr + transform_layout.m_NormalOffset, &normal_matrix, sizeof(dmVMath::Matrix4));
                     }
-                    if (transform_layout.m_AnimationOffset >= 0)
+
+                    if (animation_offset >= 0)
                     {
                         dmVMath::Vector4 animation_data = IsRenderItemSkinned(instance_component, instance_render_item) ? GetModelAnimationData(world, instance_component, graphics_context) : dmVMath::Vector4(0.0f);
-                        memcpy(instance_write_ptr + transform_layout.m_AnimationOffset, &animation_data, sizeof(animation_data));
+                        memcpy(instance_write_ptr + animation_offset, &animation_data, sizeof(animation_data));
                     }
                     instance_write_ptr += transform_layout.m_Stride;
                 }
@@ -2098,15 +2085,12 @@ namespace dmGameSystem
                 if (transform_layout.m_NormalOffset >= 0)
                 {
                     transform_layout.m_NormalOffset = offsetof(ModelInstanceData, m_NormalTransform);
+                    transform_layout.m_NormalDimension = 4;
                 }
-
-                transform_layout.m_NormalMatrixType = NORMAL_MATRIX_TYPE_MAT4;
             }
 
-            uint32_t stride = dmGraphics::GetVertexDeclarationStride(declaration);
-            uint32_t normal_dimension = transform_layout.m_NormalOffset < 0 ? 0 : (transform_layout.m_NormalMatrixType == NORMAL_MATRIX_TYPE_MAT3 ? 3 : 4);
-            dmRender::AddToRender(render_context, &ro, begin, instance_count, stride,
-                                  transform_layout.m_WorldOffset, transform_layout.m_NormalOffset, normal_dimension);
+            transform_layout.m_Stride = dmGraphics::GetVertexDeclarationStride(declaration);
+            dmRender::AddToRender(render_context, &ro, begin, instance_count, transform_layout);
         }
         else
         {

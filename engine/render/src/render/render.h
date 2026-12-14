@@ -202,9 +202,6 @@ namespace dmRender
         /// Enable the renderer's embedded model-culling program on supported
         /// contexts. Unsupported contexts retain CPU culling and ordinary draws.
         uint8_t                         m_GpuCullingEnabled;
-        /// Collect asynchronous GPU visibility statistics when compaction changes.
-        /// Disabled by default; indirect rendering does not require readback.
-        uint8_t                         m_GpuCullingStatistics;
         /// Request threaded rendering. Defaults to false; subject to renderer capabilities.
         bool                            m_UseThread;
     };
@@ -219,14 +216,21 @@ namespace dmRender
     // True when the current pass can cull and draw this item on the GPU.
     bool IsRenderItemGpuDriven(HRenderContext context, HRenderItem item);
 
+    // Byte stride and offsets in the instance stream. An absent matrix has offset -1.
+    struct InstanceTransformLayout
+    {
+        uint32_t m_Stride;
+        int32_t  m_WorldOffset;
+        int32_t  m_NormalOffset;
+        uint32_t m_NormalDimension; // 3 or 4 for a tightly packed normal matrix, 0 when absent.
+    };
+
     // Submits compatible, GPU-eligible persistent instances at vertex binding 1.
     // Slots are borrowed only during this call. Compaction buffers are reused per
-    // draw and released with the render context. Offsets and stride are in bytes;
-    // absent matrices use -1. Normal matrices are tightly packed with dimension
-    // 3 or 4; use 0 when absent. Storage-buffer failures fall back to CPU culling
-    // and conventional instancing.
+    // draw and released with the render context. Storage-buffer failures fall back
+    // to CPU culling and conventional instancing with the supplied layout.
     Result AddToRender(HRenderContext context, RenderObject* object, const uint32_t* slots, uint32_t count,
-                       uint32_t stride, int32_t world_offset, int32_t normal_offset, uint32_t normal_dimension);
+                       const InstanceTransformLayout& layout);
 
     struct RenderCameraData
     {
