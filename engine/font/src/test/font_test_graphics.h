@@ -15,7 +15,6 @@
 #ifndef DM_FONT_TEST_GRAPHICS_H
 #define DM_FONT_TEST_GRAPHICS_H
 
-#include <algorithm>
 #include <ddf/ddf.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
@@ -68,13 +67,18 @@ static inline void ReadFontTestPixels(dmGraphics::HContext context, uint32_t wid
     dmGraphics::ReadPixels(context, 0, 0, width, height, pixels.Begin(), pixels.Size());
 
     // The font comparisons and PNG writer expect the first row at the top.
-    if (GetFontTestGraphicsApi() == WINDOW_GRAPHICS_API_DIRECTX)
+    if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
     {
         for (uint32_t y = 0; y < height / 2; ++y)
         {
             uint8_t* top = pixels.Begin() + y * stride;
             uint8_t* bottom = pixels.Begin() + (height - 1 - y) * stride;
-            std::swap_ranges(top, top + stride, bottom);
+            for (uint32_t x = 0; x < stride; ++x)
+            {
+                const uint8_t tmp = top[x];
+                top[x] = bottom[x];
+                bottom[x] = tmp;
+            }
         }
     }
 }
