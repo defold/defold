@@ -982,8 +982,11 @@ namespace dmScript
         uint32_t hash_hint = 0;
         if (count > 0 && count <= (uint32_t)(buffer_end - buffer) / 2 && IsFieldKey(*buffer))
         {
+            // A run of fields may precede a dense array. Lua rounds hash sizes up to a power of
+            // two, so request at most half the entries for larger tables. This leaves Lua a
+            // chance to move numeric keys into the array part when the hash fills up.
             const uint32_t max_hash_hint = 1024;
-            hash_hint = count < max_hash_hint ? count : max_hash_hint;
+            hash_hint = count <= 32 ? count : dmMath::Min(count / 2, max_hash_hint);
         }
 
         // A single field can precede a dense array. Wait for the second key tag

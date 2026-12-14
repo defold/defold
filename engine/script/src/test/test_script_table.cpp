@@ -1388,7 +1388,7 @@ TEST_F(LuaTableTest, TruncatedTableDoesNotPreallocate)
     size_t truncated = 0;
     size_t oversized = 0;
     MeasureDecodeAllocation(L, 2, 24, LUA_TSTRING, &control);
-    MeasureDecodeAllocation(L, 1024, 24, LUA_TSTRING, &truncated);
+    MeasureDecodeAllocation(L, 2048, 24, LUA_TSTRING, &truncated);
     MeasureDecodeAllocation(L, 1024 * 1024, 24, LUA_TSTRING, &oversized);
     // Allow small differences in the formatted Lua errors across runtimes.
     ASSERT_LE(truncated, 2 * control);
@@ -1400,7 +1400,7 @@ TEST_F(LuaTableTest, LargeTablePreallocationIsCapped)
 {
     size_t at_cap = 0;
     size_t above_cap = 0;
-    MeasureDecodeAllocation(L, 1024, 8192, LUA_TSTRING, &at_cap);
+    MeasureDecodeAllocation(L, 2048, 8192, LUA_TSTRING, &at_cap);
     MeasureDecodeAllocation(L, 4096, 8192, LUA_TSTRING, &above_cap);
     ASSERT_LE(above_cap, at_cap);
 }
@@ -1416,6 +1416,31 @@ TEST_F(LuaTableTest, MixedTableDoesNotReserveAllKeysAsFields)
     MeasureDecodeAllocation(L, 513, 8192, LUA_TSTRING, &fields);
     ASSERT_LE(mixed, 2 * control);
     ASSERT_GT(fields, 2 * control);
+}
+
+// Leading fields must not keep a dense array in hash storage after a complete decode.
+TEST_F(LuaTableTest, MixedTableWithLeadingFieldsUsesArrayStorage)
+{
+    // Both boolean fields occupy a multiple of four bytes, so moving them preserves number alignment.
+    ASSERT_TRUE(RunString(L,
+                          "local header_size = #sys.serialize({})\n"
+                          "local t = {}\n"
+                          "for i = 1, 512 do t[i] = i end\n"
+                          "local numbers = sys.serialize(t):sub(header_size + 1)\n"
+                          "local fields = sys.serialize({a = true, b = true}):sub(header_size + 1)\n"
+                          "t.a, t.b = true, true\n"
+                          "local header = sys.serialize(t):sub(1, header_size)\n"
+                          "local function retained(bytes)\n"
+                          "  collectgarbage('collect')\n"
+                          "  local before = collectgarbage('count')\n"
+                          "  local copy = sys.deserialize(bytes)\n"
+                          "  local size = collectgarbage('count') - before\n"
+                          "  assert(copy.a and copy.b)\n"
+                          "  for i = 1, 512 do assert(copy[i] == i) end\n"
+                          "  return size\n"
+                          "end\n"
+                          "local control = retained(header .. numbers .. fields)\n"
+                          "assert(retained(header .. fields .. numbers) <= 2 * control)"));
 }
 
 TEST_F(LuaTableTest, CorruptedTables)
