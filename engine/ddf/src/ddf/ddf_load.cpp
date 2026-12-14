@@ -95,8 +95,11 @@ namespace dmDDF
             }
             else if (f->m_Type == TYPE_MESSAGE)
             {
-                Message sub_message = message->SubMessage(f);
-                DoLoadDefaultMessage(load_context, f->m_MessageDescriptor, &sub_message);
+                if (f->m_FullyDefinedType)
+                {
+                    Message sub_message = message->SubMessage(f);
+                    DoLoadDefaultMessage(load_context, f->m_MessageDescriptor, &sub_message);
+                }
             }
             else if (f->m_DefaultValue)
             {
