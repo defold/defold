@@ -21,6 +21,7 @@
 #include <dlib/log.h>
 #include <dlib/math.h>
 #include <gameobject/gameobject_props_lua.h>
+#include <gameobject/script.h>
 
 #include <dmsdk/dlib/vmath.h>
 #include <dmsdk/gamesys/script.h>
@@ -177,7 +178,7 @@ namespace dmGameSystem
         CollectionFactoryWorld* world;
         CollectionFactoryComponent* component;
         dmMessage::URL receiver;
-        dmScript::GetComponentFromLua(L, 1, COLLECTION_FACTORY_EXT, (void**)&world, (void**)&component, &receiver);
+        dmGameObject::PushComponentCaller(L, 1, COLLECTION_FACTORY_EXT, (void**)&component, &receiver, (void**)&world);
 
         if (dmGameSystem::CompCollectionFactoryIsLoading(component)) {
             dmLogError("Trying to load collection factory resource when already loading.");
@@ -186,7 +187,6 @@ namespace dmGameSystem
 
         lua_pushvalue(L, 2);
         int callback_ref = dmScript::Ref(L, LUA_REGISTRYINDEX);
-        dmScript::GetInstance(L);
         int self_ref = dmScript::Ref(L, LUA_REGISTRYINDEX);
         dmScript::PushURL(L, receiver);
         int url_ref = dmScript::Ref(L, LUA_REGISTRYINDEX);
@@ -276,12 +276,10 @@ namespace dmGameSystem
     static int CollectionFactoryComp_Create(lua_State* L)
     {
         int top = lua_gettop(L);
-        dmGameObject::HInstance sender_instance = dmScript::CheckGOInstance(L);
-        dmGameObject::HCollection collection = dmGameObject::GetCollection(sender_instance);
-
         CollectionFactoryWorld* world;
         CollectionFactoryComponent* component;
-        dmScript::GetComponentFromLua(L, 1, COLLECTION_FACTORY_EXT, (void**)&world, (void**)&component, 0);
+        dmGameObject::HInstance sender_instance = dmGameObject::PushComponentCaller(L, 1, COLLECTION_FACTORY_EXT, (void**)&component, 0, (void**)&world);
+        dmGameObject::HCollection collection = dmGameObject::GetCollection(sender_instance);
 
         dmVMath::Point3 position;
         if (top >= 2 && !lua_isnil(L, 2))
@@ -350,15 +348,9 @@ namespace dmGameSystem
             scale = dmGameObject::GetWorldScale(sender_instance);
         }
 
-        dmScript::GetInstance(L);
-        int ref = dmScript::Ref(L, LUA_REGISTRYINDEX);
-
         dmGameObject::InstanceIdMap instances;
         dmGameObject::Result result = dmGameSystem::CompCollectionFactorySpawn(world, component, collection, nullptr, position, rotation, scale, &props, &instances);
-
-        lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
         dmScript::SetInstance(L);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, ref);
 
         // Construct return table
         if (result == dmGameObject::RESULT_OK)

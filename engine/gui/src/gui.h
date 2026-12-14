@@ -523,6 +523,12 @@ namespace dmGui
 
     void* GetSceneUserData(HScene scene);
 
+    // Returns the native script instance owned by this scene.
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene);
+
+    // Returns the scene that owns the GUI script instance.
+    HScene GetSceneFromScriptInstance(dmScript::ScriptInstance* instance);
+
     void SetSceneResolution(HScene, uint32_t width, uint32_t height);
 
     void GetSceneResolution(HScene, uint32_t &width, uint32_t &height);

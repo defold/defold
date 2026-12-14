@@ -10,5 +10,8 @@ function init(self)
         assert(false, "Error expected when calling go.exists with nil")
     end
     assert(not go.exists("foo:/bar"), "Expected go 'foo:/bar' (non-existent collection) to not exist")
+    assert(go.exists("other:/foreign"))
+    assert(go.exists(msg.url("other:/foreign")))
+    assert(not go.exists("/foreign"))
     assert(go.exists(), "Object itself always exists")
 end

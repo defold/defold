@@ -226,14 +226,17 @@ TEST_F(dmGuiScriptTest, TestInstanceCallback)
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
     dmScript::SetInstance(L);
     ASSERT_TRUE(dmScript::IsInstanceValid(L));
+    ASSERT_EQ(scene, dmGui::LuaCheckScene(L));
+    ASSERT_EQ(scene, dmGui::GetSceneFromLua(L));
 
     // Verify that a GUI script instance exposes its scene user data through META_TABLE_GET_USER_DATA.
     dmScript::GetInstance(L);
+    ASSERT_EQ((void*)dmGui::GetSceneScriptInstance(scene), lua_touserdata(L, -1));
     uint32_t user_type_hash = dmScript::GetUserType(L, -1);
     lua_pop(L, 1);
 
     uintptr_t user_data = 0;
-    ASSERT_NE(0U, user_type_hash);
+    ASSERT_EQ(dmScript::SCRIPT_INSTANCE_TYPE_GUI, user_type_hash);
     ASSERT_TRUE(dmScript::GetUserData(L, &user_data, user_type_hash));
     ASSERT_EQ((uintptr_t)this, user_data);
 
@@ -377,7 +380,7 @@ TEST_F(dmGuiScriptTest, NodeTypeNames)
     dmGui::HScene scene = dmGui::NewScene(m_Context, &params);
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
     int top = lua_gettop(L);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
     dmScript::SetInstance(L);
 
     struct TypeCase
@@ -435,12 +438,12 @@ TEST_F(dmGuiScriptTest, NodeTypeNamesInvalidContext)
     ASSERT_EQ(0, luaL_dostring(L, "setmetatable(_G, nil)"));
 
     dmGui::HScene other = dmGui::NewScene(m_Context, &params);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, other->m_InstanceReference);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, other->m_ScriptInstance.m_InstanceReference);
     dmScript::SetInstance(L);
     ASSERT_FALSE(dmGui::GetNodeTypeName(L, -1, name, sizeof(name)));
     dmGui::DeleteScene(other);
 
-    lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
     dmScript::SetInstance(L);
     ASSERT_TRUE(dmGui::GetNodeTypeName(L, -1, name, sizeof(name)));
     dmGui::DeleteNode(scene, node, true);
@@ -891,6 +894,39 @@ public:
         ASSERT_STREQ(expected, GetWarnings());
     }
 };
+
+// An embedded GUI scene can still resolve its sender URL through the context callback.
+TEST_F(dmGuiSetSizeTest, CurrentSceneURL)
+{
+    const char* source =
+        "function init(self)\n"
+        "    assert(msg.url() == msg.url('gui_size_warning:/ui#gui'))\n"
+        "end\n";
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetScript(m_Script, LuaSourceFromStr(source)));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::InitScene(m_Scene));
+}
+
+// A scene uses its stored URL for both init and update when a context callback is also present.
+TEST_F(dmGuiSetSizeTest, NativeSceneURL)
+{
+    dmMessage::URL url;
+    url.m_Socket = m_Socket;
+    url.m_Path = dmHashString64("/native");
+    url.m_Fragment = dmHashString64("native_gui");
+    dmScript::ScriptInstance* instance = dmGui::GetSceneScriptInstance(m_Scene);
+    ASSERT_EQ(dmScript::SCRIPT_INSTANCE_TYPE_GUI, instance->m_Type);
+    dmScript::SetURL(instance, url);
+    const char* source =
+        "function init(self)\n"
+        "    assert(msg.url() == msg.url('gui_size_warning:/native#native_gui'))\n"
+        "end\n"
+        "function update(self, dt)\n"
+        "    assert(msg.url() == msg.url('gui_size_warning:/native#native_gui'))\n"
+        "end\n";
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetScript(m_Script, LuaSourceFromStr(source)));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::InitScene(m_Scene));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::UpdateScene(m_Scene, 0.0f));
+}
 
 // Identifies the node, GUI component, and Lua call site without resizing an auto-sized node (#13184).
 TEST_F(dmGuiSetSizeTest, NamedNodeWarning)
@@ -1471,7 +1507,7 @@ TEST_F(dmGuiScriptTest, TestInstanceContext)
 
     dmGui::InitScene(scene);
 
-    lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
     dmScript::SetInstance(L);
 
     ASSERT_TRUE(dmScript::IsInstanceValid(L));

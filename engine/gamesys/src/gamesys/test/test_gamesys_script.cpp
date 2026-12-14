@@ -54,6 +54,23 @@ static int ScriptComponentTestCallback(lua_State* L)
     dmGameObject::HComponent out_component = 0;
     dmGameObject::GetComponentFromLua(L, 1, data->m_Collection, data->m_ComponentType, &out_component, 0, 0);
 
+    // Pushing self must preserve negative indices and leave the caller's stack untouched.
+    int top = lua_gettop(L);
+    dmGameObject::HComponent component = 0;
+    dmScript::GetComponentFromLua(L, -1, data->m_ComponentType, 0, &component, 0);
+    EXPECT_EQ(out_component, component);
+    EXPECT_EQ(top, lua_gettop(L));
+
+    // An omitted target resolves to the calling script, even when self occupies its argument slot.
+    dmMessage::URL caller;
+    dmMessage::URL receiver;
+    dmScript::CheckURL(L, &caller);
+    dmScript::GetComponentFromLua(L, top + 1, "scriptc", 0, 0, &receiver);
+    EXPECT_EQ(caller.m_Socket, receiver.m_Socket);
+    EXPECT_EQ(caller.m_Path, receiver.m_Path);
+    EXPECT_EQ(caller.m_Fragment, receiver.m_Fragment);
+    EXPECT_EQ(top, lua_gettop(L));
+
     // We should have an actual pointer at this stage, and it is not likely it is less than a certain low number
     lua_pushboolean(L, (uintptr_t)out_component > 100000);
     lua_setglobal(L, "test_done");
