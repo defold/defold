@@ -426,6 +426,21 @@ namespace dmDDF
             char* fieldptr = message + field->m_Offset;
             if ((Type) field->m_Type == TYPE_MESSAGE)
             {
+                if (field->m_Label != LABEL_REPEATED && !field->m_FullyDefinedType)
+                {
+                    uintptr_t offset = *(uintptr_t*)fieldptr;
+                    if (!offset)
+                    {
+                        continue;
+                    }
+                    char* child = ResolveOffset(root, root_size, offset);
+                    if (!child)
+                    {
+                        return RESULT_WIRE_FORMAT_ERROR;
+                    }
+                    *(uintptr_t*)fieldptr = (uintptr_t)child;
+                    fieldptr = child;
+                }
                 Result r = DoResolvePointers(field->m_MessageDescriptor, fieldptr, root, root_size);
                 if (r != RESULT_OK) {
                     return r;
