@@ -1,4 +1,5 @@
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
@@ -110,9 +111,16 @@ def has_windows_signature(file):
 
 def sign_windows_jar(options, jar, display_name=None):
     """Sign unsigned PE entries, including nested JARs, and replace atomically."""
+    def sign_entry(extracted, name):
+        log('Signing %s' % name)
+        sign_windows_file(options, extracted)
+        if not has_windows_signature(extracted):
+            raise ValueError('Signing produced no embedded signature: %s' % name)
+
     display_name = display_name or os.fspath(jar)
     with tempfile.TemporaryDirectory(prefix='codesign-', dir=os.path.dirname(os.path.abspath(jar))) as directory:
         replacements = {}
+        unsigned = []
         output = os.path.join(directory, 'signed.jar')
         with zipfile.ZipFile(jar, 'r') as source:
             for index, entry in enumerate(source.infolist()):
@@ -129,10 +137,7 @@ def sign_windows_jar(options, jar, display_name=None):
                 else:
                     changed = not has_windows_signature(extracted)
                     if changed:
-                        log('Signing %s' % name)
-                        sign_windows_file(options, extracted)
-                        if not has_windows_signature(extracted):
-                            raise ValueError('Signing produced no embedded signature: %s' % name)
+                        unsigned.append((extracted, name))
                 if changed:
                     replacements[entry] = extracted
                 else:
@@ -147,6 +152,15 @@ def sign_windows_jar(options, jar, display_name=None):
                 if (name.startswith('META-INF/') and name.count('/') == 1
                         and (name.endswith(('.SF', '.RSA', '.DSA', '.EC')) or name.startswith('META-INF/SIG-'))):
                     raise ValueError('Cannot modify Java-signed JAR: %s' % display_name)
+
+            # Only overlap independent, extracted files. Finish nested archives
+            # first and check each pair before sending more signing requests.
+            workers = 2 if os.environ.get('GITHUB_ACTIONS') == 'true' else 1
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                for start in range(0, len(unsigned), workers):
+                    batch = [executor.submit(sign_entry, *item) for item in unsigned[start:start + workers]]
+                    for future in batch:
+                        future.result()
 
             with zipfile.ZipFile(output, 'w') as target:
                 target.comment = source.comment
