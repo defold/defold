@@ -38,7 +38,7 @@
 #include <platform/window_desktop.h>
 
 #include <test/graphics_test_sanitizers.h>
-#include <graphics/test_graphics_util.h>
+#include "font_test_graphics.h"
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -56,10 +56,11 @@
 #include "NotoSansArabic-Regular.ttf.embed.h"
 #include "NotoColorEmoji-Regular.ttf.embed.h"
 #include "NotoEmoji-Regular.ttf.embed.h"
-#include "font.vp.embed.h"
-#include "font.fp.embed.h"
-#include "font-df.vp.embed.h"
-#include "font-df.fp.embed.h"
+#include "font_df.spc.h"
+#include "viewer_font.spc.h"
+#include "viewer_color.spc.h"
+#include "viewer_sprite.spc.h"
+#include "viewer_nuklear.spc.h"
 
 #include "fontviewer_nuklear.h"
 #include "fontviewer_input.h"
@@ -2903,29 +2904,11 @@ static bool BuildFontData(Viewer* viewer)
 
 static bool CreateGraphicsResources(Viewer* viewer)
 {
-    dmGraphics::ShaderDescBuilder shaders;
-    const bool                    bitmap = viewer->m_Properties.m_RenderMode == FONT_VIEWER_RENDER_BITMAP;
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
-                      (const char*)(bitmap ? FONTVIEWER_FONT_BITMAP_VP : FONTVIEWER_FONT_DF_VP), bitmap ? FONTVIEWER_FONT_BITMAP_VP_SIZE : FONTVIEWER_FONT_DF_VP_SIZE);
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
-                      (const char*)(bitmap ? FONTVIEWER_FONT_BITMAP_FP : FONTVIEWER_FONT_DF_FP), bitmap ? FONTVIEWER_FONT_BITMAP_FP_SIZE : FONTVIEWER_FONT_DF_FP_SIZE);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "texcoord0", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "face_color", 2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "outline_color", 3, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "shadow_color", 4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "sdf_params", 5, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "layer_mask", 6, dmGraphics::ShaderDesc::SHADER_TYPE_VEC3);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "effect", 7, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddTypeMember("view_proj", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4);
-    shaders.AddUniform("vs_uniforms", 0, 0);
-    shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    shaders.AddTexture("font_effects", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    char error[1024] = {};
-    viewer->m_Program = dmGraphics::NewProgram(viewer->m_Context, shaders.Get(), error, sizeof(error));
+    const bool bitmap = viewer->m_Properties.m_RenderMode == FONT_VIEWER_RENDER_BITMAP;
+    viewer->m_Program = bitmap ? NewFontTestProgram(viewer->m_Context, VIEWER_FONT_SPC, VIEWER_FONT_SPC_SIZE)
+                               : NewFontTestProgram(viewer->m_Context, FONT_DF_SPC, FONT_DF_SPC_SIZE);
     if (!viewer->m_Program)
     {
-        dmLogError("Unable to create fontviewer shader: %s", error);
         return false;
     }
     viewer->m_ViewProjLocation = dmGraphics::FindUniformLocation(viewer->m_Program, "view_proj");
@@ -2935,75 +2918,10 @@ static bool CreateGraphicsResources(Viewer* viewer)
         return false;
     }
 
-    static const char* color_vertex_shader =
-        "#version 140\n"
-        "in vec4 position;\n"
-        "in vec4 color;\n"
-        "in vec2 decoration;\n"
-        "out vec4 var_color;\n"
-        "out vec2 var_decoration;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = position;\n"
-        "    var_color = color;\n"
-        "    var_decoration = decoration;\n"
-        "}\n";
-    static const char* color_fragment_shader =
-        "#version 140\n"
-        "in vec4 var_color;\n"
-        "in vec2 var_decoration;\n"
-        "out vec4 out_fragColor;\n"
-        "void main()\n"
-        "{\n"
-        "    float mask = var_decoration.y > 0.0 ? 1.0 - step(var_decoration.y, fract(var_decoration.x)) : 1.0;\n"
-        "    out_fragColor = var_color * mask;\n"
-        "}\n";
-    dmGraphics::ShaderDescBuilder color_shaders;
-    color_shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, color_vertex_shader, (uint32_t)strlen(color_vertex_shader));
-    color_shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, color_fragment_shader, (uint32_t)strlen(color_fragment_shader));
-    color_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    color_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "color", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    color_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "decoration", 2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-    memset(error, 0, sizeof(error));
-    viewer->m_ColorProgram = dmGraphics::NewProgram(viewer->m_Context, color_shaders.Get(), error, sizeof(error));
-    if (!viewer->m_ColorProgram)
+    viewer->m_ColorProgram = NewFontTestProgram(viewer->m_Context, VIEWER_COLOR_SPC, VIEWER_COLOR_SPC_SIZE);
+    viewer->m_SpriteProgram = NewFontTestProgram(viewer->m_Context, VIEWER_SPRITE_SPC, VIEWER_SPRITE_SPC_SIZE);
+    if (!viewer->m_ColorProgram || !viewer->m_SpriteProgram)
     {
-        dmLogError("Unable to create fontviewer color shader: %s", error);
-        return false;
-    }
-
-    static const char* sprite_vertex_shader =
-        "#version 140\n"
-        "in vec4 position;\n"
-        "in vec2 texcoord0;\n"
-        "out vec2 var_texcoord0;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = position;\n"
-        "    var_texcoord0 = texcoord0;\n"
-        "}\n";
-    static const char* sprite_fragment_shader =
-        "#version 140\n"
-        "in vec2 var_texcoord0;\n"
-        "out vec4 out_fragColor;\n"
-        "uniform sampler2D texture_sampler;\n"
-        "void main()\n"
-        "{\n"
-        "    out_fragColor = texture(texture_sampler, var_texcoord0);\n"
-        "}\n";
-    dmGraphics::ShaderDescBuilder sprite_shaders;
-    sprite_shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, sprite_vertex_shader, (uint32_t)strlen(sprite_vertex_shader));
-    sprite_shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, sprite_fragment_shader, (uint32_t)strlen(sprite_fragment_shader));
-    sprite_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    sprite_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "texcoord0", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-    sprite_shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    memset(error, 0, sizeof(error));
-    viewer->m_SpriteProgram = dmGraphics::NewProgram(viewer->m_Context, sprite_shaders.Get(), error, sizeof(error));
-
-    if (!viewer->m_SpriteProgram)
-    {
-        dmLogError("Unable to create fontviewer sprite shader: %s", error);
-
         return false;
     }
 
@@ -3062,41 +2980,9 @@ static bool CreateGraphicsResources(Viewer* viewer)
 
 static bool CreateNuklearGraphicsResources(Viewer* viewer)
 {
-    static const char* vertex_shader =
-        "#version 140\n"
-        "in vec4 position;\n"
-        "in vec2 texcoord0;\n"
-        "in vec4 color;\n"
-        "out vec2 var_texcoord0;\n"
-        "out vec4 var_color;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = vec4(position.x / 640.0 - 1.0, 1.0 - position.y / 450.0, 0.0, 1.0);\n"
-        "    var_texcoord0 = texcoord0;\n"
-        "    var_color = color;\n"
-        "}\n";
-    static const char* fragment_shader =
-        "#version 140\n"
-        "in vec2 var_texcoord0;\n"
-        "in vec4 var_color;\n"
-        "out vec4 out_fragColor;\n"
-        "uniform sampler2D texture_sampler;\n"
-        "void main()\n"
-        "{\n"
-        "    out_fragColor = var_color * texture(texture_sampler, var_texcoord0);\n"
-        "}\n";
-    dmGraphics::ShaderDescBuilder shaders;
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, vertex_shader, (uint32_t)strlen(vertex_shader));
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fragment_shader, (uint32_t)strlen(fragment_shader));
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "texcoord0", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "color", 2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    char error[1024] = {};
-    viewer->m_NuklearProgram = dmGraphics::NewProgram(viewer->m_Context, shaders.Get(), error, sizeof(error));
+    viewer->m_NuklearProgram = NewFontTestProgram(viewer->m_Context, VIEWER_NUKLEAR_SPC, VIEWER_NUKLEAR_SPC_SIZE);
     if (!viewer->m_NuklearProgram)
     {
-        dmLogError("Unable to create Nuklear shader: %s", error);
         return false;
     }
     viewer->m_NuklearVertexBuffer = dmGraphics::NewVertexBuffer(viewer->m_Context,
@@ -3552,7 +3438,7 @@ static bool Initialize(Viewer* viewer)
     window_params.m_Width = WINDOW_WIDTH;
     window_params.m_Height = WINDOW_HEIGHT;
     window_params.m_Title = "Defold Font Viewer";
-    window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+    window_params.m_GraphicsApi = GetFontTestGraphicsApi();
     window_params.m_CloseCallback = OnWindowClose;
     window_params.m_CloseCallbackUserData = viewer;
     window_params.m_StorePlacement = true;
@@ -4249,9 +4135,9 @@ int             main(int argc, char** argv)
     dmExportedSymbols();
     dmLog::LogParams log_params;
     dmLog::LogInitialize(&log_params);
-    if (dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_OPENGL) != dmGraphics::RESULT_OK)
+    if (dmGraphics::InstallAdapter() != dmGraphics::RESULT_OK)
     {
-        dmLogError("Unable to install the OpenGL graphics adapter");
+        dmLogError("Unable to install the graphics adapter");
         dmLog::LogFinalize();
         return 1;
     }

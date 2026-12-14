@@ -32,8 +32,6 @@ namespace dmGraphics
 }
 extern "C" void GraphicsAdapterDX12();
 
-static bool g_UseDebugLayer = true;
-
 static void ReleasePipeline(void*, const uint64_t*, DX12Pipeline* pipeline)
 {
     (*pipeline)->Release();
@@ -221,6 +219,9 @@ struct DX12Test : public jc_test_base_class
 
     void SetUp() override
     {
+        ComPtr<ID3D12Debug> debug;
+        RequireHR(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));
+        debug->EnableDebugLayer();
         ComPtr<IDXGIFactory4> factory;
         RequireHR(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
         ComPtr<IDXGIAdapter> warp;
@@ -228,19 +229,15 @@ struct DX12Test : public jc_test_base_class
         m_Context = new DX12Context();
         g_DX12Context = m_Context;
         RequireHR(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_Context->m_Device)));
-        if (g_UseDebugLayer)
-        {
-            RequireHR(m_Context->m_Device->QueryInterface(IID_PPV_ARGS(&m_Info)));
-            D3D12_MESSAGE_ID clear_warnings[] = {
-                D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
-                D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
-            };
-            D3D12_INFO_QUEUE_FILTER filter = {};
-            filter.DenyList.NumIDs = DM_ARRAY_SIZE(clear_warnings);
-            filter.DenyList.pIDList = clear_warnings;
-            RequireHR(m_Info->PushStorageFilter(&filter));
-        }
-
+        RequireHR(m_Context->m_Device->QueryInterface(IID_PPV_ARGS(&m_Info)));
+        D3D12_MESSAGE_ID clear_warnings[] = {
+            D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
+            D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
+        };
+        D3D12_INFO_QUEUE_FILTER filter = {};
+        filter.DenyList.NumIDs = DM_ARRAY_SIZE(clear_warnings);
+        filter.DenyList.pIDList = clear_warnings;
+        RequireHR(m_Info->PushStorageFilter(&filter));
         D3D12_COMMAND_QUEUE_DESC queue = {};
         RequireHR(m_Context->m_Device->CreateCommandQueue(&queue, IID_PPV_ARGS(&m_Context->m_CommandQueue)));
         RequireHR(m_Context->m_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&m_Allocator)));
@@ -297,7 +294,7 @@ struct DX12Test : public jc_test_base_class
         m_Context->m_CommandQueue->Release();
         m_Allocator.Reset();
         m_Fence.Reset();
-        for (UINT64 i = 0; m_Info && i < m_Info->GetNumStoredMessages(); ++i)
+        for (UINT64 i = 0; i < m_Info->GetNumStoredMessages(); ++i)
         {
             SIZE_T size = 0;
             m_Info->GetMessage(i, 0, &size);
@@ -773,12 +770,6 @@ TEST_F(DX12Test, TextureRedefinitionCommitsAfterUpload)
 // Verifies a failed pre-frame Close() restores each layer's state and a subsequent upload succeeds.
 TEST_F(DX12Test, FailedStartupUploadRestoresLayerStates)
 {
-    if (!m_Info)
-    {
-        printf("Skipping invalid upload check because the D3D12 debug layer is disabled.\n");
-        SKIP();
-    }
-
     HTexture texture = CreateTestTexture(TEXTURE_TYPE_2D_ARRAY, 1, 1, 2, 1);
     TextureParams params;
     params.m_Width = params.m_Height = 1;
@@ -2601,26 +2592,6 @@ TEST_F(DX12Test, InstanceAttributeOverridesMeshAttribute)
 
 int main(int argc, char** argv)
 {
-    // Enable validation before creating any devices. Only local runs may opt out.
-    const char* skip_debug = getenv("DEFOLD_DX12_SKIP_DEBUG_LAYER");
-    if (!getenv("GITHUB_ACTIONS") && skip_debug && strcmp(skip_debug, "1") == 0)
-    {
-        g_UseDebugLayer = false;
-        printf("Running without the D3D12 debug layer. Validation messages will not be checked.\n");
-    }
-    else
-    {
-        ComPtr<ID3D12Debug> debug;
-        HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
-        if (FAILED(hr))
-        {
-            fprintf(stderr, "Failed to get the D3D12 debug interface (0x%08x). Install Windows Graphics Tools.\n", (unsigned) hr);
-            return 1;
-        }
-
-        debug->EnableDebugLayer();
-    }
-
     GraphicsAdapterDX12();
     // The fixture supplies WARP; do not require a hardware adapter or a window.
     GetRegisteredAdapter(0)->m_IsSupportedCb = IsTestAdapterSupported;

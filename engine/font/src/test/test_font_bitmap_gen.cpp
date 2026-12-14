@@ -58,18 +58,17 @@ static bool        g_AlignmentPreview = false;
 // process; pixels come from an off-screen target, never the window framebuffer.
 #include <testmain/testmain.h>
 #include <graphics/graphics.h>
-#include <graphics/test_graphics_util.h>
+#include "font_test_graphics.h"
+#include "font_df.spc.h"
+#include "font_bitmap.spc.h"
+#include "font_fnt.spc.h"
 #include <platform/window.hpp>
 #include <font_render.h>
 #include <font_effect.h>
 #include <font_glyphbank.h>
 
-extern "C" void dmExportedSymbols();
-#if defined(DM_TEST_DX12_WARP)
-extern "C" void GraphicsAdapterDX12();
-#endif
+extern "C" void                       dmExportedSymbols();
 
-static dmGraphics::AdapterFamily     g_ImageAdapter = dmGraphics::ADAPTER_FAMILY_OPENGL;
 static FontEffectCache*               g_ImageEffects = 0;
 static uint32_t                       g_ImageFrame = 0;
 static HWindow                        g_ImageWindow = 0;
@@ -103,43 +102,6 @@ static bool                           MakeImageDirectory(const char* directory)
     return result == dmSys::RESULT_OK || result == dmSys::RESULT_EXIST;
 }
 
-static bool LoadImageShader(const char* path, dmArray<char>& data)
-{
-    FILE* file = fopen(path, "rb");
-    if (!file)
-    {
-        return false;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    rewind(file);
-    data.SetCapacity(size + 1);
-    data.SetSize(size + 1);
-    bool ok = fread(data.Begin(), 1, size, file) == (size_t)size;
-    data[size] = 0;
-    fclose(file);
-    const char  include[] = "#include \"/builtins/fonts/font-effect.glsl\"";
-    const char* directive = strstr(data.Begin(), include);
-    if (ok && directive)
-    {
-        dmArray<char> effect;
-        if (!LoadImageShader("content/builtins/fonts/font-effect.glsl", effect))
-        {
-            return false;
-        }
-        const uint32_t prefix = (uint32_t)(directive - data.Begin());
-        const uint32_t suffix = prefix + sizeof(include) - 1;
-        dmArray<char>  expanded;
-        expanded.SetCapacity(prefix + effect.Size() - 1 + data.Size() - suffix);
-        expanded.SetSize(expanded.Capacity());
-        memcpy(expanded.Begin(), data.Begin(), prefix);
-        memcpy(expanded.Begin() + prefix, effect.Begin(), effect.Size() - 1);
-        memcpy(expanded.Begin() + prefix + effect.Size() - 1, data.Begin() + suffix, data.Size() - suffix);
-        data.Swap(expanded);
-    }
-    return ok;
-}
-
 static void InitializeFontImages()
 {
     if (g_ImageContext)
@@ -154,18 +116,14 @@ static void InitializeFontImages()
 #endif
     TestMainPlatformInit();
     dmExportedSymbols();
-#if defined(DM_TEST_DX12_WARP)
-    GraphicsAdapterDX12();
-#endif
-    ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(g_ImageAdapter));
-    ASSERT_EQ(g_ImageAdapter, dmGraphics::GetInstalledAdapterFamily());
+    ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter());
     g_ImageWindow = dmPlatform::NewWindow();
     WindowCreateParams window;
     WindowCreateParamsInitialize(&window);
     window.m_Width = window.m_Height = 16;
     window.m_Title = "Font unit tests";
     window.m_Hidden = 1;
-    window.m_GraphicsApi = g_ImageAdapter == dmGraphics::ADAPTER_FAMILY_DIRECTX ? WINDOW_GRAPHICS_API_DIRECTX : WINDOW_GRAPHICS_API_OPENGL;
+    window.m_GraphicsApi = GetFontTestGraphicsApi();
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(g_ImageWindow, window));
     dmGraphics::ContextParams params;
     params.m_Window = g_ImageWindow;
@@ -174,44 +132,13 @@ static void InitializeFontImages()
     ASSERT_NE((dmGraphics::HContext)0, g_ImageContext);
     ASSERT_TRUE(GraphicsTestRetainDriLibraries());
     dmGraphics::SetSwapInterval(g_ImageContext, 0);
-    if (g_ImageAdapter == dmGraphics::ADAPTER_FAMILY_DIRECTX)
-    {
-        // Vector cases create their own resources and load the compiled shader.
-        return;
-    }
-
     g_ImageDeclaration = FontCreateGlyphVertexDeclaration(g_ImageContext);
     g_ImageEffects = FontCreateEffectCache(g_ImageContext);
-    const char* vertex_paths[] = { "content/builtins/fonts/font-df.vp", "src/test/data/font_render/font.vp", "src/test/data/font_render/font.vp" };
-    const char* fragment_paths[] = { "content/builtins/fonts/font-df.fp", "src/test/data/font_render/font.fp", "src/test/data/font_render/font-fnt.fp" };
-    for (uint32_t i = 0; i < 3; ++i)
+    g_ImagePrograms[0] = NewFontTestProgram(g_ImageContext, FONT_DF_SPC, FONT_DF_SPC_SIZE);
+    g_ImagePrograms[1] = NewFontTestProgram(g_ImageContext, FONT_BITMAP_SPC, FONT_BITMAP_SPC_SIZE);
+    g_ImagePrograms[2] = NewFontTestProgram(g_ImageContext, FONT_FNT_SPC, FONT_FNT_SPC_SIZE);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(g_ImagePrograms); ++i)
     {
-        dmArray<char> vp, fp;
-        ASSERT_TRUE(LoadImageShader(vertex_paths[i], vp));
-        ASSERT_TRUE(LoadImageShader(fragment_paths[i], fp));
-        dmGraphics::ShaderDescBuilder shaders;
-        shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, vp.Begin(), vp.Size() - 1);
-        shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fp.Begin(), fp.Size() - 1);
-        const char*                            inputs[] = { "position", "texcoord0", "face_color", "outline_color", "shadow_color", "sdf_params", "layer_mask" };
-        dmGraphics::ShaderDesc::ShaderDataType types[] = { dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC3 };
-        for (uint32_t j = 0; j < 7; ++j)
-        {
-            shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, inputs[j], j, types[j]);
-        }
-        if (i == 0)
-        {
-            shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "effect", 7, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-            shaders.AddTexture("font_effects", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-        }
-        shaders.AddTypeMember("view_proj", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4);
-        shaders.AddUniform("vs_uniforms", 0, 0);
-        shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-        char error[1024] = {};
-        g_ImagePrograms[i] = dmGraphics::NewProgram(g_ImageContext, shaders.Get(), error, sizeof(error));
-        if (!g_ImagePrograms[i])
-        {
-            printf("Font shader: %s\n", error);
-        }
         ASSERT_NE((dmGraphics::HProgram)0, g_ImagePrograms[i]);
     }
 }
@@ -459,8 +386,7 @@ static void GetFontImageDirectory(char* directory, uint32_t directory_size)
 
 static void WriteFontImage(const char* directory, const char* name, uint32_t width, uint32_t height, dmArray<uint8_t>& pixels)
 {
-    // dmGraphics OpenGL readback already flips rows and returns BGRA, as in
-    // fontviewer's ConvertBgraToRgbaAndUpdateBounds. Do not flip it twice.
+    // ReadFontTestPixels returns top-down BGRA.
     uint32_t left = width, top = height, right = 0, bottom = 0;
     for (uint32_t y = 0; y < height; ++y)
     {
@@ -519,6 +445,7 @@ static void CaptureFontImage(dmGraphics::HRenderTarget target, dmGraphics::HText
     dmGraphics::EnableProgram(g_ImageContext, program);
     dmVMath::Matrix4 projection = dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024);
     dmGraphics::SetConstantM4(g_ImageContext, (dmVMath::Vector4*)&projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
+    dmGraphics::SetSampler(g_ImageContext, dmGraphics::FindUniformLocation(program, "texture_sampler"), 0);
     dmGraphics::EnableTexture(g_ImageContext, 0, 0, texture);
     const dmGraphics::HUniformLocation effect_location = dmGraphics::FindUniformLocation(program, "font_effects");
     if (effect_location != dmGraphics::INVALID_UNIFORM_LOCATION)
@@ -530,9 +457,7 @@ static void CaptureFontImage(dmGraphics::HRenderTarget target, dmGraphics::HText
     dmGraphics::EnableVertexBuffer(g_ImageContext, buffer, 0);
     dmGraphics::EnableVertexDeclaration(g_ImageContext, g_ImageDeclaration, 0, 0, program);
     dmGraphics::Draw(g_ImageContext, dmGraphics::PRIMITIVE_TRIANGLES, 0, vertex_count, 1);
-    pixels.SetCapacity(width * height * 4);
-    pixels.SetSize(pixels.Capacity());
-    dmGraphics::ReadPixels(g_ImageContext, 0, 0, width, height, pixels.Begin(), pixels.Size());
+    ReadFontTestPixels(g_ImageContext, width, height, pixels);
     dmGraphics::DisableVertexDeclaration(g_ImageContext, g_ImageDeclaration);
     dmGraphics::DisableVertexBuffer(g_ImageContext, buffer);
     dmGraphics::DisableTexture(g_ImageContext, 0, texture);
@@ -1005,8 +930,8 @@ static void TestFontImage(const FontImageCase& c)
         ASSERT_NE(0, memcmp(previous_pixels.Begin(), pixels.Begin(), pixels.Size()));
     }
     char metadata[1024];
-    dmSnPrintf(metadata, sizeof(metadata), "{\"backend\":\"opengl\",\"source\":\"render-target\",\"glyphs\":%u,\"lines\":%u,\"vertices\":%u,\"layers\":%u,\"width\":%u,\"height\":%u,\"origin_x\":%d,\"origin_top\":%d,\"layout_width\":%u,\"font_ascent\":%.9g,\"font_descent\":%.9g,\"outline_data\":%s,\"atlas_width\":%u,\"atlas_height\":%u,\"atlas_hash\":\"%016llx\",\"vertex_hash\":\"%016llx\"}",
-               TextLayoutGetGlyphCount(layout), TextLayoutGetLineCount(layout), metrics.m_VertexCount, metrics.m_LayerCount,
+    dmSnPrintf(metadata, sizeof(metadata), "{\"backend\":\"%s\",\"source\":\"render-target\",\"glyphs\":%u,\"lines\":%u,\"vertices\":%u,\"layers\":%u,\"width\":%u,\"height\":%u,\"origin_x\":%d,\"origin_top\":%d,\"layout_width\":%u,\"font_ascent\":%.9g,\"font_descent\":%.9g,\"outline_data\":%s,\"atlas_width\":%u,\"atlas_height\":%u,\"atlas_hash\":\"%016llx\",\"vertex_hash\":\"%016llx\"}",
+               GetFontTestBackend(), TextLayoutGetGlyphCount(layout), TextLayoutGetLineCount(layout), metrics.m_VertexCount, metrics.m_LayerCount,
                width, height, geometry.m_OriginX, geometry.m_OriginTop, geometry.m_LayoutWidth,
                FontGetAscent(font, FontGetScaleFromSize(font, c.m_Size)), FontGetDescent(font, FontGetScaleFromSize(font, c.m_Size)), outline_data ? "true" : "false",
                atlas_width, atlas_height, (unsigned long long)dmHashBuffer64(atlas.Begin(), atlas.Size()),
@@ -1113,9 +1038,6 @@ static void PrintUsage(const char* executable)
 {
     printf(
         "Usage: %s [--output folder] [--case matrix-case | manual options]\n"
-#if defined(DM_TEST_DX12_WARP)
-        "  --dx12-warp  Render a vector --case on WARP. Build the font_dx12_test_data target first.\n"
-#endif
         "No case/options: generate the complete supported matrix.\n"
         "Manual defaults: ttf_sdf, size 40, single layer, outline 4, opaque face/outline, no shadow.\n"
         "  --source ttf_sdf|otf_sdf|ttf_bitmap|otf_bitmap|ttf_sdf_bank|otf_sdf_bank|ttf_bitmap_bank|otf_bitmap_bank|fnt|ttf_vector|otf_vector|ttf_vector_bank|otf_vector_bank\n"
@@ -1134,14 +1056,6 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i)
     {
         const char* option = argv[i];
-#if defined(DM_TEST_DX12_WARP)
-        if (strcmp(option, "--dx12-warp") == 0)
-        {
-            g_ImageAdapter = dmGraphics::ADAPTER_FAMILY_DIRECTX;
-            continue;
-        }
-
-#endif
         if (strcmp(option, "--help") == 0)
         {
             PrintUsage(argv[0]);
@@ -1268,13 +1182,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "Vector sources require --layers multi.\n");
         return 2;
     }
-
-    if (g_ImageAdapter == dmGraphics::ADAPTER_FAMILY_DIRECTX && (!selected || !strstr(selected, "_vector_")))
-    {
-        fprintf(stderr, "--dx12-warp requires a vector --case.\n");
-        return 2;
-    }
-
     if (selected)
     {
         bool found = false;

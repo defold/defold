@@ -22,7 +22,8 @@
 #include <dlib/array.h>
 #include <dlib/dstrings.h>
 #include <graphics/graphics.h>
-#include <graphics/test_graphics_util.h>
+#include "font_test_graphics.h"
+#include "font_effect.spc.h"
 #include <platform/window.hpp>
 #include <font_render.h>
 #include <font.h>
@@ -47,7 +48,7 @@ class FontEffectTest : public jc_test_base_class
     {
         TestMainPlatformInit();
         dmExportedSymbols();
-        ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_OPENGL));
+        ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter());
         m_Window = dmPlatform::NewWindow();
         ASSERT_NE((HWindow)0, m_Window);
         WindowCreateParams window;
@@ -55,7 +56,7 @@ class FontEffectTest : public jc_test_base_class
         window.m_Width = window.m_Height = 16;
         window.m_Title = "Font color effect tests";
         window.m_Hidden = 1;
-        window.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+        window.m_GraphicsApi = GetFontTestGraphicsApi();
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, window));
         dmGraphics::ContextParams params;
         params.m_Window = m_Window;
@@ -66,55 +67,7 @@ class FontEffectTest : public jc_test_base_class
         m_Cache = FontCreateEffectCache(m_Context);
         m_Frame = 0;
 
-        FILE* file = fopen("content/builtins/fonts/font-effect.glsl", "rb");
-        ASSERT_NE((FILE*)0, file);
-        fseek(file, 0, SEEK_END);
-        const long size = ftell(file);
-        rewind(file);
-        dmArray<char> source;
-        source.SetCapacity((uint32_t)size + 1);
-        source.SetSize(source.Capacity());
-        ASSERT_EQ((size_t)size, fread(source.Begin(), 1, size, file));
-        source[size] = 0;
-        fclose(file);
-        dmArray<char> fragment;
-        fragment.SetCapacity((uint32_t)size + 512);
-        fragment.SetSize(fragment.Capacity());
-        // A custom varying name guards against the helper reading a global var_effect.
-        const char prefix[] = "#version 140\nin highp vec4 test_coordinates;\nin vec4 test_face_color;\nin float test_mode;\n";
-        memcpy(fragment.Begin(), prefix, sizeof(prefix) - 1);
-        memcpy(fragment.Begin() + sizeof(prefix) - 1, source.Begin(), size);
-        dmStrlCpy(fragment.Begin() + sizeof(prefix) - 1 + size,
-                  "\nout vec4 out_color;\nvoid main() { out_color = test_mode < 0.5 ? font_effect_color(test_coordinates) : "
-                  "font_effect_face_color(test_coordinates, test_face_color, test_mode > 1.5); }\n",
-                  512 - sizeof(prefix) + 1);
-        const char vertex_prefix[] =
-            "#version 140\nin vec2 position;\nin vec4 effect;\nin vec4 face_color;\nin float mode;\n"
-            "out highp vec4 test_coordinates;\nout vec4 test_face_color;\nout float test_mode;\n";
-        dmArray<char> vertex;
-        vertex.SetCapacity((uint32_t)size + 1024);
-        vertex.SetSize(vertex.Capacity());
-        dmStrlCpy(vertex.Begin(), vertex_prefix, vertex.Size());
-        dmStrlCat(vertex.Begin(), source.Begin(), vertex.Size());
-        dmStrlCat(vertex.Begin(),
-                  "\nvoid main() { gl_Position = vec4(position, 0.0, 1.0); test_coordinates = effect; "
-                  "test_face_color = font_effect_vertex_color(test_coordinates, face_color); "
-                  "if (effect.z < 0.0 && mode > 1.5) test_face_color.rgb *= test_face_color.a; test_mode = mode; }\n",
-                  vertex.Size());
-        dmGraphics::ShaderDescBuilder shaders;
-        shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, vertex.Begin(), strlen(vertex.Begin()));
-        shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fragment.Begin(), strlen(fragment.Begin()));
-        shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-        shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "effect", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-        shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "face_color", 2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-        shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "mode", 3, dmGraphics::ShaderDesc::SHADER_TYPE_FLOAT);
-        shaders.AddTexture("font_effects", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-        char error[1024] = {};
-        m_Program = dmGraphics::NewProgram(m_Context, shaders.Get(), error, sizeof(error));
-        if (!m_Program)
-        {
-            printf("Font effect shader: %s\n", error);
-        }
+        m_Program = NewFontTestProgram(m_Context, FONT_EFFECT_SPC, FONT_EFFECT_SPC_SIZE);
         ASSERT_NE((dmGraphics::HProgram)0, m_Program);
         dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(m_Context);
         dmGraphics::AddVertexStream(streams, "position", 2, dmGraphics::TYPE_FLOAT, false);
@@ -175,10 +128,8 @@ class FontEffectTest : public jc_test_base_class
         dmGraphics::EnableVertexBuffer(m_Context, buffer, 0);
         dmGraphics::EnableVertexDeclaration(m_Context, m_Declaration, 0, 0, m_Program);
         dmGraphics::Draw(m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 6, 1);
-        m_Pixels.SetCapacity(128 * 64 * 4);
-        m_Pixels.SetSize(m_Pixels.Capacity());
-        dmGraphics::ReadPixels(m_Context, 0, 0, 128, 64, m_Pixels.Begin(), m_Pixels.Size());
-        // OpenGL readback returns BGRA with the top row first.
+        ReadFontTestPixels(m_Context, 128, 64, m_Pixels);
+        // Convert BGRA to RGBA for the pixel checks.
         for (uint32_t i = 0; i < m_Pixels.Size(); i += 4)
         {
             const uint8_t blue = m_Pixels[i];

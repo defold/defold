@@ -859,6 +859,7 @@ def build_reports(images, output, binaries, generation_results):
     expected=[]
     results=[]
     executables={}
+    backend=None
     for full,rich in ((False,False),(False,True),(True,False),(True,True)):
         configuration=('full' if full else 'legacy')+('-rich' if rich else '-plain')
         binary=binaries.get(configuration,'test_font_bitmap_gen'+('_skribidi' if full else '')+('' if rich else '_plain'))
@@ -889,7 +890,10 @@ def build_reports(images, output, binaries, generation_results):
                 FONT_ROOT/'src/test/data/reference'/('alignment' if 'pivot' in case else configuration)/(name+'.png'),case,output/'comparisons'/case['id'])
             result['executed']=(images/configuration/(name+'.png')).is_file()
             data=images/configuration/(name+'.json')
-            if data.exists(): result['extra_artifacts']={'glyph_vertex_data':str(data.resolve())}
+            if data.exists():
+                result['extra_artifacts']={'glyph_vertex_data':str(data.resolve())}
+                if backend is None:
+                    backend=json.loads(data.read_text(encoding="utf-8")).get('backend')
             if generation_results:
                 status=images/(configuration+'.exit-code'); log=images/(configuration+'.log')
                 result['logs']=log.read_text(errors='replace', encoding="utf-8") if log.exists() else 'No generation log'
@@ -897,7 +901,7 @@ def build_reports(images, output, binaries, generation_results):
                     result['status']='error';result['reason']='Native assertions/generation failed; '+result['reason']
             if result['status'] in ('fail', 'error'):print(f"{case['id']}: {result['reason']}\nReproduce: {command}")
             results.append(result)
-    return build_report(results,output,dict(title='Font library rendering tests',source='current',backend='opengl',
+    return build_report(results,output,dict(title='Font library rendering tests',source='current',backend=backend,
         expected_cases=expected,executables=executables,stable_case_paths=True,
         scope='Font generation, glyph-bank providers, layout, production Vector vertex/cache backend and shaders. No engine or project.',
         reference_policy='Rendered references require review; old raw-distance-field images are not equivalent.'))

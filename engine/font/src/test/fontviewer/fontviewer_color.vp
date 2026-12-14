@@ -1,0 +1,12 @@
+#version 140
+in vec4 position;
+in vec4 color;
+in vec2 decoration;
+out vec4 var_color;
+out vec2 var_decoration;
+void main()
+{
+    gl_Position = position;
+    var_color = color;
+    var_decoration = decoration;
+}

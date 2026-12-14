@@ -666,7 +666,7 @@ public class ShaderProgramBuilder extends Builder {
         return desc;
     }
 
-    private static void compileStandalone(Project project, String[] args, boolean platformOnly) throws IOException, CompileExceptionError {
+    private static void compileStandalone(Project project, String[] args, ShaderDesc.Language language) throws IOException, CompileExceptionError {
         // Keep modules, preprocessing roots, options and compiler state local to each program.
         ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
 
@@ -694,27 +694,30 @@ public class ShaderProgramBuilder extends Builder {
             throw new CompileExceptionError("Unable to build shader - no shader compiler found.");
         }
 
-        try (BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(outputPath))) {
-            IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
-            compileOptions.platform = platform;
-            if (!platformOnly) {
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
-                if (Platform.getHostPlatform().isWindows()) {
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_HLSL_60);
-                }
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_MSL_22);
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_SPIRV);
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_WGSL);
-
-                if (platform.equals(Platform.X86_64PS4) || platform.equals(Platform.X86_64PS5))
-                {
-                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_PSSL);
-                }
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.platform = platform;
+        if (language != null) {
+            compileOptions.shaderAdapters = "";
+            compileOptions.forceIncludeShaderLanguages.add(language);
+        } else {
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
+            if (Platform.getHostPlatform().isWindows()) {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_HLSL_60);
             }
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_MSL_22);
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_SPIRV);
+            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_WGSL);
 
+            if (platform.equals(Platform.X86_64PS4) || platform.equals(Platform.X86_64PS5))
+            {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_PSSL);
+            }
+        }
+
+        try (BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(outputPath))) {
             try {
                 ShaderCompileResult shaderCompilerResult = shaderCompiler.compile(modules, outputPath, compileOptions);
                 ShaderDescBuildResult shaderDescResult = buildResultsToShaderDescBuildResults(shaderCompilerResult);
@@ -727,9 +730,10 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     static void compileStandalonePrograms(Project project, String[] args) throws IOException, CompileExceptionError {
-        boolean platformOnly = args.length > 0 && args[0].equals("--platform-only");
-        if (platformOnly) {
-            args = Arrays.copyOfRange(args, 1, args.length);
+        ShaderDesc.Language language = null;
+        if (args.length >= 2 && args[0].equals("--language")) {
+            language = ShaderDesc.Language.valueOf("LANGUAGE_" + args[1]);
+            args = Arrays.copyOfRange(args, 2, args.length);
         }
         boolean batch = args.length > 0 && args[0].equals("--batch");
         boolean validArguments = batch ? args.length > 1 && (args.length - 1) % 5 == 0
@@ -742,18 +746,18 @@ public class ShaderProgramBuilder extends Builder {
         project.scanJavaClasses();
         if (batch) {
             for (int i = 1; i < args.length; i += 5) {
-                compileStandalone(project, Arrays.copyOfRange(args, i, i + 5), platformOnly);
+                compileStandalone(project, Arrays.copyOfRange(args, i, i + 5), language);
             }
         } else {
-            compileStandalone(project, args, platformOnly);
+            compileStandalone(project, args, language);
         }
     }
 
     // Running standalone:
     // java -classpath $DYNAMO_HOME/share/java/bob-light.jar com.dynamo.bob.pipeline.ShaderProgramBuilder <path-in.fp|vp|cp> <path-out.fpc|vpc|cpc> <platform> <content-root>
     // For paired stages: <path-in.vp> <path-in.fp> <path-out.spc> <platform> <content-root>
+    // Prefix --language GLSL_SM330 or --language HLSL_60 to build for just one shader language.
     // Prefix --batch to compile multiple five-argument pairs in one JVM.
-    // Put --platform-only first to compile just the platform's default shader languages.
     public static void main(String[] args) throws IOException, CompileExceptionError {
         System.setProperty("java.awt.headless", "true");
         try (Project project = new Project(new DefaultFileSystem())) {

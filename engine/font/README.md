@@ -15,21 +15,8 @@ cmake --build engine/build/arm64-macos --target benchmark_text_layout benchmark_
 Replace `arm64-macos` with your configured platform. The test commands
 build the viewer or generators they need. In main CI, both Linux jobs
 run the generator CLI checks. Linux x64 also runs the viewer color check,
-and Linux ARM64 runs the full OpenGL image matrix. Windows x64 also renders
-two Vector cases on DirectX 12 using WARP. The benchmarks are built when requested.
-
-The Windows checks use the built-in shader compiled by Bob. They verify glyph
-face coverage across the line, outlines and shadows for both runtime glyphs
-and a compiled glyph bank. Only the DX12 test targets build the compiled shader.
-The `cmake-logs-x86_64-win32` artifact includes the PNGs and capture metadata.
-To repeat the checks locally, run the following targets from the repository root.
-
-```sh
-cmake --build engine/build/x86_64-win32 --target run_test_font_dx12_ttf_vector_multi_effects run_test_font_dx12_ttf_vector_bank_multi_effects
-```
-
-Configure with `-DDEFOLD_RUN_DX12_TESTS=ON` to include these checks and the
-DX12 graphics suite in a local `run_tests` build.
+and Linux ARM64 runs the full image matrix. The benchmarks are built
+when requested.
 
 ## Fontviewer rendering modes and color emojis
 
@@ -76,9 +63,9 @@ bounded Slug atlas; it does not invalidate geometry already submitted in a frame
 Prebaked font banks and editor previews continue to use their existing monochrome
 payload; they do not yet serialize COLR paint graphs.
 
-The focused rendering checks require Pillow and a desktop OpenGL context.
-They run through `run_test_fontviewer_color` and the normal `run_tests` target
-on local desktops and native Linux CI. They export PNG frames, so no external
+The focused rendering checks require Pillow. They run through
+`run_test_fontviewer_color` and the normal `run_tests` target on local desktops
+and on native Linux and Windows CI. They export PNG frames, so no external
 WebP encoder is required. Run from `engine/font` in the build shell:
 
 ```sh
@@ -154,8 +141,12 @@ supported font matrix by default, sharing one graphics context. The ordinary
 `test_font` unit tests remain independent and require no graphics context.
 The matrix is enumerated in `src/test/make_report.py`.
 
-The tests use fontviewer's direct graphics approach: glyph atlas, font-library
-layout/vertex packing, and font shaders. One hidden OpenGL context per process
+Windows CI runs the image matrix, font effects and viewer color tests on DirectX 12
+using WARP. Configure with `-DDEFOLD_RUN_DX12_TESTS=ON` to reproduce this locally
+on Windows. Other desktop builds use OpenGL.
+
+The tests use fontviewer's glyph atlas, font-library layout and vertex packing,
+and font shaders compiled with Bob. One hidden graphics context per process
 renders directly into off-screen targets. Vector cases use the production
 render library cache, vertex backend, and Slug shader. There is no engine
 executable, generated project, component, frame delay or process per image. PNG output is normalized

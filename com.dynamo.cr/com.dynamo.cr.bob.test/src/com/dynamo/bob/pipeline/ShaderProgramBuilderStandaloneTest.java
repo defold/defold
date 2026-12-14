@@ -83,18 +83,17 @@ public class ShaderProgramBuilderStandaloneTest {
         assertArrayEquals(expectedGreen, Files.readAllBytes(Path.of(green[2])));
     }
 
-    // Platform-only builds must not force legacy GLES output for shaders that require texelFetch.
+    // Font shaders use integer texelFetch and cannot also be compiled for legacy GLES.
     @Test
-    public void testPlatformOnlyUsesTargetLanguages() throws Exception {
-        String[] program = createProgram("platform only", "1.0, 0.0, 0.0, 1.0");
+    public void testBatchWithOneShaderLanguage() throws Exception {
+        String[] program = createProgram("integer texture", "1.0, 0.0, 0.0, 1.0");
         Files.writeString(Path.of(program[1]), "#version 450\nuniform usampler2D bands;\n" +
                 "layout(location=0) out vec4 color;\nvoid main() { color = vec4(texelFetch(bands, ivec2(0), 0)); }\n");
-        compile(new String[] {"--platform-only", program[0], program[1], program[2], Platform.X86_64Linux.getPair(), program[4]});
+        compile(new String[] {"--language", "GLSL_SM330", "--batch", program[0], program[1], program[2], program[3], program[4]});
         ShaderDesc desc = ShaderDesc.parseFrom(Files.readAllBytes(Path.of(program[2])));
-        assertTrue(desc.getShadersCount() > 0);
+        assertEquals(2, desc.getShadersCount());
         for (ShaderDesc.Shader shader : desc.getShadersList()) {
-            assertTrue(shader.getLanguage() == ShaderDesc.Language.LANGUAGE_SPIRV ||
-                    shader.getLanguage() == ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+            assertEquals(ShaderDesc.Language.LANGUAGE_GLSL_SM330, shader.getLanguage());
         }
     }
 

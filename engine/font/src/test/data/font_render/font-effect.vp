@@ -1,0 +1,21 @@
+#version 140
+
+#include "/builtins/fonts/font-effect.glsl"
+
+in vec2 position;
+in vec4 effect;
+in vec4 face_color;
+in float mode;
+out highp vec4 test_coordinates;
+out vec4 test_face_color;
+out float test_mode;
+
+void main()
+{
+    gl_Position = vec4(position, 0.0, 1.0);
+    test_coordinates = effect;
+    test_face_color = font_effect_vertex_color(test_coordinates, face_color);
+    if (effect.z < 0.0 && mode > 1.5)
+        test_face_color.rgb *= test_face_color.a;
+    test_mode = mode;
+}

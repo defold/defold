@@ -679,15 +679,9 @@ namespace dmScript
         SET_TEXTUREFORMAT_IF_SUPPORTED(TEXTURE_FORMAT_RG16F);
         SET_TEXTUREFORMAT_IF_SUPPORTED(TEXTURE_FORMAT_R32F);
         SET_TEXTUREFORMAT_IF_SUPPORTED(TEXTURE_FORMAT_RG32F);
+        SET_TEXTUREFORMAT_IF_SUPPORTED(TEXTURE_FORMAT_RGBA32UI);
         SET_TEXTUREFORMAT_IF_SUPPORTED(TEXTURE_FORMAT_BGRA8U);
-
-        // DX12 uses integer textures internally for shader loads. Keep Lua's
-        // existing fallbacks until texture resources can store these formats.
-        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_DIRECTX)
-        {
-            SET_TEXTUREFORMAT_IF_SUPPORTED(TEXTURE_FORMAT_RGBA32UI);
-            SET_TEXTUREFORMAT_IF_SUPPORTED(TEXTURE_FORMAT_R32UI);
-        }
+        SET_TEXTUREFORMAT_IF_SUPPORTED(TEXTURE_FORMAT_R32UI);
 
         // VertexAttribute::DataType
         SET_GRAPHICS_ENUM_NAMED(VertexAttribute::TYPE_BYTE,           DATA_TYPE_BYTE);
