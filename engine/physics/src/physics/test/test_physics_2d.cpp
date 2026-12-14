@@ -526,6 +526,115 @@ TYPED_TEST(PhysicsTest, GridShapeTrigger)
     dmPhysics::DeleteHullSet2D(hull_set);
 }
 
+static void CountTriggerEnter(const dmPhysics::TriggerEnter& trigger, void* user_data)
+{
+    ++*(uint32_t*)user_data;
+}
+
+static void CountTriggerExit(const dmPhysics::TriggerExit& trigger, void* user_data)
+{
+    ++*(uint32_t*)user_data;
+}
+
+// Removing the last overlapping tile must send an exit so another cell on the grid can trigger a new enter.
+TYPED_TEST(PhysicsTest, GridShapeTriggerAfterEmptyHull)
+{
+    const uint32_t full = 0;
+    const uint32_t triangle = 1;
+    const uint32_t empty_hull = 2;
+    const float vertices[] = { -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f };
+    const dmPhysics::HullDesc hulls[] = { { 0, 4 }, { 0, 3 }, { 4, 0 } };
+    dmPhysics::HHullSet2D hull_set = dmPhysics::NewHullSet2D(TestFixture::m_Context, vertices, DM_ARRAY_SIZE(vertices) / 2, hulls, DM_ARRAY_SIZE(hulls));
+    dmPhysics::HCollisionShape2D grid_shape = dmPhysics::NewGridShape2D(TestFixture::m_Context, hull_set, dmVMath::Point3(0, 0, 0), 16, 16, 1, 2);
+
+    dmPhysics::HWorld2D world = TestFixture::m_World;
+    VisualObject grid, trigger;
+    dmPhysics::CollisionObjectData data;
+    data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_STATIC;
+    data.m_Mass = 0.0f;
+    data.m_UserData = &grid;
+    dmPhysics::HCollisionObject2D grid_co = dmPhysics::NewCollisionObject2D(world, data, &grid_shape, 1);
+    EXPECT_TRUE(dmPhysics::SetGridShapeHull(grid_co, 0, 0, 0, full, EMPTY_FLAGS));
+    EXPECT_TRUE(dmPhysics::SetGridShapeHull(grid_co, 0, 0, 1, full, EMPTY_FLAGS));
+
+    trigger.m_Position.setX(-8.0f);
+    dmPhysics::HCollisionShape2D circle_shape = dmPhysics::NewCircleShape2D(TestFixture::m_Context, 1.0f);
+    data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_TRIGGER;
+    data.m_UserData = &trigger;
+    dmPhysics::HCollisionObject2D trigger_co = dmPhysics::NewCollisionObject2D(world, data, &circle_shape, 1);
+
+    uint32_t enters = 0;
+    uint32_t exits = 0;
+    dmPhysics::StepWorldContext& step = TestFixture::m_StepWorldContext;
+    step.m_TriggerEnteredCallback = CountTriggerEnter;
+    step.m_TriggerEnteredUserData = &enters;
+    step.m_TriggerExitedCallback = CountTriggerExit;
+    step.m_TriggerExitedUserData = &exits;
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(1u, enters);
+    EXPECT_EQ(0u, exits);
+
+    // The trigger must exit immediately, before it moves.
+    EXPECT_TRUE(dmPhysics::SetGridShapeHull(grid_co, 0, 0, 0, empty_hull, EMPTY_FLAGS));
+    dmPhysics::SetCollisionObjectFilter(grid_co, 0, 0, 0, 1);
+    trigger.m_CollisionCount = 0;
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(0, trigger.m_CollisionCount);
+    EXPECT_EQ(1u, exits);
+
+    trigger.m_Position.setX(-40.0f);
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(1u, enters);
+    EXPECT_EQ(1u, exits);
+
+    // The untouched right cell must still generate its own enter and exit.
+    trigger.m_Position.setX(8.0f);
+    trigger.m_CollisionCount = 0;
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(1, trigger.m_CollisionCount);
+    EXPECT_EQ(2u, enters);
+    EXPECT_EQ(1u, exits);
+
+    trigger.m_Position.setX(40.0f);
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(2u, exits);
+
+    // A trigger spanning both cells stays inside when the left cell changes shape and then disappears.
+    EXPECT_TRUE(dmPhysics::SetGridShapeHull(grid_co, 0, 0, 0, full, EMPTY_FLAGS));
+    dmPhysics::SetCollisionObjectFilter(grid_co, 0, 0, 1, 1);
+    trigger.m_Position.setX(0.0f);
+    trigger.m_CollisionCount = 0;
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(2, trigger.m_CollisionCount);
+    EXPECT_EQ(3u, enters);
+    EXPECT_EQ(2u, exits);
+
+    EXPECT_TRUE(dmPhysics::SetGridShapeHull(grid_co, 0, 0, 0, triangle, EMPTY_FLAGS));
+    trigger.m_CollisionCount = 0;
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(2, trigger.m_CollisionCount);
+    EXPECT_EQ(3u, enters);
+    EXPECT_EQ(2u, exits);
+
+    EXPECT_TRUE(dmPhysics::SetGridShapeHull(grid_co, 0, 0, 0, dmPhysics::GRIDSHAPE_EMPTY_CELL, EMPTY_FLAGS));
+    dmPhysics::SetCollisionObjectFilter(grid_co, 0, 0, 0, 1);
+    trigger.m_CollisionCount = 0;
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(1, trigger.m_CollisionCount);
+    EXPECT_EQ(3u, enters);
+    EXPECT_EQ(2u, exits);
+
+    trigger.m_Position.setX(40.0f);
+    dmPhysics::StepWorld2D(world, step);
+    EXPECT_EQ(3u, exits);
+
+    dmPhysics::DeleteCollisionObject2D(world, trigger_co);
+    dmPhysics::DeleteCollisionObject2D(world, grid_co);
+    dmPhysics::DeleteCollisionShape2D(circle_shape);
+    dmPhysics::DeleteCollisionShape2D(grid_shape);
+    dmPhysics::DeleteHullSet2D(hull_set);
+}
+
 struct CrackUserData
 {
     CrackUserData()
@@ -2281,11 +2390,6 @@ static bool CountContact(const dmPhysics::ContactPoint& contact, void* user_data
     ContactCallbackCounts* counts = (ContactCallbackCounts*)user_data;
     ++counts->m_Contacts;
     return counts->m_ContinueContacts;
-}
-
-static void CountTriggerEnter(const dmPhysics::TriggerEnter& trigger, void* user_data)
-{
-    ++*(uint32_t*)user_data;
 }
 
 // Stopping sensor collision notifications must not suppress trigger enters, and must reset on the next step.

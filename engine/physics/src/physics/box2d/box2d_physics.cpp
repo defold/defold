@@ -904,6 +904,36 @@ namespace dmPhysics
         (*world->m_SetWorldTransformCallback)(user_data, position, rotation);
     }
 
+    static uint64_t GetSensorEndBodyId(World2D* world, b2ShapeId shape_id)
+    {
+        if (b2Shape_IsValid(shape_id))
+        {
+            return ToOpaqueHandle(b2Shape_GetBody(shape_id));
+        }
+
+        const uint64_t* body_id = world->m_DestroyedGridShapeBodies.Get(ToOpaqueHandle(shape_id));
+        return body_id ? *body_id : 0;
+    }
+
+    static void DecreaseEndedOverlaps(World2D* world, const b2SensorEvents& events)
+    {
+        for (int i = 0; i < events.endCount; ++i)
+        {
+            uint64_t body_a = GetSensorEndBodyId(world, events.endEvents[i].sensorShapeId);
+            uint64_t body_b = GetSensorEndBodyId(world, events.endEvents[i].visitorShapeId);
+            if (body_a && body_b)
+            {
+                OverlapCacheDecreaseCount(&world->m_TriggerOverlaps, body_a, body_b);
+                OverlapCacheDecreaseCount(&world->m_TriggerOverlaps, body_b, body_a);
+            }
+        }
+
+        if (!world->m_DestroyedGridShapeBodies.Empty())
+        {
+            world->m_DestroyedGridShapeBodies.Clear();
+        }
+    }
+
     void StepWorld2D(HWorld2D world, const StepWorldContext& step_context)
     {
         float dt = step_context.m_DT;
@@ -976,6 +1006,8 @@ namespace dmPhysics
                 }
             }
         }
+
+        b2SensorEvents sensor_events;
         // Step simulation
         {
             DM_PROFILE("StepSimulation");
@@ -985,6 +1017,10 @@ namespace dmPhysics
                 ResetBox2DTaskContext(world->m_TaskContext);
             }
             b2World_Step(world->m_WorldId, dt, step_context.m_Box2DSubStepCount);
+
+            // Consume this step's destroyed shapes before callbacks can remove tiles for the next step.
+            sensor_events = b2World_GetSensorEvents(world->m_WorldId);
+            DecreaseEndedOverlaps(world, sensor_events);
 
             if (!world->m_ExternalBox2DAccess && step_context.m_ContactCallbacksReadOnly && (collision_callback || contact_point_callback))
             {
@@ -1127,8 +1163,6 @@ namespace dmPhysics
         {
             DM_PROFILE("TriggerCallbacks");
 
-            b2SensorEvents sensor_events = b2World_GetSensorEvents(world->m_WorldId);
-
             OverlapCacheAddData add_data;
             add_data.m_TriggerEnteredCallback = step_context.m_TriggerEnteredCallback;
             add_data.m_TriggerEnteredUserData = step_context.m_TriggerEnteredUserData;
@@ -1152,22 +1186,7 @@ namespace dmPhysics
                 OverlapCacheAdd(&world->m_TriggerOverlaps, add_data);
             }
 
-            for (int i = 0; i < sensor_events.endCount; ++i)
-            {
-                b2ShapeId shapeIdA = sensor_events.endEvents[i].sensorShapeId;
-                b2ShapeId shapeIdB = sensor_events.endEvents[i].visitorShapeId;
-
-                if (!(b2Shape_IsValid(shapeIdA) && b2Shape_IsValid(shapeIdB)))
-                {
-                    continue;
-                }
-
-                uint64_t body_a = ToOpaqueHandle(b2Shape_GetBody(shapeIdA));
-                uint64_t body_b = ToOpaqueHandle(b2Shape_GetBody(shapeIdB));
-                OverlapCacheDecreaseCount(&world->m_TriggerOverlaps, body_a, body_b);
-                OverlapCacheDecreaseCount(&world->m_TriggerOverlaps, body_b, body_a);
-            }
-
+            // A replacement polygon can start overlapping in the same step the old one stops.
             OverlapCachePruneData prune_data;
             prune_data.m_TriggerExitedCallback = step_context.m_TriggerExitedCallback;
             prune_data.m_TriggerExitedUserData = step_context.m_TriggerExitedUserData;
@@ -1507,6 +1526,28 @@ namespace dmPhysics
         }
     }
 
+    static void DestroyGridCellShape(Body* body, b2ShapeId& shape_id)
+    {
+        // Box2D sends an end event per overlap after the shape id has become invalid.
+        // Remember the body id so we can subtract just this cell's overlaps.
+        World2D* world = body->m_World;
+        uint64_t body_id = ToOpaqueHandle(body->m_BodyId);
+        const OverlapEntry* entry = world->m_TriggerOverlaps.m_OverlapCache.Get(body_id);
+        if (entry && entry->m_OverlapCount)
+        {
+            dmHashTable64<uint64_t>& bodies = world->m_DestroyedGridShapeBodies;
+            if (bodies.Full())
+            {
+                bodies.SetCapacity(dmMath::Max(16U, bodies.Capacity() * 2U));
+            }
+
+            bodies.Put(ToOpaqueHandle(shape_id), body_id);
+        }
+
+        b2DestroyShape(shape_id, false);
+        shape_id = b2_nullShapeId;
+    }
+
     bool SetGridShapeHull(HCollisionObject2D collision_object, uint32_t shape_index, uint32_t row, uint32_t column, uint32_t hull, HullFlags flags)
     {
         Body* body = (Body*) collision_object;
@@ -1535,29 +1576,15 @@ namespace dmPhysics
         bool cell_flags_changed = memcmp(&flags, cell_flags, sizeof(HullFlags)) != 0;
         shape_data->m_CellFlags[index] = flags;
 
-        uint64_t opaque_id = ToOpaqueHandle(shape_data->m_CellPolygonShapes[index]);
-
-        if (hull != B2GRIDSHAPE_EMPTY_CELL)
+        b2ShapeId& polygon = shape_data->m_CellPolygonShapes[index];
+        if (B2_IS_NON_NULL(polygon) && (hull == B2GRIDSHAPE_EMPTY_CELL || hull_changed || cell_flags_changed))
         {
-            if (opaque_id == 0)
-            {
-                CreateGridCellShape(collision_object, shape_index, index);
-            }
-            else if (cell_flags_changed || hull_changed)
-            {
-                b2DestroyShape(shape_data->m_CellPolygonShapes[index], false);
-                memset(&shape_data->m_CellPolygonShapes[index], 0, sizeof(shape_data->m_CellPolygonShapes[index]));
-                CreateGridCellShape(collision_object, shape_index, index);
-            }
+            DestroyGridCellShape(body, polygon);
         }
-        else
+
+        if (hull != B2GRIDSHAPE_EMPTY_CELL && B2_IS_NULL(polygon))
         {
-            // Clear the polygon
-            if (opaque_id != 0)
-            {
-                b2DestroyShape(shape_data->m_CellPolygonShapes[index], false);
-                memset(&shape_data->m_CellPolygonShapes[index], 0, sizeof(shape_data->m_CellPolygonShapes[index]));
-            }
+            CreateGridCellShape(collision_object, shape_index, index);
         }
 
         return true;
@@ -1581,8 +1608,7 @@ namespace dmPhysics
             }
             else if (!enable && b2Shape_IsValid(shape_data->m_CellPolygonShapes[i]))
             {
-                b2DestroyShape(shape_data->m_CellPolygonShapes[i], false);
-                memset(&shape_data->m_CellPolygonShapes[i], 0, sizeof(shape_data->m_CellPolygonShapes[i]));
+                DestroyGridCellShape(body, shape_data->m_CellPolygonShapes[i]);
             }
         }
 
