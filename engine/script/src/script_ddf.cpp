@@ -630,7 +630,19 @@ namespace dmScript
                 case dmDDF::TYPE_MESSAGE:
                 {
                     const dmDDF::Descriptor* d = f->m_MessageDescriptor;
-                    const char *ptr = where + i * d->m_Size;
+                    const char* ptr = where + i * d->m_Size;
+                    if (!array && !f->m_FullyDefinedType)
+                    {
+                        uintptr_t location = *(uintptr_t*)where;
+                        if (!location)
+                        {
+                            lua_pushnil(L);
+                            break;
+                        }
+
+                        ptr = (const char*)(location + pointers_offset);
+                    }
+
                     if (d->m_NameHash == DDF_TYPE_NAME_HASH_VECTOR3)
                     {
                         dmScript::PushVector3(L, *((dmVMath::Vector3*) ptr));

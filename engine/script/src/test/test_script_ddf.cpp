@@ -539,6 +539,38 @@ TEST_F(ScriptDDFTest, PointerChoiceStaysWithinCapacity)
     const TestScript::PointerChoice* choice = (const TestScript::PointerChoice*)(buffer + (uintptr_t)entry->m_Value);
     ASSERT_EQ(1u, choice->m_KindOneOfIndex);
     ASSERT_EQ(7u, choice->m_Kind.m_Number);
+
+    dmScript::PushDDF(L, TestScript::PointerChoiceContainer::m_DDFDescriptor, buffer, true);
+    lua_getfield(L, -1, "entries");
+    lua_rawgeti(L, -1, 1);
+    lua_getfield(L, -1, "value");
+    lua_getfield(L, -1, "number");
+    ASSERT_EQ(7, lua_tointeger(L, -1));
+    lua_pop(L, 5);
+}
+
+// A singular pointer-backed child must decode before and after offset resolution.
+TEST_F(ScriptDDFTest, PointerChoiceDecodeAfterResolve)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::PointerEntry::m_DDFDescriptor;
+    char DM_ALIGNED(16) buffer[128];
+    memset(buffer, 0x55, sizeof(buffer));
+    ASSERT_EQ(0, luaL_dostring(L, "return {key = 'hello', value = {number = 7}}"));
+    dmScript::CheckDDF(L, descriptor, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "value");
+    lua_getfield(L, -1, "number");
+    ASSERT_EQ(7, lua_tointeger(L, -1));
+    lua_pop(L, 3);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    dmScript::PushDDF(L, descriptor, buffer, false);
+    lua_getfield(L, -1, "value");
+    lua_getfield(L, -1, "number");
+    ASSERT_EQ(7, lua_tointeger(L, -1));
+    lua_pop(L, 3);
 }
 
 // Reusing a buffer must clear a oneof nested below two omitted optional messages.
