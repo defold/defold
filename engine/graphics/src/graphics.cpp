@@ -3125,17 +3125,20 @@ namespace dmGraphics
         }
     }
 
+    static bool CanWriteColor(HContext context, bool clear)
+    {
+        if (g_functions.m_CanWriteColor)
+        {
+            return g_functions.m_CanWriteColor(context, clear);
+        }
+
+        return clear || GetPipelineState(context).m_WriteColorMask;
+    }
+
     static void MarkColor0Written(HContext context, bool clear)
     {
         const bool restore = context->m_OffscreenTargetBound ? context->m_Color0RestoreTarget != 0 : context->m_BackbufferColor0Discarded;
-        if (!restore)
-        {
-            return;
-        }
-
-        // OpenGL applies the color write mask to clears as well as draws.
-        const AdapterFamily family = GetInstalledAdapterFamily();
-        if ((!clear || family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES) && !GetPipelineState(context).m_WriteColorMask)
+        if (!restore || !CanWriteColor(context, clear))
         {
             return;
         }
@@ -3163,24 +3166,28 @@ namespace dmGraphics
         SetColorWriteTracking(context, false);
     }
 
+    static void TrackDrawColor(HContext context, PrimitiveType prim_type, uint32_t count)
+    {
+        // A load-action clear defines COLOR0 even if the draw assembles no primitives.
+        const uint32_t min_count = prim_type == PRIMITIVE_LINES ? 2 : 3;
+        if (context->m_ImplicitColor0Clear || count >= min_count)
+        {
+            MarkColor0Written(context, context->m_ImplicitColor0Clear);
+        }
+    }
+
     static void DrawAndTrackColor(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
     {
         context->m_ImplicitColor0Clear = 0;
         g_functions.m_Draw(context, prim_type, first, count, instance_count);
-        if (count || context->m_ImplicitColor0Clear)
-        {
-            MarkColor0Written(context, context->m_ImplicitColor0Clear);
-        }
+        TrackDrawColor(context, prim_type, count);
     }
 
     static void DrawElementsAndTrackColor(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
     {
         context->m_ImplicitColor0Clear = 0;
         g_functions.m_DrawElements(context, prim_type, first, count, type, index_buffer, instance_count);
-        if (count || context->m_ImplicitColor0Clear)
-        {
-            MarkColor0Written(context, context->m_ImplicitColor0Clear);
-        }
+        TrackDrawColor(context, prim_type, count);
     }
 
     static void ClearAndTrackColor(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)

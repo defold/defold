@@ -247,6 +247,24 @@ static bool CheckDiscardedColorReadback(dmGraphics::HContext context, dmGraphics
 
     SetRenderTarget(context, target, RenderTargetBindingParams());
     valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+    if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
+    {
+        // A clear clipped to an empty scissor cannot restore discarded pixels.
+        EnableState(context, STATE_SCISSOR_TEST);
+        SetScissor(context, 0, 0, 0, 1);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 96, 0, 0, 255, 1.0f, 0);
+        valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+        DisableState(context, STATE_SCISSOR_TEST);
+
+        // A native extension can mask every channel outside the engine cache.
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 112, 0, 0, 255, 1.0f, 0);
+        valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+
+#endif
     Clear(context, BUFFER_TYPE_COLOR0_BIT, 128, 0, 0, 255, 1.0f, 0);
     valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 128;
     return valid;

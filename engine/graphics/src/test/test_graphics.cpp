@@ -3099,6 +3099,42 @@ TEST_F(dmGraphicsTest, DiscardedColorDrawDispatch)
     DeleteRenderTarget(m_Context, a);
 }
 
+// Neither indexed nor non-indexed draws can restore discarded color before
+// there are enough vertices to assemble at least one primitive.
+TEST_F(dmGraphicsTest, IncompletePrimitivesKeepColorDiscarded)
+{
+    using namespace dmGraphics;
+    SetContextFeatureSupported(m_Context, CONTEXT_FEATURE_BACKBUFFER_READBACK);
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    const struct
+    {
+        PrimitiveType m_Type;
+        uint32_t      m_Count;
+    } cases[] = {
+        { PRIMITIVE_LINES, 2 },
+        { PRIMITIVE_TRIANGLES, 3 },
+        { PRIMITIVE_TRIANGLE_STRIP, 3 },
+    };
+    uint16_t indices[] = { 0, 1, 2 };
+    HIndexBuffer ib = NewIndexBuffer(m_Context, sizeof(indices), indices, BUFFER_USAGE_STATIC_DRAW);
+    BeginFrame(m_Context);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(cases); ++i)
+    {
+        SetRenderTarget(m_Context, 0, transient);
+        SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+        Draw(m_Context, cases[i].m_Type, 0, cases[i].m_Count - 1, 1);
+        EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, 0, true));
+        DrawElements(m_Context, cases[i].m_Type, 0, cases[i].m_Count - 1, TYPE_UNSIGNED_SHORT, ib, 1);
+        EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, 0, true));
+        Draw(m_Context, cases[i].m_Type, 0, cases[i].m_Count, 1);
+        EXPECT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, 0, true));
+    }
+
+    Flip(m_Context);
+    DeleteIndexBuffer(ib);
+}
+
 // A discarded cubemap face needs a color write of its own. Drawing another
 // face or a draw with all color channels masked must not restore it.
 TEST_F(dmGraphicsTest, DiscardedColorReadbackPerFace)

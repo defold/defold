@@ -2221,6 +2221,25 @@ static void LogFrameBufferError(GLenum status)
         return context->m_PipelineStateDirty;
     }
 
+    // Both draws and clears obey the native color mask and scissor. Query them
+    // only while waiting for the first write to a discarded attachment.
+    static bool OpenGLCanWriteColor(HContext, bool)
+    {
+        if (glIsEnabled(GL_SCISSOR_TEST))
+        {
+            GLint box[4];
+            glGetIntegerv(GL_SCISSOR_BOX, box);
+            if (box[2] == 0 || box[3] == 0)
+            {
+                return false;
+            }
+        }
+
+        GLboolean mask[4];
+        glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+        return mask[0] || mask[1] || mask[2] || mask[3];
+    }
+
     static uint32_t OpenGLGetDisplayDpi(HContext _context)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -6547,6 +6566,7 @@ static void LogFrameBufferError(GLenum status)
     {
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, OpenGL);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, CanWriteColor);
         return fn_table;
     }
 }
