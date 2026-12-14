@@ -610,6 +610,7 @@ namespace dmRender
         }
 
         context->m_RenderObjects.Push(ro);
+
         return RESULT_OK;
     }
 
@@ -1499,19 +1500,19 @@ namespace dmRender
         return MatchMaterialTags(tags.m_Count, tags.m_Tags, predicate->m_TagCount, predicate->m_Tags);
     }
 
-    static void FrustumCulling(HRenderContext context, const dmIntersection::Frustum& frustum, uint32_t frustum_hash, HPredicate predicate)
+    static void UpdateRenderListVisibility(HRenderContext context, const dmIntersection::Frustum& frustum, uint32_t frustum_hash, HPredicate predicate)
     {
         DM_PROFILE("FrustumCulling");
+        const bool filter = predicate && predicate->m_TagCount;
         for (uint32_t d = 0; d < context->m_SubmittedRenderItemDispatches.Size(); ++d)
         {
             const RenderItemDispatch& dispatch = *context->m_RenderItemDispatches[context->m_SubmittedRenderItemDispatches[d]];
             const dmArray<uint32_t>&  persistent = dispatch.m_SortIndices;
-            const bool                filter = predicate && predicate->m_TagCount;
             uint32_t                  ranges = filter ? dispatch.m_Ranges.Size() : 1;
             for (uint32_t r = 0; r < ranges; ++r)
             {
-                // Match the cached tag range before touching individual entries.
-                // A model's GPU visibility is not consumed by an unrelated pass.
+                // An unrelated pass, including one without a frustum, must leave
+                // this range's cached visibility and GPU classification intact.
                 if (filter && !MatchRenderListTags(context, dispatch.m_Ranges[r].m_TagListKey, predicate))
                 {
                     continue;
@@ -1519,7 +1520,17 @@ namespace dmRender
 
                 uint32_t start = filter ? dispatch.m_Ranges[r].m_Start : 0;
                 uint32_t end = filter ? start + dispatch.m_Ranges[r].m_Count : persistent.Size();
-                if (context->m_GpuCullingContext.m_DrawEnabled)
+                if (!frustum.m_NumPlanes)
+                {
+                    for (uint32_t i = start; i < end; ++i)
+                    {
+                        RenderListEntry& entry = context->m_RenderList[persistent[i]];
+                        entry.m_Dispatch = dispatch.m_FrameDispatch;
+                        uint32_t key = IsGpuRenderItem(context, persistent[i]) ? FRUSTUM_HASH_GPU_CULLING : FRUSTUM_HASH_UNINITIALIZED;
+                        SetVisibility(1, &entry, VISIBILITY_FULL, key);
+                    }
+                }
+                else if (context->m_GpuCullingContext.m_DrawEnabled)
                 {
                     CullPersistentRenderItems<true>(context, dispatch, persistent.Begin() + start, end - start, frustum, frustum_hash);
                 }
@@ -1534,7 +1545,13 @@ namespace dmRender
         // dispatch so each callback receives only its own entries.
         RenderListEntry* transient = context->m_TransientRenderList.Begin();
         uint32_t         num_transient = context->m_TransientRenderList.Size();
-        uint32_t         i = 0;
+        if (!frustum.m_NumPlanes)
+        {
+            context->m_TransientRenderListDirty |= SetVisibility(num_transient, transient, VISIBILITY_FULL, FRUSTUM_HASH_UNINITIALIZED);
+            return;
+        }
+
+        uint32_t i = 0;
         while (i < num_transient)
         {
             uint32_t start = i++;
@@ -1547,37 +1564,6 @@ namespace dmRender
             // copy if culling updated visibility or its cached frustum.
             context->m_TransientRenderListDirty |= CullRenderListEntries(context, transient + start, i - start, frustum, frustum_hash);
         }
-    }
-
-    static void ResetRenderListVisibility(HRenderContext context, HPredicate predicate)
-    {
-        for (uint32_t d = 0; d < context->m_SubmittedRenderItemDispatches.Size(); ++d)
-        {
-            const RenderItemDispatch& dispatch = *context->m_RenderItemDispatches[context->m_SubmittedRenderItemDispatches[d]];
-            const bool                filter = predicate && predicate->m_TagCount;
-            uint32_t                  ranges = filter ? dispatch.m_Ranges.Size() : 1;
-            for (uint32_t r = 0; r < ranges; ++r)
-            {
-                // Unculled GUI/text draws must not invalidate model visibility
-                // and GPU classification in unrelated cached tag ranges.
-                if (filter && !MatchRenderListTags(context, dispatch.m_Ranges[r].m_TagListKey, predicate))
-                {
-                    continue;
-                }
-
-                uint32_t start = filter ? dispatch.m_Ranges[r].m_Start : 0;
-                uint32_t end = filter ? start + dispatch.m_Ranges[r].m_Count : dispatch.m_SortIndices.Size();
-                for (uint32_t i = start; i < end; ++i)
-                {
-                    RenderListEntry& entry = context->m_RenderList[dispatch.m_SortIndices[i]];
-                    entry.m_Dispatch = dispatch.m_FrameDispatch;
-                    uint32_t key = IsGpuRenderItem(context, dispatch.m_SortIndices[i]) ? FRUSTUM_HASH_GPU_CULLING : FRUSTUM_HASH_UNINITIALIZED;
-                    SetVisibility(1, &entry, VISIBILITY_FULL, key);
-                }
-            }
-        }
-
-        context->m_TransientRenderListDirty |= SetVisibility(context->m_TransientRenderList.Size(), context->m_TransientRenderList.Begin(), VISIBILITY_FULL, FRUSTUM_HASH_UNINITIALIZED);
     }
 
     static void PrepareRenderList(HRenderContext context)
@@ -1761,6 +1747,20 @@ namespace dmRender
         }
     }
 
+    static bool CanCacheGpuSpan(HRenderContext context, const RenderListSpan& span)
+    {
+        for (uint32_t i = 0; i < span.m_Count; ++i)
+        {
+            uint32_t index = span.m_Indices[i];
+            if (!IsGpuRenderItem(context, index) || context->m_RenderList[index].m_MajorOrder != RENDER_ORDER_BEFORE_WORLD)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     static GpuRenderListCache* PrepareGpuRenderListCache(HRenderContext context, HPredicate predicate, SortOrder sort_order)
     {
         GpuCullingContext& gpu = context->m_GpuCullingContext;
@@ -1769,15 +1769,14 @@ namespace dmRender
         {
             if (gpu.m_DrawCaches.Full())
             {
-                gpu.m_DrawCaches.OffsetCapacity(8);
+                gpu.m_DrawCaches.OffsetCapacity(dmMath::Max(8u, cursor / 2));
             }
 
             gpu.m_DrawCaches.Push(new GpuRenderListCache());
         }
 
-        GpuRenderListCache&           cache = *gpu.m_DrawCaches[cursor];
-        dmArray<GpuRenderListSource>& sources = gpu.m_DrawSources;
-        sources.SetSize(0);
+        GpuRenderListCache& cache = *gpu.m_DrawCaches[cursor];
+        uint32_t count = 0;
         for (uint32_t r = 0; r < context->m_RenderListScratch.m_Ranges.Size(); ++r)
         {
             const RenderListRange& range = context->m_RenderListScratch.m_Ranges[r];
@@ -1789,65 +1788,51 @@ namespace dmRender
             for (uint32_t s = range.m_SpanStart; s < range.m_SpanStart + range.m_SpanCount; ++s)
             {
                 const RenderListSpan& span = context->m_RenderListScratch.m_Spans[s];
-                GpuRenderListSource   source;
-                source.m_Indices = span.m_Indices;
-                source.m_Count = span.m_Count;
-                source.m_TagListKey = span.m_TagListKey;
-                source.m_Dispatch = span.m_Dispatch;
-                source.m_FrameDispatch = span.m_Dispatch ? context->m_RenderItemDispatches[span.m_Dispatch]->m_FrameDispatch : RENDERLIST_INVALID_DISPATCH;
-                source.m_Revision = span.m_Dispatch ? context->m_RenderItemDispatches[span.m_Dispatch]->m_GpuBatchRevision : 0;
-                if (sources.Full())
+                if (!span.m_Dispatch)
                 {
-                    sources.OffsetCapacity(8);
+                    // Frame-local entries have no persistent membership to reuse.
+                    cache.m_Prepared = false;
+                    return 0;
                 }
 
-                sources.Push(source);
+                if (count == cache.m_Sources.Size())
+                {
+                    if (cache.m_Sources.Full())
+                    {
+                        cache.m_Sources.OffsetCapacity(dmMath::Max(8u, count / 2));
+                    }
+
+                    GpuRenderListSource source = {};
+                    cache.m_Sources.Push(source);
+                }
+
+                const RenderItemDispatch& dispatch = *context->m_RenderItemDispatches[span.m_Dispatch];
+                GpuRenderListSource& source = cache.m_Sources[count++];
+                if (source.m_Revision != dispatch.m_GpuBatchRevision || source.m_TagListKey != span.m_TagListKey ||
+                    source.m_FrameDispatch != dispatch.m_FrameDispatch)
+                {
+                    source.m_Revision = dispatch.m_GpuBatchRevision;
+                    source.m_TagListKey = span.m_TagListKey;
+                    source.m_FrameDispatch = dispatch.m_FrameDispatch;
+                    source.m_Eligible = CanCacheGpuSpan(context, span);
+                    cache.m_Prepared = false;
+                }
+
+                if (!source.m_Eligible)
+                {
+                    return 0;
+                }
             }
         }
 
-        bool changed = cache.m_SortOrder != sort_order || cache.m_Sources.Size() != sources.Size();
-        for (uint32_t i = 0; !changed && i < sources.Size(); ++i)
+        if (count != cache.m_Sources.Size() || cache.m_SortOrder != sort_order)
         {
-            const GpuRenderListSource& a = cache.m_Sources[i];
-            const GpuRenderListSource& b = sources[i];
-            changed = a.m_Indices != b.m_Indices || a.m_Count != b.m_Count || a.m_TagListKey != b.m_TagListKey ||
-                      a.m_Dispatch != b.m_Dispatch || a.m_FrameDispatch != b.m_FrameDispatch || a.m_Revision != b.m_Revision;
-        }
-
-        if (changed)
-        {
-            cache.m_Sources.SetSize(0);
-            if (cache.m_Sources.Capacity() < sources.Size())
-            {
-                cache.m_Sources.SetCapacity(sources.Size());
-            }
-
-            cache.m_Sources.PushArray(sources.Begin(), sources.Size());
+            cache.m_Sources.SetSize(count);
             cache.m_SortOrder = sort_order;
             cache.m_Prepared = false;
-            cache.m_Eligible = !sources.Empty();
-            for (uint32_t s = 0; cache.m_Eligible && s < sources.Size(); ++s)
-            {
-                const GpuRenderListSource& source = sources[s];
-                if (!source.m_Dispatch)
-                {
-                    cache.m_Eligible = false;
-                    break;
-                }
-
-                for (uint32_t i = 0; i < source.m_Count; ++i)
-                {
-                    uint32_t index = source.m_Indices[i];
-                    if (!IsGpuRenderItem(context, index) || context->m_RenderList[index].m_MajorOrder != RENDER_ORDER_BEFORE_WORLD)
-                    {
-                        cache.m_Eligible = false;
-                        break;
-                    }
-                }
-            }
         }
 
-        return cache.m_Eligible ? &cache : 0;
+        return &cache;
     }
 
     static uint32_t GetBatchEnd(const RenderListEntry* entries, const uint32_t* indices, uint32_t start, uint32_t count)
@@ -1987,7 +1972,7 @@ namespace dmRender
         {
             const RenderListEntry& entry = context->m_RenderList[cache.m_Indices[start]];
             uint32_t end = GetBatchEnd(context->m_RenderList.Begin(), cache.m_Indices.Begin(), start, count);
-            GpuRenderListBatch batch = { start, end, (HRenderListDispatch)entry.m_Dispatch };
+            GpuRenderListBatch batch = { end, (HRenderListDispatch)entry.m_Dispatch };
             if (cache.m_Batches.Full())
             {
                 cache.m_Batches.OffsetCapacity(dmMath::Max(16u, cache.m_Batches.Capacity() / 2));
@@ -2007,15 +1992,7 @@ namespace dmRender
                                         const dmIntersection::Frustum& frustum, uint32_t frustum_hash,
                                         bool (& dispatch_used)[RENDERLIST_MAX_DISPATCHES])
     {
-        if (frustum.m_NumPlanes)
-        {
-            FrustumCulling(context, frustum, frustum_hash, predicate);
-        }
-        else
-        {
-            ResetRenderListVisibility(context, predicate);
-        }
-
+        UpdateRenderListVisibility(context, frustum, frustum_hash, predicate);
         PrepareRenderList(context);
         uint32_t tag_count = 0;
         dmhash_t* tags = 0;
@@ -2254,46 +2231,39 @@ namespace dmRender
         params.m_Operation = RENDER_LIST_OPERATION_BATCH;
         params.m_Buf = context->m_RenderList.Begin();
 
-        // Make batches for matching dispatch, batch key & minor order
-        RenderListEntry* base = context->m_RenderList.Begin();
-        uint32_t*        last = cache ? cache->m_Indices.Begin() : context->m_RenderListScratch.m_SortBuffer.Begin();
-        uint32_t         count = cache ? cache->m_Indices.Size() : context->m_RenderListScratch.m_SortBuffer.Size();
-
         {
             DM_PROFILE("Dispatch_Batch");
 
-            if (cache)
+            dmArray<uint32_t>& indices = cache ? cache->m_Indices : context->m_RenderListScratch.m_SortBuffer;
+            uint32_t batch = 0;
+            for (uint32_t start = 0; start < indices.Size();)
             {
-                for (uint32_t i = 0; i < cache->m_Batches.Size(); ++i)
+                uint32_t end;
+                HRenderListDispatch dispatch;
+                if (cache)
                 {
-                    const GpuRenderListBatch& batch = cache->m_Batches[i];
-                    const RenderListDispatch& dispatch = context->m_RenderListDispatch[batch.m_Dispatch];
-                    params.m_UserData = dispatch.m_UserData;
-                    params.m_Begin = last + batch.m_Begin;
-                    params.m_End = last + batch.m_End;
-                    dispatch.m_DispatchFn(params);
+                    const GpuRenderListBatch& cached = cache->m_Batches[batch++];
+                    end = cached.m_End;
+                    dispatch = cached.m_Dispatch;
                 }
-            }
-            else
-            {
-                for (uint32_t start = 0; start < count;)
+                else
                 {
-                    uint32_t end = GetBatchEnd(base, last, start, count);
-                    HRenderListDispatch dispatch = base[last[start]].m_Dispatch;
-                    if (dispatch != RENDERLIST_INVALID_DISPATCH)
-                    {
-                        assert(dispatch < context->m_RenderListDispatch.Size());
-                        const RenderListDispatch& d = context->m_RenderListDispatch[dispatch];
-                        params.m_UserData = d.m_UserData;
-                        params.m_Begin = last + start;
-                        params.m_End = last + end;
-                        d.m_DispatchFn(params);
-                    }
-
-                    start = end;
+                    end = GetBatchEnd(params.m_Buf, indices.Begin(), start, indices.Size());
+                    dispatch = params.m_Buf[indices[start]].m_Dispatch;
                 }
-            }
 
+                if (dispatch != RENDERLIST_INVALID_DISPATCH)
+                {
+                    assert(dispatch < context->m_RenderListDispatch.Size());
+                    const RenderListDispatch& d = context->m_RenderListDispatch[dispatch];
+                    params.m_UserData = d.m_UserData;
+                    params.m_Begin = indices.Begin() + start;
+                    params.m_End = indices.Begin() + end;
+                    d.m_DispatchFn(params);
+                }
+
+                start = end;
+            }
         }
 
         params.m_Operation = RENDER_LIST_OPERATION_END;

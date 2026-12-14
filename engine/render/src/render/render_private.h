@@ -478,19 +478,18 @@ namespace dmRender
         float    m_Data[7];
     };
 
+    // A dispatch revision is unique across registrations. Together with the tag
+    // it identifies a span without retaining a pointer into the dispatch's indices.
     struct GpuRenderListSource
     {
         uint64_t            m_Revision;
-        const uint32_t*     m_Indices;
-        uint32_t            m_Count;
         uint32_t            m_TagListKey;
-        HRenderItemDispatch m_Dispatch;
         HRenderListDispatch m_FrameDispatch;
+        uint8_t             m_Eligible;
     };
 
     struct GpuRenderListBatch
     {
-        uint32_t            m_Begin;
         uint32_t            m_End;
         HRenderListDispatch m_Dispatch;
     };
@@ -504,7 +503,6 @@ namespace dmRender
         dmArray<GpuRenderListBatch>  m_Batches;
         uint64_t                     m_Generation;
         SortOrder                    m_SortOrder;
-        bool                         m_Eligible;
         bool                         m_Prepared;
         bool                         m_CheckBatchVisibility;
     };
@@ -557,7 +555,6 @@ namespace dmRender
         // Indexed by render object, populated only up to the last indirect draw.
         dmArray<HGpuRenderBatch>     m_RenderBatches;
         dmArray<GpuRenderListCache*> m_DrawCaches;
-        dmArray<GpuRenderListSource> m_DrawSources;
         GpuRenderListCache*          m_DrawCache;
         dmGraphics::HStorageBuffer   m_WorldBuffer;
         dmGraphics::HStorageBuffer   m_BoundsBuffer;

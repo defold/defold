@@ -340,6 +340,20 @@ class GpuIndirectTest : public jc_test_base_class
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, 0, dmRender::SORT_NONE));
     }
 
+    dmGraphics::HProgram NewDebugProgram()
+    {
+        dmGraphics::ShaderDesc* desc = 0;
+        if (dmDDF::LoadMessageFromFile(DEBUG_SHADER_FILE, dmGraphics::ShaderDesc::m_DDFDescriptor, (void**)&desc) != dmDDF::RESULT_OK)
+        {
+            return 0;
+        }
+
+        char                 error[512] = {};
+        dmGraphics::HProgram program = dmGraphics::NewProgram(m_Graphics, desc, error, sizeof(error));
+        dmDDF::FreeMessage(desc);
+        return program;
+    }
+
     void CompleteFrame()
     {
 #if defined(DM_TEST_GPU_VULKAN)
@@ -427,20 +441,7 @@ class GpuIndirectTest : public jc_test_base_class
 // Unrelated unculled draws must preserve cached model callback visibility.
 TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
 {
-    FILE* file = fopen(DEBUG_SHADER_FILE, "rb");
-    ASSERT_NE((FILE*)0, file);
-    fseek(file, 0, SEEK_END);
-    uint32_t size = ftell(file);
-    rewind(file);
-    uint8_t* bytes = new uint8_t[size];
-    ASSERT_EQ(size, fread(bytes, 1, size, file));
-    fclose(file);
-    dmGraphics::ShaderDesc* desc = 0;
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(bytes, size, dmGraphics::ShaderDesc::m_DDFDescriptor, (void**)&desc));
-    delete[] bytes;
-    char                 error[512] = {};
-    dmGraphics::HProgram material_program = dmGraphics::NewProgram(m_Graphics, desc, error, sizeof(error));
-    dmDDF::FreeMessage(desc);
+    dmGraphics::HProgram material_program = NewDebugProgram();
     ASSERT_NE((dmGraphics::HProgram)0, material_program);
     GpuBatchCapture               capture = {};
     dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, CaptureGpuBatches, CaptureGpuVisibility, &capture);
@@ -733,19 +734,19 @@ TEST_F(GpuIndirectTest, PersistentCandidateBatches)
     dmRender::SetOrder(m_Render, items[0], dmRender::RENDER_ORDER_WORLD, 0);
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
-    ASSERT_FALSE(cache->m_Eligible);
+    ASSERT_FALSE(cache->m_Prepared);
     ASSERT_EQ(5u, capture.m_Count);
 
     dmRender::SetOrder(m_Render, items[0], dmRender::RENDER_ORDER_BEFORE_WORLD, 0);
     dmRender::SetBoundingAABB(m_Render, items[3], Vector3(1), Vector3(-1));
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
-    ASSERT_FALSE(cache->m_Eligible);
+    ASSERT_FALSE(cache->m_Prepared);
     ASSERT_EQ(4u, capture.m_GpuItems);
     dmRender::SetBoundingSphere(m_Render, items[3], Point3(0), 0.1f);
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
-    ASSERT_TRUE(cache->m_Eligible);
+    ASSERT_TRUE(cache->m_Prepared);
     ASSERT_EQ(5u, capture.m_GpuItems);
 
     dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_BLEND);
@@ -773,20 +774,7 @@ TEST_F(GpuIndirectTest, PersistentCandidateBatches)
 // an opaque GPU candidate cache with different membership or CPU visibility.
 TEST_F(GpuIndirectTest, CachedPredicatesAndFallback)
 {
-    FILE* file = fopen(DEBUG_SHADER_FILE, "rb");
-    ASSERT_NE((FILE*)0, file);
-    fseek(file, 0, SEEK_END);
-    uint32_t size = ftell(file);
-    rewind(file);
-    uint8_t* bytes = new uint8_t[size];
-    ASSERT_EQ(size, fread(bytes, 1, size, file));
-    fclose(file);
-    dmGraphics::ShaderDesc* desc = 0;
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(bytes, size, dmGraphics::ShaderDesc::m_DDFDescriptor, (void**)&desc));
-    delete[] bytes;
-    char                 error[512] = {};
-    dmGraphics::HProgram program = dmGraphics::NewProgram(m_Graphics, desc, error, sizeof(error));
-    dmDDF::FreeMessage(desc);
+    dmGraphics::HProgram program = NewDebugProgram();
     ASSERT_NE((dmGraphics::HProgram)0, program);
     dmRender::Material models;
     dmRender::Material others;
@@ -828,9 +816,17 @@ TEST_F(GpuIndirectTest, CachedPredicatesAndFallback)
     ASSERT_EQ(4u, capture.m_Ids[0]);
     ASSERT_EQ(5u, capture.m_Ids[1]);
     ASSERT_GT(cache->m_Generation, generation);
+
+    // Both tag ranges share one dispatch revision. Adding or dropping a range
+    // must change the candidates even though no item has been edited.
+    BeginPreparedFrame(m_Render, dispatch, 0);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+    ASSERT_EQ(6u, capture.m_GpuItems);
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(4u, capture.m_GpuItems);
+    ASSERT_EQ(0u, capture.m_Ids[0]);
+    ASSERT_EQ(3u, capture.m_Ids[3]);
     dmRender::SetMaterial(m_Render, items[3], &others);
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
@@ -874,12 +870,12 @@ TEST_F(GpuIndirectTest, CachedPredicatesAndFallback)
     entry->m_MajorOrder = dmRender::RENDER_ORDER_BEFORE_WORLD;
     dmRender::RenderListSubmit(m_Render, entry, entry + 1);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
-    ASSERT_FALSE(cache->m_Eligible);
+    ASSERT_FALSE(cache->m_Prepared);
     ASSERT_EQ(4u, capture.m_Count);
     ASSERT_EQ(3u, capture.m_GpuItems);
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
-    ASSERT_TRUE(cache->m_Eligible);
+    ASSERT_TRUE(cache->m_Prepared);
     ASSERT_EQ(3u, capture.m_Count);
     ASSERT_EQ(3u, capture.m_GpuItems);
 
@@ -1573,31 +1569,10 @@ TEST_F(GpuIndirectTest, IndirectDrawPixels)
 {
     // Both the statistics copy and the indirect draw must see the compute shader's writes.
     m_Render->m_GpuCullingContext.m_StatisticsEnabled = 1;
-    FILE* file = fopen(DEBUG_SHADER_FILE, "rb");
-    ASSERT_NE((FILE*)0, file);
-    fseek(file, 0, SEEK_END);
-    uint32_t size = ftell(file);
-    rewind(file);
-    uint8_t* bytes = new uint8_t[size];
-    ASSERT_EQ(size, fread(bytes, 1, size, file));
-    fclose(file);
-    dmGraphics::ShaderDesc* desc = 0;
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(bytes, size, dmGraphics::ShaderDesc::m_DDFDescriptor, (void**)&desc));
-    delete[] bytes;
-    char                 error[512] = {};
-    dmGraphics::HProgram program = dmGraphics::NewProgram(m_Graphics, desc, error, sizeof(error));
-    dmDDF::FreeMessage(desc);
+    dmGraphics::HProgram program = NewDebugProgram();
     ASSERT_NE((dmGraphics::HProgram)0, program);
-    dmGraphics::HUniformLocation location = dmGraphics::INVALID_UNIFORM_LOCATION;
-    for (uint32_t i = 0; i < dmGraphics::GetUniformCount(program); ++i)
-    {
-        dmGraphics::Uniform uniform;
-        dmGraphics::GetUniform(program, i, &uniform);
-        if (uniform.m_NameHash == dmHashString64("view_proj"))
-        {
-            location = uniform.m_Location;
-        }
-    }
+    dmGraphics::HUniformLocation location = dmGraphics::FindUniformLocation(program, "view_proj");
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, location);
 
     float                      vertices[] = { -0.8f, -0.8f, 0, 1, 1, 0, 0, 1, 0.8f, -0.8f, 0, 1, 1, 0, 0, 1, 0, 0.8f, 0, 1, 1, 0, 0, 1 };
     uint16_t                   indices[] = { 99, 99, 0, 1, 2 };
@@ -2180,17 +2155,8 @@ TEST_F(GpuIndirectTest, VisibleInstanceStorageLimitFallback)
 // Overlapping ordered passes must match CPU pixels with GPU culling enabled.
 TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
 {
-    FILE* file = fopen(VISIBLE_INSTANCE_SHADER_FILE, "rb");
-    ASSERT_NE((FILE*)0, file);
-    fseek(file, 0, SEEK_END);
-    uint32_t size = ftell(file);
-    rewind(file);
-    uint8_t* bytes = new uint8_t[size];
-    ASSERT_EQ(size, fread(bytes, 1, size, file));
-    fclose(file);
     dmGraphics::ShaderDesc* desc = 0;
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(bytes, size, &desc));
-    delete[] bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessageFromFile(VISIBLE_INSTANCE_SHADER_FILE, dmGraphics::ShaderDesc::m_DDFDescriptor, (void**)&desc));
     char                 error[512] = {};
     dmGraphics::HProgram program = dmGraphics::NewProgram(m_Graphics, desc, error, sizeof(error));
     ASSERT_NE((dmGraphics::HProgram)0, program);
