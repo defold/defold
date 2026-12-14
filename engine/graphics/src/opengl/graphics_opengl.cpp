@@ -6231,10 +6231,12 @@ static void LogFrameBufferError(GLenum status)
         const GLenum read_target = separate ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER;
         const bool multisampled = rt && rt->m_Base.m_SampleCount > 1;
         const bool bind_source = source_target != CURRENT_RENDER_TARGET_HANDLE || multisampled;
-        GLint previous_read = 0;
+        const bool select_read_buffer = separate && (rt || source_target == 0);
+        GLenum read_buffer = GL_COLOR_ATTACHMENT0;
+        GLint previous_read_framebuffer = 0;
         if (bind_source)
         {
-            glGetIntegerv(separate ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &previous_read);
+            glGetIntegerv(separate ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
             if (multisampled && target == context->m_CurrentRenderTarget)
             {
                 GLint previous_draw = 0;
@@ -6247,26 +6249,31 @@ static void LogFrameBufferError(GLenum status)
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw);
             }
 
-            GLuint framebuffer = rt ? GetGLHandle(context, multisampled ? rt->m_ResolveId : rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId();
+            const GLuint framebuffer = rt ? GetGLHandle(context, multisampled ? rt->m_ResolveId : rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId();
             glBindFramebuffer(read_target, framebuffer);
+            // Only framebuffer zero uses GL_BACK. On iOS the window has its own FBO.
+            if (framebuffer == 0)
+            {
+                read_buffer = GL_BACK;
+            }
         }
 
-        GLint previous_attachment = 0;
-        if (separate && rt)
+        GLint previous_read_buffer = 0;
+        if (select_read_buffer)
         {
-            glGetIntegerv(GL_READ_BUFFER, &previous_attachment);
-            PFN_glReadBuffer(GL_COLOR_ATTACHMENT0);
+            glGetIntegerv(GL_READ_BUFFER, &previous_read_buffer);
+            PFN_glReadBuffer(read_buffer);
         }
 
         const GLenum error = ReadPackedPixels(context, params, buffer);
-        if (separate && rt)
+        if (select_read_buffer)
         {
-            PFN_glReadBuffer(previous_attachment);
+            PFN_glReadBuffer(previous_read_buffer);
         }
 
         if (bind_source)
         {
-            glBindFramebuffer(read_target, previous_read);
+            glBindFramebuffer(read_target, previous_read_framebuffer);
         }
         if (error != GL_NO_ERROR)
         {

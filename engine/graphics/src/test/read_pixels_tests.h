@@ -63,6 +63,44 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
 }
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+#if defined(GL_DOUBLEBUFFER)
+// A desktop window read must use the back buffer and restore the extension's read buffer.
+static bool CheckWindowReadBuffer(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
+{
+    using namespace dmGraphics;
+    SetRenderTarget(context, 0, RenderTargetBindingParams());
+    GLint previous = 0;
+    glGetIntegerv(GL_READ_BUFFER, &previous);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 113, 45, 217, 255, 1.0f, 0);
+
+    const GLenum buffers[] = { GL_FRONT, GL_NONE };
+    const uint8_t expected[] = { 217, 45, 113, 255 };
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    bool valid = true;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(buffers); ++i)
+    {
+        glReadBuffer(buffers[i]);
+        SetRenderTarget(context, target, RenderTargetBindingParams());
+        uint8_t pixel[4] = {};
+        const ReadbackResult result = GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel));
+        SetRenderTarget(context, 0, RenderTargetBindingParams());
+        GLint restored = 0;
+        glGetIntegerv(GL_READ_BUFFER, &restored);
+        if (result != READBACK_RESULT_OK || memcmp(pixel, expected, sizeof(pixel)) || (GLenum)restored != buffers[i])
+        {
+            dmLogError("Window read with GL_READ_BUFFER 0x%x returned %d and BGRA (%u, %u, %u, %u), restored 0x%x",
+                       buffers[i], result, pixel[0], pixel[1], pixel[2], pixel[3], restored);
+            valid = false;
+        }
+    }
+
+    glReadBuffer(previous);
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    return valid;
+}
+
+#endif
+
 // An odd-width read must produce tightly packed rows and restore the caller's pixel pack state.
 static bool CheckPixelPackState(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
 {
@@ -278,6 +316,9 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             if (kind == 0 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
             {
                 valid &= CheckPixelPackState(context, target);
+#if defined(GL_DOUBLEBUFFER)
+                valid &= CheckWindowReadBuffer(context, target);
+#endif
             }
             if (kind == 1 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
             {
