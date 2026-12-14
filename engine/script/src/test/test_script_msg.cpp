@@ -864,6 +864,13 @@ TEST_F(ScriptMsgTest, TestPost)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+// Untyped messages must accept explicit nil as well as an omitted payload.
+TEST_F(ScriptMsgTest, UntypedPostAcceptsNil)
+{
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'custom')\nmsg.post('.', 'custom', nil)"));
+    ASSERT_EQ(2u, dmMessage::Consume(m_DefaultURL.m_Socket));
+}
+
 static void CheckPostedURLPaths(dmMessage::Message* message, void*)
 {
     EXPECT_EQ(dmHashString64("/target"), message->m_Receiver.m_Path);

@@ -502,7 +502,9 @@ namespace dmScript
      * @name msg.post
      * @param receiver [type:string|url|hash] The receiver must be a string in URL-format, a URL object or a hashed string.
      * @param message_id [type:string|hash] The id must be a string or a hashed string.
-     * @param [message] [type:table<any, any>|nil] a lua table with message parameters to send.
+     * @param [message] [type:table<any, any>|nil] A Lua table with message parameters.
+     * For typed messages such as `enable`, this argument must be a table if supplied.
+     * You can omit it when no fields are required. Untyped custom messages also accept `nil`.
      * @examples
      *
      * Send "enable" to the sprite "my_sprite" in "my_gameobject":
