@@ -275,7 +275,11 @@
    :override-id-generator (integer-counter)
    :cache (make-cache configuration)
    :invalidate-counters (ic/make)
-   :user-data {}})
+   :user-data {}
+   :observer (atom {:subscriptions {}
+                    :pending #{}
+                    :invalidate-counters nil
+                    :draining false})})
 
 (defn- register-undoable-changes
   [system undo-key label sequence-label undoable-changes]
@@ -397,4 +401,5 @@
    :override-id-generator (AtomicLong. (.longValue ^AtomicLong (:override-id-generator system)))
    :cache (:cache system)
    :user-data (:user-data system)
-   :invalidate-counters (:invalidate-counters system)})
+   :invalidate-counters (:invalidate-counters system)
+   :observer (atom @(:observer system))})

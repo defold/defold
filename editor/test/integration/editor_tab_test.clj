@@ -20,15 +20,22 @@
             [editor.cljfx-form-view :as cljfx-form-view]
             [editor.code.view :as code-view]
             [editor.editor-tab :as editor-tab]
+            [editor.error-reporting :as error-reporting]
+            [editor.properties-view :as properties-view]
             [editor.scene :as scene]
+            [editor.scene-visibility :as scene-visibility]
             [editor.ui :as ui]
             [editor.view :as view]
-            [integration.test-util :as test-util])
+            [editor.workspace :as workspace]
+            [integration.test-util :as test-util]
+            [util.coll :as coll]
+            [util.fn :as fn])
   (:import [javafx.collections ObservableList]
            [javafx.event Event]
            [javafx.scene Parent Scene]
            [javafx.scene.control SplitPane Tab TabPane]
-           [javafx.scene.layout AnchorPane GridPane Region VBox]))
+           [javafx.scene.layout AnchorPane GridPane Region VBox]
+           [javafx.stage Stage]))
 
 (set! *warn-on-reflection* true)
 
@@ -217,6 +224,54 @@
         (app-view/remove-invalid-tabs! (.getItems editor-tabs-split)
                                        (g/node-value app-view :open-views))
         (is (= [tab] (vec (tab-pane-tabs editor-tabs-split))))))))
+
+;; Switching away from a scene must disconnect both sidebars, even while
+;; the scene tab remains open and its view still has an outline.
+(deftest non-resource-tab-clears-sidebars-test
+  (test-util/with-loaded-project
+    (ui/run-now
+      (let [prefs (test-util/make-test-prefs)
+            root (ui/load-fxml "editor.fxml")
+            stage (doto (Stage.) (.setScene (Scene. root)))
+            _ (.applyCss root)
+            editor-tabs-split (.lookup root "#editor-tabs-split")
+            menu-bar (.lookup root "#menu-bar")
+
+            [app-view]
+            (app-view/make-app-view project stage menu-bar editor-tabs-split prefs test-util/localization)
+
+            properties-view (properties-view/make-properties-view)
+
+            scene-visibility
+            (scene-visibility/make-scene-visibility-node! prefs app-view)
+
+            resource
+            (workspace/find-resource workspace "/logic/atlas_sprite.collection")]
+        (try
+          (g/transact
+            {:undoable false}
+            [(g/connect project :_node-id app-view :project-id)
+             (g/connect project :selected-node-properties-by-resource-node app-view :selected-node-properties-by-resource-node)
+             (g/connect properties-view :_node-id app-view :properties-view)
+             (g/connect scene-visibility :_node-id app-view :scene-visibility)])
+          (.applyCss root)
+          (is (app-view/open-resource! app-view prefs test-util/localization project resource))
+          (is (= resource (g/node-value app-view :active-resource)))
+          (is (coll/not-empty (g/valid-node-value app-view :active-outline)))
+          (is (coll/not-empty (g/valid-node-value properties-view :displayed-node-properties)))
+
+          (let [tab (open-test-tab! app-view)]
+            (is (identical? tab (g/node-value app-view :active-tab)))
+            (is (nil? (g/node-value app-view :active-outline)))
+            (is (nil? (g/node-value properties-view :displayed-node-properties)))
+            ;; The old scene also reports nil when its selection clears.
+            (is (= (editor-tab/view-node-id tab)
+                   (g/node-feeding-into properties-view :displayed-node-properties))))
+          (finally
+            ;; Release the project captured by make-app-view's global notifier.
+            (error-reporting/init-disabled-functionality-notifier! fn/constantly-nil)
+            (doseq [^Tab tab (tab-pane-tabs editor-tabs-split)]
+              (Event/fireEvent tab (Event. Tab/CLOSED_EVENT)))))))))
 
 (deftest close-non-resource-tab-test
   (test-util/with-loaded-project

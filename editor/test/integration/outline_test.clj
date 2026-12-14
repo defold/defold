@@ -1444,6 +1444,35 @@
                 component
                 (volatile! (fx/create-component (pane-content-desc)))
 
+                unmount!
+                (fn unmount! []
+                  (fx/delete-component @component)
+                  (vreset! component nil))
+
+                select-second-child!
+                (fn select-second-child! []
+                  (let [^TreeView tree (fx/instance @component)
+
+                        second-child
+                        (reduce
+                          (fn [^TreeItem parent index]
+                            (.setExpanded parent true)
+                            (.get (.getChildren parent) (int index)))
+                          (.getRoot tree)
+                          [0 1 0 0])]
+                    (.clearAndSelect (.getSelectionModel tree) (.getRow tree second-child))))
+
+                selected-paths
+                (fn selected-paths []
+                  (mapv outline/entry-node-outline-key-path (g/node-value outline-view :selected-entries)))
+
+                visible-paths
+                (fn visible-paths []
+                  (mapv (comp outline/entry-node-outline-key-path :entry) (ui/selection (fx/instance @component))))
+
+                second-path [root "group" "Second" "group" "Child"]
+                first-path [root "group" "First" "group" "Child"]
+
                 selection-provider
                 (:selection-provider (ui/context (fx/instance @component)))
 
@@ -1474,12 +1503,10 @@
             (try
               (select! [child])
               (when-not mounted
-                (fx/delete-component @component)
-                (vreset! component nil))
+                (unmount!))
               (testing "A stale child selection cannot make the root cuttable"
                 (select! [root])
-                (is (= [[root]] (mapv outline/entry-node-outline-key-path
-                                      (g/node-value outline-view :selected-entries))))
+                (is (= [[root]] (selected-paths)))
                 (g/with-auto-evaluation-context evaluation-context
                   (is (= [root] (mapv (comp :node-id outline/entry-item)
                                       (handler/selection selection-provider evaluation-context)))))
@@ -1492,44 +1519,6 @@
                 (is (= 3 (child-count root [0])))
                 (is (= "First" (:label (outline root [0 2]))))
                 (is (= "Child" (:label (outline root [0 2 0 0])))))
-              (testing "A repeated child retains the second selected occurrence"
-                (let [group (outline/->OutlineEntrySelection root ["group"])
-
-                      parent-group
-                      (outline/->OutlineEntrySelection second-parent ["group"])
-
-                      path [root group second-parent parent-group child]]
-                  (select! [child])
-                  (if-not mounted
-                    (g/set-property! outline-view :tree-selection-paths #{path})
-                    (testing "Automatic hide and show preserves the selected row and paste destination"
-                      (let [^TreeView tree (fx/instance @component)
-
-                            second-child
-                            (reduce
-                              (fn [^TreeItem parent index]
-                                (.setExpanded parent true)
-                                (.get (.getChildren parent) (int index)))
-                              (.getRoot tree)
-                              [0 1 0 0])]
-                        (.clearAndSelect (.getSelectionModel tree) (.getRow tree second-child))
-                        (g/transact
-                          [(g/disconnect root :node-outline outline-view :active-outline)
-                           (g/connect state :_node-id outline-view :active-resource-node)])
-                        (select! [])
-                        (is (nil? (fx/instance @component)))
-                        (g/transact
-                          [(g/connect root :node-outline outline-view :active-outline)
-                           (g/connect root :_node-id outline-view :active-resource-node)])
-                        (select! [child])
-                        (is (identical? tree (fx/instance @component)))
-                        (is (= [path] (mapv (comp outline/entry-item-id-path :entry) (ui/selection tree)))))))
-                  (is (= [[root "group" "Second" "group" "Child"]]
-                         (mapv outline/entry-node-outline-key-path (g/node-value outline-view :selected-entries))))
-                  (run! :edit.copy)
-                  (run! :edit.paste)
-                  (is (= 1 (child-count first-parent [0]))))
-                (is (= 2 (child-count second-parent [0]))))
               (testing "Changing selection invalidates the remembered paste parent"
                 (select! [second-parent])
                 (run! :edit.copy)
@@ -1542,12 +1531,44 @@
                 (run! :edit.paste)
                 (is (= 3 (child-count root [0])))
                 (is (= 3 (child-count first-parent [0]))))
+              (testing "Copy and Paste keep the selected occurrence when Outline hides"
+                (select! [child])
+                (when-not mounted
+                  (vreset! component (fx/create-component (pane-content-desc))))
+                (select-second-child!)
+                (is (= [second-path] (visible-paths) (selected-paths)))
+                (if-not mounted
+                  (unmount!)
+                  (let [tree (fx/instance @component)]
+                    (g/transact
+                      [(g/disconnect root :node-outline outline-view :active-outline)
+                       (g/connect state :_node-id outline-view :active-resource-node)])
+                    (select! [])
+                    (is (nil? (fx/instance @component)))
+                    (g/transact
+                      [(g/connect root :node-outline outline-view :active-outline)
+                       (g/connect root :_node-id outline-view :active-resource-node)])
+                    (select! [child])
+                    (is (identical? tree (fx/instance @component)))
+                    (is (= [second-path] (visible-paths)))))
+                (is (= [second-path] (selected-paths)))
+                (run! :edit.copy)
+                (run! :edit.paste)
+                (is (= 3 (child-count first-parent [0])))
+                (is (= 2 (child-count second-parent [0]))))
+              (when-not mounted
+                (testing "Reopening an explicitly hidden Outline falls back to the first occurrence"
+                  (vreset! component (fx/create-component (pane-content-desc)))
+                  (is (= [first-path] (visible-paths) (selected-paths)))
+                  (run! :edit.copy)
+                  (run! :edit.paste)
+                  (is (= 4 (child-count first-parent [0])))
+                  (is (= 2 (child-count second-parent [0])))))
               (testing "Cut deletes the current target and Paste restores its subtree"
+                (select-second-child!)
                 (select! [second-parent child])
-                (g/set-property! outline-view :tree-selection-paths
-                  #{[root (outline/->OutlineEntrySelection root ["group"])
-                     second-parent (outline/->OutlineEntrySelection second-parent ["group"])
-                     child]})
+                (when-not mounted
+                  (unmount!))
                 (run! :edit.cut)
                 (is (nil? (g/node-by-id second-parent)))
                 (is (some? (g/node-by-id child)))

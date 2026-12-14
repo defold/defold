@@ -20,9 +20,9 @@
             [editor.engine :as engine]
             [editor.fs :as fs]
             [editor.os :as os]
-            [editor.prefs :as prefs]
             [editor.process :as process]
             [editor.protobuf :as protobuf]
+            [integration.test-util :as test-util]
             [util.http-server :as http-server])
   (:import [com.dynamo.system.proto System$Reboot]
            [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
@@ -104,7 +104,7 @@
 (deftest debug-launch-test
   (let [directory (fs/create-temp-directory! "debug-launch")
         binary (io/file directory (if (os/is-win32?) "engine.cmd" "engine.sh"))
-        settings (prefs/make :scopes {:project (io/file directory "editor_settings")} :schemas [:default])]
+        settings (test-util/make-test-prefs)]
     (try
       (spit binary (if (os/is-win32?)
                      "@echo off\r\n:next\r\nif \"%~1\"==\"\" exit /b 0\r\necho %~1\r\nshift\r\ngoto next\r\n"
@@ -177,8 +177,7 @@
 (deftest window-state-launch-test
   (let [directory (fs/create-temp-directory! "window state launch 游戏 Игра 🎮")
         binary (io/file directory (if (os/is-win32?) "engine.cmd" "engine.sh"))
-        settings (prefs/make :scopes {:project (io/file directory "editor_settings")}
-                             :schemas [:default])]
+        settings (test-util/make-test-prefs)]
     (try
       (spit binary
             (if (os/is-win32?)

@@ -19,7 +19,6 @@
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
-            [editor.fs :as fs]
             [editor.handler :as handler]
             [editor.outline :as outline]
             [editor.outline-view :as outline-view]
@@ -38,9 +37,6 @@
            [javafx.stage Stage]))
 
 (set! *warn-on-reflection* true)
-
-(defn- make-layout-test-prefs []
-  (prefs/global (fs/create-temp-file! "pane-layout-test" ".editor_settings")))
 
 ;; Extension replacements apply valid definitions atomically and report rejected
 ;; IDs afterward, preserving the initialized built-in definitions.
@@ -73,11 +69,12 @@
         (is (= {:built-in [built-in] :extension []}
                (g/node-value app-view :pane-definitions)))))))
 
-;; All contributions share five hosts, and hiding or moving tabs preserves each
-;; full pane instance and its native input state instead of adding more splits.
+;; All contributions share five hosts. Hiding a region or moving a pane
+;; preserves its content, while hiding an individual pane disposes it.
 (deftest grouped-pane-lifetime-test
   (ui/run-now
-    (let [prefs (make-layout-test-prefs)
+    (let [prefs (test-util/make-test-prefs)
+          outer-split (SplitPane.)
           left (SplitPane.)
           right (SplitPane.)
           bottom (AnchorPane.)
@@ -100,22 +97,33 @@
            {:id :variables :title "Variables" :location :right-bottom :content-desc label}
            {:id :console :title "Console" :location :bottom :content-desc label}]
 
-          describe
-          (fn describe [definitions hidden]
-            {:fx/type panes/layout
-             :panes definitions
-             :hidden hidden
-             :localization test-util/localization
-             :prefs prefs
-             :assets-split left
-             :right-split right
-             :bottom-container bottom})
+          layout
+          {:fx/type panes/layout
+           :panes descriptions
+           :hidden #{}
+           :hidden-regions #{}
+           :regions {:left {:split outer-split :content left :index 0}}
+           :localization test-util/localization
+           :prefs prefs
+           :assets-split left
+           :right-split right
+           :bottom-container bottom}
+
+          hide-panes
+          (fn hide-panes [hidden]
+            (let [panes
+                  (mapv (fn [{:keys [id] :as definition}]
+                          (if (contains? hidden id)
+                            (assoc definition :content-desc nil)
+                            definition))
+                        descriptions)]
+              (assoc layout :hidden hidden :panes panes)))
 
           watches-before
           (count (.getWatches ^IRef test-util/localization))
 
           component
-          (volatile! (fx/create-component (describe descriptions #{})))
+          (volatile! (fx/create-component layout))
 
           ^TabPane left-top (first (.getItems left))
           ^TabPane left-bottom (second (.getItems left))
@@ -131,36 +139,47 @@
         (is (= [2 2] [(count (.getItems left)) (count (.getItems right))]))
         (.select (.getSelectionModel right-bottom) variable-tab)
         (is (= :variables (get (prefs/get prefs [:window :layout :selected-tabs]) :right-bottom)))
-        (vswap! component fx/advance-component (describe descriptions #{:assets :pinned :properties}))
-        (is (= 1 (count (.getItems left))))
-        (is (identical? variable-tab (ui/selected-tab right-bottom)))
-        (vswap! component fx/advance-component (describe descriptions #{:assets :pinned :changes :outline :properties :variables}))
-        (is (= [0 0] [(count (.getItems left)) (count (.getItems right))]))
-        (is (identical? input (.getContent first-tab)))
-        (is (zero? @disposed-count))
-        (vswap! component fx/advance-component
-                (describe (mapv #(if (= :assets (:id %)) (assoc % :content-desc nil) %) descriptions) #{}))
-        (is (nil? (.getTabPane first-tab)))
-        (is (= 1 @disposed-count))
-        (vswap! component fx/advance-component
-                (describe (mapv #(if (= :pinned (:id %)) (assoc % :location :left-bottom) %) descriptions) #{}))
+        (testing "Hiding the left region keeps Assets mounted"
+          (is (= [left] (vec (.getItems outer-split))))
+          (vswap! component fx/advance-component (assoc layout :hidden-regions #{:left}))
+          (is (.isEmpty (.getItems outer-split)))
+          (is (zero? @disposed-count))
+          (vswap! component fx/advance-component layout)
+          (is (= [left] (vec (.getItems outer-split))))
+          (is (identical? first-tab (first (.getTabs left-top))))
+          (is (identical? input (.getContent first-tab)))
+          (is (zero? @disposed-count)))
         (testing "Moving a pane changes its tab owner while preserving the content"
+          (let [moved-panes
+                (mapv #(if (= :pinned (:id %)) (assoc % :location :left-bottom) %) descriptions)]
+            (vswap! component fx/advance-component (assoc layout :panes moved-panes)))
           (let [^Tab moved-tab
                 (coll/first-where #(= "Pinned" (.getText ^Tab %)) (.getTabs left-bottom))]
             (is (identical? left-bottom (.getTabPane moved-tab)))
             (is (identical? pinned-content (.getContent moved-tab)))
             (is (nil? (.getTabPane original-pinned-tab)))
-            (vswap! component fx/advance-component (describe descriptions #{}))
+            (vswap! component fx/advance-component layout)
             (let [^Tab returned-tab
                   (coll/first-where #(= "Pinned" (.getText ^Tab %)) (.getTabs left-top))]
               (is (identical? left-top (.getTabPane returned-tab)))
               (is (identical? pinned-content (.getContent returned-tab)))
               (is (nil? (.getTabPane moved-tab))))))
-        (is (not (identical? first-tab (first (.getTabs left-top)))))
-        (is (identical? input (.getContent ^Tab (first (.getTabs left-top)))))
-        (is (= "Unsaved input" (.getText input)))
-        (is (= 1 @disposed-count))
-        (is (= [2 2] [(count (.getItems left)) (count (.getItems right))]))
+        (testing "Hiding Assets individually unmounts its content"
+          (vswap! component fx/advance-component (hide-panes #{:assets}))
+          (is (nil? (.getTabPane first-tab)))
+          (is (= 1 @disposed-count))
+          (vswap! component fx/advance-component (hide-panes #{:assets :pinned :properties}))
+          (is (= 1 (count (.getItems left))))
+          (is (identical? variable-tab (ui/selected-tab right-bottom)))
+          (vswap! component fx/advance-component
+                  (hide-panes #{:assets :pinned :changes :outline :properties :variables}))
+          (is (= [0 0] [(count (.getItems left)) (count (.getItems right))]))
+          (vswap! component fx/advance-component layout)
+          (is (not (identical? first-tab (first (.getTabs left-top)))))
+          (is (identical? input (.getContent ^Tab (first (.getTabs left-top)))))
+          (is (= "Unsaved input" (.getText input)))
+          (is (= 1 @disposed-count))
+          (is (= [2 2] [(count (.getItems left)) (count (.getItems right))])))
         (finally
           (fx/delete-component @component)))
       (is (= 2 @disposed-count))
@@ -169,7 +188,7 @@
 ;; Prefs changes update tab selection and split positions without advancing the
 ;; layout from outside, and deleting the layout removes its prefs subscription.
 (deftest pane-prefs-watcher-test
-  (let [prefs (make-layout-test-prefs)
+  (let [prefs (test-util/make-test-prefs)
 
         {:keys [component left host watches-before]}
         (ui/run-now
@@ -224,7 +243,7 @@
 ;; while explicit selection replaces that preference.
 (deftest preferred-pane-selection-test
   (ui/run-now
-    (let [prefs (make-layout-test-prefs)
+    (let [prefs (test-util/make-test-prefs)
           left (SplitPane.)
           right (SplitPane.)
           bottom (AnchorPane.)
@@ -270,7 +289,7 @@
 (deftest individual-pane-visibility-test
   (test-util/with-loaded-project
     (ui/run-now
-      (let [prefs (make-layout-test-prefs)
+      (let [prefs (test-util/make-test-prefs)
             root (ui/load-fxml "editor.fxml")
 
             scene
@@ -411,7 +430,7 @@
 (deftest initially-hidden-pane-content-test
   (test-util/with-loaded-project
     (ui/run-now
-      (let [prefs (make-layout-test-prefs)
+      (let [prefs (test-util/make-test-prefs)
             root (ui/load-fxml "editor.fxml")
             scene (Scene. root)
             stage (doto (Stage.) (.setScene scene))
@@ -466,12 +485,13 @@
             (ui/advance-ui-user-data-component! scene :editor.app-view/ui nil)))
         (is (= 2 @disposed-count))))))
 
-;; Ratios restore after mounting and layout, save on divider release, and
-;; survive hiding groups without saving temporary positions on window close.
+;; Sidebars preserve the heights of Changed Files and Outline on resize.
+;; Ratios restore after mounting, save on divider release, and survive hiding
+;; groups without saving temporary positions on window close.
 (deftest restored-pane-split-positions-test
   (test-util/with-loaded-project
     (ui/run-now
-      (let [prefs (make-layout-test-prefs)
+      (let [prefs (test-util/make-test-prefs)
             root (ui/load-fxml "editor.fxml")
             scene (Scene. root)
 
@@ -515,6 +535,17 @@
                   expected (double (first (saved-split-positions id)))
                   actual (aget (.getDividerPositions split) 0)]
               (is (< (Math/abs (- expected actual)) 0.01))))
+          (testing "Growing the window preserves the heights of Changed Files and Outline"
+            (let [^SplitPane left (.lookup root "#assets-split")
+                  ^SplitPane right (.lookup root "#right-split")
+                  ^TabPane left-bottom (second (.getItems left))
+                  ^TabPane right-top (first (.getItems right))
+                  changed-files-height (.getHeight left-bottom)
+                  outline-height (.getHeight right-top)]
+              (.resize root 1200.0 1200.0)
+              (.layout root)
+              (is (= changed-files-height (.getHeight left-bottom)))
+              (is (= outline-height (.getHeight right-top)))))
           (testing "Revealing a region that started hidden restores its saved ratio"
             (is (nil? (.lookup root "#bottom-pane")))
             (.resize root 1200.0 720.0)
@@ -704,7 +735,7 @@
 ;; Its tab and empty location disappear and reappear with the same pane.
 (deftest rendered-nil-pane-test
   (ui/run-now
-    (let [prefs (make-layout-test-prefs)
+    (let [prefs (test-util/make-test-prefs)
           left (SplitPane.)
           right (SplitPane.)
           bottom (AnchorPane.)

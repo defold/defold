@@ -30,6 +30,7 @@
             [editor.targets :as targets]
             [editor.ui :as ui]
             [editor.workspace :as workspace]
+            [integration.test-util :as test-util]
             [service.log :as log]
             [support.dap-util :as dap-util]
             [support.process-util :as process-util]
@@ -63,8 +64,8 @@
       (recur))))
 
 ;; Start and replacement convert enabled editor breakpoints to DAP lines and
-;; conditions; invalidation refreshes the selected frame, and detach closes the
-;; session.
+;; conditions. Debugger panes appear on pause and hide on Continue while still
+;; attached. Invalidation refreshes the selected frame. Detach ends the session.
 (deftest debugger-session-lifecycle-test
   (test-support/with-clean-system
     (let [workspace (workspace/make-workspace "test/resources/empty_project" {} {} nil)
@@ -81,7 +82,17 @@
           view (g/make-node! debug-view/DebugView
                  :call-stack-view call-stack
                  :variables-view variables
-                 :state-changed-fn (fn [_] (.add changes true)))]
+                 :state-changed-fn (fn [_] (.add changes true)))
+
+          pane-definitions (debug-view/pane-definitions view)
+
+          visible-pane-ids
+          (fn visible-pane-ids []
+            (g/with-auto-evaluation-context evaluation-context
+              (coll/into-> pane-definitions #{}
+                (keep (fn [{:keys [id content]}]
+                        (when (content {:evaluation-context evaluation-context})
+                          id))))))]
       (dap-util/with-server
         (fn [{:keys [command arguments] :as request} _ out _]
           (case command
@@ -97,11 +108,13 @@
         (let [first-session (debug-view/current-session view)]
           (try
             (await-state! changes #(= :running (dap/status first-session)))
+            (is (= #{} (visible-pane-ids)))
             (is (= [{:line 3} {:line 5 :condition "x > 2"}]
                    (get-in (coll/first-where #(= "setBreakpoints" (:command %)) @requests) [:arguments :breakpoints])))
             (is (false? (get-in (coll/first-where #(= "attach" (:command %)) @requests) [:arguments :stopOnEntry])))
             (dap/control! first-session "pause")
             (await-state! changes #(g/with-auto-evaluation-context ec (debug-view/suspended? view ec)))
+            (is (= #{:call-stack :variables} (visible-pane-ids)))
             (ui/run-now
               (g/node-value view :update-call-stack)
               (is (= [42] (mapv :id (ui/selection call-stack)))))
@@ -114,6 +127,8 @@
                    (= (str frame-id) (:value (.getValue item))))))
             (dap/control! first-session "continue")
             (await-state! changes #(not (g/with-auto-evaluation-context ec (debug-view/suspended? view ec))))
+            (is (identical? first-session (debug-view/current-session view)))
+            (is (= #{} (visible-pane-ids)))
             (g/set-property! breakpoints :breakpoints [{:resource script :row 9 :enabled true}])
             (dap-util/with-server
               (fn [request _ out _] (dap-util/respond! out request {}))
@@ -139,7 +154,7 @@
 (deftest late-debugger-port-test
   (test-support/with-clean-system
     (let [workspace (workspace/make-workspace "test/resources/empty_project" {} {} nil)
-          prefs (prefs/global (fs/create-temp-file! "late-debugger" ".editor_settings"))
+          prefs (test-util/make-test-prefs)
           project (g/make-node! project/Project :workspace workspace)
           changes (LinkedBlockingQueue.)
           view (g/make-node! debug-view/DebugView :state-changed-fn (fn [_] (.add changes true)))
@@ -326,9 +341,7 @@
 (deftest reset-resolution-with-unwritable-state-test
   (test-support/with-clean-system
     (let [directory (fs/create-temp-directory! "window-state-reset-failure")
-          settings (prefs/make :scopes {:global (io/file directory "global_editor_settings")
-                                        :project (io/file directory "editor_settings")}
-                               :schemas [:default])
+          settings (test-util/make-test-prefs)
           workspace (workspace/make-workspace directory {} {} nil)
           project (g/make-node! project/Project :workspace workspace)
           project-settings (project/settings project)

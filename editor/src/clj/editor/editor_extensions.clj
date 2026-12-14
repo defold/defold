@@ -834,13 +834,6 @@
                :label (str "Reloading commands in " path)
                :catch nil
                (coll/pair path (rt/->clj rt commands-coercer lua-ret)))))
-         (coll/sort-by
-           key
-           (util/comparator-chain
-             ;; Built-in first
-             (util/comparator-on #(not= bundle-editor-script-name %))
-             util/natural-order
-             compare))
          (e/mapcat
            (fn [[path commands]]
              (e/keep
@@ -1023,32 +1016,44 @@
            [@bundle-editor-script-prototype]
            (:library-prototypes initial-state)
            (:project-prototypes initial-state))
-         (reduce
-           (fn [acc x]
+         (e/keep
+           (fn [x]
              (cond
                (instance? LuaError x)
-               (do
-                 (.println (rt/stderr rt) (str "Compilation failed" (some->> (ex-message x) (str ": "))))
-                 acc)
+               (let [reason (some->> (ex-message x) (str ": "))]
+                 (.println (rt/stderr rt) (str "Compilation failed" reason)))
 
                (instance? Prototype x)
                (let [proto-path (.tojstring (.-source ^Prototype x))]
-                 (if-let [module (error-handling/try-with-extension-exceptions
-                                   :rt rt
-                                   :label (str "Loading " proto-path)
-                                   :catch nil
-                                   (rt/->clj rt module-coercer (rt/invoke-immediate-1 rt {:evaluation-context evaluation-context} (rt/bind rt x))))]
-                   (-> acc
-                       (update :all add-all-entry proto-path module)
-                       (cond-> (= hooks-file-path proto-path)
-                         (assoc :hooks module)))
-                   acc))
+                 (error-handling/try-with-extension-exceptions
+                   :rt rt
+                   :label (str "Loading " proto-path)
+                   :catch nil
+                   (let [opts {:evaluation-context evaluation-context}
+                         result (rt/invoke-immediate-1 rt opts (rt/bind rt x))]
+                     (when-let [module (rt/->clj rt module-coercer result)]
+                       (coll/pair proto-path module)))))
 
                (nil? x)
-               acc
+               nil
 
                :else
-               (throw (ex-info (str "Unexpected prototype value: " x) {:prototype x}))))
+               (throw (ex-info (str "Unexpected prototype value: " x)
+                               {:prototype x})))))
+         ;; Sort after loading to preserve script initialization order.
+         (coll/sort-by
+           key
+           (util/comparator-chain
+             ;; Built-in first
+             (util/comparator-on #(not= bundle-editor-script-name %))
+             util/natural-order
+             compare))
+         (reduce
+           (fn [state [path module]]
+             (-> state
+                 (update :all add-all-entry path module)
+                 (cond-> (= hooks-file-path path)
+                   (assoc :hooks module))))
            initial-state))))
 
 (defn line-writer [f]

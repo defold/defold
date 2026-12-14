@@ -495,24 +495,6 @@
                  (proxy-super updateItem item empty)
                  (vreset! props-vol (% props this item empty))))))))))
 
-(defn wrap-dedupe-desc
-  "Renderer middleware that skips advancing if new description is the same"
-  [lifecycle]
-  (reify fx.lifecycle/Lifecycle
-    (create [_ desc opts]
-      (with-meta
-        {:desc desc
-         :child (fx.lifecycle/create lifecycle desc opts)}
-        ui/child-instance-meta))
-    (advance [_ component desc opts]
-      (if (= desc (:desc component))
-        component
-        (-> component
-            (assoc :desc desc)
-            (update :child #(fx.lifecycle/advance lifecycle % desc opts)))))
-    (delete [_ component opts]
-      (fx.lifecycle/delete lifecycle (:child component) opts))))
-
 (defn mount-renderer-and-await-result!
   "Mounts `renderer` and blocks current thread until `state-atom`'s value
   receives a `::result` key"

@@ -41,7 +41,7 @@
 
         desc
         {:fx/type fxui/ext-with-instances
-         :inputs {:a (input :a) :b nil :c {:fx/type ui/ext-value :value false}}
+         :inputs {:a (input :a) :b nil :c (input false)}
          :desc {:fx/type child}}
 
         component (volatile! (fx/create-component desc))]
@@ -50,18 +50,24 @@
         (is (= {:a :a :b nil :c false} (fx/instance @component))))
       (testing "Equal descriptions preserve input resources"
         (vswap! component fx/advance-component desc)
-        (is (= [[:created :a]] @events)))
+        (is (= {[:created :a] 1 [:created false] 1} (frequencies @events))))
       (testing "An absent dependent description preserves input resources"
         (vswap! component fx/advance-component (assoc desc :desc nil))
         (is (nil? (fx/instance @component)))
-        (is (= [[:created :a]] @events))
+        (is (= {[:created :a] 1 [:created false] 1} (frequencies @events)))
         (vswap! component fx/advance-component desc)
         (is (= {:a :a :b nil :c false} (fx/instance @component))))
       (testing "Input replacement, removal and addition precede the child"
-        (vswap! component fx/advance-component
-                (assoc desc :inputs {:a (input :replacement) :d (input :d)}))
-        (is (= {:a :replacement :d :d} (fx/instance @component)))
-        (is (= 1 (get (frequencies @events) [:deleted :a]))))
+        (let [inputs
+              (-> (:inputs desc)
+                  (dissoc :b)
+                  (assoc :a (input :replacement) :d (input :d)))]
+          (vswap! component fx/advance-component (assoc desc :inputs inputs)))
+        (is (= {:a :replacement :c false :d :d} (fx/instance @component)))
+        (let [counts (frequencies @events)]
+          (is (= 1 (get counts [:deleted :a])))
+          (is (= 1 (get counts [:created false])))
+          (is (not (contains? counts [:deleted false])))))
       (testing "The injected prop name is configurable"
         (vswap! component fx/advance-component
                 (assoc desc

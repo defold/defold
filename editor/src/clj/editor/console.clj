@@ -342,9 +342,7 @@
       (fx/create-renderer
         :error-handler error-reporting/report-exception!
         :opts {:fx.opt/map-event-handler #(handle-filter-event! state prefs %)}
-        :middleware (comp
-                      fxui/wrap-dedupe-desc
-                      (fx/wrap-map-desc #(filter-console-view filter-console-button localization %)))))))
+        :middleware (fx/wrap-map-desc #(filter-console-view filter-console-button localization %))))))
 
 (defonce ^SimpleStringProperty find-term-property (doto (SimpleStringProperty.) (.setValue "")))
 

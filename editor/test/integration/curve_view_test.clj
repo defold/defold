@@ -32,7 +32,7 @@
            [javafx.event Event]
            [javafx.scene Node]
            [javafx.scene.control Tab]
-           [javafx.scene.layout AnchorPane]
+           [javafx.scene.layout AnchorPane Region]
            [javax.vecmath Point3d]))
 
 (set! *warn-on-reflection* true)
@@ -99,11 +99,23 @@
               (g/tx-nodes-added (g/transact (g/make-node scene/SceneView)))
 
               tab (Tab.)
-              [pane dispose!] (scene/make-gl-pane! view-id {:tab tab})]
-          (is (instance? Node pane))
-          (is (nil? (ui/on-closed tab)))
-          (dispose!)
-          (is (identical? ui/null-event-dispatcher (.getEventDispatcher ^Node pane)))))
+
+              [^Region pane dispose!]
+              (scene/make-gl-pane! view-id {:tab tab :camera (camera/make-camera)})]
+          (try
+            (is (nil? (ui/on-closed tab)))
+            (scene/suspend-scene-view! view-id)
+            (.resize pane 400.0 300.0)
+            (.layout pane)
+            (is (= (types/->Region 0 400.0 0 300.0) (g/node-value view-id :viewport)))
+            (is (nil? (ui/on-closed tab)))
+            (let [dispatcher (.getEventDispatcher pane)]
+              (Event/fireEvent tab (Event. Tab/CLOSED_EVENT))
+              (is (identical? dispatcher (.getEventDispatcher pane)))
+              (is (not (identical? ui/null-event-dispatcher dispatcher))))
+            (finally
+              (dispose!)))
+          (is (identical? ui/null-event-dispatcher (.getEventDispatcher pane)))))
       (testing "Resource views attach cleanup to their tab before layout"
         (let [tab (Tab.)
 

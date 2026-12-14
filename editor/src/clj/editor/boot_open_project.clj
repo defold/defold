@@ -213,7 +213,9 @@
           [console-view console-pane dispose-console!]
           (console/make-console! workspace scene open-resource prefs localization)
           _                    (shader/init-failure-line-reporter! console/append-console-line!)
-          _                    (notifications-view/init! (g/node-value workspace :notifications) notifications localization)
+
+          dispose-notifications!
+          (notifications-view/init! (g/node-value workspace :notifications) notifications localization)
 
           [build-errors-view build-pane]
           (build-errors-view/make-build-errors-view localization
@@ -420,6 +422,7 @@
               false))))
 
       (ui/on-closed! stage (fn [_]
+                             (dispose-notifications!)
                              (dispose-console!)
                              (dispose-curve-view!)
                              (http-server/stop! web-server)

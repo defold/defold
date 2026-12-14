@@ -20,7 +20,6 @@
             [editor.app-view :as app-view]
             [editor.boot-open-project :as boot-open-project]
             [editor.camera :as camera]
-            [editor.fs :as fs]
             [editor.grid :as grid]
             [editor.math :as math]
             [editor.prefs :as prefs]
@@ -40,14 +39,6 @@
 (def ^:private default-camera-projection #'app-view/default-camera-projection)
 
 (def ^:private resource-settings-path [:scene :resource-settings])
-
-(defn- make-isolated-prefs
-  "prefs/set! mutates a process-global atom keyed by file path, and the shared
-  test prefs file would let resource-settings leak between tests, which is
-  exactly what the isolation tests below are checking. Give each test its own."
-  []
-  (let [file (fs/create-temp-file! "scene-resource-prefs-test" ".editor_settings")]
-    (prefs/make :scopes {:global file :project file} :schemas [:default])))
 
 (defn- store-camera! [prefs proj-path camera]
   (prefs/set-pref-entry-in! prefs resource-settings-path proj-path [:camera]
@@ -86,7 +77,7 @@
               :position (Point3d. -40.0 15.0 220.0)
               :rotation (math/euler->quat [0.0 45.0 0.0]))]]]
     (testing label
-      (let [prefs (make-isolated-prefs)]
+      (let [prefs (test-util/make-test-prefs)]
         (store-camera! prefs "/a.collection" camera)
         ;; try-load-camera-from-prefs rebuilds the record via make-camera and
         ;; restores only the persisted fields, so the whole Camera won't be = to
@@ -95,7 +86,7 @@
                (camera-prefs (try-load-camera-from-prefs prefs "/a.collection"))))))))
 
 (deftest stored-camera-keeps-its-2d-mode
-  (let [prefs (make-isolated-prefs)
+  (let [prefs (test-util/make-test-prefs)
         camera-2d (camera/make-camera :orthographic identity {:fov-x 1000.0 :fov-y 1000.0})
         front-view-3d (camera/frame-camera-to-axis (camera/tumble camera-2d 10.0 0.0) :+z)
         tilted-3d (camera/tumble camera-2d 10.0 0.0)]
@@ -113,7 +104,7 @@
         (is (= expected (camera/mode-2d? (try-load-camera-from-prefs prefs proj-path))))))))
 
 (deftest incomplete-stored-camera-falls-back-to-the-default
-  (let [prefs (make-isolated-prefs)
+  (let [prefs (test-util/make-test-prefs)
         camera (camera/make-camera :orthographic identity {:fov-x 1000.0 :fov-y 1000.0})]
     (testing "nothing stored for the resource"
       (is (nil? (try-load-camera-from-prefs prefs "/never-opened.collection"))))
@@ -128,7 +119,7 @@
 (deftest resource-entries-do-not-clobber-each-other
   ;; Every write rewrites the whole :object-of map, so a bad update would drop
   ;; sibling resources or the sibling key under the same resource.
-  (let [prefs (make-isolated-prefs)
+  (let [prefs (test-util/make-test-prefs)
         collection-camera (assoc (camera/make-camera :orthographic identity {:fov-x 1000.0 :fov-y 1000.0})
                             :position (Point3d. 10.0 20.0 30.0))
         go-camera (assoc (camera/make-camera :perspective identity {:fov-x 54.4 :fov-y 37.8})
@@ -153,7 +144,7 @@
 
 (deftest visibility-settings-load-per-resource
   (test-util/with-loaded-project
-    (let [prefs (make-isolated-prefs)
+    (let [prefs (test-util/make-test-prefs)
           scene-visibility (scene-visibility/make-scene-visibility-node! prefs app-view)
           stored {:filters-enabled false :filtered-renderable-tags #{:sprite :model}}]
       (prefs/set-pref-entry-in! prefs resource-settings-path "/logic/atlas_sprite.collection" [:scene-visibility] stored)
@@ -168,7 +159,7 @@
 
 (deftest visibility-settings-persist-against-the-active-resource
   (test-util/with-loaded-project
-    (let [prefs (make-isolated-prefs)
+    (let [prefs (test-util/make-test-prefs)
           scene-visibility (scene-visibility/make-scene-visibility-node! prefs app-view)
           collection-path "/logic/atlas_sprite.collection"
           go-path "/logic/atlas_sprite.go"
@@ -203,7 +194,7 @@
   ;; so a toggle can fire while no scene resource is active. The view state should
   ;; still update; it just must not invent a prefs entry.
   (test-util/with-loaded-project
-    (let [prefs (make-isolated-prefs)
+    (let [prefs (test-util/make-test-prefs)
           scene-visibility (scene-visibility/make-scene-visibility-node! prefs app-view)]
       (set-visibility-settings! scene-visibility #(assoc % :filters-enabled false))
       (is (false? (:filters-enabled (visibility-settings scene-visibility)))
@@ -225,7 +216,7 @@
 
 (deftest grid-reads-the-preset-its-camera-selects
   (test-util/with-loaded-project
-    (let [prefs (make-isolated-prefs)
+    (let [prefs (test-util/make-test-prefs)
           [_ view-id] (test-util/open-scene-view! project app-view "/logic/atlas_sprite.collection" 128 128 {:prefs prefs})
           camera-id (scene/view->camera view-id)
           ;; A preview view has no Grid: setup-view only attaches one when :grid
@@ -258,7 +249,7 @@
 ;; from other views and without changing the project-wide preset.
 (deftest synced-plane-overrides-the-preset
   (test-util/with-loaded-project
-    (let [prefs (make-isolated-prefs)
+    (let [prefs (test-util/make-test-prefs)
           [_ view-id] (test-util/open-scene-view! project app-view "/logic/atlas_sprite.collection" 128 128 {:prefs prefs})
           camera-id (scene/view->camera view-id)
           grid-id (attach-grid! camera-id grid/Grid prefs)
@@ -278,7 +269,7 @@
 ;; apply.
 (deftest sync-is-skipped-when-off-in-2d-or-with-a-fixed-plane
   (test-util/with-loaded-project
-    (let [prefs (make-isolated-prefs)
+    (let [prefs (test-util/make-test-prefs)
           [_ view-id] (test-util/open-scene-view! project app-view "/logic/atlas_sprite.collection" 128 128 {:prefs prefs})
           camera-id (scene/view->camera view-id)
           synced-planes (fn synced-planes [grid-type]
@@ -328,7 +319,7 @@
   (prefs/get prefs resource-settings-path))
 
 (deftest deleting-a-resource-drops-only-its-entry
-  (let [prefs (make-isolated-prefs)]
+  (let [prefs (test-util/make-test-prefs)]
     (seed-settings! prefs {"/a.collection" an-entry "/b.go" an-entry})
     (clean-up-resource-prefs prefs (changes :removed [(resource-change "/a.collection")]))
     (is (= {"/b.go" an-entry} (settings-of prefs)))))
@@ -336,7 +327,7 @@
 (deftest renaming-a-resource-carries-its-entry-to-the-new-path
   ;; A rename arrives with the old path in *both* :moved and :removed, and the
   ;; new path in :added. The :removed handling must not undo the move.
-  (let [prefs (make-isolated-prefs)
+  (let [prefs (test-util/make-test-prefs)
         old (resource-change "/game/asdf.sprite")
         new (resource-change "/game/rename_sprite.sprite")]
     (seed-settings! prefs {"/game/asdf.sprite" an-entry "/game/other.go" an-entry})
@@ -346,7 +337,7 @@
 
 (deftest renaming-a-folder-carries-every-entry-under-it
   ;; One sync can move many resources at once; each move is independent.
-  (let [prefs (make-isolated-prefs)
+  (let [prefs (test-util/make-test-prefs)
         moves (mapv (fn [[from to]] [(resource-change from) (resource-change to)])
                     [["/old/a.collection" "/new/a.collection"]
                      ["/old/b.go" "/new/b.go"]])]
@@ -362,7 +353,7 @@
            (settings-of prefs)))))
 
 (deftest cleanup-leaves-untracked-resources-alone
-  (let [prefs (make-isolated-prefs)
+  (let [prefs (test-util/make-test-prefs)
         old (resource-change "/never-opened.sprite")
         new (resource-change "/renamed.sprite")]
     (seed-settings! prefs {"/a.collection" an-entry})

@@ -21,7 +21,6 @@
             [editor.asset-browser :as asset-browser]
             [editor.code.data :as data]
             [editor.defold-project :as project]
-            [editor.fs :as fs]
             [editor.lsp :as lsp]
             [editor.lsp.base :as lsp.base]
             [editor.lsp.jsonrpc :as lsp.jsonrpc]
@@ -558,9 +557,7 @@
 (deftest lua-language-server-preference-test
   (with-scratch-project "test/resources/project_lsp_completion_project"
     (let [lsp (lsp/get-lsp)
-          preferences (prefs/make :scopes {:global (fs/create-temp-file! "lsp-preferences" ".editor_settings")
-                                           :project (fs/create-temp-file! "lsp-project-preferences" ".editor_settings")}
-                                  :schemas [:default])
+          preferences (test-util/make-test-prefs)
           events (a/chan 10)
           make-lua-server (fn [extension]
                             {:languages #{"lua"}

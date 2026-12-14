@@ -651,7 +651,8 @@ end")))
         (let [setter @flip]
           (rt/invoke-immediate-1 rt setter (rt/->lua false))
           @(fx/run-later)
-          (is (nil? (button-text)))
+          (ui/run-now
+            (is (nil? (fx/instance @component))))
           (rt/invoke-immediate-1 rt setter (rt/->lua true))
           @(fx/run-later)
           (is (= "1" (button-text)))
@@ -699,9 +700,9 @@ end")))
           text
           (fn text []
             (ui/run-now (.getText ^Labeled (.lookup scene ".ext-label"))))]
-      (prefs/set! prefs [:window :hidden-panes] #{})
-      (prefs/set! prefs [:window :layout :hidden-panes] #{})
-      (reload-editor-scripts! project :set-panes! (partial app-view/set-extension-panes! app-view))
+      (reload-editor-scripts! project
+                              :prefs prefs
+                              :set-panes! (partial app-view/set-extension-panes! app-view))
       (ui/run-now
         (.applyCss (.getRoot scene))
         (.layout (.getRoot scene))
@@ -887,11 +888,13 @@ Omitting conflicting editor pane :test.new-built-in defined in /first.editor_scr
                 (catch Throwable e e))))
         (is (= [2 2 2] (test-util/prop sprite-node-id :scale)))))))
 
-;; Commands from multiple editor scripts follow natural script path order.
-;; Each script keeps its declaration order.
-(deftest editor-script-command-order-test
+;; Commands and panes follow natural script path order across scripts and
+;; retain their declaration order within each script.
+(deftest editor-script-contribution-order-test
   (test-util/with-loaded-project "test/resources/editor_extensions/command_order_project"
-    (reload-editor-scripts! project)
+    (reload-editor-scripts! project :set-panes! (partial app-view/set-extension-panes! app-view))
+    (is (= [:test.z :test.a :test.middle]
+           (mapv :id (:extension (g/node-value app-view :pane-definitions)))))
     (let [command-labels (into []
                                (comp
                                  (filter (fn [{:keys [command]}]
@@ -1436,7 +1439,7 @@ editor.ui.tab({}) => {} must have the \"text\" key
     (let [output (atom [])
           prefs (prefs/project
                   "test/resources/editor_extensions/prefs_round_trip_project"
-                  (prefs/global test-util/shared-test-prefs-file))
+                  (test-util/make-test-prefs))
           _ (reload-editor-scripts! project
                                     :prefs prefs
                                     :display-output! #(swap! output conj [%1 %2]))
@@ -1458,7 +1461,7 @@ editor.ui.tab({}) => {} must have the \"text\" key
     (let [output (atom [])
           prefs (prefs/project
                   "test/resources/editor_extensions/prefs_get_set_test"
-                  (prefs/global test-util/shared-test-prefs-file))]
+                  (test-util/make-test-prefs))]
       (reload-editor-scripts! project
                               :prefs prefs
                               :display-output! #(swap! output conj [%1 %2]))
@@ -1501,7 +1504,7 @@ editor.ui.tab({}) => {} must have the \"text\" key
     (let [output (atom [])
           prefs (prefs/project
                   "test/resources/editor_extensions/prefs_schema_errors"
-                  (prefs/global test-util/shared-test-prefs-file))]
+                  (test-util/make-test-prefs))]
       (reload-editor-scripts! project
                               :prefs prefs
                               :display-output! #(swap! output conj [%1 %2]))

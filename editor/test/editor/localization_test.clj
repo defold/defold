@@ -69,8 +69,10 @@
           (localization/concat-sort-groups unsorted-group last-group))
 
         projected-items
-        (mapv #(hash-map :name (:label %)) annotated-items)]
-    (is (= ["Bravo" "Zulu" "Quebec" "Charlie" "Alpha" "Mike"]
+        [{:name "Delta"} {:name "Echo"}
+         {:name "Quebec"} {:name "Charlie"}
+         {:name "Mike"} {:name "Alpha"}]]
+    (is (= ["Delta" "Echo" "Quebec" "Charlie" "Alpha" "Mike"]
            (mapv :name
                  (localization/sort-if-annotated-by localization :name annotated-items projected-items))))
     (is (= ["Bravo" "Zulu" "Quebec" "Charlie" "Alpha" "Mike"]

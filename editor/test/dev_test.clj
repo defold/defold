@@ -16,6 +16,7 @@
   (:require [clojure.test :refer :all]
             [dev :as dev]
             [dynamo.graph :as g]
+            [editor.app-view :as app-view]
             [editor.defold-project :as project]
             [integration.test-util :as test-util]))
 
@@ -27,3 +28,20 @@
     (is (= :editor.defold-project/Project (g/node-type-kw (dev/project))))
     (is (= (project/workspace (dev/project)) (dev/workspace)))
     (is (= app-view (dev/app-view)))))
+
+;; REPL helpers must track the active resource and selection when the view
+;; supplies the outline.
+(deftest active-resource-and-selection-test
+  (test-util/with-loaded-project
+    (let [collection-node
+          (test-util/open-tab! project app-view "/logic/two_atlas_sprites.collection")
+
+          child-node (:node-id (test-util/outline collection-node [0]))]
+      (is (= collection-node (dev/active-resource)))
+      (is (= [collection-node] (dev/selection)))
+      (is (= collection-node (dev/sel)))
+
+      (app-view/select! app-view [child-node])
+      (is (= collection-node (dev/active-resource)))
+      (is (= [child-node] (dev/selection)))
+      (is (= child-node (dev/sel))))))

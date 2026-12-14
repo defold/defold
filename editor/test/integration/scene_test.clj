@@ -34,7 +34,7 @@
            [javafx.css PseudoClass]
            [javafx.event Event]
            [javafx.geometry Insets]
-           [javafx.scene Scene]
+           [javafx.scene Node Scene]
            [javafx.scene.control Tab TabPane]
            [javafx.scene.layout AnchorPane BorderStroke Pane StackPane]
            [javafx.scene.paint Color]
@@ -43,8 +43,8 @@
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
-;; The free-camera highlight belongs to a mouse-transparent overlay and adds no
-;; insets to the scene content or its tab, without initializing a GL drawable.
+;; The mouse-transparent free-camera highlight fills the viewport without
+;; adding insets to the scene content or its tab or initializing a GL drawable.
 (deftest free-camera-frame-test
   (test-util/with-loaded-project
     (ui/run-now
@@ -62,16 +62,25 @@
             tabs (TabPane. (into-array Tab [tab]))
             fx-scene (Scene. tabs)]
         (try
+          (scene/suspend-scene-view! view-id)
           (.setContent tab parent)
           (.add (.getStylesheets fx-scene) (str (io/resource "editor.css")))
+          (.resize tabs 640.0 480.0)
           (.applyCss tabs)
           (let [^Pane frame (.lookup parent ".scene-frame")
+                viewport (.getParent ^Node (g/node-value view-id :image-view))
                 ^AnchorPane wrapper (.getParent frame)
                 ^StackPane content-area (.getParent parent)]
             (is (.isMouseTransparent frame))
             (is (= Color/TRANSPARENT (.getTopStroke ^BorderStroke (first (.getStrokes (.getBorder frame))))))
             (.pseudoClassStateChanged content-area (PseudoClass/getPseudoClass "free-cam-mode-active") true)
             (.applyCss tabs)
+            (.layout tabs)
+            (let [bounds (.getBoundsInParent viewport)]
+              (is (pos? (.getWidth bounds)))
+              (is (pos? (.getHeight bounds)))
+              (is (identical? wrapper (.getParent viewport)))
+              (is (= bounds (.getBoundsInParent frame))))
             (is (not= Color/TRANSPARENT (.getTopStroke ^BorderStroke (first (.getStrokes (.getBorder frame))))))
             (is (= Insets/EMPTY (.getInsets wrapper)))
             (is (= Insets/EMPTY (.getInsets content-area)))

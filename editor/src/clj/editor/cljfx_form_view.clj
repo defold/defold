@@ -49,6 +49,7 @@
             [editor.form :as form]
             [editor.fxui :as fxui]
             [editor.fxui.combo-box :as fxui.combo-box]
+            [editor.graph-observer :as graph-observer]
             [editor.handler :as handler]
             [editor.icons :as icons]
             [editor.localization :as localization]
@@ -88,18 +89,14 @@
 (def ^:private choicebox-field-width 200)
 (def ^:private large-field-width 1000)
 
-(g/defnk produce-form-view [renderer form-data ui-state]
-  (renderer {:form-data form-data
-             :ui-state ui-state})
-  nil)
-
 (g/defnode CljfxFormView
   (inherits view/WorkbenchView)
   (output displayed-node-properties g/Any (g/constantly nil))
   (input form-data g/Any :substitute {})
   (property ui-state g/Any (default {:filter-term ""}))
-  (property renderer g/Any)
-  (output form-view g/Any :cached produce-form-view))
+  (output form-state g/Any :cached (g/fnk [form-data ui-state]
+                                     {:form-data form-data
+                                      :ui-state ui-state})))
 
 (node-types/register-node-type-name! CljfxFormView "form")
 
@@ -2020,8 +2017,16 @@
 
 ;; endregion
 
-(defn- form-view [{:keys [parent form-data ui-state resource-string-converter localization-state project]}]
-  (let [{:keys [sections values group-order default-section-name]} form-data
+(ui/defc ^:private form-view
+  {:compose [{:fx/type ui/ext-with-evaluation-context}
+             {:fx/type fxui/ext-graph-value
+              :endpoint (:form-state-endpoint props)
+              :key :form-state}
+             {:fx/type fx/ext-set-env :env {:prefs (:prefs props)}}
+             {:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}]}
+  [{:keys [parent form-state resource-string-converter localization-state project]}]
+  (let [{:keys [form-data ui-state]} form-state
+        {:keys [sections values group-order default-section-name]} form-data
         filter-term (:filter-term ui-state)
         annotated-sections (mapv #(annotate-section % values filter-term localization-state) sections)
         navigation (:navigation form-data true)]
@@ -2102,106 +2107,83 @@
                                                         localization-state
                                                         project)}}})]}}))
 
-(defn- wrap-force-refresh [f view-id]
-  (fn [event]
-    (f event)
-    (g/node-value view-id :form-view)))
+(defn- make-form-event-handler [view-id parent {:keys [workspace project localization]}]
+  (-> handle-event
+      (fx/wrap-co-effects
+        {:ui-state #(g/node-value view-id :ui-state)
+         :form-data #(g/node-value view-id :form-data)
+         :workspace (constantly workspace)
+         :project (constantly project)
+         :parent (constantly parent)
+         :localization (constantly localization)})
+      (fx/wrap-effects
+        {:dispatch fx/dispatch-effect
+         :set (fn [[path value] _]
+                (let [ops (:form-ops (g/node-value view-id :form-data))]
+                  (g/transact (form/set-value ops path value))))
+         :clear (fn [path _]
+                  (let [ops (:form-ops (g/node-value view-id :form-data))]
+                    (when (form/can-clear? ops)
+                      (g/transact (form/clear-value ops path)))))
+         :set-ui-state (fn [ui-state _event]
+                         (g/transact
+                           {:undoable false}
+                           (g/set-property view-id :ui-state ui-state)))
+         :cancel-edit (fn [x _]
+                        (cond
+                          (instance? Cell x)
+                          (fx/run-later (.cancelEdit ^Cell x))
 
-(defn- create-renderer [view-id parent workspace project prefs localization]
-  (let [resource-string-converter (make-resource-string-converter workspace)]
-    (fx/create-renderer
-      :error-handler error-reporting/report-exception!
-      :opts {:fx.opt/map-event-handler
-             (-> handle-event
-                 (fx/wrap-co-effects
-                   {:ui-state #(g/node-value view-id :ui-state)
-                    :form-data #(g/node-value view-id :form-data)
-                    :workspace (constantly workspace)
-                    :project (constantly project)
-                    :parent (constantly parent)
-                    :localization (constantly localization)})
-                 (fx/wrap-effects
-                   {:dispatch fx/dispatch-effect
-                    :set (fn [[path value] _]
-                           (let [ops (:form-ops (g/node-value view-id :form-data))]
-                             (g/transact (form/set-value ops path value))))
-                    :clear (fn [path _]
-                             (let [ops (:form-ops (g/node-value view-id :form-data))]
-                               (when (form/can-clear? ops)
-                                 (g/transact (form/clear-value ops path)))))
-                    :set-ui-state (fn [ui-state _event]
-                                    (g/transact
-                                      {:undoable false}
-                                      (g/set-property view-id :ui-state ui-state)))
-                    :cancel-edit (fn [x _]
-                                   (cond
-                                     (instance? Cell x)
-                                     (fx/run-later (.cancelEdit ^Cell x))
+                          (instance? ListView x)
+                          (.edit ^ListView x -1)))
+         :open-resource (fn [[node value] _]
+                          (ui/run-command node :file.open value))
+         :show-dialog (fn [dialog-type _]
+                        (case dialog-type
+                          :directory-not-in-project
+                          (dialogs/make-info-dialog
+                            localization
+                            {:title (localization/message "dialog.form-view.directory-not-in-project.title")
+                             :icon :icon/triangle-error
+                             :header (localization/message "dialog.form-view.directory-not-in-project.header")})
 
-                                     (instance? ListView x)
-                                     (.edit ^ListView x -1)))
-                    :open-resource (fn [[node value] _]
-                                     (ui/run-command node :file.open value))
-                    :show-dialog (fn [dialog-type _]
-                                   (case dialog-type
-                                     :directory-not-in-project
-                                     (dialogs/make-info-dialog
-                                       localization
-                                       {:title (localization/message "dialog.form-view.directory-not-in-project.title")
-                                        :icon :icon/triangle-error
-                                        :header (localization/message "dialog.form-view.directory-not-in-project.header")})
+                          :file-not-in-project
+                          (dialogs/make-info-dialog
+                            localization
+                            {:title (localization/message "dialog.form-view.file-not-in-project.title")
+                             :icon :icon/triangle-error
+                             :header (localization/message "dialog.form-view.file-not-in-project.header")})))})))
 
-                                     :file-not-in-project
-                                     (dialogs/make-info-dialog
-                                       localization
-                                       {:title (localization/message "dialog.form-view.file-not-in-project.title")
-                                        :icon :icon/triangle-error
-                                        :header (localization/message "dialog.form-view.file-not-in-project.header")})))})
-                 (wrap-force-refresh view-id))}
-
-      :middleware (comp
-                    fxui/wrap-dedupe-desc
-                    (fx/wrap-map-desc
-                      (fn [{:keys [form-data ui-state]}]
-                        {:fx/type fx/ext-set-env
-                         :env {:prefs prefs}
-                         :desc {:fx/type fx/ext-watcher
-                                :ref localization
-                                :key :localization-state
-                                :desc {:fx/type form-view
-                                       :form-data form-data
-                                       :ui-state ui-state
-                                       :parent parent
-                                       :project project
-                                       :resource-string-converter resource-string-converter}}}))))))
-
-(defn- make-form-view-node [parent resource-node workspace project prefs localization]
-  (g/make-nodes [view CljfxFormView]
-    (g/set-property view :renderer (create-renderer view parent workspace project prefs localization))
-    (g/connect resource-node :form-data view :form-data)))
-
-(defn make-form-view-node! [parent resource-node workspace project prefs localization]
+(defn- make-form-view-node! [resource-node]
   (first
     (g/tx-nodes-added
       (g/transact
         {:undoable false}
-        (make-form-view-node parent resource-node workspace project prefs localization)))))
+        (g/make-nodes [view CljfxFormView]
+          (g/connect resource-node :form-data view :form-data))))))
 
-(defn- make-form-view [parent resource-node opts]
-  (let [{:keys [workspace project prefs tab localization]} opts
-        view-id (make-form-view-node! parent resource-node workspace project prefs localization)
+(defn- wrap-refresh [handle-event!]
+  (fn handle-form-event! [event]
+    (handle-event! event)
+    (graph-observer/refresh!)))
 
-        dispose-repaint-timer!
-        (ui/node-timer!
-          parent 30 "refresh-form-view"
-          (fn [_elapsed-time]
-            (g/node-value view-id :form-view)))]
+(defn- make-form-view [parent resource-node {:keys [tab workspace project prefs localization] :as opts}]
+  (let [view-id (make-form-view-node! resource-node)
 
-    (g/node-value view-id :form-view)
-    (ui/on-closed! tab (fn [_]
-                         (dispose-repaint-timer!)
+        component
+        (fx/create-component
+          {:fx/type form-view
+           :form-state-endpoint (g/endpoint view-id :form-state)
+           :parent parent
+           :project project
+           :prefs prefs
+           :localization localization
+           :resource-string-converter (make-resource-string-converter workspace)}
+          {:fx.opt/map-event-handler (wrap-refresh (make-form-event-handler view-id parent opts))
+           :fx.opt/error-handler error-reporting/report-exception!})]
+    (ui/on-closed! tab (fn dispose-form-view! [_]
                          ;; dispose the state to e.g. unwatch the localization
-                         ((g/node-value view-id :renderer) nil)))
+                         (fx/delete-component component)))
     view-id))
 
 (defn register-view-types [workspace]

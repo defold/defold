@@ -17,11 +17,11 @@
             [clojure.test :refer :all]
             [editor.console :as console]
             [editor.engine :as engine]
-            [editor.fs :as fs]
             [editor.prefs :as prefs]
             [editor.process :as process]
             [editor.targets :as targets]
             [editor.ui :as ui]
+            [integration.test-util :as test-util]
             [support.process-util :as process-util]
             [util.fn :as fn]
             [util.http-server :as http-server])
@@ -156,7 +156,7 @@
                            (http-server/router-handler
                              {"/post/@system/exit" {"POST" ~handler}})
                            :host "127.0.0.1")]
-       (let [prefs# (prefs/global (fs/create-temp-file! "target-test" ".editor_settings"))
+       (let [prefs# (test-util/make-test-prefs)
              ^Stage stage# (ui/run-now (doto (Stage.) (.setScene (Scene. (Group.)))))]
          (try
            (binding [ui/*main-stage* (atom stage#)]

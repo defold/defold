@@ -2390,7 +2390,7 @@
                                 ;; This performs graph mutations, so needs to
                                 ;; manage its own evaluation-contexts.
                                 (refresh-scene-views! app-view dt)
-                                (graph-observer/drain-ui!))))]
+                                (graph-observer/refresh!))))]
         (ui/timer-stop-on-closed! stage refresh-timer)
         [app-view refresh-timer]))))
 

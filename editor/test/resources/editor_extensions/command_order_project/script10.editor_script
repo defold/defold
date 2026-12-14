@@ -41,4 +41,15 @@ function M.get_commands()
     }
 end
 
+function M.get_panes()
+    return {
+        editor.pane {
+            id = "test.middle",
+            title = "Middle",
+            location = "bottom",
+            render = function() return editor.ui.label {text = "Middle"} end
+        }
+    }
+end
+
 return M

@@ -16,14 +16,7 @@
   (:require [clojure.set :as set]
             [dynamo.graph :as g]
             [editor.error-reporting :as error-reporting]
-            [util.coll :as coll])
-  (:import [javafx.application Platform]))
-
-(defonce ^:private fx-observer
-  (atom {:subscriptions {}
-         :pending #{}
-         :invalidate-counters nil
-         :draining false}))
+            [util.coll :as coll]))
 
 (def ^:private unread (Object.))
 
@@ -36,26 +29,26 @@
       {:error error})))
 
 (defn subscribe!
-  "Observes one endpoint in the default graph and returns a disposer.
+  "Observes one endpoint and returns a disposer.
 
   Register and dispose from any thread. The app-view timer delivers the initial
   value and updates on the JavaFX thread, outside graph evaluation. A delivery
   already picked up may still run after disposal from another thread."
   [endpoint on-value]
-  {:pre [(identical? g/*the-system* (.getRawRoot #'g/*the-system*))]}
-  (let [subscription-id (Object.)
+  (let [system-ref g/*the-system*
+        subscription-id (Object.)
 
         subscription
         {:endpoint endpoint
          :delivered-value unread
          :on-value on-value}]
-    (swap! fx-observer
+    (swap! (:observer @system-ref)
            (fn register-subscription [state]
              (-> state
                  (assoc-in [:subscriptions subscription-id] subscription)
                  (update :pending conj subscription-id))))
     (fn unsubscribe! []
-      (swap! fx-observer
+      (swap! (:observer @system-ref)
              (fn remove-subscription [state]
                (let [subscriptions
                      (dissoc (:subscriptions state) subscription-id)]
@@ -82,7 +75,7 @@
                 (coll/pair id (read-value endpoint evaluation-context)))))
        evaluated-counters])))
 
-(defn- deliver-value! [delivered-values [id {:keys [value error]}]]
+(defn- deliver-value! [fx-observer delivered-values [id {:keys [value error]}]]
   (if-let [{:keys [delivered-value on-value]} (get-in @fx-observer [:subscriptions id])]
     (if error
       (do
@@ -99,7 +92,7 @@
           (assoc delivered-values id unread))))
     delivered-values))
 
-(defn- complete-drain! [pending invalidate-counters delivered-values]
+(defn- complete-drain! [fx-observer pending invalidate-counters delivered-values]
   (swap! fx-observer
          (fn complete-drain [{:keys [subscriptions] :as state}]
            ;; Callbacks can dispose subscriptions before the batch commits.
@@ -125,7 +118,9 @@
   callbacks are picked up by the next drain. Runs on the JavaFX thread and
   ignores nested drains."
   []
-  (let [{:keys [subscriptions pending invalidate-counters draining]}
+  (let [fx-observer (:observer @g/*the-system*)
+
+        {:keys [subscriptions pending invalidate-counters draining]}
         @fx-observer]
     (when (and (not draining) (coll/not-empty subscriptions))
       (let [current-counters (g/invalidate-counters)
@@ -137,7 +132,7 @@
                             (g/endpoint-invalidated-pred invalidate-counters current-counters)]
                         (coll/any? (partial read-required? pending invalidated?)
                                    subscriptions)))
-            (complete-drain! pending current-counters {})
+            (complete-drain! fx-observer pending current-counters {})
             (do
               (swap! fx-observer assoc :draining true)
               (try
@@ -145,17 +140,15 @@
                       (read-batch subscriptions pending invalidate-counters)
 
                       delivered-values
-                      (reduce deliver-value! {} results)]
-                  (complete-drain! pending evaluated-counters delivered-values))
+                      (reduce (partial deliver-value! fx-observer) {} results)]
+                  (complete-drain! fx-observer pending evaluated-counters delivered-values))
                 (catch Throwable error
                   (swap! fx-observer assoc :draining false)
                   (throw error)))))))))
   nil)
 
-(defn drain-ui!
+(defn refresh!
   "Delivers changes to mounted UI subscriptions on the JavaFX thread."
   []
-  {:pre [(Platform/isFxApplicationThread)
-         (identical? g/*the-system* (.getRawRoot #'g/*the-system*))]}
   (error-reporting/catch-all!
     (drain!)))

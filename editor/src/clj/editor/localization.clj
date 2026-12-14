@@ -654,8 +654,8 @@
 
   Args:
     f        localization-aware sorting function that receives the localization
-             state, a label function, and the items to sort
-             (see [[natural-sort-by]])
+             state, a label function, and a vector of items. It must return
+             the sorted items as a vector (see [[natural-sort-by]]).
     items    vector of items to annotate"
   [f items]
   {:pre [(vector? items)]}
@@ -676,25 +676,31 @@
   (natural-sort-by localization-state :label items))
 
 (defn- apply-sort [sort-fn localization-state label-fn items]
-  (if sort-fn
-    (sort-fn localization-state label-fn items)
-    items))
+  (if-not sort-fn
+    items
+    (let [ret (sort-fn localization-state label-fn items)]
+      (assert (vector? ret))
+      ret)))
 
 (defn sort-if-annotated-by
   "Apply the sort rule from annotated-items to items using label-fn.
 
-  Items must correspond to the annotated vector in source order."
+  When annotated-items has a sort rule, items must be a vector corresponding
+  to annotated-items in source order. Returns the sorted vector or, if there
+  is no sort rule, items unchanged."
   [localization-state label-fn annotated-items items]
   {:pre [(localization-state? localization-state)]}
   (apply-sort (::sort (meta annotated-items)) localization-state label-fn items))
 
 (defn sort-if-annotated
-  "Perform a localization-aware sorting of the items if they were annotated"
+  "Sort an annotated vector by localized label. Leave other items unchanged."
   [localization-state items]
   (sort-if-annotated-by localization-state :label items items))
 
 (defn concat-sort-groups
-  "Concatenate two groups, preserving their order and individual sort rules."
+  "Concatenate two groups, preserving their order and individual sort rules.
+
+  The first group must be a vector."
   [first-group second-group]
   (let [first-count (count first-group)
         sort-first (::sort (meta first-group))
@@ -704,6 +710,3 @@
         (into (apply-sort sort-first localization-state label-fn (subvec items 0 first-count))
               (apply-sort sort-second localization-state label-fn (subvec items first-count))))
       (into first-group second-group))))
-
-;; TODO:
-;;  - extensions: resource types, properties, outlines...

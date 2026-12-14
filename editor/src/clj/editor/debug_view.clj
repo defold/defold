@@ -1008,11 +1008,11 @@
       :title call-stack-pane-label
       :location :right-top
       :content (fn describe-call-stack-pane [{:keys [evaluation-context]}]
-                 (when (g/node-value debug-view :debug-session evaluation-context)
+                 (when (suspended? debug-view evaluation-context)
                    {:fx/type call-stack-pane :call-stack-view call-stack-view}))}
      {:id :variables
       :title variables-pane-label
       :location :right-bottom
       :content (fn describe-variables-pane [{:keys [evaluation-context]}]
-                 (when (g/node-value debug-view :debug-session evaluation-context)
+                 (when (suspended? debug-view evaluation-context)
                    {:fx/type variables-pane :variables-view variables-view}))}]))

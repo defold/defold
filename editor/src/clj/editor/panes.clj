@@ -22,7 +22,8 @@
             [editor.prefs :as prefs]
             [editor.ui :as ui]
             [util.coll :as coll]
-            [util.eduction :as e])
+            [util.eduction :as e]
+            [util.fn :as fn])
   (:import [java.util List]
            [javafx.event Event]
            [javafx.scene Node]
@@ -132,6 +133,11 @@
             :tabs (mapv (fn [id] {:fx/type ui/ext-value :value (get instances id)}) ids)}
      :props {prop-tab-selection {:ids ids :selected-id selected-id}}}))
 
+;; Preserve the layout from before the Structure pane was introduced.
+;; Only Assets and Properties resize with the window so Changed Files and
+;; Outline keep the heights the user chose.
+(fn/defamong ^:private resizable-with-parent? [:left-top :right-bottom])
+
 (ui/defc layout
   {:compose [{:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}
              {:fx/type fxui/ext-with-instances
@@ -166,7 +172,10 @@
                        (coll/into-> places []
                          (keep (fn [location]
                                  (when (contains? visible location)
-                                   {:fx/type ui/ext-value :fx/key location :value (get location-instances location)}))))]
+                                   {:fx/type ui/ext-value
+                                    :fx/key location
+                                    :split-pane/resizable-with-parent (resizable-with-parent? location)
+                                    :value (get location-instances location)}))))]
                    {:fx/type ext-with-split-pane-props
                     :desc {:fx/type ext-with-split-pane-props
                            :desc {:fx/type ui/ext-value :value split}

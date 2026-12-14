@@ -19,6 +19,7 @@
             [editor.defold-project :as project]
             [editor.game-object :as game-object]
             [editor.lsp :as lsp]
+            [editor.prefs :as prefs]
             [editor.properties :as properties]
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
@@ -27,6 +28,18 @@
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [support.test-support :as test-support]))
+
+;; A fresh preferences handle must not inherit global or project settings
+;; written by another test in the same process.
+(deftest make-test-prefs-isolates-both-scopes
+  (let [original (test-util/make-test-prefs)]
+    (prefs/set! original [:window :hidden-panes] #{:bottom})
+    (prefs/set! original [:bundle :open-output-directory] false)
+    (let [fresh (test-util/make-test-prefs)]
+      (is (= #{} (prefs/get fresh [:window :hidden-panes])))
+      (is (true? (prefs/get fresh [:bundle :open-output-directory])))
+      (is (= #{:bottom} (prefs/get original [:window :hidden-panes])))
+      (is (false? (prefs/get original [:bundle :open-output-directory]))))))
 
 (deftest number-type-preserving?-test
   (let [number-type-preserving? ; Silence inner assertions since we'll be triggering failures.

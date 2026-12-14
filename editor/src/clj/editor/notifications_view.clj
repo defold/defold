@@ -89,7 +89,11 @@
                             actions)}))}]}))
 
 (ui/defc ^:private notifications-view
-  {:compose [{:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}]}
+  {:compose [{:fx/type ui/ext-with-evaluation-context}
+             {:fx/type fxui/ext-graph-value
+              :endpoint (:notifications-endpoint props)
+              :key :notifications}
+             {:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}]}
   [{:keys [localization-state notifications notifications-node parent]}]
   (let [{:keys [id->notification ids]} notifications
         hidden-count (max 0 (- (count ids) 3))]
@@ -129,15 +133,12 @@
             (subvec ids hidden-count)))}}))
 
 (defn init! [notifications-node parent localization]
-  (ui/timer-start!
-    (ui/->timer 30 "notifications-view-timer"
-                (fn [_timer _elapsed _dt]
-                  (ui/advance-ui-user-data-component!
-                    parent
-                    ::view
-                    {:fx/type notifications-view
-                     :localization localization
-                     :notifications (g/node-value notifications-node :notifications)
-                     :notifications-node notifications-node
-                     :parent parent}))))
-  nil)
+  (let [component
+        (fx/create-component
+          {:fx/type notifications-view
+           :localization localization
+           :notifications-endpoint (g/endpoint notifications-node :notifications)
+           :notifications-node notifications-node
+           :parent parent})]
+    (fn dispose-notifications-view! []
+      (fx/delete-component component))))

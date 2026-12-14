@@ -130,7 +130,7 @@
          {:name "editor.pane.options"
           :type :struct
           :description "Options for an editor script pane"
-          :members [{:name "id" :types ["string"] :doc "stable pane identifier, unique across all panes; built-in ids are reserved"}
+          :members [{:name "id" :types ["string"] :doc "use a stable, dot-separated pane identifier such as <code>\"my-extension.inspector\"</code> that is unique across all panes, including built-in panes."}
                     {:name "title" :types ["string" "editor.message"] :doc "visible pane title"}
                     {:name "location" :types ["editor.pane.location"] :doc "initial placement in the editor"}
                     {:name "query?" :types ["editor.pane.query"] :doc "show the pane while the query matches"}
@@ -201,7 +201,7 @@
                      :doc "query that controls command availability and provides context to its handler functions"}
                     {:name "id?"
                      :types ["string"]
-                     :doc "keyword identifier that may be used for assigning a shortcut to a command; should be a dot-separated identifier string, e.g. <code>\"my-extension.do-stuff\"</code>"}
+                     :doc "use a dot-separated command identifier such as <code>\"my-extension.do-stuff\"</code> to let users assign a shortcut."}
                     {:name "active?"
                      :types ["fun(opts:editor.command.context):boolean"]
                      :doc "function that additionally checks if a command is active in the current context; should be fast to execute since the editor might invoke it in response to UI interactions"}

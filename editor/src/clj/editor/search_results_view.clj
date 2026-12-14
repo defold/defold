@@ -869,9 +869,7 @@
         renderer
         (fx/create-renderer
           :error-handler error-reporting/report-exception!
-          :middleware (comp
-                        fxui/wrap-dedupe-desc
-                        (fx/wrap-map-desc #'override-inspector-view parent localization))
+          :middleware (fx/wrap-map-desc #'override-inspector-view parent localization)
           :opts {:fx.opt/map-event-handler event-handler})]
 
     (refresh-view!)

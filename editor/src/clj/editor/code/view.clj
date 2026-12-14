@@ -4534,9 +4534,7 @@
                                   edited-breakpoint)
                            :edited-breakpoint nil)))
                      (ui/user-data! (ui/main-scene) ::ui/refresh-requested? true))))}
-        :middleware (comp
-                      fxui/wrap-dedupe-desc
-                      (fx/wrap-map-desc #(breakpoint-editor-view canvas %)))))
+        :middleware (fx/wrap-map-desc #(breakpoint-editor-view canvas %))))
     (fn dispose-breakpoint-editor! []
       (dispose-timer!)
       (reset! state nil))))
