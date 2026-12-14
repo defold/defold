@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "script.h"
+#include "script_private.h"
 
 #include <dmsdk/dlib/vmath.h>
 #include <assert.h>
@@ -250,13 +251,15 @@ namespace dmScript
 
     static ScriptUserType CheckUserData(lua_State* L, int index, void** userdata)
     {
-        int type = lua_type(L, index);
-        if (type != LUA_TUSERDATA)
+        if (lua_type(L, index) != LUA_TUSERDATA)
         {
             dmLogError("Argument %d is not userdata.", index);
             return SCRIPT_TYPE_UNKNOWN;
         }
-        if ((*userdata = (void*)dmScript::ToVector3(L, index)))
+
+        const uint32_t type_hash = dmScript::GetUserdataTypeHash(L, index);
+        *userdata = lua_touserdata(L, index);
+        if (type_hash == TYPE_HASHES[SCRIPT_TYPE_VECTOR3])
         {
             Vector3* v = (Vector3*)*userdata;
             if (!CheckVector3Components(v))
@@ -266,7 +269,7 @@ namespace dmScript
             }
             return SCRIPT_TYPE_VECTOR3;
         }
-        else if ((*userdata = (void*)dmScript::ToVector4(L, index)))
+        else if (type_hash == TYPE_HASHES[SCRIPT_TYPE_VECTOR4])
         {
             Vector4* v = (Vector4*)*userdata;
             if (!CheckVector4Components(v))
@@ -276,11 +279,11 @@ namespace dmScript
             }
             return SCRIPT_TYPE_VECTOR4;
         }
-        else if ((*userdata = (void*)dmScript::ToVector(L, index)))
+        else if (type_hash == TYPE_HASHES[SCRIPT_TYPE_VECTOR])
         {
             return SCRIPT_TYPE_VECTOR;
         }
-        else if ((*userdata = (void*)dmScript::ToQuat(L, index)))
+        else if (type_hash == TYPE_HASHES[SCRIPT_TYPE_QUAT])
         {
             Quat* q = (Quat*)*userdata;
             if (!CheckQuatComponents(q))
@@ -290,7 +293,7 @@ namespace dmScript
             }
             return SCRIPT_TYPE_QUAT;
         }
-        else if ((*userdata = (void*)dmScript::ToMatrix4(L, index)))
+        else if (type_hash == TYPE_HASHES[SCRIPT_TYPE_MATRIX4])
         {
             Matrix4* m = (Matrix4*)*userdata;
             if (!CheckMatrix4Components(m))
@@ -304,6 +307,8 @@ namespace dmScript
             }
             return SCRIPT_TYPE_MATRIX4;
         }
+
+        *userdata = 0;
         dmLogError("Userdata type can not be determined for argument %d.", index);
         return SCRIPT_TYPE_UNKNOWN;
     }
@@ -464,11 +469,29 @@ namespace dmScript
         return 0;
     }
 
+    template <typename T>
+    static void PushResult(lua_State* L, const T& result)
+    {
+        T* userdata = (T*)lua_newuserdata(L, sizeof(T));
+        *userdata = result;
+        lua_pushvalue(L, lua_upvalueindex(1));
+        lua_setmetatable(L, -2);
+    }
+
+    template <typename T>
+    static void PushOperatorResult(lua_State* L, const T& result, int operand_index)
+    {
+        T* userdata = (T*)lua_newuserdata(L, sizeof(T));
+        *userdata = result;
+        lua_getmetatable(L, operand_index);
+        lua_setmetatable(L, -2);
+    }
+
     static int Vector3_add(lua_State *L)
     {
         Vector3* v1 = CheckVector3(L, 1);
         Vector3* v2 = CheckVector3(L, 2);
-        PushVector3(L, *v1 + *v2);
+        PushOperatorResult(L, *v1 + *v2, 1);
         return 1;
     }
 
@@ -476,24 +499,24 @@ namespace dmScript
     {
         Vector3* v1 = CheckVector3(L, 1);
         Vector3* v2 = CheckVector3(L, 2);
-        PushVector3(L, *v1 - *v2);
+        PushOperatorResult(L, *v1 - *v2, 1);
         return 1;
     }
 
     static int Vector3_mul(lua_State *L)
     {
         Vector3* v = ToVector3(L, 1);
-        float s;
         if (v != 0)
         {
-            s = (float) luaL_checknumber(L, 2);
+            float s = (float)luaL_checknumber(L, 2);
+            PushOperatorResult(L, *v * s, 1);
         }
         else
         {
-            s = (float) luaL_checknumber(L, 1);
+            float s = (float)luaL_checknumber(L, 1);
             v = CheckVector3(L, 2);
+            PushOperatorResult(L, *v * s, 2);
         }
-        PushVector3(L, *v * s);
         return 1;
     }
 
@@ -501,14 +524,14 @@ namespace dmScript
     {
         Vector3* v = CheckVector3(L, 1);
         float s = (float) luaL_checknumber(L, 2);
-        PushVector3(L, *v / s);
+        PushOperatorResult(L, *v / s, 1);
         return 1;
     }
 
     static int Vector3_unm(lua_State *L)
     {
         Vector3* v = (Vector3*)lua_touserdata(L, 1);
-        PushVector3(L, - *v);
+        PushOperatorResult(L, -*v, 1);
         return 1;
     }
 
@@ -633,7 +656,7 @@ namespace dmScript
     {
         Vector4* v1 = CheckVector4(L, 1);
         Vector4* v2 = CheckVector4(L, 2);
-        PushVector4(L, *v1 + *v2);
+        PushOperatorResult(L, *v1 + *v2, 1);
         return 1;
     }
 
@@ -641,24 +664,24 @@ namespace dmScript
     {
         Vector4* v1 = CheckVector4(L, 1);
         Vector4* v2 = CheckVector4(L, 2);
-        PushVector4(L, *v1 - *v2);
+        PushOperatorResult(L, *v1 - *v2, 1);
         return 1;
     }
 
     static int Vector4_mul(lua_State *L)
     {
         Vector4* v = ToVector4(L, 1);
-        float s;
         if (v != 0)
         {
-            s = (float) luaL_checknumber(L, 2);
+            float s = (float)luaL_checknumber(L, 2);
+            PushOperatorResult(L, *v * s, 1);
         }
         else
         {
-            s = (float) luaL_checknumber(L, 1);
+            float s = (float)luaL_checknumber(L, 1);
             v = CheckVector4(L, 2);
+            PushOperatorResult(L, *v * s, 2);
         }
-        PushVector4(L, *v * s);
         return 1;
     }
 
@@ -666,14 +689,14 @@ namespace dmScript
     {
         Vector4* v = CheckVector4(L, 1);
         float s = (float) luaL_checknumber(L, 2);
-        PushVector4(L, *v / s);
+        PushOperatorResult(L, *v / s, 1);
         return 1;
     }
 
     static int Vector4_unm(lua_State *L)
     {
         Vector4* v = (Vector4*)lua_touserdata(L, 1);
-        PushVector4(L, - *v);
+        PushOperatorResult(L, -*v, 1);
         return 1;
     }
 
@@ -799,7 +822,7 @@ namespace dmScript
     {
         Quat* q1 = CheckQuat(L, 1);
         Quat* q2 = CheckQuat(L, 2);
-        PushQuat(L, *q1 * *q2);
+        PushOperatorResult(L, *q1 * *q2, 1);
         return 1;
     }
 
@@ -925,25 +948,26 @@ namespace dmScript
         {
             float f = (float) lua_tonumber(L, 1);
             m1 = *CheckMatrix4(L, 2);
-            PushMatrix4(L, m1 * f);
+            PushOperatorResult(L, m1 * f, 2);
         }
         else
         {
             m1 = *CheckMatrix4(L, 1);
-            Matrix4* m2 = ToMatrix4(L, 2);
-            Vector4* v = m2 != 0 ? 0 : ToVector4(L, 2);
-            if (m2 != 0)
+            const uint32_t type_hash = GetUserType(L, 2);
+            if (type_hash == TYPE_HASHES[SCRIPT_TYPE_MATRIX4])
             {
-                PushMatrix4(L, m1 * *m2);
+                const Matrix4* m2 = (const Matrix4*)lua_touserdata(L, 2);
+                PushOperatorResult(L, m1 * *m2, 1);
             }
-            else if (v != 0)
+            else if (type_hash == TYPE_HASHES[SCRIPT_TYPE_VECTOR4])
             {
-                PushVector4(L, m1 * *v);
+                const Vector4* v = (const Vector4*)lua_touserdata(L, 2);
+                PushOperatorResult(L, m1 * *v, 2);
             }
             else if (lua_isnumber(L, 2))
             {
                 float f = (float) luaL_checknumber(L, 2);
-                PushMatrix4(L, m1 * f);
+                PushOperatorResult(L, m1 * f, 1);
             }
             else
             {
@@ -1148,7 +1172,8 @@ namespace dmScript
             v.setY((float) luaL_checknumber(L, 2));
             v.setZ((float) luaL_checknumber(L, 3));
         }
-        PushVector3(L, v);
+
+        PushResult(L, v);
         return 1;
     }
 
@@ -1259,7 +1284,8 @@ namespace dmScript
             v.setZ((float) luaL_checknumber(L, 3));
             v.setW((float) luaL_checknumber(L, 4));
         }
-        PushVector4(L, v);
+
+        PushResult(L, v);
         return 1;
     }
 
@@ -1338,7 +1364,8 @@ namespace dmScript
             q.setZ((float) luaL_checknumber(L, 3));
             q.setW((float) luaL_checknumber(L, 4));
         }
-        PushQuat(L, q);
+
+        PushResult(L, q);
         return 1;
     }
 
@@ -1456,7 +1483,7 @@ namespace dmScript
     static int Quat_RotationX(lua_State* L)
     {
         float angle = (float) luaL_checknumber(L, 1);
-        PushQuat(L, Quat::rotationX(angle));
+        PushResult(L, Quat::rotationX(angle));
         return 1;
     }
 
@@ -1479,7 +1506,7 @@ namespace dmScript
     static int Quat_RotationY(lua_State* L)
     {
         float angle = (float) luaL_checknumber(L, 1);
-        PushQuat(L, Quat::rotationY(angle));
+        PushResult(L, Quat::rotationY(angle));
         return 1;
     }
 
@@ -1502,7 +1529,7 @@ namespace dmScript
     static int Quat_RotationZ(lua_State* L)
     {
         float angle = (float) luaL_checknumber(L, 1);
-        PushQuat(L, Quat::rotationZ(angle));
+        PushResult(L, Quat::rotationZ(angle));
         return 1;
     }
 
@@ -1560,7 +1587,8 @@ namespace dmScript
         {
             return luaL_error(L, "A %s.%s can only be constructed with empty argument list or from another %s.", SCRIPT_LIB_NAME, SCRIPT_TYPE_NAME_MATRIX4, SCRIPT_TYPE_NAME_MATRIX4);
         }
-        PushMatrix4(L, m);
+
+        PushResult(L, m);
         return 1;
     }
 
@@ -1772,7 +1800,7 @@ namespace dmScript
      */
     static int Matrix4_RotationX(lua_State* L)
     {
-        PushMatrix4(L, Matrix4::rotationX((float) luaL_checknumber(L, 1)));
+        PushResult(L, Matrix4::rotationX((float)luaL_checknumber(L, 1)));
         return 1;
     }
 
@@ -1842,12 +1870,12 @@ namespace dmScript
         if (v_type == SCRIPT_TYPE_VECTOR3)
         {
             const Vector3* t1 = (const Vector3*)argument;
-            PushMatrix4(L, Matrix4::translation(*t1));
+            PushResult(L, Matrix4::translation(*t1));
         }
         else if (v_type == SCRIPT_TYPE_VECTOR4)
         {
             const Vector4* t1 = (const Vector4*)argument;
-            PushMatrix4(L, Matrix4::translation(t1->getXYZ()));
+            PushResult(L, Matrix4::translation(t1->getXYZ()));
         }
         else
         {
@@ -2134,7 +2162,7 @@ namespace dmScript
     {
         Vector3* v1 = CheckVector3(L, 1);
         Vector3* v2 = CheckVector3(L, 2);
-        PushVector3(L, dmVMath::Cross(*v1, *v2));
+        PushResult(L, dmVMath::Cross(*v1, *v2));
         return 1;
     }
 
@@ -2405,7 +2433,7 @@ namespace dmScript
     static int Conj(lua_State* L)
     {
         Quat* q = CheckQuat(L, 1);
-        PushQuat(L, dmVMath::Conjugate(*q));
+        PushResult(L, dmVMath::Conjugate(*q));
         return 1;
     }
 
@@ -2431,7 +2459,7 @@ namespace dmScript
     {
         Quat* q = CheckQuat(L, 1);
         Vector3* v = CheckVector3(L, 2);
-        PushVector3(L, dmVMath::Rotate(*q, *v));
+        PushResult(L, dmVMath::Rotate(*q, *v));
         return 1;
     }
 
@@ -2833,35 +2861,23 @@ namespace dmScript
     static const luaL_reg methods[] =
     {
         {SCRIPT_TYPE_NAME_VECTOR, Vector_new},
-        {SCRIPT_TYPE_NAME_VECTOR3, Vector3_new},
-        {SCRIPT_TYPE_NAME_VECTOR4, Vector4_new},
-        {SCRIPT_TYPE_NAME_QUAT, Quat_new},
-        {SCRIPT_TYPE_NAME_MATRIX4, Matrix4_new},
         {"quat_from_to", Quat_FromTo},
         {"quat_axis_angle", Quat_AxisAngle},
         {"quat_basis", Quat_Basis},
-        {"quat_rotation_x", Quat_RotationX},
-        {"quat_rotation_y", Quat_RotationY},
-        {"quat_rotation_z", Quat_RotationZ},
         {"matrix4_frustum", Matrix4_Frustum},
         {"matrix4_look_at", Matrix4_LookAt},
         {"matrix4_orthographic", Matrix4_Orthographic},
         {"matrix4_perspective", Matrix4_Perspective},
         {"matrix4_quat", Matrix4_Quat},
         {"matrix4_axis_angle", Matrix4_AxisAngle},
-        {"matrix4_rotation_x", Matrix4_RotationX},
         {"matrix4_rotation_y", Matrix4_RotationY},
         {"matrix4_rotation_z", Matrix4_RotationZ},
-        {"matrix4_translation", Matrix4_Translation},
         {"dot", Dot},
         {"length_sqr", LengthSqr},
         {"length", Length},
         {"normalize", Normalize},
-        {"cross", Cross},
         {"lerp", Lerp},
         {"slerp", Slerp},
-        {"conj", Conj},
-        {"rotate", Rotate},
         {"project", Project},
         {"inv", Inverse},
         {"ortho_inv", OrthoInverse},
@@ -2888,17 +2904,44 @@ namespace dmScript
             uint32_t* m_TypeHash;
         } types[type_count] =
         {
-            {SCRIPT_TYPE_NAME_VECTOR, Vector_methods, Vector_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR]},
-            {SCRIPT_TYPE_NAME_VECTOR3, Vector3_methods, Vector3_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR3]},
-            {SCRIPT_TYPE_NAME_VECTOR4, Vector4_methods, Vector4_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR4]},
-            {SCRIPT_TYPE_NAME_QUAT, Quat_methods, Quat_meta, &TYPE_HASHES[SCRIPT_TYPE_QUAT]},
-            {SCRIPT_TYPE_NAME_MATRIX4, Matrix4_methods, Matrix4_meta, &TYPE_HASHES[SCRIPT_TYPE_MATRIX4]}
+            { SCRIPT_TYPE_NAME_VECTOR, Vector_methods, Vector_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR] },
+            { SCRIPT_TYPE_NAME_VECTOR3, Vector3_methods, Vector3_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR3] },
+            { SCRIPT_TYPE_NAME_VECTOR4, Vector4_methods, Vector4_meta, &TYPE_HASHES[SCRIPT_TYPE_VECTOR4] },
+            { SCRIPT_TYPE_NAME_QUAT, Quat_methods, Quat_meta, &TYPE_HASHES[SCRIPT_TYPE_QUAT] },
+            { SCRIPT_TYPE_NAME_MATRIX4, Matrix4_methods, Matrix4_meta, &TYPE_HASHES[SCRIPT_TYPE_MATRIX4] }
         };
         for (uint32_t i = 0; i < type_count; ++i)
         {
             *types[i].m_TypeHash = dmScript::RegisterUserType(L, types[i].m_Name, types[i].m_Methods, types[i].m_Metatable);
         }
+
+        static const struct
+        {
+            const char*   m_Name;
+            lua_CFunction m_Function;
+            const char*   m_ResultType;
+        } result_methods[] = {
+            { SCRIPT_TYPE_NAME_VECTOR3, Vector3_new, SCRIPT_TYPE_NAME_VECTOR3 },
+            { SCRIPT_TYPE_NAME_VECTOR4, Vector4_new, SCRIPT_TYPE_NAME_VECTOR4 },
+            { SCRIPT_TYPE_NAME_QUAT, Quat_new, SCRIPT_TYPE_NAME_QUAT },
+            { SCRIPT_TYPE_NAME_MATRIX4, Matrix4_new, SCRIPT_TYPE_NAME_MATRIX4 },
+            { "quat_rotation_x", Quat_RotationX, SCRIPT_TYPE_NAME_QUAT },
+            { "quat_rotation_y", Quat_RotationY, SCRIPT_TYPE_NAME_QUAT },
+            { "quat_rotation_z", Quat_RotationZ, SCRIPT_TYPE_NAME_QUAT },
+            { "conj", Conj, SCRIPT_TYPE_NAME_QUAT },
+            { "cross", Cross, SCRIPT_TYPE_NAME_VECTOR3 },
+            { "rotate", Rotate, SCRIPT_TYPE_NAME_VECTOR3 },
+            { "matrix4_rotation_x", Matrix4_RotationX, SCRIPT_TYPE_NAME_MATRIX4 },
+            { "matrix4_translation", Matrix4_Translation, SCRIPT_TYPE_NAME_MATRIX4 },
+        };
+
         luaL_register(L, SCRIPT_LIB_NAME, methods);
+        for (uint32_t i = 0; i < sizeof(result_methods) / sizeof(result_methods[0]); ++i)
+        {
+            luaL_getmetatable(L, result_methods[i].m_ResultType);
+            lua_pushcclosure(L, result_methods[i].m_Function, 1);
+            lua_setfield(L, -2, result_methods[i].m_Name);
+        }
         lua_pop(L, 1);
 
         assert(top == lua_gettop(L));
