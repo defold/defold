@@ -3302,6 +3302,8 @@ namespace dmRender
     *
     * Rendering stays paused while the resources are being recreated and is automatically resumed once
     * the process has finished. The work is spread across frames so the application stays responsive.
+    * While the application window is hidden, the reload waits until it is shown again, unless
+    * `engine.run_while_iconified` is set.
     * Calling it while the context is lost is an error. A context loss during the reload cancels it
     * without invoking its callbacks, so call it again after the next restore.
     *

@@ -2564,6 +2564,80 @@ TEST_F(EngineTest, ResourceReloadWaitsWhileIconified)
     ASSERT_TRUE(resumed_when_shown);
 }
 
+// A lost context can be restored while the window is hidden, and the builtin render script then starts the
+// reload. Verifies that the restore is still handled while the window is iconified, that it doesn't recreate GPU
+// objects until the window is shown, and that the reload finishes then. Guards against the restore running the
+// reload in the background, where iOS kills the app for GPU work.
+TEST_F(EngineTest, ContextRestoreWhileIconifiedWaitsForShow)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    bool initialized = InitBuiltinRenderScriptTestEngine(engine);
+
+    bool has_program = false;
+    bool lost = false;
+    bool stale_while_iconified = false;
+    bool paused_while_iconified = false;
+    bool valid_when_shown = false;
+    bool resumed_when_shown = false;
+    if (initialized)
+    {
+        dmRender::HMaterial material = engine->m_RenderContext->m_DebugRenderer.m_TypeData[0].m_RenderObject.m_Material;
+        dmGraphics::NullProgram* program = material ? (dmGraphics::NullProgram*) dmRender::GetMaterialProgram(material) : 0;
+        has_program = program != 0;
+        if (has_program)
+        {
+            dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
+            graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+            dmEngine::Step(engine);
+            lost = program->m_GpuGeneration != graphics->m_GpuGeneration;
+
+            dmGraphics::IconifyWindow(engine->m_GraphicsContext);
+            dmEngine::Step(engine);
+
+            graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+            dmEngine::Step(engine);
+            dmEngine::Step(engine);
+            stale_while_iconified = program->m_GpuGeneration != graphics->m_GpuGeneration;
+            paused_while_iconified = dmRender::IsRenderPaused(engine->m_RenderContext);
+
+            dmPlatform::ShowWindow(engine->m_Window);
+            StepWhileRenderPaused(engine);
+            valid_when_shown = program->m_GpuGeneration == graphics->m_GpuGeneration;
+            resumed_when_shown = !dmRender::IsRenderPaused(engine->m_RenderContext);
+        }
+    }
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+
+    ASSERT_TRUE(initialized);
+    ASSERT_TRUE(has_program);
+    ASSERT_TRUE(lost);
+    ASSERT_TRUE(stale_while_iconified);
+    ASSERT_TRUE(paused_while_iconified);
+    ASSERT_TRUE(valid_when_shown);
+    ASSERT_TRUE(resumed_when_shown);
+}
+
+struct ContextEventRecorder
+{
+    dmRender::RenderContextEventListener m_Forward;
+    void*                                m_ForwardUserData;
+    char                                 m_Sequence[16];
+    uint32_t                             m_Length;
+};
+static ContextEventRecorder g_ContextEventRecorder;
+
+static void RecordContextEvent(void* user_data, dmRender::RenderContextEvent event_type)
+{
+    ContextEventRecorder* recorder = &g_ContextEventRecorder;
+    if (recorder->m_Length < sizeof(recorder->m_Sequence) - 1)
+    {
+        recorder->m_Sequence[recorder->m_Length++] = event_type == dmRender::CONTEXT_LOST ? 'L' : 'R';
+    }
+    recorder->m_Forward(recorder->m_ForwardUserData, event_type);
+}
+
 // Nothing is rendered while the graphics context is lost. Verifies that the render script still receives
 // its messages in those frames. Guards against draw_debug_text messages piling up during the loss and
 // overflowing the text buffer in the first frame after the restore.

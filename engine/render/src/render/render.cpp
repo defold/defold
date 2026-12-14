@@ -283,6 +283,7 @@ namespace dmRender
         dmScript::LuaCallbackInfo*  m_FinishCallback;
         dmScript::LuaCallbackInfo*  m_ProgressCallback; // may be 0
         dmResource::HFactory        m_Factory;
+        bool                        m_Started;         // the GPU work begins on the first update, not in the call
     };
 
     static void CancelResourceReload(HRenderContext render_context)
@@ -2309,14 +2310,24 @@ namespace dmRender
 
         ResourceReloadState* state = new ResourceReloadState();
         state->m_Cursor           = 0;
+        state->m_Total            = 0;
         state->m_FinishCallback   = finish_callback;
         state->m_ProgressCallback = progress_callback;
         state->m_Factory          = factory;
+        state->m_Started          = false;
 
-        BuildReloadWorklist(factory, state);
-        state->m_Total = state->m_Worklist.Size();
-
+        // The reload is only queued here: it can be started from a context event that the engine polls while the
+        // window is hidden, and the engine runs no updates, so no GPU work, until the window is shown again (unless it
+        // runs while iconified).
         context->m_ResourceReload = state;
+        return true;
+    }
+
+    static void BeginResourceReload(HRenderContext context, ResourceReloadState* state)
+    {
+        BuildReloadWorklist(state->m_Factory, state);
+        state->m_Total   = state->m_Worklist.Size();
+        state->m_Started = true;
 
         // Restore context-owned graphics state up front, BEFORE any resource is recreated: on the web
         // this re-fetches the WebGL extension objects invalidated with the lost context (texture
@@ -2332,7 +2343,6 @@ namespace dmRender
         {
             context->m_ContextEventListener(context->m_ContextEventListenerUserData, CONTEXT_RESTORED);
         }
-        return true;
     }
 
     void UpdateResourceReload(HRenderContext context, float dt)
@@ -2344,6 +2354,11 @@ namespace dmRender
         }
 
         DM_PROFILE("UpdateResourceReload");
+
+        if (!state->m_Started)
+        {
+            BeginResourceReload(context, state);
+        }
 
         const uint64_t budget_us = 4000; // ~4 ms/frame to keep a single-threaded (HTML5) page responsive
         uint64_t start = dmTime::GetMonotonicTime();
@@ -2532,11 +2547,6 @@ namespace dmRender
     {
         // A reload in progress pauses too, so that partially reloaded resources are never drawn
         return context->m_RenderPauseReasons != 0 || context->m_ResourceReload != 0;
-    }
-
-    bool IsRenderPausedByContextLoss(HRenderContext context)
-    {
-        return (context->m_RenderPauseReasons & RENDER_PAUSE_REASON_CONTEXT_LOST) != 0;
     }
 
 }

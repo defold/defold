@@ -357,8 +357,6 @@ namespace dmRender
 
     void SetRenderPause(HRenderContext context, uint8_t is_paused);
     bool IsRenderPaused(HRenderContext context);
-    // True while rendering is paused because the graphics context was lost and its resources are not restored yet
-    bool IsRenderPausedByContextLoss(HRenderContext context);
 
     /**
      * Native listener for graphics context loss/restore, used by the engine to forward the events
@@ -375,6 +373,7 @@ namespace dmRender
      * Start recreating, in chunks across frames, all GPU resources that were created from resource
      * files (textures, shaders, buffers, meshes, render targets). Intended to be called from a render
      * script after a graphics context has been restored (e.g. WebGL context restore on HTML5).
+     * The reload is only queued here; its GPU work begins in the next UpdateResourceReload.
      * The two callbacks are owned by the render context until the reload finishes:
      *   - finish_callback(self) is invoked once when all resources have been recreated.
      *   - progress_callback(self, done, total) is invoked each frame with the running progress (optional, may be 0).
