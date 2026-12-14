@@ -380,6 +380,8 @@ namespace dmScript
                     else
                     {
                         CheckTableField(L, f);
+                        // Recursive conversions share the caller's Lua stack frame.
+                        luaL_checkstack(L, LUA_MINSTACK, "encoding a nested DDF message");
                         DoLuaTableToDDF(L, d, where, data_start, data_end, lua_gettop(L), pointer_base);
                     }
 
@@ -666,6 +668,7 @@ namespace dmScript
                     }
                     else
                     {
+                        luaL_checkstack(L, LUA_MINSTACK, "decoding a nested DDF message");
                         PushDDFFields(L, d, ptr, pointers_offset);
                     }
                 }

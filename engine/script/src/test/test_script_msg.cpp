@@ -19,6 +19,7 @@
 #include "test_script.h"
 
 #include <testmain/testmain.h>
+#include <ddf/ddf_struct.h>
 #include <dlib/dstrings.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
@@ -959,6 +960,33 @@ TEST_F(ScriptMsgTest, PostOneOf)
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
     uint32_t index = 0;
     ASSERT_EQ(5u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedChoice, &index));
+}
+
+static void PushPostedValue(dmMessage::Message* message, void* context)
+{
+    const dmDDF::Descriptor* descriptor = dmStructDDF::Value::m_DDFDescriptor;
+    ASSERT_EQ(descriptor, (const dmDDF::Descriptor*)message->m_Descriptor);
+    dmScript::PushDDF((lua_State*)context, descriptor, (const char*)message->m_Data, true);
+}
+
+// Nested lists must round-trip even when the parent tables occupy more than LUA_MINSTACK slots.
+TEST_F(ScriptMsgTest, PostNestedLists)
+{
+    int top = lua_gettop(L);
+    const char script[] =
+        "local depth = 24\n"
+        "local value = {bool = true}\n"
+        "for i = 1, depth do value = {list = {values = {value}}} end\n"
+        "msg.post('.', 'value', value)\n"
+        "return function(received)\n"
+        "    for i = 1, depth do received = received.list.values[1] end\n"
+        "    assert(received.bool == true)\n"
+        "end";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, PushPostedValue, L));
+    ASSERT_EQ(top + 2, lua_gettop(L));
+    ASSERT_EQ(0, dmScript::PCall(L, 1, 0));
+    ASSERT_EQ(top, lua_gettop(L));
 }
 
 // Fieldless messages accept tables, while messages with fields still apply defaults and require mandatory values.
