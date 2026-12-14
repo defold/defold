@@ -310,10 +310,12 @@ Vulkan command above with `test_app_graphics.exe`. For DX12, build and run
 existing line-rendering test also verifies subregion coordinates.
 
 Windows CI runs the DX12 suite on WARP. To include it in a local `run_tests`
-build, configure with `-DDEFOLD_RUN_DX12_TESTS=ON`. The suite enables the D3D12
-debug layer when Windows Graphics Tools is installed. Without it, only
-`FailedStartupUploadRestoresLayerStates` is skipped because it checks a
-specific validation error.
+build, configure with `-DDEFOLD_RUN_DX12_TESTS=ON`. Install Windows Graphics
+Tools for the D3D12 debug layer. The suite fails at startup if the layer is
+unavailable. For a local run without Graphics Tools, set
+`DEFOLD_DX12_SKIP_DEBUG_LAYER=1`. This disables validation message checks and
+skips `FailedStartupUploadRestoresLayerStates`, which expects a specific
+validation error. GitHub Actions always requires the debug layer.
 
 These commands run from the directory containing the built executables, normally
 `engine/graphics/build/<platform>/src/test` for a default CMake build.

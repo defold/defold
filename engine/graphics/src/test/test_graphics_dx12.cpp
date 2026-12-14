@@ -32,6 +32,8 @@ namespace dmGraphics
 }
 extern "C" void GraphicsAdapterDX12();
 
+static bool g_UseDebugLayer = true;
+
 static void ReleasePipeline(void*, const uint64_t*, DX12Pipeline* pipeline)
 {
     (*pipeline)->Release();
@@ -219,13 +221,6 @@ struct DX12Test : public jc_test_base_class
 
     void SetUp() override
     {
-        // Hosted runners can provide WARP without the optional Windows Graphics Tools.
-        ComPtr<ID3D12Debug> debug;
-        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
-        {
-            debug->EnableDebugLayer();
-        }
-
         ComPtr<IDXGIFactory4> factory;
         RequireHR(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
         ComPtr<IDXGIAdapter> warp;
@@ -233,7 +228,7 @@ struct DX12Test : public jc_test_base_class
         m_Context = new DX12Context();
         g_DX12Context = m_Context;
         RequireHR(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_Context->m_Device)));
-        if (debug)
+        if (g_UseDebugLayer)
         {
             RequireHR(m_Context->m_Device->QueryInterface(IID_PPV_ARGS(&m_Info)));
             D3D12_MESSAGE_ID clear_warnings[] = {
@@ -780,7 +775,7 @@ TEST_F(DX12Test, FailedStartupUploadRestoresLayerStates)
 {
     if (!m_Info)
     {
-        printf("Skipping invalid upload check because the D3D12 debug layer is unavailable.\n");
+        printf("Skipping invalid upload check because the D3D12 debug layer is disabled.\n");
         SKIP();
     }
 
@@ -2606,6 +2601,26 @@ TEST_F(DX12Test, InstanceAttributeOverridesMeshAttribute)
 
 int main(int argc, char** argv)
 {
+    // Enable validation before creating any devices. Only local runs may opt out.
+    const char* skip_debug = getenv("DEFOLD_DX12_SKIP_DEBUG_LAYER");
+    if (!getenv("GITHUB_ACTIONS") && skip_debug && strcmp(skip_debug, "1") == 0)
+    {
+        g_UseDebugLayer = false;
+        printf("Running without the D3D12 debug layer. Validation messages will not be checked.\n");
+    }
+    else
+    {
+        ComPtr<ID3D12Debug> debug;
+        HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
+        if (FAILED(hr))
+        {
+            fprintf(stderr, "Failed to get the D3D12 debug interface (0x%08x). Install Windows Graphics Tools.\n", (unsigned) hr);
+            return 1;
+        }
+
+        debug->EnableDebugLayer();
+    }
+
     GraphicsAdapterDX12();
     // The fixture supplies WARP; do not require a hardware adapter or a window.
     GetRegisteredAdapter(0)->m_IsSupportedCb = IsTestAdapterSupported;
