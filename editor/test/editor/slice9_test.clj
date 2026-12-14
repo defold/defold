@@ -325,50 +325,23 @@
       (is (identical? (get-in edited-scene [:renderable :user-data :initial-frame-data])
                       (:frame-data (edited-update (assoc next-state :frame 10) {:dt 0.0})))))))
 
-;; Only samplers with the selected animation use the matching image and their
-;; own flip. Missing animations must leave zero UVs in their original slots.
-(deftest sprite-secondary-image-name-test
-  (let [corners [[0.0 0.0] [0.0 0.5] [0.5 0.5] [0.5 0.0]]
-        other-corners [[0.5 0.5] [0.5 1.0] [1.0 1.0] [1.0 0.5]]
+;; Missing animations leave zero UVs in their original slots while subsequent
+;; samplers use their own frame's page and flip.
+(deftest sprite-secondary-sampler-slots-test
+  (let [animation {:frames [frame]}
 
-        animation
-        {:id "walk" :start 2 :end 3 :fps 1 :playback :playback-loop-forward}
-
-        texture-set
-        {:width 64
-         :height 64
-         :tex-coords (float-bytes (coll/into-> [corners other-corners] [] cat cat))
-         :tex-dims (float-bytes [32 32 32 32])
-         :frame-indices [0 1 1]
-         :image-name-hashes [11 22 33]
-         :page-indices [0 1]
-         :geometries [{:trim-mode :sprite-trim-mode-off} {:trim-mode :sprite-trim-mode-off}]
-         :animations [animation]}
-
-        primary (texture-set/make-anim-data texture-set [nil nil nil])
-
-        ;; The mask has the driving image, but its only animation is idle.
-        mask
-        (texture-set/make-anim-data
-          (assoc-in texture-set [:animations 0 :id] "idle")
-          [nil nil nil])
-
-        ;; Hash 22 names physical image 0. The secondary animation plays image
-        ;; 1, so indexing its frames would pick the wrong UVs.
-        secondary
-        (texture-set/make-anim-data
-          (assoc texture-set
-            :image-name-hashes [44 55 22 66]
-            :frame-indices [0 1 0 1]
-            :animations [(assoc animation :start 3 :end 4 :flip-horizontal 1)])
-          [nil nil nil nil])
+        normal-frame
+        (assoc frame
+          :page-index 1
+          :flip-horizontal true
+          :tex-coords [[0.0 0.0] [0.0 0.5] [0.5 0.5] [0.5 0.0]])
 
         scene-infos
         (sprite/produce-scene-infos
-          {:scene-infos [{:sampler "diffuse" :anim-data primary :gpu-texture @texture/white-pixel}
+          {:scene-infos [{:sampler "diffuse" :anim-data {"walk" animation} :gpu-texture @texture/white-pixel}
                          {:sampler "empty" :anim-data {} :gpu-texture @texture/white-pixel}
-                         {:sampler "mask" :anim-data mask :gpu-texture @texture/white-pixel}
-                         {:sampler "normal" :anim-data secondary :gpu-texture @texture/white-pixel}]
+                         {:sampler "mask" :anim-data {"idle" animation} :gpu-texture @texture/white-pixel}
+                         {:sampler "normal" :anim-data {"walk" {:frames [normal-frame]}} :gpu-texture @texture/white-pixel}]
            :default-animation "walk"
            :default-tex-params {}
            :material-samplers []})
@@ -383,7 +356,7 @@
         (get-in scene [:renderable :user-data :initial-frame-data :texcoord-datas])]
     (is (= [["diffuse" [0]] ["empty" [1]] ["mask" [2]] ["normal" [3]]]
            (mapv (juxt :sampler (comp :texture-units :gpu-texture)) scene-infos)))
-    (is (= [1 0 0 0] (mapv :page-index channels)))
+    (is (= [2 0 0 1] (mapv :page-index channels)))
     (is (= (vec (repeat 6 [0.0 0.0]))
            (:uv-data (channels 1))
            (:uv-data (channels 2))))
@@ -393,9 +366,7 @@
 ;; Two nine-slice sprites share scratch storage. A missing middle sampler must
 ;; overwrite all 54 UVs and preserve both the next sampler and the next sprite.
 (deftest missing-slice9-sampler-overwrites-reused-buffer-test
-  (let [matched (assoc frame :image-name-hash 7)
-        primary {:frames [matched]}
-        present {:frames [frame] :image-name-hash->frame {7 frame}}
+  (let [present {:frames [frame]}
 
         frame-data
         (fn frame-data [middle]
@@ -405,11 +376,11 @@
                    :size [64.0 32.0]
                    :slice9 [2.0 3.0 4.0 5.0]
                    :scene-infos (mapv #(hash-map :animation %)
-                                      [primary middle present])})]
+                                      [present middle present])})]
             (get-in scene [:renderable :user-data :initial-frame-data])))
 
         full (frame-data present)
-        missing (frame-data {:frames [frame]})
+        missing (frame-data {:frames []})
 
         texcoord
         {:semantic-type :semantic-type-texcoord :vector-type :vector-type-vec2 :data-type :type-float}

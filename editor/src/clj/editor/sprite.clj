@@ -64,18 +64,8 @@
 ; Render assets
 (def outline-shader shaders/basic-color-straight-alpha-world-space)
 
-(defn- secondary-animation-frame
-  [{:keys [flip-horizontal flip-vertical frames image-name-hash->frame]} image-name-hash frame-index]
-  (if-not image-name-hash
-    (get frames frame-index)
-    (when-let [frame (and image-name-hash->frame (image-name-hash->frame image-name-hash))]
-      (assoc frame
-        :flip-horizontal flip-horizontal
-        :flip-vertical flip-vertical))))
-
 (defn- make-frame-data [animations size-mode size slice9 frame-index]
   (let [primary-frame (get (:frames (first animations)) frame-index)
-        image-name-hash (:image-name-hash primary-frame)
         slice9 (when-not (:use-geometries primary-frame) slice9)
 
         primary-vertex-data
@@ -83,9 +73,8 @@
 
         texcoord-datas
         (coll/into-> (subvec animations 1) [primary-vertex-data]
-          (map (fn [animation]
-                 (let [secondary-frame
-                       (secondary-animation-frame animation image-name-hash frame-index)]
+          (map (fn [{:keys [frames]}]
+                 (let [secondary-frame (get frames frame-index)]
                    (texture-set/secondary-texcoord-data
                      primary-frame primary-vertex-data secondary-frame size-mode size slice9 :pivot-center)))))]
     {:texcoord-datas texcoord-datas
@@ -95,7 +84,8 @@
 (defn- renderable-frame-data [{:keys [updatable user-data]}]
   (let [{:keys [frame-data geometry-version]} (:state updatable)]
     ;; Playback state can survive edits to the sprite or its texture set.
-    (if (and frame-data (identical? geometry-version (:geometry-version updatable)))
+    (if (and frame-data
+             (identical? geometry-version (:geometry-version updatable)))
       frame-data
       (:initial-frame-data user-data))))
 

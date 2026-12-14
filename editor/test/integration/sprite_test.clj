@@ -69,18 +69,18 @@
               (is (not (g/error? (g/node-value sprite :build-targets))))
               (is (not (g/error? (g/node-value sprite :scene)))))))))))
 
-;; Both atlases define walk. A missing frame image must zero every secondary UV
-;; even when the secondary animation has its own image at the same frame index.
-(deftest missing-secondary-frame-image
+;; A missing secondary frame should zero only that sampler's UVs.
+(deftest missing-secondary-animation-frame
   (test-util/with-scratch-project "test/resources/test_project"
-    (doseq [[atlas-path second-image] [["/sprite/diffuse.atlas" "/graphics/block.png"]
-                                       ["/sprite/normal.atlas" "/graphics/pow.png"]]]
+    (doseq [[atlas-path images]
+            [["/sprite/diffuse.atlas" ["/graphics/ball.png" "/graphics/pow.png" "/graphics/block.png"]]
+             ["/sprite/normal.atlas" ["/graphics/ball.png" "/graphics/pow.png"]]]]
       (test-util/make-resource!
         workspace atlas-path
         {:animations [{:id "walk"
                        :fps 1
                        :playback :playback-loop-forward
-                       :images [{:image "/graphics/ball.png"} {:image second-image}]}]}))
+                       :images (mapv #(hash-map :image %) images)}]}))
     (test-util/make-resource!
       workspace "/sprite/walk.sprite"
       {:default-animation "walk"
@@ -98,14 +98,23 @@
             first-frame
             (get-in scene [:renderable :user-data :initial-frame-data])
 
-            second-frame
-            (:frame-data (update-fn initial-state {:dt 1.0}))]
+            second-state (update-fn initial-state {:dt 1.0})
+            third-state (update-fn second-state {:dt 1.0})
+
+            normal-atlas
+            (test-util/resource-node project "/sprite/normal.atlas")
+
+            normal-frames
+            (get-in (g/node-value normal-atlas :anim-data) ["walk" :frames])]
         (testing "both samplers use all four UV corners for the shared image"
           (is (= [4 4] (mapv (comp count set :uv-data) (:texcoord-datas first-frame)))))
-        (testing "only the secondary sampler has zero UVs for the missing image"
-          (is (= 4 (count (set (get-in second-frame [:texcoord-datas 0 :uv-data])))))
+        (testing "the second frame uses pow from the normal atlas"
+          (is (= (set (:tex-coords (normal-frames 1)))
+                 (set (get-in second-state [:frame-data :texcoord-datas 1 :uv-data])))))
+        (testing "only the secondary sampler has zero UVs for the missing block image"
+          (is (= 4 (count (set (get-in third-state [:frame-data :texcoord-datas 0 :uv-data])))))
           (is (= (vec (repeat 6 [0.0 0.0]))
-                 (get-in second-frame [:texcoord-datas 1 :uv-data])))))
+                 (get-in third-state [:frame-data :texcoord-datas 1 :uv-data])))))
 
       (testing "omitting the entire animation still fails editor validation"
         (test-util/prop! sprite :__sampler__texture_normal__0
