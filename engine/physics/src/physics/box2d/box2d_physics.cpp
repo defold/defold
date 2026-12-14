@@ -1520,6 +1520,12 @@ namespace dmPhysics
         uint32_t index = row * shape_data->m_ColumnCount + column;
         assert(index < shape_data->m_RowCount * shape_data->m_ColumnCount);
 
+        // A tile without a hull must clear the previous polygon just like an empty cell.
+        if (hull != B2GRIDSHAPE_EMPTY_CELL && shape_data->m_HullSet->m_Hulls[hull].m_Count == 0)
+        {
+            hull = B2GRIDSHAPE_EMPTY_CELL;
+        }
+
         GridShapeData::Cell* cell = &shape_data->m_Cells[index];
         bool hull_changed = cell->m_Index != hull;
         cell->m_Index = hull;
@@ -1531,15 +1537,9 @@ namespace dmPhysics
 
         uint64_t opaque_id = ToOpaqueHandle(shape_data->m_CellPolygonShapes[index]);
 
-        // treat cells with an empty hull as an empty cell
         if (hull != B2GRIDSHAPE_EMPTY_CELL)
         {
-            HullSet::Hull& h = shape_data->m_HullSet->m_Hulls[hull];
-            if (h.m_Count == 0)
-            {
-                cell->m_Index = B2GRIDSHAPE_EMPTY_CELL;
-            }
-            else if (opaque_id == 0)
+            if (opaque_id == 0)
             {
                 CreateGridCellShape(collision_object, shape_index, index);
             }

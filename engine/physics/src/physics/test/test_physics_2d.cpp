@@ -29,6 +29,7 @@
 #endif
 
 #include <vector>
+#include <dlib/array.h>
 #include <dlib/math.h>
 #include <dlib/vmath.h>
 
@@ -1895,6 +1896,79 @@ TYPED_TEST(PhysicsTest, ClearGridShapeHull)
     (*TestFixture::m_Test.m_DeleteCollisionObjectFunc)(TestFixture::m_World, dynamic_co);
     (*TestFixture::m_Test.m_DeleteCollisionShapeFunc)(shape);
     (*TestFixture::m_Test.m_DeleteCollisionShapeFunc)(grid_shape);
+    dmPhysics::DeleteHullSet2D(hull_set);
+}
+
+// Changing a tile must replace its collision shape and remove stale contacts for empty hulls (#14021).
+TYPED_TEST(PhysicsTest, GridShapeSetTileCollision)
+{
+    const float vertices[] = {
+        // Full tile
+        -0.5f, -0.5f,
+         0.5f, -0.5f,
+         0.5f,  0.5f,
+        -0.5f,  0.5f,
+        // Lower half
+        -0.5f, -0.5f,
+         0.5f, -0.5f,
+         0.5f,  0.0f,
+        -0.5f,  0.0f
+    };
+    const dmPhysics::HullDesc hulls[] = { { 0, 4 }, { 4, 4 }, { 8, 0 } };
+    dmPhysics::HHullSet2D hull_set = dmPhysics::NewHullSet2D(TestFixture::m_Context, vertices, DM_ARRAY_SIZE(vertices) / 2, hulls, DM_ARRAY_SIZE(hulls));
+    dmPhysics::HCollisionShape2D grid_shape = dmPhysics::NewGridShape2D(TestFixture::m_Context, hull_set, dmVMath::Point3(0, 0, 0), 16, 16, 1, 1);
+
+    VisualObject grid;
+    dmPhysics::CollisionObjectData data;
+    data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_STATIC;
+    data.m_Mass = 0.0f;
+    data.m_UserData = &grid;
+    dmPhysics::HCollisionObject2D grid_co = dmPhysics::NewCollisionObject2D(TestFixture::m_World, data, &grid_shape, 1);
+
+    // Only the bottom circle should touch the half-height tile.
+    VisualObject top, bottom;
+    top.m_Position.setY(8.0f);
+    bottom.m_Position.setY(-8.0f);
+    dmPhysics::HCollisionShape2D circle_shape = dmPhysics::NewCircleShape2D(TestFixture::m_Context, 1.0f);
+    data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_KINEMATIC;
+    data.m_UserData = &top;
+    dmPhysics::HCollisionObject2D top_co = dmPhysics::NewCollisionObject2D(TestFixture::m_World, data, &circle_shape, 1);
+    data.m_UserData = &bottom;
+    dmPhysics::HCollisionObject2D bottom_co = dmPhysics::NewCollisionObject2D(TestFixture::m_World, data, &circle_shape, 1);
+
+    const uint32_t full = 0;
+    const uint32_t lower_half = 1;
+    const uint32_t empty_hull = 2;
+    const uint32_t clear = dmPhysics::GRIDSHAPE_EMPTY_CELL;
+
+    const uint32_t tiles[] = { full, lower_half, full, clear, full, empty_hull, full };
+    int expected_top[] =     {    1,          0,    1,     0,    1,          0,    1 };
+    int expected_bottom[] =  {    1,          1,    1,     0,    1,          0,    1 };
+
+    int top_collisions[DM_ARRAY_SIZE(tiles)];
+    int bottom_collisions[DM_ARRAY_SIZE(tiles)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(tiles); ++i)
+    {
+        EXPECT_TRUE(dmPhysics::SetGridShapeHull(grid_co, 0, 0, 0, tiles[i], EMPTY_FLAGS));
+        top.m_CollisionCount = 0;
+        bottom.m_CollisionCount = 0;
+        TestFixture::m_CollisionCount = 0;
+        TestFixture::m_ContactPointCount = 0;
+        dmPhysics::StepWorld2D(TestFixture::m_World, TestFixture::m_StepWorldContext);
+
+        top_collisions[i] = top.m_CollisionCount;
+        bottom_collisions[i] = bottom.m_CollisionCount;
+        EXPECT_EQ(expected_top[i] + expected_bottom[i], TestFixture::m_ContactPointCount);
+    }
+
+    EXPECT_ARRAY_EQ(expected_top, top_collisions);
+    EXPECT_ARRAY_EQ(expected_bottom, bottom_collisions);
+
+    dmPhysics::DeleteCollisionObject2D(TestFixture::m_World, top_co);
+    dmPhysics::DeleteCollisionObject2D(TestFixture::m_World, bottom_co);
+    dmPhysics::DeleteCollisionObject2D(TestFixture::m_World, grid_co);
+    dmPhysics::DeleteCollisionShape2D(circle_shape);
+    dmPhysics::DeleteCollisionShape2D(grid_shape);
     dmPhysics::DeleteHullSet2D(hull_set);
 }
 
