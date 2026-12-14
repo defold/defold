@@ -84,6 +84,47 @@ public:
     int m_NumThreads;
 };
 
+static bool MatchJobContext(const Job* job, void* context)
+{
+    return job->m_Context == context;
+}
+
+static void RecordCallbackOrder(HJobContext, HJob, JobSystemStatus, void* context, void* data, int32_t)
+{
+    uint32_t* order = (uint32_t*)context;
+    *order = *order * 10 + *(uint32_t*)data;
+}
+
+// A selective drain dispatches only completed matches and preserves callback order in both batches.
+TEST(JobSystem, DispatchCompletedByContext)
+{
+    JobSystemCreateParams params = {};
+    HJobContext jobs = JobSystemCreate(&params);
+    uint32_t order[2] = {};
+    uint32_t values[] = { 1, 2, 3, 4, 5 };
+    for (uint32_t i = 0; i < 5; ++i)
+    {
+        Job job = {};
+        job.m_Process = ProcessSimple;
+        job.m_Callback = RecordCallbackOrder;
+        job.m_Context = &order[i % 2];
+        job.m_Data = &values[i];
+        JobSystemPushJob(jobs, JobSystemCreateJob(jobs, &job));
+        if (i < 4)
+        {
+            JobSystemProcessOne(jobs, false, 0, 0);
+        }
+    }
+
+    JobSystemDispatchCompleted(jobs, MatchJobContext, &order[0]);
+    ASSERT_EQ(13u, order[0]);
+    ASSERT_EQ(0u, order[1]);
+    JobSystemUpdate(jobs, 0);
+    ASSERT_EQ(135u, order[0]);
+    ASSERT_EQ(24u, order[1]);
+    JobSystemDestroy(jobs);
+}
+
 TEST_P(dmJobSystemTest, PushJobs)
 {
     PushJob(ProcessSimple, CallbackSimple, 0, 0);

@@ -23,6 +23,7 @@
 #include <dlib/array.h>
 #include <dlib/atomic.h>
 #include <dlib/thread.h>
+#include <dlib/jobsystem.h>
 #include <dlib/time.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dmsdk/dlib/dstrings.h>
@@ -1151,6 +1152,13 @@ static void LogFrameBufferError(GLenum status)
         return 0x0;
     }
 
+    static void AsyncCompleteCallback(HJobContext, HJob, JobSystemStatus, void*, void*, int);
+
+    static bool IsTextureUpload(const Job* job, void* context)
+    {
+        return job->m_Context == context && job->m_Callback == AsyncCompleteCallback;
+    }
+
     static void StopAsyncTextureProcessing(OpenGLContext* context)
     {
         if (!context->m_AsyncProcessingSupport)
@@ -1172,8 +1180,8 @@ static void LogFrameBufferError(GLenum status)
         AcquireAuxContextOnThread(context, false);
         if (context->m_SetTextureAsyncState.m_Indices.Size())
         {
-            // All upload completions are now ready for their game-thread callbacks.
-            JobSystemUpdate(context->m_JobContext, 0);
+            // Other jobs on the shared queue may refer to an already destroyed factory.
+            JobSystemDispatchCompleted(context->m_JobContext, IsTextureUpload, context);
         }
     }
 

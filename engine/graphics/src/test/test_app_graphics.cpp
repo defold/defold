@@ -1837,6 +1837,7 @@ struct AsyncTextureUploadShutdownTest : ITest
     dmGraphics::HTexture       m_Texture;
     dmGraphics::TextureParams  m_TextureParams;
     bool                       m_ExpectUploadCompletion;
+    uint32_t                   m_UnrelatedCallbacks;
 
     AsyncTextureUploadShutdownTest()
     : m_Texture(0)
@@ -1847,6 +1848,7 @@ struct AsyncTextureUploadShutdownTest : ITest
         dmAtomicStore32(&m_WorkerDrained, 0);
         dmAtomicStore32(&m_UploadCallbackCalled, 0);
         m_ExpectUploadCompletion = false;
+        m_UnrelatedCallbacks = 0;
     }
 
     static int BlockWorker(HJobContext, HJob, void*, void* data)
@@ -1876,10 +1878,16 @@ struct AsyncTextureUploadShutdownTest : ITest
         return 0;
     }
 
-    static void PushJob(HJobContext job_context, FJobProcess process, void* data)
+    static void UnrelatedComplete(HJobContext, HJob, JobSystemStatus, void*, void* data, int)
+    {
+        ++((AsyncTextureUploadShutdownTest*)data)->m_UnrelatedCallbacks;
+    }
+
+    static void PushJob(HJobContext job_context, FJobProcess process, void* data, FJobCallback callback = 0)
     {
         Job job = {};
         job.m_Process = process;
+        job.m_Callback = callback;
         job.m_Data = data;
         HJob hjob = JobSystemCreateJob(job_context, &job);
         JobSystemPushJob(job_context, hjob);
@@ -1950,6 +1958,8 @@ struct AsyncTextureUploadShutdownTest : ITest
                 engine->m_Failed = true;
             }
             dmGraphics::DeleteTexture(engine->m_GraphicsContext, m_Texture);
+            // The GL worker must finish this job before releasing the auxiliary context.
+            PushJob(engine->m_JobContext, MarkWorkerDrained, this, UnrelatedComplete);
         }
         if (!m_ExpectUploadCompletion)
         {
@@ -1998,9 +2008,22 @@ struct AsyncTextureUploadShutdownTest : ITest
     {
         if (m_ExpectUploadCompletion)
         {
+            bool opengl = dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL;
+            if (opengl && (!dmAtomicGet32(&m_WorkerDrained) || m_UnrelatedCallbacks))
+            {
+                dmLogError("OpenGL shutdown must leave unrelated job completions queued.");
+                engine->m_Failed = true;
+            }
+
             // No upload completion callback may remain queued with a pointer to
             // the deleted graphics context.
             JobSystemUpdate(engine->m_JobContext, 0);
+            if (opengl && m_UnrelatedCallbacks != 1)
+            {
+                dmLogError("Expected one unrelated callback after the normal job update.");
+                engine->m_Failed = true;
+            }
+
             if (dmAtomicGet32(&m_UploadCallbackCalled) != 1)
             {
                 dmLogError("Issue #12878 reproducer: upload callback ran after graphics deletion");

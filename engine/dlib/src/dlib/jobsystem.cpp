@@ -772,17 +772,57 @@ uint32_t JobSystemGetWorkerCount(HJobContext context)
 #endif
 }
 
+static bool IsUpdateThread(HJobContext context)
+{
+#if defined(DM_HAS_THREADS)
+    if (dmThread::GetTlsValue(context->m_UpdateThreadKey) != context)
+    {
+        dmLogError("Job callbacks must run on the thread that created the job context.");
+        return false;
+    }
+
+#endif
+    return true;
+}
+
+void JobSystemDispatchCompleted(HJobContext context, FJobFilter filter, void* filter_context)
+{
+    if (!IsUpdateThread(context))
+    {
+        return;
+    }
+
+    JobThreadContext* ctx = &context->m_ThreadContext;
+    jc::RingBuffer<HJob> items;
+    {
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(ctx->m_Mutex);
+        uint32_t count = ctx->m_Done.Size();
+        items.SetCapacity(count);
+        // Rotate the original batch once, preserving order in both queues.
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            HJob handle = ctx->m_Done.Pop();
+            JobItem* item = GetJobItem(ctx, handle);
+            if (item && filter(&item->m_Job, filter_context))
+            {
+                items.Push(handle);
+            }
+            else
+            {
+                ctx->m_Done.Push(handle);
+            }
+        }
+    }
+    ProcessFinishedJobs(context, items);
+}
+
 void JobSystemUpdate(HJobContext context, uint64_t time_limit)
 {
     DM_PROFILE("JobThreadUpdate");
-#if defined(DM_HAS_THREADS)
-    // Completion callbacks belong to the thread that owns this context.
-    if (dmThread::GetTlsValue(context->m_UpdateThreadKey) != context)
+    if (!IsUpdateThread(context))
     {
-        dmLogError("JobSystemUpdate must be called from the thread that created the job context.");
         return;
     }
-#endif
 
     if (!context->m_UseThreads)
     {
