@@ -3639,7 +3639,9 @@ namespace dmGraphics
 
     static void SetVertexIndexBufferSubData(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data)
     {
-        if (size == 0)
+        // A failed full update leaves the previous size in effect, even if the caller assumes growth succeeded.
+        const uint32_t buffer_size = buffer->m_Base.m_Size;
+        if (size == 0 || offset > buffer_size || size > buffer_size - offset)
         {
             return;
         }
@@ -3701,9 +3703,7 @@ namespace dmGraphics
     {
         DM_PROFILE(__FUNCTION__);
         assert(size > 0);
-        DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
-        assert(offset + size <= buffer_ptr->m_Base.m_Size);
-        SetVertexIndexBufferSubData(g_VulkanContext, buffer_ptr, offset, size, data);
+        SetVertexIndexBufferSubData(g_VulkanContext, (DeviceBuffer*) buffer, offset, size, data);
     }
 
     static uint32_t VulkanGetMaxElementsVertices(HContext context)
@@ -3744,9 +3744,7 @@ namespace dmGraphics
     {
         DM_PROFILE(__FUNCTION__);
         assert(buffer);
-        DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
-        assert(offset + size <= buffer_ptr->m_Base.m_Size);
-        SetVertexIndexBufferSubData(g_VulkanContext, buffer_ptr, offset, size, data);
+        SetVertexIndexBufferSubData(g_VulkanContext, (DeviceBuffer*) buffer, offset, size, data);
     }
 
     static bool VulkanIsIndexBufferFormatSupported(HContext _context, IndexBufferFormat format)

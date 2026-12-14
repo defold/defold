@@ -876,12 +876,16 @@ static VkResult VKAPI_CALL FailVertexBufferCreation(VkDevice device, const VkBuf
     return g_CreateBuffer(device, info, allocator, buffer);
 }
 
-// Failed destination growth must preserve both the queued upload and its staging space for a retry.
+// Failed growth must preserve queued uploads and prevent a subsequent patch from overwriting the next slice.
 TEST_F(VulkanWindowResizeTest, FailedBufferGrowthPreservesStaging)
 {
     VulkanContext* context = (VulkanContext*) m_Context;
     DeviceBuffer* buffer = (DeviceBuffer*) NewVertexBuffer(m_Context, 16, 0, BUFFER_USAGE_STATIC_DRAW);
     ASSERT_NE((DeviceBuffer*) 0, buffer);
+    const uint32_t indices[] = { 1, 2, 3, 4 };
+    DeviceBuffer* index = (DeviceBuffer*) NewIndexBuffer(m_Context, sizeof(indices), indices, BUFFER_USAGE_STATIC_DRAW);
+    ASSERT_NE((DeviceBuffer*) 0, index);
+    ASSERT_EQ(buffer->m_PendingFullUpload + 16, index->m_PendingFullUpload);
     BufferUploadPool& pool = context->m_PendingBufferUploadPool;
     ASSERT_EQ(1u, pool.m_Blocks.Size());
     const uint32_t cursor = pool.m_Blocks[0].m_Cursor;
@@ -894,11 +898,16 @@ TEST_F(VulkanWindowResizeTest, FailedBufferGrowthPreservesStaging)
 
     ASSERT_EQ(original, buffer->m_Allocation.m_Handle.m_Buffer);
     ASSERT_EQ(16u, buffer->m_Base.m_Size);
-    ASSERT_EQ(1u, context->m_PendingBufferUploads.Size());
+    const uint32_t patch = 42;
+    SetVertexBufferSubData((HVertexBuffer) buffer, 16, sizeof(patch), &patch);
+    SetVertexBufferSubData((HVertexBuffer) buffer, 17, sizeof(patch), &patch);
+    ASSERT_EQ(0, memcmp(indices, index->m_PendingFullUpload, sizeof(indices)));
+    ASSERT_EQ(2u, context->m_PendingBufferUploads.Size());
     ASSERT_EQ(cursor, pool.m_Blocks[0].m_Cursor);
     SetVertexBufferData((HVertexBuffer) buffer, 32, 0, BUFFER_USAGE_STATIC_DRAW);
     ASSERT_EQ(32u, buffer->m_Base.m_Size);
     DrawFrame();
+    DeleteIndexBuffer((HIndexBuffer) index);
     DeleteVertexBuffer((HVertexBuffer) buffer);
 }
 
