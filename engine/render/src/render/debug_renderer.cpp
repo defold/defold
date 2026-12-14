@@ -42,10 +42,16 @@ namespace dmRender
         debug_renderer.m_MaxVertexCount = max_vertex_count;
         debug_renderer.m_RenderDispatch = 0;
 
-        debug_renderer.m_RenderContext = render_context;
         const uint32_t buffer_size = max_vertex_count * sizeof(DebugVertex);
         const uint32_t total_buffer_size = MAX_DEBUG_RENDER_TYPE_COUNT * buffer_size;
         debug_renderer.m_VertexBuffer = dmGraphics::NewVertexBuffer(render_context->m_GraphicsContext, total_buffer_size, 0x0, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+        if (!debug_renderer.m_VertexBuffer)
+        {
+            dmLogWarning("Failed to create the debug vertex buffer (%u bytes). Debug rendering is disabled.", total_buffer_size);
+            return;
+        }
+
+        debug_renderer.m_RenderContext = render_context;
 
         dmGraphics::HVertexStreamDeclaration stream_declaration = dmGraphics::NewVertexStreamDeclaration(render_context->m_GraphicsContext);
 

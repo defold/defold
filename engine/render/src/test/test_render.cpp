@@ -3276,6 +3276,19 @@ static void InitializeTestDebugRenderer(dmRender::HRenderContext context)
     dmRender::InitializeDebugRenderer(context, 256, shader_data.Begin(), shader_data.Size());
 }
 
+// Failed vertex buffer creation must leave debug drawing and teardown safe with no renderer resources.
+TEST_F(dmRenderTest, DebugRendererDisabledOnBufferFailure)
+{
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, true, false);
+    InitializeTestDebugRenderer(m_Context);
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, false, false);
+
+    ASSERT_EQ((dmRender::HRenderContext) 0, m_Context->m_DebugRenderer.m_RenderContext);
+    dmRender::Line2D(m_Context, 0, 0, 10, 10, Vector4(1), Vector4(1));
+    ASSERT_EQ(dmRender::RESULT_INVALID_CONTEXT, dmRender::DrawDebug3d(m_Context, 0));
+    ASSERT_EQ(0u, m_Context->m_RenderObjects.Size());
+}
+
 // Faces must precede outlines even when a line-only frame allocated its persistent item first.
 TEST_F(dmRenderTest, DebugFacesBeforeLinesAfterLazyAllocation)
 {
