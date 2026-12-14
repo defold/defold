@@ -804,6 +804,45 @@ TEST(PointerOffset, ResolvePointers)
     free(msg);
 }
 
+// A child at a nonzero offset must resolve bytes and strings relative to the moved root.
+TEST(PointerOffset, ResolveNestedPointersAfterMove)
+{
+    const uint8_t bytes[] = { 0x41, 0x00, 0xff };
+    TestDDF::NestedResolvePointers source;
+    source.set_id(17);
+    TestDDF::ResolvePointers* child = source.mutable_child();
+    child->set_data(bytes, sizeof(bytes));
+    child->set_name("child");
+    child->add_names("alpha");
+    child->add_names("beta");
+
+    const std::string encoded = source.SerializeAsString();
+    const dmDDF::Descriptor* descriptor = DUMMY::TestDDF::NestedResolvePointers::m_DDFDescriptor;
+    void* original = 0;
+    uint32_t size = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(encoded.data(), encoded.size(), descriptor, &original, dmDDF::OPTION_OFFSET_POINTERS, &size));
+
+    dmArray<uint8_t> copy;
+    copy.SetCapacity(size);
+    copy.PushArray((const uint8_t*)original, size);
+    dmDDF::FreeMessage(original);
+
+    DUMMY::TestDDF::NestedResolvePointers* message = (DUMMY::TestDDF::NestedResolvePointers*)copy.Begin();
+    const DUMMY::TestDDF::ResolvePointers& moved = message->m_Child;
+    const uintptr_t offset = (uintptr_t)moved.m_Data.m_Data;
+    ASSERT_GE(offset, descriptor->m_Size);
+    ASSERT_LE(offset, size - sizeof(bytes));
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, message));
+    ASSERT_EQ(17u, message->m_Id);
+    ASSERT_EQ(sizeof(bytes), moved.m_Data.m_Count);
+    ASSERT_EQ(copy.Begin() + offset, moved.m_Data.m_Data);
+    ASSERT_EQ(0, memcmp(bytes, moved.m_Data.m_Data, sizeof(bytes)));
+    ASSERT_STREQ("child", moved.m_Name);
+    ASSERT_EQ(2u, moved.m_Names.m_Count);
+    ASSERT_STREQ("alpha", moved.m_Names[0]);
+    ASSERT_STREQ("beta", moved.m_Names[1]);
+}
+
 TEST(AlignmentTests, AlignStruct)
 {
     DM_STATIC_ASSERT(sizeof(DUMMY::TestDDF::TestMessageAlignment) % 16 == 0, Invalid_Struct_Size);
