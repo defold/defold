@@ -19,6 +19,16 @@
 
 #ifdef __EMSCRIPTEN__
     #include <emscripten/emscripten.h>
+
+// The canvas keeps its WebGL context across a reboot, lost or not
+EM_JS(int, dmEngineIsCanvasContextLost, (), {
+    var canvas = Module['canvas'];
+    if (!canvas) {
+        return 0;
+    }
+    var gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    return (gl && gl.isContextLost()) ? 1 : 0;
+});
 #endif
 
 namespace dmEngine
@@ -141,6 +151,52 @@ namespace dmEngine
 #endif // iOS
 
 #if defined(__EMSCRIPTEN__)
+    static int Reboot(StepContext* ctx)
+    {
+        const RunLoopParams* params = ctx->m_Params;
+
+        // Only request argc/argv when actually rebooting
+        int argc = 0;
+        char** argv = NULL;
+        params->m_EngineGetResult(0, NULL, NULL, &argc, &argv);
+
+        ctx->m_Engine = params->m_EngineCreate(argc, argv);
+
+        // Free argv allocated within dmEngineGetResult
+        for (int i = 0; i < argc; ++i)
+            free(argv[i]);
+        free(argv);
+
+        if (!ctx->m_Engine)
+        {
+            dmLogError("Engine failed to reboot");
+            return 1;
+        }
+        return 0;
+    }
+
+    static void WaitForContextAndReboot(void* _ctx)
+    {
+        StepContext* ctx = (StepContext*)_ctx;
+        if (dmEngineIsCanvasContextLost())
+        {
+            return;
+        }
+
+        dmCrash::SetEnabled(false); // because emscripten_cancel_main_loop throws an 'unwind' exception (emscripten issue #11682)
+        emscripten_pause_main_loop();
+        emscripten_cancel_main_loop();
+
+        int exit_code = Reboot(ctx);
+        if (exit_code == 0)
+        {
+            // Won't return from this
+            emscripten_set_main_loop_arg(PerformStep, ctx, 0, 1);
+        }
+        dmLogInfo("Engine exited with code %d", exit_code);
+        exit(exit_code);
+    }
+
     static void PreStepEmscripten(void* _ctx)
     {
         StepContext* ctx = (StepContext*)_ctx;
@@ -162,26 +218,18 @@ namespace dmEngine
 
             if (RESULT_REBOOT == result)
             {
-                // Only request argc/argv when actually rebooting
-                int argc = 0;
-                char** argv = NULL;
-                params->m_EngineGetResult(engine, NULL, NULL, &argc, &argv);
-
-                ctx->m_Engine = params->m_EngineCreate(argc, argv);
-
-                // Free argv allocated within dmEngineGetResult
-                for (int i = 0; i < argc; ++i)
-                    free(argv[i]);
-                free(argv);
-
-                if (ctx->m_Engine)
+                if (dmEngineIsCanvasContextLost())
+                {
+                    // An engine created on the lost context would keep the objects and the limits of that context
+                    dmLogInfo("Rebooting once the graphics context is restored");
+                    // Won't return from this
+                    emscripten_set_main_loop_arg(WaitForContextAndReboot, ctx, 0, 1);
+                }
+                exit_code = Reboot(ctx);
+                if (exit_code == 0)
                 {
                     // Won't return from this
                     emscripten_set_main_loop_arg(PerformStep, ctx, 0, 1);
-                }
-                else {
-                    dmLogError("Engine failed to reboot");
-                    exit_code = 1;
                 }
             }
 
