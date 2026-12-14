@@ -2391,6 +2391,8 @@ enum BuiltinCameraProjectionSetup
     CAMERA_FROM_PENDING_FIXED,
     CAMERA_FROM_RENDERED_FIXED,
     CAMERA_FROM_STRETCH_THEN_FIXED,
+    CAMERA_FROM_RESIZED_FIXED,
+    CAMERA_FROM_RESTORED_FIXED,
 };
 
 class BuiltinCameraProjectionTest : public EngineParamsTest<BuiltinCameraProjectionSetup>
@@ -2415,7 +2417,7 @@ TEST_P(BuiltinCameraProjectionTest, WaitsForCameraProjection)
     dmMessage::ResetURL(&receiver);
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
 
-    dmVMath::Matrix4 previous = dmVMath::Matrix4::orthographic(0, 640, 0, 480, -1, 1);
+    dmVMath::Matrix4 fallback = dmVMath::Matrix4::orthographic(0, 640, 0, 480, -1, 1);
     if (GetParam() == CAMERA_FROM_STRETCH_THEN_FIXED)
     {
         ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
@@ -2425,13 +2427,26 @@ TEST_P(BuiltinCameraProjectionTest, WaitsForCameraProjection)
     if (GetParam() != CAMERA_FROM_DEFAULT)
     {
         ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("use_fixed_projection"), 0, 0, 0, 0, 0));
-        if (GetParam() == CAMERA_FROM_RENDERED_FIXED)
+        bool resize = GetParam() == CAMERA_FROM_RESIZED_FIXED || GetParam() == CAMERA_FROM_RESTORED_FIXED;
+        if (GetParam() == CAMERA_FROM_RENDERED_FIXED || resize)
         {
             ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
             ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
         }
 
-        previous = dmVMath::Matrix4::orthographic(256, 384, 192, 288, -1, 1);
+        if (GetParam() == CAMERA_FROM_RESTORED_FIXED)
+        {
+            dmPlatform::SetWindowSize(m_Engine->m_Window, 0, 0);
+            dmEngine::StepFrames(m_Engine, 0.0f, 1);
+        }
+
+        if (resize)
+        {
+            dmPlatform::SetWindowSize(m_Engine->m_Window, 256, 96);
+        }
+
+        float half_width = resize ? 128.0f : 64.0f;
+        fallback = dmVMath::Matrix4::orthographic(320 - half_width, 320 + half_width, 192, 288, -1, 1);
     }
 
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("use_camera_projection"), 0, 0, 0, 0, 0));
@@ -2474,7 +2489,7 @@ TEST_P(BuiltinCameraProjectionTest, WaitsForCameraProjection)
             return;
         }
 
-        const dmVMath::Matrix4& expected = frame < 2 ? previous : message.m_Projection;
+        const dmVMath::Matrix4& expected = frame < 2 ? fallback : message.m_Projection;
         for (uint32_t row = 0; row < 4; ++row)
         {
             for (uint32_t col = 0; col < 4; ++col)
@@ -2490,6 +2505,8 @@ const BuiltinCameraProjectionSetup builtin_camera_projection_params[] = {
     CAMERA_FROM_PENDING_FIXED,
     CAMERA_FROM_RENDERED_FIXED,
     CAMERA_FROM_STRETCH_THEN_FIXED,
+    CAMERA_FROM_RESIZED_FIXED,
+    CAMERA_FROM_RESTORED_FIXED,
 };
 INSTANTIATE_TEST_CASE_P(BuiltinCameraProjection, BuiltinCameraProjectionTest, jc_test_values_in(builtin_camera_projection_params));
 
