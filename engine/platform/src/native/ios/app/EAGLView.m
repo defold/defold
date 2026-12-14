@@ -26,7 +26,6 @@
 #import <OpenGLES/ES2/glext.h>
 #import <OpenGLES/EAGLDrawable.h>
 #import <QuartzCore/QuartzCore.h>
-#include <math.h>
 
 #include "internal.h"
 
@@ -177,18 +176,6 @@ static void LogGLError(GLint err)
 
 - (void)layoutSubviews
 {
-    if (self.refreshingSafeArea && viewFramebuffer)
-    {
-        CALayer* layer = self.layer;
-        CGSize size = layer.bounds.size;
-        if (lround(size.width * layer.contentsScale) == [self getWindowWidth] &&
-            lround(size.height * layer.contentsScale) == [self getWindowHeight])
-        {
-            // The inset refresh only needs UIKit layout. Keep the rendered frame.
-            return;
-        }
-    }
-
     [EAGLContext setCurrentContext:context];
     [self destroyFramebuffer];
     [self createFramebuffer];
@@ -238,7 +225,7 @@ static void LogGLError(GLint err)
     [self setWindowWidth:backingWidth];
     [self setWindowHeight:backingHeight];
 
-    if (dmNativeWin.windowSizeCallback && !self.refreshingSafeArea)
+    if (dmNativeWin.windowSizeCallback)
     {
         dmNativeWin.windowSizeCallback( backingWidth, backingHeight );
     }
