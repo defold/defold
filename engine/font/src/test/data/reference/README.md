@@ -1,6 +1,6 @@
 # Font rendering references
 
-These references cover 430 native font rendering cases: 394 configuration-specific captures and nine pivot references shared by four configurations. Every case requires at least **98% foreground likeness**, measured over the union of actual and reference foreground pixels using RGB RMSE. Effect visibility, native assertions and independent edge-quality checks must also pass.
+These references cover 641 native font rendering cases with 605 configuration-specific captures and nine pivot references shared by four configurations. Every case requires at least **98% foreground likeness**, measured over the union of actual and reference foreground pixels using RGB RMSE. Effect visibility, native assertions and independent edge-quality checks must also pass.
 
 The 48 H cases cover scales 0.5, 1 and 2, interior opacity and fractional
 outline widths. They compare edge coverage, stroke area and placement against
@@ -10,6 +10,41 @@ Original 1.13.1 captures in `1.13.1/` provide an informational comparison;
 The report shows Actual, Reference and Difference, with H images enlarged 4x.
 
 Single-line tests use `ABCDEFGabcdefg 0123456789`. Full-layout English and Arabic paragraphs retain their frozen Lorem ipsum fixtures.
+
+### Vector edge coverage (#14000)
+
+The 88 Vector references for `face_only`, `effects`, `scaled`, `rich_style`,
+`gradient_linear`, `gradient_radial` and `round_edge` were captured on arm64 macOS
+with OpenGL from revision `28426265c0` and the new test fixture. For these
+captures only, the test generator extended each face quad by one screen pixel
+on all sides before uploading the vertices. It extrapolated the glyph UVs
+and gradient coordinates by the same fraction of each axis, keeping the
+outline and gradient fixed. The outline and shadow layers were unchanged.
+Repeating the captures with half-pixel and two-pixel margins gave at least
+99.94% likeness. The half-pixel margin covers the shader's antialiasing ramp
+for these axis-aligned, single-sample captures.
+The normal test run uses the production vertices directly.
+
+For the four `vector_bank_multi_gradient_radial` captures, the reference
+generator also applied the font size ratio (80 / 40) when measuring the
+glyph bank's unpadded line bounds in `GetGlyphUnpaddedBounds`. This keeps
+the radial gradient centered on the same three I glyphs as in the runtime
+font. The resulting images match the corresponding runtime references
+byte for byte. Without that scale, the gradient center is about 13 pixels
+too low even when the glyph edges are fully visible.
+
+The `round_edge` cases draw a single O at 24 px with a 1.5× transform and
+a half-pixel downward offset. The independent check samples the bottom-center
+pixel of the white glyph on black. To reproduce the expected coverage, use
+the Java2D glyph outline at 16384 px/em with fractional metrics, scale it by
+`36 / 16384`, and place its baseline at `(20, 10.5 + scaled ascent)` in
+the 64 × 64 `vector_round_edge` capture.
+Count the centers of a 256 × 256 grid inside the outline within each pixel.
+Work Sans covers 33.73% of pixel (33, 44) and Source Code Pro covers 34.65%
+of pixel (30, 46), measured from the top left. The check allows five percentage
+points for differences between area sampling and the analytical shader.
+
+### Other references
 
 The five `ttf_vector_multi_color*.png` references cover 😀 🍎 🚀 in full plain/rich
 layout, unsupported-flag fallback, and rich-text tint/underline behavior at 40 px.

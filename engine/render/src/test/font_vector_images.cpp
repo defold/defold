@@ -154,6 +154,7 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     const bool  baked = strstr(c.m_Source, "_bank") != 0;
     const bool  color = strstr(c.m_Name, "_color") != 0;
     const bool  depth_overlap = strstr(c.m_Name, "_depth_overlap") != 0;
+    const bool  round_edge = strstr(c.m_Name, "_round_edge") != 0;
     const bool  decorations = strstr(c.m_Name, "_decorations") != 0;
     const bool  atlas_growth = strstr(c.m_Name, "_atlas_growth") != 0;
     const bool  rtl_wrapped = strstr(c.m_Name, "_rtl_wrapped") != 0;
@@ -301,7 +302,12 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
         FontDestroy(mono);
     }
 
-    const FontImageCaptureGeometry geometry = c.m_Mapping ? (c.m_Mapping < 3 ? g_Capture_arc : g_Capture_path) : g_Capture_vector;
+    FontImageCaptureGeometry geometry = round_edge ? g_Capture_vector_round_edge : g_Capture_vector;
+    if (c.m_Mapping)
+    {
+        geometry = c.m_Mapping < 3 ? g_Capture_arc : g_Capture_path;
+    }
+
     resources.m_Curve = CreateFontImageCurve(c.m_Mapping);
     TextLayoutSettings settings = {};
     settings.m_Size = c.m_Size;
@@ -347,6 +353,14 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     const uint32_t height = geometry.m_Height;
     dmRender::TextEntry entry = {};
     entry.m_Transform = dmVMath::Matrix4::translation(dmVMath::Vector3(geometry.m_OriginX, height - geometry.m_OriginTop, depth_overlap ? -0.5f : color ? 0.25f : 0.0f));
+    if (round_edge)
+    {
+        // Match the half-scale parent on a 3x display in #14000. The half-pixel
+        // offset puts the bottom of both test fonts' O just above a pixel center.
+        entry.m_Transform *= dmVMath::Matrix4::translation(dmVMath::Vector3(0.0f, -0.5f, 0.0f)) *
+                             dmVMath::Matrix4::scale(dmVMath::Vector3(1.5f, 1.5f, 1.0f));
+    }
+
     entry.m_TextLayout = layout;
     entry.m_Material = material;
     entry.m_FontSize = c.m_Size;
