@@ -14,12 +14,14 @@
 
 #include "gui_script.h"
 #include <float.h>
+#include <stddef.h>
 
 #include <dlib/hash.h>
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
 #include <dlib/message.h>
 #include <dlib/math.h>
+#include <dlib/static_assert.h>
 #include <dmsdk/dlib/vmath.h>
 #include <font/text_layout.h>
 
@@ -358,7 +360,6 @@ namespace dmGui
     #define NODE_PROXY_TYPE_NAME "NodeProxy"
 
     static uint32_t GUI_SCRIPT_TYPE_HASH = 0;
-    static uint32_t GUI_SCRIPT_INSTANCE_TYPE_HASH = 0;
     static uint32_t NODE_PROXY_TYPE_HASH = 0;
 
     static int GuiScriptGetURL(lua_State* L)
@@ -396,33 +397,38 @@ namespace dmGui
         {0, 0}
     };
 
+    DM_STATIC_ASSERT(offsetof(GuiScriptInstance, m_Base) == 0, GuiScriptInstance_Base_Offset);
+    DM_STATIC_ASSERT(offsetof(Scene, m_ScriptInstance) == 0, Scene_ScriptInstance_Offset);
+
+    static GuiScriptInstance* ToGuiScriptInstance(dmScript::ScriptInstance* instance)
+    {
+        assert(instance && instance->m_Type == dmScript::SCRIPT_INSTANCE_TYPE_GUI);
+        return (GuiScriptInstance*)instance;
+    }
+
+    HScene GetSceneFromScriptInstance(dmScript::ScriptInstance* instance)
+    {
+        return instance ? (HScene)ToGuiScriptInstance(instance) : 0;
+    }
+
     HScene GetScene(lua_State* L)
     {
         int top = lua_gettop(L);
         (void) top;
         dmScript::GetInstance(L);
-        HScene scene = (Scene*)dmScript::ToUserType(L, -1, GUI_SCRIPT_INSTANCE_TYPE_HASH);
+        dmScript::ScriptInstance* instance = (dmScript::ScriptInstance*)dmScript::ToUserType(L, -1, dmScript::SCRIPT_INSTANCE_TYPE_GUI);
         lua_pop(L, 1);
         assert(top == lua_gettop(L));
-        return scene;
-    }
-
-    static Scene* GuiScriptInstance_Check(lua_State* L, int index)
-    {
-        return (Scene*)dmScript::CheckUserType(L, index, GUI_SCRIPT_INSTANCE_TYPE_HASH, "You can only access gui.* functions and values from a gui script instance (.gui_script file)");
-    }
-
-    static HScene GuiScriptInstance_Check(lua_State* L)
-    {
-        dmScript::GetInstance(L);
-        HScene scene = GuiScriptInstance_Check(L, -1);
-        lua_pop(L, 1);
-        return scene;
+        return GetSceneFromScriptInstance(instance);
     }
 
     HScene LuaCheckScene(lua_State* L)
     {
-        return GuiScriptInstance_Check(L);
+        dmScript::GetInstance(L);
+        void* userdata = dmScript::CheckUserType(L, -1, dmScript::SCRIPT_INSTANCE_TYPE_GUI,
+                                                 "You can only access gui.* functions and values from a gui script instance (.gui_script file)");
+        lua_pop(L, 1);
+        return GetSceneFromScriptInstance((dmScript::ScriptInstance*)userdata);
     }
 
     static int GuiScriptInstance_tostring(lua_State *L)
@@ -431,26 +437,24 @@ namespace dmGui
         return 1;
     }
 
-    static int GuiScriptInstance_index(lua_State *L)
+    static int GuiScriptInstance_index(lua_State* L)
     {
-        Scene* i = (Scene*)lua_touserdata(L, 1);
-        assert(i);
+        GuiScriptInstance* instance = ToGuiScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
 
         // Try to find value in instance data
-        lua_rawgeti(L, LUA_REGISTRYINDEX, i->m_DataReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_DataReference);
         lua_pushvalue(L, 2);
         lua_gettable(L, -2);
         return 1;
     }
 
-    static int GuiScriptInstance_newindex(lua_State *L)
+    static int GuiScriptInstance_newindex(lua_State* L)
     {
         int top = lua_gettop(L);
 
-        Scene* i = (Scene*)lua_touserdata(L, 1);
-        assert(i);
+        GuiScriptInstance* instance = ToGuiScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, i->m_DataReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, instance->m_DataReference);
         lua_pushvalue(L, 2);
         lua_pushvalue(L, 3);
         lua_settable(L, -3);
@@ -463,23 +467,28 @@ namespace dmGui
 
     static int GuiScriptInstanceGetURL(lua_State* L)
     {
-        Scene* scene = (Scene*)lua_touserdata(L, 1);
-        dmMessage::URL url;
-        scene->m_Context->m_GetURLCallback(scene, &url);
-        dmScript::PushURL(L, url);
-        return 1;
+        HScene scene = GetSceneFromScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
+        if (scene->m_Context && scene->m_Context->m_GetURLCallback)
+        {
+            dmMessage::URL url;
+            scene->m_Context->m_GetURLCallback(scene, &url);
+            dmScript::PushURL(L, url);
+            return 1;
+        }
+
+        return 0;
     }
 
     static int GuiScriptInstanceGetUserData(lua_State* L)
     {
-        Scene* scene = (Scene*)lua_touserdata(L, 1);
+        HScene scene = GetSceneFromScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
         lua_pushlightuserdata(L, scene == 0 ? 0 : GetSceneUserData(scene));
         return 1;
     }
 
     static int GuiScriptInstanceResolvePath(lua_State* L)
     {
-        Scene* scene = (Scene*)lua_touserdata(L, 1);
+        HScene scene = GetSceneFromScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
         const char* path = luaL_checkstring(L, 2);
         dmScript::PushHash(L, scene->m_Context->m_ResolvePathCallback(scene, path));
         return 1;
@@ -487,7 +496,7 @@ namespace dmGui
 
     static int GuiScriptInstanceIsValid(lua_State* L)
     {
-        Scene* scene = (Scene*)lua_touserdata(L, 1);
+        HScene scene = GetSceneFromScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
         lua_pushboolean(L, scene != 0x0 && scene->m_Context != 0x0);
         return 1;
     }
@@ -496,10 +505,8 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 1);
 
-        const int self_index = 1;
-
-        Scene* i = (Scene*)lua_touserdata(L, self_index);
-        lua_pushnumber(L, i ? i->m_ContextTableReference : LUA_NOREF);
+        GuiScriptInstance* instance = ToGuiScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
+        lua_pushnumber(L, instance ? instance->m_ContextTableReference : LUA_NOREF);
 
         return 1;
     }
@@ -508,16 +515,16 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 1);
 
-        Scene* i = (Scene*)lua_touserdata(L, 1);
-        lua_pushnumber(L, i ? i->m_DataReference : LUA_NOREF);
+        GuiScriptInstance* instance = ToGuiScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
+        lua_pushnumber(L, instance ? instance->m_DataReference : LUA_NOREF);
 
         return 1;
     }
 
     static int GuiScriptGetUniqueScriptId(lua_State* L)
     {
-        Scene* inst = (Scene*)lua_touserdata(L, 1);
-        lua_pushinteger(L, (lua_Integer)inst->m_UniqueScriptId);
+        GuiScriptInstance* instance = ToGuiScriptInstance((dmScript::ScriptInstance*)lua_touserdata(L, 1));
+        lua_pushinteger(L, (lua_Integer)instance->m_UniqueScriptId);
         return 1;
     }
 
@@ -570,7 +577,8 @@ namespace dmGui
         if (!np)
             return false;
         dmScript::GetInstanceRaw(L);
-        HScene scene = (Scene*)dmScript::ToUserType(L, -1, GUI_SCRIPT_INSTANCE_TYPE_HASH);
+        dmScript::ScriptInstance* instance = (dmScript::ScriptInstance*)dmScript::ToUserType(L, -1, dmScript::SCRIPT_INSTANCE_TYPE_GUI);
+        HScene scene = GetSceneFromScriptInstance(instance);
         lua_pop(L, 1);
         if (!scene || np->m_Scene != scene || !IsValidNode(scene, np->m_Node))
             return false;
@@ -760,7 +768,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode node = 0;
         if (lua_isstring(L, 1))
@@ -838,7 +846,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        dmGui::HScene scene = dmGui::GuiScriptInstance_Check(L);
+        dmGui::HScene scene = dmGui::LuaCheckScene(L);
 
         HNode hnode;
         LuaCheckNodeInternal(L, 1, &hnode);
@@ -890,7 +898,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         HNode hnode;
         LuaCheckNodeInternal(L, 1, &hnode);
 
@@ -956,7 +964,7 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 1);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         LuaCheckNodeInternal(L, 1, &hnode);
@@ -1170,7 +1178,7 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 0);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         dmhash_t property_hash = dmScript::CheckHashOrString(L, 2);
         dmGui::PropDesc* pd = dmGui::GetPropertyDesc(property_hash);
@@ -1356,7 +1364,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -1421,7 +1429,7 @@ namespace dmGui
 
         int ref = (int) (((uintptr_t) curve->userdata2) & 0xffffffff);
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
         dmScript::Unref(L, -1, ref);
         lua_pop(L, 1);
 
@@ -1442,7 +1450,7 @@ namespace dmGui
     static void LuaCallbackCustomArgsCB(lua_State* L, void* user_args)
     {
         LuaAnimationCompleteArgs* args = (LuaAnimationCompleteArgs*)user_args;
-        lua_rawgeti(L, LUA_REGISTRYINDEX, args->m_Scene->m_ContextTableReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, args->m_Scene->m_ScriptInstance.m_ContextTableReference);
         lua_rawgeti(L, -1, args->m_NodeRef);
         lua_insert(L, -2);
         lua_pop(L, 1);
@@ -1462,7 +1470,7 @@ namespace dmGui
             dmScript::InvokeCallback(cbk, LuaCallbackCustomArgsCB, &args);
         }
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
         luaL_unref(L, -1, node_ref);
         lua_pop(L, 1);
         dmScript::DestroyCallback(cbk);
@@ -1551,7 +1559,7 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 0);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* node = LuaCheckNodeInternal(L, 1, &hnode);
@@ -1606,7 +1614,7 @@ namespace dmGui
             curve.type = dmEasing::TYPE_FLOAT_VECTOR;
             curve.vector = dmScript::CheckVector(L, 4);
 
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
             lua_pushvalue(L, 4);
 
             curve.release_callback = LuaCurveRelease;
@@ -1631,7 +1639,7 @@ namespace dmGui
             {
                 cbk = dmScript::CreateCallback(L, 7);
 
-                lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+                lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
                 lua_pushvalue(L, 1);
                 node_ref = luaL_ref(L, -2);
                 lua_pop(L, 1);
@@ -1710,7 +1718,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* node = LuaCheckNodeInternal(L, 1, &hnode);
@@ -1780,7 +1788,7 @@ namespace dmGui
     {
         Point3 pos = GetPositionFromArgumentIndex(L, 1);
         Vector3 size = *dmScript::CheckVector3(L, 2);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         return LuaDoNewNode(L, scene, pos, size, NODE_TYPE_BOX, 0, 0, 0x0);
     }
 
@@ -1796,7 +1804,7 @@ namespace dmGui
     {
         Point3 pos = GetPositionFromArgumentIndex(L, 1);
         const char* text = luaL_checkstring(L, 2);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         void* font = scene->m_DefaultFont;
         Vector3 size = Vector3(1,1,1);
         if (font != 0x0)
@@ -1822,7 +1830,7 @@ namespace dmGui
     {
         Point3 pos = GetPositionFromArgumentIndex(L, 1);
         Vector3 size = *dmScript::CheckVector3(L, 2);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         return LuaDoNewNode(L, scene, pos, size, NODE_TYPE_PIE, 0, 0, 0x0);
     }
 
@@ -1877,7 +1885,7 @@ namespace dmGui
 
         HNode node;
         LuaCheckNodeInternal(L, 1, &node);
-        HScene scene = GuiScriptInstance_Check(L);
+        HScene scene = LuaCheckScene(L);
         PrepareNodeTextLayout(scene, node);
         TextLayout text_layout = {};
         GetNodeTextLayout(scene, node, &text_layout);
@@ -2033,7 +2041,7 @@ namespace dmGui
      */
     static int LuaGetTexture(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2085,7 +2093,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2123,7 +2131,7 @@ namespace dmGui
      */
     static int LuaGetFlipbook(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2182,7 +2190,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2193,7 +2201,7 @@ namespace dmGui
         if (lua_isfunction(L, 3))
         {
             cbk = dmScript::CreateCallback(L, 3);
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
             lua_pushvalue(L, 1);
             node_ref = luaL_ref(L, -2);
             lua_pop(L, 1);
@@ -2249,7 +2257,7 @@ namespace dmGui
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
         (void) n;
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         CancelNodeFlipbookAnim(scene, hnode);
         return 0;
     }
@@ -2354,7 +2362,7 @@ namespace dmGui
         size_t buffer_size;
         luaL_checktype(L, 5, LUA_TSTRING);
         const char* buffer = lua_tolstring(L, 5, &buffer_size);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         bool flip = false;
         if (top > 5)
@@ -2415,7 +2423,7 @@ namespace dmGui
 
         const dmhash_t name = dmScript::CheckHashOrString(L, 1);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         Result r = DeleteDynamicTexture(scene, name);
         if (r != RESULT_OK) {
@@ -2484,7 +2492,7 @@ namespace dmGui
         size_t buffer_size;
         luaL_checktype(L, 5, LUA_TSTRING);
         const char* buffer = lua_tolstring(L, 5, &buffer_size);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         bool flip = false;
         if (top > 5) {
@@ -2535,7 +2543,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2569,7 +2577,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2604,7 +2612,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2627,7 +2635,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2662,7 +2670,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         dmhash_t font_id_hash = dmScript::CheckHashOrString(L, 1);
 
@@ -2691,7 +2699,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2732,7 +2740,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2755,7 +2763,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -2793,7 +2801,7 @@ namespace dmGui
     {
         int top = lua_gettop(L);
         (void) top;
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         dmScript::PushHash(L, dmGui::GetLayout(scene));
         assert(top + 1 == lua_gettop(L));
@@ -2813,7 +2821,7 @@ namespace dmGui
     static int LuaSetLayout(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 1);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         dmhash_t layout_id = dmScript::CheckHashOrString(L, 1);
 
@@ -2858,7 +2866,7 @@ namespace dmGui
     static int LuaGetLayouts(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 1);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         lua_newtable(L);
 
@@ -3004,7 +3012,7 @@ namespace dmGui
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
         (void) n;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         lua_pushnumber(L, GetNodeXAnchor(scene, hnode));
 
@@ -3037,7 +3045,7 @@ namespace dmGui
             luaL_error(L, "Invalid x-anchor: %d", anchor);
         }
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         SetNodeXAnchor(scene, hnode, (XAnchor) anchor);
 
@@ -3065,7 +3073,7 @@ namespace dmGui
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
         (void) n;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         lua_pushnumber(L, GetNodeYAnchor(scene, hnode));
 
@@ -3099,7 +3107,7 @@ namespace dmGui
             luaL_error(L, "Invalid y-anchor: %d", anchor);
         }
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         SetNodeYAnchor(scene, hnode, (YAnchor) anchor);
 
@@ -3130,7 +3138,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -3175,7 +3183,7 @@ namespace dmGui
             luaL_error(L, "Invalid pivot: %d", pivot);
         }
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         SetNodePivot(scene, hnode, (Pivot) pivot);
 
@@ -3191,7 +3199,7 @@ namespace dmGui
      */
     static int LuaGetWidth(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         lua_pushnumber(L, scene->m_Width);
         return 1;
@@ -3205,7 +3213,7 @@ namespace dmGui
      */
     static int LuaGetHeight(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         lua_pushnumber(L, scene->m_Height);
         return 1;
@@ -3230,7 +3238,7 @@ namespace dmGui
         Vector4* v4;
         if ((v4 = dmScript::ToVector4(L, 2)))
         {
-            Scene* scene = GuiScriptInstance_Check(L);
+            Scene* scene = LuaCheckScene(L);
             dmGui::SetNodeProperty(scene, hnode, dmGui::PROPERTY_SLICE9, *v4);
         }
         else
@@ -3255,7 +3263,7 @@ namespace dmGui
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
         (void) n;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         dmScript::PushVector4(L, dmGui::GetNodeProperty(scene, hnode, dmGui::PROPERTY_SLICE9));
         return 1;
     }
@@ -3282,7 +3290,7 @@ namespace dmGui
             luaL_error(L, "Unreasonable number of vertices: %d", vertices);
         }
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         SetNodePerimeterVertices(scene, hnode, vertices);
         assert(top == lua_gettop(L));
         return 0;
@@ -3301,7 +3309,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -3335,7 +3343,7 @@ namespace dmGui
             luaL_error(L, "Fill angle out of bounds %f", angle);
         }
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         SetNodePieFillAngle(scene, hnode, angle);
         assert(top == lua_gettop(L));
         return 0;
@@ -3353,7 +3361,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -3388,7 +3396,7 @@ namespace dmGui
             luaL_error(L, "Inner radius out of bounds %f", inner_radius);
         }
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         SetNodeInnerRadius(scene, hnode, inner_radius);
         assert(top == lua_gettop(L));
         return 0;
@@ -3407,7 +3415,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -3441,7 +3449,7 @@ namespace dmGui
             luaL_error(L, "Invalid value for outer bounds! %d", bounds);
         }
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         SetNodeOuterBounds(scene, hnode, (PieBounds)bounds);
         assert(top == lua_gettop(L));
         return 0;
@@ -3459,7 +3467,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -3490,7 +3498,7 @@ namespace dmGui
 
         lua_Number leading = luaL_checknumber(L, 2);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         SetNodeTextLeading(scene, hnode, leading);
         assert(top == lua_gettop(L));
         return 0;
@@ -3508,7 +3516,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -3545,7 +3553,7 @@ namespace dmGui
             return DM_LUA_ERROR("gui.set_curve requires a text node");
         }
         HFontTextCurve curve = dmScript::CheckTextCurve(L, 2, 3);
-        SetNodeTextCurve(GuiScriptInstance_Check(L), node, curve);
+        SetNodeTextCurve(LuaCheckScene(L), node, curve);
         FontTextCurveRelease(curve);
         return 0;
     }
@@ -3569,7 +3577,7 @@ namespace dmGui
 
         lua_Number tracking = luaL_checknumber(L, 2);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         SetNodeTextTracking(scene, hnode, tracking);
         assert(top == lua_gettop(L));
         return 0;
@@ -3587,7 +3595,7 @@ namespace dmGui
         int top = lua_gettop(L);
         (void) top;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -3620,7 +3628,7 @@ namespace dmGui
         lua_Number x = luaL_checknumber(L, 2);
         lua_Number y = luaL_checknumber(L, 3);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         lua_pushboolean(L, PickNode(scene, hnode, (float) x, (float) y));
         return 1;
@@ -3642,7 +3650,7 @@ namespace dmGui
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
         (void) n;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         int top = lua_gettop(L);
         bool recursive = top >= 2 && lua_toboolean(L, 2);
         lua_pushboolean(L, dmGui::IsNodeEnabled(scene, hnode, recursive));
@@ -3666,7 +3674,7 @@ namespace dmGui
 
         int enabled = lua_toboolean(L, 2);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         dmGui::SetNodeEnabled(scene, hnode, enabled != 0);
 
@@ -3688,7 +3696,7 @@ namespace dmGui
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
         (void) n;
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         lua_pushboolean(L, dmGui::GetNodeVisible(scene, hnode));
 
         return 1;
@@ -3710,7 +3718,7 @@ namespace dmGui
 
         int visible = lua_toboolean(L, 2);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         dmGui::SetNodeVisible(scene, hnode, visible != 0);
 
@@ -3769,7 +3777,7 @@ namespace dmGui
             return luaL_error(L, "Invalid safe area mode");
         }
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         dmGui::SetSceneSafeAreaMode(scene, (dmGui::SafeAreaMode)mode);
 
         return 0;
@@ -3811,7 +3819,7 @@ namespace dmGui
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
         int size_mode = (int) luaL_checknumber(L, 2);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         dmGui::SetNodeSizeMode(scene, GetNodeHandle(n), (SizeMode)size_mode);
         return 0;
     }
@@ -3837,7 +3845,8 @@ namespace dmGui
         {
             r = GetNodeHandle(LuaCheckNodeInternal(L, 2, &hnode));
         }
-        Scene* scene = GuiScriptInstance_Check(L);
+
+        Scene* scene = LuaCheckScene(L);
         if (MoveNodeAbove(scene, GetNodeHandle(n), r) == RESULT_INF_RECURSION)
         {
             return luaL_error(L, "Unable to move node above its descendant since it would cause an infinite loop");
@@ -3866,7 +3875,8 @@ namespace dmGui
         {
             r = GetNodeHandle(LuaCheckNodeInternal(L, 2, &hnode));
         }
-        Scene* scene = GuiScriptInstance_Check(L);
+
+        Scene* scene = LuaCheckScene(L);
         if (MoveNodeBelow(scene, GetNodeHandle(n), r) == RESULT_INF_RECURSION)
         {
             return luaL_error(L, "Unable to move node below its descendant since it would cause an infinite loop");
@@ -3933,7 +3943,8 @@ namespace dmGui
         {
             keep_scene_transform = true;
         }
-        Scene* scene = GuiScriptInstance_Check(L);
+
+        Scene* scene = LuaCheckScene(L);
         dmGui::Result result = dmGui::SetNodeParent(scene, GetNodeHandle(n), parent, keep_scene_transform);
         switch (result)
         {
@@ -3965,7 +3976,7 @@ namespace dmGui
         HNode hnode;
         LuaCheckNodeInternal(L, 1, &hnode);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         HNode out_node;
         dmGui::Result result = dmGui::CloneNode(scene, hnode, &out_node);
         switch (result)
@@ -4069,7 +4080,7 @@ namespace dmGui
         lua_setfield(L, -2, "__index");
         lua_setmetatable(L, -2);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         dmGui::Result result;
         if (!lua_isnil(L, 1))
         {
@@ -4148,7 +4159,7 @@ namespace dmGui
         lua_setfield(L, -2, "__index");
         lua_setmetatable(L, -2);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         if (!lua_isnil(L, 1))
         {
             dmGui::HNode hnode;
@@ -4173,7 +4184,7 @@ namespace dmGui
      */
     static int LuaResetNodes(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         ResetNodes(scene);
         return 0;
     }
@@ -4191,7 +4202,7 @@ namespace dmGui
      */
     static int LuaSetRenderOrder(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         int order = luaL_checkinteger(L, 1);
         int clamped_order = dmMath::Clamp(order, 0, 15);
         // NOTE: The range reflects the current bits allocated in RenderKey for order
@@ -4219,7 +4230,7 @@ namespace dmGui
      */
     static int LuaShowKeyboard(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         int type = luaL_checkinteger(L, 1);
         luaL_checktype(L, 2, LUA_TBOOLEAN);
         bool autoclose = (bool) lua_toboolean(L, 2);
@@ -4234,7 +4245,7 @@ namespace dmGui
      */
     static int LuaHideKeyboard(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         dmHID::HideKeyboard(scene->m_Context->m_HidContext);
         return 0;
     }
@@ -4246,7 +4257,7 @@ namespace dmGui
      */
     static int LuaResetKeyboard(lua_State* L)
     {
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         dmHID::ResetKeyboard(scene->m_Context->m_HidContext);
         return 0;
     }
@@ -4627,7 +4638,7 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 1);
         InternalNode* n = LuaCheckNodeInternal(L, 1, 0);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         Matrix4 node_transform;
         CalculateNodeTransform(scene, n, CalculateNodeTransformFlags(), node_transform);
         Vector3 node_screen_pos = node_transform.getCol3().getXYZ();
@@ -4646,7 +4657,7 @@ namespace dmGui
     int LuaSetScreenPosition(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 0);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         InternalNode* node = LuaCheckNodeInternal(L, 1, 0);
         Point3 screen_position = GetPositionFromArgumentIndex(L, 2);
         SetScreenPosition(scene, GetNodeHandle(node), screen_position);
@@ -4685,7 +4696,7 @@ namespace dmGui
     int LuaScreenToLocal(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 1);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         InternalNode* node = LuaCheckNodeInternal(L, 1, 0);
         Point3 screen_position = GetPositionFromArgumentIndex(L, 2);
         Point3 local_position = ScreenToLocalPosition(scene, GetNodeHandle(node), screen_position);
@@ -4704,7 +4715,7 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 1);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         HNode node;
         LuaCheckNodeInternal(L, 1, &node);
 
@@ -4730,7 +4741,7 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 0);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         HNode node;
         LuaCheckNodeInternal(L, 1, &node);
 
@@ -4755,7 +4766,7 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 1);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         HNode node;
         LuaCheckNodeInternal(L, 1, &node);
 
@@ -4781,7 +4792,7 @@ namespace dmGui
         DM_LUA_STACK_CHECK(L, 0);
 
         HNode node;
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         LuaCheckNodeInternal(L, 1, &node);
 
         if(dmGui::GetNodeIsBone(scene, node))
@@ -4808,7 +4819,7 @@ namespace dmGui
 
         Point3 pos = GetPositionFromArgumentIndex(L, 1);
         dmhash_t particlefx = dmScript::CheckHashOrString(L, 2);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         // The default size comes from the CalculateNodeExtents()
         HNode node = dmGui::NewNode(scene, pos, Vector3(1,1,0), NODE_TYPE_PARTICLEFX, 0);
@@ -4911,7 +4922,7 @@ namespace dmGui
         DM_LUA_STACK_CHECK(L, 0);
 
         HNode hnode;
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         LuaCheckNodeInternal(L, 1, &hnode);
 
         GuiEmitterStateChangedData* script_data = 0;
@@ -4961,7 +4972,7 @@ namespace dmGui
         DM_LUA_STACK_CHECK(L, 0);
 
         HNode hnode;
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         LuaCheckNodeInternal(L, 1, &hnode);
 
         int clear_particles = 0;
@@ -5011,7 +5022,7 @@ namespace dmGui
         LuaCheckNodeInternal(L, 1, &hnode);
 
         dmhash_t particlefx_id = dmScript::CheckHashOrString(L, 2);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         Result r = SetNodeParticlefx(scene, hnode, particlefx_id);
         if (r == RESULT_WRONG_TYPE) {
             return DM_LUA_ERROR("Can only set particle system on particlefx nodes!");
@@ -5038,7 +5049,7 @@ namespace dmGui
 
         HNode hnode;
         LuaCheckNodeInternal(L, 1, &hnode);
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         dmhash_t particlefx_id = 0;
         Result r = GetNodeParticlefx(scene, hnode, particlefx_id);
         if (r == RESULT_WRONG_TYPE) {
@@ -5096,7 +5107,7 @@ namespace dmGui
     {
         DM_LUA_STACK_CHECK(L, 1)
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
 
         HNode hnode;
         InternalNode* n = LuaCheckNodeInternal(L, 1, &hnode);
@@ -5123,7 +5134,7 @@ namespace dmGui
 
         lua_Number alpha = luaL_checknumber(L, 2);
 
-        Scene* scene = GuiScriptInstance_Check(L);
+        Scene* scene = LuaCheckScene(L);
         SetNodeAlpha(scene, hnode, alpha);
 
         return 0;
@@ -5305,7 +5316,7 @@ namespace dmGui
         lua_State* L = dmScript::GetLuaState(script_context);
         DM_LUA_STACK_CHECK(L, 0);
 
-        luaL_getmetatable(L, GUI_SCRIPT_INSTANCE);
+        luaL_getmetatable(L, dmScript::SCRIPT_INSTANCE_NAME_GUI);
         lua_pushlightuserdata(L, data);
         lua_setfield(L, -2, name);
         lua_pop(L, 1);
@@ -5320,7 +5331,7 @@ namespace dmGui
 
         GUI_SCRIPT_TYPE_HASH = dmScript::RegisterUserType(L, GUI_SCRIPT, GuiScript_methods, GuiScript_meta);
 
-        GUI_SCRIPT_INSTANCE_TYPE_HASH = dmScript::RegisterUserType(L, GUI_SCRIPT_INSTANCE, GuiScriptInstance_methods, GuiScriptInstance_meta);
+        dmScript::RegisterUserType(L, dmScript::SCRIPT_INSTANCE_NAME_GUI, GuiScriptInstance_methods, GuiScriptInstance_meta);
 
         NODE_PROXY_TYPE_HASH = dmScript::RegisterUserType(L, NODE_PROXY_TYPE_NAME, NodeProxy_methods, NodeProxy_meta);
 

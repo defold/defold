@@ -290,6 +290,7 @@ dialog.quit-defold.title = Выйти из Defold?
 dialog.quit-defold.header = Есть несохранённые изменения. Вы уверены, что хотите выйти?
 dialog.quit-defold.button.cancel = Отменить и продолжить работу
 dialog.quit-defold.button.quit = Выйти без сохранения
+dialog.quit-defold.button.save-and-quit = Сохранить и выйти
 
 # Project directory unavailable dialog
 

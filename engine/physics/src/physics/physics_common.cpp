@@ -44,6 +44,7 @@ namespace dmPhysics
     , m_WorldMax(WORLD_EXTENT, WORLD_EXTENT, WORLD_EXTENT)
     , m_GetWorldTransformCallback(0x0)
     , m_SetWorldTransformCallback(0x0)
+    , m_GetWorldMatrixCallback(0x0)
     {
 
     }
@@ -61,6 +62,9 @@ namespace dmPhysics
     , m_LockedRotation(0)
     , m_Bullet(0)
     , m_Enabled(1)
+    , m_EventCollision(1)
+    , m_EventContact(1)
+    , m_EventTrigger(1)
     {
 
     }

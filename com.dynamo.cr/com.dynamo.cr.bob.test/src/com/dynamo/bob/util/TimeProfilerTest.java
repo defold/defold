@@ -16,10 +16,13 @@ package com.dynamo.bob.util;
 
 import com.dynamo.bob.Bob;
 import com.dynamo.bob.Progress;
+import org.codehaus.jackson.JsonNode;
 import org.codehaus.jackson.map.ObjectMapper;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -27,14 +30,23 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class TimeProfilerTest {
+    private static JsonNode readHtmlTiming(Path html) throws IOException {
+        String content = Files.readString(html);
+        String marker = "var data = ";
+        int start = content.indexOf(marker);
+        assertTrue("The HTML time report must include the timeline data", start >= 0);
+        return new ObjectMapper().readTree(content.substring(start + marker.length()));
+    }
+
     // Report options are command-specific: resolving libraries must not create build, timing, or bundle reports.
     @Test
     public void testReportsRequireTheirCommand() throws Exception {
         var directory = Files.createTempDirectory("command-reports");
-        var buildReport = directory.resolve("build-report.html");
         var bundleReport = directory.resolve("bundle-report.html");
+        var buildReport = TimeProfiler.outputPath(bundleReport);
         var result = Bob.invoke(null, Progress.discarding(), null, new String[]{
                 "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
                 "--build-report-html", buildReport.toString(),
@@ -48,6 +60,7 @@ public class TimeProfilerTest {
         Files.delete(directory);
     }
 
+    // Build flags write their size and timing outputs without the obsolete Live Update companion files.
     @Test
     public void testBuildReportGeneration() throws Exception {
         var cwd = System.getProperty("user.dir");
@@ -78,13 +91,118 @@ public class TimeProfilerTest {
         assertTrue(Files.exists(jsonTimeReport));
         assertTrue(Files.size(jsonReport) > 0);
         assertTrue(Files.size(htmlReport) > 0);
+        assertFalse(Files.exists(jsonReport.resolveSibling("excluded_" + jsonReport.getFileName())));
+        assertFalse(Files.exists(htmlReport.resolveSibling("excluded_" + htmlReport.getFileName())));
 
         var jsonReportData = new ObjectMapper().readValue(jsonReport.toFile(), Map.class);
         assertNotNull(jsonReportData.get("build_options"));
         assertFalse(((List<?>) jsonReportData.get("resources")).isEmpty());
 
-        var jsonTimeReportData = new ObjectMapper().readValue(jsonTimeReport.toFile(), Map.class);
-        assertFalse(((List<?>) jsonTimeReportData.get("data")).isEmpty());
+        var jsonTimeReportData = new ObjectMapper().readTree(jsonTimeReport.toFile());
+        assertEquals("Main thread", jsonTimeReportData.path("data").path(0).path("name").asText());
+        assertEquals(jsonTimeReportData, readHtmlTiming(htmlTimeReport));
+    }
+
+    // The editor's bundle report option emits both reports when bundling from a saved build.
+    @Test
+    public void testBundleReportGeneratesTimeReport() throws Exception {
+        var directory = Files.createTempDirectory("bundle-time-profiler");
+        var report = directory.resolve("report.html");
+        var timing = directory.resolve("report_time.html");
+        var args = new String[]{
+                "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+                "--output", "build/bundle-time-profiler",
+                "--platform", "wasm-web",
+                "--architectures", "wasm-web",
+                "--bundle-output", directory.resolve("bundle").toString(),
+                "--bundle-report-html", report.toString(),
+                "build"
+        };
+        assertTrue(Bob.invoke(null, Progress.discarding(), null, args).success);
+        assertFalse(Files.exists(report));
+        assertFalse(Files.exists(timing));
+
+        args[args.length - 1] = "bundle";
+        assertTrue(Bob.invoke(null, Progress.discarding(), null, args).success);
+        assertTrue(Files.size(report) > 0);
+        var data = readHtmlTiming(timing);
+        assertEquals("Main thread", data.path("data").path(0).path("name").asText());
+        assertTrue(data.findValuesAsText("name").contains("Generating bundle size report"));
+    }
+
+    // Each report option selects the timing format even with a nonstandard, missing, or misleading extension.
+    @Test
+    public void testTimingReportFormatFollowsReportOption() throws Exception {
+        Path directory = Files.createTempDirectory("time-profiler-formats");
+        var result = Bob.invoke(null, Progress.discarding(), null, new String[]{
+                "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+                "--output", "build/time-profiler-formats",
+                "--platform", "wasm-web",
+                "--architectures", "wasm-web",
+                "--bundle-output", directory.resolve("bundle").toString(),
+                "--bundle-report-html", directory.resolve("size.htm").toString(),
+                "--build-report-html", directory.resolve("build").toString(),
+                "--build-report-json", directory.resolve("metrics.html").toString(),
+                "build", "bundle"
+        });
+        assertTrue(result.success);
+        JsonNode timeline = readHtmlTiming(directory.resolve("size_time.htm"));
+        assertEquals("Main thread", timeline.path("data").path(0).path("name").asText());
+        assertEquals(timeline, readHtmlTiming(directory.resolve("build_time")));
+        assertEquals(timeline, new ObjectMapper().readTree(directory.resolve("metrics_time.html").toFile()));
+    }
+
+    // An explicit JSON report must survive a collision with the generated bundle timing report.
+    @Test
+    public void testReportPathCollisionFailsBeforeWriting() throws Exception {
+        Path directory = Files.createTempDirectory("conflicting-report-paths");
+        Path bundleReport = directory.resolve("report.html");
+        Path buildReport = Files.writeString(directory.resolve("report_time.html"), "{}");
+        Path bundleOutput = directory.resolve("bundle");
+
+        try {
+            Bob.invoke(null, Progress.discarding(), null, new String[]{
+                    "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+                    "--output", "build/conflicting-report-paths",
+                    "--platform", "wasm-web",
+                    "--architectures", "wasm-web",
+                    "--bundle-output", bundleOutput.toString(),
+                    "--bundle-report-html", bundleReport.toString(),
+                    "--build-report-json", directory.resolve(".").resolve(buildReport.getFileName()).toString(),
+                    "build", "bundle"
+            });
+            fail("Bob must reject conflicting report output paths");
+        } catch (Bob.OptionValidationException expected) {
+            assertEquals(1, expected.exitCode);
+        }
+
+        assertEquals("{}", Files.readString(buildReport));
+        assertFalse(Files.exists(bundleReport));
+        assertFalse(Files.exists(TimeProfiler.outputPath(buildReport)));
+        assertFalse(Files.exists(bundleOutput));
+    }
+
+    // HTML and JSON preserve the same scope labels, and inline HTML escapes characters significant to scripts.
+    @Test
+    public void testTimingReportEmbedsSpecialCharacters() throws Exception {
+        var directory = Files.createTempDirectory("time-profiler-encoding");
+        var html = directory.resolve("report.html");
+        var json = directory.resolve("report.json");
+        String scope = "Compile <素材> & text";
+        TimeProfiler.init(List.of(html.toFile(), json.toFile()));
+        try {
+            TimeProfiler.start(scope);
+            TimeProfiler.stop();
+        } finally {
+            TimeProfiler.createReport();
+        }
+
+        var htmlTime = directory.resolve("report_time.html");
+        var jsonTime = directory.resolve("report_time.json");
+        var data = new ObjectMapper().readTree(jsonTime.toFile());
+        assertTrue(data.findValuesAsText("name").contains(scope));
+        assertFalse(Files.readString(htmlTime).contains(scope));
+        assertEquals(data, readHtmlTiming(htmlTime));
     }
 
     @Test

@@ -497,7 +497,7 @@ namespace dmSound
             DM_PROPERTY_SET_U32(rmtp_SoundDataSize, 0);
         }
 
-        bool use_thread = params->m_UseThread;
+        bool use_thread = params->m_UseThread && dmThread::PlatformHasThreadSupport();
         if (use_thread && !sound->m_Mutex)
         {
             sound->m_Mutex = dmMutex::New();

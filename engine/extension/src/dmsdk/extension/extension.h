@@ -268,10 +268,12 @@ void* ExtensionParamsGetUserData(const ExtensionParams* params);
  * @enum
  * @name ExtensionParam
  * @member EXTENSION_PARAM_DT engine update delta time
+ * @member EXTENSION_PARAM_TIME accumulated engine simulation time
  */
 typedef enum ExtensionParam
 {
     EXTENSION_PARAM_DT,
+    EXTENSION_PARAM_TIME,
 } ExtensionParam;
 
 /*#
@@ -282,6 +284,10 @@ typedef enum ExtensionParam
  * | Parameter | Description |
  * | --------- | ----------- |
  * | `EXTENSION_PARAM_DT` | Current engine update delta in seconds, before collection-proxy time scaling. Zero outside the extension update callback. |
+ * | `EXTENSION_PARAM_TIME` | Accumulated engine simulation time in seconds, including the current update, before collection-proxy time scaling. Matches the time supplied to shaders. Zero outside the extension update callback. |
+ *
+ * Simulation time follows the engine's timestep handling, including pauses and
+ * timestep clamping; it is not wall-clock elapsed time.
  *
  * @name ExtensionParamsGetFloat
  * @param params [type:const ExtensionParams*] valid parameters for the current callback

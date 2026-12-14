@@ -330,6 +330,7 @@ endfunction()
 
 defold_add_executable(test_resource_loader "${RESOURCE_TEST_ROOT}/test_resource_loader.cpp")
 resource_configure_test(test_resource_loader ON ResourceProviderFile)
+defold_test_run_on_pthread(test_resource_loader)
 
 defold_add_executable(test_block_allocator "${RESOURCE_TEST_ROOT}/test_block_allocator.cpp")
 resource_configure_test(test_block_allocator ON)
@@ -404,4 +405,5 @@ defold_add_executable(test_resource
   $<TARGET_OBJECTS:resource_test_archive_embeds>)
 target_include_directories(test_resource PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 resource_configure_test(test_resource ON ResourceProviderFile ResourceProviderArchive)
+defold_test_run_on_pthread(test_resource)
 defold_target_link_app(test_resource "${TARGET_PLATFORM}" SCOPE PRIVATE)

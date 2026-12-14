@@ -34,6 +34,11 @@ namespace dmGui
         return 0;
     }
 
+    HScene LuaCheckScene(lua_State* L)
+    {
+        return 0;
+    }
+
     void LuaPushNode(lua_State* L, HScene scene, HNode node)
     {
     }
@@ -60,10 +65,6 @@ namespace dmGui
     const dmhash_t DEFAULT_LAYER = dmHashString64("");
     const dmhash_t DEFAULT_LAYOUT = DEFAULT_LAYER;
     const uint16_t INVALID_INDEX = 0xffff;
-
-    InputAction::InputAction()
-    {
-    }
 
     HContext NewContext(const NewContextParams* params)
     {
@@ -186,6 +187,16 @@ namespace dmGui
     }
 
     void* GetSceneUserData(HScene scene)
+    {
+        return 0;
+    }
+
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene)
+    {
+        return 0;
+    }
+
+    HScene GetSceneFromScriptInstance(dmScript::ScriptInstance* instance)
     {
         return 0;
     }
@@ -390,7 +401,7 @@ namespace dmGui
         return RESULT_OK;
     }
 
-    Result DispatchInput(HScene scene, const InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
+    Result DispatchInput(HScene scene, const dmGameObject::InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
     {
         return RESULT_OK;
     }

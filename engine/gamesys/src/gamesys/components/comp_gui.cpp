@@ -33,6 +33,7 @@
 #include <render/font/font_renderer.h>
 #include <gameobject/component.h>
 #include <gameobject/script.h>
+#include <script/script_instance.h>
 #include <gameobject/gameobject_ddf.h> // dmGameObjectDDF enable/disable
 #include <gamesys/atlas_ddf.h>
 #include <dmsdk/gamesys/resources/res_font.h>
@@ -670,6 +671,7 @@ namespace dmGameSystem
     {
         CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
         GuiWorld* gui_world = new GuiWorld();
+        gui_world->m_Collection = params.m_Collection;
         gui_world->m_RenderDispatch = 0;
         gui_world->m_ActiveRenderItemCount = 0;
         if (!gui_context->m_Worlds.Full())
@@ -771,6 +773,19 @@ namespace dmGameSystem
 
         *params.m_World = gui_world;
         return dmGameObject::CREATE_RESULT_OK;
+    }
+
+    static void CompGuiOnWorldReattached(dmGameObject::HComponentWorld world, dmMessage::HSocket socket)
+    {
+        GuiWorld* gui_world = (GuiWorld*)world;
+        for (uint32_t i = 0; i < gui_world->m_Components.Size(); ++i)
+        {
+            dmScript::ScriptInstance* script = dmGui::GetSceneScriptInstance(gui_world->m_Components[i]->m_Scene);
+            if (script && script->m_URL.m_Socket)
+            {
+                script->m_URL.m_Socket = socket;
+            }
+        }
     }
 
     static dmGameObject::CreateResult CompGuiDeleteWorld(const dmGameObject::ComponentDeleteWorldParams& params)
@@ -1461,6 +1476,7 @@ namespace dmGameSystem
         scene_params.m_SetTextureResourceCallback    = &SetTextureResourceCallback;
 
         scene_params.m_ScriptWorld = gui_world->m_ScriptWorld;
+
         gui_component->m_Scene = dmGui::NewScene(scene_resource->m_GuiContext, &scene_params);
         dmGui::HScene scene = gui_component->m_Scene;
 
@@ -1530,6 +1546,12 @@ namespace dmGameSystem
     static dmGameObject::CreateResult CompGuiInit(const dmGameObject::ComponentInitParams& params)
     {
         GuiComponent* gui_component = (GuiComponent*)*params.m_UserData;
+        dmScript::ScriptInstance* script_instance = dmGui::GetSceneScriptInstance(gui_component->m_Scene);
+        if (script_instance)
+        {
+            dmScript::SetURL(script_instance, dmGameObject::GetComponentURL(params.m_Collection, params.m_Instance, gui_component->m_ComponentIndex));
+        }
+
         dmGui::Result result = InitGuiScene(gui_component);
         if (result != dmGui::RESULT_OK)
         {
@@ -1543,6 +1565,13 @@ namespace dmGameSystem
     {
         GuiComponent* gui_component = (GuiComponent*)*params.m_UserData;
         dmGui::Result result = FinalGuiScene(gui_component);
+        dmScript::ScriptInstance* script_instance = dmGui::GetSceneScriptInstance(gui_component->m_Scene);
+        if (script_instance)
+        {
+            // An inactive collection can reattach under a different socket.
+            dmScript::SetURL(script_instance, dmMessage::URL());
+        }
+
         if (result != dmGui::RESULT_OK)
         {
             dmLogError("Error when finalizing gui component: %s", dmGui::GetResultLiteral(result));
@@ -3462,68 +3491,8 @@ namespace dmGameSystem
         {
             UpdateGuiLayoutObjectInteraction(gui_component, *params.m_InputAction);
 
-            dmGui::HScene scene = gui_component->m_Scene;
-            dmGui::InputAction gui_input_action;
-            gui_input_action.m_ActionId = params.m_InputAction->m_ActionId;
-            gui_input_action.m_Source = params.m_InputAction->m_Source;
-            gui_input_action.m_Value = params.m_InputAction->m_Value;
-            gui_input_action.m_Pressed = params.m_InputAction->m_Pressed;
-            gui_input_action.m_Released = params.m_InputAction->m_Released;
-            gui_input_action.m_Repeated = params.m_InputAction->m_Repeated;
-            gui_input_action.m_PositionSet = params.m_InputAction->m_PositionSet;
-            gui_input_action.m_X = params.m_InputAction->m_X;
-            gui_input_action.m_Y = params.m_InputAction->m_Y;
-            gui_input_action.m_DX = params.m_InputAction->m_DX;
-            gui_input_action.m_DY = params.m_InputAction->m_DY;
-            gui_input_action.m_ScreenX = params.m_InputAction->m_ScreenX;
-            gui_input_action.m_ScreenY = params.m_InputAction->m_ScreenY;
-            gui_input_action.m_ScreenDX = params.m_InputAction->m_ScreenDX;
-            gui_input_action.m_ScreenDY = params.m_InputAction->m_ScreenDY;
-            gui_input_action.m_GamepadIndex = params.m_InputAction->m_GamepadIndex;
-            gui_input_action.m_IsGamepad = params.m_InputAction->m_IsGamepad;
-            gui_input_action.m_GamepadUnknown = params.m_InputAction->m_GamepadUnknown;
-            gui_input_action.m_GamepadDisconnected = params.m_InputAction->m_GamepadDisconnected;
-            gui_input_action.m_GamepadConnected = params.m_InputAction->m_GamepadConnected;
-            gui_input_action.m_HasGamepadPacket = params.m_InputAction->m_HasGamepadPacket;
-            if (gui_input_action.m_HasGamepadPacket)
-            {
-                gui_input_action.m_GamepadPacket = params.m_InputAction->m_GamepadPacket;
-            }
-            gui_input_action.m_AccX = params.m_InputAction->m_AccX;
-            gui_input_action.m_AccY = params.m_InputAction->m_AccY;
-            gui_input_action.m_AccZ = params.m_InputAction->m_AccZ;
-            gui_input_action.m_AccelerationSet = params.m_InputAction->m_AccelerationSet;
-            gui_input_action.m_UserID = params.m_InputAction->m_UserID;
-
-
-            gui_input_action.m_HasText = params.m_InputAction->m_HasText;
-            gui_input_action.m_TouchCount = 0;
-            gui_input_action.m_TextCount = 0;
-
-            if (gui_input_action.m_GamepadConnected)
-            {
-                size_t text_count = dmStrlCpy(gui_input_action.m_Text, params.m_InputAction->m_Text, sizeof(gui_input_action.m_Text));
-                gui_input_action.m_TextCount = text_count;
-            }
-            else if (params.m_InputAction->m_Count > 0)
-            {
-                if (!gui_input_action.m_HasText)
-                {
-                    gui_input_action.m_TouchCount = params.m_InputAction->m_Count;
-                    int tc = gui_input_action.m_TouchCount;
-                    for (int i = 0; i < tc; ++i) {
-                        gui_input_action.m_Touch[i] = params.m_InputAction->m_Touch[i];
-                    }
-                }
-                else
-                {
-                    size_t text_count = dmStrlCpy(gui_input_action.m_Text, params.m_InputAction->m_Text, sizeof(gui_input_action.m_Text));
-                    gui_input_action.m_TextCount = text_count;
-                }
-            }
-
             bool consumed;
-            dmGui::Result gui_result = dmGui::DispatchInput(scene, &gui_input_action, 1, &consumed);
+            dmGui::Result gui_result = dmGui::DispatchInput(gui_component->m_Scene, params.m_InputAction, 1, &consumed);
             if (gui_result != dmGui::RESULT_OK)
             {
                 return dmGameObject::INPUT_RESULT_UNKNOWN_ERROR;
@@ -3568,13 +3537,7 @@ namespace dmGameSystem
     void GuiGetURLCallback(dmGui::HScene scene, dmMessage::URL* url)
     {
         GuiComponent* component = (GuiComponent*)dmGui::GetSceneUserData(scene);
-        url->m_Socket = dmGameObject::GetMessageSocket(dmGameObject::GetCollection(component->m_Instance));
-        url->m_Path = dmGameObject::GetIdentifier(component->m_Instance);
-        dmGameObject::Result result = dmGameObject::GetComponentId(component->m_Instance, component->m_ComponentIndex, &url->m_Fragment);
-        if (result != dmGameObject::RESULT_OK)
-        {
-            dmLogError("Could not find gui component: %s", dmGameObject::GetResultLiteral(result));
-        }
+        *url = dmGameObject::GetComponentURL(component->m_World->m_Collection, component->m_Instance, component->m_ComponentIndex);
     }
 
     // Callback used to integrate scenes with game objects
@@ -3585,9 +3548,11 @@ namespace dmGameSystem
 
     static dmGameObject::HGameObject GuiScriptInstanceGetGameObject(void* script_instance)
     {
-        dmGui::HScene scene = (dmGui::HScene)script_instance;
+        dmGui::HScene scene = dmGui::GetSceneFromScriptInstance((dmScript::ScriptInstance*)script_instance);
         if (!scene)
+        {
             return 0;
+        }
 
         GuiComponent* component = (GuiComponent*)dmGui::GetSceneUserData(scene);
         return component ? component->m_Instance : 0;
@@ -4067,6 +4032,7 @@ namespace dmGameSystem
 
         ComponentTypeSetNewWorldFn(type, CompGuiNewWorld);
         ComponentTypeSetDeleteWorldFn(type, CompGuiDeleteWorld);
+        type->m_OnWorldReattached = CompGuiOnWorldReattached;
         ComponentTypeSetCreateFn(type, CompGuiCreate);
         ComponentTypeSetDestroyFn(type, CompGuiDestroy);
         ComponentTypeSetInitFn(type, CompGuiInit);

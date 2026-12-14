@@ -1080,6 +1080,15 @@ TEST_F(ScriptTestLua, LuaCallbackHelpers)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+#if defined(__EMSCRIPTEN__)
+// Verify that the HTML5 listener setter accepts explicit nil and rejects a missing argument.
+TEST_F(ScriptTestLua, Html5InteractionListenerRequiresArgument)
+{
+    ASSERT_TRUE(RunString(L, "html5.set_interaction_listener(nil)"));
+    ASSERT_TRUE(RunString(L, "assert(not pcall(html5.set_interaction_listener))"));
+}
+#endif
+
 TEST_F(ScriptTestLua, GetTableValues)
 {
     const char *install_lua =
