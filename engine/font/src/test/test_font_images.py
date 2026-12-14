@@ -51,6 +51,22 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(0, quality['actual']['edge_rmse'])
         self.assertLess(quality['actual']['edge_rmse'], quality['stable']['edge_rmse'])
 
+    # Sharing a fixture must keep fonts and scales separate and measure every new capture.
+    def test_quality_checks_each_capture_against_its_own_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for source, scale in (('ttf', .5), ('otf', .5), ('ttf', 1), ('ttf', .5)):
+                with self.subTest(source=source, scale=scale):
+                    case = {'source': source + '_sdf', 'edge_scale': scale, 'size': 32}
+                    oracle = font_coverage.reference(source, scale)
+                    shifted = ImageChops.offset(oracle, 8, 0)
+                    quality, failures = font_coverage.compare_quality(shifted, oracle, case, Path(directory))
+                    self.assertTrue(failures)
+                    self.assertEqual(0, quality['stable']['centroid_error_pixels'])
+                    self.assertAlmostEqual(1, quality['actual']['centroid_error_pixels'])
+                    quality, failures = font_coverage.compare_quality(oracle, shifted, case, Path(directory))
+                    self.assertEqual([], failures)
+                    self.assertEqual(0, quality['actual']['edge_rmse'])
+
     def test_quality_rejects_lost_opacity_blur_and_displacement(self):
         oracle = font_coverage.reference('ttf', 1)
         case = {'source': 'ttf_sdf', 'edge_scale': 1, 'size': 32}

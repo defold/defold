@@ -1505,7 +1505,7 @@ namespace dmEngine
         render_params.m_MaxRenderTargets  = 32;
         render_params.m_MaxCharacters     = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_characters", 2048 * 4);
         render_params.m_MaxBatches        = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_font_batches", 128);
-        render_params.m_CommandBufferSize = 1024;
+        render_params.m_CommandBufferSize = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_render_commands", 1024);
 
 #if !defined(DM_RELEASE)
         render_params.m_ShaderProgramDesc     = ::DEBUG_SPC;

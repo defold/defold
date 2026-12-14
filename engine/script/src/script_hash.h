@@ -15,6 +15,8 @@
 #ifndef DM_SCRIPT_HASH_H
 #define DM_SCRIPT_HASH_H
 
+#include <stdint.h>
+
 extern "C"
 {
 #include <lua/lua.h>
@@ -22,7 +24,8 @@ extern "C"
 
 namespace dmScript
 {
-    void InitializeHash(lua_State* L);
+    void     InitializeHash(lua_State* L);
+    uint32_t GetHashUserType();
 }
 
 #endif // DM_SCRIPT_HASH_H

@@ -237,6 +237,7 @@ if(WITH_METAL AND TARGET graphics_metal)
   defold_target_link_libraries(test_graphics_metal "${TARGET_PLATFORM}"
     testmain ddf dlib profile_null platform_null graphics_metal graphics_transcoder_null)
   defold_target_link_graphics(test_graphics_metal "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  add_dependencies(test_graphics_metal graphics_test_sdk_headers)
   if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos)$")
     target_link_libraries(test_graphics_metal PRIVATE "-framework IOKit")
   endif()
