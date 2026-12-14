@@ -5261,8 +5261,8 @@ static void LogFrameBufferError(GLenum status)
             return;
         }
 
-        // Blits obey the applied scissor test, but the resolve must cover the entire attachment.
-        const bool scissor_enabled = context->m_PipelineState.m_ScissorTestEnabled;
+        // Blits obey the native scissor test, which extensions can change outside the pipeline cache.
+        const bool scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
         if (scissor_enabled)
         {
             glDisable(GL_SCISSOR_TEST);

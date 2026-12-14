@@ -165,6 +165,32 @@ static bool CheckPixelPackState(dmGraphics::HContext context, dmGraphics::HRende
     return valid;
 }
 
+// Native extensions can change the scissor test in either direction without
+// updating the engine cache. Resolve all samples and preserve the native state.
+static bool CheckNativeScissorResolve(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
+{
+    using namespace dmGraphics;
+    ReadbackParams outside = { 1, 1, 1, 1 };
+    uint8_t pixel[4] = {};
+    DisableState(context, STATE_SCISSOR_TEST);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 21, 0, 0, 255, 1.0f, 0);
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, 0, 0, 1, 1);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+
+    glDisable(GL_SCISSOR_TEST);
+    bool valid = GetRenderTargetPixels(context, target, outside, pixel, sizeof(pixel)) == READBACK_RESULT_OK &&
+                 pixel[2] == 21 && !glIsEnabled(GL_SCISSOR_TEST);
+
+    DisableState(context, STATE_SCISSOR_TEST);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 91, 0, 0, 255, 1.0f, 0);
+    glEnable(GL_SCISSOR_TEST);
+    valid &= GetRenderTargetPixels(context, target, outside, pixel, sizeof(pixel)) == READBACK_RESULT_OK &&
+             pixel[2] == 91 && glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    return valid;
+}
+
 // A scissored draw must not clip the MSAA resolve or lose the scissor state,
 // whether readback or a target switch triggers the resolve.
 static bool CheckScissoredResolve(dmGraphics::HContext context, dmGraphics::HRenderTarget target, bool unbind)
@@ -349,6 +375,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             }
             if (kind == 1 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
             {
+                valid &= CheckNativeScissorResolve(context, target);
                 valid &= CheckScissoredResolve(context, target, false);
                 valid &= CheckScissoredResolve(context, target, true);
             }
