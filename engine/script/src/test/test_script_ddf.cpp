@@ -381,6 +381,8 @@ static void CheckMovedScores(const void* source, uint32_t size)
     ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(TestScript::RepeatedScores::m_DDFDescriptor, copy));
     const TestScript::RepeatedScores* msg = (const TestScript::RepeatedScores*)copy;
     ASSERT_EQ(1u, msg->m_Players.m_Count);
+    ASSERT_GE((uintptr_t)msg->m_Players.m_Data, (uintptr_t)copy);
+    ASSERT_LE((uintptr_t)msg->m_Players.m_Data + sizeof(TestScript::RepeatedScores::Player), (uintptr_t)(copy + size));
     const TestScript::RepeatedScores::Player& player = msg->m_Players[0];
     ASSERT_EQ(2u, player.m_Scores.m_Count);
     ASSERT_GE((uintptr_t)player.m_Scores.m_Data, (uintptr_t)copy);
@@ -388,8 +390,16 @@ static void CheckMovedScores(const void* source, uint32_t size)
     ASSERT_EQ(4u, player.m_Scores[0]);
     ASSERT_EQ(9u, player.m_Scores[1]);
     ASSERT_EQ(2u, player.m_Labels.m_Count);
-    ASSERT_STREQ("first", player.m_Labels[0]);
-    ASSERT_STREQ("second", player.m_Labels[1]);
+    ASSERT_GE((uintptr_t)player.m_Labels.m_Data, (uintptr_t)copy);
+    ASSERT_LE((uintptr_t)player.m_Labels.m_Data + 2 * sizeof(const char*), (uintptr_t)(copy + size));
+    const char* expected[] = { "first", "second" };
+    for (uint32_t i = 0; i < player.m_Labels.m_Count; ++i)
+    {
+        const char* label = player.m_Labels[i];
+        ASSERT_GE((uintptr_t)label, (uintptr_t)copy);
+        ASSERT_LE((uintptr_t)label + strlen(expected[i]) + 1, (uintptr_t)(copy + size));
+        ASSERT_STREQ(expected[i], label);
+    }
 }
 
 // Numeric and string arrays inside a Lua-encoded repeated message must move with the root.
@@ -433,6 +443,26 @@ TEST_F(ScriptDDFTest, ResolveEmptyRepeatedMessages)
     lua_pop(L, 1);
     ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
     const TestScript::RepeatedContainer* msg = (const TestScript::RepeatedContainer*)buffer;
+    ASSERT_EQ(0u, msg->m_Items.m_Count);
+    ASSERT_EQ((uintptr_t)0, (uintptr_t)msg->m_Items.m_Data);
+}
+
+// An empty native array must have a null offset before the move and a null pointer after resolution.
+TEST_F(ScriptDDFTest, MoveEmptyRepeatedMessagesFromLoader)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::RepeatedContainer::m_DDFDescriptor;
+    void* buffer = 0;
+    uint32_t size = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage("", 0, descriptor, &buffer, dmDDF::OPTION_OFFSET_POINTERS, &size));
+    char DM_ALIGNED(16) copy[64];
+    ASSERT_LE(size, sizeof(copy));
+    memcpy(copy, buffer, size);
+    dmDDF::FreeMessage(buffer);
+
+    const TestScript::RepeatedContainer* msg = (const TestScript::RepeatedContainer*)copy;
+    ASSERT_EQ(0u, msg->m_Items.m_Count);
+    ASSERT_EQ((uintptr_t)0, (uintptr_t)msg->m_Items.m_Data);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, copy));
     ASSERT_EQ(0u, msg->m_Items.m_Count);
     ASSERT_EQ((uintptr_t)0, (uintptr_t)msg->m_Items.m_Data);
 }
