@@ -226,6 +226,9 @@ namespace dmResource
      */
     void UpdateFactory(HFactory factory);
 
+    /** Drop the caller's reference only if another reference remains. The check and release share the factory lock. */
+    bool ReleaseIfShared(HFactory factory, void* resource);
+
     /**
      * Find a resource by a canonical path hash.
      * @param factory Factory handle

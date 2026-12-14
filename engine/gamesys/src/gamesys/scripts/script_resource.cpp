@@ -896,8 +896,11 @@ static void ReleaseUploadRequestGameState(SetTextureAsyncRequest* request)
         dmScript::DestroyCallback(request->m_CallbackInfo);
         request->m_CallbackInfo = 0;
     }
-    dmResource::Release(g_ResourceModule.m_Factory, request->m_TextureResource);
-    request->m_TextureResource = 0;
+    if (request->m_TextureResource)
+    {
+        dmResource::Release(g_ResourceModule.m_Factory, request->m_TextureResource);
+        request->m_TextureResource = 0;
+    }
     g_ResourceModule.m_LoadRequests.Release(request->m_Handle);
 }
 
@@ -966,6 +969,13 @@ static void DispatchCompletedRequest(SetTextureAsyncRequest* request)
         return;
     }
 
+    // Allow Lua to release and recreate the path inside its callback. If the
+    // caller already released the last external reference, keep the texture
+    // available for the callback and release it during request cleanup.
+    if (dmResource::ReleaseIfShared(g_ResourceModule.m_Factory, request->m_TextureResource))
+    {
+        request->m_TextureResource = 0;
+    }
     InvokeUploadCallback(request);
     ReleaseUploadRequestGameState(request);
     DestroyUploadRequest(request);

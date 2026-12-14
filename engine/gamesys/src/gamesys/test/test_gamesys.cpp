@@ -3569,6 +3569,28 @@ TEST_F(DirectResourceMutationTest, AsyncTextureDefersPublicationAndCopiesPixels)
     ASSERT_TRUE(RunString(m_ScriptLibContext.m_LuaState, "assert(mutation_callbacks == 1)"));
 }
 
+// A completion callback can release its published texture and immediately reuse the same path.
+TEST_F(DirectResourceMutationTest, AsyncTextureCallbackReusesReleasedPath)
+{
+    dmGraphics::TestSetAsyncTextureLoad(m_GraphicsContext, false);
+    ASSERT_TRUE(RunString(m_ScriptLibContext.m_LuaState,
+                          "local path = '/reuse.texturec'\n"
+                          "local params = {width=2, height=2, type=graphics.TEXTURE_TYPE_2D, format=graphics.TEXTURE_FORMAT_RGBA}\n"
+                          "local pixels = buffer.create(4, {{name=hash('rgba'), type=buffer.VALUE_TYPE_UINT8, count=4}})\n"
+                          "callbacks = 0\n"
+                          "local function complete(self, id, result)\n"
+                          "    assert(result.path == hash(path) and resource.get_texture_info(result.path).width == 2)\n"
+                          "    resource.release(result.path)\n"
+                          "    callbacks = callbacks + 1\n"
+                          "    if callbacks == 1 then resource.create_texture_async(path, params, pixels, complete) end\n"
+                          "end\n"
+                          "resource.create_texture_async(path, params, pixels, complete)"));
+    dmGameSystem::ScriptResourceUpdate(m_ScriptLibContext);
+    dmGameSystem::ScriptResourceUpdate(m_ScriptLibContext);
+    ASSERT_TRUE(RunString(m_ScriptLibContext.m_LuaState, "assert(callbacks == 2)"));
+    ASSERT_EQ((HResourceDescriptor)0, dmResource::FindByHash(m_Factory, dmHashString64("/reuse.texturec")));
+}
+
 // Releasing the collection's dynamic reference cannot delete a resource still owned by an upload request.
 TEST_F(DirectResourceMutationTest, AsyncTextureSurvivesDynamicRelease)
 {

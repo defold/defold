@@ -1444,6 +1444,21 @@ static void DoReleaseResource(HFactory factory, void* resource, dmhash_t hash)
     type->m_DestroyFunction(&params);
 }
 
+bool ReleaseIfShared(HFactory factory, void* resource)
+{
+    DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
+    uint64_t* hash = factory->m_ResourceToHash->Get((uintptr_t)resource);
+    assert(hash);
+    ResourceDescriptor* rd = factory->m_Resources->Get(*hash);
+    assert(rd && rd->m_ReferenceCount);
+    if (rd->m_ReferenceCount == 1)
+    {
+        return false;
+    }
+    --rd->m_ReferenceCount;
+    return true;
+}
+
 void Release(HFactory factory, void* resource)
 {
     assert(resource);
