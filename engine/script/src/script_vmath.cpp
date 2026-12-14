@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include "script_vmath.h"
 #include "script.h"
 
 #include <dmsdk/dlib/vmath.h>
@@ -246,6 +247,62 @@ namespace dmScript
             !isnan(m->getElem(0, 1)) && !isnan(m->getElem(1, 1)) && !isnan(m->getElem(2, 1)) && !isnan(m->getElem(3, 1)) &&
             !isnan(m->getElem(0, 2)) && !isnan(m->getElem(1, 2)) && !isnan(m->getElem(2, 2)) && !isnan(m->getElem(3, 2)) &&
             !isnan(m->getElem(0, 3)) && !isnan(m->getElem(1, 3)) && !isnan(m->getElem(2, 3)) && !isnan(m->getElem(3, 3));
+    }
+
+    static void MathFieldError(lua_State* L, const char* name, const char* type, const void* value)
+    {
+        if (value)
+        {
+            luaL_error(L, "Field '%s' contains a %s with a NaN component.", name, type);
+        }
+        else
+        {
+            luaL_error(L, "Field '%s' expects a %s, got %s.", name, type, luaL_typename(L, -1));
+        }
+    }
+
+    const Vector3* CheckVector3Field(lua_State* L, const char* name)
+    {
+        Vector3* v = ToVector3(L, -1);
+        if (!v || !CheckVector3Components(v))
+        {
+            MathFieldError(L, name, SCRIPT_TYPE_NAME_VECTOR3, v);
+        }
+
+        return v;
+    }
+
+    const Vector4* CheckVector4Field(lua_State* L, const char* name)
+    {
+        Vector4* v = ToVector4(L, -1);
+        if (!v || !CheckVector4Components(v))
+        {
+            MathFieldError(L, name, SCRIPT_TYPE_NAME_VECTOR4, v);
+        }
+
+        return v;
+    }
+
+    const Quat* CheckQuatField(lua_State* L, const char* name)
+    {
+        Quat* q = ToQuat(L, -1);
+        if (!q || !CheckQuatComponents(q))
+        {
+            MathFieldError(L, name, SCRIPT_TYPE_NAME_QUAT, q);
+        }
+
+        return q;
+    }
+
+    const Matrix4* CheckMatrix4Field(lua_State* L, const char* name)
+    {
+        Matrix4* m = ToMatrix4(L, -1);
+        if (!m || !CheckMatrix4Components(m))
+        {
+            MathFieldError(L, name, SCRIPT_TYPE_NAME_MATRIX4, m);
+        }
+
+        return m;
     }
 
     static ScriptUserType CheckUserData(lua_State* L, int index, void** userdata)

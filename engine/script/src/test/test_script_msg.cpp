@@ -864,6 +864,30 @@ TEST_F(ScriptMsgTest, TestPost)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+// A bad payload field should identify the field and its type, regardless of the Lua stack depth.
+TEST_F(ScriptMsgTest, TypedPostFieldErrors)
+{
+    const char script[] =
+        "local function check(id, payload, expected)\n"
+        "    local ok, err = pcall(msg.post, '.', id, payload)\n"
+        "    assert(not ok and err:find(expected, 1, true), err)\n"
+        "end\n"
+        "check('sub_msg', {uint_value = 'oops'}, \"Field 'uint_value' expects a number, got string\")\n"
+        "check('default_value', {enum_value = {}}, \"Field 'enum_value' expects a number, got table\")\n"
+        "check('default_value', {nested = false}, \"Field 'nested' expects a table, got boolean\")\n"
+        "check('default_value', {nested = {string_value = false}}, \"Field 'string_value' expects a string, got boolean\")\n"
+        "check('repeated_container', {items = 1}, \"Field 'items' expects a table, got number\")\n"
+        "check('uint64_msg', {uint64_value = 'oops'}, \"Field 'uint64_value' expects a hash, got string\")\n"
+        "check('transform', {position = false}, \"Field 'position' expects a vector3, got boolean\")\n"
+        "check('nested_strings', {id = 1, child = {names = {'ok', false}}}, \"Field 'names' expects a string, got boolean\")\n"
+        "check('transform', {position = vmath.vector3(0/0, 0, 0)}, \"Field 'position' contains a vector3 with a NaN component\")\n"
+        "msg.post('.', 'sub_msg', {uint_value = '42'})";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    uint32_t value = 0;
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
+    ASSERT_EQ(42u, value);
+}
+
 // Untyped messages must accept explicit nil as well as an omitted payload.
 TEST_F(ScriptMsgTest, UntypedPostAcceptsNil)
 {

@@ -14,6 +14,7 @@
 
 #include "script.h"
 #include "script_private.h"
+#include "script_vmath.h"
 #include <dlib/hashtable.h>
 #include <dlib/align.h>
 #include <dlib/inline.h>
@@ -174,18 +175,39 @@ namespace dmScript
         }
     }
 
+    // Report the field name because its temporary Lua stack slot has no argument number.
+    static void FieldTypeError(lua_State* L, const dmDDF::FieldDescriptor* f, const char* expected)
+    {
+        luaL_error(L, "Field '%s' expects a %s, got %s.", f->m_Name, expected, luaL_typename(L, -1));
+    }
+
+    static void CheckNumberField(lua_State* L, const dmDDF::FieldDescriptor* f)
+    {
+        if (!lua_isnumber(L, -1))
+        {
+            FieldTypeError(L, f, "number");
+        }
+    }
+
+    static void CheckTableField(lua_State* L, const dmDDF::FieldDescriptor* f)
+    {
+        if (!lua_istable(L, -1))
+        {
+            FieldTypeError(L, f, "table");
+        }
+    }
+
     static void LuaValueToDDF(lua_State* L, const dmDDF::FieldDescriptor* f,
                               char* buffer, char** data_start, char** data_end, char* pointer_base)
     {
         char* where = &buffer[f->m_Offset];
-        bool nil_val = lua_isnil(L, -1);
         bool array = false;
         uint32_t n = 1;
         uint32_t sz = 0;
 
         if (f->m_Label == dmDDF::LABEL_REPEATED)
         {
-            luaL_checktype(L, -1, LUA_TTABLE);
+            CheckTableField(L, f);
 
             switch (f->m_Type)
             {
@@ -245,55 +267,53 @@ namespace dmScript
             switch (f->m_Type)
             {
                 case dmDDF::TYPE_INT32:
+                case dmDDF::TYPE_ENUM:
                 {
-                    if (nil_val)
-                        *((int32_t *) where) = 0;
-                    else
-                        *((int32_t *) where) = (int32_t) luaL_checkinteger(L, -1);
+                    CheckNumberField(L, f);
+                    *((int32_t*)where) = (int32_t)lua_tointeger(L, -1);
+                    break;
                 }
-                break;
 
                 case dmDDF::TYPE_UINT32:
                 {
-                    if (nil_val)
-                        *((uint32_t *) where) = 0;
-                    else
-                        *((uint32_t *) where) = (uint32_t) luaL_checkinteger(L, -1);
+                    CheckNumberField(L, f);
+                    *((uint32_t*)where) = (uint32_t)lua_tointeger(L, -1);
+                    break;
                 }
-                break;
 
                 case dmDDF::TYPE_UINT64:
                 {
-                    if (nil_val)
-                        *((dmhash_t *) where) = 0;
-                    else
-                        *((dmhash_t *) where) = dmScript::CheckHash(L, -1);
+                    const dmhash_t* hash = ToHash(L, -1);
+                    if (!hash)
+                    {
+                        FieldTypeError(L, f, "hash");
+                    }
+
+                    *((dmhash_t*)where) = *hash;
+                    break;
                 }
-                break;
 
                 case dmDDF::TYPE_BOOL:
                 {
-                    if (nil_val)
-                        *((bool *) where) = false;
-                    else
-                        *((bool *) where) = (bool)lua_toboolean(L, -1) ;
+                    *((bool*)where) = (bool)lua_toboolean(L, -1);
+                    break;
                 }
-                break;
 
                 case dmDDF::TYPE_FLOAT:
                 {
-                    if (nil_val)
-                        *((float *) where) = 0.0f;
-                    else
-                        *((float *) where) = (float) luaL_checknumber(L, -1);
+                    CheckNumberField(L, f);
+                    *((float*)where) = (float)lua_tonumber(L, -1);
+                    break;
                 }
-                break;
 
                 case dmDDF::TYPE_STRING:
                 {
-                    const char* s = "";
-                    if (!nil_val)
-                        s = luaL_checkstring(L, -1);
+                    const char* s = lua_tostring(L, -1);
+                    if (!s)
+                    {
+                        FieldTypeError(L, f, "string");
+                    }
+
                     int size = strlen(s) + 1;
                     if (*data_start + size > *data_end)
                     {
@@ -305,58 +325,51 @@ namespace dmScript
                         // NOTE: We store offset here an relocate later...
                         *((const char**) where) = (const char*) (*data_start - pointer_base);
                     }
-                    *data_start += size;
-                }
-                break;
 
-                case dmDDF::TYPE_ENUM:
-                {
-                    if (nil_val)
-                        *((int32_t *) where) = 0;
-                    else
-                        *((int32_t *) where) = (int32_t) luaL_checkinteger(L, -1);
+                    *data_start += size;
+                    break;
                 }
-                break;
 
                 case dmDDF::TYPE_MESSAGE:
                 {
-                    if (!nil_val)
+                    const dmDDF::Descriptor* d = f->m_MessageDescriptor;
+                    const dmhash_t name_hash = d->m_NameHash;
+                    const bool is_vector3 = name_hash == DDF_TYPE_NAME_HASH_VECTOR3;
+                    if (is_vector3 || name_hash == DDF_TYPE_NAME_HASH_POINT3)
                     {
-                        const dmDDF::Descriptor* d = f->m_MessageDescriptor;
-                        const dmhash_t name_hash = d->m_NameHash;
-                        bool is_vector3 = name_hash == DDF_TYPE_NAME_HASH_VECTOR3;
-                        bool is_point3 = name_hash == DDF_TYPE_NAME_HASH_POINT3;
-
-                        if (is_vector3 || is_point3)
+                        const dmVMath::Vector3* v = CheckVector3Field(L, f->m_Name);
+                        if (is_vector3)
                         {
-                            dmVMath::Vector3* v = dmScript::CheckVector3(L, -1);
-                            if (is_vector3)
-                                *((dmVMath::Vector3 *) where) = *v;
-                            else
-                                *((dmVMath::Point3 *) where) = dmVMath::Point3(*v);
-                        }
-                        else if (name_hash == DDF_TYPE_NAME_HASH_VECTOR4)
-                        {
-                            dmVMath::Vector4* v = dmScript::CheckVector4(L, -1);
-                            *((dmVMath::Vector4 *) where) = *v;
-                        }
-                        else if (name_hash == DDF_TYPE_NAME_HASH_QUAT)
-                        {
-                            dmVMath::Quat* q = dmScript::CheckQuat(L, -1);
-                            *((dmVMath::Quat *) where) = *q;
-                        }
-                        else if (name_hash == DDF_TYPE_NAME_HASH_MATRIX4)
-                        {
-                            dmVMath::Matrix4* m = dmScript::CheckMatrix4(L, -1);
-                            *((dmVMath::Matrix4*) where) = *m;
+                            *((dmVMath::Vector3*)where) = *v;
                         }
                         else
                         {
-                            DoLuaTableToDDF(L, d, where, data_start, data_end, lua_gettop(L), pointer_base);
+                            *((dmVMath::Point3*)where) = dmVMath::Point3(*v);
                         }
                     }
+                    else if (name_hash == DDF_TYPE_NAME_HASH_VECTOR4)
+                    {
+                        const dmVMath::Vector4* v = CheckVector4Field(L, f->m_Name);
+                        *((dmVMath::Vector4*)where) = *v;
+                    }
+                    else if (name_hash == DDF_TYPE_NAME_HASH_QUAT)
+                    {
+                        const dmVMath::Quat* q = CheckQuatField(L, f->m_Name);
+                        *((dmVMath::Quat*)where) = *q;
+                    }
+                    else if (name_hash == DDF_TYPE_NAME_HASH_MATRIX4)
+                    {
+                        const dmVMath::Matrix4* m = CheckMatrix4Field(L, f->m_Name);
+                        *((dmVMath::Matrix4*)where) = *m;
+                    }
+                    else
+                    {
+                        CheckTableField(L, f);
+                        DoLuaTableToDDF(L, d, where, data_start, data_end, lua_gettop(L), pointer_base);
+                    }
+
+                    break;
                 }
-                break;
 
                 default:
                 {
