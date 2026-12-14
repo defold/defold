@@ -127,11 +127,13 @@
         (conj-outline-slice9-quad! buf line-data world-transform tmp-point color-floats)))
     (.flip buf)))
 
-(defn- make-attribute-bindings [attribute-buffer vertex-description]
-  (coll/into-> (:attributes vertex-description) []
-    (map-indexed
-      (fn [attribute-index {:keys [location]}]
-        (attribute/make-attribute-buffer-binding attribute-buffer attribute-index location)))))
+(defn- make-vertex-binding [vertex-description put-vertices! num-vertices renderables]
+  (let [element-types
+        (graphics.types/vertex-description-element-types vertex-description)
+
+        attribute-buffer
+        (scratch/attribute-buffer element-types :stream put-vertices! vertex-description num-vertices renderables)]
+    (attribute/make-interleaved-attribute-buffer-binding attribute-buffer (:attributes vertex-description))))
 
 ; Rendering
 
@@ -163,15 +165,9 @@
       pass/transparent
       (let [vertex-description (graphics.types/make-vertex-description combined-attribute-infos)
 
-            element-types
-            (graphics.types/vertex-description-element-types vertex-description)
-
-            attribute-buffer
-            (scratch/attribute-buffer element-types :stream put-vertex-buffer! vertex-description num-vertices renderable-datas)
-
-            attribute-bindings
-            (make-attribute-bindings attribute-buffer vertex-description)]
-        (gl/with-gl-bindings gl render-args [shader attribute-bindings]
+            vertex-binding
+            (make-vertex-binding vertex-description put-vertex-buffer! num-vertices renderable-datas)]
+        (gl/with-gl-bindings gl render-args [shader vertex-binding]
           (doseq [{:keys [gpu-texture sampler]} scene-infos]
             (gl/bind gl gpu-texture render-args)
             (shader/set-samplers-by-name shader gl sampler (:texture-units gpu-texture)))
@@ -188,15 +184,9 @@
             render-args (assoc render-args :id-color id-color)
             vertex-description (shaders/vertex-description id-shader)
 
-            element-types
-            (graphics.types/vertex-description-element-types vertex-description)
-
-            attribute-buffer
-            (scratch/attribute-buffer element-types :stream put-vertex-buffer! vertex-description num-vertices renderable-datas)
-
-            attribute-bindings
-            (make-attribute-bindings attribute-buffer vertex-description)]
-        (gl/with-gl-bindings gl render-args [id-shader attribute-bindings gpu-texture]
+            vertex-binding
+            (make-vertex-binding vertex-description put-vertex-buffer! num-vertices renderable-datas)]
+        (gl/with-gl-bindings gl render-args [id-shader vertex-binding gpu-texture]
           (shader/set-samplers-by-index id-shader gl 0 (:texture-units gpu-texture))
           (gl/gl-draw-arrays gl GL/GL_TRIANGLES 0 num-vertices))))))
 
@@ -207,15 +197,9 @@
 
         vertex-description (shaders/vertex-description outline-shader)
 
-        element-types
-        (graphics.types/vertex-description-element-types vertex-description)
-
-        attribute-buffer
-        (scratch/attribute-buffer element-types :stream put-outline-vertex-buffer! vertex-description num-vertices renderables)
-
-        attribute-bindings
-        (make-attribute-bindings attribute-buffer vertex-description)]
-    (gl/with-gl-bindings gl render-args [outline-shader attribute-bindings]
+        vertex-binding
+        (make-vertex-binding vertex-description put-outline-vertex-buffer! num-vertices renderables)]
+    (gl/with-gl-bindings gl render-args [outline-shader vertex-binding]
       (gl/gl-draw-arrays gl GL/GL_LINES 0 num-vertices))))
 
 ; Node defs

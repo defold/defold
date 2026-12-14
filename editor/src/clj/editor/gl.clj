@@ -257,14 +257,6 @@
        (finally
          (.swapBuffers ~canvas)))))
 
-(defn disable-vertex-attrib-arrays!
-  [^GL3 gl ^long base-location ^long attribute-count]
-  (loop [attribute-index 0]
-    (when (< attribute-index attribute-count)
-      (let [location (+ base-location attribute-index)]
-        (gl-disable-vertex-attrib-array gl location)
-        (recur (inc attribute-index))))))
-
 (defn clear-attributes!
   [^GL3 gl ^long base-location ^long attribute-count]
   (loop [attribute-index 0]

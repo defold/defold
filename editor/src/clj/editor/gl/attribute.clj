@@ -395,6 +395,15 @@
                        :vertex-byte-size vertex-byte-size}))))
   (->AttributeBufferData buffer-data usage))
 
+(defn- upload-attribute-buffer!
+  [^GL3 gl ^AttributeBufferData attribute-buffer-data]
+  (let [gl-usage (gl.types/usage-gl-usage (.-usage attribute-buffer-data))
+        buffer-data ^BufferData (.-buffer-data attribute-buffer-data)
+        data (.-data buffer-data)
+        data-byte-size (buffers/total-byte-size data)]
+    (assert (buffers/flipped? data) "data Buffer must be flipped before use")
+    (gl/gl-buffer-data gl GL3/GL_ARRAY_BUFFER data-byte-size data gl-usage)))
+
 (defonce/record AttributeBufferLifecycle
   [request-id
    ^AttributeBufferData attribute-buffer-data
@@ -406,8 +415,16 @@
 
   gl.types/GLBinding
   (bind! [_this gl _render-args]
-    (let [gl-buffer (scene-cache/request-object! ::attribute-buffer request-id gl attribute-buffer-data)]
+    (let [[gl-buffer upload-pending]
+          (scene-cache/request-object! ::attribute-buffer request-id gl attribute-buffer-data)]
       (gl/gl-bind-buffer gl GL3/GL_ARRAY_BUFFER gl-buffer)
+      (when @upload-pending
+        (try
+          (upload-attribute-buffer! gl attribute-buffer-data)
+          (vreset! upload-pending false)
+          (catch Throwable error
+            (gl/gl-bind-buffer gl GL3/GL_ARRAY_BUFFER 0)
+            (throw error))))
       gl-buffer))
 
   (unbind! [_this gl _render-args]
@@ -450,29 +467,67 @@
       (make-attribute-buffer-data buffer-data element-types (.-usage attribute-buffer-data))
       element-types)))
 
-(defonce/record AttributeBufferBinding
-  [attribute-buffer-lifecycle
-   ^int base-location
-   ^int attribute-count
+(defonce/record AttributePointer
+  [^int byte-offset
+   ^int location
    ^int component-count
    ^int item-gl-type
-   ^boolean normalize
+   ^boolean normalize])
+
+(defn- append-attribute-pointers
+  [attribute-pointers ^ElementType element-type ^long base-location ^long byte-offset]
+  ;; A matrix occupies one consecutive shader location per column.
+  (let [vector-type (.-vector-type element-type)
+        data-type (.-data-type element-type)
+        item-gl-type (gl.types/data-type-gl-type data-type)
+        normalize (.-normalize element-type)
+        location-count (graphics.types/vector-type-attribute-count vector-type)
+
+        component-count
+        (quot (graphics.types/vector-type-component-count vector-type) location-count)
+
+        column-byte-size
+        (* component-count (graphics.types/data-type-byte-size data-type))]
+    (loop [column 0
+           attribute-pointers attribute-pointers]
+      (if (= column location-count)
+        attribute-pointers
+        (let [attribute-pointer
+              (->AttributePointer
+                (+ byte-offset (* column column-byte-size))
+                (+ base-location column)
+                component-count
+                item-gl-type
+                normalize)]
+          (recur (inc column) (conj attribute-pointers attribute-pointer)))))))
+
+(defonce/record AttributeBufferBinding
+  [attribute-buffer-lifecycle
    ^int vertex-byte-size
-   byte-offsets]
+   attribute-pointers]
 
   gl.types/GLBinding
-  (bind! [_this gl render-args]
-    (gl/with-gl-bindings gl render-args [attribute-buffer-lifecycle]
-      (loop [attribute-index 0]
-        (when (< attribute-index attribute-count)
-          (let [location (+ base-location attribute-index)
-                byte-offset (long (byte-offsets attribute-index))]
-            (gl/gl-enable-vertex-attrib-array gl location)
-            (gl/gl-vertex-attrib-pointer gl location component-count item-gl-type normalize vertex-byte-size byte-offset)
-            (recur (inc attribute-index)))))))
+  (bind! [this gl render-args]
+    (gl/bind gl attribute-buffer-lifecycle render-args)
+    (try
+      (doseq [^AttributePointer attribute-pointer attribute-pointers]
+        (let [location (.-location attribute-pointer)]
+          (gl/gl-enable-vertex-attrib-array gl location)
+          (gl/gl-vertex-attrib-pointer gl location
+                                       (.-component-count attribute-pointer)
+                                       (.-item-gl-type attribute-pointer)
+                                       (.-normalize attribute-pointer)
+                                       vertex-byte-size
+                                       (long (.-byte-offset attribute-pointer)))))
+      (catch Throwable error
+        (gl/unbind gl this render-args)
+        (throw error))
+      (finally
+        (gl/unbind gl attribute-buffer-lifecycle render-args))))
 
   (unbind! [_this gl _render-args]
-    (gl/disable-vertex-attrib-arrays! gl base-location attribute-count)))
+    (doseq [^AttributePointer attribute-pointer attribute-pointers]
+      (gl/gl-disable-vertex-attrib-array gl (.-location attribute-pointer)))))
 
 (defn make-attribute-buffer-binding
   "Returns a GLBinding that binds a shader attribute location to an attribute
@@ -488,72 +543,59 @@
       (throw (ex-info "attribute-index out of bounds"
                       {:attribute-index attribute-index
                        :element-types element-types})))
-    (let [element-type ^ElementType (element-types attribute-index)
-          vector-type (.-vector-type element-type)
-          data-type (.-data-type element-type)
-          normalize (.-normalize element-type)
-
-          row-column-count
-          (graphics.types/vector-type-row-column-count vector-type)
-
-          item-byte-size (graphics.types/data-type-byte-size data-type)
-          item-gl-type (gl.types/data-type-gl-type data-type)
-
-          attribute-count
-          (graphics.types/vector-type-attribute-count vector-type)
-
-          vertex-byte-size
-          (graphics.types/element-types-byte-size element-types)
-
-          component-count
-          (if (neg? row-column-count)
-            (graphics.types/vector-type-component-count vector-type)
-            row-column-count)
-
-          attribute-byte-offset
+    (let [byte-offset
           (long
             (coll/reduce-> element-types 0
               (take attribute-index)
               (map graphics.types/element-type-byte-size)
               +))
 
-          byte-offsets
-          (if (neg? row-column-count)
-            (vector-of :int attribute-byte-offset)
-            (loop [column-index 0
-                   byte-offsets (vector-of :int)]
-              (if (= column-index row-column-count)
-                byte-offsets
-                (recur (inc column-index)
-                       (conj byte-offsets
-                             (+ attribute-byte-offset
-                                (* column-index row-column-count item-byte-size)))))))]
+          vertex-byte-size
+          (graphics.types/element-types-byte-size element-types)
 
-      (->AttributeBufferBinding attribute-buffer-lifecycle base-location attribute-count component-count item-gl-type normalize vertex-byte-size byte-offsets))))
+          attribute-pointers
+          (append-attribute-pointers [] (element-types attribute-index) base-location byte-offset)]
+      (->AttributeBufferBinding attribute-buffer-lifecycle vertex-byte-size attribute-pointers))))
+
+(defn make-interleaved-attribute-buffer-binding
+  "Returns one GLBinding for all elements of an interleaved buffer.
+
+  Supply one reflected attribute per element in buffer order. Each :location
+  is the base shader location for that element, including matrix attributes."
+  ^AttributeBufferBinding [attribute-buffer-lifecycle attributes]
+  (ensure/argument-satisfies attribute-buffer-lifecycle graphics.types/ElementBuffer)
+  (ensure/argument-satisfies attribute-buffer-lifecycle gl.types/GLBinding)
+  (ensure/argument attributes vector?)
+  (let [element-types (graphics.types/element-types attribute-buffer-lifecycle)
+        attribute-count (count element-types)]
+    (when-not (= attribute-count (count attributes))
+      (throw (IllegalArgumentException. "Expected one attribute per buffer element")))
+    (loop [index 0
+           byte-offset 0
+           attribute-pointers []]
+      (if (= index attribute-count)
+        (->AttributeBufferBinding attribute-buffer-lifecycle byte-offset attribute-pointers)
+        (let [element-type (element-types index)
+              location (:location (attributes index))]
+          (ensure/argument location graphics.types/location? "%s must be a non-negative integer")
+          (recur (inc index)
+                 (+ byte-offset (graphics.types/element-type-byte-size element-type))
+                 (append-attribute-pointers attribute-pointers element-type location byte-offset)))))))
+
+;; Defer uploads until bind! so the same GL_ARRAY_BUFFER binding serves both
+;; the upload and all vertex attribute pointers. Cache hits reuse the GPU data.
+(defn- create-gl-attribute-buffer!
+  [^GL3 gl _attribute-buffer-data]
+  (pair (gl/gl-gen-buffer gl) (volatile! true)))
 
 (defn- update-gl-attribute-buffer!
-  [^GL3 gl ^long gl-buffer ^AttributeBufferData attribute-buffer-data]
-  (let [gl-usage (gl.types/usage-gl-usage (.-usage attribute-buffer-data))
-        buffer-data ^BufferData (.-buffer-data attribute-buffer-data)
-        data (.-data buffer-data)
-        data-byte-size (buffers/total-byte-size data)]
-    (assert (buffers/flipped? data) "data Buffer must be flipped before use")
-    (gl/gl-bind-buffer gl GL3/GL_ARRAY_BUFFER gl-buffer)
-    (gl/gl-buffer-data gl GL3/GL_ARRAY_BUFFER data-byte-size data gl-usage)
-    (gl/gl-bind-buffer gl GL3/GL_ARRAY_BUFFER 0)
-    gl-buffer))
-
-(defn- create-gl-attribute-buffer!
-  [^GL3 gl ^AttributeBufferData attribute-buffer-data]
-  (let [gl-buffer (gl/gl-gen-buffer gl)
-
-        gl-buffer
-        (update-gl-attribute-buffer! gl gl-buffer attribute-buffer-data)]
-    gl-buffer))
+  [_gl [_gl-buffer upload-pending :as cached-buffer] _attribute-buffer-data]
+  (vreset! upload-pending true)
+  cached-buffer)
 
 (defn- destroy-gl-attribute-buffers!
-  [^GL3 gl gl-buffers _attribute-buffer-datas]
-  (gl/gl-delete-buffers gl gl-buffers))
+  [^GL3 gl cached-buffers _attribute-buffer-datas]
+  (gl/gl-delete-buffers gl (mapv first cached-buffers)))
 
 (scene-cache/register-object-cache!
   ::attribute-buffer
