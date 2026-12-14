@@ -870,7 +870,8 @@ TEST_F(ScriptMsgTest, TypedPostFieldErrors)
     const char script[] =
         "local function check(id, payload, expected)\n"
         "    local ok, err = pcall(msg.post, '.', id, payload)\n"
-        "    assert(not ok and err:find(expected, 1, true), err)\n"
+        "    assert(not ok, 'msg.post accepted an invalid payload for ' .. id)\n"
+        "    assert(err:find(expected, 1, true), err)\n"
         "end\n"
         "check('sub_msg', {uint_value = 'oops'}, \"Field 'uint_value' expects a number, got string\")\n"
         "check('default_value', {enum_value = {}}, \"Field 'enum_value' expects a number, got table\")\n"
@@ -878,9 +879,9 @@ TEST_F(ScriptMsgTest, TypedPostFieldErrors)
         "check('default_value', {nested = {string_value = false}}, \"Field 'string_value' expects a string, got boolean\")\n"
         "check('repeated_container', {items = 1}, \"Field 'items' expects a table, got number\")\n"
         "check('uint64_msg', {uint64_value = 'oops'}, \"Field 'uint64_value' expects a hash, got string\")\n"
-        "check('transform', {position = false}, \"Field 'position' expects a vector3, got boolean\")\n"
+        "check('script_test_transform', {position = false}, \"Field 'position' expects a vector3, got boolean\")\n"
         "check('nested_strings', {id = 1, child = {names = {'ok', false}}}, \"Field 'names' expects a string, got boolean\")\n"
-        "check('transform', {position = vmath.vector3(0/0, 0, 0)}, \"Field 'position' contains a vector3 with a NaN component\")\n"
+        "check('script_test_transform', {position = vmath.vector3(0/0, 0, 0)}, \"Field 'position' contains a vector3 with a NaN component\")\n"
         "msg.post('.', 'sub_msg', {uint_value = '42'})";
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
     uint32_t value = 0;

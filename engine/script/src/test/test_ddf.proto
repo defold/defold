@@ -17,7 +17,7 @@ package TestScript;
 
 import "ddf/ddf_math.proto";
 
-message Transform
+message ScriptTestTransform
 {
     required dmMath.Vector3 position = 1;
     required dmMath.Quat rotation = 2;

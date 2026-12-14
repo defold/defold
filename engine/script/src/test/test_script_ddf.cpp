@@ -33,12 +33,12 @@ TEST_F(ScriptDDFTest, TransformToDDF)
     dmScript::PushQuat(L, dmVMath::Quat(4.0f, 5.0f, 6.0f, 7.0f));
     lua_setfield(L, -2, "rotation");
 
-    char* buf = new char[sizeof(TestScript::Transform)];
+    char* buf = new char[sizeof(TestScript::ScriptTestTransform)];
 
-    uint32_t size = dmScript::CheckDDF(L, TestScript::Transform::m_DDFDescriptor, buf, sizeof(TestScript::Transform), -1);
-    ASSERT_EQ(sizeof(TestScript::Transform), size);
+    uint32_t size = dmScript::CheckDDF(L, TestScript::ScriptTestTransform::m_DDFDescriptor, buf, sizeof(TestScript::ScriptTestTransform), -1);
+    ASSERT_EQ(sizeof(TestScript::ScriptTestTransform), size);
 
-    TestScript::Transform* transform = (TestScript::Transform*) buf;
+    TestScript::ScriptTestTransform* transform = (TestScript::ScriptTestTransform*) buf;
 
     ASSERT_EQ(1.0f, transform->m_Position.getX());
     ASSERT_EQ(2.0f, transform->m_Position.getY());
@@ -59,7 +59,7 @@ TEST_F(ScriptDDFTest, TransformToLua)
 {
     int top = lua_gettop(L);
 
-    TestScript::Transform* t = new TestScript::Transform;
+    TestScript::ScriptTestTransform* t = new TestScript::ScriptTestTransform;
     t->m_Position.setX(1.0f);
     t->m_Position.setY(2.0f);
     t->m_Position.setZ(3.0f);
@@ -68,7 +68,7 @@ TEST_F(ScriptDDFTest, TransformToLua)
     t->m_Rotation.setZ(6.0f);
     t->m_Rotation.setW(7.0f);
 
-    dmScript::PushDDF(L, TestScript::Transform::m_DDFDescriptor, (const char*) t);
+    dmScript::PushDDF(L, TestScript::ScriptTestTransform::m_DDFDescriptor, (const char*) t);
 
     ASSERT_EQ(LUA_TTABLE, lua_type(L, -1));
     lua_getfield(L, -1, "position");
