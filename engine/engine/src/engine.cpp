@@ -616,7 +616,10 @@ namespace dmEngine
         dmSound::Finalize();
 
         if (engine->m_InputContext)
+        {
             dmInput::DeleteContext(engine->m_InputContext);
+            engine->m_InputContext = 0;
+        }
 
         if (engine->m_RenderContext)
         {

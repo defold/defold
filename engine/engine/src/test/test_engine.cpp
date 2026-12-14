@@ -138,6 +138,7 @@ struct EngineEventObservations
     bool              m_WindowStateApplied;
     bool              m_PayloadValid;
     bool              m_WindowAccessorValid;
+    bool              m_InputClearedAtFinalize;
     bool              m_WindowClearedAtAppFinalize;
 };
 static EngineEventObservations g_EngineEvents = {};
@@ -232,6 +233,16 @@ static dmExtension::Result DeltaTimeTestFinalize(dmExtension::Params*)
     if (g_ObserveEngineEvents)
     {
         ++g_EngineEvents.m_Finalized;
+        // The window can still deliver resizes after input has been torn down.
+        dmEngine::HEngine engine = g_EngineEvents.m_Engine;
+        g_EngineEvents.m_InputClearedAtFinalize = engine->m_InputContext == 0;
+        if (g_EngineEvents.m_InitSucceeded && g_EngineEvents.m_InputClearedAtFinalize)
+        {
+            uint32_t width = g_EngineEvents.m_Width;
+            uint32_t height = g_EngineEvents.m_Height;
+            dmPlatform::SetWindowSize(engine->m_Window, 0, 0);
+            dmPlatform::SetWindowSize(engine->m_Window, width, height);
+        }
     }
     return dmExtension::RESULT_OK;
 }
@@ -3354,8 +3365,9 @@ TEST_F(EngineTest, GenericLifecycleEventsBeforeTeardown)
         ASSERT_TRUE(events.m_WindowStateApplied);
         ASSERT_TRUE(events.m_PayloadValid);
         ASSERT_TRUE(events.m_WindowAccessorValid);
+        ASSERT_TRUE(events.m_InputClearedAtFinalize);
         ASSERT_TRUE(events.m_WindowClearedAtAppFinalize);
-        ASSERT_EQ(1u, events.m_Resized);
+        ASSERT_EQ(3u, events.m_Resized);
         ASSERT_EQ(321u, events.m_Width);
         ASSERT_EQ(123u, events.m_Height);
     }
