@@ -928,6 +928,11 @@ namespace dmScript
         return luaL_error(L, "%s", str); \
     }
 
+    static bool IsFieldKey(char key_type)
+    {
+        return key_type == LUA_TSTRING || key_type == LUA_THASH;
+    }
+
     static int DoPushTable(lua_State* L, PushTableLogger& logger, const TableHeader& header, const char* original_buffer, const char* buffer, const char* buffer_end, uint32_t depth)
     {
         int top = lua_gettop(L);
@@ -951,19 +956,20 @@ namespace dmScript
 
         PushTableLogCount(logger, count);
 
-        // Use the first key as a hint for field tables. Let Lua choose the storage
-        // for tables starting with numeric keys so dense arrays stay compact.
-        // Each entry needs two type tags; do not reserve from an implausible count.
-        uint32_t hash_capacity = 0;
-        if (count > 0 && count <= (uint32_t)(buffer_end - buffer) / 2 &&
-            (*buffer == LUA_TSTRING || *buffer == LUA_THASH))
+        // Only reserve storage if the input can hold both type tags for every entry.
+        uint32_t hash_hint = 0;
+        if (count > 0 && count <= (uint32_t)(buffer_end - buffer) / 2 && IsFieldKey(*buffer))
         {
-            // A mixed table can start with a field. Bound its speculative hash storage.
             const uint32_t max_hash_hint = 1024;
-            hash_capacity = count < max_hash_hint ? count : max_hash_hint;
+            hash_hint = count < max_hash_hint ? count : max_hash_hint;
         }
 
-        lua_createtable(L, 0, hash_capacity);
+        // A single field can precede a dense array. Wait for the second key tag
+        // before reserving more than one hash slot.
+        if (hash_hint <= 1)
+        {
+            lua_createtable(L, 0, hash_hint);
+        }
 
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -1146,6 +1152,14 @@ namespace dmScript
                     return luaL_error(L, "Table contains invalid value type (%s) at element #%d: %s", lua_typename(L, value_type), i, buffer);
                     break;
             }
+
+            if (i == 0 && hash_hint > 1)
+            {
+                const bool second_is_field = buffer < buffer_end && IsFieldKey(*buffer);
+                lua_createtable(L, 0, second_is_field ? hash_hint : 1);
+                lua_insert(L, -3); // Place the table below the first key and value.
+            }
+
             lua_settable(L, -3);
 
             CHECK_PUSHTABLE_OOB("loop end", logger, buffer, buffer_end, count, depth);

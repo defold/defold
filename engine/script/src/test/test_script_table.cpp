@@ -1335,29 +1335,35 @@ static void* AllocateLimitedTableDecode(void* user_data, void* ptr, size_t old_s
     return limit->m_Allocator(limit->m_UserData, ptr, old_size, new_size);
 }
 
-static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t payload_size, size_t* peak)
+static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t payload_size, char second_key_type, size_t* peak)
 {
     int top = lua_gettop(L);
     const uint32_t count_offset = sizeof(dmScript::TableHeader);
-    char DM_ALIGNED(16) buffer[count_offset + sizeof(count) + 8192];
+    const uint32_t header_size = count_offset + sizeof(count);
+    char DM_ALIGNED(16) buffer[header_size + 8192];
     memset(buffer, 0, sizeof(buffer));
     lua_newtable(L);
-    const uint32_t header_size = dmScript::CheckTable(L, buffer, sizeof(buffer), -1);
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "a");
+    const uint32_t second_key = dmScript::CheckTable(L, buffer, sizeof(buffer), -1);
     lua_pop(L, 1);
-    ASSERT_EQ(count_offset + sizeof(count), header_size);
 
-    // Fail on the first key so only the initial table reservation depends on the count.
-    const uint32_t key_size = sizeof(buffer);
-    ASSERT_GE(payload_size, 2u + sizeof(key_size));
+    // The four zero bytes after the tags encode either an empty string key or index zero.
+    // Fail on the second value so we measure the initial reservation before Lua can rehash.
+    const uint32_t value_offset = second_key + 2 + sizeof(uint32_t);
+    const uint32_t value_size = sizeof(buffer);
+    ASSERT_GE(header_size + payload_size, value_offset + sizeof(value_size));
     ASSERT_LE(header_size + payload_size, sizeof(buffer));
     memcpy(&buffer[count_offset], &count, sizeof(count));
-    buffer[header_size] = LUA_TSTRING;
-    buffer[header_size + 1] = LUA_TBOOLEAN;
-    memcpy(buffer + header_size + 2, &key_size, sizeof(key_size));
+    buffer[second_key] = second_key_type;
+    buffer[second_key + 1] = LUA_TSTRING;
+    memcpy(&buffer[value_offset], &value_size, sizeof(value_size));
     lua_pushcfunction(L, ParseTruncatedTable);
     lua_pushlstring(L, buffer, header_size + payload_size);
     lua_pushnumber(L, header_size + payload_size);
 
+    // Collect earlier errors and tables before measuring allocations for this input.
+    lua_gc(L, LUA_GCCOLLECT, 0);
     TableDecodeAllocationLimit limit = {};
     limit.m_Allocator = lua_getallocf(L, &limit.m_UserData);
     lua_setallocf(L, AllocateLimitedTableDecode, &limit);
@@ -1371,15 +1377,15 @@ static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t paylo
     *peak = limit.m_Peak;
 }
 
-// An implausible count at the cap must not reserve more than a one-field control.
+// An implausible count at the cap must not reserve more than a two-field control.
 TEST_F(LuaTableTest, TruncatedTableDoesNotPreallocate)
 {
     size_t control = 0;
     size_t truncated = 0;
     size_t oversized = 0;
-    MeasureDecodeAllocation(L, 1, 6, &control);
-    MeasureDecodeAllocation(L, 1024, 6, &truncated);
-    MeasureDecodeAllocation(L, 1024 * 1024, 6, &oversized);
+    MeasureDecodeAllocation(L, 2, 24, LUA_TSTRING, &control);
+    MeasureDecodeAllocation(L, 1024, 24, LUA_TSTRING, &truncated);
+    MeasureDecodeAllocation(L, 1024 * 1024, 24, LUA_TSTRING, &oversized);
     // Allow small differences in the formatted Lua errors across runtimes.
     ASSERT_LE(truncated, 2 * control);
     ASSERT_LE(oversized, 2 * control);
@@ -1390,9 +1396,22 @@ TEST_F(LuaTableTest, LargeTablePreallocationIsCapped)
 {
     size_t at_cap = 0;
     size_t above_cap = 0;
-    MeasureDecodeAllocation(L, 1024, 8192, &at_cap);
-    MeasureDecodeAllocation(L, 4096, 8192, &above_cap);
+    MeasureDecodeAllocation(L, 1024, 8192, LUA_TSTRING, &at_cap);
+    MeasureDecodeAllocation(L, 4096, 8192, LUA_TSTRING, &above_cap);
     ASSERT_LE(above_cap, at_cap);
+}
+
+// A leading field followed by a numeric key must not keep an array in hash storage.
+TEST_F(LuaTableTest, MixedTableDoesNotReserveAllKeysAsFields)
+{
+    size_t control = 0;
+    size_t mixed = 0;
+    size_t fields = 0;
+    MeasureDecodeAllocation(L, 2, 8192, LUA_TNUMBER, &control);
+    MeasureDecodeAllocation(L, 513, 8192, LUA_TNUMBER, &mixed);
+    MeasureDecodeAllocation(L, 513, 8192, LUA_TSTRING, &fields);
+    ASSERT_LE(mixed, 2 * control);
+    ASSERT_GT(fields, 2 * control);
 }
 
 TEST_F(LuaTableTest, CorruptedTables)
