@@ -1470,8 +1470,6 @@ namespace dmGraphics
         bool has_depth_stencil_texture = current_rt->m_TextureDepthStencil != 0;
         bool clear_depth_stencil       = flags & (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT);
 
-        // render.clear uses COLOR0_BIT to clear all color attachments to the same value.
-        const bool clear_all_colors = (flags & BUFFER_TYPE_COLOR0_BIT) != 0;
         const BufferType color_flags[] = { BUFFER_TYPE_COLOR0_BIT, BUFFER_TYPE_COLOR1_BIT, BUFFER_TYPE_COLOR2_BIT, BUFFER_TYPE_COLOR3_BIT };
         CD3DX12_CPU_DESCRIPTOR_HANDLE color_handle = context->m_RtvHandle;
         const UINT stride = context->m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -1482,7 +1480,7 @@ namespace dmGraphics
                 continue;
             }
 
-            if (clear_all_colors || (flags & color_flags[i]))
+            if (flags & color_flags[i])
             {
                 context->m_CommandList->ClearRenderTargetView(color_handle, clearColor, 0, NULL);
             }
@@ -2332,7 +2330,14 @@ namespace dmGraphics
             copy_src.PlacedFootprint             = layers[i].m_Footprint;
 
             cmd_list->CopyTextureRegion(&copy_dst, params.m_X, params.m_Y, params.m_Z, &copy_src, full_mip ? NULL : &box);
-            TransitionTexture(cmd_list, texture, D3D12_RESOURCE_STATE_GENERIC_READ, subresource_index, 1);
+
+            // A bound attachment can be cleared or drawn to again without restarting the render pass.
+            D3D12_RESOURCE_STATES post_upload_state = D3D12_RESOURCE_STATE_GENERIC_READ;
+            if (layers[i].m_PreviousState == D3D12_RESOURCE_STATE_RENDER_TARGET)
+            {
+                post_upload_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            }
+            TransitionTexture(cmd_list, texture, post_upload_state, subresource_index, 1);
         }
 
         // Submit command list if needed

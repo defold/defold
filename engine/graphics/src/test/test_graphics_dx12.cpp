@@ -1451,14 +1451,14 @@ TEST_F(DX12Test, LegacyShaderRequiresTextureBinding)
     DeleteRenderTarget(GetContext(), target);
 }
 
-// Verifies that render.clear's COLOR0 flag replaces stale pixels in every MRT color attachment.
-TEST_F(DX12Test, Color0ClearsAllMRTAttachments)
+// Verifies that a clear with all color bits replaces stale pixels in every MRT attachment.
+TEST_F(DX12Test, ClearAllMRTColorAttachments)
 {
     const uint32_t colors = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_COLOR2_BIT | BUFFER_TYPE_COLOR3_BIT;
     HRenderTarget target = CreateTestRenderTarget(1, 1, colors | BUFFER_TYPE_DEPTH_BIT);
     SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
     Clear(GetContext(), colors, 255, 255, 255, 255, 1, 0);
-    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, 17, 53, 97, 211, 1, 0);
+    Clear(GetContext(), colors | BUFFER_TYPE_DEPTH_BIT, 17, 53, 97, 211, 1, 0);
 
     dmArray<uint8_t> pixel;
     const uint8_t expected[] = { 17, 53, 97, 211 };
@@ -1471,6 +1471,31 @@ TEST_F(DX12Test, Color0ClearsAllMRTAttachments)
     DeleteRenderTarget(GetContext(), target);
 }
 
+// Uploading to a bound color attachment must leave it ready for a clear without rebinding the target.
+TEST_F(DX12Test, ClearAfterBoundColorAttachmentUpload)
+{
+    const uint32_t colors = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT;
+    HRenderTarget target = CreateTestRenderTarget(1, 1, colors);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    HTexture color1 = GetRenderTargetTexture(GetContext(), target, BUFFER_TYPE_COLOR1_BIT);
+
+    const uint8_t green[] = { 0, 255, 0, 255 };
+    TextureParams params;
+    params.m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_Width = params.m_Height = 1;
+    params.m_Data = green;
+    params.m_DataSize = sizeof(green);
+    SetTexture(GetContext(), color1, params);
+    ASSERT_EQ(D3D12_RESOURCE_STATE_RENDER_TARGET, GetTextureData(color1)->m_ResourceStates[0]);
+
+    Clear(GetContext(), colors, 255, 0, 0, 255, 1, 0);
+    dmArray<uint8_t> pixel;
+    ReadTexture(color1, 0, 0, pixel);
+    const uint8_t red[] = { 255, 0, 0, 255 };
+    ASSERT_EQ(0, memcmp(red, pixel.Begin(), sizeof(red)));
+    DeleteRenderTarget(GetContext(), target);
+}
+
 // Verifies multisample MRT clears, resize and public readback preserve attachment colors.
 TEST_F(DX12Test, MultisampleMRTClearResizeAndPublicReadback)
 {
@@ -1480,8 +1505,9 @@ TEST_F(DX12Test, MultisampleMRTClearResizeAndPublicReadback)
     DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, target);
     ASSERT_EQ(4u, rt->m_SampleDesc.Count);
     ASSERT_EQ(4u, GetTextureData(rt->m_Base.m_TextureDepthStencil)->m_ResourceDesc.SampleDesc.Count);
-    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+    // Clear COLOR0 last so an unintended clear of COLOR1 cannot be hidden.
     Clear(GetContext(), BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_DEPTH_BIT, 0, 255, 0, 255, 1, 0);
+    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
     uint8_t pixels[4 * 4 * 4] = {};
     ReadPixels(GetContext(), 0, 0, 4, 4, pixels, sizeof(pixels));
     for (uint32_t i = 0; i < 16; ++i)

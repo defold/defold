@@ -1087,11 +1087,13 @@ TEST_F(dmRenderScriptTest, TestLuaRenderTargetRequiredKeys)
     dmRender::DeleteRenderScript(m_Context, render_script);
 }
 
+// Lua supplies one clear color for all attachments. A depth-only clear must leave them untouched.
 TEST_F(dmRenderScriptTest, TestLuaClear)
 {
     const char* script =
     "function update(self)\n"
     "    render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0, 0, 0, 0), [graphics.BUFFER_TYPE_DEPTH_BIT] = 1})\n"
+    "    render.clear({[graphics.BUFFER_TYPE_DEPTH_BIT] = 1})\n"
     "end\n";
     dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
     dmRender::HRenderScriptInstance render_script_instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
@@ -1100,19 +1102,21 @@ TEST_F(dmRenderScriptTest, TestLuaClear)
     ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(render_script_instance, 0.0f));
 
     dmArray<dmRender::Command>& commands = render_script_instance->m_CommandBuffer;
-    ASSERT_EQ(1u, commands.Size());
+    ASSERT_EQ(2u, commands.Size());
 
     dmRender::Command* command = &commands[0];
     ASSERT_EQ(dmRender::COMMAND_TYPE_CLEAR, command->m_Type);
-    uint32_t flags = command->m_Operands[0];
-    ASSERT_NE(0u, flags & dmGraphics::BUFFER_TYPE_COLOR0_BIT);
-    ASSERT_NE(0u, flags & dmGraphics::BUFFER_TYPE_DEPTH_BIT);
-    ASSERT_EQ(0u, flags & dmGraphics::BUFFER_TYPE_STENCIL_BIT);
+    const uint32_t colors = dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_COLOR1_BIT |
+                            dmGraphics::BUFFER_TYPE_COLOR2_BIT | dmGraphics::BUFFER_TYPE_COLOR3_BIT;
+    ASSERT_EQ(colors | dmGraphics::BUFFER_TYPE_DEPTH_BIT, command->m_Operands[0]);
     ASSERT_EQ(0u, command->m_Operands[1]);
     union { float f; uint32_t i; } f_to_i;
     f_to_i.f = 1.0f;
     ASSERT_EQ(f_to_i.i, command->m_Operands[2]);
     ASSERT_EQ(0u, command->m_Operands[3]);
+
+    ASSERT_EQ(dmRender::COMMAND_TYPE_CLEAR, commands[1].m_Type);
+    ASSERT_EQ(dmGraphics::BUFFER_TYPE_DEPTH_BIT, commands[1].m_Operands[0]);
 
     ConsumeScriptCommands(render_script_instance);
 
