@@ -1391,6 +1391,33 @@ union SaveLoadBuffer
         return 0;
     }
 
+    // The aligned serialization buffer follows this header in the cached Lua userdata.
+    struct SerializeBufferHeader
+    {
+        uint32_t m_LastSize;
+        bool     m_MeasureFirst;
+    };
+
+    static uint32_t GetSerializedSizeIncrease(uint32_t previous, uint32_t current)
+    {
+        return previous && current > previous ? current - previous : 0;
+    }
+
+    static size_t GetSerializeBufferCapacity(size_t cached, size_t required, size_t append_size)
+    {
+        // Use the normal growth step for small appends. For larger ones, leave room for
+        // another encoded increment unless it would add more than half the cache.
+        const size_t growth = dmMath::Min(cached / 2, (size_t)512 * 1024);
+        const size_t shortfall = required - cached;
+        size_t spare = growth > shortfall ? growth - shortfall : 0;
+        if (append_size <= cached / 2)
+        {
+            spare = dmMath::Max(spare, append_size);
+        }
+
+        return spare <= SIZE_MAX - required ? required + spare : required;
+    }
+
     /*# serializes a lua table to a buffer and returns it
      * The buffer can later deserialized by <code>sys.deserialize</code>.
      * This function has all the same limitations as <code>sys.save</code>.
@@ -1429,43 +1456,54 @@ union SaveLoadBuffer
         lua_rawseti(L, cache, 1);
 
         const size_t alignment = 16;
+        const size_t overhead = sizeof(SerializeBufferHeader) + alignment - 1;
+        SerializeBufferHeader* storage = (SerializeBufferHeader*)lua_touserdata(L, -1);
+        size_t cached = storage ? lua_objlen(L, -1) : 0;
+        const uint32_t previous_size = cached >= overhead ? storage->m_LastSize : 0;
+        uint32_t table_size = previous_size && storage->m_MeasureFirst ? CheckTableSize(L, 1) : 0;
+        size_t available = 0;
         char* buffer;
         for (;;)
         {
-            char* storage = (char*)lua_touserdata(L, -1);
-            const size_t cached = storage ? lua_objlen(L, -1) : 0;
-            if (cached >= alignment)
+            if (cached >= overhead)
             {
-                buffer = (char*)DM_ALIGN(storage, alignment);
-                const size_t available = cached - (buffer - storage);
-                used = TryWriteTable(L, buffer, (uint32_t)dmMath::Min(available, (size_t)UINT32_MAX), 1);
-                if (used)
+                buffer = (char*)DM_ALIGN(storage + 1, alignment);
+                available = cached - (buffer - (char*)storage);
+                if (table_size <= available)
                 {
-                    break;
+                    used = TryWriteTable(L, buffer, (uint32_t)dmMath::Min(available, (size_t)UINT32_MAX), 1);
+                    if (used)
+                    {
+                        break;
+                    }
                 }
             }
 
+            if (!table_size)
+            {
+                table_size = CheckTableSize(L, 1);
+            }
+
             // A failed bounded write must lead to a larger buffer, even after alignment.
-            const uint32_t table_size = CheckTableSize(L, 1);
-            const size_t required = (size_t)table_size + (alignment - 1);
+            const size_t required = (size_t)table_size + overhead;
             if (required < table_size || required <= cached)
             {
                 return luaL_error(L, "Could not allocate %d bytes for table serialization.", table_size);
             }
 
-            // Grow by up to 50% so repeated 64 KiB appends and their metadata fit between allocations.
-            const size_t growth = dmMath::Min(cached / 2, (size_t)512 * 1024);
-            size_t capacity = required;
-            if (growth <= SIZE_MAX - cached)
-            {
-                capacity = dmMath::Max(required, cached + growth);
-            }
-
+            const uint32_t append_size = GetSerializedSizeIncrease(previous_size, table_size);
+            const size_t capacity = GetSerializeBufferCapacity(cached, required, append_size);
             lua_pop(L, 1);
             // A finalizer can grow the table during allocation. Retry the bounded write.
-            lua_newuserdata(L, capacity);
+            storage = (SerializeBufferHeader*)lua_newuserdata(L, capacity);
+            cached = capacity;
+            table_size = 0;
         }
 
+        // If another append like the last one would not fit, measure before copying
+        // the next table into a buffer we would have to discard.
+        storage->m_LastSize = used;
+        storage->m_MeasureFirst = GetSerializedSizeIncrease(previous_size, used) > available - used;
         lua_pushlstring(L, buffer, used);
         lua_insert(L, -2);
         lua_rawseti(L, cache, 1);

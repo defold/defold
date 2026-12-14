@@ -597,7 +597,7 @@ TEST_F(LuaTableTest, SerializeLargeNestedTables)
                           "assert(sys.deserialize(sys.serialize({42}))[1] == 42)"));
 }
 
-static void CheckSerializeBufferReuse(lua_State* L, const char* script, uint32_t max_allocations)
+static void CheckSerializeBufferReuse(lua_State* L, const char* script, uint32_t appends, uint32_t max_allocations)
 {
     const int top = lua_gettop(L);
     ASSERT_EQ(0, luaL_dostring(L, script));
@@ -606,7 +606,7 @@ static void CheckSerializeBufferReuse(lua_State* L, const char* script, uint32_t
     const int cache = lua_gettop(L);
     uint32_t allocations = 0;
     lua_pushnil(L);
-    for (int i = 0; i < 32; ++i)
+    for (uint32_t i = 0; i < appends; ++i)
     {
         lua_pushvalue(L, append);
         ASSERT_EQ(0, lua_pcall(L, 0, 0, 0));
@@ -633,7 +633,7 @@ TEST_F(LuaTableTest, SerializeGrowingTableReusesBuffer)
                               "return sys.serialize, function()\n"
                               "  t[#t + 1] = #t\n"
                               "  return sys.serialize(t)\n"
-                              "end", 2U);
+                              "end", 32U, 2U);
 }
 
 // A 64 KiB string plus its key and type tags used to exceed the growth limit on every append.
@@ -645,7 +645,34 @@ TEST_F(LuaTableTest, SerializeLargeAppendsReuseBuffer)
                               "return sys.serialize, function()\n"
                               "  t[#t + 1] = chunk\n"
                               "  return sys.serialize(t)\n"
-                              "end", 8U);
+                              "end", 32U, 8U);
+}
+
+// Appends larger than the normal growth step must leave room for the next chunk and its metadata.
+TEST_F(LuaTableTest, SerializeAppendsBeyondGrowthLimitReuseBuffer)
+{
+    CheckSerializeBufferReuse(L,
+                              "local t = {string.rep('x', 256 * 1024)}\n"
+                              "local chunk = string.rep('y', 512 * 1024)\n"
+                              "return sys.serialize, function()\n"
+                              "  t[#t + 1] = chunk\n"
+                              "  return sys.serialize(t)\n"
+                              "end", 10U, 6U);
+}
+
+// A predicted overflow must still reuse the cached buffer when the next table shrinks.
+TEST_F(LuaTableTest, SerializeShrinkingTableAfterLargeAppend)
+{
+    CheckSerializeBufferReuse(L,
+                              "local chunk = string.rep('x', 8192)\n"
+                              "local t = {chunk}\n"
+                              "local i = 0\n"
+                              "return sys.serialize, function()\n"
+                              "  i = i + 1\n"
+                              "  t[2] = i % 2 == 0 and chunk or nil\n"
+                              "  local copy = sys.deserialize(sys.serialize(t))\n"
+                              "  assert(copy[1] == chunk and copy[2] == t[2])\n"
+                              "end", 4U, 2U);
 }
 
 // The sizing fallback must reuse the Lua stack space released by the initial write.
