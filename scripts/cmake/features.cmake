@@ -1,6 +1,10 @@
 defold_log("features.cmake:")
 
 option(BUILD_TESTS "Build unit tests" ON)
+option(DM_DISABLE_THREADS "Exercise single-threaded code paths in test builds" OFF)
+if(DM_DISABLE_THREADS)
+    target_compile_definitions(defold_sdk INTERFACE DM_DISABLE_THREADS)
+endif()
 option(WITH_THREADED_RENDERING "Internal threaded rendering capability (does not enable an unmigrated executor)" OFF)
 if(WITH_THREADED_RENDERING)
     target_compile_definitions(defold_sdk INTERFACE DM_THREADED_RENDERING=1)
@@ -87,6 +91,12 @@ function(defold_feature_disabled feature out_var)
     endif()
     set(${out_var} ${_disabled} PARENT_SCOPE)
 endfunction()
+
+defold_feature_enabled(box3d DEFOLD_WITH_BOX3D)
+defold_feature_disabled(physics _without_physics)
+if(_without_physics)
+    set(DEFOLD_WITH_BOX3D OFF)
+endif()
 
 defold_log("BUILD_TESTS: ${BUILD_TESTS}")
 defold_log("WITH_THREADED_RENDERING: ${WITH_THREADED_RENDERING}")

@@ -228,13 +228,6 @@
         text-entries))
     text-entries))
 
-(defn- font-type [font output-format]
-  (if (= output-format :type-bitmap)
-    (if (and font (= "fnt" (:ext (resource/resource-type font))))
-      :bitmap
-      :defold)
-    :distance-field))
-
 (defonce/record NativeRendererSpec [name font-bytes glyph-bank render-params measure-params supported-codepoints supported-codepoint-array use-rich-text styles])
 
 (defn- filter-native-preview-plain-text
@@ -637,22 +630,18 @@
 
 (defn markup-error
   [node-id property font-map text]
-  (let [^NativeRendererSpec renderer-spec (:native-renderer-spec font-map)
-        use-rich-text (if renderer-spec
-                        (.-use-rich-text renderer-spec)
-                        (:use-rich-text font-map))]
+  (let [use-rich-text
+        (get-in font-map [:native-renderer-spec :use-rich-text] (:use-rich-text font-map))]
     (when (and use-rich-text (not (s/blank? text)))
-      (let [[document error]
-            (if renderer-spec
-              (let [^FontRenderer renderer (scene-cache/request-object! ::native-measure-renderers renderer-spec nil renderer-spec)
-                    ^FontRenderer$Layout layout (.measureMarkupWithDocument renderer text false 0.0 1.0 0.0)]
-                [(.-markupDocument layout) (.-markupError layout)])
-              (let [^FontRenderer$MarkupParseResult result (FontRenderer/parseMarkup text)]
-                [(.-document result) (.-error result)]))]
-        (if error
+      (let [^FontRenderer$MarkupParseResult result
+            (FontRenderer/parseMarkup text)]
+        (if-let [error (.-error result)]
           (markup-parser-error node-id property :warning text error)
-          (layer-capability-error node-id property font-map text
-                                  (markup-layer-info document (double (:size font-map 1.0)))))))))
+          (let [base-font-size (double (:size font-map 1.0))
+
+                layer-info
+                (markup-layer-info (.-document result) base-font-size)]
+            (layer-capability-error node-id property font-map text layer-info)))))))
 
 (defn measure
   ([font-map text]
@@ -1301,44 +1290,47 @@
   (let [message (.getMessage error)]
     (g/->error node-id :font :fatal font (localization/message "error.font-bitmap-generation-failed" {"error" message}))))
 
-(defn- make-font-map [_node-id font type pb-msg font-resource-map use-font-layout use-rich-text runtime-generation vector]
-  (or (when-let [errors (->> (concat [(validation/prop-error :fatal _node-id :font validation/prop-nil? font font-message)
-                                      (validation/prop-error :fatal _node-id :font validation/prop-resource-not-exists? font font-message)
-                                      (validation/prop-error :fatal _node-id :cache-width validation/prop-negative? (:cache-width pb-msg) cache-width-message)
-                                      (validation/prop-error :fatal _node-id :cache-height validation/prop-negative? (:cache-height pb-msg) cache-height-message)]
+(defn- font-desc-errors [node-id font type font-desc]
+  (let [{:keys [alpha cache-height cache-width outline-alpha outline-width
+                shadow-alpha shadow-blur size vector-font-mode]}
+        font-desc
 
-                                     (when (or (= type :defold) (= type :distance-field))
-                                       [(validation/prop-error :fatal _node-id :size validation/prop-zero-or-below? (:size pb-msg) size-message)
-                                        (validation/prop-error :fatal _node-id :outline-width validation/prop-negative? (:outline-width pb-msg) outline-width-message)
-                                        (validation/prop-error :fatal _node-id :alpha validation/prop-negative? (:alpha pb-msg) alpha-message)
-                                        (validation/prop-error :fatal _node-id :outline-alpha validation/prop-negative? (:outline-alpha pb-msg) outline-alpha-message)])
+        font-size-label (font-size-message font vector-font-mode)]
+    [(validation/prop-error :fatal node-id :font validation/prop-nil? font font-message)
+     (validation/prop-error :fatal node-id :font validation/prop-resource-not-exists? font font-message)
+     (validation/prop-error :fatal node-id :cache-width validation/prop-negative? cache-width cache-width-message)
+     (validation/prop-error :fatal node-id :cache-height validation/prop-negative? cache-height cache-height-message)
 
-                                     (when (= type :defold)
-                                       [(validation/prop-error :fatal _node-id :shadow-alpha validation/prop-negative? (:shadow-alpha pb-msg) shadow-alpha-message)
-                                        (validation/prop-error :fatal _node-id :shadow-blur validation/prop-negative? (:shadow-blur pb-msg) shadow-blur-message)]))
-                             (remove nil?)
-                             (not-empty))]
-        (g/error-aggregate errors))
+     (when (#{:defold :distance-field} type)
+       [(validation/prop-error :fatal node-id :size validation/prop-zero-or-below? size font-size-label)
+        (validation/prop-error :fatal node-id :outline-width validation/prop-negative? outline-width outline-width-message)
+        (validation/prop-error :fatal node-id :alpha validation/prop-negative? alpha alpha-message)
+        (validation/prop-error :fatal node-id :outline-alpha validation/prop-negative? outline-alpha outline-alpha-message)])
+
+     (when (= :defold type)
+       [(validation/prop-error :fatal node-id :shadow-alpha validation/prop-negative? shadow-alpha shadow-alpha-message)
+        (validation/prop-error :fatal node-id :shadow-blur validation/prop-negative? shadow-blur shadow-blur-message)])]))
+
+(g/defnk produce-font-map [_node-id font font-desc font-resource-map type use-font-layout use-rich-text]
+  (or (g/flatten-errors (font-desc-errors _node-id font type font-desc))
       (try
-        (let [shadow-blur-capacity (double (:shadow-blur pb-msg))
-              font-map (assoc (compile-font pb-msg font font-resource-map)
-                         :rich-text-render-kind type
-                         :rich-text-shadow-blur-capacity shadow-blur-capacity
-                         :use-rich-text use-rich-text
-                         :vector? vector
-                         :styles (:styles pb-msg))]
-          (assoc font-map :native-renderer-spec
-                 (make-native-renderer-spec font pb-msg font-map type use-font-layout use-rich-text runtime-generation)))
+        (let [is-vector (vector-font? font (:vector-font-mode font-desc))
+              compiled-font-map (compile-font font-desc font font-resource-map)
+
+              font-map
+              (assoc compiled-font-map
+                :rich-text-render-kind type
+                :rich-text-shadow-blur-capacity (double (:shadow-blur font-desc))
+                :use-rich-text use-rich-text
+                :vector? is-vector
+                :styles (:styles font-desc))
+
+              renderer-spec
+              (make-native-renderer-spec
+                font font-desc font-map type use-font-layout use-rich-text (:runtime font-desc))]
+          (assoc font-map :native-renderer-spec renderer-spec))
         (catch Exception error
           (font-compilation-error _node-id font error)))))
-
-(g/defnk produce-font-map [_node-id font font-source-size save-value font-resource-map use-font-layout use-rich-text runtime]
-  (let [font-desc (effective-font-desc font (assoc (protobuf/inject-defaults Font$FontDesc save-value) :runtime runtime))
-        font-desc (cond-> font-desc
-                    (bitmap-font? font) (assoc :size font-source-size))
-        vector (vector-font? font (:vector-font-mode font-desc))]
-    (make-font-map _node-id font (font-type font (:output-format font-desc))
-                   font-desc font-resource-map use-font-layout use-rich-text (:runtime font-desc) vector)))
 
 (defn- build-glyph-bank [resource _dep-resources user-data]
   (let [{:keys [font-desc font font-resource-map digest-ignored/node-id]} user-data]
@@ -1369,22 +1361,14 @@
           (and (not vector) has-vector-sampler)
           (g/->error node-id :material :fatal material (localization/message "error.font.sdf-material-samplers"))))))
 
-(g/defnk produce-build-targets [_node-id resource font font-source-size save-value runtime material vector-font-mode material-samplers dep-build-targets runtime-generation-build-target font-resource-map ^:try style-errors]
+(g/defnk produce-build-targets [_node-id resource font font-desc type material vector-font-mode material-samplers dep-build-targets runtime-generation-build-target font-resource-map ^:try style-errors]
   (or (when-let [style-error (g/flatten-errors style-errors)]
         (when (g/error-fatal? style-error)
           style-error))
-      (when-let [errors (->> [(prop-material-error _node-id font vector-font-mode material material-samplers)
-                              (when (some-> font scalable-font?)
-                                (validation/prop-error :fatal _node-id :size validation/prop-zero-or-below?
-                                                       (:size (effective-font-desc font (assoc (protobuf/inject-defaults Font$FontDesc save-value) :runtime runtime)))
-                                                       (font-size-message font (:vector-font-mode save-value))))]
-                             (remove nil?)
-                             (not-empty))]
-        (g/error-aggregate errors))
-      (let [font-desc (effective-font-desc font (assoc (protobuf/inject-defaults Font$FontDesc save-value) :runtime runtime))
-            font-desc (cond-> font-desc
-                        (bitmap-font? font) (assoc :size font-source-size))
-            font-desc-pb (protobuf/map->pb Font$FontDesc font-desc)
+      (g/flatten-errors
+        (prop-material-error _node-id font vector-font-mode material material-samplers)
+        (font-desc-errors _node-id font type font-desc))
+      (let [font-desc-pb (protobuf/map->pb Font$FontDesc font-desc)
             workspace (resource/workspace resource)
             output-format (:output-format font-desc)
             is-distance-field (= :type-distance-field output-format)
@@ -1481,13 +1465,35 @@
         (when disk-sha256
           (workspace/set-disk-sha256 workspace self disk-sha256))))))
 
+(defn- build-scalable-font-source [build-resource _dep-resources _user-data]
+  (let [font-resource (:resource build-resource)
+
+        font-bytes
+        (resource-io/with-error-translation font-resource nil :resource
+          (let [font-bytes (resource/resource->bytes font-resource)
+                font-path (resource/proj-path font-resource)
+                params (FontRenderer$Params.)]
+            ;; Dynamic fonts ship these bytes unchanged. Open them with the
+            ;; engine's font loader and a minimal atlas before returning them.
+            (set! (.-size params) (float 1.0))
+            (set! (.-cacheWidth params) 1)
+            (set! (.-cacheHeight params) 1)
+            (with-open [_ (FontRenderer. font-path font-bytes params)]
+              font-bytes)))]
+    (g/precluding-errors font-bytes
+      {:resource build-resource :content font-bytes})))
+
 (g/defnode TrueTypeFontSourceNode
   (inherits resource-node/ResourceNode)
   (output font-source-size g/Any (g/constantly nil))
   (output runtime-generation-build-target g/Any :cached
           (g/fnk [_node-id resource]
             (resource-io/with-error-translation resource _node-id :runtime-generation-build-target
-              (pipeline/make-source-bytes-build-target _node-id resource)))))
+              (bt/with-content-hash
+                {:node-id _node-id
+                 :resource (workspace/make-build-resource resource)
+                 :build-fn build-scalable-font-source
+                 :user-data {:source-hash (resource/resource->path-inclusive-sha1-hex resource)}})))))
 
 (g/defnode OpenTypeFontSourceNode
   (inherits TrueTypeFontSourceNode))
@@ -1927,17 +1933,20 @@
   (input use-rich-text g/Bool)
 
   (output save-value g/Any :cached produce-save-value)
+  (output font-desc g/KeywordMap
+          (g/fnk [font font-source-size runtime save-value]
+            (let [font-desc (protobuf/inject-defaults Font$FontDesc save-value)]
+              (cond-> (effective-font-desc font (assoc font-desc :runtime runtime))
+                (bitmap-font? font) (assoc :size font-source-size)))))
   (output build-targets g/Any :cached produce-build-targets)
   (output font-style-info g/Any :cached
-          (g/fnk [font font-source-size save-value runtime use-rich-text]
-            (let [font-desc (effective-font-desc font (assoc (protobuf/inject-defaults Font$FontDesc save-value) :runtime runtime))
-                  font-desc (cond-> font-desc
-                              (bitmap-font? font) (assoc :size font-source-size))
-                  ^Font$FontDesc font-desc-pb (protobuf/map->pb Font$FontDesc font-desc)]
+          (g/fnk [font font-desc type use-rich-text]
+            (let [^Font$FontDesc font-desc-pb
+                  (protobuf/map->pb Font$FontDesc font-desc)]
               {:layer-mask (Fontc/GetFontMapLayerMask font-desc-pb)
                :outline-alpha (.getOutlineAlpha font-desc-pb)
                :outline-width (.getOutlineWidth font-desc-pb)
-               :rich-text-render-kind (font-type font (:output-format font-desc))
+               :rich-text-render-kind type
                :rich-text-shadow-blur-capacity (double (:shadow-blur font-desc))
                :shadow-alpha (.getShadowAlpha font-desc-pb)
                :size (.getSize font-desc-pb)

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -708,6 +709,7 @@ set(DEFOLD_EXT_INCLUDE_DIR "${DEFOLD_SDK_ROOT}/ext/include")
 file(MAKE_DIRECTORY "${DEFOLD_EXT_INCLUDE_DIR}/directx")
 file(WRITE "${DEFOLD_SDK_ROOT}/ext/bin/${TARGET_PLATFORM}/dxcompiler.dll" "runtime")
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
 if(IN_TREE_SHADERC)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/sibling/CMakeLists.txt"
         "include(shaderc_dxc)\\nshaderc_import_dxc()\\nadd_library(shaderc INTERFACE)\\n")
@@ -927,7 +929,92 @@ defold_target_link_libraries(platform_consumer "${TARGET_PLATFORM}" hid graphics
                     for library in ('EGL', 'GLESv1_CM', 'GLESv2'):
                         self.assertNotIn(library, libraries)
 
-    # The service must wait for later graphics headers without selecting a native backend or requiring in-tree graphics.
+    # Installed macOS window archives supply Cocoa and the Vulkan backend supplies its selected loader.
+    def test_macos_sdk_window_frameworks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'main.c').write_text('int main(void) { return 0; }\n')
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(macos_window_link_test LANGUAGES C)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+foreach(WITH_VULKAN IN ITEMS OFF ON)
+    foreach(WITH_VULKAN_VALIDATION IN ITEMS OFF ON)
+        set(target consumer_${WITH_VULKAN}_${WITH_VULKAN_VALIDATION})
+        add_executable(${target} main.c)
+        defold_target_link_platform(${target} arm64-macos)
+        get_target_property(libraries ${target} LINK_LIBRARIES)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${target}.txt" "${libraries}")
+    endforeach()
+endforeach()
+''')
+            result = self.configure_project(root)
+            self.assertEqual(0, result.returncode, result.stdout)
+            for name, loader in (('consumer_OFF_OFF', None), ('consumer_OFF_ON', None),
+                                 ('consumer_ON_OFF', 'MoltenVK'), ('consumer_ON_ON', 'vulkan')):
+                consumer = self.read_target(root, name)
+                link_command = ' '.join(fragment['fragment'] for fragment in consumer['link']['commandFragments'])
+                for framework in ('AppKit', 'CoreGraphics', 'IOKit', 'QuartzCore'):
+                    self.assertIn(framework, link_command, name)
+                self.assertNotIn('OpenGL', link_command, name)
+                libraries = (root / 'build' / f'{name}.txt').read_text().split(';')
+                for dependency in ('MoltenVK', 'vulkan'):
+                    self.assertEqual(dependency == loader, dependency in libraries, name)
+                for dependency in ('dlib', 'profile_null', 'Security'):
+                    self.assertIn(dependency, link_command, name)
+                for framework in ('Metal', 'IOSurface'):
+                    self.assertEqual(loader is not None, framework in link_command, name)
+
+    # A Metal window client can link without OpenGL, and an explicitly linked profiler must win.
+    def test_installed_cocoa_window_client_links(self):
+        sdk = os.environ.get('DYNAMO_HOME')
+        target = platform.machine() + '-macos'
+        if platform.system() != 'Darwin' or not sdk or not (Path(sdk) / 'lib' / target / 'libplatform.a').is_file():
+            self.skipTest('Requires an installed macOS platform archive in DYNAMO_HOME')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'main.c').write_text('''#include <dmsdk/platform/window.h>
+
+int main(void)
+{
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_METAL;
+    HWindow window = WindowNew();
+    WindowResult result = WindowOpen(window, &params);
+    WindowDelete(window);
+    return result;
+}
+''')
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(installed_cocoa_client LANGUAGES C)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+set(WITH_VULKAN OFF)
+foreach(client IN ITEMS standalone profiled)
+    add_executable(${client} main.c)
+    target_include_directories(${client} PRIVATE "${SDK}/sdk/include")
+    target_link_directories(${client} PRIVATE "${SDK}/lib/${TARGET_PLATFORM}")
+    defold_target_link_platform(${client} "${TARGET_PLATFORM}")
+    target_link_options(${client} PRIVATE "LINKER:-map,${CMAKE_CURRENT_BINARY_DIR}/${client}.map")
+endforeach()
+target_link_libraries(profiled PRIVATE profile)
+''')
+            result = self.configure_project(root, SDK=sdk, TARGET_PLATFORM=target)
+            self.assertEqual(0, result.returncode, result.stdout)
+            build = root / 'build'
+            result = subprocess.run(['cmake', '--build', str(build)], stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(0, result.returncode, result.stdout)
+            dependencies = subprocess.check_output(['otool', '-L', build / 'standalone'], text=True)
+            self.assertNotIn('/OpenGL.framework/', dependencies)
+            self.assertIn('libprofile_null.a(', (build / 'standalone.map').read_text())
+            self.assertIn('libprofile.a(', (build / 'profiled.map').read_text())
+            self.assertNotIn('libprofile_null.a(', (build / 'profiled.map').read_text())
+
+    # Staging the service headers must preserve headless linking with in-tree or standalone graphics.
     def test_platform_service_graphics_headers_preserve_headless_linking(self):
         for in_tree in ('OFF', 'ON'):
             with self.subTest(in_tree=in_tree), tempfile.TemporaryDirectory() as directory:
@@ -947,7 +1034,6 @@ add_custom_target(dlib_sdk_headers)
 add_subdirectory("${DEFOLD_HOME}/engine/platform" platform)
 if(IN_TREE_GRAPHICS)
     add_library(basis_transcoder INTERFACE)
-    add_custom_target(ddf_sdk_headers)
     file(WRITE "${DEFOLD_SDK_ROOT}/bin/ddfc_cxx" "")
     add_subdirectory("${DEFOLD_HOME}/engine/graphics" graphics)
 endif()
@@ -956,9 +1042,17 @@ add_executable(headless_consumer "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
 defold_target_link_libraries(headless_consumer "${TARGET_PLATFORM}" platform_service graphics_null platform_null)
 ''')
                 service = self.configure_target(root, 'platform_service', IN_TREE_GRAPHICS=in_tree)
+                platform_headers = root / 'build/platform/include/platform'
+                for header in ('platform_app.h', 'platform_service.h', 'platform_service_openapi.h'):
+                    self.assertTrue((platform_headers / header).is_file(), header)
                 dependencies = [dependency['id'].split('::')[0]
                                 for dependency in service.get('dependencies', [])]
                 self.assertEqual(in_tree == 'ON', 'graphics_sdk_headers' in dependencies, dependencies)
+                if in_tree == 'ON':
+                    headers = subprocess.check_output(
+                        ['ninja', '-C', str(root / 'build'), '-t', 'graph', 'graphics_sdk_headers'], text=True)
+                    self.assertIn('dlib_sdk_headers', headers)
+                    self.assertNotIn('ddf_sdk_headers', headers)
                 consumer = self.read_target(root, 'headless_consumer')
                 libraries = ' '.join(fragment['fragment'] for fragment in consumer['link']['commandFragments']
                                      if fragment['role'] == 'libraries')

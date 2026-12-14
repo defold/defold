@@ -29,6 +29,7 @@ namespace dmGameObject
 
         ComponentTypeSetNewWorldFn(type, CompScriptNewWorld);
         ComponentTypeSetDeleteWorldFn(type, CompScriptDeleteWorld);
+        type->m_OnWorldReattached = CompScriptOnWorldReattached;
         ComponentTypeSetCreateFn(type, CompScriptCreate);
         ComponentTypeSetDestroyFn(type, CompScriptDestroy);
         ComponentTypeSetInitFn(type, CompScriptInit);

@@ -1798,7 +1798,7 @@ static void ResourceReloadedHttpCallback(const dmResource::ResourceReloadedParam
 
 static dmThread::Thread SendReload(ReloadedContext* context)
 {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_HAS_THREADS)
     SendReloadThread(context);
     return 0;
 #else

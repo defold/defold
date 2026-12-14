@@ -701,15 +701,9 @@ namespace dmEngine
             DataStoreDestroy(engine->m_DataStore);
         }
 
-        // TODO: Job-system shutdown on threaded platforms was disabled because it hung.
-        // Resolve the hang and graphics teardown ordering before enabling it.
-        // if (engine->m_JobThreadContext)
-        // {
-        //     JobSystemDestroy(engine->m_JobThreadContext);
-        // }
-#if !defined(DM_HAS_THREADS)
-        // Single-threaded builds have no workers to join. Keep the job context alive
-        // through graphics and extension shutdown, then release its queues.
+        // TODO: Job-system shutdown on native threaded builds was disabled because it hung.
+        // Keep the shared job context alive through graphics and extension shutdown.
+#if defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)
         JobSystemDestroy(engine->m_JobThreadContext);
 #endif
 
@@ -1424,6 +1418,8 @@ namespace dmEngine
         window_params.m_Fullscreen              = (bool) dmConfigFile::GetInt(engine->m_Config, "display.fullscreen", 0);
         window_params.m_HighDPI                 = (bool) dmConfigFile::GetInt(engine->m_Config, "display.high_dpi", 0);
         window_params.m_FocusOnShow             = (bool) dmConfigFile::GetInt(engine->m_Config, "display.focus_on_show", 1);
+        window_params.m_Hidden                  = true; // Show the player after bootstrap content and display profiles are ready.
+        window_params.m_StorePlacement          = true;
         window_params.m_BackgroundColor         = clear_color;
 #if defined(__EMSCRIPTEN__)
         window_params.m_ContextAlphabits        = dmConfigFile::GetInt(engine->m_Config, "html5.transparent_graphics_context", 0) == 0 ? 0 : 8;
@@ -1600,7 +1596,7 @@ namespace dmEngine
 
         dmSound::InitializeParams sound_params;
         sound_params.m_OutputDevice = "default";
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_HAS_THREADS)
         sound_params.m_UseThread = false;
 #else
         sound_params.m_UseThread = dmConfigFile::GetInt(engine->m_Config, "sound.use_thread", 1) != 0;
@@ -2120,7 +2116,7 @@ bail:
                     dmGameSystem::UpdateScriptLibs(script_lib_context);
                     dmScript::Update(engine->m_ScriptContext);
                     extension_params.SetLuaContext(engine->m_ScriptContext);
-                    dmExtension::Update(extension_params, dt);
+                    dmExtension::Update(extension_params, engine->m_Stats.m_TotalTime + dt, dt);
                 }
 
                 bool esc_pressed = false;

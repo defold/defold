@@ -26,6 +26,7 @@
 
 #include "../gameobject.h"
 #include "../gameobject_private.h"
+#include "../gameobject_script.h"
 
 #include <dmsdk/resource/resource.h>
 #include "gameobject/gameobject_ddf.h"
@@ -128,6 +129,31 @@ protected:
         dmResource::Result result = dmResource::Get(m_Factory, ref, (void**)resource);
         *collection = dmGameObject::ResCollectionGetCollection(*resource);
         return result;
+    }
+
+    void SetCurrentScript(dmGameObject::HCollection collection, const char* path)
+    {
+        dmGameObject::HInstance owner = dmGameObject::GetInstanceFromIdentifier(collection, dmHashString64(path));
+        ASSERT_NE(0, owner);
+        dmGameObject::HComponent component;
+        uint32_t component_type;
+        ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("script"), &component_type, &component, 0));
+        dmGameObject::ScriptInstance* script = (dmGameObject::ScriptInstance*)component;
+        lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, script->m_InstanceReference);
+        dmScript::SetInstance(L);
+    }
+
+    void CheckScriptURLAfterFailedCollectionReload(bool initialize);
+
+    void ReloadWithMissingPrototype(const char* path)
+    {
+        void* data;
+        uint32_t size;
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/failing_sub.collectionc", &data, &size));
+        dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(path), data, size);
+        free(data);
+        ASSERT_NE(dmResource::RESULT_OK, result);
     }
 
     dmResource::Result PreloaderGetCollectionResource(const char* ref, dmGameObject::CollectionResource** resource, dmGameObject::HCollection* collection)
@@ -315,6 +341,38 @@ TEST_F(CollectionTest, CollectionSpawning)
 
     dmResource::Release(m_Factory, resource);
     dmGameObject::PostUpdate(m_Register);
+}
+
+// Spawning preserves a placed /collection0/go1 and gives each new copy its own ID.
+TEST_F(CollectionTest, SpawnWithPlacedCollection0)
+{
+    dmGameObject::HInstance placed = dmGameObject::New(m_Collection, nullptr);
+    ASSERT_NE(0, placed);
+    dmhash_t placed_id = dmHashString64("/collection0/go1");
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, placed, placed_id));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    const dmhash_t spawned_ids[] = { dmHashString64("/__collection0/go1"), dmHashString64("/__collection1/go1") };
+    dmGameObject::InstancePropertyContainers properties;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(spawned_ids); ++i)
+    {
+        dmGameObject::InstanceIdMap ids;
+        dmGameObject::Result result = Spawn(m_Factory, m_Collection, "/test.collectionc", nullptr, &properties,
+                                            Point3(0, 0, 0), Quat::identity(), Vector3(1.0f), &ids);
+        ASSERT_EQ(dmGameObject::RESULT_OK, result);
+        const dmhash_t* spawned_id = ids.Get(dmHashString64("/go1"));
+        ASSERT_TRUE(spawned_id != nullptr);
+        ASSERT_EQ(spawned_ids[i], *spawned_id);
+    }
+
+    ASSERT_EQ(placed, dmGameObject::GetInstanceFromIdentifier(m_Collection, placed_id));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(spawned_ids); ++i)
+    {
+        dmGameObject::HInstance spawned = dmGameObject::GetInstanceFromIdentifier(m_Collection, spawned_ids[i]);
+        ASSERT_NE(0, spawned);
+        ASSERT_NE(placed, spawned);
+        ASSERT_EQ(spawned_ids[i], dmGameObject::GetIdentifier(spawned));
+    }
 }
 
 TEST_F(CollectionTest, CollectionSpawningToFail)
@@ -537,6 +595,104 @@ TEST_F(CollectionTest, CollectionInCollection)
 
         dmGameObject::PostUpdate(m_Register);
     }
+}
+
+// A nested script must resolve the path before a fragment against its own collection prefix.
+// Only go.exists may look up a target in another collection.
+TEST_F(CollectionTest, ScriptTargetURLs)
+{
+    dmGameObject::CollectionResource* resource;
+    dmGameObject::HCollection collection;
+    ASSERT_EQ(dmResource::RESULT_OK, GetCollectionResource("/root1.collectionc", &resource, &collection));
+    ASSERT_TRUE(dmGameObject::Init(collection));
+
+    dmGameObject::HInstance external = dmGameObject::New(m_Collection, 0);
+    ASSERT_NE(0, external);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, external, "/external"));
+
+    SetCurrentScript(collection, "/sub1/parent");
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    const char* code =
+        "assert(go.exists('child#script') and go.exists('/sub2/child#script'))\n"
+        "assert(go.get_parent('child') == go.get_id())\n"
+        "go.set('child', 'position.x', 42)\n"
+        "assert(go.get(hash('/sub1/child'), 'position.x') == 42)\n"
+        "assert(go.get('/sub2/child', 'position.x') ~= 42)\n"
+        "assert(not pcall(go.get, 'child#missing', 'position.x'))\n"
+        "assert(not pcall(go.get_position, vmath.vector3()))\n"
+        "local external = 'testcollection:/external'\n"
+        "assert(go.exists(external) and go.exists(msg.url(external)))\n"
+        "assert(not pcall(go.get_position, external))";
+    int result = luaL_dostring(L, code);
+    if (result != 0)
+    {
+        dmLogError("%s", lua_tostring(L, -1));
+    }
+
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmResource::Release(m_Factory, resource);
+    ASSERT_EQ(0, result);
+}
+
+void CollectionTest::CheckScriptURLAfterFailedCollectionReload(bool initialize)
+{
+    const char* path = "/root1.collectionc";
+    dmGameObject::CollectionResource* resource;
+    dmGameObject::HCollection collection;
+    ASSERT_EQ(dmResource::RESULT_OK, GetCollectionResource(path, &resource, &collection));
+    if (initialize)
+    {
+        ASSERT_TRUE(dmGameObject::Init(collection));
+    }
+
+    ReloadWithMissingPrototype(path);
+    ASSERT_EQ(collection, dmGameObject::ResCollectionGetCollection(resource));
+
+    SetCurrentScript(collection, "/sub1/parent");
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    EXPECT_EQ(0, luaL_dostring(L, "assert(msg.url() == msg.url('sub:/sub1/parent#script'))"));
+    EXPECT_EQ(0, luaL_dostring(L, "assert(go.exists('child') and go.get_position('child'))"));
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmResource::Release(m_Factory, resource);
+}
+
+// A reinitialized script must use the reattached collection for its sender and relative go.* targets.
+TEST_F(CollectionTest, ScriptURLAfterFailedCollectionReload)
+{
+    CheckScriptURLAfterFailedCollectionReload(true);
+}
+
+// A script whose collection reattaches before its first init must resolve against the new socket.
+TEST_F(CollectionTest, ScriptURLAfterFailedCollectionReloadBeforeInit)
+{
+    CheckScriptURLAfterFailedCollectionReload(false);
+}
+
+// Spawn initializes the script before the collection. A failed reload must update its cached sender socket.
+TEST_F(CollectionTest, SpawnedScriptURLAfterFailedCollectionReload)
+{
+    const char* path = "/empty.collectionc";
+    dmGameObject::CollectionResource* resource;
+    dmGameObject::HCollection collection;
+    ASSERT_EQ(dmResource::RESULT_OK, GetCollectionResource(path, &resource, &collection));
+    dmGameObject::HPrototype prototype;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/child.goc", (void**)&prototype));
+    dmGameObject::HInstance child = dmGameObject::Spawn(collection, prototype, "/child.goc", dmHashString64("/child"), 0, Point3(0), Quat::identity(), Vector3(1));
+    dmResource::Release(m_Factory, prototype);
+    ASSERT_NE((dmGameObject::HInstance)0, child);
+
+    ReloadWithMissingPrototype(path);
+    ASSERT_EQ(collection, dmGameObject::ResCollectionGetCollection(resource));
+    SetCurrentScript(collection, "/child");
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    EXPECT_EQ(0, luaL_dostring(L, "assert(msg.url() == msg.url('sub:/child#script'))"));
+    EXPECT_EQ(0, luaL_dostring(L, "assert(go.exists('.'))"));
+    EXPECT_EQ(0, luaL_dostring(L, "msg.post('#', 'probe')"));
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmResource::Release(m_Factory, resource);
 }
 
 TEST_F(CollectionTest, CollectionInCollectionChildFail)

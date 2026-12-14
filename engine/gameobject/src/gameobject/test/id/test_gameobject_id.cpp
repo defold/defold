@@ -476,6 +476,8 @@ TEST_F(IdTest, TestGameObjectsAcrossLegacyIndexBoundary)
     ASSERT_EQ(65536U, (uint32_t)(above_boundary & ((1ULL << 20) - 1)));
     ASSERT_EQ(object_count - 1, (uint32_t)(last & ((1ULL << 20) - 1)));
     ASSERT_EQ(first, dmGameObject::GetInstanceFromIdentifier(collection, first_id));
+    dmhash_t last_id = dmHashString64("large-last");
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(collection, last, last_id));
 
     // Collection initialization must scan allocated slots, not just the live
     // count. Freeing a low slot must not leave a live high-index object uninitialized.
@@ -488,8 +490,6 @@ TEST_F(IdTest, TestGameObjectsAcrossLegacyIndexBoundary)
     ASSERT_NE((dmGameObject::Instance*)0, last_instance);
     ASSERT_TRUE(last_instance->m_Initialized);
 
-    dmhash_t last_id = dmHashString64("large-last");
-    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(collection, last, last_id));
     ASSERT_EQ(last, dmGameObject::GetInstanceFromIdentifier(collection, last_id));
 
     dmGameObject::SetPosition(last, dmVMath::Point3(1.0f, 2.0f, 3.0f));

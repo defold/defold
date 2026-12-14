@@ -14,6 +14,7 @@
 
 #include "script.h"
 #include "script_hash.h"
+#include "script_private.h"
 #include "test_script.h"
 
 #include <testmain/testmain.h>
@@ -139,6 +140,85 @@ TEST_F(ScriptHashTest, TestHashGcDoesNotEraseLiveHashInstance)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+
+// A released hash keeps its Lua identity while held, and releasing it twice cannot unpin a reused strong slot.
+TEST_F(ScriptHashTest, TestReleasedHashKeepsLuaIdentity)
+{
+    int top = lua_gettop(L);
+    dmhash_t hash = dmHashString64("released-hash");
+    dmhash_t other_hash = dmHashString64("other-hash");
+
+    dmScript::PushHash(L, hash);
+    lua_setglobal(L, "held_hash");
+    dmScript::ReleaseHash(L, hash);
+    dmScript::PushHash(L, other_hash);
+    lua_setglobal(L, "other_hash");
+    dmScript::ReleaseHash(L, hash);
+
+    const char* script =
+        "local reloaded = hash('released-hash')\n"
+        "assert(rawequal(reloaded, held_hash))\n"
+        "local weak = setmetatable({held_hash, other_hash}, {__mode = 'v'})\n"
+        "held_hash, other_hash, reloaded = nil, nil, nil\n"
+        "collectgarbage('collect')\n"
+        "collectgarbage('collect')\n"
+        "assert(weak[1] == nil and weak[2] ~= nil)\n";
+    ASSERT_TRUE(RunString(L, script));
+    dmScript::ReleaseHash(L, other_hash);
+
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+static int PushHashInFinalizer(lua_State* L)
+{
+    dmScript::PushHash(L, dmHashString64("reentrant-hash"));
+    lua_rawseti(L, lua_upvalueindex(1), 1);
+    return 0;
+}
+
+// Interleaved hash creation must return one userdata and release its weak slot after collection.
+TEST_F(ScriptHashTest, HashCreatedInFinalizer)
+{
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    uint32_t slots = m_Context->m_HashWeakSlots.Size();
+    lua_gc(L, LUA_GCSTOP, 0);
+    lua_newtable(L); // Holds the hash returned to the finalizer.
+    lua_newuserdata(L, 0);
+    lua_newtable(L);
+    lua_pushvalue(L, -3);
+    lua_pushcclosure(L, PushHashInFinalizer, 1);
+    lua_setfield(L, -2, "__gc");
+    lua_setmetatable(L, -2);
+    lua_pop(L, 1);
+
+    // Let the next userdata allocation run the pending collection in one step.
+    int step_mul = lua_gc(L, LUA_GCSETSTEPMUL, 0);
+    lua_gc(L, LUA_GCRESTART, 0);
+    dmhash_t hash = dmHashString64("reentrant-hash");
+    dmScript::PushHash(L, hash);
+    lua_rawgeti(L, -2, 1);
+    EXPECT_TRUE(dmScript::IsHash(L, -1));
+    EXPECT_TRUE(lua_rawequal(L, -1, -2));
+    lua_pop(L, 3);
+
+    lua_gc(L, LUA_GCSETSTEPMUL, step_mul);
+    dmScript::ReleaseHash(L, hash);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    EXPECT_EQ(slots, m_Context->m_HashWeakSlots.Size());
+
+    // Neither allocation should leave a hash pinned in the context's strong reference table.
+    lua_rawgeti(L, LUA_REGISTRYINDEX, m_Context->m_ContextTableRef);
+    lua_pushnil(L);
+    while (lua_next(L, -2))
+    {
+        const dmhash_t* held = dmScript::ToHash(L, -1);
+        EXPECT_FALSE(held && *held == hash);
+        lua_pop(L, 1);
+    }
+
+    lua_pop(L, 1);
+}
 
 TEST_F(ScriptHashTest, TestGetStringFromHashOrString)
 {

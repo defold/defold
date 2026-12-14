@@ -914,8 +914,10 @@ bail:
             vk_view_type = VK_IMAGE_VIEW_TYPE_3D;
         }
 
-        VulkanTexture::VulkanHandle handle = {};
-        VkResult res = vkCreateImage(vk_device, &vk_image_create_info, 0, &handle.m_Image);
+        VkImage image;
+        VkImageView image_view;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkResult res = vkCreateImage(vk_device, &vk_image_create_info, 0, &image);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -923,7 +925,7 @@ bail:
 
         // Allocate GPU memory to hold texture
         VkMemoryRequirements vk_memory_req;
-        vkGetImageMemoryRequirements(vk_device, handle.m_Image, &vk_memory_req);
+        vkGetImageMemoryRequirements(vk_device, image, &vk_memory_req);
 
         VkMemoryAllocateInfo vk_memory_alloc_info;
         memset(&vk_memory_alloc_info, 0, sizeof(vk_memory_alloc_info));
@@ -948,27 +950,24 @@ bail:
 
         vk_memory_alloc_info.memoryTypeIndex = memory_type_index;
 
-        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &device_buffer.m_Allocation.m_Handle.m_Memory);
+        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &memory);
+        if (res != VK_SUCCESS)
+        {
+            memory = VK_NULL_HANDLE;
+            goto bail;
+        }
+
+        res = vkBindImageMemory(vk_device, image, memory, 0);
         if (res != VK_SUCCESS)
         {
             goto bail;
         }
-
-        res = vkBindImageMemory(vk_device, handle.m_Image, device_buffer.m_Allocation.m_Handle.m_Memory, 0);
-        if (res != VK_SUCCESS)
-        {
-            goto bail;
-        }
-
-        device_buffer.m_Base.m_Size = (uint32_t) vk_memory_req.size;
-        device_buffer.m_Allocation.m_Capacity = (uint32_t) vk_memory_req.size;
-        device_buffer.m_Allocation.m_AllocationSize = vk_memory_req.size;
 
         VkImageViewCreateInfo vk_view_create_info;
         memset(&vk_view_create_info, 0, sizeof(vk_view_create_info));
 
         vk_view_create_info.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        vk_view_create_info.image                           = handle.m_Image;
+        vk_view_create_info.image                           = image;
         vk_view_create_info.viewType                        = vk_view_type;
         vk_view_create_info.format                          = vk_format;
         vk_view_create_info.subresourceRange.aspectMask     = vk_aspect;
@@ -977,17 +976,20 @@ bail:
         vk_view_create_info.subresourceRange.baseArrayLayer = 0;
         vk_view_create_info.subresourceRange.layerCount     = imageLayers;
 
-        VkImageView image_view;
         res = vkCreateImageView(vk_device, &vk_view_create_info, 0, &image_view);
         if (res != VK_SUCCESS)
         {
             goto bail;
         }
 
-        handle.m_ImageView = image_view;
-
-        textureOut->m_Format                  = vk_format;
-        textureOut->m_Destroyed               = 0;
+        textureOut->m_Handle.m_Image = image;
+        textureOut->m_Handle.m_ImageView = image_view;
+        device_buffer.m_Allocation.m_Handle.m_Memory = memory;
+        device_buffer.m_Base.m_Size = (uint32_t) vk_memory_req.size;
+        device_buffer.m_Allocation.m_Capacity = (uint32_t) vk_memory_req.size;
+        device_buffer.m_Allocation.m_AllocationSize = vk_memory_req.size;
+        textureOut->m_Format                   = vk_format;
+        textureOut->m_Destroyed                = 0;
         textureOut->m_DeviceBuffer.m_Destroyed = 0;
         textureOut->m_ForceNearestFiltering   = 0;
 
@@ -1000,14 +1002,17 @@ bail:
 
         // Account for the complete allocation, including mips, layers, format expansion
         // and driver padding. Individual uploads must not replace this with their size.
-        handle.m_LastUsedFrameSlot = textureOut->m_Handle.m_LastUsedFrameSlot;
-        handle.m_MipMapCount = imageMips;
-        textureOut->m_Handle = handle;
+        textureOut->m_Handle.m_MipMapCount = imageMips;
         SetTextureResourceSizeExact(&textureOut->m_Base, sizeof(VulkanTexture), device_buffer.m_Base.m_Size);
         return VK_SUCCESS;
-bail:
-        DestroyTexture(vk_device, &handle);
-        DestroyDeviceBufferAllocation(vk_device, &device_buffer.m_Allocation);
+
+    bail:
+        vkDestroyImage(vk_device, image, 0);
+        if (memory != VK_NULL_HANDLE)
+        {
+            vkFreeMemory(vk_device, memory, 0);
+        }
+
         return res;
     }
 

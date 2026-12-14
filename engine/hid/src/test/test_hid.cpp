@@ -104,6 +104,71 @@ TEST_F(HIDTest, Keyboard)
         ASSERT_FALSE(dmHID::GetKey(&packet, (dmHID::Key)i));
 }
 
+// Verifies a full keyboard text packet excludes the terminator from its size.
+TEST_F(HIDTest, FullTextPacket)
+{
+    dmHID::Update(m_Context);
+    for (uint32_t i = 0; i < dmHID::MAX_CHAR_COUNT; ++i)
+    {
+        dmHID::AddKeyboardChar(m_Context, 'a');
+    }
+
+    dmHID::TextPacket packet;
+    ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &packet));
+    ASSERT_EQ(dmHID::MAX_CHAR_COUNT - 1, packet.m_Size);
+    ASSERT_EQ('\0', packet.m_Text[dmHID::MAX_CHAR_COUNT - 1]);
+}
+
+// Verifies truncated marked text reports the bytes stored before the terminator.
+TEST_F(HIDTest, FullMarkedTextPacket)
+{
+    dmHID::Update(m_Context);
+    char text[dmHID::MAX_CHAR_COUNT + 1];
+    memset(text, 'a', sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    dmHID::SetMarkedText(m_Context, text);
+
+    dmHID::MarkedTextPacket packet;
+    ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &packet));
+    ASSERT_TRUE(packet.m_HasText);
+    ASSERT_EQ(dmHID::MAX_CHAR_COUNT - 1, packet.m_Size);
+    ASSERT_EQ('\0', packet.m_Text[dmHID::MAX_CHAR_COUNT - 1]);
+}
+
+// Both HID text producers must keep the entire final UTF-8 character or leave it out.
+TEST_F(HIDTest, Utf8TextPacketBoundary)
+{
+    dmHID::Update(m_Context);
+    const uint32_t capacity = dmHID::MAX_CHAR_COUNT - 1;
+    for (uint32_t prefix = capacity - 2; prefix <= capacity - 1; ++prefix)
+    {
+        char text[dmHID::MAX_CHAR_COUNT + 1];
+        memset(text, 'a', prefix);
+        memcpy(text + prefix, "\xc3\xa9", 3);
+        const uint32_t expected_size = prefix + 2 <= capacity ? prefix + 2 : prefix;
+
+        for (uint32_t i = 0; i < prefix; ++i)
+        {
+            dmHID::AddKeyboardChar(m_Context, 'a');
+        }
+
+        dmHID::AddKeyboardChar(m_Context, 0x00e9);
+        dmHID::TextPacket keyboard;
+        ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &keyboard));
+        EXPECT_EQ(expected_size, keyboard.m_Size);
+        EXPECT_EQ(0, memcmp(text, keyboard.m_Text, expected_size));
+        EXPECT_EQ('\0', keyboard.m_Text[expected_size]);
+
+        dmHID::SetMarkedText(m_Context, text);
+        dmHID::MarkedTextPacket marked;
+        ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &marked));
+        EXPECT_TRUE(marked.m_HasText);
+        EXPECT_EQ(expected_size, marked.m_Size);
+        EXPECT_EQ(0, memcmp(text, marked.m_Text, expected_size));
+        EXPECT_EQ('\0', marked.m_Text[expected_size]);
+    }
+}
+
 TEST_F(HIDTest, Mouse)
 {
     dmHID::Update(m_Context);

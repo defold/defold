@@ -27,6 +27,7 @@
             [util.path :as path])
   (:import [java.io StringReader]
            [java.time LocalDate]
+           [java.util.concurrent CyclicBarrier]
            [javafx.scene.control Label]))
 
 (set! *warn-on-reflection* true)
@@ -82,6 +83,35 @@
     (let [localization (make {"en" "apple = APPLE"})]
       (is (= "=huh=" (localization (localization/transform "huh" #(str "=" % "=")))))
       (is (= "=APPLE=" (localization (localization/transform (localization/message "apple") #(str "=" % "="))))))))
+
+;; Verifies that concurrent callers of the same localization state get the
+;; correct dates, guarding against shared ICU calendar state in either path.
+(deftest concurrent-date-formatting-test
+  (let [localization-state @(make {"en" "date = {value, date, short}"})]
+    (doseq [[description make-pattern]
+            [["standalone date" localization/date]
+             ["date in a message" #(localization/message "date" {"value" %})]]]
+      (testing description
+        (let [start (CyclicBarrier. 2)
+
+              find-mismatch
+              (fn find-mismatch [date expected]
+                (.await start)
+                (let [pattern (make-pattern date)]
+                  (loop [remaining 10000]
+                    (when (pos? remaining)
+                      (let [actual (localization-state pattern)]
+                        (if (= expected actual)
+                          (recur (dec remaining))
+                          actual))))))
+
+              first-result
+              (future (find-mismatch (LocalDate/of 2001 2 3) "2/3/01"))
+
+              second-result
+              (future (find-mismatch (LocalDate/of 2025 11 28) "11/28/25"))]
+          (is (nil? @first-result))
+          (is (nil? @second-result)))))))
 
 (deftest model-property-message-test
   (is (= "glTF or GLB resource containing the model's visible geometry. Morph targets are imported together with the mesh."

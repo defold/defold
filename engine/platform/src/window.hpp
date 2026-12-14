@@ -16,6 +16,7 @@
 #define DM_PLATFORM_WINDOW_CPP_H
 
 #include <dlib/array.h>
+#include <dmsdk/platform/window.hpp>
 
 #include "window.h"
 
@@ -35,17 +36,57 @@ namespace dmPlatform
         uint64_t         m_Id;
     };
 
-    HWindow        NewWindow();
-    void           DeleteWindow(HWindow window);
-    WindowResult   OpenWindow(HWindow window, const WindowCreateParams& params);
-    void           CloseWindow(HWindow window);
+    // Called once before the platform releases the native window.
+    struct WindowWillCloseCallback
+    {
+        void  (*m_Callback)(void*);
+        void* m_UserData;
 
-    void           ShowWindow(HWindow window);
-    void           IconifyWindow(HWindow window);
-    void           PollEvents(HWindow window);
+        void Run()
+        {
+            WindowWillCloseCallback callback = *this;
+            *this = {};
+            if (callback.m_Callback)
+            {
+                callback.m_Callback(callback.m_UserData);
+            }
+        }
 
-    uint32_t       GetWindowWidth(HWindow window);
-    uint32_t       GetWindowHeight(HWindow window);
+    };
+
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+    void SetWindowWillCloseCallback(HWindow window, WindowWillCloseCallback callback);
+#else
+    inline void SetWindowWillCloseCallback(HWindow, WindowWillCloseCallback)
+    {
+    }
+
+#endif
+
+    struct WindowPressedInput
+    {
+        uint8_t m_Keys[349];
+        uint8_t m_Buttons[8];
+    };
+
+    struct WindowFocusState
+    {
+        const WindowPressedInput* m_ReportedInput = 0;
+        uint8_t                   m_Focused : 1;
+        uint8_t                   m_DispatchEnabled : 1;
+
+        ~WindowFocusState();
+    };
+
+    inline const WindowPressedInput& ReportedWindowInput(const WindowFocusState& state, const WindowPressedInput& current)
+    {
+        return state.m_ReportedInput ? *state.m_ReportedInput : current;
+    }
+
+    void WindowFocusChanged(WindowFocusState& state, const WindowCreateParams& params, bool focused, const WindowPressedInput& input);
+    void DispatchPendingWindowFocus();
+    void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count);
+
     // Actual client dimensions in SetWindowSize units; never inferred from display scale.
     // Backends without separate client metrics fall back to their existing window width/height.
     bool           GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height);
@@ -54,11 +95,6 @@ namespace dmPlatform
     // Call on the window owner thread. Valid only while the native window exists; IDs may be reused.
     // Null, closed, and unsupported windows (including Wayland) return NONE with ID zero.
     NativeWindowId GetNativeWindowId(HWindow window);
-    uint32_t       GetWindowStateParam(HWindow window, WindowState state);
-    float          GetDisplayScaleFactor(HWindow window);
-    // Logical density in dots per inch, as reported by the backend. 96 when the platform cannot
-    // report one.
-    float          GetDisplayDensity(HWindow window);
     // Density of a display with the given physical width and framebuffer width. Shared by the
     // backends and by the tests, which cannot create a display.
     float          CalculateDisplayDensity(int32_t physical_width_mm, float pixel_width);
@@ -94,7 +130,6 @@ namespace dmPlatform
     bool           GetDeviceState(HWindow window, WindowDeviceState state, int32_t op1);
 
     void           SetWindowTitle(HWindow window, const char* title);
-    void           SetWindowSize(HWindow window, uint32_t width, uint32_t height);
     void           SetWindowPosition(HWindow window, int32_t x, int32_t y);
     void           SetSwapInterval(HWindow window, uint32_t swap_interval);
     void           SetKeyboardCharCallback(HWindow window, FWindowAddKeyboardCharCallback cb, void* user_data);

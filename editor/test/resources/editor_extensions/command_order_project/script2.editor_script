@@ -1,0 +1,12 @@
+local M = {}
+
+function M.get_commands()
+    return {
+        {
+            label = "Other Script Command",
+            locations = {"Edit"}
+        }
+    }
+end
+
+return M

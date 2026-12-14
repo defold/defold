@@ -48,7 +48,7 @@ TEST(testSdk, Basic)
     ASSERT_EQ(0, g_TestAppEventCount);
 
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Initialize(&params));
-    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&params, 0.1f));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&params, 0.1f, 0.1f));
     ASSERT_EQ(1, g_TestCustomEventCount);
     ASSERT_EQ(42u, g_TestCustomEventValue);
     ASSERT_TRUE(g_TestCustomEventDTValid);

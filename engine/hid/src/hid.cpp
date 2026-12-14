@@ -185,12 +185,17 @@ namespace dmHID
 
     void AddKeyboardChar(HContext context, int chr)
     {
-        if (context) {
-            char buf[5];
-            uint32_t n = dmUtf8::ToUtf8((uint16_t) chr, buf);
-            buf[n] = '\0';
-            TextPacket* p = &context->m_TextPacket;
-            p->m_Size = dmStrlCat(p->m_Text, buf, sizeof(p->m_Text));
+        if (context)
+        {
+            char encoded[4];
+            uint32_t size = dmUtf8::ToUtf8((uint16_t)chr, encoded);
+            TextPacket* packet = &context->m_TextPacket;
+            if (encoded[0] != '\0' && packet->m_Size + size < sizeof(packet->m_Text))
+            {
+                memcpy(packet->m_Text + packet->m_Size, encoded, size);
+                packet->m_Size += size;
+                packet->m_Text[packet->m_Size] = '\0';
+            }
         }
     }
 
@@ -213,10 +218,18 @@ namespace dmHID
 
     void SetMarkedText(HContext context, char* text)
     {
-        if (context) {
-            MarkedTextPacket* p = &context->m_MarkedTextPacket;
-            p->m_HasText = 1;
-            p->m_Size = dmStrlCpy(p->m_Text, text, sizeof(p->m_Text));
+        if (context)
+        {
+            MarkedTextPacket* packet = &context->m_MarkedTextPacket;
+            size_t size = dmStrlCpy(packet->m_Text, text, sizeof(packet->m_Text));
+            if (size >= sizeof(packet->m_Text))
+            {
+                size = dmUtf8::Validate(packet->m_Text, sizeof(packet->m_Text) - 1);
+                packet->m_Text[size] = '\0';
+            }
+
+            packet->m_Size = (uint32_t)size;
+            packet->m_HasText = 1;
         }
     }
 
