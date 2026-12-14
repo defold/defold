@@ -463,18 +463,6 @@ namespace dmDDF
         }
     }
 
-    bool IsFieldSelected(const Descriptor* desc, const FieldDescriptor* field, const void* message)
-    {
-        if (field->m_OneOfIndex == DDF_NO_ONE_OF_INDEX)
-        {
-            return true;
-        }
-
-        assert(field->m_OneOfIndex <= desc->m_OneOfDataOffsetsCount);
-        uint32_t offset = desc->m_OneOfDataOffsets[field->m_OneOfIndex - 1];
-        return *(const uint32_t*)((const char*)message + offset) == field->m_Number;
-    }
-
     Result ResolvePointers(const Descriptor* desc, void* message)
     {
         char* root = (char*)message;
