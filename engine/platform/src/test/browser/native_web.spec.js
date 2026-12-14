@@ -205,6 +205,40 @@ test("canvas mutation notifications are consumed once", async ({ page }) => {
     await page.evaluate(() => Module._TestClose());
 });
 
+// A CSS-only resize must update the pointer scale before a zero-sized buffer prevents further measurements.
+test("pointer release uses the last CSS size when the buffer is zero", async ({ page }) => {
+    await openWindow(page);
+    const canvas = page.locator("#canvas");
+    await canvas.focus();
+    const box = await canvas.boundingBox();
+    await page.mouse.move(box.x + 64, box.y + 48);
+    await page.mouse.down();
+    const initial = await state(page);
+    expect(initial).toMatchObject({ button: 1, x: 128, y: 96 });
+
+    await page.evaluate(() => new Promise(resolve => {
+        const observer = new ResizeObserver(() => {
+            observer.disconnect();
+            resolve();
+        });
+        observer.observe(Module.canvas);
+        Module.canvas.style.width = "640px";
+        Module.canvas.style.height = "480px";
+    }));
+    await page.evaluate(() => Module._TestFrame());
+    expect(await state(page)).toMatchObject({ resizes: initial.resizes, resizeGeneration: initial.resizeGeneration });
+
+    await page.evaluate(() => {
+        Module.canvas.width = 0;
+        Module.canvas.height = 0;
+        Module._TestFrame();
+    });
+    await page.mouse.move(box.x + 80, box.y + 60);
+    await page.mouse.up();
+    expect(await state(page)).toMatchObject({ width: 0, height: 0, button: 0, x: 80, y: 60 });
+    await page.evaluate(() => Module._TestClose());
+});
+
 // A restoration listener that writes the reported size back must not trigger another public resize on every poll.
 test("canvas resize listener does not repeat events for same-size writes", async ({ page }) => {
     await openWindow(page);

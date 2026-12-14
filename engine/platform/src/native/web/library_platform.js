@@ -58,6 +58,7 @@ var LibraryDefoldPlatform = {
     contextUsesWebGL: false,
     contextDisableDepthStencil: false,
     canvasResizeObserver: null,
+    canvasLayoutObserver: null,
     canvasResized: false,
 
 /*******************************************************************************
@@ -232,10 +233,14 @@ var LibraryDefoldPlatform = {
         DefoldPlatform.contextDisableDepthStencil = disableDepthStencil;
     },
 
-    disconnectCanvasResizeObserver: function() {
+    disconnectCanvasObservers: function() {
         if (DefoldPlatform.canvasResizeObserver) {
             DefoldPlatform.canvasResizeObserver.disconnect();
             DefoldPlatform.canvasResizeObserver = null;
+        }
+        if (DefoldPlatform.canvasLayoutObserver) {
+            DefoldPlatform.canvasLayoutObserver.disconnect();
+            DefoldPlatform.canvasLayoutObserver = null;
         }
         DefoldPlatform.canvasResized = false;
     },
@@ -897,7 +902,7 @@ var LibraryDefoldPlatform = {
   },
 
   dmNativeTerminate: () => {
-    DefoldPlatform.disconnectCanvasResizeObserver();
+    DefoldPlatform.disconnectCanvasObservers();
     DefoldPlatform.removeEventListener("pagehide", DefoldPlatform.onWindowClose, true);
     DefoldPlatform.removeEventListener("gamepadconnected", DefoldPlatform.onJoystickConnected, true);
     DefoldPlatform.removeEventListener("gamepaddisconnected", DefoldPlatform.onJoystickDisconnected, true);
@@ -941,7 +946,7 @@ var LibraryDefoldPlatform = {
 
   dmNativeOpenWindowJS__deps: ['$Browser'],
   dmNativeOpenWindowJS: function(width, height, alphabits, samples, fullscreen, highDPI, useWebGL, webglVersion, disableDepthStencil) {
-    DefoldPlatform.disconnectCanvasResizeObserver();
+    DefoldPlatform.disconnectCanvasObservers();
     DefoldPlatform.prepareCanvas(!!useWebGL, !!disableDepthStencil);
     DefoldPlatform.mouseScaleX = 1;
     DefoldPlatform.mouseScaleY = 1;
@@ -1009,12 +1014,17 @@ var LibraryDefoldPlatform = {
     DefoldPlatform.canvasResizeObserver.observe(Module['canvas'], {
         attributes: true, attributeFilter: ['width', 'height']
     });
+    // CSS layout changes affect pointer scaling without invalidating the drawing buffer.
+    if (typeof ResizeObserver !== 'undefined') {
+        DefoldPlatform.canvasLayoutObserver = new ResizeObserver(DefoldPlatform.getCanvasRect);
+        DefoldPlatform.canvasLayoutObserver.observe(Module['canvas']);
+    }
     return 1; // GL_TRUE
   },
 
   dmNativeCloseWindow: function() {
     // Programmatic teardown, including graphics fallback, is not a user-close event.
-    DefoldPlatform.disconnectCanvasResizeObserver();
+    DefoldPlatform.disconnectCanvasObservers();
     delete Module.ctx;
   },
 

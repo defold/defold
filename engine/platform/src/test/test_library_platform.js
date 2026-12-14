@@ -899,25 +899,34 @@ function testCanvasResizeMutations() {
     }
 }
 
-// Closing or terminating must detach the observer before a reboot or graphics fallback replaces the canvas.
+// Closing or terminating must detach both observers before a reboot or graphics fallback replaces the canvas.
 function testCanvasResizeObserverLifecycle() {
     for (const teardown of ["dmNativeCloseWindow", "dmNativeTerminate"]) {
         const context = loadEnvironment();
+        context.ResizeObserver = class {
+            observe(target) { this.target = target; }
+            disconnect() { this.target = null; }
+        };
         const library = context.LibraryDefoldPlatform;
         context.Module.canvas = createCanvas(context);
         assert.strictEqual(library.dmNativeOpenWindowJS(640, 480, 8, 0, 0, 1, 0, 2), 1);
         const previous = context.DefoldPlatform.canvasResizeObserver;
+        const layout = context.DefoldPlatform.canvasLayoutObserver;
+        assert.strictEqual(layout.target, context.Module.canvas);
         previous.records.push({ attributeName: "width" });
         previous.deliver();
         library[teardown]();
         assert.strictEqual(previous.target, null);
+        assert.strictEqual(layout.target, null);
         assert.strictEqual(context.DefoldPlatform.canvasResizeObserver, null);
+        assert.strictEqual(context.DefoldPlatform.canvasLayoutObserver, null);
         assert.strictEqual(context.DefoldPlatform.canvasResized, false);
         library.dmNativeInitJS();
         context.Module.canvas = createCanvas(context);
         assert.strictEqual(library.dmNativeOpenWindowJS(640, 480, 8, 0, 0, 1, 0, 2), 1);
         assert.notStrictEqual(context.DefoldPlatform.canvasResizeObserver, previous);
         assert.strictEqual(context.DefoldPlatform.canvasResizeObserver.target, context.Module.canvas);
+        assert.strictEqual(context.DefoldPlatform.canvasLayoutObserver.target, context.Module.canvas);
     }
 }
 
