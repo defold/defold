@@ -178,6 +178,49 @@ public class ShaderCompilePipelineTest {
         }
     }
 
+    // Checks that an ES 1.00 vertex fallback keeps the fragment sampler names used by split-sampler builds.
+    @Test
+    public void testGles100SplitSamplerWithVertexFallback() throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                uniform LightBuffer { vec4 lights[8]; vec4 info; };
+                uniform sampler2D optionalMap;
+                void main() {
+                    bool useMap = false;
+                    if (info.x > 0.5) useMap = false;
+                    gl_Position = position;
+                    for (int i = 0; i < 8; ++i) {
+                        if (i >= int(info.w)) break;
+                        if (lights[i].x > info.w) gl_Position *= lights[i];
+                    }
+                    if (useMap) gl_Position *= texture(optionalMap, position.xy);
+                }
+                """;
+        String fs = """
+                #version 140
+                uniform sampler2D baseMap;
+                uniform sampler2D optionalMap;
+                out vec4 color;
+                void main() {
+                    color = texture(baseMap, gl_FragCoord.xy) + texture(optionalMap, gl_FragCoord.xy);
+                }
+                """;
+
+        ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
+        options.splitTextureSamplers = true;
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("splitSamplers");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), options);
+            String fragment = compileAndValidateGles100Fragment(pipeline);
+            assertNotNull(getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), "optionalMap"));
+            assertTrue(fragment, fragment.contains("sampler2D optionalMap;"));
+            assertFalse(fragment, fragment.contains("SPIRV_Cross_Combined"));
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
+
     private void assertDisabledSamplerRemoved(String flag, String loopBody) throws Exception {
         String vs = """
                 #version 140

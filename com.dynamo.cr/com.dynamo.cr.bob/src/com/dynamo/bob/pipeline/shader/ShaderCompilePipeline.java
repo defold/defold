@@ -334,6 +334,15 @@ public class ShaderCompilePipeline {
         }
     }
 
+    // Merging removes shared bindings from the fragment reflector, but not from
+    // the SPIR-V module. ES 2.0 needs the names used by this stage's source.
+    private static ArrayList<Shaderc.ShaderResource> getStageTextures(ShaderModule module) {
+        if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT) {
+            return new SPIRVReflector(module.spirvContext, module.desc.type).getTextures();
+        }
+        return module.spirvReflector.getTextures();
+    }
+
     private static boolean hasUnreflectedSampler(ShaderModule variant, ShaderModule original) {
         List<Shaderc.ShaderResource> textures = original.spirvReflector.getTextures();
         for (Shaderc.ShaderResource texture : variant.spirvReflector.getTextures()) {
@@ -917,7 +926,9 @@ public class ShaderCompilePipeline {
             // JG: spirv-cross renames samplers for GLSL based shaders, so we have to run a second pass to force renaming them back.
             //     There doesn't seem to be a simpler way to do this in spirv-cross from what I can understand.
             if (ShaderLanguageIsGLSL(shaderLanguage)) {
-                result.data = RemapTextureSamplers(module.spirvReflector.getTextures(), new String(result.data));
+                ArrayList<Shaderc.ShaderResource> textures = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && options.splitTextureSamplers
+                        ? getStageTextures(module) : module.spirvReflector.getTextures();
+                result.data = RemapTextureSamplers(textures, new String(result.data));
             }
             if (validateFallback) {
                 validateGles100Fallback(module, result.data);
