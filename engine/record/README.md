@@ -53,20 +53,22 @@ can also create the `recorder` table. Check `recorder and recorder.start` for vi
 support. See the [screenshot module](../screenshot/README.md).
 
 ```lua
-local ok, err = recorder.start({
-    path = sys.get_save_file("my_game", "capture.mp4"),
-    fps = 30,
-    audio = false,
-}, function(self, event, result)
-    if event == recorder.EVENT_STARTED then
-        -- Capture is active; recorder.stop() can now be called.
-    elseif event == recorder.EVENT_STOPPED then
-        print("MP4 ready:", result.path)
-    elseif event == recorder.EVENT_ERROR then
-        print("Recording failed:", result.error)
-    end
-end)
-if not ok then print(err) end
+if recorder and recorder.start then
+    local ok, err = recorder.start({
+        path = sys.get_save_file("my_game", "capture.mp4"),
+        fps = 30,
+        audio = false,
+    }, function(self, event, result)
+        if event == recorder.EVENT_STARTED then
+            -- Capture is active; recorder.stop() can now be called.
+        elseif event == recorder.EVENT_STOPPED then
+            print("MP4 ready:", result.path)
+        elseif event == recorder.EVENT_ERROR then
+            print("Recording failed:", result.error)
+        end
+    end)
+    if not ok then print(err) end
+end
 ```
 
 `path` is required and must name a writable MP4 file in an existing directory.

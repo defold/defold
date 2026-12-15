@@ -29,8 +29,10 @@
  * request. A screenshot can be taken while video recording is active.
  *
  * Desktop debug engines support video recording and screenshots. Each feature
- * can be independently excluded in the app manifest. Check [ref:recorder.start] or
- * [ref:recorder.screenshot] for the availability of each function.
+ * can be independently excluded in the app manifest. With **Exclude Record**
+ * enabled, screenshots can still create the `recorder` table. Check
+ * `if recorder and recorder.start then` before starting a video recording.
+ * Use `if recorder and recorder.screenshot then` for screenshots.
  * Capture functions return an error if the current environment is unsupported.
  * Application audio support depends on the platform and is disabled by default.
  *
@@ -182,18 +184,20 @@ namespace dmRecord
      * @return error [type:string|nil] reason the request was rejected
      * @examples
      * ```lua
-     * local ok, err = recorder.start({
-     *     path = sys.get_save_file("my_game", "capture.mp4"),
-     *     fps = 30,
-     *     audio = false,
-     * }, function(self, event, result)
-     *     if event == recorder.EVENT_STOPPED then
-     *         print("Saved:", result.path)
-     *     elseif event == recorder.EVENT_ERROR then
-     *         print(result.error)
-     *     end
-     * end)
-     * if not ok then print(err) end
+     * if recorder and recorder.start then
+     *     local ok, err = recorder.start({
+     *         path = sys.get_save_file("my_game", "capture.mp4"),
+     *         fps = 30,
+     *         audio = false,
+     *     }, function(self, event, result)
+     *         if event == recorder.EVENT_STOPPED then
+     *             print("Saved:", result.path)
+     *         elseif event == recorder.EVENT_ERROR then
+     *             print(result.error)
+     *         end
+     *     end)
+     *     if not ok then print(err) end
+     * end
      * ```
      */
     static int ScriptStart(lua_State* L)
