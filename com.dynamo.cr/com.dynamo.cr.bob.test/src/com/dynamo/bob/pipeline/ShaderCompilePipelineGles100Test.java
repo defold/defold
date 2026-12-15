@@ -334,25 +334,49 @@ public class ShaderCompilePipelineGles100Test {
         }
     }
 
-    // Checks that an ES 1.00 vertex fallback keeps the fragment sampler names used by split-sampler builds.
+    // Checks that retrying the vertex stage preserves the shared sampler name in the fragment shader.
     @Test
     public void testGles100SplitSamplerWithVertexFallback() throws Exception {
-        String vs = """
+        // The regular optimizer moves the accumulation into the loop increment, forcing an ES 1.00 retry.
+        assertSplitSamplerNames("""
                 #version 140
                 in vec4 position;
-                uniform LightBuffer { vec4 lights[8]; vec4 info; };
+                uniform Filter { vec4 taps[8]; vec4 info; };
+                uniform sampler2D baseMap;
+                void main() {
+                    vec4 total = texture(baseMap, position.xy);
+                    for (int i = 0; i < 8; ++i) {
+                        if (i >= int(info.w)) break;
+                        total += taps[i];
+                    }
+                    gl_Position = position * total;
+                }
+                """);
+    }
+
+    // Checks that removing a disabled vertex lookup keeps the fragment-only sampler available.
+    @Test
+    public void testGles100SplitSamplerWithDisabledVertexLookup() throws Exception {
+        assertSplitSamplerNames("""
+                #version 140
+                in vec4 position;
+                uniform Filter { vec4 taps[8]; vec4 info; };
+                uniform sampler2D baseMap;
                 uniform sampler2D optionalMap;
                 void main() {
                     bool useMap = false;
                     if (info.x > 0.5) useMap = false;
-                    gl_Position = position;
+                    gl_Position = position * texture(baseMap, position.xy);
                     for (int i = 0; i < 8; ++i) {
                         if (i >= int(info.w)) break;
-                        if (lights[i].x > info.w) gl_Position *= lights[i];
+                        if (taps[i].x > info.w) gl_Position *= taps[i];
                     }
                     if (useMap) gl_Position *= texture(optionalMap, position.xy);
                 }
-                """;
+                """);
+    }
+
+    private void assertSplitSamplerNames(String vs) throws Exception {
         String fs = """
                 #version 140
                 uniform sampler2D baseMap;
@@ -369,7 +393,16 @@ public class ShaderCompilePipelineGles100Test {
         try {
             ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), options);
             String fragment = compileAndValidateGles100Fragment(pipeline);
-            assertNotNull(getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), "optionalMap"));
+            SPIRVReflector vertexReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+            SPIRVReflector fragmentReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+            int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue() | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
+            Shaderc.ShaderResource shared = getShaderResource(vertexReflection, "baseMap");
+            assertNotNull(shared);
+            assertEquals(bothStages, shared.stageFlags);
+            assertNull(getShaderResource(fragmentReflection, "baseMap"));
+            assertNull(getShaderResource(vertexReflection, "optionalMap"));
+            assertNotNull(getShaderResource(fragmentReflection, "optionalMap"));
+            assertTrue(fragment, fragment.contains("sampler2D baseMap;"));
             assertTrue(fragment, fragment.contains("sampler2D optionalMap;"));
             assertFalse(fragment, fragment.contains("SPIRV_Cross_Combined"));
         } finally {
