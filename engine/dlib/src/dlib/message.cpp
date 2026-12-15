@@ -569,12 +569,8 @@ namespace dmMessage
             }
         }
 
-
         char buffer[128];
         const char* profiler_string = GetProfilerString(s->m_Name, buffer, sizeof(buffer));
-        DM_PROFILE_DYN(profiler_string, 0);
-
-        uint32_t dispatch_count = 0;
 
         Message *message_object = s->m_Header;
         s->m_Header = 0;
@@ -586,6 +582,10 @@ namespace dmMessage
 
         dmMutex::Unlock(s->m_Mutex);
 
+        // Profiler listeners can post to this socket while holding the profiler lock.
+        DM_PROFILE_DYN(profiler_string, 0);
+
+        uint32_t dispatch_count = 0;
         while (message_object)
         {
             dispatch_callback(message_object, user_ptr);

@@ -248,6 +248,50 @@ void HandleMessagePostDuring(dmMessage::Message *message_object, void *user_ptr)
     }
 }
 
+#if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
+static dmMessage::URL g_DispatchReceiver;
+
+static void* CreateDispatchProfiler()
+{
+    return &g_DispatchReceiver;
+}
+
+static ProfileResult PostOnDispatchBegin(void* context, const char* name, uint64_t name_hash)
+{
+    if (strcmp(name, "Dispatch profiled") == 0)
+    {
+        dmMessage::Post(0, (dmMessage::URL*)context, m_HashMessage1, 0, 0, 0, 0, 0);
+    }
+
+    return PROFILE_RESULT_OK;
+}
+
+// A message posted by a dispatch profiler callback should enter the next batch.
+TEST(dmMessage, PostFromDispatchProfiler)
+{
+    if (!ProfileIsInitialized())
+    {
+        SKIP(); // Some platforms link test_message with profile_null.
+    }
+
+    dmMessage::URL* receiver = &g_DispatchReceiver;
+    dmMessage::ResetURL(receiver);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::NewSocket("profiled", &receiver->m_Socket));
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, receiver, m_HashMessage1, 0, 0, 0, 0, 0));
+
+    ProfileListener listener = {};
+    listener.m_Create = CreateDispatchProfiler;
+    listener.m_ScopeBegin = PostOnDispatchBegin;
+    ProfileRegisterProfiler("DispatchTest", &listener);
+    uint32_t first = dmMessage::Dispatch(receiver->m_Socket, HandleMessage, 0);
+    ProfileUnregisterProfiler("DispatchTest");
+    uint32_t second = dmMessage::Dispatch(receiver->m_Socket, HandleMessage, 0);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::DeleteSocket(receiver->m_Socket));
+    EXPECT_EQ(1u, first);
+    EXPECT_EQ(1u, second);
+}
+#endif
+
 TEST(dmMessage, PostDuringDispatch)
 {
     const uint32_t max_message_count = 16;
