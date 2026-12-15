@@ -14,6 +14,7 @@
 
 #include "render.h"
 #include "render_private.h"
+#include <render/ggx_ltc.embed.h>
 
 #include <stddef.h>
 
@@ -21,6 +22,25 @@
 
 namespace dmRender
 {
+    const dmhash_t SAMPLER_GGX_LTC = dmHashString64("defold_ggx_ltc");
+
+    dmGraphics::HTexture NewGgxLtcTexture(dmGraphics::HContext graphics_context)
+    {
+        dmGraphics::TextureCreationParams creation;
+        creation.m_Width = 64;
+        creation.m_Height = 128;
+        dmGraphics::HTexture texture = dmGraphics::NewTexture(graphics_context, creation);
+        dmGraphics::TextureParams params;
+        params.m_Width = creation.m_Width;
+        params.m_Height = creation.m_Height;
+        params.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA16F;
+        params.m_MinFilter = params.m_MagFilter = dmGraphics::TEXTURE_FILTER_LINEAR;
+        params.m_Data = DM_GGX_LTC;
+        params.m_DataSize = DM_GGX_LTC_SIZE;
+        dmGraphics::SetTexture(graphics_context, texture, params);
+        return texture;
+    }
+
     static const dmhash_t LIGHT_BUFFER_TYPE = dmHashString64("LightBuffer");
     static const dmhash_t LIGHT_MEMBER_TYPE = dmHashString64("lights");
 
@@ -568,6 +588,11 @@ namespace dmRender
 
     void FinalizeLightData(HRenderContext render_context)
     {
+        if (render_context->m_GgxLtcTexture)
+        {
+            dmGraphics::DeleteTexture(render_context->m_GraphicsContext, render_context->m_GgxLtcTexture);
+            render_context->m_GgxLtcTexture = 0;
+        }
         if (render_context->m_LightUniformBuffer)
         {
             dmGraphics::DeleteUniformBuffer(render_context->m_GraphicsContext, render_context->m_LightUniformBuffer);

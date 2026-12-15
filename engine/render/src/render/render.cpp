@@ -1647,6 +1647,13 @@ namespace dmRender
         }
     }
 
+    static void GetMaterialTextures(HRenderContext context, HMaterial material, dmGraphics::HTexture* textures)
+    {
+        GetRenderContextTextures(context, material->m_Samplers, textures);
+        if ((uint32_t)material->m_GgxLtcUnit < RenderObject::MAX_TEXTURE_COUNT)
+            textures[material->m_GgxLtcUnit] = context->m_GgxLtcTexture;
+    }
+
     // Checks the material-tag ranges built by SortRenderList so draws without matching
     // entries can skip per-entry culling and sort-buffer preparation. Matching entries
     // may still be culled. A missing predicate or one with no tags accepts every range.
@@ -1959,7 +1966,7 @@ namespace dmRender
         if (context_material)
         {
             dmGraphics::EnableProgram(context, GetMaterialProgram(context_material));
-            GetRenderContextTextures(render_context, context_material->m_Samplers, render_context_textures);
+            GetMaterialTextures(render_context, context_material, render_context_textures);
         }
 
         dmGraphics::PipelineState ps_orig = dmGraphics::GetPipelineState(context);
@@ -1991,7 +1998,7 @@ namespace dmRender
                     // Reset the override texture binding array. The new material may have a different
                     // resource layout than the current material.
                     memset(render_context_textures, 0, sizeof(render_context_textures));
-                    GetRenderContextTextures(render_context, material->m_Samplers, render_context_textures);
+                    GetMaterialTextures(render_context, material, render_context_textures);
                 }
             }
 

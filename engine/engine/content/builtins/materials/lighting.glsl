@@ -88,13 +88,13 @@ vec3 ambient_light()
 
 // Area-only layout: position.w + direction_range.xyz store the quaternion;
 // params.zw store the full width/height. Intensity is emitted surface brightness.
-vec3 area_light_vector(int index, vec3 normal, vec3 view_position, mat4 view_matrix)
+float area_light_geometry(int index, vec3 view_position, mat4 view_matrix, out vec3 corners[4])
 {
     float range = lights[index].direction_range.w;
     vec2 size = lights[index].params.zw;
     if (range <= 0.0 || size.x <= 0.0 || size.y <= 0.0)
     {
-        return vec3(0.0);
+        return 0.0;
     }
 
     vec4 orientation = vec4(lights[index].direction_range.xyz, lights[index].position.w);
@@ -105,7 +105,7 @@ vec3 area_light_vector(int index, vec3 normal, vec3 view_position, mat4 view_mat
     vec3 back = cross(right, up);
     if (dot(back, to_center) <= 0.0)
     {
-        return vec3(0.0);
+        return 0.0;
     }
 
     vec2 half_size = 0.5 * size;
@@ -114,20 +114,17 @@ vec3 area_light_vector(int index, vec3 normal, vec3 view_position, mat4 view_mat
     float attenuation = clamp(1.0 - distance_to_light / range, 0.0, 1.0);
     if (attenuation <= 0.0)
     {
-        return vec3(0.0);
+        return 0.0;
     }
 
-    vec3 corners[4];
     area_light_corners(to_center, right * half_size.x, up * half_size.y, corners);
-    // Without a receiver normal, integrate the whole front-facing rectangle.
-    vec3 clip_normal = dot(normal, normal) > 0.0 ? normal : back;
-    return area_light_integral(clip_normal, corners) * attenuation * attenuation;
+    return attenuation * attenuation;
 }
 
 // Produces a view-space surface-to-light direction and attenuated radiance.
 // Keep the index available to callers for per-light shadow/probe metadata.
-void sample_light(int index, vec3 view_position, vec3 normal, mat4 view_matrix,
-                  out vec3 direction, out vec3 radiance)
+void sample_punctual_light(int index, vec3 view_position, mat4 view_matrix,
+                           out vec3 direction, out vec3 radiance)
 {
     direction = vec3(0.0);
     radiance = vec3(0.0);
@@ -136,17 +133,6 @@ void sample_light(int index, vec3 view_position, vec3 normal, mat4 view_matrix,
     if (type == LIGHT_DIRECTIONAL)
     {
         direction = -world_to_view_dir(lights[index].direction_range.xyz, view_matrix);
-    }
-    else if (type == LIGHT_AREA)
-    {
-        // A single representative direction preserves the diffuse integral
-        // and approximates the specular response for directional BRDFs.
-        vec3 integral = area_light_vector(index, normal, view_position, view_matrix);
-        attenuation = length(integral);
-        if (attenuation > 0.0)
-        {
-            direction = integral / attenuation;
-        }
     }
     else if (type == LIGHT_POINT || type == LIGHT_SPOT)
     {
@@ -169,6 +155,33 @@ void sample_light(int index, vec3 view_position, vec3 normal, mat4 view_matrix,
         return;
     }
     radiance = lights[index].color.rgb * lights[index].params.y * attenuation;
+}
+
+// A single direction preserves the diffuse integral. Specular materials
+// that need the full rectangle can use area_light_geometry directly.
+void sample_light(int index, vec3 view_position, vec3 normal, mat4 view_matrix,
+                  out vec3 direction, out vec3 radiance)
+{
+    if (int(lights[index].params.x) != LIGHT_AREA)
+    {
+        sample_punctual_light(index, view_position, view_matrix, direction, radiance);
+        return;
+    }
+
+    direction = vec3(0.0);
+    radiance = vec3(0.0);
+    vec3 corners[4];
+    float attenuation = area_light_geometry(index, view_position, view_matrix, corners);
+    if (attenuation > 0.0)
+    {
+        vec3 integral = area_light_integral(normal, corners);
+        float magnitude = length(integral);
+        if (magnitude > 0.0)
+        {
+            direction = integral / magnitude;
+            radiance = lights[index].color.rgb * lights[index].params.y * attenuation * magnitude;
+        }
+    }
 }
 
 // Keep the original sampling API for shaders without a surface normal.

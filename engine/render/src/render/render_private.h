@@ -94,6 +94,7 @@ namespace dmRender
         {
             memset(this, 0, sizeof(*this));
             m_VertexSpace = dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL;
+            m_GgxLtcUnit = -1;
         }
 
         dmHashTable64<dmGraphics::HUniformLocation> m_NameHashToLocation;
@@ -117,6 +118,7 @@ namespace dmRender
         uint16_t                                    m_LightBufferSet;
         uint16_t                                    m_LightBufferBinding;
         uint16_t                                    m_LightBufferCapacity;
+        int8_t                                      m_GgxLtcUnit;
         uint8_t                                     m_HasLightBuffer : 1;
         uint8_t                                     m_InstancingSupported : 1;
         uint8_t                                     m_HasSkinnedAttributes : 1;
@@ -509,6 +511,7 @@ namespace dmRender
         dmArray<LightSTD140>                   m_LightBufferUploadScratch;
         dmArray<uint8_t>                       m_LightBufferSubmitted;
         dmGraphics::HUniformBuffer              m_LightUniformBuffer;
+        dmGraphics::HTexture                    m_GgxLtcTexture;
         dmVMath::Vector3                       m_AmbientLight;
 
         HFontMap                    m_SystemFontMap;
@@ -601,6 +604,7 @@ namespace dmRender
     RenderCamera* CheckRenderCamera(lua_State* L, int index, HRenderContext render_context);
 
     // Lights
+    dmGraphics::HTexture NewGgxLtcTexture(dmGraphics::HContext graphics_context);
     void FinalizeLightData(HRenderContext render_context);
     void InvalidateLightBuffer(HRenderContext render_context);
     void GetProgramLightBufferBinding(HRenderContext render_context, dmGraphics::HProgram program, bool* out_has_light_buffer, uint16_t* out_set, uint16_t* out_binding, uint16_t* out_capacity);

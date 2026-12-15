@@ -27,6 +27,7 @@
 #include <graphics/graphics.h>
 #include <graphics/graphics_test_sanitizers.h>
 #include <render/material_ddf.h>
+#include <render/render_private.h>
 
 using namespace dmGraphics;
 
@@ -229,6 +230,7 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
     upload.m_MinFilter = upload.m_MagFilter = TEXTURE_FILTER_NEAREST;
     SetTexture(context, texture, upload);
 
+    HTexture ltc = dmRender::NewGgxLtcTexture(context);
     HTexture pose = 0;
     if (skinned)
     {
@@ -261,7 +263,10 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
             continue;
         }
         SetSampler(context, uniform.m_Location, textures);
-        EnableTexture(context, textures++, 0, strstr(uniform.m_Name, "pose_matrix_cache") ? pose : texture);
+        HTexture binding = strstr(uniform.m_Name, "pose_matrix_cache") ? pose : texture;
+        if (uniform.m_NameHash == dmRender::SAMPLER_GGX_LTC)
+            binding = ltc;
+        EnableTexture(context, textures++, 0, binding);
     }
 
     const dmVMath::Matrix4 identity = dmVMath::Matrix4::identity();
@@ -367,6 +372,63 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
         success &= passed;
     }
 
+    // A metal has no diffuse response. At z = -1 each mirror ray hits the
+    // emitter plane at twice the pixel's xy. The 2x1 rectangle therefore
+    // covers the middle 8x4 pixels, including all four corners.
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(vertices); ++i)
+    {
+        vertices[i].m_Normal[0] = vertices[i].m_Normal[1] = 0;
+        vertices[i].m_Normal[2] = 1;
+    }
+    SetVertexBufferData(buffer, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
+    SetProbeTransform(context, program, instance_buffer, identity, identity);
+    SetVector(context, program, "lights.color", dmVMath::Vector4(1));
+    SetVector(context, program, "lights.params", dmVMath::Vector4(4, 1, 2, 1));
+    SetVector(context, program, "pbrMetallicRoughness.baseColorFactor", dmVMath::Vector4(0.5f, 0.5f, 0.5f, 1));
+    SetVector(context, program, "light_info", dmVMath::Vector4(0, 0, 0, 1));
+    const char* reflections[] = { "polished", "rotated", "rough" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(reflections); ++i)
+    {
+        bool rotated = i == 1;
+        bool rough = i == 2;
+        SetVector(context, program, "lights.position", dmVMath::Vector4(0, 0, 0, rotated ? 0.70710678f : 1));
+        SetVector(context, program, "lights.direction_range", dmVMath::Vector4(0, 0, rotated ? 0.70710678f : 0, 8));
+        SetVector(context, program, "pbrMetallicRoughness.metallicAndRoughnessFactor", dmVMath::Vector4(1, rough ? 0.55f : 0.06f, 0, 0));
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 255, 0, 1, 0);
+        Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+        uint8_t pixels[size * size * 4];
+        ReadPixels(context, 0, 0, size, size, pixels, sizeof(pixels));
+        const uint8_t* center = pixels + ((size / 2) * size + size / 2) * 4;
+        uint8_t along = center[(rotated ? size : 1) * 8 + 2];
+        uint8_t across = center[(rotated ? 1 : size) * 8 + 2];
+        bool passed = true;
+        if (rough)
+        {
+            // Roughness spreads energy across the edge and dims the center.
+            passed = center[2] < 150 && across > 20 && across < along;
+        }
+        else
+        {
+            // Polished metal reflects 0.5 * (1 - 1/8)^2, or 166 in sRGB.
+            for (uint32_t y = 0; y < size; ++y)
+            {
+                for (uint32_t x = 0; x < size; ++x)
+                {
+                    uint32_t u = rotated ? y : x;
+                    uint32_t v = rotated ? x : y;
+                    bool inside = u >= 4 && u < 12 && v >= 6 && v < 10;
+                    uint8_t red = pixels[(y * size + x) * 4 + 2];
+                    passed &= inside ? abs(red - 166) <= 4 : red < 20;
+                }
+            }
+        }
+        char capture_name[128];
+        dmSnPrintf(capture_name, sizeof(capture_name), "%s_area_%s", name, reflections[i]);
+        SaveCapture(capture_name, pixels, size, size);
+        printf("%s: %s (center=%u, along=%u, across=%u)\n", capture_name, passed ? "PASS" : "FAIL", center[2], along, across);
+        success &= passed;
+    }
+
     for (uint32_t i = 0; i < textures; ++i)
     {
         DisableTexture(context, i, 0);
@@ -390,6 +452,7 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
     }
     DeleteRenderTarget(context, target);
     DeleteTexture(context, texture);
+    DeleteTexture(context, ltc);
     if (pose)
     {
         DeleteTexture(context, pose);

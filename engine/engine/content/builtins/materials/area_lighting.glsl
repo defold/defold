@@ -36,14 +36,16 @@ void area_light_corners(vec3 center, vec3 half_width, vec3 half_height, out vec3
 // Clip first so rectangles crossing the horizon contribute only above it.
 vec3 area_light_integral(vec3 normal, vec3 corners[4])
 {
+    // A caller without a receiver normal requests the full rectangle.
+    float offset = dot(normal, normal) == 0.0 ? 1.0 : 0.0;
     vec3 clipped[5];
     int count = 0;
     vec3 previous = corners[3];
-    float previous_height = dot(normal, previous);
+    float previous_height = dot(normal, previous) + offset;
     for (int i = 0; i < 4; ++i)
     {
         vec3 current = corners[i];
-        float current_height = dot(normal, current);
+        float current_height = dot(normal, current) + offset;
         if ((previous_height > 0.0) != (current_height > 0.0))
         {
             float t = previous_height / (previous_height - current_height);

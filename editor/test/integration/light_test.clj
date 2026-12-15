@@ -16,14 +16,42 @@
   (:require [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.gl :as gl]
+            [editor.gl.light :as light]
             [editor.gl.shader :as shader]
             [editor.scene-tools :as scene-tools]
             [editor.workspace :as workspace]
-            [integration.test-util :as test-util])
+            [integration.test-util :as test-util]
+            [support.gl-support :as gl-support])
   (:import [com.jogamp.opengl GL3]
            [javax.vecmath Vector3d]))
 
 (set! *warn-on-reflection* true)
+
+;; Load the shipped glTF shader and check its private reflection atlas on GL3.
+(deftest builtin-gltf-area-reflection-test
+  (test-util/with-loaded-project "test/resources/empty_project"
+    (gl-support/with-offscreen-gl
+      (let [material
+            (test-util/resource-node project "/builtins/materials/gltf.material")
+
+            shader (g/node-value material :shader)
+            samplers (g/node-value material :samplers)
+            textures (zipmap (map :name samplers) (repeat nil))
+
+            atlas
+            (get (light/with-light-textures gl shader textures) "defold_ggx_ltc")
+
+            value (int-array 1)]
+        (is (= [5] (:texture-units atlas)))
+        (gl/with-gl-bindings gl {} [shader atlas]
+          (shader/set-samplers-by-name shader gl "defold_ggx_ltc" (:texture-units atlas))
+          (is (= 5 (gl-support/sampler-unit gl "defold_ggx_ltc")))
+          (doseq [[parameter expected] [[GL3/GL_TEXTURE_WIDTH 64]
+                                        [GL3/GL_TEXTURE_HEIGHT 128]
+                                        [GL3/GL_TEXTURE_INTERNAL_FORMAT GL3/GL_RGBA16F]]]
+            (.glGetTexLevelParameteriv gl GL3/GL_TEXTURE_2D 0 (int parameter) value 0)
+            (is (= expected (aget value 0))))
+          (is (= GL3/GL_NO_ERROR (.glGetError gl))))))))
 
 ;; Verify that the lit-model preview links on GL3 and retains the light uniforms
 ;; used to supply area dimensions and orientation.

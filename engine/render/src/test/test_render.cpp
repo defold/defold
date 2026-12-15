@@ -1116,6 +1116,46 @@ static dmGraphics::HProgram MakeSparseTextureProgram(dmGraphics::HContext contex
     return dmGraphics::NewProgram(context, builder.Get(), 0, 0);
 }
 
+// Materials share one lazily uploaded LTC atlas, even when preceding maps are absent.
+TEST_F(dmRenderTest, AreaLightAtlas)
+{
+    const char* source = "uniform sampler2D base_color;\nuniform sampler2D defold_ggx_ltc;\n";
+    dmGraphics::ShaderDescBuilder builder;
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, source, strlen(source));
+    builder.AddTexture("base_color", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    builder.AddTexture("defold_ggx_ltc", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, builder.Get(), 0, 0);
+    dmRender::RenderObject object;
+    object.m_VertexDeclaration = dmGraphics::NewVertexDeclaration(m_GraphicsContext, 0, 0);
+    object.m_VertexBuffer = dmGraphics::NewVertexBuffer(m_GraphicsContext, 0, 0, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    object.m_VertexCount = 1;
+    ASSERT_EQ((dmGraphics::HTexture)0, m_Context->m_GgxLtcTexture);
+    dmGraphics::HTexture atlas = 0;
+    for (uint32_t unit = 0; unit < 2; ++unit)
+    {
+        object.m_Material = dmRender::NewMaterial(m_Context, program);
+        ASSERT_TRUE(dmRender::SetMaterialSampler(object.m_Material, dmRender::SAMPLER_GGX_LTC, unit,
+                                                 dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                                 dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+        if (unit == 0)
+            atlas = m_Context->m_GgxLtcTexture;
+        ASSERT_NE((dmGraphics::HTexture)0, atlas);
+        ASSERT_EQ(atlas, m_Context->m_GgxLtcTexture);
+        ASSERT_EQ(dmGraphics::TEXTURE_FORMAT_RGBA16F, dmGraphics::TestGetTextureFormat(m_GraphicsContext, atlas));
+        ASSERT_EQ(64u, dmGraphics::GetTextureWidth(m_GraphicsContext, atlas));
+        ASSERT_EQ(128u, dmGraphics::GetTextureHeight(m_GraphicsContext, atlas));
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &object));
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+        ASSERT_EQ((int32_t)unit, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, atlas, 0));
+        dmRender::ClearRenderObjects(m_Context);
+        dmRender::DeleteMaterial(m_Context, object.m_Material);
+    }
+    dmGraphics::DeleteVertexBuffer(object.m_VertexBuffer);
+    dmGraphics::DeleteVertexDeclaration(object.m_VertexDeclaration);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
 // Keeps scene AO at sampler 5 when optional material maps are absent, including material overrides and later unbinding.
 TEST_F(dmRenderTest, TestSparseNamedTextureBindings)
 {

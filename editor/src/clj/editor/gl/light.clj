@@ -13,13 +13,18 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns editor.gl.light
-  (:require [editor.gl :as gl]
+  (:require [clojure.java.io :as io]
+            [editor.buffers :as buffers]
+            [editor.gl :as gl]
             [editor.gl.shader :as shader]
+            [editor.gl.texture :as texture]
             [editor.math :as math]
             [editor.scene-cache :as scene-cache]
+            [editor.system :as system]
             [editor.types :as types]
             [util.coll :as coll])
   (:import [com.jogamp.opengl GL3]
+           [java.util.zip ZipFile]
            [javax.vecmath Matrix4d Point3d Quat4d Vector3d Vector4d]))
 
 (set! *warn-on-reflection* true)
@@ -236,6 +241,40 @@
                           :params "params")))
 
 (def ^:private light-info-uniform-name "light_info")
+
+(def ^:private ggx-ltc-sampler "defold_ggx_ltc")
+
+;; The engine embeds this same atlas. Load the raw half floats without image
+;; conversion, mipmaps, or color-space processing.
+(def ^:private ggx-ltc-texture
+  (delay
+    (let [archive
+          (io/file (system/defold-unpack-path) "builtins" "builtins.zip")
+
+          data
+          (with-open [zip (ZipFile. archive)
+                      input (.getInputStream zip (.getEntry zip "builtins/materials/ggx_ltc.bin"))]
+            (buffers/wrap-byte-array (.readAllBytes input) :byte-order/little-endian))
+
+          request
+          (texture/make-texture-request-data data (buffers/data-hash data) :rgba16f 64 128 false)]
+      (texture/make-gpu-texture ::ggx-ltc [request] (vector-of :int 0)
+                                {:min-filter gl/linear
+                                 :mag-filter gl/linear
+                                 :wrap-s gl/clamp-to-edge
+                                 :wrap-t gl/clamp-to-edge}))))
+
+(defn with-light-textures [gl shader-lifecycle textures]
+  (if-not (shader/uses-preview-light-buffer? shader-lifecycle)
+    textures
+    (let [program
+          (scene-cache/request-object! ::shader/shader
+                                       (:request-id shader-lifecycle)
+                                       gl
+                                       (:request-data shader-lifecycle))]
+      (if (contains? (:sampler-name->uniform-names program) ggx-ltc-sampler)
+        (assoc textures ggx-ltc-sampler (texture/set-base-unit @ggx-ltc-texture (count textures)))
+        textures))))
 
 (defn bind-preview-lights-for-shader! [^GL3 gl shader-lifecycle render-args]
   (when (shader/uses-preview-light-buffer? shader-lifecycle)

@@ -246,6 +246,7 @@
 (defn- render-mesh-opaque [^GL3 gl render-args renderables]
   (let [renderable (first renderables)
         {:keys [attribute-bindings coordinate-space-info index-buffer material-data shader textures]} (:user-data renderable)
+        textures (light/with-light-textures gl shader textures)
         render-args (math/rederive-render-transforms render-args coordinate-space-info)
         index-type (gl.types/element-buffer-gl-type index-buffer)
         index-count (graphics.types/element-count index-buffer)]

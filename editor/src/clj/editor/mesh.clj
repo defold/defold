@@ -175,7 +175,7 @@
         user-data (:user-data renderable)
         gl-primitive-type (gl-primitive-type (:primitive-type user-data))
         shader (:shader user-data)
-        textures (:textures user-data)
+        textures (light/with-light-textures gl shader (:textures user-data))
         vertex-space (:vertex-space user-data)
         shader-world-transform (if (= vertex-space :vertex-space-world)
                                  (doto (Matrix4d.) (.setIdentity)) ; already applied the world transform to vertices

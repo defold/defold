@@ -95,7 +95,8 @@ namespace dmGameSystem
                 continue;
 
             ++shader_count;
-            if ((uniform.m_NameHash == dmRender::SAMPLER_POSE_MATRIX_CACHE || uniform.m_NameHash == dmRender::SAMPLER_MORPH_TARGETS) &&
+            if ((uniform.m_NameHash == dmRender::SAMPLER_POSE_MATRIX_CACHE || uniform.m_NameHash == dmRender::SAMPLER_MORPH_TARGETS ||
+                 uniform.m_NameHash == dmRender::SAMPLER_GGX_LTC) &&
                 !HasDeclaredSampler(ddf, uniform.m_NameHash))
                 ++material_count;
         }
@@ -154,9 +155,10 @@ namespace dmGameSystem
             // Assign shader-only model samplers after the declared samplers.
             index = next_sampler++;
         }
+        dmGraphics::TextureFilter filter = name == dmRender::SAMPLER_GGX_LTC ? dmGraphics::TEXTURE_FILTER_LINEAR : dmGraphics::TEXTURE_FILTER_NEAREST;
         if (!dmRender::SetMaterialSampler(material, name, index,
                                           dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
-                                          dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
+                                          filter, filter, 0.0f))
         {
             dmLogError("Failed to configure sampler '%s' in material '%s'.", dmHashReverseSafe64(name), path);
         }
@@ -284,6 +286,11 @@ namespace dmGameSystem
         if (dmRender::GetMaterialHasMorphTargetsSampler(material))
         {
             SetModelSampler(material, dmRender::SAMPLER_MORPH_TARGETS, sampler_unit, path);
+        }
+
+        if (dmRender::GetMaterialConstantLocation(material, dmRender::SAMPLER_GGX_LTC) != dmGraphics::INVALID_UNIFORM_LOCATION)
+        {
+            SetModelSampler(material, dmRender::SAMPLER_GGX_LTC, sampler_unit, path);
         }
 
         // Now we need to sort the textures based on sampler appearance

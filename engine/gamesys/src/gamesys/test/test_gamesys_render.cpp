@@ -3205,6 +3205,20 @@ TEST_F(ModelTest, GltfPackedInstanceTransforms)
     }
 }
 
+// The private LTC sampler must follow the five glTF maps and any skinning cache.
+TEST_F(ModelTest, GltfAreaLightSampler)
+{
+    dmGameSystem::MaterialResource* rigid;
+    dmGameSystem::MaterialResource* skinned;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/builtins/materials/gltf_instanced.materialc", (void**)&rigid));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/builtins/materials/gltf_skinned_instanced.materialc", (void**)&skinned));
+    ASSERT_EQ(5u, dmRender::GetMaterialSamplerUnit(rigid->m_Material, dmRender::SAMPLER_GGX_LTC));
+    ASSERT_EQ(5u, dmRender::GetMaterialSamplerUnit(skinned->m_Material, dmRender::SAMPLER_POSE_MATRIX_CACHE));
+    ASSERT_EQ(6u, dmRender::GetMaterialSamplerUnit(skinned->m_Material, dmRender::SAMPLER_GGX_LTC));
+    dmResource::Release(m_Factory, skinned);
+    dmResource::Release(m_Factory, rigid);
+}
+
 // A pose-only override must bind the same cache at unit 0 that a textured skinned material binds at unit 1.
 TEST_F(ModelTest, PoseOnlyMaterialOverride)
 {

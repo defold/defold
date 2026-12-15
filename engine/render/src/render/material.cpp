@@ -872,7 +872,21 @@ namespace dmRender
 
     bool SetMaterialSampler(HMaterial material, dmhash_t name_hash, uint32_t unit, dmGraphics::TextureWrap u_wrap, dmGraphics::TextureWrap v_wrap, dmGraphics::TextureWrap w_wrap, dmGraphics::TextureFilter min_filter, dmGraphics::TextureFilter mag_filter, float max_anisotropy)
     {
-        return SetProgramSampler(material->m_Samplers, material->m_NameHashToLocation, name_hash, unit, u_wrap, v_wrap, w_wrap, min_filter, mag_filter, max_anisotropy);
+        if (!SetProgramSampler(material->m_Samplers, material->m_NameHashToLocation, name_hash, unit, u_wrap, v_wrap, w_wrap, min_filter, mag_filter, max_anisotropy))
+            return false;
+
+        if (name_hash == SAMPLER_GGX_LTC)
+        {
+            material->m_GgxLtcUnit = (int8_t)unit;
+            HRenderContext context = material->m_RenderContext;
+            if (!context->m_GgxLtcTexture)
+                context->m_GgxLtcTexture = NewGgxLtcTexture(context->m_GraphicsContext);
+        }
+        else if (material->m_GgxLtcUnit == (int32_t)unit)
+        {
+            material->m_GgxLtcUnit = -1;
+        }
+        return true;
     }
 
     dmGraphics::HVertexDeclaration GetVertexDeclaration(HMaterial material)
