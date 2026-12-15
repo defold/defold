@@ -713,6 +713,62 @@ TEST_F(iOSSceneApplication, DisconnectStopsUpdates)
     ASSERT_TRUE(WaitUntil(^BOOL { return g_UpdateCount > before + 2; }));
 }
 
+@interface CountingEAGLView : EAGLView
+@property (nonatomic) unsigned int swapCount;
+@end
+
+@implementation CountingEAGLView
+- (void)swapBuffers
+{
+    ++_swapCount;
+    [super swapBuffers];
+}
+@end
+
+// Inset-only layout must preserve the rendered frame. Changes to bounds or
+// scale must still allocate storage at the new pixel size.
+TEST_F(iOSSceneApplication, OpenGLPreservesFrameOnInsetLayout)
+{
+    EAGLContext* previous = [[EAGLContext currentContext] retain];
+    CountingEAGLView* view = [[CountingEAGLView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
+    EAGLContext* context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+    view.context = context;
+    [context release];
+    [m_Controller.view addSubview:view];
+    [view invalidateDisplayLink];
+    [view layoutIfNeeded];
+    int width = [view getWindowWidth];
+    EXPECT_GT(width, 0);
+    unsigned int swaps = view.swapCount;
+
+    glClearColor(1, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    m_Controller.additionalSafeAreaInsets = UIEdgeInsetsMake(1, 0, 0, 0);
+    m_Controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    EXPECT_EQ(swaps, view.swapCount);
+    GLubyte pixel[4] = {};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    EXPECT_EQ(255, (int)pixel[0]);
+    EXPECT_EQ(0, (int)pixel[1]);
+    EXPECT_EQ(255, (int)pixel[2]);
+    EXPECT_EQ(255, (int)pixel[3]);
+
+    view.frame = CGRectMake(0, 0, 64, 32);
+    [view layoutIfNeeded];
+    EXPECT_EQ(width * 2, [view getWindowWidth]);
+    view.layer.contentsScale *= 0.5;
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    EXPECT_EQ(width, [view getWindowWidth]);
+
+    [view removeFromSuperview];
+    [view release];
+    [EAGLContext setCurrentContext:previous];
+    [previous release];
+}
+
 // Releasing an OpenGL view must run BaseView's cleanup and release both contexts;
 // an empty EAGLView dealloc used to leak the view and all of these resources.
 TEST_F(iOSSceneApplication, OpenGLViewDeallocation)

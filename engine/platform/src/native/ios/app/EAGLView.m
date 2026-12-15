@@ -26,6 +26,7 @@
 #import <OpenGLES/ES2/glext.h>
 #import <OpenGLES/EAGLDrawable.h>
 #import <QuartzCore/QuartzCore.h>
+#include <math.h>
 
 #include "internal.h"
 
@@ -64,6 +65,9 @@ static void LogGLError(GLint err)
 
 
 @implementation EAGLView
+{
+    BOOL _canReuseFramebuffer;
+}
 
 @synthesize context;
 @synthesize auxContext;
@@ -174,12 +178,34 @@ static void LogGLError(GLint err)
     [EAGLContext setCurrentContext: context];
 }
 
+- (void)didMoveToWindow
+{
+    // A reattached layer can need fresh storage even at the same pixel size.
+    _canReuseFramebuffer = NO;
+    [super didMoveToWindow];
+}
+
 - (void)layoutSubviews
 {
     [EAGLContext setCurrentContext:context];
+
+    // An inset change can trigger layout without resizing the drawable.
+    // Rebuilding and presenting here would replace the game frame with a blank one.
+    CALayer* layer = self.layer;
+    CGSize size = layer.bounds.size;
+    if (_canReuseFramebuffer &&
+        lround(size.width * layer.contentsScale) == [self getWindowWidth] &&
+        lround(size.height * layer.contentsScale) == [self getWindowHeight])
+    {
+        return;
+    }
+
     [self destroyFramebuffer];
-    [self createFramebuffer];
-    [self swapBuffers];
+    _canReuseFramebuffer = [self createFramebuffer];
+    if (_canReuseFramebuffer)
+    {
+        [self swapBuffers];
+    }
 }
 
 - (GLuint) getViewFramebuffer
