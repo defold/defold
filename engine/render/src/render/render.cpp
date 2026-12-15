@@ -2040,23 +2040,29 @@ namespace dmRender
         return false;
     }
 
-    // Restrict indirect draws to opaque, depth-writing passes. Other passes
-    // can depend on sorting between batches and per-object render state.
+    // Draws retain their sorted order and compaction preserves instance order
+    // within each draw. Depth, blending and stencil state can stay unchanged.
     static bool CanDrawGpuInstances(HRenderContext context)
     {
         const GpuCullingContext& gpu = context->m_GpuCullingContext;
-        if (!gpu.m_Program || gpu.m_RenderSlots.Empty() || context->m_Material)
+        if (!gpu.m_Program || gpu.m_RenderSlots.Empty())
         {
             return false;
         }
 
-        dmGraphics::PipelineState pipeline = dmGraphics::GetPipelineState(context->m_GraphicsContext);
-        bool depth_ordered = pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_LESS ||
-                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_LEQUAL ||
-                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_GREATER ||
-                             pipeline.m_DepthTestFunc == dmGraphics::COMPARE_FUNC_GEQUAL;
-        return pipeline.m_DepthTestEnabled && pipeline.m_WriteDepth && depth_ordered &&
-               !pipeline.m_BlendEnabled && !pipeline.m_StencilEnabled;
+        HMaterial material = context->m_Material;
+        if (!material)
+        {
+            return true;
+        }
+
+        // The original material determines the batches. An override may change
+        // the matrix layout, but cannot introduce per-model vertex values that
+        // were never part of the batch key.
+        const uint32_t mesh_attributes = dmGraphics::SEMANTIC_FLAG_POSITION | dmGraphics::SEMANTIC_FLAG_NORMAL |
+                                         dmGraphics::SEMANTIC_FLAG_TANGENT | dmGraphics::SEMANTIC_FLAG_COLOR | dmGraphics::SEMANTIC_FLAG_TEXCOORD;
+        const uint32_t vertex_attributes = material->m_VertexAttributeInfoMetadata.m_SemanticFlags[dmGraphics::VERTEX_STEP_FUNCTION_VERTEX];
+        return (vertex_attributes & ~mesh_attributes) == 0 && CanUseGpuInstanceMaterial(material);
     }
 
     // Build one view's draw order from renderer-owned items and the supplied pass

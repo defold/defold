@@ -244,7 +244,6 @@ struct OrderedPixelBatch
 {
     dmRender::RenderObject    m_Object;
     dmGraphics::HVertexBuffer m_Instances;
-    bool                      m_Gpu;
 };
 
 static void DrawOrderedPixelBatch(const dmRender::RenderListDispatchParams& params)
@@ -255,14 +254,17 @@ static void DrawOrderedPixelBatch(const dmRender::RenderListDispatchParams& para
     }
 
     OrderedPixelBatch* batch = (OrderedPixelBatch*)params.m_UserData;
-    batch->m_Gpu = params.m_Buf[*params.m_Begin].m_FrustumHash == dmRender::FRUSTUM_HASH_GPU_CULLING;
-    if (batch->m_Gpu)
+    uint32_t count = params.m_End - params.m_Begin;
+    batch->m_Object.m_VertexBuffers[1] = batch->m_Instances;
+    batch->m_Object.m_VertexDeclarations[1] = dmRender::GetVertexDeclaration(batch->m_Object.m_Material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
+    if (params.m_Buf[*params.m_Begin].m_FrustumHash == dmRender::FRUSTUM_HASH_GPU_CULLING)
     {
+        ASSERT_EQ(3u, count);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(params.m_Context, &batch->m_Object, params.m_Begin, count, WORLD_LAYOUT));
         return;
     }
 
-    Matrix4  worlds[2];
-    uint32_t count = params.m_End - params.m_Begin;
+    Matrix4 worlds[2];
     ASSERT_EQ(2u, count);
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -413,6 +415,8 @@ class GpuIndirectTest : public jc_test_base_class
         return ready;
     }
 
+    void CheckOrderedPasses(const dmRender::RenderObject& object, dmGraphics::RenderTargetCreationParams target_params);
+
     void TearDown() override
     {
 #if defined(DM_TEST_GPU_VULKAN)
@@ -503,9 +507,9 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
 
     capture.m_Batches = capture.m_GpuItems = capture.m_CpuItems = 0;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(1u, capture.m_Batches);
-    ASSERT_EQ(0u, capture.m_GpuItems);
-    ASSERT_EQ(3u, capture.m_CpuItems);
+    ASSERT_EQ(4u, capture.m_Batches);
+    ASSERT_EQ(2u, capture.m_GpuItems);
+    ASSERT_EQ(2u, capture.m_CpuItems);
     ASSERT_FALSE(capture.m_MixedBatch);
 
     capture.m_Batches = capture.m_GpuItems = capture.m_CpuItems = 0;
@@ -603,6 +607,8 @@ TEST_F(GpuIndirectTest, DrawBudgetKeepsVisibleBatch)
 // its visibility when reusing the candidate list and when mixing CPU and GPU items.
 TEST_F(GpuIndirectTest, InterleavedBatchVisibility)
 {
+    dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_BLEND);
+    dmGraphics::SetDepthMask(m_Graphics, false);
     PreparedBatchCapture          capture = {};
     dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, CapturePreparedBatches, 0, &capture);
     dmRender::HRenderItem         items[4];
@@ -644,16 +650,18 @@ TEST_F(GpuIndirectTest, InterleavedBatchVisibility)
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(3u, capture.m_GpuItems);
     ASSERT_EQ(4u, capture.m_Count);
+    ASSERT_EQ(4u, capture.m_Batches);
 
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
     {
+        ASSERT_EQ(i, capture.m_Ids[i]);
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
 
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
-// Verifies reused opaque candidate batches across camera/transform changes and
+// Verifies reused candidate batches across camera/transform changes and
 // rebuilds for dispatch order, enable/delete/reuse, sort keys and GPU eligibility.
 TEST_F(GpuIndirectTest, PersistentCandidateBatches)
 {
@@ -749,12 +757,13 @@ TEST_F(GpuIndirectTest, PersistentCandidateBatches)
     ASSERT_TRUE(cache->m_Prepared);
     ASSERT_EQ(5u, capture.m_GpuItems);
 
+    generation = cache->m_Generation;
     dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_BLEND);
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
-    ASSERT_EQ(4u, capture.m_Count);
-    ASSERT_EQ(0u, capture.m_GpuItems);
-    ASSERT_FALSE(cache->m_Prepared);
+    ASSERT_EQ(5u, capture.m_Count);
+    ASSERT_EQ(5u, capture.m_GpuItems);
+    ASSERT_EQ(generation, cache->m_Generation);
     dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_BLEND);
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
@@ -771,7 +780,7 @@ TEST_F(GpuIndirectTest, PersistentCandidateBatches)
 }
 
 // Verifies predicate changes, material overrides and legacy entries cannot reuse
-// an opaque GPU candidate cache with different membership or CPU visibility.
+// a GPU candidate cache with different membership or CPU visibility.
 TEST_F(GpuIndirectTest, CachedPredicatesAndFallback)
 {
     dmGraphics::HProgram program = NewDebugProgram();
@@ -1145,7 +1154,7 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
     dmRender::ClearRenderObjects(m_Render);
     dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_BLEND);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Render, items[0]));
+    ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Render, items[0]));
     dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_BLEND);
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -2150,6 +2159,133 @@ TEST_F(GpuIndirectTest, VisibleInstanceStorageLimitFallback)
     dmDDF::FreeMessage(desc);
 }
 
+// Two triangles overlap and get different colors from gl_InstanceIndex. The
+// culled triangle between them must not change their order or instance indices.
+void GpuIndirectTest::CheckOrderedPasses(const dmRender::RenderObject& object, dmGraphics::RenderTargetCreationParams target_params)
+{
+    OrderedPixelBatch ordered;
+    ordered.m_Object = object;
+    ordered.m_Instances = dmGraphics::NewVertexBuffer(m_Graphics, 2 * sizeof(Matrix4), 0, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, DrawOrderedPixelBatch, 0, &ordered);
+    const float positions[] = { -0.05f, 8.0f, 0.05f };
+    dmRender::HRenderItem items[DM_ARRAY_SIZE(positions)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Render, dispatch, i);
+        dmRender::SetMaterial(m_Render, items[i], object.m_Material);
+        dmRender::SetOrder(m_Render, items[i], dmRender::RENDER_ORDER_BEFORE_WORLD, 0);
+        dmRender::SetBoundingOBB(m_Render, items[i], Vector3(-0.2f), Vector3(0.2f));
+        dmRender::SetWorldTransform(m_Render, items[i], Matrix4::translation(Vector3(positions[i], 0, 0)));
+        dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
+        dmRender::Enable(m_Render, items[i], true);
+    }
+
+    target_params.m_DepthBufferCreationParams.m_Width = target_params.m_DepthBufferParams.m_Width = 64;
+    target_params.m_DepthBufferCreationParams.m_Height = target_params.m_DepthBufferParams.m_Height = 64;
+    target_params.m_DepthBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_DEPTH;
+    target_params.m_StencilBufferCreationParams.m_Width = target_params.m_StencilBufferParams.m_Width = 64;
+    target_params.m_StencilBufferCreationParams.m_Height = target_params.m_StencilBufferParams.m_Height = 64;
+    target_params.m_StencilBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_STENCIL;
+    uint32_t flags = dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT | dmGraphics::BUFFER_TYPE_STENCIL_BIT;
+    dmGraphics::HRenderTarget target = dmGraphics::NewRenderTarget(m_Graphics, flags, target_params);
+    dmRender::FrustumOptions options;
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    dmGraphics::HProgram culling = m_Render->m_GpuCullingContext.m_Program;
+    uint8_t actual[64 * 64 * 4], expected[64 * 64 * 4];
+    enum
+    {
+        NO_DEPTH,
+        NO_DEPTH_WRITE,
+        BLEND,
+        STENCIL
+    };
+    for (uint32_t state = NO_DEPTH; state <= STENCIL; ++state)
+    {
+        // A compatible pass override must still allow the visible-ID program.
+        m_Render->m_Material = state == BLEND ? object.m_Material : 0;
+        Vector4 tint(1, 0.25f, 0, state == BLEND ? 0.5f : 1.0f);
+        dmRender::SetMaterialProgramConstant(object.m_Material, dmHashString64("tint"), &tint, 1);
+        for (uint32_t gpu = 0; gpu < 2; ++gpu)
+        {
+            m_Render->m_GpuCullingContext.m_Program = gpu ? culling : 0;
+            BeginPreparedFrame(m_Render, dispatch, 0);
+            dmGraphics::SetRenderTarget(m_Graphics, target, dmGraphics::RenderTargetBindingParams());
+            dmGraphics::SetDepthMask(m_Graphics, true);
+            dmGraphics::SetStencilMask(m_Graphics, 0xff);
+            dmGraphics::Clear(m_Graphics, flags, 0, 0, 0, 255, 1, 0);
+            dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_DEPTH_TEST);
+            dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_BLEND);
+            dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_STENCIL_TEST);
+            options.m_Matrix = Matrix4::identity();
+            if (state == NO_DEPTH_WRITE)
+            {
+                dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_DEPTH_TEST);
+                dmGraphics::SetDepthMask(m_Graphics, false);
+            }
+            else if (state == BLEND)
+            {
+                dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_BLEND);
+                dmGraphics::SetBlendFunc(m_Graphics, dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+            }
+            else if (state == STENCIL)
+            {
+                // Count coverage, then draw only the overlap. Change the frustum
+                // to force a compute dispatch between stencil writes and reads.
+                dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_STENCIL_TEST);
+                dmGraphics::SetStencilFunc(m_Graphics, dmGraphics::COMPARE_FUNC_ALWAYS, 0, 0xff);
+                dmGraphics::SetStencilOp(m_Graphics, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_INCR);
+                dmGraphics::SetColorMask(m_Graphics, false, false, false, false);
+                ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+                ASSERT_EQ(gpu != 0, m_Render->m_GpuCullingContext.GetRenderBatch(0) != 0);
+                dmGraphics::SetColorMask(m_Graphics, true, true, true, true);
+                dmGraphics::SetStencilFunc(m_Graphics, dmGraphics::COMPARE_FUNC_EQUAL, 2, 0xff);
+                dmGraphics::SetStencilOp(m_Graphics, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_KEEP);
+                dmGraphics::SetStencilMask(m_Graphics, 0);
+                options.m_Matrix = Matrix4::orthographic(-2, 2, -2, 2, -1, 1);
+            }
+
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+            ASSERT_EQ(1u, m_Render->m_RenderObjects.Size());
+            dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.GetRenderBatch(0);
+            ASSERT_EQ(gpu != 0, batch != 0);
+            if (batch)
+            {
+                ASSERT_NE((dmGraphics::HProgram)0, batch->m_VisibleInstanceProgram);
+            }
+
+            dmGraphics::ReadPixels(m_Graphics, 0, 0, 64, 64, gpu ? actual : expected, sizeof(actual));
+        }
+
+        ASSERT_EQ(0, memcmp(actual, expected, sizeof(actual)));
+        const uint8_t* center = actual + (32 * 64 + 32) * 4;
+        if (state == BLEND)
+        {
+            ASSERT_NEAR(191, center[2], 1);
+            ASSERT_NEAR(128, center[0], 1);
+        }
+        else
+        {
+            ASSERT_EQ(255u, center[2]);
+            ASSERT_EQ(255u, center[0]);
+            // Only the left triangle covers this pixel. Stencil must reject it.
+            ASSERT_EQ(state == STENCIL ? 0u : 255u, actual[(32 * 64 + 28) * 4 + 2]);
+        }
+    }
+
+    m_Render->m_Material = 0;
+    dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_STENCIL_TEST);
+    dmGraphics::SetStencilMask(m_Graphics, 0xff);
+    dmGraphics::SetRenderTarget(m_Graphics, 0, dmGraphics::RenderTargetBindingParams());
+    dmGraphics::DeleteRenderTarget(m_Graphics, target);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        dmRender::DeleteRenderItem(m_Render, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+    dmGraphics::DeleteVertexBuffer(ordered.m_Instances);
+}
+
 // Verifies visible IDs fetch the same persistent matrices as ordinary instancing,
 // including earlier draws across remaps and fallback/recreation on shader reload.
 // Overlapping ordered passes must match CPU pixels with GPU culling enabled.
@@ -2327,87 +2463,7 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
     dmGraphics::DisableStorageBuffer(m_Graphics, application);
     dmGraphics::DeleteStorageBuffer(m_Graphics, application);
 
-    // Two overlapping instances have different colors through gl_InstanceIndex.
-    // Compare each ordered pass against the same draw with GPU culling disabled.
-    OrderedPixelBatch ordered;
-    ordered.m_Object = object;
-    ordered.m_Instances = dmGraphics::NewVertexBuffer(m_Graphics, 2 * sizeof(Matrix4), 0, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
-    ordered.m_Object.m_VertexBuffers[1] = ordered.m_Instances;
-    ordered.m_Object.m_VertexDeclarations[1] = dmRender::GetVertexDeclaration(material, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
-    dmRender::HRenderItemDispatch ordered_dispatch = dmRender::RegisterRenderListDispatch(m_Render, DrawOrderedPixelBatch, 0, &ordered);
-    dmRender::HRenderItem         ordered_items[2];
-    for (uint32_t i = 0; i < 2; ++i)
-    {
-        ordered_items[i] = dmRender::NewRenderItem(m_Render, ordered_dispatch, i);
-        dmRender::SetMaterial(m_Render, ordered_items[i], material);
-        dmRender::SetOrder(m_Render, ordered_items[i], dmRender::RENDER_ORDER_BEFORE_WORLD, 0);
-        dmRender::SetBoundingOBB(m_Render, ordered_items[i], Vector3(-0.2f), Vector3(0.2f));
-        dmRender::SetWorldTransform(m_Render, ordered_items[i], Matrix4::identity());
-        dmRender::SetRenderItemGpuDriven(m_Render, ordered_items[i], true);
-        dmRender::Enable(m_Render, ordered_items[i], true);
-    }
-
-    target_params.m_DepthBufferCreationParams.m_Width = target_params.m_DepthBufferParams.m_Width = 64;
-    target_params.m_DepthBufferCreationParams.m_Height = target_params.m_DepthBufferParams.m_Height = 64;
-    target_params.m_DepthBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_DEPTH;
-    target_params.m_StencilBufferCreationParams.m_Width = target_params.m_StencilBufferParams.m_Width = 64;
-    target_params.m_StencilBufferCreationParams.m_Height = target_params.m_StencilBufferParams.m_Height = 64;
-    target_params.m_StencilBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_STENCIL;
-    uint32_t                  target_flags = dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT | dmGraphics::BUFFER_TYPE_STENCIL_BIT;
-    dmGraphics::HRenderTarget ordered_target = dmGraphics::NewRenderTarget(m_Graphics, target_flags, target_params);
-    for (uint32_t state = 0; state < 3; ++state)
-    {
-        dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_DEPTH_TEST);
-        dmGraphics::SetDepthMask(m_Graphics, true);
-        dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_STENCIL_TEST);
-        if (state == 0)
-        {
-            dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_DEPTH_TEST);
-        }
-
-        if (state == 1)
-        {
-            dmGraphics::SetDepthMask(m_Graphics, false);
-        }
-
-        if (state == 2)
-        {
-            dmGraphics::EnableState(m_Graphics, dmGraphics::STATE_STENCIL_TEST);
-            dmGraphics::SetStencilFunc(m_Graphics, dmGraphics::COMPARE_FUNC_ALWAYS, 1, 0xff);
-            dmGraphics::SetStencilOp(m_Graphics, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_KEEP, dmGraphics::STENCIL_OP_REPLACE);
-        }
-
-        dmGraphics::HProgram culling_program = m_Render->m_GpuCullingContext.m_Program;
-        for (uint32_t control = 0; control < 2; ++control)
-        {
-            m_Render->m_GpuCullingContext.m_Program = control ? culling_program : 0;
-            dmRender::RenderListBegin(m_Render);
-            dmRender::SubmitRenderListDispatch(m_Render, ordered_dispatch);
-            ordered.m_Gpu = true;
-            dmGraphics::SetRenderTarget(m_Graphics, ordered_target, dmGraphics::RenderTargetBindingParams());
-            dmGraphics::Clear(m_Graphics, target_flags, 0, 0, 0, 255, 1, 0);
-            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
-            ASSERT_FALSE(ordered.m_Gpu);
-            ASSERT_EQ(1u, m_Render->m_RenderObjects.Size());
-            dmGraphics::ReadPixels(m_Graphics, 0, 0, 64, 64, control ? actual : expected, sizeof(actual));
-        }
-
-        ASSERT_EQ(0, memcmp(actual, expected, sizeof(actual)));
-        ASSERT_EQ(255u, actual[(32 * 64 + 32) * 4 + 2]);
-    }
-
-    dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_STENCIL_TEST);
-    dmGraphics::SetDepthMask(m_Graphics, true);
-    dmGraphics::DisableState(m_Graphics, dmGraphics::STATE_DEPTH_TEST);
-    dmGraphics::SetRenderTarget(m_Graphics, 0, dmGraphics::RenderTargetBindingParams());
-    dmGraphics::DeleteRenderTarget(m_Graphics, ordered_target);
-    for (uint32_t i = 0; i < 2; ++i)
-    {
-        dmRender::DeleteRenderItem(m_Render, ordered_items[i]);
-    }
-
-    dmRender::UnregisterRenderListDispatch(m_Render, ordered_dispatch);
-    dmGraphics::DeleteVertexBuffer(ordered.m_Instances);
+    CheckOrderedPasses(object, target_params);
 
     // A resource compiled by an older Bob has no companion and retains the
     // matrix-compaction path. Reloading the companion restores ID output.

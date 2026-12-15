@@ -210,7 +210,7 @@ namespace dmRender
     bool IsGpuIndirectSupported(HRenderContext context);
 
     // Components declare geometry/layout eligibility. The renderer additionally
-    // checks the current draw's override, blend/depth/stencil state and bounds.
+    // checks the current draw's material override and the item's bounds.
     void SetRenderItemGpuDriven(HRenderContext context, HRenderItem item, bool eligible);
 
     // True when the current pass can cull and draw this item on the GPU.
@@ -224,6 +224,10 @@ namespace dmRender
         int32_t  m_NormalOffset;
         uint32_t m_NormalDimension; // 3 or 4 for a tightly packed normal matrix, 0 when absent.
     };
+
+    // Resolve the packed instance stream for CPU and GPU draws. Only the CPU
+    // writer can supply animation data, indicated by a nonnegative offset.
+    bool GetMaterialInstanceTransformLayout(HMaterial material, InstanceTransformLayout* layout, int32_t* animation_offset);
 
     // Submits compatible, GPU-eligible persistent instances at vertex binding 1.
     // Slots are borrowed only during this call. Compaction buffers are reused per
@@ -501,8 +505,9 @@ namespace dmRender
     bool                            GetMaterialHasSkinnedMatrixCache(HMaterial material);
     bool                            GetMaterialHasMorphTargetsSampler(HMaterial material);
     bool                            GetMaterialHasMorphTargetWeightsAttribute(HMaterial material);
-    // True if a draw constant depends on the render object's world transform.
-    bool                            GetMaterialHasWorldConstants(HMaterial material);
+    // Checks the instance inputs and constants for both model materials and
+    // render-script overrides. The caller checks vertex data sharing separately.
+    bool                            CanUseGpuInstanceMaterial(HMaterial material);
 
     // Compute
     HComputeProgram                 NewComputeProgram(HRenderContext render_context, dmGraphics::HProgram program);

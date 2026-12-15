@@ -31,19 +31,6 @@ class ModelGpuTest : public ModelTest
     dmGraphics::HProgram            m_Program;
     dmGraphics::HRenderTarget       m_Target;
 
-    void LoadShaderBytes(const char* path, dmArray<uint8_t>& bytes)
-    {
-        FILE* file = fopen(path, "rb");
-        ASSERT_NE((FILE*)0, file);
-        fseek(file, 0, SEEK_END);
-        uint32_t size = ftell(file);
-        rewind(file);
-        bytes.SetCapacity(size);
-        bytes.SetSize(size);
-        ASSERT_EQ(size, fread(bytes.Begin(), 1, size, file));
-        fclose(file);
-    }
-
     void SetUp() override
     {
         memset(m_Resources, 0, sizeof(m_Resources));
@@ -68,37 +55,45 @@ class ModelGpuTest : public ModelTest
         ASSERT_NE((dmGraphics::HRenderTarget)0, m_Target);
     }
 
+    void LoadProgram(const char* path, dmGraphics::HProgram* program)
+    {
+        dmGraphics::ShaderDesc* desc = 0;
+        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessageFromFile(path, dmGraphics::ShaderDesc::m_DDFDescriptor, (void**)&desc));
+        char error[512] = {};
+        *program = dmGraphics::NewProgram(m_GraphicsContext, desc, error, sizeof(error));
+        dmDDF::FreeMessage(desc);
+        ASSERT_NE((dmGraphics::HProgram)0, *program);
+    }
+
+    dmRender::HMaterial CreateMaterial(dmGraphics::HProgram program, dmGraphics::VertexStepFunction step)
+    {
+        dmRender::HMaterial material = dmRender::NewMaterial(m_RenderContext, program);
+        dmRender::SetMaterialVertexSpace(material, dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL);
+        dmRender::SetMaterialTags(material, 0, 0);
+        dmGraphics::VertexAttribute attribute = {};
+        attribute.m_Name = (char*)"custom_world";
+        attribute.m_NameHash = dmHashString64(attribute.m_Name);
+        attribute.m_SemanticType = dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX;
+        attribute.m_VectorType = dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4;
+        attribute.m_DataType = dmGraphics::VertexAttribute::TYPE_FLOAT;
+        attribute.m_StepFunction = step;
+        dmRender::SetMaterialProgramAttributes(material, &attribute, 1);
+        dmRender::SetMaterialProgramConstantType(material, dmHashString64("view_proj"), dmRenderDDF::MaterialDesc::CONSTANT_TYPE_VIEWPROJ);
+        Vector4 tint(1, 0.25f, 0, 1);
+        dmRender::SetMaterialProgramConstant(material, dmHashString64("tint"), &tint, 1);
+        return material;
+    }
+
     void LoadMaterials(const char* path)
     {
-        dmArray<uint8_t> bytes;
         ASSERT_TRUE(dmRender::IsGpuIndirectSupported(m_RenderContext));
-
-        dmGraphics::ShaderDesc* desc = 0;
-        LoadShaderBytes(path, bytes);
-        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(bytes.Begin(), bytes.Size(), &desc));
-        char error[512] = {};
-        m_Program = dmGraphics::NewProgram(m_GraphicsContext, desc, error, sizeof(error));
-        dmDDF::FreeMessage(desc);
-        ASSERT_NE((dmGraphics::HProgram)0, m_Program);
+        LoadProgram(path, &m_Program);
         const char* paths[] = { "/model/dynamic_vertex_attributes.materialc", "/model/material_world_vertexspace.materialc" };
         for (uint32_t i = 0; i < 2; ++i)
         {
             ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, paths[i], (void**)&m_Resources[i]));
             m_OriginalMaterials[i] = m_Resources[i]->m_Material;
-            m_Materials[i] = dmRender::NewMaterial(m_RenderContext, m_Program);
-            dmRender::SetMaterialVertexSpace(m_Materials[i], dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL);
-            dmRender::SetMaterialTags(m_Materials[i], 0, 0);
-            dmGraphics::VertexAttribute attribute = {};
-            attribute.m_Name = (char*)"custom_world";
-            attribute.m_NameHash = dmHashString64(attribute.m_Name);
-            attribute.m_SemanticType = dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX;
-            attribute.m_VectorType = dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4;
-            attribute.m_DataType = dmGraphics::VertexAttribute::TYPE_FLOAT;
-            attribute.m_StepFunction = i ? dmGraphics::VERTEX_STEP_FUNCTION_VERTEX : dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE;
-            dmRender::SetMaterialProgramAttributes(m_Materials[i], &attribute, 1);
-            dmRender::SetMaterialProgramConstantType(m_Materials[i], dmHashString64("view_proj"), dmRenderDDF::MaterialDesc::CONSTANT_TYPE_VIEWPROJ);
-            Vector4 tint(1, 0.25f, 0, 1);
-            dmRender::SetMaterialProgramConstant(m_Materials[i], dmHashString64("tint"), &tint, 1);
+            m_Materials[i] = CreateMaterial(m_Program, i ? dmGraphics::VERTEX_STEP_FUNCTION_VERTEX : dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
             m_Resources[i]->m_Material = m_Materials[i];
         }
     }
@@ -261,10 +256,46 @@ TEST_F(ModelGpuTest, MaterialChangesAndCpuFallback)
             ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(instances[1], dmHashString64("model"), dmHashString64("material"), options, dmGameObject::PropertyVar(dmHashString64(path))));
         }
 
-        uint32_t gpu_visible = phase == 3 ? 0 : phase == 1 ? 1 : 2;
+        uint32_t gpu_visible = phase == 1 ? 1 : 2;
         CheckVisibleModels(2, gpu_visible, phase != 3, dmRender::SORT_NONE);
     }
 
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A render-script override must select its own program and instance layout,
+// even when the candidate list is shared with the preceding material.
+TEST_F(ModelGpuTest, RenderScriptMaterialOverride)
+{
+    SpawnModel(MODEL_GPU_SHADER_DIR "/gpu_normal.spc");
+    dmGraphics::HProgram program = 0;
+    LoadProgram(MODEL_GPU_SHADER_DIR "/gpu_culling.spc", &program);
+    dmRender::HMaterial material = CreateMaterial(program, dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE);
+    dmRender::GpuCullingContext& gpu = m_RenderContext->m_GpuCullingContext;
+
+    CheckVisibleModels(1, 1, true, dmRender::SORT_NONE);
+    ASSERT_EQ(1u, gpu.m_Batches.Size());
+    ASSERT_EQ((dmGraphics::HProgram)0, gpu.m_Batches[0]->m_VisibleInstanceProgram);
+    uint64_t generation = gpu.m_DrawCaches[0]->m_Generation;
+
+    m_RenderContext->m_Material = material;
+    uint8_t actual[64 * 64 * 4], expected[64 * 64 * 4];
+    DrawModels(true, true, 1, 0, actual, false, dmRender::SORT_NONE);
+    ASSERT_EQ(generation, gpu.m_DrawCaches[0]->m_Generation);
+    ASSERT_NE((dmGraphics::HProgram)0, gpu.m_Batches[0]->m_VisibleInstanceProgram);
+    ASSERT_EQ(sizeof(uint32_t), gpu.m_Batches[0]->m_Layout.m_Stride);
+    DrawModels(false, true, 0, 1, expected, false, dmRender::SORT_NONE);
+    ASSERT_EQ(0, memcmp(expected, actual, sizeof(actual)));
+
+    // A draw constant that depends on the first visible model needs CPU culling.
+    dmRender::SetMaterialProgramConstantType(material, dmHashString64("view_proj"), dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEWPROJ);
+    CheckVisibleModels(1, 0, true, dmRender::SORT_NONE);
+    m_RenderContext->m_Material = 0;
+    CheckVisibleModels(1, 1, true, dmRender::SORT_NONE);
+    ASSERT_EQ((dmGraphics::HProgram)0, gpu.m_Batches[0]->m_VisibleInstanceProgram);
+
+    dmRender::DeleteMaterial(m_RenderContext, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 

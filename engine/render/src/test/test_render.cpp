@@ -8160,9 +8160,8 @@ TEST_F(dmRenderTest, GpuBufferLimitFallback)
     m_Context->m_GpuCullingContext.m_Program = 0;
 }
 
-// Verify depth, stencil and blend states requiring CPU batching restore
-// conventional visibility after a cached GPU draw.
-TEST_F(dmRenderTest, GpuDrawOrderFallback)
+// Depth, stencil and blend changes must reuse the ordered GPU candidates.
+TEST_F(dmRenderTest, GpuDrawStateChanges)
 {
     m_Context->m_GpuCullingContext.m_Program = (dmGraphics::HProgram)1;
     dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, GpuFallbackDispatch, 0, 0);
@@ -8179,6 +8178,7 @@ TEST_F(dmRenderTest, GpuDrawOrderFallback)
     dmRender::FrustumOptions options;
     options.m_Matrix = Matrix4::identity();
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    uint64_t generation = 0;
     for (uint32_t state = 0; state < 7; ++state)
     {
         dmGraphics::EnableState(m_GraphicsContext, dmGraphics::STATE_DEPTH_TEST);
@@ -8214,11 +8214,17 @@ TEST_F(dmRenderTest, GpuDrawOrderFallback)
         dmRender::RenderListBegin(m_Context);
         dmRender::SubmitRenderListDispatch(m_Context, dispatch);
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
-        bool gpu = state == 0 || state == 6;
-        ASSERT_EQ(gpu, dmRender::IsRenderItemGpuDriven(m_Context, item));
+        ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Context, item));
         ASSERT_EQ(1u, m_Context->m_GpuCullingContext.m_DrawCaches.Size());
-        ASSERT_EQ(gpu, m_Context->m_GpuCullingContext.m_DrawCaches[0]->m_Prepared);
-        ASSERT_EQ(gpu ? dmRender::VISIBILITY_FULL : dmRender::VISIBILITY_NONE, m_Context->m_RenderList[(uint32_t)item].m_Visibility);
+        const dmRender::GpuRenderListCache& cache = *m_Context->m_GpuCullingContext.m_DrawCaches[0];
+        ASSERT_TRUE(cache.m_Prepared);
+        if (state == 0)
+        {
+            generation = cache.m_Generation;
+        }
+
+        ASSERT_EQ(generation, cache.m_Generation);
+        ASSERT_EQ(dmRender::VISIBILITY_FULL, m_Context->m_RenderList[(uint32_t)item].m_Visibility);
     }
 
     dmRender::DeleteRenderItem(m_Context, item);

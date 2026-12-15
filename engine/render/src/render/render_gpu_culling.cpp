@@ -657,10 +657,13 @@ namespace dmRender
         dmGraphics::HContext graphics = context->m_GraphicsContext;
         // Keep the material's matrix layout for CPU fallback even when the GPU writes only IDs.
         InstanceTransformLayout output_layout = layout;
+        // The object's material selects the pass by tag. Its override supplies
+        // the actual shader, which may use a different instance stream.
+        HMaterial material = context->m_Material ? context->m_Material : object->m_Material;
         batch->m_VisibleInstanceProgram = 0;
-        if (object->m_Material && layout.m_WorldOffset >= 0 && layout.m_NormalOffset < 0)
+        if (material && layout.m_WorldOffset >= 0 && layout.m_NormalOffset < 0)
         {
-            batch->m_VisibleInstanceProgram = GetMaterialVisibleInstanceProgram(object->m_Material);
+            batch->m_VisibleInstanceProgram = GetMaterialVisibleInstanceProgram(material);
         }
 
         if (batch->m_VisibleInstanceProgram)

@@ -625,7 +625,58 @@ namespace dmRender
         return material->m_Constants.Size();
     }
 
-    bool GetMaterialHasWorldConstants(HMaterial material)
+    // Resolve instance layouts once per batch, including tightly packed mat3
+    // normals. Other attributes continue through the generic attribute writer.
+    bool GetMaterialInstanceTransformLayout(HMaterial material, InstanceTransformLayout* layout, int32_t* animation_offset)
+    {
+        layout->m_WorldOffset = -1;
+        layout->m_NormalOffset = -1;
+        layout->m_NormalDimension = 0;
+        layout->m_Stride = 0;
+        *animation_offset = -1;
+        for (uint32_t i = 0; i < material->m_VertexAttributeInfos.Size(); ++i)
+        {
+            const dmGraphics::VertexAttributeInfo& info = material->m_VertexAttributeInfos[i];
+            if (info.m_StepFunction != dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE)
+            {
+                continue;
+            }
+
+            if (info.m_DataType != dmGraphics::VertexAttribute::TYPE_FLOAT)
+            {
+                return false;
+            }
+
+            if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX &&
+                info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4 && layout->m_WorldOffset < 0)
+            {
+                layout->m_WorldOffset = layout->m_Stride;
+            }
+            else if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_NORMAL_MATRIX &&
+                     (info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ||
+                      info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4) &&
+                     layout->m_NormalOffset < 0)
+            {
+                layout->m_NormalOffset = layout->m_Stride;
+                layout->m_NormalDimension = info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ? 3 : 4;
+            }
+            else if (info.m_NameHash == VERTEX_STREAM_ANIMATION_DATA &&
+                     info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4 && *animation_offset < 0)
+            {
+                *animation_offset = layout->m_Stride;
+            }
+            else
+            {
+                return false;
+            }
+
+            layout->m_Stride += dmGraphics::VectorTypeToElementCount(info.m_VectorType) * sizeof(float);
+        }
+
+        return layout->m_Stride != 0;
+    }
+
+    static bool GetMaterialHasWorldConstants(HMaterial material)
     {
         for (uint32_t i = 0; i < material->m_Constants.Size(); ++i)
         {
@@ -649,6 +700,21 @@ namespace dmRender
         }
 
         return false;
+    }
+
+    bool CanUseGpuInstanceMaterial(HMaterial material)
+    {
+        if (material->m_VertexSpace != dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL || !material->m_VertexDeclarationPerInstance)
+        {
+            return false;
+        }
+
+        // Per-draw world constants use the first visible model. GPU compaction
+        // selects that model only after the render object has been built.
+        InstanceTransformLayout layout;
+        int32_t animation_offset;
+        return GetMaterialInstanceTransformLayout(material, &layout, &animation_offset) &&
+               animation_offset < 0 && !GetMaterialHasWorldConstants(material);
     }
 
     void SetMaterialProgramConstantType(HMaterial material, dmhash_t name_hash, dmRenderDDF::MaterialDesc::ConstantType type)
