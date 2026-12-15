@@ -31,14 +31,16 @@ set(FONT_PUBLIC_HEADERS
   "${FONT_SRC_DIR}/fontcollection.h"
   "${FONT_SRC_DIR}/markup.h"
   "${FONT_SRC_DIR}/font_effect.h"
-  "${FONT_SRC_DIR}/text_layout.h")
+  "${FONT_SRC_DIR}/text_layout.h"
+  "${FONT_SRC_DIR}/text_curve.hpp")
 set(FONT_RENDER_PUBLIC_HEADERS
   "${FONT_RENDER_SRC_DIR}/font_render.h")
 set(FONT_INTERNAL_HEADERS
   "${FONT_RENDER_SRC_DIR}/glyph_gen.h")
 set(FONT_RENDER_VERTEX_HEADERS
   "${FONT_RENDER_SRC_DIR}/glyph_vertex.h"
-  "${FONT_RENDER_SRC_DIR}/layout_vertex.h")
+  "${FONT_RENDER_SRC_DIR}/layout_vertex.h"
+  "${FONT_RENDER_SRC_DIR}/text_arc.h")
 set(FONT_DEPENDENCIES dlib)
 set(FONT_RENDER_DEPENDENCIES
   dlib
@@ -58,7 +60,8 @@ if(TARGET ddf)
   defold_protoc_gen_py("${FONT_GLYPHBANK_PROTO_PY}" "${FONT_GLYPHBANK_PROTO}" PYTHON_ROOT "${CMAKE_CURRENT_BINARY_DIR}/python" INCLUDES "${FONT_PROTO_ROOT}")
   defold_protoc_gen_bproto("${FONT_GLYPHBANK_BPROTO}" "${FONT_GLYPHBANK_PROTO}" INCLUDES "${FONT_PROTO_ROOT}")
   add_custom_target(font_glyphbank_ddf_sources DEPENDS "${FONT_GLYPHBANK_PROTO_CC}" "${FONT_GLYPHBANK_PROTO_H}")
-  add_custom_target(font_glyphbank_ddf_header DEPENDS "${FONT_GLYPHBANK_PROTO_H}")
+  add_custom_target(font_glyphbank_ddf_header)
+  add_dependencies(font_glyphbank_ddf_header font_glyphbank_ddf_sources)
   add_custom_target(font_glyphbank_ddf_py ALL DEPENDS "${FONT_GLYPHBANK_PROTO_PY}" "${FONT_GLYPHBANK_PROTO_PY_INIT}")
   add_custom_target(font_glyphbank_ddf_bproto ALL DEPENDS "${FONT_GLYPHBANK_BPROTO}")
 endif()
@@ -70,6 +73,7 @@ list(FILTER FONT_SOURCES EXCLUDE REGEX "/text_layout_markup\\.cpp$")
 list(APPEND FONT_SOURCES
   "${FONT_TRUETYPE_SRC_DIR}/font_truetype.cpp"
   "${FONT_TRUETYPE_SRC_DIR}/font_colr.cpp"
+  "${FONT_RENDER_SRC_DIR}/text_arc.cpp"
   "${FONT_RENDER_SRC_DIR}/glyph_gen.cpp")
 set(FONT_LIBRARY_SOURCES ${FONT_SOURCES})
 set(FONT_LIBRARY_DEPENDENCIES ${FONT_DEPENDENCIES})
@@ -202,6 +206,7 @@ if(FONT_RENDERER_IS_DESKTOP)
   set(FONT_RENDERER_GENERATED_JAVA
     "${FONT_RENDERER_GENERATED_JAVA_PACKAGE}/FontRendererFFM.java"
     "${FONT_RENDERER_GENERATED_JAVA_PACKAGE}/FontRendererSymbols.java"
+    "${FONT_RENDERER_GENERATED_JAVA_PACKAGE}/FontcArc.java"
     "${FONT_RENDERER_GENERATED_JAVA_PACKAGE}/FontcGlyph.java"
     "${FONT_RENDERER_GENERATED_JAVA_PACKAGE}/FontcGlyphBankGlyph.java"
     "${FONT_RENDERER_GENERATED_JAVA_PACKAGE}/FontcGlyphMetrics.java"
@@ -332,6 +337,7 @@ install(FILES
   "${FONT_SRC_DIR}/markup.h"
   "${FONT_SRC_DIR}/font_effect.h"
   "${FONT_SRC_DIR}/text_layout.h"
+  "${FONT_SRC_DIR}/text_curve.hpp"
   DESTINATION include/font)
 install(FILES ${FONT_RENDER_PUBLIC_HEADERS} DESTINATION include/font)
 install(FILES ${FONT_INTERNAL_HEADERS} DESTINATION include/font/internal)

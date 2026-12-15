@@ -20,17 +20,36 @@ namespace dmRender
 {
     const float EPS = 1e-6f;
 
+    static bool UpdateCameraWindowSize(HRenderContext render_context)
+    {
+        dmGraphics::HContext graphics_context = GetGraphicsContext(render_context);
+        uint32_t width = dmGraphics::GetWindowWidth(graphics_context);
+        uint32_t height = dmGraphics::GetWindowHeight(graphics_context);
+        if (width == 0 || height == 0)
+        {
+            return false;
+        }
+
+        SetCameraWindowSize(render_context, width, height);
+        return true;
+    }
+
     HRenderCamera NewRenderCamera(HRenderContext render_context)
     {
-        if (render_context->m_RenderCameras.Full())
+        if (render_context->m_Recording.m_RenderCameras.Full())
         {
-            render_context->m_RenderCameras.Allocate(4);
+            render_context->m_Recording.m_RenderCameras.Allocate(4);
         }
 
         RenderCamera* camera = new RenderCamera();
         camera->m_URL                  = dmMessage::URL();
-        camera->m_Handle               = render_context->m_RenderCameras.Put(camera);
+        camera->m_Handle               = render_context->m_Recording.m_RenderCameras.Put(camera);
         camera->m_OrthographicAutoZoom = 1.0f;
+        camera->m_View = Matrix4::identity();
+        camera->m_Projection = Matrix4::identity();
+        camera->m_ViewProjection = Matrix4::identity();
+        camera->m_ProjectionValid = 0;
+        UpdateCameraWindowSize(render_context);
 
         memset(&camera->m_Data, 0, sizeof(camera->m_Data));
         camera->m_Data.m_Viewport = dmVMath::Vector4(0.0f, 0.0f, 1.0f, 1.0f);
@@ -42,17 +61,17 @@ namespace dmRender
 
     void DeleteRenderCamera(HRenderContext context, HRenderCamera camera)
     {
-        RenderCamera* c = context->m_RenderCameras.Get(camera);
+        RenderCamera* c = context->m_Recording.m_RenderCameras.Get(camera);
         if (c)
         {
             delete c;
-            context->m_RenderCameras.Release(camera);
+            context->m_Recording.m_RenderCameras.Release(camera);
         }
     }
 
     void SetRenderCameraURL(HRenderContext render_context, HRenderCamera camera, const dmMessage::URL* camera_url)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
         if (c)
         {
             c->m_URL = *camera_url;
@@ -61,7 +80,7 @@ namespace dmRender
 
     void SetRenderCameraData(HRenderContext render_context, HRenderCamera camera, const RenderCameraData* data)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
         if (c)
         {
             c->m_Data = *data;
@@ -74,7 +93,7 @@ namespace dmRender
 
     void GetRenderCameraView(HRenderContext render_context, HRenderCamera camera, dmVMath::Matrix4* mtx)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
         if (c)
         {
             *mtx = c->m_View;
@@ -83,7 +102,7 @@ namespace dmRender
 
     void GetRenderCameraProjection(HRenderContext render_context, HRenderCamera camera, dmVMath::Matrix4* mtx)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
         if (c)
         {
             *mtx = c->m_Projection;
@@ -92,14 +111,12 @@ namespace dmRender
 
     float GetRenderCameraEffectiveAspectRatio(HRenderContext render_context, HRenderCamera camera)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
 
         if (c->m_Data.m_AutoAspectRatio)
         {
-            dmGraphics::HContext graphics_context = GetGraphicsContext(render_context);
-            float width = (float) dmGraphics::GetWindowWidth(graphics_context);
-            float height = (float) dmGraphics::GetWindowHeight(graphics_context);
-            return width / height;
+            UpdateCameraWindowSize(render_context);
+            return (float) render_context->m_LastWindowWidth / (float) render_context->m_LastWindowHeight;
         }
         else
         {
@@ -109,7 +126,7 @@ namespace dmRender
 
     float GetRenderCameraOrthographicAutoZoom(HRenderContext render_context, HRenderCamera camera)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
 
         if (c)
         {
@@ -119,17 +136,18 @@ namespace dmRender
         return 1.0f;
     }
 
-    void UpdateRenderCamera(HRenderContext render_context, HRenderCamera camera, const dmVMath::Point3* position, const dmVMath::Quat* rotation)
+    static void UpdateCameraProjection(HRenderContext render_context, RenderCamera* c)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
-        if (!c)
+        bool valid_size = UpdateCameraWindowSize(render_context);
+        if (!valid_size && c->m_ProjectionValid && (c->m_Data.m_AutoAspectRatio || c->m_Data.m_OrthographicProjection))
         {
             return;
         }
 
         dmGraphics::HContext graphics_context = GetGraphicsContext(render_context);
-        float width        = (float) dmGraphics::GetWindowWidth(graphics_context);
-        float height       = (float) dmGraphics::GetWindowHeight(graphics_context);
+        // A new camera needs one projection even if the surface has not become drawable yet.
+        float width        = (float) render_context->m_LastWindowWidth;
+        float height       = (float) render_context->m_LastWindowHeight;
         float aspect_ratio = c->m_Data.m_AspectRatio;
 
         if (c->m_Data.m_AutoAspectRatio)
@@ -197,6 +215,19 @@ namespace dmRender
             c->m_Projection = Matrix4::perspective(c->m_Data.m_Fov, aspect_ratio, c->m_Data.m_NearZ, c->m_Data.m_FarZ);
         }
 
+        c->m_ProjectionValid = 1;
+    }
+
+    void UpdateRenderCamera(HRenderContext render_context, HRenderCamera camera, const dmVMath::Point3* position, const dmVMath::Quat* rotation)
+    {
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
+        if (!c)
+        {
+            return;
+        }
+
+        UpdateCameraProjection(render_context, c);
+
         const Point3 pos    = *position;
         const Quat q        = *rotation;
         Point3 look_at      = pos + dmVMath::Rotate(q, dmVMath::Vector3(0.0f, 0.0f, -1.0f));
@@ -210,7 +241,7 @@ namespace dmRender
 
     void GetRenderCameraData(HRenderContext render_context, HRenderCamera camera, RenderCameraData* data)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
         if (c)
         {
             *data = c->m_Data;
@@ -219,7 +250,7 @@ namespace dmRender
 
     void SetRenderCameraEnabled(HRenderContext render_context, HRenderCamera camera, bool value)
     {
-        RenderCamera* c = render_context->m_RenderCameras.Get(camera);
+        RenderCamera* c = render_context->m_Recording.m_RenderCameras.Get(camera);
         if (c)
         {
             c->m_Enabled = value;
@@ -228,20 +259,12 @@ namespace dmRender
 
     Result CameraScreenToWorld(HRenderContext render_context, HRenderCamera camera_handle, float screen_x, float screen_y, float z, dmVMath::Vector3* out_world)
     {
-        RenderCamera* camera = render_context->m_RenderCameras.Get(camera_handle);
+        RenderCamera* camera = render_context->m_Recording.m_RenderCameras.Get(camera_handle);
 
         // Window size
-        dmGraphics::HContext gc = GetGraphicsContext(render_context);
-        float win_w = (float) dmGraphics::GetWindowWidth(gc);
-        float win_h = (float) dmGraphics::GetWindowHeight(gc);
-        if (win_w <= 0.0f)
-        {
-            win_w = 1.0f;
-        }
-        if (win_h <= 0.0f)
-        {
-            win_h = 1.0f;
-        }
+        UpdateCameraWindowSize(render_context);
+        float win_w = (float) render_context->m_LastWindowWidth;
+        float win_h = (float) render_context->m_LastWindowHeight;
 
         // Viewport-aware screen -> Normalized Device Coordinates
         const dmVMath::Vector4& vp = camera->m_Data.m_Viewport;
@@ -291,7 +314,7 @@ namespace dmRender
 
     Result CameraWorldToScreen(HRenderContext render_context, HRenderCamera camera_handle, const dmVMath::Vector3& world, dmVMath::Vector3* out_screen)
     {
-        RenderCamera* camera = render_context->m_RenderCameras.Get(camera_handle);
+        RenderCamera* camera = render_context->m_Recording.m_RenderCameras.Get(camera_handle);
 
         // Project world to clip space
         dmVMath::Vector4 world4(world.getX(), world.getY(), world.getZ(), 1.0f);
@@ -306,17 +329,9 @@ namespace dmRender
         float y_ndc = clip.getY() * inv_w;
 
         // Window size
-        dmGraphics::HContext gc = GetGraphicsContext(render_context);
-        float win_w = (float) dmGraphics::GetWindowWidth(gc);
-        float win_h = (float) dmGraphics::GetWindowHeight(gc);
-        if (win_w <= 0.0f)
-        {
-            win_w = 1.0f;
-        }
-        if (win_h <= 0.0f)
-        {
-            win_h = 1.0f;
-        }
+        UpdateCameraWindowSize(render_context);
+        float win_w = (float) render_context->m_LastWindowWidth;
+        float win_h = (float) render_context->m_LastWindowHeight;
 
         // Viewport mapping (Normalized Device Coordinates -> screen pixels)
         const dmVMath::Vector4& vp = camera->m_Data.m_Viewport;
@@ -345,9 +360,9 @@ namespace dmRender
     // render_private.h
     RenderCamera* GetRenderCameraByUrl(HRenderContext render_context, const dmMessage::URL& camera_url)
     {
-        for (int i = 0; i < render_context->m_RenderCameras.Capacity(); ++i)
+        for (int i = 0; i < render_context->m_Recording.m_RenderCameras.Capacity(); ++i)
         {
-            RenderCamera* c = render_context->m_RenderCameras.GetByIndex(i);
+            RenderCamera* c = render_context->m_Recording.m_RenderCameras.GetByIndex(i);
             if (c && memcmp(&c->m_URL, &camera_url, sizeof(dmMessage::URL)) == 0)
             {
                 return c;

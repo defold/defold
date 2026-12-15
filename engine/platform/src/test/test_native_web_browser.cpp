@@ -30,6 +30,12 @@ static int g_Focused;
 static void OnResize(void* user_data, uint32_t width, uint32_t height)
 {
     ++g_ResizeCount;
+    EM_ASM({
+        if (Module['rewriteCanvasOnResize'])
+        {
+            Module['canvas'].width = $0;
+        }
+    }, width);
 }
 
 static void OnFocus(void* user_data, uint32_t focused)
@@ -50,29 +56,57 @@ static void OnCharacter(void* user_data, int character)
     g_LastChar = character;
 }
 
+static int OpenWindow(WindowsGraphicsApi graphics_api)
+{
+    if (g_Window)
+    {
+        dmPlatform::CloseWindow(g_Window);
+    }
+    else
+    {
+        g_Window = dmPlatform::NewWindow();
+    }
+
+    if (!g_Window)
+    {
+        return -1;
+    }
+
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_Width = 640;
+    params.m_Height = 480;
+    params.m_GraphicsApi = graphics_api;
+    params.m_GraphicsApiVersionHint = 2;
+    params.m_ContextAlphabits = 8;
+    params.m_HighDPI = 1;
+    params.m_ResizeCallback = OnResize;
+    params.m_FocusCallback = OnFocus;
+    params.m_CloseCallback = OnClose;
+    WindowResult result = dmPlatform::OpenWindow(g_Window, params);
+    if (result == WINDOW_RESULT_OK)
+    {
+        dmPlatform::SetKeyboardCharCallback(g_Window, OnCharacter, 0);
+    }
+
+    return result;
+}
+
 extern "C"
 {
     EMSCRIPTEN_KEEPALIVE int TestOpen()
     {
-        g_Window = dmPlatform::NewWindow();
-        if (!g_Window)
-            return -1;
+        return OpenWindow(WINDOW_GRAPHICS_API_OPENGLES);
+    }
 
-        WindowCreateParams params;
-        WindowCreateParamsInitialize(&params);
-        params.m_Width = 640;
-        params.m_Height = 480;
-        params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
-        params.m_GraphicsApiVersionHint = 2;
-        params.m_ContextAlphabits = 8;
-        params.m_HighDPI = 1;
-        params.m_ResizeCallback = OnResize;
-        params.m_FocusCallback = OnFocus;
-        params.m_CloseCallback = OnClose;
-        WindowResult result = dmPlatform::OpenWindow(g_Window, params);
-        if (result == WINDOW_RESULT_OK)
-            dmPlatform::SetKeyboardCharCallback(g_Window, OnCharacter, 0);
-        return result;
+    EMSCRIPTEN_KEEPALIVE int TestOpenWebGPU()
+    {
+        return OpenWindow(WINDOW_GRAPHICS_API_WEBGPU);
+    }
+
+    EMSCRIPTEN_KEEPALIVE int TestRequestClose()
+    {
+        return dmPlatform::TriggerCloseCallback(g_Window);
     }
 
     EMSCRIPTEN_KEEPALIVE void TestClose()
@@ -86,6 +120,11 @@ extern "C"
     {
         dmPlatform::PollEvents(g_Window);
         dmPlatform::SwapBuffers(g_Window);
+    }
+
+    EMSCRIPTEN_KEEPALIVE void TestSetWindowSize(int width, int height)
+    {
+        dmPlatform::SetWindowSize(g_Window, width, height);
     }
 
     EMSCRIPTEN_KEEPALIVE int TestRender()
@@ -109,7 +148,8 @@ extern "C"
             Module['testState'] = ({
                 opened: $0, width: $1, height: $2, scale: $3, key: $4, button: $5,
                 x: $6, y: $7, locked: $8, fullscreen: DefoldPlatform.isFullscreen,
-                resizes: $9, focuses: $10, closes: $11, characters: $12, lastChar: $13, focused: $14
+                resizes: $9, focuses: $10, closes: $11, characters: $12, lastChar: $13, focused: $14,
+                resizeGeneration: $15
             });
         }, g_Window ? dmPlatform::GetWindowStateParam(g_Window, WINDOW_STATE_OPENED) : 0,
            g_Window ? dmPlatform::GetWindowWidth(g_Window) : 0,
@@ -118,7 +158,8 @@ extern "C"
            g_Window ? dmPlatform::GetKey(g_Window, 'A') : 0,
            g_Window ? dmPlatform::GetMouseButton(g_Window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT) : 0,
            x, y, g_Window ? dmPlatform::GetDeviceState(g_Window, WINDOW_DEVICE_STATE_CURSOR_LOCK) : 0,
-           g_ResizeCount, g_FocusCount, g_CloseCount, g_CharCount, g_LastChar, g_Focused);
+           g_ResizeCount, g_FocusCount, g_CloseCount, g_CharCount, g_LastChar, g_Focused,
+           g_Window ? dmPlatform::GetWindowResizeGeneration(g_Window) : 0);
     }
 
     EMSCRIPTEN_KEEPALIVE void TestFullscreen()

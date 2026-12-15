@@ -203,7 +203,7 @@ void dmNativeOSRestoreWindow( void )
 void dmNativeOSSwapBuffers( void )
 {
     dmNativeAndroidPlatformSwapBuffers();
-    spinlock_unlock(&dmNativeWinAndroid.m_RenderLock);
+    dmNativeAndroidEndFrame();
 }
 
 
@@ -232,6 +232,11 @@ void dmNativeOSRefreshWindowParams( void )
 void dmNativeAndroidBeginFrame()
 {
     spinlock_lock(&dmNativeWinAndroid.m_RenderLock);
+}
+
+void dmNativeAndroidEndFrame(void)
+{
+    spinlock_unlock(&dmNativeWinAndroid.m_RenderLock);
 }
 
 void dmNativeAndroidFlushEvents()
@@ -389,7 +394,7 @@ void dmNativeOSPollEvents( void )
 // Called from the looper thread
 void dmNativeAndroidPollEvents()
 {
-    int timeoutMillis = 0;
+    int timeoutMillis = 1;
     if (dmNativeWin.iconified) {
         timeoutMillis = 300;
     }

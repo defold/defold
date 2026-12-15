@@ -24,6 +24,7 @@
 #include <jc_test/jc_test.h>
 
 #include <dlib/log.h>
+#include <dlib/socket.h>
 #include <dlib/time.h>
 
 #include "test_app_graphics.h"
@@ -32,10 +33,10 @@
 #include "../webgpu/graphics_webgpu_private.h"
 #endif
 
-#include <dmsdk/graphics/graphics_vulkan.h>
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
-#include "../vulkan/graphics_vulkan_private.h"
+#include "vulkan_depth_test.h"
 #endif
+#include <dmsdk/graphics/graphics_vulkan.h>
 #include <platform/window.hpp>
 
 #include "test_app_graphics_assets.h"
@@ -219,8 +220,8 @@ struct EngineCtx
     HJobContext           m_JobContext;
 
     ITest* m_Test;
-    bool m_WindowClosed;
-    bool m_Failed;
+    bool   m_CloseRequested;
+    bool   m_Failed;
 
 } g_EngineCtx;
 
@@ -253,6 +254,7 @@ struct ClearBackbufferTest : ITest
 #if defined(DM_GRAPHICS_DAWN)
 #if defined(DM_PLATFORM_MACOS)
 bool WebGPUIsDisplaySyncEnabled();
+void WebGPUSetTestDrawableSize(HWindow window, uint32_t width, uint32_t height);
 #endif
 
 static void WebGPUTestErrorCallback(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void* userdata, void*)
@@ -265,27 +267,233 @@ static void WebGPUTestErrorCallback(WGPUPopErrorScopeStatus status, WGPUErrorTyp
     }
 }
 
-struct WebGPURenderingTest : ClearBackbufferTest
+// Verifies viewport size, Y origin and clipped mapping with interpolated colors and GPU pixel readback.
+struct WebGPUViewportTest : ITest
 {
-    dmGraphics::HProgram m_Program;
+    dmGraphics::HProgram      m_Programs[2];
+    dmGraphics::HRenderTarget m_Target;
 
     void Initialize(EngineCtx* engine) override
     {
+        m_Programs[0] = m_Programs[1] = 0;
+        m_Target = 0;
         dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
         wgpuDevicePushErrorScope(context->m_Device, WGPUErrorFilter_Validation);
+        const char* vertex_source =
+            "struct VertexOutput { @builtin(position) position: vec4f, @location(0) uv: vec2f };\n"
+            "fn position(index: u32) -> VertexOutput {\n"
+            "    var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n"
+            "    var out: VertexOutput;\n"
+            "    out.position = vec4f(p[index], 0.5, 1.0);\n"
+            "    out.uv = (p[index] + vec2f(1.0)) * 0.5;\n"
+            "    return out;\n"
+            "}\n"
+            "@vertex fn main(@builtin(vertex_index) index: u32) -> VertexOutput { return position(index); }\n"
+            "// defold-webgpu-flipped-entry-point: main_flipped\n"
+            "@vertex fn main_flipped(@builtin(vertex_index) index: u32) -> VertexOutput {\n"
+            "    var p = position(index); p.position.y = -p.position.y; return p;\n"
+            "}\n";
+        const char* fragments[] = {
+            "@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f { return vec4f(uv, 0.0, 1.0); }\n",
+            "@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f { return vec4f(uv, 1.0, 1.0); }\n"
+        };
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            dmGraphics::ShaderDesc desc = {};
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                              (uint8_t*)vertex_source, strlen(vertex_source));
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                              (uint8_t*)fragments[i], strlen(fragments[i]));
+            char error[512] = {};
+            m_Programs[i] = dmGraphics::NewProgram(engine->m_GraphicsContext, &desc, error, sizeof(error));
+            DeleteShaderDesc(&desc);
+            if (!m_Programs[i])
+            {
+                dmLogError("Viewport test program creation failed: %s", error);
+                engine->m_Failed = true;
+                return;
+            }
+        }
+        dmGraphics::RenderTargetCreationParams params = {};
+        params.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_ColorBufferParams[0].m_Width = 80;
+        params.m_ColorBufferParams[0].m_Height = 64;
+        params.m_ColorBufferCreationParams[0].m_Width = 80;
+        params.m_ColorBufferCreationParams[0].m_Height = 64;
+        m_Target = dmGraphics::NewRenderTarget(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, params);
+        ASSERT_NE((dmGraphics::HRenderTarget)0, m_Target);
+    }
 
+    void CheckTarget(EngineCtx* engine, dmGraphics::HRenderTarget target, uint32_t width, uint32_t height)
+    {
+        const int32_t rects[][4] = {
+            { 7, 5, 19, 11 }, { 44, 27, 12, 9 }, { -5, 19, 14, 6 }, { 33, 3, 0, 4 },
+            { 18, -4, 12, 10 }, { (int32_t)width - 7, 45, 12, 8 }, { 58, (int32_t)height - 5, 10, 12 }
+        };
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::SetRenderTarget(context, target, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::SetViewport(context, 0, 0, width, height);
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+        for (uint32_t i = 0; i < sizeof(rects) / sizeof(rects[0]); ++i)
+        {
+            const int32_t* rect = rects[i];
+            dmGraphics::SetViewport(context, rect[0], rect[1], rect[2], rect[3]);
+            dmGraphics::EnableProgram(context, m_Programs[i % 2]);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            int32_t x, y;
+            uint32_t w, h;
+            dmGraphics::GetViewport(context, &x, &y, &w, &h);
+            ASSERT_EQ(rect[0], x);
+            ASSERT_EQ(rect[1], y);
+            ASSERT_EQ((uint32_t)rect[2], w);
+            ASSERT_EQ((uint32_t)rect[3], h);
+        }
+        dmGraphics::DisableProgram(context);
+        dmArray<uint8_t> pixels;
+        pixels.SetCapacity(width * height * 4);
+        pixels.SetSize(pixels.Capacity());
+        memset(pixels.Begin(), 0, pixels.Size());
+        dmGraphics::ReadPixels(context, 0, 0, width, height, pixels.Begin(), pixels.Size());
+        uint32_t mismatches = 0;
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                // Full-target readback preserves native top-down rows. Offscreen shaders flip Y.
+                uint8_t expected[] = { 255, 0, 0, 255 };
+                for (uint32_t i = 0; i < sizeof(rects) / sizeof(rects[0]); ++i)
+                {
+                    const int32_t* rect = rects[i];
+                    const int32_t top = target ? rect[1] : (int32_t)height - rect[1] - rect[3];
+                    if ((int32_t)x >= rect[0] && (int32_t)x < rect[0] + rect[2] &&
+                        (int32_t)y >= top && (int32_t)y < top + rect[3])
+                    {
+                        // UVs are interpolated over the requested viewport, including clipped pixels.
+                        const float u = ((float)x + 0.5f - (float)rect[0]) / (float)rect[2];
+                        float v = ((float)y + 0.5f - (float)top) / (float)rect[3];
+                        if (!target)
+                        {
+                            v = 1.0f - v;
+                        }
+                        expected[0] = i % 2 ? 255 : 0;
+                        expected[1] = (uint8_t)(v * 255.0f + 0.5f);
+                        expected[2] = (uint8_t)(u * 255.0f + 0.5f);
+                    }
+                }
+                const uint8_t* pixel = pixels.Begin() + (y * width + x) * 4;
+                // Allow one UNORM rounding step for the interpolated gradient.
+                for (uint32_t channel = 0; channel < sizeof(expected); ++channel)
+                {
+                    if (abs((int)pixel[channel] - expected[channel]) > 1)
+                    {
+                        ++mismatches;
+                        break;
+                    }
+                }
+            }
+        }
+        dmLogInfo("Viewport test %s %ux%u: %u mismatched pixels", target ? "render target" : "window", width, height, mismatches);
+        ASSERT_EQ(0u, mismatches);
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::DisableState(context, dmGraphics::STATE_BLEND);
+        dmGraphics::DisableState(context, dmGraphics::STATE_STENCIL_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_SCISSOR_TEST);
+        dmGraphics::WebGPUContext* webgpu = (dmGraphics::WebGPUContext*)context;
+        CheckTarget(engine, 0, webgpu->m_MainRenderTarget->m_Width, webgpu->m_MainRenderTarget->m_Height);
+        CheckTarget(engine, m_Target, 80, 64);
+        dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
+        engine->m_Running = 0;
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_Target)
+        {
+            dmGraphics::DeleteRenderTarget(engine->m_GraphicsContext, m_Target);
+        }
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            if (m_Programs[i])
+            {
+                dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Programs[i]);
+            }
+        }
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_WaitAnyOnly;
+        callback.callback = WebGPUTestErrorCallback;
+        callback.userdata1 = engine;
+        WGPUFutureWaitInfo wait = { wgpuDevicePopErrorScope(context->m_Device, callback), 0 };
+        ASSERT_EQ(WGPUWaitStatus_Success, wgpuInstanceWaitAny(context->m_Instance, 1, &wait, UINT64_MAX));
+        ASSERT_TRUE(wait.completed);
+        engine->m_Failed |= context->m_HasValidationError != 0;
+    }
+};
+
+// Verifies cache growth and lookups, rendering, and bind-group cleanup during shutdown.
+struct WebGPURenderingTest : ClearBackbufferTest
+{
+    dmGraphics::HProgram         m_Program;
+#if defined(DM_PLATFORM_MACOS)
+    // Client dimensions are used to restore the native window after zero-size requests.
+    uint32_t m_ZeroSizeWindowWidth;
+    uint32_t m_ZeroSizeWindowHeight;
+    uint32_t m_ZeroSizeLastSubmittedPass;
+#endif
+
+    dmGraphics::HUniformLocation m_Color;
+    uint64_t                     m_BenchmarkTime;
+    uint32_t                     m_BenchmarkFrames;
+
+    static void MakeShaderDesc(dmGraphics::ShaderDesc* shader_desc)
+    {
         const char* vertex_source =
             "@vertex fn main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {\n"
             "    var positions = array<vec2f, 3>(vec2f(-0.5, -0.5), vec2f(0.5, -0.5), vec2f(0.0, 0.5));\n"
             "    return vec4f(positions[index], 0.5, 1.0);\n"
             "}\n";
         const char* fragment_source =
-            "@fragment fn main() -> @location(0) vec4f { return vec4f(1.0, 0.5, 0.0, 1.0); }\n";
+            "struct Constants { color: vec4f, };\n"
+            "@group(0) @binding(0) var<uniform> constants: Constants;\n"
+            "@fragment fn main() -> @location(0) vec4f { return constants.color; }\n";
+        AddShaderWithType(shader_desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                          (uint8_t*)vertex_source, strlen(vertex_source));
+        AddShaderWithType(shader_desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                          (uint8_t*)fragment_source, strlen(fragment_source));
+        dmGraphics::ShaderDesc::ResourceTypeInfo* constants = AddShaderType(shader_desc, "Constants");
+        AddShaderTypeMember(shader_desc, constants, "color", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+        AddShaderResourceUniformBuffer(shader_desc, "Constants", 0, 0, 0, sizeof(dmVMath::Vector4));
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        m_BenchmarkTime = 0;
+        m_BenchmarkFrames = 0;
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+#if defined(DM_PLATFORM_MACOS)
+        // "webgpu zero-size-startup" defers surface configuration until the first valid frame (#9196).
+        if (HasArgument("zero-size-startup"))
+        {
+            ASSERT_EQ((dmGraphics::WebGPURenderTarget*)0, context->m_MainRenderTarget);
+            ASSERT_EQ(0u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+            ASSERT_EQ(0u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+            ASSERT_EQ((dmGraphics::HTexture)0, dmGraphics::WebGPUGetActiveSwapChainTexture(engine->m_GraphicsContext));
+            uint32_t width, height;
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &width, &height));
+            dmPlatform::SetWindowSize(engine->m_Window, width, height);
+        }
+
+#endif
+        wgpuDevicePushErrorScope(context->m_Device, WGPUErrorFilter_Validation);
+
         dmGraphics::ShaderDesc shader_desc = {};
-        AddShaderWithType(&shader_desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
-                         (uint8_t*)vertex_source, strlen(vertex_source));
-        AddShaderWithType(&shader_desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
-                         (uint8_t*)fragment_source, strlen(fragment_source));
+        MakeShaderDesc(&shader_desc);
         char error_buffer[512] = {};
         m_Program = dmGraphics::NewProgram(engine->m_GraphicsContext, &shader_desc, error_buffer, sizeof(error_buffer));
         DeleteShaderDesc(&shader_desc);
@@ -293,13 +501,63 @@ struct WebGPURenderingTest : ClearBackbufferTest
         {
             dmLogError("WebGPU rendering test could not create program: %s", error_buffer);
             engine->m_Failed = true;
+            return;
         }
+        m_Color = GetUniformLocation(m_Program, "color");
+    }
+
+    // Run with "webgpu zero-size-window" to verify invalid resizes preserve Dawn resources and rendering recovers (#9196).
+    void BeforeFrame(EngineCtx* engine) override
+    {
+        if (!HasArgument("zero-size-window") || engine->m_WasRun != 4)
+        {
+            return;
+        }
+
+        dmGraphics::HContext graphics_context = engine->m_GraphicsContext;
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*) graphics_context;
+        uint32_t width = dmGraphics::GetWidth(graphics_context);
+        uint32_t height = dmGraphics::GetHeight(graphics_context);
+        uint32_t surface_width = context->m_MainRenderTarget->m_Width;
+        uint32_t surface_height = context->m_MainRenderTarget->m_Height;
+        const uint32_t sizes[][2] = { { 0, 0 }, { width, 0 }, { 0, height } };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+        {
+            // Zero-size requests must bypass Dawn surface configuration.
+            dmGraphics::ResizeWindow(graphics_context, sizes[i][0], sizes[i][1]);
+            ASSERT_EQ(surface_width, context->m_MainRenderTarget->m_Width);
+            ASSERT_EQ(surface_height, context->m_MainRenderTarget->m_Height);
+            dmGraphics::SetWindowSize(graphics_context, sizes[i][0], sizes[i][1]);
+            ASSERT_EQ(width, dmGraphics::GetWidth(graphics_context));
+            ASSERT_EQ(height, dmGraphics::GetHeight(graphics_context));
+        }
+
+        dmGraphics::ResizeWindow(graphics_context, width, height);
     }
 
     void Execute(EngineCtx* engine) override
     {
+        const uint64_t start = dmTime::GetMonotonicTime();
         ClearBackbufferTest::Execute(engine);
         dmGraphics::HContext context = engine->m_GraphicsContext;
+#if defined(DM_PLATFORM_MACOS)
+        // "webgpu unchanged-window-size" must submit the frame acquired before the request.
+        if (HasArgument("unchanged-window-size"))
+        {
+            m_ZeroSizeLastSubmittedPass = ((dmGraphics::WebGPUContext*) context)->m_LastSubmittedRenderPass;
+            uint32_t width, height;
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &width, &height));
+            dmPlatform::SetWindowSize(engine->m_Window, width, height);
+        }
+
+#endif
+        if (HasArgument("zero-size-startup") && engine->m_WasRun == 1)
+        {
+            dmGraphics::HTexture texture = dmGraphics::WebGPUGetActiveSwapChainTexture(context);
+            ASSERT_NE((dmGraphics::HTexture)0, texture);
+            ASSERT_NE((WGPUTexture)0, dmGraphics::WebGPUGetTexture(context, texture));
+        }
+
         dmGraphics::SetViewport(context, 0, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
         dmGraphics::EnableProgram(context, m_Program);
         // Both paths must create a valid depth-stencil pipeline. In WebGPU v2,
@@ -313,7 +571,49 @@ struct WebGPURenderingTest : ClearBackbufferTest
             dmGraphics::EnableState(context, dmGraphics::STATE_DEPTH_TEST);
         }
         dmGraphics::SetDepthMask(context, engine->m_WasRun % 2 == 0);
-        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        dmGraphics::WebGPUContext* webgpu_context = (dmGraphics::WebGPUContext*)context;
+        uint32_t capacity = webgpu_context->m_BindGroupCache.Capacity();
+        uint32_t pool_capacity = webgpu_context->m_BindGroupPool->Capacity();
+        uint32_t first_group_index = dmGraphics::INVALID_BIND_GROUP_INDEX;
+        WGPUBindGroup first_group = NULL;
+        const uint32_t draw_count = engine->m_WasRun == 1 || HasArgument("bind-group-benchmark") ? 512 : 1;
+        dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
+        for (uint32_t i = 0; i < draw_count; ++i)
+        {
+            color.setX(1.0f - i / 1024.0f);
+            dmGraphics::SetConstantV4(context, &color, 1, m_Color);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            if (engine->m_WasRun == 1 && i == 0)
+            {
+                first_group_index = ((dmGraphics::WebGPUProgram*)m_Program)->m_BindGroupIndices[0];
+                ASSERT_EQ(0u, first_group_index);
+                first_group = webgpu_context->m_BindGroupPool->Get(first_group_index).m_BindGroup;
+            }
+            if (webgpu_context->m_BindGroupPool->Capacity() != pool_capacity)
+            {
+                ASSERT_EQ(pool_capacity * 2, webgpu_context->m_BindGroupPool->Capacity());
+                pool_capacity = webgpu_context->m_BindGroupPool->Capacity();
+            }
+            if (webgpu_context->m_BindGroupCache.Capacity() != capacity)
+            {
+                ASSERT_EQ(capacity * 2, webgpu_context->m_BindGroupCache.Capacity());
+                capacity = webgpu_context->m_BindGroupCache.Capacity();
+            }
+        }
+        if (engine->m_WasRun == 1)
+        {
+            ASSERT_EQ(draw_count, webgpu_context->m_BindGroupCache.Size());
+            ASSERT_EQ(draw_count, webgpu_context->m_BindGroupPool->Size());
+            ASSERT_EQ(first_group, webgpu_context->m_BindGroupPool->Get(first_group_index).m_BindGroup);
+            dmHashTable64<uint32_t>::Iterator iterator = webgpu_context->m_BindGroupCache.GetIterator();
+            while (iterator.Next())
+            {
+                uint32_t* cached = webgpu_context->m_BindGroupCache.Get(iterator.GetKey());
+                ASSERT_NE((uint32_t*)0, cached);
+                ASSERT_EQ(iterator.GetValue(), *cached);
+                ASSERT_NE((dmGraphics::WebGPUBindGroup*)0, webgpu_context->m_BindGroupPool->GetPtr(*cached));
+            }
+        }
         dmGraphics::DisableProgram(context);
 #if defined(DM_PLATFORM_MACOS)
         // EngineUpdate changes the interval during frames 1 and 2. Check the
@@ -322,16 +622,101 @@ struct WebGPURenderingTest : ClearBackbufferTest
         {
             ASSERT_EQ(engine->m_WasRun != 2, WebGPUIsDisplaySyncEnabled());
         }
+
+        bool test_invalid_frame = HasArgument("zero-size-frame") || HasArgument("zero-size-pulse") || HasArgument("zero-size-flush");
+        if (test_invalid_frame && engine->m_WasRun >= 4 && engine->m_WasRun <= 8 && engine->m_WasRun % 2 == 0)
+        {
+            dmGraphics::WebGPUContext* webgpu = (dmGraphics::WebGPUContext*) context;
+            ASSERT_NE((WGPUCommandEncoder) 0, webgpu->m_CommandEncoder);
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &m_ZeroSizeWindowWidth, &m_ZeroSizeWindowHeight));
+            m_ZeroSizeLastSubmittedPass = webgpu->m_LastSubmittedRenderPass;
+            dmGraphics::HTexture surface_texture = webgpu->m_MainRenderTarget->m_Multisample == 1 ? webgpu->m_MainRenderTarget->m_Base.m_TextureColor[0] : webgpu->m_MainRenderTarget->m_TextureResolve[0];
+            dmGraphics::WebGPUTexture* texture = dmGraphics::GetAssetFromContainer<dmGraphics::WebGPUTexture>(webgpu->m_BaseContext.m_AssetHandleContainer, surface_texture);
+            // Browser canvas resizing destroys the acquired texture before the frame can finish.
+            wgpuTextureDestroy(texture->m_Texture);
+            dmPlatform::SetWindowSize(engine->m_Window, engine->m_WasRun == 6 ? m_ZeroSizeWindowWidth : 0, engine->m_WasRun == 8 ? m_ZeroSizeWindowHeight : 0);
+            // macOS clamps zero-size requests; inject the reported size after drawing to exercise frame discard.
+            WebGPUSetTestDrawableSize(engine->m_Window, engine->m_WasRun == 6 ? webgpu->m_MainRenderTarget->m_Width : 0,
+                                      engine->m_WasRun == 8 ? webgpu->m_MainRenderTarget->m_Height : 0);
+            if (HasArgument("zero-size-pulse"))
+            {
+                dmPlatform::SetWindowSize(engine->m_Window, m_ZeroSizeWindowWidth, m_ZeroSizeWindowHeight);
+            }
+
+            if (HasArgument("zero-size-flush"))
+            {
+                uint32_t value = 1;
+                dmGraphics::HStorageBuffer buffer = dmGraphics::NewStorageBuffer(context, sizeof(value), &value, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+                dmGraphics::SetStorageBufferSubData(context, buffer, 0, sizeof(value), &value);
+                dmGraphics::DeleteStorageBuffer(context, buffer);
+            }
+
+            // No draw, clear, or readback may use the expired surface while this frame is stale.
+            ClearBackbufferTest::Execute(engine);
+            dmGraphics::EnableProgram(context, m_Program);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DisableProgram(context);
+            uint32_t pixel = 0x12345678;
+            dmGraphics::ReadPixels(context, 0, 0, 1, 1, &pixel, sizeof(pixel));
+            ASSERT_EQ(0x12345678u, pixel);
+        }
+
+#endif
+        if (HasArgument("bind-group-benchmark") && engine->m_WasRun > 32)
+        {
+            m_BenchmarkTime += dmTime::GetMonotonicTime() - start;
+            ++m_BenchmarkFrames;
+        }
+    }
+
+    // On macOS, zero-size-frame/pulse/flush verify discard, same-frame restoration, and intermediate submissions.
+    void AfterFlip(EngineCtx* engine) override
+    {
+#if defined(DM_PLATFORM_MACOS)
+        if (HasArgument("unchanged-window-size"))
+        {
+            dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*) engine->m_GraphicsContext;
+            ASSERT_GT(context->m_LastSubmittedRenderPass, m_ZeroSizeLastSubmittedPass);
+            return;
+        }
+
+        if (!HasArgument("zero-size-frame") && !HasArgument("zero-size-pulse") && !HasArgument("zero-size-flush"))
+        {
+            return;
+        }
+
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*) engine->m_GraphicsContext;
+        if (engine->m_WasRun >= 4 && engine->m_WasRun <= 8 && engine->m_WasRun % 2 == 0)
+        {
+            dmPlatform::SetWindowSize(engine->m_Window, m_ZeroSizeWindowWidth, m_ZeroSizeWindowHeight);
+            ASSERT_FALSE(context->m_FrameBegun);
+            ASSERT_EQ((WGPUCommandEncoder) 0, context->m_CommandEncoder);
+            ASSERT_EQ((WGPURenderPassEncoder) 0, context->m_CurrentRenderPass.m_Encoder);
+            ASSERT_EQ((dmGraphics::WebGPURenderTarget*) 0, context->m_CurrentRenderTarget);
+            ASSERT_EQ(m_ZeroSizeLastSubmittedPass, context->m_LastSubmittedRenderPass);
+            ASSERT_TRUE(context->m_SurfaceNeedsConfigure);
+            dmGraphics::HTexture surface_texture = context->m_MainRenderTarget->m_Multisample == 1 ? context->m_MainRenderTarget->m_Base.m_TextureColor[0] : context->m_MainRenderTarget->m_TextureResolve[0];
+            dmGraphics::WebGPUTexture* texture = dmGraphics::GetAssetFromContainer<dmGraphics::WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, surface_texture);
+            ASSERT_EQ((WGPUTexture) 0, texture->m_Texture);
+            ASSERT_EQ((WGPUTextureView) 0, texture->m_TextureView);
+        }
+        else if (engine->m_WasRun >= 5 && engine->m_WasRun <= 9 && engine->m_WasRun % 2 != 0)
+        {
+            ASSERT_FALSE(context->m_SurfaceNeedsConfigure);
+        }
+
 #endif
     }
 
     void OnGraphicsClosing(EngineCtx* engine) override
     {
-        if (m_Program)
+        if (m_BenchmarkFrames)
         {
-            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+            dmLogInfo("Bind-group benchmark: %u frames, 512 draws/frame, %.3f ms/frame CPU",
+                      m_BenchmarkFrames, m_BenchmarkTime / (1000.0 * m_BenchmarkFrames));
         }
         dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        ASSERT_NE(0u, context->m_BindGroupCache.Size());
         WGPUPopErrorScopeCallbackInfo callback_info = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
         callback_info.mode = WGPUCallbackMode_WaitAnyOnly;
         callback_info.callback = WebGPUTestErrorCallback;
@@ -341,6 +726,368 @@ struct WebGPURenderingTest : ClearBackbufferTest
         engine->m_Failed |= context->m_HasValidationError != 0;
         ASSERT_EQ(WGPUWaitStatus_Success, status);
         ASSERT_TRUE(wait_info.completed);
+    }
+
+    void OnGraphicsClosed(EngineCtx* engine) override
+    {
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        ASSERT_EQ(0u, context->m_BindGroupCache.Size());
+        ASSERT_EQ(0u, context->m_BindGroupPool->Size());
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+        }
+    }
+};
+
+// Verifies unchanged constants reserve fresh scratch storage after Flip, preventing later draws from overwriting them.
+struct WebGPUUniformFrameReuseTest : WebGPURenderingTest
+{
+    void Execute(EngineCtx* engine) override
+    {
+        ClearBackbufferTest::Execute(engine);
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::WebGPUContext* webgpu_context = (dmGraphics::WebGPUContext*)context;
+        dmGraphics::WebGPUProgram* program = (dmGraphics::WebGPUProgram*)m_Program;
+        const uint32_t width = dmGraphics::GetWindowWidth(context);
+        const uint32_t height = dmGraphics::GetWindowHeight(context);
+        if (engine->m_WasRun == 1)
+        {
+            dmGraphics::EnableProgram(context, m_Program);
+        }
+
+        ASSERT_EQ(program, webgpu_context->m_CurrentProgram);
+
+        dmGraphics::SetViewport(context, 0, 0, width / 2, height);
+        dmVMath::Vector4 red(1.0f, 0.0f, 0.0f, 1.0f);
+        dmGraphics::SetConstantV4(context, &red, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        if (engine->m_WasRun % 2)
+        {
+            // End with red at offset zero; the next frame starts with the same program and value.
+            return;
+        }
+
+        dmGraphics::WebGPUScratchUniformBuffer& scratch = webgpu_context->m_CurrentScratchUniforms;
+        ASSERT_EQ((size_t)0, scratch.m_Alloc);
+        const size_t first_used = scratch.m_Allocs[0]->m_Used;
+        const uint32_t first_group = program->m_BindGroupIndices[0];
+        dmGraphics::SetConstantV4(context, &red, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        ASSERT_EQ(first_used, scratch.m_Allocs[0]->m_Used);
+        ASSERT_EQ(first_group, program->m_BindGroupIndices[0]);
+
+        dmGraphics::SetViewport(context, width / 2, 0, width / 2, height);
+        dmVMath::Vector4 green(0.0f, 1.0f, 0.0f, 1.0f);
+        dmGraphics::SetConstantV4(context, &green, 1, m_Color);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+        // Submit both colors together: a reused offset would turn the earlier red draw green.
+        uint8_t left[4] = {};
+        uint8_t right[4] = {};
+        dmGraphics::ReadPixels(context, width / 4, height / 2, 1, 1, left, sizeof(left));
+        dmGraphics::ReadPixels(context, 3 * width / 4, height / 2, 1, 1, right, sizeof(right));
+        // ReadPixels returns BGRA; the window surface may mask alpha writes.
+        ASSERT_EQ(0u, left[0]);
+        ASSERT_EQ(0u, left[1]);
+        ASSERT_EQ(255u, left[2]);
+        ASSERT_EQ(0u, right[0]);
+        ASSERT_EQ(255u, right[1]);
+        ASSERT_EQ(0u, right[2]);
+#if defined(DM_GRAPHICS_WEBGPU2)
+        const size_t alignment = webgpu_context->m_DeviceLimits.minUniformBufferOffsetAlignment;
+#else
+        const size_t alignment = webgpu_context->m_DeviceLimits.limits.minUniformBufferOffsetAlignment;
+#endif
+        const size_t uniform_size = DM_ALIGN(sizeof(dmVMath::Vector4), alignment);
+        ASSERT_EQ(uniform_size, first_used);
+        ASSERT_EQ((size_t)0, scratch.m_Alloc);
+        ASSERT_EQ(2 * uniform_size, scratch.m_Allocs[0]->m_Used);
+        ASSERT_NE(first_group, program->m_BindGroupIndices[0]);
+    }
+
+};
+
+// Verifies pool compaction/reuse, colliding-key expiry, frame-counter wrap, and invalidation.
+struct WebGPUBindGroupLifetimeTest : WebGPURenderingTest
+{
+    uint32_t                   m_HotGroupIndex;
+    WGPUBindGroup              m_HotGroup;
+    uint32_t                   m_PoolCapacity;
+    dmGraphics::HProgram       m_InactiveProgram;
+    dmGraphics::HUniformBuffer m_HotUniformBuffer;
+
+    void Initialize(EngineCtx* engine) override
+    {
+        WebGPURenderingTest::Initialize(engine);
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        context->m_BindGroupCacheFrame = UINT32_MAX - 4;
+        m_HotGroupIndex = dmGraphics::INVALID_BIND_GROUP_INDEX;
+        m_HotGroup = NULL;
+        m_PoolCapacity = 0;
+        m_InactiveProgram = 0;
+        m_HotUniformBuffer = 0;
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        if (engine->m_WasRun == 1)
+        {
+            WebGPURenderingTest::Execute(engine);
+            // Force collisions to verify that pruning removes every expired entry.
+            dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+            context->m_BindGroupCache.SetCapacity(1, context->m_BindGroupCache.Capacity() * 2);
+            return;
+        }
+
+        ClearBackbufferTest::Execute(engine);
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::WebGPUContext* webgpu_context = (dmGraphics::WebGPUContext*)context;
+        dmGraphics::WebGPUProgram* program = (dmGraphics::WebGPUProgram*)m_Program;
+        if (engine->m_WasRun == 2)
+        {
+            dmGraphics::EnableProgram(context, m_Program);
+            dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetConstantV4(context, &color, 1, m_Color);
+        }
+
+        if (engine->m_WasRun >= 13 && engine->m_WasRun <= 21)
+        {
+            if (engine->m_WasRun == 21)
+            {
+                ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
+                ASSERT_EQ(dmGraphics::INVALID_BIND_GROUP_INDEX, program->m_BindGroupIndices[0]);
+                dmGraphics::DeleteUniformBuffer(context, m_HotUniformBuffer);
+                m_HotUniformBuffer = 0;
+            }
+
+            return;
+        }
+
+        if (engine->m_WasRun == 2)
+        {
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            // A persistent buffer keeps the hot group's descriptor stable across scratch resets.
+            // Its new group starts beyond slot zero, so cold-entry expiry must compact it.
+            dmGraphics::UniformBufferLayout layout = *(dmGraphics::UniformBufferLayout*)program->m_BaseProgram.m_ResourceBindings[0][0].m_BindingUserData;
+            m_HotUniformBuffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(dmVMath::Vector4));
+            dmVMath::Vector4 color(0.75f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetUniformBuffer(context, m_HotUniformBuffer, 0, sizeof(color), &color);
+            dmGraphics::EnableUniformBuffer(context, m_HotUniformBuffer, 0, 0);
+        }
+
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        if (engine->m_WasRun == 2)
+        {
+            m_HotGroupIndex = program->m_BindGroupIndices[0];
+            m_HotGroup = webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_BindGroup;
+            m_PoolCapacity = webgpu_context->m_BindGroupPool->Capacity();
+            ASSERT_NE(webgpu_context->m_BindGroupPool->GetRawObjects().Begin(), webgpu_context->m_BindGroupPool->GetPtr(m_HotGroupIndex));
+        }
+        else if (engine->m_WasRun <= 12)
+        {
+            // The first draw selects the cached group again after Flip invalidates the selection.
+            ASSERT_EQ(m_HotGroupIndex, program->m_BindGroupIndices[0]);
+            ASSERT_EQ(m_HotGroup, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_BindGroup);
+            ASSERT_EQ(webgpu_context->m_BindGroupCacheFrame, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame);
+            // Age the selected group to verify that a second draw refreshes it through the fast path.
+            webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame = webgpu_context->m_BindGroupCacheFrame - 1;
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            ASSERT_EQ(m_HotGroupIndex, program->m_BindGroupIndices[0]);
+            ASSERT_EQ(webgpu_context->m_BindGroupCacheFrame, webgpu_context->m_BindGroupPool->Get(m_HotGroupIndex).m_LastUsedFrame);
+            if (engine->m_WasRun == 9)
+            {
+                ASSERT_NE(1u, webgpu_context->m_BindGroupCache.Size());
+            }
+            else if (engine->m_WasRun == 10)
+            {
+                // Both groups touched in frame two still have age eight.
+                ASSERT_EQ(2u, webgpu_context->m_BindGroupCache.Size());
+                ASSERT_EQ(2u, webgpu_context->m_BindGroupPool->Size());
+            }
+            else if (engine->m_WasRun >= 11)
+            {
+                ASSERT_EQ(1u, webgpu_context->m_BindGroupCache.Size());
+                ASSERT_EQ(1u, webgpu_context->m_BindGroupPool->Size());
+                ASSERT_EQ(webgpu_context->m_BindGroupPool->GetRawObjects().Begin(), webgpu_context->m_BindGroupPool->GetPtr(m_HotGroupIndex));
+            }
+        }
+        ASSERT_EQ(m_PoolCapacity, webgpu_context->m_BindGroupPool->Capacity());
+
+        if (engine->m_WasRun == 30)
+        {
+            dmGraphics::UniformBufferLayout layout = *(dmGraphics::UniformBufferLayout*)program->m_BaseProgram.m_ResourceBindings[0][0].m_BindingUserData;
+            dmGraphics::HUniformBuffer buffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(dmVMath::Vector4));
+            dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetUniformBuffer(context, buffer, 0, sizeof(color), &color);
+            dmGraphics::EnableUniformBuffer(context, buffer, 0, 0);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DeleteUniformBuffer(context, buffer);
+            ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
+            ASSERT_EQ(dmGraphics::INVALID_BIND_GROUP_INDEX, program->m_BindGroupIndices[0]);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+        else if (engine->m_WasRun == 40)
+        {
+            dmGraphics::ShaderDesc shader_desc = {};
+            MakeShaderDesc(&shader_desc);
+            char error_buffer[512] = {};
+            bool reloaded = dmGraphics::ReloadProgram(context, m_Program, &shader_desc, error_buffer, sizeof(error_buffer));
+            DeleteShaderDesc(&shader_desc);
+            ASSERT_TRUE(reloaded);
+            ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
+            ASSERT_EQ(program, webgpu_context->m_CurrentProgram);
+            m_Color = GetUniformLocation(m_Program, "color");
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+        else if (engine->m_WasRun == 50)
+        {
+            dmGraphics::ShaderDesc shader_desc = {};
+            MakeShaderDesc(&shader_desc);
+            char error_buffer[512] = {};
+            m_InactiveProgram = dmGraphics::NewProgram(context, &shader_desc, error_buffer, sizeof(error_buffer));
+            DeleteShaderDesc(&shader_desc);
+            ASSERT_NE((dmGraphics::HProgram)0, m_InactiveProgram);
+            dmGraphics::EnableProgram(context, m_InactiveProgram);
+            dmVMath::Vector4 color(1.0f, 0.5f, 0.0f, 1.0f);
+            dmGraphics::SetConstantV4(context, &color, 1, GetUniformLocation(m_InactiveProgram, "color"));
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::EnableProgram(context, m_Program);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+        else if (engine->m_WasRun == 60)
+        {
+            // Enabling an inactive program must discard its expired borrowed entry.
+            ASSERT_EQ(1u, webgpu_context->m_BindGroupCache.Size());
+            dmGraphics::EnableProgram(context, m_InactiveProgram);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DeleteProgram(context, m_InactiveProgram);
+            m_InactiveProgram = 0;
+            ASSERT_EQ(0u, webgpu_context->m_BindGroupCache.Size());
+            ASSERT_EQ((dmGraphics::WebGPUProgram*)0, webgpu_context->m_CurrentProgram);
+            dmGraphics::EnableProgram(context, m_Program);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        WebGPURenderingTest::OnGraphicsClosing(engine);
+        if (m_HotUniformBuffer)
+        {
+            dmGraphics::DeleteUniformBuffer(engine->m_GraphicsContext, m_HotUniformBuffer);
+        }
+    }
+
+};
+
+// Verifies blend factors survive pipeline creation using pixel readback, guarding descriptor lifetimes.
+struct WebGPUBlendTest : ITest
+{
+    dmGraphics::HProgram m_Program;
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        wgpuDevicePushErrorScope(context->m_Device, WGPUErrorFilter_Validation);
+        const char* vertex_source =
+            "@vertex fn main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {\n"
+            "    var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));\n"
+            "    return vec4f(p[index], 0.5, 1.0);\n"
+            "}\n";
+        const char* fragment_source =
+            "@fragment fn main() -> @location(0) vec4f { return vec4f(0.25, 0.5, 0.0, 0.5); }\n";
+        dmGraphics::ShaderDesc desc = {};
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                          (uint8_t*)vertex_source, strlen(vertex_source));
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_WGSL,
+                          (uint8_t*)fragment_source, strlen(fragment_source));
+        char error[512] = {};
+        m_Program = dmGraphics::NewProgram(engine->m_GraphicsContext, &desc, error, sizeof(error));
+        DeleteShaderDesc(&desc);
+        ASSERT_NE((dmGraphics::HProgram)0, m_Program);
+    }
+
+    void CheckTarget(EngineCtx* engine, dmGraphics::HRenderTarget target, uint32_t width, uint32_t height)
+    {
+        const struct
+        {
+            dmGraphics::BlendFactor m_Source;
+            dmGraphics::BlendFactor m_Destination;
+            uint8_t                 m_Expected[4]; // BGRA, as returned by ReadPixels().
+        } cases[] = {
+            { dmGraphics::BLEND_FACTOR_ONE,       dmGraphics::BLEND_FACTOR_ZERO,                {   0, 128, 64, 128 } },
+            { dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, {  64,  96, 48,  96 } },
+            { dmGraphics::BLEND_FACTOR_ONE,       dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, {  64, 160, 80, 160 } },
+            { dmGraphics::BLEND_FACTOR_ONE,       dmGraphics::BLEND_FACTOR_ONE,                 { 128, 192, 96, 192 } },
+            { dmGraphics::BLEND_FACTOR_DST_COLOR, dmGraphics::BLEND_FACTOR_ZERO,                {   0,  32,  8,  32 } },
+        };
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::SetRenderTarget(context, target, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::SetViewport(context, 0, 0, width, height);
+        dmGraphics::EnableProgram(context, m_Program);
+        for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+        {
+            dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 32, 64, 128, 64, 1.0f, 0);
+            if (i == 0)
+            {
+                dmGraphics::DisableState(context, dmGraphics::STATE_BLEND);
+            }
+            else
+            {
+                dmGraphics::EnableState(context, dmGraphics::STATE_BLEND);
+            }
+            dmGraphics::SetBlendFunc(context, cases[i].m_Source, cases[i].m_Destination);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            uint8_t pixel[4] = {};
+            dmGraphics::ReadPixels(context, width / 2, height / 2, 1, 1, pixel, sizeof(pixel));
+            // The opaque window surface may mask alpha writes; offscreen targets retain alpha.
+            const uint32_t channels = target ? 4 : 3;
+            for (uint32_t channel = 0; channel < channels; ++channel)
+            {
+                ASSERT_LE(abs((int)pixel[channel] - cases[i].m_Expected[channel]), 1);
+            }
+        }
+        dmGraphics::DisableProgram(context);
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::DisableState(context, dmGraphics::STATE_STENCIL_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_SCISSOR_TEST);
+        CheckTarget(engine, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
+        dmGraphics::RenderTargetCreationParams params = {};
+        params.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_ColorBufferParams[0].m_Width = 8;
+        params.m_ColorBufferParams[0].m_Height = 8;
+        params.m_ColorBufferCreationParams[0].m_Width = 8;
+        params.m_ColorBufferCreationParams[0].m_Height = 8;
+        dmGraphics::HRenderTarget target = dmGraphics::NewRenderTarget(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, params);
+        ASSERT_NE((dmGraphics::HRenderTarget)0, target);
+        CheckTarget(engine, target, 8, 8);
+        dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::DeleteRenderTarget(context, target);
+        engine->m_Running = 0;
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+        }
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_WaitAnyOnly;
+        callback.callback = WebGPUTestErrorCallback;
+        callback.userdata1 = engine;
+        WGPUFutureWaitInfo wait = { wgpuDevicePopErrorScope(context->m_Device, callback), 0 };
+        ASSERT_EQ(WGPUWaitStatus_Success, wgpuInstanceWaitAny(context->m_Instance, 1, &wait, UINT64_MAX));
+        ASSERT_TRUE(wait.completed);
+        engine->m_Failed |= context->m_HasValidationError != 0;
     }
 };
 #endif
@@ -489,13 +1236,19 @@ struct DepthOnlyRenderTargetTest : ClearBackbufferTest
             return;
 
         dmGraphics::HContext context = engine->m_GraphicsContext;
-        for (uint32_t attachments = 0; attachments < 4; ++attachments)
+        uint32_t case_count = 4;
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN && !SupportsSampledPackedDepthStencil(context, 128))
+        {
+            case_count = 2; // The last two cases sample packed depth/stencil.
+        }
+#endif
+        for (uint32_t attachments = 0; attachments < case_count; ++attachments)
         {
             const bool color = (attachments & 1) != 0;
             const bool stencil = (attachments & 2) != 0;
             dmGraphics::RenderTargetCreationParams params = {};
             params.m_DepthTexture                         = 1;
-            params.m_StencilTexture                       = stencil;
             params.m_DepthBufferParams.m_Format           = dmGraphics::TEXTURE_FORMAT_DEPTH;
             params.m_DepthBufferParams.m_Width            = 64;
             params.m_DepthBufferParams.m_Height           = 32;
@@ -2248,11 +3001,19 @@ struct StorageBufferTest : ITest
     }
 };
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+#include "test_vulkan_storage_buffer_upload.h"
+#include "test_texture_upload_pool.h"
+#include "test_vulkan_texture_resource_size.h"
+#endif
+#include "test_texture_upload_validation.h"
+
 static int OnWindowClose(void* user_data)
 {
     EngineCtx* engine = (EngineCtx*) user_data;
-    engine->m_WindowClosed = 1;
-    return 1;
+    engine->m_CloseRequested = true;
+    // Keep the native window open until the graphics adapter has released its surface.
+    return 0;
 }
 
 static void* EngineCreate(int argc, char** argv)
@@ -2315,6 +3076,13 @@ static void* EngineCreate(int argc, char** argv)
     graphics_context_params.m_Height                  = 512;
     graphics_context_params.m_JobContext              = engine->m_JobContext;
 
+#if defined(DM_GRAPHICS_DAWN) && defined(DM_PLATFORM_MACOS)
+    if (HasArgument("zero-size-startup") && dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_WEBGPU)
+    {
+        WebGPUSetTestDrawableSize(engine->m_Window, 0, 0);
+    }
+
+#endif
     engine->m_GraphicsContext = dmGraphics::NewContext(graphics_context_params);
     if (!engine->m_GraphicsContext)
     {
@@ -2334,7 +3102,27 @@ static void* EngineCreate(int argc, char** argv)
         engine->m_Failed = true;
     }
 
-    if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards") || HasArgument("ssbo-shared-stages"))
+#if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
+    if (HasArgument("ssbo-subdata"))
+    {
+        dmLogInfo("test_app_graphics: running VulkanStorageBufferSubDataTest");
+        engine->m_Test = new VulkanStorageBufferSubDataTest();
+    }
+    else if (HasArgument("texture-upload-pool"))
+    {
+        engine->m_Test = new VulkanTextureUploadPoolTest();
+    }
+    else if (HasArgument("texture-resource-size"))
+    {
+        engine->m_Test = new VulkanTextureResourceSizeTest();
+    }
+    else
+#endif
+    if (HasArgument("texture-upload-validation"))
+    {
+        engine->m_Test = new TextureUploadValidationTest();
+    }
+    else if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards") || HasArgument("ssbo-shared-stages"))
     {
         dmLogInfo("test_app_graphics: running StorageBufferTest%s", HasArgument("ssbo-hazards") ? " (GPU hazards)" : HasArgument("ssbo-updates") ? " (update ordering)" : "");
         engine->m_Test = new StorageBufferTest();
@@ -2394,10 +3182,33 @@ static void* EngineCreate(int argc, char** argv)
         }
     }
 #if defined(DM_GRAPHICS_DAWN)
+    else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_WEBGPU && HasArgument("webgpu-viewport"))
+    {
+        dmLogInfo("test_app_graphics: running WebGPUViewportTest");
+        engine->m_Test = new WebGPUViewportTest();
+    }
     else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_WEBGPU)
     {
-        dmLogInfo("test_app_graphics: running WebGPURenderingTest");
-        engine->m_Test = new WebGPURenderingTest();
+        if (HasArgument("bind-group-cache-lifetime"))
+        {
+            dmLogInfo("test_app_graphics: running WebGPUBindGroupLifetimeTest");
+            engine->m_Test = new WebGPUBindGroupLifetimeTest();
+        }
+        else if (HasArgument("uniform-frame-reuse"))
+        {
+            dmLogInfo("test_app_graphics: running WebGPUUniformFrameReuseTest");
+            engine->m_Test = new WebGPUUniformFrameReuseTest();
+        }
+        else if (HasArgument("webgpu-blending"))
+        {
+            dmLogInfo("test_app_graphics: running WebGPUBlendTest");
+            engine->m_Test = new WebGPUBlendTest();
+        }
+        else
+        {
+            dmLogInfo("test_app_graphics: running WebGPURenderingTest");
+            engine->m_Test = new WebGPURenderingTest();
+        }
     }
 #endif
     else
@@ -2435,6 +3246,10 @@ static void EngineDestroy(void* _engine)
     if (engine->m_JobContext)
         JobSystemDestroy(engine->m_JobContext);
 
+    dmPlatform::CloseWindow(engine->m_Window);
+    dmPlatform::DeleteWindow(engine->m_Window);
+    engine->m_Window = 0;
+
     engine->m_WasDestroyed++;
 }
 
@@ -2456,7 +3271,7 @@ static UpdateResult EngineUpdate(void* _engine)
 
     dmPlatform::PollEvents(engine->m_Window);
 
-    if (engine->m_WindowClosed)
+    if (engine->m_CloseRequested)
     {
         return RESULT_EXIT;
     }
@@ -2560,7 +3375,7 @@ static bool InstallAdapter(int argc, char **argv)
         }
     }
 
-    if (!dmGraphics::InstallAdapter(family))
+    if (dmGraphics::InstallAdapter(family) != dmGraphics::RESULT_OK)
     {
         dmLogError("Unable to install %s graphics adapter.", GetAdapterName(family));
         return false;
@@ -2572,6 +3387,14 @@ static bool InstallAdapter(int argc, char **argv)
         return false;
     }
     return true;
+}
+
+// A close request must stop the test loop while keeping the native window available for graphics teardown.
+TEST(App, DeferWindowClose)
+{
+    EngineCtx engine = {};
+    ASSERT_EQ(0, OnWindowClose(&engine));
+    ASSERT_TRUE(engine.m_CloseRequested);
 }
 
 TEST(App, Run)
@@ -2606,6 +3429,7 @@ TEST(App, Run)
     ASSERT_EQ(1, g_EngineCtx.m_WasCreated);
     //ASSERT_EQ(200, g_EngineCtx.m_WasRun);
     ASSERT_EQ(1, g_EngineCtx.m_WasDestroyed);
+    ASSERT_EQ((HWindow)0, g_EngineCtx.m_Window);
     ASSERT_EQ(1, g_EngineCtx.m_WasResultCalled);
 }
 
@@ -2613,6 +3437,12 @@ extern "C" void dmExportedSymbols();
 #if defined(DM_TEST_GRAPHICS_CAPTURE)
 int RunGraphicsCapture(int argc, char** argv);
 #endif
+
+static void FinalizeLogAndSockets()
+{
+    dmLog::LogFinalize();
+    dmSocket::Finalize();
+}
 
 int main(int argc, char **argv)
 {
@@ -2622,10 +3452,17 @@ int main(int argc, char **argv)
     dmHashEnableReverseHash(true);
 
     dmExportedSymbols();
+    // The debug logger opens a TCP socket.
+    dmSocket::Result socket_result = dmSocket::Initialize();
+    if (socket_result != dmSocket::RESULT_OK)
+    {
+        fprintf(stderr, "Failed to initialize sockets for the test logger: %s\n", dmSocket::ResultToString(socket_result));
+        return 1;
+    }
+
     dmLog::LogParams params;
     dmLog::LogInitialize(&params);
-    // Stop the log thread before process teardown destroys its locks.
-    atexit(dmLog::LogFinalize);
+    atexit(FinalizeLogAndSockets);
 
 #if defined(DM_TEST_GRAPHICS_CAPTURE)
     int capture_result = RunGraphicsCapture(argc, argv);

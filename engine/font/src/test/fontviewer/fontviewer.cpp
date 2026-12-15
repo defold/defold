@@ -35,10 +35,10 @@
 #include <dmsdk/graphics/graphics.h>
 #include <graphics/graphics.h>
 #include <platform/window.hpp>
+#include <platform/window_desktop.h>
 
-#include <graphics_private.h>
 #include <test/graphics_test_sanitizers.h>
-#include <test/test_graphics_util.h>
+#include <graphics/test_graphics_util.h>
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -62,7 +62,7 @@
 #include "font-df.fp.embed.h"
 
 #include "fontviewer_nuklear.h"
-#include "fontviewer_macos.h"
+#include "fontviewer_input.h"
 #include "fontviewer_vector_font.h"
 
 #include <font.h>
@@ -369,7 +369,7 @@ struct Viewer
 static int OnWindowClose(void* user_data)
 {
     ((Viewer*)user_data)->m_Closed = true;
-    return 1;
+    return 0; // Finalize needs the window's graphics context to release resources.
 }
 
 static bool ReadTextFile(const char* path, dmArray<char>* output)
@@ -2562,7 +2562,7 @@ static void MoveEditorCaret(Viewer* viewer, ArrowKey arrow_key, bool extend_sele
     viewer->m_RenderUpdateRequested = true;
 }
 
-static ArrowKey GetPressedArrowKey(const FontViewerMacOSInput& input)
+static ArrowKey GetPressedArrowKey(const FontViewerInput& input)
 {
     if (input.m_LeftDown)
     {
@@ -3260,23 +3260,6 @@ static bool UploadRenderData(Viewer* viewer)
     return FontViewerVectorFontUpload(viewer->m_VectorFont, viewer->m_Context);
 }
 
-static bool HasAnimatedEffects(HTextLayout layout)
-{
-    const TextLayout* internal = (const TextLayout*)layout;
-
-    for (uint32_t i = 0; i < internal->m_Effects.Size(); ++i)
-    {
-        if ((internal->m_Effects[i].m_Type == TEXT_EFFECT_SHAKE && internal->m_Effects[i].m_Shake.m_Hz != 0.0f) ||
-            (internal->m_Effects[i].m_Type == TEXT_EFFECT_WAVE && internal->m_Effects[i].m_Wave.m_Hz != 0.0f) ||
-            (internal->m_Effects[i].m_Type == TEXT_EFFECT_GRADIENT && internal->m_Effects[i].m_Gradient.m_Hz != 0.0f))
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 static bool RefreshRenderData(Viewer* viewer)
 {
     // Preserve the main shaped layout, glyph cache, atlas, shaders, and texture.
@@ -3313,8 +3296,8 @@ static bool RefreshRenderData(Viewer* viewer)
 
 static void HandleInput(Viewer* viewer)
 {
-    FontViewerMacOSInput input;
-    FontViewerMacOSPollInput(viewer->m_Window, WINDOW_WIDTH, WINDOW_HEIGHT, &input);
+    FontViewerInput input;
+    FontViewerPollInput(viewer->m_Window, WINDOW_WIDTH, WINDOW_HEIGHT, &input);
     const bool             window_active = dmPlatform::GetWindowStateParam(viewer->m_Window, WINDOW_STATE_ACTIVE) != 0;
     const int32_t          mouse_x = input.m_MouseX;
     const int32_t          mouse_y = input.m_MouseY;
@@ -3333,7 +3316,7 @@ static void HandleInput(Viewer* viewer)
 
     if (link_cursor != viewer->m_LinkCursor)
     {
-        FontViewerMacOSSetLinkCursor(viewer->m_Window, link_cursor);
+        FontViewerSetLinkCursor(viewer->m_Window, link_cursor);
         viewer->m_LinkCursor = link_cursor;
     }
     const int32_t          wheel_delta = window_active ? input.m_MouseWheel - viewer->m_PreviousMouseWheel : 0;
@@ -3572,6 +3555,7 @@ static bool Initialize(Viewer* viewer)
     window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
     window_params.m_CloseCallback = OnWindowClose;
     window_params.m_CloseCallbackUserData = viewer;
+    window_params.m_StorePlacement = true;
     window_params.m_Hidden = viewer->m_ExportMode ? 1 : 0;
     if (dmPlatform::OpenWindow(viewer->m_Window, window_params) != WINDOW_RESULT_OK)
     {
@@ -3579,7 +3563,7 @@ static bool Initialize(Viewer* viewer)
     }
     if (!viewer->m_ExportMode)
     {
-        FontViewerMacOSInstallInput(viewer->m_Window, OnKeyboardChar, OnKeyboardMarkedText, viewer);
+        FontViewerInstallInput(viewer->m_Window, OnKeyboardChar, OnKeyboardMarkedText, viewer);
         dmPlatform::ShowWindow(viewer->m_Window);
     }
 
@@ -3664,8 +3648,9 @@ static void Finalize(Viewer* viewer)
     {
         if (!viewer->m_ExportMode)
         {
-            FontViewerMacOSDestroyLinkCursor(viewer->m_Window);
+            FontViewerDestroyLinkCursor(viewer->m_Window);
         }
+
         dmPlatform::CloseWindow(viewer->m_Window);
         dmPlatform::DeleteWindow(viewer->m_Window);
     }
@@ -4264,7 +4249,7 @@ int             main(int argc, char** argv)
     dmExportedSymbols();
     dmLog::LogParams log_params;
     dmLog::LogInitialize(&log_params);
-    if (!dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_OPENGL))
+    if (dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_OPENGL) != dmGraphics::RESULT_OK)
     {
         dmLogError("Unable to install the OpenGL graphics adapter");
         dmLog::LogFinalize();
@@ -4299,6 +4284,11 @@ int             main(int argc, char** argv)
         const float    delta_time = (frame_time - previous_frame_time) / 1000000.0f;
         previous_frame_time = frame_time;
         dmPlatform::PollEvents(viewer.m_Window);
+        if (viewer.m_Closed)
+        {
+            break;
+        }
+
         HandleInput(&viewer);
         // Process only the heaviest requested update. Each heavier path also
         // subsumes and clears the lighter pending work.
@@ -4333,7 +4323,7 @@ int             main(int argc, char** argv)
                 continue;
             }
         }
-        if (!viewer.m_Layouts.Empty() && HasAnimatedEffects(viewer.m_Layouts[0]))
+        if (!viewer.m_Layouts.Empty() && TextLayoutHasAnimatedEffects(viewer.m_Layouts[0]))
         {
             TextLayoutUpdate(viewer.m_Layouts[0], delta_time);
 
@@ -4348,9 +4338,16 @@ int             main(int argc, char** argv)
         Draw(&viewer, 0, 0);
         if (auto_exit && ++frame_count == 2)
         {
-            viewer.m_Closed = true;
+            dmPlatform::RequestClose(viewer.m_Window);
+            if (!viewer.m_Closed || !dmPlatform::GetWindowStateParam(viewer.m_Window, WINDOW_STATE_OPENED))
+            {
+                dmLogError("Font viewer did not defer window destruction until graphics cleanup.");
+                Finalize(&viewer);
+                return 1;
+            }
         }
     }
+
     Finalize(&viewer);
     return 0;
 }

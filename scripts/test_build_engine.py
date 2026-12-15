@@ -41,6 +41,7 @@ class SanitizerFeatureTests(unittest.TestCase):
         configuration.dynamo_home = '/defold/tmp/dynamo_home'
         configuration.host = configuration.target_platform = 'arm64-linux'
         configuration.build_options = ['--with-msan']
+        configuration.tool_checks = mock.Mock()
         configuration.check_sdk = mock.Mock()
         configuration._form_env = mock.Mock(return_value={})
         calls = mock.Mock()
@@ -132,6 +133,28 @@ class WasmTestSupportTests(unittest.TestCase):
         self.configuration.target_platform = 'wasm_pthread-web'
         self.assertFalse(self.configuration._can_run_tests())
         self.configuration._find_wasm_test_runner.assert_not_called()
+
+
+class ArchiveUploadTests(unittest.TestCase):
+    # The selector must be able to identify the producing attempt on the final object after redirects.
+    def test_archive_records_github_run_on_uploaded_file(self):
+        configuration = build.Configuration.__new__(build.Configuration)
+        configuration.archive_path = 's3://example.invalid/archive'
+        configuration.channel = 'alpha'
+        configuration.thread_pool = object()
+        configuration.futures = []
+        configuration._log = lambda message: None
+        bucket = mock.Mock()
+        with mock.patch.dict(os.environ, {'GITHUB_RUN_ID': '99', 'GITHUB_RUN_ATTEMPT': '2'}), \
+                mock.patch.object(build.s3, 'get_bucket', return_value=bucket), \
+                mock.patch.object(build, 'Future', side_effect=lambda pool, function: function):
+            configuration.upload_to_archive('bob.jar', 'commit/bob/bob.jar')
+            configuration.wait_uploads()
+        bucket.upload_file.assert_called_once_with('bob.jar', 'archive/alpha/commit/bob/bob.jar',
+                                                   ExtraArgs={'Metadata': {'github-run': '99/2'}})
+        bucket.put_object.assert_called_once_with(
+            Key='archive/commit/bob/bob.jar', Body='0',
+            WebsiteRedirectLocation='https://example.invalid/archive/alpha/commit/bob/bob.jar')
 
 
 class SourceBuiltToolArchiveTests(unittest.TestCase):

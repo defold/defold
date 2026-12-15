@@ -255,6 +255,9 @@ namespace dmPhysics
         uint8_t :7;
     };
 
+    /// Whether the linked 3D implementation uses Box3D.
+    bool IsBox3DBackend();
+
     /**
      * Create a new physics 3D context.
      *
@@ -314,6 +317,8 @@ namespace dmPhysics
         SetWorldTransformCallback m_SetWorldTransformCallback;
         /// max number of collision objects
         uint32_t m_MaxCollisionObjectsCount;
+        /// Full world matrix and authored world rotation before scaling, for backends that bake shear into shapes.
+        const dmVMath::Matrix4& (*m_GetWorldMatrixCallback)(void* user_data, dmVMath::Quat & world_rotation);
     };
 
     /**
@@ -626,7 +631,10 @@ namespace dmPhysics
         uint16_t m_Bullet : 1;
         /// Whether the object is enabled from the start or not, default is 1
         uint16_t m_Enabled : 1;
-        uint16_t :14;
+        /// Event subscriptions used when creating native shapes.
+        uint16_t            m_EventCollision : 1;
+        uint16_t            m_EventContact : 1;
+        uint16_t            m_EventTrigger : 1;
     };
 
     /**

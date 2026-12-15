@@ -38,6 +38,8 @@ var LibraryDefoldPlatform = {
     buttons: 0,
     mouseLeftButtonFromTouch: false,
     mousePositionFromTouch: false,
+    mouseScaleX: 1,
+    mouseScaleY: 1,
     keys: 0,
     initWindowWidth: 640,
     initWindowHeight: 480,
@@ -52,12 +54,31 @@ var LibraryDefoldPlatform = {
     isFullscreen: false,
     isPointerLocked: false,
     mouseTouchId:null,
+    contextCanvas: null,
+    contextUsesWebGL: false,
+    contextDisableDepthStencil: false,
+    canvasResizeObserver: null,
+    canvasLayoutObserver: null,
+    canvasResized: false,
 
 /*******************************************************************************
  * DOM EVENT CALLBACKS
  ******************************************************************************/
 
-    DOMToNativeKeyCode: function(keycode, code) {
+    DOMToNativeKeyCode: function(keycode, code, key, location) {
+      // Use the reported modifier identity to preserve Ctrl/Alt swaps configured in the OS.
+      switch (key) {
+        case "Shift":    keycode = 16; break;
+        case "Control":  keycode = 17; break;
+        case "Alt":
+        case "AltGraph": keycode = 18; break;
+      }
+
+      // Prefer the reported side; physical codes provide it when location is unavailable.
+      // Include MetaRight when XKB maps it to AltGraph without a left/right location.
+      var right = location === 2 || (location !== 1 &&
+          (code === "ShiftRight" || code === "ControlRight" || code === "AltRight" || code === "MetaRight"));
+
       switch (keycode) {
         case 0x08: return 295 ; // DOM_VK_BACKSPACE -> NATIVE_KEY_BACKSPACE
         case 0x09: return 293 ; // DOM_VK_TAB -> NATIVE_KEY_TAB
@@ -90,13 +111,14 @@ var LibraryDefoldPlatform = {
         case 0x23: return 301 ; // DOM_VK_END -> NATIVE_KEY_END
         case 0x2d: return 296 ; // DOM_VK_INSERT -> NATIVE_KEY_INSERT
         case 0x2E: return 297 ; // DOM_VK_DEL -> NATIVE_KEY_DEL
-        case 16  : return 287 ; // DOM_VK_SHIFT -> NATIVE_KEY_LSHIFT
+        case 16  : return right ? 288 : 287 ; // DOM_VK_SHIFT -> NATIVE_KEY_RSHIFT / NATIVE_KEY_LSHIFT
         case 0x05: return 287 ; // DOM_VK_LEFT_SHIFT -> NATIVE_KEY_LSHIFT
         case 0x06: return 288 ; // DOM_VK_RIGHT_SHIFT -> NATIVE_KEY_RSHIFT
-        case 17  : return 289 ; // DOM_VK_CONTROL -> NATIVE_KEY_LCTRL
+        case 17  : return right ? 290 : 289 ; // DOM_VK_CONTROL -> NATIVE_KEY_RCTRL / NATIVE_KEY_LCTRL
         case 0x03: return 289 ; // DOM_VK_LEFT_CONTROL -> NATIVE_KEY_LCTRL
         case 0x04: return 290 ; // DOM_VK_RIGHT_CONTROL -> NATIVE_KEY_RCTRL
-        case 18  : return 291 ; // DOM_VK_ALT -> NATIVE_KEY_LALT
+        case 18  :
+        case 225 : return right ? 292 : 291 ; // DOM_VK_ALT / DOM_VK_ALTGR -> NATIVE_KEY_RALT / NATIVE_KEY_LALT
         case 0x02: return 291 ; // DOM_VK_LEFT_ALT -> NATIVE_KEY_LALT
         case 0x01: return 292 ; // DOM_VK_RIGHT_ALT -> NATIVE_KEY_RALT
         case 96  : return 302 ; // NATIVE_KEY_KP_0
@@ -111,9 +133,14 @@ var LibraryDefoldPlatform = {
         case 105 : return 311 ; // NATIVE_KEY_KP_9
       }
 
-      // Map additional keys not already mapped to any Native keys
-      // We use KeyEvent.code here as it represents a physical key on the keyboard
+      // Physical codes are a fallback: explicit keyCode mappings must win for remapped keys.
       switch (code) {
+        case "ShiftLeft":
+        case "ShiftRight":    return keycode || (right ? 288 : 287); // NATIVE_KEY_RSHIFT / NATIVE_KEY_LSHIFT
+        case "ControlLeft":
+        case "ControlRight":  return keycode || (right ? 290 : 289); // NATIVE_KEY_RCTRL / NATIVE_KEY_LCTRL
+        case "AltLeft":
+        case "AltRight":      return keycode || (right ? 292 : 291); // NATIVE_KEY_RALT / NATIVE_KEY_LALT
         case "Minus":         return 45  ; // -
         case "Period":        return 46  ; // .
         case "Comma":         return 44  ; // ,
@@ -171,16 +198,60 @@ var LibraryDefoldPlatform = {
         }
     },
 
-    addEventListenerCanvas:function (type, listener, useCapture) {
-          if (typeof Module['canvas'] !== 'undefined') {
-              Module['canvas'].addEventListener(type, listener, useCapture);
-          }
-      },
+    setCanvasEventListeners: function(canvas, enabled) {
+        if (!canvas) return;
+        var method = enabled ? 'addEventListener' : 'removeEventListener';
+        canvas[method]('touchstart', DefoldPlatform.onTouchStart, true);
+        canvas[method]('touchend', DefoldPlatform.onTouchEnd, true);
+        canvas[method]('touchcancel', DefoldPlatform.onTouchCancel, true);
+        canvas[method]('touchmove', DefoldPlatform.onTouchMove, true);
+        canvas[method]('focus', DefoldPlatform.onFocus, true);
+        canvas[method]('blur', DefoldPlatform.onBlur, true);
+    },
 
-    removeEventListenerCanvas:function (type, listener, useCapture) {
-        if (typeof Module['canvas'] !== 'undefined') {
-            Module['canvas'].removeEventListener(type, listener, useCapture);
+    prepareCanvas: function(useWebGL, disableDepthStencil) {
+        var previous = Module['canvas'];
+        if (previous === DefoldPlatform.contextCanvas &&
+            (useWebGL !== DefoldPlatform.contextUsesWebGL || (useWebGL && disableDepthStencil !== DefoldPlatform.contextDisableDepthStencil))) {
+            // A canvas cannot switch APIs or WebGL context attributes, even after its
+            // graphics context is destroyed. Preserve its DOM attributes and
+            // reconnect the platform and loader listeners on a fresh canvas.
+            var canvas = previous.cloneNode(true);
+            var focused = document.activeElement === previous;
+            DefoldPlatform.setCanvasEventListeners(previous, false);
+            if (Module['setCanvasEventListeners']) Module['setCanvasEventListeners'](previous, false);
+            if (previous.parentNode) previous.parentNode.replaceChild(canvas, previous);
+            Module['canvas'] = canvas;
+            if (Module['fullScreenContainer'] === previous) Module['fullScreenContainer'] = canvas;
+            // Restore focus before reconnecting callbacks into the initializing engine.
+            if (focused) canvas.focus();
+            DefoldPlatform.setCanvasEventListeners(canvas, true);
+            if (Module['setCanvasEventListeners']) Module['setCanvasEventListeners'](canvas, true);
         }
+        DefoldPlatform.contextCanvas = Module['canvas'];
+        DefoldPlatform.contextUsesWebGL = useWebGL;
+        DefoldPlatform.contextDisableDepthStencil = disableDepthStencil;
+    },
+
+    disconnectCanvasObservers: function() {
+        if (DefoldPlatform.canvasResizeObserver) {
+            DefoldPlatform.canvasResizeObserver.disconnect();
+            DefoldPlatform.canvasResizeObserver = null;
+        }
+        if (DefoldPlatform.canvasLayoutObserver) {
+            DefoldPlatform.canvasLayoutObserver.disconnect();
+            DefoldPlatform.canvasLayoutObserver = null;
+        }
+        DefoldPlatform.canvasResized = false;
+    },
+
+    consumeCanvasResize: function() {
+        var resized = DefoldPlatform.canvasResized;
+        if (DefoldPlatform.canvasResizeObserver && DefoldPlatform.canvasResizeObserver.takeRecords().length) {
+            resized = true;
+        }
+        DefoldPlatform.canvasResized = false;
+        return resized;
     },
 
     isCanvasActive: function(event) {
@@ -221,7 +292,7 @@ var LibraryDefoldPlatform = {
     onKeyChanged: function(event, status) {
       if (!DefoldPlatform.isCanvasActive(event)) { return; }
 
-      var key = DefoldPlatform.DOMToNativeKeyCode(event.keyCode, event.code);
+      var key = DefoldPlatform.DOMToNativeKeyCode(event.keyCode, event.code, event.key, event.location);
       if (key) {
         DefoldPlatform.keys[key] = status;
         if (DefoldPlatform.keyFunc) {
@@ -269,7 +340,7 @@ var LibraryDefoldPlatform = {
        */
       var lastX = Browser.mouseX;
       var lastY = Browser.mouseY;
-      Browser.calculateMouseEvent(event);
+      DefoldPlatform.calculateMouseEvent(event);
       DefoldPlatform.mousePositionFromTouch = false;
       var newX = Browser.mouseX;
       var newY = Browser.mouseY;
@@ -283,14 +354,11 @@ var LibraryDefoldPlatform = {
     onMouseButtonChanged: function(event, status) {
       if (!DefoldPlatform.isCanvasActive(event)) { return; }
 
-      if (DefoldPlatform.mouseButtonFunc == null) {
-        return;
-      }
-
-      Browser.calculateMouseEvent(event);
+      // The engine polls the mouse position even without a button callback.
+      DefoldPlatform.calculateMouseEvent(event);
       DefoldPlatform.mousePositionFromTouch = false;
 
-      if (event.target != Module["canvas"]) {
+      if (DefoldPlatform.mouseButtonFunc == null || event.target != Module["canvas"]) {
         return;
       }
 
@@ -353,19 +421,40 @@ var LibraryDefoldPlatform = {
       DefoldPlatform.touchWasFinished(event, DefoldPlatform.NATIVE_PHASE_CANCELLED);
     },
 
-    convertCoordinatesFromMonitorToWebGLPixels: function(x,y) {
+    getCanvasRect: function() {
         var rect = Module['canvas'].getBoundingClientRect();
-        var canvasWidth = rect.right - rect.left;
-        var canvasHeight = rect.bottom - rect.top;
+        var width = rect.right - rect.left;
+        var height = rect.bottom - rect.top;
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
+            Module['canvas'].width <= 0 || Module['canvas'].height <= 0) {
+          return null;
+        }
+        DefoldPlatform.mouseScaleX = Module['canvas'].width / width;
+        DefoldPlatform.mouseScaleY = Module['canvas'].height / height;
+        return rect;
+    },
 
+    calculateMouseEvent: function(event) {
+        if (Browser.pointerLock || DefoldPlatform.getCanvasRect()) {
+          Browser.calculateMouseEvent(event);
+        } else {
+          var coord = DefoldPlatform.convertCoordinatesFromMonitorToWebGLPixels(event.clientX, event.clientY);
+          Browser.mouseX = coord[0];
+          Browser.mouseY = coord[1];
+        }
+    },
+
+    convertCoordinatesFromMonitorToWebGLPixels: function(x,y) {
+        var rect = DefoldPlatform.getCanvasRect() || Module['canvas'].getBoundingClientRect();
+        var width = rect.right - rect.left;
+        var height = rect.bottom - rect.top;
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) {
+          return [0, 0];
+        }
         var canvasX = x - rect.left;
         var canvasY = y - rect.top;
-
-        var canvasXNormalized = canvasX / canvasWidth;
-        var canvasYNormalized = canvasY / canvasHeight;
-
-        var finalX = Module['canvas'].width * canvasXNormalized;
-        var finalY = Module['canvas'].height * canvasYNormalized;
+        var finalX = canvasX * DefoldPlatform.mouseScaleX;
+        var finalY = canvasY * DefoldPlatform.mouseScaleY;
         return [finalX, finalY];
     },
 
@@ -750,12 +839,7 @@ var LibraryDefoldPlatform = {
     DefoldPlatform.addEventListener("mouseup", DefoldPlatform.onMouseButtonUp, true);
     DefoldPlatform.addEventListener('DOMMouseScroll', DefoldPlatform.onMouseWheel, { capture: true, passive: false });
     DefoldPlatform.addEventListener('mousewheel', DefoldPlatform.onMouseWheel, { capture: true, passive: false });
-    DefoldPlatform.addEventListenerCanvas('touchstart', DefoldPlatform.onTouchStart, true);
-    DefoldPlatform.addEventListenerCanvas('touchend', DefoldPlatform.onTouchEnd, true);
-    DefoldPlatform.addEventListenerCanvas('touchcancel', DefoldPlatform.onTouchCancel, true);
-    DefoldPlatform.addEventListenerCanvas('touchmove', DefoldPlatform.onTouchMove, true);
-    DefoldPlatform.addEventListenerCanvas('focus', DefoldPlatform.onFocus, true);
-    DefoldPlatform.addEventListenerCanvas('blur', DefoldPlatform.onBlur, true);
+    DefoldPlatform.setCanvasEventListeners(Module['canvas'], true);
 
     // The browser can still be in fullscreen or pointer lock from a previous
     // engine instance, since a reboot keeps the canvas and dmNativeTerminate leaves
@@ -815,6 +899,7 @@ var LibraryDefoldPlatform = {
   },
 
   dmNativeTerminate: () => {
+    DefoldPlatform.disconnectCanvasObservers();
     DefoldPlatform.removeEventListener("pagehide", DefoldPlatform.onWindowClose, true);
     DefoldPlatform.removeEventListener("gamepadconnected", DefoldPlatform.onJoystickConnected, true);
     DefoldPlatform.removeEventListener("gamepaddisconnected", DefoldPlatform.onJoystickDisconnected, true);
@@ -826,12 +911,7 @@ var LibraryDefoldPlatform = {
     DefoldPlatform.removeEventListener("mouseup", DefoldPlatform.onMouseButtonUp, true);
     DefoldPlatform.removeEventListener('DOMMouseScroll', DefoldPlatform.onMouseWheel, { capture: true, passive: false });
     DefoldPlatform.removeEventListener('mousewheel', DefoldPlatform.onMouseWheel, { capture: true, passive: false });
-    DefoldPlatform.removeEventListenerCanvas('touchstart', DefoldPlatform.onTouchStart, true);
-    DefoldPlatform.removeEventListenerCanvas('touchend', DefoldPlatform.onTouchEnd, true);
-    DefoldPlatform.removeEventListenerCanvas('touchcancel', DefoldPlatform.onTouchCancel, true);
-    DefoldPlatform.removeEventListenerCanvas('touchmove', DefoldPlatform.onTouchMove, true);
-    DefoldPlatform.removeEventListenerCanvas('focus', DefoldPlatform.onFocus, true);
-    DefoldPlatform.removeEventListenerCanvas('blur', DefoldPlatform.onBlur, true);
+    DefoldPlatform.setCanvasEventListeners(Module['canvas'], false);
 
     // Fullscreen and pointer lock listeners are otherwise only removed by their
     // own change handlers, so they survive termination if we exit while active.
@@ -862,7 +942,12 @@ var LibraryDefoldPlatform = {
   },
 
   dmNativeOpenWindowJS__deps: ['$Browser'],
-  dmNativeOpenWindowJS: function(width, height, alphabits, samples, fullscreen, highDPI, useWebGL, webglVersion) {
+  dmNativeOpenWindowJS: function(width, height, alphabits, samples, fullscreen, highDPI, useWebGL, webglVersion, disableDepthStencil) {
+    DefoldPlatform.disconnectCanvasObservers();
+    DefoldPlatform.prepareCanvas(!!useWebGL, !!disableDepthStencil);
+    DefoldPlatform.mouseScaleX = 1;
+    DefoldPlatform.mouseScaleY = 1;
+    DefoldPlatform.getCanvasRect();
     if (width == 0 && height > 0) {
       width = 4 * height / 3;
     }
@@ -873,8 +958,8 @@ var LibraryDefoldPlatform = {
     DefoldPlatform.params[6] = 8; // WINDOW_STATE_GREEN_BITS
     DefoldPlatform.params[7] = 8; // WINDOW_STATE_BLUE_BITS
     DefoldPlatform.params[8] = alphabits; // WINDOW_STATE_ALPHA_BITS
-    DefoldPlatform.params[9] = 32; // WINDOW_STATE_DEPTH_BITS
-    DefoldPlatform.params[10] = 8; // WINDOW_STATE_STENCIL_BITS
+    DefoldPlatform.params[9] = disableDepthStencil ? 0 : 32; // WINDOW_STATE_DEPTH_BITS
+    DefoldPlatform.params[10] = disableDepthStencil ? 0 : 8; // WINDOW_STATE_STENCIL_BITS
 
     if (!fullscreen) {
       DefoldPlatform.initWindowWidth = width;
@@ -913,14 +998,30 @@ var LibraryDefoldPlatform = {
             contextAttributes.majorVersion = 1; // Try WebGL 1
             Module.ctx = Browser.createContext(Module['canvas'], true, true, contextAttributes);
         }
+        if (Module.ctx == null) {
+            return 0; // GL_FALSE
+        }
+    }
+    // Even a same-size attribute write discards WebGPU's acquired canvas texture.
+    // Drain records during polling so synchronous Lua/JavaScript resizes are seen
+    // before submission, without calling native resize callbacks from a microtask.
+    DefoldPlatform.canvasResizeObserver = new MutationObserver(function() {
+        DefoldPlatform.canvasResized = true;
+    });
+    DefoldPlatform.canvasResizeObserver.observe(Module['canvas'], {
+        attributes: true, attributeFilter: ['width', 'height']
+    });
+    // CSS layout changes affect pointer scaling without invalidating the drawing buffer.
+    if (typeof ResizeObserver !== 'undefined') {
+        DefoldPlatform.canvasLayoutObserver = new ResizeObserver(DefoldPlatform.getCanvasRect);
+        DefoldPlatform.canvasLayoutObserver.observe(Module['canvas']);
     }
     return 1; // GL_TRUE
   },
 
   dmNativeCloseWindow: function() {
-    if (DefoldPlatform.closeFunc) {
-      {{{ makeDynCall('i', 'DefoldPlatform.closeFunc') }}}();
-    }
+    // Programmatic teardown, including graphics fallback, is not a user-close event.
+    DefoldPlatform.disconnectCanvasObservers();
     delete Module.ctx;
   },
 
@@ -934,8 +1035,22 @@ var LibraryDefoldPlatform = {
   },
 
   dmNativeSetWindowSize: function(width, height) {
-      Browser.setCanvasSize(width, height);
-      if (DefoldPlatform.resizeFunc) {
+      if (width === 0 || height === 0) {
+        // Browser.setCanvasSize treats zero as reuse of its cached native dimensions.
+        var canvas = Module['canvas'];
+        canvas.widthNative = width;
+        canvas.heightNative = height;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+      } else {
+        Browser.setCanvasSize(width, height);
+      }
+      var resized = DefoldPlatform.consumeCanvasResize() ||
+                    DefoldPlatform.prevWidth != width || DefoldPlatform.prevHeight != height;
+      DefoldPlatform.prevWidth = width;
+      DefoldPlatform.prevHeight = height;
+      DefoldPlatform.getCanvasRect();
+      if (resized && DefoldPlatform.resizeFunc) {
         {{{ makeDynCall('vii', 'DefoldPlatform.resizeFunc') }}}(width, height);
       }
   },
@@ -947,20 +1062,35 @@ var LibraryDefoldPlatform = {
   dmNativeSwapBuffers__deps: ['dmNativeSetWindowSize'],
   dmNativeSwapBuffers: function() {
 
+    var resized = DefoldPlatform.consumeCanvasResize();
     var width = Module['canvas'].width;
     var height = Module['canvas'].height;
 
     if (DefoldPlatform.isFullscreen) {
       var dpi = Module['getPixelRatio'](DefoldPlatform.params[21]); // WINDOW_STATE_HIGH_DPI
-      width = Math.max(1, Math.floor(window.innerWidth * dpi));
-      height = Math.max(1, Math.floor(window.innerHeight * dpi));
+      width = Math.floor(window.innerWidth * dpi);
+      height = Math.floor(window.innerHeight * dpi);
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) {
+        return;
+      }
     }
 
-    if (DefoldPlatform.prevWidth != width || DefoldPlatform.prevHeight != height ||
+    if (resized || DefoldPlatform.prevWidth != width || DefoldPlatform.prevHeight != height ||
         Module['canvas'].width != width || Module['canvas'].height != height) {
-      DefoldPlatform.prevWidth = width;
-      DefoldPlatform.prevHeight = height;
-      _dmNativeSetWindowSize(width, height);
+      var canvas = Module['canvas'];
+      if (canvas.width != width || canvas.height != height) {
+        _dmNativeSetWindowSize(width, height);
+      } else {
+        // The page already changed the drawing buffer. Preserve its dimensions and CSS.
+        DefoldPlatform.prevWidth = width;
+        DefoldPlatform.prevHeight = height;
+        canvas.widthNative = width;
+        canvas.heightNative = height;
+        DefoldPlatform.getCanvasRect();
+        if (DefoldPlatform.resizeFunc) {
+          {{{ makeDynCall('vii', 'DefoldPlatform.resizeFunc') }}}(width, height);
+        }
+      }
     }
   },
 
@@ -987,7 +1117,11 @@ var LibraryDefoldPlatform = {
   },
 
   /* Video mode functions */
-  dmNativePollEvents: function() {},
+  dmNativePollEvents__deps: ['dmNativeSwapBuffers'],
+  dmNativePollEvents: function() {
+    // Resize detection must also run when a zero-size surface prevents rendering.
+    _dmNativeSwapBuffers();
+  },
 
   dmNativeGetKey: function(key) {
     return DefoldPlatform.keys[key];

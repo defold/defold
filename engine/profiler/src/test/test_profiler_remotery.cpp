@@ -21,10 +21,14 @@
 
 #include <string.h>
 
+#include <dlib/atomic.h>
+#include <dlib/condition_variable.h>
 #include <dlib/configfile.h>
 #include <dlib/dstrings.h>
+#include <dlib/mutex.h>
 #include <dlib/profile.h>
 #include <dlib/socket.h>
+#include <dlib/thread.h>
 #include <extension.hpp>
 
 #include "remotery/lib/Remotery.h"
@@ -87,11 +91,49 @@ public:
     dmSocket::Socket m_BlockingSocket;
     dmExtension::AppParams m_Params;
     rmtSettings m_Settings;
+    int32_atomic_t m_AllocationCount;
+
+    static void* Allocate(void* context, rmtU32 size)
+    {
+        ProfilerRemoteryLifecycleTest* self = (ProfilerRemoteryLifecycleTest*)context;
+        void* ptr = self->m_Settings.malloc(self->m_Settings.mm_context, size);
+        if (ptr)
+        {
+            dmAtomicIncrement32(&self->m_AllocationCount);
+        }
+        return ptr;
+    }
+
+    static void* Reallocate(void* context, void* ptr, rmtU32 size)
+    {
+        ProfilerRemoteryLifecycleTest* self = (ProfilerRemoteryLifecycleTest*)context;
+        void* new_ptr = self->m_Settings.realloc(self->m_Settings.mm_context, ptr, size);
+        if (!ptr && new_ptr)
+        {
+            dmAtomicIncrement32(&self->m_AllocationCount);
+        }
+        return new_ptr;
+    }
+
+    static void Free(void* context, void* ptr)
+    {
+        ProfilerRemoteryLifecycleTest* self = (ProfilerRemoteryLifecycleTest*)context;
+        if (ptr)
+        {
+            dmAtomicDecrement32(&self->m_AllocationCount);
+        }
+        self->m_Settings.free(self->m_Settings.mm_context, ptr);
+    }
 
     void SetUp()
     {
         m_BlockingSocket = dmSocket::INVALID_SOCKET_HANDLE;
         m_Settings = *rmt_Settings();
+        m_AllocationCount = 0;
+        rmt_Settings()->malloc = Allocate;
+        rmt_Settings()->realloc = Reallocate;
+        rmt_Settings()->free = Free;
+        rmt_Settings()->mm_context = this;
         ExtensionAppParamsInitialize(&m_Params);
         ProfileInitialize();
     }
@@ -108,11 +150,12 @@ public:
         if (m_BlockingSocket != dmSocket::INVALID_SOCKET_HANDLE)
             dmSocket::Delete(m_BlockingSocket);
         *rmt_Settings() = m_Settings;
+        ASSERT_EQ(0, dmAtomicGet32(&m_AllocationCount));
     }
 };
 
 // Verifies that a port conflict leaves Remotery disabled across reboots without
-// corrupting the registry, and that a new app lifecycle can start it (#13602).
+// leaking allocations or corrupting the registry, and that a new app lifecycle can start it (#13602).
 TEST_F(ProfilerRemoteryLifecycleTest, RebootAfterFailedInitialization)
 {
     ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::New(dmSocket::DOMAIN_IPV4, dmSocket::TYPE_STREAM, dmSocket::PROTOCOL_TCP, &m_BlockingSocket));
@@ -132,6 +175,7 @@ TEST_F(ProfilerRemoteryLifecycleTest, RebootAfterFailedInitialization)
     ASSERT_EQ(dmConfigFile::RESULT_OK, dmConfigFile::LoadFromBuffer(config, strlen(config), 0, 0, &m_Params.m_ConfigFile));
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
     ASSERT_EQ((Remotery*)0, rmt_GetGlobalInstance());
+    ASSERT_EQ(0, dmAtomicGet32(&m_AllocationCount));
 
     for (uint32_t i = 0; i < 2; ++i)
     {
@@ -164,6 +208,83 @@ TEST_F(ProfilerRemoteryLifecycleTest, RebootAfterFailedInitialization)
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
     ASSERT_EQ(remotery, rmt_GetGlobalInstance());
     ASSERT_EQ(PROFILE_RESULT_OK, ProfileSetThreadName("RebootWithRemotery"));
+}
+
+// Verifies that app finalization releases Remotery before the profiler frontend,
+// guarding against leaked samples and a live worker after listener removal.
+TEST_F(ProfilerRemoteryLifecycleTest, AppFinalizeBeforeProfileFinalize)
+{
+    const char config[] = "[profiler]\n";
+    ASSERT_EQ(dmConfigFile::RESULT_OK, dmConfigFile::LoadFromBuffer(config, sizeof(config) - 1, 0, 0, &m_Params.m_ConfigFile));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
+    ASSERT_NE((Remotery*)0, rmt_GetGlobalInstance());
+
+    m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_EXIT;
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params));
+    ASSERT_EQ((Remotery*)0, rmt_GetGlobalInstance());
+    ASSERT_EQ(0, dmAtomicGet32(&m_AllocationCount));
+}
+
+struct WorkerScopes
+{
+    dmMutex::HMutex                         m_Mutex;
+    dmConditionVariable::HConditionVariable m_Changed;
+    bool                                    m_Ready;
+    bool                                    m_Finalized;
+};
+
+static void WaitInProfileScope(void* arg)
+{
+    WorkerScopes* worker = (WorkerScopes*)arg;
+    ProfileScopeBegin("Worker", 0);
+    ProfileScopeBegin("CompletedChild", 0);
+    ProfileScopeEnd("CompletedChild", 0);
+    ProfileScopeBegin("Waiting", 0);
+    {
+        DM_MUTEX_SCOPED_LOCK(worker->m_Mutex);
+        worker->m_Ready = true;
+        dmConditionVariable::Signal(worker->m_Changed);
+        while (!worker->m_Finalized)
+        {
+            dmConditionVariable::Wait(worker->m_Changed, worker->m_Mutex);
+        }
+    }
+    ProfileScopeEnd("Waiting", 0);
+    ProfileScopeEnd("Worker", 0);
+}
+
+// A worker can finish its nested scopes after app exit releases the samples still attached to its tree.
+TEST_F(ProfilerRemoteryLifecycleTest, AppFinalizeWithOpenWorkerScopes)
+{
+    rmt_Settings()->port = 0;
+    rmt_Settings()->limit_connections_to_localhost = RMT_TRUE;
+    const char config[] = "[profiler]\n";
+    ASSERT_EQ(dmConfigFile::RESULT_OK, dmConfigFile::LoadFromBuffer(config, sizeof(config) - 1, 0, 0, &m_Params.m_ConfigFile));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
+    ASSERT_NE((Remotery*)0, rmt_GetGlobalInstance());
+
+    WorkerScopes worker = { dmMutex::New(), dmConditionVariable::New(), false, false };
+    dmThread::Thread thread = dmThread::New(WaitInProfileScope, 0x80000, &worker, "profile_worker");
+    dmExtension::Result result;
+    {
+        DM_MUTEX_SCOPED_LOCK(worker.m_Mutex);
+        while (!worker.m_Ready)
+        {
+            dmConditionVariable::Wait(worker.m_Changed, worker.m_Mutex);
+        }
+
+        m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_EXIT;
+        result = dmExtension::AppFinalize(&m_Params);
+        worker.m_Finalized = true;
+        dmConditionVariable::Signal(worker.m_Changed);
+    }
+    dmThread::Join(thread);
+    dmConditionVariable::Delete(worker.m_Changed);
+    dmMutex::Delete(worker.m_Mutex);
+
+    ASSERT_EQ(dmExtension::RESULT_OK, result);
+    ASSERT_EQ((Remotery*)0, rmt_GetGlobalInstance());
+    ASSERT_EQ(0, dmAtomicGet32(&m_AllocationCount));
 }
 
 int main(int argc, char **argv)

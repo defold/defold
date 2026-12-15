@@ -16,6 +16,7 @@
 
 #include <dlib/math.h>
 #include <dlib/array.h>
+#include <dlib/atomic.h>
 #include <dlib/profile.h>
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
@@ -53,7 +54,6 @@ namespace dmGraphics
 
     DM_REGISTER_GRAPHICS_ADAPTER(GraphicsAdapterVulkan, &g_vulkan_adapter, VulkanIsSupported, VulkanRegisterFunctionTable, VulkanGetContext, ADAPTER_FAMILY_PRIORITY_VULKAN);
 
-    static const char* VkResultToStr(VkResult res);
     #define CHECK_VK_ERROR(result) \
     { \
         if(g_VulkanContext->m_BaseContext.m_VerifyGraphicsCalls && result != VK_SUCCESS) { \
@@ -74,7 +74,7 @@ namespace dmGraphics
     static void           BeginRenderPass(VulkanContext* context, HRenderTarget render_target);
 
     #define DM_VK_RESULT_TO_STR_CASE(x) case x: return #x
-    static const char* VkResultToStr(VkResult res)
+    const char* VkResultToStr(VkResult res)
     {
         switch(res)
         {
@@ -170,12 +170,15 @@ namespace dmGraphics
         memset(this, 0, sizeof(*this));
         m_Instance                = vk_instance;
         m_NumFramesInFlight       = DM_MAX_FRAMES_IN_FLIGHT;
+        m_TextureUploadPool.m_IdleBytes     = 0;
+        m_TextureUploadPool.m_ReleaseSerial = 0;
         m_BaseContext.m_DefaultTextureMinFilter = params.m_DefaultTextureMinFilter;
         m_BaseContext.m_DefaultTextureMagFilter = params.m_DefaultTextureMagFilter;
         m_BaseContext.m_VerifyGraphicsCalls     = params.m_VerifyGraphicsCalls;
         m_BaseContext.m_PrintDeviceInfo         = params.m_PrintDeviceInfo;
         m_UseValidationLayers     = params.m_UseValidationLayers;
         m_BaseContext.m_Window                  = params.m_Window;
+        m_BaseContext.m_DisableDepthStencil     = params.m_DisableDepthStencil;
         m_BaseContext.m_Width                   = params.m_Width;
         m_BaseContext.m_Height                  = params.m_Height;
         m_SwapInterval            = params.m_SwapInterval;
@@ -198,16 +201,158 @@ namespace dmGraphics
         return (HContext) g_VulkanContext;
     }
 
+    static inline void TouchResource(VulkanContext* context, DeviceBuffer* buffer)
+    {
+        buffer->m_Allocation.m_Handle.m_LastUsedFrameSlot = context->m_CurrentFrameInFlight;
+    }
+
+    static inline void TouchDrawBuffer(VulkanContext* context, DeviceBuffer* buffer)
+    {
+        TouchResource(context, buffer);
+        // CPU writes go directly into mapped backings. Track the last draw so a backing
+        // can be reused once its frame fence signals.
+        if (buffer->m_MappedBackings)
+        {
+            buffer->m_Allocation.m_LastDrawSerial = context->m_FrameSerial;
+        }
+    }
+
     template <typename T>
     static inline void TouchResource(VulkanContext* context, T* resource)
     {
-        resource->m_Handle.m_LastUsedFrame = context->m_CurrentFrameInFlight;
-
+        resource->m_Handle.m_LastUsedFrameSlot = context->m_CurrentFrameInFlight;
         if (resource->GetType() == RESOURCE_TYPE_TEXTURE)
         {
             VulkanTexture* texture = (VulkanTexture*) resource;
             TouchResource(context, &texture->m_DeviceBuffer);
         }
+    }
+
+    static const uint32_t BUFFER_UPLOAD_MIN_BLOCK_SIZE = 256 * 1024;
+
+    static uint64_t GetBufferUploadCacheBudget(uint64_t used, uint64_t cache_limit)
+    {
+        // Allow room for geometric growth while streaming. Quiet slots shrink to the idle budget.
+        return dmMath::Clamp(2 * used, BUFFER_UPLOAD_IDLE_BUDGET, cache_limit);
+    }
+
+    static void ResetBufferUploadPool(VkDevice device, BufferUploadPool* pool, uint64_t cache_limit)
+    {
+        uint64_t used = 0;
+        uint64_t active_capacity = 0;
+        uint64_t required_capacity = 0;
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            const BufferUploadBlock& block = pool->m_Blocks[i];
+            if (block.m_Cursor)
+            {
+                used += block.m_Cursor;
+                active_capacity += block.m_Allocation.m_Capacity;
+                required_capacity += dmMath::Max(block.m_Cursor, BUFFER_UPLOAD_MIN_BLOCK_SIZE);
+            }
+        }
+
+        const uint64_t budget = GetBufferUploadCacheBudget(used, cache_limit);
+        // If the uploads fit but their blocks do not, rebuild from the next requests.
+        // Keeping an oversized first block can force the same later allocation every frame.
+        const bool rebuild = required_capacity <= budget && active_capacity > budget;
+        uint64_t retained = 0;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            BufferUploadBlock& block = pool->m_Blocks[i];
+            if (rebuild || retained + block.m_Allocation.m_AllocationSize > budget)
+            {
+                DestroyDeviceBufferAllocation(device, &block.m_Allocation);
+            }
+            else
+            {
+                retained += block.m_Allocation.m_AllocationSize;
+                block.m_Cursor = 0;
+                pool->m_Blocks[count++] = block;
+            }
+        }
+
+        pool->m_Blocks.SetSize(count);
+    }
+
+    static void ResetPendingBufferUploadPool(VulkanContext* context)
+    {
+        assert(context->m_PendingBufferUploads.Empty());
+        ResetBufferUploadPool(context->m_LogicalDevice.m_Device, &context->m_PendingBufferUploadPool, BUFFER_UPLOAD_IDLE_BUDGET);
+        context->m_PendingBufferUploadBytes = 0;
+    }
+
+    static void QueueResourceForDestruction(VulkanContext* context, uint8_t frame_slot, const ResourceToDestroy& resource)
+    {
+        ResourcesToDestroyList* resources = context->m_MainResourcesToDestroy[frame_slot];
+        if (resources->Full())
+        {
+            resources->OffsetCapacity(8);
+        }
+        resources->Push(resource);
+    }
+
+    static void DestroyDeviceBufferAllocationDeferred(VulkanContext* context, DeviceBufferAllocation* allocation, HOpaqueHandle pending_upload = INVALID_OPAQUE_HANDLE)
+    {
+        ResourceToDestroy resource;
+        resource.m_PendingUpload = pending_upload;
+        resource.m_ResourceType = RESOURCE_TYPE_DEVICE_BUFFER;
+        resource.m_DeviceBuffer = allocation->m_Handle;
+        allocation->UnmapMemory(context->m_LogicalDevice.m_Device);
+        QueueResourceForDestruction(context, allocation->m_Handle.m_LastUsedFrameSlot, resource);
+        // The deletion queue now owns the handles; the allocation is no longer reusable.
+        *allocation = DeviceBufferAllocation();
+    }
+
+    static void DestroyDeviceBufferDeferred(VulkanContext* context, DeviceBuffer* buffer, HOpaqueHandle pending_upload = INVALID_OPAQUE_HANDLE, bool pending_slice_reserved = false)
+    {
+        assert(buffer && !buffer->m_Destroyed);
+        if (buffer == 0 || buffer->m_Destroyed)
+        {
+            return;
+        }
+
+        // A queued pre-frame copy looks up its destination VkBuffer through the DeviceBuffer
+        // when the batch is recorded. Drop this buffer's copies before deletion or replacement
+        // so a later flush cannot follow a dangling pointer or write old data into the new
+        // allocation. Keep the remaining copies in order because their writes can overlap.
+        if (buffer->m_HasPendingUpload)
+        {
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+            {
+                const PendingBufferUpload& upload = context->m_PendingBufferUploads[i];
+                if (upload.m_Buffer != buffer)
+                {
+                    context->m_PendingBufferUploads[count++] = upload;
+                }
+            }
+            context->m_PendingBufferUploads.SetSize(count);
+            buffer->m_HasPendingUpload = 0;
+            buffer->m_PendingFullUpload = 0;
+            if (count == 0 && !pending_slice_reserved)
+            {
+                ResetPendingBufferUploadPool(context);
+            }
+        }
+
+        if (buffer->m_MappedBackings)
+        {
+            for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
+            {
+                DeviceBufferAllocation* cached = &buffer->m_MappedBackings->m_CachedAllocations[i];
+                if (cached->m_Handle.m_Buffer != VK_NULL_HANDLE)
+                {
+                    DestroyDeviceBufferAllocationDeferred(context, cached);
+                }
+            }
+
+            delete buffer->m_MappedBackings;
+            buffer->m_MappedBackings = 0;
+        }
+        DestroyDeviceBufferAllocationDeferred(context, &buffer->m_Allocation, pending_upload);
+        buffer->m_Destroyed = 1;
     }
 
     template <typename T>
@@ -220,6 +365,7 @@ namespace dmGraphics
 
         ResourceToDestroy resource_to_destroy;
         resource_to_destroy.m_ResourceType = resource->GetType();
+        resource_to_destroy.m_PendingUpload = INVALID_OPAQUE_HANDLE;
 
         switch(resource_to_destroy.m_ResourceType)
         {
@@ -227,13 +373,11 @@ namespace dmGraphics
             {
                 VulkanTexture* tex = (VulkanTexture*) resource;
                 resource_to_destroy.m_Texture = tex->m_Handle;
-                DestroyResourceDeferred(context, &tex->m_DeviceBuffer);
+                resource_to_destroy.m_PendingUpload = tex->m_PendingUpload;
+                DestroyDeviceBufferDeferred(context, &tex->m_DeviceBuffer, tex->m_PendingUpload);
                 memset(tex->m_ImageLayout, 0, sizeof(tex->m_ImageLayout));
-            } break;
-            case RESOURCE_TYPE_DEVICE_BUFFER:
-                resource_to_destroy.m_DeviceBuffer = ((DeviceBuffer*) resource)->m_Handle;
-                ((DeviceBuffer*) resource)->UnmapMemory(context->m_LogicalDevice.m_Device);
-                break;
+            }
+            break;
             case RESOURCE_TYPE_PROGRAM:
                 resource_to_destroy.m_Program = ((VulkanProgram*) resource)->m_Handle;
                 break;
@@ -245,13 +389,7 @@ namespace dmGraphics
                 break;
         }
 
-        uint32_t frame_ix = resource->m_Handle.m_LastUsedFrame;
-        if (context->m_MainResourcesToDestroy[frame_ix]->Full())
-        {
-            context->m_MainResourcesToDestroy[frame_ix]->OffsetCapacity(8);
-        }
-
-        context->m_MainResourcesToDestroy[frame_ix]->Push(resource_to_destroy);
+        QueueResourceForDestruction(context, resource->m_Handle.m_LastUsedFrameSlot, resource_to_destroy);
         resource->m_Destroyed = 1;
     }
 
@@ -260,16 +398,10 @@ namespace dmGraphics
         return texture->m_UsageFlags & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
     }
 
-    static inline bool IsRenderTargetbound(VulkanContext* context, HRenderTarget rt)
+    static void BeginPendingRenderTargetClear(VulkanContext* context)
     {
-        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        RenderTarget* current_rt = GetAssetFromContainer<RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, rt);
-        return current_rt ? current_rt->m_IsBound : 0;
-    }
-
-    static void FlushPendingRenderTargetClear(VulkanContext* context, HRenderTarget render_target)
-    {
-        if (render_target == 0x0 || context->m_RenderTargetBound)
+        HRenderTarget render_target = context->m_CurrentRenderTarget;
+        if (!render_target || context->m_RenderTargetBound)
         {
             return;
         }
@@ -283,9 +415,7 @@ namespace dmGraphics
 
         if (has_pending_clear)
         {
-            // Materialize clear-only passes before command order moves on to another target.
             BeginRenderPass(context, render_target);
-            EndRenderPass(context);
         }
     }
 
@@ -504,7 +634,7 @@ namespace dmGraphics
             barrier.dstAccessMask = access;
             barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.buffer = buffer->m_Handle.m_Buffer;
+            barrier.buffer = buffer->m_Allocation.m_Handle.m_Buffer;
             barrier.size = VK_WHOLE_SIZE;
             // The execution dependency also orders earlier reads before a write.
             vkCmdPipelineBarrier(command_buffer, buffer->m_StorageStages, stages, 0, 0, 0, 1, &barrier, 0, 0);
@@ -595,15 +725,14 @@ namespace dmGraphics
         }
 
         // Render pass selection:
-        // 1. Both color and depth pending clears: use the color+depth CLEAR variant so both
-        //    attachments are initialized via load op with the requested clear values.
-        // 2. Color-only pending clear: use the color CLEAR variant (depth stays DONT_CARE).
+        // 1. A pending depth/stencil clear covers every attachment, including any colors.
+        // 2. Color-only pending clear: use the color CLEAR variant, which loads offscreen depth/stencil.
         // 3. For the main render target, subsequent rebinds within a frame must preserve the
         //    previously rendered contents, so we fall back to m_MainRenderPassLoad.
         // 4. Otherwise use the RT's default render pass (honoring user-configured load ops).
         VkRenderPass vk_render_pass = rt->m_Handle.m_RenderPass;
         const bool is_main_rt = (render_target == context->m_MainRenderTarget);
-        if (rt->m_HasPendingClearColor && rt->m_HasPendingClearDepth && rt->m_Handle.m_RenderPassClearColorDepth != VK_NULL_HANDLE)
+        if (rt->m_HasPendingClearDepth)
         {
             vk_render_pass = rt->m_Handle.m_RenderPassClearColorDepth;
         }
@@ -630,7 +759,7 @@ namespace dmGraphics
         vk_render_pass_begin_info.renderArea.offset.x = 0;
         vk_render_pass_begin_info.renderArea.offset.y = 0;
         vk_render_pass_begin_info.renderArea.extent   = rt->m_Extent;
-        vk_render_pass_begin_info.clearValueCount     = brt->m_ColorAttachmentCount + 1;
+        vk_render_pass_begin_info.clearValueCount     = brt->m_ColorAttachmentCount + (is_main_rt && context->m_BaseContext.m_DisableDepthStencil ? 0 : 1);
         vk_render_pass_begin_info.pClearValues        = vk_clear_values;
 
         vkCmdBeginRenderPass(context->m_MainCommandBuffers[context->m_CurrentFrameInFlight], &vk_render_pass_begin_info, VK_SUBPASS_CONTENTS_INLINE);
@@ -650,6 +779,7 @@ namespace dmGraphics
         }
 
         context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
         context->m_RenderTargetBound = 1;
 
         // We need to update the current frame stamp for all attachments and framebuffer, since they are part of the render pass
@@ -669,9 +799,9 @@ namespace dmGraphics
             }
         }
 
-        if (brt->m_TextureDepthStencil)
+        if (rt->m_TextureDepthStencil)
         {
-            VulkanTexture* depth_stencil_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, brt->m_TextureDepthStencil);
+            VulkanTexture* depth_stencil_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureDepthStencil);
             TouchResource(context, depth_stencil_texture);
         }
     }
@@ -701,41 +831,64 @@ namespace dmGraphics
         }
     }
 
-    static void GetDepthFormatAndTiling(VkPhysicalDevice vk_physical_device, const VkFormat* vk_format_list, uint8_t vk_format_list_size, VkFormat* vk_format_out, VkImageTiling* vk_tiling_out)
+    static VkImageLayout GetDepthStencilFinalLayout(const VulkanTexture* texture)
     {
-        // Depth formats are optional, so we need to query
-        // what available formats we have.
-        const VkFormat vk_format_list_default[] = {
-            VK_FORMAT_D32_SFLOAT_S8_UINT,
-            VK_FORMAT_D32_SFLOAT,
-            VK_FORMAT_D24_UNORM_S8_UINT,
-            VK_FORMAT_D16_UNORM_S8_UINT,
-            VK_FORMAT_D16_UNORM
-        };
+        return (texture->m_UsageFlags & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
+            ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    }
 
-        const VkFormat* vk_formats_to_test = vk_format_list ? vk_format_list : vk_format_list_default;
-        uint8_t vk_formats_to_test_size    = vk_format_list ? vk_format_list_size : sizeof(vk_format_list_default) / sizeof(vk_format_list_default[0]);
+    static void GetDepthFormatAndTiling(VkPhysicalDevice vk_physical_device, const VkFormat* vk_format_list, uint8_t vk_format_list_size,
+                                        VkFormat* vk_format_out, VkImageTiling* vk_tiling_out, bool sampled)
+    {
+        const VkFormatFeatureFlags features = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | (sampled ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : 0);
 
         // Check if we can use optimal tiling for this format, otherwise
         // we try to find the best format that supports linear
         VkImageTiling vk_image_tiling = VK_IMAGE_TILING_OPTIMAL;
-        VkFormat vk_depth_format      = GetSupportedTilingFormat(vk_physical_device, &vk_formats_to_test[0],
-            vk_formats_to_test_size, vk_image_tiling, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
+        VkFormat vk_depth_format      = GetSupportedTilingFormat(vk_physical_device, vk_format_list,
+                                                                 vk_format_list_size, vk_image_tiling, features);
 
         if (vk_depth_format == VK_FORMAT_UNDEFINED)
         {
             vk_image_tiling = VK_IMAGE_TILING_LINEAR;
-            vk_depth_format = GetSupportedTilingFormat(vk_physical_device, &vk_formats_to_test[0],
-                vk_formats_to_test_size, vk_image_tiling, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            vk_depth_format = GetSupportedTilingFormat(vk_physical_device, vk_format_list,
+                                                       vk_format_list_size, vk_image_tiling, features);
         }
 
         *vk_format_out = vk_depth_format;
         *vk_tiling_out = vk_image_tiling;
     }
 
-    static VkResult CreateDepthStencilTexture(VulkanContext* context, VkFormat vk_depth_format, VkImageTiling vk_depth_tiling,
-        uint32_t width, uint32_t height, VkSampleCountFlagBits vk_sample_count, VkImageAspectFlags vk_aspect_flags, VulkanTexture* depth_stencil_texture_out)
+    static void GetDepthStencilAttachmentFormat(VkPhysicalDevice device, uint32_t buffer_flags, bool sampled, VkFormat* format, VkImageTiling* tiling)
     {
+        *format = VK_FORMAT_UNDEFINED;
+        const uint32_t aspects = buffer_flags & (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT);
+        if (aspects == BUFFER_TYPE_DEPTH_BIT)
+        {
+            const VkFormat depth_formats[] = { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM };
+            GetDepthFormatAndTiling(device, depth_formats, DM_ARRAY_SIZE(depth_formats), format, tiling, sampled);
+        }
+        else if (aspects == BUFFER_TYPE_STENCIL_BIT)
+        {
+            const VkFormat stencil_format = VK_FORMAT_S8_UINT;
+            GetDepthFormatAndTiling(device, &stencil_format, 1, format, tiling, sampled);
+        }
+
+        if (*format == VK_FORMAT_UNDEFINED)
+        {
+            const VkFormat packed_formats[] = { VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT };
+            GetDepthFormatAndTiling(device, packed_formats, DM_ARRAY_SIZE(packed_formats), format, tiling, sampled);
+        }
+    }
+
+    static VkResult CreateDepthStencilTexture(VulkanContext* context, VkFormat vk_depth_format, VkImageTiling vk_depth_tiling,
+        uint32_t width, uint32_t height, VkSampleCountFlagBits vk_sample_count, VulkanTexture* depth_stencil_texture_out)
+    {
+        if (vk_depth_format == VK_FORMAT_UNDEFINED)
+        {
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+
         const VkPhysicalDevice vk_physical_device = context->m_PhysicalDevice.m_Device;
         const VkDevice vk_device                  = context->m_LogicalDevice.m_Device;
         VkImageUsageFlags vk_usage_flags          = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | depth_stencil_texture_out->m_UsageFlags;
@@ -746,28 +899,57 @@ namespace dmGraphics
             vk_memory_type |= VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
         }
 
+        // A framebuffer uses both packed aspects even when its descriptor view selects just one.
+        const VkImageAspectFlags view_aspect = depth_stencil_texture_out->m_Base.m_Format == TEXTURE_FORMAT_STENCIL
+            ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+
         VkResult res = CreateTexture(
             vk_physical_device, vk_device,
             width, height, 1, depth_stencil_texture_out->m_Base.m_Type == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : 1, 1,
             vk_sample_count, vk_depth_format, vk_depth_tiling,
             vk_usage_flags,
             vk_memory_type,
-            vk_aspect_flags,
+            view_aspect,
             depth_stencil_texture_out);
-        CHECK_VK_ERROR(res);
 
         if (res == VK_SUCCESS)
         {
+            // Initialize every layer to the same layout the render passes leave it in.
+            // Sampling after a pass then requires no separate command-buffer submission.
             res = TransitionImageLayout(&context->m_LogicalDevice,
-                depth_stencil_texture_out,
-                vk_aspect_flags,
-                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                0,
-                GetLayerCount(depth_stencil_texture_out->m_Base.m_Type));
-            CHECK_VK_ERROR(res);
+                                        depth_stencil_texture_out,
+                                        GetDefaultDepthAndStencilAspectFlags(vk_depth_format),
+                                        GetDepthStencilFinalLayout(depth_stencil_texture_out),
+                                        0,
+                                        GetLayerCount(depth_stencil_texture_out->m_Base.m_Type));
+        }
+
+        if (res == VK_SUCCESS && (vk_usage_flags & VK_IMAGE_USAGE_SAMPLED_BIT) &&
+            (view_aspect == VK_IMAGE_ASPECT_STENCIL_BIT ||
+             GetSupportedTilingFormat(vk_physical_device, &vk_depth_format, 1, vk_depth_tiling, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == VK_FORMAT_UNDEFINED))
+        {
+            depth_stencil_texture_out->m_ForceNearestFiltering = 1;
+            const TextureSampler sampler = context->m_TextureSamplers[depth_stencil_texture_out->m_TextureSamplerIndex];
+            VulkanSetTextureParamsInternal(context, depth_stencil_texture_out, sampler.m_MinFilter, sampler.m_MagFilter,
+                                           sampler.m_AddressModeU, sampler.m_AddressModeV, sampler.m_AddressModeW, sampler.m_MaxAnisotropy);
         }
 
         return res;
+    }
+
+    static VkResult CreateMainDepthStencilTexture(VulkanContext* context)
+    {
+        if (context->m_BaseContext.m_DisableDepthStencil)
+        {
+            return VK_SUCCESS;
+        }
+
+        VkFormat format;
+        VkImageTiling tiling;
+        GetDepthStencilAttachmentFormat(context->m_PhysicalDevice.m_Device, BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT, false, &format, &tiling);
+        return CreateDepthStencilTexture(context, format, tiling,
+                                         context->m_SwapChain->m_ImageExtent.width, context->m_SwapChain->m_ImageExtent.height,
+                                         context->m_SwapChain->m_SampleCountFlag, &context->m_MainTextureDepthStencil);
     }
 
     VkResult CreateMainFrameBuffers(VulkanContext* context)
@@ -777,57 +959,80 @@ namespace dmGraphics
         // We need to create a framebuffer per swap chain image
         // so that they can be used in different states in the rendering pipeline
         context->m_MainFrameBuffers.SetCapacity(context->m_SwapChain->m_Images.Size());
-        context->m_MainFrameBuffers.SetSize(context->m_SwapChain->m_Images.Size());
+        context->m_MainFrameBuffers.SetSize(0);
 
         SwapChain* swapChain = context->m_SwapChain;
-        VkResult res;
 
         VulkanTexture* depth_stencil_texture = &context->m_MainTextureDepthStencil;
 
-        for (uint8_t i=0; i < context->m_MainFrameBuffers.Size(); i++)
+        for (uint32_t i = 0; i < swapChain->m_Images.Size(); ++i)
         {
             // All swap chain images can share the same depth buffer,
             // that's why we create a single depth buffer at the start and reuse it.
             // Same thing goes for the resolve buffer if we are rendering with
             // multisampling enabled.
-            VkImageView& vk_image_view_swap      = swapChain->m_ImageViews[i];
-            VkImageView& vk_image_view_depth     = depth_stencil_texture->m_Handle.m_ImageView;
-            VkImageView& vk_image_view_resolve   = swapChain->m_ResolveTexture->m_Handle.m_ImageView;
-            VkImageView  vk_image_attachments[3];
-            uint8_t num_attachments;
+            VkImageView swap_view = swapChain->m_ImageViews[i];
+            VkImageView vk_image_attachments[3];
+            uint8_t num_attachments = 0;
+            vk_image_attachments[num_attachments++] = swapChain->HasMultiSampling() ? swapChain->m_ResolveTexture->m_Handle.m_ImageView : swap_view;
+            if (depth_stencil_texture->m_Handle.m_ImageView)
+            {
+                vk_image_attachments[num_attachments++] = depth_stencil_texture->m_Handle.m_ImageView;
+            }
 
             if (swapChain->HasMultiSampling())
             {
-                vk_image_attachments[0] = vk_image_view_resolve;
-                vk_image_attachments[1] = vk_image_view_depth;
-                vk_image_attachments[2] = vk_image_view_swap;
-                num_attachments = 3;
-            }
-            else
-            {
-                vk_image_attachments[0] = vk_image_view_swap;
-                vk_image_attachments[1] = vk_image_view_depth;
-                num_attachments = 2;
+                vk_image_attachments[num_attachments++] = swap_view;
             }
 
-            res = CreateFramebuffer(context->m_LogicalDevice.m_Device, context->m_MainRenderPass,
-                swapChain->m_ImageExtent.width, swapChain->m_ImageExtent.height,
-                vk_image_attachments, num_attachments, &context->m_MainFrameBuffers[i]);
-            CHECK_VK_ERROR(res);
+            VkFramebuffer framebuffer;
+            VkResult res = CreateFramebuffer(context->m_LogicalDevice.m_Device, context->m_MainRenderPass,
+                                             swapChain->m_ImageExtent.width, swapChain->m_ImageExtent.height,
+                                             vk_image_attachments, num_attachments, &framebuffer);
+            if (res != VK_SUCCESS)
+            {
+                return res;
+            }
+
+            context->m_MainFrameBuffers.Push(framebuffer);
         }
 
-        return res;
+        return VK_SUCCESS;
     }
 
     VkResult DestroyMainFrameBuffers(VulkanContext* context)
     {
-        for (uint8_t i=0; i < context->m_MainFrameBuffers.Size(); i++)
+        for (uint32_t i = 0; i < context->m_MainFrameBuffers.Size(); ++i)
         {
             DestroyFrameBuffer(context->m_LogicalDevice.m_Device, context->m_MainFrameBuffers[i]);
         }
         context->m_MainFrameBuffers.SetCapacity(0);
         context->m_MainFrameBuffers.SetSize(0);
         return VK_SUCCESS;
+    }
+
+    static VkFormat GetReadPixelsFormat(VkFormat format)
+    {
+        if (format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB)
+        {
+            return VK_FORMAT_R8G8B8A8_UNORM;
+        }
+
+        if (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB)
+        {
+            return VK_FORMAT_B8G8R8A8_UNORM;
+        }
+
+        return VK_FORMAT_UNDEFINED;
+    }
+
+    static void SetBackbufferReadbackSupport(GraphicsContext* context, VkImageUsageFlags usage, VkFormat format)
+    {
+        context->m_ContextFeatureSupport &= ~(1u << CONTEXT_FEATURE_BACKBUFFER_READBACK);
+        if ((usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && GetReadPixelsFormat(format) != VK_FORMAT_UNDEFINED)
+        {
+            SetContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK);
+        }
     }
 
     static VkResult SetupMainRenderTarget(VulkanContext* context)
@@ -854,35 +1059,26 @@ namespace dmGraphics
         RenderTarget* brt              = &rt->m_Base;
         brt->m_ColorAttachmentCount    = 1;
 
+        SetBackbufferReadbackSupport(&context->m_BaseContext, context->m_SwapChainCapabilities.m_SurfaceCapabilities.supportedUsageFlags,
+                                     context->m_SwapChain->m_SurfaceFormat.format);
         return VK_SUCCESS;
     }
 
-    static VkResult CreateMainRenderingResources(VulkanContext* context)
+    static VkResult UpdateMainRenderPasses(VulkanContext* context)
     {
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
+        const VkFormat format = context->m_SwapChain->m_SurfaceFormat.format;
+        if (context->m_MainRenderPassFormat == format)
+        {
+            return VK_SUCCESS;
+        }
 
-        // Create depth/stencil buffer
-        VkFormat vk_depth_format;
-        VkImageTiling vk_depth_tiling;
-        GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, 0, 0, &vk_depth_format, &vk_depth_tiling);
-
-        VulkanTexture* depth_stencil_texture = &context->m_MainTextureDepthStencil;
-
-        VkResult res = CreateDepthStencilTexture(context,
-            vk_depth_format, vk_depth_tiling,
-            context->m_SwapChain->m_ImageExtent.width,
-            context->m_SwapChain->m_ImageExtent.height,
-            context->m_SwapChain->m_SampleCountFlag,
-            GetDefaultDepthAndStencilAspectFlags(vk_depth_format),
-            depth_stencil_texture);
-        CHECK_VK_ERROR(res);
-
-        // Create main render pass with two attachments
+        // Create the main render pass
         RenderPassAttachment  attachments[3];
         RenderPassAttachment* attachment_resolve = 0;
 
         // Main color attachment
-        attachments[0].m_Format             = context->m_SwapChain->m_SurfaceFormat.format;
+        attachments[0].m_Format             = format;
         attachments[0].m_ImageLayoutInitial = VK_IMAGE_LAYOUT_UNDEFINED;
         attachments[0].m_ImageLayout        = context->m_SwapChain->HasMultiSampling() ?
                                               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL :
@@ -891,16 +1087,21 @@ namespace dmGraphics
         attachments[0].m_StoreOp            = VK_ATTACHMENT_STORE_OP_STORE;
 
         // Depth/stencil attachment
-        attachments[1].m_Format             = depth_stencil_texture->m_Format;
-        attachments[1].m_ImageLayoutInitial = VK_IMAGE_LAYOUT_UNDEFINED;
-        attachments[1].m_ImageLayout        = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        attachments[1].m_LoadOp             = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachments[1].m_StoreOp            = VK_ATTACHMENT_STORE_OP_STORE;
+        RenderPassAttachment* attachment_depth = 0;
+        if (!context->m_BaseContext.m_DisableDepthStencil)
+        {
+            attachment_depth = &attachments[1];
+            attachment_depth->m_Format             = context->m_MainTextureDepthStencil.m_Format;
+            attachment_depth->m_ImageLayoutInitial = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            attachment_depth->m_ImageLayout        = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            attachment_depth->m_LoadOp             = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            attachment_depth->m_StoreOp            = VK_ATTACHMENT_STORE_OP_STORE;
+        }
 
         // Optional resolve attachment (for MSAA)
         if (context->m_SwapChain->HasMultiSampling())
         {
-            attachments[2].m_Format             = context->m_SwapChain->m_SurfaceFormat.format;
+            attachments[2].m_Format             = format;
             attachments[2].m_ImageLayoutInitial = VK_IMAGE_LAYOUT_UNDEFINED;
             attachments[2].m_ImageLayout        = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             attachments[2].m_LoadOp             = VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -909,8 +1110,12 @@ namespace dmGraphics
             attachment_resolve = &attachments[2];
         }
 
-        res = CreateRenderPass(vk_device, context->m_SwapChain->m_SampleCountFlag, attachments, 1, &attachments[1], attachment_resolve, &context->m_MainRenderPass);
-        CHECK_VK_ERROR(res);
+        VkRenderPass clear_pass = VK_NULL_HANDLE;
+        VkResult res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &clear_pass);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         // Second render pass, compatible with m_MainRenderPass but with LOAD_OP_LOAD on the color
         // attachment so that rebinding the main render target mid-frame preserves the previously
@@ -919,8 +1124,11 @@ namespace dmGraphics
         attachments[0].m_ImageLayoutInitial = attachments[0].m_ImageLayout;
         attachments[0].m_LoadOp             = VK_ATTACHMENT_LOAD_OP_LOAD;
 
-        attachments[1].m_LoadOp             = VK_ATTACHMENT_LOAD_OP_LOAD;
-        attachments[1].m_ImageLayoutInitial = attachments[1].m_ImageLayout;
+        if (attachment_depth)
+        {
+            attachment_depth->m_LoadOp             = VK_ATTACHMENT_LOAD_OP_LOAD;
+            attachment_depth->m_ImageLayoutInitial = attachment_depth->m_ImageLayout;
+        }
 
         if (context->m_SwapChain->HasMultiSampling())
         {
@@ -929,21 +1137,57 @@ namespace dmGraphics
             attachments[2].m_LoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         }
 
-        res = CreateRenderPass(vk_device, context->m_SwapChain->m_SampleCountFlag, attachments, 1, &attachments[1], attachment_resolve, &context->m_MainRenderPassLoad);
-        CHECK_VK_ERROR(res);
+        VkRenderPass load_pass = VK_NULL_HANDLE;
+        res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &load_pass);
+        if (res != VK_SUCCESS)
+        {
+            DestroyRenderPass(vk_device, clear_pass);
+            return res;
+        }
+
+        DestroyRenderPass(vk_device, context->m_MainRenderPass);
+        DestroyRenderPass(vk_device, context->m_MainRenderPassLoad);
+        context->m_MainRenderPass = clear_pass;
+        context->m_MainRenderPassLoad = load_pass;
+        context->m_MainRenderPassFormat = format;
+        return VK_SUCCESS;
+    }
+
+    static VkResult CreateMainRenderingResources(VulkanContext* context)
+    {
+        VkDevice vk_device = context->m_LogicalDevice.m_Device;
+
+        VkResult res = CreateMainDepthStencilTexture(context);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
+
+        res = UpdateMainRenderPasses(context);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         res = CreateMainFrameBuffers(context);
-        CHECK_VK_ERROR(res);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         res = SetupMainRenderTarget(context);
-        CHECK_VK_ERROR(res);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
+
         context->m_CurrentRenderTarget = context->m_MainRenderTarget;
 
         res = CreateCommandBuffers(vk_device, context->m_LogicalDevice.m_CommandPool, DM_ARRAY_SIZE(context->m_MainCommandBuffers), context->m_MainCommandBuffers);
-        CHECK_VK_ERROR(res);
-
-        // Create an additional single-time buffer for device uploading
-        CreateCommandBuffers(vk_device, context->m_LogicalDevice.m_CommandPool, 1, &context->m_MainCommandBufferUploadHelper);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         // Create main resources-to-destroy lists, one for each command buffer
         for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
@@ -954,7 +1198,10 @@ namespace dmGraphics
 
         // Create main sync objects
         res = CreateMainFrameSyncObjects(vk_device, DM_MAX_FRAMES_IN_FLIGHT, context->m_FrameResources);
-        CHECK_VK_ERROR(res);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
 
         // Create scratch buffer and descriptor allocators, one for each swap chain image.
@@ -965,7 +1212,10 @@ namespace dmGraphics
         const uint32_t buffer_size               = 512 * 1024; // 512KB
 
         res = CreateMainScratchBuffers(context->m_PhysicalDevice.m_Device, vk_device, DM_MAX_FRAMES_IN_FLIGHT, buffer_size, descriptor_count_per_pool, context->m_MainDescriptorAllocators, context->m_MainScratchBuffers);
-        CHECK_VK_ERROR(res);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         context->m_PipelineState = GetDefaultPipelineState();
 
@@ -1021,81 +1271,322 @@ namespace dmGraphics
         return res;
     }
 
-    void SwapChainChanged(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx)
+    static void ClearCurrentSwapchainImage(VulkanContext* context)
     {
-        VkDevice vk_device = context->m_LogicalDevice.m_Device;
-
-        if (vk_device == VK_NULL_HANDLE)
-        {
-            return;
-        }
-
-        // Flush all current commands
-        SynchronizeDevice(&context->m_LogicalDevice);
-
-        DestroyMainFrameBuffers(context);
-
-        // Destroy main Depth/Stencil buffer
-        VulkanTexture* depth_stencil_texture = &context->m_MainTextureDepthStencil;
-        DestroyDeviceBuffer(vk_device, &depth_stencil_texture->m_DeviceBuffer.m_Handle);
-        DestroyTexture(vk_device, &depth_stencil_texture->m_Handle);
-        DestroySwapChain(vk_device, context->m_SwapChain);
-
-        // Reset the image layout
-        memset(depth_stencil_texture->m_ImageLayout, 0, sizeof(depth_stencil_texture->m_ImageLayout));
-
-        // At this point, we've destroyed the framebuffers, depth/stencil textures, and the swapchain
-        // and the platform may do extra setup
-        if (cb)
-        {
-            VkResult res = cb(cb_ctx);
-            CHECK_VK_ERROR(res);
-        }
-
-        // Update swap chain capabilities
-        SwapChainCapabilities swap_chain_capabilities;
-        GetSwapChainCapabilities(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, swap_chain_capabilities);
-        context->m_SwapChainCapabilities.Swap(swap_chain_capabilities);
-
-        const bool want_vsync = context->m_SwapInterval != 0;
-
-        // Create the swap chain
-        VkResult res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, width, height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain);
-        CHECK_VK_ERROR(res);
-        context->m_SwapIntervalChanged = 0;
-
-        // Create the main Depth/Stencil buffer
-        VkFormat vk_depth_format;
-        VkImageTiling vk_depth_tiling;
-        GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, 0, 0, &vk_depth_format, &vk_depth_tiling);
-        res = CreateDepthStencilTexture(context,
-            vk_depth_format, vk_depth_tiling,
-            context->m_SwapChain->m_ImageExtent.width,
-            context->m_SwapChain->m_ImageExtent.height,
-            context->m_SwapChain->m_SampleCountFlag,
-            GetDefaultDepthAndStencilAspectFlags(vk_depth_format),
-            depth_stencil_texture);
-        CHECK_VK_ERROR(res);
-
-        context->m_WindowWidth  = context->m_SwapChain->m_ImageExtent.width;
-        context->m_WindowHeight = context->m_SwapChain->m_ImageExtent.height;
-
-        res = CreateMainFrameBuffers(context);
-        CHECK_VK_ERROR(res);
-
-        res = SetupMainRenderTarget(context);
-        CHECK_VK_ERROR(res);
-
-        // Flush once again to make sure all transitions are complete
-        SynchronizeDevice(&context->m_LogicalDevice);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
+        texture->m_Handle.m_Image = VK_NULL_HANDLE;
+        texture->m_Handle.m_ImageView = VK_NULL_HANDLE;
     }
 
-    static void DestroyResourceImmediatedly(VulkanContext* context, ResourceToDestroy* resource)
+    static VkResult CreateContextWindowSurface(VulkanContext* context)
+    {
+        VkSurfaceKHR surface;
+        void** native_window_out = 0;
+#if ANDROID
+        native_window_out = &context->m_AndroidVulkanWindow;
+#endif
+        bool high_dpi = dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_HIGH_DPI);
+        VkResult result = CreateWindowSurface(context->m_BaseContext.m_Window, context->m_Instance, &surface, high_dpi, native_window_out);
+        if (result == VK_SUCCESS)
+        {
+            context->m_WindowSurface = surface;
+        }
+
+        return result;
+    }
+
+    void DestroyWindowSurface(VulkanContext* context)
+    {
+        if (context->m_WindowSurface != VK_NULL_HANDLE)
+        {
+#if ANDROID
+            DestroyAndroidWindowSurface(context->m_Instance, context->m_WindowSurface);
+#else
+            vkDestroySurfaceKHR(context->m_Instance, context->m_WindowSurface, 0);
+#endif
+            context->m_WindowSurface = VK_NULL_HANDLE;
+        }
+    }
+
+    static VkResult ReplaceWindowSurface(void* ctx)
+    {
+        VulkanContext* context = (VulkanContext*) ctx;
+        DestroyWindowSurface(context);
+        context->m_SwapChain->m_Surface = VK_NULL_HANDLE;
+
+        VkResult result = CreateContextWindowSurface(context);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
+
+        VkBool32 supported;
+        result = vkGetPhysicalDeviceSurfaceSupportKHR(context->m_PhysicalDevice.m_Device, context->m_SwapChain->m_QueueFamily.m_PresentQueueIx,
+                                                      context->m_WindowSurface, &supported);
+        if (result != VK_SUCCESS || !supported)
+        {
+            return result != VK_SUCCESS ? result : VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        context->m_SwapChain->m_Surface = context->m_WindowSurface;
+        context->m_WindowSurfaceNeedsReplacement = 0;
+        return VK_SUCCESS;
+    }
+
+    static void DestroySwapChainResources(VulkanContext* context)
+    {
+        VkDevice vk_device = context->m_LogicalDevice.m_Device;
+        DestroyMainFrameBuffers(context);
+        VulkanTexture* depth_stencil_texture = &context->m_MainTextureDepthStencil;
+        DestroyTexture(vk_device, &depth_stencil_texture->m_Handle);
+        DestroyDeviceBufferAllocation(vk_device, &depth_stencil_texture->m_DeviceBuffer.m_Allocation);
+        DestroySwapChain(vk_device, context->m_SwapChain);
+        memset(depth_stencil_texture->m_ImageLayout, 0, sizeof(depth_stencil_texture->m_ImageLayout));
+
+        VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        rt->m_Handle.m_Framebuffer = VK_NULL_HANDLE;
+        ClearCurrentSwapchainImage(context);
+    }
+
+    VkResult RecreateSwapChainResources(VulkanContext* context, uint32_t* width, uint32_t* height, VkResult (*cb)(void* ctx), void* cb_ctx,
+                                        const VkSurfaceCapabilitiesKHR* surface_capabilities)
+    {
+        context->m_SwapChainNeedsRebuild = 1;
+        if (context->m_FrameBegun || !*width || !*height)
+        {
+            return VK_NOT_READY;
+        }
+
+        SwapChainCapabilities swap_chain_capabilities;
+        VkResult res;
+        VkExtent2D extent;
+
+        // Check the surface before destroying a usable swapchain. A native surface
+        // replacement must instead query capabilities after its callback succeeds.
+        if (!cb)
+        {
+            res = GetSwapChainCapabilities(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, swap_chain_capabilities, surface_capabilities);
+            if (res != VK_SUCCESS)
+            {
+                return res;
+            }
+
+            extent = GetSwapChainExtent(swap_chain_capabilities.m_SurfaceCapabilities, *width, *height);
+            if (!extent.width || !extent.height)
+            {
+                return VK_NOT_READY;
+            }
+        }
+
+        res = SynchronizeDevice(&context->m_LogicalDevice);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
+
+        DestroySwapChainResources(context);
+        if (cb)
+        {
+            res = cb(cb_ctx);
+            if (res != VK_SUCCESS)
+            {
+                goto bail;
+            }
+
+            res = GetSwapChainCapabilities(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, swap_chain_capabilities);
+            if (res != VK_SUCCESS)
+            {
+                goto bail;
+            }
+
+            extent = GetSwapChainExtent(swap_chain_capabilities.m_SurfaceCapabilities, *width, *height);
+            if (!extent.width || !extent.height)
+            {
+                res = VK_NOT_READY;
+                goto bail;
+            }
+        }
+
+        context->m_SwapChainCapabilities.Swap(swap_chain_capabilities);
+        context->m_SwapChain->m_SurfaceFormat = SelectSwapChainSurfaceFormat(context->m_SwapChainCapabilities.m_SurfaceFormats,
+                                                                             &context->m_SwapChain->m_SurfaceFormat);
+
+        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, width, height, context->m_SwapInterval != 0,
+                              context->m_SwapChainCapabilities, context->m_SwapChain);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = CreateMainDepthStencilTexture(context);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = UpdateMainRenderPasses(context);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = CreateMainFrameBuffers(context);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = SetupMainRenderTarget(context);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        res = SynchronizeDevice(&context->m_LogicalDevice);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        if (!context->m_FixedSwapChainExtent.width)
+        {
+            context->m_WindowWidth  = context->m_SwapChain->m_ImageExtent.width;
+            context->m_WindowHeight = context->m_SwapChain->m_ImageExtent.height;
+        }
+
+        context->m_SwapIntervalChanged = 0;
+        context->m_SwapChainNeedsRecheck = 0;
+        context->m_SwapChainNeedsRebuild = 0;
+        return VK_SUCCESS;
+
+    bail:
+        // Leave no partially created resources for a later retry or context teardown.
+        DestroySwapChainResources(context);
+        return res;
+    }
+
+    static VkResult UpdateWindowSwapChain(VulkanContext* context)
+    {
+        if (context->m_FrameBegun)
+        {
+            return VK_NOT_READY;
+        }
+
+        VkExtent2D window_extent = { dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window), dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window) };
+#if ANDROID
+        VkResult native_result = AndroidVulkanHandleWindowSurfaceChange(context, window_extent);
+        if (native_result != VK_SUCCESS)
+        {
+            if (native_result != VK_NOT_READY)
+            {
+                dmLogOnceError("Failed to update the Vulkan window surface: %s", VkResultToStr(native_result));
+            }
+
+            return native_result;
+        }
+
+#endif
+        bool force_rebuild = context->m_SwapChainNeedsRebuild || context->m_SwapIntervalChanged;
+        VkExtent2D requested = context->m_FixedSwapChainExtent;
+        bool needs_recheck = force_rebuild || context->m_SwapChainNeedsRecheck || context->m_WindowSurfaceNeedsReplacement;
+        if (!requested.width)
+        {
+            requested = window_extent;
+            needs_recheck |= requested.width != context->m_LastCheckedWindowExtent.width || requested.height != context->m_LastCheckedWindowExtent.height;
+        }
+
+        if (!requested.width || !requested.height)
+        {
+            context->m_SwapChainNeedsRecheck = 1;
+            return VK_NOT_READY;
+        }
+
+        if (!needs_recheck)
+        {
+            return VK_SUCCESS;
+        }
+
+        // Retain the request through a zero extent or a failed query/rebuild.
+        context->m_SwapChainNeedsRecheck = 1;
+        VkResult result;
+        if (context->m_WindowSurfaceNeedsReplacement)
+        {
+            result = RecreateSwapChainResources(context, &requested.width, &requested.height, ReplaceWindowSurface, context);
+        }
+        else
+        {
+            VkSurfaceCapabilitiesKHR capabilities;
+            result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, &capabilities);
+            if (result != VK_SUCCESS)
+            {
+                dmLogOnceError("Failed to query Vulkan surface capabilities: %s", VkResultToStr(result));
+                return result;
+            }
+
+            VkExtent2D extent = GetSwapChainExtent(capabilities, requested.width, requested.height);
+            if (extent.width == 0 || extent.height == 0)
+            {
+                return VK_NOT_READY;
+            }
+
+            const VkExtent2D current = context->m_SwapChain->m_ImageExtent;
+            if (!force_rebuild && extent.width == current.width && extent.height == current.height &&
+                SwapChainSurfaceSettingsMatch(capabilities, context->m_SwapChainCapabilities.m_SurfaceCapabilities))
+            {
+                dmArray<VkSurfaceFormatKHR>& formats = context->m_SwapChainCapabilities.m_SurfaceFormats;
+                result = GetSwapChainSurfaceFormats(context->m_PhysicalDevice.m_Device, context->m_WindowSurface, formats);
+                if (result != VK_SUCCESS)
+                {
+                    return result;
+                }
+
+                const VkSurfaceFormatKHR& active = context->m_SwapChain->m_SurfaceFormat;
+                const VkSurfaceFormatKHR selected = SelectSwapChainSurfaceFormat(formats, &active);
+                if (selected.format == active.format && selected.colorSpace == active.colorSpace)
+                {
+                    context->m_LastCheckedWindowExtent = window_extent;
+                    context->m_SwapChainNeedsRecheck = 0;
+                    return VK_SUCCESS;
+                }
+            }
+
+            result = RecreateSwapChainResources(context, &requested.width, &requested.height, 0, 0, &capabilities);
+        }
+
+        if (result == VK_SUCCESS)
+        {
+            context->m_LastCheckedWindowExtent = window_extent;
+        }
+        else if (result != VK_NOT_READY)
+        {
+            dmLogOnceError("Failed to recreate Vulkan swapchain resources: %s", VkResultToStr(result));
+        }
+        return result;
+    }
+
+    VkResult EnsureSwapChainReady(VulkanContext* context)
+    {
+        VkResult result = UpdateWindowSwapChain(context);
+        if (result == VK_SUCCESS)
+        {
+            // Android resize events can overwrite the reported size even when the swapchain still matches.
+            NativeSyncWindowSize(context);
+        }
+        else if (result == VK_ERROR_SURFACE_LOST_KHR)
+        {
+            context->m_WindowSurfaceNeedsReplacement = 1;
+        }
+
+        return result;
+    }
+
+    static void DestroyResourceImmediately(VulkanContext* context, ResourceToDestroy* resource)
     {
         switch(resource->m_ResourceType)
         {
             case RESOURCE_TYPE_DEVICE_BUFFER:
-                DestroyDeviceBuffer(context->m_LogicalDevice.m_Device, &resource->m_DeviceBuffer);
+                DestroyDeviceBufferHandles(context->m_LogicalDevice.m_Device, &resource->m_DeviceBuffer);
                 break;
             case RESOURCE_TYPE_TEXTURE:
                 DestroyTexture(context->m_LogicalDevice.m_Device, &resource->m_Texture);
@@ -1120,25 +1611,92 @@ namespace dmGraphics
 
     void FlushResourcesToDestroy(VulkanContext* context, ResourcesToDestroyList* resource_list)
     {
-        if (resource_list->Size() > 0)
+        uint32_t pending = 0;
+        for (uint32_t i = 0; i < resource_list->Size(); ++i)
         {
-            for (uint32_t i = 0; i < resource_list->Size(); ++i)
+            ResourceToDestroy& resource = (*resource_list)[i];
+            // An upload submitted outside a frame can outlive the slot's submit fence.
+            if (resource.m_PendingUpload != INVALID_OPAQUE_HANDLE && context->m_FenceResourcesToDestroy.Get(resource.m_PendingUpload))
             {
-                DestroyResourceImmediatedly(context, &resource_list->Begin()[i]);
+                (*resource_list)[pending++] = resource;
             }
-
-            resource_list->SetSize(0);
+            else
+            {
+                DestroyResourceImmediately(context, &resource);
+            }
         }
+        resource_list->SetSize(pending);
+    }
+
+    static void DeleteTextureUploadBlock(VulkanContext* context, TextureUploadBlock* block)
+    {
+        TextureUploadPool* pool = &context->m_TextureUploadPool;
+        assert(!block->m_InUse);
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            if (pool->m_Blocks[i] == block)
+            {
+                pool->m_Blocks.EraseSwap(i);
+                break;
+            }
+        }
+        DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &block->m_Allocation);
+        delete block;
+    }
+
+    // Evict only retired uploads. Reserve room before allocating on a miss as well
+    // as on release, so growth does not unnecessarily retain obsolete small blocks.
+    static void ReserveTextureUploadIdleSpace(VulkanContext* context, uint64_t size, TextureUploadBlock* releasing)
+    {
+        TextureUploadPool* pool = &context->m_TextureUploadPool;
+        while (pool->m_IdleBytes + size > TEXTURE_UPLOAD_IDLE_BUDGET)
+        {
+            TextureUploadBlock* oldest = 0;
+            for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+            {
+                TextureUploadBlock* candidate = pool->m_Blocks[i];
+                if (candidate != releasing && !candidate->m_InUse &&
+                    (!oldest || candidate->m_LastReleased < oldest->m_LastReleased))
+                {
+                    oldest = candidate;
+                }
+            }
+            assert(oldest);
+            pool->m_IdleBytes -= oldest->m_Allocation.m_AllocationSize;
+            DeleteTextureUploadBlock(context, oldest);
+        }
+    }
+
+    static void ReleaseTextureUpload(VulkanContext* context, TextureUploadBlock* block)
+    {
+        TextureUploadPool* pool = &context->m_TextureUploadPool;
+        if (!block)
+        {
+            return;
+        }
+        assert(block->m_InUse);
+        block->m_InUse = false;
+        // This bounds retained idle memory, not the memory required by in-flight uploads.
+        if (block->m_Allocation.m_AllocationSize > TEXTURE_UPLOAD_IDLE_BUDGET)
+        {
+            // A driver's memory requirements can exceed the requested buffer size.
+            DeleteTextureUploadBlock(context, block);
+            return;
+        }
+        ReserveTextureUploadIdleSpace(context, block->m_Allocation.m_AllocationSize, block);
+        block->m_LastReleased = ++pool->m_ReleaseSerial;
+        pool->m_IdleBytes += block->m_Allocation.m_AllocationSize;
     }
 
     // Note: fence_resources ptr is no longer valid after this call!
     static void DestroyFenceResourcesImmediately(VulkanContext* context, HOpaqueHandle fence_resource_handle, FenceResourcesToDestroy* fence_resources)
     {
+        ReleaseTextureUpload(context, fence_resources->m_TextureUploadBlock);
         vkDestroyFence(context->m_LogicalDevice.m_Device, fence_resources->m_Fence, NULL);
 
         for (int j = 0; j < fence_resources->m_ResourcesCount; ++j)
         {
-            DestroyResourceImmediatedly(context, &fence_resources->m_Resources[j]);
+            DestroyResourceImmediately(context, &fence_resources->m_Resources[j]);
         }
 
         context->m_FenceResourcesToDestroy.Release(fence_resource_handle);
@@ -1367,9 +1925,9 @@ namespace dmGraphics
             if (require_surface)
             {
                 SwapChainCapabilities swap_chain_capabilities;
-                GetSwapChainCapabilities(device->m_Device, surface, swap_chain_capabilities);
+                VkResult result = GetSwapChainCapabilities(device->m_Device, surface, swap_chain_capabilities);
 
-                if (swap_chain_capabilities.m_SurfaceFormats.Size() == 0 ||
+                if (result != VK_SUCCESS || swap_chain_capabilities.m_SurfaceFormats.Size() == 0 ||
                     swap_chain_capabilities.m_PresentModes.Size() == 0)
                 {
                     dmLogError("Device selection failed for device %s: Could not find a valid swap chain.", device->m_Properties.deviceName);
@@ -1517,6 +2075,10 @@ namespace dmGraphics
         if (res != VK_SUCCESS)
         {
             dmLogError("Could not create a logical Vulkan device, reason: %s", VkResultToStr(res));
+            if (logical_device.m_Device != VK_NULL_HANDLE)
+            {
+                DestroyLogicalDevice(&logical_device);
+            }
         }
         else
         {
@@ -1623,11 +2185,7 @@ namespace dmGraphics
     bool InitializeVulkan(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        void** native_window_out = 0;
-#if ANDROID
-        native_window_out = &context->m_AndroidVulkanWindow;
-#endif
-        VkResult res = CreateWindowSurface(context->m_BaseContext.m_Window, context->m_Instance, &context->m_WindowSurface, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_HIGH_DPI), native_window_out);
+        VkResult res = CreateContextWindowSurface(context);
         if (res != VK_SUCCESS)
         {
             dmLogError("Could not create window surface for Vulkan, reason: %s.", VkResultToStr(res));
@@ -1636,9 +2194,14 @@ namespace dmGraphics
 
         QueueFamily selected_queue_family;
         LogicalDevice logical_device;
-        uint32_t created_width  = context->m_BaseContext.m_Width;
-        uint32_t created_height = context->m_BaseContext.m_Height;
+        VkExtent2D requested = context->m_FixedSwapChainExtent;
+        if (!requested.width)
+        {
+            requested.width  = context->m_BaseContext.m_Width;
+            requested.height = context->m_BaseContext.m_Height;
+        }
         const bool want_vsync   = context->m_SwapInterval != 0;
+        const uint32_t buffer_flags = context->m_BaseContext.m_DisableDepthStencil ? BUFFER_TYPE_COLOR0_BIT : (BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT);
         VkSampleCountFlagBits vk_closest_multisample_flag;
 
         res = CreateVulkanLogicalDevice(context->m_Instance, context->m_WindowSurface, true, true, context->m_UseValidationLayers,
@@ -1651,24 +2214,27 @@ namespace dmGraphics
         context->m_LogicalDevice    = logical_device;
         context->m_WaitForPresent   = (PFN_vkWaitForPresentKHR) vkGetDeviceProcAddr(logical_device.m_Device, "vkWaitForPresentKHR");
         SetupVulkanAdapterInfo(context);
-        vk_closest_multisample_flag = GetClosestSampleCountFlag(&context->m_PhysicalDevice, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
+        vk_closest_multisample_flag = GetClosestSampleCountFlag(&context->m_PhysicalDevice, buffer_flags, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
 
         // Create swap chain
         InitializeVulkanTexture(&context->m_ResolveTexture);
         context->m_SwapChain = new SwapChain(context->m_WindowSurface, vk_closest_multisample_flag, context->m_SwapChainCapabilities, selected_queue_family, &context->m_ResolveTexture, context->m_WaitForPresent);
 
-        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, &created_width, &created_height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain);
+        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, &requested.width, &requested.height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain);
         if (res != VK_SUCCESS)
         {
             dmLogError("Could not create a swap chain for Vulkan, reason: %s", VkResultToStr(res));
             goto bail;
         }
 
+        context->m_LastCheckedWindowExtent.width = context->m_BaseContext.m_Width;
+        context->m_LastCheckedWindowExtent.height = context->m_BaseContext.m_Height;
+
         // GLFW3 handles window size changes differently, so we need to cater for that.
     #ifndef __MACH__
-        if (created_width != context->m_BaseContext.m_Width || created_height != context->m_BaseContext.m_Height)
+        if (!context->m_FixedSwapChainExtent.width && (requested.width != context->m_BaseContext.m_Width || requested.height != context->m_BaseContext.m_Height))
         {
-            dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, created_width, created_height);
+            dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, requested.width, requested.height);
         }
     #endif
 
@@ -1684,7 +2250,11 @@ namespace dmGraphics
             vk_pipeline_cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
 
             res = vkCreatePipelineCache(context->m_LogicalDevice.m_Device, &vk_pipeline_cache_info, 0, &context->m_VkPipelineCache);
-            CHECK_VK_ERROR(res);
+            if (res != VK_SUCCESS)
+            {
+                dmLogError("Failed to create the Vulkan pipeline cache: %s", VkResultToStr(res));
+                goto bail;
+            }
         }
 
         context->m_TextureSamplers.SetCapacity(4);
@@ -1715,9 +2285,8 @@ namespace dmGraphics
         }
 
         return true;
-bail:
-        if (context->m_SwapChain)
-            delete context->m_SwapChain;
+    bail:
+        // The caller owns the partially initialized context and releases it.
         return false;
     }
 
@@ -1742,7 +2311,9 @@ bail:
                 break;
             }
         }
+    #endif
 
+    #if defined(VK_NO_PROTOTYPES)
         if (!LoadVulkanLibrary())
         {
             dmLogError("Could not load Vulkan functions.");
@@ -1750,15 +2321,16 @@ bail:
         }
     #endif
 
-        // GLFW 3.4 doesn't support static linking with vulkan,
-        // instead we need to pass in the function that loads symbol for any
-        // platform that is using GLFW.
-    #if defined(__MACH__) && !defined(DM_PLATFORM_IOS)
-        dmPlatform::VulkanSetLoader();
+    #if defined(DM_PLATFORM_LINUX)
+        dmPlatform::VulkanSetLoader(vkGetInstanceProcAddr);
     #endif
 
         uint16_t extensionNameCount = 0;
         const char** extensionNames = GetExtensionNames(&extensionNameCount);
+        if (!extensionNameCount)
+        {
+            return false;
+        }
 
     #ifdef DM_VULKAN_VALIDATION
         dmArray<const char*> support_probe_extension_names;
@@ -1783,7 +2355,7 @@ bail:
 
         if (res == VK_SUCCESS)
         {
-        #if ANDROID
+        #if defined(VK_NO_PROTOTYPES)
             LoadVulkanFunctions(inst);
         #endif
             PhysicalDevice physical_device;
@@ -1814,6 +2386,8 @@ bail:
 #endif
     }
 
+    static void VulkanDeleteContext(HContext context);
+
     static HContext VulkanNewContext(const ContextParams& params)
     {
         if (g_VulkanContext == 0x0)
@@ -1825,6 +2399,11 @@ bail:
 
             uint16_t extension_names_count;
             const char** extension_names = GetExtensionNames(&extension_names_count);
+            if (!extension_names_count)
+            {
+                return 0;
+            }
+
             uint16_t validation_layers_count;
             const char** validation_layers = GetValidationLayers(&validation_layers_count, params.m_UseValidationLayers);
             uint16_t validation_layers_ext_count;
@@ -1843,7 +2422,7 @@ bail:
                 return 0x0;
             }
 
-        #if ANDROID
+        #if defined(VK_NO_PROTOTYPES)
             LoadVulkanFunctions(vk_instance);
         #endif
 
@@ -1853,7 +2432,11 @@ bail:
             {
                 return (HContext) g_VulkanContext;
             }
+
+            VulkanCloseWindow((HContext) g_VulkanContext);
+            VulkanDeleteContext((HContext) g_VulkanContext);
         }
+
         return 0x0;
     }
 
@@ -1891,14 +2474,124 @@ bail:
         NativeExit();
     }
 
-    static void VulkanBeginFrame(HContext _context)
+    static void RecordVertexIndexUpload(VkCommandBuffer command_buffer, const PendingBufferUpload& upload)
     {
-        VulkanContext* context = (VulkanContext*) _context;
-        NativeBeginFrame(_context);
+        DeviceBuffer* buffer = upload.m_Buffer;
+        VkAccessFlags reads = buffer->m_Usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+            ? VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT : VK_ACCESS_INDEX_READ_BIT;
+        VkBufferMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = reads | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = buffer->m_Allocation.m_Handle.m_Buffer;
+        barrier.offset = upload.m_Region.dstOffset;
+        barrier.size = upload.m_Region.size;
+        // Order the copy after earlier draws and updates, including previous frames.
+        // GPU-ordered writes preserve old draws without replacing or reading back storage.
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 1, &barrier, 0, 0);
+        vkCmdCopyBuffer(command_buffer, upload.m_Source, barrier.buffer, 1, &upload.m_Region);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = reads;
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                             0, 0, 0, 1, &barrier, 0, 0);
+    }
 
-        if (context->m_SwapIntervalChanged)
+    static VkResult RecordBufferUploadBatch(VulkanContext* context, const PendingBufferUpload* uploads, uint32_t count)
+    {
+        VkDevice device = context->m_LogicalDevice.m_Device;
+        const uint32_t slot = context->m_CurrentFrameInFlight;
+        VkCommandBuffer cmd = context->m_MainCommandBuffers[slot];
+        FrameResource& frame = context->m_FrameResources[slot];
+        BufferUploadPool& frame_pool = context->m_BufferUploadPools[slot];
+        if (!context->m_FrameBegun)
         {
-            SwapChainChanged(context, &context->m_WindowWidth, &context->m_WindowHeight, 0, 0);
+            // A full pre-frame batch only needs the graphics queue. The slot's last
+            // submission must retire before we can use its command buffer again.
+            VkResult result = vkWaitForFences(device, 1, &frame.m_SubmitFence, VK_TRUE, UINT64_MAX);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            VkCommandBufferBeginInfo begin = {};
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            result = vkBeginCommandBuffer(cmd, &begin);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+        }
+
+        // TODO: Benchmark grouping pre-frame copies to distinct buffers on a discrete GPU.
+        // Each group could share one barrier call before the copies and one after.
+        // Keep a transfer barrier between copies that write overlapping destination ranges.
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            RecordVertexIndexUpload(cmd, uploads[i]);
+        }
+
+        if (!context->m_FrameBegun)
+        {
+            VkFence fence;
+            VkResult result = SubmitCommandBuffer(&context->m_LogicalDevice, cmd, &fence);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            // Publish the new fence only after submission succeeds. On failure the
+            // old fence stays signaled and all pending source slices can be retried.
+            vkDestroyFence(device, frame.m_SubmitFence, 0);
+            frame.m_SubmitFence = fence;
+            ResetBufferUploadPool(device, &frame_pool, BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            DeviceBuffer* buffer = uploads[i].m_Buffer;
+            TouchResource(context, buffer);
+            buffer->m_HasPendingUpload = 0;
+            buffer->m_PendingFullUpload = 0;
+        }
+
+        frame_pool.m_Blocks.Swap(context->m_PendingBufferUploadPool.m_Blocks);
+        return VK_SUCCESS;
+    }
+
+    static VkResult FlushPendingBufferUploads(VulkanContext* context)
+    {
+        dmArray<PendingBufferUpload>& uploads = context->m_PendingBufferUploads;
+        if (uploads.Empty())
+        {
+            ResetPendingBufferUploadPool(context);
+            return VK_SUCCESS;
+        }
+
+        VkResult result = RecordBufferUploadBatch(context, uploads.Begin(), uploads.Size());
+        if (result == VK_SUCCESS)
+        {
+            uploads.SetSize(0);
+            context->m_PendingBufferUploadBytes = 0;
+        }
+
+        return result;
+    }
+
+    static void MarkSwapChainSuboptimal(VulkanContext* context)
+    {
+        context->m_SwapChainNeedsRecheck = 1;
+        dmLogOnceDebug("Vulkan swapchain is suboptimal. Rechecking surface capabilities before the next frame.");
+    }
+
+    static bool AcquireFrameImage(VulkanContext* context)
+    {
+        if (EnsureSwapChainReady(context) != VK_SUCCESS)
+        {
+            return false;
         }
 
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
@@ -1906,52 +2599,100 @@ bail:
         FrameResource& currentFrame = context->m_FrameResources[frameInFlight];
 
         // Wait for GPU to finish work for this frame-in-flight
-        vkWaitForFences(vk_device, 1, &currentFrame.m_SubmitFence, VK_TRUE, UINT64_MAX);
-
-        // Acquire next swap chain image
-        VkResult res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
-        if (res != VK_SUCCESS)
+        VkResult fence_result = vkWaitForFences(vk_device, 1, &currentFrame.m_SubmitFence, VK_TRUE, UINT64_MAX);
+        CHECK_VK_ERROR(fence_result);
+        if (fence_result != VK_SUCCESS)
         {
-            if (res == VK_ERROR_OUT_OF_DATE_KHR)
-            {
-                context->m_WindowWidth  = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-                context->m_WindowHeight = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-                SwapChainChanged(context, &context->m_WindowWidth, &context->m_WindowHeight, 0, 0);
-                res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
-                CHECK_VK_ERROR(res);
-            }
-            else if (res == VK_SUBOPTIMAL_KHR)
-            {
-                // Presenting the swap chain will still work but not optimally, but we should still notify.
-                dmLogOnceWarning("Vulkan swapchain is out of date, reason: VK_SUBOPTIMAL_KHR.");
-            }
-            else
-            {
-                dmLogOnceError("Vulkan swapchain is out of date, reason: %s.", VkResultToStr(res));
-                return;
-            }
+            return false;
         }
 
+        // On the graphics queue this fence also retires draws from earlier submissions.
+        context->m_CompletedFrameSerial = dmMath::Max(context->m_CompletedFrameSerial, context->m_SubmittedFrameSerial[frameInFlight]);
+
+        // Every copy referencing this frame slot's staging storage has completed.
+        ResetBufferUploadPool(vk_device, &context->m_BufferUploadPools[frameInFlight], BUFFER_UPLOAD_FRAME_CACHE_LIMIT);
+        // Acquire next swap chain image
+        VkResult res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
+        if (res == VK_ERROR_OUT_OF_DATE_KHR)
+        {
+            context->m_SwapChainNeedsRebuild = 1;
+            if (EnsureSwapChainReady(context) != VK_SUCCESS)
+            {
+                return false;
+            }
+
+            res = context->m_SwapChain->Advance(vk_device, currentFrame.m_ImageAvailable);
+        }
+
+        if (res == VK_SUBOPTIMAL_KHR)
+        {
+            MarkSwapChainSuboptimal(context);
+        }
+        else if (res == VK_ERROR_OUT_OF_DATE_KHR)
+        {
+            // The replacement can also become out of date. Keep the fence signaled
+            // and retry recreation before acquiring on a later frame.
+            context->m_SwapChainNeedsRebuild = 1;
+            return false;
+        }
+        else if (res != VK_SUCCESS)
+        {
+            if (res == VK_ERROR_SURFACE_LOST_KHR)
+            {
+                context->m_WindowSurfaceNeedsReplacement = 1;
+            }
+            dmLogOnceError("Failed to acquire a Vulkan swapchain image: %s", VkResultToStr(res));
+            return false;
+        }
+
+        return true;
+    }
+
+    static void VulkanBeginFrame(HContext _context)
+    {
+        VulkanContext* context = (VulkanContext*) _context;
+        if (context->m_FrameBegun)
+        {
+            return;
+        }
+
+        NativeBeginFrame(_context);
+        VkDevice vk_device = context->m_LogicalDevice.m_Device;
+        bool acquired = AcquireFrameImage(context);
+        FlushFenceResourcesToDestroy(context);
+        if (!acquired)
+        {
+            // The frame slot will not advance while the surface is unavailable.
+            // Poll all slots so completed submissions can release their resources.
+            for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
+            {
+                ResourcesToDestroyList* resources = context->m_MainResourcesToDestroy[i];
+                BufferUploadPool* pool = &context->m_BufferUploadPools[i];
+                if ((!resources->Empty() || !pool->m_Blocks.Empty()) &&
+                    vkGetFenceStatus(vk_device, context->m_FrameResources[i].m_SubmitFence) == VK_SUCCESS)
+                {
+                    FlushResourcesToDestroy(context, resources);
+                    ResetBufferUploadPool(vk_device, pool, BUFFER_UPLOAD_IDLE_BUDGET);
+                }
+            }
+
+            NativeCancelFrame(context);
+            return;
+        }
+
+        uint32_t frameInFlight = context->m_CurrentFrameInFlight;
+        FrameResource& currentFrame = context->m_FrameResources[frameInFlight];
         // Only reset after a successful acquire. If we bail before submitting, the fence must stay signaled.
         vkResetFences(vk_device, 1, &currentFrame.m_SubmitFence);
 
-        // Flush per-swapchain-image resources to destroy
-        if (context->m_MainResourcesToDestroy[frameInFlight]->Size() > 0)
-        {
-            FlushResourcesToDestroy(context, context->m_MainResourcesToDestroy[frameInFlight]);
-        }
-
-        if (context->m_FenceResourcesToDestroy.Capacity() > 0)
-        {
-            FlushFenceResourcesToDestroy(context);
-        }
+        FlushResourcesToDestroy(context, context->m_MainResourcesToDestroy[frameInFlight]);
 
         // Reset per-frame scratch buffer and descriptor pools
         ScratchBuffer* scratch = &context->m_MainScratchBuffers[frameInFlight];
         context->m_DescriptorAllocatorGeneration[frameInFlight]++;
         ResetScratchBuffer(vk_device, scratch);
 
-        res = scratch->m_DeviceBuffer.MapMemory(vk_device);
+        VkResult res = scratch->m_DeviceBuffer.m_Allocation.MapMemory(vk_device);
         CHECK_VK_ERROR(res);
 
         // Begin command buffer for this frame-in-flight
@@ -1967,11 +2708,12 @@ bail:
         rt->m_Handle.m_Framebuffer = context->m_MainFrameBuffers[context->m_SwapChain->m_ImageIndex];
         rt->m_ResumePass = 0; // A newly acquired image is a new activation.
 
-        context->m_FrameBegun            = 1;
+        context->m_FrameBegun             = 1;
         context->m_ImageAvailableConsumed = 0;
-        context->m_MainRTBegunThisFrame  = 0;
-        context->m_CurrentPipeline       = 0;
-        context->m_PolygonOffsetChanged  = 1;
+        context->m_MainRTBegunThisFrame   = 0;
+        context->m_CurrentPipeline        = 0;
+        context->m_PolygonOffsetChanged   = 1;
+        context->m_FrameSerial++;
 
         // Update current swapchain texture for rendering
         VulkanTexture* tex_sc = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
@@ -1996,6 +2738,7 @@ bail:
         tex_sc->m_LayerCount            = 1;
         tex_sc->m_UsageFlags            = VK_IMAGE_USAGE_SAMPLED_BIT; // same as GetVulkanUsageFromHints(TEXTURE_USAGE_FLAG_SAMPLE)
         dmAtomicStore32(&tex_sc->m_Base.m_DataState, 0);
+        FlushPendingBufferUploads(context);
     }
 
 
@@ -2016,7 +2759,7 @@ bail:
         uint32_t swapchainImageIndex = context->m_SwapChain->m_ImageIndex;
         VkSemaphore renderFinishedSemaphore = context->m_SwapChain->m_RenderFinishedSemaphores[swapchainImageIndex];
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         // End the current render pass
         EndRenderPass(context);
@@ -2028,6 +2771,7 @@ bail:
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
             VulkanTexture* tex_sc = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
             TransitionImageLayoutWithCmdBuffer(
+                &context->m_LogicalDevice,
                 context->m_MainCommandBuffers[frameInFlight],
                 tex_sc,
                 VK_IMAGE_ASPECT_COLOR_BIT,
@@ -2055,6 +2799,10 @@ bail:
 
         res = QueueSubmit(&context->m_LogicalDevice, 1, &submitInfo, currentFrame.m_SubmitFence);
         CHECK_VK_ERROR(res);
+        if (res == VK_SUCCESS)
+        {
+            context->m_SubmittedFrameSerial[frameInFlight] = context->m_FrameSerial;
+        }
 
         // Present the swapchain image
         VkPresentInfoKHR presentInfo = {};
@@ -2083,11 +2831,19 @@ bail:
             context->m_SwapChain->m_LastPresentId = present_id;
         }
 
-        if (res == VK_ERROR_OUT_OF_DATE_KHR)
+        if (res == VK_ERROR_SURFACE_LOST_KHR)
         {
-            dmLogOnceWarning("Vulkan swapchain is out of date, reason: VK_ERROR_OUT_OF_DATE_KHR.");
+            context->m_WindowSurfaceNeedsReplacement = 1;
         }
-        else if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+        else if (res == VK_ERROR_OUT_OF_DATE_KHR)
+        {
+            context->m_SwapChainNeedsRebuild = 1;
+        }
+        else if (res == VK_SUBOPTIMAL_KHR)
+        {
+            MarkSwapChainSuboptimal(context);
+        }
+        else if (res != VK_SUCCESS)
         {
             CHECK_VK_ERROR(res);
         }
@@ -2095,37 +2851,11 @@ bail:
         // Advance frame-in-flight index
         context->m_CurrentFrameInFlight = (context->m_CurrentFrameInFlight + 1) % context->m_NumFramesInFlight;
         context->m_FrameBegun = 0;
+        ClearCurrentSwapchainImage(context);
 
     #if defined(ANDROID) || defined(DM_PLATFORM_IOS) || defined(DM_PLATFORM_VENDOR)
         dmPlatform::SwapBuffers(context->m_BaseContext.m_Window);
     #endif
-    }
-
-    static inline bool FormatHasDepth(VkFormat fmt)
-    {
-        switch (fmt) {
-            case VK_FORMAT_D16_UNORM:
-            case VK_FORMAT_X8_D24_UNORM_PACK32:
-            case VK_FORMAT_D32_SFLOAT:
-            case VK_FORMAT_D16_UNORM_S8_UINT:
-            case VK_FORMAT_D24_UNORM_S8_UINT:
-            case VK_FORMAT_D32_SFLOAT_S8_UINT:
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    static inline bool FormatHasStencil(VkFormat fmt) {
-        switch (fmt) {
-            case VK_FORMAT_S8_UINT:
-            case VK_FORMAT_D16_UNORM_S8_UINT:
-            case VK_FORMAT_D24_UNORM_S8_UINT:
-            case VK_FORMAT_D32_SFLOAT_S8_UINT:
-                return true;
-            default:
-                return false;
-        }
     }
 
     static void VulkanClear(HContext _context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
@@ -2133,6 +2863,11 @@ bail:
         DM_PROFILE(__FUNCTION__);
 
         VulkanContext* context = (VulkanContext*) _context;
+        if (!context->m_FrameBegun)
+        {
+            return;
+        }
+
         assert(context->m_CurrentRenderTarget);
 
         VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
@@ -2149,34 +2884,30 @@ bail:
         float b = ((float)blue)/255.0f;
         float a = ((float)alpha)/255.0f;
 
-        // Fast path: fold the clear into LOAD_OP_CLEAR.
-        //
-        // Preconditions:
-        //   - No render pass is currently open (so we can still pick the render pass variant).
-        //   - We have a CLEAR variant for this RT.
-        //   - Every color attachment on the RT is being cleared (partial color clears would
-        //     require per-attachment variants).
-        //   - No depth/stencil clear is needed on an RT that actually has depth/stencil.
-        //     Depth/stencil still uses vkCmdClearAttachments because CreateRenderPass forces
-        //     LOAD_OP_DONT_CARE for depth; in that case we take the slow path below so both
-        //     color and depth clear inside the open pass.
-        //
-        // If the caller passes BUFFER_TYPE_DEPTH_BIT but the RT has no depth attachment
-        // (common when scripts pass identical flags to every render.clear()), the bit is a
-        // no-op and must not prevent folding.
-        const bool pass_not_bound    = !context->m_RenderTargetBound;
-        const bool rt_has_ds         = current_rt->m_Base.m_Id == DM_RENDERTARGET_BACKBUFFER_ID || current_rt->m_Base.m_TextureDepthStencil != 0;
-        const bool clear_ds          = rt_has_ds && ((flags & (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT)) != 0);
-        const bool has_clear_variant = current_rt->m_Handle.m_RenderPassClear != VK_NULL_HANDLE;
+        const bool is_main_rt = current_rt->m_Base.m_Id == DM_RENDERTARGET_BACKBUFFER_ID;
+        const bool has_depth_stencil = is_main_rt ? !context->m_BaseContext.m_DisableDepthStencil : current_rt->m_TextureDepthStencil != 0;
+        VkImageAspectFlags clear_aspects = 0;
+        bool clear_all_depth_stencil = false;
+        if ((flags & (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT)) && has_depth_stencil)
+        {
+            const VkFormat format = is_main_rt ? context->m_MainTextureDepthStencil.m_Format :
+                                    GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, current_rt->m_TextureDepthStencil)->m_Format;
+            const VkImageAspectFlags aspects = GetDefaultDepthAndStencilAspectFlags(format);
+            const VkImageAspectFlags requested_aspects = ((flags & BUFFER_TYPE_DEPTH_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
+                                                         ((flags & BUFFER_TYPE_STENCIL_BIT) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+            clear_aspects = aspects & requested_aspects;
+            clear_all_depth_stencil = clear_aspects == aspects;
+        }
+
         // COLOR0_BIT signals that all color attachments should be cleared to the same value.
-        // Individual COLOR1/2/3 bits are ignored for the fast-path check; the slow path also
-        // treats COLOR0_BIT as "clear all" to keep the semantics consistent.
-        const bool all_colors_in_flags = current_rt->m_Base.m_ColorAttachmentCount > 0 &&
-                                         (flags & BUFFER_TYPE_COLOR0_BIT) != 0;
+        const bool clear_all_colors = (flags & BUFFER_TYPE_COLOR0_BIT) != 0;
+        // The combined pass clears every depth/stencil aspect. The main target's
+        // clear variants alias each other, so a mid-frame color-only clear must use LOAD.
+        const bool can_fold_combined_clear = clear_all_depth_stencil && current_rt->m_Handle.m_RenderPassClearColorDepth != VK_NULL_HANDLE;
+        const bool can_fold_color_clear = !clear_aspects && current_rt->m_Handle.m_RenderPassClear != VK_NULL_HANDLE && (!is_main_rt || !context->m_MainRTBegunThisFrame);
 
-        const bool has_color_depth_variant = current_rt->m_Handle.m_RenderPassClearColorDepth != VK_NULL_HANDLE;
-
-        if (pass_not_bound && has_clear_variant && all_colors_in_flags && (!clear_ds || has_color_depth_variant))
+        if (!context->m_RenderTargetBound && (clear_all_colors || current_rt->m_Base.m_ColorAttachmentCount == 0) &&
+            (can_fold_combined_clear || can_fold_color_clear))
         {
             // Record clear colors on the RT; BeginRenderPass reads these into pClearValues.
             for (int i = 0; i < current_rt->m_Base.m_ColorAttachmentCount; ++i)
@@ -2186,19 +2917,20 @@ bail:
                 current_rt->m_ColorAttachmentClearValue[i][2] = b;
                 current_rt->m_ColorAttachmentClearValue[i][3] = a;
             }
-            current_rt->m_HasPendingClearColor = 1;
-            current_rt->m_HasPendingClearDepth = 0;
-            if (clear_ds)
+            current_rt->m_HasPendingClearColor = current_rt->m_Base.m_ColorAttachmentCount > 0;
+            if (can_fold_combined_clear)
             {
                 current_rt->m_DepthAttachmentClearValue   = depth;
                 current_rt->m_StencilAttachmentClearValue = stencil;
                 current_rt->m_HasPendingClearDepth        = 1;
             }
+            if (!current_rt->m_HasPendingClearColor)
+            {
+                // A compute dispatch can sample the cleared depth image without a target switch.
+                BeginRenderPass(context, context->m_CurrentRenderTarget);
+            }
             return;
         }
-
-        // Slow path: open the pass (if not already) and clear via vkCmdClearAttachments.
-        BeginRenderPass(context, context->m_CurrentRenderTarget);
 
         uint32_t attachment_count = 0;
         VkClearAttachment vk_clear_attachments[MAX_BUFFER_COLOR_ATTACHMENTS + 1];
@@ -2212,10 +2944,6 @@ bail:
         vk_clear_rect.baseArrayLayer     = 0;
         vk_clear_rect.layerCount         = 1;
 
-        bool has_depth_stencil_texture = current_rt->m_Base.m_Id == DM_RENDERTARGET_BACKBUFFER_ID || current_rt->m_Base.m_TextureDepthStencil;
-        bool clear_depth_stencil       = clear_ds;
-
-        const bool clear_all_colors = (flags & BUFFER_TYPE_COLOR0_BIT) != 0;
         for (int i = 0; i < current_rt->m_Base.m_ColorAttachmentCount; ++i)
         {
             if (clear_all_colors || (flags & color_buffers[i]))
@@ -2230,85 +2958,38 @@ bail:
             }
         }
 
-        // Clear depth / stencil
-        if (has_depth_stencil_texture && clear_depth_stencil)
+        if (clear_aspects)
         {
-            VkFormat depth_stencil_format;
-
-            if (current_rt->m_Base.m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
-            {
-                depth_stencil_format = context->m_MainTextureDepthStencil.m_Format;
-            }
-            else
-            {
-                depth_stencil_format = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, current_rt->m_Base.m_TextureDepthStencil)->m_Format;
-            }
-
-            VkImageAspectFlags vk_aspect = 0;
-
-            if ((flags & BUFFER_TYPE_DEPTH_BIT) && FormatHasDepth(depth_stencil_format))
-            {
-                vk_aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
-            }
-
-            if ((flags & BUFFER_TYPE_STENCIL_BIT) && FormatHasStencil(depth_stencil_format))
-            {
-                vk_aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
-            }
-
-            if (vk_aspect != 0)
-            {
-                VkClearAttachment& vk_depth_attachment = vk_clear_attachments[attachment_count++];
-                vk_depth_attachment.aspectMask = vk_aspect;
-                vk_depth_attachment.clearValue.depthStencil.stencil = stencil;
-                vk_depth_attachment.clearValue.depthStencil.depth   = depth;
-            }
+            VkClearAttachment& vk_depth_attachment = vk_clear_attachments[attachment_count++];
+            vk_depth_attachment.aspectMask = clear_aspects;
+            vk_depth_attachment.clearValue.depthStencil.stencil = stencil;
+            vk_depth_attachment.clearValue.depthStencil.depth   = depth;
         }
 
-        vkCmdClearAttachments(context->m_MainCommandBuffers[context->m_CurrentFrameInFlight],
-            attachment_count, vk_clear_attachments, 1, &vk_clear_rect);
-
+        if (attachment_count)
+        {
+            BeginRenderPass(context, context->m_CurrentRenderTarget);
+            vkCmdClearAttachments(context->m_MainCommandBuffers[context->m_CurrentFrameInFlight],
+                                  attachment_count, vk_clear_attachments, 1, &vk_clear_rect);
+        }
     }
 
     static void DeviceBufferUploadHelper(VulkanContext* context, const void* data, uint32_t size, uint32_t offset, DeviceBuffer* bufferOut)
     {
         VkResult res;
 
-        if (bufferOut->m_Destroyed || bufferOut->m_Handle.m_Buffer == VK_NULL_HANDLE)
+        if (bufferOut->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE)
         {
             res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
                 size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, bufferOut);
             CHECK_VK_ERROR(res);
         }
 
-        VkCommandBuffer vk_command_buffer;
-        if (context->m_FrameBegun)
-        {
-            vk_command_buffer = context->m_MainCommandBuffers[context->m_CurrentFrameInFlight];
-        }
-        else
-        {
-            VkCommandBufferBeginInfo vk_command_buffer_begin_info;
-            memset(&vk_command_buffer_begin_info, 0, sizeof(VkCommandBufferBeginInfo));
-
-            vk_command_buffer_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-            vk_command_buffer_begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vk_command_buffer                  = context->m_MainCommandBufferUploadHelper;
-            res = vkBeginCommandBuffer(vk_command_buffer, &vk_command_buffer_begin_info);
-            CHECK_VK_ERROR(res);
-        }
-
-        res = WriteToDeviceBuffer(context->m_LogicalDevice.m_Device, size, offset, data, bufferOut);
+        res = WriteToDeviceBuffer(context->m_LogicalDevice.m_Device, size, offset, data, &bufferOut->m_Allocation);
         CHECK_VK_ERROR(res);
         if (context->m_FrameBegun)
         {
             TouchResource(context, bufferOut);
-        }
-
-        if (!context->m_FrameBegun)
-        {
-            vkEndCommandBuffer(vk_command_buffer);
-            vkResetCommandBuffer(vk_command_buffer, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
         }
     }
 
@@ -2352,7 +3033,7 @@ bail:
     }
 
     static Pipeline* GetOrCreatePipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, VkSampleCountFlagBits vk_sample_count,
-        const PipelineState pipelineState, PipelineCache& pipelineCache,
+        VkFormat backbuffer_format, const PipelineState pipelineState, PipelineCache& pipelineCache,
         VulkanProgram* program, VulkanRenderTarget* rt, VertexDeclaration** vertexDeclaration, uint32_t vertexDeclarationCount)
     {
         HashState64 pipeline_hash_state;
@@ -2362,10 +3043,14 @@ bail:
         dmHashUpdateBuffer64(&pipeline_hash_state, &rt->m_Base.m_Id, sizeof(rt->m_Base.m_Id));
         dmHashUpdateBuffer64(&pipeline_hash_state, &vk_sample_count, sizeof(vk_sample_count));
 
+        if (rt->m_Base.m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
+        {
+            dmHashUpdateBuffer64(&pipeline_hash_state, &backbuffer_format, sizeof(backbuffer_format));
+        }
+
         for (int i = 0; i < vertexDeclarationCount; ++i)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_PipelineHash, sizeof(vertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_StepFunction, sizeof(vertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, vertexDeclaration[i]);
         }
 
         uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
@@ -2408,33 +3093,10 @@ bail:
         return cached_pipeline;
     }
 
-    static void SetDeviceBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size, uint32_t offset, const void* data)
-    {
-        if (size == 0)
-        {
-            return;
-        }
-
-        if (offset == 0 && !buffer->m_Destroyed && buffer->m_Handle.m_Buffer != VK_NULL_HANDLE)
-        {
-            // Full updates replace the logical contents of the buffer. Vulkan command buffers keep
-            // references to VkBuffer storage, so do not overwrite storage that recorded draws may use.
-            // This is a correctness-first form of buffer renaming; longer term, frequent dynamic
-            // uploads should avoid vkCreateBuffer/vkAllocateMemory churn by either writing transient
-            // vertex/index data into per-frame persistently mapped ring buffers with fresh draw
-            // offsets, or by keeping a small pool of backing buffers per logical buffer and reusing
-            // retired storage once the owning frame fence has signaled.
-            DestroyResourceDeferred(context, buffer);
-        }
-
-        DeviceBufferUploadHelper(context, data, size, offset, buffer);
-    }
-
     static HUniformBuffer VulkanNewUniformBuffer(HContext _context, UniformBufferLayout layout, uint32_t size)
     {
         VulkanContext* context      = (VulkanContext*) _context;
         VulkanUniformBuffer* ubo    = new VulkanUniformBuffer();
-        ubo->m_DeviceBuffer.m_Usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         ubo->m_BaseUniformBuffer.m_Layout       = layout;
         ubo->m_BaseUniformBuffer.m_Size         = size;
         ubo->m_BaseUniformBuffer.m_BoundSet     = UNUSED_BINDING_OR_SET;
@@ -2495,24 +3157,36 @@ bail:
 
         if (!ubo->m_DeviceBuffer.m_Destroyed)
         {
-            DestroyResourceDeferred(context, &ubo->m_DeviceBuffer);
+            DestroyDeviceBufferDeferred(context, &ubo->m_DeviceBuffer);
         }
 
         delete ubo;
     }
 
+    static bool UploadStorageBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data);
+
     static HStorageBuffer VulkanNewStorageBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        DeviceBuffer* buffer = new DeviceBuffer(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-        if (data)
-            DeviceBufferUploadHelper(context, data, size, 0, buffer);
-        else
+        DeviceBuffer* buffer = new DeviceBuffer(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        // Storage buffers can be written and repeatedly read by shaders without CPU
+        // involvement. Keep them in device-local memory, regardless of CPU usage hints.
+        VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
+                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buffer);
+        CHECK_VK_ERROR(result);
+        if (result != VK_SUCCESS)
         {
-            VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, buffer);
-            CHECK_VK_ERROR(result);
+            delete buffer;
+            return 0;
         }
+
+        if (data && !UploadStorageBuffer(context, buffer, 0, size, data))
+        {
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &buffer->m_Allocation);
+            delete buffer;
+            return 0;
+        }
+
         return (HStorageBuffer) buffer;
     }
 
@@ -2531,7 +3205,7 @@ bail:
         DeviceBuffer* buffer = (DeviceBuffer*) storage_buffer;
         VulkanDisableStorageBuffer(_context, storage_buffer);
         if (!buffer->m_Destroyed)
-            DestroyResourceDeferred(context, buffer);
+            DestroyDeviceBufferDeferred(context, buffer);
         delete buffer;
     }
 
@@ -2539,41 +3213,186 @@ bail:
     {
         VulkanContext* context = (VulkanContext*) _context;
         DeviceBuffer* buffer = (DeviceBuffer*) storage_buffer;
-        SetDeviceBuffer(context, buffer, size, 0, data);
-        buffer->m_StorageAccess = 0;
-        buffer->m_StorageStages = 0;
+        // Recorded commands retain the previous allocation. Allocate its replacement
+        // before retiring it so allocation failure leaves the existing buffer intact.
+        DeviceBuffer replacement(buffer->m_Usage);
+        VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
+                                             size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &replacement);
+        CHECK_VK_ERROR(result);
+        if (result != VK_SUCCESS)
+        {
+            return;
+        }
+
+        if (!UploadStorageBuffer(context, &replacement, 0, size, data))
+        {
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement.m_Allocation);
+            return;
+        }
+        DestroyDeviceBufferDeferred(context, buffer);
+        *buffer = replacement;
+    }
+
+    static VkResult CreateUploadStagingBuffer(VulkanContext* context, uint32_t size, DeviceBufferAllocation* allocation)
+    {
+        return CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device, size,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT, allocation, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
+
+    // Reserve a range in a mapped staging buffer. The caller writes at the returned offset,
+    // then copies that range into the destination buffer. Each upload advances
+    // the cursor so earlier copies keep their source bytes until the pool can be reused.
+    static DeviceBufferAllocation* AllocateBufferUpload(VulkanContext* context, BufferUploadPool* pool, uint32_t size, uint32_t* offset)
+    {
+        BufferUploadBlock* block = 0;
+        BufferUploadBlock* unused = 0;
+        uint64_t used = size;
+        uint64_t active_bytes = 0;
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            BufferUploadBlock* candidate = &pool->m_Blocks[i];
+            if (size <= candidate->m_Allocation.m_Capacity - candidate->m_Cursor)
+            {
+                block = candidate;
+                break;
+            }
+            if (candidate->m_Cursor == 0)
+            {
+                unused = candidate;
+            }
+            else
+            {
+                used += candidate->m_Cursor;
+                active_bytes += candidate->m_Allocation.m_AllocationSize;
+            }
+        }
+        if (!block)
+        {
+            // Grow only unused storage: previous slices may already be referenced by
+            // recorded copies. Excess blocks can be released when the pool retires.
+            uint32_t capacity = dmMath::Max(size, BUFFER_UPLOAD_MIN_BLOCK_SIZE);
+            VkDevice device = context->m_LogicalDevice.m_Device;
+            if (unused)
+            {
+                // Doubling past the retention budget forces a rebuild when this slot retires,
+                // even if the requested bytes fit. Grow just enough in that case.
+                const uint64_t cache_limit = pool == &context->m_SynchronousBufferUploadPool
+                    ? BUFFER_UPLOAD_IDLE_BUDGET : BUFFER_UPLOAD_FRAME_CACHE_LIMIT;
+                const uint64_t doubled = (uint64_t) unused->m_Allocation.m_Capacity * 2;
+                if (active_bytes + doubled <= GetBufferUploadCacheBudget(used, cache_limit))
+                {
+                    capacity = dmMath::Max(capacity, (uint32_t) doubled);
+                }
+                DestroyDeviceBufferAllocation(device, &unused->m_Allocation);
+                block = unused;
+            }
+            else
+            {
+                if (pool->m_Blocks.Full())
+                {
+                    pool->m_Blocks.OffsetCapacity(4);
+                }
+
+                BufferUploadBlock new_block = {};
+                pool->m_Blocks.Push(new_block);
+                block = &pool->m_Blocks.Back();
+            }
+            VkResult result = CreateUploadStagingBuffer(context, capacity, &block->m_Allocation);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                return 0;
+            }
+
+            result = block->m_Allocation.MapMemory(device);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                DestroyDeviceBufferAllocation(device, &block->m_Allocation);
+                return 0;
+            }
+        }
+
+        // vkCmdCopyBuffer also supports byte-sized vertex/index patches, unlike vkCmdUpdateBuffer.
+        *offset = block->m_Cursor;
+        block->m_Cursor += size;
+        return &block->m_Allocation;
+    }
+
+    static void WriteBufferUpload(void* destination, const void* data, uint32_t size)
+    {
+        if (data)
+        {
+            memcpy(destination, data, size);
+        }
+        else
+        {
+            memset(destination, 0, size);
+        }
+    }
+
+    static bool UploadStorageBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        assert(offset + size <= buffer->m_Base.m_Size);
+
+        // vkCmdUpdateBuffer snapshots uploads up to Vulkan's 64 KiB limit into the command
+        // buffer, avoiding a staging allocation per call. The common API enforces alignment.
+        // Keep larger, null-data and out-of-frame uploads on the staging path below.
+        const uint32_t inline_upload_limit = 64 * 1024;
+        if (context->m_FrameBegun && data && size <= inline_upload_limit)
+        {
+            SuspendRenderPass(context);
+            VkCommandBuffer command_buffer = context->m_MainCommandBuffers[context->m_CurrentFrameInFlight];
+            PrepareStorageBufferAccess(context, command_buffer, buffer, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdUpdateBuffer(command_buffer, buffer->m_Allocation.m_Handle.m_Buffer, offset, size, data);
+            TouchResource(context, buffer);
+            return true;
+        }
+
+        BufferUploadPool* pool = context->m_FrameBegun
+            ? &context->m_BufferUploadPools[context->m_CurrentFrameInFlight]
+            : &context->m_SynchronousBufferUploadPool;
+        // Frame fences or the synchronous submission below protect each staging slice.
+        uint32_t staging_offset;
+        DeviceBufferAllocation* staging = AllocateBufferUpload(context, pool, size, &staging_offset);
+        if (!staging)
+        {
+            return false;
+        }
+
+        WriteBufferUpload((uint8_t*) staging->m_MappedDataPtr + staging_offset, data, size);
+
+        SuspendRenderPass(context);
+        VkCommandBuffer command_buffer = context->m_FrameBegun
+            ? context->m_MainCommandBuffers[context->m_CurrentFrameInFlight]
+            : BeginSingleTimeCommands(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPool);
+        const VkAccessFlags previous_access = buffer->m_StorageAccess;
+        const VkPipelineStageFlags previous_stages = buffer->m_StorageStages;
+        PrepareStorageBufferAccess(context, command_buffer, buffer, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferCopy copy = { staging_offset, offset, size };
+        vkCmdCopyBuffer(command_buffer, staging->m_Handle.m_Buffer, buffer->m_Allocation.m_Handle.m_Buffer, 1, &copy);
+
+        if (!context->m_FrameBegun)
+        {
+            VkResult result = EndSingleTimeCommands(&context->m_LogicalDevice, context->m_LogicalDevice.m_CommandPool, command_buffer);
+            ResetBufferUploadPool(context->m_LogicalDevice.m_Device, pool, BUFFER_UPLOAD_IDLE_BUDGET);
+            if (result != VK_SUCCESS)
+            {
+                buffer->m_StorageAccess = previous_access;
+                buffer->m_StorageStages = previous_stages;
+                dmLogError("Failed to upload Vulkan storage buffer: %s", VkResultToStr(result));
+                return false;
+            }
+        }
+
+        TouchResource(context, buffer);
+        return true;
     }
 
     static void VulkanSetStorageBufferSubData(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
     {
-        VulkanContext* context = (VulkanContext*) _context;
-        DeviceBuffer* buffer = (DeviceBuffer*) storage_buffer;
-        assert(offset + size <= buffer->m_Base.m_Size);
-        DeviceBuffer staging(VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-        DeviceBufferUploadHelper(context, data, size, 0, &staging);
-        SuspendRenderPass(context);
-        VkCommandBuffer command_buffer = context->m_FrameBegun ? context->m_MainCommandBuffers[context->m_CurrentFrameInFlight] :
-            BeginSingleTimeCommands(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPool);
-        PrepareStorageBufferAccess(context, command_buffer, buffer, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-        VkBufferCopy copy = {0, offset, size};
-        vkCmdCopyBuffer(command_buffer, staging.m_Handle.m_Buffer, buffer->m_Handle.m_Buffer, 1, &copy);
-        TouchResource(context, buffer);
-        if (context->m_FrameBegun)
-        {
-            TouchResource(context, &staging);
-            DestroyResourceDeferred(context, &staging);
-        }
-        else
-        {
-            VkFence fence;
-            VkResult result = SubmitCommandBuffer(&context->m_LogicalDevice, command_buffer, &fence);
-            CHECK_VK_ERROR(result);
-            result = vkWaitForFences(context->m_LogicalDevice.m_Device, 1, &fence, VK_TRUE, UINT64_MAX);
-            CHECK_VK_ERROR(result);
-            vkDestroyFence(context->m_LogicalDevice.m_Device, fence, 0);
-            vkFreeCommandBuffers(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPool, 1, &command_buffer);
-            DestroyDeviceBuffer(context->m_LogicalDevice.m_Device, &staging.m_Handle);
-        }
+        UploadStorageBuffer((VulkanContext*) _context, (DeviceBuffer*) storage_buffer, offset, size, data);
     }
 
     static uint32_t VulkanGetStorageBufferSize(HContext _context, HStorageBuffer storage_buffer)
@@ -2589,24 +3408,291 @@ bail:
         context->m_CurrentStorageBuffers[set][binding].m_BufferOffset = 0;
     }
 
-    static HVertexBuffer VulkanNewVertexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
+    static bool SetStagedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                           const void* data, uint32_t offset = 0, bool partial = false)
     {
-        VulkanContext* context = (VulkanContext*)_context;
-        VkBufferUsageFlags usage_flags = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        if (size == 0)
+        {
+            return true;
+        }
+
+        const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
+        if (buffer->m_PendingFullUpload && required_size <= buffer->m_Base.m_Size)
+        {
+            // No draw can observe intermediate values before the copy is recorded.
+            WriteBufferUpload(buffer->m_PendingFullUpload + offset, data, size);
+            buffer->m_Base.m_Size = required_size;
+            return true;
+        }
+
+        if (!context->m_FrameBegun && context->m_PendingBufferUploadBytes &&
+            (context->m_PendingBufferUploadBytes + size > PENDING_BUFFER_UPLOAD_BYTE_LIMIT ||
+             context->m_PendingBufferUploads.Size() >= PENDING_BUFFER_UPLOAD_COPY_LIMIT))
+        {
+            VkResult result = FlushPendingBufferUploads(context);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                return false;
+            }
+        }
+
+        DeviceBuffer replacement(buffer->m_Usage);
+        if (buffer->m_MappedBackings || buffer->m_Allocation.m_Capacity < required_size)
+        {
+            VkResult result = CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
+                                                           required_size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                                           buffer->m_Usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &replacement.m_Allocation,
+                                                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                return false;
+            }
+        }
+
+        BufferUploadPool* pool = context->m_FrameBegun
+            ? &context->m_BufferUploadPools[context->m_CurrentFrameInFlight]
+            : &context->m_PendingBufferUploadPool;
+        uint32_t staging_offset;
+        DeviceBufferAllocation* staging = AllocateBufferUpload(context, pool, size, &staging_offset);
+        if (!staging)
+        {
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement.m_Allocation);
+            return false;
+        }
+
+        uint8_t* destination = (uint8_t*) staging->m_MappedDataPtr + staging_offset;
+        WriteBufferUpload(destination, data, size);
+
+        PendingBufferUpload upload;
+        const bool replacing = replacement.m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE;
+        upload.m_Buffer = replacing ? &replacement : buffer;
+        upload.m_Source = staging->m_Handle.m_Buffer;
+        upload.m_Region.srcOffset = staging_offset;
+        upload.m_Region.dstOffset = offset;
+        upload.m_Region.size = size;
+        const bool oversized = !context->m_FrameBegun && size > PENDING_BUFFER_UPLOAD_BYTE_LIMIT;
+        if (oversized)
+        {
+            // Earlier copies were flushed above. Submit this slice before publishing
+            // its destination so a failed submission leaves the previous buffer usable.
+            assert(context->m_PendingBufferUploads.Empty());
+            VkResult result = RecordBufferUploadBatch(context, &upload, 1);
+            CHECK_VK_ERROR(result);
+            if (result != VK_SUCCESS)
+            {
+                ResetPendingBufferUploadPool(context);
+                DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &replacement.m_Allocation);
+                return false;
+            }
+        }
+
+        if (replacing)
+        {
+            if (buffer->m_Allocation.m_Handle.m_Buffer != VK_NULL_HANDLE)
+            {
+                // A queued replacement already owns a slice in the pending pool.
+                DestroyDeviceBufferDeferred(context, buffer, INVALID_OPAQUE_HANDLE, !context->m_FrameBegun && !oversized);
+            }
+
+            buffer->m_Allocation = replacement.m_Allocation;
+            buffer->m_Destroyed = 0;
+            upload.m_Buffer = buffer;
+        }
+
+        buffer->m_Base.m_Size = required_size;
+
+        if (context->m_FrameBegun)
+        {
+            SuspendRenderPass(context);
+            RecordVertexIndexUpload(context->m_MainCommandBuffers[context->m_CurrentFrameInFlight], upload);
+            TouchResource(context, buffer);
+        }
+        else if (!oversized)
+        {
+            if (context->m_PendingBufferUploads.Full())
+            {
+                context->m_PendingBufferUploads.OffsetCapacity(16);
+            }
+
+            context->m_PendingBufferUploads.Push(upload);
+            context->m_PendingBufferUploadBytes += size;
+            buffer->m_HasPendingUpload = 1;
+            if (!partial)
+            {
+                buffer->m_PendingFullUpload = destination;
+            }
+        }
+
+        return true;
+    }
+
+    static VkResult PrepareMappedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size)
+    {
+        const DeviceBufferAllocation& active = buffer->m_Allocation;
+        if (active.m_MappedDataPtr && active.m_Capacity >= size && active.m_LastDrawSerial <= context->m_CompletedFrameSerial)
+        {
+            return VK_SUCCESS;
+        }
+
+        MappedBufferBackings* backings = buffer->m_MappedBackings;
+        DeviceBufferAllocation* reusable = 0;
+        DeviceBufferAllocation* empty = 0;
+        if (backings)
+        {
+            for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
+            {
+                DeviceBufferAllocation* cached = &backings->m_CachedAllocations[i];
+                if (cached->m_Handle.m_Buffer == VK_NULL_HANDLE)
+                {
+                    empty = cached;
+                }
+                else if (cached->m_Capacity >= size && cached->m_LastDrawSerial <= context->m_CompletedFrameSerial &&
+                         (!reusable || cached->m_Capacity < reusable->m_Capacity))
+                {
+                    reusable = cached;
+                }
+            }
+        }
+
+        DeviceBufferAllocation replacement;
+        if (reusable)
+        {
+            replacement = *reusable;
+        }
+        else
+        {
+            const VkDevice device = context->m_LogicalDevice.m_Device;
+            const VkMemoryPropertyFlags coherent_host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            VkResult result = CreateDeviceBufferAllocation(context->m_PhysicalDevice.m_Device, device, size,
+                                                           coherent_host, buffer->m_Usage, &replacement, 0);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            result = replacement.MapMemory(device);
+            if (result != VK_SUCCESS)
+            {
+                DestroyDeviceBufferAllocation(device, &replacement);
+                return result;
+            }
+        }
+
+        if (backings)
+        {
+            DeviceBufferAllocation* slot = reusable ? reusable : empty;
+            if (!slot)
+            {
+                slot = &backings->m_CachedAllocations[backings->m_NextEviction++ % DM_MAX_FRAMES_IN_FLIGHT];
+                DestroyDeviceBufferAllocationDeferred(context, slot);
+            }
+
+            *slot = active;
+        }
+        else
+        {
+            // A full update can change policy. Retire a staged destination only after
+            // the new backing has been allocated and mapped successfully.
+            if (active.m_Handle.m_Buffer != VK_NULL_HANDLE)
+            {
+                DestroyDeviceBufferDeferred(context, buffer);
+            }
+            buffer->m_MappedBackings = new MappedBufferBackings();
+        }
+
+        buffer->m_Allocation = replacement;
+        buffer->m_Destroyed = 0;
+        return VK_SUCCESS;
+    }
+
+    static VkResult SetMappedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                               const void* data, uint32_t offset, bool partial)
+    {
+        const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
+        const void* previous = buffer->m_Allocation.m_MappedDataPtr;
+        VkResult result = PrepareMappedVertexIndexBuffer(context, buffer, required_size);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
+
+        uint8_t* mapped = (uint8_t*) buffer->m_Allocation.m_MappedDataPtr;
+        if (partial && mapped != previous)
+        {
+            // The previous backing stays mapped in the cache. Preserve the bytes
+            // outside the patch while recorded draws continue using that backing.
+            memcpy(mapped, previous, required_size);
+        }
+
+        WriteBufferUpload(mapped + offset, data, size);
+        buffer->m_Base.m_Size = required_size;
+        return VK_SUCCESS;
+    }
+
+    static bool SetVertexIndexBufferData(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
+                                         const void* data, BufferUsage usage)
+    {
+        if (size == 0)
+        {
+            return true;
+        }
+
+        // Unified-memory GPUs can draw from coherent memory without another copy.
+        // Discrete GPUs may expose host-visible VRAM through a limited BAR heap.
+        if (context->m_PhysicalDevice.m_Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+            (usage == BUFFER_USAGE_STREAM_DRAW || usage == BUFFER_USAGE_DYNAMIC_DRAW) &&
+            !(buffer->m_Usage & (VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) &&
+            SetMappedVertexIndexBuffer(context, buffer, size, data, 0, false) == VK_SUCCESS)
+        {
+            return true;
+        }
+
+        return SetStagedVertexIndexBuffer(context, buffer, size, data);
+    }
+
+    static void SetVertexIndexBufferSubData(VulkanContext* context, DeviceBuffer* buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        // A failed full update leaves the previous size in effect, even if the caller assumes growth succeeded.
+        const uint32_t buffer_size = buffer->m_Base.m_Size;
+        if (size == 0 || offset > buffer_size || size > buffer_size - offset)
+        {
+            return;
+        }
+
+        if (buffer->m_MappedBackings)
+        {
+            VkResult result = SetMappedVertexIndexBuffer(context, buffer, size, data, offset, true);
+            CHECK_VK_ERROR(result);
+        }
+        else
+        {
+            SetStagedVertexIndexBuffer(context, buffer, size, data, offset, true);
+        }
+    }
+
+    static DeviceBuffer* NewVertexIndexBuffer(VulkanContext* context, uint32_t size, const void* data,
+                                              BufferUsage buffer_usage, VkBufferUsageFlags usage_flags)
+    {
         if (buffer_usage & BUFFER_USAGE_TRANSFER)
         {
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         }
 
         DeviceBuffer* buffer = new DeviceBuffer(usage_flags);
-
-        if (size > 0)
+        if (!SetVertexIndexBufferData(context, buffer, size, data, buffer_usage))
         {
-            DeviceBufferUploadHelper(context, data, size, 0, buffer);
+            delete buffer;
+            return 0;
         }
 
-        return (HVertexBuffer) buffer;
+        return buffer;
+    }
+
+    static HVertexBuffer VulkanNewVertexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
+    {
+        return (HVertexBuffer) NewVertexIndexBuffer((VulkanContext*) _context, size, data, buffer_usage, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     }
 
     static void VulkanDeleteVertexBuffer(HVertexBuffer buffer)
@@ -2617,7 +3703,7 @@ bail:
 
         if (!buffer_ptr->m_Destroyed)
         {
-            DestroyResourceDeferred(g_VulkanContext, buffer_ptr);
+            DestroyDeviceBufferDeferred(g_VulkanContext, buffer_ptr);
         }
         delete buffer_ptr;
     }
@@ -2625,16 +3711,14 @@ bail:
     static void VulkanSetVertexBufferData(HVertexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         DM_PROFILE(__FUNCTION__);
-        SetDeviceBuffer(g_VulkanContext, (DeviceBuffer*) buffer, size, 0, data);
+        SetVertexIndexBufferData(g_VulkanContext, (DeviceBuffer*) buffer, size, data, buffer_usage);
     }
 
     static void VulkanSetVertexBufferSubData(HVertexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
     {
         DM_PROFILE(__FUNCTION__);
         assert(size > 0);
-        DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
-        assert(offset + size <= buffer_ptr->m_Base.m_Size);
-        DeviceBufferUploadHelper(g_VulkanContext, data, size, offset, buffer_ptr);
+        SetVertexIndexBufferSubData(g_VulkanContext, (DeviceBuffer*) buffer, offset, size, data);
     }
 
     static uint32_t VulkanGetMaxElementsVertices(HContext context)
@@ -2650,22 +3734,7 @@ bail:
 
     static HIndexBuffer VulkanNewIndexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
-        VulkanContext* context = (VulkanContext*) _context;
-        VkBufferUsageFlags usage_flags = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        if (buffer_usage & BUFFER_USAGE_TRANSFER)
-        {
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        }
-
-        DeviceBuffer* buffer = new DeviceBuffer(usage_flags);
-
-        if (size > 0)
-        {
-            DeviceBufferUploadHelper(context, data, size, 0, buffer);
-        }
-
-        return (HIndexBuffer) buffer;
+        return (HIndexBuffer) NewVertexIndexBuffer((VulkanContext*) _context, size, data, buffer_usage, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
     }
 
     static void VulkanDeleteIndexBuffer(HIndexBuffer buffer)
@@ -2675,7 +3744,7 @@ bail:
         DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
         if (!buffer_ptr->m_Destroyed)
         {
-            DestroyResourceDeferred(g_VulkanContext, buffer_ptr);
+            DestroyDeviceBufferDeferred(g_VulkanContext, buffer_ptr);
         }
         delete buffer_ptr;
     }
@@ -2683,16 +3752,14 @@ bail:
     static void VulkanSetIndexBufferData(HIndexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         DM_PROFILE(__FUNCTION__);
-        SetDeviceBuffer(g_VulkanContext, (DeviceBuffer*) buffer, size, 0, data);
+        SetVertexIndexBufferData(g_VulkanContext, (DeviceBuffer*) buffer, size, data, buffer_usage);
     }
 
     static void VulkanSetIndexBufferSubData(HIndexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
     {
         DM_PROFILE(__FUNCTION__);
         assert(buffer);
-        DeviceBuffer* buffer_ptr = (DeviceBuffer*) buffer;
-        assert(offset + size <= buffer_ptr->m_Base.m_Size);
-        DeviceBufferUploadHelper(g_VulkanContext, data, size, offset, buffer_ptr);
+        SetVertexIndexBufferSubData(g_VulkanContext, (DeviceBuffer*) buffer, offset, size, data);
     }
 
     static bool VulkanIsIndexBufferFormatSupported(HContext _context, IndexBufferFormat format)
@@ -2703,7 +3770,7 @@ bail:
         return true;
     }
 
-    static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+    static HVertexDeclaration VulkanNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
     {
         VertexDeclaration* vd = new VertexDeclaration();
         memset(vd, 0, sizeof(VertexDeclaration));
@@ -2751,37 +3818,17 @@ bail:
             vd->m_Streams[i].m_Reserved0 = 0;
             memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
             vd->m_Stride                += stream.m_Size * GetTypeSize(stream.m_Type);
-
-            dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-            dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-            dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
         }
 
-        vd->m_Stride = DM_ALIGN(vd->m_Stride, 4);
-
-        return vd;
-    }
-
-    static HVertexDeclaration VulkanNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
-    {
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
+        vd->m_Stride       = DM_ALIGN(vd->m_Stride, 4);
         vd->m_StepFunction = stream_declaration->m_StepFunction;
         return vd;
     }
 
     static HVertexDeclaration VulkanNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-        vd->m_Stride       = stride;
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-        vd->m_StepFunction = stream_declaration->m_StepFunction;
+        HVertexDeclaration vd = VulkanNewVertexDeclaration(_context, stream_declaration);
+        vd->m_Stride = stride;
         return vd;
     }
 
@@ -2806,48 +3853,12 @@ bail:
         VulkanContext* context     = (VulkanContext*) _context;
         VulkanProgram* program_ptr = (VulkanProgram*) program;
 
-        context->m_MainVertexDeclaration[binding_index]                = {};
-        context->m_MainVertexDeclaration[binding_index].m_Stride       = vertex_declaration->m_Stride;
-        context->m_MainVertexDeclaration[binding_index].m_StepFunction = vertex_declaration->m_StepFunction;
-        context->m_MainVertexDeclaration[binding_index].m_PipelineHash = vertex_declaration->m_PipelineHash;
-
-        context->m_EnabledVertexDeclarations[binding_index]            = vertex_declaration;
-        context->m_CurrentVertexDeclaration[binding_index]             = &context->m_MainVertexDeclaration[binding_index];
-        context->m_CurrentVertexBufferOffset[binding_index]            = base_offset;
-
-        if (context->m_MainVertexDeclarationStreams[binding_index].Size() < vertex_declaration->m_StreamCount)
-        {
-            context->m_MainVertexDeclarationStreams[binding_index].SetCapacity(vertex_declaration->m_StreamCount);
-            context->m_MainVertexDeclarationStreams[binding_index].SetSize(vertex_declaration->m_StreamCount);
-        }
-        memset(context->m_MainVertexDeclarationStreams[binding_index].Begin(), 0, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
-        context->m_MainVertexDeclaration[binding_index].m_Streams = context->m_MainVertexDeclarationStreams[binding_index].Begin();
-
-        uint32_t stream_ix = 0;
-        uint32_t num_inputs = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-        for (int i = 0; i < vertex_declaration->m_StreamCount; ++i)
-        {
-            for (int j = 0; j < num_inputs; ++j)
-            {
-                ShaderResourceBinding& input = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-                if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == vertex_declaration->m_Streams[i].m_NameHash)
-                {
-                    VertexDeclaration::Stream& stream = context->m_MainVertexDeclaration[binding_index].m_Streams[stream_ix];
-                    stream.m_NameHash  = input.m_NameHash;
-                    stream.m_Location  = input.m_Binding;
-                    stream.m_Type      = vertex_declaration->m_Streams[i].m_Type;
-                    stream.m_Offset    = vertex_declaration->m_Streams[i].m_Offset;
-                    stream.m_Size      = vertex_declaration->m_Streams[i].m_Size;
-                    stream.m_Normalize = vertex_declaration->m_Streams[i].m_Normalize;
-                    stream_ix++;
-
-                    context->m_MainVertexDeclaration[binding_index].m_StreamCount++;
-                    break;
-                }
-            }
-        }
+        VertexDeclaration* resolved = &context->m_MainVertexDeclaration[binding_index];
+        ResolveVertexDeclaration(vertex_declaration, program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                                 context->m_MainVertexDeclarationStreams[binding_index], resolved);
+        context->m_EnabledVertexDeclarations[binding_index] = vertex_declaration;
+        context->m_CurrentVertexDeclaration[binding_index]  = resolved;
+        context->m_CurrentVertexBufferOffset[binding_index]  = base_offset;
     }
 
     static void VulkanDisableVertexDeclaration(HContext _context, HVertexDeclaration vertex_declaration)
@@ -3065,13 +4076,14 @@ bail:
                     assert(ssbo_buffer && "A reflected storage buffer must be bound before drawing or dispatching");
                     TouchResource(context, ssbo_buffer);
                     UpdateUniformBufferDescriptor(context,
-                        ssbo_buffer->m_Handle.m_Buffer,
-                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                        vk_write_buffer_descriptors[buffer_to_write_index++],
-                        vk_write_desc_info,
-                        binding.m_BufferOffset,
-                        VK_WHOLE_SIZE);
-                } break;
+                                                  ssbo_buffer->m_Allocation.m_Handle.m_Buffer,
+                                                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                  vk_write_buffer_descriptors[buffer_to_write_index++],
+                                                  vk_write_desc_info,
+                                                  binding.m_BufferOffset,
+                                                  VK_WHOLE_SIZE);
+                }
+                break;
                 case BINDING_FAMILY_UNIFORM_BUFFER:
                 {
                     VulkanUniformBuffer* bound_ubo = context->m_CurrentUniformBuffers[res->m_Set][res->m_Binding];
@@ -3099,12 +4111,12 @@ bail:
                         //       To solve that, we should cache bindings. For now we simply update
                         //       the descriptor every frame, like animals..
                         UpdateUniformBufferDescriptor(context,
-                            bound_ubo->m_DeviceBuffer.m_Handle.m_Buffer,
-                            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
-                            vk_write_buffer_descriptors[buffer_to_write_index++],
-                            vk_write_desc_info,
-                            0,
-                            bound_ubo->m_BaseUniformBuffer.m_Size);
+                                                      bound_ubo->m_DeviceBuffer.m_Allocation.m_Handle.m_Buffer,
+                                                      VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                                                      vk_write_buffer_descriptors[buffer_to_write_index++],
+                                                      vk_write_desc_info,
+                                                      0,
+                                                      bound_ubo->m_BaseUniformBuffer.m_Size);
                         TouchResource(context, &bound_ubo->m_DeviceBuffer);
 
                         dynamic_offsets[dynamic_offset_index] = 0;
@@ -3121,16 +4133,16 @@ bail:
                         // Copy client data to aligned host memory
                         // The data_offset here is the offset into the programs uniform data,
                         // i.e the source buffer.
-                        memcpy(&((uint8_t*)scratch_buffer->m_DeviceBuffer.m_MappedDataPtr)[scratch_buffer->m_MappedDataCursor],
-                            &program->m_UniformData[next->m_UniformBufferOffset], uniform_size_nonalign);
+                        memcpy(&((uint8_t*)scratch_buffer->m_DeviceBuffer.m_Allocation.m_MappedDataPtr)[scratch_buffer->m_MappedDataCursor],
+                               &program->m_UniformData[next->m_UniformBufferOffset], uniform_size_nonalign);
 
                         UpdateUniformBufferDescriptor(context,
-                            scratch_buffer->m_DeviceBuffer.m_Handle.m_Buffer,
-                            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
-                            vk_write_buffer_descriptors[buffer_to_write_index++],
-                            vk_write_desc_info,
-                            0,
-                            uniform_size_align);
+                                                      scratch_buffer->m_DeviceBuffer.m_Allocation.m_Handle.m_Buffer,
+                                                      VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                                                      vk_write_buffer_descriptors[buffer_to_write_index++],
+                                                      vk_write_desc_info,
+                                                      0,
+                                                      uniform_size_align);
 
                         scratch_buffer->m_MappedDataCursor += uniform_size_align;
                         TouchResource(context, &scratch_buffer->m_DeviceBuffer);
@@ -3195,7 +4207,7 @@ bail:
                 {
                     const StorageBufferBinding binding = context->m_CurrentStorageBuffers[res->m_Set][res->m_Binding];
                     DeviceBuffer* ssbo_buffer = (DeviceBuffer*) binding.m_Buffer;
-                    VkBuffer vk_buffer = ssbo_buffer ? ssbo_buffer->m_Handle.m_Buffer : VK_NULL_HANDLE;
+                    VkBuffer vk_buffer = ssbo_buffer ? ssbo_buffer->m_Allocation.m_Handle.m_Buffer : VK_NULL_HANDLE;
                     dmHashUpdateBuffer64(&hash_state, &vk_buffer, sizeof(vk_buffer));
                     dmHashUpdateBuffer64(&hash_state, &binding.m_BufferOffset, sizeof(binding.m_BufferOffset));
                 } break;
@@ -3211,7 +4223,7 @@ bail:
                         UniformBufferLayout* pgm_layout = (UniformBufferLayout*) next->m_BindingUserData;
                         if (IsUniformBufferLayoutCompatible(bound_ubo->m_BaseUniformBuffer.m_Layout, bound_ubo->m_BaseUniformBuffer.m_Size, *pgm_layout, block_size))
                         {
-                            vk_buffer = bound_ubo->m_DeviceBuffer.m_Handle.m_Buffer;
+                            vk_buffer = bound_ubo->m_DeviceBuffer.m_Allocation.m_Handle.m_Buffer;
                         }
                         else
                         {
@@ -3223,7 +4235,7 @@ bail:
 
                     if (!bound_ubo)
                     {
-                        vk_buffer = scratch_buffer->m_DeviceBuffer.m_Handle.m_Buffer;
+                        vk_buffer = scratch_buffer->m_DeviceBuffer.m_Allocation.m_Handle.m_Buffer;
                     }
 
                     dmHashUpdateBuffer64(&hash_state, &vk_buffer, sizeof(vk_buffer));
@@ -3318,11 +4330,11 @@ bail:
     static VkResult ResizeScratchBuffer(VulkanContext* context, uint32_t newDataSize, ScratchBuffer* scratchBuffer)
     {
         // Put old buffer on the delete queue so we don't mess the descriptors already in-use
-        DestroyResourceDeferred(context, &scratchBuffer->m_DeviceBuffer);
+        DestroyDeviceBufferDeferred(context, &scratchBuffer->m_DeviceBuffer);
 
         VkResult res = CreateScratchBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-            newDataSize, false, scratchBuffer->m_DescriptorAllocator, scratchBuffer);
-        scratchBuffer->m_DeviceBuffer.MapMemory(context->m_LogicalDevice.m_Device);
+                                           newDataSize, false, scratchBuffer->m_DescriptorAllocator, scratchBuffer);
+        scratchBuffer->m_DeviceBuffer.m_Allocation.MapMemory(context->m_LogicalDevice.m_Device);
 
         return res;
     }
@@ -3376,30 +4388,41 @@ bail:
 
     static bool DrawSetup(VulkanContext* context, VkCommandBuffer vk_command_buffer, ScratchBuffer* scratchBuffer, DeviceBuffer* indexBuffer, Type indexBufferType)
     {
-        PrepareProgramStorageBuffers(context, vk_command_buffer, STORAGE_BUFFER_GRAPHICS_STAGES);
-        VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
-        BeginRenderPass(context, context->m_CurrentRenderTarget);
+        // A buffer created empty can still lack a native allocation after a failed first upload.
+        // Check all participating buffers before recording commands or tracking draw usage.
+        if (indexBuffer && indexBuffer->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE)
+        {
+            return false;
+        }
 
-        VulkanProgram* program_ptr = context->m_CurrentProgram;
-        VkDevice vk_device   = context->m_LogicalDevice.m_Device;
-
-        VkBuffer vk_buffers[MAX_VERTEX_BUFFERS]                = {};
+        DeviceBuffer* vertex_buffers[MAX_VERTEX_BUFFERS]       = {};
         VkDeviceSize vk_buffer_offsets[MAX_VERTEX_BUFFERS]     = {};
         VertexDeclaration* vx_declarations[MAX_VERTEX_BUFFERS] = {};
         uint32_t num_vx_buffers                                = 0;
 
         for (int i = 0; i < MAX_VERTEX_BUFFERS; ++i)
         {
-            if (context->m_CurrentVertexBuffer[i] && context->m_CurrentVertexDeclaration[i])
+            DeviceBuffer* buffer = context->m_CurrentVertexBuffer[i];
+            if (buffer && context->m_CurrentVertexDeclaration[i])
             {
-                TouchResource(context, context->m_CurrentVertexBuffer[i]);
+                if (buffer->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE)
+                {
+                    return false;
+                }
+
                 vx_declarations[num_vx_buffers]   = context->m_CurrentVertexDeclaration[i];
-                vk_buffers[num_vx_buffers]        = context->m_CurrentVertexBuffer[i]->m_Handle.m_Buffer;
+                vertex_buffers[num_vx_buffers]    = buffer;
                 vk_buffer_offsets[num_vx_buffers] = context->m_CurrentVertexBufferOffset[i];
                 num_vx_buffers++;
             }
         }
 
+        PrepareProgramStorageBuffers(context, vk_command_buffer, STORAGE_BUFFER_GRAPHICS_STAGES);
+        VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
+        BeginRenderPass(context, context->m_CurrentRenderTarget);
+
+        VulkanProgram* program_ptr = context->m_CurrentProgram;
+        VkDevice vk_device   = context->m_LogicalDevice.m_Device;
         PrepareScatchBuffer(context, scratchBuffer, program_ptr);
 
         // Write the uniform data to the descriptors
@@ -3460,7 +4483,7 @@ bail:
         }
 
         Pipeline* pipeline = GetOrCreatePipeline(vk_device, context->m_VkPipelineCache, vk_sample_count,
-            pipeline_state_draw, context->m_PipelineCache,
+            context->m_MainRenderPassFormat, pipeline_state_draw, context->m_PipelineCache,
             program_ptr, current_rt, vx_declarations, num_vx_buffers);
 
         if (!pipeline || *pipeline == VK_NULL_HANDLE)
@@ -3498,11 +4521,17 @@ bail:
                 vk_index_type = VK_INDEX_TYPE_UINT32;
             }
 
-            TouchResource(context, indexBuffer);
+            TouchDrawBuffer(context, indexBuffer);
 
-            vkCmdBindIndexBuffer(vk_command_buffer, indexBuffer->m_Handle.m_Buffer, 0, vk_index_type);
+            vkCmdBindIndexBuffer(vk_command_buffer, indexBuffer->m_Allocation.m_Handle.m_Buffer, 0, vk_index_type);
         }
 
+        VkBuffer vk_buffers[MAX_VERTEX_BUFFERS];
+        for (uint32_t i = 0; i < num_vx_buffers; ++i)
+        {
+            TouchDrawBuffer(context, vertex_buffers[i]);
+            vk_buffers[i] = vertex_buffers[i]->m_Allocation.m_Handle.m_Buffer;
+        }
         vkCmdBindVertexBuffers(vk_command_buffer, 0, num_vx_buffers, vk_buffers, vk_buffer_offsets);
         return true;
     }
@@ -3513,21 +4542,33 @@ bail:
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
 
         VulkanContext* context = (VulkanContext*) _context;
+        DeviceBuffer* buffer = (DeviceBuffer*) index_buffer;
 
-        assert(context->m_FrameBegun);
+        if (!context->m_FrameBegun || !buffer)
+        {
+            return;
+        }
+
+        // A failed resize keeps the old buffer, but the caller may draw using the new range.
+        // 'first' is a byte offset and 'count' is a number of indices.
+        const uint32_t index_stride = type == TYPE_UNSIGNED_SHORT ? 2 : 4;
+        const uint32_t size = buffer->m_Base.m_Size;
+        if (first > size || count > (size - first) / index_stride)
+        {
+            return;
+        }
+
         const uint8_t ix = context->m_CurrentFrameInFlight;
 
         VkCommandBuffer vk_command_buffer = context->m_MainCommandBuffers[ix];
         context->m_PipelineState.m_PrimtiveType = prim_type;
-        if (!DrawSetup(context, vk_command_buffer, &context->m_MainScratchBuffers[ix], (DeviceBuffer*) index_buffer, type))
+        if (!DrawSetup(context, vk_command_buffer, &context->m_MainScratchBuffers[ix], buffer, type))
         {
-            dmLogError("Failed setup draw state");
+            dmLogError("Failed to set up draw state.");
             return;
         }
 
-        // The 'first' value that comes in is intended to be a byte offset,
-        // but vkCmdDrawIndexed only operates with actual offset values into the index buffer
-        uint32_t index_offset = first / (type == TYPE_UNSIGNED_SHORT ? 2 : 4);
+        const uint32_t index_offset = first / index_stride;
         vkCmdDrawIndexed(vk_command_buffer, count, dmMath::Max((uint32_t) 1, instance_count), index_offset, 0, 0);
     }
 
@@ -3536,14 +4577,17 @@ bail:
         DM_PROFILE(__FUNCTION__);
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
         VulkanContext* context = (VulkanContext*) _context;
-        assert(context->m_FrameBegun);
+        if (!context->m_FrameBegun)
+        {
+            return;
+        }
 
         const uint8_t ix = context->m_CurrentFrameInFlight;
         VkCommandBuffer vk_command_buffer = context->m_MainCommandBuffers[ix];
         context->m_PipelineState.m_PrimtiveType = prim_type;
         if (!DrawSetup(context, vk_command_buffer, &context->m_MainScratchBuffers[ix], 0, TYPE_BYTE))
         {
-            dmLogError("Failed setup draw state");
+            dmLogError("Failed to set up draw state.");
             return;
         }
         vkCmdDraw(vk_command_buffer, count, dmMath::Max((uint32_t) 1, instance_count), first, 0);
@@ -3554,19 +4598,20 @@ bail:
         DM_PROFILE(__FUNCTION__);
         DM_PROPERTY_ADD_U32(rmtp_DispatchCalls, 1);
         VulkanContext* context = (VulkanContext*) _context;
-
-        // We can't run compute if we have started a render pass
-        // Perhaps it would work if we could run it in a separate command buffer or a dedicated compute queue?
-        if (IsRenderTargetbound(context, context->m_CurrentRenderTarget))
+        if (!context->m_FrameBegun)
         {
-            SuspendRenderPass(context);
+            return;
         }
+
+        // A dispatch can sample the current target before the next draw or target switch.
+        BeginPendingRenderTargetClear(context);
+        SuspendRenderPass(context);
 
         const uint8_t ix = context->m_CurrentFrameInFlight;
         VkCommandBuffer vk_command_buffer = context->m_MainCommandBuffers[ix];
         if (!DrawSetupCompute(context, vk_command_buffer, &context->m_MainScratchBuffers[ix]))
         {
-            dmLogError("Failed setup compute dispatch state");
+            dmLogError("Failed to set up compute dispatch state.");
             return;
         }
         vkCmdDispatch(vk_command_buffer, group_count_x, group_count_y, group_count_z);
@@ -4460,12 +5505,12 @@ bail:
                 fb_height = rtOut->m_Base.m_DepthStencilTextureParams.m_Height;
             }
 
-            rp_attachment_depth_stencil                    = &rp_attachments[fb_attachment_count];
-            rp_attachment_depth_stencil->m_ImageLayout     = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            rp_attachment_depth_stencil->m_ImageLayoutInitial = VK_IMAGE_LAYOUT_UNDEFINED;
-            rp_attachment_depth_stencil->m_Format          = depth_stencil_texture_ptr->m_Format;
-            rp_attachment_depth_stencil->m_LoadOp          = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            rp_attachment_depth_stencil->m_StoreOp         = VK_ATTACHMENT_STORE_OP_STORE;
+            rp_attachment_depth_stencil                       = &rp_attachments[fb_attachment_count];
+            rp_attachment_depth_stencil->m_ImageLayout        = GetDepthStencilFinalLayout(depth_stencil_texture_ptr);
+            rp_attachment_depth_stencil->m_ImageLayoutInitial = rp_attachment_depth_stencil->m_ImageLayout;
+            rp_attachment_depth_stencil->m_Format             = depth_stencil_texture_ptr->m_Format;
+            rp_attachment_depth_stencil->m_LoadOp             = VK_ATTACHMENT_LOAD_OP_LOAD;
+            rp_attachment_depth_stencil->m_StoreOp            = VK_ATTACHMENT_STORE_OP_STORE;
 
             fb_attachments[fb_attachment_count++] = depth_stencil_texture_ptr->m_Handle.m_ImageView;
         }
@@ -4487,7 +5532,7 @@ bail:
             }
         }
 
-        VkResult res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPass);
+        VkResult res = CreateRenderPass(&context->m_LogicalDevice, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPass);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -4498,7 +5543,7 @@ bail:
         // m_RenderPass, so pipelines compiled against m_RenderPass remain compatible.
         //
         // Two variants are created:
-        //   m_RenderPassClear          - CLEAR on all colors, DONT_CARE on depth/stencil
+        //   m_RenderPassClear          - CLEAR on all colors, LOAD on depth/stencil
         //   m_RenderPassClearColorDepth - CLEAR on all colors AND depth/stencil (when DS present)
         if (num_color_textures > 0)
         {
@@ -4514,7 +5559,7 @@ bail:
             }
             if (needs_clear_variant)
             {
-                res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClear);
+                res = CreateRenderPass(&context->m_LogicalDevice, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClear);
                 if (res != VK_SUCCESS)
                 {
                     return res;
@@ -4526,19 +5571,17 @@ bail:
                 // to the normal one, so alias it to avoid creating a duplicate render pass.
                 rtOut->m_Handle.m_RenderPassClear = rtOut->m_Handle.m_RenderPass;
             }
+        }
 
-            // Color+depth CLEAR variant: same as above but depth also uses LOAD_OP_CLEAR.
-            if (rp_attachment_depth_stencil != 0)
+        // Clearing every attachment also applies to targets with only depth/stencil.
+        if (rp_attachment_depth_stencil)
+        {
+            RenderPassAttachment depth_stencil_clear = *rp_attachment_depth_stencil;
+            depth_stencil_clear.m_LoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            res = CreateRenderPass(&context->m_LogicalDevice, vk_sample_count, rp_attachments, num_color_textures, &depth_stencil_clear, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClearColorDepth);
+            if (res != VK_SUCCESS)
             {
-                rp_attachment_depth_stencil->m_LoadOp          = VK_ATTACHMENT_LOAD_OP_CLEAR;
-                rp_attachment_depth_stencil->m_ImageLayoutInitial = VK_IMAGE_LAYOUT_UNDEFINED;
-                res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures, rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassClearColorDepth);
-                if (res != VK_SUCCESS)
-                {
-                    return res;
-                }
-                // Restore depth load op so subsequent use of rp_attachment_depth_stencil is clean.
-                rp_attachment_depth_stencil->m_LoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                return res;
             }
         }
 
@@ -4547,12 +5590,7 @@ bail:
             rp_attachments[i].m_LoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             rp_attachments[i].m_ImageLayoutInitial = rp_attachments[i].m_ImageLayout;
         }
-        if (rp_attachment_depth_stencil)
-        {
-            rp_attachment_depth_stencil->m_LoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            rp_attachment_depth_stencil->m_ImageLayoutInitial = rp_attachment_depth_stencil->m_ImageLayout;
-        }
-        res = CreateRenderPass(context->m_LogicalDevice.m_Device, vk_sample_count, rp_attachments, num_color_textures,
+        res = CreateRenderPass(&context->m_LogicalDevice, vk_sample_count, rp_attachments, num_color_textures,
             rp_attachment_depth_stencil, has_msaa ? rp_resolve_attachments : 0, &rtOut->m_Handle.m_RenderPassLoad);
         if (res != VK_SUCCESS) return res;
 
@@ -4609,7 +5647,7 @@ bail:
         }
 
         rtOut->m_Base.m_ColorAttachmentCount = num_color_textures;
-        rtOut->m_Base.m_TextureDepthStencil  = depth_stencil_texture;
+        rtOut->m_TextureDepthStencil         = depth_stencil_texture;
         rtOut->m_Extent.width         = fb_width;
         rtOut->m_Extent.height        = fb_height;
         rtOut->m_Destroyed            = 0;
@@ -4671,6 +5709,30 @@ bail:
             rt->m_Base.m_SampleCount = ConformRenderTargetSampleCount(rt->m_Base.m_SampleCount, 1, "Vulkan cubemap");
         }
 
+        const bool has_depth = (buffer_type_flags & BUFFER_TYPE_DEPTH_BIT) != 0;
+        const bool has_stencil = (buffer_type_flags & BUFFER_TYPE_STENCIL_BIT) != 0;
+        const bool sample_attachment = (has_depth && params.m_DepthTexture) || (has_stencil && params.m_StencilTexture);
+        const bool depth_input = has_depth && (params.m_DepthBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT);
+        const bool stencil_input = has_stencil && (params.m_StencilBufferCreationParams.m_UsageHintBits & TEXTURE_USAGE_FLAG_INPUT);
+        const bool input_attachment = depth_input || stencil_input;
+        const bool read_depth = (has_depth && params.m_DepthTexture) || depth_input;
+        const bool read_stencil = (has_stencil && params.m_StencilTexture) || stencil_input;
+        if (read_depth && read_stencil)
+        {
+            dmLogError("Cannot expose both depth and stencil to shaders because Vulkan render targets use one descriptor image view.");
+            delete rt;
+            return 0;
+        }
+
+        // TODO: For sampled MSAA depth, use VkSubpassDescriptionDepthStencilResolve on devices
+        // with a supported depth resolve mode and expose the single-sample image to shaders.
+        if (rt->m_Base.m_SampleCount > 1 && (sample_attachment || input_attachment))
+        {
+            dmLogError("Cannot create a shader-readable multisampled Vulkan depth/stencil attachment. Use a render target sample count of 1 to read depth in a shader.");
+            delete rt;
+            return 0;
+        }
+
         // don't save the data
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
@@ -4683,8 +5745,6 @@ bail:
         HTexture texture_color_resolve[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
         HTexture texture_depth_stencil = 0;
 
-        uint8_t has_depth   = buffer_type_flags & dmGraphics::BUFFER_TYPE_DEPTH_BIT;
-        uint8_t has_stencil = buffer_type_flags & dmGraphics::BUFFER_TYPE_STENCIL_BIT;
         uint8_t color_index = 0;
 
         uint16_t fb_width  = 0;
@@ -4802,48 +5862,62 @@ bail:
             }
         }
 
-        if(has_depth || has_stencil)
+        if (has_depth || has_stencil)
         {
+            TextureCreationParams depth_stencil_params = has_depth ? params.m_DepthBufferCreationParams : params.m_StencilBufferCreationParams;
+            if (sample_attachment)
+            {
+                depth_stencil_params.m_UsageHintBits |= TEXTURE_USAGE_FLAG_SAMPLE;
+            }
+            else
+            {
+                // Ordinary textures default to SAMPLE. Render targets opt in per attachment.
+                depth_stencil_params.m_UsageHintBits &= ~TEXTURE_USAGE_FLAG_SAMPLE;
+            }
+            if (input_attachment)
+            {
+                depth_stencil_params.m_UsageHintBits |= TEXTURE_USAGE_FLAG_INPUT;
+            }
+
             VkFormat vk_depth_stencil_format = VK_FORMAT_UNDEFINED;
             VkImageTiling vk_depth_tiling    = VK_IMAGE_TILING_OPTIMAL;
 
-            const TextureCreationParams& stencil_depth_create_params = has_depth ? params.m_DepthBufferCreationParams : params.m_StencilBufferCreationParams;
-
             if (color_index == 0)
             {
-                fb_width  = stencil_depth_create_params.m_Width;
-                fb_height = stencil_depth_create_params.m_Height;
+                fb_width  = depth_stencil_params.m_Width;
+                fb_height = depth_stencil_params.m_Height;
             }
 
-            // Only try depth formats first
-            if (has_depth && !has_stencil)
-            {
-                VkFormat vk_format_list[] = {
-                    VK_FORMAT_D32_SFLOAT,
-                    VK_FORMAT_D16_UNORM
-                };
+            const bool sampled = (depth_stencil_params.m_UsageHintBits & TEXTURE_USAGE_FLAG_SAMPLE) != 0;
+            GetDepthStencilAttachmentFormat(context->m_PhysicalDevice.m_Device, buffer_type_flags, sampled, &vk_depth_stencil_format, &vk_depth_tiling);
 
-                GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, vk_format_list,
-                    DM_ARRAY_SIZE(vk_format_list), &vk_depth_stencil_format, &vk_depth_tiling);
-            }
-
-            // If we request both depth & stencil OR test above failed,
-            // try with default depth stencil formats
-            if (vk_depth_stencil_format == VK_FORMAT_UNDEFINED)
-            {
-                GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, 0, 0, &vk_depth_stencil_format, &vk_depth_tiling);
-            }
-
-            texture_depth_stencil                    = NewTexture((HContext) context, stencil_depth_create_params);
+            texture_depth_stencil                    = NewTexture((HContext) context, depth_stencil_params);
             VulkanTexture* texture_depth_stencil_ptr = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture_depth_stencil);
 
-            // TODO: Right now we can only sample depth with this texture, if we want to support stencil texture reads we need to make a separate texture I think
+            texture_depth_stencil_ptr->m_Base.m_Format = (read_stencil || !has_depth) ? TEXTURE_FORMAT_STENCIL : TEXTURE_FORMAT_DEPTH;
             VkResult res = CreateDepthStencilTexture(context,
                 vk_depth_stencil_format, vk_depth_tiling,
                 fb_width, fb_height, (VkSampleCountFlagBits) rt->m_Base.m_SampleCount,
-                GetDefaultDepthAndStencilAspectFlags(vk_depth_stencil_format),
                 texture_depth_stencil_ptr);
-            CHECK_VK_ERROR(res);
+            if (res != VK_SUCCESS)
+            {
+                dmLogError("Failed to create Vulkan render target depth/stencil attachment: %s", VkResultToStr(res));
+                DeleteTexture(_context, texture_depth_stencil);
+                for (uint32_t i = 0; i < color_index; ++i)
+                {
+                    DeleteTexture(_context, texture_color[i]);
+                    if (texture_color_resolve[i])
+                    {
+                        DeleteTexture(_context, texture_color_resolve[i]);
+                    }
+                }
+
+                delete rt;
+                return 0;
+            }
+
+            rt->m_Base.m_TextureDepth = read_depth ? texture_depth_stencil : 0;
+            rt->m_Base.m_TextureStencil = read_stencil ? texture_depth_stencil : 0;
         }
 
         if (color_index > 0 || has_depth || has_stencil)
@@ -4852,6 +5926,8 @@ bail:
             CHECK_VK_ERROR(res);
         }
 
+        // Serialize slot reuse and container growth with the texture worker.
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, rt, ASSET_TYPE_RENDER_TARGET);
     }
 
@@ -4860,7 +5936,10 @@ bail:
         VulkanContext* context = (VulkanContext*)_context;
         VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
         RenderTarget* brt      = &rt->m_Base;
-        context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+        }
 
         // Framebuffers and their face views must be retired before the images they reference.
         DestroyRenderTarget(context, rt);
@@ -4877,9 +5956,9 @@ bail:
             }
         }
 
-        if (brt->m_TextureDepthStencil)
+        if (rt->m_TextureDepthStencil)
         {
-            DeleteTexture(_context, brt->m_TextureDepthStencil);
+            DeleteTexture(_context, rt->m_TextureDepthStencil);
         }
 
         delete rt;
@@ -4903,7 +5982,7 @@ bail:
             return;
         }
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         // End the currently open render pass (if any) without eagerly beginning the new one.
         // The new pass is opened on demand by VulkanClear / DrawSetup, which both call
@@ -4916,6 +5995,7 @@ bail:
         }
 
         context->m_CurrentRenderTarget = new_rt;
+        context->m_BaseContext.m_OffscreenTargetBound = new_rt != context->m_MainRenderTarget;
         rt->m_ResumePass              = 0;
         rt->m_Base.m_CubeMapFace       = params.m_CubeMapFace;
         context->m_ViewportChanged     = 1;
@@ -5018,29 +6098,24 @@ bail:
             }
         }
 
-        if (brt->m_TextureDepthStencil)
+        if (rt->m_TextureDepthStencil)
         {
             brt->m_DepthStencilTextureParams.m_Width = width;
             brt->m_DepthStencilTextureParams.m_Height = height;
 
-            VulkanTexture* depth_stencil_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, brt->m_TextureDepthStencil);
+            VulkanTexture* depth_stencil_texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureDepthStencil);
             DestroyResourceDeferred(context, depth_stencil_texture);
 
             // Check tiling support for this format
-            VkImageTiling vk_image_tiling    = VK_IMAGE_TILING_OPTIMAL;
-            VkFormat vk_depth_stencil_format = depth_stencil_texture->m_Format;
-            VkFormat vk_depth_format         = GetSupportedTilingFormat(context->m_PhysicalDevice.m_Device, &vk_depth_stencil_format,
-                1, vk_image_tiling, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
-
-            if (vk_depth_format == VK_FORMAT_UNDEFINED)
-            {
-                vk_image_tiling = VK_IMAGE_TILING_LINEAR;
-            }
+            VkImageTiling vk_image_tiling;
+            VkFormat vk_depth_stencil_format;
+            const bool sampled = (depth_stencil_texture->m_UsageFlags & VK_IMAGE_USAGE_SAMPLED_BIT) != 0;
+            GetDepthFormatAndTiling(context->m_PhysicalDevice.m_Device, &depth_stencil_texture->m_Format, 1,
+                                    &vk_depth_stencil_format, &vk_image_tiling, sampled);
 
             VkResult res = CreateDepthStencilTexture(context,
                 vk_depth_stencil_format, vk_image_tiling,
                 width, height, (VkSampleCountFlagBits) brt->m_SampleCount,
-                GetDefaultDepthAndStencilAspectFlags(vk_depth_stencil_format),
                 depth_stencil_texture);
             CHECK_VK_ERROR(res);
 
@@ -5053,7 +6128,7 @@ bail:
             brt->m_TextureColorResolve,
             rt->m_ColorAttachmentBufferTypes,
             brt->m_ColorAttachmentCount,
-            brt->m_TextureDepthStencil,
+            rt->m_TextureDepthStencil,
             (VkSampleCountFlagBits) brt->m_SampleCount,
             width, height,
             rt);
@@ -5161,6 +6236,10 @@ bail:
             transition.subresourceRange.layerCount = texture->m_LayerCount;
             res = device->m_TransitionImageLayout(device->m_Device, 1, &transition);
             CHECK_VK_ERROR(res);
+            if (res != VK_SUCCESS)
+            {
+                return;
+            }
             copy_layout = transition.newLayout;
             texture->m_ImageLayout[params.m_MipMap] = copy_layout;
         }
@@ -5170,6 +6249,10 @@ bail:
             res = TransitionImageLayout(device, texture, VK_IMAGE_ASPECT_COLOR_BIT, copy_layout,
                 params.m_MipMap, texture->m_LayerCount, command_pool);
             CHECK_VK_ERROR(res);
+            if (res != VK_SUCCESS)
+            {
+                return;
+            }
         }
 
         uint32_t layer_count = params.m_LayerCount ? params.m_LayerCount : texture->m_LayerCount;
@@ -5214,7 +6297,7 @@ bail:
         }
     }
 
-    static void CopyToTextureLayerWithtStageBuffer(VulkanContext* context, VkCommandBuffer cmd_buffer, VkBufferImageCopy* copy_regions, DeviceBuffer* stage_buffer, VulkanTexture* texture, const TextureParams& params, uint32_t layer_count, uint32_t slice_size)
+    static void CopyToTextureLayersWithStagingBuffer(VkCommandBuffer cmd_buffer, VkBufferImageCopy* copy_regions, DeviceBufferAllocation* stage_buffer, VulkanTexture* texture, const TextureParams& params, uint32_t layer_count, uint32_t slice_size)
     {
         for (int i = 0; i < layer_count; ++i)
         {
@@ -5234,15 +6317,12 @@ bail:
             vk_copy_region.imageSubresource.layerCount     = 1;
         }
 
-        TouchResource(context, stage_buffer);
-        TouchResource(context, texture);
-
         vkCmdCopyBufferToImage(cmd_buffer, stage_buffer->m_Handle.m_Buffer,
             texture->m_Handle.m_Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             layer_count, copy_regions);
     }
 
-    static void CopyToTextureWithStageBuffer(VulkanContext* context, VkCommandBuffer cmd_buffer, DeviceBuffer* stage_buffer, VulkanTexture* texture, const TextureParams& params, uint32_t tex_data_size, const void* tex_data_ptr)
+    static void CopyToTextureWithStagingBuffer(VulkanContext* context, VkCommandBuffer cmd_buffer, DeviceBufferAllocation* stage_buffer, VulkanTexture* texture, const TextureParams& params, uint32_t tex_data_size, const void* tex_data_ptr)
     {
         VkResult res = WriteToDeviceBuffer(context->m_LogicalDevice.m_Device, tex_data_size, 0, tex_data_ptr, stage_buffer);
         CHECK_VK_ERROR(res);
@@ -5253,7 +6333,8 @@ bail:
         // NOTE: We should check max layer count in the device properties!
         VkBufferImageCopy* vk_copy_regions = new VkBufferImageCopy[layer_count];
 
-        CopyToTextureLayerWithtStageBuffer(context, cmd_buffer, vk_copy_regions, stage_buffer, texture, params, layer_count, slice_size);
+        // The worker waits on its upload fence before releasing the staging allocation.
+        CopyToTextureLayersWithStagingBuffer(cmd_buffer, vk_copy_regions, stage_buffer, texture, params, layer_count, slice_size);
 
         delete[] vk_copy_regions;
     }
@@ -5265,6 +6346,46 @@ bail:
             context->m_FenceResourcesToDestroy.Allocate(8);
         }
         return context->m_FenceResourcesToDestroy.Put(fence_resources);
+    }
+
+    static TextureUploadBlock* AcquireTextureUpload(VulkanContext* context, uint32_t size)
+    {
+        const uint32_t minimum_block_size = 4 * 1024;
+        TextureUploadPool* pool = &context->m_TextureUploadPool;
+        TextureUploadBlock* block = 0;
+
+        // A block belongs to one upload until its fence retires. Among idle blocks,
+        // prefer the smallest fit so larger cached blocks remain available for bursts.
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            TextureUploadBlock* candidate = pool->m_Blocks[i];
+            if (!candidate->m_InUse && candidate->m_Allocation.m_Capacity >= size &&
+                (!block || candidate->m_Allocation.m_Capacity < block->m_Allocation.m_Capacity))
+            {
+                block = candidate;
+            }
+        }
+        if (block)
+        {
+            pool->m_IdleBytes -= block->m_Allocation.m_AllocationSize;
+        }
+        else
+        {
+            uint32_t capacity = dmMath::Max(size, minimum_block_size);
+            ReserveTextureUploadIdleSpace(context, capacity, 0);
+            block = new TextureUploadBlock();
+            VkResult result = CreateUploadStagingBuffer(context, capacity, &block->m_Allocation);
+            CHECK_VK_ERROR(result);
+            result = block->m_Allocation.MapMemory(context->m_LogicalDevice.m_Device);
+            CHECK_VK_ERROR(result);
+            if (pool->m_Blocks.Full())
+            {
+                pool->m_Blocks.OffsetCapacity(4);
+            }
+            pool->m_Blocks.Push(block);
+        }
+        block->m_InUse = true;
+        return block;
     }
 
     static void CopyToTexture(VulkanContext* context, const TextureParams& params,
@@ -5298,20 +6419,36 @@ bail:
             context->m_LogicalDevice.m_Device,
             context->m_LogicalDevice.m_CommandPool);
 
-        // Stage buffer path
-        DeviceBuffer stage_buffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-        VkResult res = CreateDeviceBuffer(
-            context->m_PhysicalDevice.m_Device,
-            vk_device,
-            tex_data_size,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            &stage_buffer);
-        CHECK_VK_ERROR(res);
+        // Only retain uploads that fit the idle budget. Larger uploads keep their
+        // existing transient allocation and retire with the submission fence.
+        DeviceBufferAllocation stage_buffer;
+        TextureUploadBlock* upload_block = 0;
+        DeviceBufferAllocation* upload_buffer = &stage_buffer;
+        VkResult res;
+        if (tex_data_size <= TEXTURE_UPLOAD_IDLE_BUDGET)
+        {
+            upload_block = AcquireTextureUpload(context, tex_data_size);
+            upload_buffer = &upload_block->m_Allocation;
+            if (tex_data_ptr)
+            {
+                memcpy(upload_buffer->m_MappedDataPtr, tex_data_ptr, tex_data_size);
+            }
+            else
+            {
+                memset(upload_buffer->m_MappedDataPtr, 0, tex_data_size);
+            }
+        }
+        else
+        {
+            res = CreateUploadStagingBuffer(context, tex_data_size, &stage_buffer);
+            CHECK_VK_ERROR(res);
+            res = WriteToDeviceBuffer(vk_device, tex_data_size, 0, tex_data_ptr, &stage_buffer);
+            CHECK_VK_ERROR(res);
+        }
 
-        res = WriteToDeviceBuffer(vk_device, tex_data_size, 0, tex_data_ptr, &stage_buffer);
-        CHECK_VK_ERROR(res);
-
+        const VkImageLayout previous_layout = texture_out->m_ImageLayout[params.m_MipMap];
         TransitionImageLayoutWithCmdBuffer(
+            &context->m_LogicalDevice,
             vk_command_buffer,
             texture_out,
             VK_IMAGE_ASPECT_COLOR_BIT,
@@ -5319,22 +6456,22 @@ bail:
             params.m_MipMap,
             layer_count);
 
-        // Copy regions on the stack
+        // One copy region per image layer.
         dmArray<VkBufferImageCopy> copy_regions;
         copy_regions.SetCapacity(layer_count);
         copy_regions.SetSize(layer_count);
 
-        CopyToTextureLayerWithtStageBuffer(
-            context,
+        CopyToTextureLayersWithStagingBuffer(
             vk_command_buffer,
             copy_regions.Begin(),
-            &stage_buffer,
+            upload_buffer,
             texture_out,
             params,
             layer_count,
             slice_size);
 
         TransitionImageLayoutWithCmdBuffer(
+            &context->m_LogicalDevice,
             vk_command_buffer,
             texture_out,
             VK_IMAGE_ASPECT_COLOR_BIT,
@@ -5347,21 +6484,45 @@ bail:
             &context->m_LogicalDevice,
             vk_command_buffer,
             &submit_fence);
-        CHECK_VK_ERROR(res);
+        if (res != VK_SUCCESS)
+        {
+            texture_out->m_ImageLayout[params.m_MipMap] = previous_layout;
+            vkFreeCommandBuffers(vk_device, context->m_LogicalDevice.m_CommandPool, 1, &vk_command_buffer);
+            ReleaseTextureUpload(context, upload_block);
+            DestroyDeviceBufferAllocation(vk_device, &stage_buffer);
+            dmLogError("Failed to submit Vulkan texture upload: %s", VkResultToStr(res));
+            return;
+        }
 
-        VulkanCommandBuffer cmd_buffer;
-        cmd_buffer.m_Handle.m_CommandBuffer = vk_command_buffer;
-        cmd_buffer.m_Handle.m_CommandPool   = context->m_LogicalDevice.m_CommandPool;
+        TouchResource(context, texture_out);
 
-        FenceResourcesToDestroy* pending_upload        = new FenceResourcesToDestroy();
-        pending_upload->m_Fence                        = submit_fence;
-        pending_upload->m_Resources[0].m_DeviceBuffer  = stage_buffer.m_Handle;
-        pending_upload->m_Resources[0].m_ResourceType  = RESOURCE_TYPE_DEVICE_BUFFER;
-        pending_upload->m_Resources[1].m_CommandBuffer = cmd_buffer.m_Handle;
-        pending_upload->m_Resources[1].m_ResourceType  = RESOURCE_TYPE_COMMAND_BUFFER;
-        pending_upload->m_ResourcesCount               = 2;
+        FenceResourcesToDestroy* pending_upload = new FenceResourcesToDestroy();
+        pending_upload->m_Fence = submit_fence;
+        pending_upload->m_ResourcesCount = 0;
+        // Pooled buffers return to the pool when the fence completes; only transient
+        // buffers need a deletion entry. The command buffer is always deleted.
+        pending_upload->m_TextureUploadBlock = upload_block;
+        if (!upload_block)
+        {
+            ResourceToDestroy& buffer_resource = pending_upload->m_Resources[pending_upload->m_ResourcesCount++];
+            buffer_resource.m_ResourceType = RESOURCE_TYPE_DEVICE_BUFFER;
+            buffer_resource.m_DeviceBuffer = stage_buffer.m_Handle;
+        }
+        ResourceToDestroy& command_resource = pending_upload->m_Resources[pending_upload->m_ResourcesCount++];
+        command_resource.m_ResourceType = RESOURCE_TYPE_COMMAND_BUFFER;
+        command_resource.m_CommandBuffer.m_CommandBuffer = vk_command_buffer;
+        command_resource.m_CommandBuffer.m_CommandPool = context->m_LogicalDevice.m_CommandPool;
 
         texture_out->m_PendingUpload = DestroyFenceResourcesDeferred(context, pending_upload);
+    }
+
+    static bool VulkanIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+    {
+        VulkanContext* context = (VulkanContext*)_context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        const VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
+               (!tex->m_Destroyed && tex->m_Handle.m_Image != VK_NULL_HANDLE && params.m_MipMap < tex->m_Handle.m_MipMapCount);
     }
 
     static void VulkanSetTextureInternal(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
@@ -5450,11 +6611,6 @@ bail:
             }
         }
 
-        if (!params.m_SubUpdate)
-        {
-            SetTextureResourceSize(&texture->m_Base, sizeof(VulkanTexture));
-        }
-
         bool use_stage_buffer = UseTextureStagingBuffer(vk_format);
         bool memoryless = IsTextureMemoryless(texture);
 
@@ -5515,18 +6671,31 @@ bail:
             uint32_t tex_data_size   = GetTextureFormatDataSize(tex_format, params.m_Width, params.m_Height) * upload_depth * tex_layer_count;
 
             CopyToTexture(context, params, use_stage_buffer, tex_data_size, tex_data_ptr, texture);
-
-            // update the resource size
-            SetTextureResourceSizeExact(&texture->m_Base, sizeof(VulkanTexture), tex_data_size);
         }
 
         delete[] temp_data;
+    }
+
+    static void DestroyBufferUploadPool(VkDevice device, BufferUploadPool* pool)
+    {
+        for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+        {
+            DeviceBufferAllocation* allocation = &pool->m_Blocks[i].m_Allocation;
+            DestroyDeviceBufferAllocation(device, allocation);
+        }
+        pool->m_Blocks.SetSize(0);
     }
 
     void VulkanDestroyResources(HContext _context)
     {
         VulkanContext* context = (VulkanContext*)_context;
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
+
+        if (vk_device == VK_NULL_HANDLE)
+        {
+            DestroyPhysicalDevice(&context->m_PhysicalDevice);
+            return;
+        }
 
         context->m_PipelineCache.Iterate(DestroyPipelineCacheCb, context);
         if (context->m_VkPipelineCache != VK_NULL_HANDLE)
@@ -5535,33 +6704,34 @@ bail:
             context->m_VkPipelineCache = VK_NULL_HANDLE;
         }
 
-        DestroyDeviceBuffer(vk_device, &context->m_MainTextureDepthStencil.m_DeviceBuffer.m_Handle);
-        DestroyTexture(vk_device, &context->m_MainTextureDepthStencil.m_Handle);
-        DestroyDeviceBuffer(vk_device, &context->m_DefaultTexture2D->m_DeviceBuffer.m_Handle);
-        DestroyTexture(vk_device, &context->m_DefaultTexture2D->m_Handle);
-        delete context->m_DefaultTexture2D;
-        DestroyDeviceBuffer(vk_device, &context->m_DefaultTexture2DArray->m_DeviceBuffer.m_Handle);
-        DestroyTexture(vk_device, &context->m_DefaultTexture2DArray->m_Handle);
-        delete context->m_DefaultTexture2DArray;
-        DestroyDeviceBuffer(vk_device, &context->m_DefaultTextureCubeMap->m_DeviceBuffer.m_Handle);
-        DestroyTexture(vk_device, &context->m_DefaultTextureCubeMap->m_Handle);
-        delete context->m_DefaultTextureCubeMap;
-        DestroyDeviceBuffer(vk_device, &context->m_DefaultTexture2D32UI->m_DeviceBuffer.m_Handle);
-        DestroyTexture(vk_device, &context->m_DefaultTexture2D32UI->m_Handle);
-        delete context->m_DefaultTexture2D32UI;
-        DestroyDeviceBuffer(vk_device, &context->m_DefaultStorageImage2D->m_DeviceBuffer.m_Handle);
-        DestroyTexture(vk_device, &context->m_DefaultStorageImage2D->m_Handle);
-        delete context->m_DefaultStorageImage2D;
-
+        // Framebuffers must be released before their attachment image views.
+        DestroyMainFrameBuffers(context);
         vkDestroyRenderPass(vk_device, context->m_MainRenderPass, 0);
         vkDestroyRenderPass(vk_device, context->m_MainRenderPassLoad, 0);
 
-        vkFreeCommandBuffers(vk_device, context->m_LogicalDevice.m_CommandPool, DM_ARRAY_SIZE(context->m_MainCommandBuffers), context->m_MainCommandBuffers);
-        vkFreeCommandBuffers(vk_device, context->m_LogicalDevice.m_CommandPool, 1, &context->m_MainCommandBufferUploadHelper);
-
-        for (uint8_t i=0; i < context->m_MainFrameBuffers.Size(); i++)
+        DestroyTexture(vk_device, &context->m_MainTextureDepthStencil.m_Handle);
+        DestroyDeviceBufferAllocation(vk_device, &context->m_MainTextureDepthStencil.m_DeviceBuffer.m_Allocation);
+        VulkanTexture* default_textures[] = {
+            context->m_DefaultTexture2D,
+            context->m_DefaultTexture2DArray,
+            context->m_DefaultTextureCubeMap,
+            context->m_DefaultTexture2D32UI,
+            context->m_DefaultStorageImage2D,
+        };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(default_textures); ++i)
         {
-            vkDestroyFramebuffer(vk_device, context->m_MainFrameBuffers[i], 0);
+            VulkanTexture* texture = default_textures[i];
+            if (texture)
+            {
+                DestroyTexture(vk_device, &texture->m_Handle);
+                DestroyDeviceBufferAllocation(vk_device, &texture->m_DeviceBuffer.m_Allocation);
+                delete texture;
+            }
+        }
+
+        if (context->m_MainCommandBuffers[0] != VK_NULL_HANDLE)
+        {
+            vkFreeCommandBuffers(vk_device, context->m_LogicalDevice.m_CommandPool, DM_ARRAY_SIZE(context->m_MainCommandBuffers), context->m_MainCommandBuffers);
         }
 
         for (uint8_t i=0; i < context->m_TextureSamplers.Size(); i++)
@@ -5569,22 +6739,49 @@ bail:
             DestroyTextureSampler(vk_device, &context->m_TextureSamplers[i]);
         }
 
-        for (uint8_t i=0; i < DM_ARRAY_SIZE(context->m_MainScratchBuffers); i++)
+        for (uint8_t i = 0; i < DM_ARRAY_SIZE(context->m_MainScratchBuffers); i++)
         {
-            DestroyDeviceBuffer(vk_device, &context->m_MainScratchBuffers[i].m_DeviceBuffer.m_Handle);
+            DestroyDeviceBufferAllocation(vk_device, &context->m_MainScratchBuffers[i].m_DeviceBuffer.m_Allocation);
+            DestroyBufferUploadPool(vk_device, &context->m_BufferUploadPools[i]);
         }
 
-        for (uint8_t i=0; i < DM_ARRAY_SIZE(context->m_MainDescriptorAllocators); i++)
+        DestroyBufferUploadPool(vk_device, &context->m_SynchronousBufferUploadPool);
+        for (uint32_t i = 0; i < context->m_PendingBufferUploads.Size(); ++i)
+        {
+            DeviceBuffer* buffer = context->m_PendingBufferUploads[i].m_Buffer;
+            buffer->m_HasPendingUpload = 0;
+            buffer->m_PendingFullUpload = 0;
+        }
+        context->m_PendingBufferUploads.SetSize(0);
+        context->m_PendingBufferUploadBytes = 0;
+        DestroyBufferUploadPool(vk_device, &context->m_PendingBufferUploadPool);
+
+        for (uint8_t i = 0; i < DM_ARRAY_SIZE(context->m_MainDescriptorAllocators); i++)
         {
             DestroyDescriptorAllocator(vk_device, &context->m_MainDescriptorAllocators[i]);
         }
 
-        for (uint8_t i=0; i < DM_ARRAY_SIZE(context->m_MainCommandBuffers); i++)
+        FlushFenceResourcesToDestroy(context);
+        for (uint8_t i = 0; i < DM_ARRAY_SIZE(context->m_MainCommandBuffers); i++)
         {
-            FlushResourcesToDestroy(context, context->m_MainResourcesToDestroy[i]);
+            if (context->m_MainResourcesToDestroy[i])
+            {
+                FlushResourcesToDestroy(context, context->m_MainResourcesToDestroy[i]);
+            }
         }
 
-        FlushFenceResourcesToDestroy(context);
+        {
+            TextureUploadPool* pool = &context->m_TextureUploadPool;
+            for (uint32_t i = 0; i < pool->m_Blocks.Size(); ++i)
+            {
+                TextureUploadBlock* block = pool->m_Blocks[i];
+                assert(!block->m_InUse);
+                DestroyDeviceBufferAllocation(vk_device, &block->m_Allocation);
+                delete block;
+            }
+            pool->m_Blocks.SetSize(0);
+            pool->m_IdleBytes = 0;
+        }
 
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
@@ -5604,7 +6801,10 @@ bail:
             vkDestroyFence(vk_device, frame_resource.m_SubmitFence, 0);
         }
 
-        DestroySwapChain(vk_device, context->m_SwapChain);
+        if (context->m_SwapChain)
+        {
+            DestroySwapChain(vk_device, context->m_SwapChain);
+        }
 
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
@@ -5658,7 +6858,6 @@ bail:
         {
             uint32_t size = GetTextureFormatDataSize(ap.m_Params.m_Format, ap.m_Params.m_Width, ap.m_Params.m_Height) * tex->m_LayerCount;
             CopyToTextureFromHost(context, context->m_LogicalDevice.m_CommandPoolWorker, tex, ap.m_Params, size, ap.m_Params.m_Data);
-            SetTextureResourceSizeExact(&tex->m_Base, sizeof(VulkanTexture), size);
         }
         else
         {
@@ -5677,7 +6876,8 @@ bail:
             uint16_t upload_depth    = ap.m_Params.m_SubUpdate ? params_depth : tex_depth;
             uint32_t tex_data_size   = GetTextureFormatDataSize(eff_format, ap.m_Params.m_Width, ap.m_Params.m_Height) * upload_depth * tex_layer_count;
 
-            DeviceBuffer stage_buffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            DeviceBufferAllocation stage_buffer;
+            const VkImageLayout previous_layout = tex->m_ImageLayout[ap.m_Params.m_MipMap];
 
             if (!is_memoryless)
             {
@@ -5692,36 +6892,26 @@ bail:
                     tex_data_ptr  = temp_data;
                 }
 
-                TransitionImageLayoutWithCmdBuffer(cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
+                TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
 
-                VkResult res = CreateDeviceBuffer(
-                    context->m_PhysicalDevice.m_Device,
-                    context->m_LogicalDevice.m_Device, tex_data_size,
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer);
+                // TODO: Benchmark reusing a mapped staging buffer owned by the async worker.
+                // The worker can reuse it once the upload fence below signals. Cap the memory kept between jobs.
+                VkResult res = CreateUploadStagingBuffer(context, tex_data_size, &stage_buffer);
                 CHECK_VK_ERROR(res);
 
-                CopyToTextureWithStageBuffer(context, cmd_buffer, &stage_buffer, tex, ap.m_Params, tex_data_size, tex_data_ptr);
-
-                // update the resource size
-                SetTextureResourceSizeExact(&tex->m_Base, sizeof(VulkanTexture), tex_data_size);
+                CopyToTextureWithStagingBuffer(context, cmd_buffer, &stage_buffer, tex, ap.m_Params, tex_data_size, tex_data_ptr);
             }
 
-            TransitionImageLayoutWithCmdBuffer(cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
+            TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
 
-            VkFence fence;
-            VkResult res = SubmitCommandBuffer(&context->m_LogicalDevice, cmd_buffer, &fence);
-            CHECK_VK_ERROR(res);
-
-            if (!is_memoryless)
+            VkResult res = EndSingleTimeCommands(&context->m_LogicalDevice, context->m_LogicalDevice.m_CommandPoolWorker, cmd_buffer);
+            if (res != VK_SUCCESS)
             {
-                // We wait for the fence here so we don't keep a bunch of large buffers around.
-                // The queue mutex is released before this wait so frame submissions can continue.
-                vkWaitForFences(context->m_LogicalDevice.m_Device, 1, &fence, VK_TRUE, UINT64_MAX);
-                vkDestroyFence(context->m_LogicalDevice.m_Device, fence, NULL);
-                DestroyDeviceBuffer(context->m_LogicalDevice.m_Device, &stage_buffer.m_Handle);
-                vkFreeCommandBuffers(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPoolWorker, 1, &cmd_buffer);
+                tex->m_ImageLayout[ap.m_Params.m_MipMap] = previous_layout;
+                dmLogError("Failed to submit asynchronous Vulkan texture upload: %s", VkResultToStr(res));
             }
 
+            DestroyDeviceBufferAllocation(context->m_LogicalDevice.m_Device, &stage_buffer);
             delete[] temp_data;
         }
 
@@ -5735,7 +6925,8 @@ bail:
     static int AsyncStopBarrierCallback(HJobContext, HJob, void*, void* data)
     {
         int32_atomic_t* barrier_pending = (int32_atomic_t*) data;
-        dmAtomicStore32(barrier_pending, 0);
+        // The caller may return and release this stack flag after publication.
+        dmAtomicStoreRelease32(barrier_pending, 0);
         return 0;
     }
 
@@ -5779,7 +6970,7 @@ bail:
             JobSystemPushJob(context->m_JobContext, hjob);
         }
 
-        while (dmAtomicGet32(&barrier_pending))
+        while (dmAtomicLoadAcquire32(&barrier_pending))
         {
             dmTime::Sleep(100);
         }
@@ -5939,6 +7130,13 @@ bail:
 
     static void VulkanSetTextureParamsInternal(VulkanContext* context, VulkanTexture* texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy)
     {
+        if (texture->m_ForceNearestFiltering)
+        {
+            minfilter = TEXTURE_FILTER_NEAREST;
+            magfilter = TEXTURE_FILTER_NEAREST;
+            max_anisotropy = 1.0f;
+        }
+
         TextureSampler sampler   = context->m_TextureSamplers[texture->m_TextureSamplerIndex];
         float anisotropy_clamped = GetMaxAnisotrophyClamped(context, max_anisotropy);
 
@@ -6009,6 +7207,12 @@ bail:
         DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
 
         const bool backbuffer = context->m_CurrentRenderTarget == context->m_MainRenderTarget;
+        if (backbuffer && !IsContextFeatureSupported(_context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+        {
+            dmLogError("Cannot read pixels from the Vulkan backbuffer because the swapchain does not support readback.");
+            return;
+        }
+
         uint32_t layer = 0;
         HTexture color_handle = context->m_CurrentSwapchainTexture;
         if (!backbuffer)
@@ -6036,18 +7240,17 @@ bail:
             return;
         }
 
-        const bool is_rgba = texture->m_Format == VK_FORMAT_R8G8B8A8_UNORM || texture->m_Format == VK_FORMAT_R8G8B8A8_SRGB;
-        const bool is_bgra = texture->m_Format == VK_FORMAT_B8G8R8A8_UNORM || texture->m_Format == VK_FORMAT_B8G8R8A8_SRGB;
-        if (!is_rgba && !is_bgra)
+        const VkFormat format = GetReadPixelsFormat(texture->m_Format);
+        if (format == VK_FORMAT_UNDEFINED)
         {
             dmLogError("VulkanReadPixels: expected an RGBA8/BGRA8 color attachment");
             return;
         }
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         HRenderTarget currentt_rt_h = context->m_CurrentRenderTarget;
-        bool in_render_pass = IsRenderTargetbound(context, currentt_rt_h);
+        bool in_render_pass = context->m_RenderTargetBound;
 
         // We can't copy an image if we are inside a render pass.
         // This is considered an expensive operation, but unless we have user facing functionality to begin/end render passes,
@@ -6108,7 +7311,7 @@ bail:
             vk_command_buffer,
             texture->m_Handle.m_Image,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            stage_buffer.m_Handle.m_Buffer,
+            stage_buffer.m_Allocation.m_Handle.m_Buffer,
             1, &vk_copy_region);
 
         VkMemoryBarrier host_barrier = {};
@@ -6153,20 +7356,18 @@ bail:
         CHECK_VK_ERROR(res);
         vkDestroyFence(vk_device, fence, NULL);
 
-        res = stage_buffer.MapMemory(context->m_LogicalDevice.m_Device);
+        res = stage_buffer.m_Allocation.MapMemory(context->m_LogicalDevice.m_Device);
         CHECK_VK_ERROR(res);
 
-        memcpy(buffer, stage_buffer.m_MappedDataPtr, width * height * 4);
+        memcpy(buffer, stage_buffer.m_Allocation.m_MappedDataPtr, width * height * 4);
 
         // Match OpenGLReadPixels: callers receive BGRA regardless of attachment format.
-        if (is_rgba)
+        if (format == VK_FORMAT_R8G8B8A8_UNORM)
         {
             SwizzleRGBAToBGRA(buffer, width * height);
         }
 
-        stage_buffer.UnmapMemory(context->m_LogicalDevice.m_Device);
-
-        DestroyResourceDeferred(context, &stage_buffer);
+        DestroyDeviceBufferDeferred(context, &stage_buffer);
 
         // Continue the frame with a fresh command buffer. Flip must not wait on
         // the acquire semaphore again, and dynamic state needs to be rebound.
@@ -6222,7 +7423,7 @@ bail:
     HTexture VulkanGetActiveSwapChainTexture(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        return context->m_CurrentSwapchainTexture;
+        return context->m_FrameBegun ? context->m_CurrentSwapchainTexture : 0;
     }
 
     VkDevice VulkanGetDevice(HContext _context)
@@ -6265,22 +7466,22 @@ bail:
     VkCommandBuffer VulkanGetCurrentFrameCommandBuffer(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        return context->m_MainCommandBuffers[context->m_CurrentFrameInFlight];
+        return context->m_FrameBegun ? context->m_MainCommandBuffers[context->m_CurrentFrameInFlight] : VK_NULL_HANDLE;
     }
 
     VkImage VulkanGetImage(HContext _context, HTexture texture)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(g_VulkanContext->m_BaseContext.m_AssetHandleContainer, texture);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
         return tex ? tex->m_Handle.m_Image : 0;
     }
 
     VkImageView VulkanGetImageView(HContext _context, HTexture texture)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(g_VulkanContext->m_BaseContext.m_AssetHandleContainer, texture);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
         return tex ? tex->m_Handle.m_ImageView : 0;
     }
 

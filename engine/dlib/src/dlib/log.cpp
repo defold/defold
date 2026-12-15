@@ -470,7 +470,8 @@ void LogInitialize(const LogParams* params)
     dmSocket::Socket server_socket = dmSocket::INVALID_SOCKET_HANDLE;
     uint16_t port = 0;
 
-    if (dLib::IsDebugMode() && dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP))
+    bool use_log_thread = dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP | DM_FEATURE_BIT_THREADS);
+    if (dLib::IsDebugMode() && use_log_thread)
     {
         dmLogInitSocket(server_socket);
         if (server_socket != dmSocket::INVALID_SOCKET_HANDLE)
@@ -498,7 +499,7 @@ void LogInitialize(const LogParams* params)
     g_dmLogServer = server;
 
     server->m_Thread = 0;
-    if(dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP)) // e.g. Emscripten doesn't support it
+    if (use_log_thread)
     {
         server->m_Thread = dmThread::New(dmLogThread, 0x80000, 0, "log");
     }
@@ -508,7 +509,7 @@ void LogInitialize(const LogParams* params)
     dmAtomicStore32(&g_LogServerInitialized, 1);
 
     /*
-     * This message is parsed by editor 2 - don't remove or change without
+     * This message is parsed by the editor - don't remove or change without
      * corresponding changes in engine.clj
      */
     dmLogInfo("Log server started on port %u", (unsigned int) port);
@@ -673,7 +674,7 @@ void LogInternal(LogSeverity severity, const char* domain, const char* format, .
 
     // In release mode, if there are no custom listeners, and no log.txt file, we'll return here
     bool is_debug_mode = dLib::IsDebugMode();
-    if (!is_debug_mode && !dmLog::g_LogFile && (dmAtomicGet32(&dmLog::g_ListenersCount) == 0))
+    if (!is_debug_mode && !dmLog::g_LogFile && (dmAtomicLoadAcquire32(&dmLog::g_ListenersCount) == 0))
     {
         return;
     }
@@ -752,10 +753,8 @@ void LogInternal(LogSeverity severity, const char* domain, const char* format, .
     if (!server->m_Thread) // e.g. Emscripten
     {
         dmLog::DoLogSynchronized(severity, domain, str_buf, actual_n);
-    }
-
-    if(!dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP)) // e.g. Emscripten
         return;
+    }
 
     if (dmThread::GetCurrentThread() == server->m_Thread)
     {

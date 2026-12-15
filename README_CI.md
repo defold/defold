@@ -7,7 +7,7 @@ The Defold CI jobs are divided into separate GitHub Actions workflows:
 * [Main](/.github/workflows/main-ci.yml) - Builds and tests changes to all branches. The workflow varies slightly depending on the type of branch being built (dev, beta, master or a feature branch).
 * [PR - ok to test](/.github/workflows/pr-ok-to-test.yml) - Builds a reviewed external (fork) pull request through `Main`. See [External contributions](#external-contributions) below.
 * [PR - Release notes](/.github/workflows/check-release-notes.yml) - Checks release notes metadata for pull requests without building the engine or editor.
-* [Engine Nightly](/.github/workflows/engine-nightly.yml) - Runs AddressSanitizer (ASAN), UndefinedBehaviorSanitizer (UBSAN), and ThreadSanitizer (TSAN) nightly to detect leaks and other problems. This is done on the `dev` branch.
+* [Engine Nightly](/.github/workflows/engine-nightly.yml) - Runs desktop, Android emulator and web jobs against `dev`. Sanitizer coverage varies by target and includes AddressSanitizer(ASAN), UndefinedBehaviorSanitizer(UBSAN), ThreadSanitizer(TSAN) and MemorySanitizer(MSAN).
 
 The workflow files listed above sets up the jobs and distributes them to multiple workers to build, test and release the engine and/or editor. The bulk of the work is done in the [ci.py](/ci/ci.py) script.
 
@@ -23,6 +23,36 @@ unmerged feature commits and failed ancestry checks stop the job before checkout
 Branch names still select release channels. Publication checks that all editor
 download bundles exist for that commit and channel before changing tags or channel
 pointers.
+
+## Editor-only pushes
+
+On every feature branch push, including the first, [`select-engine`](/ci/editor_only.py)
+looks for the nearest compatible full build in the last 50 commits of Git
+history. For example, a branch created from `dev` can reuse the engine built
+at the branch point even after `dev` advances. A later push can reuse a newer
+full build from the feature branch.
+
+CI compares the entire tree at the candidate commit with the pushed commit.
+Only changes to the listed editor sources, tests, resources, styling, bundle
+assets and READMEs qualify. Changes to shared build inputs or the editor
+extension documentation used by the engine trigger a full build.
+
+The candidate must have a successful **CI - Main** push in this repository
+with successful Bob build, Bob test and SDK jobs. Each archived input must
+resolve to the expected channel and carry the same GitHub run ID and attempt
+as that successful build. Missing metadata or files replaced by another run
+disqualify the candidate. CI excludes external contributions and stable
+builds. Stable Bob uses the production build server by default.
+
+When the archived inputs are available, CI builds, signs and tests the new
+editor with that commit's engine, Bob and SDK. The workflow summary shows the
+engine commit. All four desktop bundles are archived under the new editor
+commit. The editor and engine commit IDs can therefore differ.
+
+Missing history, an unavailable archive or an inconclusive check selects the
+full build. Release branches, manual builds and external contributions never
+use this shortcut. To force a full build on a feature branch, run **CI - Main**
+manually on that branch.
 
 ## Pull request release notes check
 
@@ -181,8 +211,9 @@ keeps the SDK and NDK tree in the Actions cache, is passed `cache: false`.
 Because there is no S3, a contrib build hands its output between jobs as artifacts instead:
 the engine jobs upload `$DYNAMO_HOME` (`dynamo-home-<platform>`), `build-bob` restores them
 and builds with `--skip-archive`, and the editor jobs build with
-`--engine-artifacts=dynamo-home --skip-distclean`. `build-sdk` is skipped, since it is a
-merge of the per-platform SDK archives on S3.
+`--engine-artifacts=dynamo-home --skip-distclean`. Contrib runs skip `build-sdk`.
+When enabled, that job downloads the per-platform SDKs from GitHub Actions
+artifacts, merges them and publishes the combined SDK to S3.
 
 Dispatching on the mirror branch runs the workflow file found **on that branch**, so the
 mirror is written with this repository's `.github/` spliced in place of the pull request's -

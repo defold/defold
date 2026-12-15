@@ -55,8 +55,9 @@ struct dmWindow
     dmArray<WindowReservedArea>    m_PendingReservedAreas;
     int32_t                        m_Width;
     int32_t                        m_Height;
-    uint32_t                       m_Samples               : 8;
-    uint32_t                       m_WindowOpened          : 1;
+    uint32_t                       m_ResizeGeneration;
+    uint32_t                       m_Samples : 8;
+    uint32_t                       m_WindowOpened : 1;
     uint32_t                       m_SwapIntervalSupported : 1;
     uint32_t                       m_SwapBufferSupported   : 1;
     uint32_t                       m_HighDPI               : 1;
@@ -65,6 +66,29 @@ struct dmWindow
 
 namespace dmPlatform
 {
+    bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)
+    {
+        if (!GetWindowStateParam(window, WINDOW_STATE_OPENED))
+        {
+            return false;
+        }
+        // The native setter and size query use the same units on these backends.
+        *width = GetWindowWidth(window);
+        *height = GetWindowHeight(window);
+        return true;
+    }
+
+    bool IsWindowResizeSupported(HWindow)
+    {
+        return false;
+    }
+
+    NativeWindowId GetNativeWindowId(HWindow)
+    {
+        NativeWindowId identity = {};
+        return identity;
+    }
+
     // Mobile and web backends own one application window.
     static dmWindow* g_Window = 0;
 
@@ -97,6 +121,23 @@ namespace dmPlatform
     static void OnWindowResize(int width, int height)
     {
         assert(g_Window);
+
+#if defined(__EMSCRIPTEN__)
+        ++g_Window->m_ResizeGeneration;
+        // Same-size canvas writes invalidate WebGPU's backbuffer without resizing the window.
+        if (g_Window->m_Width == width && g_Window->m_Height == height)
+        {
+            return;
+        }
+
+#else
+        if (g_Window->m_Width != width || g_Window->m_Height != height)
+        {
+            ++g_Window->m_ResizeGeneration;
+        }
+
+#endif
+
         g_Window->m_Width  = (uint32_t) width;
         g_Window->m_Height = (uint32_t) height;
 
@@ -276,8 +317,15 @@ namespace dmPlatform
     void SetWindowSize(HWindow window, uint32_t width, uint32_t height)
     {
         dmNativeSetWindowSize((int)width, (int)height);
+        // HTML5 reports the size synchronously through OnWindowResize instead.
+#if !defined(__EMSCRIPTEN__)
         int window_width, window_height;
         dmNativeGetWindowSize(&window_width, &window_height);
+        if (window->m_Width != window_width || window->m_Height != window_height)
+        {
+            ++window->m_ResizeGeneration;
+        }
+
         window->m_Width  = window_width;
         window->m_Height = window_height;
 
@@ -286,6 +334,8 @@ namespace dmPlatform
         {
             window->m_ResizeCallback(window->m_ResizeCallbackUserData, window_width, window_height);
         }
+
+#endif
     }
 
     void SetWindowPosition(HWindow window, int32_t x, int32_t y)
@@ -300,6 +350,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow window)
     {
         return (uint32_t) window->m_Height;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
     }
 
     static void SetSafeAreaFull(HWindow window, WindowSafeArea* out)
@@ -650,11 +705,14 @@ namespace dmPlatform
         window->m_GamepadEventCallbackUserData = user_data;
     }
 
+#if !defined(ANDROID) && !defined(DM_PLATFORM_IOS)
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
         *count = 0;
         return 0;
     }
+
+#endif
 
     int32_t OpenGLGetDefaultFramebufferId()
     {

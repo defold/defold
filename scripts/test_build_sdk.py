@@ -6,6 +6,7 @@ import os
 import runpy
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,129 @@ import cross_build
 
 
 class BuildStartupTests(unittest.TestCase):
+    # Existing CI and local commands must overlap an adjacent SDK install with package setup on any platform.
+    def test_cli_combines_sdk_and_package_setup(self):
+        required_env = dict.fromkeys(('DEFOLD_HOME', 'DYNAMO_HOME', 'PYTHONPATH', 'JAVA_HOME'), 'test')
+        for platform, command in (('x86_64-win32', 'install_ext_packages'), ('arm64-linux', 'install_ext')):
+            with self.subTest(platform=platform, command=command), \
+                    mock.patch.object(build, 'Configuration') as configuration, \
+                    mock.patch.object(build.build_private, 'set_target_platform'), \
+                    mock.patch.object(build.s3, 'init_boto_data_path'), \
+                    mock.patch.dict(os.environ, required_env), \
+                    mock.patch.object(sys, 'argv', ['build.py', f'--platform={platform}', 'distclean', 'install_sdk', command]):
+                build._main()
+
+            commands = configuration.return_value
+            commands.distclean.assert_called_once_with()
+            commands.install_sdk.assert_not_called()
+            getattr(commands, command).assert_called_once_with(install_sdk=True)
+
+    # Hosts with a bundled strip tool must reach Bob's fallback without installing or checking LLVM first.
+    def test_ci_setup_does_not_require_llvm_strip_on_macos_or_windows(self):
+        for system in ('Darwin', 'Windows'):
+            with self.subTest(system=system), \
+                    mock.patch.object(ci.platform, 'system', return_value=system), \
+                    mock.patch.object(ci, 'call') as call, \
+                    mock.patch.object(ci.subprocess, 'check_call') as check_call, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                ci.install(SimpleNamespace(keychain_cert=None))
+                call.assert_not_called()
+                check_call.assert_not_called()
+
+    # Bob and the editor must obtain the engine outputs directly and initialize the Defold environment on cache hits.
+    def test_cached_engine_dependencies_bootstrap_environment(self):
+        import yaml
+
+        if os.name == 'nt':
+            # A bare bash can start the WSL launcher from System32. Use the
+            # Git Bash installation that provided the CI shell's POSIX tools.
+            cygpath = shutil.which('cygpath')
+            bash = Path(cygpath).with_name('bash.exe') if cygpath else None
+        else:
+            bash = shutil.which('bash')
+        if not bash:
+            self.skipTest('CI bootstraps the build environment with Bash')
+
+        repository = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((repository / '.github/workflows/main-ci.yml').read_text())
+        jobs = workflow['jobs']
+        step = next(step for step in jobs['build-bob']['steps']
+                    if step.get('name') == 'Install cached engine dependencies')
+        for job in ('build-bob', 'test-bob', 'build-editor', 'test-editor-linux', 'test-editor-windows'):
+            self.assertIn('bld-eng', jobs[job]['needs'], job)
+            self.assertIn(step, jobs[job]['steps'], job)
+        for host, platform in (('Linux', 'x86_64-linux'), ('Windows', 'x86_64-win32')):
+            for name in ('key', 'path'):
+                output = jobs['bld-eng']['outputs'][f'{host}-ext-cache-{name}']
+                self.assertIn(f"matrix.platform == '{platform}'", output)
+        with tempfile.TemporaryDirectory(prefix='cached environment ') as directory:
+            root = Path(directory)
+            (root / 'ci').mkdir()
+            for name in ('scripts', 'build_tools'):
+                shutil.copytree(repository / name, root / name,
+                                ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copy2(repository / 'VERSION', root / 'VERSION')
+            cache = root / 'cache'
+            cache.mkdir()
+            (cache / 'cached-tool').write_text('restored')
+            # A directory added by save_env must not select a different Python.
+            shadow = root / 'tmp/dynamo_home/bin/python'
+            shadow.parent.mkdir(parents=True)
+            shadow.write_text('#!/bin/sh\nexit 49\n')
+            shadow.chmod(0o755)
+            env = os.environ.copy()
+            for name in ('DEFOLD_HOME', 'DYNAMO_HOME', 'PYTHONPATH', 'JAVA_HOME'):
+                env.pop(name, None)
+            env['EXT_CACHE_PATH'] = str(cache)
+            env['PATH'] = os.pathsep.join((str(Path(sys.executable).parent), env['PATH']))
+            # Keep the real CLI startup checks, but replace destructive/expensive commands with a no-op.
+            script = step['run'].replace('distclean install_ext_packages', 'wait_uploads')
+            result = subprocess.run([bash, '-e', '-c', script], cwd=root, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual('restored', (root / 'tmp/dynamo_home/ext/cached-tool').read_text())
+
+    # The engine and editor installs must retry a failed APT download once and propagate other errors.
+    @unittest.skipIf(os.name == 'nt', 'APT setup runs in a Linux shell')
+    def test_apt_download_retry(self):
+        import yaml
+
+        repository = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((repository / '.github/workflows/main-ci.yml').read_text())
+        step = next(step for step in workflow['jobs']['build-editor']['steps'] if step['name'] == 'Install dependencies')
+        engine_install = next(step for step in workflow['jobs']['bld-eng']['steps']
+                              if step['name'] == 'Install dependencies' and step.get('if') == "runner.os == 'Linux'")
+        self.assertEqual('ci/ci.sh install --platform=${{ matrix.platform }}', engine_install['env']['APT_SETUP'])
+        self.assertEqual(step['run'], engine_install['run'])
+        sudo = """#!/bin/sh
+            echo "$2"
+            if [ "$2" != "$FAIL_AT" ]; then exit 0; fi
+            if [ -e attempted ]; then exit "$RETRY_STATUS"; fi
+            touch attempted
+            echo "$APT_ERROR" >&2
+            exit 100
+        """
+        fetch_error = 'E: Failed to fetch https://mirror.example/package.deb  Connection failed'
+        for fail_at, message, retry_status, expected, calls in (
+            ('', '', 0, 0, ['update', 'install']),
+            ('install', fetch_error, 0, 0, ['update', 'install', 'backoff', 'update', 'install']),
+            ('install', 'W: Failed to fetch https://mirror.example/Packages\nE: Unable to locate package clang',
+             0, 0, ['update', 'install', 'backoff', 'update', 'install']),
+            ('update', fetch_error, 100, 100, ['update', 'backoff', 'update']),
+            ('install', 'E: Unable to locate package missing', 0, 100, ['update', 'install']),
+        ):
+            with self.subTest(fail_at=fail_at, message=message), tempfile.TemporaryDirectory() as directory:
+                for name, content in (('sudo', sudo), ('sleep', '#!/bin/sh\necho backoff\n')):
+                    path = Path(directory) / name
+                    path.write_text(content)
+                    path.chmod(0o755)
+                env = dict(os.environ, **step['env'], FAIL_AT=fail_at, APT_ERROR=message, RETRY_STATUS=str(retry_status),
+                           PATH=os.pathsep.join((directory, os.environ['PATH'])))
+                result = subprocess.run(['bash', '-e', '-c', step['run']], env=env, cwd=directory,
+                                        capture_output=True, text=True)
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(calls, [line for line in result.stdout.splitlines() if line in ('update', 'install', 'backoff')])
+
     # SDK timing callbacks must receive the same redacted output as the command log.
     def test_streamed_command_output_is_redacted(self):
         lines = []
@@ -469,6 +593,7 @@ class SdkInstallationTests(unittest.TestCase):
                 for target in ('armv7-android', 'arm64-android', 'x86_64-android'):
                     with self.subTest(host=host, target=target):
                         configuration = build.Configuration.__new__(build.Configuration)
+                        configuration.tool_checks = mock.Mock()
                         configuration.ext = str(root)
                         configuration.host = host
                         configuration.target_platform = target
@@ -498,6 +623,7 @@ class SdkCheckTests(unittest.TestCase):
         self.configuration.host = 'arm64-macos'
         self.configuration.target_platform = 'arm64-macos'
         self.configuration.skip_tests = False
+        self.configuration.tool_checks = build.tool_checks.ToolChecks(self.configuration)
         self.configuration.build_tracker = build.BuildTimeTracker(logger=lambda message: None)
         self.configuration._form_env = lambda: os.environ.copy()
         self.protobuf_output = json.dumps({
@@ -516,7 +642,6 @@ class SdkCheckTests(unittest.TestCase):
             'DEFOLD_SDK_CHECK\tToolchain\tarm64-macos\t/tools/toolchain.cmake',
         ))
         for patch in (
-                mock.patch.object(self.configuration, 'check_python'),
                 mock.patch.object(self.configuration, '_log'),
                 mock.patch.object(build.sdk, 'get_sdk_info', return_value={
                     'arm64-macos': {'version': '27.0', 'path': '/tools/MacOSX27.0.sdk'},
@@ -533,6 +658,8 @@ class SdkCheckTests(unittest.TestCase):
             result = self.protobuf_output
         else:
             result = 'cmake version 4.4.0\nCMake suite' if args[-1] == '--version' else self.cmake_output
+            if isinstance(result, str) and '-DDEFOLD_REQUIRE_PROTOC=OFF' in args:
+                result = '\n'.join(line for line in result.splitlines() if not line.startswith('DEFOLD_SDK_CHECK\tProtoc'))
         return self.command_result(result, **kwargs)
 
     def command_result(self, result, **kwargs):
@@ -592,13 +719,13 @@ class SdkCheckTests(unittest.TestCase):
                     self.configuration._log.reset_mock()
                     self.configuration.build_tracker.start_command('check_sdk', quiet=True)
                     if passed:
-                        result, elapsed = self.configuration._run_sdk_check('Python', lambda: True)
+                        result, elapsed = self.configuration.tool_checks._run('Python', lambda: True)
                         self.assertTrue(result)
                         self.assertEqual(0.25, elapsed)
-                        self.configuration._log_sdk_check('Python', 'OK', elapsed=elapsed)
+                        self.configuration.tool_checks._report('Python', 'OK', elapsed=elapsed)
                     else:
                         with self.assertRaises(SystemExit):
-                            self.configuration._run_sdk_check('Python', lambda: False)
+                            self.configuration.tool_checks._run('Python', lambda: False)
                     self.assertIn(f'Python: {"OK" if passed else "Failed"}', self.messages())
                     self.assertEqual(verbose, '[0.25 s]' in self.messages())
                     self.assertEqual({'Python': {'duration': 0.25}},
@@ -650,8 +777,8 @@ class SdkCheckTests(unittest.TestCase):
         with mock.patch.object(build.sys.stdout, 'isatty', return_value=True), \
                 mock.patch.dict(os.environ, {'NOCOLOR': ''}):
             os.environ.pop('NO_COLOR', None)
-            self.configuration._log_sdk_check('Java', 'Java 25.0.1')
-            self.configuration._log_sdk_check('Ninja', 'Not found', passed=False)
+            self.configuration.tool_checks._report('Java', 'Java 25.0.1')
+            self.configuration.tool_checks._report('Ninja', 'Not found', passed=False)
         messages = self.messages()
         self.assertIn('\033[32m✓\033[0m \033[32mJava: Java 25.0.1\033[0m', messages)
         self.assertIn('\033[31m✗\033[0m \033[38;5;208mNinja: Not found\033[0m', messages)
@@ -666,7 +793,7 @@ class SdkCheckTests(unittest.TestCase):
                 os.environ.pop('NO_COLOR', None)
                 os.environ.update(environment)
                 self.configuration.no_colors = no_colors
-                self.configuration._log_sdk_check('Java', 'Java 25.0.1')
+                self.configuration.tool_checks._report('Java', 'Java 25.0.1')
         self.assertNotIn('\033[', self.messages())
 
     # A failed compiler test must reveal its diagnostics and suppress the success summary.
@@ -732,7 +859,8 @@ Call Stack (most recent call first):
                     self.assertRaises(SystemExit):
                 self.configuration.verbose = verbose
                 self.configuration._log.reset_mock()
-                self.configuration._check_sdk_cmake(['cmake'])
+                self.configuration.tool_checks = build.tool_checks.ToolChecks(self.configuration)
+                self.configuration.tool_checks._check_cmake_tools(['cmake'])
             messages = self.messages()
             self.assertIn('✓ Java: Java 25.0.1', messages)
             self.assertIn('✓ Ninja: Ninja 1.12.1', messages)
@@ -761,7 +889,7 @@ Call Stack (most recent call first):
                 else:
                     with self.assertRaises(SystemExit):
                         self.configuration.check_sdk()
-                    self.assertIn('✗ Wasm test runner: Not found', self.messages())
+                    self.assertIn('✗ Wasm test runner: Failed', self.messages())
                     self.assertNotIn('All checks passed', self.messages())
 
     # ARMv7 on macOS must check its generator SDK as well as Android; other Android builds need only Android.
@@ -818,8 +946,9 @@ class CmakeSdkCheckTests(unittest.TestCase):
                 configuration.no_colors = no_colors
                 configuration.build_tracker = build.BuildTimeTracker(logger=lambda message: None)
                 configuration._log = mock.Mock()
+                configuration.tool_checks = build.tool_checks.ToolChecks(configuration)
                 with self.assertRaises(SystemExit):
-                    configuration._check_sdk_cmake([build.shutil.which('cmake'), '-P', str(script)])
+                    configuration.tool_checks._check_cmake_tools([build.shutil.which('cmake'), '-P', str(script)])
                 text = '\n'.join(call.args[0] for call in configuration._log.call_args_list)
                 self.assertIn('✗ Java: Java 25 or newer is required', text)
                 self.assertNotIn('CMake environment', text)
@@ -855,6 +984,7 @@ set(Java_JAVA_EXECUTABLE "${TOOLS_ROOT}/Java (test)/java")
                 configuration.no_colors = True
                 configuration.build_tracker = build.BuildTimeTracker(logger=lambda message: None)
                 configuration._log = mock.Mock()
+                configuration.tool_checks = build.tool_checks.ToolChecks(configuration)
                 args = [
                     build.shutil.which('cmake'), '-DDEFOLD_SDK_CHECK=ON',
                     f'-DCMAKE_MODULE_PATH={root.as_posix()}', f'-DTOOLS_ROOT={root.as_posix()}',
@@ -865,10 +995,10 @@ set(Java_JAVA_EXECUTABLE "${TOOLS_ROOT}/Java (test)/java")
                 ]
                 if fail_java:
                     with self.assertRaises(SystemExit) as error:
-                        configuration._check_sdk_cmake(args)
+                        configuration.tool_checks._check_cmake_tools(args)
                     self.assertNotEqual(0, error.exception.code)
                 else:
-                    configuration._check_sdk_cmake(args)
+                    configuration.tool_checks._check_cmake_tools(args)
                 messages = '\n'.join(call.args[0] for call in configuration._log.call_args_list)
                 self.assertNotIn('DEFOLD_SDK_CHECK', messages)
                 if fail_java:
@@ -913,14 +1043,15 @@ message("DEFOLD_SDK_CHECK\\tProtoc\\t${_protoc_ver}\\t${_DEFOLD_PROTOC_REAL}")
                 configuration.no_colors = True
                 configuration.build_tracker = build.BuildTimeTracker(logger=lambda message: None)
                 configuration._log = mock.Mock()
+                configuration.tool_checks = build.tool_checks.ToolChecks(configuration)
                 args = [cmake, f'-DDEFOLD_HOME={repository.as_posix()}',
                         f'-DDEFOLD_SDK_ROOT={root.as_posix()}', '-P', str(script)]
                 with mock.patch.dict(os.environ, {'PATH': str(programs)}):
                     if on_path:
-                        configuration._check_sdk_cmake(args)
+                        configuration.tool_checks._check_cmake_tools(args)
                     else:
                         with self.assertRaises(SystemExit):
-                            configuration._check_sdk_cmake(args)
+                            configuration.tool_checks._check_cmake_tools(args)
                 messages = '\n'.join(call.args[0] for call in configuration._log.call_args_list)
                 if on_path:
                     self.assertIn('✓ Protoc: libprotoc 35.1', messages)
@@ -940,25 +1071,25 @@ class PlatformSdkPackagingTests(unittest.TestCase):
               'libspirv-cross-msl.a', 'libabsl_cord.a', 'libabsl_cordz_info.a', 'libdxcompiler.so',
               'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.so', 'libogg.so', 'liboggz.so',
               'libspirv-cross-c.a', 'libspirv-cross-reflect.a', 'libjni.a', 'liblauncherutil.a',
-              'libtestmain.a', 'libtest_script.a', 'libutf8_range.a', 'libutf8_validity.a'),
+              'libtestmain.a', 'libtest_script.a', 'libtremolo.a', 'libutf8_range.a', 'libutf8_validity.a'),
              ('libengine.a', 'libbasis_transcoder.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
-              'libdecoder_ogg.a', 'libtremolo.a', 'libopus.a')),
+              'libdecoder_ogg.a', 'libdecoder_ogg_nosimd.a', 'libopus.a')),
             ('arm64-macos',
              ('libprotoc.a', 'libprotobuf.a', 'libbasis_encoder.a', 'libtexc.a',
               'libspirv-cross-msl.a', 'libabsl_cord.a', 'libabsl_cordz_info.a', 'libdxcompiler.dylib',
-              'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.dylib', 'libogg.dylib', 'liboggz.dylib',
+              'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.dylib', 'libogg.dylib', 'liboggz.dylib', 'libglfw3.a',
               'libspirv-cross-c.a', 'libspirv-cross-reflect.a', 'libjni.a', 'liblauncherutil.a',
-              'libtestmain.a', 'libtest_script.a', 'libutf8_range.a', 'libutf8_validity.a'),
+              'libtestmain.a', 'libtest_script.a', 'libtremolo.a', 'libutf8_range.a', 'libutf8_validity.a'),
              ('libengine.a', 'libbasis_transcoder.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
-              'libdecoder_ogg.a', 'libtremolo.a', 'libopus.a')),
+              'libdecoder_ogg.a', 'libdecoder_ogg_nosimd.a', 'libopus.a')),
             ('x86_64-win32',
              ('libprotoc.lib', 'libprotobuf.lib', 'basis_encoder.lib', 'texc.lib',
               'libspirv-cross-msl.lib', 'absl_cord.lib', 'absl_cordz_info.lib', 'dxcompiler.lib', 'dxcompiler.dll',
               'dlib_noasan.lib', 'graphics_null_noasan.lib', 'dlib_shared.dll', 'dlib_shared.lib',
               'libogg.dll', 'liboggz.dll', 'ogg.lib', 'oggz.lib', 'libspirv-cross-c.lib', 'libspirv-cross-reflect.lib',
-              'jni.lib', 'launcherutil.lib', 'testmain.lib', 'test_script.lib', 'utf8_range.lib', 'utf8_validity.lib'),
+              'jni.lib', 'launcherutil.lib', 'testmain.lib', 'test_script.lib', 'libtremolo.lib', 'utf8_range.lib', 'utf8_validity.lib'),
              ('engine.lib', 'basis_transcoder.lib', 'model_ddf.lib', 'dlib.lib', 'graphics_null.lib',
-              'decoder_ogg.lib', 'libtremolo.lib', 'libopus.lib')),
+              'decoder_ogg.lib', 'decoder_ogg_nosimd.lib', 'libopus.lib')),
         )
         for platform, excluded_libraries, required_libraries in cases:
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
@@ -972,6 +1103,9 @@ class PlatformSdkPackagingTests(unittest.TestCase):
                 if platform == 'x86_64-linux':
                     required.add('share/java/bob-light.jar')
                 excluded = set()
+                if platform.endswith("-macos"):
+                    excluded.update({"ext/include/glfw/glfw3.h", "ext/include/glfw/glfw3native.h",
+                                     "sdk/include/platform/platform_window_glfw3.h", "sdk/include/platform/platform_window_glfw3_private.h"})
                 for libdir in ('lib', 'ext/lib'):
                     required.update(f'{libdir}/{platform}/{name}' for name in required_libraries)
                     excluded.update(f'{libdir}/{platform}/{name}' for name in excluded_libraries)

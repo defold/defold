@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 #include "dlib.h"
+#include "thread.h"
 
 namespace dLib
 {
@@ -31,13 +32,14 @@ namespace dLib
     bool FeaturesSupported(uint32_t features)
     {
 #if defined(__EMSCRIPTEN__)
-        return false;
+        return features == DM_FEATURE_BIT_THREADS && dmThread::PlatformHasThreadSupport();
 #else
+        uint32_t thread_feature = dmThread::PlatformHasThreadSupport() ? DM_FEATURE_BIT_THREADS : 0;
         return (features & (DM_FEATURE_BIT_SOCKET_CLIENT_TCP |
                             DM_FEATURE_BIT_SOCKET_CLIENT_UDP |
                             DM_FEATURE_BIT_SOCKET_SERVER_TCP |
                             DM_FEATURE_BIT_SOCKET_SERVER_UDP |
-                            DM_FEATURE_BIT_THREADS)) == features;
+                            thread_feature)) == features;
 #endif
     }
 }

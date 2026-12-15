@@ -15,6 +15,7 @@
 #include <dlib/math.h>
 #include <dlib/log.h>
 #include <dmsdk/dlib/atomic.h>
+#include <stdlib.h>
 
 #include "graphics_vulkan_defines.h"
 #include "graphics_vulkan_private.h"
@@ -27,21 +28,24 @@ namespace dmGraphics
         t->m_Base.m_Type                = TEXTURE_TYPE_2D;
         t->m_Base.m_Format              = TEXTURE_FORMAT_RGBA;
         dmAtomicStore32(&t->m_Base.m_DataState, 0);
-        t->m_DeviceBuffer               = 0;
+        t->m_DeviceBuffer               = DeviceBuffer(0);
         t->m_Format                     = VK_FORMAT_UNDEFINED;
         t->m_TextureSamplerIndex        = 0;
         t->m_Destroyed                  = 0;
+        t->m_ForceNearestFiltering      = 0;
         memset(&t->m_Handle, 0, sizeof(t->m_Handle));
     }
 
     VulkanRenderTarget::VulkanRenderTarget(const uint32_t rtId)
         : m_Base()
+        , m_TextureDepthStencil(0)
         , m_DepthAttachmentClearValue(1.0f)
         , m_StencilAttachmentClearValue(0)
         , m_SubPasses(0)
         , m_Destroyed(0)
         , m_HasPendingClearColor(0)
         , m_HasPendingClearDepth(0)
+        , m_ResumePass(0)
         , m_SubPassCount(0)
         , m_SubPassIndex(0)
     {
@@ -248,16 +252,22 @@ namespace dmGraphics
         }
     }
 
-    VkResult DeviceBuffer::MapMemory(VkDevice vk_device, uint32_t offset, uint32_t size)
+    VkResult DeviceBufferAllocation::MapMemory(VkDevice vk_device, uint32_t offset, uint32_t size)
     {
         if (m_MappedDataPtr)
         {
             return VK_SUCCESS;
         }
-        return vkMapMemory(vk_device, m_Handle.m_Memory, offset, size > 0 ? size : m_Base.m_Size, 0, &m_MappedDataPtr);
+        void* mapped_data;
+        VkResult result = vkMapMemory(vk_device, m_Handle.m_Memory, offset, size > 0 ? size : m_Capacity, 0, &mapped_data);
+        if (result == VK_SUCCESS)
+        {
+            m_MappedDataPtr = mapped_data;
+        }
+        return result;
     }
 
-    void DeviceBuffer::UnmapMemory(VkDevice vk_device)
+    void DeviceBufferAllocation::UnmapMemory(VkDevice vk_device)
     {
         if (m_MappedDataPtr == 0)
         {
@@ -344,21 +354,47 @@ namespace dmGraphics
         delete[] vk_device_list;
     }
 
-    bool GetMemoryTypeIndex(VkPhysicalDevice vk_physical_device, uint32_t typeFilter, VkMemoryPropertyFlags vk_property_flags, uint32_t* memoryIndexOut)
+    bool GetMemoryTypeIndex(const VkPhysicalDeviceMemoryProperties& properties, uint32_t type_filter,
+                            VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out,
+                            VkMemoryPropertyFlags avoided_flags)
     {
-        VkPhysicalDeviceMemoryProperties vk_memory_props;
-        vkGetPhysicalDeviceMemoryProperties(vk_physical_device, &vk_memory_props);
-
-        for (uint32_t i = 0; i < vk_memory_props.memoryTypeCount; i++)
+        uint32_t fallback = VK_MAX_MEMORY_TYPES;
+        for (uint32_t i = 0; i < properties.memoryTypeCount; ++i)
         {
-            if ((typeFilter & (1 << i)) && (vk_memory_props.memoryTypes[i].propertyFlags & vk_property_flags) == vk_property_flags)
+            VkMemoryPropertyFlags flags = properties.memoryTypes[i].propertyFlags;
+            if (!(type_filter & (1u << i)) || (flags & required_flags) != required_flags)
             {
-                *memoryIndexOut = i;
+                continue;
+            }
+
+            if (!(flags & avoided_flags))
+            {
+                *memory_index_out = i;
                 return true;
+            }
+
+            if (fallback == VK_MAX_MEMORY_TYPES)
+            {
+                fallback = i;
             }
         }
 
-        return false;
+        if (fallback == VK_MAX_MEMORY_TYPES)
+        {
+            return false;
+        }
+
+        *memory_index_out = fallback;
+        return true;
+    }
+
+    bool GetMemoryTypeIndex(VkPhysicalDevice vk_physical_device, uint32_t type_filter,
+                            VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out,
+                            VkMemoryPropertyFlags avoided_flags)
+    {
+        VkPhysicalDeviceMemoryProperties properties;
+        vkGetPhysicalDeviceMemoryProperties(vk_physical_device, &properties);
+        return GetMemoryTypeIndex(properties, type_filter, required_flags, memory_index_out, avoided_flags);
     }
 
     // Tiling is related to how an image is laid out in memory, either in 'optimal' or 'linear' fashion.
@@ -430,7 +466,17 @@ namespace dmGraphics
         VkPipelineStageFlags m_StageMask;
     };
 
-    static LayoutTransitionInfo GetAccessMaskAndStage(VkImageLayout layout)
+    static VkPipelineStageFlags GetShaderStages(const LogicalDevice* device)
+    {
+        VkPipelineStageFlags stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        if (device->m_GraphicsQueueFlags & VK_QUEUE_COMPUTE_BIT)
+        {
+            stages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        }
+        return stages;
+    }
+
+    static LayoutTransitionInfo GetAccessMaskAndStage(const LogicalDevice* device, VkImageLayout layout)
     {
         switch (layout)
         {
@@ -438,10 +484,7 @@ namespace dmGraphics
                 return { 0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT };
 
             case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-                return { VK_ACCESS_SHADER_READ_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT };
+                return { VK_ACCESS_SHADER_READ_BIT, GetShaderStages(device) };
 
             case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
                 return { VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT };
@@ -475,6 +518,7 @@ namespace dmGraphics
     }
 
     void TransitionImageLayoutWithCmdBuffer(
+            const LogicalDevice* device,
             VkCommandBuffer vk_command_buffer,
             VulkanTexture* texture,
             VkImageAspectFlags vk_image_aspect,
@@ -486,8 +530,8 @@ namespace dmGraphics
         if (old_layout == new_layout)
             return;
 
-        LayoutTransitionInfo src = GetAccessMaskAndStage(old_layout);
-        LayoutTransitionInfo dst = GetAccessMaskAndStage(new_layout);
+        LayoutTransitionInfo src = GetAccessMaskAndStage(device, old_layout);
+        LayoutTransitionInfo dst = GetAccessMaskAndStage(device, new_layout);
 
         VkImageMemoryBarrier barrier{};
         barrier.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -529,20 +573,18 @@ namespace dmGraphics
         VkCommandPool vk_command_pool = command_pool != VK_NULL_HANDLE ? command_pool : logical_device->m_CommandPool;
         VkCommandBuffer vk_command_buffer = BeginSingleTimeCommands(vk_device, vk_command_pool);
 
-        TransitionImageLayoutWithCmdBuffer(vk_command_buffer, texture, vk_image_aspect, vk_to_layout, base_mip_level, layer_count);
+        const VkImageLayout previous_layout = texture->m_ImageLayout[base_mip_level];
+        TransitionImageLayoutWithCmdBuffer(logical_device, vk_command_buffer, texture, vk_image_aspect, vk_to_layout, base_mip_level, layer_count);
+        VkResult result = EndSingleTimeCommands(logical_device, vk_command_pool, vk_command_buffer);
+        if (result != VK_SUCCESS)
+        {
+            texture->m_ImageLayout[base_mip_level] = previous_layout;
+        }
 
-        VkFence fence;
-        SubmitCommandBuffer(logical_device, vk_command_buffer, &fence);
-
-        // Wait for the copy command to finish
-        vkWaitForFences(vk_device, 1, &fence, VK_TRUE, UINT64_MAX);
-        vkDestroyFence(vk_device, fence, NULL);
-        vkFreeCommandBuffers(vk_device, vk_command_pool, 1, &vk_command_buffer);
-
-        return VK_SUCCESS;
+        return result;
     }
 
-    VkResult WriteToDeviceBuffer(VkDevice vk_device, VkDeviceSize size, VkDeviceSize offset, const void* data, DeviceBuffer* buffer)
+    VkResult WriteToDeviceBuffer(VkDevice vk_device, VkDeviceSize size, VkDeviceSize offset, const void* data, DeviceBufferAllocation* buffer)
     {
         assert(buffer);
 
@@ -664,6 +706,7 @@ namespace dmGraphics
 
     VkResult SubmitCommandBuffer(LogicalDevice* logical_device, VkCommandBuffer cmd, VkFence* fence_out)
     {
+        *fence_out = VK_NULL_HANDLE;
         VkDevice vk_device = logical_device->m_Device;
         VkResult res = vkEndCommandBuffer(cmd);
         if (res != VK_SUCCESS)
@@ -674,6 +717,10 @@ namespace dmGraphics
         VkFenceCreateInfo fence_info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
         VkFence fence = VK_NULL_HANDLE;
         res = vkCreateFence(vk_device, &fence_info, NULL, &fence);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         VkSubmitInfo submit_info = {};
         submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -683,12 +730,62 @@ namespace dmGraphics
         res = QueueSubmit(logical_device, 1, &submit_info, fence);
         if (res != VK_SUCCESS)
         {
+            vkDestroyFence(vk_device, fence, 0);
             return res;
         }
 
         *fence_out = fence;
 
         return res;
+    }
+
+    static VkResult WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence)
+    {
+        VkDevice device = logical_device->m_Device;
+        VkResult result = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        // A failed wait can still leave a signaled fence.
+        result = vkGetFenceStatus(device, fence);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        DM_MUTEX_SCOPED_LOCK(logical_device->m_QueueMutex);
+        result = vkQueueWaitIdle(logical_device->m_GraphicsQueue);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        result = vkDeviceWaitIdle(device);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        // Callers can release staging and destination resources as soon as we return.
+        dmLogFatal("Failed to establish completion of submitted Vulkan commands: %s", VkResultToStr(result));
+        abort();
+    }
+
+    VkResult EndSingleTimeCommands(LogicalDevice* logical_device, VkCommandPool pool, VkCommandBuffer cmd)
+    {
+        VkDevice device = logical_device->m_Device;
+        VkFence fence;
+        VkResult result = SubmitCommandBuffer(logical_device, cmd, &fence);
+        if (result == VK_SUCCESS)
+        {
+            result = WaitForSubmittedCommands(logical_device, fence);
+            vkDestroyFence(device, fence, 0);
+        }
+
+        vkFreeCommandBuffers(device, pool, 1, &cmd);
+        return result;
     }
 
     VkResult CreateShaderModule(VkDevice vk_device, const void* source, uint32_t sourceSize, VkShaderStageFlagBits stage_flag, ShaderModule* shaderModuleOut)
@@ -725,9 +822,23 @@ namespace dmGraphics
     }
 
     VkResult CreateDeviceBuffer(VkPhysicalDevice vk_physical_device, VkDevice vk_device,
-        VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut)
+                                VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut)
     {
-        assert(vk_size < 0x80000000); // must match max bit count in graphics_vulkan_private.h
+        VkResult result = CreateDeviceBufferAllocation(vk_physical_device, vk_device, vk_size,
+                                                       vk_memory_flags, bufferOut->m_Usage, &bufferOut->m_Allocation, 0);
+        if (result == VK_SUCCESS)
+        {
+            bufferOut->m_Base.m_Size = (uint32_t) vk_size;
+            bufferOut->m_Destroyed = 0;
+        }
+        return result;
+    }
+
+    VkResult CreateDeviceBufferAllocation(VkPhysicalDevice vk_physical_device, VkDevice vk_device,
+                                          VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* bufferOut,
+                                          VkMemoryPropertyFlags avoided_flags)
+    {
+        assert(vk_size < 0x80000000); // Preserve the existing buffer size limit.
 
         VkBufferCreateInfo vk_buffer_create_info;
         memset(&vk_buffer_create_info, 0, sizeof(vk_buffer_create_info));
@@ -735,13 +846,18 @@ namespace dmGraphics
         vk_buffer_create_info.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         vk_buffer_create_info.size        = vk_size;
         vk_buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        vk_buffer_create_info.usage       = bufferOut->m_Usage;
+        vk_buffer_create_info.usage       = usage;
 
-        VkResult res = vkCreateBuffer(vk_device, &vk_buffer_create_info, 0, &bufferOut->m_Handle.m_Buffer);
+        // Vulkan may overwrite output handles on failure. Only publish handles that we own.
+        VkBuffer buffer;
+        VkDeviceMemory memory;
+        VkResult res = vkCreateBuffer(vk_device, &vk_buffer_create_info, 0, &buffer);
         if (res != VK_SUCCESS)
         {
             return res;
         }
+
+        bufferOut->m_Handle.m_Buffer = buffer;
 
         // Allocate GPU memory to hold buffer
         VkMemoryRequirements vk_buffer_memory_req;
@@ -755,7 +871,7 @@ namespace dmGraphics
         vk_memory_alloc_info.memoryTypeIndex = 0;
 
         uint32_t memory_type_index = 0;
-        if (!GetMemoryTypeIndex(vk_physical_device, vk_buffer_memory_req.memoryTypeBits, vk_memory_flags, &memory_type_index))
+        if (!GetMemoryTypeIndex(vk_physical_device, vk_buffer_memory_req.memoryTypeBits, vk_memory_flags, &memory_type_index, avoided_flags))
         {
             res = VK_ERROR_INITIALIZATION_FAILED;
             goto bail;
@@ -763,24 +879,27 @@ namespace dmGraphics
 
         vk_memory_alloc_info.memoryTypeIndex = memory_type_index;
 
-        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &bufferOut->m_Handle.m_Memory);
+        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &memory);
         if (res != VK_SUCCESS)
         {
             goto bail;
         }
 
+        bufferOut->m_Handle.m_Memory = memory;
+
         res = vkBindBufferMemory(vk_device, bufferOut->m_Handle.m_Buffer, bufferOut->m_Handle.m_Memory, 0);
         if (res != VK_SUCCESS)
         {
-            return res;
+            goto bail;
         }
 
-        bufferOut->m_Base.m_Size = (uint32_t) vk_size;
-        bufferOut->m_Destroyed   = 0;
+        bufferOut->m_Capacity = (uint32_t) vk_size;
+        bufferOut->m_AllocationSize = vk_buffer_memory_req.size;
+        bufferOut->m_MemoryTypeIndex = memory_type_index;
 
         return VK_SUCCESS;
 bail:
-        DestroyDeviceBuffer(vk_device, &bufferOut->m_Handle);
+        DestroyDeviceBufferAllocation(vk_device, bufferOut);
         return res;
     }
 
@@ -810,17 +929,17 @@ bail:
 
         if (clearData)
         {
-            res = device_buffer.MapMemory(vk_device);
+            res = device_buffer.m_Allocation.MapMemory(vk_device);
 
             if (res != VK_SUCCESS)
             {
-                DestroyDeviceBuffer(vk_device, &device_buffer.m_Handle);
+                DestroyDeviceBufferAllocation(vk_device, &device_buffer.m_Allocation);
                 return res;
             }
 
             // Clear buffer data
-            memset(device_buffer.m_MappedDataPtr, 0, bufferSize);
-            device_buffer.UnmapMemory(vk_device);
+            memset(device_buffer.m_Allocation.m_MappedDataPtr, 0, bufferSize);
+            device_buffer.m_Allocation.UnmapMemory(vk_device);
         }
 
         scratchBufferOut->m_DescriptorAllocator = descriptorAllocator;
@@ -882,7 +1001,10 @@ bail:
             vk_view_type = VK_IMAGE_VIEW_TYPE_3D;
         }
 
-        VkResult res = vkCreateImage(vk_device, &vk_image_create_info, 0, &textureOut->m_Handle.m_Image);
+        VkImage image;
+        VkImageView image_view;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkResult res = vkCreateImage(vk_device, &vk_image_create_info, 0, &image);
         if (res != VK_SUCCESS)
         {
             return res;
@@ -890,7 +1012,7 @@ bail:
 
         // Allocate GPU memory to hold texture
         VkMemoryRequirements vk_memory_req;
-        vkGetImageMemoryRequirements(vk_device, textureOut->m_Handle.m_Image, &vk_memory_req);
+        vkGetImageMemoryRequirements(vk_device, image, &vk_memory_req);
 
         VkMemoryAllocateInfo vk_memory_alloc_info;
         memset(&vk_memory_alloc_info, 0, sizeof(vk_memory_alloc_info));
@@ -915,25 +1037,24 @@ bail:
 
         vk_memory_alloc_info.memoryTypeIndex = memory_type_index;
 
-        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &device_buffer.m_Handle.m_Memory);
+        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &memory);
+        if (res != VK_SUCCESS)
+        {
+            memory = VK_NULL_HANDLE;
+            goto bail;
+        }
+
+        res = vkBindImageMemory(vk_device, image, memory, 0);
         if (res != VK_SUCCESS)
         {
             goto bail;
         }
-
-        res = vkBindImageMemory(vk_device, textureOut->m_Handle.m_Image, device_buffer.m_Handle.m_Memory, 0);
-        if (res != VK_SUCCESS)
-        {
-            goto bail;
-        }
-
-        device_buffer.m_Base.m_Size = (uint32_t) vk_memory_req.size;
 
         VkImageViewCreateInfo vk_view_create_info;
         memset(&vk_view_create_info, 0, sizeof(vk_view_create_info));
 
         vk_view_create_info.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        vk_view_create_info.image                           = textureOut->m_Handle.m_Image;
+        vk_view_create_info.image                           = image;
         vk_view_create_info.viewType                        = vk_view_type;
         vk_view_create_info.format                          = vk_format;
         vk_view_create_info.subresourceRange.aspectMask     = vk_aspect;
@@ -942,9 +1063,22 @@ bail:
         vk_view_create_info.subresourceRange.baseArrayLayer = 0;
         vk_view_create_info.subresourceRange.layerCount     = imageLayers;
 
+        res = vkCreateImageView(vk_device, &vk_view_create_info, 0, &image_view);
+        if (res != VK_SUCCESS)
+        {
+            goto bail;
+        }
+
+        textureOut->m_Handle.m_Image = image;
+        textureOut->m_Handle.m_ImageView = image_view;
+        device_buffer.m_Allocation.m_Handle.m_Memory = memory;
+        device_buffer.m_Base.m_Size = (uint32_t) vk_memory_req.size;
+        device_buffer.m_Allocation.m_Capacity = (uint32_t) vk_memory_req.size;
+        device_buffer.m_Allocation.m_AllocationSize = vk_memory_req.size;
         textureOut->m_Format                   = vk_format;
         textureOut->m_Destroyed                = 0;
         textureOut->m_DeviceBuffer.m_Destroyed = 0;
+        textureOut->m_ForceNearestFiltering   = 0;
 
         if (imageMips == 0)
         {
@@ -953,9 +1087,19 @@ bail:
             textureOut->m_Base.m_Depth  = imageDepth;
         }
 
-        return vkCreateImageView(vk_device, &vk_view_create_info, 0, &textureOut->m_Handle.m_ImageView);
-bail:
-        DestroyTexture(vk_device, &textureOut->m_Handle);
+        // Account for the complete allocation, including mips, layers, format expansion
+        // and driver padding. Individual uploads must not replace this with their size.
+        textureOut->m_Handle.m_MipMapCount = imageMips;
+        SetTextureResourceSizeExact(&textureOut->m_Base, sizeof(VulkanTexture), device_buffer.m_Base.m_Size);
+        return VK_SUCCESS;
+
+    bail:
+        vkDestroyImage(vk_device, image, 0);
+        if (memory != VK_NULL_HANDLE)
+        {
+            vkFreeMemory(vk_device, memory, 0);
+        }
+
         return res;
     }
 
@@ -985,7 +1129,7 @@ bail:
         return vkCreateSampler(vk_device, &vk_sampler_create_info, 0, vk_sampler_out);
     }
 
-    VkResult CreateRenderPass(VkDevice vk_device, VkSampleCountFlagBits vk_sample_flags,
+    VkResult CreateRenderPass(const LogicalDevice* device, VkSampleCountFlagBits vk_sample_flags,
         RenderPassAttachment* colorAttachments, uint8_t numColorAttachments,
         RenderPassAttachment* depthStencilAttachment,
         RenderPassAttachment* resolveAttachments,
@@ -1048,7 +1192,7 @@ bail:
 
             if (depthStencilAttachment->m_LoadOp != VK_ATTACHMENT_LOAD_OP_DONT_CARE)
             {
-                attachment_depth.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                attachment_depth.initialLayout = depthStencilAttachment->m_ImageLayoutInitial;
             }
 
             vk_attachment_depth_ref.attachment = numColorAttachments;
@@ -1076,14 +1220,8 @@ bail:
             }
         }
 
-        // Subpass dependencies describe access patterns between several 'sub-passes',
-        // e.g for a post-processing stack you would likely have a dependency chain between
-        // the results of various draw calls, which could then be specefied as subpass dependencies
-        // which could yield optimal performance. We don't have any way of describing the access flow
-        // yet so for now we just create a single subpass that connects an external source
-        // (anything that has happend before this call) to the color output of the render pass,
-        // which should be fine in most cases.
-        VkSubpassDependency vk_sub_pass_dependencies[1];
+        // Order earlier attachment writes before this pass reads or writes the attachments.
+        VkSubpassDependency vk_sub_pass_dependencies[2];
         memset(vk_sub_pass_dependencies, 0, sizeof(vk_sub_pass_dependencies));
         vk_sub_pass_dependencies[0].srcSubpass    = VK_SUBPASS_EXTERNAL;
         vk_sub_pass_dependencies[0].dstSubpass    = 0;
@@ -1094,6 +1232,24 @@ bail:
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         // Arbitrary SSBO dependencies are global and may order fragment work
         // before vertex work. They cannot be expressed by a subpass self-dependency.
+
+        uint32_t dependency_count = 1;
+        if (depthStencilAttachment && depthStencilAttachment->m_ImageLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        {
+            // Order earlier shader reads before the attachment transition, and
+            // make attachment writes visible to graphics or compute shader reads.
+            // ALL_COMMANDS in a subpass dependency only covers graphics stages.
+            const VkPipelineStageFlags shader_stages = GetShaderStages(device);
+            vk_sub_pass_dependencies[1].srcSubpass = 0;
+            vk_sub_pass_dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+            vk_sub_pass_dependencies[1].srcStageMask = vk_sub_pass_dependencies[0].srcStageMask;
+            vk_sub_pass_dependencies[1].srcAccessMask = vk_sub_pass_dependencies[0].srcAccessMask;
+            vk_sub_pass_dependencies[1].dstStageMask = shader_stages;
+            vk_sub_pass_dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vk_sub_pass_dependencies[0].srcStageMask |= shader_stages;
+            vk_sub_pass_dependencies[0].srcAccessMask |= VK_ACCESS_SHADER_READ_BIT;
+            ++dependency_count;
+        }
 
         // The subpass description connects the input attachments to the render pass,
         // in a MRT situation writing to specific color outputs (gl_FragData[x]) match these numbers.
@@ -1114,10 +1270,10 @@ bail:
         render_pass_create_info.pAttachments    = vk_attachment_desc;
         render_pass_create_info.subpassCount    = 1;
         render_pass_create_info.pSubpasses      = &vk_sub_pass_description;
-        render_pass_create_info.dependencyCount = DM_ARRAY_SIZE(vk_sub_pass_dependencies);
+        render_pass_create_info.dependencyCount = dependency_count;
         render_pass_create_info.pDependencies   = vk_sub_pass_dependencies;
 
-        VkResult res = vkCreateRenderPass(vk_device, &render_pass_create_info, 0, renderPassOut);
+        VkResult res = vkCreateRenderPass(device->m_Device, &render_pass_create_info, 0, renderPassOut);
 
         delete[] vk_attachment_desc;
         delete[] vk_attachment_color_ref;
@@ -1599,7 +1755,7 @@ bail:
         handle->m_RenderPassLoad = VK_NULL_HANDLE;
     }
 
-    void DestroyDeviceBuffer(VkDevice vk_device, DeviceBuffer::VulkanHandle* handle)
+    void DestroyDeviceBufferHandles(VkDevice vk_device, DeviceBufferAllocation::VulkanHandle* handle)
     {
         assert(handle);
 
@@ -1614,6 +1770,13 @@ bail:
             vkFreeMemory(vk_device, handle->m_Memory, 0);
             handle->m_Memory = VK_NULL_HANDLE;
         }
+    }
+
+    void DestroyDeviceBufferAllocation(VkDevice vk_device, DeviceBufferAllocation* allocation)
+    {
+        allocation->UnmapMemory(vk_device);
+        DestroyDeviceBufferHandles(vk_device, &allocation->m_Handle);
+        *allocation = DeviceBufferAllocation();
     }
 
     void DestroyShaderModule(VkDevice vk_device, ShaderModule* shaderModule)
@@ -1632,7 +1795,11 @@ bail:
         vkDestroyCommandPool(device->m_Device, device->m_CommandPool, 0);
         vkDestroyCommandPool(device->m_Device, device->m_CommandPoolWorker, 0);
         vkDestroyDevice(device->m_Device, 0);
-        dmMutex::Delete(device->m_QueueMutex);
+        if (device->m_QueueMutex)
+        {
+            dmMutex::Delete(device->m_QueueMutex);
+        }
+
         memset(device, 0, sizeof(*device));
     }
 
@@ -1780,6 +1947,7 @@ bail:
 
         if (res == VK_SUCCESS)
         {
+            logicalDeviceOut->m_GraphicsQueueFlags = device->m_QueueFamilyProperties[queueFamily.m_GraphicsQueueIx].queueFlags;
             vkGetDeviceQueue(logicalDeviceOut->m_Device, queueFamily.m_GraphicsQueueIx, 0, &logicalDeviceOut->m_GraphicsQueue);
             vkGetDeviceQueue(logicalDeviceOut->m_Device, queueFamily.m_PresentQueueIx, 0, &logicalDeviceOut->m_PresentQueue);
 

@@ -33,6 +33,7 @@
 #include <render/font/font_renderer.h>
 #include <gameobject/component.h>
 #include <gameobject/script.h>
+#include <script/script_instance.h>
 #include <gameobject/gameobject_ddf.h> // dmGameObjectDDF enable/disable
 #include <gamesys/atlas_ddf.h>
 #include <dmsdk/gamesys/resources/res_font.h>
@@ -89,6 +90,7 @@ namespace dmGameSystem
     static void DestroyCustomNodeCallback(void* context, dmGui::HScene scene, dmGui::HNode node, uint32_t custom_type, void* node_data);
     static void UpdateCustomNodeCallback(void* context, dmGui::HScene scene, dmGui::HNode node, uint32_t custom_type, void* node_data, float dt);
     static void PrepareGuiNodeTextLayout(dmGui::HScene scene, dmGui::HNode node);
+    static bool PickGuiTextNode(dmGui::HScene scene, dmGui::HNode node, float x, float y);
     static const CompGuiNodeType* GetCompGuiCustomType(const CompGuiContext* gui_context, uint32_t custom_type);
 
     static dmGui::HTextureSource NewTextureResourceCallback(dmGui::HScene scene, const dmhash_t path_hash, uint32_t width, uint32_t height, dmImage::Type type, dmImage::CompressionType compression_type, const void* buffer, uint32_t buffer_size);
@@ -669,6 +671,7 @@ namespace dmGameSystem
     {
         CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
         GuiWorld* gui_world = new GuiWorld();
+        gui_world->m_Collection = params.m_Collection;
         gui_world->m_RenderDispatch = 0;
         gui_world->m_ActiveRenderItemCount = 0;
         if (!gui_context->m_Worlds.Full())
@@ -716,6 +719,9 @@ namespace dmGameSystem
         gui_world->m_ParticleAttributeInfos.m_VertexStride = dmGraphics::GetVertexDeclarationStride(gui_world->m_VertexDeclaration);
         gui_world->m_ParticleAttributeInfos.m_NumInfos     = 4;
         gui_world->m_ParticleAttributeInfos.m_StructSize   = sizeof(dmGraphics::VertexAttributeInfos);
+        gui_world->m_ParticleAttributeInfos.m_SemanticFlags[dmGraphics::VERTEX_STEP_FUNCTION_VERTEX] =
+            dmGraphics::SEMANTIC_FLAG_POSITION | dmGraphics::SEMANTIC_FLAG_TEXCOORD |
+            dmGraphics::SEMANTIC_FLAG_COLOR | dmGraphics::SEMANTIC_FLAG_PAGE_INDEX;
 
         // Grows automatically
         gui_world->m_ClientVertexBuffer.SetCapacity(512);
@@ -767,6 +773,19 @@ namespace dmGameSystem
 
         *params.m_World = gui_world;
         return dmGameObject::CREATE_RESULT_OK;
+    }
+
+    static void CompGuiOnWorldReattached(dmGameObject::HComponentWorld world, dmMessage::HSocket socket)
+    {
+        GuiWorld* gui_world = (GuiWorld*)world;
+        for (uint32_t i = 0; i < gui_world->m_Components.Size(); ++i)
+        {
+            dmScript::ScriptInstance* script = dmGui::GetSceneScriptInstance(gui_world->m_Components[i]->m_Scene);
+            if (script && script->m_URL.m_Socket)
+            {
+                script->m_URL.m_Socket = socket;
+            }
+        }
     }
 
     static dmGameObject::CreateResult CompGuiDeleteWorld(const dmGameObject::ComponentDeleteWorldParams& params)
@@ -872,7 +891,7 @@ namespace dmGameSystem
                 dmGui::Result gui_result = dmGui::SetNodeTexture(scene, n, texture_str);
                 if (gui_result != dmGui::RESULT_OK)
                 {
-                    dmLogError("The texture '%s' could not be set for '%s', result: %d.", texture_str, node_desc->m_Id != 0x0 ? node_desc->m_Id : "unnamed", gui_result);
+                    dmLogError("The texture '%s' could not be set for '%s': %s", texture_str, node_desc->m_Id != 0x0 ? node_desc->m_Id : "unnamed", dmGui::GetResultLiteral(gui_result));
                     result = false;
                 }
 
@@ -881,7 +900,7 @@ namespace dmGameSystem
                     gui_result = dmGui::PlayNodeFlipbookAnim(scene, n, texture_anim_name, 0.0f, 1.0f);
                     if (gui_result != dmGui::RESULT_OK)
                     {
-                        dmLogError("The texture animation '%s' in texture '%s' could not be set for '%s', result: %d.", texture_anim_name, texture_str, node_desc->m_Id != 0x0 ? node_desc->m_Id : "unnamed", gui_result);
+                        dmLogError("The texture animation '%s' in texture '%s' could not be set for '%s': %s", texture_anim_name, texture_str, node_desc->m_Id != 0x0 ? node_desc->m_Id : "unnamed", dmGui::GetResultLiteral(gui_result));
                         result = false;
                     }
                     // Fix for https://github.com/defold/defold/issues/6384
@@ -912,7 +931,7 @@ namespace dmGameSystem
             dmGui::Result gui_result = dmGui::SetNodeLayer(scene, n, node_desc->m_Layer);
             if (gui_result != dmGui::RESULT_OK)
             {
-                dmLogError("The layer '%s' could not be set for the '%s', result: %d.", node_desc->m_Layer, node_desc->m_Id != 0x0 ? node_desc->m_Id : "unnamed", gui_result);
+                dmLogError("The layer '%s' could not be set for the '%s': %s", node_desc->m_Layer, node_desc->m_Id != 0x0 ? node_desc->m_Id : "unnamed", dmGui::GetResultLiteral(gui_result));
                 dmGui::SetNodeLayer(scene, n, "");
             }
         }
@@ -956,6 +975,11 @@ namespace dmGameSystem
                 dmGui::SetNodeLineBreak(scene, n, node_desc->m_LineBreak);
                 dmGui::SetNodeTextLeading(scene, n, node_desc->m_TextLeading);
                 dmGui::SetNodeTextTracking(scene, n, node_desc->m_TextTracking);
+                if (dmGui::SetNodeTextArcRadius(scene, n, node_desc->m_ArcRadius) != dmGui::RESULT_OK ||
+                    dmGui::SetNodeTextArcAngle(scene, n, node_desc->m_ArcAngle) != dmGui::RESULT_OK)
+                {
+                    return false;
+                }
             break;
 
             case dmGuiDDF::NodeDesc::TYPE_PIE:
@@ -970,7 +994,7 @@ namespace dmGameSystem
             break;
 
             case dmGuiDDF::NodeDesc::TYPE_TEMPLATE:
-                dmLogError("Template nodes are not supported in run-time '%s', result: %d.", node_desc->m_Id != 0x0 ? node_desc->m_Id : "unnamed", dmGui::RESULT_INVAL_ERROR);
+                dmLogError("Template nodes are not supported in run-time '%s': %s", node_desc->m_Id != 0x0 ? node_desc->m_Id : "unnamed", dmGui::GetResultLiteral(dmGui::RESULT_INVAL_ERROR));
                 result = false;
             break;
 
@@ -1071,7 +1095,7 @@ namespace dmGameSystem
             dmGui::Result r = dmGui::GetLayoutId(scene, i, id);
             if(r != dmGui::RESULT_OK)
             {
-                dmLogError("GetLayoutId failed(%d). Index out of range", r);
+                dmLogError("Failed to get layout id (index out of range): %s", dmGui::GetResultLiteral(r));
                 break;
             }
             scene_layouts.Push(id);
@@ -1151,12 +1175,12 @@ namespace dmGameSystem
         dmhash_t* suffix = resource->m_ResourceTypes.Get(name_hash);
         if (!suffix)
         {
-            dmLogError("Failed to find resource %s with suffix %s", dmHashReverseSafe64(name_hash), dmHashReverseSafe64(suffix_with_dot));
+            dmLogError("Failed to find resource '%s' with suffix '%s'", dmHashReverseSafe64(name_hash), dmHashReverseSafe64(suffix_with_dot));
             return 0;
         }
         if (*suffix != suffix_with_dot)
         {
-            dmLogError("The resource %s was of type %s, but you requested type %s", dmHashReverseSafe64(name_hash), dmHashReverseSafe64(*suffix), dmHashReverseSafe64(suffix_with_dot));
+            dmLogError("The resource '%s' was of type '%s', but you requested type '%s'", dmHashReverseSafe64(name_hash), dmHashReverseSafe64(*suffix), dmHashReverseSafe64(suffix_with_dot));
             return 0;
         }
 
@@ -1164,7 +1188,7 @@ namespace dmGameSystem
         if (outresource)
             return *outresource;
 
-        dmLogError("Failed to find resource matching name: %s", dmHashReverseSafe64(name_hash));
+        dmLogError("Failed to find resource matching name '%s'", dmHashReverseSafe64(name_hash));
         return 0;
     }
 
@@ -1184,7 +1208,7 @@ namespace dmGameSystem
             dmGameSystem::FontResource* font = scene_resource->m_Fonts[i];
             dmGui::Result r = dmGui::AddFont(scene, dmHashString64(name), (void*)font, scene_resource->m_FontMapPaths[i]);
             if (r != dmGui::RESULT_OK) {
-                dmLogError("Unable to add font '%s' to scene (%d)", name,  r);
+                dmLogError("Unable to add font '%s' to scene: %s", name,  dmGui::GetResultLiteral(r));
                 return false;
             }
         }
@@ -1194,7 +1218,7 @@ namespace dmGameSystem
             const char* name = scene_desc->m_Particlefxs.m_Data[i].m_Name;
             dmGui::Result r = dmGui::AddParticlefx(scene, name, (void*) scene_resource->m_ParticlePrototypes[i]);
             if (r != dmGui::RESULT_OK) {
-                dmLogError("Unable to add particlefx '%s' to GUI scene (%d)", name, r);
+                dmLogError("Unable to add particlefx '%s' to scene: %s", name, dmGui::GetResultLiteral(r));
                 return false;
             }
         }
@@ -1208,7 +1232,7 @@ namespace dmGameSystem
                 dmGui::Result r = dmGui::AddMaterial(scene, dmHashString64(name), (void*) scene_resource->m_Materials[i]);
 
                 if (r != dmGui::RESULT_OK) {
-                    dmLogError("Unable to add material '%s' to GUI scene (%d)", name, r);
+                    dmLogError("Unable to add material '%s' to scene: %s", name, dmGui::GetResultLiteral(r));
                     return false;
                 }
             }
@@ -1249,7 +1273,7 @@ namespace dmGameSystem
                 dmGraphics::GetOriginalTextureHeight(graphics_context, texture));
 
             if (r != dmGui::RESULT_OK) {
-                dmLogError("Unable to add texture '%s' to scene (%d)", name,  r);
+                dmLogError("Unable to add texture '%s' to scene: %s", name, dmGui::GetResultLiteral(r));
                 return false;
             }
         }
@@ -1260,7 +1284,7 @@ namespace dmGameSystem
             const char* name = scene_desc->m_Layers[i].m_Name;
             dmGui::Result r = dmGui::AddLayer(scene, name);
             if (r != dmGui::RESULT_OK) {
-                dmLogError("Unable to add layer '%s' to scene (%d)", name,  r);
+                dmLogError("Unable to add layer '%s' to scene: %s", name, dmGui::GetResultLiteral(r));
                 return false;
             }
         }
@@ -1275,7 +1299,7 @@ namespace dmGameSystem
                 const char* name = scene_desc->m_Layouts[i].m_Name;
                 dmGui::Result r = dmGui::AddLayout(scene, name);
                 if (r != dmGui::RESULT_OK) {
-                    dmLogError("Unable to add layout '%s' to scene (%d)", name,  r);
+                    dmLogError("Unable to add layout '%s' to scene: %s", name, dmGui::GetResultLiteral(r));
                     return false;
                 }
             }
@@ -1367,7 +1391,7 @@ namespace dmGameSystem
                 dmGui::Result r = dmGui::GetLayoutId(scene, i, id);
                 if(r != dmGui::RESULT_OK)
                 {
-                    dmLogError("GetLayoutId failed(%d). Index out of range", r);
+                    dmLogError("Failed to get layout id (index out of range): %s", dmGui::GetResultLiteral(r));
                     break;
                 }
                 scene_layouts.Push(id);
@@ -1434,6 +1458,7 @@ namespace dmGameSystem
         scene_params.m_UpdateCustomNodeCallback = &UpdateCustomNodeCallback;
         scene_params.m_CreateCustomNodeCallbackContext = gui_component;
         scene_params.m_PrepareNodeTextLayoutCallback = &PrepareGuiNodeTextLayout;
+        scene_params.m_PickNodeTextCallback = &PickGuiTextNode;
         scene_params.m_GetResourceCallback = GetSceneResourceByHash;
         scene_params.m_GetResourceCallbackContext = gui_component;
         scene_params.m_GetMaterialPropertyCallback = GetMaterialPropertyCallback;
@@ -1451,6 +1476,7 @@ namespace dmGameSystem
         scene_params.m_SetTextureResourceCallback    = &SetTextureResourceCallback;
 
         scene_params.m_ScriptWorld = gui_world->m_ScriptWorld;
+
         gui_component->m_Scene = dmGui::NewScene(scene_resource->m_GuiContext, &scene_params);
         dmGui::HScene scene = gui_component->m_Scene;
 
@@ -1520,10 +1546,16 @@ namespace dmGameSystem
     static dmGameObject::CreateResult CompGuiInit(const dmGameObject::ComponentInitParams& params)
     {
         GuiComponent* gui_component = (GuiComponent*)*params.m_UserData;
+        dmScript::ScriptInstance* script_instance = dmGui::GetSceneScriptInstance(gui_component->m_Scene);
+        if (script_instance)
+        {
+            dmScript::SetURL(script_instance, dmGameObject::GetComponentURL(params.m_Collection, params.m_Instance, gui_component->m_ComponentIndex));
+        }
+
         dmGui::Result result = InitGuiScene(gui_component);
         if (result != dmGui::RESULT_OK)
         {
-            dmLogError("Error when initializing gui component: %s.", dmGui::GetResultLiteral(result));
+            dmLogError("Error when initializing gui component: %s", dmGui::GetResultLiteral(result));
             return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
         }
         return dmGameObject::CREATE_RESULT_OK;
@@ -1533,9 +1565,16 @@ namespace dmGameSystem
     {
         GuiComponent* gui_component = (GuiComponent*)*params.m_UserData;
         dmGui::Result result = FinalGuiScene(gui_component);
+        dmScript::ScriptInstance* script_instance = dmGui::GetSceneScriptInstance(gui_component->m_Scene);
+        if (script_instance)
+        {
+            // An inactive collection can reattach under a different socket.
+            dmScript::SetURL(script_instance, dmMessage::URL());
+        }
+
         if (result != dmGui::RESULT_OK)
         {
-            dmLogError("Error when finalizing gui component: %s.", dmGui::GetResultLiteral(result));
+            dmLogError("Error when finalizing gui component: %s", dmGui::GetResultLiteral(result));
             return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
         }
         return dmGameObject::CREATE_RESULT_OK;
@@ -1590,7 +1629,7 @@ namespace dmGameSystem
 
             default:
             {
-                dmLogError("Unknown blend mode: %d\n", blend_mode);
+                dmLogError("Unknown blend mode: %d", blend_mode);
                 assert(0);
                 break;
             }
@@ -1831,13 +1870,66 @@ namespace dmGameSystem
         FontResource* font_resource = (FontResource*)dmGui::GetNodeFont(scene, node);
         dmRender::HFontMap font_map = font_resource ? ResFontGetHandle(font_resource) : 0;
         const char* text = dmGui::GetNodeText(scene, node);
-        Vector4 size = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_SIZE);
+        Vector4 size = dmGui::GetNodeTextSize(scene, node);
         const float font_size = font_map && dmRender::GetFontMapIsVector(font_map)
             ? dmGui::GetNodeFontSize(scene, node)
             : (font_map ? dmRender::GetFontMapSize(font_map) : 0.0f);
         dmArray<uint32_t> text_codepoints;
         GetOrCreateNodeTextLayout(scene, node, font_resource, font_map, text, size.getX(), dmGui::GetNodeLineBreak(scene, node),
                                   dmGui::GetNodeTextLeading(scene, node), dmGui::GetNodeTextTracking(scene, node), font_size, text_codepoints);
+    }
+
+    static HTextLayout GetGuiTextHitTestParams(dmGui::HScene scene, dmGui::HNode node, float x, float y, TextLayoutHitTestParams* params, Matrix4* transform, dmArray<uint32_t>& codepoints)
+    {
+        FontResource*      font_resource = (FontResource*)dmGui::GetNodeFont(scene, node);
+        dmRender::HFontMap font_map = font_resource ? ResFontGetHandle(font_resource) : 0;
+        if (!font_map)
+        {
+            return 0;
+        }
+        const Vector4 size = dmGui::GetNodeTextSize(scene, node);
+        params->m_Width = size.getX();
+        params->m_Height = size.getY();
+        params->m_FontSize = dmRender::GetFontMapIsVector(font_map) ? dmGui::GetNodeFontSize(scene, node) : dmRender::GetFontMapSize(font_map);
+        params->m_MonospacePadding = dmRender::GetFontMapMonospaced(font_map) ? dmRender::GetFontMapPadding(font_map) : 0.0f;
+        params->m_ArcRadius = dmGui::GetNodeTextArcRadius(scene, node);
+        params->m_ArcAngle = dmGui::GetNodeTextArcAngle(scene, node);
+        params->m_Curve = dmGui::GetNodeTextCurve(scene, node);
+        dmRender::TextAlign  align;
+        dmRender::TextVAlign valign;
+        GetGuiTextAlignment(scene, node, &align, &valign);
+        params->m_Align = align;
+        params->m_VAlign = valign;
+        if (params->m_Curve || params->m_ArcAngle != 0.0f)
+        {
+            *transform = dmGui::GetNodeScreenTransform(scene, node);
+            params->m_Transform = transform;
+            params->m_X = x;
+            params->m_Y = y;
+        }
+        else
+        {
+            Point3 local;
+            if (!dmGui::ScreenToNodeRenderPosition(scene, node, x, y, &local))
+            {
+                return 0;
+            }
+            params->m_X = local.getX();
+            params->m_Y = local.getY();
+        }
+        return GetOrCreateNodeTextLayout(scene, node, font_resource, font_map, dmGui::GetNodeText(scene, node),
+                                         params->m_Width, dmGui::GetNodeLineBreak(scene, node),
+                                         dmGui::GetNodeTextLeading(scene, node), dmGui::GetNodeTextTracking(scene, node),
+                                         params->m_FontSize, codepoints);
+    }
+
+    static bool PickGuiTextNode(dmGui::HScene scene, dmGui::HNode node, float x, float y)
+    {
+        TextLayoutHitTestParams params = {};
+        Matrix4                 transform;
+        dmArray<uint32_t>       codepoints;
+        HTextLayout             layout = GetGuiTextHitTestParams(scene, node, x, y, &params, &transform, codepoints);
+        return TextLayoutHitTestText(layout, params);
     }
 
     static void RenderTextNodes(dmGui::HScene scene,
@@ -1887,6 +1979,9 @@ namespace dmGameSystem
             params.m_Leading = dmGui::GetNodeTextLeading(scene, node);
             params.m_Tracking = dmGui::GetNodeTextTracking(scene, node);
             params.m_FontSize = dmRender::GetFontMapIsVector(font_map) ? dmGui::GetNodeFontSize(scene, node) : dmRender::GetFontMapSize(font_map);
+            params.m_ArcRadius = dmGui::GetNodeTextArcRadius(scene, node);
+            params.m_ArcAngle = dmGui::GetNodeTextArcAngle(scene, node);
+            params.m_Curve = dmGui::GetNodeTextCurve(scene, node);
 
             if (render_constants)
             {
@@ -1899,7 +1994,7 @@ namespace dmGameSystem
                 params.m_NumRenderConstants = size;
             }
 
-            Vector4 size = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_SIZE);
+            Vector4 size = dmGui::GetNodeTextSize(scene, node);
             params.m_Width = size.getX();
             params.m_Height = size.getY();
             params.m_TextLayout = GetOrCreateNodeTextLayout(scene, node, font_resource, font_map, safe_text, params.m_Width, params.m_LineBreak, params.m_Leading, params.m_Tracking, params.m_FontSize, text_codepoints);
@@ -2552,7 +2647,7 @@ namespace dmGameSystem
                 backwards = true;
             }
 
-            stopAngle = dmMath::Min(360.0f, stopAngle) * PI / 180.0f;
+            stopAngle = dmMath::DegToRad(dmMath::Min(360.0f, stopAngle));
 
             // 1. Division computes number of cirlce segments needed, and we need 1 more
             // vertex than that (1 lone segment = 2 perimeter vertices).
@@ -2922,7 +3017,7 @@ namespace dmGameSystem
             texture_compression = dmGraphics::TextureImage::COMPRESSION_TYPE_ASTC;
             if (!GetAstcTextureFormat(data, data_size, &texture_format))
             {
-                dmLogError("Failed to create texture resource %s", resource_path);
+                dmLogError("Failed to create texture resource '%s'", resource_path);
                 return 0;
             }
 
@@ -2954,7 +3049,7 @@ namespace dmGameSystem
         dmResource::Result res = CreateTextureResource(dmGameObject::GetFactory(component->m_Instance), params, (void**)&resource_out);
         if (res != dmResource::RESULT_OK)
         {
-            dmLogError("Failed to create texture resource %s (status=%d)", resource_path, (int) res);
+            dmLogError("Failed to create texture resource '%s' (status=%d)", resource_path, (int) res);
             return 0;
         }
 
@@ -2992,7 +3087,7 @@ namespace dmGameSystem
             texture_compression = dmGraphics::TextureImage::COMPRESSION_TYPE_ASTC;
             if (!GetAstcTextureFormat(buffer, buffer_size, &texture_format))
             {
-                dmLogError("Failed to create texture resource %s", resource_path);
+                dmLogError("Failed to create texture resource '%s'", resource_path);
                 return;
             }
 
@@ -3018,7 +3113,7 @@ namespace dmGameSystem
         dmResource::Result res = SetTextureResource(dmGameObject::GetFactory(component->m_Instance), params);
         if (res != dmResource::RESULT_OK)
         {
-            dmLogError("Failed to set texture resource %s (status=%d)", dmHashReverseSafe64(resolved_path_hash), (int) res);
+            dmLogError("Failed to set texture resource '%s' (status=%d)", dmHashReverseSafe64(resolved_path_hash), (int) res);
         }
     }
 
@@ -3283,7 +3378,7 @@ namespace dmGameSystem
         dmGui::Result result = dmGui::DispatchMessage(gui_component->m_Scene, params.m_Message);
         if (result != dmGui::RESULT_OK)
         {
-            LogMessageError(params.m_Message, "Error when dispatching message to gui scene: %s.", dmGui::GetResultLiteral(result));
+            LogMessageError(params.m_Message, "Error when dispatching message to gui scene: %s", dmGui::GetResultLiteral(result));
         }
         return dmGameObject::UPDATE_RESULT_OK;
     }
@@ -3299,49 +3394,22 @@ namespace dmGameSystem
 
             if (dmGui::GetNodeType(scene, node) == dmGui::NODE_TYPE_TEXT && dmGui::GetNodeVisible(scene, node))
             {
-                FontResource*      font_resource = (FontResource*)dmGui::GetNodeFont(scene, node);
-                dmRender::HFontMap font_map = font_resource ? ResFontGetHandle(font_resource) : 0;
-                Point3             local_position;
-
-                if (font_map && dmGui::ScreenToNodeRenderPosition(scene, node, x, y, &local_position))
+                FontResource*           font_resource = (FontResource*)dmGui::GetNodeFont(scene, node);
+                TextLayoutHitTestParams hit_test = {};
+                hit_test.m_Tag = TAG_LINK;
+                Matrix4     transform;
+                HTextLayout layout = GetGuiTextHitTestParams(scene, node, x, y, &hit_test, &transform, codepoints);
+                if (layout)
                 {
-                    const char* text = dmGui::GetNodeText(scene, node);
-                    const char* safe_text = text ? text : "";
-                    Vector4     size = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_SIZE);
-                    const bool  line_break = dmGui::GetNodeLineBreak(scene, node);
-                    const float leading = dmGui::GetNodeTextLeading(scene, node);
-                    const float tracking = dmGui::GetNodeTextTracking(scene, node);
-                    const float font_size = dmRender::GetFontMapIsVector(font_map)
-                        ? dmGui::GetNodeFontSize(scene, node)
-                        : dmRender::GetFontMapSize(font_map);
-                    HTextLayout layout = GetOrCreateNodeTextLayout(scene, node, font_resource, font_map, safe_text, size.getX(), line_break, leading, tracking, font_size, codepoints);
-
-                    if (layout)
+                    const uint32_t object_index = TextLayoutHitTestObject(layout, hit_test);
+                    const uint16_t node_layer = dmGui::GetNodeLayerIndex(scene, node);
+                    if (object_index != UINT32_MAX && (!target->m_Layout || node_layer >= *target_layer))
                     {
-                        TextLayoutHitTestParams hit_test = {};
-                        hit_test.m_Tag = TAG_LINK;
-                        hit_test.m_X = local_position.getX();
-                        hit_test.m_Y = local_position.getY();
-                        hit_test.m_Width = size.getX();
-                        hit_test.m_Height = size.getY();
-                        hit_test.m_FontSize = font_size;
-                        hit_test.m_MonospacePadding = dmRender::GetFontMapMonospaced(font_map) ? dmRender::GetFontMapPadding(font_map) : 0.0f;
-                        dmRender::TextAlign  align;
-                        dmRender::TextVAlign valign;
-                        GetGuiTextAlignment(scene, node, &align, &valign);
-                        hit_test.m_Align = align;
-                        hit_test.m_VAlign = valign;
-
-                        const uint32_t object_index = TextLayoutHitTestObject(layout, hit_test);
-                        const uint16_t node_layer = dmGui::GetNodeLayerIndex(scene, node);
-                        if (object_index != UINT32_MAX && (!target->m_Layout || node_layer >= *target_layer))
-                        {
-                            target->m_Layout       = layout;
-                            target->m_FontResource = font_resource;
-                            target->m_ObjectId     = TextLayoutGetObjects(layout)[object_index].m_Id;
-                            target->m_FontVersion  = ResFontGetVersion(font_resource);
-                            *target_layer          = node_layer;
-                        }
+                        target->m_Layout       = layout;
+                        target->m_FontResource = font_resource;
+                        target->m_ObjectId     = TextLayoutGetObjects(layout)[object_index].m_Id;
+                        target->m_FontVersion  = ResFontGetVersion(font_resource);
+                        *target_layer          = node_layer;
                     }
                 }
             }
@@ -3409,68 +3477,8 @@ namespace dmGameSystem
         {
             UpdateGuiLayoutObjectInteraction(gui_component, *params.m_InputAction);
 
-            dmGui::HScene scene = gui_component->m_Scene;
-            dmGui::InputAction gui_input_action;
-            gui_input_action.m_ActionId = params.m_InputAction->m_ActionId;
-            gui_input_action.m_Source = params.m_InputAction->m_Source;
-            gui_input_action.m_Value = params.m_InputAction->m_Value;
-            gui_input_action.m_Pressed = params.m_InputAction->m_Pressed;
-            gui_input_action.m_Released = params.m_InputAction->m_Released;
-            gui_input_action.m_Repeated = params.m_InputAction->m_Repeated;
-            gui_input_action.m_PositionSet = params.m_InputAction->m_PositionSet;
-            gui_input_action.m_X = params.m_InputAction->m_X;
-            gui_input_action.m_Y = params.m_InputAction->m_Y;
-            gui_input_action.m_DX = params.m_InputAction->m_DX;
-            gui_input_action.m_DY = params.m_InputAction->m_DY;
-            gui_input_action.m_ScreenX = params.m_InputAction->m_ScreenX;
-            gui_input_action.m_ScreenY = params.m_InputAction->m_ScreenY;
-            gui_input_action.m_ScreenDX = params.m_InputAction->m_ScreenDX;
-            gui_input_action.m_ScreenDY = params.m_InputAction->m_ScreenDY;
-            gui_input_action.m_GamepadIndex = params.m_InputAction->m_GamepadIndex;
-            gui_input_action.m_IsGamepad = params.m_InputAction->m_IsGamepad;
-            gui_input_action.m_GamepadUnknown = params.m_InputAction->m_GamepadUnknown;
-            gui_input_action.m_GamepadDisconnected = params.m_InputAction->m_GamepadDisconnected;
-            gui_input_action.m_GamepadConnected = params.m_InputAction->m_GamepadConnected;
-            gui_input_action.m_HasGamepadPacket = params.m_InputAction->m_HasGamepadPacket;
-            if (gui_input_action.m_HasGamepadPacket)
-            {
-                gui_input_action.m_GamepadPacket = params.m_InputAction->m_GamepadPacket;
-            }
-            gui_input_action.m_AccX = params.m_InputAction->m_AccX;
-            gui_input_action.m_AccY = params.m_InputAction->m_AccY;
-            gui_input_action.m_AccZ = params.m_InputAction->m_AccZ;
-            gui_input_action.m_AccelerationSet = params.m_InputAction->m_AccelerationSet;
-            gui_input_action.m_UserID = params.m_InputAction->m_UserID;
-
-
-            gui_input_action.m_HasText = params.m_InputAction->m_HasText;
-            gui_input_action.m_TouchCount = 0;
-            gui_input_action.m_TextCount = 0;
-
-            if (gui_input_action.m_GamepadConnected)
-            {
-                size_t text_count = dmStrlCpy(gui_input_action.m_Text, params.m_InputAction->m_Text, sizeof(gui_input_action.m_Text));
-                gui_input_action.m_TextCount = text_count;
-            }
-            else if (params.m_InputAction->m_Count > 0)
-            {
-                if (!gui_input_action.m_HasText)
-                {
-                    gui_input_action.m_TouchCount = params.m_InputAction->m_Count;
-                    int tc = gui_input_action.m_TouchCount;
-                    for (int i = 0; i < tc; ++i) {
-                        gui_input_action.m_Touch[i] = params.m_InputAction->m_Touch[i];
-                    }
-                }
-                else
-                {
-                    size_t text_count = dmStrlCpy(gui_input_action.m_Text, params.m_InputAction->m_Text, sizeof(gui_input_action.m_Text));
-                    gui_input_action.m_TextCount = text_count;
-                }
-            }
-
             bool consumed;
-            dmGui::Result gui_result = dmGui::DispatchInput(scene, &gui_input_action, 1, &consumed);
+            dmGui::Result gui_result = dmGui::DispatchInput(gui_component->m_Scene, params.m_InputAction, 1, &consumed);
             if (gui_result != dmGui::RESULT_OK)
             {
                 return dmGameObject::INPUT_RESULT_UNKNOWN_ERROR;
@@ -3491,7 +3499,7 @@ namespace dmGameSystem
         dmGui::Result result = FinalGuiScene(gui_component);
         if (result != dmGui::RESULT_OK)
         {
-            dmLogError("Error when finalizing gui component: %s.", dmGui::GetResultLiteral(result));
+            dmLogError("Error when finalizing gui component: %s", dmGui::GetResultLiteral(result));
         }
         dmGui::ClearTextures(gui_component->m_Scene);
         dmGui::ClearFonts(gui_component->m_Scene);
@@ -3502,7 +3510,7 @@ namespace dmGameSystem
             result = InitGuiScene(gui_component);
             if (result != dmGui::RESULT_OK)
             {
-                dmLogError("Error when initializing gui component: %s.", dmGui::GetResultLiteral(result));
+                dmLogError("Error when initializing gui component: %s", dmGui::GetResultLiteral(result));
             }
         }
         else
@@ -3511,20 +3519,14 @@ namespace dmGameSystem
         }
     }
 
-    // Callback used to integrate GUI scenes with game objects
+    // Callback used to integrate scenes with game objects
     void GuiGetURLCallback(dmGui::HScene scene, dmMessage::URL* url)
     {
         GuiComponent* component = (GuiComponent*)dmGui::GetSceneUserData(scene);
-        url->m_Socket = dmGameObject::GetMessageSocket(dmGameObject::GetCollection(component->m_Instance));
-        url->m_Path = dmGameObject::GetIdentifier(component->m_Instance);
-        dmGameObject::Result result = dmGameObject::GetComponentId(component->m_Instance, component->m_ComponentIndex, &url->m_Fragment);
-        if (result != dmGameObject::RESULT_OK)
-        {
-            dmLogError("Could not find gui component: %d", result);
-        }
+        *url = dmGameObject::GetComponentURL(component->m_World->m_Collection, component->m_Instance, component->m_ComponentIndex);
     }
 
-    // Callback used to integrate GUI scenes with game objects
+    // Callback used to integrate scenes with game objects
     static uintptr_t GuiGetUserDataCallback(dmGui::HScene scene)
     {
         return (uintptr_t)dmGui::GetSceneUserData(scene);
@@ -3532,9 +3534,11 @@ namespace dmGameSystem
 
     static dmGameObject::HGameObject GuiScriptInstanceGetGameObject(void* script_instance)
     {
-        dmGui::HScene scene = (dmGui::HScene)script_instance;
+        dmGui::HScene scene = dmGui::GetSceneFromScriptInstance((dmScript::ScriptInstance*)script_instance);
         if (!scene)
+        {
             return 0;
+        }
 
         GuiComponent* component = (GuiComponent*)dmGui::GetSceneUserData(scene);
         return component ? component->m_Instance : 0;
@@ -3542,7 +3546,7 @@ namespace dmGameSystem
 
     static dmGameObject::ScriptInstanceGameObjectResolver g_GuiScriptInstanceGameObjectResolver = { GuiScriptInstanceGetGameObject };
 
-    // Callback used to integrate GUI scenes with game objects
+    // Callback used to integrate scenes with game objects
     dmhash_t GuiResolvePathCallback(dmGui::HScene scene, const char* path)
     {
         GuiComponent* component = (GuiComponent*)dmGui::GetSceneUserData(scene);
@@ -3649,7 +3653,7 @@ namespace dmGameSystem
                 dmGui::Result r = dmGui::AddFont(gui_component->m_Scene, key, (void*)font_resource, params.m_Value.m_Hash);
                 if (r != dmGui::RESULT_OK)
                 {
-                    dmLogError("Unable to set font `%s` property in component `%s`", dmHashReverseSafe64(key), gui_component->m_Resource->m_Path);
+                    dmLogError("Unable to set font '%s' property in component '%s': %s", dmHashReverseSafe64(key), gui_component->m_Resource->m_Path, dmGui::GetResultLiteral(r));
                     dmResource::Release(factory, font_resource);
                     return dmGameObject::PROPERTY_RESULT_BUFFER_OVERFLOW;
                 }
@@ -3677,7 +3681,7 @@ namespace dmGameSystem
                                                             texture_source->m_Texture->m_OriginalHeight);
                 if (r != dmGui::RESULT_OK)
                 {
-                    dmLogError("Unable to add texture '%s' to scene (%d)", dmHashReverseSafe64(key),  r);
+                    dmLogError("Unable to add texture '%s' to scene: %s", dmHashReverseSafe64(key), dmGui::GetResultLiteral(r));
                     dmResource::Release(factory, texture_source);
                     return dmGameObject::PROPERTY_RESULT_BUFFER_OVERFLOW;
                 }
@@ -3707,7 +3711,7 @@ namespace dmGameSystem
 
                 if (r != dmGui::RESULT_OK)
                 {
-                    dmLogError("Unable to add material '%s' to scene (%d)", dmHashReverseSafe64(key), r);
+                    dmLogError("Unable to add material '%s' to scene: %s", dmHashReverseSafe64(key), dmGui::GetResultLiteral(r));
                     return dmGameObject::PROPERTY_RESULT_BUFFER_OVERFLOW;
                 }
 
@@ -4014,6 +4018,7 @@ namespace dmGameSystem
 
         ComponentTypeSetNewWorldFn(type, CompGuiNewWorld);
         ComponentTypeSetDeleteWorldFn(type, CompGuiDeleteWorld);
+        type->m_OnWorldReattached = CompGuiOnWorldReattached;
         ComponentTypeSetCreateFn(type, CompGuiCreate);
         ComponentTypeSetDestroyFn(type, CompGuiDestroy);
         ComponentTypeSetInitFn(type, CompGuiInit);
@@ -4046,7 +4051,7 @@ namespace dmGameSystem
 
         if (dmGameObject::RESULT_OK != r)
         {
-            dmLogError("Failed to initialize gui component custom node types: %d", r);//dmGameObject::ResultToString(r));
+            dmLogError("Failed to initialize gui component custom node types: %s", dmGameObject::GetResultLiteral(r));
         }
 
         return dmGameObject::RESULT_OK;
@@ -4073,7 +4078,7 @@ namespace dmGameSystem
         dmGameObject::Result r = dmGameSystem::DestroyRegisteredCompGuiNodeTypes(&gui_node_ctx, gui_context);
         if (dmGameObject::RESULT_OK != r)
         {
-            dmLogError("Failed to initialize gui component custom node types: %d", r);//dmGameObject::ResultToString(r));
+            dmLogError("Failed to destroy gui component custom node types: %s", dmGameObject::GetResultLiteral(r));
         }
 
         // Clear per-property handler hash tables
@@ -4089,7 +4094,7 @@ namespace dmGameSystem
     {
         DM_STATIC_ASSERT(dmGameSystem::s_CompGuiNodeTypeDescBufferSize >= sizeof(CompGuiNodeTypeDescriptor), Invalid_Struct_Size);
 
-        dmLogDebug("Registered comp_gui node type descriptor %s", name);
+        dmLogDebug("Registered comp_gui node type descriptor '%s'", name);
         desc->m_Name = name;
         desc->m_NameHash = dmHashString32(name);
         desc->m_CreateFn = create_fn;
@@ -4156,7 +4161,7 @@ namespace dmGameSystem
             dmGameObject::Result r = type_desc->m_CreateFn(ctx, node_type);
             if (dmGameObject::RESULT_OK != r)
             {
-                dmLogError("Failed to register custom gui node type: %s", type_desc->m_Name);
+                dmLogError("Failed to register custom gui node type '%s': %s", type_desc->m_Name, dmGameObject::GetResultLiteral(r));
                 return r;
             }
 
@@ -4189,7 +4194,7 @@ namespace dmGameSystem
                 dmGameObject::Result r = type_desc->m_DestroyFn(ctx, type_desc->m_NodeType);
                 if (dmGameObject::RESULT_OK != r)
                 {
-                    dmLogError("Failed to unregister custom gui node type: %s", type_desc->m_Name);
+                    dmLogError("Failed to unregister custom gui node type '%s': %s", type_desc->m_Name, dmGameObject::GetResultLiteral(r));
                 }
             }
 

@@ -106,6 +106,23 @@ def cases(full, rich):
         lorem=json.loads((DATA/'lorem.json').read_text(encoding="utf-8"))
         for language in ('english','arabic'):
             for multi in (False,True):add('arabic' if language=='arabic' else 'latin',multi,language,text=lorem[language])
+    # Exercise curved glyph geometry through bitmap/SDF shaders and the production
+    # Vector backend in every layout/parser configuration.
+    multiline = 'Lorem ipsum dolor sit amet\nConsectetur adipiscing elit\nSed do eiusmod tempor'
+    for source in ('ttf_sdf', 'ttf_bitmap', 'ttf_vector'):
+        for mapping, scenario in enumerate(('arc_multiline', 'arc_circle', 'path_wavy', 'path_spatial'), 1):
+            add(source, True, scenario, text=multiline, size=28, outline=0, outline_alpha=0, mapping=mapping,
+                description='Verifies multiline text follows ' + scenario.replace('_', ' ') + ' while glyphs retain rigid cluster frames.')
+        if rich:
+            for mapping, scenario in ((1, 'arc_rich'), (3, 'path_rich')):
+                add(source, True, scenario, size=28, outline=0, outline_alpha=0, mapping=mapping, markup=True,
+                    text='<ul>Curve A\u0301 text</ul>\n<strike>Second line</strike>\n<size=125%>Third line</size>',
+                    description='Verifies curved underline, strikethrough, combining marks and rich font sizes.')
+    if full:
+        for mapping, scenario in ((1, 'arc_rtl'), (3, 'path_rtl')):
+            add('arabic', True, scenario, text='مرحبا بالعالم\nمرحبا بالعالم\nمرحبا بالعالم', size=28,
+                outline=0, outline_alpha=0, mapping=mapping,
+                description='Verifies shaped RTL lines follow the same arc/path and retain their visual order.')
     for pivot, name in enumerate(('nw', 'n', 'ne', 'w', 'center', 'e', 'sw', 's', 'se')):
         add('compiled_sdf', False, 'pivot_' + name, text='Example', size=15,
             outline=0, outline_alpha=0, pivot=pivot, background=[255, 255, 255],
@@ -129,6 +146,7 @@ def generate_cases(output):
             values += [str(float(c[k]))+'f' for k in ('size','outline','outline_alpha','face_alpha','shadow_alpha','shadow_blur','shadow_x','shadow_y')]
             values += [str(c[k]).lower() for k in ('multi','markup','change')]
             values += [str(float(c.get('edge_scale', 0)))+'f', str(c.get('pivot', -1))]
+            values += [str(c.get('mapping', 0))]
             if 'pivot' in c:
                 lines.append('// Verifies compiled-font placement over a white box at this pivot; guards against #13339.')
             elif c['scenario'] == 'atlas_growth':
@@ -464,7 +482,9 @@ def _case_anchor(result: dict) -> str:
     return "case-" + hashlib.sha256(result["id"].encode("utf8")).hexdigest()[:16]
 
 
-@lru_cache(maxsize=128)
+# The complete gallery uses about 500 distinct previews. Keep them through
+# both the per-executable pages and the combined page of this report.
+@lru_cache(maxsize=1024)
 def _webp_data_url(png_bytes: bytes) -> str:
     # Cache by contents so repeated captures across case/configuration pages
     # share conversion work. Keep transparent RGB values intact as well.
@@ -558,8 +578,13 @@ def _edge_check_html(result: dict) -> str:
 
 
 
-def _page(title: str, contents: str) -> str:
-    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{_escape(title)}</title><style>{STYLE}</style></head><body>{contents}</body></html>'
+def _write_page(path: Path, title: str, *parts: str):
+    # Write articles separately instead of copying the entire embedded gallery
+    # every time the page header or a download link is added.
+    with path.open('w', encoding='utf8') as page:
+        page.write(f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{_escape(title)}</title><style>{STYLE}</style></head><body>')
+        page.writelines(parts)
+        page.write('</body></html>')
 
 
 def _artifact_source(result: dict, path: str, output_dir: Path) -> Path:
@@ -749,7 +774,7 @@ def _build_report(results: list[dict], output_dir: Path | str, metadata: dict) -
             f'<pre>{_escape(json.dumps(result, indent=2, ensure_ascii=False))}</pre>'
             f'<h4>Console log</h4><pre>{_escape(logs or "No console output")}</pre>'
             f'<div class="links">{downloads}</div></details>')
-        (case_dir / "index.html").write_text(_page(result["id"], body), encoding="utf8")
+        _write_page(case_dir / "index.html", result["id"], body)
         (case_dir / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
 
     passed = sum(result["status"] == "pass" for result in results)
@@ -800,8 +825,9 @@ def _build_report(results: list[dict], output_dir: Path | str, metadata: dict) -
     markdown.extend(f"- {error}" for error in global_errors)
     markdown.extend(["", "Image likeness measures reference-image comparisons only. Edge width and other validation checks can fail independently.",
                      "", "| Subtest | Status | Image likeness | Result |", "| --- | --- | --- | --- |"])
+    articles = []
     for group, cases in groups.items():
-        body += f"<h2>{_escape(group)}</h2>"
+        articles.append(f"<h2>{_escape(group)}</h2>")
         for result in cases:
             options = _case_options_html(result.get("configuration", {})) + _edge_check_html(result)
             if result.get('reference_origin_note'):
@@ -815,17 +841,17 @@ def _build_report(results: list[dict], output_dir: Path | str, metadata: dict) -
             images = "".join(_image_html(label, result["paths"].get(key), output_dir, zoom=zoom, width=image_width) for key, label in labels)
             if result.get("candidate"):
                 images = '<p class="error">REFERENCE CANDIDATE — requires review and acceptance.</p>' + images
-            body += f'<article id="{_case_anchor(result)}"><h3><a href="#{_case_anchor(result)}">{_escape(result["id"])}</a></h3>{options}<p class="{result["status"]}">{result["status"].upper()}{" · likeness " + score if isinstance(likeness, (int, float)) else ""}</p><p class="reason">{_escape(result.get("reason", ""))}</p><div class="{image_class}">{images}</div>{case_details[result["id"]]}</article>'
+            articles.append(f'<article id="{_case_anchor(result)}"><h3><a href="#{_case_anchor(result)}">{_escape(result["id"])}</a></h3>{options}<p class="{result["status"]}">{result["status"].upper()}{" · likeness " + score if isinstance(likeness, (int, float)) else ""}</p><p class="reason">{_escape(result.get("reason", ""))}</p><div class="{image_class}">{images}</div>{case_details[result["id"]]}</article>')
             escaped_id = result["id"].replace("\\", "\\\\").replace("|", "\\|").replace("[", "\\[").replace("]", "\\]").replace("\n", " ")
             reason = result.get('reason', '').replace('|', '\\|').replace('\n', ' ')
             markdown.append(f"| [{escaped_id}]({quote(result['report_path'], safe='/.-_')}) | {result['status'].upper()} | {score} | {reason} |")
-    body += f'<details><summary>Run metadata</summary><pre>{_escape(json.dumps(metadata, indent=2, ensure_ascii=False))}</pre></details>'
+    articles.append(f'<details><summary>Run metadata</summary><pre>{_escape(json.dumps(metadata, indent=2, ensure_ascii=False))}</pre></details>')
     (output_dir / "summary.md").write_text("\n".join(markdown) + "\n", encoding="utf8")
     body = body.replace('<a href="results.json">All results (JSON)</a>',
                         _download_html("All results (JSON)", output_dir / "results.json", "application/json"))
     body = body.replace('<a href="summary.md">Markdown summary</a>',
                         _download_html("Markdown summary", output_dir / "summary.md", "text/markdown"))
-    (output_dir / "index.html").write_text(_page(title, body), encoding="utf8")
+    _write_page(output_dir / "index.html", title, body, *articles)
     return summary
 
 

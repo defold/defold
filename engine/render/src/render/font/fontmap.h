@@ -118,7 +118,7 @@ namespace dmRender
         int16_t     m_X;                     // The top left texel in the cache texture
         int16_t     m_Y;                     // The top left texel in the cache texture
         float       m_VectorBanding[4];     // Slug band transform.
-        uint16_t    m_VectorCurveTexel;      // Band header texel for vector glyphs
+        uint32_t    m_VectorCurveTexel;      // Band header texel for vector glyphs
         uint16_t    m_VectorCurveCount;      // Number of encoded quadratic segments
         uint8_t     m_VectorSdfCached:1;      // Runtime SDF bitmap is present in the vector SDF atlas
         uint8_t     :7;

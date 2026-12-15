@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include <dmsdk/gameobject/gameobject.h>
+#include <dmsdk/input/input.hpp>
 
 #include <dlib/easing.h>
 #include <dlib/context_registry.h>
@@ -48,6 +49,11 @@ namespace dmGameObject
     extern const char* COLLECTION_MAX_INPUT_STACK_ENTRIES_KEY;
 
     extern const dmhash_t UNNAMED_IDENTIFIER;
+
+    /**
+     * Get the enum name for a result, or "<unknown dmGameObject::Result>" for an unknown value.
+     */
+    const char* GetResultLiteral(Result result);
 
     /**
      * Create a new component type register. Only one register may exist at a time.
@@ -145,7 +151,7 @@ namespace dmGameObject
      *
      * @param collection Gameobject collection to spawn into
      * @param collection_desc Description data of collections
-     * @param id_prefix Identifier prefix, must start with a forward slash (/) and must be unique within the collection. Pass nullptr to use the default identifier (e.g. /collection1, /collection2 etc.).
+     * @param id_prefix Identifier prefix, must start with a forward slash (/) and must be unique within the collection. Pass nullptr to generate a prefix such as /__collection0.
      * @param property_containers Serialized property buffers hashtable (key: game object identifier, value: property buffer)
      * @param position Position for the root object
      * @param rotation Rotation for the root object
@@ -164,8 +170,23 @@ namespace dmGameObject
      */
     void DeleteAll(HCollection collection);
 
+    enum ComponentLookupResult
+    {
+        COMPONENT_LOOKUP_OK,
+        COMPONENT_LOOKUP_WRONG_COLLECTION,
+        COMPONENT_LOOKUP_INSTANCE_NOT_FOUND,
+        COMPONENT_LOOKUP_COMPONENT_NOT_FOUND,
+        COMPONENT_LOOKUP_UNKNOWN_TYPE,
+        COMPONENT_LOOKUP_WRONG_TYPE,
+    };
+
+    // Look up a resolved component URL in the supplied collection. The expected extension can be null.
+    // Writes the component and world on success. On a type mismatch, out_actual_type can receive the actual type name.
+    ComponentLookupResult GetComponentFromURL(HCollection collection, const dmMessage::URL& receiver,
+                                              const char* component_ext, HComponent* out_component, HComponentWorld* out_world, const char** out_actual_type);
+
     /**
-     * Set instance identifier. Must be unique within the collection.
+     * Set an identifier unique within the collection before the instance's first init.
      * @param collection Collection
      * @param instance Instance
      * @param identifier Identifier
@@ -195,6 +216,9 @@ namespace dmGameObject
      * @return RESULT_OK if the comopnent was found
      */
     Result GetComponentIndex(HInstance instance, dmhash_t component_id, uint16_t* component_index);
+
+    // Returns the current address of a live component in the supplied collection.
+    dmMessage::URL GetComponentURL(HCollection collection, HGameObject owner, uint16_t component_index);
 
     /**
      * Initializes all game object instances in the supplied collection.
@@ -245,6 +269,10 @@ namespace dmGameObject
      * @param input_action_count Number of input actions
      */
     UpdateResult DispatchInput(HCollection collection, InputAction* input_actions, uint32_t input_action_count);
+
+    // Dispatch the input-owned batch through its iterator. Consumed actions are
+    // skipped; component callbacks borrow one compatibility action at a time.
+    UpdateResult DispatchInput(HCollection collection, dmInput::HContext input);
 
     void AcquireInputFocus(HCollection collection, HInstance instance);
     void ReleaseInputFocus(HCollection collection, HInstance instance);

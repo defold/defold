@@ -27,11 +27,18 @@ namespace dmPlatform
 
     const char** VulkanGetRequiredInstanceExtensions(uint32_t* count)
     {
+        // Graphics can probe adapters before the first window handle exists.
+        if (!InitGLFW())
+        {
+            *count = 0;
+            return 0;
+        }
+
         return glfwGetRequiredInstanceExtensions(count);
     }
 
-    void VulkanSetLoader()
+    void VulkanSetLoader(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
     {
-        glfwInitVulkanLoader(vkGetInstanceProcAddr);
+        glfwInitVulkanLoader(get_instance_proc_addr);
     }
 }

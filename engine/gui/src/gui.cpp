@@ -33,6 +33,7 @@
 #include <dlib/profile.h>
 #include <dmsdk/dlib/trig_lookup.h>
 
+#include <gameobject/gameobject_script_util.h>
 #include <script/script.h>
 #include <script/lua_source_ddf.h>
 
@@ -226,6 +227,8 @@ namespace dmGui
             { dmHashString64("fill_angle"), PROPERTY_PIE_PARAMS, 1 },
             { dmHashString64("leading"), PROPERTY_TEXT_PARAMS, 0 },
             { dmHashString64("tracking"), PROPERTY_TEXT_PARAMS, 1 },
+            { dmHashString64("arc_radius"), PROPERTY_TEXT_PARAMS, 2 },
+            { dmHashString64("arc_angle"), PROPERTY_TEXT_PARAMS, 3 },
     };
 #undef PROP
 
@@ -278,11 +281,6 @@ namespace dmGui
         memset(this, 0, sizeof(TextMetrics));
     }
 
-    InputAction::InputAction()
-    {
-        memset(this, 0, sizeof(InputAction));
-    }
-
     bool IsNodeValid(HScene scene, HNode node)
     {
         uint16_t version = (uint16_t) (node >> 16);
@@ -313,17 +311,18 @@ namespace dmGui
         context->m_GetTextMetricsCallback = params->m_GetTextMetricsCallback;
         context->m_DefaultProjectWidth = params->m_DefaultProjectWidth;
         context->m_DefaultProjectHeight = params->m_DefaultProjectHeight;
-        context->m_PhysicalWidth = params->m_PhysicalWidth;
-        context->m_PhysicalHeight = params->m_PhysicalHeight;
-        context->m_AdjustWidth = params->m_PhysicalWidth;
-        context->m_AdjustHeight = params->m_PhysicalHeight;
+        bool valid_size = params->m_PhysicalWidth != 0 && params->m_PhysicalHeight != 0;
+        context->m_PhysicalWidth = valid_size ? params->m_PhysicalWidth : dmMath::Max(1u, params->m_DefaultProjectWidth);
+        context->m_PhysicalHeight = valid_size ? params->m_PhysicalHeight : dmMath::Max(1u, params->m_DefaultProjectHeight);
+        context->m_AdjustWidth = context->m_PhysicalWidth;
+        context->m_AdjustHeight = context->m_PhysicalHeight;
         context->m_Dpi = params->m_Dpi;
         context->m_AdjustOffsetX = 0.0f;
         context->m_AdjustOffsetY = 0.0f;
         context->m_UseSafeAreaAdjust = false;
         context->m_SafeAreaMode = SAFE_AREA_NONE;
-        context->m_WindowWidth = params->m_PhysicalWidth;
-        context->m_WindowHeight = params->m_PhysicalHeight;
+        context->m_WindowWidth = context->m_PhysicalWidth;
+        context->m_WindowHeight = context->m_PhysicalHeight;
         context->m_WindowInsetLeft = 0;
         context->m_WindowInsetTop = 0;
         context->m_WindowInsetRight = 0;
@@ -390,6 +389,11 @@ namespace dmGui
 
     void SetPhysicalResolution(HContext context, uint32_t width, uint32_t height)
     {
+        if (width == 0 || height == 0)
+        {
+            return;
+        }
+
         context->m_PhysicalWidth = width;
         context->m_PhysicalHeight = height;
         if (!context->m_UseSafeAreaAdjust)
@@ -531,7 +535,7 @@ namespace dmGui
     void UpdateSafeAreaAdjust(HContext context, SafeAreaMode mode, uint32_t window_width, uint32_t window_height,
                               int32_t inset_left, int32_t inset_top, int32_t inset_right, int32_t inset_bottom)
     {
-        if (!context)
+        if (!context || window_width == 0 || window_height == 0)
         {
             return;
         }
@@ -652,11 +656,13 @@ namespace dmGui
         params->m_ScriptWorld        = 0x0;
     }
 
-    static void ResetScene(HScene scene) {
+    static void ResetScene(HScene scene)
+    {
         memset(scene, 0, sizeof(Scene));
-        scene->m_InstanceReference = LUA_NOREF;
-        scene->m_DataReference = LUA_NOREF;
-        scene->m_ContextTableReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_Base.m_Type = dmScript::SCRIPT_INSTANCE_TYPE_GUI;
+        scene->m_ScriptInstance.m_InstanceReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_DataReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_ContextTableReference = LUA_NOREF;
     }
 
     HScene NewScene(HContext context, const NewSceneParams* params)
@@ -676,16 +682,16 @@ namespace dmGui
         scenes.Push(scene);
 
         lua_pushvalue(L, -1);
-        scene->m_InstanceReference = dmScript::Ref( L, LUA_REGISTRYINDEX );
+        scene->m_ScriptInstance.m_InstanceReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         // Here we create a custom table to hold the references created by this gui scene
         // It is also the "Instance Context Table" used to by META_TABLE_SET_CONTEXT_VALUE
         // and META_TABLE_GET_CONTEXT_VALUE implementaion
         lua_newtable(L);
-        scene->m_ContextTableReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        scene->m_ScriptInstance.m_ContextTableReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         lua_newtable(L);
-        scene->m_DataReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        scene->m_ScriptInstance.m_DataReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         scene->m_Context = context;
         scene->m_Script = 0x0;
@@ -728,6 +734,7 @@ namespace dmGui
         scene->m_UpdateCustomNodeCallback = params->m_UpdateCustomNodeCallback;
         scene->m_CreateCustomNodeCallbackContext = params->m_CreateCustomNodeCallbackContext;
         scene->m_PrepareNodeTextLayoutCallback = params->m_PrepareNodeTextLayoutCallback;
+        scene->m_PickNodeTextCallback = params->m_PickNodeTextCallback;
         scene->m_GetResourceCallback = params->m_GetResourceCallback;
         scene->m_GetResourceCallbackContext = params->m_GetResourceCallbackContext;
         scene->m_GetMaterialPropertyCallback = params->m_GetMaterialPropertyCallback;
@@ -748,7 +755,7 @@ namespace dmGui
 
         ClearLayouts(scene);
 
-        luaL_getmetatable(L, GUI_SCRIPT_INSTANCE);
+        luaL_getmetatable(L, dmScript::SCRIPT_INSTANCE_NAME_GUI);
         lua_setmetatable(L, -2);
 
         dmScript::SetInstance(L);
@@ -776,6 +783,11 @@ namespace dmGui
 
         FreeTextLayout(&n->m_Node.m_TextLayout);
 
+        FontTextCurveRelease(n->m_Node.m_TextCurve);
+        FontTextCurveRelease(n->m_Node.m_ResetPointCurve);
+        n->m_Node.m_TextCurve = 0;
+        n->m_Node.m_ResetPointCurve = 0;
+
         free((void*)n->m_Node.m_Text);
         n->m_Node.m_Text = 0;
 
@@ -789,7 +801,7 @@ namespace dmGui
     {
         lua_State*L = scene->m_Context->m_LuaState;
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
         dmScript::SetInstance(L);
         dmScript::FinalizeInstance(scene->m_ScriptWorld);
         lua_pushnil(L);
@@ -802,9 +814,9 @@ namespace dmGui
             FreeNodeMemory(scene, &nodes[i]);
         }
 
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_DataReference);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_DataReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
 
         dmArray<HScene>& scenes = scene->m_Context->m_Scenes;
         uint32_t scene_count = scenes.Size();
@@ -830,6 +842,11 @@ namespace dmGui
     void* GetSceneUserData(HScene scene)
     {
         return scene->m_UserData;
+    }
+
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene)
+    {
+        return &scene->m_ScriptInstance.m_Base;
     }
 
     static void UpdateTexture(HScene scene, dmhash_t texture_name_hash, HTextureSource texture_source, NodeTextureType texture_type)
@@ -2082,6 +2099,13 @@ namespace dmGui
                 float x = dmEasing::GetValue(anim->m_Easing, t2);
 
                 *anim->m_Value = anim->m_From + (anim->m_To - anim->m_From) * x;
+                Node& animated_node = scene->m_Nodes[anim->m_Node & 0xffff].m_Node;
+                float* text_params = (float*)&animated_node.m_Properties[PROPERTY_TEXT_PARAMS];
+                // Easing may overshoot, but the arc angle keeps its valid range.
+                if (anim->m_Value == text_params + 3)
+                {
+                    *anim->m_Value = dmMath::Clamp(*anim->m_Value, 0.0f, 360.0f);
+                }
                 // Flag local transform as dirty for the node
                 scene->m_Nodes[anim->m_Node & 0xffff].m_Node.m_DirtyLocal = 1;
 
@@ -2131,7 +2155,7 @@ namespace dmGui
 
     struct InputArgs
     {
-        const InputAction* m_Action;
+        const dmGameObject::InputAction* m_Action;
         bool m_Consumed;
     };
 
@@ -2153,7 +2177,7 @@ namespace dmGui
 
         if (lua_ref != LUA_NOREF)
         {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
             dmScript::SetInstance(L);
 
             if (custom_ref != LUA_NOREF) {
@@ -2176,7 +2200,7 @@ namespace dmGui
 
             assert(lua_isfunction(L, -1));
 
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
 
             uint32_t arg_count = 1;
             uint32_t ret_count = 0;
@@ -2225,227 +2249,7 @@ namespace dmGui
             case SCRIPT_FUNCTION_ONINPUT:
                 {
                     InputArgs* input_args = (InputArgs*)args;
-                    const InputAction* ia = input_args->m_Action;
-                    // 0 is reserved for pointer movement and accelerometer samples
-                    if (ia->m_ActionId != 0)
-                    {
-                        dmScript::PushHash(L, ia->m_ActionId);
-                    }
-                    else
-                    {
-                        lua_pushnil(L);
-                    }
-
-                    lua_newtable(L);
-
-                    dmScript::PushInputSource(L, ia->m_Source);
-                    lua_setfield(L, -2, "source");
-
-                    if (ia->m_IsGamepad) {
-                        lua_pushnumber(L, ia->m_GamepadIndex);
-                        lua_setfield(L, -2, "gamepad");
-
-                        lua_pushinteger(L, ia->m_UserID);
-                        lua_setfield(L, -2, "userid");
-
-                        lua_pushboolean(L, ia->m_GamepadUnknown);
-                        lua_setfield(L, -2, "gamepad_unknown");
-                    }
-
-                    if (ia->m_GamepadConnected)
-                    {
-                        lua_pushlstring(L, ia->m_Text, ia->m_TextCount);
-                        lua_setfield(L, -2, "gamepad_name");
-                    }
-
-                    if (ia->m_HasGamepadPacket)
-                    {
-                        dmHID::GamepadPacket gamepadPacket = ia->m_GamepadPacket;
-                        lua_pushliteral(L, "gamepad_axis");
-                        lua_createtable(L, dmHID::MAX_GAMEPAD_AXIS_COUNT, 0);
-                        for (int i = 0; i < dmHID::MAX_GAMEPAD_AXIS_COUNT; ++i)
-                        {
-                            lua_pushinteger(L, (lua_Integer) (i+1));
-                            lua_pushnumber(L, gamepadPacket.m_Axis[i]);
-                            lua_settable(L, -3);
-                        }
-                        lua_settable(L, -3);
-
-                        lua_pushliteral(L, "gamepad_buttons");
-                        lua_createtable(L, dmHID::MAX_GAMEPAD_AXIS_COUNT, 0);
-                        for (int i = 0; i < dmHID::MAX_GAMEPAD_AXIS_COUNT; ++i)
-                        {
-                            lua_pushinteger(L, (lua_Integer) (i+1));
-                            lua_pushnumber(L, dmHID::GetGamepadButton(&gamepadPacket, i));
-                            lua_settable(L, -3);
-                        }
-                        lua_settable(L, -3);
-
-                        lua_pushliteral(L, "gamepad_hats");
-                        lua_createtable(L, dmHID::MAX_GAMEPAD_HAT_COUNT, 0);
-                        for (int i = 0; i < dmHID::MAX_GAMEPAD_HAT_COUNT; ++i)
-                        {
-                            lua_pushinteger(L, (lua_Integer) (i+1));
-                            uint8_t hat_value;
-                            if (dmHID::GetGamepadHat(&gamepadPacket, i, &hat_value))
-                            {
-                                lua_pushnumber(L, hat_value);
-                            }
-                            else
-                            {
-                                lua_pushnumber(L, 0);
-                            }
-                            lua_settable(L, -3);
-                        }
-                        lua_settable(L, -3);
-                    }
-
-                    if (ia->m_ActionId != 0 && !ia->m_HasText)
-                    {
-                        lua_pushliteral(L, "value");
-                        lua_pushnumber(L, ia->m_Value);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "pressed");
-                        lua_pushboolean(L, ia->m_Pressed);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "released");
-                        lua_pushboolean(L, ia->m_Released);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "repeated");
-                        lua_pushboolean(L, ia->m_Repeated);
-                        lua_rawset(L, -3);
-                    }
-
-                    if (ia->m_PositionSet)
-                    {
-                        lua_pushliteral(L, "x");
-                        lua_pushnumber(L, ia->m_X);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "y");
-                        lua_pushnumber(L, ia->m_Y);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "dx");
-                        lua_pushnumber(L, ia->m_DX);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "dy");
-                        lua_pushnumber(L, ia->m_DY);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "screen_x");
-                        lua_pushnumber(L, ia->m_ScreenX);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "screen_y");
-                        lua_pushnumber(L, ia->m_ScreenY);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "screen_dx");
-                        lua_pushnumber(L, ia->m_ScreenDX);
-                        lua_rawset(L, -3);
-
-                        lua_pushliteral(L, "screen_dy");
-                        lua_pushnumber(L, ia->m_ScreenDY);
-                        lua_rawset(L, -3);
-                    }
-
-                    if (ia->m_AccelerationSet)
-                    {
-                        lua_pushliteral(L, "acc_x");
-                        lua_pushnumber(L, ia->m_AccX);
-                        lua_rawset(L,-3);
-
-                        lua_pushliteral(L, "acc_y");
-                        lua_pushnumber(L, ia->m_AccY);
-                        lua_rawset(L,-3);
-
-                        lua_pushliteral(L, "acc_z");
-                        lua_pushnumber(L, ia->m_AccZ);
-                        lua_rawset(L,-3);
-                    }
-
-                    if (ia->m_TouchCount > 0)
-                    {
-                        int tc = ia->m_TouchCount;
-                        lua_pushliteral(L, "touch");
-                        lua_createtable(L, tc, 0);
-                        for (int i = 0; i < tc; ++i)
-                        {
-                            const dmHID::Touch& t = ia->m_Touch[i];
-
-                            lua_pushinteger(L, (lua_Integer) (i+1));
-                            lua_createtable(L, 0, 6);
-
-                            lua_pushliteral(L, "id");
-                            lua_pushinteger(L, (lua_Integer) t.m_Id);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "tap_count");
-                            lua_pushinteger(L, (lua_Integer) t.m_TapCount);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "pressed");
-                            lua_pushboolean(L, t.m_Phase == dmHID::PHASE_BEGAN);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "released");
-                            lua_pushboolean(L, t.m_Phase == dmHID::PHASE_ENDED || t.m_Phase == dmHID::PHASE_CANCELLED);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "x");
-                            lua_pushinteger(L, (lua_Integer) t.m_X);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "y");
-                            lua_pushinteger(L, (lua_Integer) t.m_Y);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "screen_x");
-                            lua_pushnumber(L, (lua_Integer) t.m_ScreenX);
-                            lua_rawset(L, -3);
-
-                            lua_pushliteral(L, "screen_y");
-                            lua_pushnumber(L, (lua_Integer) t.m_ScreenY);
-                            lua_rawset(L, -3);
-
-                            lua_pushliteral(L, "dx");
-                            lua_pushinteger(L, (lua_Integer) t.m_DX);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "dy");
-                            lua_pushinteger(L, (lua_Integer) t.m_DY);
-                            lua_settable(L, -3);
-
-                            lua_pushliteral(L, "screen_dx");
-                            lua_pushnumber(L, (lua_Integer) t.m_ScreenDX);
-                            lua_rawset(L, -3);
-
-                            lua_pushliteral(L, "screen_dy");
-                            lua_pushnumber(L, (lua_Integer) t.m_ScreenDY);
-                            lua_rawset(L, -3);
-
-                            lua_settable(L, -3);
-                        }
-                        lua_settable(L, -3);
-                    }
-
-                    if (ia->m_HasText)
-                    {
-                        lua_pushliteral(L, "text");
-                        if (ia->m_TextCount == 0) {
-                            lua_pushliteral(L, "");
-                        } else {
-                            lua_pushlstring(L, ia->m_Text, ia->m_TextCount);
-                        }
-
-                        lua_settable(L, -3);
-                    }
-
+                    dmGameObject::PushInputActionArgs(L, *input_args->m_Action);
                     arg_count += 2;
                 }
                 break;
@@ -2713,7 +2517,7 @@ namespace dmGui
         return r;
     }
 
-    Result DispatchInput(HScene scene, const InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
+    Result DispatchInput(HScene scene, const dmGameObject::InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
     {
         InputArgs args;
         for (uint32_t i = 0; i < input_action_count; ++i)
@@ -2742,7 +2546,7 @@ namespace dmGui
     Result SetSceneScript(HScene scene, HScript script)
     {
         scene->m_Script = script;
-        scene->m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
+        scene->m_ScriptInstance.m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
         return RESULT_OK;
     }
 
@@ -2791,7 +2595,7 @@ namespace dmGui
         node->m_Node.m_Properties[PROPERTY_SIZE] = Vector4(size, 0);
         node->m_Node.m_Properties[PROPERTY_SLICE9] = Vector4(0,0,0,0);
         node->m_Node.m_Properties[PROPERTY_PIE_PARAMS] = Vector4(0,360,0,0);
-        node->m_Node.m_Properties[PROPERTY_TEXT_PARAMS] = Vector4(1, 0, 0, 0);
+        node->m_Node.m_Properties[PROPERTY_TEXT_PARAMS] = Vector4(1, 0, 100, 0);
         node->m_Node.m_Properties[PROPERTY_EULER] = Vector4(0);
         node->m_Node.m_Properties[PROPERTY_PREV_EULER] = Vector4(0);
         node->m_Node.m_LocalTransform = Matrix4::identity();
@@ -3066,6 +2870,8 @@ namespace dmGui
         if (n->m_Node.m_Text)
             free((void*)n->m_Node.m_Text);
         free(n->m_Node.m_ResetPointProperties);
+        FontTextCurveRelease(n->m_Node.m_TextCurve);
+        FontTextCurveRelease(n->m_Node.m_ResetPointCurve);
         FreeCustomProperties(&n->m_Node);
         memset(n, 0, sizeof(InternalNode));
         n->m_Index = INVALID_INDEX;
@@ -3315,6 +3121,9 @@ namespace dmGui
                 memcpy(n->m_Properties, n->m_ResetPointProperties, sizeof(n->m_Properties));
                 n->m_DirtyLocal = 1;
                 n->m_State = n->m_ResetPointState;
+                FontTextCurveRetain(n->m_ResetPointCurve);
+                FontTextCurveRelease(n->m_TextCurve);
+                n->m_TextCurve = n->m_ResetPointCurve;
             }
         }
         scene->m_Animations.SetSize(0);
@@ -3478,6 +3287,9 @@ namespace dmGui
         memcpy(n->m_Node.m_ResetPointProperties, n->m_Node.m_Properties, sizeof(n->m_Node.m_Properties));
         n->m_Node.m_ResetPointState = n->m_Node.m_State;
         n->m_Node.m_HasResetPoint = 1;
+        FontTextCurveRetain(n->m_Node.m_TextCurve);
+        FontTextCurveRelease(n->m_Node.m_ResetPointCurve);
+        n->m_Node.m_ResetPointCurve = n->m_Node.m_TextCurve;
     }
 
     const char* GetNodeText(HScene scene, HNode node)
@@ -3553,6 +3365,59 @@ namespace dmGui
     {
         InternalNode* n = GetNode(scene, node);
         return n->m_Node.m_FontSize;
+    }
+
+    Result SetNodeTextArcRadius(HScene scene, HNode node, float radius)
+    {
+        if (!isfinite(radius))
+        {
+            return RESULT_INVAL_ERROR;
+        }
+        InternalNode* n = GetNode(scene, node);
+        n->m_Node.m_Properties[PROPERTY_TEXT_PARAMS].setZ(radius);
+        n->m_Node.m_DirtyLocal = 1;
+        return RESULT_OK;
+    }
+
+    float GetNodeTextArcRadius(HScene scene, HNode node)
+    {
+        return GetNode(scene, node)->m_Node.m_Properties[PROPERTY_TEXT_PARAMS].getZ();
+    }
+
+    Result SetNodeTextArcAngle(HScene scene, HNode node, float degrees)
+    {
+        if (!isfinite(degrees) || degrees < 0.0f || degrees > 360.0f)
+        {
+            return RESULT_INVAL_ERROR;
+        }
+        InternalNode* n = GetNode(scene, node);
+        n->m_Node.m_Properties[PROPERTY_TEXT_PARAMS].setW(degrees);
+        n->m_Node.m_DirtyLocal = 1;
+        return RESULT_OK;
+    }
+
+    float GetNodeTextArcAngle(HScene scene, HNode node)
+    {
+        return GetNode(scene, node)->m_Node.m_Properties[PROPERTY_TEXT_PARAMS].getW();
+    }
+
+    Vector4 GetNodeTextSize(HScene scene, HNode node)
+    {
+        return GetTextNodeSize(GetNode(scene, node)->m_Node);
+    }
+
+    void SetNodeTextCurve(HScene scene, HNode node, HFontTextCurve curve)
+    {
+        InternalNode* n = GetNode(scene, node);
+        FontTextCurveRetain(curve);
+        FontTextCurveRelease(n->m_Node.m_TextCurve);
+        n->m_Node.m_TextCurve = curve;
+        n->m_Node.m_DirtyLocal = 1;
+    }
+
+    HFontTextCurve GetNodeTextCurve(HScene scene, HNode node)
+    {
+        return GetNode(scene, node)->m_Node.m_TextCurve;
     }
 
     void* GetNodeMaterial(HScene scene, HNode node)
@@ -4547,6 +4412,11 @@ namespace dmGui
 
     bool PickNode(HScene scene, HNode node, float x, float y)
     {
+        const Node& text_node = GetNode(scene, node)->m_Node;
+        if (text_node.m_NodeType == NODE_TYPE_TEXT && (text_node.m_TextCurve || text_node.m_Properties[PROPERTY_TEXT_PARAMS].getW() != 0.0f))
+        {
+            return scene->m_PickNodeTextCallback && scene->m_PickNodeTextCallback(scene, node, x, y);
+        }
         Vector4 scale((float) scene->m_Context->m_PhysicalWidth / (float) scene->m_Context->m_DefaultProjectWidth,
                 (float) scene->m_Context->m_PhysicalHeight / (float) scene->m_Context->m_DefaultProjectHeight, 1, 1);
         Matrix4 transform;
@@ -4573,6 +4443,18 @@ namespace dmGui
                 && node_pos.getX() <= 1.0f
                 && node_pos.getY() >= 0.0f
                 && node_pos.getY() <= 1.0f;
+    }
+
+    Matrix4 GetNodeScreenTransform(HScene scene, HNode node)
+    {
+        InternalNode* n = GetNode(scene, node);
+        CalculateNodeSize(n);
+        Matrix4 transform;
+        CalculateNodeTransform(scene, n, CalculateNodeTransformFlags(CALCULATE_NODE_INCLUDE_SIZE | CALCULATE_NODE_RESET_PIVOT), transform);
+        const Vector3 scale((float)scene->m_Context->m_DefaultProjectWidth / scene->m_Context->m_PhysicalWidth,
+                            (float)scene->m_Context->m_DefaultProjectHeight / scene->m_Context->m_PhysicalHeight,
+                            1.0f);
+        return Matrix4::scale(scale) * transform;
     }
 
     bool ScreenToNodeRenderPosition(HScene scene, HNode node, float x, float y, Point3* position)
@@ -4653,11 +4535,37 @@ namespace dmGui
         n->m_Node.m_IsVisible = visible;
     }
 
-    void MoveNodeBelow(HScene scene, HNode node, HNode reference)
+    // Returns true if ancestor is a parent, grandparent, or higher ancestor of node.
+    // A node is not considered its own ancestor.
+    static bool IsNodeAncestor(HScene scene, const InternalNode* ancestor, const InternalNode* node)
+    {
+        // Siblings cannot be ancestors of each other.
+        if (ancestor->m_ParentIndex == node->m_ParentIndex)
+        {
+            return false;
+        }
+
+        uint16_t parent_index = node->m_ParentIndex;
+        while (parent_index != INVALID_INDEX)
+        {
+            if (parent_index == ancestor->m_Index)
+            {
+                return true;
+            }
+            parent_index = scene->m_Nodes[parent_index].m_ParentIndex;
+        }
+        return false;
+    }
+
+    Result MoveNodeBelow(HScene scene, HNode node, HNode reference)
     {
         if (node != INVALID_HANDLE && node != reference)
         {
             InternalNode* n = GetNode(scene, node);
+            if (reference != INVALID_HANDLE && IsNodeAncestor(scene, n, GetNode(scene, reference)))
+            {
+                return RESULT_INF_RECURSION;
+            }
             RemoveFromNodeList(scene, n);
             InternalNode* parent = 0x0;
             InternalNode* prev = 0x0;
@@ -4677,13 +4585,18 @@ namespace dmGui
             }
             AddToNodeList(scene, n, parent, prev);
         }
+        return RESULT_OK;
     }
 
-    void MoveNodeAbove(HScene scene, HNode node, HNode reference)
+    Result MoveNodeAbove(HScene scene, HNode node, HNode reference)
     {
         if (node != INVALID_HANDLE && node != reference)
         {
             InternalNode* n = GetNode(scene, node);
+            if (reference != INVALID_HANDLE && IsNodeAncestor(scene, n, GetNode(scene, reference)))
+            {
+                return RESULT_INF_RECURSION;
+            }
             RemoveFromNodeList(scene, n);
             InternalNode* parent = 0x0;
             InternalNode* prev = 0x0;
@@ -4707,6 +4620,7 @@ namespace dmGui
             }
             AddToNodeList(scene, n, parent, prev);
         }
+        return RESULT_OK;
     }
 
     HNode GetNodeParent(HScene scene, HNode node)
@@ -4839,12 +4753,9 @@ namespace dmGui
         {
             parent_node = GetNode(scene, parent);
             // Check for infinite recursion
-            uint16_t ancestor_index = parent_node->m_ParentIndex;
-            while (ancestor_index != INVALID_INDEX)
+            if (IsNodeAncestor(scene, n, parent_node))
             {
-                if (n->m_Index == ancestor_index)
-                    return RESULT_INF_RECURSION;
-                ancestor_index = scene->m_Nodes[ancestor_index].m_ParentIndex;
+                return RESULT_INF_RECURSION;
             }
             parent_index = parent_node->m_Index;
         }
@@ -4898,6 +4809,8 @@ namespace dmGui
         out_n->m_Node = n->m_Node;
         out_n->m_Node.m_HasResetPoint = 0;
         out_n->m_Node.m_ResetPointProperties = 0;
+        out_n->m_Node.m_ResetPointCurve = 0;
+        FontTextCurveRetain(out_n->m_Node.m_TextCurve);
         out_n->m_Node.m_CustomProperties = 0;
         out_n->m_Node.m_CustomPropertyCount = 0;
         ResetTextLayout(&out_n->m_Node.m_TextLayout);
@@ -4915,6 +4828,7 @@ namespace dmGui
         }
         if (result != RESULT_OK)
         {
+            FontTextCurveRelease(out_n->m_Node.m_TextCurve);
             if (out_n->m_Node.m_Text)
                 free((void*)out_n->m_Node.m_Text);
             scene->m_NodePool.Push(index);
@@ -5163,7 +5077,7 @@ bail:
 
     int GetContextTableRef(HScene scene)
     {
-        return scene->m_ContextTableReference;
+        return scene->m_ScriptInstance.m_ContextTableReference;
     }
 
 }  // namespace dmGui

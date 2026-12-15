@@ -190,6 +190,29 @@ static inline const char* FindFirstOccurrence(const dmArray<uint8_t>& data, cons
     return 0;
 }
 
+// Verifies opting into HLSL source bypasses binary compilation and root-signature generation.
+TEST(Shaderc, HLSLSourceOutput)
+{
+    uint32_t data_size;
+    void* data = ReadFile("./build/src/test/data/simple.spv", &data_size);
+    ASSERT_NE((void*) 0, data);
+    dmShaderc::HShaderContext context = dmShaderc::NewShaderContext(dmShaderc::SHADER_STAGE_FRAGMENT, data, data_size);
+    dmShaderc::HShaderCompiler compiler = dmShaderc::NewShaderCompiler(context, dmShaderc::SHADER_LANGUAGE_HLSL);
+    dmShaderc::ShaderCompilerOptions options;
+    options.m_HLSLOutputMode = dmShaderc::HLSL_OUTPUT_MODE_SOURCE;
+    options.m_Version = 60;
+    dmShaderc::ShaderCompileResult* result = dmShaderc::Compile(context, compiler, options);
+    ASSERT_STREQ("", result->m_LastError);
+    ASSERT_NE((const char*) 0, FindFirstOccurrence(result->m_Data, "SV_Target"));
+    ASSERT_FALSE(dmShaderc::HasDXBCHeader(result->m_Data.Begin(), result->m_Data.Size()));
+    ASSERT_EQ(0u, result->m_HLSLRootSignature.Size());
+
+    dmShaderc::FreeShaderCompileResult(result);
+    dmShaderc::DeleteShaderCompiler(compiler);
+    dmShaderc::DeleteShaderContext(context);
+    free(data);
+}
+
 TEST(Shaderc, ModifyBindings)
 {
     uint32_t data_size;
@@ -337,6 +360,8 @@ TEST(Shaderc, SamplerlessIntegerTextureCompilesToHLSLBinary)
     ASSERT_GT(dst->m_Data.Size(), 0u);
     ASSERT_EQ(1u, dst->m_HLSLResourceMappings.Size());
     ASSERT_EQ(dmHashString64("band_texture"), dst->m_HLSLResourceMappings[0].m_NameHash);
+    ASSERT_EQ(D3D_SRV_DIMENSION_TEXTURE2D, dst->m_HLSLResourceMappings[0].m_SrvDimension);
+    ASSERT_EQ(D3D_RETURN_TYPE_UINT, dst->m_HLSLResourceMappings[0].m_SrvReturnType);
     ASSERT_EQ(0u, dst->m_HLSLResourceMappings[0].m_ShaderResourceSet);
     ASSERT_EQ(0u, dst->m_HLSLResourceMappings[0].m_ShaderResourceBinding);
     ASSERT_EQ(1u, dst->m_HLSLShaderOutputs.Size());
@@ -967,6 +992,45 @@ TEST(Shaderc, HLSLStorageBufferRootParameterIndicesWithOverride)
     dmShaderc::DeleteShaderCompiler(compiler);
     dmShaderc::DeleteShaderContext(context);
     free(data);
+#endif
+}
+
+// Verifies HLSL result names survive later compilations and compiler teardown,
+// guarding against borrowing names from the released DXC reflection object.
+TEST(Shaderc, HLSLResourceMappingNamesOutliveReflection)
+{
+#if defined(_WIN32)
+    uint32_t data_size;
+    void* data = ReadFile("./build/src/test/data/storage_buffers.spv", &data_size);
+    ASSERT_NE((void*) 0, data);
+
+    const uint32_t result_count = 8;
+    dmShaderc::ShaderCompileResult* results[result_count];
+    for (uint32_t i = 0; i < result_count; ++i)
+    {
+        dmShaderc::HShaderContext context = dmShaderc::NewShaderContext(dmShaderc::SHADER_STAGE_COMPUTE, data, data_size);
+        dmShaderc::HShaderCompiler compiler = dmShaderc::NewShaderCompiler(context, dmShaderc::SHADER_LANGUAGE_HLSL);
+        dmShaderc::ShaderCompilerOptions options;
+        options.m_Version = 60;
+        results[i] = dmShaderc::Compile(context, compiler, options);
+        ASSERT_NE((void*) 0, results[i]);
+        ASSERT_STREQ("", results[i]->m_LastError);
+        ASSERT_EQ(2u, results[i]->m_HLSLResourceMappings.Size());
+        dmShaderc::DeleteShaderCompiler(compiler);
+        dmShaderc::DeleteShaderContext(context);
+    }
+    free(data);
+
+    for (uint32_t i = 0; i < result_count; ++i)
+    {
+        for (uint32_t j = 0; j < results[i]->m_HLSLResourceMappings.Size(); ++j)
+        {
+            const dmShaderc::HLSLResourceMapping& mapping = results[i]->m_HLSLResourceMappings[j];
+            ASSERT_NE((const char*) 0, mapping.m_Name);
+            ASSERT_EQ(mapping.m_NameHash, dmHashString64(mapping.m_Name));
+        }
+        dmShaderc::FreeShaderCompileResult(results[i]);
+    }
 #endif
 }
 

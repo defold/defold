@@ -21,6 +21,9 @@ namespace dmRender
     /*# Camera API documentation
      *
      * Camera functions, messages and constants.
+     * Window-dependent projections retain their previous value while a window dimension is zero.
+     * New cameras and coordinate conversions use the last valid window size,
+     * or the project display dimensions if the window has not had a valid size yet.
      *
      * @document
      * @name Camera
@@ -55,7 +58,7 @@ namespace dmRender
         if(lua_isnumber(L, index))
         {
             HRenderCamera h_camera = (HRenderCamera) lua_tonumber(L, index);
-            camera = render_context->m_RenderCameras.Get(h_camera);
+            camera = render_context->m_Recording.m_RenderCameras.Get(h_camera);
 
             if (!camera)
             {
@@ -93,9 +96,9 @@ namespace dmRender
         }
 
         // Pick the last enabled camera (iterate from the end)
-        for (int i = render_context->m_RenderCameras.Capacity() - 1; i >= 0; --i)
+        for (int i = render_context->m_Recording.m_RenderCameras.Capacity() - 1; i >= 0; --i)
         {
-            RenderCamera* camera = render_context->m_RenderCameras.GetByIndex(i);
+            RenderCamera* camera = render_context->m_Recording.m_RenderCameras.GetByIndex(i);
             if (camera && camera->m_Enabled)
             {
                 return camera;
@@ -260,9 +263,9 @@ namespace dmRender
 
         lua_newtable(L);
 
-        for (int i = 0; i < g_RenderScriptCameraModule.m_RenderContext->m_RenderCameras.Capacity(); ++i)
+        for (int i = 0; i < g_RenderScriptCameraModule.m_RenderContext->m_Recording.m_RenderCameras.Capacity(); ++i)
         {
-            RenderCamera* camera = g_RenderScriptCameraModule.m_RenderContext->m_RenderCameras.GetByIndex(i);
+            RenderCamera* camera = g_RenderScriptCameraModule.m_RenderContext->m_Recording.m_RenderCameras.GetByIndex(i);
 
             if (camera)
             {
@@ -339,7 +342,8 @@ namespace dmRender
 
     /*# get aspect ratio
     * Gets the effective aspect ratio of the camera. If auto aspect ratio is enabled,
-    * returns the aspect ratio calculated from the current render target dimensions.
+    * returns the aspect ratio calculated from the last valid window dimensions.
+    * Uses the project display dimensions if no valid window size has been observed yet.
     * Otherwise returns the manually set aspect ratio.
     *
     * @name camera.get_aspect_ratio
