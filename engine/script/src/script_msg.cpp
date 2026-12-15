@@ -504,7 +504,9 @@ namespace dmScript
      * @param message_id [type:string|hash] The id must be a string or a hashed string.
      * @param [message] [type:table<any, any>|nil] A Lua table with message parameters.
      * For typed messages such as `enable`, this argument must be a table if supplied.
-     * You can omit it when no fields are required. Untyped custom messages also accept `nil`.
+     * Omitting it is equivalent to passing `{}`. Repeated fields require a table
+     * even when empty. For example, pass `{ values = {} }` for an empty `values` list.
+     * Untyped custom messages also accept `nil`.
      * @examples
      *
      * Send "enable" to the sprite "my_sprite" in "my_gameobject":
