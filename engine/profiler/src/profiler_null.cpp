@@ -26,7 +26,7 @@ void ToggleProfiler()
     // nop
 }
 
-HProfile EndFrame()
+HProfile BeginFrame()
 {
     return ProfileFrameBegin();
 }
