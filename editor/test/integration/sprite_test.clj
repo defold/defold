@@ -40,13 +40,19 @@
 
 (deftest replacing-sprite-image-replaces-dep-build-targets
   (test-util/with-loaded-project
-    (let [sprite-id (project/get-resource-node project "/logic/session/pow.sprite")
-          old-texture-binding-info (first (g/node-value sprite-id :texture-binding-infos))
+    (let [sprite-id
+          (project/get-resource-node project "/logic/session/pow.sprite")
+
+          old-texture-binding-info
+          (first (g/node-value sprite-id :texture-binding-infos))
+
           old-texture-binding-node-id (:_node-id old-texture-binding-info)
           old-image (:texture old-texture-binding-info)
           old-default-animation (g/node-value sprite-id :default-animation)
           _ (g/set-property! sprite-id :default-animation "test")
-          old-build-resources (mapv :resource (test-util/resolve-build-dependencies sprite-id project))]
+
+          old-build-resources
+          (mapv :resource (test-util/resolve-build-dependencies sprite-id project))]
       (g/transact
         [(g/set-property old-texture-binding-node-id :texture (workspace/find-resource workspace "/switcher/switcher.atlas"))
          (g/set-property sprite-id :default-animation "blue_candy")])
@@ -284,14 +290,16 @@
                    (scene/batch-render traced-gl render-args renderables :select-batch-key)))
             (is (= [[GL3/GL_TRIANGLES 0 12] [GL3/GL_TRIANGLES 0 18]] @draws))
             (is (= [back-left-id back-right-id] [(read-id 2 1) (read-id 14 1)]))
-            (is (= [left-id front-id right-id right-id] (mapv #(read-id % 8) [2 6 10 14])))
+            (is (= [left-id front-id right-id right-id]
+                   (mapv #(read-id % 8) [2 6 10 14])))
             (is (= GL3/GL_NO_ERROR (.glGetError gl)))
             (finally
               (scene-cache/drop-context! traced-gl))))))))
 
 (deftest multi-textures
   (test-util/with-loaded-project
-    (let [sprite (project/get-resource-node project "/sprite/multi_texture.sprite")]
+    (let [sprite
+          (project/get-resource-node project "/sprite/multi_texture.sprite")]
       (test-util/with-prop [sprite :material (workspace/find-resource workspace "/sprite/multi_texture.material")]
         (test-util/with-prop [sprite :__sampler__texture_diffuse__0 (workspace/find-resource workspace "/switcher/switcher.atlas")]
           (test-util/with-prop [sprite :__sampler__texture_normal__0 (workspace/find-resource workspace "/switcher/switcher.atlas")]
@@ -306,13 +314,15 @@
             [["/sprite/diffuse.atlas" ["/graphics/ball.png" "/graphics/pow.png" "/graphics/block.png"]]
              ["/sprite/normal.atlas" ["/graphics/ball.png" "/graphics/pow.png"]]]]
       (test-util/make-resource!
-        workspace atlas-path
+        workspace
+        atlas-path
         {:animations [{:id "walk"
                        :fps 1
                        :playback :playback-loop-forward
                        :images (mapv #(hash-map :image %) images)}]}))
     (test-util/make-resource!
-      workspace "/sprite/walk.sprite"
+      workspace
+      "/sprite/walk.sprite"
       {:default-animation "walk"
        :material "/sprite/multi_texture.material"
        :textures [{:sampler "texture_diffuse" :texture "/sprite/diffuse.atlas"}
@@ -337,17 +347,22 @@
             normal-frames
             (get-in (g/node-value normal-atlas :anim-data) ["walk" :frames])]
         (testing "both samplers use all four UV corners for the shared image"
-          (is (= [4 4] (mapv (comp count set :uv-data) (:texcoord-datas first-frame)))))
+          (is (= [4 4]
+                 (mapv (comp count set :uv-data) (:texcoord-datas first-frame)))))
+
         (testing "the second frame uses pow from the normal atlas"
           (is (= (set (:tex-coords (normal-frames 1)))
                  (set (get-in second-state [:frame-data :texcoord-datas 1 :uv-data])))))
+
         (testing "only the secondary sampler has zero UVs for the missing block image"
-          (is (= 4 (count (set (get-in third-state [:frame-data :texcoord-datas 0 :uv-data])))))
+          (is (= 4
+                 (count (set (get-in third-state [:frame-data :texcoord-datas 0 :uv-data])))))
           (is (= (vec (repeat 6 [0.0 0.0]))
                  (get-in third-state [:frame-data :texcoord-datas 1 :uv-data])))))
 
       (testing "omitting the entire animation still fails editor validation"
-        (test-util/prop! sprite :__sampler__texture_normal__0
+        (test-util/prop! sprite
+                         :__sampler__texture_normal__0
                          (workspace/find-resource workspace "/graphics/atlas.atlas"))
         (is (g/error? (test-util/prop-error sprite :__sampler__texture_normal__0)))
         (is (g/error? (g/node-value sprite :build-targets)))))))

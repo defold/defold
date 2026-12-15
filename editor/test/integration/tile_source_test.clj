@@ -92,7 +92,9 @@
           inputs
           {:texture-set (assoc texture-set :page-indices page-index)
            :uv-transforms (g/node-value node-id :uv-transforms)}]
-      (is (= {} (tile-source/produce-anim-data (assoc-in inputs [:texture-set :animations] []))))
+      (is (= {}
+             (tile-source/produce-anim-data
+               (assoc-in inputs [:texture-set :animations] []))))
       (is (= [] (fn/call-logger-calls page-index)))
       (let [frames
             (get-in (tile-source/produce-anim-data inputs) ["anim" :frames])]

@@ -50,9 +50,12 @@
                   resource-type (resource/resource-type resource)
                   view-type (first (:view-types resource-type))
                   make-preview-fn (:make-preview-fn view-type)
-                  view-opts (assoc ((:id view-type) (:view-opts resource-type))
-                              :app-view app-view
-                              :project project)
+
+                  view-opts
+                  (assoc ((:id view-type) (:view-opts resource-type))
+                    :app-view app-view
+                    :project project)
+
                   preview (make-preview-fn resource-node view-opts 128 128)]
               (try
                 (let [image (ui/run-now (g/node-value preview :frame))]

@@ -162,7 +162,8 @@
         br (billboard-point-from-axes c right up h (- h))]
     [bl tl tr br]))
 
-;; Same mesh as scene-tools/move-arrow-vertex-groups (translation move-x/y/z): cone + shaft along +X, length ~100 units.
+;; Same mesh as scene-tools/move-arrow-vertex-groups (translation move-x/y/z):
+;; cone + shaft along +X, length ~100 units.
 (def ^:private directional-arrow-vertex-groups (scene-tools/move-arrow-vertex-groups))
 
 (def ^:private directional-arrow-mesh-lens
@@ -324,13 +325,21 @@
         (graphics.types/vertex-description-element-types vertex-description)
 
         attribute-buffer
-        (scratch/attribute-buffer element-types :stream put-light-icon-vertices!
-                                  vertex-description render-args renderables color-fn)
+        (scratch/attribute-buffer
+          element-types
+          :stream
+          put-light-icon-vertices!
+          vertex-description
+          render-args
+          renderables
+          color-fn)
 
         vertex-count (graphics.types/element-count attribute-buffer)]
     (when (pos? vertex-count)
       (let [vertex-binding
-            (attribute/make-interleaved-attribute-buffer-binding attribute-buffer (:attributes vertex-description))
+            (attribute/make-interleaved-attribute-buffer-binding
+              attribute-buffer
+              (:attributes vertex-description))
 
             icon-gpu-texture
             (get-in renderables [0 :user-data :icon-gpu-texture])]
@@ -347,13 +356,21 @@
         (gl/gl-enable gl GL/GL_BLEND)
         (.glBlendFunc gl GL/GL_SRC_ALPHA GL/GL_ONE_MINUS_SRC_ALPHA)
         (try
-          (draw-light-icons! gl render-args renderables light-icon-shader light-icon-render-color)
+          (draw-light-icons! gl
+                             render-args
+                             renderables
+                             light-icon-shader
+                             light-icon-render-color)
           (finally
             (gl/gl-disable gl GL/GL_BLEND)
             (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_FILL))))
 
       pass/selection
-      (draw-light-icons! gl render-args renderables light-icon-selection-shader light-icon-picking-color))))
+      (draw-light-icons! gl
+                         render-args
+                         renderables
+                         light-icon-selection-shader
+                         light-icon-picking-color))))
 
 (defn- render-point-outline-impl [^GL3 gl render-args renderables renderable-count]
   (assert (= pass/outline (:pass render-args)))

@@ -39,7 +39,8 @@
    ^boolean normalize])
 
 (defonce/protocol ElementBuffer
-  (^BufferData buffer-data [this] "Returns the BufferData that contains the elements of this buffer.")
+  (^BufferData buffer-data [this]
+    "Returns the BufferData that contains the elements of this buffer.")
   (element-types [this]
     "Returns a vector of ElementTypes for the elements in this buffer."))
 

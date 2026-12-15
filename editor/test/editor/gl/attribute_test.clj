@@ -48,9 +48,14 @@
         (attribute/make-attribute-buffer-binding attribute-buffer 1 7)]
     (is (= element-types (graphics.types/element-types attribute-buffer)))
     (is (= 2 (graphics.types/element-count attribute-buffer)))
-    (is (= [[7 12]] (mapv (juxt :location :byte-offset) (:attribute-pointers texcoord-binding))))
-    (is (thrown? IllegalArgumentException
-                 (attribute/make-interleaved-attribute-buffer-binding attribute-buffer [{:location 7}])))))
+    (is (= [[7 12]]
+           (mapv (juxt :location :byte-offset)
+                 (:attribute-pointers texcoord-binding))))
+    (is (thrown?
+          IllegalArgumentException
+          (attribute/make-interleaved-attribute-buffer-binding
+            attribute-buffer
+            [{:location 7}])))))
 
 (when (gl/supported?)
 
@@ -112,9 +117,12 @@
           (testing "A failed upload releases the buffer and leaves the same version pending."
             (let [binding
                   (attribute/make-interleaved-attribute-buffer-binding buffer attributes)]
-              (is (thrown-with-msg? GLException #"Simulated upload failure"
-                                    (gl/bind traced-gl binding {})))
+              (is (thrown-with-msg?
+                    GLException
+                    #"Simulated upload failure"
+                    (gl/bind traced-gl binding {})))
               (is (= [:bind :unbind] @calls))))
+
           (doseq [[attribute-buffer start]
                   [[buffer [:bind :upload]]
                    [buffer [:bind]]
@@ -123,7 +131,8 @@
                   (attribute/make-interleaved-attribute-buffer-binding attribute-buffer attributes)]
               (vreset! calls [])
               (gl/with-gl-bindings traced-gl {} [binding]
-                (is (= (conj (into start expected-attribute-pointers) :unbind) @calls))
+                (is (= (conj (into start expected-attribute-pointers) :unbind)
+                       @calls))
                 (is (coll/every? enabled? [7 1 2 4])))
               (is (coll/not-any? enabled? [7 1 2 4]))
               (is (= GL3/GL_NO_ERROR (.glGetError gl)))))
@@ -150,19 +159,29 @@
         allocate #(buffers/new-byte-buffer % :byte-order/native)
 
         empty-buffer
-        (attribute/make-attribute-buffer ::resize (buffers/make-buffer-data (allocate 0) 10) [element-type] :stream)
+        (attribute/make-attribute-buffer
+          ::resize
+          (buffers/make-buffer-data (allocate 0) 10)
+          [element-type]
+          :stream)
 
         replacement (allocate 24)
 
         updated
         (attribute/update-attribute-buffer empty-buffer (constantly replacement))]
     (is (= 2 (graphics.types/element-count updated)))
-    (is (= (buffers/make-buffer-data replacement 11) (graphics.types/buffer-data updated)))
+    (is (= (buffers/make-buffer-data replacement 11)
+           (graphics.types/buffer-data updated)))
     (is (identical? replacement (.-data (graphics.types/buffer-data updated))))
-    (is (thrown-with-msg? ExceptionInfo #"must be divisible"
-                          (attribute/update-attribute-buffer updated (constantly (allocate 13)))))
-    (is (thrown? IllegalArgumentException
-                 (attribute/update-attribute-buffer updated (constantly (.asReadOnlyBuffer (ByteBuffer/allocate 12))))))))
+    (is (thrown-with-msg?
+          ExceptionInfo
+          #"must be divisible"
+          (attribute/update-attribute-buffer updated (constantly (allocate 13)))))
+    (is (thrown?
+          IllegalArgumentException
+          (attribute/update-attribute-buffer
+            updated
+            (constantly (.asReadOnlyBuffer (ByteBuffer/allocate 12))))))))
 
 ;; Index updates can resize the storage but must preserve its buffer class so
 ;; the draw type continues to match the stored indices.
@@ -175,13 +194,18 @@
             [[shorts (.asShortBuffer larger-storage) ints GL3/GL_UNSIGNED_SHORT 12]
              [ints (.asIntBuffer larger-storage) shorts GL3/GL_UNSIGNED_INT 6]]]
       (let [original
-            (attribute/make-index-buffer ::indices (buffers/make-buffer-data initial 10) :stream)
+            (attribute/make-index-buffer
+              ::indices
+              (buffers/make-buffer-data initial 10)
+              :stream)
 
             updated
             (attribute/update-index-buffer original (constantly replacement))]
         (is (= expected-count (graphics.types/element-count updated)))
         (is (= gl-type (attribute/index-buffer-gl-type updated)))
         (is (identical? replacement (.-data (graphics.types/buffer-data updated))))
-        (is (= (buffers/make-buffer-data replacement 11) (graphics.types/buffer-data updated)))
-        (is (thrown? IllegalArgumentException
-                     (attribute/update-index-buffer updated (constantly wrong-width))))))))
+        (is (= (buffers/make-buffer-data replacement 11)
+               (graphics.types/buffer-data updated)))
+        (is (thrown?
+              IllegalArgumentException
+              (attribute/update-index-buffer updated (constantly wrong-width))))))))

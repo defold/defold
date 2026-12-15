@@ -377,10 +377,14 @@
 
 (defn- make-attribute-bytes
   ^bytes [attribute-data-type normalize attribute-values]
-  (let [attribute-value-byte-count (attribute-values+data-type->byte-size attribute-values attribute-data-type)
+  (let [attribute-value-byte-count
+        (attribute-values+data-type->byte-size attribute-values attribute-data-type)
+
         attribute-bytes (byte-array attribute-value-byte-count)
         byte-buffer (buffers/wrap-byte-array attribute-bytes :byte-order/native)
-        buffer-data-type (graphics.types/data-type-buffer-data-type attribute-data-type)]
+
+        buffer-data-type
+        (graphics.types/data-type-buffer-data-type attribute-data-type)]
     (buffers/push! byte-buffer buffer-data-type normalize attribute-values)
     attribute-bytes))
 
@@ -751,7 +755,8 @@
         world-transform (:world-transform renderable-data)]
     (geom/transf-p world-transform local-positions)))
 
-(defn- put-world-position-floats! [^ByteBuffer buf vertex-byte-stride attribute-byte-offset attribute renderable-datas]
+(defn- put-world-position-floats!
+  [^ByteBuffer buf vertex-byte-stride attribute-byte-offset attribute renderable-datas]
   (let [point (Point3d.)
         stride (long vertex-byte-stride)
         write-w (= :vector-type-vec4 (:vector-type attribute))]
@@ -945,7 +950,12 @@
                 (try
                   (if direct-texcoords
                     (put-texcoord-floats! buf vertex-byte-stride vertex-byte-offset vertices)
-                    (put-doubles! vertex-byte-offset semantic-type buffer-data-type vector-type normalize vertices))
+                    (put-doubles! vertex-byte-offset
+                                  semantic-type
+                                  buffer-data-type
+                                  vector-type
+                                  normalize
+                                  vertices))
                   (catch Exception e
                     (throw (decorate-attribute-exception e attribute (first vertices))))))]
 
@@ -960,16 +970,29 @@
                 (if (and (= :float buffer-data-type)
                          (or (= :vector-type-vec3 vector-type)
                              (= :vector-type-vec4 vector-type)))
-                  (put-world-position-floats! buf vertex-byte-stride attribute-byte-offset attribute renderable-datas)
-                  (put-renderables! attribute-byte-offset put-attribute-doubles! renderable-data->world-positions-v3))
+                  (put-world-position-floats!
+                    buf
+                    vertex-byte-stride
+                    attribute-byte-offset
+                    attribute
+                    renderable-datas)
+                  (put-renderables!
+                    attribute-byte-offset
+                    put-attribute-doubles!
+                    renderable-data->world-positions-v3))
+
                 (put-renderables! attribute-byte-offset put-attribute-doubles! :position-data))
 
               :semantic-type-texcoord
-              (put-renderables! attribute-byte-offset put-attribute-doubles! #(get-in % [:texcoord-datas channel :uv-data]))
+              (put-renderables!
+                attribute-byte-offset
+                put-attribute-doubles!
+                #(get-in % [:texcoord-datas channel :uv-data]))
 
               :semantic-type-page-index
               (put-renderables!
-                attribute-byte-offset put-attribute-doubles!
+                attribute-byte-offset
+                put-attribute-doubles!
                 (fn renderable-data->page-indices [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
 
@@ -983,18 +1006,27 @@
               :semantic-type-normal
               (case (:coordinate-space attribute)
                 :coordinate-space-world
-                (put-renderables! attribute-byte-offset put-attribute-doubles! renderable-data->world-normals-v3)
+                (put-renderables!
+                  attribute-byte-offset
+                  put-attribute-doubles!
+                  renderable-data->world-normals-v3)
+
                 (put-renderables! attribute-byte-offset put-attribute-doubles! :normal-data))
 
               :semantic-type-tangent
               (case (:coordinate-space attribute)
                 :coordinate-space-world
-                (put-renderables! attribute-byte-offset put-attribute-doubles! renderable-data->world-tangents-v4)
+                (put-renderables!
+                  attribute-byte-offset
+                  put-attribute-doubles!
+                  renderable-data->world-tangents-v4)
+
                 (put-renderables! attribute-byte-offset put-attribute-doubles! :tangent-data))
 
               :semantic-type-world-matrix
               (put-renderables!
-                attribute-byte-offset put-attribute-doubles!
+                attribute-byte-offset
+                put-attribute-doubles!
                 (fn renderable-data->world-matrices [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
 
@@ -1004,7 +1036,8 @@
 
               :semantic-type-normal-matrix
               (put-renderables!
-                attribute-byte-offset put-attribute-doubles!
+                attribute-byte-offset
+                put-attribute-doubles!
                 (fn renderable-data->normal-matrices [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
 
@@ -1014,7 +1047,8 @@
 
               :semantic-type-texture-transform-2d
               (put-renderables!
-                attribute-byte-offset put-attribute-doubles!
+                attribute-byte-offset
+                put-attribute-doubles!
                 (fn renderable-data->texture-transforms [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
 
@@ -1031,17 +1065,22 @@
                   default-attribute-bytes
                   (default-attribute-bytes semantic-type attribute-data-type vector-type normalize)]
               (put-renderables!
-                attribute-byte-offset put-attribute-bytes!
+                attribute-byte-offset
+                put-attribute-bytes!
                 (fn renderable-data->attribute-bytes [renderable-data]
                   (let [vertex-count (count (:position-data renderable-data))
 
                         ^bytes attribute-bytes
-                        (get (:vertex-attribute-bytes renderable-data) name-key default-attribute-bytes)]
+                        (get (:vertex-attribute-bytes renderable-data)
+                             name-key
+                             default-attribute-bytes)]
                     ;; Pad or truncate once per renderable to fill the slot.
-                    (repeat vertex-count
-                            (if (= (alength attribute-bytes) attribute-byte-size)
-                              attribute-bytes
-                              (Arrays/copyOf attribute-bytes (int attribute-byte-size)))))))))
+                    (repeat
+                      vertex-count
+                      (if (= (alength attribute-bytes) attribute-byte-size)
+                        attribute-bytes
+                        (Arrays/copyOf attribute-bytes (int attribute-byte-size)))))))))
+
           (-> reduce-info
               (update semantic-type inc)
               (assoc :attribute-byte-offset (+ attribute-byte-offset attribute-byte-size))))))

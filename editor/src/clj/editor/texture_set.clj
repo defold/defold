@@ -77,7 +77,11 @@
            (range 0 (count double-vector) 2)))))
 
 (defn- ->anim-data
-  [{:keys [start end fps flip-horizontal flip-vertical playback]} frame-index->frame frame-indices geometries uv-transforms]
+  [{:keys [start end fps flip-horizontal flip-vertical playback]}
+   frame-index->frame
+   frame-indices
+   geometries
+   uv-transforms]
   {:pre [(contains? #{nil 0 1} flip-horizontal)
          (contains? #{nil 0 1} flip-vertical)]}
   (let [flip-horizontal (pos? (long (or flip-horizontal 0)))
@@ -119,7 +123,10 @@
   [{:keys [center-x center-y width height rotated]} texture-width texture-height]
   ;; The runtime uses the original image bounds when mapping another texture's
   ;; trimmed mesh onto this image. Older frame providers only have quad UVs.
-  (when (and center-x center-y width height
+  (when (and center-x
+             center-y
+             width
+             height
              (pos? (long (or texture-width 0)))
              (pos? (long (or texture-height 0))))
     (vector-of :double
@@ -180,7 +187,11 @@
         (map
           (fn [animation]
             (let [animation-data
-                  (->anim-data animation frame-index->frame frame-indices geometries uv-transforms)]
+                  (->anim-data animation
+                               frame-index->frame
+                               frame-indices
+                               geometries
+                               uv-transforms)]
               (pair (:id animation) animation-data))))))))
 
 ;; vertex data
@@ -223,10 +234,12 @@
             (assoc vtx 0 x 1 y)))
         vertices))
 
-;; Affine from unit square (s,t) to atlas UV — same packing as engine ResolveAnimationData (mat3 column-major).
+;; Affine from unit square (s,t) to atlas UV — same packing as engine
+;; ResolveAnimationData (mat3 column-major).
 ;; quad-unflipped lists the atlas rectangle's corners clockwise, starting at
 ;; the bottom left for an unrotated image or the top left for a rotated image.
-;; Animation flip is applied only to vertex UVs at runtime, not to this transform.
+;; Animation flip is applied only to vertex UVs at runtime, not to this
+;; transform.
 (defn- tex-coords->texture-transform-2d [quad-unflipped atlas-rotated]
   (if atlas-rotated
     (let [[tl tr br bl] quad-unflipped
@@ -385,13 +398,17 @@
             (:use-geometries primary-frame)
             (geometry-uv-data primary-frame secondary-frame)
 
-            (and primary-frame (= :size-mode-manual size-mode) (slice9/sliced? slice9))
+            (and primary-frame
+                 (= :size-mode-manual size-mode)
+                 (slice9/sliced? slice9))
             (:uv-data (slice9/vertex-data secondary-frame size slice9 pivot))
 
             :else
             (quad-uv-data secondary-frame))]
       {:page-index (:page-index secondary-frame 0)
-       :texture-transform (tex-coords->texture-transform-2d (:tex-coords secondary-frame) (:atlas-rotated secondary-frame))
+       :texture-transform (tex-coords->texture-transform-2d
+                            (:tex-coords secondary-frame)
+                            (:atlas-rotated secondary-frame))
        :uv-data uv-data})))
 
 ;; animation

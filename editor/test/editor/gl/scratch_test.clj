@@ -44,14 +44,16 @@
 
           second-batch
           (scratch/attribute-buffer
-            uvs :dynamic
+            uvs
+            :dynamic
             (fn grow-buffer [storage]
               (is (identical? small storage))
               large))
 
           third-batch
           (scratch/attribute-buffer
-            positions :stream
+            positions
+            :stream
             (fn reuse-buffer [^ByteBuffer storage]
               (is (identical? large storage))
               (.limit storage 12)))]
@@ -76,18 +78,31 @@
       (doseq [invalid [(.asFloatBuffer storage)
                        (.asReadOnlyBuffer storage)
                        (ByteBuffer/allocate 16)]]
-        (is (thrown? IllegalArgumentException
-                     (scratch/attribute-buffer layout :stream (constantly invalid)))))
+        (is (thrown?
+              IllegalArgumentException
+              (scratch/attribute-buffer layout :stream (constantly invalid)))))
+
       (let [wrong-order
             (if (= (ByteOrder/nativeOrder) ByteOrder/BIG_ENDIAN)
               ByteOrder/LITTLE_ENDIAN
               ByteOrder/BIG_ENDIAN)]
-        (is (thrown? IllegalArgumentException
-                     (scratch/attribute-buffer layout :stream
-                                               (fn [^ByteBuffer buffer] (.order buffer wrong-order))))))
-      (is (thrown-with-msg? ExceptionInfo #"must be divisible"
-                            (scratch/attribute-buffer layout :stream
-                                                      (fn [^ByteBuffer buffer] (.limit buffer 15)))))
+        (is (thrown?
+              IllegalArgumentException
+              (scratch/attribute-buffer
+                layout
+                :stream
+                (fn [^ByteBuffer buffer]
+                  (.order buffer wrong-order))))))
+
+      (is (thrown-with-msg?
+            ExceptionInfo
+            #"must be divisible"
+            (scratch/attribute-buffer
+              layout
+              :stream
+              (fn [^ByteBuffer buffer]
+                (.limit buffer 15)))))
+
       (let [reused (scratch/attribute-buffer layout :stream identity)
             buffer-data (graphics.types/buffer-data reused)]
         (is (identical? storage (.-data buffer-data)))
@@ -122,17 +137,27 @@
               initial-version
               (.-data-version (graphics.types/buffer-data initial))]
           (doseq [invalid invalid-buffers]
-            (is (thrown? IllegalArgumentException
-                         (scratch/index-buffer data-type :stream
-                                               (fn [^Buffer buffer]
-                                                 (.limit buffer 1)
-                                                 invalid))))
+            (is (thrown?
+                  IllegalArgumentException
+                  (scratch/index-buffer
+                    data-type
+                    :stream
+                    (fn [^Buffer buffer]
+                      (.limit buffer 1)
+                      invalid))))
             (is (= 2 (.limit storage))))
-          (is (thrown-with-msg? ExceptionInfo #"Interrupted write"
-                                (scratch/index-buffer data-type :stream
-                                                      (fn [^Buffer buffer]
-                                                        (doto buffer (.clear) (.position 3))
-                                                        (throw (ex-info "Interrupted write" {}))))))
+
+          (is (thrown-with-msg?
+                ExceptionInfo
+                #"Interrupted write"
+                (scratch/index-buffer
+                  data-type
+                  :stream
+                  (fn [^Buffer buffer]
+                    (doto buffer
+                      (.clear)
+                      (.position 3))
+                    (throw (ex-info "Interrupted write" {}))))))
           (is (zero? (.position storage)))
           (is (= 2 (.limit storage)))
           (let [reused (scratch/index-buffer data-type :stream identity)
@@ -150,5 +175,7 @@
         (fn unexpected-write [_storage]
           (throw (IllegalStateException. "Off-thread call reached the scratch buffer writer")))]
     @(future
-       (is (thrown? AssertionError (scratch/attribute-buffer layout :stream writer)))
-       (is (thrown? AssertionError (scratch/index-buffer :type-unsigned-short :stream writer))))))
+       (is (thrown? AssertionError
+                    (scratch/attribute-buffer layout :stream writer)))
+       (is (thrown? AssertionError
+                    (scratch/index-buffer :type-unsigned-short :stream writer))))))

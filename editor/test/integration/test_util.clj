@@ -789,19 +789,24 @@
   ([view type x y modifiers click-count button]
    (ui/run-now
      (let [pos [x y 0.0]]
-       (g/transact (g/set-property view :tool-picking-rect (scene-selection/calc-picking-rect pos pos))))
+       (g/transact
+         (g/set-property view
+           :tool-picking-rect
+           (scene-selection/calc-picking-rect pos pos))))
      (let [handlers (g/inputs (g/now) view :input-handlers)
            user-data (g/node-value view :selected-tool-renderables)
 
            action
-           (scene/augment-action view
-                                 {:type type
-                                  :x x
-                                  :y y
-                                  :click-count click-count
-                                  :button button
-                                  :modifiers (set modifiers)})]
-       ;; NOTE: When we start adding tests for input handlers that do check input-state, like the camera, we need to update this
+           (scene/augment-action
+             view
+             {:type type
+              :x x
+              :y y
+              :click-count click-count
+              :button button
+              :modifiers (set modifiers)})]
+       ;; NOTE: When we start adding tests for input handlers that do check
+       ;; input-state, like the camera, we need to update this
        (scene/dispatch-input handlers (input/make-input-state) action user-data)))))
 
 (defn mouse-press!

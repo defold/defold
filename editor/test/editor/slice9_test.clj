@@ -256,21 +256,25 @@
 ;; margin is nonzero.
 (deftest sprite-outline-buffer-test
   (let [margins [2.0 0.0 0.0 0.0]
-        scene (sprite/produce-scene {:_node-id 1
-                                     :aabb nil
-                                     :material-shader nil
-                                     :scene-infos [{:animation {:frames [frame]}}]
-                                     :size-mode :size-mode-manual
-                                     :size [32.5 24.25]
-                                     :slice9 margins
-                                     :blend-mode :blend-mode-alpha
-                                     :material-attribute-infos nil
-                                     :vertex-attribute-bytes nil})
+
+        scene
+        (sprite/produce-scene
+          {:_node-id 1
+           :aabb nil
+           :material-shader nil
+           :scene-infos [{:animation {:frames [frame]}}]
+           :size-mode :size-mode-manual
+           :size [32.5 24.25]
+           :slice9 margins
+           :blend-mode :blend-mode-alpha
+           :material-attribute-infos nil
+           :vertex-attribute-bytes nil})
 
         line-data
         (get-in scene [:children 0 :renderable :user-data :initial-frame-data :line-data])]
     (is (= 72 (count line-data)))
-    (is (= (:line-data (texture-set/vertex-data frame :size-mode-manual [32.5 24.25] margins :pivot-center))
+    (is (= (:line-data
+             (texture-set/vertex-data frame :size-mode-manual [32.5 24.25] margins :pivot-center))
            line-data))))
 
 ;; Verifies per-sampler UVs, the missing-frame fallback, and playback state
@@ -338,10 +342,18 @@
 
         scene-infos
         (sprite/produce-scene-infos
-          {:scene-infos [{:sampler "diffuse" :anim-data {"walk" animation} :gpu-texture @texture/white-pixel}
-                         {:sampler "empty" :anim-data {} :gpu-texture @texture/white-pixel}
-                         {:sampler "mask" :anim-data {"idle" animation} :gpu-texture @texture/white-pixel}
-                         {:sampler "normal" :anim-data {"walk" {:frames [normal-frame]}} :gpu-texture @texture/white-pixel}]
+          {:scene-infos [{:sampler "diffuse"
+                          :anim-data {"walk" animation}
+                          :gpu-texture @texture/white-pixel}
+                         {:sampler "empty"
+                          :anim-data {}
+                          :gpu-texture @texture/white-pixel}
+                         {:sampler "mask"
+                          :anim-data {"idle" animation}
+                          :gpu-texture @texture/white-pixel}
+                         {:sampler "normal"
+                          :anim-data {"walk" {:frames [normal-frame]}}
+                          :gpu-texture @texture/white-pixel}]
            :default-animation "walk"
            :default-tex-params {}
            :material-samplers []})
@@ -383,7 +395,9 @@
         missing (frame-data {:frames []})
 
         texcoord
-        {:semantic-type :semantic-type-texcoord :vector-type :vector-type-vec2 :data-type :type-float}
+        {:semantic-type :semantic-type-texcoord
+         :vector-type :vector-type-vec2
+         :data-type :type-float}
 
         stride (* 3 2 Float/BYTES)
         layout {:size stride :attributes [texcoord texcoord texcoord]}

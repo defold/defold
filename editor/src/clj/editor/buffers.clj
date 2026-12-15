@@ -86,7 +86,8 @@
 (defonce/protocol HasJavaNioByteOrder
   "Annoyingly, there is no method on the Buffer interface to retrieve the byte
   order. However, they all have one."
-  (java-nio-byte-order ^ByteOrder [buffer] "Returns the java.nio.ByteOrder of the Buffer."))
+  (java-nio-byte-order ^ByteOrder [buffer]
+    "Returns the java.nio.ByteOrder of the Buffer."))
 
 (extend-protocol HasJavaNioByteOrder
   ByteBuffer
@@ -354,7 +355,9 @@
     (compare a b)
     (if (not= (class a) (class b))
       (throw (ClassCastException. (str (.getName (class a)) " cannot be compared to " (.getName (class b)))))
-      (let [byte-order-comparison (byte-order-comparison (java-nio-byte-order a) (java-nio-byte-order b))]
+      (let [byte-order-comparison
+            (byte-order-comparison (java-nio-byte-order a)
+                                   (java-nio-byte-order b))]
         (if-not (zero? byte-order-comparison)
           byte-order-comparison
           (compare (total-byte-size a) (total-byte-size b)))))))
@@ -437,8 +440,10 @@
 (defn update-buffer-data
   ^BufferData [^BufferData buffer-data update-data-fn & args]
   (let [new-data (apply update-data-fn (.-data buffer-data) args)]
-    (assert (instance? Buffer new-data) "update-data-fn must return the input Buffer or a new Buffer")
-    (assert (flipped? new-data) "update-data-fn must flip the returned buffer")
+    (assert (instance? Buffer new-data)
+            "update-data-fn must return the input Buffer or a new Buffer")
+    (assert (flipped? new-data)
+            "update-data-fn must flip the returned buffer")
     (make-buffer-data new-data (unchecked-inc-int (.-data-version buffer-data)))))
 
 (defn blit!

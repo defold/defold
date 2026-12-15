@@ -28,7 +28,9 @@
 ;; reusing its CPU storage. GPU objects remain per GL context.
 (defonce ^:private shared-attribute-buffer-data
   (volatile!
-    (buffers/make-buffer-data (buffers/new-byte-buffer 0 :byte-order/native) 0)))
+    (buffers/make-buffer-data
+      (buffers/new-byte-buffer 0 :byte-order/native)
+      0)))
 
 (defonce ^:private index-buffers (volatile! {}))
 
@@ -70,7 +72,8 @@
                        (.isDirect data)
                        (not (.isReadOnly data))
                        (buffers/native-byte-order? data))
-          (throw (IllegalArgumentException. "Expected a writable direct ByteBuffer in native byte order")))
+          (throw (IllegalArgumentException.
+                   "Expected a writable direct ByteBuffer in native byte order")))
         (let [request-id (pair element-types usage)
 
               attribute-buffer
@@ -92,7 +95,9 @@
         (case data-type
           :type-unsigned-short (.asShortBuffer byte-buffer)
           :type-unsigned-int (.asIntBuffer byte-buffer))]
-    (gl.attribute/make-index-buffer request-id (buffers/make-buffer-data data 0) usage)))
+    (gl.attribute/make-index-buffer request-id
+                                    (buffers/make-buffer-data data 0)
+                                    usage)))
 
 (defn index-buffer
   "Supplies scratch storage of the requested index type to update-data-fn.
@@ -132,7 +137,8 @@
                       (and (.isDirect data)
                            (not (.isReadOnly data))
                            (buffers/native-byte-order? data)))
-          (throw (IllegalArgumentException. "Expected a writable direct index buffer in native byte order")))
+          (throw (IllegalArgumentException.
+                   "Expected a writable direct index buffer in native byte order")))
         (vswap! index-buffers assoc request-id index-buffer)
         index-buffer)
       (catch Throwable error

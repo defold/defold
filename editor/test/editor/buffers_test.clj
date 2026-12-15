@@ -302,13 +302,16 @@
             original (b/make-buffer-data buffer 41)
 
             updated
-            (b/update-buffer-data original
-                                  (fn [^ByteBuffer buffer byte-size]
-                                    (.limit buffer (int byte-size)))
-                                  updated-size)
+            (b/update-buffer-data
+              original
+              (fn [^ByteBuffer buffer byte-size]
+                (.limit buffer (int byte-size)))
+              updated-size)
 
             expected
-            (b/make-buffer-data (b/new-byte-buffer updated-size :byte-order/native) 42)]
+            (b/make-buffer-data
+              (b/new-byte-buffer updated-size :byte-order/native)
+              42)]
         (is (identical? buffer (.-data updated)))
         (is (= updated-size (count updated)))
         (is (not= original updated))
@@ -330,7 +333,8 @@
           (.setIdentity)
           (.setTranslation (Vector3d. 10.0 20.0 30.0)))]
     (is (identical? buffer (b/push-mat4-floats! buffer matrix)))
-    (is (identical? buffer (b/push-float-array! buffer (float-array [7 8]))))
+    (is (identical? buffer
+                    (b/push-float-array! buffer (float-array [7 8]))))
     (.flip buffer)
     (is (= (mapv float [1 0 0 0  0 1 0 0  0 0 1 0  10 20 30 1  7 8])
            (into [] (b/make-buffer-data (.asFloatBuffer buffer)))))))

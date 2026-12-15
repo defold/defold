@@ -76,7 +76,13 @@
           (map (fn [{:keys [frames]}]
                  (let [secondary-frame (get frames frame-index)]
                    (texture-set/secondary-texcoord-data
-                     primary-frame primary-vertex-data secondary-frame size-mode size slice9 :pivot-center)))))]
+                     primary-frame
+                     primary-vertex-data
+                     secondary-frame
+                     size-mode
+                     size
+                     slice9
+                     :pivot-center)))))]
     {:texcoord-datas texcoord-datas
      :position-data (:position-data primary-vertex-data)
      :line-data (:line-data primary-vertex-data)}))
@@ -103,7 +109,8 @@
     :world-transform (:world-transform renderable)
     :vertex-attribute-bytes vertex-attribute-bytes))
 
-(defn- conj-outline-slice9-quad! [buf line-data ^Matrix4d world-transform ^Point3d tmp-point ^float/1 color-floats]
+(defn- conj-outline-slice9-quad!
+  [buf line-data ^Matrix4d world-transform ^Point3d tmp-point ^float/1 color-floats]
   (doseq [[^double x ^double y] line-data]
     (.set tmp-point x y 0.0)
     (.transform world-transform tmp-point)
@@ -132,8 +139,16 @@
         (graphics.types/vertex-description-element-types vertex-description)
 
         attribute-buffer
-        (scratch/attribute-buffer element-types :stream put-vertices! vertex-description num-vertices renderables)]
-    (attribute/make-interleaved-attribute-buffer-binding attribute-buffer (:attributes vertex-description))))
+        (scratch/attribute-buffer
+          element-types
+          :stream
+          put-vertices!
+          vertex-description
+          num-vertices
+          renderables)]
+    (attribute/make-interleaved-attribute-buffer-binding
+      attribute-buffer
+      (:attributes vertex-description))))
 
 ; Rendering
 
@@ -160,7 +175,10 @@
             (shader/attribute-reflection-infos shader)
 
             combined-attribute-infos
-            (graphics/combined-attribute-infos shader-attribute-reflection-infos material-attribute-infos :coordinate-space-world)
+            (graphics/combined-attribute-infos
+              shader-attribute-reflection-infos
+              material-attribute-infos
+              :coordinate-space-world)
 
             has-semantic-type-world-matrix
             (coll/any? #(= :semantic-type-world-matrix (:semantic-type %))
@@ -176,8 +194,11 @@
                      (let [vertex-attribute-bytes
                            (get-in renderable [:user-data :vertex-attribute-bytes])]
                        (cond-> (renderable-data renderable vertex-attribute-bytes)
-                         has-semantic-type-world-matrix (assoc :has-semantic-type-world-matrix true)
-                         has-semantic-type-normal-matrix (assoc :has-semantic-type-normal-matrix true))))))
+                         has-semantic-type-world-matrix
+                         (assoc :has-semantic-type-world-matrix true)
+
+                         has-semantic-type-normal-matrix
+                         (assoc :has-semantic-type-normal-matrix true))))))
 
             num-vertices (count-vertices renderable-datas)
 
@@ -218,7 +239,10 @@
 (defn- render-sprite-outlines [^GL3 gl render-args renderables _count]
   (assert (= pass/outline (:pass render-args)))
   (let [num-vertices
-        (transduce (map (comp count :line-data renderable-frame-data)) + 0 renderables)
+        (transduce (map (comp count :line-data renderable-frame-data))
+                   +
+                   0
+                   renderables)
 
         vertex-description (shaders/vertex-description outline-shader)
 
@@ -263,30 +287,35 @@
                initial-frame-data)))
 
          :initial-state {:t 0 :frame 0}
-         :update-fn (fn update-sprite [state {:keys [dt]}]
-                      (let [new-state
-                            (texture-set/step-animation state dt animation)
 
-                            frame (:frame new-state)
-                            frame (if (< frame frame-count) frame 0)
+         :update-fn
+         (fn update-sprite [state {:keys [dt]}]
+           (let [new-state (texture-set/step-animation state dt animation)
+                 frame (:frame new-state)
+                 frame (if (< frame frame-count) frame 0)
 
-                            frame-data
-                            (cond
-                              (zero? frame)
-                              initial-frame-data
+                 frame-data
+                 (cond
+                   (zero? frame)
+                   initial-frame-data
 
-                              (and (= frame (:frame state))
-                                   (identical? geometry-version (:geometry-version state)))
-                              (:frame-data state)
+                   (and (= frame (:frame state))
+                        (identical? geometry-version (:geometry-version state)))
+                   (:frame-data state)
 
-                              :else
-                              (make-frame-data animations size-mode size slice9 frame))]
-                        (assoc new-state :frame frame :geometry-version geometry-version :frame-data frame-data)))}))))
+                   :else
+                   (make-frame-data animations size-mode size slice9 frame))]
+             (assoc new-state
+               :frame frame
+               :geometry-version geometry-version
+               :frame-data frame-data)))}))))
 
 (g/defnk produce-scene
   [_node-id aabb material-shader scene-infos blend-mode size-mode size slice9 material-attribute-infos vertex-attribute-bytes]
   (let [animations
-        (if (coll/empty? scene-infos) [nil] (mapv :animation scene-infos))
+        (if (coll/empty? scene-infos)
+          [nil]
+          (mapv :animation scene-infos))
 
         initial-frame-data (make-frame-data animations size-mode size slice9 0)
 
@@ -540,7 +569,10 @@
               (if maybe-material-sampler
                 (-> scene-info
                     (assoc :sampler (:name maybe-material-sampler))
-                    (update :gpu-texture texture/set-params (material/sampler->tex-params maybe-material-sampler default-tex-params)))
+                    (update :gpu-texture
+                            texture/set-params
+                            (material/sampler->tex-params maybe-material-sampler
+                                                          default-tex-params)))
                 (update scene-info :gpu-texture texture/set-params default-tex-params)))))
 
         primary-animation (:animation (first scene-infos))

@@ -439,20 +439,29 @@
 
                    projected
                    (mapv project (remove-camera-inset-gizmo-renderables renderables))]
-               (pair pass (if (= pass/transparent pass)
-                            (render-sort projected)
-                            projected))))))))
+               (pair pass
+                     (if (= pass/transparent pass)
+                       (render-sort projected)
+                       projected))))))))
 
 (defn pass-render-args [^Region viewport ^Camera camera pass]
-  (let [view (if (types/model-transform? pass)
-               (c/camera-view-matrix camera)
-               geom/Identity4d)
-        camera (if (types/depth-clipping? pass)
-                 camera
-                 (c/camera-without-depth-clipping camera))
-        proj (if (types/model-transform? pass)
-               (c/camera-projection-matrix camera)
-               (c/region-orthographic-projection-matrix viewport -1.0 1.0)) ; used for background & tile map overlay so no need to use camera settings
+  (let [view
+        (if (types/model-transform? pass)
+          (c/camera-view-matrix camera)
+          geom/Identity4d)
+
+        camera
+        (if (types/depth-clipping? pass)
+          camera
+          (c/camera-without-depth-clipping camera))
+
+        proj
+        (if (types/model-transform? pass)
+          (c/camera-projection-matrix camera)
+          ;; used for background & tile map overlay so no need to use
+          ;; camera settings
+          (c/region-orthographic-projection-matrix viewport -1.0 1.0))
+
         world geom/Identity4d
         texture geom/Identity4d
         transforms (math/derive-render-transforms world view proj texture)]
@@ -529,21 +538,25 @@
         (batch-render gl pass-render-args (make-aabb-renderables pass-renderables) batch-key)
         (batch-render gl pass-render-args pass-renderables batch-key)))))
 
-(g/defnk produce-camera-inset-data [world-space-scene updatable-states ^GLAutoDrawable camera-inset-drawable]
+(g/defnk produce-camera-inset-data
+  [world-space-scene updatable-states ^GLAutoDrawable camera-inset-drawable]
   (when-let [{:keys [camera clear-color display-width display-height render-width render-height]}
              (make-camera-inset-render-data world-space-scene)]
     (when camera-inset-drawable
       (let [camera-inset-viewport (types/->Region 0 render-width 0 render-height)
             preview-light-data (:preview-light-data world-space-scene)
+            preview-ambient-light (:ambient-light preview-light-data)
 
             preview-lights
             (scene-render-data->preview-lights world-space-scene camera)
-            preview-ambient-light (:ambient-light preview-light-data)
-            camera-inset-pass->render-args (pass->render-args-with-preview-lights camera-inset-viewport
-                                                                                  camera
-                                                                                  camera-inset-passes
-                                                                                  preview-lights
-                                                                                  preview-ambient-light)
+
+            camera-inset-pass->render-args
+            (pass->render-args-with-preview-lights
+              camera-inset-viewport
+              camera
+              camera-inset-passes
+              preview-lights
+              preview-ambient-light)
 
             scene-renderables
             (make-camera-inset-renderables world-space-scene camera)
@@ -669,72 +682,106 @@
         world-scale (math/multiply-vector parent-world-scale local-scale)
         selection-id (:selection-id scene node-id)
         picking-node-id (or (:picking-node-id scene) selection-id)
-        selection-state (cond
-                          (contains? selection-set selection-id) :self-selected ; This node is selected.
-                          (or (coll/any? selection-set node-id-path)
-                              (and (outline/entry-selection? selection-id)
-                                   (contains? selection-set (outline/selection-node-id selection-id)))) :parent-selected) ; Child nodes appear dimly selected if their parent is selected.
-        has-hidden-outline-key-path (scene-visibility/hidden-outline-key-path? hidden-node-outline-key-paths node-outline-key-path)
-        has-hidden-tag (coll/any? #(contains? hidden-renderable-tags %) (:tags renderable))
-        is-visible (and parent-shows-children
-                        (:visible-self? renderable true)
-                        (not has-hidden-outline-key-path)
-                        (not has-hidden-tag))
-        local-aabb (:aabb scene)
-        world-aabb (if (and local-aabb is-visible)
-                     (geom/aabb-transform local-aabb world-transform)
-                     geom/null-aabb)
-        flat-renderable (-> scene
-                            (dissoc :children :pose :renderable :transform :pass-overrides)
-                            (assoc :node-id-path node-id-path
-                                   :node-outline-key-path node-outline-key-path
-                                   :picking-node-id picking-node-id
-                                   :picking-id (alloc-picking-id! picking-node-id)
-                                   :tags (:tags renderable)
-                                   :render-fn (:render-fn renderable)
-                                   :world-translation world-translation
-                                   :world-rotation world-rotation
-                                   :world-scale world-scale
-                                   :world-transform world-transform
-                                   :parent-world-transform parent-world-transform
-                                   :selected selection-state
-                                   :user-data user-data
-                                   :batch-key (intern-batch-key (:batch-key renderable))
-                                   :select-batch-key (intern-batch-key (:select-batch-key renderable))
-                                   :aabb world-aabb)
-                            (cond-> (or (:index renderable) (:topmost? renderable))
-                              (assoc ::render-order (select-keys renderable [:index :topmost?]))))
-        drawn-renderable (if is-visible
-                           flat-renderable
-                           (dissoc flat-renderable :updatable))
-        drawn-passes (cond
-                       ;; Draw to all passes unless hidden.
-                       is-visible
-                       (:passes renderable)
 
-                       ;; For selected objects, we always draw the outline and
-                       ;; selection passes. This way, the visual part is hidden,
-                       ;; but the selection highlight and hit test remains until
-                       ;; the object is deselected. If we do not render the
-                       ;; selection pass, objects can be deselected by clicking
-                       ;; within their outlines, and more importantly, the
-                       ;; manipulator disappears, since it aligns to selection
-                       ;; pass renderables.
-                       selection-state
-                       (filterv #(or (= pass/outline %)
-                                     (= pass/selection %))
-                                (:passes renderable)))
-        pass-renderables (update-pass-renderables! (:renderables flattened-scene) drawn-passes drawn-renderable)
+        selection-state
+        (cond
+          ;; This node is selected.
+          (contains? selection-set selection-id)
+          :self-selected
+
+          ;; Child nodes appear dimly selected if their parent is selected.
+          (or (coll/any? selection-set node-id-path)
+              (and (outline/entry-selection? selection-id)
+                   (contains? selection-set (outline/selection-node-id selection-id))))
+          :parent-selected)
+
+        has-hidden-outline-key-path
+        (scene-visibility/hidden-outline-key-path?
+          hidden-node-outline-key-paths
+          node-outline-key-path)
+
+        has-hidden-tag
+        (coll/any? #(contains? hidden-renderable-tags %) (:tags renderable))
+
+        is-visible
+        (and parent-shows-children
+             (:visible-self? renderable true)
+             (not has-hidden-outline-key-path)
+             (not has-hidden-tag))
+
+        local-aabb (:aabb scene)
+
+        world-aabb
+        (if (and local-aabb is-visible)
+          (geom/aabb-transform local-aabb world-transform)
+          geom/null-aabb)
+
+        flat-renderable
+        (-> scene
+            (dissoc :children :pose :renderable :transform :pass-overrides)
+            (assoc
+              :node-id-path node-id-path
+              :node-outline-key-path node-outline-key-path
+              :picking-node-id picking-node-id
+              :picking-id (alloc-picking-id! picking-node-id)
+              :tags (:tags renderable)
+              :render-fn (:render-fn renderable)
+              :world-translation world-translation
+              :world-rotation world-rotation
+              :world-scale world-scale
+              :world-transform world-transform
+              :parent-world-transform parent-world-transform
+              :selected selection-state
+              :user-data user-data
+              :batch-key (intern-batch-key (:batch-key renderable))
+              :select-batch-key (intern-batch-key (:select-batch-key renderable))
+              :aabb world-aabb)
+            (cond->
+              (or (:index renderable) (:topmost? renderable))
+              (assoc ::render-order (select-keys renderable [:index :topmost?]))))
+
+        drawn-renderable
+        (if is-visible
+          flat-renderable
+          (dissoc flat-renderable :updatable))
+
+        drawn-passes
+        (cond
+          ;; Draw to all passes unless hidden.
+          is-visible
+          (:passes renderable)
+
+          ;; For selected objects, we always draw the outline and
+          ;; selection passes. This way, the visual part is hidden,
+          ;; but the selection highlight and hit test remains until
+          ;; the object is deselected. If we do not render the
+          ;; selection pass, objects can be deselected by clicking
+          ;; within their outlines, and more importantly, the
+          ;; manipulator disappears, since it aligns to selection
+          ;; pass renderables.
+          selection-state
+          (filterv #(or (= pass/outline %)
+                        (= pass/selection %))
+                   (:passes renderable)))
+
+        pass-renderables
+        (update-pass-renderables! (:renderables flattened-scene)
+                                  drawn-passes
+                                  drawn-renderable)
+
         ;; Lights contribute to the scene even if their gizmo is filtered out by
         ;; hidden tags. However, hiding specific objects from the Outline View
         ;; should also eliminate their light contribution.
-        preview-light-renderables (cond-> (:preview-light-renderables flattened-scene)
-                                    (and (not has-hidden-outline-key-path)
-                                         (get-in flat-renderable [:user-data :editor-preview-light]))
-                                    (conj! flat-renderable))
-        scene-aabb (cond-> (:scene-aabb flattened-scene)
-                     (and is-visible (not (geom/empty-aabb? visibility-aabb)))
-                     (geom/aabb-union (geom/aabb-transform visibility-aabb world-transform)))]
+        preview-light-renderables
+        (cond-> (:preview-light-renderables flattened-scene)
+          (and (not has-hidden-outline-key-path)
+               (get-in flat-renderable [:user-data :editor-preview-light]))
+          (conj! flat-renderable))
+
+        scene-aabb
+        (cond-> (:scene-aabb flattened-scene)
+          (and is-visible (not (geom/empty-aabb? visibility-aabb)))
+          (geom/aabb-union (geom/aabb-transform visibility-aabb world-transform)))]
     (reduce (fn [flattened-scene child-scene]
               (let [parent-node-id (:node-id scene)
                     child-node-id (:node-id child-scene)
@@ -798,7 +845,8 @@
                     (assoc node-id->picking-id node-id picking-id))))
          node-id)))
 
-(defn- flatten-scene [scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths]
+(defn- flatten-scene
+  [scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths]
   (let [node-id->picking-id-atom (atom {})
         alloc-picking-id! (partial alloc-picking-id! node-id->picking-id-atom)
 
@@ -834,11 +882,14 @@
                                       parent-world-transform
                                       alloc-picking-id!
                                       intern-batch-key)
+
           preview-light-renderables (persistent! preview-light-renderables)
           add-default-preview-lights? (empty? preview-light-renderables)
-          preview-light-data (cond-> (light/preview-light-data-from-renderables preview-light-renderables)
-                               add-default-preview-lights?
-                               light/with-default-preview-lights)]
+
+          preview-light-data
+          (cond-> (light/preview-light-data-from-renderables preview-light-renderables)
+            add-default-preview-lights?
+            light/with-default-preview-lights)]
       {:renderables (persist-pass-renderables! renderables)
        :preview-light-data preview-light-data
        :scene-aabb (if (geom/null-aabb? scene-aabb)
@@ -847,6 +898,7 @@
 
 (defn- get-selection-pass-renderables-by-selection-id
   "Returns a map of renderables that were in a selection pass by selection id.
+
   If a renderable appears in multiple selection passes, the one from the latter
   pass will be picked. This should be fine, since the flat-renderable added
   by update-pass-renderables! will be the same for all passes."
@@ -857,7 +909,8 @@
     (map (fn [renderable]
            [(:selection-id renderable (:node-id renderable)) renderable]))))
 
-(g/defnk produce-world-space-scene [scene preview-overrides selection hidden-renderable-tags hidden-node-outline-key-paths]
+(g/defnk produce-world-space-scene
+  [scene preview-overrides selection hidden-renderable-tags hidden-node-outline-key-paths]
   (let [overlay-data
         (select-keys scene [:error :info-text :overlay-anchor-pane-props])]
     (if-let [error (:error scene)]
@@ -870,7 +923,11 @@
       (let [selection-set (set selection)
 
             {:keys [renderables] :as flattened-scene}
-            (flatten-scene scene preview-overrides selection-set hidden-renderable-tags hidden-node-outline-key-paths)
+            (flatten-scene scene
+                           preview-overrides
+                           selection-set
+                           hidden-renderable-tags
+                           hidden-node-outline-key-paths)
 
             selection-pass-renderables-by-selection-id
             (get-selection-pass-renderables-by-selection-id renderables)
@@ -878,7 +935,9 @@
             selected-renderables
             (coll/into-> selection []
               (keep selection-pass-renderables-by-selection-id))]
-        (assoc flattened-scene :overlay-data overlay-data :selected-renderables selected-renderables)))))
+        (assoc flattened-scene
+          :overlay-data overlay-data
+          :selected-renderables selected-renderables)))))
 
 (g/defnk project-scene-render-data [world-space-scene local-camera]
   (if (:error world-space-scene)
@@ -895,9 +954,11 @@
           (update :selected-renderables (partial project-pass pass/selection))))))
 
 (g/defnk produce-scene-render-data
-  [scene preview-overrides selection hidden-renderable-tags hidden-node-outline-key-paths local-camera :as inputs]
-  (project-scene-render-data {:world-space-scene (produce-world-space-scene inputs)
-                              :local-camera local-camera}))
+  [scene preview-overrides selection hidden-renderable-tags hidden-node-outline-key-paths
+   local-camera :as inputs]
+  (project-scene-render-data
+    {:world-space-scene (produce-world-space-scene inputs)
+     :local-camera local-camera}))
 
 (defn- make-aabb-renderables-by-pass [^AABB aabb color renderable-tag]
   (assert (keyword? renderable-tag))
@@ -1290,7 +1351,8 @@
               buf (int-array (* picking-drawable-size picking-drawable-size))]
           (reset! last-picking-rect picking-rect)
           (doseq [pass [pass/opaque-selection pass/selection]]
-            (let [pass-render-args (picking-render-args (pass->render-args pass) viewport picking-rect)
+            (let [pass-render-args
+                  (picking-render-args (pass->render-args pass) viewport picking-rect)
 
                   pass-renderables
                   (-> (render-sort-for-pass pass (get renderables pass))
@@ -1409,8 +1471,10 @@
   (input keymap g/Any)
   (output inactive? g/Bool (g/fnk [_node-id active-view] (not= _node-id active-view)))
   (output scene-overlay-data g/Any (g/fnk [world-space-scene] (:overlay-data world-space-scene)))
-  (output info-text g/Str (g/fnk [scene-overlay-data tool-info-text]
-                            (or tool-info-text (:info-text scene-overlay-data))))
+  (output info-text g/Str
+          (g/fnk [scene-overlay-data tool-info-text]
+            (or tool-info-text
+                (:info-text scene-overlay-data))))
   (output camera-inset-data g/Any :cached produce-camera-inset-data)
   (output overlay-anchor-pane-props g/Any :cached
           (g/fnk [cursor-pos scene-overlay-data ^:try tool-info-text active-updatable-ids updatables camera viewport localization keymap camera-inset-data :as inputs]
@@ -1894,12 +1958,14 @@
 
 (defn update-image-view! [view-id ^ImageView image-view ^GLAutoDrawable drawable async-copy-state-atom dt]
   (let [action-queue (g/user-data view-id ::input-action-queue)
+
         [render-mode play-mode active-updatables updatable-states]
         (g/with-auto-evaluation-context evaluation-context
           [(g/node-value view-id :render-mode evaluation-context)
            (g/node-value view-id :play-mode evaluation-context)
            (g/node-value view-id :active-updatables evaluation-context)
            (g/node-value view-id :updatable-states evaluation-context)])
+
         has-active-updatables (not (coll/empty? active-updatables))
         new-updatable-states (if has-active-updatables
                                (profiler/profile "updatables" -1 (update-updatables updatable-states play-mode active-updatables dt))
