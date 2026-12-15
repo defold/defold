@@ -33,7 +33,8 @@ placement. [Window metrics](window_win32.cpp) · [Display queries](window_displa
 | Desktop OpenGL | WGL context on the window's device context. A helper window is used to load WGL extensions. An optional shared context supports worker uploads. [WGL implementation](window_opengl.cpp) |
 | OpenGL ES | An EGL window surface and current ES context through ANGLE. Bundle `libEGL.dll` and its runtime dependencies. Defold also loads `libGLESv2.dll` when the display lacks `EGL_KHR_get_all_proc_addresses`. The optional shared context uses a pbuffer. [EGL implementation](../window_egl.cpp) |
 | Vulkan | An HWND and, through the Vulkan variant, a `VkSurfaceKHR` for that HWND. [Vulkan surface](window_vulkan.cpp) |
-| DirectX or WebGPU | An HWND that the graphics adapter uses to set up presentation. [Native handles](../platform_window_win32.h) |
+| DirectX 12 | The [swap chain helper](window_directx12.cpp) binds the adapter's queue to the HWND and keeps Alt+Enter under game control. |
+| WebGPU | An HWND that the graphics adapter uses to set up presentation. [Native handles](../platform_window_win32.h) |
 
 ## Input and tests
 
@@ -44,8 +45,10 @@ window lost focus. Gamepad discovery combines XInput and DirectInput and filters
 devices exposed by both. [Message handling](window_input.cpp) ·
 [Focus dispatch](window_win32.cpp) · [Joystick discovery](window_joystick.cpp)
 
-The Win32 tests cover focus and capture message ordering and polling multiple
-windows. The desktop graphics tests exercise ANGLE rendering, an HWND for
-WebGPU, and shared WGL contexts. [Window and input tests](../test/test_platform_win32.cpp) ·
-[ANGLE and WebGPU tests](../test/test_window_placement_win32.cpp) ·
-[WGL tests](../test/test_window_opengl_win32.cpp) · [Platform module](../../README.md)
+The [Win32 suite](../test/test_platform_win32.cpp) checks focus, mouse capture,
+and event polling with multiple windows. It also checks [DirectX 12 with WARP](../test/test_window_directx12_win32.cpp),
+[Vulkan surface creation](../test/test_window_vulkan_win32.cpp), and
+[WebGPU windows](../test/test_window_webgpu_win32.cpp). The desktop suite exercises
+[ANGLE rendering and shared WGL contexts](../test/test_window_opengl_win32.cpp).
+
+[Platform module](../../README.md)

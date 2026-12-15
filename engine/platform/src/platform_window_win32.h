@@ -19,22 +19,31 @@
 
 #include "window.hpp"
 
+struct IUnknown;
+struct IDXGIFactory;
+struct IDXGISwapChain3;
+struct DXGI_SWAP_CHAIN_DESC;
+
 namespace dmPlatform
 {
     struct Win32JoystickPacket
     {
         const char* m_Name;
         const char* m_Guid;
-        float   m_Axes[8];
-        uint8_t m_Hats[4];
-        uint8_t m_Buttons[128 + 4 * 4];
-        uint8_t m_AxisCount, m_HatCount, m_ButtonCount;
-        bool    m_IsXInput;
-        bool    m_InputLost;
+        float       m_Axes[8];
+        uint8_t     m_Hats[4];
+        uint8_t     m_Buttons[128 + 4 * 4];
+        uint8_t     m_AxisCount, m_HatCount, m_ButtonCount;
+        bool        m_IsXInput;
+        bool        m_InputLost;
     };
 
     // Borrow the last sample until the next poll or joystick query, without reading the driver again.
     const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t index);
+
+    // The adapter selects the buffers and owns the returned swap chain.
+    HRESULT DirectX12CreateWindowSwapChain(HWindow window, IDXGIFactory* factory, IUnknown* queue,
+                                           const DXGI_SWAP_CHAIN_DESC& params, IDXGISwapChain3** swap_chain);
 
     HWND  GetWindowsHWND(HWindow window);
     HGLRC GetWindowsHGLRC(HWindow window);

@@ -91,7 +91,7 @@ if(PLATFORM_USE_GLFW3)
 endif()
 
 if(PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32)
-    defold_add_executable(test_window_placement "${CMAKE_CURRENT_LIST_DIR}/test_window_placement.cpp")
+    defold_add_executable(test_window_placement "${CMAKE_CURRENT_LIST_DIR}/test_window_placement.cpp" test_window_opengl.cpp)
     defold_target_link_libraries(test_window_placement "${TARGET_PLATFORM}" dlib profile_null testmain platform)
     defold_target_link_opengl(test_window_placement "${TARGET_PLATFORM}" PRIVATE)
 
@@ -151,12 +151,15 @@ if(TARGET_PLATFORM STREQUAL "x86_64-win32")
 
     defold_add_executable(test_platform_win32
         "${CMAKE_CURRENT_LIST_DIR}/test_platform_win32.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/test_window_directx12_win32.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/test_window_vulkan_win32.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/test_window_webgpu_win32.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../../../engine/src/engine.rc")
     target_include_directories(test_platform_win32 PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../../../engine/src")
     defold_target_link_libraries(test_platform_win32 "${TARGET_PLATFORM}"
-        dlib profile_null testmain platform)
-    target_link_libraries(test_platform_win32 PRIVATE user32 gdi32 shell32)
+        dlib profile_null testmain platform_vulkan)
+    target_link_libraries(test_platform_win32 PRIVATE user32 gdi32 shell32 d3d12 dxgi)
     defold_target_link_opengl(test_platform_win32 "${TARGET_PLATFORM}")
     defold_target_link_socket(test_platform_win32 "${TARGET_PLATFORM}")
     defold_register_test_target(test_platform_win32 ON "${CMAKE_CURRENT_LIST_DIR}/../..")

@@ -73,6 +73,7 @@ struct dmWindow
     uint32_t                       m_Height;
     uint32_t                       m_Samples;
     uint32_t                       m_ResizeCallbackCount;
+    uint32_t                            m_ResizeGeneration;
     float                          m_Scale;
     float                          m_LastResizeScale;
     double                         m_Wheel;

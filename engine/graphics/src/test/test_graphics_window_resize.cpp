@@ -193,6 +193,44 @@ TEST_F(WindowResizeTest, ResizeWindowPreservesLogicalSize)
     }
 }
 
+// Both adapters must read the new corner of a larger backbuffer, beyond the original drawable.
+TEST_F(WindowResizeTest, ReadPixelsAfterResize)
+{
+    const uint32_t original_width = GetWindowWidth(m_Context);
+    const uint32_t original_height = GetWindowHeight(m_Context);
+    // At high DPI the initial client can already exceed a fixed resize request.
+    uint32_t client_width, client_height;
+    ASSERT_TRUE(dmPlatform::GetWindowClientSize(m_Window, &client_width, &client_height));
+    const uint32_t requested_width = client_width + 32;
+    const uint32_t requested_height = client_height + 32;
+    ResizeWindow(m_Context, requested_width, requested_height);
+#if defined(DM_PLATFORM_LINUX)
+    WaitForResize(requested_width, requested_height);
+#endif
+    DrawFrame();
+
+    // ResizeWindow takes client units. ReadPixels takes drawable pixels.
+    const uint32_t width = dmPlatform::GetWindowWidth(m_Window);
+    const uint32_t height = dmPlatform::GetWindowHeight(m_Window);
+    ASSERT_GT(width, original_width);
+    ASSERT_GT(height, original_height);
+    CheckSize(width, height);
+    if (!IsContextFeatureSupported(m_Context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+    {
+        SKIP();
+    }
+
+    uint8_t pixel[4] = {};
+    BeginFrame(m_Context);
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ReadPixels(m_Context, width - 1, height - 1, 1, 1, pixel, sizeof(pixel));
+    Flip(m_Context);
+
+    const uint8_t red_bgra[] = { 0, 0, 255, 255 };
+    ASSERT_ARRAY_EQ_LEN(red_bgra, pixel, sizeof(pixel));
+}
+
 // Keeps the separate SetWindowSize contract intact when sharing resize code.
 TEST_F(WindowResizeTest, SetWindowSizeUpdatesLogicalSize)
 {
@@ -1256,6 +1294,20 @@ TEST_F(VulkanWindowResizeTest, SuboptimalPresentKeepsMatchingSwapchain)
 #endif
 
 #if defined(DM_TEST_WINDOW_DX12)
+// A rejected swap chain must leave graphics free to try another adapter even with verification enabled.
+TEST(DX12Window, SwapChainFailureWithVerification)
+{
+    ContextParams params = {};
+    params.m_Window = dmPlatform::NewWindow();
+    ASSERT_NE((HWindow)0, params.m_Window);
+    params.m_VerifyGraphicsCalls = 1;
+
+    // The window has no HWND yet, so the platform rejects the swap chain.
+    EXPECT_EQ((HContext)0, NewContext(params));
+    EXPECT_EQ((HContext)0, GetInstalledContext());
+    dmPlatform::DeleteWindow(params.m_Window);
+}
+
 // Alt+Enter must leave the swap chain windowed so the game can handle fullscreen itself.
 TEST_F(WindowResizeTest, AltEnterKeepsSwapChainWindowed)
 {

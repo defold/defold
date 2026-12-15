@@ -79,8 +79,13 @@ namespace dmPlatform
     {
         RECT rect = {};
         GetClientRect(window->m_Window, &rect);
-        bool changed = window->m_Width != (uint32_t)rect.right || window->m_Height != (uint32_t)rect.bottom ||
-                       window->m_LastResizeScale != window->m_Scale;
+        const bool drawable_changed = window->m_Width != (uint32_t)rect.right || window->m_Height != (uint32_t)rect.bottom;
+        const bool changed = drawable_changed || window->m_LastResizeScale != window->m_Scale;
+        if (drawable_changed)
+        {
+            ++window->m_ResizeGeneration;
+        }
+
         window->m_Width = rect.right;
         window->m_Height = rect.bottom;
         window->m_LastResizeScale = window->m_Scale;
@@ -822,6 +827,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow window)
     {
         return window->m_Height;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
     }
 
     bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)

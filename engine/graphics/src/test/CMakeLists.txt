@@ -273,7 +273,7 @@ if(TARGET graphics_webgpu AND
 endif()
 
 if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
-  # These GPU tests select OpenGL on Windows and do not yet support DX12.
+  # Keep OpenGL available for the Windows capture matrix and explicit adapter selection.
   set(_graphics_app_saved_opengl "${WITH_OPENGL}")
   if(TARGET_PLATFORM STREQUAL "x86_64-win32")
     set(WITH_OPENGL ON)
@@ -322,7 +322,9 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
     if("GraphicsAdapterWebGPU" IN_LIST _graphics_app_symbols AND TARGET_PLATFORM STREQUAL "arm64-macos")
       target_sources(test_app_graphics PRIVATE "${GRAPHICS_TEST_SRC_DIR}/test_app_graphics_webgpu_macos.mm")
     endif()
-    if("GraphicsAdapterVulkan" IN_LIST _graphics_app_symbols AND TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-ios|arm64-nx64)$")
+    if("GraphicsAdapterDX12" IN_LIST _graphics_app_symbols)
+      target_compile_definitions(test_app_graphics PRIVATE DM_TEST_APP_GRAPHICS_DEFAULT_DX12=1)
+    elseif("GraphicsAdapterVulkan" IN_LIST _graphics_app_symbols AND TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-ios|arm64-nx64)$")
       target_compile_definitions(test_app_graphics PRIVATE DM_TEST_APP_GRAPHICS_DEFAULT_VULKAN=1)
     elseif("GraphicsAdapterMetal" IN_LIST _graphics_app_symbols)
       target_compile_definitions(test_app_graphics PRIVATE DM_TEST_APP_GRAPHICS_DEFAULT_METAL=1)
