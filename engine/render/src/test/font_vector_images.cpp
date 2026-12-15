@@ -351,6 +351,9 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     dmRender::UpdateCacheTexture(map);
     const uint32_t      width = geometry.m_Width;
     const uint32_t height = geometry.m_Height;
+    dmVMath::Matrix4 projection = dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024);
+    dmRender::SetProjectionMatrix(render, projection);
+    dmGraphics::SetViewport(context, 0, 0, width, height);
     dmRender::TextEntry entry = {};
     entry.m_Transform = dmVMath::Matrix4::translation(dmVMath::Vector3(geometry.m_OriginX, height - geometry.m_OriginTop, depth_overlap ? -0.5f : color ? 0.25f : 0.0f));
     if (round_edge)
@@ -483,7 +486,6 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     }
     dmGraphics::SetBlendFunc(context, dmGraphics::BLEND_FACTOR_ONE, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     dmGraphics::EnableProgram(context, program);
-    dmVMath::Matrix4 projection = dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024);
     dmGraphics::SetConstantM4(context, (dmVMath::Vector4*)&projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(samplers); ++i)
     {
@@ -681,7 +683,10 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
                 ASSERT_EQ(FONT_RESULT_OK, dmRender::GetOrCreateGlyphByIndex(map, glyphs[j].m_Font, glyphs[j].m_GlyphIndex, &glyph));
                 const float x = g_Capture_vector.m_OriginX + settings.m_Width - line.m_Width + glyphs[j].m_X - origin + glyph->m_Outline.m_LeftBearing * c.m_Size / params.m_Size;
                 ASSERT_LT(vertex, count);
-                ASSERT_NEAR(x, vertices[vertex].m_Position[0], 0.001f);
+                // Recover the outline origin at u = 0 inside the padded quad.
+                const float u = vertices[vertex].m_VectorTexcoord[0];
+                const float glyph_width = glyph->m_Outline.m_Width * c.m_Size / params.m_Size;
+                ASSERT_NEAR(x, vertices[vertex].m_Position[0] - u * glyph_width, 0.001f);
                 vertex += 6;
             }
         }

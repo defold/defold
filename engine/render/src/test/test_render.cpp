@@ -4950,8 +4950,10 @@ TEST_F(dmRenderTest, SlugFontCachesNumericBandsAndRestoresLegacyMaterial)
         ASSERT_NEAR(1.0f / 128.0f, quad[2].m_VectorTexcoord[0] - quad[0].m_VectorTexcoord[0], EPSILON);
         ASSERT_NEAR(3.0f / 128.0f, quad[0].m_VectorTexcoord[1] - quad[1].m_VectorTexcoord[1], EPSILON);
     }
-    ASSERT_EQ(effect_vertices[12].m_Position[0], effect_vertices[6].m_Position[0]);
-    ASSERT_EQ(effect_vertices[12].m_Position[1], effect_vertices[6].m_Position[1]);
+
+    // The 1x3 face still meets the bitmap outline at UV (0, 0), inside the padded quad.
+    ASSERT_NEAR(effect_vertices[6].m_Position[0], effect_vertices[12].m_Position[0] - effect_vertices[12].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(effect_vertices[6].m_Position[1], effect_vertices[12].m_Position[1] - effect_vertices[12].m_VectorTexcoord[1] * 3.0f, EPSILON);
     ASSERT_LT(effect_vertices[12].m_VectorTexcoord[1], effect_vertices[13].m_VectorTexcoord[1]);
     ASSERT_TRUE(dmRender::SetFontMapMaterial(m_SystemFontMap, old));
     ASSERT_FALSE(m_SystemFontMap->m_IsVector);
@@ -5537,14 +5539,37 @@ TEST_F(VectorFontTest, TruncationPreservesBufferBounds)
     }
 }
 
+// A rotated, nonuniformly scaled glyph must cover the pixel footprint without stretching its outline (#14000).
+TEST_F(VectorFontTest, FacePaddingFollowsProjectedAxes)
+{
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    int32_t x, y;
+    uint32_t width, height;
+    dmGraphics::GetViewport(m_GraphicsContext, &x, &y, &width, &height);
+    const Matrix4 projection = Matrix4::orthographic(0, width, 0, height, -1, 1);
+    dmRender::SetProjectionMatrix(m_Context, projection * Matrix4::rotationZ(dmMath::DegToRad(45.0f)) * Matrix4::scale(Vector3(2, 4, 1)));
+
+    dmRender::FontDefaultVertex vertices[6];
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    // At 45 degrees, the pixel diagonal projects onto each axis of the 1x3 glyph.
+    const float pad_x = sqrtf(2.0f) / 2.0f;
+    const float pad_y = sqrtf(2.0f) / 4.0f;
+    ASSERT_NEAR(1.0f + 2.0f * pad_x, vertices[5].m_Position[0] - vertices[0].m_Position[0], EPSILON);
+    ASSERT_NEAR(3.0f + 2.0f * pad_y, vertices[5].m_Position[1] - vertices[0].m_Position[1], EPSILON);
+    ASSERT_NEAR(-pad_x, vertices[0].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(-pad_y / 3.0f, vertices[0].m_VectorTexcoord[1], EPSILON);
+    ASSERT_NEAR(1.0f + pad_x, vertices[5].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(1.0f + pad_y / 3.0f, vertices[5].m_VectorTexcoord[1], EPSILON);
+}
+
 // Vector rich-text spans apply their own font size and color to generated vertices.
 TEST_F(VectorFontTest, RichTextUsesSpanSizeAndColor)
 {
     m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
     dmRender::FontDefaultVertex vertices[12] = {};
     ASSERT_EQ(12u, Render("<color=#ff0000><size=200%>A</size></color>A", true, vertices, 12));
-    const float large_width = vertices[2].m_Position[0] - vertices[0].m_Position[0];
-    const float base_width = vertices[8].m_Position[0] - vertices[6].m_Position[0];
+    const float large_width = (vertices[2].m_Position[0] - vertices[0].m_Position[0]) / (vertices[2].m_VectorTexcoord[0] - vertices[0].m_VectorTexcoord[0]);
+    const float base_width = (vertices[8].m_Position[0] - vertices[6].m_Position[0]) / (vertices[8].m_VectorTexcoord[0] - vertices[6].m_VectorTexcoord[0]);
     ASSERT_NEAR(base_width * 2.0f, large_width, EPSILON);
     ASSERT_EQ(255u, vertices[0].m_VectorColor[0]);
     ASSERT_EQ(0u, vertices[0].m_VectorColor[1]);

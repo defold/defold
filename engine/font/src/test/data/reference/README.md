@@ -44,6 +44,15 @@ Work Sans covers 33.73% of pixel (33, 44) and Source Code Pro covers 34.65%
 of pixel (30, 46), measured from the top left. The check allows five percentage
 points for differences between area sampling and the analytical shader.
 
+Another 70 references previously captured the clipped edges in decorations,
+curved text, Arabic, atlas growth and depth overlap. These were checked
+independently using the unmodified vertex generator from `7b5f0ceb90`.
+In a separate capture build, a copy of each projected face quad was extended
+by one pixel perpendicular to each edge, using the quad area divided by the
+opposite edge length to convert that distance to UV units. Repeating with
+two pixels gave at least 99.32% likeness. The 16 depth captures had passed
+the 98% threshold even with missing coverage at individual edge pixels.
+
 ### Other references
 
 The five `ttf_vector_multi_color*.png` references cover 😀 🍎 🚀 in full plain/rich
