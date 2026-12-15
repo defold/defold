@@ -655,6 +655,21 @@ static void CheckSerializeBufferReuse(lua_State* L, const char* script, uint32_t
     lua_settop(L, top);
 }
 
+// A Lua error while sizing or writing must leave the native buffer available to the next call.
+TEST_F(LuaTableTest, SerializeReusesBufferAfterError)
+{
+    lua_gc(L, LUA_GCSTOP, 0);
+    CheckSerializeBufferReuse(L,
+                              "local value = string.rep('x', 513 * 1024)\n"
+                              "local valid, invalid = {value}, {value, function() end}\n"
+                              "return sys.serialize, function()\n"
+                              "  local ok, err = pcall(sys.serialize, invalid)\n"
+                              "  assert(not ok and err:find('unsupported value type', 1, true))\n"
+                              "  assert(sys.deserialize(sys.serialize(valid))[1] == value)\n"
+                              "end", 3U, 1U);
+    lua_gc(L, LUA_GCRESTART, 0);
+}
+
 // Small appends to a large table must not allocate a new serialization buffer on every call.
 TEST_F(LuaTableTest, SerializeGrowingTableReusesBuffer)
 {
@@ -809,6 +824,25 @@ TEST_F(LuaTableTest, SerializePreservesSaveLoadBuffer)
                           "end"));
     EXPECT_EQ(0, memcmp(pending, buffer, sizeof(pending)));
     dmScript::Sys_FreeTableSerializationBuffer(buffer);
+}
+
+// A finalizer running during the result copy must not overwrite the outer call's cached bytes.
+TEST_F(LuaTableTest, SerializeFromFinalizerPreservesResult)
+{
+    ASSERT_TRUE(RunString(L,
+                          "collectgarbage('collect')\n"
+                          "collectgarbage('stop')\n"
+                          "local outer = {string.rep('x', 8192)}\n"
+                          "local inner = {string.rep('y', 8192)}\n"
+                          "sys.serialize(inner)\n"
+                          "local proxy, nested = newproxy(true)\n"
+                          "getmetatable(proxy).__gc = function() nested = sys.serialize(inner) end\n"
+                          "proxy = nil\n"
+                          "collectgarbage('setstepmul', 100000)\n"
+                          "collectgarbage('restart')\n"
+                          "local bytes = sys.serialize(outer)\n"
+                          "assert(nested and sys.deserialize(nested)[1] == inner[1])\n"
+                          "assert(sys.deserialize(bytes)[1] == outer[1])"));
 }
 
 // Growth beyond the first buffer's alignment padding must force sys.serialize to allocate and retry.

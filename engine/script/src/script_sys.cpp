@@ -1509,10 +1509,8 @@ union SaveLoadBuffer
 
         const int cache = lua_upvalueindex(1);
         lua_rawgeti(L, cache, 1);
-        // Only this call may use the buffer until lua_pushlstring has copied it.
-        lua_pushnil(L);
-        lua_rawseti(L, cache, 1);
-
+        // Sizing and bounded writes only read raw Lua values. Keep the buffer cached
+        // through both so a validation error can unwind without losing it.
         SerializeBuffer* buffer = 0;
         if (!lua_isnil(L, -1))
         {
@@ -1547,12 +1545,17 @@ union SaveLoadBuffer
             const uint32_t capacity = GetSerializeBufferCapacity(cached, table_size, append_size);
             if (buffer)
             {
+                // A finalizer can reenter sys.serialize during allocation.
+                lua_pushnil(L);
+                lua_rawseti(L, cache, 1);
                 ReleaseLargeSerializeBuffer(buffer);
             }
 
             lua_pop(L, 1);
             // A finalizer can grow the table during allocation. Retry the bounded write.
             buffer = NewSerializeBuffer(L, capacity);
+            lua_pushvalue(L, -1);
+            lua_rawseti(L, cache, 1);
             table_size = 0;
         }
 
@@ -1566,6 +1569,9 @@ union SaveLoadBuffer
             buffer->m_MeasureFirst = largest ? used - largest > remaining : used > MAX_BUFFER_SIZE;
         }
 
+        // A reentrant call must not overwrite the bytes while Lua copies them.
+        lua_pushnil(L);
+        lua_rawseti(L, cache, 1);
         lua_pushlstring(L, GetSerializeBufferData(buffer), used);
         lua_insert(L, -2);
         lua_rawseti(L, cache, 1);
