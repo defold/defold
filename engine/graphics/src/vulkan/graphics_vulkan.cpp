@@ -72,6 +72,7 @@ namespace dmGraphics
     static VkFormat       GetVulkanFormatFromTextureFormat(TextureFormat format);
     static bool           EndRenderPass(VulkanContext* context);
     static void           BeginRenderPass(VulkanContext* context, HRenderTarget render_target);
+    static void           VulkanSetRenderTarget(HContext context, HRenderTarget render_target, const RenderTargetBindingParams& params);
 
     #define DM_VK_RESULT_TO_STR_CASE(x) case x: return #x
     const char* VkResultToStr(VkResult res)
@@ -5972,6 +5973,12 @@ namespace dmGraphics
     static void VulkanDeleteRenderTarget(HContext _context, HRenderTarget render_target)
     {
         VulkanContext* context = (VulkanContext*)_context;
+        if (context->m_CurrentRenderTarget == render_target)
+        {
+            // Flush queued clears and finish the pass while its attachments are still available.
+            VulkanSetRenderTarget(_context, 0, RenderTargetBindingParams());
+        }
+
         VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
         RenderTarget* brt      = &rt->m_Base;
         {

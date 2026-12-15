@@ -1447,6 +1447,41 @@ static bool CheckMetalClearAfterWindowRead(HContext context, HRenderTarget resto
     return valid;
 }
 
+// Deleting the selected target must return to the window for both a queued clear and an open pass.
+static bool CheckWindowAfterTargetDeletion(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
+{
+    const uint32_t size = 16;
+    const ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    bool valid = true;
+    SetRenderTarget(context, 0, RenderTargetBindingParams());
+    for (uint32_t draw = 0; draw < 2; ++draw)
+    {
+        HRenderTarget target = NewReadbackMRT(context, size, ATTACHMENT_OP_LOAD);
+        if (!target)
+        {
+            valid = false;
+            break;
+        }
+
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 81, 56, 143, 255, 1.0f, 0);
+        SetRenderTarget(context, target, RenderTargetBindingParams());
+        Clear(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, 255, 0, 0, 255, 1.0f, 0);
+        if (draw)
+        {
+            DrawReadPixelsMRT(context, size, mrt);
+        }
+
+        DeleteRenderTarget(context, target);
+        valid &= GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 81;
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 110, 56, 143, 255, 1.0f, 0);
+        valid &= GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 110;
+    }
+
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    return valid;
+}
+
 // Rebinding the same target after reading the window must not repeat its initial clear.
 static bool CheckRebindAfterWindowRead(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
 {
@@ -1601,6 +1636,7 @@ static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResourc
     const AdapterFamily family = GetInstalledAdapterFamily();
     if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
     {
+        valid &= CheckWindowAfterTargetDeletion(context, resources.m_Target, &mrt);
         valid &= CheckRebindAfterWindowRead(context, resources.m_Target, &mrt);
         if (family == ADAPTER_FAMILY_METAL)
         {
