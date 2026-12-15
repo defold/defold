@@ -1247,8 +1247,8 @@ static void VKAPI_CALL CountIndexedDraw(VkCommandBuffer, uint32_t, uint32_t, uin
     ++g_DrawCount;
 }
 
-// A failed first upload must skip draws until each participating buffer has a native allocation.
-TEST_F(VulkanInitializationTest, DrawAfterFailedFirstBufferUpload)
+// A failed first upload or resize must skip invalid draws and preserve valid ranges and retries.
+TEST_F(VulkanInitializationTest, DrawAfterFailedBufferUpload)
 {
     using namespace dmGraphics;
     VulkanContext context(m_Params, VK_NULL_HANDLE);
@@ -1312,6 +1312,30 @@ TEST_F(VulkanInitializationTest, DrawAfterFailedFirstBufferUpload)
     VulkanSetIndexBufferData(indices, 6, 0, BUFFER_USAGE_STATIC_DRAW);
     VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, indices, 1);
     EXPECT_EQ(2u, g_DrawCount);
+
+    // Exhaust the current staging block so growing the index buffer needs a new one.
+    BufferUploadBlock& block = context.m_BufferUploadPools[0].m_Blocks.Back();
+    block.m_Cursor = block.m_Allocation.m_Capacity;
+    vkCreateBuffer = FailStagingBufferCreation;
+    VulkanSetIndexBufferData(indices, 12, 0, BUFFER_USAGE_STATIC_DRAW);
+    EXPECT_EQ(3u, g_ResourceCreationAttempts);
+    EXPECT_EQ(6u, GetIndexBufferSize(indices));
+
+    // Reject offsets at and beyond the old end, as well as indices too wide for the old range.
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 6, 3, TYPE_UNSIGNED_SHORT, indices, 1);
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 8, 3, TYPE_UNSIGNED_SHORT, indices, 1);
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_INT, indices, 1);
+    EXPECT_EQ(2u, g_DrawCount);
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_SHORT, indices, 1);
+    EXPECT_EQ(3u, g_DrawCount);
+
+    vkCreateBuffer = CreateDeviceResource<VkBufferCreateInfo, VkBuffer>;
+    VulkanSetIndexBufferData(indices, 12, 0, BUFFER_USAGE_STATIC_DRAW);
+    EXPECT_EQ(12u, GetIndexBufferSize(indices));
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 6, 3, TYPE_UNSIGNED_SHORT, indices, 1);
+    EXPECT_EQ(4u, g_DrawCount);
+    VulkanDrawElements(handle, PRIMITIVE_TRIANGLES, 0, 3, TYPE_UNSIGNED_INT, indices, 1);
+    EXPECT_EQ(5u, g_DrawCount);
 
     VulkanDeleteVertexBuffer(vertices);
     VulkanDeleteIndexBuffer(indices);

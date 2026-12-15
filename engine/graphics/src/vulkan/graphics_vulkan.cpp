@@ -4593,8 +4593,18 @@ namespace dmGraphics
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
 
         VulkanContext* context = (VulkanContext*) _context;
+        DeviceBuffer* buffer = (DeviceBuffer*) index_buffer;
 
-        if (!context->m_FrameBegun)
+        if (!context->m_FrameBegun || !buffer)
+        {
+            return;
+        }
+
+        // A failed resize keeps the old buffer, but the caller may draw using the new range.
+        // 'first' is a byte offset and 'count' is a number of indices.
+        const uint32_t index_stride = type == TYPE_UNSIGNED_SHORT ? 2 : 4;
+        const uint32_t size = buffer->m_Base.m_Size;
+        if (first > size || count > (size - first) / index_stride)
         {
             return;
         }
@@ -4603,15 +4613,13 @@ namespace dmGraphics
 
         VkCommandBuffer vk_command_buffer = context->m_MainCommandBuffers[ix];
         context->m_PipelineState.m_PrimtiveType = prim_type;
-        if (!DrawSetup(context, vk_command_buffer, &context->m_MainScratchBuffers[ix], (DeviceBuffer*) index_buffer, type))
+        if (!DrawSetup(context, vk_command_buffer, &context->m_MainScratchBuffers[ix], buffer, type))
         {
             dmLogError("Failed to set up draw state.");
             return;
         }
 
-        // The 'first' value that comes in is intended to be a byte offset,
-        // but vkCmdDrawIndexed only operates with actual offset values into the index buffer
-        uint32_t index_offset = first / (type == TYPE_UNSIGNED_SHORT ? 2 : 4);
+        const uint32_t index_offset = first / index_stride;
         vkCmdDrawIndexed(vk_command_buffer, count, dmMath::Max((uint32_t) 1, instance_count), index_offset, 0, 0);
     }
 
