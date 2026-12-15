@@ -974,6 +974,20 @@ static void WebGPUCacheRenderPipeline(WebGPUContext* context, uint64_t hash, WGP
     context->m_RenderPipelineCache.Put(hash, pipeline);
 }
 
+static uint32_t WebGPUGetColorWriteMask(const WebGPUContext* context, const WebGPURenderTarget* target)
+{
+    uint32_t mask = context->m_CurrentPipelineState.m_WriteColorMask;
+    // The opaque canvas mode only controls compositing. Preserve the backing
+    // alpha for parity with WebGL alpha:false and for browsers that ignore
+    // opaque compositing (Mozilla bug 2007510). Offscreen alpha stays writable.
+    if (context->m_OpaqueSurface && target == context->m_MainRenderTarget)
+    {
+        mask &= ~DM_GRAPHICS_STATE_WRITE_A;
+    }
+
+    return mask;
+}
+
 static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context)
 {
     const bool use_flipped_vertex_entry_point = context->m_CurrentRenderPass.m_Target->m_Base.m_Id != DM_RENDERTARGET_BACKBUFFER_ID;
@@ -1191,27 +1205,27 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
 #else
         WGPUColorWriteMaskFlags write_mask = {};
 #endif
-        if (context->m_CurrentPipelineState.m_WriteColorMask & DM_GRAPHICS_STATE_WRITE_R)
-            write_mask |= WGPUColorWriteMask_Red;
-        if (context->m_CurrentPipelineState.m_WriteColorMask & DM_GRAPHICS_STATE_WRITE_G)
-            write_mask |= WGPUColorWriteMask_Green;
-        if (context->m_CurrentPipelineState.m_WriteColorMask & DM_GRAPHICS_STATE_WRITE_B)
-            write_mask |= WGPUColorWriteMask_Blue;
-        if (context->m_CurrentPipelineState.m_WriteColorMask & DM_GRAPHICS_STATE_WRITE_A)
-            write_mask |= WGPUColorWriteMask_Alpha;
-
-        // A WebGL context created with alpha:false has no destination alpha
-        // channel. WebGPU surfaces are always RGBA, and alphaMode:"opaque"
-        // only controls how the browser presents that channel. Keep the
-        // backing alpha untouched on opaque HTML5 surfaces as well, both for
-        // WebGL parity and for browsers that do not yet honor opaque canvas
-        // compositing consistently (for example, Mozilla bug 2007510).
-        // Off-screen targets must retain the color mask requested by the
-        // application.
-        if (context->m_OpaqueSurface && context->m_CurrentRenderPass.m_Target == context->m_MainRenderTarget)
+        const uint32_t color_mask = WebGPUGetColorWriteMask(context, context->m_CurrentRenderPass.m_Target);
+        if (color_mask & DM_GRAPHICS_STATE_WRITE_R)
         {
-            write_mask &= ~WGPUColorWriteMask_Alpha;
+            write_mask |= WGPUColorWriteMask_Red;
         }
+
+        if (color_mask & DM_GRAPHICS_STATE_WRITE_G)
+        {
+            write_mask |= WGPUColorWriteMask_Green;
+        }
+
+        if (color_mask & DM_GRAPHICS_STATE_WRITE_B)
+        {
+            write_mask |= WGPUColorWriteMask_Blue;
+        }
+
+        if (color_mask & DM_GRAPHICS_STATE_WRITE_A)
+        {
+            write_mask |= WGPUColorWriteMask_Alpha;
+        }
+
         blend_state.color.operation = g_webgpu_blend_equations[context->m_CurrentPipelineState.m_BlendEquationColor];
         blend_state.color.srcFactor = g_webgpu_blend_factors[context->m_CurrentPipelineState.m_BlendSrcFactor];
         blend_state.color.dstFactor = g_webgpu_blend_factors[context->m_CurrentPipelineState.m_BlendDstFactor];
@@ -2080,6 +2094,12 @@ static void WebGPUTrackColor0Change(WebGPUContext* context, bool was_discarded)
     {
         rt->m_DiscardedColor0FacesOnCancel |= face;
     }
+}
+
+static bool WebGPUCanWriteColor(HContext _context, bool clear)
+{
+    const WebGPUContext* context = (const WebGPUContext*) _context;
+    return clear || WebGPUGetColorWriteMask(context, context->m_CurrentRenderTarget);
 }
 
 static void WebGPUColor0Restored(HContext _context)
@@ -6026,6 +6046,7 @@ static GraphicsAdapterFunctionTable WebGPURegisterFunctionTable()
 {
     GraphicsAdapterFunctionTable fn_table = {};
     DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, WebGPU);
+    DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, CanWriteColor);
     DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, Color0Restored);
 #if defined(DM_GRAPHICS_DAWN)
     DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, SetSwapInterval);

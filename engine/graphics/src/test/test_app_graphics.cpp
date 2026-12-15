@@ -325,6 +325,8 @@ struct WebGPUViewportTest : ITest
         params.m_ColorBufferParams[0].m_Height = 64;
         params.m_ColorBufferCreationParams[0].m_Width = 80;
         params.m_ColorBufferCreationParams[0].m_Height = 64;
+        params.m_ColorBufferLoadOps[0] = dmGraphics::ATTACHMENT_OP_LOAD;
+        params.m_ColorBufferStoreOps[0] = dmGraphics::ATTACHMENT_OP_STORE;
         m_Target = dmGraphics::NewRenderTarget(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, params);
         ASSERT_NE((dmGraphics::HRenderTarget)0, m_Target);
     }
@@ -401,6 +403,37 @@ struct WebGPUViewportTest : ITest
         ASSERT_EQ(0u, mismatches);
     }
 
+    // Only the offscreen target can recover discarded color through an alpha-only draw on an opaque canvas.
+    void CheckAlphaOnlyDraw(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
+    {
+        using namespace dmGraphics;
+        RenderTargetBindingParams transient = {};
+        transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+        SetViewport(context, 0, 0, 80, 64);
+        SetRenderTarget(context, target, transient);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 0, 1, 0);
+        SetRenderTarget(context, target ? 0 : m_Target, RenderTargetBindingParams());
+        SetRenderTarget(context, target, RenderTargetBindingParams());
+
+        ReadbackParams sample = { 0, 0, 1, 1 };
+        uint8_t pixel[4] = {};
+        ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)));
+        SetColorMask(context, false, false, false, true);
+        EnableProgram(context, m_Programs[0]);
+        Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+        DisableProgram(context);
+        SetColorMask(context, true, true, true, true);
+
+        if (!target)
+        {
+            ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)));
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1, 0);
+        }
+
+        ASSERT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)));
+        ASSERT_EQ(255, pixel[3]);
+    }
+
     void Execute(EngineCtx* engine) override
     {
         dmGraphics::HContext context = engine->m_GraphicsContext;
@@ -412,6 +445,13 @@ struct WebGPUViewportTest : ITest
         dmGraphics::WebGPUContext* webgpu = (dmGraphics::WebGPUContext*)context;
         CheckTarget(engine, 0, webgpu->m_MainRenderTarget->m_Width, webgpu->m_MainRenderTarget->m_Height);
         CheckTarget(engine, m_Target, 80, 64);
+
+        // Exercise the HTML5 opaque surface policy on Dawn.
+        const bool opaque = webgpu->m_OpaqueSurface;
+        webgpu->m_OpaqueSurface = 1;
+        CheckAlphaOnlyDraw(context, 0);
+        CheckAlphaOnlyDraw(context, m_Target);
+        webgpu->m_OpaqueSurface = opaque;
         dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
         engine->m_Running = 0;
     }
