@@ -96,15 +96,18 @@ final class ShaderCompilePipelineEs2 {
         // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
         Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
         Map<ShaderDesc.ShaderType, Result> failures = new EnumMap<>(ShaderDesc.ShaderType.class);
-        File config = null;
+        Map<ShaderDesc.ShaderType, File> configs = new EnumMap<>(ShaderDesc.ShaderType.class);
+        String limits = null;
         for (ShaderModule module : pipeline.shaderModules) {
             if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE ||
                     !containsLoop(FileUtils.readFileToByteArray(module.preRemapSpirv))) {
                 continue;
             }
-            if (config == null) {
-                config = createConfig(module.desc.resourcePath);
+            if (limits == null) {
+                limits = getLoopLimits(module.desc.resourcePath);
             }
+            File config = createConfig(limits, module.desc.type);
+            configs.put(module.desc.type, config);
             Shaderc.ShaderCompileResult regular = pipeline.crossCompileStage(module.desc.type, LANGUAGE, null, false);
             Result validation = validateStage(config, module, regular.data);
             if (validation.ret == 0) {
@@ -139,8 +142,8 @@ final class ShaderCompilePipelineEs2 {
             for (ShaderModule module : variant.shaderModules) {
                 ShaderDesc.ShaderType stage = module.desc.type;
                 Shaderc.ShaderCompileResult retry = variant.crossCompileStage(stage, LANGUAGE, null, false);
-                if (failures.containsKey(stage) || sources.containsKey(stage)) {
-                    pipeline.checkResult(module.desc.resourcePath, validateStage(config, module, retry.data));
+                if (configs.containsKey(stage)) {
+                    pipeline.checkResult(module.desc.resourcePath, validateStage(configs.get(stage), module, retry.data));
                 }
                 sources.put(stage, retry.data);
             }
@@ -169,14 +172,29 @@ final class ShaderCompilePipelineEs2 {
         return false;
     }
 
-    private File createConfig(String resourcePath) throws IOException, CompileExceptionError {
+    private static String disableLimitOption(String limits, String option) throws CompileExceptionError {
+        limits = limits.replace(option + " 1", option + " 0");
+        if (!limits.contains(option + " 0")) {
+            throw new CompileExceptionError("Unable to disable glslang option " + option + " for GLSL ES 1.00");
+        }
+        return limits;
+    }
+
+    private String getLoopLimits(String resourcePath) throws IOException, CompileExceptionError {
         Result defaults = Exec.execResult(glslangExe, "-c");
         pipeline.checkResult(resourcePath, defaults);
-        String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8)
-                .replace("nonInductiveForLoops 1", "nonInductiveForLoops 0")
-                .replace("generalUniformIndexing 1", "generalUniformIndexing 0");
-        if (!limits.contains("nonInductiveForLoops 0") || !limits.contains("generalUniformIndexing 0")) {
-            throw new CompileExceptionError("Unable to enable GLSL ES 1.00 loop and indexing checks for " + resourcePath);
+        String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8);
+        for (String option : List.of("nonInductiveForLoops", "whileLoops", "doWhileLoops", "generalUniformIndexing")) {
+            limits = disableLimitOption(limits, option);
+        }
+        return limits;
+    }
+
+    private File createConfig(String limits, ShaderDesc.ShaderType stage) throws IOException, CompileExceptionError {
+        // SPIRV-Cross emits uniform blocks as structs. glslang treats indexing
+        // a member as variable indexing. Vertex uniforms allow dynamic indices.
+        if (stage == ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT) {
+            limits = disableLimitOption(limits, "generalVariableIndexing");
         }
         File config = pipeline.createTempFile(pipeline.pipelineName, ".conf");
         FileUtils.writeStringToFile(config, limits, StandardCharsets.UTF_8);

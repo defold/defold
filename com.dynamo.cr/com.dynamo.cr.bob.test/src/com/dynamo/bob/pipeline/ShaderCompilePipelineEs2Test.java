@@ -28,6 +28,7 @@ import org.junit.rules.TemporaryFolder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static com.dynamo.bob.pipeline.ShaderCompilePipelineTest.getShaderResource;
 import static com.dynamo.bob.pipeline.ShaderCompilePipelineTest.toShaderDescs;
@@ -73,11 +74,11 @@ public class ShaderCompilePipelineEs2Test {
         String glslang = Bob.getHostExeOnce("glslang", null);
         Exec.Result defaults = Exec.execResult(glslang, "-c");
         assertEquals(0, defaults.ret);
-        String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8)
-                .replace("nonInductiveForLoops 1", "nonInductiveForLoops 0")
-                .replace("generalUniformIndexing 1", "generalUniformIndexing 0");
-        assertTrue(limits.contains("nonInductiveForLoops 0"));
-        assertTrue(limits.contains("generalUniformIndexing 0"));
+        String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8);
+        for (String option : List.of("nonInductiveForLoops", "whileLoops", "doWhileLoops", "generalUniformIndexing")) {
+            limits = limits.replace(option + " 1", option + " 0");
+            assertTrue(limits.contains(option + " 0"));
+        }
 
         Path config = temporary.newFile("gles100.conf").toPath();
         Path vertex = temporary.newFile("lighting.vert").toPath();
@@ -89,6 +90,79 @@ public class ShaderCompilePipelineEs2Test {
                 .replace("#extension GL_EXT_draw_buffers : require", ""));
         Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
+
+        // Uniform arrays in a struct count as variables in glslang. Only apply
+        // this check to fragments so vertex skinning can use dynamic indices.
+        String fragmentLimits = limits.replace("generalVariableIndexing 1", "generalVariableIndexing 0");
+        assertTrue(fragmentLimits.contains("generalVariableIndexing 0"));
+        Files.writeString(config, fragmentLimits);
+        result = Exec.execResult(glslang, "-l", config.toString(), fragment.toString());
+        assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
+    }
+
+    // Checks that ES 1.00 keeps derived fragment array indices in terms of the loop index (#12866).
+    @Test
+    public void testGles100DerivedUniformIndex() throws Exception {
+        compileProgram(POSITION_VERTEX, """
+                #version 140
+                uniform Palette { vec4 palette[8]; };
+                out vec4 color;
+                void main() {
+                    color = vec4(1.0);
+                    for (int i = 0; i < 4; ++i) {
+                        if (gl_FragCoord.x > float(i)) color *= palette[2*i] * palette[2*i+1];
+                    }
+                }
+                """);
+    }
+
+    // Checks that the fragment indexing restriction does not reject dynamic vertex bone lookups.
+    @Test
+    public void testGles100DynamicVertexUniformIndex() throws Exception {
+        compileProgram("""
+                #version 140
+                in vec4 position;
+                in vec4 indices;
+                uniform Pose { mat4 bones[16]; } pose;
+                void main() {
+                    gl_Position = vec4(0.0);
+                    for (int i = 0; i < 4; ++i) {
+                        gl_Position += pose.bones[int(indices[i])] * position;
+                    }
+                }
+                """, """
+                #version 140
+                out vec4 color;
+                void main() { color = vec4(1.0); }
+                """);
+    }
+
+    private void assertUnsupportedLoop(String loop) throws Exception {
+        try {
+            compileProgram(POSITION_VERTEX, """
+                    #version 140
+                    out vec4 color;
+                    void main() {
+                        color = gl_FragCoord;
+                        %s
+                    }
+                    """.formatted(loop));
+            fail("Expected Bob to reject the unsupported ES 1.00 loop");
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("while loops not available"));
+        }
+    }
+
+    // Checks that an ES 1.00 retry cannot ship a while loop to WebGL 1.
+    @Test
+    public void testGles100RejectsWhile() throws Exception {
+        assertUnsupportedLoop("while (color.r < 2.0) color.r += 0.1;");
+    }
+
+    // Checks that an ES 1.00 retry cannot ship a do-while loop to WebGL 1.
+    @Test
+    public void testGles100RejectsDoWhile() throws Exception {
+        assertUnsupportedLoop("int i = 0; do { color += vec4(float(i)); i++; } while (i < 4);");
     }
 
     // Checks that ES 1.00 loop validation preserves the extension required by multiple render targets.
