@@ -269,6 +269,13 @@ class SoundBroadcastTest : public ScriptBaseTest
         WaitForTestsDone(20, false, 0);
     }
 
+    void RunPlayRelay(const char* prototype)
+    {
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, prototype, dmHashString64("/player")));
+        WaitForTestsDone(20, false, 0);
+    }
+
     void RunWithReplacedSender(bool complete_play)
     {
         dmGameObject::HCollection pending = dmGameObject::NewCollection("pending", m_Factory, m_Register, 1, 0);
@@ -324,6 +331,18 @@ TEST_F(SoundBroadcastTest, BothComponentsReject)
 TEST_F(SoundBroadcastTest, SecondComponentFinishesFirst)
 {
     RunBroadcast(2);
+}
+
+// A script forwarding play_sound through sound.play(".") must not receive its own requests.
+TEST_F(SoundBroadcastTest, ScriptForwardsPlayOnce)
+{
+    RunPlayRelay("/sound/play_relay.goc");
+}
+
+// GUI scripts must also receive only the explicit play_sound and the requested completion.
+TEST_F(SoundBroadcastTest, GuiScriptForwardsPlayOnce)
+{
+    RunPlayRelay("/sound/play_relay_gui.goc");
 }
 
 // Dropping a queued play must not release a replacement script's callback at the same URL.

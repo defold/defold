@@ -20,6 +20,7 @@
 #include <dlib/log.h>
 #include <dlib/math.h>
 
+#include <script/script.h>
 #include <sound/sound.h>
 
 #include "gamesys.h"
@@ -559,11 +560,8 @@ namespace dmGameSystem
 
         uint32_t play_id = dmSound::GetAndIncreasePlayCounter();
 
-        dmScript::LuaCallbackInfo* callback = 0;
-        if (top > 2 && lua_isfunction(L, 3))
-        {
-            callback = dmScript::CreateCallback(L, 3);
-        }
+        dmScript::CallbackRef callback;
+        bool has_callback = top > 2 && lua_isfunction(L, 3) && dmScript::CreateCallbackRef(L, 3, &callback);
 
         dmGameSystemDDF::PlaySound msg;
         msg.m_Delay  = delay;
@@ -575,10 +573,10 @@ namespace dmGameSystem
         msg.m_StartFrame = start_frame;
         msg.m_StartTime  = (start_frame != 0) ? 0.0f : start_time;
 
-        dmMessage::Result result = CompSoundPostPlay(&sender, &receiver, &msg, callback);
-        if (result != dmMessage::RESULT_OK && callback)
+        dmMessage::Result result = CompSoundPostPlay(&sender, &receiver, &msg, has_callback ? &callback : 0);
+        if (result != dmMessage::RESULT_OK && has_callback)
         {
-            dmScript::DestroyCallback(callback);
+            dmScript::DestroyCallbackRef(&callback);
         }
 
         lua_pushnumber(L, (double) msg.m_PlayId);

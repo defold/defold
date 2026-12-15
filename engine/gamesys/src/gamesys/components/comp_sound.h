@@ -17,6 +17,11 @@
 
 #include <gameobject/component.h>
 
+namespace dmScript
+{
+    struct CallbackRef;
+}
+
 namespace dmGameSystemDDF
 {
     struct PlaySound;
@@ -25,7 +30,7 @@ namespace dmGameSystemDDF
 namespace dmGameSystem
 {
     // A successfully posted play owns the callback, including when no component accepts it.
-    dmMessage::Result CompSoundPostPlay(const dmMessage::URL* sender, const dmMessage::URL* receiver, const dmGameSystemDDF::PlaySound* play, dmScript::LuaCallbackInfo* callback);
+    dmMessage::Result CompSoundPostPlay(const dmMessage::URL* sender, const dmMessage::URL* receiver, const dmGameSystemDDF::PlaySound* play, const dmScript::CallbackRef* callback);
 }
 
 #endif

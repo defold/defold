@@ -3,6 +3,8 @@
 /sound/callback_owner.go
 /sound/delayed_sound_stopped_before_play.go
 /sound/luacallback.go
+/sound/play_relay.go
+/sound/play_relay_gui.go
 /sound/set_speed_zero.go
 /sound/test_comp.go
 /sound/updated_sound.go
