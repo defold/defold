@@ -2264,22 +2264,164 @@ static void LogFrameBufferError(GLenum status)
         return context->m_PipelineStateDirty;
     }
 
-    // A native extension can override the color mask. Only clears need a
-    // scissor check here, since draw tracking does not predict coverage.
-    static bool OpenGLCanWriteColor(HContext, bool clear)
+    static bool OpenGLDrawsToReadbackBuffer(GLint buffer, bool backbuffer)
     {
+        if (!backbuffer)
+        {
+            return buffer == GL_COLOR_ATTACHMENT0;
+        }
+
+        // Window readback selects GL_BACK, which reads the left buffer on stereo displays.
+#if defined(GL_DOUBLEBUFFER)
+        return buffer == GL_BACK || buffer == GL_BACK_LEFT || buffer == GL_LEFT || buffer == GL_FRONT_AND_BACK;
+#else
+        return buffer == GL_BACK;
+#endif
+    }
+
+    static GLint OpenGLGetColor0DrawBuffer(OpenGLContext* context, const OpenGLRenderTarget* rt)
+    {
+        // Native code can redirect draws to a different FBO with its own COLOR0.
+        // GL_FRAMEBUFFER_BINDING reports the draw binding even when reads use another FBO.
+        const GLuint framebuffer = rt ? GetGLHandle(context, rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId();
+        GLint binding;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+        if ((GLuint) binding != framebuffer)
+        {
+            return -1;
+        }
+
+        // GLES 2 draw-buffer extensions can disable COLOR0 independently of the color mask.
+        HContext base = &context->m_BaseContext;
+        if (!context->m_IsGles3Version &&
+            !OpenGLIsExtensionSupported(base, "GL_EXT_draw_buffers") &&
+            !OpenGLIsExtensionSupported(base, "GL_NV_draw_buffers") &&
+            !OpenGLIsExtensionSupported(base, "WEBGL_draw_buffers") &&
+            !OpenGLIsExtensionSupported(base, "GL_WEBGL_draw_buffers"))
+        {
+            return 0;
+        }
+
+        const bool backbuffer = framebuffer == 0;
+        GLint buffer;
+        glGetIntegerv(GL_DRAW_BUFFER0, &buffer);
+        if (OpenGLDrawsToReadbackBuffer(buffer, backbuffer))
+        {
+            return 0;
+        }
+
+#if defined(GL_DOUBLEBUFFER)
+        // Desktop GL allows a different fragment output to route to COLOR0.
+        GLint count;
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &count);
+        for (GLint i = 1; i < count; ++i)
+        {
+            glGetIntegerv(GL_DRAW_BUFFER0 + i, &buffer);
+            if (OpenGLDrawsToReadbackBuffer(buffer, backbuffer))
+            {
+                return i;
+            }
+        }
+
+#endif
+        return -1;
+    }
+
+    static void LimitFramebufferSize(const TextureParams& attachment, uint32_t& width, uint32_t& height)
+    {
+        width = dmMath::Min(width, (uint32_t) attachment.m_Width);
+        height = dmMath::Min(height, (uint32_t) attachment.m_Height);
+    }
+
+    // Only the area shared by all attached images has defined rendering results.
+    static void GetColor0FramebufferSize(HContext context, const OpenGLRenderTarget* rt, uint32_t& width, uint32_t& height)
+    {
+        if (!rt)
+        {
+            width = dmPlatform::GetWindowWidth(context->m_Window);
+            height = dmPlatform::GetWindowHeight(context->m_Window);
+            return;
+        }
+
+        width = rt->m_Base.m_ColorTextureParams[0].m_Width;
+        height = rt->m_Base.m_ColorTextureParams[0].m_Height;
+        for (uint32_t i = 1; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            if (rt->m_ColorAttachments[i].m_Attached)
+            {
+                LimitFramebufferSize(rt->m_Base.m_ColorTextureParams[i], width, height);
+            }
+        }
+
+        // Packed depth/stencil uses one image, even if the requested sizes differ.
+        if (rt->m_DepthStencilAttachment.m_Attached || rt->m_MultisampleDepthStencilBuffer)
+        {
+            LimitFramebufferSize(rt->m_Base.m_DepthStencilTextureParams, width, height);
+        }
+
+        if (rt->m_DepthAttachment.m_Attached || rt->m_MultisampleDepthBuffer)
+        {
+            LimitFramebufferSize(rt->m_Base.m_DepthBufferParams, width, height);
+        }
+
+        if (rt->m_StencilAttachment.m_Attached || rt->m_MultisampleStencilBuffer)
+        {
+            LimitFramebufferSize(rt->m_Base.m_StencilBufferParams, width, height);
+        }
+    }
+
+    // Native extensions can redirect or disable COLOR0 independently of the
+    // pipeline cache. Only query this state for a discarded attachment.
+    static bool OpenGLCanWriteColor(HContext _context, bool clear)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        const OpenGLRenderTarget* rt = 0;
+        if (context->m_CurrentRenderTarget)
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(_context->m_AssetHandleContainerMutex);
+            rt = GetAssetFromContainer<OpenGLRenderTarget>(_context->m_AssetHandleContainer, context->m_CurrentRenderTarget);
+        }
+
+        // A scissored glClear can have an empty region. Draws have no coverage guarantee.
         if (clear && glIsEnabled(GL_SCISSOR_TEST))
         {
             GLint box[4];
             glGetIntegerv(GL_SCISSOR_BOX, box);
-            if (box[2] == 0 || box[3] == 0)
+            uint32_t width, height;
+            GetColor0FramebufferSize(_context, rt, width, height);
+            if (!box[2] || !box[3] || box[0] >= (int64_t) width || box[1] >= (int64_t) height ||
+                (int64_t) box[0] + box[2] <= 0 || (int64_t) box[1] + box[3] <= 0)
             {
                 return false;
             }
         }
 
+        const GLint slot = OpenGLGetColor0DrawBuffer(context, rt);
+        if (slot < 0)
+        {
+            return false;
+        }
+
+        // The color mask follows the output slot, even when COLOR0 is remapped.
         GLboolean mask[4];
-        glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+#if defined(GL_DOUBLEBUFFER)
+        if (slot && (_context->m_AdapterVersionMajor >= 3 || OpenGLIsExtensionSupported(_context, "GL_EXT_draw_buffers2")))
+        {
+            const char* name = _context->m_AdapterVersionMajor >= 3 ? "glGetBooleani_v" : "glGetBooleanIndexedvEXT";
+            PFNGLGETBOOLEANI_VPROC get_boolean = (PFNGLGETBOOLEANI_VPROC) dmPlatform::GetProcAddress(_context->m_Window, name);
+            if (!get_boolean)
+            {
+                return false;
+            }
+
+            get_boolean(GL_COLOR_WRITEMASK, slot, mask);
+        }
+        else
+#endif
+        {
+            glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+        }
+
         return mask[0] || mask[1] || mask[2] || mask[3];
     }
 
@@ -6321,8 +6463,8 @@ static void LogFrameBufferError(GLenum status)
         const HRenderTarget target = source_target == CURRENT_RENDER_TARGET_HANDLE ? context->m_CurrentRenderTarget : source_target;
         OpenGLRenderTarget* rt = target ?
                                  GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, target) : 0;
-        const uint32_t target_width = rt ? rt->m_Base.m_ColorTextureParams[0].m_Width : dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-        const uint32_t target_height = rt ? rt->m_Base.m_ColorTextureParams[0].m_Height : dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
+        uint32_t target_width, target_height;
+        GetColor0FramebufferSize(_context, rt, target_width, target_height);
         if ((rt && !(rt->m_BufferTypeFlags & BUFFER_TYPE_COLOR0_BIT)) ||
             uint64_t(params.m_X) + params.m_Width > target_width || uint64_t(params.m_Y) + params.m_Height > target_height)
         {

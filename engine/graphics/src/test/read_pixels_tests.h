@@ -65,6 +65,169 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
 #if defined(GL_DOUBLEBUFFER)
+// A remapped COLOR0 follows the mask of the output that actually writes to it.
+static bool CheckRemappedColorMask(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
+{
+    using namespace dmGraphics;
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    if (major < 3)
+    {
+        return true;
+    }
+
+    PFNGLDRAWBUFFERSPROC draw_buffers = (PFNGLDRAWBUFFERSPROC) dmPlatform::GetProcAddress(GetWindow(context), "glDrawBuffers");
+    PFNGLCOLORMASKIPROC color_mask = (PFNGLCOLORMASKIPROC) dmPlatform::GetProcAddress(GetWindow(context), "glColorMaski");
+    if (!draw_buffers || !color_mask)
+    {
+        return false;
+    }
+
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    const GLenum remapped[] = { GL_NONE, GL_COLOR_ATTACHMENT0 };
+    const GLenum original[] = { GL_COLOR_ATTACHMENT0, GL_NONE };
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    bool valid = true;
+    for (GLuint masked = 0; masked < 2; ++masked)
+    {
+        SetRenderTarget(context, target, transient);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+        SetRenderTarget(context, 0, RenderTargetBindingParams());
+        SetRenderTarget(context, target, RenderTargetBindingParams());
+        draw_buffers(2, remapped);
+        color_mask(masked, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+        color_mask(masked, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        draw_buffers(2, original);
+
+        uint8_t pixel[4] = {};
+        const ReadbackResult result = GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel));
+        if (masked == 1)
+        {
+            valid &= result == READBACK_RESULT_UNSUPPORTED;
+        }
+        else
+        {
+            valid &= result == READBACK_RESULT_OK && pixel[1] == 255;
+        }
+    }
+
+    return valid;
+}
+
+// COLOR1 limits the width and depth limits the height of this desktop GL framebuffer.
+static bool CheckMixedAttachmentSizes(dmGraphics::HContext context, dmGraphics::HRenderTarget restore_target, dmGraphics::RenderTargetCreationParams params)
+{
+    using namespace dmGraphics;
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    if (major < 3 && !IsExtensionSupported(context, "GL_ARB_framebuffer_object"))
+    {
+        return true;
+    }
+
+    params.m_ColorBufferCreationParams[1].m_Width = params.m_ColorBufferParams[1].m_Width = 8;
+    params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = 16;
+    params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = 8;
+    params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+    const uint32_t colors = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT;
+    HRenderTarget target = NewRenderTarget(context, colors | BUFFER_TYPE_DEPTH_BIT, params);
+    if (!target)
+    {
+        return false;
+    }
+
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(context, target, transient);
+    Clear(context, colors, 0, 255, 0, 255, 1, 0);
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+
+    const ReadbackParams corner = { 7, 7, 1, 1 };
+    uint8_t pixel[4] = { 0xa5, 0xa5, 0xa5, 0xa5 };
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, 8, 7, 1, 1);
+    Clear(context, colors, 255, 0, 0, 255, 1, 0);
+    bool valid = GetRenderTargetPixels(context, target, corner, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    SetScissor(context, 7, 8, 1, 1);
+    Clear(context, colors, 255, 0, 0, 255, 1, 0);
+    valid &= GetRenderTargetPixels(context, target, corner, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    valid &= pixel[0] == 0xa5;
+    SetScissor(context, 7, 7, 1, 1);
+    Clear(context, colors, 255, 0, 0, 255, 1, 0);
+    DisableState(context, STATE_SCISSOR_TEST);
+    valid &= GetRenderTargetPixels(context, target, corner, pixel, sizeof(pixel)) == READBACK_RESULT_OK;
+    valid &= pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 255 && pixel[3] == 255;
+
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+
+    // Reject a read outside the shared width and a crop crossing the shared height.
+    const ReadbackParams outside = { 8, 7, 1, 1 };
+    const ReadbackParams partial = { 7, 7, 1, 2 };
+    const uint8_t expected[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    uint8_t crop[sizeof(expected)];
+    memcpy(crop, expected, sizeof(crop));
+    const LogSeverity level = dmLogGetLevel();
+    dmLogSetLevel(LOG_SEVERITY_FATAL);
+    valid &= GetRenderTargetPixels(context, target, outside, crop, sizeof(crop)) == READBACK_RESULT_INVALID_ARGUMENT;
+    valid &= GetRenderTargetPixels(context, target, partial, crop, sizeof(crop)) == READBACK_RESULT_INVALID_ARGUMENT;
+    dmLogSetLevel(level);
+    valid &= memcmp(crop, expected, sizeof(crop)) == 0;
+    DeleteRenderTarget(context, target);
+    return valid;
+}
+
+// A native draw binding redirects writes, while an independent read binding must not.
+static bool CheckNativeDrawFramebuffer(dmGraphics::HContext context, dmGraphics::HRenderTarget target, dmGraphics::HRenderTarget other)
+{
+    using namespace dmGraphics;
+    PFNGLBINDFRAMEBUFFERPROC bind_framebuffer = (PFNGLBINDFRAMEBUFFERPROC) dmPlatform::GetProcAddress(GetWindow(context), "glBindFramebuffer");
+    if (!bind_framebuffer)
+    {
+        return false;
+    }
+
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(context, target, transient);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+
+    GLint other_fbo = 0, target_fbo = 0;
+    SetRenderTarget(context, other, RenderTargetBindingParams());
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &other_fbo);
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target_fbo);
+
+    bind_framebuffer(GL_DRAW_FRAMEBUFFER, other_fbo);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+    bind_framebuffer(GL_DRAW_FRAMEBUFFER, target_fbo);
+
+    const ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    bool valid = GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    valid &= GetRenderTargetPixels(context, other, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[1] == 255;
+
+    bind_framebuffer(GL_READ_FRAMEBUFFER, other_fbo);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[0] == 255;
+    GLint read_fbo = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
+    valid &= read_fbo == other_fbo;
+    memset(pixel, 0, sizeof(pixel));
+    ReadPixels(context, 0, 0, 1, 1, pixel, sizeof(pixel));
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
+    valid &= read_fbo == other_fbo && pixel[0] == 255;
+    bind_framebuffer(GL_READ_FRAMEBUFFER, target_fbo);
+    if (!valid)
+    {
+        dmLogError("Unexpected COLOR0 readback with separate native read and draw framebuffers.");
+    }
+
+    return valid;
+}
+
 // Window reads must use the back buffer and preserve the caller's read buffer
 // even when the read and draw framebuffers differ.
 static bool CheckWindowReadBuffer(dmGraphics::HContext context, dmGraphics::HRenderTarget target)
@@ -326,6 +489,19 @@ static bool CheckDiscardedColorReadback(dmGraphics::HContext context, dmGraphics
     valid &= GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
     valid &= pixel[2] == 0xa5;
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL) && defined(GL_DOUBLEBUFFER)
+    if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
+    {
+        // A front-only clear cannot restore the window's discarded back buffer.
+        GLint previous = 0;
+        glGetIntegerv(GL_DRAW_BUFFER, &previous);
+        glDrawBuffer(GL_FRONT);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 48, 0, 0, 255, 1.0f, 0);
+        glDrawBuffer(previous);
+        valid &= GetRenderTargetPixels(context, 0, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    }
+
+#endif
     Clear(context, BUFFER_TYPE_COLOR0_BIT, 64, 0, 0, 255, 1.0f, 0);
     if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
     {
@@ -337,18 +513,52 @@ static bool CheckDiscardedColorReadback(dmGraphics::HContext context, dmGraphics
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
     if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
     {
-        // A clear clipped to an empty scissor cannot restore discarded pixels.
+        // Empty and fully clipped scissors leave the discarded color untouched.
+        uint32_t width, height;
+        GetRenderTargetSize(context, target, BUFFER_TYPE_COLOR0_BIT, width, height);
+        const int32_t boxes[][4] = {
+            { 0, 0, 0, 1 },
+            { (int32_t) width, 0, 1, 1 },
+            { 0, (int32_t) height, 1, 1 },
+            { -1, 0, 1, 1 },
+            { 0, -1, 1, 1 }
+        };
         EnableState(context, STATE_SCISSOR_TEST);
-        SetScissor(context, 0, 0, 0, 1);
-        Clear(context, BUFFER_TYPE_COLOR0_BIT, 96, 0, 0, 255, 1.0f, 0);
-        valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(boxes); ++i)
+        {
+            SetScissor(context, boxes[i][0], boxes[i][1], boxes[i][2], boxes[i][3]);
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 96, 0, 0, 255, 1.0f, 0);
+            valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+        }
+
         DisableState(context, STATE_SCISSOR_TEST);
+
+#if defined(GL_DOUBLEBUFFER)
+        // glDrawBuffer changes every output, so only use it on the single-attachment target.
+        if (!GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR1_BIT))
+        {
+            GLint previous = 0;
+            glGetIntegerv(GL_DRAW_BUFFER, &previous);
+            glDrawBuffer(GL_NONE);
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 96, 0, 0, 255, 1.0f, 0);
+            valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+            glDrawBuffer(previous);
+        }
+
+#endif
 
         // A native extension can mask every channel outside the engine cache.
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         Clear(context, BUFFER_TYPE_COLOR0_BIT, 112, 0, 0, 255, 1.0f, 0);
         valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+        // A negative origin can still cover the first pixel.
+        EnableState(context, STATE_SCISSOR_TEST);
+        SetScissor(context, -1, -1, 2, 2);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 120, 0, 0, 255, 1.0f, 0);
+        valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 120;
+        DisableState(context, STATE_SCISSOR_TEST);
     }
 
 #endif
@@ -487,6 +697,9 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
                 valid &= CheckPixelPackState(context, target);
 #if defined(GL_DOUBLEBUFFER)
                 valid &= CheckWindowReadBuffer(context, target);
+                valid &= CheckNativeDrawFramebuffer(context, target, restore_target);
+                valid &= CheckMixedAttachmentSizes(context, target, params);
+                valid &= CheckRemappedColorMask(context, target);
 #endif
             }
             if (kind == 1 && GetInstalledAdapterFamily() == ADAPTER_FAMILY_OPENGL)
