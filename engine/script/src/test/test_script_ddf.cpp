@@ -606,6 +606,8 @@ static void CheckOmittedChildDefaults(lua_State* L, char* buffer, uint32_t size)
 {
     const dmDDF::Descriptor* descriptor = TestScript::NestedDefaults::m_DDFDescriptor;
     const TestScript::NestedDefaults* message = (const TestScript::NestedDefaults*)buffer;
+    const uint8_t empty[sizeof(message->m_Child.m_Empty)] = {};
+    ASSERT_EQ(0, memcmp(empty, &message->m_Child.m_Empty, sizeof(empty)));
     ASSERT_EQ(0u, message->m_Child.m_Flag);
     ASSERT_EQ((void*)0, message->m_Child.m_Pointer);
     ASSERT_EQ(0u, message->m_Child.m_Values.m_Count);

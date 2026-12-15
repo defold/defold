@@ -63,6 +63,8 @@ message DefaultValue
     optional Nested nested = 6;
 }
 
+message EmptyMsg {}
+
 message NestedDefaults
 {
     message Leaf
@@ -77,6 +79,7 @@ message NestedDefaults
         optional Leaf leaf = 3;
         repeated string values = 4;
         optional PointerDefaultChild pointer = 5;
+        optional EmptyMsg empty = 6;
     }
 
     optional uint32 id = 1;
@@ -236,8 +239,6 @@ message LuaDDFBufferOverflow
     required uint32 uint_value = 1;
     required string string_value = 3;
 }
-
-message EmptyMsg {}
 
 message Uint64Msg
 {

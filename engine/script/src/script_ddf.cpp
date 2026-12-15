@@ -407,42 +407,59 @@ namespace dmScript
 
     static inline void ClearMessageWithOneOf(const dmDDF::Descriptor* descriptor, char* buffer)
     {
-        // Supplied children clear their own oneofs when encoded into reused storage.
+        // Clear the selected field numbers and union storage when reusing a buffer.
         if (descriptor->m_OneOfDataOffsetsCount)
         {
             memset(buffer, 0, descriptor->m_Size);
         }
     }
 
-    static void DoDefaultLuaTableToDDF(lua_State* L, const dmDDF::Descriptor* descriptor,
-                                       char* buffer, char** data_start, const char* data_last, char* pointer_base)
+    static void DefaultMessageToDDF(lua_State* L, const dmDDF::FieldDescriptor* field,
+                                    char* buffer, char** data_start, const char* data_end, char* pointer_base)
     {
+        if (!field->m_FullyDefinedType)
+        {
+            // An omitted pointer has no inline storage for the child.
+            memset(buffer, 0, sizeof(void*));
+            return;
+        }
+
+        const dmDDF::Descriptor* descriptor = field->m_MessageDescriptor;
+        if (descriptor->m_FieldCount == 0)
+        {
+            // Even an empty native struct occupies storage.
+            memset(buffer, 0, descriptor->m_Size);
+            return;
+        }
+
+        // Write defaults directly. Clearing the whole child first is costly on WebAssembly.
+        ClearMessageWithOneOf(descriptor, buffer);
         for (uint32_t i = 0; i < descriptor->m_FieldCount; ++i)
         {
             const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
+            if (f->m_Label == dmDDF::LABEL_REPEATED)
+            {
+                memset(buffer + f->m_Offset, 0, sizeof(dmDDF::RepeatedField));
+                continue;
+            }
 
-            // An omitted child has no repeated elements or selected oneof member.
-            if (f->m_Label == dmDDF::LABEL_REPEATED || f->m_OneOfIndex != DDF_NO_ONE_OF_INDEX)
+            if (f->m_OneOfIndex != DDF_NO_ONE_OF_INDEX)
             {
                 continue;
             }
 
-            // An omitted child can declare defaults even on fields required when the child is supplied.
+            // Even required fields can have defaults when their parent is omitted.
             if (f->m_DefaultValue)
             {
-                DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, pointer_base);
+                DefaultLuaValueToDDF(L, f, buffer, data_start, data_end, f->m_DefaultValue, pointer_base);
             }
             else if (f->m_Type == dmDDF::TYPE_MESSAGE)
             {
-                // Only inline children have storage for defaults. Absent pointers stay null.
-                if (f->m_FullyDefinedType)
-                {
-                    DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, &buffer[f->m_Offset], data_start, data_last, pointer_base);
-                }
+                DefaultMessageToDDF(L, f, buffer + f->m_Offset, data_start, data_end, pointer_base);
             }
             else
             {
-                UnityValueToDDF(L, f, buffer, data_start, data_last, pointer_base);
+                UnityValueToDDF(L, f, buffer, data_start, data_end, pointer_base);
             }
         }
     }
@@ -467,13 +484,7 @@ namespace dmScript
         }
         else if (f->m_Type == dmDDF::TYPE_MESSAGE)
         {
-            // Clear the entire inline subtree once, including empty arrays and absent pointers.
-            char* child = &buffer[f->m_Offset];
-            memset(child, 0, f->m_FullyDefinedType ? f->m_MessageDescriptor->m_Size : sizeof(void*));
-            if (f->m_FullyDefinedType)
-            {
-                DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, child, data_start, data_end, pointer_base);
-            }
+            DefaultMessageToDDF(L, f, buffer + f->m_Offset, data_start, data_end, pointer_base);
         }
         else
         {
