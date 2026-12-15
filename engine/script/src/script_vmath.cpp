@@ -2115,14 +2115,12 @@ namespace dmScript
         if (type == SCRIPT_TYPE_VECTOR3)
         {
             Vector3* v = (Vector3*)argument;
-            const float length_sqr = dmVMath::LengthSqr(*v);
-            PushVector3(L, length_sqr == 0.0f ? Vector3(0.0f) : dmVMath::Normalize(*v));
+            PushVector3(L, dmVMath::LengthSqr(*v) == 0.0f ? Vector3(0.0f) : dmVMath::Normalize(*v));
         }
         else if (type == SCRIPT_TYPE_VECTOR4)
         {
             Vector4* v = (Vector4*)argument;
-            const float length_sqr = dmVMath::LengthSqr(*v);
-            PushVector4(L, length_sqr == 0.0f ? Vector4(0.0f) : dmVMath::Normalize(*v));
+            PushVector4(L, dmVMath::LengthSqr(*v) == 0.0f ? Vector4(0.0f) : dmVMath::Normalize(*v));
         }
         else if (type == SCRIPT_TYPE_QUAT)
         {
