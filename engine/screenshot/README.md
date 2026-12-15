@@ -78,7 +78,7 @@ Send the `instance_id` as the `X-Screenshot-Instance` header on POST and DELETE.
 
 To cancel a request before readback starts, send DELETE using the `capture_id` from the POST response. This immediately frees the slot for Lua or HTTP. After readback starts, DELETE returns HTTP 409 until the capture completes or fails.
 
-If the engine throttles or the window is minimized after readback, you can still poll for the result, download it and delete the receipt. Lua callbacks wait for the next engine update.
+If the engine throttles or the window is minimized, you can still poll for the result, download it and delete the receipt. If the requested frame was skipped or the target was deleted before readback, the next status, file or capture request marks the capture as failed and frees the slot. Lua callbacks wait for the next engine update.
 
 Delete receipts as they are consumed. The service retains up to 128 receipts and 256 MiB of raw pixel data. Raw downloads are served from memory. The service releases retained data at shutdown. Downloads already in progress can finish after deletion.
 

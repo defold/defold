@@ -83,15 +83,14 @@ namespace dmScreenshot
     // All calls run on the engine thread. The slot is free when the callback runs,
     // so it can immediately request another capture.
     Result      Capture(const CaptureParams& params, FComplete complete, void* context);
-    // Dispatch a finished result only if it belongs to this callback.
-    void        DispatchCompletedCapture(FComplete complete);
     // Cancel the matching request before readback without invoking its completion callback.
     bool        CancelPendingCapture(Output output, void* context);
     bool        IsBackbufferReadbackSupported();
     const char* GetResultString(Result result);
     uint32_t    GetCompletedFrameCount();
     void        PostRender();
-    void        Update();
+    // Update only the capture with this callback. The extension passes 0 to update any capture.
+    void        Update(FComplete owner);
     void        Finalize();
 }
 

@@ -414,14 +414,6 @@ namespace dmScreenshot
         delete job;
     }
 
-    void DispatchCompletedCapture(FComplete complete)
-    {
-        if (g_Job && g_Job->m_Complete == complete && dmAtomicLoadAcquire32(&g_Job->m_Done))
-        {
-            FinishCapture(true);
-        }
-    }
-
     bool CancelPendingCapture(Output output, void* context)
     {
         if (!g_Job || g_Job->m_Params.m_Output != output || g_Job->m_Context != context ||
@@ -434,10 +426,10 @@ namespace dmScreenshot
         return true;
     }
 
-    void Update()
+    void Update(FComplete owner)
     {
         CaptureJob* job = g_Job;
-        if (!job)
+        if (!job || (owner && job->m_Complete != owner))
         {
             return;
         }

@@ -257,6 +257,32 @@ def test_paused_updates(executable, fixture, directory):
     assert not list(directory.iterdir())
 
 
+# A skipped exact frame must fail on the first HTTP poll even if no extension update follows.
+def test_paused_missed_frame(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        receipt = host.capture(frame=1040)
+        host.request("GET", "/test/pause-updates")
+        assert host.request("GET", receipt["status_url"])["state"] == "pending"
+        host.request("GET", "/test/skip-frames")
+        failed = host.request("GET", receipt["status_url"])
+        assert failed["state"] == "failed" and failed["engine_frame"] == 1040, failed
+        assert failed["error"] and "file" not in failed
+        assert host.request("GET", "/test/lua-raw") == b"accepted"
+
+
+# A deleted target must free the slot for the next POST without a status poll or an extension update.
+def test_paused_deleted_target(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        receipt = host.capture(1, render_target="/scene.render_targetc", format="rgba8")
+        host.request("GET", "/test/pause-updates")
+        host.request("GET", "/test/delete-target")
+        retry = host.capture()
+        failed = host.request("GET", receipt["status_url"])
+        assert failed["state"] == "failed" and failed["engine_frame"] == receipt["accepted_frame"]
+        assert "deleted" in failed["error"] and "file" not in failed
+        host.request("DELETE", f"/screenshot/files/{retry['capture_id']}", 204, instance=host.instance)
+
+
 # A far-future HTTP request must release the shared slot on DELETE, but an active encoder must keep it.
 def test_cancel_capture(executable, fixture, directory):
     with running(executable, fixture, directory) as host:
@@ -542,6 +568,10 @@ if __name__ == "__main__":
         test_png_scanlines(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_paused_updates(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_paused_missed_frame(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_paused_deleted_target(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_cancel_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:

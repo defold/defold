@@ -43,7 +43,7 @@ namespace dmScreenshot
 
     static dmExtension::Result OnUpdate(dmExtension::Params*)
     {
-        Update();
+        Update(0);
         return dmExtension::RESULT_OK;
     }
 
