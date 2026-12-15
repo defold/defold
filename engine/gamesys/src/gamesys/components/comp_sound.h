@@ -24,7 +24,8 @@ namespace dmGameSystemDDF
 
 namespace dmGameSystem
 {
-    dmMessage::Result CompSoundPostPlay(const dmMessage::URL* sender, const dmMessage::URL* receiver, const dmGameSystemDDF::PlaySound* play, uintptr_t callback);
+    // A successfully posted play owns the callback, including when no component accepts it.
+    dmMessage::Result CompSoundPostPlay(const dmMessage::URL* sender, const dmMessage::URL* receiver, const dmGameSystemDDF::PlaySound* play, dmScript::LuaCallbackInfo* callback);
 }
 
 #endif

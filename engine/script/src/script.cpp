@@ -2131,6 +2131,39 @@ namespace dmScript
         }
     }
 
+    // Ordinary message callbacks use a numeric instance reference in m_UserData2.
+    // This tag identifies a callback that also tracks the originating script instance.
+    static char g_MessageCallbackTag;
+
+    static void DestroyMessageCallback(dmMessage::Message* message)
+    {
+        DestroyCallback((LuaCallbackInfo*)message->m_UserData1);
+    }
+
+    dmMessage::Result PostCallbackMessage(const dmMessage::URL* sender, const dmMessage::URL* receiver, dmhash_t id, LuaCallbackInfo* callback, const dmDDF::Descriptor* descriptor, const void* data, uint32_t size)
+    {
+        return dmMessage::Post(sender, receiver, id, (uintptr_t)callback, (uintptr_t)&g_MessageCallbackTag, (uintptr_t)descriptor, data, size, DestroyMessageCallback);
+    }
+
+    int TakeMessageCallback(dmMessage::Message* message, uint32_t script_id)
+    {
+        if (message->m_UserData2 != (uintptr_t)&g_MessageCallbackTag)
+        {
+            return (int)message->m_UserData2 + LUA_NOREF;
+        }
+
+        LuaCallbackInfo* callback = (LuaCallbackInfo*)message->m_UserData1;
+        if (callback->m_UniqueScriptId != script_id)
+        {
+            return LUA_NOREF;
+        }
+
+        // The script handler releases this reference before invoking the function.
+        int ref = callback->m_Callback;
+        callback->m_Callback = LUA_NOREF;
+        return ref;
+    }
+
     bool SetupCallback(LuaCallbackInfo* cbk)
     {
         lua_State* L = cbk->m_L;

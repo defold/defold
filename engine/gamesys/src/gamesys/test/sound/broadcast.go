@@ -1,6 +1,6 @@
 components {
   id: "a"
-  component: "/sound/valid.sound"
+  component: "/sound/looping.sound"
 }
 components {
   id: "b"

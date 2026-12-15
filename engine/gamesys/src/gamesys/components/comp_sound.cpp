@@ -22,7 +22,7 @@
 #include <dlib/hash.h>
 #include <dlib/object_pool.h>
 #include <dlib/profile.h>
-#include <dmsdk/gameobject/script.h>
+#include <script/script.h>
 #include <sound/sound.h>
 
 #include <gamesys/gamesys_ddf.h>
@@ -44,14 +44,14 @@ namespace dmGameSystem
 
     struct PlayEntry
     {
-        Sound*                  m_Sound;
-        dmSound::HSoundInstance m_SoundInstance;
-        dmMessage::URL          m_Listener;
-        dmMessage::URL          m_Receiver;
-        dmGameObject::HInstance m_Instance;
-        uintptr_t               m_LuaCallback;
-        float                   m_Delay;
-        uint32_t                m_PlayId;
+        Sound*                     m_Sound;
+        dmSound::HSoundInstance    m_SoundInstance;
+        dmMessage::URL             m_Listener;
+        dmMessage::URL             m_Receiver;
+        dmGameObject::HInstance    m_Instance;
+        dmScript::LuaCallbackInfo* m_LuaCallback;
+        float                      m_Delay;
+        uint32_t                   m_PlayId;
 
         uint8_t                 m_StopRequested         : 1;
         uint8_t                 m_PauseRequested        : 1;
@@ -107,6 +107,27 @@ namespace dmGameSystem
         return dmGameObject::CREATE_RESULT_OK;
     }
 
+    static dmScript::LuaCallbackInfo* TakePlayCallback(SoundWorld* world, PlayEntry& entry)
+    {
+        dmScript::LuaCallbackInfo* callback = entry.m_LuaCallback;
+        entry.m_LuaCallback = 0;
+        if (callback && !entry.m_Receiver.m_Fragment)
+        {
+            // A broadcast shares one callback. The first voice to finish consumes it.
+            for (uint32_t i = 0; i < world->m_Entries.Size(); ++i)
+            {
+                PlayEntry& other = world->m_Entries[i];
+                if (other.m_LuaCallback == callback)
+                {
+                    other.m_LuaCallback = 0;
+                    other.m_ShouldDispatchEvents = 0;
+                }
+            }
+        }
+
+        return callback;
+    }
+
     static dmGameObject::CreateResult CompSoundDeleteWorld(const dmGameObject::ComponentDeleteWorldParams& params)
     {
         SoundWorld* world = (SoundWorld*)params.m_World;
@@ -117,6 +138,10 @@ namespace dmGameSystem
             PlayEntry& entry = world->m_Entries[i];
             if (entry.m_SoundInstance != 0)
             {
+                if (entry.m_LuaCallback)
+                {
+                    dmScript::DestroyCallback(TakePlayCallback(world, entry));
+                }
                 dmSound::Stop(entry.m_SoundInstance);
                 dmSound::DeleteSoundInstance(entry.m_SoundInstance);
             }
@@ -175,29 +200,33 @@ namespace dmGameSystem
         return dmGameObject::CREATE_RESULT_OK;
     }
 
-    static void DispatchSoundEvent(PlayEntry& entry, dmhash_t message_id)
+    static bool DispatchSoundEvent(PlayEntry& entry, dmhash_t message_id, dmScript::LuaCallbackInfo* callback)
     {
         dmGameSystemDDF::SoundEvent message;
         dmMessage::URL receiver = entry.m_Listener;
         dmMessage::URL sender   = entry.m_Receiver;
 
-        if (dmMessage::IsSocketValid(sender.m_Socket) && dmMessage::IsSocketValid(receiver.m_Socket))
+        if (!dmMessage::IsSocketValid(sender.m_Socket) || !dmMessage::IsSocketValid(receiver.m_Socket))
         {
-            uintptr_t descriptor = (uintptr_t)dmGameSystemDDF::SoundEvent::m_DDFDescriptor;
-            uint32_t data_size = sizeof(dmGameSystemDDF::SoundEvent);
+            return false;
+        }
 
-            message.m_PlayId = entry.m_PlayId;
-
-            if (dmMessage::Post(&sender, &receiver, message_id, 0, (uintptr_t)entry.m_LuaCallback, descriptor, &message, data_size, 0) != dmMessage::RESULT_OK)
-            {
-                dmLogError("Could not send sound event (%s) to listener.", dmHashReverseSafe64(message_id));
-            }
+        const dmDDF::Descriptor* descriptor = dmGameSystemDDF::SoundEvent::m_DDFDescriptor;
+        message.m_PlayId = entry.m_PlayId;
+        dmMessage::Result result = callback
+            ? dmScript::PostCallbackMessage(&sender, &receiver, message_id, callback, descriptor, &message, sizeof(message))
+            : dmMessage::Post(&sender, &receiver, message_id, 0, 0, (uintptr_t)descriptor, &message, sizeof(message), 0);
+        if (result != dmMessage::RESULT_OK)
+        {
+            dmLogError("Could not send sound event (%s) to listener.", dmHashReverseSafe64(message_id));
+            return false;
         }
 
         // Currently this is a one-time-use since we reset the urls,
         // if we want to reuse it for pause/resume events we need to move this out.
         dmMessage::ResetURL(&entry.m_Receiver);
         dmMessage::ResetURL(&entry.m_Listener);
+        return true;
     }
 
     static dmGameObject::UpdateResult HandleEntryFinishedPlaying(SoundWorld* world, PlayEntry& entry, uint32_t entry_index)
@@ -207,17 +236,25 @@ namespace dmGameSystem
         static const dmhash_t SOUND_EVENT_DONE    = dmHashString64("sound_done");
         static const dmhash_t SOUND_EVENT_STOPPED = dmHashString64("sound_stopped");
 
+        dmScript::LuaCallbackInfo* callback = TakePlayCallback(world, entry);
         dmSound::Result r = dmSound::DeleteSoundInstance(entry.m_SoundInstance);
         entry.m_SoundInstance = 0;
         world->m_EntryIndices.Push(entry_index);
+        bool posted = false;
+        if (r == dmSound::RESULT_OK && entry.m_Listener.m_Fragment && entry.m_ShouldDispatchEvents)
+        {
+            posted = DispatchSoundEvent(entry, entry.m_StopRequested ? SOUND_EVENT_STOPPED : SOUND_EVENT_DONE, callback);
+        }
+
+        if (callback && !posted)
+        {
+            dmScript::DestroyCallback(callback);
+        }
+
         if (r != dmSound::RESULT_OK)
         {
             dmLogError("Error deleting sound: (%d)", r);
             return dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
-        }
-        else if (entry.m_Listener.m_Fragment != 0x0 && entry.m_ShouldDispatchEvents)
-        {
-            DispatchSoundEvent(entry, entry.m_StopRequested ? SOUND_EVENT_STOPPED : SOUND_EVENT_DONE);
         }
         return dmGameObject::UPDATE_RESULT_OK;
     }
@@ -356,19 +393,30 @@ namespace dmGameSystem
         return component->m_SoundData ? component->m_SoundData : component->m_Resource->m_SoundDataRes;
     }
 
-    // Runs once after all components have had a chance to accept the play.
+    // Only sound.play() sends the extended payload. Other components read the DDF prefix.
+    static char g_PlaySoundRequestTag;
+
+    struct PlaySoundRequest
+    {
+        dmGameSystemDDF::PlaySound m_Play;
+        dmScript::LuaCallbackInfo* m_Callback;
+        bool                       m_Accepted;
+    };
+
     static void DestroyPlaySoundMessage(dmMessage::Message* message)
     {
-        if (message->m_UserData1)
+        PlaySoundRequest* request = (PlaySoundRequest*)message->m_Data;
+        if (request->m_Callback && !request->m_Accepted)
         {
-            dmGameObject::PostScriptUnrefMessage(&message->m_Receiver, &message->m_Sender, (int)message->m_UserData1);
+            dmScript::DestroyCallback(request->m_Callback);
         }
     }
 
-    dmMessage::Result CompSoundPostPlay(const dmMessage::URL* sender, const dmMessage::URL* receiver, const dmGameSystemDDF::PlaySound* play, uintptr_t callback)
+    dmMessage::Result CompSoundPostPlay(const dmMessage::URL* sender, const dmMessage::URL* receiver, const dmGameSystemDDF::PlaySound* play, dmScript::LuaCallbackInfo* callback)
     {
-        // Script components on the same broadcast target interpret m_UserData2 as their own callback.
-        return dmMessage::PostDDF(play, sender, receiver, callback, 0, DestroyPlaySoundMessage);
+        PlaySoundRequest request = { *play, callback, false };
+        const dmDDF::Descriptor* descriptor = dmGameSystemDDF::PlaySound::m_DDFDescriptor;
+        return dmMessage::Post(sender, receiver, descriptor->m_NameHash, (uintptr_t)&g_PlaySoundRequestTag, 0, (uintptr_t)descriptor, &request, sizeof(request), DestroyPlaySoundMessage);
     }
 
     static dmGameObject::UpdateResult CompSoundOnMessage(const dmGameObject::ComponentOnMessageParams& params)
@@ -436,12 +484,12 @@ namespace dmGameSystem
                     }
 
                     entry.m_Listener = params.m_Message->m_Sender;
-                    // Raw play_sound messages keep their on_message events. For sound.play(),
-                    // only the first accepted play takes the one-shot callback.
-                    if (params.m_Message->m_DestroyCallback == DestroyPlaySoundMessage)
+                    // Raw play_sound messages keep their on_message events.
+                    if (params.m_Message->m_UserData1 == (uintptr_t)&g_PlaySoundRequestTag)
                     {
-                        entry.m_LuaCallback = params.m_Message->m_UserData1;
-                        params.m_Message->m_UserData1 = 0;
+                        PlaySoundRequest* request = (PlaySoundRequest*)params.m_Message->m_Data;
+                        request->m_Accepted = true;
+                        entry.m_LuaCallback = request->m_Callback;
                         entry.m_ShouldDispatchEvents = entry.m_LuaCallback != 0;
                     }
 

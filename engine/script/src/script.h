@@ -687,6 +687,12 @@ namespace dmScript
     */
     void ClearLuaRefCount();
 
+    // On success the message owns the callback until delivery or disposal.
+    dmMessage::Result PostCallbackMessage(const dmMessage::URL* sender, const dmMessage::URL* receiver, dmhash_t id, LuaCallbackInfo* callback, const dmDDF::Descriptor* descriptor, const void* data, uint32_t size);
+
+    // Transfers a one-shot reference to the receiving script, or returns LUA_NOREF for a stale recipient.
+    int TakeMessageCallback(dmMessage::Message* message, uint32_t script_id);
+
     /** Gets the memory usage by lua (in kilobytes)
     * @param L lua state
     * @return the number of kilobytes lua uses
