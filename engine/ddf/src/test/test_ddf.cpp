@@ -843,6 +843,30 @@ TEST(PointerOffset, ResolveNestedPointersAfterMove)
     ASSERT_STREQ("beta", moved.m_Names[1]);
 }
 
+// In-place resolution must follow the child pointer in each row without reading the array count as an offset.
+TEST(PointerOffset, ResolveRepeatedChildInPlace)
+{
+    TestDDF::RecursiveRepeat source;
+    source.set_float_val(0.5f);
+    TestDDF::MessageRecursiveA* row = source.add_list_a();
+    row->set_val_a(1);
+    row->mutable_my_b()->set_val_b(7);
+
+    const std::string encoded = source.SerializeAsString();
+    const dmDDF::Descriptor* descriptor = DUMMY::TestDDF::RecursiveRepeat::m_DDFDescriptor;
+    void* loaded = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(encoded.data(), encoded.size(), descriptor, &loaded,
+                                                   dmDDF::OPTION_OFFSET_POINTERS, 0));
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, loaded));
+
+    const DUMMY::TestDDF::RecursiveRepeat* message = (const DUMMY::TestDDF::RecursiveRepeat*)loaded;
+    ASSERT_EQ(1u, message->m_ListA.m_Count);
+    ASSERT_EQ(1, message->m_ListA[0].m_ValA);
+    ASSERT_NE((void*)0, message->m_ListA[0].m_MyB);
+    ASSERT_EQ(7, message->m_ListA[0].m_MyB->m_ValB);
+    dmDDF::FreeMessage(loaded);
+}
+
 TEST(AlignmentTests, AlignStruct)
 {
     DM_STATIC_ASSERT(sizeof(DUMMY::TestDDF::TestMessageAlignment) % 16 == 0, Invalid_Struct_Size);

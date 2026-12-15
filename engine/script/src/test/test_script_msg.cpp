@@ -970,6 +970,21 @@ TEST_F(ScriptMsgTest, PostOneOf)
     ASSERT_EQ(5u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedChoice, &index));
 }
 
+// Reject a second oneof field before it consumes message space or overwrites the first choice.
+TEST_F(ScriptMsgTest, RejectConflictingOneOfFields)
+{
+    const char* script =
+        "local function check(payload, expected)\n"
+        "    local ok, err = pcall(msg.post, '.', 'message_choice', payload)\n"
+        "    assert(not ok, 'msg.post accepted conflicting oneof fields')\n"
+        "    assert(err:find(expected, 1, true), err)\n"
+        "end\n"
+        "check({text = string.rep('x', 100), child = {uint_value = 9}}, \"Cannot set both 'text' and 'child' in the same oneof.\")\n"
+        "check({number = 0, text = string.rep('x', 4096)}, \"Cannot set both 'number' and 'text' in the same oneof.\")";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    ASSERT_EQ(0u, dmMessage::Consume(m_DefaultURL.m_Socket));
+}
+
 static void PushPostedValue(dmMessage::Message* message, void* context)
 {
     const dmDDF::Descriptor* descriptor = dmStructDDF::Value::m_DDFDescriptor;
