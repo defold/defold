@@ -192,6 +192,11 @@
    {:default
     {"type" :allowed-default}}
 
+   'dmGameSystemDDF.Animation
+   {:default
+    {"start_tile" :deprecated
+     "end_tile" :deprecated}} ; Migration tested in integration.tile-source-test/animation-frame-migration.
+
    'dmGameSystemDDF.LabelDesc
    {:default
     {"scale" :deprecated ; Migration tested in integration.label-test/label-migration-test.
@@ -293,7 +298,10 @@
 
    ['dmGuiDDF.NodeDesc "[TYPE_BOX]"]
    {:default
-    {"custom_properties" :unused
+    {"font_size" :unused
+     "arc_radius" :unused
+     "arc_angle" :unused
+     "custom_properties" :unused
      "custom_type" :unused
      "font" :unused
      "innerRadius" :unused
@@ -320,7 +328,10 @@
 
    ['dmGuiDDF.NodeDesc "[TYPE_CUSTOM]"]
    {:default
-    {"custom_type" :deprecated ; Project files use custom_type_name. Runtime numeric custom_type coverage is tested in GUI build tests.
+    {"font_size" :unused
+     "arc_radius" :unused
+     "arc_angle" :unused
+     "custom_type" :deprecated ; Project files use custom_type_name. Runtime numeric custom_type coverage is tested in GUI build tests.
      "custom_properties" :non-overridable ; Custom property entries signal overrides individually; the field itself is not listed among overridden_fields.
      "custom_type_name" :non-overridable
      "font" :unused
@@ -352,7 +363,10 @@
 
    ['dmGuiDDF.NodeDesc "[TYPE_PARTICLEFX]"]
    {:default
-    {"blend_mode" :unused
+    {"font_size" :unused
+     "arc_radius" :unused
+     "arc_angle" :unused
+     "blend_mode" :unused
      "clipping_inverted" :unused
      "clipping_mode" :unused
      "clipping_visible" :unused
@@ -386,7 +400,10 @@
 
    ['dmGuiDDF.NodeDesc "[TYPE_PIE]"]
    {:default
-    {"custom_properties" :unused
+    {"font_size" :unused
+     "arc_radius" :unused
+     "arc_angle" :unused
+     "custom_properties" :unused
      "custom_type" :unused
      "font" :unused
      "line_break" :unused
@@ -409,7 +426,10 @@
 
    ['dmGuiDDF.NodeDesc "[TYPE_TEMPLATE]"]
    {:default
-    {"adjust_mode" :unused
+    {"font_size" :unused
+     "arc_radius" :unused
+     "arc_angle" :unused
+     "adjust_mode" :unused
      "blend_mode" :unused
      "clipping_inverted" :unused
      "clipping_mode" :unused
@@ -589,7 +609,8 @@
 
    'dmRenderDDF.FontDesc
    {:default
-    {"extra_characters" :deprecated}} ; Migration tested in integration.save-data-test/silent-migrations-test.
+    {"extra_characters" :deprecated
+     "output_format" :deprecated}} ; Migrations tested in silent-migrations-test.
 
    'dmRenderDDF.MaterialDesc
    {:default
@@ -813,8 +834,17 @@
 
     (testing "font"
       (let [extra-characters-font (project/get-resource-node project "/silently_migrated/extra_characters.font")]
+        (is (= "/builtins/fonts/font.material" (:material (g/node-value extra-characters-font :save-value))))
         (is (= " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~åäö"
-               (g/node-value extra-characters-font :characters)))))
+               (g/node-value extra-characters-font :characters))))
+      (let [legacy-font (project/get-resource-node project "/silently_migrated/font_properties.font")
+            source-value (g/node-value legacy-font :source-value)
+            save-value (g/node-value legacy-font :save-value)]
+        (is (= source-value save-value))
+        (is (zero? (g/node-value legacy-font :size)))
+        (is (not (contains? save-value :size)))
+        (is (not (contains? save-value :runtime)))
+        (is (not (coll/any? #(contains? save-value %) [:output-format :render-mode])))))
 
     (testing "gui"
       (let [background-color-gui (test-util/resource-node project "/silently_migrated/background_color.gui")]
@@ -965,7 +995,7 @@
 
          filtered-resources
          (cond->> root-level-editable-file-resources
-                  pred (filter pred))]
+           pred (filter pred))]
 
      (->> filtered-resources
           (sort-by (juxt resource/type-ext resource/proj-path))
@@ -1197,8 +1227,8 @@
     (if (nil? type-field-desc)
       field-frequencies
       (cond-> (pb-enum-desc-empty-frequencies (.getEnumType type-field-desc))
-              (pos? (count field-frequencies))
-              (assoc type-token field-frequencies)))))
+        (pos? (count field-frequencies))
+        (assoc type-token field-frequencies)))))
 
 (defn- pb-read-resource
   ^Message [resource]
@@ -1368,7 +1398,7 @@
                 (->> template-node-pb
                      (.getTemplate)
                      (gui-proj-path->node-pbs)
-                     (coll/pair-map-by gui-node-pb->id))
+                     (coll/pair-map-by gui-node-pb->id identity))
 
                 override-node-pb->override-info
                 (fn override-node-pb->override-info [^Gui$NodeDesc override-node-pb]
@@ -1712,7 +1742,7 @@
 
           migrated-resource-node-ids
           (project/load-nodes!
-            project nil node-load-infos progress/null-render-progress! nil
+            project nil node-load-infos nil progress/null-render-progress! nil
             {:full-invalidation true
              :undoable false})
 

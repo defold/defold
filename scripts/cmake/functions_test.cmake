@@ -2,7 +2,29 @@ defold_log("functions_test.cmake:")
 
 set(_DEFOLD_BUN_MIN_VERSION "1.3.13")
 
-set(DEFOLD_TEST_JOBS 2 CACHE STRING "Maximum concurrent native test commands")
+function(_defold_configure_wasm_test target)
+  set(_pre_js "${DEFOLD_SDK_ROOT}/share/web-pre.js")
+  if(NOT EXISTS "${_pre_js}")
+    if(NOT DEFINED DEFOLD_HOME)
+      get_filename_component(DEFOLD_HOME "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+    endif()
+    set(_pre_js "${DEFOLD_HOME}/share/web-pre.js")
+  endif()
+  if(EXISTS "${_pre_js}")
+    target_link_options(${target} PRIVATE "SHELL:--pre-js \"${_pre_js}\"" "-lnodefs.js")
+  else()
+    message(FATAL_ERROR "Missing pre-js file for web test '${target}'. Checked '${DEFOLD_SDK_ROOT}/share/web-pre.js' and '${DEFOLD_HOME}/share/web-pre.js'")
+  endif()
+endfunction()
+
+# These tests block while other workers start or make synchronous calls to the browser main thread.
+function(defold_test_run_on_pthread target)
+  if(TARGET_PLATFORM STREQUAL "wasm_pthread-web" AND NOT DM_DISABLE_THREADS)
+    target_link_options(${target} PRIVATE -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1)
+  endif()
+endfunction()
+
+set(DEFOLD_TEST_JOBS 3 CACHE STRING "Maximum concurrent native test commands")
 if(NOT DEFOLD_TEST_JOBS MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "DEFOLD_TEST_JOBS must be a positive integer")
 endif()
@@ -34,8 +56,31 @@ endfunction()
 # Register the aggregate command separately so a focused run_* target still
 # runs only its own test. The scheduler reserves a resource group before
 # starting a worker, instead of spending worker slots waiting for group locks.
+# SEQUENTIAL_NAME registers the same command in run_tests_sequential as well.
 function(defold_add_to_run_tests run_target)
-  cmake_parse_arguments(PARSE_ARGV 1 DRT "" "RUN_GROUP;RUN_PRIORITY;WORKING_DIRECTORY" "COMMAND;DEPENDS")
+  cmake_parse_arguments(PARSE_ARGV 1 DRT "" "RUN_GROUP;RUN_PRIORITY;WORKING_DIRECTORY;SEQUENTIAL_NAME" "COMMAND;DEPENDS")
+  if("${DRT_WORKING_DIRECTORY}" STREQUAL "")
+    set(DRT_WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+  elseif(NOT IS_ABSOLUTE "${DRT_WORKING_DIRECTORY}")
+    # Resolve after generator expressions expand. Keep literal commas inside each path argument.
+    set(DRT_WORKING_DIRECTORY "$<PATH:ABSOLUTE_PATH,$<1:${DRT_WORKING_DIRECTORY}>,$<1:${CMAKE_CURRENT_BINARY_DIR}>>")
+  endif()
+  # The macOS Xcode Run Tests scheme uses the sequential runner, created after all tests register.
+  set(_xcode_sequential OFF)
+  if(CMAKE_GENERATOR STREQUAL "Xcode" AND TARGET_PLATFORM MATCHES "macos$")
+    set(_xcode_sequential ON)
+    if(NOT DRT_SEQUENTIAL_NAME)
+      set(DRT_SEQUENTIAL_NAME "${run_target}")
+    endif()
+  endif()
+  if(DRT_SEQUENTIAL_NAME)
+    defold_register_sequential_test_command("${DRT_SEQUENTIAL_NAME}"
+      COMMAND "${CMAKE_COMMAND}" -E chdir "${DRT_WORKING_DIRECTORY}" ${DRT_COMMAND}
+      DEPENDS ${DRT_DEPENDS})
+    if(_xcode_sequential)
+      return()
+    endif()
+  endif()
   if(NOT CMAKE_GENERATOR MATCHES "^Ninja" OR NOT TARGET_PLATFORM MATCHES "^(x86_64-win32|(arm64|x86_64)-(macos|linux))$")
     add_dependencies(run_tests ${run_target})
     return()
@@ -51,9 +96,6 @@ function(defold_add_to_run_tests run_target)
   endif()
   if(NOT DRT_RUN_PRIORITY MATCHES "^(0|[1-9][0-9]*)$")
     message(FATAL_ERROR "RUN_PRIORITY must be a non-negative integer")
-  endif()
-  if(NOT DRT_WORKING_DIRECTORY)
-    set(DRT_WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
   endif()
   set(_command "")
   foreach(_arg IN LISTS DRT_COMMAND)
@@ -112,19 +154,30 @@ endfunction()
 #
 # Usage:
 #   defold_register_test_target(<target> [run_flag] [run_workdir]
+#                               [EXCLUDE_FROM_BUILD_TESTS]
 #                               [CONFIGFILE <configfile>]
+#                               [IOS_INFO_PLIST <plist>]
+#                               [IOS_BUNDLE_RESOURCES <path> ...]
 #                               [RUN_GROUP <resource-group>] [RUN_PRIORITY <integer>]
 #                               [RUNTIME_DEPENDS <target> ...]
+#                               [ENVIRONMENT <name=value> ...]
 #                               [STAGE_FILES <source> <target> ...])
 #   - run_flag: ON/OFF (default ON). If ON, creates a per-test run target and
 #               adds it to global run_tests
 #   - run_workdir: optional working directory for executing the test
+#   - EXCLUDE_FROM_BUILD_TESTS: omit the executable and its runtime dependencies
+#                               from the build_tests aggregate
 #   - CONFIGFILE: optional config file path relative to run_workdir
+#   - IOS_INFO_PLIST: optional complete test app Info.plist, used by both Xcode
+#                     and device/simulator runners. The runners supply bundle identity.
+#   - IOS_BUNDLE_RESOURCES: files/directories copied to the app bundle root before
+#                           signing, for example a compiled launch storyboard.
 #   - RUN_GROUP: independently runnable resource group (default shared).
 #                Native Ninja tests in the same group remain serialized.
 #   - RUN_PRIORITY: higher values start first when their resource group is free.
 #   - RUNTIME_DEPENDS: content targets required by build_tests and test runners;
 #                      IDE builds also prepare them with the test executable
+#   - ENVIRONMENT: additional environment entries for desktop and web run commands
 #   - STAGE_FILES: optional flattened list of SOURCE TARGET pairs for test
 #                  runtime staging. Platform-specific runners decide if/how
 #                  these files are uploaded or otherwise prepared.
@@ -169,11 +222,14 @@ endfunction()
 function(_defold_find_wasm_runner out_var)
   set(_runner "")
 
-  find_program(_bun bun)
-  _defold_is_wasm_runner("${_bun}" _bun_ok)
-  if(_bun_ok)
-    set(${out_var} "${_bun}" PARENT_SCOPE)
-    return()
+  # Bun 1.3.13 stalls in Emscripten's pthread startup before the test main runs.
+  if(NOT TARGET_PLATFORM STREQUAL "wasm_pthread-web")
+    find_program(_bun bun)
+    _defold_is_wasm_runner("${_bun}" _bun_ok)
+    if(_bun_ok)
+      set(${out_var} "${_bun}" PARENT_SCOPE)
+      return()
+    endif()
   endif()
 
   set(_node_candidates "")
@@ -301,10 +357,11 @@ function(defold_finalize_sequential_run_tests)
     return()
   endif()
 
-  get_property(_run_test_targets GLOBAL PROPERTY DEFOLD_RUN_TESTS_SEQUENTIAL_TARGETS)
-  if(NOT _run_test_targets)
+  get_property(_run_test_script_content GLOBAL PROPERTY DEFOLD_RUN_TESTS_SEQUENTIAL_SCRIPT_CONTENT)
+  if(NOT _run_test_script_content)
     return()
   endif()
+  get_property(_run_test_targets GLOBAL PROPERTY DEFOLD_RUN_TESTS_SEQUENTIAL_TARGETS)
   list(REMOVE_DUPLICATES _run_test_targets)
   list(SORT _run_test_targets)
 
@@ -312,7 +369,6 @@ function(defold_finalize_sequential_run_tests)
   _defold_cmake_quote(_quoted_python "${_python}")
   _defold_cmake_quote(_quoted_interactive_runner "${DEFOLD_HOME}/scripts/cmake/run_interactive.py")
 
-  get_property(_run_test_script_content GLOBAL PROPERTY DEFOLD_RUN_TESTS_SEQUENTIAL_SCRIPT_CONTENT)
   set(_run_test_script_preamble [=[
 function(_defold_run_test test_name)
   message(STATUS "Running ${test_name}")
@@ -343,8 +399,12 @@ function(defold_finalize_xcode_run_tests)
   endif()
 
   defold_finalize_sequential_run_tests()
-  if(TARGET run_tests_sequential AND NOT TARGET run_tests)
-    add_custom_target(run_tests DEPENDS run_tests_sequential)
+  if(TARGET run_tests_sequential)
+    if(NOT TARGET run_tests)
+      add_custom_target(run_tests DEPENDS run_tests_sequential)
+    elseif(TARGET_PLATFORM MATCHES "macos$")
+      add_dependencies(run_tests run_tests_sequential)
+    endif()
   endif()
 endfunction()
 
@@ -476,9 +536,27 @@ function(_defold_configure_ios_xcode_test_app target_name run_dir_norm configfil
     BUNDLE_ID "${_bundle_id}"
     SHORT_VERSION "1.0"
     BUNDLE_VERSION "1")
+  get_target_property(_info_plist ${target_name} DEFOLD_TEST_IOS_INFO_PLIST)
+  if(_info_plist)
+    set_property(TARGET ${target_name} PROPERTY MACOSX_BUNDLE_INFO_PLIST "${_info_plist}")
+  else()
+    set_property(TARGET ${target_name} PROPERTY XCODE_ATTRIBUTE_INFOPLIST_KEY_UIRequiresFullScreen "YES")
+  endif()
   set_target_properties(${target_name} PROPERTIES
-    XCODE_ATTRIBUTE_INFOPLIST_KEY_UIRequiresFullScreen "YES"
     XCODE_ATTRIBUTE_INFOPLIST_KEY_NSLocalNetworkUsageDescription "Defold iOS tests connect to the local test server running on the build host.")
+
+  get_target_property(_bundle_resources ${target_name} DEFOLD_TEST_IOS_BUNDLE_RESOURCES)
+  if(_bundle_resources)
+    foreach(_resource IN LISTS _bundle_resources)
+      get_filename_component(_resource_name "${_resource}" NAME)
+      add_custom_command(TARGET ${target_name} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}"
+          "-DDEFOLD_IOS_STAGE_SOURCE=${_resource}"
+          "-DDEFOLD_IOS_STAGE_BUNDLE_DESTINATION=${_resource_name}"
+          -P "${DEFOLD_HOME}/scripts/cmake/functions_ios.cmake"
+        VERBATIM)
+    endforeach()
+  endif()
 
   _defold_stage_ios_xcode_test_app(${target_name} "${run_dir_norm}" "${configfile}" ${ARGN})
 endfunction()
@@ -544,6 +622,16 @@ function(_defold_add_ios_run_target run_target target_name run_dir_norm configfi
   if(configfile)
     list(APPEND _config_args --config "${configfile}")
   endif()
+  get_target_property(_info_plist ${target_name} DEFOLD_TEST_IOS_INFO_PLIST)
+  if(_info_plist)
+    list(APPEND _config_args --info-plist "${_info_plist}")
+  endif()
+  get_target_property(_bundle_resources ${target_name} DEFOLD_TEST_IOS_BUNDLE_RESOURCES)
+  if(_bundle_resources)
+    foreach(_resource IN LISTS _bundle_resources)
+      list(APPEND _config_args --bundle-resource "${_resource}")
+    endforeach()
+  endif()
 
   _defold_build_stage_file_args(_stage_args ${_stage_files})
 
@@ -561,11 +649,8 @@ function(_defold_add_ios_run_target run_target target_name run_dir_norm configfi
     COMMENT "Running ${target_name} on iOS ${ios_runner_platform}")
 endfunction()
 
-function(defold_register_test_target target_name)
-  if(NOT TARGET ${target_name})
-    message(FATAL_ERROR "defold_register_test_target: target '${target_name}' does not exist")
-  endif()
-
+# Apply the same test defines to executables and any shared test objects.
+function(defold_apply_test_compile_definitions target_name)
   if(TARGET_PLATFORM MATCHES "x86_64-xbone")
     target_compile_definitions(${target_name} PRIVATE
       JC_TEST_NO_DEATH_TEST
@@ -583,6 +668,14 @@ function(defold_register_test_target target_name)
   else()
     target_compile_definitions(${target_name} PRIVATE JC_TEST_USE_COLORS=0)
   endif()
+endfunction()
+
+function(defold_register_test_target target_name)
+  if(NOT TARGET ${target_name})
+    message(FATAL_ERROR "defold_register_test_target: target '${target_name}' does not exist")
+  endif()
+
+  defold_apply_test_compile_definitions(${target_name})
   if(DEFOLD_PLATFORM_TEST_REQUIRES_TESTMAIN AND TARGET testmain)
     target_link_libraries(${target_name} PRIVATE testmain)
   endif()
@@ -591,13 +684,10 @@ function(defold_register_test_target target_name)
   endif()
   _defold_force_load_ios_testmain(${target_name})
 
-  # Keep tests out of the default 'all' build. They are built via build_tests
-  # or when directly requested. This mirrors typical Waf behavior.
+  # Keep test executables out of the default 'all' build.
   set_target_properties(${target_name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
 
-  add_dependencies(build_tests ${target_name})
-
-  set(_known_keywords CONFIGFILE RUN_GROUP RUN_PRIORITY RUNTIME_DEPENDS STAGE_FILES)
+  set(_known_keywords EXCLUDE_FROM_BUILD_TESTS CONFIGFILE IOS_INFO_PLIST IOS_BUNDLE_RESOURCES RUN_GROUP RUN_PRIORITY RUNTIME_DEPENDS ENVIRONMENT STAGE_FILES)
   set(_legacy_args "")
   set(_keyword_args "")
   set(_in_keyword_args FALSE)
@@ -619,11 +709,22 @@ function(defold_register_test_target target_name)
     message(FATAL_ERROR "defold_register_test_target: expected at most [run_flag] [run_workdir] before keyword arguments")
   endif()
 
-  cmake_parse_arguments(DEFOLD_TEST "" "CONFIGFILE;RUN_GROUP;RUN_PRIORITY" "RUNTIME_DEPENDS;STAGE_FILES" ${_keyword_args})
+  cmake_parse_arguments(DEFOLD_TEST "EXCLUDE_FROM_BUILD_TESTS" "CONFIGFILE;IOS_INFO_PLIST;RUN_GROUP;RUN_PRIORITY" "IOS_BUNDLE_RESOURCES;RUNTIME_DEPENDS;ENVIRONMENT;STAGE_FILES" ${_keyword_args})
+  if(NOT DEFOLD_TEST_EXCLUDE_FROM_BUILD_TESTS)
+    add_dependencies(build_tests ${target_name} ${DEFOLD_TEST_RUNTIME_DEPENDS})
+  endif()
+
+  if(DEFOLD_TEST_IOS_INFO_PLIST)
+    get_filename_component(_info_plist "${DEFOLD_TEST_IOS_INFO_PLIST}" ABSOLUTE)
+    set_property(TARGET ${target_name} PROPERTY DEFOLD_TEST_IOS_INFO_PLIST "${_info_plist}")
+  endif()
+  foreach(_resource IN LISTS DEFOLD_TEST_IOS_BUNDLE_RESOURCES)
+    get_filename_component(_resource "${_resource}" ABSOLUTE)
+    set_property(TARGET ${target_name} APPEND PROPERTY DEFOLD_TEST_IOS_BUNDLE_RESOURCES "${_resource}")
+  endforeach()
 
   set_property(TARGET ${target_name} PROPERTY DEFOLD_TEST_RUNTIME_DEPENDENCIES "${DEFOLD_TEST_RUNTIME_DEPENDS}")
   if(DEFOLD_TEST_RUNTIME_DEPENDS)
-    add_dependencies(build_tests ${DEFOLD_TEST_RUNTIME_DEPENDS})
     # Xcode Run schemes and Visual Studio startup projects build the executable
     # directly, bypassing run_* targets.
     # iOS resource staging also runs in the executable's POST_BUILD step.
@@ -701,18 +802,7 @@ function(defold_register_test_target target_name)
     set(_run_target "run_${target_name}")
     if(NOT TARGET ${_run_target})
       if(TARGET_PLATFORM MATCHES "wasm-web|wasm_pthread-web")
-        set(_pre_js "${DEFOLD_SDK_ROOT}/share/web-pre.js")
-        if(NOT EXISTS "${_pre_js}")
-          if(NOT DEFINED DEFOLD_HOME)
-            get_filename_component(DEFOLD_HOME "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
-          endif()
-          set(_pre_js "${DEFOLD_HOME}/share/web-pre.js")
-        endif()
-        if(EXISTS "${_pre_js}")
-          target_link_options(${target_name} PRIVATE "--pre-js" "${_pre_js}" "-lnodefs.js")
-        else()
-          message(FATAL_ERROR "defold_register_test_target: missing pre-js file for web test '${target_name}'. Checked '${DEFOLD_SDK_ROOT}/share/web-pre.js' and '${DEFOLD_HOME}/share/web-pre.js'")
-        endif()
+        _defold_configure_wasm_test(${target_name})
       endif()
       set(_run_exe "$<TARGET_FILE:${target_name}>")
       set(_run_args "")
@@ -733,7 +823,8 @@ function(defold_register_test_target target_name)
         "${CMAKE_COMMAND}" "-E" "env"
         "DEFOLD_HOME=${DEFOLD_HOME}"
         "DYNAMO_HOME=${DEFOLD_SDK_ROOT}"
-        "PYTHONPATH=${_test_pythonpath_env}")
+        "PYTHONPATH=${_test_pythonpath_env}"
+        ${DEFOLD_TEST_ENVIRONMENT})
       defold_test_run_settings(_test_runner _test_run_options "${DEFOLD_TEST_RUN_GROUP}")
       if(DEFOLD_MSVC_IDE_SOLUTION AND NOT TARGET_PLATFORM MATCHES "arm64-android|armv7-android|x86_64-android|wasm-web|wasm_pthread-web")
         set(_vs_debugger_working_directory "$<TARGET_FILE_DIR:${target_name}>")
@@ -749,7 +840,7 @@ function(defold_register_test_target target_name)
       if(TARGET_PLATFORM MATCHES "wasm-web|wasm_pthread-web")
         _defold_find_wasm_runner(_wasm_runner)
         if(NOT _wasm_runner)
-          message(WARNING "defold_register_test_target: Bun or Node.js not found for web test '${target_name}'. The run target will fail until a runner is installed.")
+          message(WARNING "Install Node.js to run web test '${target_name}' on ${TARGET_PLATFORM}.")
           set(_run_exe "${CMAKE_COMMAND}")
           set(_run_args "-E" "false")
         else()

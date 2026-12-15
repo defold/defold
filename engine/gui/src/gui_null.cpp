@@ -34,6 +34,15 @@ namespace dmGui
         return 0;
     }
 
+    HScene LuaCheckScene(lua_State* L)
+    {
+        return 0;
+    }
+
+    void LuaPushNode(lua_State* L, HScene scene, HNode node)
+    {
+    }
+
     lua_State* InitializeScript(dmScript::HContext script_context)
     {
         return 0;
@@ -43,15 +52,19 @@ namespace dmGui
     {
     }
 
+    bool GetNodeTypeName(lua_State* L, int index, char* buffer, uint32_t buffer_size)
+    {
+        return false;
+    }
+
+    void SetScriptInstanceMetaData(dmScript::HContext, const char*, void*)
+    {
+    }
 
     // gui_null.cpp
     const dmhash_t DEFAULT_LAYER = dmHashString64("");
     const dmhash_t DEFAULT_LAYOUT = DEFAULT_LAYER;
     const uint16_t INVALID_INDEX = 0xffff;
-
-    InputAction::InputAction()
-    {
-    }
 
     HContext NewContext(const NewContextParams* params)
     {
@@ -174,6 +187,16 @@ namespace dmGui
     }
 
     void* GetSceneUserData(HScene scene)
+    {
+        return 0;
+    }
+
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene)
+    {
+        return 0;
+    }
+
+    HScene GetSceneFromScriptInstance(dmScript::ScriptInstance* instance)
     {
         return 0;
     }
@@ -378,7 +401,7 @@ namespace dmGui
         return RESULT_OK;
     }
 
-    Result DispatchInput(HScene scene, const InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
+    Result DispatchInput(HScene scene, const dmGameObject::InputAction* input_actions, uint32_t input_action_count, bool* input_consumed)
     {
         return RESULT_OK;
     }
@@ -565,6 +588,49 @@ namespace dmGui
     float GetNodeTextTracking(HScene scene, HNode node)
     {
         return 0.0f;
+    }
+
+    void SetNodeFontSize(HScene scene, HNode node, float font_size)
+    {
+    }
+
+    float GetNodeFontSize(HScene scene, HNode node)
+    {
+        return 0.0f;
+    }
+
+    Result SetNodeTextArcRadius(HScene scene, HNode node, float radius)
+    {
+        return RESULT_OK;
+    }
+
+    float GetNodeTextArcRadius(HScene scene, HNode node)
+    {
+        return 100.0f;
+    }
+
+    Result SetNodeTextArcAngle(HScene scene, HNode node, float degrees)
+    {
+        return RESULT_OK;
+    }
+
+    float GetNodeTextArcAngle(HScene scene, HNode node)
+    {
+        return 0.0f;
+    }
+
+    dmVMath::Vector4 GetNodeTextSize(HScene scene, HNode node)
+    {
+        return dmVMath::Vector4(0.0f);
+    }
+
+    void SetNodeTextCurve(HScene scene, HNode node, HFontTextCurve curve)
+    {
+    }
+
+    HFontTextCurve GetNodeTextCurve(HScene scene, HNode node)
+    {
+        return 0;
     }
 
     HTextureSource GetNodeTexture(HScene scene, HNode node, NodeTextureType* textureTypeOut)
@@ -914,6 +980,11 @@ namespace dmGui
         return false;
     }
 
+    Matrix4 GetNodeScreenTransform(HScene scene, HNode node)
+    {
+        return Matrix4::identity();
+    }
+
     bool ScreenToNodeRenderPosition(HScene scene, HNode node, float x, float y, Point3* position)
     {
         return false;
@@ -946,12 +1017,19 @@ namespace dmGui
         return Point3(0,0,0);
     }
 
-    void MoveNodeBelow(HScene scene, HNode node, HNode reference)
+    Result MoveNodeBelow(HScene scene, HNode node, HNode reference)
     {
+        return RESULT_OK;
     }
 
-    void MoveNodeAbove(HScene scene, HNode node, HNode reference)
+    Result MoveNodeAbove(HScene scene, HNode node, HNode reference)
     {
+        return RESULT_OK;
+    }
+
+    HNode GetNodeParent(HScene scene, HNode node)
+    {
+        return INVALID_HANDLE;
     }
 
     Result SetNodeParent(HScene scene, HNode node, HNode parent, bool keep_scene_transform)

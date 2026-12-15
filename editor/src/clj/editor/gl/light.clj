@@ -19,7 +19,7 @@
             [editor.scene-cache :as scene-cache]
             [editor.types :as types]
             [util.coll :as coll])
-  (:import [com.jogamp.opengl GL2]
+  (:import [com.jogamp.opengl GL3]
            [javax.vecmath Matrix4d Point3d Quat4d Vector3d Vector4d]))
 
 (set! *warn-on-reflection* true)
@@ -88,19 +88,20 @@
         type-index (engine-light-type-index light-type)]
     (case light-type
       :area
-      (let [rotation (doto (Quat4d. ^Quat4d (:world-rotation renderable math/identity-quat))
-                       (.normalize))
-            ^Vector3d scale (:world-scale renderable math/one-v3)
+      (let [^Quat4d world-rotation
+            (:world-rotation renderable math/identity-quat)
 
+            rotation (doto (Quat4d. world-rotation) (.normalize))
+            ^Vector3d scale (:world-scale renderable math/one-v3)
             width (* (double (:width light-data)) (Math/abs (.x scale)))
             height (* (double (:height light-data)) (Math/abs (.y scale)))]
-        ;; Match runtime quaternion packing without mutating the scene's rotation.
+        ;; Canonicalize a copy to preserve the scene's rotation.
         (when (neg? (.w rotation))
           (.negate rotation))
         {:position (Vector4d. (.x translation) (.y translation) (.z translation) (.w rotation))
          :color color-v4
          :direction-range (Vector4d. (.x rotation) (.y rotation) (.z rotation)
-                                    (* light-range (preview-renderable-min-scale renderable)))
+                                     (* light-range (preview-renderable-min-scale renderable)))
          :params (Vector4d. type-index light-intensity width height)})
 
       :directional
@@ -236,7 +237,7 @@
 
 (def ^:private light-info-uniform-name "light_info")
 
-(defn bind-preview-lights-for-shader! [^GL2 gl shader-lifecycle render-args]
+(defn bind-preview-lights-for-shader! [^GL3 gl shader-lifecycle render-args]
   (when (shader/uses-preview-light-buffer? shader-lifecycle)
     (let [packed-lights (or (:preview-lights render-args) [])
           ^Vector3d ambient-light (or (:preview-ambient-light render-args) math/zero-v3)

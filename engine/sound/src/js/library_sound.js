@@ -14,6 +14,10 @@ var LibrarySoundDevice =
             return undefined;
         },
         Now: function() {
+            var root = DefoldSoundDevice.GetGlobal();
+            if (root !== undefined && root.performance && root.performance.now) {
+                return root.performance.now() / 1000;
+            }
             return Date.now() / 1000;
         },
         ForEachDevice: function(shared, callback) {
@@ -268,6 +272,8 @@ var LibrarySoundDevice =
         var outputLatencyQueueScale = 0.5;
         var stablePlaybackSecondsBeforeDecay = 3.0;
         var queueDecayBufferRate = 0.5;
+        // Tolerate short startup delays and browsers that round currentTime to 100 ms.
+        var maxAudioClockStallSeconds = 0.2;
 
         // Construct a device that uses Web Audio when it is running and a clocked silent queue otherwise.
         var device = {
@@ -281,8 +287,10 @@ var LibrarySoundDevice =
             lastUnderrunTime: 0,
             lastQueueDecayTime: 0,
             ignoreNextUnderrun: false,
-            copyToChannelNeedsSlice: null,
+            copyBuffer: null,
             activeSources: [],
+            lastAudioTime: 0,
+            lastAudioProgressTime: DefoldSoundDevice.Now(),
             creatingTime: DefoldSoundDevice.Now(),
             lastTimeInSuspendedState: DefoldSoundDevice.Now(),
             suspendedBufferedTo: 0,
@@ -307,6 +315,8 @@ var LibrarySoundDevice =
                 }
                 // Change clocks without resetting native sound instances or their logical playback position.
                 this._resetQueueDecay(audioTime);
+                this.lastAudioTime = audioTime;
+                this.lastAudioProgressTime = now;
                 this.creatingTime = now;
                 this.lastTimeInSuspendedState = now;
                 this.suspendedBufferedTo = 0;
@@ -347,13 +357,6 @@ var LibrarySoundDevice =
                 // After an idle gap, start at wall-clock time instead of extending an expired queue.
                 this.suspendedBufferedTo = Math.max(this.suspendedBufferedTo, suspendedTime) + bufferDuration;
                 this.ignoreNextUnderrun = true;
-            },
-            // Cache whether WebAudio needs a non-shared copy from WASM memory.
-            _needsCopyToChannelSlice: function(heapBuffer) {
-                if (this.copyToChannelNeedsSlice === null) {
-                    this.copyToChannelNeedsSlice = typeof SharedArrayBuffer !== "undefined" && heapBuffer instanceof SharedArrayBuffer;
-                }
-                return this.copyToChannelNeedsSlice;
             },
             // Disabled-by-default trace hook for tuning browser-specific queue behavior.
             _debugLogQueueResize: function(reason, previousBufferCount, newBufferCount, previousSeconds, seconds) {
@@ -503,6 +506,8 @@ var LibrarySoundDevice =
                 var audioTime = this._isContextRunning() ? (shared.audioCtx.currentTime || 0) : 0;
                 this.ignoreNextUnderrun = true;
                 this._resetQueueDecay(audioTime);
+                this.lastAudioTime = audioTime;
+                this.lastAudioProgressTime = DefoldSoundDevice.Now();
             },
             _markPlaybackIdle: function() {
                 // Mark idle so the next start doesn't learn the stale queue gap as an underrun.
@@ -533,11 +538,18 @@ var LibrarySoundDevice =
 
                     // Copy data from WASM memory
                     var heapBuffer = HEAPF32.buffer;
-                    var needsCopy = this._needsCopyToChannelSlice(heapBuffer);
+                    var isShared = typeof SharedArrayBuffer !== "undefined" && heapBuffer instanceof SharedArrayBuffer;
+                    if (isShared && (this.copyBuffer === null || this.copyBuffer.length !== frame_count)) {
+                        this.copyBuffer = new Float32Array(frame_count);
+                    }
                     for(var c=0;c<2;c++) {
                         var input = new Float32Array(heapBuffer, samples, frame_count);
-                        // copyToChannel cannot handle SharedArrayBuffer views, so threaded builds need a non-shared copy.
-                        buf.copyToChannel(needsCopy ? input.slice() : input, c);
+                        // copyToChannel copies synchronously and rejects shared views. Reuse one non-shared staging array.
+                        if (isShared) {
+                            this.copyBuffer.set(input);
+                            input = this.copyBuffer;
+                        }
+                        buf.copyToChannel(input, c);
                         samples += frame_count * 4; // 4 bytes = sizeof(float)
                     }
                     var source = audioCtx.createBufferSource();
@@ -586,6 +598,20 @@ var LibrarySoundDevice =
                 }
             },
             _freeBufferSlots: function() {
+                // Some browsers report "running" after the audio clock has stopped. Check here,
+                // since a full queue prevents _queue() from running and would exhaust sound instances.
+                if (this._isContextRunning()) {
+                    var audioCtx = shared.audioCtx;
+                    var audioTime = audioCtx.currentTime;
+                    var now = DefoldSoundDevice.Now();
+                    if (audioTime != this.lastAudioTime) {
+                        this.lastAudioTime = audioTime;
+                        this.lastAudioProgressTime = now;
+                    } else if (now - this.lastAudioProgressTime >= maxAudioClockStallSeconds) {
+                        DefoldSoundDevice.HandleAudioFailure(shared, audioCtx);
+                    }
+                }
+
                 // Always permit the first mix buffer so bufferDuration becomes known in silent mode too.
                 if (this.bufferDuration <= 0) {
                     return 1;

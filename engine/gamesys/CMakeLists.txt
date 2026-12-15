@@ -13,10 +13,14 @@ add_compile_definitions(DLIB_LOG_DOMAIN="GAMESYS")
 set(GS_ROOT "${CMAKE_CURRENT_LIST_DIR}")
 set(GS_SRC_DIR "${GS_ROOT}/src/gamesys")
 set(GS_DMSDK_SRC_DIR "${GS_ROOT}/src")
+if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(macos|linux)$|^x86_64-win32$")
+  add_subdirectory(src/gamesys/jni)
+endif()
 set(GS_PROTO_DIR "${GS_ROOT}/proto/gamesys")
 set(GS_DLIB_PROTO_ROOT "${GS_ROOT}/../dlib/proto")
 set(GS_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 set(GAMESYS_DEPENDENCIES
+    extension
     ddf
     dlib
     font
@@ -159,11 +163,10 @@ set(GAMESYS_PROTO_PY_DIR "${GS_PROTO_PY_DIR}" CACHE INTERNAL "Generated gamesys 
 # ========= gamesys (main) =========
 
 # Mirror ant_glob patterns from wscript:
-#   ['*.cpp', 'resources/**/*.cpp', 'components/**/*.cpp', 'scripts/*.cpp', 'fontgen/*.cpp']
-file(GLOB GS_TOP_LEVEL
+#   ['*.cpp', 'resources/**/*.cpp', 'components/**/*.cpp', 'scripts/*.cpp']
+file(GLOB GS_TOP_LEVEL CONFIGURE_DEPENDS
     "${GS_SRC_DIR}/*.cpp"
-    "${GS_SRC_DIR}/scripts/*.cpp"
-    "${GS_SRC_DIR}/fontgen/*.cpp")
+    "${GS_SRC_DIR}/scripts/*.cpp")
 file(GLOB_RECURSE GS_RESOURCES "${GS_SRC_DIR}/resources/*.cpp")
 file(GLOB_RECURSE GS_COMPONENTS "${GS_SRC_DIR}/components/*.cpp")
 set(GS_SOURCES ${GS_TOP_LEVEL} ${GS_RESOURCES} ${GS_COMPONENTS})
@@ -189,7 +192,7 @@ list(FILTER GS_SOURCES EXCLUDE REGEX "/script_model\\.cpp$")
 # main gamesys library. They are built as separate libraries below
 # (script_box2d, script_box2d_defold). The waf wscript uses 'scripts/*.cpp'
 # (non-recursive), so scripts/box2d/*.cpp are not part of gamesys.
-list(FILTER GS_SOURCES EXCLUDE REGEX "/scripts/box2d/")
+list(FILTER GS_SOURCES EXCLUDE REGEX "/scripts/(box2d|box3d)/")
 
 # Choose platform-specific window script
 if (TARGET_PLATFORM MATCHES "arm64-ios|arm64_sim-ios")
@@ -374,6 +377,16 @@ endif()
 defold_target_link_libraries(script_box2d_defold "${TARGET_PLATFORM}" SCOPE PUBLIC ${SCRIPT_BOX2D_DEPENDENCIES})
 set_target_properties(script_box2d_defold PROPERTIES DEFOLD_SDK_HEADERS_TARGET gamesys_sdk_headers)
 
+# ========= script_box3d =========
+defold_add_library(script_box3d STATIC
+    "${GS_SRC_DIR}/scripts/box3d/script_box3d.cpp"
+    "${GS_SRC_DIR}/scripts/box3d/script_box3d_body.cpp"
+    "${GS_SRC_DIR}/scripts/box3d/script_box3d_world.cpp")
+target_include_directories(script_box3d PRIVATE "${GS_SRC_DIR}" "${GS_SRC_ROOT}")
+defold_get_box3d_library(SCRIPT_BOX3D_LIB)
+defold_target_link_libraries(script_box3d "${TARGET_PLATFORM}" SCOPE PUBLIC ${SCRIPT_BOX2D_DEPENDENCIES} ${SCRIPT_BOX3D_LIB})
+set_target_properties(script_box3d PROPERTIES DEFOLD_SDK_HEADERS_TARGET gamesys_sdk_headers)
+
 # ========= script_bullet3d =========
 defold_add_library(script_bullet3d STATIC
     "${GS_SRC_DIR}/scripts/bullet3d/script_bullet3d.cpp"
@@ -400,7 +413,7 @@ defold_target_link_libraries(script_bullet3d "${TARGET_PLATFORM}" SCOPE PUBLIC $
 defold_target_link_bullet3d(script_bullet3d "${TARGET_PLATFORM}" SCOPE PUBLIC)
 set_target_properties(script_bullet3d PROPERTIES DEFOLD_SDK_HEADERS_TARGET gamesys_sdk_headers)
 
-foreach(_target IN ITEMS gamesys gamesys_gui gamesys_particle gamesys_model gamesys_model_null gamesys_rig gamesys_rig_null script_box2d script_box2d_defold script_bullet3d)
+foreach(_target IN ITEMS gamesys gamesys_gui gamesys_particle gamesys_model gamesys_model_null gamesys_rig gamesys_rig_null script_box2d script_box2d_defold script_bullet3d script_box3d)
     add_dependencies(${_target} gamesys_proto_cpp)
     target_include_directories(${_target} PUBLIC "${GS_GENERATED_INCLUDE_DIR}")
 endforeach()
@@ -422,15 +435,14 @@ if (TARGET_PLATFORM MATCHES "armv7-android|arm64-android|x86_64-android")
 endif()
 
 # ========= Install =========
-defold_install_targets(TARGETS gamesys gamesys_gui gamesys_particle gamesys_model gamesys_model_null gamesys_rig gamesys_rig_null script_box2d script_box2d_defold script_bullet3d
+defold_install_targets(TARGETS gamesys gamesys_gui gamesys_particle gamesys_model gamesys_model_null gamesys_rig gamesys_rig_null script_box2d script_box2d_defold script_bullet3d script_box3d
         ARCHIVE DESTINATION lib/${TARGET_PLATFORM}
         LIBRARY DESTINATION lib/${TARGET_PLATFORM}
         RUNTIME DESTINATION bin/${TARGET_PLATFORM})
 
 set(GAMESYS_PUBLIC_HEADERS
     "${GS_SRC_DIR}/gamesys.h"
-    "${GS_SRC_DIR}/components/comp_gui.h"
-    "${GS_SRC_DIR}/fontgen/fontgen.h")
+    "${GS_SRC_DIR}/components/comp_gui.h")
 file(GLOB_RECURSE GAMESYS_DMSDK_HEADERS CONFIGURE_DEPENDS
     "${GS_ROOT}/src/dmsdk/*.h"
     "${GS_ROOT}/src/dmsdk/*.hpp")
@@ -462,6 +474,7 @@ list(APPEND GAMESYS_SDK_HEADER_TARGETS
     graphics_sdk_headers
     gui_sdk_headers
     input_sdk_headers
+    physics_sdk_headers
     lua_sdk_headers
     particle_sdk_headers
     render_sdk_headers
@@ -474,7 +487,6 @@ add_custom_target(gamesys_sdk_headers
 
 install(FILES "${GS_SRC_DIR}/gamesys.h" DESTINATION include/gamesys)
 install(FILES "${GS_SRC_DIR}/components/comp_gui.h" DESTINATION include/gamesys/components)
-install(FILES "${GS_SRC_DIR}/fontgen/fontgen.h" DESTINATION include/gamesys/fontgen)
 install(FILES ${GS_PROTO_HEADERS} "${GS_MODEL_HEADER}" DESTINATION include/gamesys)
 install(FILES "${GS_HTTP_PROTO_HEADER}" DESTINATION include/dlib)
 install(FILES "${GS_HTTP_PROTO}" DESTINATION share/proto/dlib)

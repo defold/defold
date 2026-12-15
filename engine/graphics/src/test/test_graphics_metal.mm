@@ -15,10 +15,15 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 
+#include <Metal/Metal.h>
 #include <QuartzCore/QuartzCore.h>
 #include <platform/window.hpp>
 
 #include "metal/graphics_metal_private.h"
+#include "graphics_adapter.h"
+#include "test_graphics_util.h"
+
+extern "C" void GraphicsAdapterMetal();
 
 class MetalArgumentBufferTest : public jc_test_base_class
 {
@@ -120,8 +125,7 @@ TEST_F(MetalArgumentBufferTest, OversizedAllocationsGrowUnusedBuffers)
     context_params.m_Window = window;
     dmGraphics::MetalContext context(context_params);
     context.m_Device = m_Device;
-    dmGraphics::ResourcesToDestroyList deferred_resources;
-    context.m_FrameResources[0].m_ResourcesToDestroy = &deferred_resources;
+    dmGraphics::MetalResourcesToDestroyList deferred_resources;
 
     MTL::Buffer* first_buffer = m_Pool.Get()->m_DeviceBuffer.m_Buffer;
     m_Pool.Get()->Advance(256);
@@ -149,18 +153,234 @@ TEST_F(MetalArgumentBufferTest, OversizedAllocationsGrowUnusedBuffers)
     buffer = m_Pool.Allocate(&context, size, 256);
     ASSERT_EQ(grown_buffer, buffer->m_DeviceBuffer.m_Buffer);
     ASSERT_EQ(0u, buffer->m_MappedDataCursor);
+    context.m_ResourceRetirementQueue->TakePending(deferred_resources);
     ASSERT_EQ(2u, deferred_resources.Size());
 
     for (uint32_t i = 0; i < deferred_resources.Size(); ++i)
     {
         deferred_resources[i].m_DeviceBuffer->release();
     }
+    delete context.m_ResourceRetirementQueue;
     dmPlatform::CloseWindow(window);
     dmPlatform::DeleteWindow(window);
 }
 
+class MetalRenderTargetTest : public jc_test_base_class
+{
+    public:
+    NS::AutoreleasePool*      m_AutoreleasePool;
+    HWindow                   m_Window;
+    dmGraphics::MetalContext* m_Context;
+
+    void SetUp() override
+    {
+        m_AutoreleasePool = NS::AutoreleasePool::alloc()->init();
+        ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_METAL));
+        ASSERT_EQ(dmGraphics::ADAPTER_FAMILY_METAL, dmGraphics::GetInstalledAdapterFamily());
+        m_Window = dmPlatform::NewWindow();
+        WindowCreateParams window_params;
+        WindowCreateParamsInitialize(&window_params);
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, window_params));
+        dmGraphics::ContextParams context_params;
+        context_params.m_Window = m_Window;
+        m_Context = new dmGraphics::MetalContext(context_params);
+        m_Context->m_Device = MTL::CreateSystemDefaultDevice();
+        ASSERT_NE((MTL::Device*)0, m_Context->m_Device);
+        m_Context->m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
+    }
+
+    void TearDown() override
+    {
+        dmGraphics::MetalResourcesToDestroyList resources;
+        m_Context->m_ResourceRetirementQueue->TakePending(resources);
+        for (uint32_t i = 0; i < resources.Size(); ++i)
+        {
+            resources[i].m_Texture->release();
+        }
+        delete m_Context->m_ResourceRetirementQueue;
+        dmMutex::Delete(m_Context->m_BaseContext.m_AssetHandleContainerMutex);
+        m_Context->m_Device->release();
+        delete m_Context;
+        dmPlatform::CloseWindow(m_Window);
+        dmPlatform::DeleteWindow(m_Window);
+        m_AutoreleasePool->release();
+    }
+};
+
+// Sparse attachments must retain their own load/store operations and clear values after packing.
+TEST_F(MetalRenderTargetTest, SparseAttachmentOperations)
+{
+    using namespace dmGraphics;
+    for (uint32_t mask = 1; mask < (1u << MAX_BUFFER_COLOR_ATTACHMENTS); ++mask)
+    {
+        RenderTargetCreationParams params;
+        params.m_SampleCount = 1;
+        uint32_t buffer_flags = 0;
+        for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            if (!(mask & (1u << i)))
+            {
+                continue;
+            }
+            buffer_flags |= GetBufferTypeFromIndex(i);
+            params.m_ColorBufferCreationParams[i].m_Width = 4;
+            params.m_ColorBufferCreationParams[i].m_Height = 4;
+            params.m_ColorBufferParams[i].m_Width = 4;
+            params.m_ColorBufferParams[i].m_Height = 4;
+            params.m_ColorBufferParams[i].m_Format = TEXTURE_FORMAT_RGBA;
+            params.m_ColorBufferLoadOps[i] = i % 2 ? ATTACHMENT_OP_CLEAR : ATTACHMENT_OP_LOAD;
+            params.m_ColorBufferStoreOps[i] = ATTACHMENT_OP_STORE;
+            params.m_ColorBufferClearValue[i][i] = 1.0f;
+        }
+        HContext context = (HContext)m_Context;
+        HRenderTarget handle = NewRenderTarget(context, buffer_flags, params);
+        ASSERT_NE((HRenderTarget)0, handle);
+        MetalRenderTarget* target = GetAssetFromContainer<MetalRenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, handle);
+        uint32_t attachment = 0;
+        for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            if (!(mask & (1u << i)))
+            {
+                continue;
+            }
+            ASSERT_NE((HTexture)0, target->m_TextureColor[attachment]);
+            ASSERT_EQ(params.m_ColorBufferLoadOps[i], target->m_ColorBufferLoadOps[attachment]);
+            ASSERT_EQ(params.m_ColorBufferStoreOps[i], target->m_ColorBufferStoreOps[attachment]);
+            for (uint32_t component = 0; component < 4; ++component)
+            {
+                ASSERT_EQ(params.m_ColorBufferClearValue[i][component], target->m_ColorAttachmentClearValue[attachment][component]);
+            }
+            ++attachment;
+        }
+        ASSERT_EQ(attachment, target->m_ColorAttachmentCount);
+        DeleteRenderTarget(context, handle);
+    }
+}
+
+static const char METAL_TEST_VERTEX_PROGRAM[] =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "struct main0_out { float4 gl_Position [[position]]; };\n"
+    "vertex main0_out main0(uint vertex_id [[vertex_id]]) { main0_out out = {}; out.gl_Position = float4(float(vertex_id), 0.0, 0.0, 1.0); return out; }\n";
+
+static const char METAL_TEST_FRAGMENT_PROGRAM[] =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "struct main0_out { float4 color [[color(0)]]; };\n"
+    "fragment main0_out main0() { main0_out out = {}; out.color = float4(1.0); return out; }\n";
+
+static const char METAL_TEST_INVALID_PROGRAM[] = "not a metal program";
+
+static uint32_t g_AutoreleasedSentinelDeallocCount = 0;
+
+@interface DMAutoreleasedSentinel : NSObject
+@end
+
+@implementation DMAutoreleasedSentinel
+- (void)dealloc
+{
+    ++g_AutoreleasedSentinelDeallocCount;
+    [super dealloc];
+}
+@end
+
+// Forwards everything to the real device, but autoreleases a sentinel on each library creation.
+// The sentinel is deallocated only when the pool it was put in drains.
+@interface DMSentinelDeviceProxy : NSProxy
+{
+    id<MTLDevice> m_Device;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device;
+@end
+
+@implementation DMSentinelDeviceProxy
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+{
+    m_Device = [device retain];
+    return self;
+}
+
+- (void)dealloc
+{
+    [m_Device release];
+    [super dealloc];
+}
+
+- (id<MTLLibrary>)newLibraryWithSource:(NSString*)source options:(MTLCompileOptions*)options error:(NSError**)error
+{
+    [[[DMAutoreleasedSentinel alloc] init] autorelease];
+    return [m_Device newLibraryWithSource:source options:options error:error];
+}
+
+- (id)forwardingTargetForSelector:(SEL)selector
+{
+    return m_Device;
+}
+
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)selector
+{
+    return [(NSObject*)m_Device methodSignatureForSelector:selector];
+}
+
+- (void)forwardInvocation:(NSInvocation*)invocation
+{
+    [invocation invokeWithTarget:m_Device];
+}
+@end
+
+// Creating, reloading and failing to create a program must drain what Metal autoreleases during the call,
+// instead of leaving it in the caller's pool. The macOS engine loop has no pool that drains, so those
+// objects used to add up on every shader hot reload.
+TEST_F(MetalRenderTargetTest, ProgramCreationDrainsItsAutoreleasedObjects)
+{
+    using namespace dmGraphics;
+    ShaderDescBuilder builder;
+    builder.AddShader(ShaderDesc::SHADER_TYPE_VERTEX, ShaderDesc::LANGUAGE_MSL_22, METAL_TEST_VERTEX_PROGRAM, sizeof(METAL_TEST_VERTEX_PROGRAM));
+    builder.AddShader(ShaderDesc::SHADER_TYPE_FRAGMENT, ShaderDesc::LANGUAGE_MSL_22, METAL_TEST_FRAGMENT_PROGRAM, sizeof(METAL_TEST_FRAGMENT_PROGRAM));
+
+    ShaderDescBuilder invalid_builder;
+    invalid_builder.AddShader(ShaderDesc::SHADER_TYPE_VERTEX, ShaderDesc::LANGUAGE_MSL_22, METAL_TEST_INVALID_PROGRAM, sizeof(METAL_TEST_INVALID_PROGRAM));
+    invalid_builder.AddShader(ShaderDesc::SHADER_TYPE_FRAGMENT, ShaderDesc::LANGUAGE_MSL_22, METAL_TEST_FRAGMENT_PROGRAM, sizeof(METAL_TEST_FRAGMENT_PROGRAM));
+
+    HContext context = (HContext)m_Context;
+    MTL::Device* device = m_Context->m_Device;
+    DMSentinelDeviceProxy* proxy = [[DMSentinelDeviceProxy alloc] initWithDevice:(id<MTLDevice>)device];
+    m_Context->m_Device = (MTL::Device*)proxy;
+
+    // Stays open until every call has returned, so a sentinel left in it is still alive when counted.
+    NS::AutoreleasePool* caller_pool = NS::AutoreleasePool::alloc()->init();
+    g_AutoreleasedSentinelDeallocCount = 0;
+
+    HProgram program = NewProgram(context, builder.Get(), 0, 0);
+    uint32_t drained_after_new = g_AutoreleasedSentinelDeallocCount;
+
+    bool reloaded = program && ReloadProgram(context, program, builder.Get(), 0, 0);
+    uint32_t drained_after_reload = g_AutoreleasedSentinelDeallocCount;
+
+    char error_buffer[1024] = {};
+    HProgram invalid_program = NewProgram(context, invalid_builder.Get(), error_buffer, sizeof(error_buffer));
+    uint32_t drained_after_failure = g_AutoreleasedSentinelDeallocCount;
+
+    if (program)
+    {
+        DeleteProgram(context, program);
+    }
+    caller_pool->release();
+    m_Context->m_Device = device;
+    [proxy release];
+
+    ASSERT_NE((HProgram)0, program);
+    ASSERT_EQ(2u, drained_after_new);
+    ASSERT_TRUE(reloaded);
+    ASSERT_EQ(4u, drained_after_reload);
+    ASSERT_EQ((HProgram)0, invalid_program);
+    ASSERT_EQ(5u, drained_after_failure);
+    ASSERT_NE('\0', error_buffer[0]);
+}
+
 int main(int argc, char** argv)
 {
+    GraphicsAdapterMetal();
     jc_test_init(&argc, argv);
     return jc_test_run_all();
 }

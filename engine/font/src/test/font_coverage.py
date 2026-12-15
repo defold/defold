@@ -1,17 +1,3 @@
-# Copyright 2020-2026 The Defold Foundation
-# Copyright 2014-2020 King
-# Copyright 2009-2014 Ragnar Svensson, Christian Murray
-# Licensed under the Defold License version 1.0 (the "License"); you may not use
-# this file except in compliance with the License.
-#
-# You may obtain a copy of the License, together with FAQs at
-# https://www.defold.com/license
-#
-# Unless required by applicable law or agreed to in writing, software distributed
-# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-# CONDITIONS OF ANY KIND, either express or implied. See the License for the
-# specific language governing permissions and limitations under the License.
-
 """Pixel-area oracle for the straight-edged H fixtures, independent of SDFs.
 
 The Java2D paths are frozen in em units with source-font hashes. Decomposing
@@ -104,35 +90,44 @@ def reference(source, effective_scale):
     return rasterize(rects, (geometry['width'], geometry['height']), 8)
 
 
-def measure(image, oracle):
-    image = image.convert('L')
-    if image.size != oracle.size:
-        raise ValueError('Capture dimensions differ from the independent coverage fixture')
+def _moments(image):
+    mass = mx = my = 0
+    width = image.width
+    for i, alpha in enumerate(image.getdata()):
+        mass += alpha
+        mx += (i % width + .5) * alpha
+        my += (i // width + .5) * alpha
+    if not mass:
+        raise ValueError('Empty coverage image')
+    return mass, mx / mass, my / mass
+
+
+@lru_cache(maxsize=8)
+def _measurement_reference(source, effective_scale):
+    # The same six immutable fixtures serve every layout, renderer and capture.
+    oracle = reference(source, effective_scale)
     # A fixed two-screen-pixel band on each side of the oracle's boundary.
     # Blank canvas never dilutes the edge error score.
     shape = oracle.point(lambda value: 255 if value >= 128 else 0)
     band = ImageChops.difference(shape.filter(ImageFilter.MaxFilter(33)), shape.filter(ImageFilter.MinFilter(33)))
+    return oracle, band, _moments(oracle)
+
+
+def measure(image, oracle, band, reference_moments):
+    image = image.convert('L')
+    if image.size != oracle.size:
+        raise ValueError('Capture dimensions differ from the independent coverage fixture')
     rms = ImageStat.Stat(ImageChops.difference(image, oracle), band).rms[0] / 255
-    moments = []
-    for source in (image, oracle):
-        mass = mx = my = 0
-        for i, alpha in enumerate(source.getdata()):
-            mass += alpha
-            mx += (i % source.width + .5) * alpha
-            my += (i // source.width + .5) * alpha
-        if not mass:
-            raise ValueError('Empty coverage image')
-        moments.append((mass, mx / mass, my / mass))
-    a, b = moments
+    a, b = _moments(image), reference_moments
     return {'edge_rmse': rms, 'area_error': abs(a[0] - b[0]) / b[0],
             'centroid_error_pixels': math.hypot(a[1] - b[1], a[2] - b[2]) / 8}
 
 
 def compare_quality(actual, stable, case, destination):
-    oracle = reference(case['source'].split('_')[0], case['edge_scale'] * case['size'] / 32)
+    oracle, band, moments = _measurement_reference(case['source'].split('_')[0], case['edge_scale'] * case['size'] / 32)
     oracle.save(destination / 'coverage_reference.png')
-    current = measure(actual, oracle)
-    previous = measure(stable, oracle)
+    current = measure(actual, oracle, band, moments)
+    previous = measure(stable, oracle, band, moments)
     failures = []
     for key, tolerance in QUALITY_TOLERANCES.items():
         if current[key] > previous[key] + tolerance:

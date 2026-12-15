@@ -41,6 +41,7 @@ namespace dmGraphics
         int8_t                             m_Priority;
     };
 
+    // Only one adapter per family can be registered. Duplicate registrations are logged and ignored.
     void RegisterGraphicsAdapter(GraphicsAdapter* adapter, GraphicsAdapterIsSupportedCb is_supported_cb, GraphicsAdapterRegisterFunctionsCb register_functions_cb, GraphicsAdapterGetContextCb get_context_cb, int8_t priority);
 
     // This snippet is taken from extension.h (SDK)
@@ -120,6 +121,7 @@ namespace dmGraphics
     typedef HTexture (*NewTextureFn)(HContext context, const TextureCreationParams& params);
     typedef void (*DeleteTextureFn)(HContext context, HTexture t);
     typedef void (*SetTextureFn)(HContext context, HTexture texture, const TextureParams& params);
+    typedef bool (*IsTextureUploadValidFn)(HContext context, HTexture texture, const TextureParams& params);
     typedef void (*SetTextureAsyncFn)(HContext context, HTexture texture, const TextureParams& params, SetTextureAsyncCallback callback, void* user_data);
     typedef void (*SetTextureParamsFn)(HContext context, HTexture texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy);
     typedef void (*EnableTextureFn)(HContext context, uint32_t unit, uint8_t id_index, HTexture texture);
@@ -138,6 +140,13 @@ namespace dmGraphics
     typedef void (*SetUniformBufferFn)(HContext context, HUniformBuffer uniform_buffer, uint32_t offset, uint32_t size, const void* data);
     typedef void (*EnableUniformBufferFn)(HContext context, HUniformBuffer uniform_buffer, uint32_t binding, uint32_t set);
     typedef void (*DisableUniformBufferFn)(HContext context, HUniformBuffer uniform_buffer);
+    typedef HStorageBuffer (*NewStorageBufferFn)(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage);
+    typedef void (*DeleteStorageBufferFn)(HContext context, HStorageBuffer storage_buffer);
+    typedef void (*SetStorageBufferDataFn)(HContext context, HStorageBuffer storage_buffer, uint32_t size, const void* data, BufferUsage buffer_usage);
+    typedef void (*SetStorageBufferSubDataFn)(HContext context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data);
+    typedef uint32_t (*GetStorageBufferSizeFn)(HContext context, HStorageBuffer storage_buffer);
+    typedef void (*EnableStorageBufferFn)(HContext context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set);
+    typedef void (*DisableStorageBufferFn)(HContext context, HStorageBuffer storage_buffer);
 
     struct GraphicsAdapterFunctionTable
     {
@@ -209,6 +218,7 @@ namespace dmGraphics
         NewTextureFn m_NewTexture;
         DeleteTextureFn m_DeleteTexture;
         SetTextureFn m_SetTexture;
+        IsTextureUploadValidFn m_IsTextureUploadValid;
         SetTextureAsyncFn m_SetTextureAsync;
         SetTextureParamsFn m_SetTextureParams;
         EnableTextureFn m_EnableTexture;
@@ -228,6 +238,13 @@ namespace dmGraphics
         SetUniformBufferFn m_SetUniformBuffer;
         EnableUniformBufferFn m_EnableUniformBuffer;
         DisableUniformBufferFn m_DisableUniformBuffer;
+        NewStorageBufferFn m_NewStorageBuffer;
+        DeleteStorageBufferFn m_DeleteStorageBuffer;
+        SetStorageBufferDataFn m_SetStorageBufferData;
+        SetStorageBufferSubDataFn m_SetStorageBufferSubData;
+        GetStorageBufferSizeFn m_GetStorageBufferSize;
+        EnableStorageBufferFn m_EnableStorageBuffer;
+        DisableStorageBufferFn m_DisableStorageBuffer;
         SetSwapIntervalFn m_SetSwapInterval;
     };
 
@@ -301,6 +318,7 @@ namespace dmGraphics
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, NewTexture); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DeleteTexture); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, SetTexture); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, IsTextureUploadValid); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, SetTextureAsync); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, SetTextureParams); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, EnableTexture); \
@@ -320,7 +338,14 @@ namespace dmGraphics
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DeleteUniformBuffer); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, SetUniformBuffer); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, EnableUniformBuffer); \
-        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DisableUniformBuffer);
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DisableUniformBuffer); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, NewStorageBuffer); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DeleteStorageBuffer); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, SetStorageBufferData); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, SetStorageBufferSubData); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetStorageBufferSize); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, EnableStorageBuffer); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DisableStorageBuffer);
 }
 
 #endif

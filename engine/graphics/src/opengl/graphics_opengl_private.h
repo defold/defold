@@ -16,6 +16,7 @@
 #define __GRAPHICS_DEVICE_OPENGL__
 
 #include <dlib/atomic.h>
+#include <dlib/hashtable.h>
 #include <dlib/math.h>
 #include <dlib/jobsystem.h>
 #include <dlib/mutex.h>
@@ -61,6 +62,7 @@ namespace dmGraphics
         HOpenglID*    m_TextureIds;
         OpenGLSampler m_Sampler;
         OpenGLSampler m_SamplerDirty;
+        uint16_t      m_AllocatedMipMapMask; // glTexImage defines each mip separately.
     };
 
     struct OpenGLTextureBinding
@@ -120,6 +122,12 @@ namespace dmGraphics
         HOpenglID     m_Id;
     };
 
+    struct OpenGLStorageBuffer
+    {
+        StorageBuffer m_BaseStorageBuffer;
+        HOpenglID     m_Id;
+    };
+
     struct OpenGLScratchUniformBuffer
     {
         const UniformBufferLayout* m_Layout;
@@ -145,6 +153,7 @@ namespace dmGraphics
         ShaderDesc::Language                m_Language;
         dmArray<OpenGLVertexAttribute>      m_Attributes;
         dmArray<OpenGLScratchUniformBuffer> m_UniformBuffers;
+        dmArray<uint32_t>                  m_StorageBufferBindings;
         Type                                m_TextureUnitTypes[DM_MAX_TEXTURE_UNITS];
     };
 
@@ -161,6 +170,12 @@ namespace dmGraphics
         dmArray<HOpenglID> m_FreeIndexes; /// contains indexes that can be reused in m_AllGLHandles
     };
 
+    struct OpenGLTextureUpload
+    {
+        HTexture      m_Texture;
+        TextureParams m_Params;
+    };
+
     struct OpenGLContext
     {
         OpenGLContext(const ContextParams& params);
@@ -173,9 +188,14 @@ namespace dmGraphics
         void*                   m_AuxContext;
         int32_atomic_t          m_AuxContextJobPending;
         int32_atomic_t          m_DeleteContextRequested;
+        int32_atomic_t          m_References; // Owner and uploads still using OpenGL on the worker.
+        bool                    m_DeletingContext;
+
+        dmHashTable64<OpenGLTextureUpload> m_PendingTextureUploads;
 
         OpenGLProgram*          m_CurrentProgram;
         OpenGLUniformBuffer*    m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
+        OpenGLStorageBuffer*    m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         OpenGLTextureBinding    m_CurrentTextures[DM_MAX_TEXTURE_UNITS];
         HRenderTarget           m_CurrentRenderTarget;
 
@@ -207,6 +227,7 @@ namespace dmGraphics
         uint32_t                m_MultiTargetRenderingSupport      : 1;
         uint32_t                m_ComputeSupport                   : 1;
         uint32_t                m_StorageBufferSupport             : 1;
+        uint32_t                m_StorageBufferUpdateBarrierPending : 1;
         uint32_t                m_InstancingSupport                : 1;
         uint32_t                m_ASTCSupport                      : 1;
         // ASTC for 2D array textures (paged atlases). Some HTML5/GLES drivers

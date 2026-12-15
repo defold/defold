@@ -15,17 +15,159 @@
 (ns editor.protobuf-types-test
   (:require [clojure.test :refer :all]
             [dynamo.graph :as g]
+            [editor.cljfx-form-view :as cljfx-form-view]
             [editor.defold-project :as project]
             [editor.editor-extensions :as extensions]
+            [editor.form :as form]
+            [editor.protobuf :as protobuf]
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
+            [editor.ui :as ui]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [service.log :as log]
             [support.test-support :refer [with-clean-system]]
-            [util.coll :as coll]))
+            [util.coll :as coll])
+  (:import [com.dynamo.graphics.proto Graphics$TextureProfiles]
+           [javafx.css PseudoClass]
+           [javafx.scene Node]
+           [javafx.scene.control Label ListView ScrollPane]
+           [javafx.scene.layout AnchorPane]))
 
 (def ^:private project-path "test/resources/all_types_project")
+
+;; Keep KTX2 Format leaves Formats editable for other image types.
+;; The flag survives serialization, and clearing it restores clean state.
+(deftest keep-ktx2-format-profile-edit
+  (test-util/with-loaded-project project-path
+    (let [node (test-util/resource-node project "/test.texture_profiles")
+          {:keys [sections form-ops]} (g/node-value node :form-data)
+          profiles-field (coll/first-where #(= [:profiles] (:path %)) (:fields (first sections)))
+          platforms-field (first (get-in profiles-field [:panel-form :sections 0 :fields]))
+          field (coll/first-where #(= [:keep-ktx2-format] (:path %))
+                                  (get-in platforms-field [:panel-form :sections 0 :fields]))
+          path [:profiles 0 :platforms 0 :keep-ktx2-format]
+          original-formats (get-in (g/node-value node :save-value) [:profiles 0 :platforms 0 :formats])
+          parent (AnchorPane.)
+          view-node (cljfx-form-view/make-form-view-node! parent node nil nil nil test-util/localization)
+
+          check-formats-editable!
+          (fn check-formats-editable! []
+            (let [rendered (promise)]
+              (g/node-value view-node :form-view)
+              (ui/run-later (deliver rendered true))
+              @rendered)
+            (let [content (.getContent ^ScrollPane (.lookup parent "ScrollPane"))
+                  ^ListView formats-list (coll/first-where
+                                           #(= [[0 :texture-format-rgba]] (vec (.getItems ^ListView %)))
+                                           (.lookupAll content ".list-view"))]
+              (is (some? formats-list))
+              (when formats-list
+                (is (false? (.isDisabled formats-list))))
+              (is (coll/any? #(= "Formats" (.getText ^Label %))
+                             (.lookupAll content ".label")))
+              (doseq [^Node checkbox (.lookupAll content ".check-box")]
+                (is (false? (.isDisabled checkbox)))))
+            (is (= original-formats (get-in (g/node-value node :save-value) [:profiles 0 :platforms 0 :formats]))))]
+
+      (is (= :boolean (:type field)))
+      (is (false? (:default field)))
+      (is (= "texture-profiles.profiles.platforms.keep-ktx2-format" (:localization-key field)))
+      (is (false? (g/node-value node :dirty)))
+      (check-formats-editable!)
+      (g/transact ((:set form-ops) (:user-data form-ops) path true))
+      (check-formats-editable!)
+      (is (true? (g/node-value node :dirty)))
+      (is (true? (get-in (->> (g/node-value node :save-value)
+                              (protobuf/map->pb Graphics$TextureProfiles)
+                              .toByteArray
+                              (protobuf/bytes->map-with-defaults Graphics$TextureProfiles))
+                         path)))
+      (g/transact ((:set form-ops) (:user-data form-ops)
+                                   [:profiles 0 :platforms 0 :formats 0 :format] :texture-format-rgb))
+      (is (= :texture-format-rgb
+             (get-in (g/node-value node :save-value) [:profiles 0 :platforms 0 :formats 0 :format])))
+      (g/transact
+        [((:set form-ops) (:user-data form-ops) [:profiles 0 :platforms 0 :formats] original-formats)
+         ((:clear form-ops) (:user-data form-ops) path)])
+      (check-formats-editable!)
+      (is (false? (g/node-value node :dirty))))))
+
+;; Missing compressors/presets return build errors without throwing.
+;; Existing compatibility checks must still block invalid builds.
+(deftest texture-profile-build-validation
+  (test-util/with-scratch-project project-path
+    (let [node (test-util/resource-node project "/test.texture_profiles")
+          form-ops (:form-ops (g/node-value node :form-data))
+          format-path [:profiles 0 :platforms 0 :formats 0]
+          valid-format {:format :texture-format-rgba
+                        :compressor "BasisU"
+                        :compressor-preset "BASISU_LOW"}]
+      (doseq [[field label] [[:compressor "Texture compressor"]
+                             [:compressor-preset "Texture compressor preset"]]
+              missing-name [nil "" "MISSING"]]
+        (g/transact (form/set-value form-ops format-path (assoc valid-format field missing-name)))
+        (let [error (test-util/build-error! node)]
+          (is (g/error? error))
+          (is (= [(str label " \"" missing-name "\" could not be found.")]
+                 (mapv (comp test-util/localization g/error-message)
+                       (:causes (g/flatten-errors error)))))))
+      (doseq [[field value message] [[:format :texture-format-rgba32f
+                                      "Texture format is not supported by the texture compressor."]
+                                     [:compressor-preset "UNCOMPRESSED"
+                                      "Texture preset is not supported by the texture compressor."]]]
+        (g/transact (form/set-value form-ops format-path (assoc valid-format field value)))
+        (let [error (test-util/build-error! node)]
+          (is (g/error? error))
+          (is (= [message]
+                 (mapv (comp test-util/localization g/error-message)
+                       (:causes (g/flatten-errors error)))))))
+      (g/transact (form/set-value form-ops format-path valid-format))
+      (with-open [_ (test-util/build! node)]
+        (is (not (g/error? (g/node-value node :build-targets))))))))
+
+;; The open form must highlight the offending field before building,
+;; and clear the error when the profile is repaired through its form operations.
+(deftest texture-profile-form-validation
+  (test-util/with-loaded-project project-path
+    (let [node (test-util/resource-node project "/test.texture_profiles")
+          form-ops (:form-ops (g/node-value node :form-data))
+          format-path [:profiles 0 :platforms 0 :formats 0]
+          valid-format {:format :texture-format-rgba
+                        :compressor "BasisU"
+                        :compressor-preset "BASISU_LOW"}
+          parent (AnchorPane.)
+          view-node (cljfx-form-view/make-form-view-node! parent node nil nil nil test-util/localization)
+          renderer (g/node-value view-node :renderer)
+          set-format! (fn set-format! [format]
+                        (ui/run-now
+                          (g/transact (form/set-value form-ops format-path format))
+                          (g/node-value view-node :form-view)))
+          find-error-fields (fn find-error-fields []
+                              (let [content (.getContent ^ScrollPane (.lookup parent "ScrollPane"))]
+                                (filterv #(.contains (.getPseudoClassStates ^Node %)
+                                                     (PseudoClass/getPseudoClass "error"))
+                                         (.lookupAll content ".ext-combo-box"))))]
+      (try
+        (doseq [[field value field-text] [[:compressor "MISSING" "MISSING"]
+                                          [:compressor-preset "MISSING" "MISSING"]
+                                          [:compressor-preset "UNCOMPRESSED" "UNCOMPRESSED"]
+                                          [:format :texture-format-rgba32f "BasisU"]]]
+          (testing (str field "=" value)
+            (set-format! (assoc valid-format field value))
+            (ui/run-now
+              (let [error-fields (find-error-fields)]
+                (is (= 1 (count error-fields)))
+                (when-let [^Node error-field (first error-fields)]
+                  (is (false? (.isDisabled error-field)))
+                  (is (coll/any? #(= field-text (.getText ^Label %))
+                                 (.lookupAll error-field ".label"))))))
+            (set-format! valid-format)
+            (ui/run-now
+              (is (coll/empty? (find-error-fields))))))
+        (finally
+          (let [deleted (ui/run-now (renderer nil))]
+            (is (not= ::timeout (deref deleted 5000 ::timeout)))))))))
 
 (deftest test-load
   (with-clean-system
@@ -66,10 +208,13 @@
                                                           "/test.tilemap"
                                                           "/test.wav"]
    "/test.collectionfactory" ["/test.collection"]
-   "/test.collectionproxy" ["/test.collection"]   
+   "/test.collectionproxy" ["/test.collection"]
    "/test.collisionobject" ["/test.tilemap"]
    "/test.cubemap" ["/builtins/graphics/particle_blob.png"]
    "/test.gltf" []
+   "/test.gltf/meshes/Cube.001_0" []
+   "/test.gltf/materials/default_0.material" ["/builtins/materials/gltf.fp"
+                                              "/builtins/materials/gltf.vp"]
    "/test.display_profiles" []
    "/test.factory" ["/test2.go"]
    "/test.font" ["/builtins/fonts/vera_mo_bd.ttf"
@@ -150,10 +295,13 @@
    "/test.cubemap" []
    "/test.display_profiles" []
    "/test.factory" []
-   "/test.font" []
+   "/test.font" ["/builtins/fonts/font-vector.fp"
+                 "/builtins/fonts/font-vector.vp"]
    "/test.fp" []
    "/test.gamepads" []
-   "/test.gltf" []
+   "/test.gltf" ["/test.gltf/materials/default_0.material"]
+   "/test.gltf/meshes/Cube.001_0" ["/test.gltf"]
+   "/test.gltf/materials/default_0.material" []
    "/test.go" []
    "/test.gui" ["/builtins/fonts/default.font"]
    "/test.gui_script" []

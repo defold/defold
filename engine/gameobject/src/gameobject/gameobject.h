@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include <dmsdk/gameobject/gameobject.h>
+#include <dmsdk/input/input.hpp>
 
 #include <dlib/easing.h>
 #include <dlib/context_registry.h>
@@ -49,11 +50,13 @@ namespace dmGameObject
 
     extern const dmhash_t UNNAMED_IDENTIFIER;
 
-    typedef struct PropertyContainer* HPropertyContainer;
+    /**
+     * Get the enum name for a result, or "<unknown dmGameObject::Result>" for an unknown value.
+     */
+    const char* GetResultLiteral(Result result);
 
     /**
-     * Create a new component type register
-     * @param regist Register
+     * Create a new component type register. Only one register may exist at a time.
      * @return Register handle
      */
     HRegister NewRegister();
@@ -79,7 +82,7 @@ namespace dmGameObject
     /**
      * Set default capacity of collections in this register. This does not affect existing collections.
      * @param regist Register
-     * @param capacity Default capacity of collections in this register (0-65534).
+     * @param capacity Default capacity of collections in this register (1-1048576).
      * @return RESULT_OK on success or RESULT_INVALID_OPERATION if max_count is not within range
      */
     Result SetCollectionDefaultCapacity(HRegister regist, uint32_t capacity);
@@ -148,7 +151,7 @@ namespace dmGameObject
      *
      * @param collection Gameobject collection to spawn into
      * @param collection_desc Description data of collections
-     * @param id_prefix Identifier prefix, must start with a forward slash (/) and must be unique within the collection. Pass nullptr to use the default identifier (e.g. /collection1, /collection2 etc.).
+     * @param id_prefix Identifier prefix, must start with a forward slash (/) and must be unique within the collection. Pass nullptr to generate a prefix such as /__collection0.
      * @param property_containers Serialized property buffers hashtable (key: game object identifier, value: property buffer)
      * @param position Position for the root object
      * @param rotation Rotation for the root object
@@ -167,14 +170,43 @@ namespace dmGameObject
      */
     void DeleteAll(HCollection collection);
 
+    enum ComponentLookupResult
+    {
+        COMPONENT_LOOKUP_OK,
+        COMPONENT_LOOKUP_WRONG_COLLECTION,
+        COMPONENT_LOOKUP_INSTANCE_NOT_FOUND,
+        COMPONENT_LOOKUP_COMPONENT_NOT_FOUND,
+        COMPONENT_LOOKUP_UNKNOWN_TYPE,
+        COMPONENT_LOOKUP_WRONG_TYPE,
+    };
+
+    // Look up a resolved component URL in the supplied collection. The expected extension can be null.
+    // Writes the component and world on success. On a type mismatch, out_actual_type can receive the actual type name.
+    ComponentLookupResult GetComponentFromURL(HCollection collection, const dmMessage::URL& receiver,
+                                              const char* component_ext, HComponent* out_component, HComponentWorld* out_world, const char** out_actual_type);
+
     /**
-     * Set instance identifier. Must be unique within the collection.
+     * Set an identifier unique within the collection before the instance's first init.
      * @param collection Collection
      * @param instance Instance
      * @param identifier Identifier
      * @return RESULT_OK on success
      */
     Result SetIdentifier(HCollection collection, HInstance instance, const char* identifier);
+
+    /**
+     * Get the generation encoded in an instance handle.
+     * @param instance Game object instance
+     * @return Instance generation, or zero for an invalid handle encoding
+     */
+    uint32_t GetInstanceGeneration(HGameObject instance);
+
+    /**
+     * Test whether an instance handle identifies a live game object.
+     * @param instance Game object instance
+     * @return True if the instance is live
+     */
+    bool IsValid(HGameObject instance);
 
     /**
      * Get component index from component identifier. This function has complexity O(n), where n is the number of components of the instance.
@@ -184,6 +216,9 @@ namespace dmGameObject
      * @return RESULT_OK if the comopnent was found
      */
     Result GetComponentIndex(HInstance instance, dmhash_t component_id, uint16_t* component_index);
+
+    // Returns the current address of a live component in the supplied collection.
+    dmMessage::URL GetComponentURL(HCollection collection, HGameObject owner, uint16_t component_index);
 
     /**
      * Initializes all game object instances in the supplied collection.
@@ -222,10 +257,10 @@ namespace dmGameObject
 
     /**
      * Performs clean up of the register after update, such as deleting all collections scheduled for delete.
-     * @param reg Game object register
+     * @param regist Game-object register
      * @return True on success
      */
-    bool PostUpdate(HRegister reg);
+    bool PostUpdate(HRegister regist);
 
     /**
      * Dispatches input actions to the input focus stacks in the supplied game object collection.
@@ -234,6 +269,10 @@ namespace dmGameObject
      * @param input_action_count Number of input actions
      */
     UpdateResult DispatchInput(HCollection collection, InputAction* input_actions, uint32_t input_action_count);
+
+    // Dispatch the input-owned batch through its iterator. Consumed actions are
+    // skipped; component callbacks borrow one compatibility action at a time.
+    UpdateResult DispatchInput(HCollection collection, dmInput::HContext input);
 
     void AcquireInputFocus(HCollection collection, HInstance instance);
     void ReleaseInputFocus(HCollection collection, HInstance instance);
@@ -256,7 +295,7 @@ namespace dmGameObject
     /**
      * Retrieve a register from the specified collection
      * @param collection Game object collection
-     * @return The register bound to the specified collection
+     * @return The register bound to the specified collection, or 0 if the collection is invalid or stale
      */
     HRegister GetRegister(HCollection collection);
 
@@ -292,6 +331,8 @@ namespace dmGameObject
 
     /**
      * Retrieve a property from a component.
+     * Euler rotation properties have no writable value pointer. Use SetProperty
+     * to update them so the quaternion is committed immediately.
      * @param instance Instance of the game object
      * @param component_id [type:dmhash_t] Id of the component
      * @param property_id [type:dmhash_t] Id of the property

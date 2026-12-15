@@ -20,6 +20,7 @@
             [internal.graph :as ig]
             [internal.graph.error-values :as ie]
             [internal.graph.types :as gt]
+            [internal.invalidate-counters :as ic]
             [internal.util :as util]
             [plumbing.core :as pc]
             [schema.core :as s]
@@ -450,7 +451,7 @@
   [basis cache initial-invalidate-counters]
   (assert (ig/graph? basis))
   (assert (c/cache? cache))
-  (assert (map? initial-invalidate-counters))
+  (assert (ic/counters? initial-invalidate-counters))
   {:basis basis
    :cache cache ; cache from the system
    :initial-invalidate-counters initial-invalidate-counters
@@ -464,15 +465,15 @@
   [options]
   (validate-evaluation-context-options options)
   (cond-> (assoc options
-                 :local (atom {})
-                 :hits (atom [])
-                 :in-production #{})
+            :local (atom {})
+            :hits (atom [])
+            :in-production #{})
 
-          (not (:no-local-temp options))
-          (assoc :local-temp (atom {}))
+    (not (:no-local-temp options))
+    (assoc :local-temp (atom {}))
 
-          (not (contains? options :tx-data-context))
-          (assoc :tx-data-context (atom {}))))
+    (not (contains? options :tx-data-context))
+    (assoc :tx-data-context (atom {}))))
 
 (defn pruned-evaluation-context
   "Selectively filters out cache entries from the supplied evaluation context.
@@ -508,10 +509,10 @@
 
 (defn- apply-dry-run-cache [evaluation-context]
   (cond-> evaluation-context
-          (:dry-run evaluation-context)
-          (assoc :local (atom @(:local evaluation-context))
-                 :local-temp (some-> (:local-temp evaluation-context) deref atom)
-                 :hits (atom @(:hits evaluation-context)))))
+    (:dry-run evaluation-context)
+    (assoc :local (atom @(:local evaluation-context))
+           :local-temp (some-> (:local-temp evaluation-context) deref atom)
+           :hits (atom @(:hits evaluation-context)))))
 
 (defn node-value
   "Get a value, possibly cached, from a node. This is the entry point
@@ -779,9 +780,11 @@
 ;;; ----------------------------------------
 ;;; Parsing defnode forms
 
+(def synthesized-arguments #{:_this :_evaluation-context})
+
 (defn- all-available-arguments
   [description]
-  (set/union #{:_this :_evaluation-context}
+  (set/union synthesized-arguments
              (util/key-set (:input description))
              (util/key-set (:property description))
              (util/key-set (:output description))))
@@ -970,11 +973,11 @@
                        (let [cls (resolve form)]
                          (->ClassType cls cls)))))
     (cond-> {:value-type typeref :flags (if multivalued? #{:collection} #{})}
-            ;; When we run the bundle, compilation is long past, we we
-            ;; need to re-register the automatic types at runtime. defnode
-            ;; emits code to do that, based on the types we collect here
-            (some? autotype-form)
-            (assoc :register-type-info {(ref-key typeref) autotype-form}))))
+      ;; When we run the bundle, compilation is long past, we we
+      ;; need to re-register the automatic types at runtime. defnode
+      ;; emits code to do that, based on the types we collect here
+      (some? autotype-form)
+      (assoc :register-type-info {(ref-key typeref) autotype-form}))))
 
 (defn- macro-expression?
   [form]
@@ -1050,11 +1053,11 @@
         prop-value-fn (-> propdef :value :fn)
         outdef (cond-> (dissoc propdef :setter :dynamics :statics :value :default)
 
-                       (some? prop-value-fn)
-                       (assoc :fn prop-value-fn)
+                 (some? prop-value-fn)
+                 (assoc :fn prop-value-fn)
 
-                       (nil? prop-value-fn)
-                       (assoc :fn ::default-fn :default-fn-label klabel))
+                 (nil? prop-value-fn)
+                 (assoc :fn ::default-fn :default-fn-label klabel))
         desc {:register-type-info register-type-info
               :property {klabel propdef}
               :property-order-decl (if (contains? intrinsic-properties klabel) [] [klabel])
@@ -1125,7 +1128,8 @@
   ([l r]
    {:property (merge-with merge (:property l) (:property r))
     :input (merge-with merge (:input l) (:input r))
-    :output (merge-with merge (:output l) (:output r))
+    ;; An output override replaces the producer and its dependency metadata.
+    :output (merge (:output l) (:output r))
     :supertypes (into (:supertypes l) (:supertypes r))
     :register-type-info (into (or (:register-type-info l) {}) (:register-type-info r))
     ;; Display order gets resolved at runtime
@@ -1141,9 +1145,9 @@
 
 (defn- defer-display-order-resolution
   [tree]
-  (assoc tree :property-display-order
-         `(merge-display-order ~(:display-order-decl tree) ~(:property-order-decl tree)
-                               ~@(map property-display-order (:supertypes tree)))))
+  (assoc tree
+    :property-display-order `(merge-display-order ~(:display-order-decl tree) ~(:property-order-decl tree)
+                                                  ~@(map property-display-order (:supertypes tree)))))
 
 (defn- update-fn-maps [tree f]
   (-> tree
@@ -1152,14 +1156,14 @@
                           (into {}
                                 (map (fn [[property-label propdef]]
                                        [property-label (cond-> propdef
-                                                               (some? (-> propdef :value :fn))
-                                                               (update :value f)
+                                                         (some? (-> propdef :value :fn))
+                                                         (update :value f)
 
-                                                               (some? (-> propdef :default :fn))
-                                                               (update :default f)
+                                                         (some? (-> propdef :default :fn))
+                                                         (update :default f)
 
-                                                               (some? (-> propdef :dynamics))
-                                                               (update :dynamics (partial coll/map-vals f)))]))
+                                                         (some? (-> propdef :dynamics))
+                                                         (update :dynamics (partial coll/map-vals f)))]))
                                 properties)))))
 
 (defn- wrap-constant-fn? [fn]
@@ -1198,17 +1202,22 @@
 (defn- remove-annotations [description]
   (update-fn-maps description #(dissoc % :annotations)))
 
-(defn- prop+args [[pname pdef]]
-  (into #{pname} (:arguments pdef)))
-
 (defn- attach-declared-properties-output
   [description]
-  (let [publics (apply disj (reduce into #{} (map prop+args (:property description))) intrinsic-properties)]
+  (let [properties (apply dissoc (:property description) intrinsic-properties)
+        property-labels (coll/key-set properties)
+
+        ;; Use the getter and dynamics that survived property inheritance.
+        dependencies
+        (coll/into-> (coll/vals properties) property-labels
+          (mapcat (fn [{:keys [value dynamics]}]
+                    (into [value] (coll/vals dynamics))))
+          (mapcat :dependencies))]
     (assoc-in description [:output :_declared-properties]
               {:value-type (->ValueTypeRef :dynamo.graph/Properties)
                :flags #{:cached}
-               :arguments publics
-               :dependencies publics})))
+               :arguments property-labels
+               :dependencies dependencies})))
 
 (defn- attach-declared-properties-behavior
   [description]
@@ -1222,32 +1231,30 @@
 (defn- attach-declared-property
   [{:keys [property] :as description}]
   (assoc description
-         :declared-property (into #{}
-                                  (comp (map key)
-                                        (remove intrinsic-properties))
-                                  property)))
+    :declared-property (into #{}
+                             (comp (map key)
+                                   (remove intrinsic-properties))
+                             property)))
 
-(defn- all-subtree-dependencies
-  [tree]
-  (into #{}
-        (mapcat :dependencies)
-        (tree-seq map? vals tree)))
-
-(defn- merge-property-dependencies
-  [tree]
-  (update tree :property
-          (fn [properties]
-            (reduce-kv
-              (fn [props pname pdef]
-                (update-in props [pname :dependencies] #(disj (into-set % (all-subtree-dependencies pdef)) pname)))
-              properties
-              properties))))
-
-(defn- apply-property-dependencies-to-outputs
+(defn- apply-property-getter-dependencies-to-outputs
   [tree]
   (reduce-kv
-    (fn [tree pname pdef]
-      (update-in tree [:output pname :dependencies] #(into-set % (:dependencies pdef))))
+    (fn [tree property-label property]
+      (let [output (get-in tree [:output property-label])
+            arguments (:arguments output)
+
+            ;; An explicit output can read its same-named property's getter.
+            ;; Dependency traversal resolves that label to the output itself,
+            ;; so include the getter's dependencies to invalidate the output
+            ;; when they change. A ^:raw argument bypasses the getter and
+            ;; depends only on the stored property value.
+            dependencies
+            (cond-> arguments
+              (and (explicit? output)
+                   (contains? arguments property-label)
+                   (not (get-in output [:annotations property-label :raw])))
+              (into (get-in property [:value :dependencies])))]
+        (assoc-in tree [:output property-label :dependencies] dependencies)))
     tree
     (:property tree)))
 
@@ -1261,8 +1268,7 @@
       wrap-constant-fns
       defer-display-order-resolution
       extract-fn-arguments
-      merge-property-dependencies
-      apply-property-dependencies-to-outputs
+      apply-property-getter-dependencies-to-outputs
       attach-declared-properties-output
       attach-input-dependencies
       attach-property-behaviors
@@ -1295,20 +1301,20 @@
                           (:output node-type-def))
         prop-defs (reduce (fn [prop-defs [property-label prop-def]]
                             (cond-> prop-defs
-                                    (should-def-fn? (-> prop-def :value :fn))
-                                    (update :value conj [[:property property-label :value] (-> prop-def :value :fn)])
+                              (should-def-fn? (-> prop-def :value :fn))
+                              (update :value conj [[:property property-label :value] (-> prop-def :value :fn)])
 
-                                    (should-def-fn? (-> prop-def :default :fn))
-                                    (update :default conj [[:property property-label :default] (-> prop-def :default :fn)])
+                              (should-def-fn? (-> prop-def :default :fn))
+                              (update :default conj [[:property property-label :default] (-> prop-def :default :fn)])
 
-                                    (some? (:dynamics prop-def))
-                                    (update :dynamics into (keep (fn [[dynamic-label {:keys [fn] :as _dyndef}]]
-                                                                   (when (should-def-fn? fn)
-                                                                     [[:property property-label :dynamics dynamic-label] fn]))
-                                                                 (:dynamics prop-def)))
+                              (some? (:dynamics prop-def))
+                              (update :dynamics into (keep (fn [[dynamic-label {:keys [fn] :as _dyndef}]]
+                                                             (when (should-def-fn? fn)
+                                                               [[:property property-label :dynamics dynamic-label] fn]))
+                                                           (:dynamics prop-def)))
 
-                                    (should-def-fn? (-> prop-def :setter :fn))
-                                    (update :setter conj [[:property property-label :setter] (-> prop-def :setter :fn)])))
+                              (should-def-fn? (-> prop-def :setter :fn))
+                              (update :setter conj [[:property property-label :setter] (-> prop-def :setter :fn)])))
                           {:value []
                            :default []
                            :dynamics []

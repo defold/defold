@@ -23,6 +23,7 @@ import javafx.application.Platform;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.Callable;
 
 public final class MacOSDockMenu {
     // Cocoa keeps the native menu and callback addresses for the application's
@@ -61,16 +62,39 @@ public final class MacOSDockMenu {
         sendVoid(menuItem, "setTitle:", string(label));
     }
 
-    private static void checkEventThread() {
-        if (!Platform.isFxApplicationThread()) {
-            throw new IllegalStateException("The macOS Dock menu must be accessed on the JavaFX thread");
+    public static <T> T withClipboardShortcuts(Callable<T> showDialog) throws Exception {
+        checkEventThread();
+        Pointer mainMenu = INSTANCE.send(INSTANCE.application(), "mainMenu");
+        Pointer items = INSTANCE.send(mainMenu, "itemArray");
+        Pointer appMenu = INSTANCE.send(INSTANCE.send(items, "firstObject"), "submenu");
+        // AppKit routes the file panel's keyboard shortcuts from within the application menu.
+        try (var copy = INSTANCE.addClipboardShortcut(appMenu, "Copy", "copy:", "c");
+             var paste = INSTANCE.addClipboardShortcut(appMenu, "Paste", "paste:", "v")) {
+            return showDialog.call();
         }
     }
 
-    private void createMenu() {
+    private AutoCloseable addClipboardShortcut(Pointer menu, String title, String action, String key) {
+        Pointer item = send(menu, "addItemWithTitle:action:keyEquivalent:", string(title), selector(action), string(key));
+        sendVoid(item, "setAllowsKeyEquivalentWhenHidden:", (byte) 1);
+        sendVoid(item, "setHidden:", (byte) 1);
+        return () -> sendVoid(menu, "removeItem:", item);
+    }
+
+    private static void checkEventThread() {
+        if (!Platform.isFxApplicationThread()) {
+            throw new IllegalStateException("macOS menus must be accessed on the JavaFX thread");
+        }
+    }
+
+    private Pointer application() {
         objc = NativeLibrary.getInstance("objc", Map.of(Library.OPTION_STRING_ENCODING, StandardCharsets.UTF_8.name()));
         objcMsgSend = objc.getFunction("objc_msgSend");
-        Pointer application = send(objcClass("NSApplication"), "sharedApplication");
+        return send(objcClass("NSApplication"), "sharedApplication");
+    }
+
+    private void createMenu() {
+        Pointer application = application();
         Pointer delegate = send(application, "delegate");
         if (delegate == null) {
             throw new IllegalStateException("The macOS application delegate is not available");

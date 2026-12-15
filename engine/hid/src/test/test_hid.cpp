@@ -27,19 +27,7 @@
 #include <platform/platform_window_constants.h>
 
 #if defined(ANDROID) || defined(__ANDROID__) || defined(__EMSCRIPTEN__)
-#include <glfw/glfw.h>
-
-#if !defined(GLFW_JOYSTICK_DEVICE_GUID_LENGTH)
-extern "C" void glfwCreateJoystickDeviceGuid(unsigned short bus,
-                                             unsigned short vendor,
-                                             unsigned short product,
-                                             unsigned short version,
-                                             const char* vendor_name,
-                                             const char* product_name,
-                                             unsigned char driver_signature,
-                                             unsigned char driver_data,
-                                             char guid[dmHID::MAX_GAMEPAD_GUID_LENGTH + 1]);
-#endif
+#include <native/native.h>
 #endif
 
 class HIDTest : public jc_test_base_class
@@ -114,6 +102,71 @@ TEST_F(HIDTest, Keyboard)
     // Assert released
     for (uint32_t i = 0; i < dmHID::MAX_KEY_COUNT; ++i)
         ASSERT_FALSE(dmHID::GetKey(&packet, (dmHID::Key)i));
+}
+
+// Verifies a full keyboard text packet excludes the terminator from its size.
+TEST_F(HIDTest, FullTextPacket)
+{
+    dmHID::Update(m_Context);
+    for (uint32_t i = 0; i < dmHID::MAX_CHAR_COUNT; ++i)
+    {
+        dmHID::AddKeyboardChar(m_Context, 'a');
+    }
+
+    dmHID::TextPacket packet;
+    ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &packet));
+    ASSERT_EQ(dmHID::MAX_CHAR_COUNT - 1, packet.m_Size);
+    ASSERT_EQ('\0', packet.m_Text[dmHID::MAX_CHAR_COUNT - 1]);
+}
+
+// Verifies truncated marked text reports the bytes stored before the terminator.
+TEST_F(HIDTest, FullMarkedTextPacket)
+{
+    dmHID::Update(m_Context);
+    char text[dmHID::MAX_CHAR_COUNT + 1];
+    memset(text, 'a', sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    dmHID::SetMarkedText(m_Context, text);
+
+    dmHID::MarkedTextPacket packet;
+    ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &packet));
+    ASSERT_TRUE(packet.m_HasText);
+    ASSERT_EQ(dmHID::MAX_CHAR_COUNT - 1, packet.m_Size);
+    ASSERT_EQ('\0', packet.m_Text[dmHID::MAX_CHAR_COUNT - 1]);
+}
+
+// Both HID text producers must keep the entire final UTF-8 character or leave it out.
+TEST_F(HIDTest, Utf8TextPacketBoundary)
+{
+    dmHID::Update(m_Context);
+    const uint32_t capacity = dmHID::MAX_CHAR_COUNT - 1;
+    for (uint32_t prefix = capacity - 2; prefix <= capacity - 1; ++prefix)
+    {
+        char text[dmHID::MAX_CHAR_COUNT + 1];
+        memset(text, 'a', prefix);
+        memcpy(text + prefix, "\xc3\xa9", 3);
+        const uint32_t expected_size = prefix + 2 <= capacity ? prefix + 2 : prefix;
+
+        for (uint32_t i = 0; i < prefix; ++i)
+        {
+            dmHID::AddKeyboardChar(m_Context, 'a');
+        }
+
+        dmHID::AddKeyboardChar(m_Context, 0x00e9);
+        dmHID::TextPacket keyboard;
+        ASSERT_TRUE(dmHID::GetTextPacket(m_Context, &keyboard));
+        EXPECT_EQ(expected_size, keyboard.m_Size);
+        EXPECT_EQ(0, memcmp(text, keyboard.m_Text, expected_size));
+        EXPECT_EQ('\0', keyboard.m_Text[expected_size]);
+
+        dmHID::SetMarkedText(m_Context, text);
+        dmHID::MarkedTextPacket marked;
+        ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &marked));
+        EXPECT_TRUE(marked.m_HasText);
+        EXPECT_EQ(expected_size, marked.m_Size);
+        EXPECT_EQ(0, memcmp(text, marked.m_Text, expected_size));
+        EXPECT_EQ('\0', marked.m_Text[expected_size]);
+    }
 }
 
 TEST_F(HIDTest, Mouse)
@@ -423,6 +476,7 @@ static void AssertGamepadGuidEqual(const dmHID::GamepadGuid& expected, const dmH
     ASSERT_EQ(expected.m_DriverData,      actual.m_DriverData);
 }
 
+// Verifies SDL-compatible GUIDs and keeps the native platform and HID encodings consistent.
 TEST(HIDGuidTest, CreateGUID)
 {
     struct GuidTestCase
@@ -472,21 +526,21 @@ TEST(HIDGuidTest, CreateGUID)
         ASSERT_STREQ(cases[i].m_Expected, guid_string);
 
 #if defined(ANDROID) || defined(__ANDROID__) || defined(__EMSCRIPTEN__)
-        char glfw_guid[dmHID::MAX_GAMEPAD_GUID_LENGTH + 1];
-        glfwCreateJoystickDeviceGuid(cases[i].m_Bus,
-                                     cases[i].m_Vendor,
-                                     cases[i].m_Product,
-                                     cases[i].m_Version,
-                                     cases[i].m_VendorName,
-                                     cases[i].m_ProductName,
-                                     cases[i].m_DriverSignature,
-                                     cases[i].m_DriverData,
-                                     glfw_guid);
+        char native_guid[dmHID::MAX_GAMEPAD_GUID_LENGTH + 1];
+        dmNativeCreateJoystickDeviceGuid(cases[i].m_Bus,
+                                         cases[i].m_Vendor,
+                                         cases[i].m_Product,
+                                         cases[i].m_Version,
+                                         cases[i].m_VendorName,
+                                         cases[i].m_ProductName,
+                                         cases[i].m_DriverSignature,
+                                         cases[i].m_DriverData,
+                                         native_guid);
 
-        dmHID::GamepadGuid parsed_glfw_guid;
-        ASSERT_TRUE(dmHID::ParseGamepadGuid(glfw_guid, &parsed_glfw_guid));
-        AssertGamepadGuidEqual(reference, parsed_glfw_guid);
-        ASSERT_STREQ(reference_guid, glfw_guid);
+        dmHID::GamepadGuid parsed_native_guid;
+        ASSERT_TRUE(dmHID::ParseGamepadGuid(native_guid, &parsed_native_guid));
+        AssertGamepadGuidEqual(reference, parsed_native_guid);
+        ASSERT_STREQ(reference_guid, native_guid);
 #endif
     }
 

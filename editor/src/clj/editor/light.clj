@@ -37,7 +37,7 @@
             [editor.validation :as validation]
             [util.array :as array]
             [util.coll :as coll])
-  (:import [com.jogamp.opengl GL GL2]
+  (:import [com.jogamp.opengl GL GL3]
            [javax.vecmath Matrix3d Matrix4d Point3d Quat4d Tuple3d Vector3d]))
 
 (set! *warn-on-reflection* true)
@@ -313,7 +313,7 @@
             vbuf
             renderables)))
 
-(defn- render-light-icon-impl [^GL2 gl render-args renderables renderable-count]
+(defn- render-light-icon-impl [^GL3 gl render-args renderables renderable-count]
   (let [renderable-count (long renderable-count)]
     (when (pos? renderable-count)
       (let [camera (:camera render-args)
@@ -323,7 +323,7 @@
           pass/transparent
           (let [vbuf (vbuf-push-light-icon-quads! (->tex-color-vtx (* renderable-count 6)) camera viewport renderables light-icon-render-color)
                 vertex-binding (vtx/use-with ::light-icon vbuf light-icon-shader)]
-            (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL2/GL_FILL)
+            (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_FILL)
             (gl/gl-enable gl GL/GL_BLEND)
             (.glBlendFunc gl GL/GL_SRC_ALPHA GL/GL_ONE_MINUS_SRC_ALPHA)
             (try
@@ -332,7 +332,7 @@
                 (.glDrawArrays gl GL/GL_TRIANGLES 0 (count vbuf)))
               (finally
                 (gl/gl-disable gl GL/GL_BLEND)
-                (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL2/GL_FILL))))
+                (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_FILL))))
 
           pass/selection
           (let [vbuf (vbuf-push-light-icon-quads! (->selection-icon-vtx (* renderable-count 6)) camera viewport renderables light-icon-picking-color)
@@ -341,7 +341,7 @@
               (shader/set-samplers-by-index light-icon-selection-shader gl 0 (:texture-units icon-gpu-texture))
               (.glDrawArrays gl GL/GL_TRIANGLES 0 (count vbuf)))))))))
 
-(defn- render-point-outline-impl [^GL2 gl render-args renderables renderable-count]
+(defn- render-point-outline-impl [^GL3 gl render-args renderables renderable-count]
   (assert (= pass/outline (:pass render-args)))
   (let [camera (:camera render-args)
         vbuf (persistent!
@@ -399,7 +399,7 @@
               initial-vbuf
               renderables))))
 
-(defn- render-directional-outline-impl [^GL2 gl render-args renderables renderable-count]
+(defn- render-directional-outline-impl [^GL3 gl render-args renderables renderable-count]
   (assert (= pass/outline (:pass render-args)))
   (let [renderable-count (long renderable-count)
         vbuf-tris (vbuf-push-directional-outlines!
@@ -419,12 +419,12 @@
       (try
         (when (pos? (count vbuf-tris))
           (let [vb (vtx/use-with ::light-directional-gizmo-tris vbuf-tris outline-shader)]
-            (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL2/GL_FILL)
+            (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_FILL)
             (try
               (gl/with-gl-bindings gl render-args [outline-shader vb]
                 (.glDrawArrays gl GL/GL_TRIANGLES 0 (count vbuf-tris)))
               (finally
-                (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL2/GL_LINE)))))
+                (.glPolygonMode gl GL/GL_FRONT_AND_BACK GL3/GL_LINE)))))
         (let [vb (vtx/use-with ::light-directional-gizmo-lines vbuf-lines outline-shader)]
           (gl/with-gl-bindings gl render-args [outline-shader vb]
             (.glDrawArrays gl GL/GL_LINES 0 (count vbuf-lines))))
@@ -435,7 +435,7 @@
   (fn [gl render-args renderables renderable-count]
     (render-fn gl render-args (mapv unify-scale renderables) renderable-count)))
 
-(defn- render-spot-outline-impl [^GL2 gl render-args renderables _renderable-count]
+(defn- render-spot-outline-impl [^GL3 gl render-args renderables _renderable-count]
   (assert (= pass/outline (:pass render-args)))
   (let [visible-gizmos (filterv light-gizmo-visible? renderables)]
     (when (pos? (count visible-gizmos))
@@ -472,7 +472,7 @@
 (def ^:private render-directional-outline (wrap-uniform-scale render-directional-outline-impl))
 (def ^:private render-spot-outline (wrap-uniform-scale render-spot-outline-impl))
 
-(defn- render-area-outline [^GL2 gl render-args renderables renderable-count]
+(defn- render-area-outline [^GL3 gl render-args renderables renderable-count]
   (assert (= pass/outline (:pass render-args)))
   (let [vbuf
         (persistent!
@@ -484,12 +484,17 @@
                       ^Vector3d scale (:world-scale renderable)
                       half-width (* 0.5 (double width) (Math/abs (.x scale)))
                       half-height (* 0.5 (double height) (Math/abs (.y scale)))
-                      depth (* (double range) (double (renderable-min-scale renderable)))
-                      arrow-size (min (* 0.2 depth) (max half-width half-height))
 
-                      transform (Matrix4d. ^Quat4d (:world-rotation renderable)
-                                           ^Vector3d (:world-translation renderable)
-                                           1.0)
+                      depth
+                      (* (double range) (double (renderable-min-scale renderable)))
+
+                      arrow-size
+                      (min (* 0.2 depth) (max half-width half-height))
+
+                      transform
+                      (Matrix4d. ^Quat4d (:world-rotation renderable)
+                                 ^Vector3d (:world-translation renderable)
+                                 1.0)
 
                       [cr cg cb] (colors/renderable-outline-color renderable)]
                   (reduce
@@ -511,7 +516,8 @@
       (gl/gl-enable gl GL/GL_DEPTH_TEST)
       (.glDepthMask gl false)
       (try
-        (let [binding (vtx/use-with ::light-area-gizmo-lines vbuf outline-shader)]
+        (let [binding
+              (vtx/use-with ::light-area-gizmo-lines vbuf outline-shader)]
           (gl/with-gl-bindings gl render-args [outline-shader binding]
             (.glDrawArrays gl GL/GL_LINES 0 (count vbuf))))
         (finally
@@ -525,6 +531,7 @@
 
 (defn- area-light-preview-fn [_visibility-aabb user-data prop-kw->override-value]
   (let [overrides (select-keys prop-kw->override-value [:width :height :range])
+
         {:keys [width height range] :as user-data}
         (-> user-data
             (merge overrides)
@@ -535,12 +542,13 @@
   (let [aabb (area-light-aabb width height range)
         icon-gpu-texture @icon-area-gpu-texture-delay
 
-        preview-light {:light-type :area
-                       :color color
-                       :intensity intensity
-                       :range range
-                       :width width
-                       :height height}]
+        preview-light
+        {:light-type :area
+         :color color
+         :intensity intensity
+         :range range
+         :width width
+         :height height}]
     {:node-id node-id
      :aabb aabb
      :renderable {:render-fn render-light-icon
@@ -881,18 +889,21 @@
   [:scale-x :scale-y :scale-xy :scale-uniform])
 
 (defmethod scene-tools/manip-scale ::AreaLightNode [node-id ^Vector3d delta manip-phase initial-evaluation-context]
-  (let [width (properties/scale-by-absolute-value-and-round
-                (g/node-value node-id :width initial-evaluation-context)
-                (.x delta))
+  (let [width
+        (properties/scale-by-absolute-value-and-round
+          (g/node-value node-id :width initial-evaluation-context)
+          (.x delta))
 
-        height (properties/scale-by-absolute-value-and-round
-                 (g/node-value node-id :height initial-evaluation-context)
-                 (.y delta))
+        height
+        (properties/scale-by-absolute-value-and-round
+          (g/node-value node-id :height initial-evaluation-context)
+          (.y delta))
 
         ;; Dimension handles leave Z at one; uniform scaling also changes range.
-        range (properties/scale-by-absolute-value-and-round
-                (g/node-value node-id :range initial-evaluation-context)
-                (.z delta))]
+        range
+        (properties/scale-by-absolute-value-and-round
+          (g/node-value node-id :range initial-evaluation-context)
+          (.z delta))]
     (case manip-phase
       :manip-phase/commit
       {:manip/tx-data (g/set-properties node-id :width width :height height :range range)}

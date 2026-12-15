@@ -88,7 +88,6 @@ public class FolderPublisher extends Publisher {
             }
 
             writtenFiles.clear();
-            entries.clear();
 
             logger.info("FolderPublisher initialized with output directory: %s", this.outputDirectory.getAbsolutePath());
         } catch (IOException exception) {
@@ -110,9 +109,7 @@ public class FolderPublisher extends Publisher {
         final String archiveEntryHexdigest = entry.getHexDigest();
         final String archiveEntryName = entry.getName();
         final String fileName = (archiveEntryHexdigest != null) ? archiveEntryHexdigest : archiveEntryName;
-        
-        entries.put(archiveEntryName, entry);
-        
+
         // Skip if file already written (duplicate entry)
         if (!writtenFiles.add(fileName)) {
             return;
@@ -141,9 +138,7 @@ public class FolderPublisher extends Publisher {
         final String archiveEntryHexdigest = entry.getHexDigest();
         final String archiveEntryName = entry.getName();
         final String fileName = (archiveEntryHexdigest != null) ? archiveEntryHexdigest : archiveEntryName;
-        
-        entries.put(archiveEntryName, entry);
-        
+
         // Skip if file already written (duplicate entry)
         if (!writtenFiles.add(fileName)) {
             entry.setDuplicatedDataBlob(true);
@@ -167,4 +162,4 @@ public class FolderPublisher extends Publisher {
             throw new CompileExceptionError("Unable to write file for liveupdate resource: " + exception.getMessage(), exception);
         }
     }
-} 
+}

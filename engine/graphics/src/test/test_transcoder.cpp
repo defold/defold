@@ -14,15 +14,18 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <atomic>
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 
 #include <dlib/array.h>
+#include <dlib/thread.h>
 #include <basis/transcoder/basisu_transcoder.h>
 
 #include "graphics.h"
 
 #include "test_transcoder_assets.h"
+#include "test_transcoder_ktx2_assets.h"
 
 // Same limit res_texture.cpp uses for the output arrays it hands to Transcode()
 static const uint32_t MAX_MIPMAP_COUNT = 15;
@@ -112,6 +115,58 @@ static uint32_t GetPayloadPixelCount()
     EXPECT_EQ(0U, rgba_size % 4);
     return rgba_size / 4;
 }
+
+#if defined(DM_HAS_THREADS)
+struct FirstTranscode
+{
+    std::atomic<bool>* m_Finished;
+    bool               m_Success;
+};
+
+static bool TranscodeUastc()
+{
+    uint32_t compressed_size = sizeof(UASTC_BASIS);
+    dmGraphics::TextureImage::Image image = {};
+    image.m_MipMapSize.m_Count = 1;
+    image.m_MipMapSizeCompressed.m_Data = &compressed_size;
+    image.m_MipMapSizeCompressed.m_Count = 1;
+    uint8_t* pixels = 0;
+    uint32_t size = 0;
+    uint32_t num_mips = 1;
+    bool success = dmGraphics::Transcode("first-use.basis", &image, 1, (uint8_t*)UASTC_BASIS,
+                                         dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_4X4,
+                                         &pixels, &size, &num_mips);
+    // One 16x16 mip contains 16 ASTC 4x4 blocks of 16 bytes each.
+    bool valid = success && pixels && size == 256 && num_mips == 1;
+    delete[] pixels;
+    return valid;
+}
+
+static void FirstTranscodeFromThread(void* data)
+{
+    FirstTranscode* first = (FirstTranscode*)data;
+    first->m_Success = TranscodeUastc();
+    first->m_Finished->store(true, std::memory_order_relaxed);
+}
+
+// Keep first: TSAN must detect unsynchronized first-use state without depending on overlapping calls (#13755).
+TEST(Transcode, FirstUseIsSynchronized)
+{
+    std::atomic<bool> finished(false);
+    FirstTranscode first = { &finished, false };
+    dmThread::Thread thread = dmThread::New(FirstTranscodeFromThread, 0x80000, &first, "Transcode");
+    // Order execution without publishing the initializer's writes. The transcoder
+    // must supply its own synchronization; joining here would hide the old race.
+    while (!finished.load(std::memory_order_relaxed))
+    {
+    }
+
+    bool success = TranscodeUastc();
+    dmThread::Join(thread);
+    EXPECT_TRUE(first.m_Success);
+    EXPECT_TRUE(success);
+}
+#endif
 
 TEST(Transcode, UncompressedSliceSizeTextureArray)
 {
@@ -272,6 +327,44 @@ TEST(Transcode, RuntimeDisabledCodecs)
     ASSERT_FALSE(basist::basis_is_format_supported(basist::transcoder_texture_format::cTFBC6H, basist::basis_tex_format::cUASTC_HDR_4x4));
     ASSERT_FALSE(basist::basis_is_format_supported(basist::transcoder_texture_format::cTFBC6H, basist::basis_tex_format::cASTC_HDR_6x6));
     ASSERT_FALSE(basist::basis_is_format_supported(basist::transcoder_texture_format::cTFBC6H, basist::basis_tex_format::cUASTC_HDR_6x6_INTERMEDIATE));
+}
+
+TEST(Transcode, ImportedKtx2DesktopAndMobileTargets)
+{
+    const dmGraphics::TextureFormat formats[] = {
+        dmGraphics::TEXTURE_FORMAT_RGBA,
+        dmGraphics::TEXTURE_FORMAT_RGBA_BC7,
+        dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_4X4,
+        dmGraphics::TEXTURE_FORMAT_RGBA_ETC2
+    };
+    const uint8_t* sources[] = {KTX2_UASTC, KTX2_BC7};
+    const uint32_t* source_sizes[] = {KTX2_UASTC_SIZES, KTX2_BC7_SIZES};
+    for (uint32_t source = 0; source < 2; ++source)
+    {
+        dmGraphics::TextureImage::Image image;
+        memset(&image, 0, sizeof(image));
+        image.m_MipMapSize.m_Count = 4;
+        image.m_MipMapSizeCompressed.m_Data = (uint32_t*)source_sizes[source];
+        image.m_MipMapSizeCompressed.m_Count = 4;
+        for (uint32_t format = 0; format < sizeof(formats) / sizeof(formats[0]); ++format)
+        {
+            uint8_t* images[MAX_MIPMAP_COUNT] = {};
+            uint32_t sizes[MAX_MIPMAP_COUNT] = {};
+            uint32_t count = 4;
+            ASSERT_TRUE(dmGraphics::Transcode("imported.ktx2", &image, 1, (uint8_t*)sources[source], formats[format], images, sizes, &count));
+            ASSERT_EQ(4U, count);
+            for (uint32_t mip = 0; mip < count; ++mip)
+            {
+                uint32_t width = dmMath::Max(1U, 8U >> mip);
+                uint32_t height = dmMath::Max(1U, 4U >> mip);
+                uint32_t expected = formats[format] == dmGraphics::TEXTURE_FORMAT_RGBA
+                    ? width * height * 4 : ((width + 3) / 4) * ((height + 3) / 4) * 16;
+                ASSERT_NE((uint8_t*)0, images[mip]);
+                ASSERT_EQ(expected, sizes[mip]);
+                delete[] images[mip];
+            }
+        }
+    }
 }
 
 int main(int argc, char **argv)

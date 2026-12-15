@@ -27,6 +27,7 @@
             [editor.game-project-core :as game-project-core]
             [editor.icons :as icons]
             [editor.localization :as localization]
+            [editor.os :as os]
             [editor.prefs :as prefs]
             [editor.progress :as progress]
             [editor.settings-core :as settings-core]
@@ -41,6 +42,7 @@
             [util.time :as time])
   (:import [clojure.lang ExceptionInfo]
            [com.defold.control UpdatableListCell]
+           [com.defold.editor MacOSDockMenu]
            [java.io File FileOutputStream PushbackReader]
            [java.net MalformedURLException SocketException SocketTimeoutException URL UnknownHostException]
            [java.time Instant]
@@ -126,8 +128,6 @@
       (catch Exception error
         [nil error]))
     [{} nil]))
-
-
 
 ;; -----------------------------------------------------------------------------
 ;; Game project settings
@@ -243,7 +243,7 @@
     (loop [entry (.getNextEntry zip)]
       (when entry
         (let [parts (cond-> (string/split (FilenameUtils/separatorsToUnix (.getName entry)) #"/")
-                            skip-root? (next))
+                      skip-root? (next))
               entry-dst ^File (apply io/file dst parts)]
           (if (.isDirectory entry)
             (.mkdir entry-dst)
@@ -331,8 +331,16 @@
         scene (.getScene button)
         window (.getWindow scene)
         filter-descs [[(localization (localization/message "welcome.open-from-disk.dialog.filter.defold")) "*.project"]]
-        initial-file (some-> last-opened-project-directory (io/file "game.project"))]
-    (when-some [project-file (dialogs/make-file-dialog (localization (localization/message "welcome.open-from-disk.dialog.title")) filter-descs initial-file window)]
+        initial-file (some-> last-opened-project-directory (io/file "game.project"))
+
+        title
+        (localization (localization/message "welcome.open-from-disk.dialog.title"))
+
+        show-dialog!
+        #(dialogs/make-file-dialog title filter-descs initial-file window)]
+    (when-let [project-file (if (os/is-mac-os?)
+                              (MacOSDockMenu/withClipboardShortcuts show-dialog!)
+                              (show-dialog!))]
       (close-dialog-and-open-project! project-file false))))
 
 (defn- timestamp-label [timestamp localization]
@@ -612,8 +620,8 @@
   (doto (HBox.)
     (ui/add-style! "header-pane")
     (ui/add-child! (doto (Label.)
-                      (ui/add-style! "df-sub-header")
-                      (localization/localize! localization (localization/message message-key))))))
+                     (ui/add-style! "df-sub-header")
+                     (localization/localize! localization (localization/message message-key))))))
 
 (defn- show-progress!
   ^ProgressBar [^Parent root localization header-text-key template-name-key cancel-button-text-key cancel!]

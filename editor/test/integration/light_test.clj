@@ -20,24 +20,28 @@
             [editor.scene-tools :as scene-tools]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util])
-  (:import [com.jogamp.opengl GL2]
+  (:import [com.jogamp.opengl GL3]
            [javax.vecmath Vector3d]))
 
 (set! *warn-on-reflection* true)
 
-;; Compiles and links the actual lit-model preview on GL2, guarding against unsupported GLSL 1.20 overloads.
+;; Verify that the lit-model preview links on GL3 and retains the light uniforms
+;; used to supply area dimensions and orientation.
 (deftest builtin-lit-model-preview-driver-test
   (test-util/with-loaded-project "test/resources/empty_project"
-    (let [request-data (g/node-value (test-util/resource-node project "/builtins/materials/model_lit.material")
-                                     :shader-request-data)
+    (let [material
+          (test-util/resource-node project "/builtins/materials/model_lit.material")
+
+          request-data (g/node-value material :shader-request-data)
           drawable (gl/offscreen-drawable 16 16)]
       (is (= 8 (:preview-light-capacity request-data)))
-      (is drawable "An offscreen GL2 drawable is required to verify preview shader compilation.")
+      (is drawable "Expected an offscreen GL3 drawable.")
       (when drawable
         (try
           (is (true?
                 (gl/with-drawable-as-current drawable
-                  (let [{:keys [program uniform-infos]} (#'shader/make-shader-program gl request-data)]
+                  (let [{:keys [program uniform-infos]}
+                        (#'shader/make-shader-program gl request-data)]
                     (try
                       (is (pos? program))
                       (doseq [uniform ["light_info"
@@ -48,22 +52,22 @@
                         (is (contains? uniform-infos uniform) uniform))
                       true
                       (finally
-                        (.glDeleteProgram ^GL2 gl (int program)))))))
-              "The shader must compile and link with the editor's current GL2 context.")
+                        (.glDeleteProgram ^GL3 gl (int program)))))))
+              "The preview shader must compile and link on GL3.")
           (finally
             (.destroy drawable)))))))
 
-;; Verifies sparse area resources receive defaults and uniform scaling updates dimensions and range in save data.
+;; Check defaults and saved dimensions and range after uniform scaling.
 (deftest area-light-defaults-and-manipulation-test
   (test-util/with-scratch-project "test/resources/empty_project"
     (test-util/write-file-resource! workspace "/test.area_light" {:data {}})
     (workspace/resource-sync! workspace)
     (let [node-id (test-util/resource-node project "/test.area_light")]
       (is (= {:data {"color" [1.0 1.0 1.0]
-                    "intensity" 1.0
-                    "range" 10.0
-                    "width" 1.0
-                    "height" 1.0}}
+                     "intensity" 1.0
+                     "range" 10.0
+                     "width" 1.0
+                     "height" 1.0}}
              (g/node-value node-id :save-value)))
       (test-util/manip-scale! node-id [2.0 2.0 2.0])
       (is (= 2.0 (g/node-value node-id :width)))
@@ -74,7 +78,7 @@
       (is (= 2.0 (get-in (g/node-value node-id :save-value) [:data "height"])))
       (is (= 20.0 (get-in (g/node-value node-id :save-value) [:data "range"]))))))
 
-;; Guards against range staying fixed during uniform scaling or changing when resizing only the emitter rectangle.
+;; Only uniform scaling should change the range, including during preview.
 (deftest area-light-scale-preview-and-commit-test
   (test-util/with-scratch-project "test/resources/empty_project"
     (test-util/write-file-resource! workspace "/test.area_light" {:data {}})
@@ -101,7 +105,7 @@
                   :height (g/node-value node-id :height)
                   :range (g/node-value node-id :range)})))))))
 
-;; Verifies area lights accept zero extents but reject negative, nonfinite, or overflowing values before build.
+;; Allow zero extents but reject negative, nonfinite and overflowing values.
 (deftest area-light-validation-test
   (test-util/with-scratch-project "test/resources/empty_project"
     (test-util/write-file-resource! workspace "/test.area_light" {:data {}})

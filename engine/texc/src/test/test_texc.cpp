@@ -455,6 +455,15 @@ TEST_P(TexcCompileTest, EncodeBasisU)
 {
     const CompileInfo& info = GetParam();
 
+    // Exercise both encoder modes and all transcoders without compressing the
+    // full-resolution image used by the other image operations in this fixture.
+    dmTexc::Image* resized = dmTexc::Resize(m_Image, 256, 256);
+    ASSERT_NE((dmTexc::Image*)0, resized);
+    dmTexc::DestroyImage(m_Image);
+    m_Image = resized;
+    m_Width = m_Image->m_Width;
+    m_Height = m_Image->m_Height;
+
     dmTexc::BasisUEncodeSettings settings;
     memset(&settings, 0, sizeof(settings));
 
@@ -482,6 +491,7 @@ TEST_P(TexcCompileTest, EncodeBasisU)
     for (uint32_t rdo = 0; rdo < 2; ++rdo)
     {
         settings.m_rdo_uastc = rdo;
+        settings.m_ColorSpace = rdo ? dmTexc::CS_SRGB : dmTexc::CS_LRGB;
         uint8_t* out = 0;
         uint32_t out_size = 0;
         ASSERT_TRUE(dmTexc::BasisUEncode(&settings, &out, &out_size));
@@ -489,6 +499,9 @@ TEST_P(TexcCompileTest, EncodeBasisU)
 
         basist::basisu_transcoder transcoder;
         ASSERT_TRUE(transcoder.validate_file_checksums(out, out_size, true));
+        basist::basisu_file_info file_info;
+        ASSERT_TRUE(transcoder.get_file_info(out, out_size, file_info));
+        ASSERT_EQ(settings.m_ColorSpace == dmTexc::CS_SRGB, file_info.m_srgb);
         ASSERT_EQ(basist::basis_tex_format::cUASTC_LDR_4x4, transcoder.get_basis_tex_format(out, out_size));
         basist::basisu_image_level_info level_info;
         ASSERT_TRUE(transcoder.get_image_level_info(out, out_size, level_info, 0, 0));

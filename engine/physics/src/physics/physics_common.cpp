@@ -22,7 +22,8 @@ namespace dmPhysics
     const char* PHYSICS_SOCKET_NAME = "@physics";
 
     NewContextParams::NewContextParams()
-    : m_Gravity(0.0f, -10.0f, 0.0f)
+    : m_Config(0)
+    , m_Gravity(0.0f, -10.0f, 0.0f)
     , m_WorldCount(4)
     , m_Scale(1.0f)
     , m_ContactImpulseLimit(0.0f)
@@ -43,6 +44,7 @@ namespace dmPhysics
     , m_WorldMax(WORLD_EXTENT, WORLD_EXTENT, WORLD_EXTENT)
     , m_GetWorldTransformCallback(0x0)
     , m_SetWorldTransformCallback(0x0)
+    , m_GetWorldMatrixCallback(0x0)
     {
 
     }
@@ -60,6 +62,9 @@ namespace dmPhysics
     , m_LockedRotation(0)
     , m_Bullet(0)
     , m_Enabled(1)
+    , m_EventCollision(1)
+    , m_EventContact(1)
+    , m_EventTrigger(1)
     {
 
     }

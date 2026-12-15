@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-# Copyright 2020-2026 The Defold Foundation
-# Copyright 2014-2020 King
-# Copyright 2009-2014 Ragnar Svensson, Christian Murray
-# Licensed under the Defold License version 1.0 (the "License"); you may not use
-# this file except in compliance with the License.
-#
-# You may obtain a copy of the License, together with FAQs at
-# https://www.defold.com/license
-#
-# Unless required by applicable law or agreed to in writing, software distributed
-# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-# CONDITIONS OF ANY KIND, either express or implied. See the License for the
-# specific language governing permissions and limitations under the License.
-
 """Compare font captures and build a portable render-test gallery.
 
 This module only reads reference images. Candidate generation and acceptance are
@@ -52,6 +38,7 @@ except ImportError:
 DATA = Path(__file__).resolve().parent / 'data/font_render'
 TEXT = 'ABCDEFGabcdefg 0123456789'
 SOURCES = ('ttf_sdf', 'otf_sdf', 'ttf_bitmap', 'otf_bitmap', 'ttf_sdf_bank', 'otf_sdf_bank', 'ttf_bitmap_bank', 'otf_bitmap_bank', 'fnt')
+VECTOR_SOURCES = ('ttf_vector', 'otf_vector', 'ttf_vector_bank', 'otf_vector_bank')
 
 def cases(full, rich):
     result = []
@@ -86,10 +73,60 @@ def cases(full, rich):
                     inline_shadow=f'<shadow x=6 y=-6 blur=4>{TEXT}</shadow>',
                     mixed=f'ABCD<color=#ff8080>EFGab</color>cdefG 0123456789').items():
                     add(source,multi,name,text=text,markup=True)
+    if rich:
+        add('ttf_sdf', False, 'radial_block_ellipse', markup=True, outline=0, outline_alpha=0,
+            description='Verifies a rotated elliptical four-stop radial gradient across a multiline block.',
+            text='<gradient type=radial fit=block angle=45 radius-x=0.5 radius-y=0.25\n'
+                 '          color0=#FFFF00 color1=#FF8000 color2=#FF0000 color3=#8000FF>\n'
+                 'Lorem ipsum\ndolor sit amet\n</gradient>')
+    # Vector always uses separate face/effect quads. Exercise runtime sources and
+    # the exact prebaked curve payload exported by Fontc, including magnification.
+    for source in VECTOR_SOURCES:
+        add(source, True, 'face_only', outline_alpha=0, outline=0)
+        add(source, True, 'effects', shadow_alpha=1, shadow_blur=2, shadow_x=6, shadow_y=-6)
+        add(source, True, 'scaled', text='Example', size=80, outline_alpha=0, outline=0)
+        add(source, True, 'depth_overlap', text='Depth', size=80, outline_alpha=0, outline=0)
+        if rich:
+            for gradient in ('linear', 'radial'):
+                add(source, True, 'gradient_' + gradient, size=80, outline=0, outline_alpha=0, markup=True,
+                    description='Verifies four gradient stops reach vector glyph pixels, including the interior stops.',
+                    text=f'<gradient type={gradient} fit=glyph color0=#ff0000 color1=#00ff00 color2=#0000ff color3=#ffff00>III</gradient>')
+            add(source, True, 'rich_style', text='<color=#ff8080><size=150%>AB</size></color>CD', markup=True, outline_alpha=0, outline=0)
+            add(source, True, 'decorations', text='<ul>HH HH</ul> <strike>HH HH</strike>', markup=True, outline_alpha=0, outline=0)
+            add(source, True, 'decorations_dashed', text='<ul pattern=dashed>HH HH</ul> <strike pattern=dashed>HH HH</strike>', markup=True, outline_alpha=0, outline=0)
+            for name, size in (('half', 20), ('double', 80)):
+                add(source, True, 'decorations_outline_' + name, text='<outline size=8><ul>H H</ul> <strike>H H</strike></outline>', markup=True, size=size, outline=2)
+    add('stress_vector', True, 'atlas_growth', text=''.join(chr(0xE000 + i) for i in range(64)), size=8, outline_alpha=0, outline=0)
     if full:
+        add('arabic_vector', True, 'rtl_wrapped', text='مرحبا    بالعالم', size=24, outline_alpha=0, outline=0)
+        add('ttf_vector', True, 'color', text='😀 🍎 🚀', outline_alpha=0, outline=0)
+        add('ttf_vector', True, 'color_fallback', text='😀 🇸🇪 🚀', outline_alpha=0, outline=0)
+        if rich:
+            add('ttf_vector', True, 'color_tint', text='<ul><color=#0000FF>😀 🍎 🚀</color></ul>', markup=True, outline_alpha=0, outline=0)
         lorem=json.loads((DATA/'lorem.json').read_text(encoding="utf-8"))
         for language in ('english','arabic'):
             for multi in (False,True):add('arabic' if language=='arabic' else 'latin',multi,language,text=lorem[language])
+    # Exercise curved glyph geometry through bitmap/SDF shaders and the production
+    # Vector backend in every layout/parser configuration.
+    multiline = 'Lorem ipsum dolor sit amet\nConsectetur adipiscing elit\nSed do eiusmod tempor'
+    for source in ('ttf_sdf', 'ttf_bitmap', 'ttf_vector'):
+        for mapping, scenario in enumerate(('arc_multiline', 'arc_circle', 'path_wavy', 'path_spatial'), 1):
+            add(source, True, scenario, text=multiline, size=28, outline=0, outline_alpha=0, mapping=mapping,
+                description='Verifies multiline text follows ' + scenario.replace('_', ' ') + ' while glyphs retain rigid cluster frames.')
+        if rich:
+            for mapping, scenario in ((1, 'arc_rich'), (3, 'path_rich')):
+                add(source, True, scenario, size=28, outline=0, outline_alpha=0, mapping=mapping, markup=True,
+                    text='<ul>Curve A\u0301 text</ul>\n<strike>Second line</strike>\n<size=125%>Third line</size>',
+                    description='Verifies curved underline, strikethrough, combining marks and rich font sizes.')
+    if full:
+        for mapping, scenario in ((1, 'arc_rtl'), (3, 'path_rtl')):
+            add('arabic', True, scenario, text='مرحبا بالعالم\nمرحبا بالعالم\nمرحبا بالعالم', size=28,
+                outline=0, outline_alpha=0, mapping=mapping,
+                description='Verifies shaped RTL lines follow the same arc/path and retain their visual order.')
+    for pivot, name in enumerate(('nw', 'n', 'ne', 'w', 'center', 'e', 'sw', 's', 'se')):
+        add('compiled_sdf', False, 'pivot_' + name, text='Example', size=15,
+            outline=0, outline_alpha=0, pivot=pivot, background=[255, 255, 255],
+            roi=[20, 20, 200, 100])
     return result
 
 
@@ -108,7 +145,16 @@ def generate_cases(output):
             values=[json.dumps(c[k],ensure_ascii=False) for k in ('id','source','text')]
             values += [str(float(c[k]))+'f' for k in ('size','outline','outline_alpha','face_alpha','shadow_alpha','shadow_blur','shadow_x','shadow_y')]
             values += [str(c[k]).lower() for k in ('multi','markup','change')]
-            values += [str(float(c.get('edge_scale', 0)))+'f']
+            values += [str(float(c.get('edge_scale', 0)))+'f', str(c.get('pivot', -1))]
+            values += [str(c.get('mapping', 0))]
+            if 'pivot' in c:
+                lines.append('// Verifies compiled-font placement over a white box at this pivot; guards against #13339.')
+            elif c['scenario'] == 'atlas_growth':
+                lines.append('// Verifies every visible vector glyph renders after growing an overflowing atlas.')
+            elif c['scenario'] == 'rtl_wrapped':
+                lines.append('// Verifies wrapped RTL vector glyphs use the shared content origin, excluding trailing spaces.')
+            if 'description' in c:
+                lines.append('// ' + c['description'])
             lines.append('TEST(FontImages_'+c['id']+', Render)\n{\n    const FontImageCase c = { '+', '.join(values)+' };\n    TestFontImage(c);\n}\n')
         lines.append('#endif')
     output.parent.mkdir(parents=True,exist_ok=True); output.write_text('\n'.join(lines)+'\n', encoding="utf-8")
@@ -436,7 +482,9 @@ def _case_anchor(result: dict) -> str:
     return "case-" + hashlib.sha256(result["id"].encode("utf8")).hexdigest()[:16]
 
 
-@lru_cache(maxsize=128)
+# The complete gallery uses about 500 distinct previews. Keep them through
+# both the per-executable pages and the combined page of this report.
+@lru_cache(maxsize=1024)
 def _webp_data_url(png_bytes: bytes) -> str:
     # Cache by contents so repeated captures across case/configuration pages
     # share conversion work. Keep transparent RGB values intact as well.
@@ -530,8 +578,13 @@ def _edge_check_html(result: dict) -> str:
 
 
 
-def _page(title: str, contents: str) -> str:
-    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{_escape(title)}</title><style>{STYLE}</style></head><body>{contents}</body></html>'
+def _write_page(path: Path, title: str, *parts: str):
+    # Write articles separately instead of copying the entire embedded gallery
+    # every time the page header or a download link is added.
+    with path.open('w', encoding='utf8') as page:
+        page.write(f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{_escape(title)}</title><style>{STYLE}</style></head><body>')
+        page.writelines(parts)
+        page.write('</body></html>')
 
 
 def _artifact_source(result: dict, path: str, output_dir: Path) -> Path:
@@ -721,7 +774,7 @@ def _build_report(results: list[dict], output_dir: Path | str, metadata: dict) -
             f'<pre>{_escape(json.dumps(result, indent=2, ensure_ascii=False))}</pre>'
             f'<h4>Console log</h4><pre>{_escape(logs or "No console output")}</pre>'
             f'<div class="links">{downloads}</div></details>')
-        (case_dir / "index.html").write_text(_page(result["id"], body), encoding="utf8")
+        _write_page(case_dir / "index.html", result["id"], body)
         (case_dir / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
 
     passed = sum(result["status"] == "pass" for result in results)
@@ -772,8 +825,9 @@ def _build_report(results: list[dict], output_dir: Path | str, metadata: dict) -
     markdown.extend(f"- {error}" for error in global_errors)
     markdown.extend(["", "Image likeness measures reference-image comparisons only. Edge width and other validation checks can fail independently.",
                      "", "| Subtest | Status | Image likeness | Result |", "| --- | --- | --- | --- |"])
+    articles = []
     for group, cases in groups.items():
-        body += f"<h2>{_escape(group)}</h2>"
+        articles.append(f"<h2>{_escape(group)}</h2>")
         for result in cases:
             options = _case_options_html(result.get("configuration", {})) + _edge_check_html(result)
             if result.get('reference_origin_note'):
@@ -787,17 +841,17 @@ def _build_report(results: list[dict], output_dir: Path | str, metadata: dict) -
             images = "".join(_image_html(label, result["paths"].get(key), output_dir, zoom=zoom, width=image_width) for key, label in labels)
             if result.get("candidate"):
                 images = '<p class="error">REFERENCE CANDIDATE — requires review and acceptance.</p>' + images
-            body += f'<article id="{_case_anchor(result)}"><h3><a href="#{_case_anchor(result)}">{_escape(result["id"])}</a></h3>{options}<p class="{result["status"]}">{result["status"].upper()}{" · likeness " + score if isinstance(likeness, (int, float)) else ""}</p><p class="reason">{_escape(result.get("reason", ""))}</p><div class="{image_class}">{images}</div>{case_details[result["id"]]}</article>'
+            articles.append(f'<article id="{_case_anchor(result)}"><h3><a href="#{_case_anchor(result)}">{_escape(result["id"])}</a></h3>{options}<p class="{result["status"]}">{result["status"].upper()}{" · likeness " + score if isinstance(likeness, (int, float)) else ""}</p><p class="reason">{_escape(result.get("reason", ""))}</p><div class="{image_class}">{images}</div>{case_details[result["id"]]}</article>')
             escaped_id = result["id"].replace("\\", "\\\\").replace("|", "\\|").replace("[", "\\[").replace("]", "\\]").replace("\n", " ")
             reason = result.get('reason', '').replace('|', '\\|').replace('\n', ' ')
             markdown.append(f"| [{escaped_id}]({quote(result['report_path'], safe='/.-_')}) | {result['status'].upper()} | {score} | {reason} |")
-    body += f'<details><summary>Run metadata</summary><pre>{_escape(json.dumps(metadata, indent=2, ensure_ascii=False))}</pre></details>'
+    articles.append(f'<details><summary>Run metadata</summary><pre>{_escape(json.dumps(metadata, indent=2, ensure_ascii=False))}</pre></details>')
     (output_dir / "summary.md").write_text("\n".join(markdown) + "\n", encoding="utf8")
     body = body.replace('<a href="results.json">All results (JSON)</a>',
                         _download_html("All results (JSON)", output_dir / "results.json", "application/json"))
     body = body.replace('<a href="summary.md">Markdown summary</a>',
                         _download_html("Markdown summary", output_dir / "summary.md", "text/markdown"))
-    (output_dir / "index.html").write_text(_page(title, body), encoding="utf8")
+    _write_page(output_dir / "index.html", title, body, *articles)
     return summary
 
 
@@ -813,11 +867,13 @@ def build_reports(images, output, binaries, generation_results):
         for case in cases(full,rich):
             name=case['id']
             command='cd '+shlex.quote(str(FONT_ROOT))+' && '+shlex.join([binary,'--case',name,'--output',str(images)])
-            case=dict(case,id=configuration+'-'+name,full_layout=full,rich_text=rich,background=[0,0,0],
+            case=dict(case,id=configuration+'-'+name,full_layout=full,rich_text=rich,background=case.get('background', [0,0,0]),
                 scenario=configuration,options_description=f"{case['source']} · {'multi' if case['multi'] else 'single'} layer · {configuration} · {case['scenario']} · outline {case['outline']} px",
                 reproduce_command=command)
             if case['change']:
                 case['options_description'] += ' · short text/half outline → full text/full outline; shared atlas and GPU resources'
+            if 'pivot' in case:
+                case['options_description'] += ' · Bob-compiled Vera Mono Bold 15 px · scale 3 · white box 200×100 · frozen editor-preview reference'
             if case.get('edge_scale'):
                 case['options_description'] += f" · scale {case['edge_scale']} · edge sampled at 8× · display zoom 4× (nearest neighbour) · native reference and independent coverage checks"
             if name.endswith('_named_style'):
@@ -830,7 +886,7 @@ def build_reports(images, output, binaries, generation_results):
                 case['options_description'] += ' · 1.13.1 comparison is informational; the 98% gate uses reviewed native references'
             expected.append(case)
             result=compare_case(images/configuration/(name+'.png'),
-                FONT_ROOT/'src/test/data/reference'/configuration/(name+'.png'),case,output/'comparisons'/case['id'])
+                FONT_ROOT/'src/test/data/reference'/('alignment' if 'pivot' in case else configuration)/(name+'.png'),case,output/'comparisons'/case['id'])
             result['executed']=(images/configuration/(name+'.png')).is_file()
             data=images/configuration/(name+'.json')
             if data.exists(): result['extra_artifacts']={'glyph_vertex_data':str(data.resolve())}
@@ -843,7 +899,7 @@ def build_reports(images, output, binaries, generation_results):
             results.append(result)
     return build_report(results,output,dict(title='Font library rendering tests',source='current',backend='opengl',
         expected_cases=expected,executables=executables,stable_case_paths=True,
-        scope='Font generation, glyph-bank providers, layout, vertex packing and shaders. No engine or project.',
+        scope='Font generation, glyph-bank providers, layout, production Vector vertex/cache backend and shaders. No engine or project.',
         reference_policy='Rendered references require review; old raw-distance-field images are not equivalent.'))
 
 

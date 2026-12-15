@@ -53,6 +53,7 @@ namespace dmGameSystem
 
     static void InstallBullet3DPhysicsAdapter();
     static void DeleteCollisionObject(CollisionWorldBullet3D* world, CollisionComponentBullet3D* component);
+    static const dmVMath::Matrix4& GetWorldMatrix(void* user_data, dmVMath::Quat& world_rotation);
     static void GetWorldTransform(void* user_data, dmTransform::Transform& world_transform);
     static void SetWorldTransform(void* user_data, const dmVMath::Point3& position, const dmVMath::Quat& rotation);
 
@@ -145,6 +146,7 @@ namespace dmGameSystem
         uint32_t comp_count = dmMath::Min(params.m_MaxComponentInstances, physics_context->m_BaseContext.m_MaxCollisionObjectCount);
         dmPhysics::NewWorldParams world_params;
         world_params.m_GetWorldTransformCallback = GetWorldTransform;
+        world_params.m_GetWorldMatrixCallback = GetWorldMatrix;
         world_params.m_SetWorldTransformCallback = SetWorldTransform;
         world_params.m_MaxCollisionObjectsCount  = comp_count;
 
@@ -213,6 +215,9 @@ namespace dmGameSystem
         out_data.m_LockedRotation = ddf->m_LockedRotation;
         out_data.m_Bullet = ddf->m_Bullet;
         out_data.m_Enabled = enabled;
+        out_data.m_EventCollision = ddf->m_EventCollision;
+        out_data.m_EventContact = ddf->m_EventContact;
+        out_data.m_EventTrigger = ddf->m_EventTrigger;
         for (uint32_t i = 0; i < 16 && resource->m_BaseResource.m_Mask[i] != 0; ++i)
         {
             out_data.m_Mask |= GetGroupBitIndex(&world->m_BaseWorld, resource->m_BaseResource.m_Mask[i], false);
@@ -398,6 +403,13 @@ namespace dmGameSystem
         world->m_IsStepping = 1;
         dmPhysics::StepWorld3D(world->m_World3D, *step_ctx);
         world->m_IsStepping = 0;
+
+        if (g_NumPhysicsTransformsUpdated > 0)
+        {
+            dmGameObject::UpdateTransforms(collection);
+        }
+
+        BroadcastPhysicsPostStepEvent(physics_context->m_BaseContext.m_ContextRegistry, dmPhysics::GetWorldContext3D(world->m_World3D), step_ctx->m_DT);
         if (g_ScriptBullet3DProcessWorldQueriesCallback)
         {
             g_ScriptBullet3DProcessWorldQueriesCallback(dmPhysics::GetWorldContext3D(world->m_World3D));
@@ -430,11 +442,6 @@ namespace dmGameSystem
 
         dmMessage::HSocket socket = dmGameObject::GetMessageSocket(collection);
         dmGameObject::DispatchMessages(collection, &socket, 1);
-
-        if (g_NumPhysicsTransformsUpdated > 0)
-        {
-            dmGameObject::UpdateTransforms(collection);
-        }
     }
 
     static dmGameObject::UpdateResult CompCollisionObjectUpdateInternal(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result)
@@ -512,6 +519,19 @@ namespace dmGameSystem
             return dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
 
         return dmGameObject::UPDATE_RESULT_OK;
+    }
+
+    static const dmVMath::Matrix4& GetWorldMatrix(void* user_data, dmVMath::Quat& world_rotation)
+    {
+        dmGameObject::HInstance instance = ((CollisionComponent*)user_data)->m_Instance;
+        // A reflected or sheared world matrix cannot recover the authored rotation.
+        world_rotation = dmGameObject::GetRotation(instance);
+        for (dmGameObject::HInstance parent = dmGameObject::GetParent(instance); parent; parent = dmGameObject::GetParent(parent))
+        {
+            world_rotation = dmGameObject::GetRotation(parent) * world_rotation;
+        }
+
+        return dmGameObject::GetWorldMatrix(instance);
     }
 
     static void GetWorldTransform(void* user_data, dmTransform::Transform& world_transform)
@@ -917,6 +937,7 @@ namespace dmGameSystem
 
     static bool GetShapeBullet3D(CollisionWorld* _world, CollisionComponent* _component, uint32_t shape_ix, ShapeInfo* shape_info)
     {
+        CollisionWorldBullet3D* world = (CollisionWorldBullet3D*)_world;
         CollisionComponentBullet3D* component = (CollisionComponentBullet3D*) _component;
         uint32_t shape_count = _component->m_Resource->m_ShapeCount;
 
@@ -934,13 +955,13 @@ namespace dmGameSystem
             case dmPhysicsDDF::CollisionShape::TYPE_SPHERE:
             {
                 float sphere_radius;
-                dmPhysics::GetCollisionShapeRadius3D(shape3d, &sphere_radius);
+                dmPhysics::GetCollisionShapeRadius3D(world->m_World3D, shape3d, &sphere_radius);
                 shape_info->m_SphereDiameter = sphere_radius * 2.0f;
             } break;
             case dmPhysicsDDF::CollisionShape::TYPE_BOX:
             {
                 float half_extents[3];
-                dmPhysics::GetCollisionShapeHalfBoxExtents3D(shape3d, half_extents);
+                dmPhysics::GetCollisionShapeHalfBoxExtents3D(world->m_World3D, shape3d, half_extents);
                 shape_info->m_BoxDimensions[0] = half_extents[0] * 2.0f;
                 shape_info->m_BoxDimensions[1] = half_extents[1] * 2.0f;
                 shape_info->m_BoxDimensions[2] = half_extents[2] * 2.0f;
@@ -948,7 +969,7 @@ namespace dmGameSystem
             case dmPhysicsDDF::CollisionShape::TYPE_CAPSULE:
             {
                 float radius, half_height;
-                dmPhysics::GetCollisionShapeCapsuleRadiusHeight3D(shape3d, &radius, &half_height);
+                dmPhysics::GetCollisionShapeCapsuleRadiusHeight3D(world->m_World3D, shape3d, &radius, &half_height);
                 shape_info->m_CapsuleDiameterHeight[0] = radius * 2.0f;
                 shape_info->m_CapsuleDiameterHeight[1] = half_height * 2.0f;
             } break;
@@ -1011,7 +1032,7 @@ namespace dmGameSystem
                 {
                     return false;
                 }
-                dmPhysics::SetCollisionShapeRadius3D(shape3d, shape_info->m_SphereDiameter * 0.5f);
+                dmPhysics::SetCollisionShapeRadius3D(world->m_World3D, shape3d, shape_info->m_SphereDiameter * 0.5f);
                 CompCollisionObjectRefreshBullet3DShape(world, component);
             } break;
             case dmPhysicsDDF::CollisionShape::TYPE_BOX:
@@ -1048,7 +1069,7 @@ namespace dmGameSystem
 
     static PhysicsEngineType GetPhysicsEngineTypeBullet3D(CollisionWorld* _world)
     {
-        return PhysicsEngineType::PHYSICS_ENGINE_BULLET3D;
+        return dmPhysics::IsBox3DBackend() ? PHYSICS_ENGINE_BOX3D : PHYSICS_ENGINE_BULLET3D;
     }
 
     static void InstallBullet3DPhysicsAdapter()

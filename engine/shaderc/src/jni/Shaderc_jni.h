@@ -29,10 +29,12 @@ struct ShaderCompilerOptionsJNI {
     jfieldID glslEsDefaultFloatPrecision;
     jfieldID glslEsDefaultIntPrecision;
     jfieldID targetPlatform;
+    jfieldID hLSLOutputMode;
     jfieldID removeUnusedVariables;
     jfieldID no420PackExtension;
     jfieldID glslEmitUboAsPlainUniforms;
     jfieldID glslEs;
+    jfieldID hLSLMoveSVPositionToFront;
     jfieldID externalCompilerPath;
     jfieldID externalCompilerArgs;
     jfieldID rootSignatureOverride;
@@ -78,6 +80,7 @@ struct ShaderResourceJNI {
     jfieldID binding;
     jfieldID set;
     jfieldID stageFlags;
+    jfieldID accessFlags;
 };
 struct ShaderReflectionJNI {
     jclass cls;
@@ -92,8 +95,11 @@ struct HLSLResourceMappingJNI {
     jclass cls;
     jfieldID name;
     jfieldID nameHash;
+    jfieldID rootParameterIndex;
     jfieldID shaderResourceSet;
     jfieldID shaderResourceBinding;
+    jfieldID srvDimension;
+    jfieldID srvReturnType;
 };
 struct MSLResourceMappingJNI {
     jclass cls;

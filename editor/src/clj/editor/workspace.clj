@@ -43,6 +43,7 @@ ordinary paths."
             [util.text-util :as text-util])
   (:import [clojure.lang DynamicClassLoader]
            [com.dynamo.bob Platform]
+           [com.dynamo.bob.archive.packages PackageArtifacts]
            [com.dynamo.bob.util Library$Problem$DefoldMinVersion Library$Problem$FailedHTTPRequest Library$Problem$FetchFailed Library$Problem$HttpConnectTimeout Library$Problem$InstallFailed Library$Problem$InvalidArchive Library$Problem$Missing Library$Result]
            [editor.resource FileResource]
            [java.io File FileNotFoundException PushbackReader]
@@ -113,7 +114,7 @@ ordinary paths."
   resource/Resource
   (children [_] nil)
   (ext [this] (:build-ext (resource/resource-type this) "unknown"))
-  (resource-type [_] (resource/resource-type resource))
+  (lookup-resource-type [_ editable->type-ext->resource-type] (resource/lookup-resource-type resource editable->type-ext->resource-type))
   (source-type [_] (resource/source-type resource))
   (read-only? [_] false)
   (symlink? [_] false)
@@ -190,9 +191,9 @@ ordinary paths."
                              (map sort-resource-tree)
                              (sort
                                (util/comparator-chain
-                                 (util/comparator-on editor.resource/file-resource?)
-                                 (util/comparator-on #({:folder 0 :file 1} (editor.resource/source-type %)))
-                                 (util/comparator-on util/natural-order editor.resource/resource-name)))
+                                 (util/comparator-on resource/file-resource?)
+                                 (util/comparator-on #({:folder 0 :file 1} (resource/source-type %)))
+                                 (util/comparator-on util/natural-order resource/resource-name)))
                              vec)]
     (assoc tree :children sorted-children)))
 
@@ -211,9 +212,11 @@ ordinary paths."
 (defn resource-view-types
   "Returns the effective registered view types advertised by the resource."
   [resource]
-  (cond->> (:view-types (resource/resource-type resource))
-    (text-util/binary? resource)
-    (filterv #(not= :code (:id %)))))
+  (let [view-types (:view-types (resource/resource-type resource))]
+    (cond->> view-types
+      (and (coll/any? #(= :code (:id %)) view-types)
+           (text-util/binary? resource))
+      (filterv #(not= :code (:id %))))))
 
 (defn- editor-openable-view-type? [view-type]
   (case view-type
@@ -286,6 +289,9 @@ ordinary paths."
                         querying the graph. See make-read-opts for details.
     :write-fn           a fn from a data representation of the resource
                         (a save-value) to string
+    :export-name-fn     a fn from a resource to a filename to use when exporting
+                        an embedded resource for copy or drag-and-drop; defaults
+                        to resource/resource-name.
     :source-value-fn    a fn from a save-value to whatever you want to cache as
                         the source-value for the resource type. When not
                         specified, the save-value will be the source-value.
@@ -347,7 +353,7 @@ ordinary paths."
     :auto-connect-save-data?    whether changes to the resource are saved
                                 to disc (this can also be enabled in load-fn)
                                 when there is a :write-fn, default true"
-  [workspace & {:keys [textual? language editable ext build-ext node-type connect-fn load-fn dependencies-fn search-fn search-value-fn source-value-fn read-fn write-fn icon icon-class category view-types view-opts tags tag-opts template test-info label stateless? lazy-loaded allow-unloaded-use auto-connect-save-data?]}]
+  [workspace & {:keys [textual? language editable ext build-ext node-type connect-fn load-fn dependencies-fn search-fn search-value-fn source-value-fn read-fn write-fn export-name-fn icon icon-class category view-types view-opts tags tag-opts template test-info label stateless? lazy-loaded allow-unloaded-use auto-connect-save-data?]}]
   {:pre [(or (nil? icon-class) (resource/icon-class->style-class icon-class))]}
   (let [view-types (mapv canonical-view-type-id view-types)
         editable (if (nil? editable) true (boolean editable))
@@ -362,6 +368,7 @@ ordinary paths."
                        :dependencies-fn dependencies-fn
                        :write-fn write-fn
                        :read-fn read-fn
+                       :export-name-fn (or export-name-fn resource/resource-name)
                        :search-fn search-fn
                        :search-value-fn (or search-value-fn default-search-value-fn)
                        :source-value-fn source-value-fn
@@ -587,11 +594,13 @@ ordinary paths."
 
         proj-path->resource-type
         (fn proj-path->resource-type [proj-path]
-          (let [editable (editable-proj-path? proj-path)
-                type-ext (resource/filename->type-ext proj-path)
-                type-ext->resource-type (editable->type-ext->resource-type editable)]
-            (or (type-ext->resource-type type-ext)
-                (type-ext->resource-type resource/placeholder-resource-type-ext))))
+          (if-let [resource (proj-path->resource proj-path)]
+            (resource/lookup-resource-type resource editable->type-ext->resource-type)
+            (let [editable (editable-proj-path? proj-path)
+                  type-ext (resource/filename->type-ext proj-path)
+                  type-ext->resource-type (editable->type-ext->resource-type editable)]
+              (or (type-ext->resource-type type-ext)
+                  (type-ext->resource-type resource/placeholder-resource-type-ext)))))
 
         template-resource-fn
         (fn template-resource-fn [resource-type consider-user-resource]
@@ -689,8 +698,20 @@ ordinary paths."
    (g/node-value workspace :dependency-uris evaluation-context)))
 
 (defn make-snapshot-info [workspace project-path dependencies snapshot-cache]
-  (let [snapshot-info (resource-watch/make-snapshot-info workspace project-path dependencies snapshot-cache)]
-    (assoc snapshot-info :map (resource-watch/make-resource-map (:snapshot snapshot-info)))))
+  (let [snapshot-info (resource-watch/make-snapshot-info workspace project-path dependencies snapshot-cache)
+        resources (resource-watch/make-resource-map (:snapshot snapshot-info))
+        manifest-present (coll/any? #(and (= :file (resource/source-type %))
+                                          (= "archivemanifest" (resource/type-ext %)))
+                                    (coll/vals resources))
+        archive-output-paths (if-not manifest-present
+                               #{}
+                               (try
+                                 (set (PackageArtifacts/generatedPaths (.toPath (io/file project-path))))
+                                 (catch Exception error
+                                   (g/error-fatal (ex-message error)))))]
+    (-> snapshot-info
+        (assoc :map resources)
+        (assoc-in [:snapshot :archive-output-paths] archive-output-paths))))
 
 (defn update-snapshot-cache! [workspace snapshot-cache]
   (g/transact
@@ -749,6 +770,18 @@ ordinary paths."
        ;;        that needs to be loaded first
        (sort-by resource/proj-path util/natural-order)
        (run! #(load-clojure-plugin! workspace %))))
+
+(defn show-plugin-resource-type-error-dialog! [type-ext exception localization]
+  (log/error :message "Plugin Resource Type Error"
+             :ext type-ext
+             :exception exception)
+  (dialogs/make-info-dialog
+    localization
+    {:title (localization/message "dialog.plugin-resource-type-error.title")
+     :icon :icon/triangle-error
+     :always-on-top true
+     :header (localization/message "dialog.plugin-resource-type-error.header"
+                                   {"ext" type-ext})}))
 
 ; Determine if the extension has plugins, if so, it needs to be extracted
 
@@ -901,7 +934,8 @@ ordinary paths."
              (sort-by plugin-zip-priority))]
 
     (run! #(unpack-plugin-zip! workspace %) plugin-zips)
-    (run! #(unpack-resource! workspace %) resources)))
+    (run! #(unpack-resource! workspace %) resources)
+    (boolean (or (coll/not-empty plugin-zips) (coll/not-empty resources)))))
 
 (defn- sync-snapshot-errors-notifications! [workspace old-errors new-errors]
   (when (or old-errors new-errors)
@@ -946,22 +980,30 @@ ordinary paths."
      (resource-sync! workspace moved-files render-progress! new-snapshot new-map)))
   ([workspace moved-files render-progress! new-snapshot new-map]
    (let [project-directory (project-directory workspace)
-         moved-proj-paths (keep (fn [[src tgt]]
-                                  (let [src-path (resource/file->proj-path project-directory src)
-                                        tgt-path (resource/file->proj-path project-directory tgt)]
-                                    (assert (some? src-path) (str "project does not contain source " (pr-str src)))
-                                    (assert (some? tgt-path) (str "project does not contain target " (pr-str tgt)))
-                                    (when (not= src-path tgt-path)
-                                      [src-path tgt-path])))
-                                moved-files)
+
+         physical-moved-proj-paths
+         (coll/into-> moved-files []
+           (keep (fn [[src tgt]]
+                   (let [src-path (resource/file->proj-path project-directory src)
+                         tgt-path (resource/file->proj-path project-directory tgt)]
+                     (assert (some? src-path) (str "project does not contain source " (pr-str src)))
+                     (assert (some? tgt-path) (str "project does not contain target " (pr-str tgt)))
+                     (when (not= src-path tgt-path)
+                       [src-path tgt-path])))))
+
          old-snapshot (g/node-value workspace :resource-snapshot)
          old-map (resource-watch/make-resource-map old-snapshot)
-         changes (resource-watch/diff old-snapshot new-snapshot)]
+         moved-proj-paths (resource/expand-resource-moves physical-moved-proj-paths old-map new-map)
+         changes (resource-watch/diff old-snapshot new-snapshot)
+         changed (or (not (resource-watch/empty-diff? changes)) (coll/not-empty moved-proj-paths))
+         archive-output-paths (:archive-output-paths new-snapshot #{})]
      (sync-snapshot-errors-notifications! workspace (:errors old-snapshot) (:errors new-snapshot))
-     (when (or (not (resource-watch/empty-diff? changes)) (seq moved-proj-paths))
+     (when (or changed (not= archive-output-paths (g/node-value workspace :archive-output-paths)))
        (g/transact
          {:undoable false}
-         (g/set-property workspace :resource-snapshot new-snapshot))
+         [(g/set-property workspace :archive-output-paths archive-output-paths)
+          (when changed (g/set-property workspace :resource-snapshot new-snapshot))]))
+     (when changed
        (let [changes (coll/update-vals changes coll/filterv-> #(= :file (resource/source-type %)))
              move-source-paths (map first moved-proj-paths)
              move-target-paths (map second moved-proj-paths)
@@ -1055,7 +1097,7 @@ ordinary paths."
                            root-file-resource (resource/make-file-resource self project-directory-pathname project-directory resources editable-proj-path? unloaded-proj-path?)
                            resource-tree (sort-resource-tree root-file-resource)
                            resource-list (vec (sort-by resource/proj-path util/natural-order (resource/resource-seq resource-tree)))
-                           resource-map (coll/pair-map-by resource/proj-path resource-list)]
+                           resource-map (coll/pair-map-by resource/proj-path identity resource-list)]
                        (g/set-properties self
                          :resource-tree resource-tree
                          :resource-list resource-list
@@ -1064,9 +1106,17 @@ ordinary paths."
   (property resource-list g/Any) ; Assigned from resource-snapshot property setter.
   (property resource-map g/Any) ; Assigned from resource-snapshot property setter.
   (property resource-listeners g/Any)
+  (property archive-output-paths g/Any (default #{}))
   (property disk-sha256s-by-node-id g/Any (default {}))
   (property view-types g/Any (default {:default {:id :default}}))
-  (property resource-types g/Any)
+  (property resource-types g/Any
+            (set (fn set-resource-types [_evaluation-context self old-value new-value]
+                   (let [gui-resource-type (get new-value "gui")]
+                     (when (not= (get old-value "gui") gui-resource-type)
+                       (g/set-property self :gui-resource-type gui-resource-type))))))
+  ;; GUI scenes consume only this registration. Publishing it separately avoids
+  ;; invalidating their graphs when unrelated plugin resource types change.
+  (property gui-resource-type g/Any)
   (property resource-types-non-editable g/Any)
   (property snapshot-cache g/Any (default {}))
   (property build-settings g/Any)

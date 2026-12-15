@@ -15,6 +15,10 @@
 #ifndef DEFOLD_LIGHTING_GLSL
 #define DEFOLD_LIGHTING_GLSL
 
+#ifndef MAX_LIGHT_COUNT
+#define MAX_LIGHT_COUNT 8
+#endif
+
 #define LIGHT_DIRECTIONAL 0
 #define LIGHT_POINT       1
 #define LIGHT_SPOT        2
@@ -52,24 +56,39 @@ uniform LightBuffer
 };
 #endif
 
-vec3 world_to_view_point(vec3 p)
+// Shared bindings and light sampling; no material model or fragment inputs.
+const float LIGHT_EPSILON = 0.00001;
+
+vec3 light_normalize(vec3 direction)
 {
-    return (var_view * vec4(p, 1.0)).xyz;
+    float length_squared = dot(direction, direction);
+    return length_squared > LIGHT_EPSILON * LIGHT_EPSILON ? direction * inversesqrt(length_squared) : vec3(0.0);
 }
 
-vec3 world_to_view_dir(vec3 d)
+vec3 world_to_view_point(vec3 p, mat4 view_matrix)
 {
-    return normalize((var_view * vec4(d, 0.0)).xyz);
+    return (view_matrix * vec4(p, 1.0)).xyz;
+}
+
+vec3 world_to_view_dir(vec3 d, mat4 view_matrix)
+{
+    return light_normalize(mat3(view_matrix) * d);
+}
+
+int light_count()
+{
+    // Older GLSL targets only support the floating-point clamp overload.
+    return int(clamp(light_info.w, 0.0, float(MAX_LIGHT_COUNT)));
 }
 
 vec3 ambient_light()
 {
-     return light_info.xyz;
+    return light_info.xyz;
 }
 
 // Area-only layout: position.w + direction_range.xyz store the quaternion;
 // params.zw store the full width/height. Intensity is emitted surface brightness.
-vec3 diffuse_area(int index, vec3 normal, vec3 view_position)
+vec3 area_light_vector(int index, vec3 normal, vec3 view_position, mat4 view_matrix)
 {
     float range = lights[index].direction_range.w;
     vec2 size = lights[index].params.zw;
@@ -79,11 +98,12 @@ vec3 diffuse_area(int index, vec3 normal, vec3 view_position)
     }
 
     vec4 orientation = vec4(lights[index].direction_range.xyz, lights[index].position.w);
-    vec3 right = world_to_view_dir(area_light_rotate(orientation, vec3(1.0, 0.0, 0.0)));
-    vec3 up = world_to_view_dir(area_light_rotate(orientation, vec3(0.0, 1.0, 0.0)));
-    vec3 to_center = world_to_view_point(lights[index].position.xyz) - view_position;
+    vec3 right = world_to_view_dir(area_light_rotate(orientation, vec3(1.0, 0.0, 0.0)), view_matrix);
+    vec3 up = world_to_view_dir(area_light_rotate(orientation, vec3(0.0, 1.0, 0.0)), view_matrix);
+    vec3 to_center = world_to_view_point(lights[index].position.xyz, view_matrix) - view_position;
     // +Z faces away from the emitting side. Coplanar points have zero response.
-    if (dot(cross(right, up), to_center) <= 0.0)
+    vec3 back = cross(right, up);
+    if (dot(back, to_center) <= 0.0)
     {
         return vec3(0.0);
     }
@@ -99,61 +119,90 @@ vec3 diffuse_area(int index, vec3 normal, vec3 view_position)
 
     vec3 corners[4];
     area_light_corners(to_center, right * half_size.x, up * half_size.y, corners);
-    float diffuse = area_light_diffuse_integral(normal, corners);
-    return lights[index].color.rgb * lights[index].params.y * diffuse * attenuation * attenuation;
+    // Without a receiver normal, integrate the whole front-facing rectangle.
+    vec3 clip_normal = dot(normal, normal) > 0.0 ? normal : back;
+    return area_light_integral(clip_normal, corners) * attenuation * attenuation;
 }
 
-vec3 diffuse_lambert(int index, vec3 normal, vec3 view_position)
+// Produces a view-space surface-to-light direction and attenuated radiance.
+// Keep the index available to callers for per-light shadow/probe metadata.
+void sample_light(int index, vec3 view_position, vec3 normal, mat4 view_matrix,
+                  out vec3 direction, out vec3 radiance)
 {
+    direction = vec3(0.0);
+    radiance = vec3(0.0);
     int type = int(lights[index].params.x);
-    if (type == LIGHT_AREA)
+    float attenuation = 1.0;
+    if (type == LIGHT_DIRECTIONAL)
     {
-        return diffuse_area(index, normal, view_position);
+        direction = -world_to_view_dir(lights[index].direction_range.xyz, view_matrix);
     }
-    else if (type == LIGHT_DIRECTIONAL)
+    else if (type == LIGHT_AREA)
     {
-        vec3 L = -world_to_view_dir(lights[index].direction_range.xyz);
-        return lights[index].color.rgb * lights[index].params.y * max(dot(normal, L), 0.0);
+        // A single representative direction preserves the diffuse integral
+        // and approximates the specular response for directional BRDFs.
+        vec3 integral = area_light_vector(index, normal, view_position, view_matrix);
+        attenuation = length(integral);
+        if (attenuation > 0.0)
+        {
+            direction = integral / attenuation;
+        }
     }
-    else if (type == LIGHT_POINT)
+    else if (type == LIGHT_POINT || type == LIGHT_SPOT)
     {
-        vec3  to_light = world_to_view_point(lights[index].position.xyz) - view_position;
-        float dist     = length(to_light);
-        float atten    = clamp(1.0 - (dist / lights[index].direction_range.w), 0.0, 1.0);
-        atten *= atten;
-        vec3  L        = normalize(to_light);
-        return lights[index].color.rgb * lights[index].params.y * max(dot(normal, L), 0.0) * atten;
+        vec3 to_light = world_to_view_point(lights[index].position.xyz, view_matrix) - view_position;
+        float distance_to_light = length(to_light);
+        direction = light_normalize(to_light);
+        float range = max(lights[index].direction_range.w, LIGHT_EPSILON);
+        attenuation = clamp(1.0 - distance_to_light / range, 0.0, 1.0);
+        attenuation *= attenuation;
+        if (type == LIGHT_SPOT)
+        {
+            vec3 spot_direction = world_to_view_dir(lights[index].direction_range.xyz, view_matrix);
+            float outer_cos = cos(0.5 * lights[index].params.w);
+            float inner_cos = max(cos(0.5 * lights[index].params.z), outer_cos + LIGHT_EPSILON);
+            attenuation *= smoothstep(outer_cos, inner_cos, dot(-direction, spot_direction));
+        }
     }
-    else if (type == LIGHT_SPOT)
+    else
     {
-        vec3  to_light = world_to_view_point(lights[index].position.xyz) - view_position;
-        float dist     = length(to_light);
-        float atten    = clamp(1.0 - (dist / lights[index].direction_range.w), 0.0, 1.0);
-        atten *= atten;
-        vec3  L         = normalize(to_light);
-        vec3  spot_dir  = world_to_view_dir(lights[index].direction_range.xyz);
-        float inner_cos = cos(0.5 * lights[index].params.z - 0.00001);
-        float outer_cos = cos(0.5 * lights[index].params.w);
-        float spot_i    = smoothstep(outer_cos, inner_cos, dot(-L, spot_dir));
-        return lights[index].color.rgb * lights[index].params.y * max(dot(normal, L), 0.0) * atten * spot_i;
+        return;
     }
-
-    return vec3(0.0);
+    radiance = lights[index].color.rgb * lights[index].params.y * attenuation;
 }
 
-vec3 diffuse_lambert(vec3 view_normal, vec3 view_position)
+// Keep the original sampling API for shaders without a surface normal.
+void sample_light(int index, vec3 view_position, mat4 view_matrix,
+                  out vec3 direction, out vec3 radiance)
+{
+    sample_light(index, view_position, vec3(0.0), view_matrix, direction, radiance);
+}
+
+vec3 diffuse_lambert(int index, vec3 normal, vec3 view_position, mat4 view_matrix)
+{
+    vec3 direction;
+    vec3 radiance;
+    sample_light(index, view_position, normal, view_matrix, direction, radiance);
+    if (int(lights[index].params.x) == LIGHT_AREA)
+    {
+        // Area intensity is emitted radiance. Apply the Lambertian 1/pi here.
+        radiance *= 0.3183098861837907;
+    }
+    return radiance * max(dot(normal, direction), 0.0);
+}
+
+vec3 diffuse_lambert(vec3 view_normal, vec3 view_position, mat4 view_matrix)
 {
     vec3 total_light = vec3(0.0);
-    // GLSL 1.20 (editor previews) only provides floating-point min overloads.
-    int light_count = int(min(light_info.w, float(MAX_LIGHT_COUNT)));
+    int count = light_count();
 
     for (int i = 0; i < MAX_LIGHT_COUNT; ++i)
     {
-        if (i >= light_count)
+        if (i >= count)
         {
             break;
         }
-        total_light += diffuse_lambert(i, view_normal, view_position);
+        total_light += diffuse_lambert(i, view_normal, view_position, view_matrix);
     }
 
     return total_light;

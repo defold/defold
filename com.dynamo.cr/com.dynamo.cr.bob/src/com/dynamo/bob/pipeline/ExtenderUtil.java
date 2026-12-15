@@ -40,6 +40,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -407,14 +408,14 @@ public class ExtenderUtil {
     }
 
     @SuppressWarnings("unchecked")
-    private static boolean migrateWindowsLibraryNames(Object contextValue) {
+    private static boolean migrateLibraryNames(Object contextValue, Map<String, String> names) {
         if (!(contextValue instanceof Map<?, ?>)) {
             return false;
         }
 
         Map<String, Object> context = (Map<String, Object>) contextValue;
         boolean modified = false;
-        for (String key : List.of("excludeLibs", "libs", "engineLibs")) {
+        for (String key : List.of("excludeLibs", "excludeLibs_replace", "libs", "libs_replace", "engineLibs", "engineLibs_replace")) {
             Object librariesValue = context.get(key);
             if (!(librariesValue instanceof List<?>)) {
                 continue;
@@ -423,7 +424,7 @@ public class ExtenderUtil {
             List<?> libraries = (List<?>) librariesValue;
             List<Object> migratedLibraries = new ArrayList<>(libraries.size());
             for (Object library : libraries) {
-                String migratedLibrary = AppManifestMigration.WINDOWS_LIBRARY_NAMES.get(library);
+                String migratedLibrary = names.get(library);
                 migratedLibraries.add(migratedLibrary == null ? library : migratedLibrary);
             }
             if (!libraries.equals(migratedLibraries)) {
@@ -462,6 +463,38 @@ public class ExtenderUtil {
     }
 
     @SuppressWarnings("unchecked")
+    private static boolean migrateLinuxVulkanLibraries(Object contextValue) {
+        if (!(contextValue instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) contextValue;
+        boolean includesVulkan = false;
+        for (String key : List.of("libs", "engineLibs", "symbols")) {
+            if (context.get(key) instanceof List<?> entries) {
+                includesVulkan |= entries.contains("graphics_vulkan") || entries.contains("platform_vulkan")
+                        || entries.contains("GraphicsAdapterVulkan");
+            }
+        }
+        if (!includesVulkan) {
+            return false;
+        }
+
+        // Both libraries are now optional runtime dependencies. Keep the adapter selection
+        // and custom libraries, but remove the links added by legacy Vulkan manifests.
+        boolean modified = false;
+        for (String key : List.of("libs", "engineLibs", "dynamicLibs")) {
+            if (context.get(key) instanceof List<?> libraries) {
+                List<Object> migrated = new ArrayList<>(libraries);
+                if (migrated.removeIf(library -> "vulkan".equals(library) || "X11-xcb".equals(library))) {
+                    context.put(key, migrated);
+                    modified = true;
+                }
+            }
+        }
+        return modified;
+    }
+
+    @SuppressWarnings("unchecked")
     private static boolean migrateSimulatorGraphics(Object contextValue) {
         if (!(contextValue instanceof Map<?, ?>)) {
             return false;
@@ -483,8 +516,183 @@ public class ExtenderUtil {
         return modified;
     }
 
-    // Complete legacy Bullet3D exclusions, Windows library names, and macOS
-    // Vulkan platform selection before upload, even without opening the editor.
+    private static String recordingLibraryName(Object library) {
+        String name = AppManifestMigration.WINDOWS_LIBRARY_NAMES.get(library);
+        return name != null && List.of("record", "record_null", "record_script", "record_service").contains(name)
+                ? name : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migrateRecordExclusions(Object contextValue, Object platform) {
+        if (!(contextValue instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) contextValue;
+        Object excludedLibrariesValue = context.get("excludeLibs");
+        Object excludedSymbolsValue = context.get("excludeSymbols");
+        if ((excludedLibrariesValue != null && !(excludedLibrariesValue instanceof List<?>))
+                || (excludedSymbolsValue != null && !(excludedSymbolsValue instanceof List<?>))) {
+            return false;
+        }
+        for (String key : List.of("libs", "engineLibs")) {
+            Object value = context.get(key);
+            if (value != null && !(value instanceof List<?>)) {
+                return false;
+            }
+        }
+
+        List<?> excludedLibraries = excludedLibrariesValue == null ? List.of() : (List<?>) excludedLibrariesValue;
+        List<String> obsolete = Arrays.asList("vpx", "vpx.lib", "libvpx", "libvpx.lib");
+        boolean common = platform == null || "common".equals(platform);
+        boolean linux = common || List.of("linux", "x86_64-linux", "arm64-linux").contains(platform);
+        boolean desktop = linux || List.of("osx", "x86_64-osx", "arm64-osx", "win32", "x86-win32", "x86_64-win32").contains(platform);
+        List<Object> libraries = new ArrayList<>(excludedLibraries.size());
+        for (Object library : excludedLibraries) {
+            String name = recordingLibraryName(library);
+            libraries.add(name == null ? library : name);
+        }
+        List<Object> symbols = excludedSymbolsValue == null
+                ? new ArrayList<>()
+                : new ArrayList<>((List<?>) excludedSymbolsValue);
+        boolean includesNullBackend = false;
+        for (String key : List.of("libs", "engineLibs")) {
+            if (context.get(key) instanceof List<?> includedLibraries) {
+                for (Object library : includedLibraries) {
+                    includesNullBackend |= "record_null".equals(recordingLibraryName(library));
+                }
+            }
+        }
+
+        // The null backend was removed. Explicit selections now exclude recording,
+        // as do the legacy VPX toggle and its native-recorder migration.
+        boolean excludesRecording = includesNullBackend || (libraries.contains("record")
+                && (!Collections.disjoint(excludedLibraries, obsolete)
+                    || libraries.contains("record_null")
+                    || libraries.contains("record_script")
+                    || (libraries.contains("record_service") && symbols.contains("EngineRecord"))));
+        if (!excludesRecording) {
+            List<Object> remaining = new ArrayList<>(excludedLibraries);
+            if (remaining.removeIf(library -> "record_null".equals(recordingLibraryName(library)))) {
+                context.put("excludeLibs", remaining);
+                return true;
+            }
+            return false;
+        }
+
+        libraries.removeAll(obsolete);
+        libraries.removeIf("record_null"::equals);
+        for (String library : List.of("record", "record_script")) {
+            if (!libraries.contains(library)) {
+                libraries.add(library);
+            }
+        }
+        if (desktop && !libraries.contains("record_service")) {
+            libraries.add("record_service");
+        }
+        if (linux && !libraries.contains("openh264")) {
+            libraries.add("openh264");
+        }
+        if (!symbols.contains("ScriptRecord")) {
+            symbols.add("ScriptRecord");
+        }
+        if (desktop && !symbols.contains("EngineRecord")) {
+            symbols.add("EngineRecord");
+        }
+
+        boolean modified = false;
+        if (!excludedLibraries.equals(libraries)) {
+            context.put("excludeLibs", libraries);
+            modified = true;
+        }
+        if (!symbols.equals(excludedSymbolsValue)) {
+            context.put("excludeSymbols", symbols);
+            modified = true;
+        }
+        for (String key : List.of("libs", "engineLibs")) {
+            if (context.get(key) instanceof List<?> includedLibraries) {
+                List<Object> remaining = new ArrayList<>(includedLibraries);
+                if (remaining.removeIf(library -> recordingLibraryName(library) != null)) {
+                    context.put(key, remaining);
+                    modified = true;
+                }
+            }
+        }
+        return modified;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migrateWindowsVulkanSelection(Object value) {
+        if (!(value instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) value;
+        List<Object> enabled = new ArrayList<>();
+        List<Object> excluded = new ArrayList<>();
+        for (String key : List.of("libs", "engineLibs", "symbols")) {
+            if (context.get(key) instanceof List<?>) enabled.addAll((List<?>) context.get(key));
+        }
+        for (String key : List.of("excludeLibs", "excludeSymbols")) {
+            if (context.get(key) instanceof List<?>) excluded.addAll((List<?>) context.get(key));
+        }
+        if (!AppManifestMigration.isLegacyWindowsVulkanSelection(enabled, excluded)) {
+            return false;
+        }
+        for (String key : List.of("excludeLibs", "excludeSymbols")) {
+            List<Object> items = new ArrayList<>();
+            if (context.get(key) instanceof List<?>) items.addAll((List<?>) context.get(key));
+            items.add(key.equals("excludeLibs") ? "graphics_dx12" : "GraphicsAdapterDX12");
+            context.put(key, items);
+        }
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migrateVorbisContext(Object value, boolean expandArchiveExclusions) {
+        if (!(value instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) value;
+        var changes = AppManifestMigration.migrateVorbisContext(context, expandArchiveExclusions);
+        context.putAll(changes);
+        return !changes.isEmpty();
+    }
+
+    private static boolean selectsScalarVorbis(Object value) {
+        return value instanceof Map<?, ?> context && AppManifestMigration.selectsScalarVorbis(context);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migratePlatformVorbisFilters(Map<?, ?> platforms) {
+        Map<String, Map<?, ?>> contexts = new LinkedHashMap<>();
+        for (var entry : platforms.entrySet()) {
+            if (entry.getKey() instanceof String name && entry.getValue() instanceof Map<?, ?> platform
+                    && platform.get("context") instanceof Map<?, ?> context) {
+                contexts.put(name, context);
+            }
+        }
+        boolean modified = false;
+        for (var entry : AppManifestMigration.migrateVorbisFilters(contexts).entrySet()) {
+            String name = entry.getKey();
+            Object value = platforms.containsKey(name) ? platforms.get(name) : Map.of();
+            if (!(value instanceof Map<?, ?> platform)) {
+                continue;
+            }
+            Object contextValue = platform.containsKey("context") ? platform.get("context") : Map.of();
+            if (!(contextValue instanceof Map<?, ?> context)) {
+                continue;
+            }
+            // YAML aliases can share a map between platforms with different decoder defaults.
+            Map<Object, Object> migratedContext = new LinkedHashMap<>(context);
+            migratedContext.putAll(entry.getValue());
+            Map<Object, Object> migratedPlatform = new LinkedHashMap<>(platform);
+            migratedPlatform.put("context", migratedContext);
+            ((Map<Object, Object>) platforms).put(name, migratedPlatform);
+            modified = true;
+        }
+        return modified;
+    }
+
+    // Migrate legacy app manifest settings before upload, even without opening the editor.
     private static byte[] migrateAppManifest(byte[] content) {
         Object manifestValue;
         try {
@@ -498,15 +706,30 @@ public class ExtenderUtil {
 
         Map<?, ?> manifest = (Map<?, ?>) manifestValue;
         boolean modified = addBullet3DCompatibilityExclusions(manifest.get("context"));
+        modified |= migrateRecordExclusions(manifest.get("context"), null);
         Object platformsValue = manifest.get("platforms");
-        if (platformsValue instanceof Map<?, ?>) {
-            for (Map.Entry<?, ?> platform : ((Map<?, ?>) platformsValue).entrySet()) {
+        // Old archive exclusions covered the entire codec. A manifest that explicitly
+        // includes the scalar archive can exclude decoder_ogg to select just that variant.
+        boolean expandArchiveExclusions = !selectsScalarVorbis(manifest.get("context"));
+        if (platformsValue instanceof Map<?, ?> platforms) {
+            expandArchiveExclusions &= platforms.values().stream().noneMatch(value ->
+                    value instanceof Map<?, ?> platform && selectsScalarVorbis(platform.get("context")));
+            modified |= migratePlatformVorbisFilters(platforms);
+            for (Map.Entry<?, ?> platform : platforms.entrySet()) {
                 Object platformValue = platform.getValue();
                 if (platformValue instanceof Map<?, ?>) {
                     Object context = ((Map<?, ?>) platformValue).get("context");
+                    modified |= migrateVorbisContext(context, expandArchiveExclusions);
                     modified |= addBullet3DCompatibilityExclusions(context);
+                    if (List.of("android", "armv7-android", "arm64-android", "x86_64-android",
+                            "ios", "arm64-ios", "arm64_sim-ios", "web", "wasm-web", "wasm_pthread-web").contains(platform.getKey())) {
+                        modified |= migrateLibraryNames(context, AppManifestMigration.NATIVE_PLATFORM_LIBRARY_NAMES);
+                    }
                     if ("arm64_sim-ios".equals(platform.getKey())) {
                         modified |= migrateSimulatorGraphics(context);
+                    }
+                    if (List.of("linux", "x86_64-linux", "arm64-linux").contains(platform.getKey())) {
+                        modified |= migrateLinuxVulkanLibraries(context);
                     }
                     if ("osx".equals(platform.getKey())
                             || "arm64-osx".equals(platform.getKey())
@@ -516,11 +739,14 @@ public class ExtenderUtil {
                     if ("win32".equals(platform.getKey())
                             || "x86-win32".equals(platform.getKey())
                             || "x86_64-win32".equals(platform.getKey())) {
-                        modified |= migrateWindowsLibraryNames(context);
+                        modified |= migrateLibraryNames(context, AppManifestMigration.WINDOWS_LIBRARY_NAMES);
+                        modified |= migrateWindowsVulkanSelection(context);
                     }
+                    modified |= migrateRecordExclusions(context, platform.getKey());
                 }
             }
         }
+        modified |= migrateVorbisContext(manifest.get("context"), expandArchiveExclusions);
         return modified
                 ? new Yaml().dump(manifestValue).getBytes(StandardCharsets.UTF_8)
                 : content;

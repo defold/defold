@@ -417,6 +417,40 @@ TEST_F(ScriptTestLua, TestUserType) {
 #undef ASSERT_EQ_URL
 #undef ASSERT_NE_URL
 
+static int EmptyFunc(lua_State*)
+{
+    return 0;
+}
+
+static int GetLuaMemoryBytes(lua_State* L)
+{
+    return lua_gc(L, LUA_GCCOUNT, 0) * 1024 + lua_gc(L, LUA_GCCOUNTB, 0);
+}
+
+// Successful calls must reuse the cached traceback handler without allocating a closure per call.
+TEST_F(ScriptTestLua, PCallDoesNotAllocate)
+{
+    const int top = lua_gettop(L);
+    lua_pushcfunction(L, EmptyFunc);
+    lua_pushvalue(L, -1);
+    ASSERT_EQ(0, dmScript::PCall(L, 0, 0)); // Warm up the call stack.
+
+    lua_gc(L, LUA_GCSTOP, 0);
+    const int before = GetLuaMemoryBytes(L);
+    for (int i = 0; i < 128; ++i)
+    {
+        lua_pushvalue(L, -1);
+        EXPECT_EQ(0, dmScript::PCall(L, 0, 0));
+    }
+
+    const int after = GetLuaMemoryBytes(L);
+    lua_gc(L, LUA_GCRESTART, 0);
+    lua_pop(L, 1);
+
+    ASSERT_EQ(top, lua_gettop(L));
+    ASSERT_EQ(before, after);
+}
+
 static int FailingFunc(lua_State* L) {
     return luaL_error(L, "this function does not work");
 }
@@ -429,6 +463,92 @@ TEST_F(ScriptTestLua, TestErrorHandler) {
     int result = dmScript::PCall(L, 0, LUA_MULTRET);
 
     ASSERT_EQ(LUA_ERRRUN, result);
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+// Verifies that PCall handles errors and preserves the caller's stack before
+// Initialize installs the cached traceback handler.
+TEST_F(ScriptTestLua, TestErrorHandlerWithoutCachedTraceback)
+{
+    dmScript::ContextParams params = {};
+    dmScript::HContext context = dmScript::NewContext(params);
+    lua_State* state = dmScript::GetLuaState(context);
+    ASSERT_TRUE(state != 0);
+
+    lua_pushinteger(state, 42);
+    lua_pushcfunction(state, FailingFunc);
+    EXPECT_EQ(LUA_ERRRUN, dmScript::PCall(state, 0, LUA_MULTRET));
+    EXPECT_EQ(1, lua_gettop(state));
+    EXPECT_EQ(42, lua_tointeger(state, 1));
+
+    dmScript::DeleteContext(context);
+}
+
+// Sharing the cached error handler must preserve both stacks and report the
+// failing coroutine's traceback even when the main thread has no Lua frames.
+TEST_F(ScriptTestLua, CoroutineErrorWithCachedTraceback)
+{
+    const int top = lua_gettop(L);
+    ASSERT_TRUE(RunString(L, "sys.set_error_handler(function(kind, message, trace) coroutine_trace = trace end)"));
+
+    lua_State* coroutine = lua_newthread(L);
+    lua_pushinteger(coroutine, 42);
+    const char source[] = "error('coroutine failure')";
+    ASSERT_EQ(0, luaL_loadbuffer(coroutine, source, sizeof(source) - 1, "@coroutine_error.lua"));
+    ASSERT_EQ(LUA_ERRRUN, dmScript::PCall(coroutine, 0, LUA_MULTRET));
+    EXPECT_EQ(1, lua_gettop(coroutine));
+    EXPECT_EQ(42, lua_tointeger(coroutine, 1));
+    ASSERT_EQ(top + 1, lua_gettop(L));
+    EXPECT_EQ(coroutine, lua_tothread(L, -1));
+    ASSERT_TRUE(RunString(L, "assert(string.find(coroutine_trace, 'coroutine_error.lua', 1, true))"));
+    lua_pop(L, 1);
+    EXPECT_EQ(top, lua_gettop(L));
+}
+
+static int g_PreUnwindErrorCount;
+static bool g_PreUnwindErrorHasLocal;
+static bool g_PreUnwindErrorHasOriginalValue;
+
+static void InspectErrorBeforeUnwind(dmScript::HContext context, lua_State* L)
+{
+    (void)context;
+    ++g_PreUnwindErrorCount;
+    g_PreUnwindErrorHasOriginalValue = lua_istable(L, 1);
+    lua_Debug frame;
+    for (int level = 0; lua_getstack(L, level, &frame); ++level)
+    {
+        for (int local = 1;; ++local)
+        {
+            const char* name = lua_getlocal(L, &frame, local);
+            if (!name)
+                break;
+            if (strcmp(name, "detail") == 0 && lua_tointeger(L, -1) == 42)
+                g_PreUnwindErrorHasLocal = true;
+            lua_pop(L, 1);
+        }
+    }
+}
+
+// Checks that the extension error callback ignores caught pcall errors and sees
+// the original error table and live detail local before an uncaught error unwinds.
+// The protected call must also leave the Lua stack at its original height.
+TEST_F(ScriptTestLua, ScriptExtensionErrorBeforeUnwind)
+{
+    static dmScript::ScriptExtension extension = {};
+    extension.OnError = InspectErrorBeforeUnwind;
+    dmScript::RegisterScriptExtension(m_Context, &extension);
+    g_PreUnwindErrorCount = 0;
+    g_PreUnwindErrorHasLocal = false;
+    g_PreUnwindErrorHasOriginalValue = false;
+    int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_loadstring(L, "assert(not pcall(function() error('caught') end))"));
+    ASSERT_EQ(0, dmScript::PCall(L, 0, 0));
+    ASSERT_EQ(0, g_PreUnwindErrorCount);
+    ASSERT_EQ(0, luaL_loadstring(L, "local detail = 42; error({message='uncaught'}); return detail"));
+    ASSERT_EQ(LUA_ERRRUN, dmScript::PCall(L, 0, 0));
+    ASSERT_EQ(1, g_PreUnwindErrorCount);
+    ASSERT_TRUE(g_PreUnwindErrorHasLocal);
+    ASSERT_TRUE(g_PreUnwindErrorHasOriginalValue);
     ASSERT_EQ(top, lua_gettop(L));
 }
 
@@ -456,6 +576,8 @@ static int CheckArgumentWithStackBuffers(lua_State* L)
     return 0;
 }
 
+// Verifies that a LuaJIT argument error clears Android ASAN stack poisoning
+// after unwinding past temporary stack buffers.
 TEST_F(ScriptTestLua, TestArgumentErrorClearsAsanStack)
 {
     LuaErrorStackRange range = {};
@@ -1028,6 +1150,59 @@ TEST_F(ScriptTestLua, LuaCallbackHelpers)
     ASSERT_EQ(0x0, unset_ref_2);
     lua_pop(L, 1);
 
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+#if defined(__EMSCRIPTEN__)
+// Verify that the HTML5 listener setter accepts explicit nil and rejects a missing argument.
+TEST_F(ScriptTestLua, Html5InteractionListenerRequiresArgument)
+{
+    ASSERT_TRUE(RunString(L, "html5.set_interaction_listener(nil)"));
+    ASSERT_TRUE(RunString(L, "assert(not pcall(html5.set_interaction_listener))"));
+}
+#endif
+
+// Verifies that callback setup validates the current instance after a proxy intercepts the write.
+TEST_F(ScriptTestLua, CallbackSetupWithProxyGlobals)
+{
+    const int top = lua_gettop(L);
+    int instance_ref = CreateAndPushInstance(L);
+    dmScript::GetInstance(L);
+    int context_ref = ((TestDummy*)lua_touserdata(L, -1))->m_ContextTableReference;
+    lua_pop(L, 1);
+
+    ASSERT_EQ(0, luaL_dostring(L, "return function(self) end"));
+    dmScript::LuaCallbackInfo* callback = dmScript::CreateCallback(L, -1);
+    ASSERT_TRUE(dmScript::IsCallbackValid(callback));
+    lua_pop(L, 1);
+
+    lua_pushvalue(L, LUA_GLOBALSINDEX);
+    const int original_globals = lua_gettop(L);
+    const char* proxy =
+        "local previous = {}\n"
+        "local setmetatable = setmetatable\n"
+        "return previous, setmetatable({}, {\n"
+        "    __index = function() return previous end,\n"
+        "    __newindex = function(t) setmetatable(t, nil) end,\n"
+        "})\n";
+    ASSERT_EQ(0, luaL_dostring(L, proxy));
+    lua_replace(L, LUA_GLOBALSINDEX);
+    const int previous_instance = lua_gettop(L);
+
+    const bool invoked = dmScript::InvokeCallback(callback, 0, 0);
+    EXPECT_EQ(previous_instance, lua_gettop(L));
+    dmScript::GetInstance(L);
+    EXPECT_TRUE(lua_rawequal(L, previous_instance, -1));
+
+    lua_pushvalue(L, original_globals);
+    lua_replace(L, LUA_GLOBALSINDEX);
+    lua_settop(L, top);
+    dmScript::DestroyCallback(callback);
+    dmScript::Unref(L, LUA_REGISTRYINDEX, context_ref);
+    dmScript::Unref(L, LUA_REGISTRYINDEX, instance_ref);
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    ASSERT_FALSE(invoked);
     ASSERT_EQ(top, lua_gettop(L));
 }
 

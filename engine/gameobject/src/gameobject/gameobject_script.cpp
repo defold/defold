@@ -33,6 +33,7 @@
 #include "gameobject_script_util.h"
 #include "gameobject_private.h"
 #include "gameobject_props_lua.h"
+#include "script.h"
 
 #include "gameobject/gameobject_ddf.h"
 
@@ -51,6 +52,16 @@ extern "C"
 
 namespace dmGameObject
 {
+    const char META_TABLE_GET_GAME_OBJECT[] = "__get_game_object";
+
+    static Instance* ResolveScriptInstance(ScriptInstance* script_instance, Collection** out_collection = 0)
+    {
+        Collection* collection = script_instance->m_World->m_Collection;
+        if (out_collection)
+            *out_collection = collection;
+        return GetInstanceFromHandle(collection, script_instance->m_Instance);
+    }
+
     /*# Game object API documentation
      *
      * Functions, core hooks, messages and constants for manipulation of
@@ -136,20 +147,42 @@ namespace dmGameObject
      *
      * Data supplied to the global `on_input` lifecycle function.
      *
+     * The source identifies the input device category independently of the action
+     * name. Clicks and pointer movement simulated from touch report `hash("touch")`,
+     * as do separate touch actions. Text and marked-text input report
+     * `hash("text")`, including input entered with a physical keyboard.
+     *
+     * If a named action merges contributions from several devices, the last
+     * contributing device processed wins, in keyboard, text, mouse, then touch
+     * order. Keyboard keys and mouse buttons contribute to source selection only
+     * while pressed or held. Their releases keep the previously reported source
+     * unless another input contributes in the same frame. Idle device polling
+     * does not change the source. Gamepad actions remain separate per controller.
+     *
+     * Pointer movement and accelerometer samples are delivered in separate callbacks,
+     * both with `action_id == nil`. Pointer movement reports `hash("mouse")` or
+     * `hash("touch")` and has pointer coordinates but no accelerometer fields.
+     * Accelerometer samples report `hash("accelerometer")` and have `acc_x`, `acc_y`,
+     * and `acc_z` but no pointer coordinates. If both occur in a frame, two callbacks
+     * are delivered and each can be consumed independently. Check `source` to
+     * distinguish these callbacks. Accelerometer samples are delivered even when
+     * their values have not changed.
+     *
      * @struct
      * @name on_input.action
-     * @member value? [type:number] Amount of input, usually 1 for buttons or between 0 and 1 for analogue input; absent for pointer movement and text input.
-     * @member pressed? [type:boolean] Whether the input was pressed this frame; absent for pointer movement and text input.
-     * @member released? [type:boolean] Whether the input was released this frame; absent for pointer movement and text input.
-     * @member repeated? [type:boolean] Whether the input was repeated this frame; absent for pointer movement and text input.
-     * @member x? [type:number] Pointer x-coordinate; absent for gamepad, key, and text input.
-     * @member y? [type:number] Pointer y-coordinate; absent for gamepad, key, and text input.
-     * @member screen_x? [type:number] Pointer x-coordinate in screen space; absent for gamepad, key, and text input.
-     * @member screen_y? [type:number] Pointer y-coordinate in screen space; absent for gamepad, key, and text input.
-     * @member dx? [type:number] Change in the pointer x-coordinate; absent for gamepad, key, and text input.
-     * @member dy? [type:number] Change in the pointer y-coordinate; absent for gamepad, key, and text input.
-     * @member screen_dx? [type:number] Change in the pointer x-coordinate in screen space; absent for gamepad, key, and text input.
-     * @member screen_dy? [type:number] Change in the pointer y-coordinate in screen space; absent for gamepad, key, and text input.
+     * @member source [type:hash] Input device category: `hash("keyboard")`, `hash("text")`, `hash("mouse")`, `hash("touch")`, `hash("gamepad")`, or `hash("accelerometer")`.
+     * @member value? [type:number] Amount of input, usually 1 for buttons or between 0 and 1 for analogue input; absent for pointer movement, accelerometer samples, and text input.
+     * @member pressed? [type:boolean] Whether the input was pressed this frame; absent for pointer movement, accelerometer samples, and text input.
+     * @member released? [type:boolean] Whether the input was released this frame; absent for pointer movement, accelerometer samples, and text input.
+     * @member repeated? [type:boolean] Whether the input was repeated this frame; absent for pointer movement, accelerometer samples, and text input.
+     * @member x? [type:number] Pointer x-coordinate; absent for gamepad, key, text, and accelerometer input.
+     * @member y? [type:number] Pointer y-coordinate; absent for gamepad, key, text, and accelerometer input.
+     * @member screen_x? [type:number] Pointer x-coordinate in screen space; absent for gamepad, key, text, and accelerometer input.
+     * @member screen_y? [type:number] Pointer y-coordinate in screen space; absent for gamepad, key, text, and accelerometer input.
+     * @member dx? [type:number] Change in the pointer x-coordinate; absent for gamepad, key, text, and accelerometer input.
+     * @member dy? [type:number] Change in the pointer y-coordinate; absent for gamepad, key, text, and accelerometer input.
+     * @member screen_dx? [type:number] Change in the pointer x-coordinate in screen space; absent for gamepad, key, text, and accelerometer input.
+     * @member screen_dy? [type:number] Change in the pointer y-coordinate in screen space; absent for gamepad, key, text, and accelerometer input.
      * @member acc_x? [type:number] Accelerometer x value, when present.
      * @member acc_y? [type:number] Accelerometer y value, when present.
      * @member acc_z? [type:number] Accelerometer z value, when present.
@@ -284,15 +317,13 @@ namespace dmGameObject
      * ```
      */
 
-#define SCRIPTINSTANCE "GOScriptInstance"
 #define SCRIPT "GOScript"
 
     static uint32_t SCRIPT_TYPE_HASH = 0;
-    static uint32_t SCRIPTINSTANCE_TYPE_HASH = 0;
 
     using namespace dmPropertiesDDF;
 
-    const char* SCRIPT_INSTANCE_TYPE_NAME = SCRIPTINSTANCE;
+    const char* SCRIPT_INSTANCE_TYPE_NAME = dmScript::SCRIPT_INSTANCE_NAME_GAMEOBJECT;
 
     const char* SCRIPT_FUNCTION_NAMES[MAX_SCRIPT_FUNCTION_COUNT] =
     {
@@ -306,11 +337,10 @@ namespace dmGameObject
         "on_reload"
     };
 
-    HRegister g_Register = 0;
-
     CompScriptWorld::CompScriptWorld(uint32_t max_instance_count)
     : m_Instances()
     , m_ScriptWorld(0x0)
+    , m_Collection(0x0)
     {
         m_Instances.SetCapacity(max_instance_count);
     }
@@ -362,9 +392,17 @@ namespace dmGameObject
         {0, 0}
     };
 
-    static ScriptInstance* ScriptInstance_Check(lua_State *L, int index)
+    static ScriptInstance* AsScriptInstance(void* userdata)
     {
-        return (ScriptInstance*)dmScript::CheckUserType(L, index, SCRIPTINSTANCE_TYPE_HASH, "You can only access go.* functions and values from a script instance (.script file)");
+        ScriptInstance* instance = (ScriptInstance*)userdata;
+        assert(instance && instance->m_ScriptInstance.m_Type == dmScript::SCRIPT_INSTANCE_TYPE_GAMEOBJECT);
+        return instance;
+    }
+
+    static ScriptInstance* ScriptInstance_Check(lua_State* L, int index)
+    {
+        void* userdata = dmScript::CheckUserType(L, index, dmScript::SCRIPT_INSTANCE_TYPE_GAMEOBJECT, "You can only access go.* functions and values from a script instance (.script file)");
+        return AsScriptInstance(userdata);
     }
 
     static ScriptInstance* ScriptInstance_Check(lua_State *L)
@@ -383,9 +421,7 @@ namespace dmGameObject
 
     static int ScriptInstance_index(lua_State *L)
     {
-        ScriptInstance* i = (ScriptInstance*)lua_touserdata(L, 1);
-        (void) i;
-        assert(i);
+        ScriptInstance* i = AsScriptInstance(lua_touserdata(L, 1));
 
         // Try to find value in instance data
         lua_rawgeti(L, LUA_REGISTRYINDEX, i->m_ScriptDataReference);
@@ -398,9 +434,7 @@ namespace dmGameObject
     {
         int top = lua_gettop(L);
 
-        ScriptInstance* i = (ScriptInstance*)lua_touserdata(L, 1);
-        (void) i;
-        assert(i);
+        ScriptInstance* i = AsScriptInstance(lua_touserdata(L, 1));
 
         lua_rawgeti(L, LUA_REGISTRYINDEX, i->m_ScriptDataReference);
         lua_pushvalue(L, 2);
@@ -413,68 +447,95 @@ namespace dmGameObject
         return 0;
     }
 
+    static dmMessage::URL GetScriptInstanceURL(const ScriptInstance* instance)
+    {
+        const dmMessage::URL& url = dmScript::GetURL(&instance->m_ScriptInstance);
+        if (url.m_Socket)
+        {
+            return url;
+        }
+
+        return GetComponentURL(instance->m_World->m_Collection->m_HCollection, instance->m_Instance, instance->m_ComponentIndex);
+    }
+
     static void ScriptInstanceGetURLCB(lua_State* L, dmMessage::URL* out_url)
     {
-        dmScript::GetInstance(L);
-        ScriptInstance* i = ScriptInstance_Check(L);
-        lua_pop(L, 1);
-        Instance* instance = i->m_Instance;
-        out_url->m_Socket = dmGameObject::GetMessageSocket(instance->m_Collection->m_HCollection);
-        out_url->m_Path = instance->m_Identifier;
-        out_url->m_Fragment = instance->m_Prototype->m_Components[i->m_ComponentIndex].m_Id;
+        *out_url = GetScriptInstanceURL(ScriptInstance_Check(L));
+    }
+
+    static void ResolveGameObjectPath(void* user_data, const char* path, uint32_t path_size, dmhash_t* out_hash)
+    {
+        Instance* instance = ResolveScriptInstance((ScriptInstance*)user_data);
+        *out_hash = GetAbsoluteIdentifier(instance, path, path_size);
+    }
+
+    static dmScript::URLResolveParams GetURLResolveParams(ScriptInstance* instance)
+    {
+        dmScript::URLResolveParams params;
+        params.m_Sender = GetScriptInstanceURL(instance);
+        params.m_ResolvePath = ResolveGameObjectPath;
+        params.m_UserData = instance;
+        return params;
     }
 
     static dmhash_t ScriptInstanceResolvePathCB(uintptr_t resolve_user_data, const char* path) {
         ScriptInstance* i = (ScriptInstance*)resolve_user_data;
+        Instance* instance = ResolveScriptInstance(i);
         if (path != 0x0 && *path != 0)
         {
-            return GetAbsoluteIdentifier(i->m_Instance, path);
+            return GetAbsoluteIdentifier(instance, path);
         }
         else
         {
-            return i->m_Instance->m_Identifier;
+            return instance->m_Identifier;
         }
     }
 
     static int ScriptInstanceGetURL(lua_State* L)
     {
-        ScriptInstance* i = (ScriptInstance*)lua_touserdata(L, 1);
-        Instance* instance = i->m_Instance;
-        dmMessage::URL url;
-        url.m_Socket = dmGameObject::GetMessageSocket(instance->m_Collection->m_HCollection);
-        url.m_Path = instance->m_Identifier;
-        url.m_Fragment = instance->m_Prototype->m_Components[i->m_ComponentIndex].m_Id;
-        dmScript::PushURL(L, url);
+        ScriptInstance* instance = AsScriptInstance(lua_touserdata(L, 1));
+        if (!instance->m_Instance)
+        {
+            return 0;
+        }
+
+        dmScript::PushURL(L, GetScriptInstanceURL(instance));
         return 1;
     }
 
     static int ScriptInstanceGetUserData(lua_State* L)
     {
-        ScriptInstance* i = (ScriptInstance*)lua_touserdata(L, 1);
-        lua_pushlightuserdata(L, i->m_Instance);
+        ScriptInstance* i = AsScriptInstance(lua_touserdata(L, 1));
+        lua_pushlightuserdata(L, i);
         return 1;
     }
 
     static int ScriptInstanceResolvePath(lua_State* L)
     {
-        ScriptInstance* i = (ScriptInstance*)lua_touserdata(L, 1);
+        ScriptInstance* i = AsScriptInstance(lua_touserdata(L, 1));
+        Instance* instance = ResolveScriptInstance(i);
         const char* path = luaL_checkstring(L, 2);
 
         if (path != 0x0 && *path != 0)
         {
-            dmScript::PushHash(L, GetAbsoluteIdentifier(i->m_Instance, path));
+            dmScript::PushHash(L, GetAbsoluteIdentifier(instance, path));
         }
         else
         {
-            dmScript::PushHash(L, i->m_Instance->m_Identifier);
+            dmScript::PushHash(L, instance->m_Identifier);
         }
         return 1;
     }
 
+    bool IsScriptInstanceValid(HScriptInstance script)
+    {
+        return script && IsValid(script->m_Instance);
+    }
+
     static int ScriptInstanceIsValid(lua_State* L)
     {
-        ScriptInstance* i = (ScriptInstance*)lua_touserdata(L, 1);
-        lua_pushboolean(L, i != 0x0 && i->m_Instance != 0x0);
+        ScriptInstance* i = AsScriptInstance(lua_touserdata(L, 1));
+        lua_pushboolean(L, IsScriptInstanceValid(i));
         return 1;
     }
 
@@ -484,7 +545,7 @@ namespace dmGameObject
 
         const int self_index = 1;
 
-        ScriptInstance* i = (ScriptInstance*)lua_touserdata(L, self_index);
+        ScriptInstance* i = AsScriptInstance(lua_touserdata(L, self_index));
         lua_pushnumber(L, i ? i->m_ContextTableReference : LUA_NOREF);
 
         return 1;
@@ -494,7 +555,7 @@ namespace dmGameObject
     {
         DM_LUA_STACK_CHECK(L, 1);
 
-        ScriptInstance* i = (ScriptInstance*)lua_touserdata(L, 1);
+        ScriptInstance* i = AsScriptInstance(lua_touserdata(L, 1));
         lua_pushnumber(L, i ? i->m_ScriptDataReference : LUA_NOREF);
 
         return 1;
@@ -502,7 +563,7 @@ namespace dmGameObject
 
     static int ScriptGetUniqueScriptId(lua_State* L)
     {
-        ScriptInstance* inst = (ScriptInstance*)lua_touserdata(L, 1);
+        ScriptInstance* inst = AsScriptInstance(lua_touserdata(L, 1));
         lua_pushinteger(L, (lua_Integer)inst->m_UniqueScriptId);
         return 1;
     }
@@ -537,114 +598,246 @@ namespace dmGameObject
      * @param instance_arg lua-arg
      * @return instance handler
      */
-    static Instance* ResolveInstance(lua_State* L, int instance_arg)
+    static Instance* ResolveInstance(lua_State* L, int instance_arg, Collection** out_collection)
     {
         ScriptInstance* i = ScriptInstance_Check(L);
-        Instance* instance = i->m_Instance;
-        if (lua_gettop(L) == instance_arg && !lua_isnil(L, instance_arg)) {
-            dmMessage::URL receiver;
-            dmScript::ResolveURL(L, instance_arg, &receiver, 0x0);
-            if (receiver.m_Socket != dmGameObject::GetMessageSocket(i->m_Instance->m_Collection->m_HCollection))
-            {
-                luaL_error(L, "function called can only access instances within the same collection.");
-            }
-
-            instance = GetInstanceFromIdentifier(instance->m_Collection->m_HCollection, receiver.m_Path);
-            if (!instance)
-            {
-                luaL_error(L, "Instance %s not found", lua_tostring(L, instance_arg));
-                return 0; // Actually never reached
-            }
-        }
-        return instance;
-    }
-
-    void GetComponentFromLua(lua_State* L, int index, HCollection collection, const char* component_ext, dmGameObject::HComponent* out_component, dmMessage::URL* url, dmGameObject::HComponentWorld* out_world)
-    {
-        dmMessage::URL sender;
-        if (dmScript::GetURL(L, &sender))
+        Collection* collection = i->m_World->m_Collection;
+        if (out_collection)
         {
-            dmMessage::URL receiver;
-            dmScript::ResolveURL(L, index, &receiver, &sender);
-            if (sender.m_Socket != receiver.m_Socket || sender.m_Socket != dmGameObject::GetMessageSocket(collection))
-            {
-                luaL_error(L, "function called can only access instances within the same collection.");
-                return; // Actually never reached
-            }
+            *out_collection = collection;
+        }
 
-            HInstance instance = GetInstanceFromIdentifier(collection, receiver.m_Path);
-            if (!instance)
-            {
-                luaL_error(L, "Instance %s not found", lua_tostring(L, index));
-                return; // Actually never reached
-            }
+        int type = lua_gettop(L) == instance_arg ? lua_type(L, instance_arg) : LUA_TNIL;
+        if (type == LUA_TNIL)
+        {
+            return GetInstanceFromHandle(collection, i->m_Instance);
+        }
 
-            dmGameObject::HComponentWorld world;
-            uint32_t component_type_index;
-            dmGameObject::Result result = dmGameObject::GetComponent(instance, receiver.m_Fragment, &component_type_index, out_component, &world);
-            if ((component_ext != 0x0 || *out_component != 0x0) && result != dmGameObject::RESULT_OK)
+        const dmhash_t* path;
+        const dmMessage::URL* url;
+        dmMessage::URL receiver;
+        if (type == LUA_TUSERDATA)
+        {
+            path = dmScript::ToURLPath(L, instance_arg, &url);
+            if (!path)
             {
-                char buffer[128];
-                luaL_error(L, "The component could not be found: '%s'", dmScript::UrlToString(&receiver, buffer, sizeof(buffer)));
-                return; // Actually never reached
-            }
-
-            if (out_world != 0)
-            {
-                *out_world = world;
-            }
-
-            if (component_ext != 0x0)
-            {
-                HResourceType resource_type;
-                dmResource::Result resource_res = dmResource::GetTypeFromExtension(dmGameObject::GetFactory(instance->m_Collection->m_HCollection), component_ext, &resource_type);
-                if (resource_res != dmResource::RESULT_OK)
-                {
-                    luaL_error(L, "Component type '%s' not found", component_ext);
-                    return; // Actually never reached
-                }
-                ComponentType* type = &dmGameObject::GetRegister(instance->m_Collection->m_HCollection)->m_ComponentTypes[component_type_index];
-                if (type->m_ResourceType != resource_type)
-                {
-                    luaL_error(L, "Component expected to be of type '%s' but was '%s'", component_ext, type->m_Name);
-                    return; // Actually never reached
-                }
-            }
-            if (url)
-            {
-                *url = receiver;
+                dmScript::RaiseURLResolveError(L, instance_arg, dmScript::URL_RESOLVE_INVALID_TYPE);
+                return 0;
             }
         }
         else
         {
-            luaL_error(L, "function called is not available from this script-type.");
-            return; // Actually never reached
+            dmScript::ResolveURL(L, instance_arg, &receiver, GetURLResolveParams(i));
+            path = &receiver.m_Path;
+            url = &receiver;
+        }
+
+        if (url && url->m_Socket != collection->m_ComponentSocket)
+        {
+            luaL_error(L, "function called can only access instances within the same collection.");
+        }
+
+        Instance* instance = GetInstanceFromIdentifier(collection, *path);
+        if (!instance)
+        {
+            luaL_error(L, "Instance %s not found", lua_tostring(L, instance_arg));
+        }
+
+        return instance;
+    }
+
+    int RaiseComponentLookupError(lua_State* L, int index, ComponentLookupResult result, const dmMessage::URL& receiver,
+                                  const char* component_ext, const char* actual_type)
+    {
+        switch (result)
+        {
+            case COMPONENT_LOOKUP_WRONG_COLLECTION:
+            {
+                return luaL_error(L, "function called can only access instances within the same collection.");
+            }
+            case COMPONENT_LOOKUP_INSTANCE_NOT_FOUND:
+            {
+                return luaL_error(L, "Instance %s not found", lua_tostring(L, index));
+            }
+            case COMPONENT_LOOKUP_COMPONENT_NOT_FOUND:
+            {
+                char buffer[128];
+                return luaL_error(L, "The component could not be found: '%s'", dmScript::UrlToString(&receiver, buffer, sizeof(buffer)));
+            }
+            case COMPONENT_LOOKUP_UNKNOWN_TYPE:
+            {
+                return luaL_error(L, "Component type '%s' not found", component_ext);
+            }
+            case COMPONENT_LOOKUP_WRONG_TYPE:
+            {
+                return luaL_error(L, "Component expected to be of type '%s' but was '%s'", component_ext, actual_type);
+            }
+            case COMPONENT_LOOKUP_OK:
+            {
+                return 0;
+            }
+        }
+
+        assert(false);
+        return 0;
+    }
+
+    static void CheckComponentFromURL(lua_State* L, int index, HCollection hcollection, dmMessage::HSocket sender_socket, const dmMessage::URL& receiver,
+                                      const char* component_ext, HComponent* out_component, dmMessage::URL* url, HComponentWorld* out_world)
+    {
+        if (sender_socket != receiver.m_Socket)
+        {
+            RaiseComponentLookupError(L, index, COMPONENT_LOOKUP_WRONG_COLLECTION, receiver, component_ext, 0);
+            return;
+        }
+
+        const char* actual_type = 0;
+        ComponentLookupResult result = GetComponentFromURL(hcollection, receiver, component_ext, out_component, out_world, &actual_type);
+        if (result != COMPONENT_LOOKUP_OK)
+        {
+            if (result != COMPONENT_LOOKUP_COMPONENT_NOT_FOUND || component_ext || (out_component && *out_component))
+            {
+                RaiseComponentLookupError(L, index, result, receiver, component_ext, actual_type);
+                return;
+            }
+
+            if (out_world)
+            {
+                *out_world = 0;
+            }
+        }
+
+        if (url)
+        {
+            *url = receiver;
         }
     }
 
-    HInstance GetInstanceFromLua(lua_State* L) {
-        uintptr_t user_data;
-        if (dmScript::GetUserData(L, &user_data, SCRIPTINSTANCE_TYPE_HASH)) {
-            return (HInstance)user_data;
-        } else {
-            return 0;
+    void GetComponentFromLua(lua_State* L, int index, HCollection hcollection, const char* component_ext, dmGameObject::HComponent* out_component, dmMessage::URL* url, dmGameObject::HComponentWorld* out_world)
+    {
+        dmMessage::URL sender;
+        dmMessage::URL receiver;
+        dmScript::URLResolveResult resolve_result = dmScript::TryResolveURL(L, index, &receiver, &sender);
+        if (resolve_result != dmScript::URL_RESOLVE_OK)
+        {
+            dmScript::RaiseURLResolveError(L, index, resolve_result);
+            return;
         }
+
+        CheckComponentFromURL(L, index, hcollection, sender.m_Socket, receiver, component_ext, out_component, url, out_world);
     }
 
-    HInstance GetInstanceFromLua(lua_State* L, uint32_t script_instance_type_hash) {
-        uintptr_t user_data;
-        if (dmScript::GetUserData(L, &user_data, script_instance_type_hash)) {
-            return (HInstance)user_data;
-        } else {
+    HGameObject PushComponentCaller(lua_State* L, int index, const char* component_ext, HComponent* out_component, dmMessage::URL* url, HComponentWorld* out_world)
+    {
+        // Anchor the target before pushing self, including negative indices and omitted arguments.
+        lua_pushvalue(L, index);
+        dmScript::URLResolveParams caller;
+        HGameObject instance = PushScriptInstance(L, &caller, 0);
+        dmMessage::URL receiver;
+        dmScript::URLResolveResult result = dmScript::TryResolveURL(L, -2, &receiver, caller);
+        if (result != dmScript::URL_RESOLVE_OK)
+        {
+            lua_pop(L, 2);
+            dmScript::RaiseURLResolveError(L, index, result);
             return 0;
         }
+
+        CheckComponentFromURL(L, -2, GetCollection(instance), caller.m_Sender.m_Socket, receiver, component_ext, out_component, url, out_world);
+        lua_remove(L, -2);
+        return instance;
+    }
+
+    static HGameObject PushScriptInstance(lua_State* L, uint32_t script_instance_type_hash, dmScript::URLResolveParams* out_params, HScriptInstance* out_script)
+    {
+        DM_LUA_STACK_CHECK(L, 1);
+
+        if (out_script)
+        {
+            *out_script = 0;
+        }
+
+        dmScript::GetInstance(L);
+        if (lua_type(L, -1) != LUA_TUSERDATA)
+        {
+            return 0;
+        }
+
+        uint32_t user_type_hash = dmScript::GetUserType(L, -1);
+        if (script_instance_type_hash != 0 && user_type_hash != script_instance_type_hash)
+        {
+            return 0;
+        }
+
+        if (user_type_hash == dmScript::SCRIPT_INSTANCE_TYPE_GAMEOBJECT)
+        {
+            ScriptInstance* script_instance = AsScriptInstance(lua_touserdata(L, -1));
+            HGameObject instance = script_instance->m_Instance;
+            if (out_params && instance)
+            {
+                *out_params = GetURLResolveParams(script_instance);
+            }
+
+            if (out_script)
+            {
+                *out_script = script_instance;
+            }
+
+            return instance;
+        }
+
+        if (!lua_getmetatable(L, -1))
+        {
+            return 0;
+        }
+
+        lua_pushlstring(L, META_TABLE_GET_GAME_OBJECT, sizeof(META_TABLE_GET_GAME_OBJECT) - 1);
+        lua_rawget(L, -2);
+        ScriptInstanceGameObjectResolver* resolver = (ScriptInstanceGameObjectResolver*)lua_touserdata(L, -1);
+        if (!lua_islightuserdata(L, -1) || resolver == 0 || resolver->m_GetInstance == 0)
+        {
+            lua_pop(L, 2);
+            return 0;
+        }
+
+        void* script_instance = lua_touserdata(L, -3);
+        HGameObject instance = resolver->m_GetInstance(script_instance);
+        lua_pop(L, 2);
+        if (out_params && instance)
+        {
+            dmScript::GetLuaURLResolveParams(L, lua_gettop(L), user_type_hash, out_params);
+        }
+
+        return instance;
+    }
+
+    HInstance GetInstanceFromLua(lua_State* L)
+    {
+        return GetInstanceFromLua(L, 0u);
+    }
+
+    HInstance PushScriptInstance(lua_State* L, dmScript::URLResolveParams* out_params, HScriptInstance* out_script)
+    {
+        HInstance instance = PushScriptInstance(L, 0, out_params, out_script);
+        if (!instance)
+        {
+            lua_pop(L, 1);
+            luaL_error(L, "no instance could be found in the current script environment");
+        }
+
+        return instance;
+    }
+
+    HInstance GetInstanceFromLua(lua_State* L, uint32_t script_instance_type_hash)
+    {
+        HInstance instance = PushScriptInstance(L, script_instance_type_hash, 0, 0);
+        lua_pop(L, 1);
+        return instance;
     }
 
     Result PostScriptMessage(const dmDDF::Descriptor* payload_descriptor, const uint8_t* payload, uint32_t payload_size, const dmMessage::URL* sender, const dmMessage::URL* receiver, int function_ref, bool unref_function_after_call)
     {
         dmArray<uint8_t> msg_buffer;
-        msg_buffer.SetCapacity(sizeof(dmGameObjectDDF::ScriptMessage) + payload_size);
-        msg_buffer.SetSize(msg_buffer.Capacity());
+        msg_buffer.EnsureSize(sizeof(dmGameObjectDDF::ScriptMessage) + payload_size);
 
         dmGameObjectDDF::ScriptMessage* script_msg = (dmGameObjectDDF::ScriptMessage*)msg_buffer.Begin();
         script_msg->m_PayloadSize = payload_size;
@@ -763,13 +956,11 @@ namespace dmGameObject
     int Script_Get(lua_State* L)
     {
         ScriptInstance* i = ScriptInstance_Check(L);
-        Instance* instance = i->m_Instance;
-        dmMessage::URL sender;
-        dmScript::GetURL(L, &sender);
+        Collection* collection = i->m_World->m_Collection;
         dmMessage::URL target;
-        dmScript::ResolveURL(L, 1, &target, &sender);
+        dmScript::ResolveURL(L, 1, &target, GetURLResolveParams(i));
         DM_HASH_REVERSE_MEM(hash_ctx, 256);
-        if (target.m_Socket != dmGameObject::GetMessageSocket(i->m_Instance->m_Collection->m_HCollection))
+        if (target.m_Socket != collection->m_ComponentSocket)
         {
             return luaL_error(L, "go.get can only access instances within the same collection.");
         }
@@ -782,7 +973,7 @@ namespace dmGameObject
         {
             property_id = dmScript::CheckHash(L, 2);
         }
-        dmGameObject::HInstance target_instance = dmGameObject::GetInstanceFromIdentifier(dmGameObject::GetCollection(instance), target.m_Path);
+        Instance* target_instance = GetInstanceFromIdentifier(collection, target.m_Path);
         if (target_instance == 0)
         {
             return luaL_error(L, "Could not find any instance with id '%s'.", dmHashReverseSafe64Alloc(&hash_ctx, target.m_Path));
@@ -797,7 +988,7 @@ namespace dmGameObject
         }
 
         dmGameObject::PropertyDesc property_desc;
-        dmGameObject::PropertyResult result = dmGameObject::GetProperty(target_instance, target.m_Fragment, property_id, options_result.m_Options, property_desc);
+        dmGameObject::PropertyResult result = dmGameObject::GetProperty(collection, target_instance, target.m_Fragment, property_id, options_result.m_Options, property_desc);
         if (result == dmGameObject::PROPERTY_RESULT_OK && !options_result.m_IndexRequested && property_desc.m_ValueType == dmGameObject::PROP_VALUE_ARRAY && property_desc.m_ArrayLength > 1)
         {
             lua_newtable(L);
@@ -818,7 +1009,7 @@ namespace dmGameObject
             for (int i = 1; i < property_desc.m_ArrayLength; ++i)
             {
                 SetPropertyOptionsByIndex(&get_arrayed_property_opts, 0, i);
-                result                   = dmGameObject::GetProperty(target_instance, target.m_Fragment, property_id, get_arrayed_property_opts, property_desc);
+                result                   = dmGameObject::GetProperty(collection, target_instance, target.m_Fragment, property_id, get_arrayed_property_opts, property_desc);
                 handle_go_get_result     = CheckGetPropertyResult(L, "go", result, property_desc, property_id, target, get_arrayed_property_opts, options_result.m_IndexRequested, options_result.m_KeysRequested);
 
                 if (handle_go_get_result != 1)
@@ -839,7 +1030,7 @@ namespace dmGameObject
      * @name go.set
      * @param url [type:string|hash|url] url of the game object or component having the property
      * @param property [type:string|hash] id of the property to set
-     * @param value [type:number|boolean|hash|string|url|vector3|vector4|quaternion|resource_data] the value to set
+     * @param value [type:number|boolean|hash|string|url|vector3|vector4|quaternion|matrix4|resource_data] the value to set
      * @param [options] [type:go.property_options] optional property access options
      * @examples
      *
@@ -853,6 +1044,13 @@ namespace dmGameObject
      *
      * ```lua
      * go.set("#player", "speed", 100)
+     * ```
+     *
+     * Set a material constant of type User Matrix4:
+     *
+     * ```lua
+     * local transform = vmath.matrix4()
+     * go.set("#model", "matrix4_constant", transform)
      * ```
      *
      * @examples
@@ -912,12 +1110,10 @@ namespace dmGameObject
 
         DM_HASH_REVERSE_MEM(hash_ctx, 256);
         ScriptInstance* i = ScriptInstance_Check(L);
-        Instance* instance = i->m_Instance;
-        dmMessage::URL sender;
-        dmScript::GetURL(L, &sender);
+        Collection* collection = i->m_World->m_Collection;
         dmMessage::URL target;
-        dmScript::ResolveURL(L, 1, &target, &sender);
-        if (target.m_Socket != dmGameObject::GetMessageSocket(i->m_Instance->m_Collection->m_HCollection))
+        dmScript::ResolveURL(L, 1, &target, GetURLResolveParams(i));
+        if (target.m_Socket != collection->m_ComponentSocket)
         {
             luaL_error(L, "go.set can only access instances within the same collection.");
         }
@@ -932,11 +1128,12 @@ namespace dmGameObject
             property_id = dmScript::CheckHash(L, 2);
         }
 
-        dmGameObject::HInstance target_instance = dmGameObject::GetInstanceFromIdentifier(dmGameObject::GetCollection(instance), target.m_Path);
+        Instance* target_instance = GetInstanceFromIdentifier(collection, target.m_Path);
         if (target_instance == 0)
         {
             return luaL_error(L, "could not find any instance with id '%s'.", dmHashReverseSafe64Alloc(&hash_ctx, target.m_Path));
         }
+        HInstance htarget = GetInstanceHandle(collection, target_instance);
 
         LuaToPropertyOptionsResult options_result = {};
 
@@ -973,10 +1170,10 @@ namespace dmGameObject
 
                 if (result == PROPERTY_RESULT_OK)
                 {
-                    result = dmGameObject::SetProperty(target_instance, target.m_Fragment, property_id, set_arrayed_property_opts, property_var);
+                    result = dmGameObject::SetProperty(collection, target_instance, target.m_Fragment, property_id, set_arrayed_property_opts, property_var);
                     if (result != PROPERTY_RESULT_OK)
                     {
-                        return dmGameObject::HandleGoSetResult(L, result, property_id, target_instance, target, set_arrayed_property_opts);
+                        return dmGameObject::HandleGoSetResult(L, result, property_id, htarget, target, set_arrayed_property_opts);
                     }
                 }
 
@@ -991,10 +1188,10 @@ namespace dmGameObject
 
             if (result == PROPERTY_RESULT_OK)
             {
-                result = dmGameObject::SetProperty(target_instance, target.m_Fragment, property_id, options_result.m_Options, property_var);
+                result = dmGameObject::SetProperty(collection, target_instance, target.m_Fragment, property_id, options_result.m_Options, property_var);
             }
 
-            return dmGameObject::HandleGoSetResult(L, result, property_id, target_instance, target, options_result.m_Options);
+            return dmGameObject::HandleGoSetResult(L, result, property_id, htarget, target, options_result.m_Options);
         }
 
         return 0;
@@ -1023,8 +1220,9 @@ namespace dmGameObject
      */
     int Script_GetPosition(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        dmScript::PushVector3(L, dmVMath::Vector3(dmGameObject::GetPosition(instance)));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        dmScript::PushVector3(L, dmVMath::Vector3(dmGameObject::GetPosition(collection, instance)));
         return 1;
     }
 
@@ -1050,8 +1248,9 @@ namespace dmGameObject
      */
     int Script_GetRotation(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        dmScript::PushQuat(L, dmGameObject::GetRotation(instance));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        dmScript::PushQuat(L, dmGameObject::GetRotation(collection, instance));
         return 1;
     }
 
@@ -1077,8 +1276,9 @@ namespace dmGameObject
      */
     static int Script_GetScale(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        dmScript::PushVector3(L, dmGameObject::GetScale(instance));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        dmScript::PushVector3(L, dmGameObject::GetScale(collection, instance));
         return 1;
     }
 
@@ -1104,8 +1304,9 @@ namespace dmGameObject
      */
     int Script_GetScaleUniform(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        lua_pushnumber(L, dmGameObject::GetUniformScale(instance));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        lua_pushnumber(L, dmGameObject::GetUniformScale(collection, instance));
         return 1;
     }
 
@@ -1133,9 +1334,10 @@ namespace dmGameObject
      */
     int Script_SetPosition(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 2);
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 2, &collection);
         dmVMath::Vector3* v = dmScript::CheckVector3(L, 1);
-        dmGameObject::SetPosition(instance, dmVMath::Point3(*v));
+        dmGameObject::SetPosition(collection, instance, dmVMath::Point3(*v));
         return 0;
     }
 
@@ -1163,9 +1365,10 @@ namespace dmGameObject
      */
     int Script_SetRotation(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 2);
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 2, &collection);
         dmVMath::Quat* q = dmScript::CheckQuat(L, 1);
-        dmGameObject::SetRotation(instance, *q);
+        dmGameObject::SetRotation(collection, instance, *q);
         return 0;
     }
 
@@ -1195,7 +1398,8 @@ namespace dmGameObject
      */
     static int Script_SetScale(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 2);
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 2, &collection);
 
         // Supports both vector and number
         Vector3* v = dmScript::ToVector3(L, 1);
@@ -1206,7 +1410,7 @@ namespace dmGameObject
             {
                 return luaL_error(L, "Vector passed to go.set_scale contains components that are below or equal to zero");
             }
-            dmGameObject::SetScale(instance, scale);
+            dmGameObject::SetScale(collection, instance, scale);
             return 0;
         }
 
@@ -1215,7 +1419,7 @@ namespace dmGameObject
         {
             return luaL_error(L, "The scale supplied to go.set_scale must be greater than 0.");
         }
-        dmGameObject::SetScale(instance, (float)n);
+        dmGameObject::SetScale(collection, instance, (float)n);
         return 0;
     }
 
@@ -1245,7 +1449,8 @@ namespace dmGameObject
      */
     static int Script_SetScaleXY(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 2);
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 2, &collection);
 
         // Supports both vector and number
         Vector3* v = dmScript::ToVector3(L, 1);
@@ -1256,7 +1461,7 @@ namespace dmGameObject
             {
                 return luaL_error(L, "Vector passed to go.set_scale_xy contains components that are below or equal to zero");
             }
-            dmGameObject::SetScaleXY(instance, scale.getX(), scale.getY());
+            dmGameObject::SetScaleXY(collection, instance, scale.getX(), scale.getY());
             return 0;
         }
 
@@ -1266,7 +1471,7 @@ namespace dmGameObject
             return luaL_error(L, "The scale supplied to go.set_scale_xy must be greater than 0.");
         }
         float value = (float)n;
-        dmGameObject::SetScaleXY(instance, value, value);
+        dmGameObject::SetScaleXY(collection, instance, value, value);
         return 0;
     }
 
@@ -1308,18 +1513,17 @@ namespace dmGameObject
 
         DM_HASH_REVERSE_MEM(hash_ctx, 256);
         ScriptInstance* i  = ScriptInstance_Check(L);
-        Instance* instance = i->m_Instance;
 
-        dmMessage::URL sender, target;
-        dmScript::GetURL(L, &sender);
-        dmScript::ResolveURL(L, 1, &target, &sender);
+        const dmScript::URLResolveParams params = GetURLResolveParams(i);
+        dmMessage::URL target;
+        dmScript::ResolveURL(L, 1, &target, params);
 
-        if (target.m_Socket != dmGameObject::GetMessageSocket(instance->m_Collection->m_HCollection))
+        Collection* collection = i->m_World->m_Collection;
+        if (target.m_Socket != collection->m_ComponentSocket)
         {
             return DM_LUA_ERROR("go.set_parent can only access instances within the same collection.");
         }
 
-        HCollection collection    = dmGameObject::GetCollection(instance);
         Instance* child_instance  = dmGameObject::GetInstanceFromIdentifier(collection, target.m_Path);
         Instance* parent_instance = 0x0;
 
@@ -1330,7 +1534,7 @@ namespace dmGameObject
 
         if (lua_gettop(L) > 1 && !lua_isnil(L, 2))
         {
-            dmScript::ResolveURL(L, 2, &target, &sender);
+            dmScript::ResolveURL(L, 2, &target, params);
             parent_instance = dmGameObject::GetInstanceFromIdentifier(collection, target.m_Path);
 
             if (!parent_instance)
@@ -1338,7 +1542,7 @@ namespace dmGameObject
                 return DM_LUA_ERROR("Could not find any instance with id '%s'.", dmHashReverseSafe64Alloc(&hash_ctx, target.m_Path));
             }
 
-            if (target.m_Socket != dmGameObject::GetMessageSocket(instance->m_Collection->m_HCollection))
+            if (target.m_Socket != collection->m_ComponentSocket)
             {
                 return DM_LUA_ERROR("go.set_parent can only access instances within the same collection.");
             }
@@ -1349,7 +1553,7 @@ namespace dmGameObject
 
         if (parent_instance)
         {
-            ddf.m_ParentId = dmGameObject::GetIdentifier(parent_instance);
+            ddf.m_ParentId = parent_instance->m_Identifier;
         }
         else
         {
@@ -1357,12 +1561,12 @@ namespace dmGameObject
         }
 
         dmMessage::URL receiver;
-        receiver.m_Socket   = dmGameObject::GetMessageSocket(child_instance->m_Collection->m_HCollection);
-        receiver.m_Path     = dmGameObject::GetIdentifier(child_instance);
+        receiver.m_Socket   = collection->m_ComponentSocket;
+        receiver.m_Path     = child_instance->m_Identifier;
         receiver.m_Fragment = 0;
 
         if (dmMessage::RESULT_OK != dmMessage::Post(0x0, &receiver, dmGameObjectDDF::SetParent::m_DDFDescriptor->m_NameHash,
-            (uintptr_t) child_instance, (uintptr_t) dmGameObjectDDF::SetParent::m_DDFDescriptor,
+            0, (uintptr_t) dmGameObjectDDF::SetParent::m_DDFDescriptor,
             &ddf, sizeof(dmGameObjectDDF::SetParent), 0))
         {
             return DM_LUA_ERROR("Could not send parenting message!");
@@ -1394,8 +1598,9 @@ namespace dmGameObject
      */
     int Script_GetParent(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        Instance* parent = dmGameObject::GetParent(instance);
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        Instance* parent = dmGameObject::GetParent(collection, instance);
         if (parent != 0)
         {
             dmScript::PushHash(L, parent->m_Identifier);
@@ -1432,8 +1637,9 @@ namespace dmGameObject
      */
     int Script_GetWorldPosition(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        dmScript::PushVector3(L, dmVMath::Vector3(dmGameObject::GetWorldPosition(instance)));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        dmScript::PushVector3(L, dmVMath::Vector3(dmGameObject::GetWorldPosition(collection, instance)));
         return 1;
     }
 
@@ -1461,8 +1667,9 @@ namespace dmGameObject
      */
     int Script_GetWorldRotation(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        dmScript::PushQuat(L, dmGameObject::GetWorldRotation(instance));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        dmScript::PushQuat(L, dmGameObject::GetWorldRotation(collection, instance));
         return 1;
     }
 
@@ -1492,8 +1699,9 @@ namespace dmGameObject
      */
     int Script_GetWorldScale(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        dmScript::PushVector3(L, dmGameObject::GetWorldScale(instance));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        dmScript::PushVector3(L, dmGameObject::GetWorldScale(collection, instance));
         return 1;
     }
 
@@ -1521,8 +1729,9 @@ namespace dmGameObject
      */
     int Script_GetWorldScaleUniform(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L, 1);
-        lua_pushnumber(L, dmGameObject::GetWorldUniformScale(instance));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        lua_pushnumber(L, dmGameObject::GetWorldUniformScale(collection, instance));
         return 1;
     }
 
@@ -1549,8 +1758,9 @@ namespace dmGameObject
      */
     int Script_GetWorldTransform(lua_State* L)
     {
-        Instance* instance = ResolveInstance(L,1);
-        dmScript::PushMatrix4(L, dmGameObject::GetWorldMatrix(instance));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        dmScript::PushMatrix4(L, dmGameObject::GetWorldMatrix(collection, instance));
         return 1;
     }
 
@@ -1583,8 +1793,9 @@ namespace dmGameObject
     static int Script_UpdateWorldTransform(lua_State* L)
     {
         DM_LUA_STACK_CHECK(L, 0);
-        Instance* instance = ResolveInstance(L, 1);
-        dmGameObject::UpdateTransformsForInstance(instance->m_Collection, instance);
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
+        dmGameObject::UpdateTransformsForInstance(collection, instance);
         return 0;
     }
 
@@ -1616,14 +1827,15 @@ namespace dmGameObject
     int Script_GetId(lua_State* L)
     {
         ScriptInstance* i = ScriptInstance_Check(L);
+        Instance* instance = ResolveScriptInstance(i);
         if (lua_gettop(L) > 0)
         {
             const char* ident = luaL_checkstring(L, 1);
-            dmScript::PushHash(L, GetAbsoluteIdentifier(i->m_Instance, ident));
+            dmScript::PushHash(L, GetAbsoluteIdentifier(instance, ident));
         }
         else
         {
-            dmScript::PushHash(L, i->m_Instance->m_Identifier);
+            dmScript::PushHash(L, instance->m_Identifier);
         }
         return 1;
     }
@@ -1665,15 +1877,17 @@ namespace dmGameObject
         dmScript::PushHash(L, args->m_PropertyId);
     }
 
-    static void LuaAnimationStopped(dmGameObject::HInstance instance, dmhash_t component_id, dmhash_t property_id,
-                                        bool finished, void* userdata1, void* userdata2)
+    static void LuaAnimationStopped(dmGameObject::HInstance instance, dmhash_t component_id,
+                                    dmhash_t property_id, bool finished,
+                                    void* userdata1, void* userdata2)
     {
         dmScript::LuaCallbackInfo* cbk = (dmScript::LuaCallbackInfo*)userdata1;
         if (dmScript::IsCallbackValid(cbk) && finished)
         {
+            HCollection collection = GetCollection(instance);
             dmMessage::URL url;
-            url.m_Socket = dmGameObject::GetMessageSocket(instance->m_Collection->m_HCollection);
-            url.m_Path = instance->m_Identifier;
+            url.m_Socket = dmGameObject::GetMessageSocket(collection);
+            url.m_Path = dmGameObject::GetIdentifier(instance);
             url.m_Fragment = component_id;
 
             LuaAnimationStoppedArgs args(url, property_id);
@@ -1709,7 +1923,7 @@ namespace dmGameObject
      * - `go.PLAYBACK_LOOP_PINGPONG`
      *
      * @param to [type:number|vector3|vector4|quaternion] target property value
-     * @param easing [type:vector|go.EASING] easing to use during animation. Either specify a constant, see the <a href="/manuals/animation#_easing">animation guide</a> for a complete list, or a vmath.vector with a curve
+     * @param easing [type:vector|go.EASING] easing to use during animation. Either specify a constant, see the <a href="/manuals/property-animation/#easing">animation guide</a> for a complete list, or a vmath.vector with a curve
      * @param duration [type:number] duration of the animation in seconds
      * @param [delay] [type:number] delay before the animation starts in seconds
      * @param [complete_function] [type:fun(self:script_instance, url:url, property:hash)] optional function to call when the animation has completed
@@ -1759,12 +1973,9 @@ namespace dmGameObject
 
         DM_HASH_REVERSE_MEM(hash_ctx, 256);
         ScriptInstance* i = ScriptInstance_Check(L);
-        Instance* instance = i->m_Instance;
-        dmMessage::URL sender;
-        dmScript::GetURL(L, &sender);
         dmMessage::URL target;
-        dmScript::ResolveURL(L, 1, &target, &sender);
-        HCollection collection = dmGameObject::GetCollection(instance);
+        dmScript::ResolveURL(L, 1, &target, GetURLResolveParams(i));
+        HCollection collection = i->m_World->m_Collection->m_HCollection;
         if (target.m_Socket != dmGameObject::GetMessageSocket(collection))
         {
             luaL_error(L, "go.animate can only animate instances within the same collection.");
@@ -1909,12 +2120,9 @@ namespace dmGameObject
 
         DM_HASH_REVERSE_MEM(hash_ctx, 256);
         ScriptInstance* i = ScriptInstance_Check(L);
-        Instance* instance = i->m_Instance;
-        dmMessage::URL sender;
-        dmScript::GetURL(L, &sender);
         dmMessage::URL target;
-        dmScript::ResolveURL(L, 1, &target, &sender);
-        HCollection collection = dmGameObject::GetCollection(instance);
+        dmScript::ResolveURL(L, 1, &target, GetURLResolveParams(i));
+        HCollection collection = i->m_World->m_Collection->m_HCollection;
         if (target.m_Socket != dmGameObject::GetMessageSocket(collection))
         {
             luaL_error(L, "go.animate can only animate instances within the same collection.");
@@ -1975,7 +2183,8 @@ namespace dmGameObject
     {
         DM_HASH_REVERSE_MEM(hash_ctx, 256);
         ScriptInstance* i = ScriptInstance_Check(L);
-        HCollection hcollection = i->m_Instance->m_Collection->m_HCollection;
+        Collection* collection = i->m_World->m_Collection;
+        const dmScript::URLResolveParams params = GetURLResolveParams(i);
 
         // read table
         lua_pushnil(L);
@@ -1983,20 +2192,20 @@ namespace dmGameObject
 
             // value should be hashes
             dmMessage::URL receiver;
-            dmScript::ResolveURL(L, -1, &receiver, 0x0);
-            if (receiver.m_Socket != dmGameObject::GetMessageSocket(hcollection))
+            dmScript::ResolveURL(L, -1, &receiver, params);
+            if (receiver.m_Socket != collection->m_ComponentSocket)
             {
                 luaL_error(L, "Function called can only access instances within the same collection.");
             }
 
-            Instance *todelete = GetInstanceFromIdentifier(hcollection, receiver.m_Path);
+            Instance *todelete = GetInstanceFromIdentifier(collection, receiver.m_Path);
             if (todelete)
             {
                 if(dmGameObject::IsBone(todelete))
                 {
-                    return luaL_error(L, "Can not delete subinstances of spine or model components. '%s'", dmHashReverseSafe64Alloc(&hash_ctx, dmGameObject::GetIdentifier(todelete)));
+                    return luaL_error(L, "Can not delete subinstances of spine or model components. '%s'", dmHashReverseSafe64Alloc(&hash_ctx, todelete->m_Identifier));
                 }
-                dmGameObject::Delete(hcollection, todelete, recursive);
+                dmGameObject::Delete(collection, todelete, recursive);
             }
             else
             {
@@ -2109,13 +2318,13 @@ namespace dmGameObject
         }
 
         // Resolve argument #1 url
-        dmGameObject::HInstance instance = ResolveInstance(L, 1);
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 1, &collection);
         if(dmGameObject::IsBone(instance))
         {
             DM_HASH_REVERSE_MEM(hash_ctx, 256);
-            return luaL_error(L, "Can not delete subinstances of spine or model components. '%s'", dmHashReverseSafe64Alloc(&hash_ctx, dmGameObject::GetIdentifier(instance)));
+            return luaL_error(L, "Can not delete subinstances of spine or model components. '%s'", dmHashReverseSafe64Alloc(&hash_ctx, instance->m_Identifier));
         }
-        dmGameObject::HCollection collection = instance->m_Collection->m_HCollection;
         dmGameObject::Delete(collection, instance, recursive);
         return 0;
     }
@@ -2240,41 +2449,21 @@ namespace dmGameObject
 
         // get "this" instance
         ScriptInstance* i = ScriptInstance_Check(L);
-        Instance* instance = i->m_Instance;
 
         // resolve target URL
         dmMessage::URL receiver;
-        dmScript::ResolveURL(L, 1, &receiver, 0x0);
+        dmScript::ResolveURL(L, 1, &receiver, GetURLResolveParams(i));
 
-        dmMessage::URL sender;
-        dmScript::GetURL(L, &sender);
-        dmMessage::URL target;
-        dmScript::ResolveURL(L, 1, &target, &sender);
-
-        dmGameObject::HInstance target_instance = 0;
-        
-        // Check if target is in the same collection
-        if (receiver.m_Socket == dmGameObject::GetMessageSocket(instance->m_Collection->m_HCollection))
-        {
-            // Same collection - use current collection
-            target_instance = dmGameObject::GetInstanceFromIdentifier(dmGameObject::GetCollection(instance), target.m_Path);
-        }
-        else
+        Collection* collection = i->m_World->m_Collection;
+        HCollection target_collection = collection->m_HCollection;
+        if (receiver.m_Socket != collection->m_ComponentSocket)
         {
             // Different collection - find target collection by socket
             dmhash_t target_socket_hash = dmMessage::GetSocketNameHash(receiver.m_Socket);
-            if (target_socket_hash != 0)
-            {
-                dmGameObject::HRegister regist = dmGameObject::GetRegister(instance->m_Collection->m_HCollection);
-                dmGameObject::HCollection target_collection = dmGameObject::GetCollectionByHash(regist, target_socket_hash);
-                if (target_collection != 0)
-                {
-                    target_instance = dmGameObject::GetInstanceFromIdentifier(target_collection, target.m_Path);
-                }
-            }
+            target_collection = target_socket_hash ? GetCollectionByHash(collection->m_Register, target_socket_hash) : 0;
         }
 
-        lua_pushboolean(L, target_instance != 0);
+        lua_pushboolean(L, target_collection && GetInstanceFromIdentifier(target_collection, receiver.m_Path));
         return 1;
     }
 
@@ -2300,8 +2489,9 @@ namespace dmGameObject
     {
         DM_LUA_STACK_CHECK(L, 1);
         dmVMath::Vector3* world_position = dmScript::CheckVector3(L, 1);
-        Instance* instance = ResolveInstance(L, 2);
-        dmVMath::Matrix4 go_world_transform = dmGameObject::GetWorldMatrix(instance);
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 2, &collection);
+        dmVMath::Matrix4 go_world_transform = dmGameObject::GetWorldMatrix(collection, instance);
         dmVMath::Matrix4 inv_transform = dmVMath::Inverse(go_world_transform);
         dmVMath::Vector4 local_position = inv_transform * dmVMath::Vector4(*world_position, 1.0f);
         dmScript::PushVector3(L, local_position.getXYZ());
@@ -2330,8 +2520,9 @@ namespace dmGameObject
     {
         DM_LUA_STACK_CHECK(L, 1);
         dmVMath::Matrix4* world_transform = dmScript::CheckMatrix4(L, 1);
-        Instance* instance = ResolveInstance(L, 2);
-        dmVMath::Matrix4 inv_transform = dmVMath::Inverse(dmGameObject::GetWorldMatrix(instance));
+        Collection* collection;
+        Instance* instance = ResolveInstance(L, 2, &collection);
+        dmVMath::Matrix4 inv_transform = dmVMath::Inverse(dmGameObject::GetWorldMatrix(collection, instance));
 
         dmScript::PushMatrix4(L, inv_transform * *world_transform);
         return 1;
@@ -2368,10 +2559,8 @@ namespace dmGameObject
         {0, 0}
     };
 
-    void InitializeScript(HRegister regist, dmScript::HContext context)
+    void InitializeScript(dmScript::HContext context)
     {
-        g_Register = regist;
-
         lua_State* L = dmScript::GetLuaState(context);
 
         int top = lua_gettop(L);
@@ -2379,8 +2568,7 @@ namespace dmGameObject
 
         SCRIPT_TYPE_HASH = dmScript::RegisterUserType(L, SCRIPT, Script_methods, Script_meta);
 
-        SCRIPTINSTANCE_TYPE_HASH = dmScript::RegisterUserType(L, SCRIPTINSTANCE, ScriptInstance_methods, ScriptInstance_meta);
-
+        dmScript::RegisterUserType(L, dmScript::SCRIPT_INSTANCE_NAME_GAMEOBJECT, ScriptInstance_methods, ScriptInstance_meta);
         luaL_register(L, "go", GO_methods);
 
 #define SETPLAYBACK(name) \
@@ -2680,6 +2868,7 @@ bail:
 
     static void ResetScriptInstance(HScriptInstance script_instance) {
         memset(script_instance, 0, sizeof(ScriptInstance));
+        script_instance->m_ScriptInstance.m_Type = dmScript::SCRIPT_INSTANCE_TYPE_GAMEOBJECT;
         script_instance->m_InstanceReference = LUA_NOREF;
         script_instance->m_ScriptDataReference = LUA_NOREF;
         script_instance->m_ContextTableReference = LUA_NOREF;
@@ -2706,8 +2895,9 @@ bail:
         i->m_ContextTableReference = dmScript::Ref( L, LUA_REGISTRYINDEX );
 
         i->m_Instance = instance;
-        i->m_ScriptWorld = script_world->m_ScriptWorld;
+        i->m_World = script_world;
         i->m_ComponentIndex = component_index;
+
         i->m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
         NewPropertiesParams params;
         params.m_ResolvePathCallback = ScriptInstanceResolvePathCB;
@@ -2715,14 +2905,14 @@ bail:
         params.m_GetURLCallback = ScriptInstanceGetURLCB;
         i->m_Properties = NewProperties(params);
         SetPropertySet(i->m_Properties, PROPERTY_LAYER_DEFAULT, script->m_PropertySet);
-        luaL_getmetatable(L, SCRIPTINSTANCE);
+        luaL_getmetatable(L, dmScript::SCRIPT_INSTANCE_NAME_GAMEOBJECT);
         lua_setmetatable(L, -2);
 
         lua_pop(L, 1);
 
         lua_rawgeti(L, LUA_REGISTRYINDEX, i->m_InstanceReference);
         dmScript::SetInstance(L);
-        dmScript::InitializeInstance(i->m_ScriptWorld);
+        dmScript::InitializeInstance(i->m_World->m_ScriptWorld);
         lua_pushnil(L);
         dmScript::SetInstance(L);
 
@@ -2733,7 +2923,7 @@ bail:
 
     void DeleteScriptInstance(HScriptInstance script_instance)
     {
-        HCollection collection = script_instance->m_Instance->m_Collection->m_HCollection;
+        HCollection collection = script_instance->m_World->m_Collection->m_HCollection;
         CancelAnimationCallbacks(collection, script_instance);
 
         lua_State* L = GetLuaState(script_instance);
@@ -2743,7 +2933,7 @@ bail:
 
         lua_rawgeti(L, LUA_REGISTRYINDEX, script_instance->m_InstanceReference);
         dmScript::SetInstance(L);
-        dmScript::FinalizeInstance(script_instance->m_ScriptWorld);
+        dmScript::FinalizeInstance(script_instance->m_World->m_ScriptWorld);
         lua_pushnil(L);
         dmScript::SetInstance(L);
 
@@ -3011,7 +3201,7 @@ bail:
      *
      * @name on_input
      * @param self [type:script_instance] script instance used for storing state
-     * @param action_id [type:hash|nil] id of the received input action, as mapped in the input_binding-file, or `nil` for mouse movement
+     * @param action_id [type:hash|nil] id of the received input action, as mapped in the input_binding-file, or `nil` for pointer movement and accelerometer samples; check `action.source` to distinguish them
      * @param action [type:on_input.action] input data for the action
      * @return consume [type:boolean|nil] optional boolean to signal if the input should be consumed (not passed on to others) or not, default is false
      * @examples

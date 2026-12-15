@@ -64,8 +64,7 @@ namespace dmGraphics
     {
         float    m_ClearColor[4];
         float    m_ClearDepth;
-        uint32_t m_ClearStencil;
-        uint32_t m_Padding[2]; // metal will pad this struct to 32 bytes
+        uint32_t m_Padding[3]; // metal will pad this struct to 32 bytes
     };
 
     MetalContext::MetalContext(const ContextParams& params)
@@ -79,8 +78,10 @@ namespace dmGraphics
         m_BaseContext.m_Width                   = params.m_Width;
         m_BaseContext.m_Height                  = params.m_Height;
         m_BaseContext.m_Window                  = params.m_Window;
+        m_BaseContext.m_DisableDepthStencil     = params.m_DisableDepthStencil;
         m_SwapInterval                          = params.m_SwapInterval;
         m_JobContext                            = params.m_JobContext;
+        m_ResourceRetirementQueue               = new ResourceRetirementQueue<MetalResourceToDestroy>();
 
         assert(dmPlatform::GetWindowStateParam(m_BaseContext.m_Window, WINDOW_STATE_OPENED));
 
@@ -278,7 +279,7 @@ namespace dmGraphics
             return;
         }
 
-        ResourceToDestroy resource_to_destroy;
+        MetalResourceToDestroy resource_to_destroy;
         resource_to_destroy.m_ResourceType = resource->GetType();
 
         switch(resource_to_destroy.m_ResourceType)
@@ -307,19 +308,16 @@ namespace dmGraphics
                 break;
         }
 
-        MetalFrameResource& frame = GetCurrentFrameResource(context);
-
-        if (frame.m_ResourcesToDestroy->Full())
-        {
-            frame.m_ResourcesToDestroy->OffsetCapacity(8);
-        }
-
-        frame.m_ResourcesToDestroy->Push(resource_to_destroy);
+        // Updates can happen before BeginFrame waits for a free slot. Keep these
+        // retirements separate from the snapshot being drained by its callback.
+        context->m_ResourceRetirementQueue->Push(resource_to_destroy);
         resource->m_Destroyed = 1;
     }
 
-    static void FlushResourcesToDestroy(MetalContext* context, ResourcesToDestroyList* resource_list)
+    static void FlushResourcesToDestroy(MetalContext* context, MetalResourcesToDestroyList* resource_list)
     {
+        // Synchronize the completion thread's snapshot access with TakePending().
+        DM_MUTEX_SCOPED_LOCK(context->m_ResourceRetirementQueue->m_Mutex);
         if (resource_list->Size() > 0)
         {
             for (uint32_t i = 0; i < resource_list->Size(); ++i)
@@ -432,14 +430,17 @@ namespace dmGraphics
             MetalContext* context = (MetalContext*) _context;
             MetalStopAsyncProcessing(context);
 
+            // Completion callbacks release and clear their command buffers. Wait on
+            // their final signal instead of reading those pointers concurrently.
+            // An active, unsubmitted frame already owns one semaphore permit.
+            for (uint32_t i = context->m_FrameBegun ? 1 : 0; i < context->m_NumFramesInFlight; ++i)
+            {
+                dispatch_semaphore_wait(context->m_FrameBoundarySemaphore, DISPATCH_TIME_FOREVER);
+            }
+
             for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
             {
                 MetalFrameResource& frame = context->m_FrameResources[i];
-
-                if (frame.m_CommandBuffer && frame.m_InFlight)
-                {
-                    frame.m_CommandBuffer->waitUntilCompleted();
-                }
 
                 FlushResourcesToDestroy(context, frame.m_ResourcesToDestroy);
                 ReleaseMetalDeviceBuffer(&frame.m_ConstantScratchBuffer.m_DeviceBuffer);
@@ -485,6 +486,22 @@ namespace dmGraphics
             {
                 MetalPostDeleteTextures(context, true);
                 ResetSetTextureAsyncState(context->m_SetTextureAsyncState);
+            }
+
+            // Deletes after the last Flip (including asynchronous texture cleanup)
+            // still need releasing even though no further frame will be submitted.
+            MetalResourcesToDestroyList pending_resources;
+            context->m_ResourceRetirementQueue->TakePending(pending_resources);
+            FlushResourcesToDestroy(context, &pending_resources);
+            delete context->m_ResourceRetirementQueue;
+            if (context->m_FrameBoundarySemaphore)
+            {
+                // Balance all acquired permits before disposing the semaphore.
+                for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
+                {
+                    dispatch_semaphore_signal(context->m_FrameBoundarySemaphore);
+                }
+                dispatch_release(context->m_FrameBoundarySemaphore);
             }
 
             context->m_PipelineCache.Iterate(static_cast<void (*)(MetalContext*, const unsigned long long*, MetalPipeline*)>([](MetalContext*, const unsigned long long*, MetalPipeline* value) {
@@ -689,16 +706,19 @@ namespace dmGraphics
             MetalTexture* color         = new MetalTexture();
             memset(color, 0, sizeof(MetalTexture));
             rt->m_TextureColor[0]       = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, color, ASSET_TYPE_TEXTURE);
-            MetalTexture* depth         = new MetalTexture();
-            memset(depth, 0, sizeof(MetalTexture));
-            rt->m_TextureDepthStencil   = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, depth, ASSET_TYPE_TEXTURE);
+            if (!context->m_BaseContext.m_DisableDepthStencil)
+            {
+                MetalTexture* depth = new MetalTexture();
+                memset(depth, 0, sizeof(MetalTexture));
+                rt->m_TextureDepthStencil = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, depth, ASSET_TYPE_TEXTURE);
+            }
         }
 
         rt->m_Base.m_TextureColor[0]      = rt->m_TextureColor[0];
         rt->m_Base.m_TextureDepthStencil  = rt->m_TextureDepthStencil;
         rt->m_Base.m_ColorAttachmentCount = 1;
         rt->m_ColorFormat[0]              = MTL::PixelFormatBGRA8Unorm;
-        rt->m_DepthStencilFormat          = MTL::PixelFormatDepth32Float_Stencil8;
+        rt->m_DepthStencilFormat          = context->m_BaseContext.m_DisableDepthStencil ? MTL::PixelFormatInvalid : MTL::PixelFormatDepth32Float_Stencil8;
         rt->m_ColorAttachmentCount        = 1;
         rt->m_ColorBufferLoadOps[0] = ATTACHMENT_OP_CLEAR;
         rt->m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
@@ -725,11 +745,12 @@ namespace dmGraphics
             SetContextTextureFormatSupported(&context->m_BaseContext, TEXTURE_FORMAT_RGBA_ETC2);
         }
 
-        // ASTC support
-        if (context->m_Device->supportsFamily(MTL::GPUFamilyApple3))
+        // 2D ASTC is supported from Apple2, including the iOS simulator.
+        if (context->m_Device->supportsFamily(MTL::GPUFamilyApple2))
         {
             context->m_ASTCSupport = 1;
-            context->m_ASTCArrayTextureSupport = 1;
+            // This feature also gates 3D textures, which require Apple3.
+            context->m_ASTCArrayTextureSupport = context->m_Device->supportsFamily(MTL::GPUFamilyApple3);
             SetContextASTCTextureFormatsSupported(&context->m_BaseContext);
         }
 
@@ -914,19 +935,23 @@ namespace dmGraphics
 
     static void ResizeMainFramebufferResources(MetalContext* context, uint32_t width, uint32_t height)
     {
-        if (context->m_MainDepthStencilTexture &&
-            context->m_MainDepthStencilTexture->width() == width &&
-            context->m_MainDepthStencilTexture->height() == height)
+        MetalRenderTarget* main_rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        if (main_rt->m_Width == width && main_rt->m_Height == height &&
+            (context->m_BaseContext.m_DisableDepthStencil || context->m_MainDepthStencilTexture))
         {
             SetMainRenderTargetSize(context, width, height);
             return;
         }
 
-        if (context->m_MainDepthStencilTexture)
+        if (!context->m_BaseContext.m_DisableDepthStencil)
         {
-            context->m_MainDepthStencilTexture->release();
+            if (context->m_MainDepthStencilTexture)
+            {
+                context->m_MainDepthStencilTexture->release();
+            }
+
+            context->m_MainDepthStencilTexture = CreateMainDepthStencilTexture(context, width, height);
         }
-        context->m_MainDepthStencilTexture = CreateMainDepthStencilTexture(context, width, height);
 
         if (context->m_MSAASampleCount > 1)
         {
@@ -942,7 +967,10 @@ namespace dmGraphics
                     frame.m_MSAADepthTexture->release();
                 }
                 frame.m_MSAAColorTexture = CreateMSAATexture(context, width, height, MTL::PixelFormatBGRA8Unorm, context->m_MSAASampleCount);
-                frame.m_MSAADepthTexture = CreateMSAATexture(context, width, height, MTL::PixelFormatDepth32Float_Stencil8, context->m_MSAASampleCount);
+                if (!context->m_BaseContext.m_DisableDepthStencil)
+                {
+                    frame.m_MSAADepthTexture = CreateMSAATexture(context, width, height, MTL::PixelFormatDepth32Float_Stencil8, context->m_MSAASampleCount);
+                }
             }
         }
 
@@ -1005,19 +1033,18 @@ namespace dmGraphics
 
     // Clears requested after a render pass has started cannot use Metal load actions, so we
     // draw a fullscreen triangle that writes the requested clear values. The fragment output
-    // interface is part of the Metal shader at compile time: depth/stencil/color outputs must
+    // interface is part of the Metal shader at compile time: depth/color outputs must
     // only exist for the clear operation that needs them. We therefore compile and cache the
     // small set of output permutations here, while GetOrCreateClearPipeline handles the larger
     // set of render-target-dependent pipeline variants such as formats, sample count and masks.
-    static const MetalClearData::ClearShader* GetOrCreateClearShader(MetalContext* context, bool clear_color, bool clear_depth, bool clear_stencil)
+    static const MetalClearData::ClearShader* GetOrCreateClearShader(MetalContext* context, bool clear_color, bool clear_depth)
     {
         for (int i = 0; i < context->m_ClearData.m_ClearShaderPermutations.Size(); ++i)
         {
             MetalClearData::ClearShader* shader = &context->m_ClearData.m_ClearShaderPermutations[i];
 
             if (shader->m_ClearColor == clear_color &&
-                shader->m_ClearDepth == clear_depth &&
-                shader->m_ClearStencil == clear_stencil)
+                shader->m_ClearDepth == clear_depth)
             {
                 return shader;
             }
@@ -1033,10 +1060,6 @@ namespace dmGraphics
         if (clear_depth)
         {
             header_offset += dmStrlCat(header, "#define CLEAR_DEPTH\n", sizeof(header) - header_offset);
-        }
-        if (clear_stencil)
-        {
-            header_offset += dmStrlCat(header, "#define CLEAR_STENCIL\n", sizeof(header) - header_offset);
         }
 
         static const char* body = R"(
@@ -1065,9 +1088,9 @@ namespace dmGraphics
             {
                 float4 clearColor;
                 float  clearDepth;
-                uint   clearStencil;
             };
 
+            #if defined(CLEAR_COLOR) || defined(CLEAR_DEPTH)
             struct ClearFSOutput
             {
             #ifdef CLEAR_COLOR
@@ -1076,10 +1099,6 @@ namespace dmGraphics
 
             #ifdef CLEAR_DEPTH
                 float depth [[depth(any)]];
-            #endif
-
-            #ifdef CLEAR_STENCIL
-                uint stencil [[stencil]];
             #endif
             };
 
@@ -1094,11 +1113,12 @@ namespace dmGraphics
                 out.depth = params.clearDepth;
             #endif
 
-            #ifdef CLEAR_STENCIL
-                out.stencil = params.clearStencil;
-            #endif
                 return out;
             }
+            #else
+            // Stencil uses fixed-function replacement, which also works before Apple5.
+            fragment void ClearFS() {}
+            #endif
             )";
 
         uint32_t header_size = strlen(header);
@@ -1120,7 +1140,6 @@ namespace dmGraphics
         MetalClearData::ClearShader shader = {};
         shader.m_ClearColor   = clear_color;
         shader.m_ClearDepth   = clear_depth;
-        shader.m_ClearStencil = clear_stencil;
         shader.m_VsFunction   = library->newFunction(NS::String::string("ClearVS", NS::StringEncoding::UTF8StringEncoding));
         shader.m_FsFunction   = library->newFunction(NS::String::string("ClearFS", NS::StringEncoding::UTF8StringEncoding));
         library->release();
@@ -1144,7 +1163,7 @@ namespace dmGraphics
             return cached_pipeline;
         }
 
-        const MetalClearData::ClearShader* clear_shader = GetOrCreateClearShader(context, key.m_ClearColor, key.m_ClearDepth, key.m_ClearStencil);
+        const MetalClearData::ClearShader* clear_shader = GetOrCreateClearShader(context, key.m_ClearColor, key.m_ClearDepth);
         if (!clear_shader)
         {
             return 0;
@@ -1425,19 +1444,19 @@ namespace dmGraphics
 #endif
         GetDrawableSize(context, &window_width, &window_height);
 
-        SetMainRenderTargetSize(context, window_width, window_height);
         context->m_PolygonOffsetFactor = 0.0f;
         context->m_PolygonOffsetUnits  = 0.0f;
         context->m_PolygonOffsetChanged = true;
 
+        SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_BACKBUFFER_READBACK);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_MULTI_TARGET_RENDERING);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_TEXTURE_ARRAY);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_COMPUTE_SHADER);
+        SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_STORAGE_BUFFER);
+        SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_UNIFORM_BUFFER);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INSTANCING);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_3D_TEXTURES);
         SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_BLEND_EQUATION_MIN_MAX);
-        // Storage buffers are deliberately not advertised: there is no user-facing
-        // SSBO support path for Metal yet.
         if (context->m_ASTCArrayTextureSupport)
         {
             SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_ASTC_ARRAY_TEXTURES);
@@ -1463,6 +1482,7 @@ namespace dmGraphics
         limits.m_MaxColorAttachments            = MAX_BUFFER_COLOR_ATTACHMENTS;
         limits.m_MaxSamplersPerStage            = DM_MAX_TEXTURE_UNITS;
         limits.m_MaxTexturesPerStage            = DM_MAX_TEXTURE_UNITS;
+        limits.m_MaxStorageBuffersPerStage      = 31;
         limits.m_MaxVertexAttributes            = 31;
         limits.m_MaxVertexBuffers               = MAX_VERTEX_BUFFERS;
         limits.m_MaxComputeWorkgroupSizeX       = (uint32_t) max_threads_per_threadgroup.width;
@@ -1471,24 +1491,18 @@ namespace dmGraphics
         limits.m_MaxComputeWorkgroupInvocations = (uint32_t) max_threads_per_threadgroup.width;
         limits.m_MaxComputeSharedMemorySize     = (uint32_t) context->m_Device->maxThreadgroupMemoryLength();
         limits.m_MaxUniformBufferRange          = 64 * 1024;
-        limits.m_MaxStorageBufferRange          = 0;
+        limits.m_MaxStorageBufferRange          = context->m_Device->maxBufferLength();
 
         // Create main resources-to-destroy lists, one for each command buffer
         for (uint32_t i = 0; i < context->m_NumFramesInFlight; ++i)
         {
-            context->m_FrameResources[i].m_ResourcesToDestroy = new ResourcesToDestroyList;
+            context->m_FrameResources[i].m_ResourcesToDestroy = new MetalResourcesToDestroyList;
             context->m_FrameResources[i].m_ResourcesToDestroy->SetCapacity(8);
             context->m_FrameResources[i].m_CommandBuffer = 0;
             context->m_FrameResources[i].m_Drawable = 0;
             context->m_FrameResources[i].m_AutoReleasePool = 0;
             context->m_FrameResources[i].m_RenderCommandEncoder = 0;
             context->m_FrameResources[i].m_InFlight = 0;
-
-            if (context->m_MSAASampleCount > 1)
-            {
-                context->m_FrameResources[i].m_MSAAColorTexture = CreateMSAATexture(context, window_width, window_height, MTL::PixelFormatBGRA8Unorm, context->m_MSAASampleCount);
-                context->m_FrameResources[i].m_MSAADepthTexture = CreateMSAATexture(context, window_width, window_height, MTL::PixelFormatDepth32Float_Stencil8, context->m_MSAASampleCount);
-            }
 
             // This is just the starting point size for the constant scratch buffer;
             // the buffer can grow as needed.
@@ -1565,6 +1579,8 @@ namespace dmGraphics
         context->m_Layer               = [CAMetalLayer layer];
         context->m_Layer.device        = (__bridge id<MTLDevice>) context->m_Device;
         context->m_Layer.pixelFormat   = MTLPixelFormatBGRA8Unorm;
+        // ReadPixels copies drawable contents with a blit encoder.
+        context->m_Layer.framebufferOnly = NO;
         context->m_Layer.drawableSize  = CGSizeMake(window_width, window_height);
 #if !defined(DM_PLATFORM_IOS)
         context->m_Layer.displaySyncEnabled = context->m_SwapInterval != 0;
@@ -1586,7 +1602,7 @@ namespace dmGraphics
         [native_view setWantsLayer:YES];
 #endif
 
-        context->m_MainDepthStencilTexture = CreateMainDepthStencilTexture(context, window_width, window_height);
+        ResizeMainFramebufferResources(context, window_width, window_height);
 
         return true;
     }
@@ -1661,6 +1677,27 @@ namespace dmGraphics
 
         context->m_RenderTargetBound = 0;
         ResetRenderEncoderStateCache(context);
+    }
+
+    static void SuspendRenderPass(MetalContext* context)
+    {
+        MetalFrameResource& frame = GetCurrentFrameResource(context);
+        if (!frame.m_RenderCommandEncoder) return;
+        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
+        // Store policies are hints at logical pass boundaries. An internal
+        // synchronization/upload split must preserve non-memoryless attachments.
+        if (rt->m_Id != DM_RENDERTARGET_BACKBUFFER_ID)
+        {
+            for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
+            {
+                MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[i]);
+                if (texture && texture->m_Texture->storageMode() != MTL::StorageModeMemoryless)
+                    frame.m_RenderCommandEncoder->setColorStoreAction(rt->m_Base.m_SampleCount > 1 ?
+                        MTL::StoreActionStoreAndMultisampleResolve : MTL::StoreActionStore, i);
+            }
+        }
+        rt->m_ResumePass = 1;
+        EndRenderPass(context);
     }
 
     static bool ResolveMainMSAAColor(MetalContext* context)
@@ -1766,7 +1803,7 @@ namespace dmGraphics
             {
                 load_action = MTL::LoadActionDontCare;
             }
-            else if (is_main_rt && context->m_MainRTBegunThisFrame)
+            else if (rt->m_ResumePass || (is_main_rt && context->m_MainRTBegunThisFrame))
             {
                 load_action = MTL::LoadActionLoad;
             }
@@ -1888,13 +1925,16 @@ namespace dmGraphics
         MTL::Viewport viewport = {0.0, 0.0, (double)width, (double)height, 0.0, 1.0};
         encoder->setViewport(viewport);
 
-        rt->m_Scissor = {0, 0, width, height};
+        if (!rt->m_ResumePass)
+            rt->m_Scissor = {0, 0, width, height};
         encoder->setScissorRect(rt->m_Scissor);
 
         // Track the active encoder
         frame.m_RenderCommandEncoder = encoder;
         context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
         context->m_RenderTargetBound = 1;
+        ++context->m_RenderPassSerial;
         ResetRenderEncoderStateCache(context);
         context->m_ViewportChanged = 1;
         context->m_ScissorChanged = 1;
@@ -1912,6 +1952,7 @@ namespace dmGraphics
         rt->m_HasPendingClearDepth = 0;
         rt->m_HasPendingClearStencil = 0;
         rt->m_IsBound = 1;
+        rt->m_ResumePass = 0;
 
         rpDesc->release();
     }
@@ -1993,15 +2034,19 @@ namespace dmGraphics
         frame.m_RenderCommandEncoder = 0;
 
         MetalRenderTarget* rt   = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+        rt->m_ResumePass = 0; // Do not resume the previous drawable's pass.
         MetalTexture* color_tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[0]);
-        MetalTexture* ds_tex    = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureDepthStencil);
 
         const uint32_t drawable_width = frame.m_Drawable->texture()->width();
         const uint32_t drawable_height = frame.m_Drawable->texture()->height();
         ResizeMainFramebufferResources(context, drawable_width, drawable_height);
 
         color_tex->m_Texture    = frame.m_Drawable->texture();
-        ds_tex->m_Texture       = context->m_MainDepthStencilTexture;
+        if (rt->m_TextureDepthStencil)
+        {
+            MetalTexture* ds_tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureDepthStencil);
+            ds_tex->m_Texture = context->m_MainDepthStencilTexture;
+        }
     }
 
     static void MetalCommandBufferCompleted(MetalContext* context, uint32_t frame_index)
@@ -2043,6 +2088,10 @@ namespace dmGraphics
         MetalFrameResource& frame = context->m_FrameResources[frame_index];
 
         frame.m_CommandBuffer->presentDrawable(frame.m_Drawable);
+
+        // BeginFrame acquired this slot. Hand the callback a fixed snapshot before
+        // commit; subsequent updates belong to the next submission.
+        context->m_ResourceRetirementQueue->TakePending(*frame.m_ResourcesToDestroy);
 
         // Register completion callback
         frame.m_CommandBuffer->addCompletedHandler(^void(MTL::CommandBuffer* cb) {
@@ -2185,7 +2234,6 @@ namespace dmGraphics
         ClearParams clear_params = {};
         memcpy(clear_params.m_ClearColor, clear_color, sizeof(clear_params.m_ClearColor));
         clear_params.m_ClearDepth    = depth;
-        clear_params.m_ClearStencil  = stencil;
 
         enc->setFragmentBytes(&clear_params, sizeof(clear_params), 0);
         enc->setStencilReferenceValue(key.m_ClearStencil ? (uint32_t) stencil : 0);
@@ -2194,7 +2242,9 @@ namespace dmGraphics
         enc->setCullMode(MTL::CullModeNone);
         enc->drawPrimitives(MTL::PrimitiveTypeTriangle, (uint32_t) 0, (uint32_t) 3);
 
-        // Refresh culling after this call
+        // Clear binds its own pipeline outside DrawSetup's cache. The next
+        // draw must restore its render and depth/stencil pipeline state.
+        context->m_CurrentPipeline = 0;
         context->m_CullFaceChanged = true;
     }
 
@@ -2245,11 +2295,9 @@ namespace dmGraphics
         {
             return;
         }
-        if (size != buffer->m_Base.m_Size)
-        {
-            DestroyResourceDeferred(context, buffer);
-        }
-
+        // Full replacements must preserve storage referenced by recorded or
+        // in-flight draws, including when the new data has the same size.
+        DestroyResourceDeferred(context, buffer);
         DeviceBufferUploadHelper(context, data, size, 0, buffer);
     }
 
@@ -2331,6 +2379,98 @@ namespace dmGraphics
         }
 
         delete ubo;
+    }
+
+    static HStorageBuffer MetalNewStorageBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
+    {
+        MetalContext* context = (MetalContext*) _context;
+        MetalStorageBuffer* buffer = new MetalStorageBuffer();
+        memset(buffer, 0, sizeof(MetalStorageBuffer));
+
+        buffer->m_Base.m_Size = size;
+        buffer->m_Base.m_Usage = buffer_usage;
+        buffer->m_DeviceBuffer.m_StorageMode = MTL::StorageModeShared;
+        DeviceBufferUploadHelper(context, data, size, 0, &buffer->m_DeviceBuffer);
+
+        return (HStorageBuffer) buffer;
+    }
+
+    static void MetalDisableStorageBuffer(HContext _context, HStorageBuffer storage_buffer)
+    {
+        MetalContext* context = (MetalContext*) _context;
+        for (uint32_t set = 0; set < MAX_SET_COUNT; ++set)
+        {
+            for (uint32_t binding = 0; binding < MAX_BINDINGS_PER_SET_COUNT; ++binding)
+            {
+                if (context->m_CurrentStorageBuffers[set][binding].m_Buffer == storage_buffer)
+                {
+                    context->m_CurrentStorageBuffers[set][binding] = MetalStorageBufferBinding();
+                }
+            }
+        }
+    }
+
+    static void MetalDeleteStorageBuffer(HContext _context, HStorageBuffer storage_buffer)
+    {
+        MetalContext* context = (MetalContext*) _context;
+        MetalStorageBuffer* buffer = (MetalStorageBuffer*) storage_buffer;
+        MetalDisableStorageBuffer(_context, storage_buffer);
+
+        if (!buffer->m_DeviceBuffer.m_Destroyed)
+        {
+            DestroyResourceDeferred(context, &buffer->m_DeviceBuffer);
+        }
+        delete buffer;
+    }
+
+    static void MetalSetStorageBufferData(HContext _context, HStorageBuffer storage_buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
+    {
+        MetalContext* context = (MetalContext*) _context;
+        MetalStorageBuffer* buffer = (MetalStorageBuffer*) storage_buffer;
+        // Even a same-size replacement must leave recorded/in-flight reads of
+        // the old allocation intact. Retire it with the frame's GPU resources.
+        DestroyResourceDeferred(context, &buffer->m_DeviceBuffer);
+        DeviceBufferUploadHelper(context, data, size, 0, &buffer->m_DeviceBuffer);
+        buffer->m_Base.m_Size = size;
+        buffer->m_Base.m_Usage = buffer_usage;
+    }
+
+    static void MetalSetStorageBufferSubData(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        MetalContext* context = (MetalContext*) _context;
+        MetalStorageBuffer* buffer = (MetalStorageBuffer*) storage_buffer;
+        assert(offset + size <= buffer->m_Base.m_Size);
+        // Keep the copy in GPU command order; a CPU memcpy races older reads
+        // and cannot preserve untouched bytes written by a pending dispatch.
+        SuspendRenderPass(context);
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+        MTL::Buffer* staging = context->m_Device->newBuffer(data, size, MTL::ResourceStorageModeShared);
+        MTL::CommandBuffer* command_buffer = context->m_FrameBegun
+            ? GetCurrentFrameResource(context).m_CommandBuffer : context->m_CommandQueue->commandBuffer();
+        MTL::BlitCommandEncoder* encoder = command_buffer->blitCommandEncoder();
+        encoder->copyFromBuffer(staging, 0, buffer->m_DeviceBuffer.m_Buffer, offset, size);
+        encoder->endEncoding();
+        if (!context->m_FrameBegun)
+        {
+            command_buffer->commit();
+            command_buffer->waitUntilCompleted();
+        }
+        // Command buffers retain directly referenced blit resources.
+        staging->release();
+        pool->release();
+    }
+
+    static uint32_t MetalGetStorageBufferSize(HContext _context, HStorageBuffer storage_buffer)
+    {
+        return ((MetalStorageBuffer*) storage_buffer)->m_Base.m_Size;
+    }
+
+    static void MetalEnableStorageBuffer(HContext _context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set)
+    {
+        assert(set < MAX_SET_COUNT && binding < MAX_BINDINGS_PER_SET_COUNT);
+        MetalContext* context = (MetalContext*) _context;
+        context->m_CurrentStorageBuffers[set][binding].m_Buffer = storage_buffer;
+        context->m_CurrentStorageBuffers[set][binding].m_BufferOffset = 0;
     }
 
     static void MetalSetVertexBufferData(HVertexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
@@ -2420,8 +2560,9 @@ namespace dmGraphics
         return -1;
     }
 
-    static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+    static HVertexDeclaration MetalNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
     {
+        DM_PROFILE(__FUNCTION__);
         VertexDeclaration* vd = new VertexDeclaration();
         memset(vd, 0, sizeof(VertexDeclaration));
 
@@ -2455,11 +2596,9 @@ namespace dmGraphics
             vd->m_Streams[i].m_Normalize = stream.m_Normalize;
             vd->m_Streams[i].m_Offset    = vd->m_Stride;
             vd->m_Streams[i].m_Location  = -1;
+            vd->m_Streams[i].m_Reserved0 = 0;
+            memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
             vd->m_Stride                += stream.m_Size * GetTypeSize(stream.m_Type);
-
-            dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-            dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-            dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
         }
 
         vd->m_Stride       = DM_ALIGN(vd->m_Stride, 4);
@@ -2468,25 +2607,10 @@ namespace dmGraphics
         return vd;
     }
 
-    static HVertexDeclaration MetalNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
-    {
-        DM_PROFILE(__FUNCTION__);
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-        return vd;
-    }
-
     static HVertexDeclaration MetalNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-        vd->m_Stride       = stride;
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
+        HVertexDeclaration vd = MetalNewVertexDeclaration(_context, stream_declaration);
+        vd->m_Stride = stride;
         return vd;
     }
 
@@ -2495,48 +2619,12 @@ namespace dmGraphics
         MetalContext* context     = (MetalContext*) _context;
         MetalProgram* program_ptr = (MetalProgram*) program;
 
-        context->m_MainVertexDeclaration[binding_index]                = {};
-        context->m_MainVertexDeclaration[binding_index].m_Stride       = vertex_declaration->m_Stride;
-        context->m_MainVertexDeclaration[binding_index].m_StepFunction = vertex_declaration->m_StepFunction;
-        context->m_MainVertexDeclaration[binding_index].m_PipelineHash = vertex_declaration->m_PipelineHash;
-
-        context->m_CurrentVertexDeclaration[binding_index]             = &context->m_MainVertexDeclaration[binding_index];
-        context->m_CurrentVertexBufferOffset[binding_index]            = base_offset;
-
-        if (context->m_MainVertexDeclarationStreams[binding_index].Size() < vertex_declaration->m_StreamCount)
-        {
-            context->m_MainVertexDeclarationStreams[binding_index].SetCapacity(vertex_declaration->m_StreamCount);
-            context->m_MainVertexDeclarationStreams[binding_index].SetSize(vertex_declaration->m_StreamCount);
-        }
-
-        memset(context->m_MainVertexDeclarationStreams[binding_index].Begin(), 0, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
-        context->m_MainVertexDeclaration[binding_index].m_Streams = context->m_MainVertexDeclarationStreams[binding_index].Begin();
-
-        uint32_t stream_ix = 0;
-        uint32_t num_inputs = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-        for (int i = 0; i < vertex_declaration->m_StreamCount; ++i)
-        {
-            for (int j = 0; j < num_inputs; ++j)
-            {
-                ShaderResourceBinding& input = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-                if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == vertex_declaration->m_Streams[i].m_NameHash)
-                {
-                    VertexDeclaration::Stream& stream = context->m_MainVertexDeclaration[binding_index].m_Streams[stream_ix];
-                    stream.m_NameHash  = input.m_NameHash;
-                    stream.m_Location  = input.m_Binding;
-                    stream.m_Type      = vertex_declaration->m_Streams[i].m_Type;
-                    stream.m_Offset    = vertex_declaration->m_Streams[i].m_Offset;
-                    stream.m_Size      = vertex_declaration->m_Streams[i].m_Size;
-                    stream.m_Normalize = vertex_declaration->m_Streams[i].m_Normalize;
-                    stream_ix++;
-
-                    context->m_MainVertexDeclaration[binding_index].m_StreamCount++;
-                    break;
-                }
-            }
-        }
+        VertexDeclaration* resolved = &context->m_MainVertexDeclaration[binding_index];
+        ResolveVertexDeclaration(vertex_declaration, program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                                 context->m_MainVertexDeclarationStreams[binding_index], resolved);
+        context->m_EnabledVertexDeclarations[binding_index] = vertex_declaration;
+        context->m_CurrentVertexDeclaration[binding_index]  = resolved;
+        context->m_CurrentVertexBufferOffset[binding_index]  = base_offset;
     }
 
     static void MetalDisableVertexDeclaration(HContext _context, HVertexDeclaration vertex_declaration)
@@ -2544,8 +2632,9 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*) _context;
         for (int i = 0; i < MAX_VERTEX_BUFFERS; ++i)
         {
-            if (context->m_CurrentVertexDeclaration[i] == vertex_declaration)
+            if (context->m_EnabledVertexDeclarations[i] == vertex_declaration)
             {
+                context->m_EnabledVertexDeclarations[i] = 0;
                 context->m_CurrentVertexDeclaration[i]  = 0;
                 context->m_CurrentVertexBufferOffset[i] = 0;
             }
@@ -2825,6 +2914,7 @@ namespace dmGraphics
 
     static bool CreatePipeline(MetalContext* context, MetalRenderTarget* rt, const PipelineState pipeline_state,  MetalProgram* program, VertexDeclaration** vertexDeclaration, uint32_t vertexDeclarationCount, MetalPipeline* pipeline)
     {
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
         MTL::VertexDescriptor* vertex_desc = MTL::VertexDescriptor::alloc()->init();
         uint32_t vx_buffer_start_ix = GetVertexBufferStartIndex(program);
 
@@ -2905,6 +2995,7 @@ namespace dmGraphics
             dmLogError("Failed to create Metal pipeline: %s", error ? error->localizedDescription()->utf8String() : "Unknown error");
             pipeline_desc->release();
             vertex_desc->release();
+            pool->release();
             return false;
         }
 
@@ -2963,6 +3054,7 @@ namespace dmGraphics
 
         pipeline_desc->release();
         vertex_desc->release();
+        pool->release();
 
         return true;
     }
@@ -2970,13 +3062,16 @@ namespace dmGraphics
     static bool CreateComputePipeline(MetalContext* context, MetalProgram* program, MetalPipeline* pipeline)
     {
         NS::Error* error = NULL;
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+        bool result = true;
         pipeline->m_ComputePipelineState = context->m_Device->newComputePipelineState(program->m_ComputeModule->m_Function, &error);
         if (!pipeline->m_ComputePipelineState)
         {
             dmLogError("Failed to create Metal compute pipeline: %s", error ? error->localizedDescription()->utf8String() : "Unknown error");
-            return false;
+            result = false;
         }
-        return true;
+        pool->release();
+        return result;
     }
 
     static MetalPipeline* GetOrCreateComputePipeline(MetalContext* context, MetalProgram* program)
@@ -3019,8 +3114,7 @@ namespace dmGraphics
 
         for (int i = 0; i < vertexDeclarationCount; ++i)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_PipelineHash, sizeof(vertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_StepFunction, sizeof(vertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, vertexDeclaration[i]);
         }
 
         uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
@@ -3158,110 +3252,152 @@ namespace dmGraphics
         else
             renc = (MTL::RenderCommandEncoder*) encoder_raw;
 
-        for (int i = 0; i < program->m_BaseProgram.m_MaxSet; ++i)
+        const uint32_t first_stage = is_compute ? ShaderDesc::SHADER_TYPE_COMPUTE : ShaderDesc::SHADER_TYPE_VERTEX;
+        const uint32_t last_stage = is_compute ? ShaderDesc::SHADER_TYPE_COMPUTE : ShaderDesc::SHADER_TYPE_FRAGMENT;
+        for (uint32_t stage = first_stage; stage <= last_stage; ++stage)
         {
-            if (program->m_ArgumentEncoders[i])
+            for (int i = 0; i < program->m_BaseProgram.m_MaxSet; ++i)
             {
-                program->m_ArgumentBufferBindings[i] = argument_buffer_pool->Bind(context, program->m_ArgumentEncoders[i]);
+                if (program->m_ArgumentEncoders[stage][i])
+                {
+                    program->m_ArgumentBufferBindings[stage][i] = argument_buffer_pool->Bind(context, program->m_ArgumentEncoders[stage][i]);
+                }
             }
-        }
 
-        ProgramResourceBindingIterator it(&program->m_BaseProgram);
-        const ProgramResourceBinding* next;
-        while ((next = it.Next()))
-        {
-            ShaderResourceBinding* res        = next->m_Res;
-            MTL::ArgumentEncoder* arg_encoder = program->m_ArgumentEncoders[res->m_Set];
-
-            uint32_t msl_index = program->m_ResourceToMslIndex[res->m_Set][res->m_Binding];
-
-            switch (res->m_BindingFamily)
+            ProgramResourceBindingIterator it(&program->m_BaseProgram);
+            const ProgramResourceBinding* next;
+            while ((next = it.Next()))
             {
-                case BINDING_FAMILY_UNIFORM_BUFFER:
-                {
-                    MetalUniformBuffer* bound_ubo = context->m_CurrentUniformBuffers[res->m_Set][res->m_Binding];
+                ShaderResourceBinding* res        = next->m_Res;
+                MTL::ArgumentEncoder* arg_encoder = program->m_ArgumentEncoders[stage][res->m_Set];
 
-                    if (bound_ubo)
+                uint32_t msl_index = program->m_ResourceToMslIndex[stage][res->m_Set][res->m_Binding];
+
+                if (!arg_encoder || msl_index == UINT32_MAX)
+                    continue;
+
+                switch (res->m_BindingFamily)
+                {
+                    case BINDING_FAMILY_UNIFORM_BUFFER:
                     {
-                        UniformBufferLayout* pgm_layout = (UniformBufferLayout*) next->m_BindingUserData;
-                        if (!IsUniformBufferLayoutCompatible(bound_ubo->m_BaseUniformBuffer.m_Layout,
-                                                             bound_ubo->m_BaseUniformBuffer.m_Size,
-                                                             *pgm_layout,
-                                                             res->m_BindingInfo.m_BlockSize))
+                        MetalUniformBuffer* bound_ubo = context->m_CurrentUniformBuffers[res->m_Set][res->m_Binding];
+
+                        if (bound_ubo)
                         {
-                            dmLogWarning("Uniform buffer with hash %u has an incompatible layout with the currently bound program at the shader binding '%s' (hash=%u)",
-                                bound_ubo->m_BaseUniformBuffer.m_Layout,
-                                res->m_Name,
-                                *pgm_layout);
-                            MetalDisableUniformBuffer((HContext) context, (HUniformBuffer) bound_ubo);
-                            bound_ubo = 0;
+                            UniformBufferLayout* pgm_layout = (UniformBufferLayout*) next->m_BindingUserData;
+                            if (!IsUniformBufferLayoutCompatible(bound_ubo->m_BaseUniformBuffer.m_Layout,
+                                                                 bound_ubo->m_BaseUniformBuffer.m_Size,
+                                                                 *pgm_layout,
+                                                                 res->m_BindingInfo.m_BlockSize))
+                            {
+                                dmLogWarning("Uniform buffer with hash %u has an incompatible layout with the currently bound program at the shader binding '%s' (hash=%u)",
+                                    bound_ubo->m_BaseUniformBuffer.m_Layout,
+                                    res->m_Name,
+                                    *pgm_layout);
+                                MetalDisableUniformBuffer((HContext) context, (HUniformBuffer) bound_ubo);
+                                bound_ubo = 0;
+                            }
                         }
-                    }
 
-                    if (bound_ubo)
-                    {
-                        arg_encoder->setBuffer(bound_ubo->m_DeviceBuffer.m_Buffer, 0, (NSUInteger) msl_index);
+                        if (bound_ubo)
+                        {
+                            arg_encoder->setBuffer(bound_ubo->m_DeviceBuffer.m_Buffer, 0, (NSUInteger) msl_index);
 
-                        if (is_compute)
-                            UseResourceCached(context, cenc, bound_ubo->m_DeviceBuffer.m_Buffer, MTL::ResourceUsageRead);
+                            if (is_compute)
+                                UseResourceCached(context, cenc, bound_ubo->m_DeviceBuffer.m_Buffer, MTL::ResourceUsageRead);
+                            else
+                                UseResourceCached(context, renc, bound_ubo->m_DeviceBuffer.m_Buffer, MTL::ResourceUsageRead);
+                        }
                         else
-                            UseResourceCached(context, renc, bound_ubo->m_DeviceBuffer.m_Buffer, MTL::ResourceUsageRead);
-                    }
-                    else
+                        {
+                            const uint32_t uniform_size = DM_ALIGN(res->m_BindingInfo.m_BlockSize, alignment);
+                            uint32_t offset = DM_ALIGN(scratch_buffer->m_MappedDataCursor, alignment);
+
+                            memcpy(reinterpret_cast<uint8_t*>(scratch_buffer->m_DeviceBuffer.m_Buffer->contents()) + offset,
+                                   &program->m_UniformData[next->m_UniformBufferOffset],
+                                   res->m_BindingInfo.m_BlockSize);
+
+                            arg_encoder->setBuffer(scratch_buffer->m_DeviceBuffer.m_Buffer, (NSUInteger) offset, (NSUInteger) msl_index);
+                            scratch_buffer->m_MappedDataCursor = offset + uniform_size;
+                        }
+                    } break;
+
+                    case BINDING_FAMILY_TEXTURE:
                     {
-                        const uint32_t uniform_size = DM_ALIGN(res->m_BindingInfo.m_BlockSize, alignment);
-                        uint32_t offset = DM_ALIGN(scratch_buffer->m_MappedDataCursor, alignment);
+                        MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_TextureUnits[next->m_TextureUnit]);
 
-                        memcpy(reinterpret_cast<uint8_t*>(scratch_buffer->m_DeviceBuffer.m_Buffer->contents()) + offset,
-                               &program->m_UniformData[next->m_UniformBufferOffset],
-                               res->m_BindingInfo.m_BlockSize);
+                        if (texture == 0x0)
+                        {
+                            texture = GetDefaultTexture(context, res->m_Type.m_ShaderType);
+                        }
 
-                        arg_encoder->setBuffer(scratch_buffer->m_DeviceBuffer.m_Buffer, (NSUInteger) offset, (NSUInteger) msl_index);
-                        scratch_buffer->m_MappedDataCursor = offset + uniform_size;
-                    }
-                } break;
-
-                case BINDING_FAMILY_TEXTURE:
-                {
-                    MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_TextureUnits[next->m_TextureUnit]);
-
-                    if (texture == 0x0)
-                    {
-                        texture = GetDefaultTexture(context, res->m_Type.m_ShaderType);
-                    }
-
-                    if (res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER)
-                    {
-                        MetalTextureSampler* sampler = &context->m_TextureSamplers[texture->m_TextureSamplerIndex];
-                        arg_encoder->setSamplerState(sampler->m_Sampler, msl_index);
-                    }
-                    else
-                    {
-                        arg_encoder->setTexture(texture->m_Texture, msl_index);
-
-                        // Handle combined sampler types
-                        if (RequiresSampler(res->m_Type.m_ShaderType))
+                        if (res->m_Type.m_ShaderType == ShaderDesc::SHADER_TYPE_SAMPLER)
                         {
                             MetalTextureSampler* sampler = &context->m_TextureSamplers[texture->m_TextureSamplerIndex];
-                            arg_encoder->setSamplerState(sampler->m_Sampler, msl_index + 1);
+                            arg_encoder->setSamplerState(sampler->m_Sampler, msl_index);
                         }
-                    }
+                        else
+                        {
+                            arg_encoder->setTexture(texture->m_Texture, msl_index);
 
-                    if (is_compute)
-                        UseResourceCached(context, cenc, texture->m_Texture, texture->m_Usage);
-                    else
-                        UseResourceCached(context, renc, texture->m_Texture, texture->m_Usage);
-                } break;
+                            // Handle combined sampler types
+                            if (RequiresSampler(res->m_Type.m_ShaderType))
+                            {
+                                MetalTextureSampler* sampler = &context->m_TextureSamplers[texture->m_TextureSamplerIndex];
+                                arg_encoder->setSamplerState(sampler->m_Sampler, msl_index + 1);
+                            }
+                        }
 
-                case BINDING_FAMILY_STORAGE_BUFFER:
-                    // Metal storage buffers are not exposed through the public graphics API yet.
-                    break;
-                case BINDING_FAMILY_GENERIC:
-                    break;
+                        if (is_compute)
+                            UseResourceCached(context, cenc, texture->m_Texture, texture->m_Usage);
+                        else
+                            UseResourceCached(context, renc, texture->m_Texture, texture->m_Usage);
+                    } break;
 
-                default:
-                    break;
+                    case BINDING_FAMILY_STORAGE_BUFFER:
+                    {
+                        MetalStorageBufferBinding binding = context->m_CurrentStorageBuffers[res->m_Set][res->m_Binding];
+                        MetalStorageBuffer* buffer = (MetalStorageBuffer*) binding.m_Buffer;
+                        assert(buffer);
+                        arg_encoder->setBuffer(buffer->m_DeviceBuffer.m_Buffer, binding.m_BufferOffset, (NSUInteger) msl_index);
+                        uint8_t access_flags = res->m_AccessFlags;
+
+                        if (access_flags == SHADER_RESOURCE_ACCESS_NONE)
+                        {
+                            access_flags = SHADER_RESOURCE_ACCESS_READ | SHADER_RESOURCE_ACCESS_WRITE;
+                        }
+
+                        MTL::ResourceUsage usage = (MTL::ResourceUsage) 0;
+                        if (access_flags & SHADER_RESOURCE_ACCESS_READ)
+                        {
+                            usage = (MTL::ResourceUsage)(usage | MTL::ResourceUsageRead);
+                        }
+                        if (access_flags & SHADER_RESOURCE_ACCESS_WRITE)
+                        {
+                            usage = (MTL::ResourceUsage)(usage | MTL::ResourceUsageWrite);
+                        }
+
+                        if (is_compute)
+                            UseResourceCached(context, cenc, buffer->m_DeviceBuffer.m_Buffer, usage);
+                        else
+                        {
+                            MTL::RenderStages stages = 0;
+                            if (res->m_StageFlags & SHADER_STAGE_FLAG_VERTEX) stages |= MTL::RenderStageVertex;
+                            if (res->m_StageFlags & SHADER_STAGE_FLAG_FRAGMENT) stages |= MTL::RenderStageFragment;
+                            if (!stages) stages = MTL::RenderStageVertex | MTL::RenderStageFragment;
+                            // Declare each draw's actual access and stages; the
+                            // residency-only overload/cache cannot protect hazards.
+                            renc->useResource(buffer->m_DeviceBuffer.m_Buffer, usage, stages);
+                        }
+                    } break;
+                    case BINDING_FAMILY_GENERIC:
+                        break;
+
+                    default:
+                        break;
+                }
             }
+
         }
 
         // Uniform data placed in the scratch buffer is referenced indirectly through
@@ -3271,46 +3407,40 @@ namespace dmGraphics
         else
             UseResourceCached(context, renc, scratch_buffer->m_DeviceBuffer.m_Buffer, MTL::ResourceUsageRead);
 
-        for (uint32_t set = 0; set < context->m_CurrentProgram->m_BaseProgram.m_MaxSet; ++set)
+        for (uint32_t stage = first_stage; stage <= last_stage; ++stage)
         {
-            if (context->m_CurrentProgram->m_ArgumentEncoders[set])
+            for (uint32_t set = 0; set < program->m_BaseProgram.m_MaxSet; ++set)
             {
-                MetalArgumentBinding& arg_binding = context->m_CurrentProgram->m_ArgumentBufferBindings[set];
-
+                if (!program->m_ArgumentEncoders[stage][set])
+                    continue;
+                MetalArgumentBinding& arg_binding = program->m_ArgumentBufferBindings[stage][set];
                 if (is_compute)
                 {
-                    // Compute encoder uses only one stage
                     UseResourceCached(context, cenc, arg_binding.m_Buffer, MTL::ResourceUsageRead);
                     cenc->setBuffer(arg_binding.m_Buffer, arg_binding.m_Offset, set);
                 }
-                else
+                else if (stage == ShaderDesc::SHADER_TYPE_VERTEX)
                 {
-                    // SPIRV-Cross can emit argument-buffer parameters for either render
-                    // stage, so bind each descriptor set to both stages. Vertex attributes
-                    // use slots above the descriptor set/binding namespace and must not
-                    // overlap these set indices.
                     UseResourceCached(context, renc, arg_binding.m_Buffer, MTL::ResourceUsageRead);
-
                     if (context->m_CurrentVertexArgumentBuffer[set] != arg_binding.m_Buffer)
                     {
                         renc->setVertexBuffer(arg_binding.m_Buffer, arg_binding.m_Offset, set);
                         context->m_CurrentVertexArgumentBuffer[set] = arg_binding.m_Buffer;
                     }
                     else if (context->m_CurrentVertexArgumentBufferOffset[set] != arg_binding.m_Offset)
-                    {
                         renc->setVertexBufferOffset(arg_binding.m_Offset, set);
-                    }
                     context->m_CurrentVertexArgumentBufferOffset[set] = arg_binding.m_Offset;
-
+                }
+                else
+                {
+                    UseResourceCached(context, renc, arg_binding.m_Buffer, MTL::ResourceUsageRead);
                     if (context->m_CurrentFragmentArgumentBuffer[set] != arg_binding.m_Buffer)
                     {
                         renc->setFragmentBuffer(arg_binding.m_Buffer, arg_binding.m_Offset, set);
                         context->m_CurrentFragmentArgumentBuffer[set] = arg_binding.m_Buffer;
                     }
                     else if (context->m_CurrentFragmentArgumentBufferOffset[set] != arg_binding.m_Offset)
-                    {
                         renc->setFragmentBufferOffset(arg_binding.m_Offset, set);
-                    }
                     context->m_CurrentFragmentArgumentBufferOffset[set] = arg_binding.m_Offset;
                 }
             }
@@ -3334,8 +3464,32 @@ namespace dmGraphics
 
     static void DrawSetup(MetalContext* context)
     {
+        const dmArray<ShaderResourceBinding>& resources = context->m_CurrentProgram->m_BaseProgram.m_ShaderMeta.m_StorageBuffers;
+        for (uint32_t i = 0; i < resources.Size(); ++i)
+        {
+            const ShaderResourceBinding& resource = resources[i];
+            MetalStorageBuffer* buffer = (MetalStorageBuffer*) context->m_CurrentStorageBuffers[resource.m_Set][resource.m_Binding].m_Buffer;
+            const uint8_t access = resource.m_AccessFlags ? resource.m_AccessFlags : SHADER_RESOURCE_ACCESS_READ | SHADER_RESOURCE_ACCESS_WRITE;
+            if (buffer && context->m_RenderTargetBound && buffer->m_LastRenderPass == context->m_RenderPassSerial &&
+                ((access | buffer->m_RenderPassAccess) & SHADER_RESOURCE_ACCESS_WRITE))
+            {
+                // Apple GPUs cannot use render memory barriers with fragment
+                // stages in the source. A new encoder handles all stage pairs.
+                SuspendRenderPass(context);
+                break;
+            }
+        }
         MetalRenderTarget* current_rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
         BeginRenderPass(context, context->m_CurrentRenderTarget);
+        for (uint32_t i = 0; i < resources.Size(); ++i)
+        {
+            const ShaderResourceBinding& resource = resources[i];
+            MetalStorageBuffer* buffer = (MetalStorageBuffer*) context->m_CurrentStorageBuffers[resource.m_Set][resource.m_Binding].m_Buffer;
+            if (!buffer) continue;
+            if (buffer->m_LastRenderPass != context->m_RenderPassSerial) buffer->m_RenderPassAccess = 0;
+            buffer->m_LastRenderPass = context->m_RenderPassSerial;
+            buffer->m_RenderPassAccess |= resource.m_AccessFlags ? resource.m_AccessFlags : SHADER_RESOURCE_ACCESS_READ | SHADER_RESOURCE_ACCESS_WRITE;
+        }
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
         MTL::RenderCommandEncoder* encoder = frame.m_RenderCommandEncoder;
@@ -3370,7 +3524,8 @@ namespace dmGraphics
             }
         }
 
-        frame.m_ConstantScratchBuffer.EnsureSize(context, context->m_CurrentProgram->m_UniformDataSizeAligned);
+        // Shared uniform blocks are encoded independently for both render stages.
+        frame.m_ConstantScratchBuffer.EnsureSize(context, 2 * context->m_CurrentProgram->m_UniformDataSizeAligned);
 
         PipelineState pipeline_state_draw = context->m_PipelineState;
 
@@ -3430,27 +3585,13 @@ namespace dmGraphics
         }
 
         MTL::CullMode cull_mode = MTL::CullModeNone;
-        PipelineState pipeline_state_cull = pipeline_state_draw;
-
-        if (current_rt->m_Id != DM_RENDERTARGET_BACKBUFFER_ID)
+        if (pipeline_state_draw.m_CullFaceEnabled)
         {
-            if (pipeline_state_cull.m_CullFaceType == FACE_TYPE_BACK)
-            {
-                pipeline_state_cull.m_CullFaceType = FACE_TYPE_FRONT;
-            }
-            else if (pipeline_state_cull.m_CullFaceType == FACE_TYPE_FRONT)
-            {
-                pipeline_state_cull.m_CullFaceType = FACE_TYPE_BACK;
-            }
-        }
-
-        if (pipeline_state_cull.m_CullFaceEnabled)
-        {
-            if (pipeline_state_cull.m_CullFaceType == FACE_TYPE_BACK)
+            if (pipeline_state_draw.m_CullFaceType == FACE_TYPE_BACK)
             {
                 cull_mode = MTL::CullModeBack;
             }
-            else if (pipeline_state_cull.m_CullFaceType == FACE_TYPE_FRONT)
+            else if (pipeline_state_draw.m_CullFaceType == FACE_TYPE_FRONT)
             {
                 cull_mode = MTL::CullModeFront;
             }
@@ -3458,6 +3599,12 @@ namespace dmGraphics
 
         if (context->m_CullFaceChanged)
         {
+            // Match the offscreen viewport's winding for culling, two-sided
+            // stencil and the fragment shader's front_facing input.
+            if (current_rt->m_Id != DM_RENDERTARGET_BACKBUFFER_ID)
+            {
+                pipeline_state_draw.m_FaceWinding = pipeline_state_draw.m_FaceWinding == FACE_WINDING_CCW ? FACE_WINDING_CW : FACE_WINDING_CCW;
+            }
             const MTL::Winding winding = pipeline_state_draw.m_FaceWinding == FACE_WINDING_CW ?
                 MTL::WindingClockwise : MTL::WindingCounterClockwise;
             encoder->setCullMode(cull_mode);
@@ -3578,7 +3725,7 @@ namespace dmGraphics
         // Perhaps it would work if we could run it in a separate command buffer or a dedicated compute queue?
         if (IsRenderTargetbound(context, context->m_CurrentRenderTarget))
         {
-            EndRenderPass(context);
+            SuspendRenderPass(context);
         }
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
@@ -3660,14 +3807,17 @@ namespace dmGraphics
         program->m_FragmentModule = 0;
         program->m_ComputeModule = 0;
 
-        for (uint32_t i = 0; i < MAX_SET_COUNT; ++i)
+        for (uint32_t stage = 0; stage < 3; ++stage)
         {
-            if (program->m_ArgumentEncoders[i])
+            for (uint32_t i = 0; i < MAX_SET_COUNT; ++i)
             {
-                program->m_ArgumentEncoders[i]->release();
-                program->m_ArgumentEncoders[i] = 0;
+                if (program->m_ArgumentEncoders[stage][i])
+                {
+                    program->m_ArgumentEncoders[stage][i]->release();
+                    program->m_ArgumentEncoders[stage][i] = 0;
+                }
+                program->m_ArgumentBufferBindings[stage][i] = {};
             }
-            program->m_ArgumentBufferBindings[i] = {};
         }
 
         delete[] program->m_UniformData;
@@ -3677,7 +3827,7 @@ namespace dmGraphics
         program->m_UniformBufferCount = 0;
         program->m_StorageBufferCount = 0;
         program->m_TextureSamplerCount = 0;
-        memset(program->m_ResourceToMslIndex, 0, sizeof(program->m_ResourceToMslIndex));
+        memset(program->m_ResourceToMslIndex, 0xff, sizeof(program->m_ResourceToMslIndex));
         memset(program->m_WorkGroupSize, 0, sizeof(program->m_WorkGroupSize));
     }
 
@@ -3686,6 +3836,7 @@ namespace dmGraphics
         ProgramResourceBindingsInfo binding_info = {};
         FillProgramResourceBindings(&program->m_BaseProgram, bindings, UNIFORM_BUFFER_ALIGNMENT, STORAGE_BUFFER_ALIGNMENT, binding_info);
 
+        memset(program->m_ResourceToMslIndex, 0xff, sizeof(program->m_ResourceToMslIndex));
         for (int i = 0; i < num_shaders; ++i)
         {
             ShaderDesc::Shader* ddf = ddf_shaders[i];
@@ -3693,7 +3844,7 @@ namespace dmGraphics
             for (int j = 0; j < ddf->m_MslResourceMapping.m_Count; ++j)
             {
                 ShaderDesc::MSLResourceMapping* entry = &ddf->m_MslResourceMapping[j];
-                program->m_ResourceToMslIndex[entry->m_Set][entry->m_Binding] = entry->m_MslIndex;
+                program->m_ResourceToMslIndex[ddf->m_ShaderType][entry->m_Set][entry->m_Binding] = entry->m_MslIndex;
             }
         }
 
@@ -3738,36 +3889,21 @@ namespace dmGraphics
 
     static void CreateArgumentBuffers(MetalContext* context, MetalProgram* program)
     {
-        uint8_t set_stage_flags[MAX_SET_COUNT] = {0};
-
-        for (int i = 0; i < program->m_BaseProgram.m_MaxSet; ++i)
+        MetalShaderModule* modules[] = {program->m_VertexModule, program->m_FragmentModule, program->m_ComputeModule};
+        for (uint32_t stage = 0; stage < 3; ++stage)
         {
-            for (int j = 0; j < program->m_BaseProgram.m_MaxBinding; ++j)
-            {
-                ProgramResourceBinding* res = &program->m_BaseProgram.m_ResourceBindings[i][j];
-
-                if (res->m_Res)
-                {
-                    set_stage_flags[i] |= res->m_Res->m_StageFlags;
-                }
-            }
-
-            if (set_stage_flags[i] == 0)
-            {
+            if (!modules[stage])
                 continue;
-            }
-
-            if (set_stage_flags[i] & SHADER_STAGE_FLAG_VERTEX)
+            for (uint32_t set = 0; set < program->m_BaseProgram.m_MaxSet; ++set)
             {
-                program->m_ArgumentEncoders[i] = program->m_VertexModule->m_Function->newArgumentEncoder(i);
-            }
-            else if (set_stage_flags[i] & SHADER_STAGE_FLAG_FRAGMENT)
-            {
-                program->m_ArgumentEncoders[i] = program->m_FragmentModule->m_Function->newArgumentEncoder(i);
-            }
-            else if (set_stage_flags[i] & SHADER_STAGE_FLAG_COMPUTE)
-            {
-                program->m_ArgumentEncoders[i] = program->m_ComputeModule->m_Function->newArgumentEncoder(i);
+                for (uint32_t binding = 0; binding < program->m_BaseProgram.m_MaxBinding; ++binding)
+                {
+                    if (program->m_ResourceToMslIndex[stage][set][binding] != UINT32_MAX)
+                    {
+                        program->m_ArgumentEncoders[stage][set] = modules[stage]->m_Function->newArgumentEncoder(set);
+                        break;
+                    }
+                }
             }
         }
     }
@@ -3783,7 +3919,9 @@ namespace dmGraphics
             return false;
         }
 
-        CreateShaderMeta(&ddf->m_Reflection, &program->m_BaseProgram.m_ShaderMeta);
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+
+        CreateShaderMeta(&ddf->m_Reflection, &program->m_BaseProgram);
 
         MetalShaderModule* shaders[] = { 0x0, 0x0 };
         ShaderDesc::Shader* ddf_shaders[] = { 0x0, 0x0 };
@@ -3797,6 +3935,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -3817,6 +3956,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -3825,6 +3965,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -3854,6 +3995,7 @@ namespace dmGraphics
         CreateProgramResourceBindings(program, bindings, shaders, ddf_shaders, num_shaders);
 
         CreateArgumentBuffers(context, program);
+        pool->release();
 
         return true;
     }
@@ -4235,7 +4377,11 @@ namespace dmGraphics
 
     static inline bool MetalSupportsMemorylessRenderTargets(MetalContext* context)
     {
-        return context->m_Device->supportsFamily(MTL::GPUFamilyApple1);
+        // The graphics API has no explicit pass lifetime. SSBO dependencies and
+        // uploads can split a logical render-target activation at any draw, and
+        // memoryless attachments cannot survive that split. Use backed storage
+        // until pass lifetimes can be declared before allocating attachments.
+        return false;
     }
 
     static inline MTL::StorageMode GetMetalRenderTargetStorageMode(MetalContext* context, uint8_t hints)
@@ -4410,9 +4556,6 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*)_context;
         MetalRenderTarget* rt = new MetalRenderTarget(GetNextRenderTargetId());
 
-        memcpy(rt->m_ColorBufferLoadOps, params.m_ColorBufferLoadOps, sizeof(AttachmentOp) * MAX_BUFFER_COLOR_ATTACHMENTS);
-        memcpy(rt->m_ColorBufferStoreOps, params.m_ColorBufferStoreOps, sizeof(AttachmentOp) * MAX_BUFFER_COLOR_ATTACHMENTS);
-        memcpy(rt->m_ColorAttachmentClearValue, params.m_ColorBufferClearValue, sizeof(float) * MAX_BUFFER_COLOR_ATTACHMENTS * 4);
         memcpy(rt->m_ColorTextureParams, params.m_ColorBufferParams, sizeof(TextureParams) * MAX_BUFFER_COLOR_ATTACHMENTS);
         memcpy(rt->m_Base.m_ColorTextureParams, params.m_ColorBufferParams, sizeof(TextureParams) * MAX_BUFFER_COLOR_ATTACHMENTS);
         rt->m_Base.m_DepthBufferParams   = params.m_DepthBufferParams;
@@ -4494,7 +4637,7 @@ namespace dmGraphics
             }
             else if ((color_creation_params.m_UsageHintBits & TEXTURE_USAGE_FLAG_MEMORYLESS) && !MetalSupportsMemorylessRenderTargets(context))
             {
-                dmLogWarning("Metal memoryless render targets are not supported by this device; using private storage instead.");
+                dmLogWarning("Metal memoryless render targets cannot survive internal pass splits; using private storage instead.");
             }
 
             HTexture new_texture_color_handle = NewTexture(_context, color_creation_params);
@@ -4503,6 +4646,11 @@ namespace dmGraphics
 
             rt->m_TextureColor[color_index]        = new_texture_color_handle;
             rt->m_Base.m_TextureColor[color_index] = new_texture_color_handle;
+
+            // Render-pass metadata uses the same packed indices as the textures.
+            rt->m_ColorBufferLoadOps[color_index]  = params.m_ColorBufferLoadOps[i];
+            rt->m_ColorBufferStoreOps[color_index] = params.m_ColorBufferStoreOps[i];
+            memcpy(rt->m_ColorAttachmentClearValue[color_index], params.m_ColorBufferClearValue[i], sizeof(params.m_ColorBufferClearValue[i]));
 
             uint8_t color_usage_hints = color_creation_params.m_UsageHintBits;
             if (has_msaa)
@@ -4559,6 +4707,8 @@ namespace dmGraphics
                 dmLogError("Metal does not support storage usage for depth/stencil render-target attachments.");
                 return FailMetalRenderTargetCreation(_context, rt, ds_params.m_Width, ds_params.m_Height);
             }
+            // TODO: For sampled MSAA depth, attach a single-sample resolve texture and select
+            // a supported depthResolveFilter on the render pass depth attachment.
             if (rt->m_Base.m_SampleCount > 1 && (ds_create_params.m_UsageHintBits & (TEXTURE_USAGE_FLAG_SAMPLE | TEXTURE_USAGE_FLAG_INPUT)))
             {
                 dmLogError("Metal does not support shader-readable multisampled depth/stencil render-target attachments because the backend has no depth resolve path.");
@@ -4571,7 +4721,7 @@ namespace dmGraphics
             }
             else if ((ds_create_params.m_UsageHintBits & TEXTURE_USAGE_FLAG_MEMORYLESS) && !MetalSupportsMemorylessRenderTargets(context))
             {
-                dmLogWarning("Metal memoryless render targets are not supported by this device; using private storage instead.");
+                dmLogWarning("Metal memoryless render targets cannot survive internal pass splits; using private storage instead.");
             }
 
             rt->m_TextureDepthStencil        = NewTexture(_context, ds_create_params);
@@ -4591,6 +4741,8 @@ namespace dmGraphics
         rt->m_ColorAttachmentCount = color_index;
         rt->m_Base.m_ColorAttachmentCount = color_index;
 
+        // Serialize slot reuse and container growth with the texture worker.
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, rt, ASSET_TYPE_RENDER_TARGET);
     }
 
@@ -4598,7 +4750,10 @@ namespace dmGraphics
     {
         MetalContext* context = (MetalContext*) _context;
         MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
-        context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+        }
 
         DeleteMetalRenderTargetTextures(_context, rt);
         delete rt;
@@ -4628,7 +4783,9 @@ namespace dmGraphics
         }
 
         target->m_Base.m_CubeMapFace = params.m_CubeMapFace;
+        target->m_ResumePass = 0;
         context->m_CurrentRenderTarget = new_rt;
+        context->m_BaseContext.m_OffscreenTargetBound = new_rt != context->m_MainRenderTarget;
         context->m_ViewportChanged = 1;
         context->m_ScissorChanged = 1;
     }
@@ -5334,6 +5491,15 @@ namespace dmGraphics
         SetTextureResourceSize(&texture->m_Base, sizeof(MetalTexture), params.m_MipMap == 0 ? params.m_DataSize : 0, true);
     }
 
+    static bool MetalIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+    {
+        MetalContext* context = (MetalContext*)_context;
+        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        const MetalTexture* tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
+               (!tex->m_Destroyed && tex->m_Texture && params.m_MipMap < tex->m_Texture->mipmapLevelCount());
+    }
+
     static void MetalSetTexture(HContext _context, HTexture texture, const TextureParams& params)
     {
         DM_PROFILE(__FUNCTION__);
@@ -5548,21 +5714,10 @@ namespace dmGraphics
 
         const uint32_t bytes_per_pixel = 4;
         const uint32_t dst_row_size = width * bytes_per_pixel;
-        if (!buffer || buffer_size < dst_row_size * height)
-        {
-            dmLogError("MetalReadPixels: destination buffer is too small.");
-            return;
-        }
-
         const HRenderTarget render_target = context->m_CurrentRenderTarget;
-        const bool was_rendering = context->m_RenderTargetBound != 0;
-        if (was_rendering)
-        {
-            EndRenderPass(context);
-        }
-
         MTL::Texture* source_texture = 0;
         uint32_t source_height = 0;
+        uint32_t source_slice = 0;
         bool source_is_backbuffer = false;
         {
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
@@ -5572,18 +5727,38 @@ namespace dmGraphics
                 return;
             }
 
-            MetalTexture* color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[0]);
+            HTexture color_handle = rt->m_Base.m_TextureColorResolve[0] ? rt->m_Base.m_TextureColorResolve[0] : rt->m_TextureColor[0];
+            MetalTexture* color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
             if (!color || !color->m_Texture)
             {
                 return;
             }
 
+            const MTL::PixelFormat format = color->m_Texture->pixelFormat();
+            if (format != MTL::PixelFormatRGBA8Unorm && format != MTL::PixelFormatRGBA8Unorm_sRGB &&
+                format != MTL::PixelFormatBGRA8Unorm && format != MTL::PixelFormatBGRA8Unorm_sRGB)
+            {
+                dmLogError("MetalReadPixels: expected an RGBA8/BGRA8 color attachment");
+                return;
+            }
+            if (uint64_t(x) + width > color->m_Texture->width() || uint64_t(y) + height > color->m_Texture->height())
+            {
+                dmLogError("MetalReadPixels: region is outside the color attachment");
+                return;
+            }
+            source_slice = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
             source_texture = color->m_Texture;
             source_texture->retain();
             source_height = rt->m_Height;
             source_is_backbuffer = rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID;
         }
 
+        FlushPendingRenderTargetClear(context, render_target);
+        const bool was_rendering = context->m_RenderTargetBound != 0;
+        if (was_rendering)
+        {
+            SuspendRenderPass(context);
+        }
         const bool consumed_main_msaa = source_is_backbuffer && ResolveMainMSAAColor(context);
 
         const uint32_t src_row_size = AlignTo(dst_row_size, 256);
@@ -5612,9 +5787,8 @@ namespace dmGraphics
 
         if (command_buffer)
         {
-            const uint32_t source_x = (uint32_t) dmMath::Max(0, x);
-            const uint32_t requested_y = (uint32_t) dmMath::Max(0, y);
-            const uint32_t source_y = source_is_backbuffer && source_height > requested_y + height ? source_height - requested_y - height : requested_y;
+            const uint32_t source_x = (uint32_t) x;
+            const uint32_t source_y = source_height - y - height;
             MTL::BlitCommandEncoder* blit = command_buffer->blitCommandEncoder();
             if (!blit)
             {
@@ -5624,7 +5798,7 @@ namespace dmGraphics
             }
             blit->copyFromTexture(
                 source_texture,
-                0,
+                source_slice,
                 0,
                 MTL::Origin::Make((NSUInteger)source_x, (NSUInteger)source_y, 0),
                 MTL::Size::Make(width, height, 1),
@@ -5642,6 +5816,13 @@ namespace dmGraphics
             for (uint32_t row = 0; row < height; ++row)
             {
                 memcpy(dst + row * dst_row_size, src + row * src_row_size, dst_row_size);
+            }
+
+            // ReadPixels exposes BGRA even when an offscreen attachment is RGBA.
+            if (source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm ||
+                source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm_sRGB)
+            {
+                SwizzleRGBAToBGRA(buffer, width * height);
             }
 
             if (used_frame_command_buffer)

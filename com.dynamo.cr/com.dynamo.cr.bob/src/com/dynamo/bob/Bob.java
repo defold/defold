@@ -26,6 +26,7 @@ import com.dynamo.bob.util.Library;
 import com.dynamo.bob.util.Library.Result;
 import com.dynamo.bob.util.PackedResources;
 import com.dynamo.bob.util.TimeProfiler;
+import com.dynamo.bob.util.TimeProfiler.ReportFormat;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.CommandLineParser;
 import org.apache.commons.cli.HelpFormatter;
@@ -56,9 +57,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Level;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -484,7 +487,9 @@ public class Bob {
                 opt(null, "build-input-file", MANY, ABS_OR_CWD_REL_PATH, "File containing project resource paths to build instead of game.project. May be specified more than once"),
                 opt("v", "verbose", ZERO, "Verbose output"),
                 opt("h", "help", ZERO, "This help message"),
-                opt("a", "archive", ZERO, "Build archive"),
+                opt("a", "archive", ZERO, "DEPRECATED! Ignored; use the bundle command to create archives"),
+                opt(null, "all-packages", ZERO, "Build or bundle Base and all external packages"),
+                opt(null, "package", MANY, "Package name to build or bundle; use base for the application"),
                 opt("ea", "exclude-archive", ZERO, "Exclude resource archives from application bundle. Use this to create an empty Defold application for use as a build target"),
                 opt("e", "email", ONE, "User email"),
                 opt("u", "auth", ONE, "User auth token"),
@@ -492,6 +497,7 @@ public class Bob {
                 opt("p", "platform", ONE, "Platform (when building and bundling)"),
                 opt("bo", "bundle-output", ONE, ABS_OR_CWD_REL_PATH,"Bundle output directory"),
                 opt("bf", "bundle-format", ONE, "Which formats to create the application bundle in. Comma separated list. (Android: 'apk' and 'aab')"),
+                opt(null, "bundle-report-html", ONE, ABS_OR_CWD_REL_PATH, "Filepath where to save a standalone archive package report after bundling"),
 
                 opt("mp", "mobileprovisioning", ONE, ABS_OR_CWD_REL_PATH, "mobileprovisioning profile (iOS)"),
                 opt(null, "identity", ONE, "Sign identity (iOS)"),
@@ -517,6 +523,7 @@ public class Bob {
                 opt("br", "build-report", ONE, ABS_OR_CWD_REL_PATH, "DEPRECATED! Use --build-report-json instead"),
                 opt("brjson", "build-report-json", ONE, ABS_OR_CWD_REL_PATH, "Filepath where to save a build report as JSON"),
                 opt("brhtml", "build-report-html", ONE, ABS_OR_CWD_REL_PATH, "Filepath where to save a build report as HTML"),
+                opt(null, "download-size-report", ONE, ABS_OR_CWD_REL_PATH, "Filepath where to save the estimated Google Play download size as JSON (Android)"),
 
                 opt(null, "build-server", ONE, "The build server (when using native extensions)"),
                 opt(null, "build-server-header", MANY, "Additional build server header to set"),
@@ -529,7 +536,7 @@ public class Bob {
                 opt(null, "use-lua-bytecode-delta", ZERO, "Use byte code delta compression when building for multiple architectures"),
                 opt(null, "archive-resource-padding", ONE, "The alignment of the resources in the game archive. Default is 4"),
 
-                opt("l", "liveupdate", ONE, "Yes if liveupdate content should be published"),
+                opt("l", "liveupdate", ONE, "DEPRECATED! Use --all-packages or --package instead"),
 
                 opt(null, "with-sha1", ZERO, "Generate (and verify) sha1 signatures from build artifacts (when bunding for web)"),
 
@@ -729,6 +736,29 @@ public class Bob {
        return expected.isInstance(exc) || (exc != null && isCause(expected, exc.getCause()));
     }
 
+    private static void reserveReportPath(Map<Path, String> destinations, Path path, String description)
+            throws IOException, OptionValidationException {
+        Path canonicalPath = path.toFile().getCanonicalFile().toPath();
+        String previous = destinations.putIfAbsent(canonicalPath, description);
+        if (previous != null) {
+            System.err.printf("Report output path '%s' is used by %s and %s. Choose different report filenames.%n",
+                    canonicalPath, previous, description);
+            throw new OptionValidationException(1);
+        }
+    }
+
+    private static void addReport(Map<Path, String> destinations, Map<Path, ReportFormat> timingReports,
+                                  String option, String filename, ReportFormat format)
+            throws IOException, OptionValidationException {
+        if (filename == null) {
+            return;
+        }
+        Path report = Path.of(filename).toAbsolutePath();
+        reserveReportPath(destinations, report, option);
+        reserveReportPath(destinations, TimeProfiler.outputPath(report), "the timing report for " + option);
+        timingReports.put(report, format);
+    }
+
     /**
      * Common entry point for both editor and bob
      * @param classLoader may be null
@@ -752,32 +782,42 @@ public class Bob {
             String buildDirectory = getOptionsValue(cmd, 'o', "build/default");
             String rootDirectory = getOptionsValue(cmd, 'r', cwd);
 
-            init();
-            PackedResources.unpackAllLibsAsync(Platform.getHostPlatform());
-
-            String build_report_json = null;
-            String build_report_html = null;
+            Map<String, String> projectOptions = new LinkedHashMap<>();
             if (cmd.hasOption("build-report")) {
                 System.out.println("--build-report option is deprecated. Use --build-report-json instead.");
                 String path = cmd.getOptionValue("build-report", "report.json");
                 if (path.endsWith(".json")) {
-                    build_report_json = path;
+                    projectOptions.put("build-report-json", path);
                 } else if (path.endsWith(".html")) {
-                    build_report_html = path;
+                    projectOptions.put("build-report-html", path);
                 }
             }
-            build_report_json = build_report_json != null ? build_report_json : cmd.getOptionValue("build-report-json");
-            build_report_html = build_report_html != null ? build_report_html : cmd.getOptionValue("build-report-html");
+            for (Option option : cmd.getOptions()) {
+                String name = option.getLongOpt();
+                projectOptions.put(name, option.hasArg() ? cmd.getOptionValue(name) : "true");
+            }
+            if (internalOptions != null) {
+                projectOptions.putAll(internalOptions);
+            }
 
-            if (build_report_json != null || build_report_html != null) {
-                List<File> reportFiles = new ArrayList<>();
-                if (build_report_json != null) {
-                    reportFiles.add(new File(build_report_json));
-                }
-                if (build_report_html != null) {
-                    reportFiles.add(new File(build_report_html));
-                }
-                TimeProfiler.init(reportFiles);
+            List<String> requestedCommands = Arrays.asList(cmd.getArgs());
+            boolean hasBuildCommand = requestedCommands.isEmpty() || requestedCommands.contains("build");
+            Map<Path, String> reportDestinations = new LinkedHashMap<>();
+            Map<Path, ReportFormat> timingReports = new LinkedHashMap<>();
+            if (hasBuildCommand) {
+                addReport(reportDestinations, timingReports, "--build-report-json", projectOptions.get("build-report-json"), ReportFormat.JSON);
+                addReport(reportDestinations, timingReports, "--build-report-html", projectOptions.get("build-report-html"), ReportFormat.HTML);
+            }
+            String excludeArchive = projectOptions.get("exclude-archive");
+            if (requestedCommands.contains("bundle") && (excludeArchive == null || excludeArchive.equals("false"))) {
+                addReport(reportDestinations, timingReports, "--bundle-report-html", projectOptions.get("bundle-report-html"), ReportFormat.HTML);
+            }
+
+            init();
+            PackedResources.unpackAllLibsAsync(Platform.getHostPlatform());
+
+            if (!timingReports.isEmpty()) {
+                TimeProfiler.init(timingReports);
             }
 
             Project project = null;
@@ -867,14 +907,6 @@ public class Bob {
                     project.setOption("use-uncompressed-lua-source", "true");
                 }
 
-                if (cmd.hasOption("build-report")) {
-                    if (build_report_json != null) {
-                        project.setOption("build-report-json", build_report_json);
-                    } else if (build_report_html != null) {
-                        project.setOption("build-report-html", build_report_html);
-                    }
-                }
-
                 if (cmd.hasOption("max-cpu-threads")) {
                     try {
                         Integer.parseInt(cmd.getOptionValue("max-cpu-threads"));
@@ -885,19 +917,7 @@ public class Bob {
                     }
                 }
 
-                Option[] options = cmd.getOptions();
-                for (Option o : options) {
-                    if (cmd.hasOption(o.getLongOpt())) {
-                        if (o.hasArg()) {
-                            project.setOption(o.getLongOpt(), cmd.getOptionValue(o.getLongOpt()));
-                        } else {
-                            project.setOption(o.getLongOpt(), "true");
-                        }
-                    }
-                }
-                if (internalOptions != null) {
-                    internalOptions.forEach(project::setOption);
-                }
+                projectOptions.forEach(project::setOption);
 
                 // Get and set architectures list.
                 Platform platform = project.getPlatform();
@@ -926,8 +946,22 @@ public class Bob {
 
                 project.setOption("architectures", String.join(",", uniqueArchitectures));
 
-                boolean shouldPublish = getOptionsValue(cmd, 'l', "no").equals("yes");
-                project.setOption("liveupdate", Boolean.toString(shouldPublish));
+                if (cmd.hasOption("archive")) {
+                    System.out.println("WARNING: --archive is deprecated and ignored. Use the bundle command to create archives.");
+                }
+                if (cmd.hasOption("liveupdate")) {
+                    System.out.println("WARNING: --liveupdate is deprecated. Use --all-packages or --package instead.");
+                }
+                if (cmd.hasOption("package")) {
+                    if (cmd.hasOption("all-packages") || cmd.hasOption("build-input") || cmd.hasOption("build-input-file")) {
+                        System.out.println("ERROR: --package cannot be combined with --all-packages, --build-input or --build-input-file.");
+                        throw new OptionValidationException(1);
+                    }
+                    project.setOption("package", String.join(",", cmd.getOptionValues("package")));
+                }
+                boolean splitPackages = cmd.hasOption("package") || cmd.hasOption("all-packages")
+                        || getOptionsValue(cmd, 'l', "no").equals("yes");
+                project.setOption("liveupdate", Boolean.toString(splitPackages));
 
                 if (!cmd.hasOption("variant")) {
                     if (cmd.hasOption("debug")) {
@@ -1068,6 +1102,14 @@ public class Bob {
             System.exit(success ? 0 : 1);
         } catch (OptionValidationException e) {
             System.exit(e.exitCode);
+        } catch (CompileExceptionError e) {
+            if (e.getResource() != null && e.getCause() == null && !logger.isLoggable(Level.FINE)) {
+                System.err.print(logExceptionToString(MultipleCompileException.Info.SEVERITY_ERROR,
+                        e.getResource(), e.getLineNumber(), e.getMessage()));
+                System.exit(1);
+            } else {
+                logErrorAndExit(e);
+            }
         } catch (Exception e) {
             logErrorAndExit(e);
         }

@@ -18,6 +18,7 @@
 #include <dlib/array.h>
 
 #include <script/script.h>
+#include <script/script_instance.h>
 
 #include <resource/resource.h>
 #include "gameobject.h"
@@ -33,7 +34,8 @@ namespace dmGameObject
 {
     struct Instance;
     struct UpdateContext;
-    typedef Instance* HInstance;
+    struct Collection;
+    struct CompScriptWorld;
 
     enum ScriptResult
     {
@@ -72,10 +74,12 @@ namespace dmGameObject
 
     struct ScriptInstance
     {
-        HScript     m_Script;
-        Instance*   m_Instance;
-        dmScript::HScriptWorld m_ScriptWorld;
-        HProperties m_Properties;
+        dmScript::ScriptInstance m_ScriptInstance;
+
+        HScript          m_Script;
+        HGameObject      m_Instance;
+        CompScriptWorld* m_World;
+        HProperties      m_Properties;
 
         int         m_InstanceReference;
         int         m_ScriptDataReference;
@@ -83,9 +87,9 @@ namespace dmGameObject
         uint32_t    m_UniqueScriptId;
 
         uint16_t    m_ComponentIndex;
-        uint8_t    m_Update       : 1;
-        uint8_t    m_Initialized  : 1;
-        uint8_t    m_Padding      : 6;
+        uint8_t     m_Update : 1;
+        uint8_t     m_Initialized : 1;
+        uint8_t     m_Padding : 6;
     };
 
     struct CompScriptWorld
@@ -94,9 +98,10 @@ namespace dmGameObject
 
         dmArray<ScriptInstance*> m_Instances;
         dmScript::HScriptWorld m_ScriptWorld;
+        Collection* m_Collection;
     };
 
-    void    InitializeScript(HRegister regist, dmScript::HContext context);
+    void    InitializeScript(dmScript::HContext context);
 
     HScript NewScript(lua_State* L, dmLuaDDF::LuaModule* lua_module);
     bool    ReloadScript(HScript script, dmLuaDDF::LuaModule* lua_module);

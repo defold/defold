@@ -25,6 +25,7 @@
 #include <resource/resource.h>
 #include "../gameobject.h"
 #include "../gameobject_private.h"
+#include "../gameobject_script.h"
 #include "../script.h"
 #include "gameobject/test/script/test_gameobject_script_ddf.h"
 #include <gameobject/gameobject_ddf.h>
@@ -100,11 +101,46 @@ public:
     dmHashTable64<void*> m_Contexts;
 };
 
+static void SetCachedWorldTransform(dmGameObject::HCollection collection, dmGameObject::HInstance hinstance, const Matrix4& transform)
+{
+    dmGameObject::Collection* collection_ptr = dmGameObject::GetCollectionFromHandle(collection);
+    dmGameObject::Instance* instance = dmGameObject::GetInstanceFromHandle(collection_ptr, hinstance);
+    collection_ptr->m_WorldTransforms[instance->m_Index] = transform;
+}
+
 struct TestScript01Context
 {
     dmGameObject::HRegister m_Register;
     bool m_Result;
 };
+
+static dmGameObject::CompScriptWorld* GetScriptWorld(dmGameObject::HCollection collection)
+{
+    uint32_t component_type_index = dmGameObject::GetComponentTypeIndex(collection, dmHashString64("scriptc"));
+    return component_type_index == 0xffffffff
+            ? 0
+            : (dmGameObject::CompScriptWorld*)dmGameObject::GetWorld(collection, component_type_index);
+}
+
+TEST_F(ScriptTest, WorldStorageUsesConfiguredCapacity)
+{
+    dmGameObject::HCollection large_collection = dmGameObject::NewCollection("large_script_storage", m_Factory, m_Register, 100000, 0x0);
+    ASSERT_NE(0, large_collection);
+    dmGameObject::CompScriptWorld* script_world = GetScriptWorld(large_collection);
+    ASSERT_NE((dmGameObject::CompScriptWorld*)0, script_world);
+    ASSERT_EQ(100000U, script_world->m_Instances.Capacity());
+
+    dmGameObject::DeleteCollection(large_collection);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Register));
+
+    script_world = GetScriptWorld(m_Collection);
+    ASSERT_NE((dmGameObject::CompScriptWorld*)0, script_world);
+    ASSERT_EQ(1024U, script_world->m_Instances.Capacity());
+    dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/go1.goc");
+    ASSERT_NE(0, go);
+    ASSERT_EQ(1U, script_world->m_Instances.Size());
+    ASSERT_EQ(1024U, script_world->m_Instances.Capacity());
+}
 
 void TestScript01SystemDispatch(dmMessage::Message* message, void* user_ptr)
 {
@@ -130,7 +166,7 @@ void TestScript01CollectionDispatch(dmMessage::Message *message_object, void* us
 TEST_F(ScriptTest, TestScript01)
 {
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/go1.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
 
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go, "my_object01"));
 
@@ -174,6 +210,53 @@ TEST_F(ScriptTest, TestScript01)
     dmGameObject::Delete(m_Collection, go, false);
 }
 
+// Hashed transform targets must update the named object without allocating
+// temporary URLs; missing targets and slot reuse must still resolve by identifier.
+TEST_F(ScriptTest, HashTransformTargetsAvoidTemporaryURLs)
+{
+    dmGameObject::HInstance caller = dmGameObject::New(m_Collection, "/null.goc");
+    dmGameObject::HInstance target = dmGameObject::New(m_Collection, 0);
+    ASSERT_NE(0, caller);
+    ASSERT_NE(0, target);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, caller, "caller"));
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, target, "target"));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    dmGameObject::CompScriptWorld* world = GetScriptWorld(m_Collection);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, world->m_Instances[0]->m_InstanceReference);
+    dmScript::SetInstance(L);
+    const char* code =
+        "if jit then jit.off() end\n"
+        "local id = hash('target')\n"
+        "local p, s, r = vmath.vector3(1, 2, 3), vmath.vector3(2, 3, 4), vmath.quat()\n"
+        "go.set_position(p, id); go.set_scale(s, id); go.set_rotation(r, id)\n"
+        "collectgarbage('collect'); collectgarbage('stop')\n"
+        "local before = collectgarbage('count')\n"
+        "for i = 1, 500 do\n"
+        "    go.set_position(p, id); go.set_scale(s, id); go.set_rotation(r, id)\n"
+        "end\n"
+        "local allocated = collectgarbage('count') - before\n"
+        "collectgarbage('restart')\n"
+        "assert(allocated < 1, 'hashed setters allocated temporary data: ' .. allocated .. ' KiB')\n"
+        "assert(go.get_position(id) == p and go.get_scale(id) == s and go.get_rotation(id) == r)\n"
+        "assert(go.get_position() == vmath.vector3())\n";
+    int result = luaL_dostring(L, code);
+    if (result)
+        dmLogError("%s", lua_tostring(L, -1));
+    ASSERT_EQ(0, result);
+    dmGameObject::Delete(m_Collection, target, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(0, luaL_dostring(L, "assert(not pcall(go.set_position, vmath.vector3(), hash('target')))"));
+
+    target = dmGameObject::New(m_Collection, 0);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, target, "target"));
+    ASSERT_EQ(0, luaL_dostring(L, "go.set_position(vmath.vector3(4, 5, 6), hash('target'))"));
+    ASSERT_NEAR(4.0f, dmGameObject::GetPosition(target).getX(), 0.000001f);
+    ASSERT_NEAR(5.0f, dmGameObject::GetPosition(target).getY(), 0.000001f);
+    ASSERT_NEAR(6.0f, dmGameObject::GetPosition(target).getZ(), 0.000001f);
+}
+
 TEST_F(ScriptTest, TestFailingScript02)
 {
     // Test init failure
@@ -192,7 +275,7 @@ TEST_F(ScriptTest, TestFailingScript03)
 {
     // Test update failure
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/go3.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
 
@@ -207,14 +290,14 @@ TEST_F(ScriptTest, TestFailingScript04)
 {
     // Test update failure, lua update-identifier used for something else than function callback
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/go4.goc");
-    ASSERT_EQ((void*) 0, (void*) go);
+    ASSERT_EQ(0, go);
 }
 
 TEST_F(ScriptTest, TestFailingScript05)
 {
     // Test posting to missing component id
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/go5.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go, "go5"));
     ASSERT_FALSE(dmGameObject::Init(m_Collection));
     dmGameObject::Delete(m_Collection, go, false);
@@ -239,9 +322,9 @@ TEST_F(ScriptTest, UpdateWithoutTransformChangeDoesNotRefreshWorldTransform)
     ASSERT_NE((dmGameObject::HInstance) 0, go);
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
-    ASSERT_FALSE(m_Collection->m_Collection->m_DirtyTransforms);
+    ASSERT_FALSE(dmGameObject::GetCollectionFromHandle(m_Collection)->m_DirtyTransforms);
 
-    m_Collection->m_Collection->m_WorldTransforms[go->m_Index] = Matrix4::translation(Vector3(42, 43, 44));
+    SetCachedWorldTransform(m_Collection, go, Matrix4::translation(Vector3(42, 43, 44)));
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
@@ -263,7 +346,7 @@ TEST_F(ScriptTest, UpdateWithTransformChangeRefreshesWorldTransform)
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
 
-    m_Collection->m_Collection->m_WorldTransforms[go->m_Index] = Matrix4::translation(Vector3(42, 43, 44));
+    SetCachedWorldTransform(m_Collection, go, Matrix4::translation(Vector3(42, 43, 44)));
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
@@ -285,9 +368,9 @@ TEST_F(ScriptTest, MessageWithoutTransformChangeDoesNotRefreshWorldTransform)
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go, "message_go"));
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
-    ASSERT_FALSE(m_Collection->m_Collection->m_DirtyTransforms);
+    ASSERT_FALSE(dmGameObject::GetCollectionFromHandle(m_Collection)->m_DirtyTransforms);
 
-    m_Collection->m_Collection->m_WorldTransforms[go->m_Index] = Matrix4::translation(Vector3(42, 43, 44));
+    SetCachedWorldTransform(m_Collection, go, Matrix4::translation(Vector3(42, 43, 44)));
 
     dmMessage::URL receiver;
     receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
@@ -316,7 +399,7 @@ TEST_F(ScriptTest, MessageWithTransformChangeRefreshesWorldTransform)
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
 
-    m_Collection->m_Collection->m_WorldTransforms[go->m_Index] = Matrix4::translation(Vector3(42, 43, 44));
+    SetCachedWorldTransform(m_Collection, go, Matrix4::translation(Vector3(42, 43, 44)));
 
     dmMessage::URL receiver;
     receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
@@ -403,7 +486,7 @@ TEST_F(ScriptTest, TestReload)
 TEST_F(ScriptTest, Null)
 {
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/null.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
 
@@ -427,7 +510,7 @@ TEST_F(ScriptTest, Null)
 TEST_F(ScriptTest, TestModule)
 {
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/main.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
     dmGameObject::Init(m_Collection);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
@@ -447,7 +530,7 @@ TEST_F(ScriptTest, TestReloadModule)
                "end\n");
 
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/reload.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
     dmGameObject::Init(m_Collection);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
@@ -468,21 +551,154 @@ TEST_F(ScriptTest, TestReloadModule)
     dmSys::Unlink(script_file_name);
 }
 
+static void ModuleWithDependency(dmArray<uint8_t>& data, const char* path, const char* dependency)
+{
+    const char* source = "return {}";
+    dmLuaDDF::LuaModule module = {};
+    module.m_Source.m_Script.m_Data = (uint8_t*)source;
+    module.m_Source.m_Script.m_Count = strlen(source);
+    module.m_Source.m_Filename = path;
+    module.m_Resources.m_Data = &dependency;
+    module.m_Resources.m_Count = dependency ? 1 : 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&module, dmLuaDDF::LuaModule::m_DDFDescriptor, data));
+}
+
+// Lua recreation replaces hint-only dependency edges even when no script context holds the module.
+TEST_F(ScriptTest, RecreateModuleDependencies)
+{
+    const char* paths[] = { "/reload_parent.luac", "/reload_previous.luac", "/reload_next.luac" };
+    dmArray<uint8_t> data[3];
+    void* resources[3];
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        ModuleWithDependency(data[i], paths[i], i == 0 ? paths[1] : 0);
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::AddFile(m_Factory, paths[i], data[i].Size(), data[i].Begin()));
+    }
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, paths[1], &resources[1]));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, paths[2], &resources[2]));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, paths[0], &resources[0]));
+    dmArray<uint8_t> replacement;
+    ModuleWithDependency(replacement, paths[0], paths[2]);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(paths[0]), replacement.Begin(), replacement.Size()));
+    ModuleWithDependency(replacement, paths[1], paths[0]);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(paths[1]), replacement.Begin(), replacement.Size()));
+    ModuleWithDependency(replacement, paths[2], paths[0]);
+    ASSERT_EQ(dmResource::RESULT_RESOURCE_LOOP_ERROR, dmResource::SetResource(m_Factory, dmHashString64(paths[2]), replacement.Begin(), replacement.Size()));
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        dmResource::Release(m_Factory, resources[i]);
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::RemoveFile(m_Factory, paths[i]));
+    }
+}
+
+// Go targets use the assigned owner ID both before and after script init caches its URL.
 TEST_F(ScriptTest, TestURL)
 {
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/url.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
+
+    uint32_t component_type;
+    dmGameObject::HComponent component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("script"), &component_type, &component, 0));
+    dmGameObject::ScriptInstance* script = (dmGameObject::ScriptInstance*)component;
+    ASSERT_EQ(dmScript::SCRIPT_INSTANCE_TYPE_GAMEOBJECT, script->m_ScriptInstance.m_Type);
+    ASSERT_EQ(0, dmScript::GetURL(&script->m_ScriptInstance).m_Socket);
+    const dmMessage::URL initial_url = dmGameObject::GetComponentURL(m_Collection, go, script->m_ComponentIndex);
+    ASSERT_EQ(dmGameObject::GetMessageSocket(m_Collection), initial_url.m_Socket);
+    ASSERT_EQ(dmGameObject::UNNAMED_IDENTIFIER, initial_url.m_Path);
+    ASSERT_EQ(dmHashString64("script"), initial_url.m_Fragment);
 
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go, "test_id"));
 
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, script->m_InstanceReference);
+    dmScript::SetInstance(L);
+    dmScript::URLResolveParams params;
+    ASSERT_EQ(go, dmGameObject::PushScriptInstance(L, &params, 0));
+    ASSERT_EQ(script, lua_touserdata(L, -1));
+    lua_pop(L, 1);
+    ASSERT_EQ(dmGameObject::GetIdentifier(go), params.m_Sender.m_Path);
+    ASSERT_EQ(0, luaL_dostring(L, "assert(msg.url() == msg.url('collection:test_id#script'))\n"
+                               "assert(go.exists() and go.exists('#script') and go.exists('test_id'))"));
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const dmMessage::URL& url = dmScript::GetURL(&script->m_ScriptInstance);
+    ASSERT_EQ(dmGameObject::GetMessageSocket(m_Collection), url.m_Socket);
+    ASSERT_EQ(dmGameObject::GetIdentifier(go), url.m_Path);
+    ASSERT_EQ(dmHashString64("script"), url.m_Fragment);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+}
+
+// An unnamed script caches its URL at init and resolves its new socket if the collection reattaches after final.
+TEST_F(ScriptTest, FinalizedUnnamedScriptUsesReattachedSocket)
+{
+    ASSERT_NE(0, dmGameObject::New(m_Collection, "/null.goc"));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    const dmGameObject::ScriptInstance* script = GetScriptWorld(m_Collection)->m_Instances[0];
+    const dmMessage::URL& url = dmScript::GetURL(&script->m_ScriptInstance);
+    ASSERT_EQ(dmGameObject::GetMessageSocket(m_Collection), url.m_Socket);
+    ASSERT_EQ(dmGameObject::UNNAMED_IDENTIFIER, url.m_Path);
+    ASSERT_EQ(dmHashString64("script"), url.m_Fragment);
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+
+    dmGameObject::Collection* collection = dmGameObject::GetCollectionFromHandle(m_Collection);
+    dmGameObject::DetachCollection(collection, false);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::AttachCollection(collection, "reattached"));
+
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, script->m_InstanceReference);
+    dmScript::SetInstance(L);
+    EXPECT_EQ(0, luaL_dostring(L, "assert(msg.url() == msg.url('reattached:__unnamed__#script'))"));
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+}
+
+static int LuaLookupScriptComponent(lua_State* L)
+{
+    dmGameObject::HCollection collection = luaL_checkinteger(L, 2);
+    dmGameObject::HComponent component;
+    dmGameObject::GetComponentFromLua(L, 1, collection, "scriptc", &component, 0, 0);
+    return 0;
+}
+
+// A Lua caller cannot use an explicitly supplied collection to access another collection's component.
+TEST_F(ScriptTest, GetComponentFromLuaRejectsForeignCollection)
+{
+    dmGameObject::HCollection other = dmGameObject::NewCollection("other", m_Factory, m_Register, 4, 0);
+    dmGameObject::HInstance caller = dmGameObject::New(m_Collection, "/null.goc");
+    dmGameObject::HInstance target = dmGameObject::New(other, "/null.goc");
+    ASSERT_NE(0, caller);
+    ASSERT_NE(0, target);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, caller, "/caller"));
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(other, target, "/target"));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_TRUE(dmGameObject::Init(other));
+
+    dmMessage::URL receiver = dmGameObject::GetComponentURL(other, target, 0);
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameObject::GetComponentFromURL(other, receiver, "scriptc", 0, 0, 0));
+
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, GetScriptWorld(m_Collection)->m_Instances[0]->m_InstanceReference);
+    dmScript::SetInstance(L);
+    lua_pushcfunction(L, LuaLookupScriptComponent);
+    dmScript::PushURL(L, receiver);
+    lua_pushinteger(L, other);
+    ASSERT_EQ(LUA_ERRRUN, lua_pcall(L, 2, 0, 0));
+    ASSERT_STREQ("function called can only access instances within the same collection.", lua_tostring(L, -1));
+    lua_pop(L, 1);
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmGameObject::DeleteCollection(other);
 }
 
 TEST_F(ScriptTest, TestURLNilId)
 {
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/url_nil_id.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
 
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go, "test_id"));
 
@@ -513,7 +729,7 @@ TEST_F(ScriptTest, TestInstanceCallback)
     lua_setglobal(L, REF_VALUE);
 
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/instance_ref.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
 
@@ -532,6 +748,8 @@ TEST_F(ScriptTest, TestInstanceCallback)
     ASSERT_EQ(go, dmGameObject::GetInstanceFromLua(L, script_instance_type_hash));
     ASSERT_EQ((dmGameObject::HInstance)0, dmGameObject::GetInstanceFromLua(L, dmHashString32("incorrect_type")));
 
+    ASSERT_EQ(m_Collection, dmGameObject::GetCollection(dmGameObject::GetInstanceFromLua(L)));
+
     dmGameObject::Delete(m_Collection, go, false);
 
     dmGameObject::PostUpdate(m_Collection);
@@ -549,7 +767,7 @@ TEST_F(ScriptTest, TestScriptMany)
     dmHashEnableReverseHash(true); // while debugging
 
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/many.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
 
     char name[64];
     uint16_t component_index;
@@ -662,7 +880,7 @@ TEST_F(ScriptTest, TestInstanceContext)
     lua_setglobal(L, "INSTANCE_CONTEXT_SUCCESFUL");
 
     dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/instance_context.goc");
-    ASSERT_NE((void*) 0, (void*) go);
+    ASSERT_NE(0, go);
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
     lua_getglobal(L, "INSTANCE_CONTEXT_SUCCESFUL");
@@ -681,17 +899,25 @@ TEST_F(ScriptTest, TestInstanceContext)
 }
 
 
+// Check local and foreign addresses, including an object found only in the addressed collection.
 TEST_F(ScriptTest, TestExists)
 {
+    dmGameObject::HCollection other = dmGameObject::NewCollection("other", m_Factory, m_Register, 4, 0);
+    ASSERT_NE((dmGameObject::HCollection)0, other);
+    dmGameObject::HInstance foreign = dmGameObject::New(other, 0);
+    ASSERT_NE(0, foreign);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(other, foreign, "/foreign"));
+
     dmGameObject::HInstance go_null = dmGameObject::New(m_Collection, "/null.goc");
-    ASSERT_NE((void*) 0, (void*) go_null);
+    ASSERT_NE(0, go_null);
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go_null, "a"));
 
     dmGameObject::HInstance go_exists = dmGameObject::New(m_Collection, "/exists.goc");
-    ASSERT_NE((void*) 0, (void*) go_exists);
+    ASSERT_NE(0, go_exists);
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go_exists, "b"));
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::DeleteCollection(other);
 }
 
 static void RunWorldToLocalPositionTest(
@@ -717,7 +943,7 @@ static void RunWorldToLocalPositionTest(
 
     ASSERT_TRUE(dmGameObject::Init(t->m_Collection));
 
-    t->m_Collection->m_Collection->m_WorldTransforms[target->m_Index] = target_world;
+    SetCachedWorldTransform(t->m_Collection, target, target_world);
 
     ASSERT_TRUE(dmGameObject::Update(t->m_Collection, &t->m_UpdateContext));
 
@@ -770,7 +996,7 @@ static void RunWorldToLocalTransformTest(
 
     ASSERT_TRUE(dmGameObject::Init(t->m_Collection));
 
-    t->m_Collection->m_Collection->m_WorldTransforms[target->m_Index] = target_world;
+    SetCachedWorldTransform(t->m_Collection, target, target_world);
 
     ASSERT_TRUE(dmGameObject::Update(t->m_Collection, &t->m_UpdateContext));
 

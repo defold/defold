@@ -1,17 +1,3 @@
-# Copyright 2020-2026 The Defold Foundation
-# Copyright 2014-2020 King
-# Copyright 2009-2014 Ragnar Svensson, Christian Murray
-# Licensed under the Defold License version 1.0 (the "License"); you may not use
-# this file except in compliance with the License.
-#
-# You may obtain a copy of the License, together with FAQs at
-# https://www.defold.com/license
-#
-# Unless required by applicable law or agreed to in writing, software distributed
-# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-# CONDITIONS OF ANY KIND, either express or implied. See the License for the
-# specific language governing permissions and limitations under the License.
-
 import os
 import tempfile
 import unittest
@@ -324,6 +310,46 @@ foobar
         self.assertNotIn('---@param body? btRigidBody body', annotation)
         self.assertIn('---@param force? boolean force activation', annotation)
 
+
+    # Verifies that generated C++ docs can include canonical C declarations
+    # without validating their external C types as C++ types.
+    def test_cpp_document_with_c_declarations(self):
+        doc = """
+/*# Test API
+ * @document
+ * @name Test
+ * @language C++
+ */
+/*# C++ accessor
+ * @name ParamsGetContextRegistry
+ * @param params [type:dmExtension::Params*] extension parameters
+ */
+/*# C accessor
+ * @name ExtensionParamsGetContextRegistry
+ * @language C
+ * @param params [type:ExtensionParams*] extension parameters
+ */
+"""
+        elements = script_doc.parse_document(doc).elements
+        self.assertEqual(2, len(elements))
+        self.assertEqual('C', elements[1].language)
+        self.assertEqual(['ExtensionParams*'], list(elements[1].parameters[0].types))
+
+    # Verifies that language-specific handling still rejects unknown C++ types.
+    def test_cpp_document_rejects_unknown_cpp_type(self):
+        doc = """
+/*# Test API
+ * @document
+ * @name Test
+ * @language C++
+ */
+/*# C++ accessor
+ * @name ParamsGetContextRegistry
+ * @param params [type:UnknownParams*] extension parameters
+ */
+"""
+        with self.assertRaisesRegex(Exception, "Errors occurred when generating documentation"):
+            script_doc.parse_document(doc)
 
     def test_lua_type_validation_is_deferred(self):
         doc= """

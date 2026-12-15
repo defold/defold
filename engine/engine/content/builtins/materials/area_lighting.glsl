@@ -31,10 +31,10 @@ void area_light_corners(vec3 center, vec3 half_width, vec3 half_height, out vec3
     corners[3] = center - half_width + half_height;
 }
 
-// Integral of clamped cosine / PI over a convex quad's solid angle. Corners
-// are relative to the shaded point, with winding toward the receiving normal.
-// Clipping before integration is necessary when the light crosses the horizon.
-float area_light_diffuse_integral(vec3 normal, vec3 corners[4])
+// Integrate incoming directions over the visible solid angle. Projecting
+// this vector onto the normal gives the integral of the clamped cosine.
+// Clip first so rectangles crossing the horizon contribute only above it.
+vec3 area_light_integral(vec3 normal, vec3 corners[4])
 {
     vec3 clipped[5];
     int count = 0;
@@ -59,7 +59,7 @@ float area_light_diffuse_integral(vec3 normal, vec3 corners[4])
 
     if (count < 3)
     {
-        return 0.0;
+        return vec3(0.0);
     }
 
     vec3 integral = vec3(0.0);
@@ -82,7 +82,7 @@ float area_light_diffuse_integral(vec3 normal, vec3 corners[4])
         }
         previous = current;
     }
-    return clamp(dot(normal, integral) * 0.15915494309189535, 0.0, 1.0);
+    return 0.5 * integral;
 }
 
 #endif
