@@ -719,7 +719,7 @@ TEST_F(LuaTableTest, SerializeInterleavedAppendsReuseBuffer)
                               "end", 10U, 6U);
 }
 
-// A predicted overflow must write numeric arrays directly and stop before a later large string.
+// A predicted overflow must keep the numeric prefix and skip the large copy only when the table will not fit.
 TEST_F(LuaTableTest, SerializeDefersOnlyLargeStrings)
 {
     const int top = lua_gettop(L);
@@ -740,13 +740,37 @@ TEST_F(LuaTableTest, SerializeDefersOnlyLargeStrings)
     const uint32_t size = dmScript::CheckTableSize(L, -1);
     ASSERT_LE(size, sizeof(buffer));
     memset(buffer, 0, sizeof(buffer));
-    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, true, &required, 0));
+    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, size - 1, -1, true, &required, 0));
     ASSERT_EQ(size, required);
     ASSERT_EQ(0, buffer[size - 1]);
-    ASSERT_EQ(size, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, false, &required, 0));
-    ASSERT_EQ('x', buffer[size - 1]);
+    EXPECT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -1, true, &required, 0));
+    EXPECT_EQ('x', buffer[size - 1]);
     lua_pop(L, 1);
     ASSERT_EQ(top, lua_gettop(L));
+}
+
+// Resuming at a nested string key must preserve the header version, entry count and alignment of later values.
+TEST_F(LuaTableTest, SerializeResumesAtDeferredEntry)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_loadstring(L,
+                                 "local key = string.rep('k', ...)\n"
+                                 "return {{[hash('id')] = 7}, {false, {[key] = key}}, 3.5, vmath.vector3()}, 'keep'"));
+    lua_pushinteger(L, dmScript::SERIALIZE_SCRATCH_SIZE);
+    ASSERT_EQ(0, lua_pcall(L, 1, 2, 0));
+    char DM_ALIGNED(16) expected[2 * dmScript::SERIALIZE_SCRATCH_SIZE + 256];
+    char DM_ALIGNED(16) buffer[sizeof(expected)];
+    const uint32_t size = dmScript::CheckTable(L, expected, sizeof(expected), -2);
+    uint32_t required = 0;
+    memset(buffer, 0, sizeof(buffer));
+    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, size - 1, -2, true, &required, 0));
+    ASSERT_EQ(size, required);
+    ASSERT_EQ(0, buffer[dmScript::SERIALIZE_SCRATCH_SIZE]);
+    EXPECT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -2, true, &required, 0));
+    EXPECT_EQ(0, memcmp(expected, buffer, size));
+    ASSERT_EQ(top + 2, lua_gettop(L));
+    ASSERT_STREQ("keep", lua_tostring(L, -1));
+    lua_pop(L, 2);
 }
 
 // Predictable growth must skip the partial write into the buffer that will be replaced.
@@ -818,7 +842,7 @@ TEST_F(LuaTableTest, SerializeAcrossLargeBufferBoundary)
                           "collectgarbage('collect')"));
 }
 
-// The sizing fallback must reuse the Lua stack space released by the initial write.
+// Both the cold and deferred sizing paths must release nested stack slots before walking the table again.
 TEST_F(LuaTableTest, SerializeNestedTableWithLimitedStack)
 {
     const int top = lua_gettop(L);
@@ -829,13 +853,28 @@ TEST_F(LuaTableTest, SerializeNestedTableWithLimitedStack)
 
     // Keep the expected string on the stack but collect the weakly cached buffer to force sizing.
     lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCSTOP, 0);
 
     // Each level needs two slots. Leave room for one traversal and the Lua API calls it makes.
     const int nargs = LUAI_MAXCSTACK - LUA_MINSTACK - 48;
-    ASSERT_TRUE(lua_checkstack(L, nargs - 1));
-    lua_settop(L, lua_gettop(L) + nargs - 1);
-    ASSERT_EQ(0, lua_pcall(L, nargs, 1, 0));
-    EXPECT_TRUE(lua_rawequal(L, -1, -2));
+    ASSERT_TRUE(lua_checkstack(L, nargs + 1));
+    for (int i = 0; i < 2; ++i)
+    {
+        if (i == 1)
+        {
+            // A large save makes the next call check the size before copying the nested string.
+            ASSERT_EQ(0, luaL_dostring(L, "sys.serialize({string.rep('x', 513 * 1024)})"));
+        }
+
+        lua_pushvalue(L, -2);
+        lua_pushvalue(L, -2);
+        lua_settop(L, lua_gettop(L) + nargs - 1);
+        EXPECT_EQ(0, lua_pcall(L, nargs, 1, 0));
+        EXPECT_TRUE(lua_rawequal(L, -1, top + 1));
+        lua_pop(L, 1);
+    }
+
+    lua_gc(L, LUA_GCRESTART, 0);
     lua_settop(L, top);
 }
 
