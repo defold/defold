@@ -1567,6 +1567,21 @@ TEST_F(LuaTableTest, MixedTableWithLeadingFieldsUsesArrayStorage)
                           "end"));
 }
 
+// An unknown key tag must raise a Lua error before inserting a value into the root or a nested table.
+TEST_F(LuaTableTest, DeserializeRejectsUnknownKeyType)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local function check(t, empty)\n"
+                          "  local bytes = sys.serialize(t)\n"
+                          "  local offset = #sys.serialize(empty)\n"
+                          "  local invalid = bytes:sub(1, offset) .. string.char(0) .. bytes:sub(offset + 2)\n"
+                          "  local ok, err = pcall(sys.deserialize, invalid)\n"
+                          "  assert(not ok and err:find('invalid key type (0)', 1, true))\n"
+                          "end\n"
+                          "check({true}, {})\n"
+                          "check({{true}}, {{}})"));
+}
+
 TEST_F(LuaTableTest, CorruptedTables)
 {
     int top = lua_gettop(L);

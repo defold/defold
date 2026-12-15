@@ -1072,6 +1072,10 @@ namespace dmScript
                 buffer += hash_size;
                 CHECK_PUSHTABLE_OOB("key hash", logger, buffer, buffer_end, count, depth);
             }
+            else
+            {
+                return luaL_error(L, "Table contains invalid key type (%d) at element #%d.", (uint8_t)key_type, i);
+            }
 
             switch (value_type)
             {
