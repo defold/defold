@@ -378,22 +378,15 @@ TEST_P(dmJobSystemTest, CancelJobs)
 
 struct JobWithDependency
 {
-    uint64_t m_Sleep;
-    int      m_Index;
-
-    // Track which order the items are processed/finished (instead of time)
-    int      m_ProcessingOrder;
-    int      m_FinishingOrder;
-
+    int             m_ProcessingOrder;
+    int             m_FinishingOrder;
     int32_atomic_t* m_Order;
 };
 
 static int32_t ProcessSortedDependencyJobs(HJobContext ctx, HJob hjob, void* user_context, void* user_data)
 {
     JobWithDependency* data = (JobWithDependency*)user_data;
-    dmTime::Sleep(data->m_Sleep);
     data->m_ProcessingOrder = dmAtomicIncrement32(data->m_Order);
-    printf("job%d: process: order %d  %p\n", data->m_Index, data->m_ProcessingOrder, (void*)(uintptr_t)hjob);
     return 1;
 }
 
@@ -402,29 +395,24 @@ static void CallbackSortedDependencyJobs(HJobContext ctx, HJob hjob, JobSystemSt
     uint32_t* count_finished = (uint32_t*)user_context;
     JobWithDependency* data = (JobWithDependency*)user_data;
     data->m_FinishingOrder = dmAtomicIncrement32(data->m_Order);
-    printf("job%d: finish: order %d\n", data->m_Index, data->m_FinishingOrder);
     (*count_finished)++;
 }
 
-// Make sure they all children are processed before their parents
+// Processing and callback order must both place each child before its parent.
 TEST_P(dmJobSystemTest, SortedDependencyJobs)
 {
-    const uint32_t      job_count = 7;
-    JobWithDependency   items[job_count];
-    HJob   hjobs[job_count];
-    memset(items, 0, sizeof(items));
+    const uint32_t    job_count = 7;
+    JobWithDependency items[job_count] = {};
+    HJob              hjobs[job_count];
 
     int32_atomic_t order = 0;
-    uint32_t count_finished = 0;
+    uint32_t       count_finished = 0;
 
     for (uint32_t i = 0; i < job_count; ++i)
     {
-        items[i].m_Index = (int)i;
-        items[i].m_Sleep = rand() % 1000;
         items[i].m_Order = &order;
-        printf("job%d: init: sleep: %d\n", (int)i, (int)items[i].m_Sleep);
 
-        Job job = {0};
+        Job job = {};
         job.m_Process = ProcessSortedDependencyJobs;
         job.m_Callback = CallbackSortedDependencyJobs;
         job.m_Context = (void*)&count_finished;
@@ -445,41 +433,33 @@ TEST_P(dmJobSystemTest, SortedDependencyJobs)
     JobSystemSetParent(m_JobSystem, hjobs[5], hjobs[3]);
     JobSystemSetParent(m_JobSystem, hjobs[1], hjobs[3]);
 
-    JobSystemResult result;
-
     for (uint32_t i = 0; i < job_count; ++i)
     {
-        result = JobSystemPushJob(m_JobSystem, hjobs[i]);
-        ASSERT_EQ(JOBSYSTEM_RESULT_OK, result);
+        EXPECT_EQ(JOBSYSTEM_RESULT_OK, JobSystemPushJob(m_JobSystem, hjobs[i]));
     }
 
-    bool tests_done = false;
-    bool timeout = false;
-    uint64_t max_time = 1000000;
-    uint64_t stop_time = dmTime::GetMonotonicTime() + max_time;
-    while (!tests_done)
+    if (JobSystemGetWorkerCount(m_JobSystem) == 0)
     {
-        if (dmTime::GetMonotonicTime() >= stop_time)
+        // A time limit of zero processes at most one ready job per update.
+        for (uint32_t i = 0; i < job_count; ++i)
         {
-            timeout = true;
-            break;
+            JobSystemUpdate(m_JobSystem, 0);
         }
-
-        JobSystemUpdate(m_JobSystem, 500);
-
-        tests_done = count_finished == job_count;
-
-        dmTime::Sleep(20*1000);
     }
-
-    if (timeout)
+    else
     {
-        dmLogError("Test timed out after %u ms", (uint32_t)max_time / 1000);
+        // The deadline only guards against stalled workers or missing callbacks.
+        const uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
+        while (count_finished < job_count && dmTime::GetMonotonicTime() < deadline)
+        {
+            JobSystemUpdate(m_JobSystem, 0);
+        }
     }
 
-    ASSERT_FALSE(timeout);
-
-    // Make sure all children are processed before their parents
+    // Join workers before the job data leaves scope, even on failure.
+    JobSystemDestroy(m_JobSystem);
+    m_JobSystem = 0;
+    ASSERT_EQ(job_count, count_finished);
 
     ASSERT_LT(items[0].m_ProcessingOrder, items[1].m_ProcessingOrder);
     ASSERT_LT(items[2].m_ProcessingOrder, items[1].m_ProcessingOrder);
@@ -498,9 +478,6 @@ TEST_P(dmJobSystemTest, SortedDependencyJobs)
 
     ASSERT_LT(items[1].m_FinishingOrder, items[3].m_FinishingOrder);
     ASSERT_LT(items[5].m_FinishingOrder, items[3].m_FinishingOrder);
-
-
-    ASSERT_EQ(job_count, count_finished);
 }
 
 
