@@ -1466,6 +1466,15 @@ union SaveLoadBuffer
         return spare <= UINT32_MAX - required ? required + spare : required;
     }
 
+    // Only check the weak cache if the scratch buffer fills up.
+    static bool HasSerializeBuffer(lua_State* L)
+    {
+        lua_rawgeti(L, lua_upvalueindex(1), 1);
+        const bool available = !lua_isnil(L, -1);
+        lua_pop(L, 1);
+        return available;
+    }
+
     /*# serializes a lua table to a buffer and returns it
      * The buffer can later deserialized by <code>sys.deserialize</code>.
      * This function has all the same limitations as <code>sys.save</code>.
@@ -1490,7 +1499,8 @@ union SaveLoadBuffer
         DM_LUA_STACK_CHECK(L, 1);
 
         char DM_ALIGNED(16) scratch[SERIALIZE_SCRATCH_SIZE];
-        uint32_t used = TryWriteTable(L, scratch, sizeof(scratch), 1);
+        uint32_t table_size = 0;
+        uint32_t used = TryWriteTable(L, scratch, sizeof(scratch), 1, &table_size, HasSerializeBuffer);
         if (used)
         {
             lua_pushlstring(L, scratch, used);
@@ -1511,22 +1521,21 @@ union SaveLoadBuffer
         }
 
         const uint32_t largest = buffer ? buffer->m_LargestSize : 0;
-        uint32_t table_size = buffer && buffer->m_MeasureFirst ? CheckTableSize(L, 1) : 0;
+        if (buffer && buffer->m_MeasureFirst)
+        {
+            table_size = CheckTableSize(L, 1);
+        }
+
         for (;;)
         {
             const uint32_t cached = buffer ? buffer->m_Capacity : 0;
             if (cached && table_size <= cached)
             {
-                used = TryWriteTable(L, GetSerializeBufferData(buffer), cached, 1);
+                used = TryWriteTable(L, GetSerializeBufferData(buffer), cached, 1, &table_size);
                 if (used)
                 {
                     break;
                 }
-            }
-
-            if (!table_size)
-            {
-                table_size = CheckTableSize(L, 1);
             }
 
             if (table_size <= cached)

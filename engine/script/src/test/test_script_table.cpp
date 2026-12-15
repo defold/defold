@@ -527,12 +527,42 @@ TEST_F(LuaTableTest, TryWriteTableUsesExactCapacity)
         ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -1));
         ASSERT_EQ(0x5a, buffer[capacity]);
         ASSERT_EQ(top + 1, lua_gettop(L));
+
+        uint32_t required = 0;
+        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -1, &required));
+        ASSERT_EQ(size, required);
+        ASSERT_EQ(0x5a, buffer[capacity]);
+        ASSERT_EQ(top + 1, lua_gettop(L));
     }
 
     ASSERT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -1));
     ASSERT_EQ(0, memcmp(expected, buffer, size));
     lua_pop(L, 1);
     ASSERT_EQ(top, lua_gettop(L));
+}
+
+// Measure from a partly written nested value without losing later siblings or a relative index.
+TEST_F(LuaTableTest, SerializeMeasuresUnfinishedEntries)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L,
+                               "local t = {}\n"
+                               "for i = 1, 255 do t[i] = i end\n"
+                               "t[256], t[257] = {false, {1, 'tail', 2}}, vmath.vector3(1, 2, 3)\n"
+                               "return t, 'keep'"));
+    const uint32_t size = dmScript::CheckTableSize(L, -2);
+    char DM_ALIGNED(16) buffer[dmScript::SERIALIZE_SCRATCH_SIZE + 128];
+    ASSERT_LT(size, sizeof(buffer));
+    for (uint32_t capacity = dmScript::SERIALIZE_SCRATCH_SIZE - 16; capacity < size; ++capacity)
+    {
+        uint32_t required = 0;
+        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -2, &required));
+        ASSERT_EQ(size, required);
+        ASSERT_EQ(top + 2, lua_gettop(L));
+        ASSERT_STREQ("keep", lua_tostring(L, -1));
+    }
+
+    lua_pop(L, 2);
 }
 
 // Verify that nested tables use the full sys.serialize scratch buffer and unwind when one byte over.

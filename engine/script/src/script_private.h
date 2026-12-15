@@ -100,7 +100,8 @@ namespace dmScript
 
     const uint32_t SERIALIZE_SCRATCH_SIZE = 4 * 1024;
     // Return the bytes written, or zero with the Lua stack restored if the buffer is too small.
-    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index);
+    // On overflow, report the full size through required unless another buffer is available.
+    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index, uint32_t* required = 0, bool (*has_fallback)(lua_State*) = 0);
 
     char* Sys_SetupTableSerializationBuffer(int required_size);
     void  Sys_FreeTableSerializationBuffer(char* buffer);

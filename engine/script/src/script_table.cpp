@@ -369,17 +369,22 @@ namespace dmScript
         return current;
     }
 
-    static uint32_t DoCheckTableSize(lua_State* L, int index, int parent_offset, const TableAncestor* parent)
+    static uint32_t DoCheckTableSize(lua_State* L, int index, int parent_offset, const TableAncestor* parent, uint32_t size = 0)
     {
         const TableAncestor current = CheckTableForCycles(L, index, parent);
 
-        lua_pushnil(L);
+        // A failed bounded write leaves the first unfinished key and value on the stack.
+        if (!size)
+        {
+            size = sizeof(uint32_t);
+            lua_pushnil(L);
+            if (!lua_next(L, index))
+            {
+                return size;
+            }
+        }
 
-        uint32_t size = 0;
-
-        // count
-        size += 4;
-        while (lua_next(L, index) != 0)
+        do
         {
             int key_type = lua_type(L, -2);
             int value_type = lua_type(L, -1);
@@ -479,7 +484,7 @@ namespace dmScript
             }
 
             lua_pop(L, 1);
-        }
+        } while (lua_next(L, index));
 
         return size;
     }
@@ -495,9 +500,9 @@ namespace dmScript
         return probe ? 0 : luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
     }
 
-    static uint32_t DoCheckTable(lua_State* L, TableHeader& header, const char* original_buffer, char* buffer, uint32_t buffer_size, int index, const TableAncestor* parent, bool probe)
+    static uint32_t DoCheckTable(lua_State* L, TableHeader& header, const char* original_buffer, char* buffer, uint32_t buffer_size, int index, const TableAncestor* parent, bool probe, uint32_t& completed)
     {
-        int top = lua_gettop(L);
+        const int top = lua_gettop(L);
         (void)top;
 
         char* buffer_start = buffer;
@@ -517,6 +522,9 @@ namespace dmScript
         uint32_t count = 0;
         while (lua_next(L, index) != 0)
         {
+            // The pair is still on the Lua stack if any part of it does not fit.
+            completed = buffer - buffer_start;
+
             // Check overflow
             if (count == (uint32_t)0xffffffff)
             {
@@ -754,7 +762,8 @@ namespace dmScript
                 case LUA_TTABLE:
                 {
                     luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
-                    uint32_t n_used = DoCheckTable(L, header, original_buffer, buffer, buffer_end - buffer, lua_gettop(L), &current, probe);
+                    uint32_t child_completed;
+                    uint32_t n_used = DoCheckTable(L, header, original_buffer, buffer, buffer_end - buffer, lua_gettop(L), &current, probe, child_completed);
                     if (n_used == 0)
                     {
                         return 0;
@@ -780,7 +789,7 @@ namespace dmScript
         return buffer - buffer_start;
     }
 
-    static uint32_t WriteTable(lua_State* L, char* buffer, uint32_t buffer_size, int index, bool probe)
+    static uint32_t WriteTable(lua_State* L, char* buffer, uint32_t buffer_size, int index, bool probe, uint32_t& completed)
     {
         assert((intptr_t)buffer % 16 == 0);
         if (buffer_size > sizeof(TableHeader))
@@ -793,8 +802,7 @@ namespace dmScript
             buffer += sizeof(TableHeader);
             buffer_size -= (buffer - original_buffer);
 
-            index = CheckTableIndex(L, index);
-            uint32_t used = DoCheckTable(L, *header, original_buffer, buffer, buffer_size, index, 0, probe);
+            uint32_t used = DoCheckTable(L, *header, original_buffer, buffer, buffer_size, index, 0, probe, completed);
             return used ? sizeof(TableHeader) + used : 0;
         }
         else
@@ -806,24 +814,40 @@ namespace dmScript
 
     uint32_t CheckTable(lua_State* L, char* buffer, uint32_t buffer_size, int index)
     {
-        return WriteTable(L, buffer, buffer_size, index, false);
+        uint32_t completed;
+        return WriteTable(L, buffer, buffer_size, CheckTableIndex(L, index), false, completed);
     }
 
-    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index)
+    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index, uint32_t* required, bool (*has_fallback)(lua_State*))
     {
-        if (capacity < sizeof(TableHeader) + sizeof(uint32_t))
+        const int top = lua_gettop(L);
+        uint32_t completed = 0;
+        if (capacity >= sizeof(TableHeader) + sizeof(uint32_t))
         {
-            return 0;
+            index = CheckTableIndex(L, index);
+            uint32_t used = WriteTable(L, buffer, capacity, index, true, completed);
+            if (used)
+            {
+                return used;
+            }
+
+            // Drop nested keys and values but keep the unfinished root pair.
+            lua_settop(L, top + 2);
         }
 
-        const int top = lua_gettop(L);
-        uint32_t used = WriteTable(L, buffer, capacity, index, true);
-        if (used == 0)
+        if (required && (!has_fallback || !has_fallback(L)))
+        {
+            // Resume with the byte offset before that pair so padding stays aligned.
+            // If even the header did not fit, start from the beginning instead.
+            *required = completed ? sizeof(TableHeader) + DoCheckTableSize(L, index, 0, 0, completed) : CheckTableSize(L, index);
+        }
+        else
         {
             lua_settop(L, top);
         }
 
-        return used;
+        assert(lua_gettop(L) == top);
+        return 0;
     }
 
     const char* ReadHeader(const char* buffer, TableHeader& header)
