@@ -100,8 +100,8 @@ namespace dmScript
 
     const uint32_t SERIALIZE_SCRATCH_SIZE = 4 * 1024;
     // Return the bytes written, or zero on overflow. Always restore the Lua stack.
-    // On overflow, report the full size through required unless another buffer is available.
-    // When deferring large strings, size the remaining entries before copying the first such string.
+    // Only set required on overflow when no fallback buffer is available.
+    // When deferring large strings, copy their payloads only after the entire table fits.
     uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index, bool defer_large_strings, uint32_t* required, bool (*has_fallback)(lua_State*));
 
     char* Sys_SetupTableSerializationBuffer(int required_size);

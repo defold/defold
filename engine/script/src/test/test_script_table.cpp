@@ -749,8 +749,8 @@ TEST_F(LuaTableTest, SerializeDefersOnlyLargeStrings)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
-// Resuming at a nested string key must preserve the header version, entry count and alignment of later values.
-TEST_F(LuaTableTest, SerializeResumesAtDeferredEntry)
+// Deferring a nested string key must preserve the header version, entry count and alignment of later values.
+TEST_F(LuaTableTest, SerializeDeferredStringKey)
 {
     const int top = lua_gettop(L);
     ASSERT_EQ(0, luaL_loadstring(L,
@@ -770,6 +770,52 @@ TEST_F(LuaTableTest, SerializeResumesAtDeferredEntry)
     EXPECT_EQ(0, memcmp(expected, buffer, size));
     ASSERT_EQ(top + 2, lua_gettop(L));
     ASSERT_STREQ("keep", lua_tostring(L, -1));
+    lua_pop(L, 2);
+}
+
+// A deferred string in a child must not force a second sizing pass over the already written array.
+TEST_F(LuaTableTest, SerializeNestedArrayWithLargeStrings)
+{
+    const int top = lua_gettop(L);
+    const uint32_t chunk_size = dmScript::SERIALIZE_SCRATCH_SIZE;
+    ASSERT_EQ(0, luaL_loadstring(L,
+                                 "local child = {}\n"
+                                 "for i = 1, 256 do child[i] = i end\n"
+                                 "child[257] = string.rep('x', ...)\n"
+                                 "local key = string.rep('y', ...)\n"
+                                 "return {{items = child}, {[key] = 'end'}, 1.5}, 'keep'"));
+    lua_pushinteger(L, chunk_size);
+    ASSERT_EQ(0, lua_pcall(L, 1, 2, 0));
+    char DM_ALIGNED(16) expected[4 * chunk_size];
+    char DM_ALIGNED(16) buffer[sizeof(expected)];
+    const uint32_t size = dmScript::CheckTable(L, expected, sizeof(expected), -2);
+
+    // The scratch buffer fills inside the numeric array. Count the remaining
+    // child values and the siblings without disturbing the caller's stack.
+    uint32_t required = 0;
+    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, chunk_size, -2, false, &required, 0));
+    ASSERT_EQ(size, required);
+    ASSERT_EQ(top + 2, lua_gettop(L));
+
+    required = 0;
+    EXPECT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -2, true, &required, 0));
+    EXPECT_EQ(0U, required);
+    EXPECT_EQ(0, memcmp(expected, buffer, size));
+    EXPECT_EQ(top + 2, lua_gettop(L));
+    EXPECT_STREQ("keep", lua_tostring(L, -1));
+
+    // The final number no longer fits. Neither string should have been copied.
+    memset(buffer, 0, sizeof(buffer));
+    EXPECT_EQ(0U, dmScript::TryWriteTable(L, buffer, size - 1, -2, true, &required, 0));
+    EXPECT_EQ(size, required);
+    const uint32_t value_offset = chunk_size + chunk_size / 2;
+    const uint32_t key_offset = value_offset + chunk_size;
+    ASSERT_EQ('x', expected[value_offset]);
+    ASSERT_EQ('y', expected[key_offset]);
+    EXPECT_EQ(0, buffer[value_offset]);
+    EXPECT_EQ(0, buffer[key_offset]);
+    EXPECT_EQ(top + 2, lua_gettop(L));
+    EXPECT_STREQ("keep", lua_tostring(L, -1));
     lua_pop(L, 2);
 }
 
@@ -842,7 +888,7 @@ TEST_F(LuaTableTest, SerializeAcrossLargeBufferBoundary)
                           "collectgarbage('collect')"));
 }
 
-// Both the cold and deferred sizing paths must release nested stack slots before walking the table again.
+// Measuring unfinished entries and deferring strings must fit in the stack space for one traversal.
 TEST_F(LuaTableTest, SerializeNestedTableWithLimitedStack)
 {
     const int top = lua_gettop(L);
@@ -862,7 +908,7 @@ TEST_F(LuaTableTest, SerializeNestedTableWithLimitedStack)
     {
         if (i == 1)
         {
-            // A large save makes the next call check the size before copying the nested string.
+            // A large save makes the next call defer copying the nested string.
             ASSERT_EQ(0, luaL_dostring(L, "sys.serialize({string.rep('x', 513 * 1024)})"));
         }
 

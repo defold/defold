@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <dlib/align.h>
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
 #include <dlib/static_assert.h>
@@ -264,17 +265,42 @@ namespace dmScript
         WRITE_DEFER_LARGE_STRINGS,
     };
 
-    // When storing/packing lua data to a byte array, we now use the binary lua string interface
-    static bool SaveTSTRING(lua_State* L, int index, char*& buffer, uint32_t buffer_size, const char* buffer_end, uint32_t count, TableWriteMode mode)
+    struct TableWriteProgress
+    {
+        char*    m_DeferredStrings;
+        uint32_t m_EntryOffset;
+    };
+
+    // Link the pending copies through the space reserved for each string.
+    // These records can be unaligned and are overwritten before returning the bytes.
+    struct DeferredString
+    {
+        const char* m_Value;
+        size_t      m_Length;
+        char*       m_Next;
+    };
+
+    static void CopyStringBytes(char* buffer, const char* value, size_t value_len)
+    {
+#if defined(__EMSCRIPTEN__)
+        // The web build lowers a variable-size memcpy to a byte loop. Fixed-size
+        // copies let the compiler use wide loads and stores for large strings.
+        while (value_len >= 64)
+        {
+            memcpy(buffer, value, 64);
+            buffer += 64;
+            value += 64;
+            value_len -= 64;
+        }
+
+#endif
+        memcpy(buffer, value, value_len);
+    }
+
+    static bool SaveTSTRING(lua_State* L, int index, char*& buffer, uint32_t buffer_size, const char* buffer_end, uint32_t count, TableWriteMode mode, TableWriteProgress& progress)
     {
         size_t value_len = 0;
         const char* value = lua_tolstring(L, index, &value_len);
-        // Use the ordinary overflow path to size the rest before copying a large payload.
-        if (mode == WRITE_DEFER_LARGE_STRINGS && value_len >= SERIALIZE_SCRATCH_SIZE)
-        {
-            return false;
-        }
-
         const size_t available = buffer_end - buffer;
         if (available < sizeof(uint32_t) || value_len > available - sizeof(uint32_t))
         {
@@ -289,19 +315,20 @@ namespace dmScript
         uint32_t len = (uint32_t)value_len;
         memcpy(buffer, &len, sizeof(uint32_t));
         buffer += sizeof(uint32_t);
-#if defined(__EMSCRIPTEN__)
-        // The web build lowers a variable-size memcpy to a byte loop. Fixed-size
-        // copies let the compiler use wide loads and stores for large strings.
-        while (value_len >= 64)
+        if (mode == WRITE_DEFER_LARGE_STRINGS && value_len >= SERIALIZE_SCRATCH_SIZE)
         {
-            memcpy(buffer, value, 64);
-            buffer += 64;
-            value += 64;
-            value_len -= 64;
+            // The input table keeps the strings alive. The writer reads raw Lua
+            // values and finishes the copies before Lua can run any finalizers.
+            DM_STATIC_ASSERT(sizeof(DeferredString) <= SERIALIZE_SCRATCH_SIZE, Deferred_String_Must_Fit);
+            const DeferredString pending = { value, value_len, progress.m_DeferredStrings };
+            memcpy(buffer, &pending, sizeof(pending));
+            progress.m_DeferredStrings = buffer;
+        }
+        else
+        {
+            CopyStringBytes(buffer, value, value_len);
         }
 
-#endif
-        memcpy(buffer, value, value_len);
         buffer += value_len;
         return true;
     }
@@ -382,23 +409,29 @@ namespace dmScript
         return current;
     }
 
-    static uint32_t DoCheckTableSize(lua_State* L, int index, int parent_offset, const TableAncestor* parent, uint32_t size)
+    // Use offsets from the start of the serialized data so padding stays aligned
+    // when sizing continues partway through a nested table.
+    static uint32_t DoCheckTableSize(lua_State* L, int index, const TableAncestor* parent, uint32_t size, int pending_value_index)
     {
         const TableAncestor current = CheckTableForCycles(L, index, parent);
 
-        // A failed bounded write leaves the first unfinished key and value on the stack.
-        if (!size)
+        // A short write leaves a key and value for each open table on the stack.
+        // Finish the innermost pair first, then advance to each parent's next key.
+        bool resume = pending_value_index && pending_value_index == lua_gettop(L);
+        if (!pending_value_index)
         {
-            size = sizeof(uint32_t);
+            size += sizeof(uint32_t);
             lua_pushnil(L);
-            if (!lua_next(L, index))
-            {
-                return size;
-            }
+        }
+        else if (!resume)
+        {
+            size = DoCheckTableSize(L, pending_value_index, &current, size, pending_value_index + 2);
+            lua_pop(L, 1);
         }
 
-        do
+        while (resume || lua_next(L, index))
         {
+            resume = false;
             int key_type = lua_type(L, -2);
             int value_type = lua_type(L, -1);
 
@@ -428,10 +461,7 @@ namespace dmScript
 
                 case LUA_TNUMBER:
                 {
-                    int offset = parent_offset + size;
-                    int aligned_offset = (offset + sizeof(float) - 1) & ~(sizeof(float) - 1);
-                    int align_size = aligned_offset - offset;
-                    size += align_size;
+                    size = DM_ALIGN(size, sizeof(float));
                     size += sizeof(lua_Number);
                     break;
                 }
@@ -447,11 +477,7 @@ namespace dmScript
                     // subtype
                     size += 1;
 
-                    int offset = parent_offset + size;
-                    int aligned_offset = (offset + sizeof(float) - 1) & ~(sizeof(float) - 1);
-                    int align_size = aligned_offset - offset;
-                    size += align_size;
-
+                    size = DM_ALIGN(size, sizeof(float));
 
                     const ScriptUserType user_type = GetBuiltinUserType(L, -1);
                     if (user_type == SCRIPT_TYPE_VECTOR3)
@@ -485,7 +511,7 @@ namespace dmScript
                 case LUA_TTABLE:
                 {
                     luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
-                    size += DoCheckTableSize(L, lua_gettop(L), parent_offset + size, &current, 0);
+                    size = DoCheckTableSize(L, lua_gettop(L), &current, size, 0);
                     break;
                 }
 
@@ -497,7 +523,7 @@ namespace dmScript
             }
 
             lua_pop(L, 1);
-        } while (lua_next(L, index));
+        }
 
         return size;
     }
@@ -505,7 +531,7 @@ namespace dmScript
     uint32_t CheckTableSize(lua_State* L, int index)
     {
         index = CheckTableIndex(L, index);
-        return sizeof(TableHeader) + DoCheckTableSize(L, index, 0, 0, 0);
+        return DoCheckTableSize(L, index, 0, sizeof(TableHeader), 0);
     }
 
     static uint32_t ValueExceedsBuffer(lua_State* L, bool probe, uint32_t buffer_size, int key_type, uint32_t count)
@@ -513,16 +539,9 @@ namespace dmScript
         return probe ? 0 : luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
     }
 
-    struct TableWriteProgress
-    {
-        uint32_t m_Bytes;
-        uint32_t m_Count;
-    };
-
     static uint32_t DoCheckTable(lua_State* L, TableHeader& header, const char* original_buffer, char* buffer, uint32_t buffer_size, int index, const TableAncestor* parent, TableWriteMode mode, TableWriteProgress& progress)
     {
-        bool resume = progress.m_Bytes != 0;
-        const int top = lua_gettop(L) - (resume ? 2 : 0);
+        const int top = lua_gettop(L);
         (void)top;
 
         const bool probe = mode != WRITE_REQUIRED;
@@ -535,20 +554,13 @@ namespace dmScript
             return probe ? 0 : luaL_error(L, "table too large");
         }
 
-        // A resumed write already has the unfinished key and value on the stack.
-        if (!resume)
+        buffer += sizeof(uint32_t);
+        uint32_t count = 0;
+        lua_pushnil(L);
+        while (lua_next(L, index))
         {
-            lua_pushnil(L);
-        }
-
-        buffer += resume ? progress.m_Bytes : sizeof(uint32_t);
-        uint32_t count = progress.m_Count;
-        while (resume || lua_next(L, index) != 0)
-        {
-            resume = false;
-            // Keep the offset and count before the pair in case only part of it fits.
-            progress.m_Bytes = buffer - buffer_start;
-            progress.m_Count = count;
+            // All levels share the offset of the first unfinished key and value.
+            progress.m_EntryOffset = buffer - original_buffer;
 
             // Check overflow
             if (count == (uint32_t)0xffffffff)
@@ -575,7 +587,7 @@ namespace dmScript
             {
                 (*buffer++) = (char) LUA_TSTRING;
                 (*buffer++) = (char) value_type;
-                if (!SaveTSTRING(L, -2, buffer, buffer_size, buffer_end, count, mode))
+                if (!SaveTSTRING(L, -2, buffer, buffer_size, buffer_end, count, mode, progress))
                 {
                     return 0;
                 }
@@ -649,7 +661,7 @@ namespace dmScript
 
                 case LUA_TSTRING:
                 {
-                    if (!SaveTSTRING(L, -1, buffer, buffer_size, buffer_end, count, mode))
+                    if (!SaveTSTRING(L, -1, buffer, buffer_size, buffer_end, count, mode, progress))
                     {
                         return 0;
                     }
@@ -787,8 +799,7 @@ namespace dmScript
                 case LUA_TTABLE:
                 {
                     luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
-                    TableWriteProgress child = {};
-                    uint32_t n_used = DoCheckTable(L, header, original_buffer, buffer, buffer_end - buffer, lua_gettop(L), &current, mode, child);
+                    uint32_t n_used = DoCheckTable(L, header, original_buffer, buffer, buffer_end - buffer, lua_gettop(L), &current, mode, progress);
                     if (n_used == 0)
                     {
                         return 0;
@@ -822,12 +833,8 @@ namespace dmScript
             char* original_buffer = buffer;
 
             TableHeader* header = (TableHeader*)buffer;
-            if (!progress.m_Bytes)
-            {
-                header->m_Magic = TABLE_MAGIC;
-                header->m_Version = TABLE_VERSION_BASE;
-            }
-
+            header->m_Magic = TABLE_MAGIC;
+            header->m_Version = TABLE_VERSION_BASE;
             buffer += sizeof(TableHeader);
             buffer_size -= (buffer - original_buffer);
 
@@ -854,15 +861,23 @@ namespace dmScript
         if (capacity >= sizeof(TableHeader) + sizeof(uint32_t))
         {
             index = CheckTableIndex(L, index);
-            const TableWriteMode mode = defer_large_strings && required ? WRITE_DEFER_LARGE_STRINGS : WRITE_PROBE;
+            const TableWriteMode mode = defer_large_strings ? WRITE_DEFER_LARGE_STRINGS : WRITE_PROBE;
             uint32_t used = WriteTable(L, buffer, capacity, index, mode, progress);
             if (used)
             {
+                // Only copy large strings once we know the entire table fits.
+                // Read the next link before replacing it with the string bytes.
+                char* data = progress.m_DeferredStrings;
+                while (data)
+                {
+                    DeferredString pending;
+                    memcpy(&pending, data, sizeof(pending));
+                    CopyStringBytes(data, pending.m_Value, pending.m_Length);
+                    data = pending.m_Next;
+                }
+
                 return used;
             }
-
-            // Drop nested keys and values but keep the unfinished root pair.
-            lua_settop(L, top + 2);
         }
 
         if (!required || (has_fallback && has_fallback(L)))
@@ -871,31 +886,15 @@ namespace dmScript
             return 0;
         }
 
-        if (!progress.m_Bytes)
+        if (progress.m_EntryOffset)
         {
-            // Even the header did not fit. Start from the beginning instead.
+            // The first pending value follows the root key at top + 1.
+            *required = DoCheckTableSize(L, index, 0, progress.m_EntryOffset, top + 2);
+        }
+        else
+        {
+            // The header did not fit, so start at the beginning.
             *required = CheckTableSize(L, index);
-            return 0;
-        }
-
-        // Sizing consumes the pair. Keep it for a deferred write in case the
-        // remaining entries fit and we can reuse the prefix already written.
-        if (defer_large_strings)
-        {
-            luaL_checkstack(L, 2, "too many nested tables");
-            lua_pushvalue(L, -2);
-            lua_pushvalue(L, -2);
-        }
-
-        *required = sizeof(TableHeader) + DoCheckTableSize(L, index, 0, 0, progress.m_Bytes);
-        if (defer_large_strings)
-        {
-            if (*required <= capacity)
-            {
-                return WriteTable(L, buffer, capacity, index, WRITE_REQUIRED, progress);
-            }
-
-            lua_pop(L, 2);
         }
 
         assert(lua_gettop(L) == top);

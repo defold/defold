@@ -360,13 +360,14 @@ namespace
         snprintf(source, sizeof(source),
                  "local t, large = {}, {string.rep('x', 513 * 1024)}\n"
                  "for i = 1, 256 do t[i] = i end\n"
+                 "local payload = t\n"
                  "%s\n"
                  "local serialize = sys.serialize\n"
                  "return function(n)\n"
                  "  serialize(large)\n"
                  "  for i = 1, n do\n"
                  "    t[1] = t[1] + 1\n"
-                 "    serialize(t)\n"
+                 "    serialize(payload)\n"
                  "  end\n"
                  "end", setup);
         MeasureOperatorLoop(L, label, source, 160, FIXED_BATCH_AFTER_GC);
@@ -877,6 +878,17 @@ namespace
         // A large save must not make the writer repeat the array prefix when a later string fits.
         MeasureSerializationAfterLargeSave(L, "sys.serialize (256 numbers after 513 KiB)", "");
         MeasureSerializationAfterLargeSave(L, "sys.serialize (256 numbers + 4 KiB after 513 KiB)", "t[257] = string.rep('y', 4096)");
+        MeasureSerializationAfterLargeSave(L, "sys.serialize (nested 256 numbers + 4 KiB after 513 KiB)",
+                                           "t[257] = string.rep('y', 4096)\npayload = {items = t}");
+        // A single call per sample keeps the weak cache cold while excluding GC from the timing.
+        MeasureOperatorLoop(L, "sys.serialize (nested 256 numbers after GC)",
+                            "local t, serialize = {}, sys.serialize\n"
+                            "for i = 1, 256 do t[i] = i end\n"
+                            "local payload = {items = t}\n"
+                            "return function()\n"
+                            "  t[1] = t[1] + 1\n"
+                            "  serialize(payload)\n"
+                            "end", 1, FIXED_BATCH_AFTER_GC);
         // Grow one table by 512 KiB per call and serialize a smaller, unrelated table in between.
         MeasureOperatorLoop(L, "sys.serialize (interleaved appends)",
                             "local t = {string.rep('x', 256 * 1024)}\n"
