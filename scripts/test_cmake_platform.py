@@ -317,6 +317,43 @@ defold_finalize_sequential_run_tests()
                         env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     self.assertEqual(0, result.returncode, result.stdout)
 
+    # Installed Linux window archives must allow startup with either desktop's client libraries absent.
+    def test_linux_window_archive_dependencies(self):
+        for platform in ('x86_64-linux', 'arm64-linux'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 4.0)
+project(linux_window_link LANGUAGES C)
+file(WRITE "${CMAKE_BINARY_DIR}/main.c" "int main(void) { return 0; }")
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+foreach(backend IN ITEMS platform platform_vulkan platform_null)
+  add_executable(consumer_${backend} "${CMAKE_BINARY_DIR}/main.c")
+  set(DEFOLD_PLATFORM_WINDOW_LIBRARY ${backend})
+  defold_target_link_platform(consumer_${backend} "${TARGET_PLATFORM}")
+endforeach()
+''')
+                result = self.configure_project(root, TARGET_PLATFORM=platform)
+                self.assertEqual(0, result.returncode, result.stdout)
+                for backend in ('platform', 'platform_vulkan', 'platform_null'):
+                    consumer = self.read_target(root, 'consumer_' + backend)
+                    libraries = ' '.join(item['fragment'] for item in consumer['link']['commandFragments']
+                                         if item['role'] == 'libraries')
+                    for lib in ('dlib', 'profile_null', 'stdc++', 'dl', 'pthread'):
+                        self.assertEqual(backend != 'platform_null', '-l' + lib in libraries, (backend, lib))
+                    for desktop_library in ('X11', 'wayland-client', 'vulkan'):
+                        self.assertNotIn('-l' + desktop_library, libraries)
+
+    # Both Linux variants must link a C-only SDK window client with no in-tree targets.
+    def test_installed_linux_window_client_links(self):
+        sdk = os.environ.get('DYNAMO_HOME')
+        target = ('arm64' if platform.machine() == 'aarch64' else platform.machine()) + '-linux'
+        if platform.system() != 'Linux' or not sdk or not (Path(sdk) / 'lib' / target / 'libplatform.a').is_file():
+            self.skipTest('Requires an installed Linux platform archive in DYNAMO_HOME')
+        for vulkan in ('OFF', 'ON'):
+            with self.subTest(vulkan=vulkan), tempfile.TemporaryDirectory() as directory:
+                self.link_installed_window_client(Path(directory), sdk, target, 'VULKAN', WITH_VULKAN=vulkan)
+
     # Focused render builds must compile shared sanitizer support without configuring graphics.
     def test_focused_render_build_can_include_graphics_sanitizer_header(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -335,7 +372,7 @@ include(functions)
 # Exercise the render test configuration without graphics targets or SDK libraries.
 foreach(command IN ITEMS defold_target_link_libraries defold_target_link_graphics
     defold_target_link_platform defold_target_link_app defold_target_link_socket
-    defold_target_link_glfw defold_target_link_libraries_web defold_register_test_target)
+    defold_target_link_libraries_web defold_register_test_target)
   function(${command})
   endfunction()
 endforeach()
@@ -695,15 +732,13 @@ add_subdirectory("${DEFOLD_HOME}/external/dxc" "${CMAKE_BINARY_DIR}/dxc")
                 self.assertIn('/lib/' + platform, install)
                 self.assertIn('dxcompiler', install)
 
-    # Graphics-only Windows builds must resolve DXC without configuring shaderc first.
-    def test_focused_graphics_dxc_dependency(self):
-        for in_tree in ('OFF', 'ON'):
-            with self.subTest(in_tree=in_tree), tempfile.TemporaryDirectory() as directory:
+    # Graphics-only builds must link native resize tests from SDK archives and resolve DXC without in-tree shaderc.
+    def test_focused_graphics_dependencies(self):
+        for os_name, in_tree in (('win32', 'OFF'), ('win32', 'ON'), ('linux', 'OFF')):
+            with self.subTest(os=os_name, in_tree=in_tree), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 4.0)
 project(focused_graphics_test LANGUAGES C CXX)
-set(TARGET_PLATFORM x86_64-win32)
-set(GRAPHICS_SRC_DIR "${DEFOLD_HOME}/engine/graphics/src")
 set(DEFOLD_SDK_ROOT "${DEFOLD_BUILD_HOME}/sdk")
 set(DEFOLD_EXT_INCLUDE_DIR "${DEFOLD_SDK_ROOT}/ext/include")
 file(MAKE_DIRECTORY "${DEFOLD_EXT_INCLUDE_DIR}/directx")
@@ -715,7 +750,11 @@ if(IN_TREE_SHADERC)
         "include(shaderc_dxc)\\nshaderc_import_dxc()\\nadd_library(shaderc INTERFACE)\\n")
     add_subdirectory("${CMAKE_CURRENT_BINARY_DIR}/sibling" sibling-build)
 endif()
-add_library(graphics_dx12 INTERFACE)
+if(TARGET_PLATFORM_OS STREQUAL "win32")
+    add_library(graphics_dx12 INTERFACE)
+endif()
+add_library(graphics_vulkan INTERFACE)
+add_custom_target(graphics_dmsdk_sdk_headers)
 add_custom_target(graphics_test_sdk_headers)
 function(defold_create_exported_symbols_file path)
     file(WRITE "${path}" "")
@@ -728,21 +767,32 @@ function(defold_target_link_libraries name platform)
 endfunction()
 function(defold_target_link_socket)
 endfunction()
-function(defold_target_link_platform)
-endfunction()
-function(defold_target_link_glfw)
-endfunction()
 function(defold_register_test_target)
 endfunction()
 function(defold_get_graphics_symbols)
 endfunction()
-add_subdirectory("${DEFOLD_HOME}/engine/graphics/src/test" graphics-tests)
+set(GRAPHICS_SRC_DIR "${DEFOLD_HOME}/engine/graphics/src")
+add_subdirectory("${GRAPHICS_SRC_DIR}/test" graphics-tests)
 ''')
-                consumer = self.configure_target(root, 'test_graphics_dx12', IN_TREE_SHADERC=in_tree)
+                resize = self.configure_target(root, 'test_graphics_window_resize_vulkan',
+                                               TARGET_PLATFORM='x86_64-' + os_name, TARGET_PLATFORM_OS=os_name,
+                                               IN_TREE_SHADERC=in_tree, WITH_VULKAN='OFF')
+                libraries = ' '.join(item['fragment'] for item in resize['link']['commandFragments'])
+                self.assertIn('platform_vulkan', libraries)
+                self.assertIn('dmbedtls', libraries)
+                if os_name == 'linux':
+                    self.assertNotIn('X11-xcb', libraries)
+                    continue
+                dx12 = self.read_target(root, 'test_graphics_window_resize_dx12')
+                imports = ' '.join(item['fragment'] for item in dx12['link']['commandFragments'])
+                for name in ('imm32', 'dinput8', 'dxguid', 'dmbedtls'):
+                    self.assertIn(name, imports)
+                consumer = self.read_target(root, 'test_graphics_dx12')
                 sources = [source['path'] for source in consumer['sources']]
                 self.assertTrue(any(path.endswith('/shaderc_dxc.cpp') for path in sources), sources)
                 libraries = ' '.join(fragment['fragment'] for fragment in consumer['link']['commandFragments'])
                 self.assertIn('dxcompiler.dll', libraries)
+                self.assertIn('dmbedtls', libraries)
                 self.assertNotRegex(libraries, r'(?<![a-z])(?:lib)?shaderc(?:\.lib|\.a|\s)')
                 includes = [item['path'] for group in consumer['compileGroups'] for item in group.get('includes', [])]
                 self.assertIn((root / 'sdk/ext/include/directx').as_posix(), includes)
@@ -833,7 +883,7 @@ target_link_libraries(lz4_consumer PRIVATE dlib)
                 flags = ' '.join(fragment['fragment'] for fragment in consumer['link']['commandFragments'])
                 self.assertIn('-Wl,--gc-sections', flags)
 
-    # Linux defaults to Vulkan and GL, without requiring GLU, X11-xcb, or the Vulkan loader at startup.
+    # Default Linux binaries must start without the Vulkan loader or the X11-XCB bridge.
     def test_linux_vulkan_runtime_linking(self):
         for platform, gl_symbol, gl_libraries in (
                 ('x86_64-linux', 'GraphicsAdapterOpenGL', {'graphics', 'GL'}),
@@ -873,8 +923,8 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/adapters.txt" "${symbols}\\n${libraries}
                         self.assertNotIn('platform_vulkan', libraries)
                     self.assertEqual(expected_symbols, set(symbols.split(';')))
                     self.assertTrue(expected_libraries <= libraries, libraries)
-                    self.assertNotIn('GLU', libraries)
                     self.assertNotIn('X11-xcb', libraries)
+                    self.assertNotIn('GLU', libraries)
                     self.assertNotIn('vulkan', libraries)
 
     def configure_consumer(self, root, vulkan, opengl):

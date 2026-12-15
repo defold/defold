@@ -514,6 +514,20 @@ namespace dmGraphics
         }
     };
 
+    enum SwapChainPresentSync
+    {
+        PRESENT_SYNC_SEMAPHORE,
+        PRESENT_SYNC_FENCE,
+        PRESENT_SYNC_HOST
+    };
+
+    struct SwapChainImageSync
+    {
+        VkSemaphore m_RenderFinished;
+        VkFence     m_PresentFence;
+        bool        m_PresentPending;
+    };
+
     struct SwapChain
     {
         SwapChain(const VkSurfaceKHR     surface,
@@ -523,11 +537,9 @@ namespace dmGraphics
             VulkanTexture*               resolveTexture,
             PFN_vkWaitForPresentKHR      wait_for_present);
 
-        void WaitForLastPresent(VkDevice device);
-
         dmArray<VkImage>      m_Images;
         dmArray<VkImageView>  m_ImageViews;
-        dmArray<VkSemaphore>  m_RenderFinishedSemaphores;
+        dmArray<SwapChainImageSync> m_ImageSync;
         VulkanTexture*        m_ResolveTexture;
         VkSurfaceKHR          m_Surface;
         const QueueFamily     m_QueueFamily;
@@ -540,6 +552,8 @@ namespace dmGraphics
         uint8_t               m_ImageIndex;
 
         VkResult Advance(VkDevice vk_device, VkSemaphore);
+        VkResult Present(LogicalDevice* device, VkFence submit_fence);
+        void     WaitForLastPresent(VkDevice device);
         bool     HasMultiSampling();
 
         VkImage     Image()     { return m_Images[m_ImageIndex]; }
@@ -619,7 +633,7 @@ namespace dmGraphics
         VulkanTexture*                  m_DefaultStorageImage2D;
         VulkanTexture                   m_ResolveTexture;
         int32_atomic_t                  m_DeleteContextRequested;
-        PFN_vkWaitForPresentKHR         m_WaitForPresent;
+        SwapChainPresentSync            m_PresentSync;
 
         // A native backend can request a fixed backing size and manage the visible window size independently.
         // A zero extent follows the window size.
@@ -637,6 +651,7 @@ namespace dmGraphics
         uint32_t                        m_SwapChainNeedsRecheck : 1;
         uint32_t                        m_SwapChainNeedsRebuild : 1;
         uint32_t                        m_WindowSurfaceNeedsReplacement : 1;
+        uint32_t                        m_SwapChainUnmapped    : 1;
         uint32_t                        m_FrameBegun           : 1;
         uint32_t                        m_ImageAvailableConsumed : 1;
         uint32_t                        m_CurrentFrameInFlight : 2;
@@ -661,7 +676,7 @@ namespace dmGraphics
         // Validation Layer Names, i.e "VK_LAYER_LUNARG_standard_validation"
         const char** validationLayers, uint16_t validationLayerCount,
         // Req. Validation Layer Extensions, i.e "VK_EXT_DEBUG_UTILS_EXTENSION_NAME"
-        const char** validationLayerExtensions, uint16_t validationLayerExtensionCount);
+        const char** validationLayerExtensions, uint16_t validationLayerExtensionCount, SwapChainPresentSync* present_sync = 0);
     void     DestroyInstance(VkInstance* vkInstance);
 
     // Implemented in graphics_vulkan.cpp
@@ -733,7 +748,7 @@ namespace dmGraphics
     // Implemented in graphics_vulkan_swap_chain.cpp
     //   wantedWidth and wantedHeight might be written to, we might not get the
     //   dimensions we wanted from Vulkan.
-    VkResult UpdateSwapChain(PhysicalDevice* physicalDevice, LogicalDevice* logicalDevice, uint32_t* wantedWidth, uint32_t* wantedHeight, bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain);
+    VkResult UpdateSwapChain(PhysicalDevice* physicalDevice, LogicalDevice* logicalDevice, uint32_t* wantedWidth, uint32_t* wantedHeight, bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain, SwapChainPresentSync present_sync = PRESENT_SYNC_SEMAPHORE);
     void     DestroySwapChain(VkDevice vk_device, SwapChain* swapChain);
     VkExtent2D GetSwapChainExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height);
     bool       SwapChainSurfaceSettingsMatch(const VkSurfaceCapabilitiesKHR& a, const VkSurfaceCapabilitiesKHR& b);
@@ -758,6 +773,15 @@ namespace dmGraphics
 
     // Implemented per supported platform
     const char** GetExtensionNames(uint16_t* num_extensions);
+#if defined(DM_PLATFORM_LINUX)
+    const char** GetExtensionNames(HWindow window, uint16_t* num_extensions);
+#else
+    inline const char** GetExtensionNames(HWindow, uint16_t* num_extensions)
+    {
+        return GetExtensionNames(num_extensions);
+    }
+
+#endif
     const char** GetValidationLayers(uint16_t* num_layers, bool use_validation);
     const char** GetValidationLayersExt(uint16_t* num_layers);
 
