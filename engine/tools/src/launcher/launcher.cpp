@@ -362,9 +362,11 @@ int Launch(int argc, char **argv) {
     dmConfigFile::Delete(config);
 
     return exit_code;
-#elif defined(__MACH__)
-    // Replace the launcher so it does not remain registered with AppKit while
-    // blocking on the JVM. The editor starts a new launcher when restarting.
+#else
+    // Replace the launcher with the JVM so signals sent to the launcher PID
+    // reach the editor, and on macOS so the launcher does not remain
+    // registered with AppKit while blocking on the JVM. The editor starts a
+    // new launcher when restarting.
     fflush(stdout);
     fflush(stderr);
     execv(args[0], (char *const *) args);
@@ -372,33 +374,12 @@ int Launch(int argc, char **argv) {
     char buf[2048];
     strerror_r(errno, buf, sizeof(buf));
     dmLogFatal("Failed to launch application: %s", buf);
+#if defined(__MACH__)
     FreeFileList(fileList);
+#endif
     delete[] args;
     dmConfigFile::Delete(config);
     return 127;
-#else
-
-    pid_t pid = fork();
-    if (pid == 0) {
-        int er = execv(args[0], (char *const *) args);
-        if (er < 0) {
-            char buf[2048];
-            strerror_r(errno, buf, sizeof(buf));
-            dmLogFatal("Failed to launch application: %s", buf);
-            exit(127);
-        }
-    }
-    int stat;
-    wait(&stat);
-
-    delete[] args;
-    dmConfigFile::Delete(config);
-
-    if (WIFEXITED(stat)) {
-        return WEXITSTATUS(stat);
-    } else {
-        return 127;
-    }
 #endif
 }
 
