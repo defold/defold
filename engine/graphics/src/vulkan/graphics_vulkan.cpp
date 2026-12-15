@@ -7305,9 +7305,17 @@ namespace dmGraphics
             return READBACK_RESULT_UNSUPPORTED;
         }
 
+        // The caller can reuse a larger destination. Only the tightly packed region needs staging.
+        const VkDeviceSize readback_size = (VkDeviceSize) params.m_Width * params.m_Height * 4;
+        if (readback_size > MAX_DEVICE_BUFFER_SIZE)
+        {
+            dmLogError("VulkanGetRenderTargetPixels: readback region exceeds the device buffer size limit");
+            return READBACK_RESULT_UNSUPPORTED;
+        }
+
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
         DeviceBuffer stage_buffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-        VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, vk_device, buffer_size,
+        VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, vk_device, readback_size,
                                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer);
         if (res != VK_SUCCESS)
         {
@@ -7417,7 +7425,8 @@ namespace dmGraphics
         if (res == VK_SUCCESS)
         {
             context->m_ImageAvailableConsumed = 1;
-            res = vkWaitForFences(vk_device, 1, &fence, VK_TRUE, UINT64_MAX);
+            // A wait error alone does not make the fence or frame commands safe to reuse.
+            res = WaitForSubmittedCommands(&context->m_LogicalDevice, fence);
         }
         vkDestroyFence(vk_device, fence, NULL);
         if (res == VK_SUCCESS)
@@ -7428,7 +7437,7 @@ namespace dmGraphics
         const bool copied = res == VK_SUCCESS;
         if (copied)
         {
-            memcpy(buffer, stage_buffer.m_Allocation.m_MappedDataPtr, params.m_Width * params.m_Height * 4);
+            memcpy(buffer, stage_buffer.m_Allocation.m_MappedDataPtr, (size_t) readback_size);
             if (format == VK_FORMAT_R8G8B8A8_UNORM)
             {
                 SwizzleRGBAToBGRA(buffer, params.m_Width * params.m_Height);

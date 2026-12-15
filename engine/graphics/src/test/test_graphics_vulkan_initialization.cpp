@@ -877,6 +877,19 @@ static void VKAPI_CALL FreeUploadCommands(VkDevice, VkCommandPool, uint32_t coun
     ReleaseHandle(commands[0]);
 }
 
+static void SetUpFenceWaitFailure()
+{
+    vkEndCommandBuffer = EndUploadCommandBuffer;
+    vkCreateFence = CreateDeviceResource<VkFenceCreateInfo, VkFence>;
+    vkQueueSubmit = SubmitUpload;
+    vkWaitForFences = FailUploadFenceWait;
+    vkGetFenceStatus = FailFirstUploadFenceQuery;
+    vkQueueWaitIdle = WaitForUploadQueue;
+    g_UploadFence = VK_NULL_HANDLE;
+    g_UploadQueueWaitResult = VK_SUCCESS;
+    g_UploadFenceQueries = 0;
+}
+
 // After fence errors, submitted commands must survive until the queue finishes or the device reports loss.
 TEST_F(VulkanInitializationTest, UploadFenceErrorsPreserveSubmittedCommands)
 {
@@ -885,15 +898,8 @@ TEST_F(VulkanInitializationTest, UploadFenceErrorsPreserveSubmittedCommands)
     device.m_CommandPool = NewHandle<VkCommandPool>();
     device.m_GraphicsQueue = NewHandle<VkQueue>();
     device.m_QueueMutex = dmMutex::New();
-    vkEndCommandBuffer = EndUploadCommandBuffer;
-    vkCreateFence = CreateDeviceResource<VkFenceCreateInfo, VkFence>;
-    vkQueueSubmit = SubmitUpload;
-    vkWaitForFences = FailUploadFenceWait;
-    vkGetFenceStatus = FailFirstUploadFenceQuery;
-    vkQueueWaitIdle = WaitForUploadQueue;
+    SetUpFenceWaitFailure();
     vkFreeCommandBuffers = FreeUploadCommands;
-    g_UploadQueueWaitResult = VK_SUCCESS;
-    g_UploadFenceQueries = 0;
     EXPECT_EQ(VK_SUCCESS, dmGraphics::EndSingleTimeCommands(&device, device.m_CommandPool, NewHandle<VkCommandBuffer>()));
     EXPECT_EQ(1u, g_UploadFenceQueries);
 
@@ -1262,6 +1268,122 @@ TEST_F(VulkanInitializationTest, DispatchAfterColorDepthClear)
     ReleaseHandle(context.m_LogicalDevice.m_Device);
     ReleaseHandle(target.m_Handle.m_RenderPassClearColorDepth);
     dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
+}
+
+static VkDeviceSize g_ReadbackBufferSize;
+
+static VkResult VKAPI_CALL CaptureReadbackBufferSize(VkDevice, const VkBufferCreateInfo* info, const VkAllocationCallbacks*, VkBuffer*)
+{
+    g_ReadbackBufferSize = info->size;
+    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+
+// A small read into a reusable destination should only allocate staging space for the requested pixels.
+TEST_F(VulkanInitializationTest, ReadbackStagingBufferSize)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    context.m_FrameBegun = 1;
+    context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
+    VulkanTexture color;
+    InitializeVulkanTexture(&color);
+    color.m_Format = VK_FORMAT_R8G8B8A8_UNORM;
+    color.m_Base.m_Width = 32768;
+    color.m_Base.m_Height = 16384;
+    VulkanRenderTarget target(1);
+    target.m_Base.m_TextureColor[0] = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &color, ASSET_TYPE_TEXTURE);
+    HRenderTarget handle = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &target, ASSET_TYPE_RENDER_TARGET);
+
+    PFN_vkCreateBuffer previous = vkCreateBuffer;
+    vkCreateBuffer = CaptureReadbackBufferSize;
+    g_ReadbackBufferSize = 0;
+    uint8_t pixels[4096];
+    const ReadbackParams region = { 2, 1, 3, 2 };
+    EXPECT_EQ(READBACK_RESULT_ERROR, VulkanGetRenderTargetPixels((HContext) & context, handle, region, pixels, sizeof(pixels)));
+    EXPECT_EQ((VkDeviceSize) 24, g_ReadbackBufferSize);
+
+    // The mock never allocates or copies. A 2 GiB region must be rejected before vkCreateBuffer.
+    g_ReadbackBufferSize = 0;
+    const ReadbackParams oversized = { 0, 0, color.m_Base.m_Width, color.m_Base.m_Height };
+    EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, VulkanGetRenderTargetPixels((HContext) & context, handle, oversized, pixels, 0x80000000u));
+    EXPECT_EQ((VkDeviceSize) 0, g_ReadbackBufferSize);
+    vkCreateBuffer = previous;
+    dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
+}
+
+static void VKAPI_CALL ReadbackBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags,
+                                       VkDependencyFlags, uint32_t, const VkMemoryBarrier*,
+                                       uint32_t, const VkBufferMemoryBarrier*, uint32_t, const VkImageMemoryBarrier*)
+{
+}
+
+static void VKAPI_CALL CopyReadbackImage(VkCommandBuffer, VkImage, VkImageLayout, VkBuffer, uint32_t, const VkBufferImageCopy*)
+{
+}
+
+static VkResult VKAPI_CALL MapReadbackPixel(VkDevice, VkDeviceMemory, VkDeviceSize, VkDeviceSize, VkMemoryMapFlags, void** data)
+{
+    EXPECT_EQ(VK_NULL_HANDLE, g_UploadFence);
+    static uint8_t pixel[] = { 11, 22, 33, 44 };
+    *data = pixel;
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL ResetReadbackCommands(VkCommandBuffer, VkCommandBufferResetFlags)
+{
+    EXPECT_EQ(VK_NULL_HANDLE, g_UploadFence);
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL BeginReadbackCommands(VkCommandBuffer, const VkCommandBufferBeginInfo*)
+{
+    return VK_SUCCESS;
+}
+
+// A failed fence wait must not release the fence, map staging or reuse the frame commands before completion.
+TEST_F(VulkanInitializationTest, ReadbackFenceErrorsPreserveSubmittedCommands)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    g_VulkanContext = &context;
+    context.m_FrameBegun = 1;
+    context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
+    context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    context.m_LogicalDevice.m_GraphicsQueue = NewHandle<VkQueue>();
+    context.m_LogicalDevice.m_QueueMutex = dmMutex::New();
+    ResourcesToDestroyList resources;
+    context.m_MainResourcesToDestroy[0] = &resources;
+    VulkanTexture color;
+    InitializeVulkanTexture(&color);
+    color.m_Format = VK_FORMAT_R8G8B8A8_UNORM;
+    color.m_ImageLayout[0] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    color.m_Base.m_Width = color.m_Base.m_Height = 1;
+    VulkanRenderTarget target(1);
+    target.m_Base.m_TextureColor[0] = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &color, ASSET_TYPE_TEXTURE);
+    context.m_CurrentRenderTarget = StoreAssetInContainer(context.m_BaseContext.m_AssetHandleContainer, &target, ASSET_TYPE_RENDER_TARGET);
+
+    SetUpBufferAllocationMocks();
+    SetUpFenceWaitFailure();
+    vkCreateBuffer = CreateDeviceResource<VkBufferCreateInfo, VkBuffer>;
+    vkCmdPipelineBarrier = ReadbackBarrier;
+    vkCmdCopyImageToBuffer = CopyReadbackImage;
+    vkMapMemory = MapReadbackPixel;
+    vkResetCommandBuffer = ResetReadbackCommands;
+    vkBeginCommandBuffer = BeginReadbackCommands;
+
+    const ReadbackParams region = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    EXPECT_EQ(READBACK_RESULT_OK, VulkanGetRenderTargetPixels((HContext) & context, context.m_CurrentRenderTarget, region, pixel, sizeof(pixel)));
+    EXPECT_EQ(1u, g_UploadFenceQueries);
+    EXPECT_EQ(VK_NULL_HANDLE, g_UploadFence);
+    const uint8_t expected[] = { 33, 22, 11, 44 };
+    EXPECT_EQ(0, memcmp(expected, pixel, sizeof(pixel)));
+
+    FlushResourcesToDestroy(&context, &resources);
+    ReleaseHandle(context.m_LogicalDevice.m_GraphicsQueue);
+    DestroyLogicalDevice(&context.m_LogicalDevice);
+    dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
+    g_VulkanContext = 0;
 }
 
 static VkResult VKAPI_CALL FailStagingBufferCreation(VkDevice device, const VkBufferCreateInfo* info,
