@@ -2464,6 +2464,62 @@ TEST_F(EngineTest, SetEngineThrottle)
     dmEngineFinalize();
 }
 
+struct ThrottlePacingParams
+{
+    const char* m_SwapIntervalConfig;
+    bool        m_CanVsync;
+    uint32_t    m_IdleFrequency;
+};
+
+typedef EngineParamsTest<ThrottlePacingParams> ThrottlePacingTest;
+
+// Verify that skipped frames use the fallback timer, including when uncapped,
+// and that input wakes the game and restores its active pacing.
+TEST_P(ThrottlePacingTest, IdleUntilInput)
+{
+    const ThrottlePacingParams& params = GetParam();
+    char project_path[512];
+    const char* argv[] = {
+        "dmengine",
+        "--config=display.update_frequency=0",
+        params.m_SwapIntervalConfig,
+        "--config=dmengine.unload_builtins=0",
+        MAKE_PATH(project_path, "/game.projectc")
+    };
+    ASSERT_TRUE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+
+    // Prime the null HID backend, then step exactly to the cooldown boundary.
+    dmEngine::StepFrames(m_Engine, m_DT, 1);
+    dmEngine::SetEngineThrottle(m_Engine, true, m_DT);
+    dmEngine::StepFrames(m_Engine, m_DT, 1);
+    ASSERT_EQ(0u, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+
+    dmEngine::StepFrames(m_Engine, m_DT, 1);
+    ASSERT_EQ(params.m_IdleFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+    uint32_t frames = m_Engine->m_Stats.m_FrameCount;
+    dmEngine::StepFrames(m_Engine, m_DT, 1);
+    ASSERT_EQ(frames, m_Engine->m_Stats.m_FrameCount);
+
+    dmHID::SetKey(dmHID::GetKeyboard(m_Engine->m_HidContext, 0), dmHID::KEY_UP, true);
+    dmEngine::StepFrames(m_Engine, m_DT, 1);
+    ASSERT_EQ(frames + 1, m_Engine->m_Stats.m_FrameCount);
+    ASSERT_EQ(0u, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+
+    // Disabling throttling must also release the timer after another idle period.
+    dmEngine::StepFrames(m_Engine, m_DT, 2);
+    ASSERT_EQ(params.m_IdleFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+    dmEngine::SetEngineThrottle(m_Engine, false, 0.0f);
+    ASSERT_EQ(0u, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+}
+
+static ThrottlePacingParams throttle_pacing_params[] = {
+    { "--config=display.swap_interval=1", true, 60 },
+    { "--config=display.swap_interval=2", true, 30 },
+    { "--config=display.swap_interval=0", true, 60 },
+    { "--config=display.swap_interval=0", false, 60 },
+};
+INSTANTIATE_TEST_CASE_P(VariableRate, ThrottlePacingTest, jc_test_values_in(throttle_pacing_params));
+
 TEST_F(EngineTest, FramePacingWithoutRendering)
 {
     // Verify that disabling rendering does not disable timer pacing for a fixed
