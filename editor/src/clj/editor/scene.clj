@@ -547,6 +547,7 @@
 
             scene-renderables
             (make-camera-inset-renderables world-space-scene camera)
+
             camera-inset-frame (gl/with-drawable-as-current camera-inset-drawable
                                  (.setSurfaceSize ^GLOffscreenAutoDrawable camera-inset-drawable (int render-width) (int render-height))
                                  (scene-cache/process-pending-deletions! gl)

@@ -2044,14 +2044,14 @@
   ([endpoint]
    (case (g/endpoint-label endpoint)
      (:repaint-info :right-split-desc :scene-view-ids :tick-info) true
-     :world-space-scene (drawable-scene-view? (g/now) (g/endpoint-node-id endpoint))
+     (:world-space-scene) (drawable-scene-view? (g/now) (g/endpoint-node-id endpoint))
      (:build-targets) (project-resource-node? (g/now) (g/endpoint-node-id endpoint))
      (:save-data :save-value) (project-file-resource-node? (g/now) (g/endpoint-node-id endpoint))
      false))
   ([basis endpoint]
    (case (g/endpoint-label endpoint)
      (:repaint-info :right-split-desc :scene-view-ids :tick-info) true
-     :world-space-scene (drawable-scene-view? basis (g/endpoint-node-id endpoint))
+     (:world-space-scene) (drawable-scene-view? basis (g/endpoint-node-id endpoint))
      (:build-targets) (project-resource-node? basis (g/endpoint-node-id endpoint))
      (:save-data :save-value) (project-file-resource-node? basis (g/endpoint-node-id endpoint))
      false)))
