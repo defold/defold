@@ -95,11 +95,6 @@ namespace dmDDF
         return ((uintptr_t) memory) - m_Start;
     }
 
-    void* LoadContext::GetPointer(uint32_t offset)
-    {
-        return (void*)(m_Start+offset);
-    }
-
     void LoadContext::SetMemoryBuffer(char* buffer, int buffer_size, bool dry_run)
     {
         m_Start = (uintptr_t)buffer;

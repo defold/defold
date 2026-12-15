@@ -37,6 +37,7 @@ namespace dmDDF
         void     SetScalar(const FieldDescriptor* field, const void* buffer, int buffer_size);
         void*    AddScalar(const FieldDescriptor* field, const void* buffer, int buffer_size);
         void*    AddMessage(const FieldDescriptor* field);
+        void     StoreRepeatedOffset(LoadContext* load_context, const FieldDescriptor* field);
         void     AllocateRepeatedBuffer(LoadContext* load_context, const FieldDescriptor* field, int element_count);
         void     SetRepeatedBuffer(const FieldDescriptor* field, void* buffer);
         void     SetString(LoadContext* load_context, const FieldDescriptor* field, const char* buffer, int buffer_len);
