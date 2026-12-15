@@ -158,32 +158,27 @@ namespace dmDDF
             return RESULT_WIRE_FORMAT_ERROR;
         }
 
-        char* msg_buf = 0;
+        char* msg_buf;
         if (field->m_Label == LABEL_REPEATED)
         {
-            msg_buf = (char*) AddMessage(field);
+            msg_buf = (char*)AddMessage(field);
+        }
+        else if (field->m_FullyDefinedType)
+        {
+            msg_buf = GetBuffer(field->m_Offset);
         }
         else
         {
-            msg_buf = GetBuffer(field->m_Offset);
-
-            if (!field->m_FullyDefinedType)
+            msg_buf = load_context->AllocDynamicMessage(field->m_MessageDescriptor);
+            if (!m_DryRun)
             {
-                uint32_t dynamic_offset = load_context->NextDynamicTypeOffset();
-                void* dynamic_ptr = load_context->GetDynamicTypePointer(dynamic_offset);
-
-                if (!m_DryRun)
+                uintptr_t location = (uintptr_t)msg_buf;
+                if (load_context->GetOptions() & OPTION_OFFSET_POINTERS)
                 {
-                    uintptr_t child_location = (uintptr_t)dynamic_ptr;
-                    if (load_context->GetOptions() & OPTION_OFFSET_POINTERS)
-                    {
-                        child_location = load_context->GetOffset(dynamic_ptr);
-                    }
-
-                    memcpy(msg_buf, &child_location, sizeof(child_location));
+                    location = load_context->GetOffset(msg_buf);
                 }
 
-                msg_buf = (char*) dynamic_ptr;
+                memcpy(GetBuffer(field->m_Offset), &location, sizeof(location));
             }
         }
 

@@ -843,28 +843,74 @@ TEST(PointerOffset, ResolveNestedPointersAfterMove)
     ASSERT_STREQ("beta", moved.m_Names[1]);
 }
 
-// In-place resolution must follow the child pointer in each row without reading the array count as an offset.
-TEST(PointerOffset, ResolveRepeatedChildInPlace)
+static std::string EncodeRepeatedChildren()
 {
     TestDDF::RecursiveRepeat source;
     source.set_float_val(0.5f);
-    TestDDF::MessageRecursiveA* row = source.add_list_a();
-    row->set_val_a(1);
-    row->mutable_my_b()->set_val_b(7);
 
-    const std::string encoded = source.SerializeAsString();
+    // Only the first row supplies an inline child. It must not consume a dynamic allocation.
+    TestDDF::MessageRecursiveA* first = source.add_list_a();
+    first->set_val_a(1);
+    first->mutable_my_b()->set_val_b(5);
+    first->mutable_my_b()->mutable_my_a()->set_val_a(11);
+    source.add_list_a()->mutable_my_b()->set_val_b(6);
+    source.add_list_a()->mutable_my_b()->set_val_b(7);
+    return source.SerializeAsString();
+}
+
+static void CheckRepeatedChildren(const DUMMY::TestDDF::RecursiveRepeat* message)
+{
+    ASSERT_EQ(3u, message->m_ListA.m_Count);
+    ASSERT_EQ(1, message->m_ListA[0].m_ValA);
+    for (int i = 0; i < 3; ++i)
+    {
+        const DUMMY::TestDDF::MessageRecursiveB* child = message->m_ListA[i].m_MyB;
+        ASSERT_NE((void*)0, child);
+        ASSERT_EQ(5 + i, child->m_ValB);
+        ASSERT_EQ(i == 0 ? 11 : 0, child->m_MyA.m_ValA);
+        ASSERT_EQ((void*)0, child->m_MyA.m_MyB);
+    }
+}
+
+// The third row's value must not overwrite the second row's absent child pointer.
+TEST(Recursive, RepeatedChildren)
+{
+    const std::string encoded = EncodeRepeatedChildren();
+    DUMMY::TestDDF::RecursiveRepeat* message = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(encoded.data(), encoded.size(), &message));
+    CheckRepeatedChildren(message);
+    dmDDF::FreeMessage(message);
+}
+
+// In-place resolution must follow the child pointer in each row without reading the array count as an offset.
+TEST(PointerOffset, ResolveRepeatedChildInPlace)
+{
+    const std::string encoded = EncodeRepeatedChildren();
     const dmDDF::Descriptor* descriptor = DUMMY::TestDDF::RecursiveRepeat::m_DDFDescriptor;
     void* loaded = 0;
     ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(encoded.data(), encoded.size(), descriptor, &loaded,
                                                    dmDDF::OPTION_OFFSET_POINTERS, 0));
     ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, loaded));
-
-    const DUMMY::TestDDF::RecursiveRepeat* message = (const DUMMY::TestDDF::RecursiveRepeat*)loaded;
-    ASSERT_EQ(1u, message->m_ListA.m_Count);
-    ASSERT_EQ(1, message->m_ListA[0].m_ValA);
-    ASSERT_NE((void*)0, message->m_ListA[0].m_MyB);
-    ASSERT_EQ(7, message->m_ListA[0].m_MyB->m_ValB);
+    CheckRepeatedChildren((const DUMMY::TestDDF::RecursiveRepeat*)loaded);
     dmDDF::FreeMessage(loaded);
+}
+
+// Moving the buffer must preserve all three children and their nested pointers.
+TEST(PointerOffset, ResolveRepeatedChildrenAfterMove)
+{
+    const std::string encoded = EncodeRepeatedChildren();
+    const dmDDF::Descriptor* descriptor = DUMMY::TestDDF::RecursiveRepeat::m_DDFDescriptor;
+    void* loaded = 0;
+    uint32_t size = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage(encoded.data(), encoded.size(), descriptor, &loaded,
+                                                   dmDDF::OPTION_OFFSET_POINTERS, &size));
+    char DM_ALIGNED(16) moved[512];
+    ASSERT_LE(size, sizeof(moved));
+    memcpy(moved, loaded, size);
+    dmDDF::FreeMessage(loaded);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, moved));
+    CheckRepeatedChildren((const DUMMY::TestDDF::RecursiveRepeat*)moved);
 }
 
 TEST(AlignmentTests, AlignStruct)
