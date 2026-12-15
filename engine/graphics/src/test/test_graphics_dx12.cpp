@@ -358,6 +358,30 @@ struct DX12Test : public jc_test_base_class
         return NewRenderTarget(GetContext(), flags, params);
     }
 
+    HRenderTarget BindTestBackbuffer(uint32_t width, uint32_t height)
+    {
+        HRenderTarget window = CreateTestRenderTarget(width, height, BUFFER_TYPE_COLOR0_BIT, 1);
+        DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, window);
+        // Use the target's descriptors for frame zero without a swap chain.
+        rt->m_Base.m_Id = DM_RENDERTARGET_BACKBUFFER_ID;
+        m_Context->m_MainRenderTarget = window;
+        m_Context->m_RtvDescriptorHeap = rt->m_ColorAttachmentDescriptorHeap;
+        SetRenderTarget(GetContext(), 0, RenderTargetBindingParams());
+        return window;
+    }
+
+    void DrawWithEmptyScissor()
+    {
+        // The debug layer warns when an intentionally empty scissor clips a nonempty viewport.
+        D3D12_MESSAGE_ID expected = D3D12_MESSAGE_ID_DRAW_EMPTY_SCISSOR_RECTANGLE;
+        D3D12_INFO_QUEUE_FILTER filter = {};
+        filter.DenyList.NumIDs = 1;
+        filter.DenyList.pIDList = &expected;
+        RequireHR(m_Info->PushStorageFilter(&filter));
+        Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+        m_Info->PopStorageFilter();
+    }
+
     void ReadTexture(HTexture texture, uint32_t mip, uint32_t layer, dmArray<uint8_t>& bytes)
     {
         DX12Texture* tex = GetTextureData(texture);
@@ -1539,14 +1563,7 @@ TEST_F(DX12Test, MultisampleMRTClearResizeAndPublicReadback)
 TEST_F(DX12Test, EmptyWindowScissorAcrossPassBreak)
 {
     HContext context = GetContext();
-    HRenderTarget window = CreateTestRenderTarget(8, 8, BUFFER_TYPE_COLOR0_BIT, 1);
-    DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, window);
-    // Use the target's descriptors for frame zero without a swap chain.
-    rt->m_Base.m_Id = DM_RENDERTARGET_BACKBUFFER_ID;
-    m_Context->m_MainRenderTarget = window;
-    m_Context->m_RtvDescriptorHeap = rt->m_ColorAttachmentDescriptorHeap;
-    SetRenderTarget(context, 0, RenderTargetBindingParams());
-
+    HRenderTarget window = BindTestBackbuffer(8, 8);
     TestProgram red;
     red.AddShaderStage(FULLSCREEN_VS, ShaderDesc::SHADER_TYPE_VERTEX);
     red.AddShaderStage("float4 main():SV_Target{return float4(1,0,0,1);}", ShaderDesc::SHADER_TYPE_FRAGMENT);
@@ -1563,26 +1580,59 @@ TEST_F(DX12Test, EmptyWindowScissorAcrossPassBreak)
     Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
     EnableState(context, STATE_SCISSOR_TEST);
     SetScissor(context, 0, 0, 0, 0);
-    // The debug layer warns when an intentionally empty scissor clips a nonempty viewport.
-    D3D12_MESSAGE_ID expected = D3D12_MESSAGE_ID_DRAW_EMPTY_SCISSOR_RECTANGLE;
-    D3D12_INFO_QUEUE_FILTER filter = {};
-    filter.DenyList.NumIDs = 1;
-    filter.DenyList.pIDList = &expected;
-    RequireHR(m_Info->PushStorageFilter(&filter));
     for (uint32_t i = 0; i < 2; ++i)
     {
-        Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+        DrawWithEmptyScissor();
         uint32_t pixel = 0;
         ReadPixels(context, 4, 4, 1, 1, &pixel, sizeof(pixel));
         EXPECT_EQ(0xff0000ffu, pixel);
     }
 
-    m_Info->PopStorageFilter();
     DisableState(context, STATE_SCISSOR_TEST);
     Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
     uint32_t pixel = 0;
     ReadPixels(context, 4, 4, 1, 1, &pixel, sizeof(pixel));
     EXPECT_EQ(0xffff0000u, pixel);
+
+    SubmitAndWait();
+    m_Context->m_RtvDescriptorHeap = 0;
+    DeleteProgram(context, program);
+    DeleteRenderTarget(context, window);
+}
+
+// Deleting the bound target must restore the window's empty scissor before the next draw.
+TEST_F(DX12Test, DeleteBoundTargetRestoresWindowScissor)
+{
+    HContext context = GetContext();
+    HRenderTarget window = BindTestBackbuffer(8, 8);
+    HRenderTarget offscreen = CreateTestRenderTarget(8, 8, BUFFER_TYPE_COLOR0_BIT, 1);
+    TestProgram red;
+    red.AddShaderStage(FULLSCREEN_VS, ShaderDesc::SHADER_TYPE_VERTEX);
+    red.AddShaderStage("float4 main():SV_Target{return float4(1,0,0,1);}", ShaderDesc::SHADER_TYPE_FRAGMENT);
+    red.SetRootSignature("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)");
+    HProgram program = red.CreateProgram(context);
+    ASSERT_NE((HProgram)0, program);
+    EnableProgram(context, program);
+    DisableState(context, STATE_CULL_FACE);
+    DisableState(context, STATE_DEPTH_TEST);
+    SetViewport(context, 0, 0, 8, 8);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, 0, 0, 0, 0);
+
+    SetRenderTarget(context, offscreen, RenderTargetBindingParams());
+    SetScissor(context, 2, 2, 4, 4);
+    Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    DeleteRenderTarget(context, offscreen);
+
+    // A readback or viewport change here would mask stale state from the offscreen draw.
+    DrawWithEmptyScissor();
+    uint32_t pixels[8 * 8] = {};
+    ReadPixels(context, 0, 0, 8, 8, pixels, sizeof(pixels));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(pixels); ++i)
+    {
+        EXPECT_EQ(0xff0000ffu, pixels[i]);
+    }
 
     SubmitAndWait();
     m_Context->m_RtvDescriptorHeap = 0;

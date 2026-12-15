@@ -4754,7 +4754,10 @@ namespace dmGraphics
             ctx->m_CurrentRenderTarget = ctx->m_MainRenderTarget;
             ctx->m_BaseContext.m_OffscreenTargetBound = 0;
             if (ctx->m_FrameBegun && ctx->m_MainRenderTarget)
+            {
+                ctx->m_ViewportChanged = 1;
                 BeginRenderPass(ctx, ctx->m_MainRenderTarget);
+            }
         }
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; i++)
         {
