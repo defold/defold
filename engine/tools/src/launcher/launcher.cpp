@@ -339,7 +339,18 @@ int Launch(int argc, char **argv) {
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     si.dwFlags |= STARTF_USESTDHANDLES;
 
-    BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, CREATE_NO_WINDOW, 0, 0, (LPSTARTUPINFOA)&si, &pi);
+#if defined(DM_LAUNCHER_CONSOLE)
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD creation_flags = 0;
+    SetConsoleCtrlHandler([](DWORD ctrl_type) -> BOOL {
+        bool keep_waiting_for_editor = ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT;
+        return keep_waiting_for_editor;
+    }, TRUE);
+#else
+    DWORD creation_flags = CREATE_NO_WINDOW;
+#endif
+
+    BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, creation_flags, 0, 0, (LPSTARTUPINFOA)&si, &pi);
     if (!ret) {
         char* msg;
         DWORD err = GetLastError();

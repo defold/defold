@@ -175,6 +175,12 @@ The HTTP API is served on the port given with `--port PORT`, or on a free port w
 
 `/openapi.json` lists the available endpoints. Some editor features, such as scene previews and interactive dialogs, are unavailable in headless mode.
 
+To run a bundled editor headless on Windows, use `Defold-console.exe`:
+
+```sh
+Defold-console.exe --headless C:\path\to\game.project
+```
+
 ## Running Benchmarks
 Run the benchmarks:
 
