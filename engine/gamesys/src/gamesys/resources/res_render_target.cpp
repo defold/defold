@@ -321,6 +321,14 @@ namespace dmGameSystem
     dmResource::Result ResRenderTargetRecreate(const dmResource::ResourceRecreateParams* params)
     {
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
+        // Publication updates both game-owned wrappers and render-owned bindings inline.
+        dmRender::HRenderExecution execution = dmRender::GetRenderExecution(render_context);
+        if (!dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_GAME) ||
+            !dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_RENDER))
+        {
+            return dmResource::RESULT_NOT_SUPPORTED;
+        }
+
         dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
         dmRenderDDF::RenderTargetDesc* ddf;
         dmDDF::Result e = dmDDF::LoadMessage(params->m_Buffer, params->m_BufferSize, &dmRenderDDF_RenderTargetDesc_DESCRIPTOR, (void**) &ddf);

@@ -796,6 +796,50 @@ TEST_F(RenderResourceTest, ReloadAndDestroySharedPrototypePreserveBindings)
     ASSERT_EQ((dmGraphics::HTexture)0, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
 }
 
+struct WorkerTargetReload
+{
+    dmResource::HFactory m_Factory;
+    const char*          m_Path;
+    dmResource::Result   m_Result;
+};
+
+static void ReloadTargetOnWorker(void* data)
+{
+    WorkerTargetReload* reload = (WorkerTargetReload*)data;
+    reload->m_Result = dmResource::ReloadResource(reload->m_Factory, reload->m_Path, 0);
+}
+
+// Worker reloads must fail before changing either bound or unbound targets and their shared wrappers.
+TEST_F(RenderResourceTest, WorkerTargetReloadPreservesBindings)
+{
+    if (!dmThread::PlatformHasThreadSupport())
+    {
+        SKIP();
+    }
+
+    const char* path = "/render/render_target_valid.render_targetc";
+    dmGameSystem::RenderTargetResource* target = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&target));
+    dmGraphics::HRenderTarget original = target->m_RenderTarget;
+    dmGameSystem::TextureResource* color = target->m_ColorAttachmentResources[0];
+    dmGraphics::HTexture texture = color->m_Texture;
+    for (uint32_t bound = 0; bound < 2; ++bound)
+    {
+        dmGraphics::HTexture binding = bound ? texture : 0;
+        dmRender::TestSetTextureBindingByUnit(m_RenderContext, 0, binding);
+        WorkerTargetReload reload = { m_Factory, path, dmResource::RESULT_OK };
+        dmThread::Join(dmThread::New(ReloadTargetOnWorker, 0x20000, &reload, "ReloadTarget"));
+        ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, reload.m_Result);
+        ASSERT_EQ(original, target->m_RenderTarget);
+        ASSERT_EQ(color, target->m_ColorAttachmentResources[0]);
+        ASSERT_EQ(texture, color->m_Texture);
+        ASSERT_TRUE(dmGraphics::IsAssetHandleValid(m_GraphicsContext, texture));
+        ASSERT_EQ(binding, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
+    }
+
+    dmResource::Release(m_Factory, target);
+}
+
 struct WorkerResourceRelease
 {
     dmResource::HFactory m_Factory;
