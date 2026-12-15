@@ -1836,7 +1836,6 @@ struct AsyncTextureUploadShutdownTest : ITest
     int32_atomic_t             m_UploadCallbackCalled;
     dmGraphics::HTexture       m_Texture;
     dmGraphics::TextureParams  m_TextureParams;
-    bool                       m_ExpectUploadCompletion;
     uint32_t                   m_UnrelatedCallbacks;
 
     AsyncTextureUploadShutdownTest()
@@ -1847,7 +1846,6 @@ struct AsyncTextureUploadShutdownTest : ITest
         dmAtomicStore32(&m_WorkerReleased, 0);
         dmAtomicStore32(&m_WorkerDrained, 0);
         dmAtomicStore32(&m_UploadCallbackCalled, 0);
-        m_ExpectUploadCompletion = false;
         m_UnrelatedCallbacks = 0;
     }
 
@@ -1861,13 +1859,6 @@ struct AsyncTextureUploadShutdownTest : ITest
         }
         dmAtomicStore32(&test->m_WorkerReleased, 1);
 
-        // Give the main thread enough time to destroy the Vulkan device. A
-        // correct CloseWindow implementation will wait for this job and the
-        // queued upload instead.
-        if (!test->m_ExpectUploadCompletion)
-        {
-            dmTime::Sleep(1000 * 1000);
-        }
         return 0;
     }
 
@@ -1896,12 +1887,23 @@ struct AsyncTextureUploadShutdownTest : ITest
     static void UploadComplete(dmGraphics::HTexture texture, void* user_data)
     {
         AsyncTextureUploadShutdownTest* test = (AsyncTextureUploadShutdownTest*) user_data;
-        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL &&
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL &&
             (!dmGraphics::IsAssetHandleValid(g_EngineCtx.m_GraphicsContext, texture) ||
              (dmGraphics::GetTextureStatusFlags(g_EngineCtx.m_GraphicsContext, texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING)))
         {
-            dmLogError("OpenGL upload completion requires a live texture with a finished upload.");
+            dmLogError("Upload completion requires a live texture with a finished upload.");
             g_EngineCtx.m_Failed = true;
+        }
+
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN)
+        {
+            // Deleting from the callback must leave the handle alive until the callback returns.
+            dmGraphics::DeleteTexture(g_EngineCtx.m_GraphicsContext, texture);
+            if (!dmGraphics::IsAssetHandleValid(g_EngineCtx.m_GraphicsContext, texture))
+            {
+                dmLogError("Vulkan released the texture before its callback returned.");
+                g_EngineCtx.m_Failed = true;
+            }
         }
         dmAtomicIncrement32(&test->m_UploadCallbackCalled);
     }
@@ -1919,7 +1921,6 @@ struct AsyncTextureUploadShutdownTest : ITest
     void Initialize(EngineCtx* engine) override
     {
         dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
-        m_ExpectUploadCompletion = family == dmGraphics::ADAPTER_FAMILY_METAL || family == dmGraphics::ADAPTER_FAMILY_OPENGL;
         PushJob(engine->m_JobContext, BlockWorker, this);
         if (!WaitForAtomic(&m_WorkerStarted, 1, 5 * 1000 * 1000))
         {
@@ -1945,9 +1946,7 @@ struct AsyncTextureUploadShutdownTest : ITest
         m_TextureParams.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
 
         m_Texture = dmGraphics::NewTexture(engine->m_GraphicsContext, creation_params);
-        dmGraphics::SetTextureAsync(engine->m_GraphicsContext, m_Texture, m_TextureParams,
-            m_ExpectUploadCompletion ? UploadComplete : 0,
-            m_ExpectUploadCompletion ? this : 0);
+        dmGraphics::SetTextureAsync(engine->m_GraphicsContext, m_Texture, m_TextureParams, UploadComplete, this);
 
         if (family == dmGraphics::ADAPTER_FAMILY_OPENGL)
         {
@@ -1958,13 +1957,12 @@ struct AsyncTextureUploadShutdownTest : ITest
                 engine->m_Failed = true;
             }
             dmGraphics::DeleteTexture(engine->m_GraphicsContext, m_Texture);
-            // The GL worker must finish this job before releasing the auxiliary context.
-            PushJob(engine->m_JobContext, MarkWorkerDrained, this, UnrelatedComplete);
         }
-        if (!m_ExpectUploadCompletion)
+
+        if (family != dmGraphics::ADAPTER_FAMILY_METAL)
         {
-            // This sentinel can only run after the async texture job has returned.
-            PushJob(engine->m_JobContext, MarkWorkerDrained, this);
+            // The upload must finish without dispatching callbacks from unrelated jobs.
+            PushJob(engine->m_JobContext, MarkWorkerDrained, this, UnrelatedComplete);
         }
     }
 
@@ -1983,13 +1981,11 @@ struct AsyncTextureUploadShutdownTest : ITest
     void OnGraphicsClosed(EngineCtx* engine) override
     {
         dmLogInfo("Issue #12878 reproducer: graphics device destroyed; verifying async texture work drained");
-        bool drained = m_ExpectUploadCompletion
-            ? dmAtomicGet32(&m_UploadCallbackCalled) == 1
-            : dmAtomicGet32(&m_WorkerDrained) != 0;
-        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL &&
+        bool drained = dmAtomicGet32(&m_UploadCallbackCalled) == 1;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL &&
             dmGraphics::IsAssetHandleValid(engine->m_GraphicsContext, m_Texture))
         {
-            dmLogError("OpenGL retained a cancelled texture after window closure.");
+            dmLogError("A texture scheduled for deletion is still live after window closure.");
             engine->m_Failed = true;
         }
         if (drained)
@@ -2006,29 +2002,25 @@ struct AsyncTextureUploadShutdownTest : ITest
 
     void OnGraphicsDeleted(EngineCtx* engine) override
     {
-        if (m_ExpectUploadCompletion)
+        bool selective = dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL;
+        if (selective && (!dmAtomicGet32(&m_WorkerDrained) || m_UnrelatedCallbacks))
         {
-            bool opengl = dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL;
-            if (opengl && (!dmAtomicGet32(&m_WorkerDrained) || m_UnrelatedCallbacks))
-            {
-                dmLogError("OpenGL shutdown must leave unrelated job completions queued.");
-                engine->m_Failed = true;
-            }
+            dmLogError("Graphics shutdown must leave unrelated job completions queued.");
+            engine->m_Failed = true;
+        }
 
-            // No upload completion callback may remain queued with a pointer to
-            // the deleted graphics context.
-            JobSystemUpdate(engine->m_JobContext, 0);
-            if (opengl && m_UnrelatedCallbacks != 1)
-            {
-                dmLogError("Expected one unrelated callback after the normal job update.");
-                engine->m_Failed = true;
-            }
+        // No upload completion may retain a pointer to the deleted graphics context.
+        JobSystemUpdate(engine->m_JobContext, 0);
+        if (selective && m_UnrelatedCallbacks != 1)
+        {
+            dmLogError("Expected one unrelated callback after the normal job update.");
+            engine->m_Failed = true;
+        }
 
-            if (dmAtomicGet32(&m_UploadCallbackCalled) != 1)
-            {
-                dmLogError("Issue #12878 reproducer: upload callback ran after graphics deletion");
-                engine->m_Failed = true;
-            }
+        if (dmAtomicGet32(&m_UploadCallbackCalled) != 1)
+        {
+            dmLogError("Issue #12878 reproducer: upload callback ran after graphics deletion");
+            engine->m_Failed = true;
         }
     }
 };
