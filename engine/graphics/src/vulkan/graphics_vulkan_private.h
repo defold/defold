@@ -37,6 +37,10 @@ namespace dmGraphics
     const static uint8_t              MAX_FENCE_RESOURCES_TO_DESTROY_PER_ENTRY = 2; // Increase if necessary (or make fully dynamic)
     static const VkPipelineStageFlags STORAGE_BUFFER_GRAPHICS_STAGES           = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     const uint64_t                    TEXTURE_UPLOAD_IDLE_BUDGET               = 16 * 1024 * 1024;
+    const uint64_t                    BUFFER_UPLOAD_IDLE_BUDGET                = 16 * 1024 * 1024;
+    const uint64_t                    BUFFER_UPLOAD_FRAME_CACHE_LIMIT          = 64 * 1024 * 1024;
+    const uint64_t                    PENDING_BUFFER_UPLOAD_BYTE_LIMIT         = 64 * 1024 * 1024;
+    const uint32_t                    PENDING_BUFFER_UPLOAD_COPY_LIMIT         = 1024;
 
     enum VulkanResourceType
     {
@@ -47,7 +51,7 @@ namespace dmGraphics
         RESOURCE_TYPE_COMMAND_BUFFER = 4,
     };
 
-    // Physical memory shared by active buffers, cached backings and upload blocks.
+    // Physical memory owned by buffers and upload blocks.
     // Ownership is managed by the caller; copying this struct does not allocate memory.
     struct DeviceBufferAllocation
     {
@@ -56,6 +60,7 @@ namespace dmGraphics
         , m_AllocationSize(0)
         , m_Capacity(0)
         , m_MemoryTypeIndex(0)
+        , m_LastDrawSerial(0)
         {
             memset(&m_Handle, 0, sizeof(m_Handle));
         }
@@ -64,11 +69,6 @@ namespace dmGraphics
         {
             VkBuffer       m_Buffer;
             VkDeviceMemory m_Memory;
-            // TODO: Unify serial-based reuse and frame-slot-based deferred destruction
-            // so both can use a single last-use representation.
-            // Serial of the last draw that bound this vertex or index allocation.
-            // The CPU can overwrite it once that frame has completed.
-            uint64_t       m_LastUsedSerial;
             // Repeating frame slot (0, 1, 2), used to choose the deferred-deletion queue.
             uint8_t        m_LastUsedFrameSlot;
         };
@@ -81,47 +81,49 @@ namespace dmGraphics
         uint32_t             m_Capacity;
         // Actual selected memory type, including any properties beyond those requested.
         uint32_t             m_MemoryTypeIndex;
+        // A mapped backing can be written again once the last draw has completed.
+        uint64_t             m_LastDrawSerial;
 
         VkResult MapMemory(VkDevice vk_device, uint32_t offset = 0, uint32_t size = 0);
         void     UnmapMemory(VkDevice vk_device);
     };
 
-    struct DeviceBufferPool;
+    struct MappedBufferBackings
+    {
+        // DeviceBuffer holds the active allocation. Previous allocations stay mapped here for reuse.
+        DeviceBufferAllocation m_CachedAllocations[DM_MAX_FRAMES_IN_FLIGHT];
+        // When the cache is full and no allocation can be reused, the previous active allocation
+        // replaces the entry at m_NextEviction % DM_MAX_FRAMES_IN_FLIGHT. Only evictions advance
+        // the counter, so successive evictions rotate through the slots.
+        uint32_t               m_NextEviction;
+    };
 
     struct DeviceBuffer
     {
         explicit DeviceBuffer(VkBufferUsageFlags usage)
         : m_Base()
-        , m_Pool(0)
+        , m_MappedBackings(0)
+        , m_PendingFullUpload(0)
         , m_Usage(usage)
         , m_StorageAccess(0)
         , m_StorageStages(0)
         , m_Destroyed(0)
+        , m_HasPendingUpload(0)
         {
         }
 
         Buffer                 m_Base;
         DeviceBufferAllocation m_Allocation;
-        DeviceBufferPool*      m_Pool;
+        MappedBufferBackings*  m_MappedBackings;
+        // Mapped staging slice for the latest unsubmitted full write, if any.
+        uint8_t*               m_PendingFullUpload;
         VkBufferUsageFlags     m_Usage;
         VkAccessFlags          m_StorageAccess;
         VkPipelineStageFlags   m_StorageStages;
         uint32_t               m_Destroyed : 1;
+        uint32_t               m_HasPendingUpload : 1;
 
         const VulkanResourceType GetType();
-    };
-
-    // A dynamic vertex or index buffer keeps its old VkBuffers and their memory here for reuse.
-    // For example, the sprite renderer can upload next frame's vertices while the GPU draws this frame.
-    // Once that draw finishes, a later upload can reuse the old buffer if it is large enough.
-    // The active allocation lives on DeviceBuffer. This pool holds up to DM_MAX_FRAMES_IN_FLIGHT
-    // additional allocations, and updates in any frame can reuse any of them once ready.
-    struct DeviceBufferPool
-    {
-        DeviceBufferAllocation m_Backing[DM_MAX_FRAMES_IN_FLIGHT];
-        // When a full pool needs room, this counter modulo the capacity picks the slot to evict.
-        // Advancing it after each eviction makes the slots take turns.
-        uint32_t               m_NextEviction;
     };
 
     struct VulkanUniformBuffer
@@ -136,17 +138,24 @@ namespace dmGraphics
         DeviceBuffer  m_DeviceBuffer;
     };
 
-    struct StorageBufferUploadBlock
+    struct BufferUploadBlock
     {
         DeviceBufferAllocation m_Allocation;
         uint32_t               m_Cursor;
     };
 
-    struct StorageBufferUploadPool
+    struct BufferUploadPool
     {
         // Suballocated during a frame; cursors reset only after its fence completes.
         // Synchronous uploads use a separate pool and reset after waiting for their copy.
-        dmArray<StorageBufferUploadBlock> m_Blocks;
+        dmArray<BufferUploadBlock> m_Blocks;
+    };
+
+    struct PendingBufferUpload
+    {
+        DeviceBuffer* m_Buffer;
+        VkBuffer      m_Source;
+        VkBufferCopy  m_Region;
     };
 
     struct TextureUploadBlock
@@ -585,8 +594,13 @@ namespace dmGraphics
         VkCommandBuffer                 m_MainCommandBuffers[DM_MAX_FRAMES_IN_FLIGHT];
         ResourcesToDestroyList*         m_MainResourcesToDestroy[DM_MAX_FRAMES_IN_FLIGHT];
         ScratchBuffer                   m_MainScratchBuffers[DM_MAX_FRAMES_IN_FLIGHT];
-        StorageBufferUploadPool         m_StorageBufferUploadPools[DM_MAX_FRAMES_IN_FLIGHT];
-        StorageBufferUploadPool         m_SynchronousStorageBufferUploadPool;
+        BufferUploadPool                m_BufferUploadPools[DM_MAX_FRAMES_IN_FLIGHT];
+        BufferUploadPool                m_SynchronousBufferUploadPool;
+        // Pre-frame writes use retired staging storage without waiting for the next frame.
+        // A full batch can use the next frame slot's fence without acquiring an image.
+        BufferUploadPool                m_PendingBufferUploadPool;
+        dmArray<PendingBufferUpload>    m_PendingBufferUploads;
+        uint64_t                        m_PendingBufferUploadBytes; // Includes slices canceled since the last pool reset.
         TextureUploadPool               m_TextureUploadPool;
         DescriptorAllocator             m_MainDescriptorAllocators[DM_MAX_FRAMES_IN_FLIGHT];
         uint32_t                        m_DescriptorAllocatorGeneration[DM_MAX_FRAMES_IN_FLIGHT];
@@ -666,6 +680,7 @@ namespace dmGraphics
     void     DestroyInstance(VkInstance* vkInstance);
 
     // Implemented in graphics_vulkan.cpp
+    const char* VkResultToStr(VkResult res);
     VkResult CreateMainFrameBuffers(VulkanContext* context);
     VkResult DestroyMainFrameBuffers(VulkanContext* context);
     // VK_SUCCESS means ready, VK_NOT_READY means deferred; other results report a failure.
@@ -684,7 +699,7 @@ namespace dmGraphics
     VkResult CreateTextureSampler(VkDevice vk_device, VkFilter vk_min_filter, VkFilter vk_mag_filter, VkSamplerMipmapMode vk_mipmap_mode, VkSamplerAddressMode vk_wrap_u, VkSamplerAddressMode vk_wrap_v, VkSamplerAddressMode vk_wrap_w, float minLod, float maxLod, float max_anisotropy, VkSampler* vk_sampler_out);
     VkResult CreateRenderPass(const LogicalDevice* device, VkSampleCountFlagBits vk_sample_flags, RenderPassAttachment* colorAttachments, uint8_t numColorAttachments, RenderPassAttachment* depthStencilAttachment, RenderPassAttachment* resolveAttachments, VkRenderPass* renderPassOut);
     VkResult CreateDeviceBuffer(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut);
-    VkResult CreateDeviceBufferAllocation(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize size, VkMemoryPropertyFlags memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* allocation);
+    VkResult CreateDeviceBufferAllocation(VkPhysicalDevice vk_physical_device, VkDevice vk_device, VkDeviceSize size, VkMemoryPropertyFlags memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* allocation, VkMemoryPropertyFlags avoided_flags);
     VkResult CreateShaderModule(VkDevice vk_device, const void* source, uint32_t sourceSize, VkShaderStageFlagBits stage_flag, ShaderModule* shaderModuleOut);
     VkResult CreateGraphicsPipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, VkRect2D vk_scissor, VkSampleCountFlagBits vk_sample_count, const PipelineState pipelineState, VulkanProgram* program, VertexDeclaration** vertexDeclarations, uint32_t vertexDeclarationCount, VulkanRenderTarget* render_target, Pipeline* pipelineOut);
     VkResult CreateComputePipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, VulkanProgram* program, Pipeline* pipelineOut);
@@ -710,7 +725,10 @@ namespace dmGraphics
     // Get functions
     uint32_t              GetPhysicalDeviceCount(VkInstance vkInstance);
     void                  GetPhysicalDevices(VkInstance vkInstance, PhysicalDevice** deviceListOut, uint32_t deviceListSize, void* pNextFeature);
-    bool                  GetMemoryTypeIndex(VkPhysicalDevice vk_physical_device, uint32_t typeFilter, VkMemoryPropertyFlags vk_property_flags, uint32_t* memoryIndexOut);
+    // Use the first compatible type without avoided properties. On unified memory devices
+    // all compatible types may share those properties, so keep the first one as a fallback.
+    bool                  GetMemoryTypeIndex(const VkPhysicalDeviceMemoryProperties& properties, uint32_t type_filter, VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out, VkMemoryPropertyFlags avoided_flags = 0);
+    bool                  GetMemoryTypeIndex(VkPhysicalDevice vk_physical_device, uint32_t type_filter, VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out, VkMemoryPropertyFlags avoided_flags = 0);
     QueueFamily           GetGraphicsQueueFamily(PhysicalDevice* device);
     QueueFamily           GetQueueFamily(PhysicalDevice* device, const VkSurfaceKHR surface);
     const VkFormat        GetSupportedTilingFormat(VkPhysicalDevice vk_physical_device, const VkFormat* vk_format_candidates, uint32_t vk_num_format_candidates, VkImageTiling vk_tiling_type, VkFormatFeatureFlags vk_format_flags);
@@ -730,6 +748,7 @@ namespace dmGraphics
     VkResult        QueueSubmit(LogicalDevice* logical_device, uint32_t submit_count, const VkSubmitInfo* submit_info, VkFence fence);
     VkResult        QueuePresent(LogicalDevice* logical_device, const VkPresentInfoKHR* present_info);
     VkResult        SubmitCommandBuffer(LogicalDevice* logical_device, VkCommandBuffer cmd, VkFence* fence_out);
+    VkResult        EndSingleTimeCommands(LogicalDevice* logical_device, VkCommandPool pool, VkCommandBuffer cmd);
 
     // Implemented in graphics_vulkan_swap_chain.cpp
     //   wantedWidth and wantedHeight might be written to, we might not get the

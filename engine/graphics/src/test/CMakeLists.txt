@@ -44,7 +44,20 @@ if(WITH_VULKAN AND TARGET graphics_vulkan AND NOT CMAKE_CROSSCOMPILING AND TARGE
   defold_target_link_glfw(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_graphics(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_socket(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" PRIVATE)
+  if(TARGET_PLATFORM MATCHES "macos$")
+    target_link_libraries(test_vulkan_buffer_reuse PRIVATE "-framework IOKit")
+  endif()
   defold_register_test_target(test_vulkan_buffer_reuse OFF)
+  # Memory selection uses synthetic properties and needs no GPU or window.
+  set(_memory_type_test "$<TARGET_FILE:test_vulkan_buffer_reuse>" --memory-types-only)
+  add_custom_target(run_test_vulkan_memory_type
+    COMMAND ${_memory_type_test} DEPENDS test_vulkan_buffer_reuse)
+  defold_register_sequential_test_command(vulkan_memory_type
+    COMMAND ${_memory_type_test} DEPENDS test_vulkan_buffer_reuse)
+  if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    defold_add_to_run_tests(run_test_vulkan_memory_type
+      COMMAND ${_memory_type_test} DEPENDS test_vulkan_buffer_reuse)
+  endif()
 endif()
 
 if(WITH_ASAN AND TARGET_PLATFORM MATCHES "linux$" AND NOT CMAKE_CROSSCOMPILING)

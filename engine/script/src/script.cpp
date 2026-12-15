@@ -104,6 +104,8 @@ namespace dmScript
 
     const char SCRIPT_METATABLE_TYPE_HASH_KEY_NAME[] = "__dmengine_type";
     static const uint32_t SCRIPT_METATABLE_TYPE_HASH_KEY = dmHashBufferNoReverse32(SCRIPT_METATABLE_TYPE_HASH_KEY_NAME, sizeof(SCRIPT_METATABLE_TYPE_HASH_KEY_NAME) - 1);
+    uint32_t TYPE_HASHES[SCRIPT_TYPE_UNKNOWN];
+
     const char SCRIPT_INSTANCE_NAME_GAMEOBJECT[] = "GOScriptInstance";
     const char SCRIPT_INSTANCE_NAME_GUI[] = "GuiScriptInstance";
     const char SCRIPT_INSTANCE_NAME_RENDER[] = "RenderScriptInstance";
@@ -149,6 +151,7 @@ namespace dmScript
     void DeleteContext(HContext context)
     {
         ClearModules(context);
+        FinalizeSys(context->m_LuaState);
         lua_close(context->m_LuaState);
         delete context;
     }
@@ -902,6 +905,23 @@ namespace dmScript
             }
         }
         return result;
+    }
+
+    ScriptUserType GetBuiltinUserType(lua_State* L, int index)
+    {
+        const uint32_t type_hash = GetUserType(L, index);
+        if (type_hash != 0)
+        {
+            for (uint32_t i = 0; i < SCRIPT_TYPE_UNKNOWN; ++i)
+            {
+                if (type_hash == TYPE_HASHES[i])
+                {
+                    return (ScriptUserType)i;
+                }
+            }
+        }
+
+        return SCRIPT_TYPE_UNKNOWN;
     }
 
     static bool GetMetaFunction(lua_State* L, int index, const char* meta_table_key, size_t meta_table_key_length) {

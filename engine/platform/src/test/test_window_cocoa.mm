@@ -395,6 +395,45 @@ TEST_F(CocoaWindowTest, VisibilityAutoreleasePools)
     }
 }
 
+struct NestedClose
+{
+    NSWindow* m_Window;
+    int       m_Calls;
+};
+
+static int VetoFirstClose(void* data)
+{
+    NestedClose* close = (NestedClose*)data;
+    if (++close->m_Calls == 1)
+    {
+        [close->m_Window performClose:nil];
+        [NSApp.delegate applicationShouldTerminate:NSApp];
+        return 0;
+    }
+
+    return 1;
+}
+
+// Close and Quit during a pending close must respect its veto and allow a later independent close.
+TEST_F(CocoaWindowTest, NestedCloseRespectsVeto)
+{
+    @autoreleasepool
+    {
+        NestedClose close = {};
+        params.m_CloseCallback = VetoFirstClose;
+        params.m_CloseCallbackUserData = &close;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        close.m_Window = dmPlatform::GetOSXNSWindow(window);
+        [close.m_Window performClose:nil];
+        EXPECT_EQ(1, close.m_Calls);
+        ASSERT_TRUE(dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
+
+        [close.m_Window performClose:nil];
+        EXPECT_EQ(2, close.m_Calls);
+        EXPECT_FALSE(dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
+    }
+}
+
 struct CloseAction
 {
     HWindow             window;
@@ -559,8 +598,17 @@ void dmWindowTest::ExitFullscreenOnDisplay(HWindow window, int display)
     @autoreleasepool
     {
         NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        // AppKit sends the menu shortcut to the key window, which can still be the previous window.
+        const uint64_t deadline = dmTime::GetMonotonicTime() + 3000000;
+        while (!native.keyWindow && dmTime::GetMonotonicTime() < deadline)
+        {
+            dmPlatform::PollEvents(window);
+        }
+
+        ASSERT_TRUE(native.keyWindow);
         NSScreen* screen = [NSScreen screens][display];
         EXPECT_TRUE(NSEqualRects(native.frame, screen.frame));
+        EXPECT_FALSE(native.styleMask & NSWindowStyleMaskTitled);
         ASSERT_TRUE(SendFullscreenShortcut(native));
         EXPECT_TRUE(native.styleMask & NSWindowStyleMaskTitled);
     }
@@ -613,6 +661,64 @@ TEST_F(CocoaWindowTest, BorderlessFullscreenShortcutRestoresWindowedFrame)
     }
 }
 
+// The first fullscreen exit must fit the window on the primary display even when the requested width exceeds it.
+TEST_F(CocoaWindowTest, OversizedFullscreenExitFitsPrimaryDisplay)
+{
+    @autoreleasepool
+    {
+        NSScreen* primary = NSScreen.screens.firstObject;
+        params.m_Title = "";
+        params.m_Fullscreen = true;
+        params.m_Width = (uint32_t)NSWidth(primary.frame) + 256;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        dmPlatform::ShowWindow(window);
+        dmWindowTest::ExitFullscreenOnDisplay(window, 0);
+        NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        EXPECT_EQ(primary, native.screen);
+        EXPECT_TRUE(NSContainsRect(primary.visibleFrame, native.frame));
+    }
+}
+
+// With no saved frame, leaving fullscreen must stay on the primary display even if another display was active at launch.
+TEST_F(CocoaWindowTest, FreshFullscreenExitsOnPrimaryDisplay)
+{
+    @autoreleasepool
+    {
+        NSArray<NSScreen*>* screens = NSScreen.screens;
+        if (screens.count < 2)
+        {
+            SKIP();
+        }
+
+        params.m_Title = "";
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        NSWindow* other = dmPlatform::GetOSXNSWindow(window);
+        NSRect area = screens.lastObject.visibleFrame;
+        [other setFrameOrigin:NSMakePoint(NSMinX(area) + 35, NSMinY(area) + 45)];
+        dmPlatform::ShowWindow(window);
+
+        // AppKit can deliver focus before it switches the screen used to center new windows.
+        const uint64_t deadline = dmTime::GetMonotonicTime() + 3000000;
+        while ((!events.m_Focus || NSScreen.mainScreen != other.screen) && dmTime::GetMonotonicTime() < deadline)
+        {
+            dmPlatform::PollEvents(window);
+        }
+
+        ASSERT_EQ(1, events.m_Focus);
+        ASSERT_EQ(screens.lastObject, other.screen);
+        ASSERT_EQ(other.screen, NSScreen.mainScreen);
+
+        params.m_Fullscreen = true;
+        HWindow fullscreen = dmPlatform::NewWindow();
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(fullscreen, params));
+        dmPlatform::ShowWindow(fullscreen);
+        dmWindowTest::ExitFullscreenOnDisplay(fullscreen, 0);
+        NSWindow* native = dmPlatform::GetOSXNSWindow(fullscreen);
+        EXPECT_EQ(screens.firstObject, native.screen);
+        dmPlatform::DeleteWindow(fullscreen);
+    }
+}
+
 // Fullscreen must fill the display of the frame restored by AppKit and return to that frame on exit.
 TEST_F(CocoaWindowTest, BorderlessFullscreenRestoresSavedPlacement)
 {
@@ -653,6 +759,36 @@ TEST_F(CocoaWindowTest, FailedOpenThenReopen)
         params.m_GraphicsApiVersionHint = 33;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         ASSERT_EQ(dmPlatform::NATIVE_WINDOW_TYPE_COCOA, dmPlatform::GetNativeWindowId(window).m_Type);
+    }
+}
+
+// The driver can round the same MSAA request differently on each virtual screen. Check the live framebuffer after switching.
+TEST_F(CocoaWindowTest, OpenGLFramebufferSampleCount)
+{
+    @autoreleasepool
+    {
+        params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+        const uint32_t requests[] = { 1, 4, 0 };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(requests); ++i)
+        {
+            params.m_Samples = requests[i];
+            ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+            NSOpenGLContext* context = dmPlatform::GetOSXNSOpenGLContext(window);
+            const GLint screen_count = context.pixelFormat.numberOfVirtualScreens;
+            ASSERT_GT(screen_count, 0);
+            for (GLint screen = 0; screen < screen_count; ++screen)
+            {
+                context.currentVirtualScreen = screen;
+                ASSERT_EQ(screen, context.currentVirtualScreen);
+                GLint samples = 0;
+                glGetIntegerv(GL_SAMPLES, &samples);
+                ASSERT_EQ(GL_NO_ERROR, glGetError());
+                EXPECT_EQ(requests[i], WindowGetStateParam(window, WINDOW_STATE_FSAA_SAMPLES));
+                EXPECT_EQ((uint32_t)MAX(1, samples), WindowGetStateParam(window, WINDOW_STATE_SAMPLE_COUNT));
+            }
+
+            dmPlatform::CloseWindow(window);
+        }
     }
 }
 
@@ -853,8 +989,10 @@ TEST_F(CocoaWindowTest, StandaloneFrameAutosave)
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         dmPlatform::ShowWindow(window);
         dmPlatform::SetWindowSize(window, 381, 247);
-        dmPlatform::SetWindowPosition(window, 85, 111);
         NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        // Keep both opens on the same display so AppKit does not remap the saved frame between screens.
+        NSRect area = native.screen.visibleFrame;
+        [native setFrameTopLeftPoint:NSMakePoint(NSMinX(area) + 85, NSMaxY(area) - 111)];
         NSRect saved = native.frame;
         ASSERT_TRUE([native.frameAutosaveName isEqualToString:title]);
         dmPlatform::CloseWindow(window);
