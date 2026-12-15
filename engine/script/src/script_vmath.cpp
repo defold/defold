@@ -2088,17 +2088,16 @@ namespace dmScript
         return 1;
     }
 
-    /*# normalizes a vector
+    /*# normalizes a vector or quaternion
      *
-     * Normalizes a vector, i.e. returns a new vector with the same
-     * direction as the input vector, but with length 1.
+     * Returns a new value with the same direction as the input and length 1.
+     * For a zero-length vector, returns a zero vector of the same type.
      *
-     * [icon:attention] The length of the vector must be above 0, otherwise a
-     * division-by-zero will occur.
+     * [icon:attention] Quaternion inputs must have nonzero length.
      *
      * @name vmath.normalize
-     * @param v1 [type:vector3|vector4|quaternion] vector to normalize
-     * @return v [type:vector3|vector4|quaternion] new normalized vector
+     * @param v1 [type:vector3|vector4|quaternion] vector or quaternion to normalize
+     * @return v [type:vector3|vector4|quaternion] new normalized vector or quaternion
      * @examples
      *
      * ```lua
@@ -2106,6 +2105,7 @@ namespace dmScript
      * local norm_vec = vmath.normalize(vec)
      * print(norm_vec) --> vmath.vector3(0.26726123690605, 0.5345224738121, 0.80178368091583)
      * print(vmath.length(norm_vec)) --> 0.99999994039536
+     * print(vmath.normalize(vmath.vector3())) --> vmath.vector3(0, 0, 0)
      * ```
      */
     static int Normalize(lua_State* L)
@@ -2115,12 +2115,14 @@ namespace dmScript
         if (type == SCRIPT_TYPE_VECTOR3)
         {
             Vector3* v = (Vector3*)argument;
-            PushVector3(L, dmVMath::Normalize(*v));
+            const float length_sqr = dmVMath::LengthSqr(*v);
+            PushVector3(L, length_sqr == 0.0f ? Vector3(0.0f) : dmVMath::Normalize(*v));
         }
         else if (type == SCRIPT_TYPE_VECTOR4)
         {
             Vector4* v = (Vector4*)argument;
-            PushVector4(L, dmVMath::Normalize(*v));
+            const float length_sqr = dmVMath::LengthSqr(*v);
+            PushVector4(L, length_sqr == 0.0f ? Vector4(0.0f) : dmVMath::Normalize(*v));
         }
         else if (type == SCRIPT_TYPE_QUAT)
         {
