@@ -94,6 +94,7 @@ struct ResourceFactory
     // m_BuiltinsManifest, m_Manifest
     dmMutex::HMutex                              m_LoadMutex;
     dmArray<dmhash_t>                            m_DeferredReleases;
+    dmArray<ResourceDescriptor>                  m_DeferredUnpublished;
     int32_atomic_t                               m_HasDeferredReleases;
 
     dmHttpCache::HCache                          m_HttpCache;
@@ -438,6 +439,38 @@ static void ResourceIteratorCallback(void*, const dmhash_t* id, ResourceDescript
     dmLogError("Resource: %s  ref count: %u", dmHashReverseSafe64(*id), resource->m_ReferenceCount);
 }
 
+static void DestroyResourceDescriptor(HFactory factory, ResourceDescriptor* descriptor)
+{
+    ResourceType* type = descriptor->m_ResourceType;
+    ResourceDestroyParams params = {};
+    params.m_Factory = factory;
+    params.m_Type = type;
+    params.m_Context = type->m_Context;
+    params.m_Resource = descriptor;
+    DM_PROFILE("ResourceDestroy");
+    DM_PROFILE_DYN(type->m_Extension, 0);
+    type->m_DestroyFunction(&params);
+}
+
+void DestroyUnpublishedResource(HFactory factory, ResourceDescriptor* descriptor)
+{
+    ResourceType* type = descriptor->m_ResourceType;
+    if (type->m_IsDestroyOwner && !type->m_IsDestroyOwner(type->m_Context))
+    {
+        // The load node is about to be freed. This resource has no factory entry
+        // and a later load can publish a different resource under the same hash.
+        DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
+        if (factory->m_DeferredUnpublished.Full())
+        {
+            factory->m_DeferredUnpublished.OffsetCapacity(4);
+        }
+        factory->m_DeferredUnpublished.Push(*descriptor);
+        dmAtomicStoreRelease32(&factory->m_HasDeferredReleases, 1);
+        return;
+    }
+    DestroyResourceDescriptor(factory, descriptor);
+}
+
 void ReleaseDeferredResources(HFactory factory)
 {
     // Avoid contending with loaders on ordinary frames without worker releases.
@@ -447,9 +480,11 @@ void ReleaseDeferredResources(HFactory factory)
     }
 
     dmArray<dmhash_t> pending;
+    dmArray<ResourceDescriptor> unpublished;
     {
         DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
         pending.Swap(factory->m_DeferredReleases);
+        unpublished.Swap(factory->m_DeferredUnpublished);
         dmAtomicStoreRelease32(&factory->m_HasDeferredReleases, 0);
     }
 
@@ -457,6 +492,10 @@ void ReleaseDeferredResources(HFactory factory)
     for (uint32_t i = 0; i < pending.Size(); ++i)
     {
         ReleaseResourceReference(factory, pending[i]);
+    }
+    for (uint32_t i = 0; i < unpublished.Size(); ++i)
+    {
+        DestroyResourceDescriptor(factory, &unpublished[i]);
     }
 }
 
@@ -1474,15 +1513,7 @@ static void DoReleaseResource(HFactory factory, void* resource, dmhash_t hash)
     }
     // Destroy may release dependencies or load another resource. Retire the
     // descriptor first and release the table lock before entering type callbacks.
-    ResourceType* type = descriptor.m_ResourceType;
-    ResourceDestroyParams params = {};
-    params.m_Factory = factory;
-    params.m_Type = type;
-    params.m_Context = type->m_Context;
-    params.m_Resource = &descriptor;
-    DM_PROFILE("ResourceDestroy");
-    DM_PROFILE_DYN(type->m_Extension, 0);
-    type->m_DestroyFunction(&params);
+    DestroyResourceDescriptor(factory, &descriptor);
 }
 
 bool ReleaseIfShared(HFactory factory, void* resource)

@@ -145,6 +145,7 @@ namespace dmResource
     // The caller must already retain the descriptor through a load hold or reference.
     void* AcquireResourceReference(HFactory factory, dmhash_t path);
     void ReleaseResourceReference(HFactory factory, dmhash_t path);
+    void DestroyUnpublishedResource(HFactory factory, HResourceDescriptor descriptor);
     void ReleaseDeferredResources(HFactory factory);
     // Recreate owns callback scheduling until End. Commit replaces dependencies
     // on success and restores the previous graph on failure, under the factory

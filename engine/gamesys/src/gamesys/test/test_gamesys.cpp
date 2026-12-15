@@ -852,6 +852,57 @@ static void ReleaseResourceOnWorker(void* data)
     dmResource::Release(release->m_Factory, release->m_Resource);
 }
 
+struct WorkerMaterialLoad
+{
+    dmResource::HFactory m_Factory;
+    const char*          m_Path;
+    dmResource::Result   m_Result;
+};
+
+static void LoadMaterialOnWorker(void* data)
+{
+    WorkerMaterialLoad* load = (WorkerMaterialLoad*)data;
+    void* material = 0;
+    load->m_Result = dmResource::Get(load->m_Factory, load->m_Path, &material);
+}
+
+// A shader can take the last factory slot. Its unpublished material must be destroyed on the owner.
+TEST_F(RenderResourceTest, WorkerMaterialInsertionFailure)
+{
+    if (!dmThread::PlatformHasThreadSupport())
+    {
+        SKIP();
+    }
+
+    const char* path = "/render/material_valid.materialc";
+    void* bytes = 0;
+    uint32_t size = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, path, &bytes, &size));
+    dmRenderDDF::MaterialDesc* desc = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessage<dmRenderDDF::MaterialDesc>(bytes, size, &desc));
+    dmhash_t program = dmHashString64(desc->m_Program);
+    dmDDF::FreeMessage(desc);
+    free(bytes);
+
+    dmArray<void*> filler;
+    ASSERT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, FillResourceFactory(m_Factory, filler));
+    ASSERT_GT(filler.Size(), 0u);
+    dmResource::Release(m_Factory, filler.Back());
+    filler.Pop();
+
+    WorkerMaterialLoad load = { m_Factory, path, dmResource::RESULT_OK };
+    dmThread::Join(dmThread::New(LoadMaterialOnWorker, 0x20000, &load, "LoadMaterial"));
+    ASSERT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, load.m_Result);
+    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, dmHashString64(path)));
+    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, program));
+    dmResource::UpdateFactory(m_Factory);
+    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, program));
+    for (uint32_t i = 0; i < filler.Size(); ++i)
+    {
+        dmResource::Release(m_Factory, filler[i]);
+    }
+}
+
 // A worker can drop the last material reference without touching bindings or deleting the program off-owner.
 TEST_F(RenderResourceTest, WorkerFinalMaterialRelease)
 {
