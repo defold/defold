@@ -257,6 +257,103 @@ TEST_F(MetalRenderTargetTest, SparseAttachmentOperations)
     }
 }
 
+// Compute must see a deferred MRT clear even when no draw or target switch precedes the dispatch.
+TEST_F(MetalRenderTargetTest, ComputeReadsPendingMRTClear)
+{
+    using namespace dmGraphics;
+    HContext context = (HContext)m_Context;
+    const char source[] =
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct Args {\n"
+        "    texture2d<float, access::read> src0 [[id(0)]];\n"
+        "    texture2d<float, access::read> src1 [[id(1)]];\n"
+        "    texture2d<float, access::write> dst [[id(2)]];\n"
+        "};\n"
+        "kernel void main0(constant Args& args [[buffer(0)]]) {\n"
+        "    args.dst.write(args.src0.read(uint2(0)), uint2(0, 0));\n"
+        "    args.dst.write(args.src1.read(uint2(0)), uint2(1, 0));\n"
+        "}\n";
+    ShaderDescBuilder builder;
+    builder.AddShader(ShaderDesc::SHADER_TYPE_COMPUTE, ShaderDesc::LANGUAGE_MSL_22, source, sizeof(source));
+    builder.AddTexture("src0", 0, ShaderDesc::SHADER_TYPE_TEXTURE2D);
+    builder.AddTexture("src1", 1, ShaderDesc::SHADER_TYPE_TEXTURE2D);
+    builder.AddTexture("dst", 2, ShaderDesc::SHADER_TYPE_IMAGE2D);
+    ShaderDesc::MSLResourceMapping mappings[3] = {};
+    mappings[1].m_Binding = mappings[1].m_MslIndex = 1;
+    mappings[2].m_Binding = mappings[2].m_MslIndex = 2;
+    ShaderDesc::Shader& shader = builder.Get()->m_Shaders[0];
+    shader.m_MslResourceMapping.m_Data = mappings;
+    shader.m_MslResourceMapping.m_Count = DM_ARRAY_SIZE(mappings);
+    shader.m_WorkGroupSize.m_X = shader.m_WorkGroupSize.m_Y = shader.m_WorkGroupSize.m_Z = 1;
+    HProgram program = NewProgram(context, builder.Get(), 0, 0);
+    ASSERT_NE((HProgram)0, program);
+
+    MetalFrameResource& frame = m_Context->m_FrameResources[0];
+    m_Context->m_CommandQueue = m_Context->m_Device->newCommandQueue();
+    frame.m_CommandBuffer = m_Context->m_CommandQueue->commandBuffer()->retain();
+    frame.m_ArgumentBufferPool.Initialize(m_Context, 512);
+
+    RenderTargetCreationParams params;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        params.m_ColorBufferCreationParams[i].m_Width = params.m_ColorBufferParams[i].m_Width = 1;
+        params.m_ColorBufferCreationParams[i].m_Height = params.m_ColorBufferParams[i].m_Height = 1;
+        params.m_ColorBufferParams[i].m_Format = TEXTURE_FORMAT_RGBA;
+        params.m_ColorBufferStoreOps[i] = i == 0 ? ATTACHMENT_OP_STORE : ATTACHMENT_OP_DONT_CARE;
+    }
+
+    const uint32_t colors = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT;
+    HRenderTarget target = NewRenderTarget(context, colors, params);
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 2;
+    params.m_ColorBufferCreationParams[0].m_UsageHintBits |= TEXTURE_USAGE_FLAG_STORAGE;
+    HRenderTarget output = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    ASSERT_NE((HRenderTarget)0, target);
+    ASSERT_NE((HRenderTarget)0, output);
+
+    // Switching away commits the green clear before the next clear is queued.
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, colors, 0, 255, 0, 255, 1, 0);
+    SetRenderTarget(context, output, RenderTargetBindingParams());
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, colors, 255, 0, 0, 255, 1, 0);
+    HTexture src0 = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    HTexture src1 = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR1_BIT);
+    HTexture dst = GetRenderTargetTexture(context, output, BUFFER_TYPE_COLOR0_BIT);
+    EnableProgram(context, program);
+    EnableTexture(context, 0, 0, src0);
+    EnableTexture(context, 1, 0, src1);
+    EnableTexture(context, 2, 0, dst);
+    DispatchCompute(context, 1, 1, 1);
+    DisableTexture(context, 2, dst);
+    DisableTexture(context, 1, src1);
+    DisableTexture(context, 0, src0);
+    DisableProgram(context);
+
+    // Read the compute result separately so the target switch cannot hide a missed clear.
+    SetRenderTarget(context, output, RenderTargetBindingParams());
+    uint8_t bgra[2][4] = {};
+    ReadPixels(context, 0, 0, 2, 1, bgra, sizeof(bgra));
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        EXPECT_EQ(255, bgra[i][2]);
+        EXPECT_EQ(0, bgra[i][1]);
+    }
+
+    DeleteRenderTarget(context, output);
+    DeleteRenderTarget(context, target);
+    DeleteProgram(context, program);
+    PipelineCache::Iterator it = m_Context->m_PipelineCache.GetIterator();
+    while (it.Next())
+    {
+        it.GetValue().m_ComputePipelineState->release();
+    }
+
+    frame.m_ArgumentBufferPool.Get()->m_DeviceBuffer.m_Buffer->release();
+    frame.m_CommandBuffer->release();
+    m_Context->m_CommandQueue->release();
+}
+
 static const char METAL_TEST_VERTEX_PROGRAM[] =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"

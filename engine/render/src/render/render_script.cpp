@@ -1872,8 +1872,8 @@ namespace dmRender
     }
 
     /*# clears the active render target
-     * Clear buffers in the currently enabled render target with specified value. If the render target has been created with multiple
-     * color attachments, all buffers will be cleared with the same value.
+     * Clear the specified buffers in the current render target. The color supplied for
+     * `graphics.BUFFER_TYPE_COLOR0_BIT` applies to all color attachments.
      *
      * @name render.clear
      * @param buffers [type:table<graphics.BUFFER_TYPE, number|vector4>] table with keys specifying which buffers to clear and values set to clear values. Available keys are:
@@ -1912,6 +1912,8 @@ namespace dmRender
 
             if (buffer_type == dmGraphics::BUFFER_TYPE_COLOR0_BIT)
             {
+                // Lua supplies one clear color for all attachments. Native clears use one bit per attachment.
+                flags |= dmGraphics::BUFFER_TYPE_COLOR1_BIT | dmGraphics::BUFFER_TYPE_COLOR2_BIT | dmGraphics::BUFFER_TYPE_COLOR3_BIT;
                 color = *dmScript::CheckVector4(L, -1);
             }
             else if (buffer_type == dmGraphics::BUFFER_TYPE_DEPTH_BIT)
