@@ -157,12 +157,14 @@ namespace dmEngine
 
 #define SYSTEM_SOCKET_NAME "@system"
 
-    // Policy rate used when swap-interval pacing is requested but presentation
-    // cannot currently pace the frame, such as when rendering is disabled.
+    // Fallback rate for throttled input polling and for swap-interval pacing
+    // when presentation cannot pace the frame, such as when rendering is disabled.
     // Headless engines remain unpaced unless an explicit update frequency is set.
     // This is deliberately independent of display refresh-rate discovery, which
     // may be unavailable, stale, or ambiguous for windowed and variable-refresh output.
     static const uint32_t DEFAULT_TIMER_PACING_FREQUENCY = 60;
+    // HID compares snapshots, so a short click can disappear between slow polls.
+    static const uint32_t MIN_THROTTLED_POLL_FREQUENCY = 30;
     static const uint32_t FRAME_PACING_TIME_BASE = 1000000; // Microseconds per second
 
     dmEngineService::HEngineService g_EngineService = 0;
@@ -1986,6 +1988,12 @@ bail:
         engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
     }
 
+    // A zero cooldown still allows one update before throttling starts.
+    static bool IsFrameThrottled(HEngine engine)
+    {
+        return engine->m_ThrottleEnabled && engine->m_ThrottleCooldown > engine->m_ThrottleCooldownMax;
+    }
+
     // Return true if the frame should be skipped
     static bool UpdateFrameThrottle(HEngine engine, float dt, bool has_input)
     {
@@ -2006,9 +2014,7 @@ bail:
             return false;
         }
 
-        // If cooldown max is 0, we want 1 frame of update
-        bool skip = engine->m_ThrottleCooldown > engine->m_ThrottleCooldownMax;
-
+        bool skip = IsFrameThrottled(engine);
         engine->m_ThrottleCooldown += dt;
 
         return skip;
@@ -2271,12 +2277,27 @@ bail:
         engine->m_Stats.m_TotalTime += dt;
     }
 
+    uint32_t CalcVariableFramePacingFrequency(HEngine engine, bool can_vsync)
+    {
+        // Throttling skips Flip(). Pace input polling even if active frames
+        // normally run uncapped with a swap interval of zero.
+        bool throttled = IsFrameThrottled(engine);
+        if (!throttled && (can_vsync || engine->m_SwapInterval == 0))
+        {
+            return 0;
+        }
+
+        uint32_t interval = dmMath::Max(1U, engine->m_SwapInterval);
+        uint32_t min_frequency = throttled ? MIN_THROTTLED_POLL_FREQUENCY : 1U;
+        return dmMath::Max(min_frequency, DEFAULT_TIMER_PACING_FREQUENCY / interval);
+    }
+
     /**
      * Selects the frequency used by the engine-side frame pacer. An explicit
      * update frequency set via SetUpdateFrequency() always wins. With a
      * variable update frequency, Flip() normally provides the wait through
      * vsync. Headless engines with a variable update frequency remain unpaced so
-     * they can run as fast as possible. When rendering is temporarily disabled
+     * they can run as fast as possible. When rendering is disabled or throttled
      * on a graphical backend, the engine uses its fallback timer policy adjusted
      * by the requested swap interval instead of relying on platform refresh-rate
      * discovery.
@@ -2296,19 +2317,9 @@ bail:
             return 0;
         }
 
-        if (engine->m_SwapInterval == 0)
-        {
-            return 0;
-        }
-
         bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext);
         bool supports_vsync = dmGraphics::IsContextFeatureSupported(engine->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_VSYNC);
-        if (do_render && supports_vsync)
-        {
-            return 0;
-        }
-
-        return dmMath::Max(1U, DEFAULT_TIMER_PACING_FREQUENCY / engine->m_SwapInterval);
+        return CalcVariableFramePacingFrequency(engine, do_render && supports_vsync);
     }
 
     /**
