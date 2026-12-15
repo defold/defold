@@ -516,15 +516,18 @@ namespace dmPlatform
             if (params.m_Fullscreen)
             {
                 NSScreen* screen = restored_frame ? native.screen : nil;
-                screen = screen ?: NSScreen.screens.firstObject;
-                if (screen && native.screen != screen)
+                if (!screen)
                 {
-                    // AppKit centers on the active display. A fresh fullscreen launch starts on the primary display.
+                    // AppKit can center the window on another display or leave it wider than the primary display.
+                    screen = NSScreen.screens.firstObject;
                     NSRect area = screen.visibleFrame;
                     NSRect frame = native.frame;
-                    frame.origin.x = floor(NSMidX(area) - NSWidth(frame) / 2);
-                    frame.origin.y = floor(NSMidY(area) - NSHeight(frame) / 2);
-                    [native setFrameOrigin:[native constrainFrameRect:frame toScreen:screen].origin];
+                    if (screen && !NSContainsRect(area, frame))
+                    {
+                        frame.origin.x = floor(NSMidX(area) - NSWidth(frame) / 2);
+                        frame.origin.y = floor(NSMidY(area) - NSHeight(frame) / 2);
+                        [native setFrame:[native constrainFrameRect:frame toScreen:screen] display:NO];
+                    }
                 }
 
                 SetBorderlessFullscreen(window, true, screen);

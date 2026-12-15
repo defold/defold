@@ -652,6 +652,25 @@ TEST_F(CocoaWindowTest, BorderlessFullscreenShortcutRestoresWindowedFrame)
     }
 }
 
+// The first fullscreen exit must fit the window on the primary display even when the requested width exceeds it.
+TEST_F(CocoaWindowTest, OversizedFullscreenExitFitsPrimaryDisplay)
+{
+    @autoreleasepool
+    {
+        NSScreen* primary = NSScreen.screens.firstObject;
+        params.m_Title = "";
+        params.m_Fullscreen = true;
+        params.m_Width = (uint32_t)NSWidth(primary.frame) + 256;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        dmPlatform::ShowWindow(window);
+        ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
+        dmWindowTest::ExitFullscreenOnDisplay(window, 0);
+        NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        EXPECT_EQ(primary, native.screen);
+        EXPECT_TRUE(NSContainsRect(primary.visibleFrame, native.frame));
+    }
+}
+
 // With no saved frame, leaving fullscreen must stay on the primary display even if another display was active at launch.
 TEST_F(CocoaWindowTest, FreshFullscreenExitsOnPrimaryDisplay)
 {
