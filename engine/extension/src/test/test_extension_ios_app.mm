@@ -16,6 +16,7 @@
 #include <jc_test/jc_test.h>
 #include <platform/platform_app.h>
 #include <platform/platform_window_ios.h>
+#import <OpenGLES/EAGLDrawable.h>
 #import <objc/runtime.h>
 #import "AppDelegate.h"
 #import "EAGLView.h"
@@ -747,26 +748,33 @@ TEST_F(iOSSceneApplication, DisconnectStopsUpdates)
 }
 @end
 
-// Inset-only layout must preserve the rendered frame. Changes to bounds or
-// scale must still allocate storage at the new pixel size.
-TEST_F(iOSSceneApplication, OpenGLPreservesFrameOnInsetLayout)
+static CountingEAGLView* CreateTestOpenGLView(UIView* parent)
 {
-    EAGLContext* previous = [[EAGLContext currentContext] retain];
-    CountingEAGLView* view = [[CountingEAGLView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
+    CountingEAGLView* view = [[CountingEAGLView alloc] initWithFrame:CGRectMake(0, 0, 32, 34)];
     EAGLContext* context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
     view.context = context;
     [context release];
-    [m_Controller.view addSubview:view];
+    [parent addSubview:view];
     [view invalidateDisplayLink];
     [view layoutIfNeeded];
-    int width = [view getWindowWidth];
-    EXPECT_GT(width, 0);
-    unsigned int swaps = view.swapCount;
+    return view;
+}
 
+static void ReleaseTestOpenGLView(CountingEAGLView* view, EAGLContext* previous)
+{
+    [view removeFromSuperview];
+    [view release];
+    [EAGLContext setCurrentContext:previous];
+    [previous release];
+}
+
+static void CheckFrameOnInsetLayout(ViewController* controller, CountingEAGLView* view)
+{
+    unsigned int swaps = view.swapCount;
     glClearColor(1, 0, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    m_Controller.additionalSafeAreaInsets = UIEdgeInsetsMake(1, 0, 0, 0);
-    m_Controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
+    controller.additionalSafeAreaInsets = UIEdgeInsetsMake(1, 0, 0, 0);
+    controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
     [view setNeedsLayout];
     [view layoutIfNeeded];
     EXPECT_EQ(swaps, view.swapCount);
@@ -776,19 +784,85 @@ TEST_F(iOSSceneApplication, OpenGLPreservesFrameOnInsetLayout)
     EXPECT_EQ(0, (int)pixel[1]);
     EXPECT_EQ(255, (int)pixel[2]);
     EXPECT_EQ(255, (int)pixel[3]);
+}
 
-    view.frame = CGRectMake(0, 0, 64, 32);
+// Inset-only layout must preserve the frame even at fractional pixel sizes.
+// Changes to bounds or scale must still resize the framebuffer.
+TEST_F(iOSSceneApplication, OpenGLPreservesFrameOnInsetLayout)
+{
+    EAGLContext* previous = [[EAGLContext currentContext] retain];
+    CountingEAGLView* view = CreateTestOpenGLView(m_Controller.view);
+    int width = [view getWindowWidth];
+    EXPECT_GT(width, 0);
+    CheckFrameOnInsetLayout(m_Controller, view);
+
+    view.frame = CGRectMake(0, 0, 64, 34);
     [view layoutIfNeeded];
     EXPECT_EQ(width * 2, [view getWindowWidth]);
-    view.layer.contentsScale *= 0.5;
+
+    // At 2.25x the height is 76.5 pixels. EAGL decides how to round it.
+    view.contentScaleFactor = 2.25;
     [view setNeedsLayout];
     [view layoutIfNeeded];
-    EXPECT_EQ(width, [view getWindowWidth]);
+    EXPECT_EQ(144, [view getWindowWidth]);
+    CheckFrameOnInsetLayout(m_Controller, view);
 
+    // At 3x, shrinking from 64 to 63.875 points leaves the rounded width at 192.
+    view.layer.contentsScale = 3.0;
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    EXPECT_EQ(192, [view getWindowWidth]);
+    unsigned int swaps = view.swapCount;
+    view.bounds = CGRectMake(0, 0, 63.875, 34);
+    [view layoutIfNeeded];
+    EXPECT_GT(view.swapCount, swaps);
+    int resizedWidth = [view getWindowWidth];
+
+    // Compare with a fresh allocation at the same bounds and scale.
+    swaps = view.swapCount;
     [view removeFromSuperview];
-    [view release];
-    [EAGLContext setCurrentContext:previous];
-    [previous release];
+    [m_Controller.view addSubview:view];
+    [view invalidateDisplayLink];
+    view.layer.contentsScale = 3.0;
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    EXPECT_GT(view.swapCount, swaps);
+    EXPECT_EQ(resizedWidth, [view getWindowWidth]);
+
+    ReleaseTestOpenGLView(view, previous);
+}
+
+static GLint LayoutAndGetColorEncoding(CountingEAGLView* view)
+{
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    GLint encoding = 0;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING_EXT, &encoding);
+    return encoding;
+}
+
+// A native extension can change the color format without resizing the view.
+// Equivalent drawable properties must still preserve the rendered frame.
+TEST_F(iOSSceneApplication, OpenGLUpdatesDrawableProperties)
+{
+    EAGLContext* previous = [[EAGLContext currentContext] retain];
+    CountingEAGLView* view = CreateTestOpenGLView(m_Controller.view);
+    CAEAGLLayer* layer = (CAEAGLLayer*)view.layer;
+    EXPECT_EQ(GL_LINEAR, LayoutAndGetColorEncoding(view));
+
+    NSMutableDictionary* properties = [NSMutableDictionary dictionaryWithDictionary:layer.drawableProperties];
+    properties[kEAGLDrawablePropertyColorFormat] = kEAGLColorFormatSRGBA8;
+    layer.drawableProperties = properties;
+    EXPECT_EQ(GL_SRGB_EXT, LayoutAndGetColorEncoding(view));
+
+    layer.drawableProperties = properties;
+    CheckFrameOnInsetLayout(m_Controller, view);
+
+    layer.drawableProperties = nil;
+    EXPECT_EQ(GL_LINEAR, LayoutAndGetColorEncoding(view));
+    CheckFrameOnInsetLayout(m_Controller, view);
+
+    ReleaseTestOpenGLView(view, previous);
 }
 
 // Releasing an OpenGL view must run BaseView's cleanup and release both contexts;

@@ -26,7 +26,6 @@
 #import <OpenGLES/ES2/glext.h>
 #import <OpenGLES/EAGLDrawable.h>
 #import <QuartzCore/QuartzCore.h>
-#include <math.h>
 
 #include "internal.h"
 
@@ -66,6 +65,9 @@ static void LogGLError(GLint err)
 
 @implementation EAGLView
 {
+    CGSize _framebufferBoundsSize;
+    CGFloat _framebufferScale;
+    NSDictionary* _framebufferProperties;
     BOOL _canReuseFramebuffer;
 }
 
@@ -189,20 +191,19 @@ static void LogGLError(GLint err)
 {
     [EAGLContext setCurrentContext:context];
 
-    // An inset change can trigger layout without resizing the drawable.
-    // Rebuilding and presenting here would replace the game frame with a blank one.
-    CALayer* layer = self.layer;
-    CGSize size = layer.bounds.size;
-    if (_canReuseFramebuffer &&
-        lround(size.width * layer.contentsScale) == [self getWindowWidth] &&
-        lround(size.height * layer.contentsScale) == [self getWindowHeight])
+    // An inset-only layout must not present a blank frame. Compare the allocation
+    // inputs directly since EAGL chooses how to round fractional pixel sizes.
+    CAEAGLLayer* layer = (CAEAGLLayer*)self.layer;
+    NSDictionary* properties = layer.drawableProperties;
+    if (_canReuseFramebuffer && CGSizeEqualToSize(layer.bounds.size, _framebufferBoundsSize) &&
+        layer.contentsScale == _framebufferScale &&
+        (properties == _framebufferProperties || [properties isEqual:_framebufferProperties]))
     {
         return;
     }
 
     [self destroyFramebuffer];
-    _canReuseFramebuffer = [self createFramebuffer];
-    if (_canReuseFramebuffer)
+    if ([self createFramebuffer])
     {
         [self swapBuffers];
     }
@@ -240,7 +241,11 @@ static void LogGLError(GLint err)
 
     glBindFramebuffer(GL_FRAMEBUFFER, viewFramebuffer);
     glBindRenderbuffer(GL_RENDERBUFFER, viewRenderbuffer);
-    [context renderbufferStorage:GL_RENDERBUFFER fromDrawable:(CAEAGLLayer*)self.layer];
+    CAEAGLLayer* layer = (CAEAGLLayer*)self.layer;
+    _framebufferBoundsSize = layer.bounds.size;
+    _framebufferScale = layer.contentsScale;
+    _framebufferProperties = [layer.drawableProperties copy];
+    [context renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, viewRenderbuffer);
 
     GLint backingWidth;
@@ -264,11 +269,16 @@ static void LogGLError(GLint err)
         return NO;
     }
     CHECK_GL_ERROR
+    _canReuseFramebuffer = YES;
     return YES;
 }
 
 - (void)destroyFramebuffer
 {
+    _canReuseFramebuffer = NO;
+    [_framebufferProperties release];
+    _framebufferProperties = nil;
+
     if (viewFramebuffer)
     {
         glBindRenderbuffer(GL_RENDERBUFFER, viewRenderbuffer);
